@@ -38,7 +38,7 @@ async def semantic_search(
     """Semantic search across all quality documents."""
     level = await get_user_permission(user, Module.KNOWLEDGE_GRAPH, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the knowledge_graph module")
     parsed_types = entity_types.split(",") if entity_types else None
     return await service.semantic_search(
         query=q,
@@ -64,9 +64,9 @@ async def ask_question(
     """
     level = await get_user_permission(user, Module.KNOWLEDGE_GRAPH, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the knowledge_graph module")
     if not service.embedding:
-        raise HTTPException(status_code=503, detail="搜索服务未配置（无 embedding provider）")
+        raise HTTPException(status_code=503, detail="Search service not configured (no embedding provider)")
     from app.core.tenant import tenant_schema
     res = await service.ask(
         question=body.question,
@@ -88,7 +88,7 @@ async def reindex(
 ):
     """Trigger re-indexing of all quality documents (admin only)."""
     if not user.role_definition or user.role_definition.role_key != "admin":
-        raise HTTPException(status_code=403, detail="仅管理员可执行重新索引")
+        raise HTTPException(status_code=403, detail="Only administrators can run re-indexing")
     from app.services.embedding_backfill import ENTITY_TYPES, backfill_entity_type
 
     total = 0
@@ -97,6 +97,6 @@ async def reindex(
         total += count
 
     return ReindexResponse(
-        message=f"已入队 {total} 条记录等待重新索引",
+        message=f"{total} records queued for re-indexing",
         enqueued=total,
     )

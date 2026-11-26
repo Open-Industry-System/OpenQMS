@@ -1,16 +1,16 @@
-"""AIAG-VDA Action Priority lookup（镜像前端 utils/fmea.ts calculateAP）。
+"""AIAG-VDA Action Priority lookup(mirrors frontend utils/fmea.ts calculateAP).
 
-AP 是 (S, O, D) 的**查表结果**，不是 RPN 乘积 S*O*D。
-Ref: AIAG-VDA FMEA Handbook (2019) Appendix C1.5。
+AP is a **table lookup** of (S, O, D), not the RPN product S*O*D.
+Ref: AIAG-VDA FMEA Handbook (2019) Appendix C1.5.
 
-前端是 spec：本函数逐行镜像 `calculateAP`，后端门禁（Step6 S=9-10 + AP=H/M
-要求 management_review_evidence）据此计算 AP。任何改动必须与前端保持一致
-（parity 测试见 tests/test_action_priority.py）。
+The frontend is the spec: this function mirrors `calculateAP` line by line; the backend gate (Step6 S=9-10 + AP=H/M
+requires management_review_evidence) computes AP with it. Every change must stay in sync with the frontend
+(parity test: tests/test_action_priority.py).
 """
 
 
 def calculate_ap(s: int, o: int, d: int) -> str:
-    """返回 'H' / 'M' / 'L'，或 ''（S/O/D 越界）。逐行镜像前端 calculateAP。"""
+    """Return 'H' / 'M' / 'L', or '' (S/O/D out of range). Mirrors frontend calculateAP line by line."""
     if s < 1 or s > 10 or o < 1 or o > 10 or d < 1 or d > 10:
         return ""
     # Severity 9-10

@@ -81,7 +81,7 @@ def upgrade() -> None:
             name="ck_customer_complaints_category",
         ),
         sa.CheckConstraint(
-            "severity IN ('致命', '严重', '一般', '轻微')",
+            "severity IN ('\u81f4\u547d', '\u4e25\u91cd', '\u4e00\u822c', '\u8f7b\u5fae')",
             name="ck_customer_complaints_severity",
         ),
         sa.CheckConstraint(

@@ -1,8 +1,8 @@
-"""全量重建 Neo4j 图投影。
+"""Full rebuild of the Neo4j graph projection.
 
-用法:
-    python -m app.cli.graph_rebuild              # 全量重建
-    python -m app.cli.graph_rebuild --retry-failed  # 重置 dead 任务
+Usage:
+    python -m app.cli.graph_rebuild              # full rebuild
+    python -m app.cli.graph_rebuild --retry-failed  # reset dead tasks
 """
 import argparse
 import asyncio
@@ -17,7 +17,7 @@ from app.services.graph_projection_service import GraphProjectionService
 
 
 async def retry_failed() -> int:
-    """将 outbox 中 dead 状态的任务重置为 pending。"""
+    """Reset dead outbox tasks to pending."""
     require_single_tenant_global_feature("global graph outbox reset")
     async with async_session() as db:
         result = await db.execute(
@@ -32,7 +32,7 @@ async def retry_failed() -> int:
 
 
 async def full_rebuild() -> dict:
-    """清空 Neo4j 并从 PG 全量重建。"""
+    """Clear Neo4j and rebuild everything from PG."""
     require_single_tenant_global_feature("global graph rebuild")
     driver = await get_neo4j_driver()
     await ensure_constraints()

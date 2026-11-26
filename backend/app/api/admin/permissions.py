@@ -49,7 +49,7 @@ async def update_permissions(
     except ValueError as e:
         await db.rollback()
         raise HTTPException(400, str(e))
-    return {"message": "权限已更新"}
+    return {"message": "Permissions updated"}
 
 
 @router.get("/modules")
@@ -81,7 +81,7 @@ async def assign_product_line(
         await db.commit()
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"message": "产品线已分配"}
+    return {"message": "Product line assigned"}
 
 
 @router.delete("/users/{user_id}/product-lines/{product_line_code}")
@@ -93,4 +93,4 @@ async def remove_product_line(
 ):
     await permission_service.remove_product_line(db, user_id, product_line_code)
     await db.commit()
-    return {"message": "产品线已移除"}
+    return {"message": "Product line removed"}

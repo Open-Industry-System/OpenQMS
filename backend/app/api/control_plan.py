@@ -26,10 +26,10 @@ def _check_factory_access(entity, scope: RequestScope):
     if not hasattr(entity, "factory_id") or entity.factory_id is None:
         return
     if scope.effective_factory_id and entity.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
+        raise HTTPException(status_code=404, detail="Control plan does not exist")
     if scope.factory_scope.accessible_factory_ids is not None:
         if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="控制计划不存在")
+            raise HTTPException(status_code=404, detail="Control plan does not exist")
 
 
 @router.get("", response_model=ControlPlanListResponse)
@@ -42,7 +42,7 @@ async def list_control_plans(
 ):
     level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
     if level_perm < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要计划模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the planning module")
     # Product line scope filtering
     if scope.pl_scope.mode == "NONE":
         return ControlPlanListResponse(items=[], total=0, page=page, page_size=page_size)
@@ -68,7 +68,7 @@ async def create_control_plan(
 ):
     level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the planning module")
     try:
         check_product_line_access(req.product_line_code, scope)
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
@@ -91,7 +91,7 @@ async def get_control_plan(
     await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
+        raise HTTPException(status_code=404, detail="Control plan does not exist")
     _check_factory_access(cp, scope)
     return ControlPlanResponse.model_validate(cp)
 
@@ -110,10 +110,10 @@ async def update_control_plan(
         check_factory_access(destination_factory, scope)
     level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the planning module")
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
+        raise HTTPException(status_code=404, detail="Control plan does not exist")
     _check_factory_access(cp, scope)
     try:
         cp = await control_plan_service.update_control_plan(db, cp, req, scope.user.user_id, scope=scope)
@@ -157,14 +157,14 @@ async def delete_control_plan(
     await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the planning module")
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
+        raise HTTPException(status_code=404, detail="Control plan does not exist")
     _check_factory_access(cp, scope)
     check_product_line_access(cp.product_line_code, scope)
     await control_plan_service.delete_control_plan(db, cp, scope.user.user_id, scope=scope)
-    return {"message": "已删除"}
+    return {"message": "Deleted"}
 
 
 @router.post("/{cp_id}/import-from-fmea/preview", response_model=CharacteristicImportPreview)
@@ -219,7 +219,7 @@ async def stale_check(
     await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
+        raise HTTPException(status_code=404, detail="Control plan does not exist")
     _check_factory_access(cp, scope)
     try:
         stale = await control_plan_service.check_stale_items(db, cp_id, scope=scope, source_fmea_version_id=source_fmea_version_id)
@@ -240,10 +240,10 @@ async def approve_control_plan(
     await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
     if level_perm < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要计划模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the planning module")
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
+        raise HTTPException(status_code=404, detail="Control plan does not exist")
     _check_factory_access(cp, scope)
     try:
         cp = await control_plan_service.approve_control_plan(db, cp, scope.user.user_id, scope=scope)
@@ -270,7 +270,7 @@ async def sync_csr_endpoint(
     await authorize_object(db, scope, ControlPlan, plan_id, Module.PLANNING)
     level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the planning module")
     try:
         plan = await control_plan_service.sync_csr_to_control_plan(
             db, plan_id, req.customer_ids, scope.user.user_id, scope=scope

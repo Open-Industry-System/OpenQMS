@@ -238,8 +238,9 @@
       "detection": "Entdeckung"
     },
     "categories": {
-      "预防措施": "Vorbeugend",
-      "纠正措施": "Korrigierend"
+      "preventive": "Vorbeugend",
+      "corrective": "Korrigierend",
+      "detection": "Entdeckend"
     },
     "sources": {
       "fmea_graph": "FMEA-Graph",

@@ -45,7 +45,7 @@ async def update_product_type(
 ):
     pt = await product_type_service.get_product_type(db, code)
     if not pt:
-        raise HTTPException(status_code=404, detail=f"产品类型 '{code}' 不存在")
+        raise HTTPException(status_code=404, detail=f"Product type '{code}' does not exist")
     try:
         updated = await product_type_service.update_product_type(db, pt, req.name, req.description, req.is_active, scope.user.user_id)
     except ValueError as e:
@@ -62,9 +62,9 @@ async def delete_product_type(
 ):
     pt = await product_type_service.get_product_type(db, code)
     if not pt:
-        raise HTTPException(status_code=404, detail=f"产品类型 '{code}' 不存在")
+        raise HTTPException(status_code=404, detail=f"Product type '{code}' does not exist")
     try:
         await product_type_service.delete_product_type(db, pt, scope.user.user_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return {"message": f"产品类型 '{code}' 已停用"}
+    return {"message": f"Product type '{code}' is deactivated"}

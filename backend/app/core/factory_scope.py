@@ -98,7 +98,7 @@ def resolve_effective_factory_id(
         return None  # Multi-factory user without selection → see all accessible
 
     if requested_factory_id not in scope.accessible_factory_ids:
-        raise HTTPException(status_code=403, detail=f"无权访问工厂 '{requested_factory_id}'")
+        raise HTTPException(status_code=403, detail=f"No access to plant '{requested_factory_id}'")
     return requested_factory_id
 
 
@@ -255,8 +255,8 @@ async def populate_factory_id(
         record.factory_id = factory_id
     else:
         raise ValueError(
-            f"无法确定 {record.__class__.__name__} 的 factory_id："
-            "缺少 product_line_code、父对象关联或默认工厂"
+            f"Cannot determine the factory_id of {record.__class__.__name__}: "
+            "missing product_line_code, parent object link or default factory"
         )
 
 
@@ -351,8 +351,8 @@ async def validate_factory_invariant(
         expected = result.scalar_one_or_none()
         if expected and record.factory_id != expected:
             raise ValueError(
-                f"factory_id 不一致：产品线 '{record.product_line_code}' 属于工厂 {expected}，"
-                f"但记录的 factory_id 为 {record.factory_id}"
+                f"factory_id mismatch: product line '{record.product_line_code}' belongs to factory {expected}, "
+                f"but the record's factory_id is {record.factory_id}"
             )
 
     # SPC uses 'product_line' instead of 'product_line_code'
@@ -364,8 +364,8 @@ async def validate_factory_invariant(
         expected = result.scalar_one_or_none()
         if expected and record.factory_id != expected:
             raise ValueError(
-                f"factory_id 不一致：产品线 '{record.product_line}' 属于工厂 {expected}，"
-                f"但记录的 factory_id 为 {record.factory_id}"
+                f"factory_id mismatch: product line '{record.product_line}' belongs to factory {expected}, "
+                f"but the record's factory_id is {record.factory_id}"
             )
 
     # Supplier-derived: factory_id must match Supplier.factory_id
@@ -377,8 +377,8 @@ async def validate_factory_invariant(
         expected = result.scalar_one_or_none()
         if expected and record.factory_id != expected:
             raise ValueError(
-                f"factory_id 不一致：供应商属于工厂 {expected}，"
-                f"但记录的 factory_id 为 {record.factory_id}"
+                f"factory_id mismatch: supplier belongs to factory {expected}, "
+                f"but the record's factory_id is {record.factory_id}"
             )
 
 
@@ -419,7 +419,7 @@ async def resolve_create_factory_id(
         return scope.factory_scope.default_factory_id
 
     raise ValueError(
-        "无法确定 factory_id：缺少 product_line_code 或默认工厂"
+        "Cannot determine factory_id: missing product_line_code or default plant"
     )
 
 
@@ -436,7 +436,7 @@ def check_factory_access(factory_id: UUID, scope: "RequestScope"):
     if factory_id not in scope.factory_scope.accessible_factory_ids:
         raise HTTPException(
             status_code=403,
-            detail=f"无权在工厂 '{factory_id}' 下创建记录",
+            detail=f"No permission to create records in plant '{factory_id}'",
         )
 
 
@@ -471,14 +471,14 @@ def check_product_line_access(product_line_code: str | None, scope: "RequestScop
     if pl.mode == "ALL":
         return
     if pl.mode == "NONE" or product_line_code is None or pl.codes is None or product_line_code not in pl.codes:
-        raise HTTPException(status_code=403, detail="目标对象不在可访问产品线内")
+        raise HTTPException(status_code=403, detail="Target object is outside the accessible product lines")
 
 async def authorize_object(db, scope, model, identity, module, level=None, *, lock=False):
     """Resolve live objects within the request scope before reading or mutating."""
     from app.core.permissions import PermissionLevel, get_user_permission
     required = PermissionLevel.VIEW if level is None else level
     if await get_user_permission(scope.user, module, db) < required:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     query = select(model).where(list(model.__table__.primary_key.columns)[0] == identity)
     query = apply_scope_filter(query, model, module, scope.factory_scope,
                                scope.effective_factory_id, scope.pl_scope, scope.user, db)
@@ -486,7 +486,7 @@ async def authorize_object(db, scope, model, identity, module, level=None, *, lo
         query = query.with_for_update().execution_options(populate_existing=True)
     obj = (await db.execute(query)).scalar_one_or_none()
     if obj is None:
-        raise HTTPException(status_code=404, detail="对象不存在")
+        raise HTTPException(status_code=404, detail="Object does not exist")
     return obj
 
 

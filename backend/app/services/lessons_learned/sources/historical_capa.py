@@ -9,7 +9,7 @@ from app.services.recommendation_types import RecommendationCandidate
 
 
 class LessonsCAPASource(LessonsSource):
-    """历史 CAPA 召回源 — pgvector 语义搜索已关闭 CAPA 的 d2_description。"""
+    """Historical CAPA recall source -- pgvector semantic search over the d2_description of closed CAPAs."""
 
     name = "historical_capa"
 
@@ -86,7 +86,7 @@ class LessonsCAPASource(LessonsSource):
                     content=capa.d4_root_cause or chunk_text[:100],
                     category=None,
                     confidence=round(confidence, 2),
-                    match_reason="语义搜索" if similarity > 0.5 else "历史CAPA匹配",
+                    match_reason="Semantic search" if similarity > 0.5 else "Historical CAPA match",
                     metadata={
                         "capa_id": str(capa.report_id),
                         "document_no": capa.document_no,

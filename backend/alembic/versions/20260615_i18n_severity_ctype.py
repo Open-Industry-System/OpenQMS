@@ -22,17 +22,17 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     # CAPA 8D severity: Chinese labels -> language-independent codes.
-    op.execute("UPDATE capa_eightd SET severity = 'fatal' WHERE severity = '致命'")
-    op.execute("UPDATE capa_eightd SET severity = 'serious' WHERE severity = '严重'")
-    op.execute("UPDATE capa_eightd SET severity = 'general' WHERE severity = '一般'")
-    op.execute("UPDATE capa_eightd SET severity = 'minor' WHERE severity = '轻微'")
+    op.execute("UPDATE capa_eightd SET severity = 'fatal' WHERE severity = '\u81f4\u547d'")
+    op.execute("UPDATE capa_eightd SET severity = 'serious' WHERE severity = '\u4e25\u91cd'")
+    op.execute("UPDATE capa_eightd SET severity = 'general' WHERE severity = '\u4e00\u822c'")
+    op.execute("UPDATE capa_eightd SET severity = 'minor' WHERE severity = '\u8f7b\u5fae'")
     # Customer audit customer_type: only the "other" option was stored in Chinese.
-    op.execute("UPDATE audit_plans SET customer_type = 'other' WHERE customer_type = '其他'")
+    op.execute("UPDATE audit_plans SET customer_type = 'other' WHERE customer_type = '\u5176\u4ed6'")
 
 
 def downgrade() -> None:
-    op.execute("UPDATE audit_plans SET customer_type = '其他' WHERE customer_type = 'other'")
-    op.execute("UPDATE capa_eightd SET severity = '轻微' WHERE severity = 'minor'")
-    op.execute("UPDATE capa_eightd SET severity = '一般' WHERE severity = 'general'")
-    op.execute("UPDATE capa_eightd SET severity = '严重' WHERE severity = 'serious'")
-    op.execute("UPDATE capa_eightd SET severity = '致命' WHERE severity = 'fatal'")
+    op.execute("UPDATE audit_plans SET customer_type = '\u5176\u4ed6' WHERE customer_type = 'other'")
+    op.execute("UPDATE capa_eightd SET severity = '\u8f7b\u5fae' WHERE severity = 'minor'")
+    op.execute("UPDATE capa_eightd SET severity = '\u4e00\u822c' WHERE severity = 'general'")
+    op.execute("UPDATE capa_eightd SET severity = '\u4e25\u91cd' WHERE severity = 'serious'")
+    op.execute("UPDATE capa_eightd SET severity = '\u81f4\u547d' WHERE severity = 'fatal'")

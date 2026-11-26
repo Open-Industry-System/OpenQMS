@@ -24,8 +24,11 @@ class ValidationFinding:
     item_id: str | None = None
 
 
-_PLACEHOLDER_METHODS = {"", "见sop", "见 sop", "无", "待定", "tbd", "暂无", "暂不", "n/a", "na"}
-_PLACEHOLDER_REACTIONS = {"", "无", "待定", "tbd", "暂无", "暂不", "n/a", "na"}
+# Placeholder values ("see SOP", "none", "to be defined", ...) in German/English, plus the
+# legacy Chinese ones as escapes so older control plans are still recognized.
+_LEGACY_PLACEHOLDERS = {"\u65e0", "\u5f85\u5b9a", "\u6682\u65e0", "\u6682\u4e0d"}
+_PLACEHOLDER_REACTIONS = {"", "tbd", "n/a", "na", "-", "keine", "kein", "none", "offen", "tbc"} | _LEGACY_PLACEHOLDERS
+_PLACEHOLDER_METHODS = _PLACEHOLDER_REACTIONS | {"siehe sop", "see sop", "\u89c1sop", "\u89c1 sop"}
 
 
 def _norm(s: str | None) -> str:
@@ -65,8 +68,8 @@ def rule_r001_control_method(items: list[Any]) -> tuple[list[ValidationFinding],
                 rule_id="R001",
                 severity="error",
                 category="completeness",
-                title="控制方法缺失",
-                description=f"工序 {item.step_no or '?'}/{item.process_name or '?'} 的控制方法为空或仅含占位符",
+                title="Control method missing",
+                description=f"Step {item.step_no or '?'}/{item.process_name or '?'}: control method is empty or only a placeholder",
                 stable_key=sk,
                 key_content="control_method_empty",
                 item_id=str(item.item_id),
@@ -85,8 +88,8 @@ def rule_r002_reaction_plan(items: list[Any]) -> tuple[list[ValidationFinding], 
                 rule_id="R002",
                 severity="error",
                 category="completeness",
-                title="反应计划缺失",
-                description=f"工序 {item.step_no or '?'}/{item.process_name or '?'} 的反应计划为空或仅含占位符",
+                title="Reaction plan missing",
+                description=f"Step {item.step_no or '?'}/{item.process_name or '?'}: reaction plan is empty or only a placeholder",
                 stable_key=sk,
                 key_content="reaction_plan_empty",
                 item_id=str(item.item_id),
@@ -113,8 +116,8 @@ def rule_r003_fmea_consistency(items: list[Any], fmea_graph: dict | None) -> tup
                 rule_id="R003",
                 severity="warning",
                 category="consistency",
-                title="FMEA源工序已删除",
-                description=f"工序 {item.step_no or '?'} 关联的FMEA节点已不存在",
+                title="FMEA source operation deleted",
+                description=f"Step {item.step_no or '?'}: the linked FMEA node no longer exists",
                 stable_key=_stable_key(item),
                 key_content="node_deleted",
                 item_id=str(item.item_id),
@@ -131,8 +134,8 @@ def rule_r003_fmea_consistency(items: list[Any], fmea_graph: dict | None) -> tup
                 rule_id="R003",
                 severity="warning",
                 category="consistency",
-                title="工序与FMEA不一致",
-                description=f"工序号/名称与FMEA源不同: CP=({cp_step_no}/{cp_name}) vs FMEA=({fmea_step_no}/{fmea_name})",
+                title="Operation inconsistent with FMEA",
+                description=f"step number/name differs from the FMEA source: CP=({cp_step_no}/{cp_name}) vs FMEA=({fmea_step_no}/{fmea_name})",
                 stable_key=_stable_key(item),
                 key_content="mismatch",
                 item_id=str(item.item_id),
@@ -160,8 +163,8 @@ def rule_r004_special_class(items: list[Any]) -> tuple[list[ValidationFinding], 
                 rule_id="R004",
                 severity="warning",
                 category="coverage",
-                title="特殊特性控制不完整",
-                description=f"工序 {item.step_no or '?'} 标记为 {item.special_class}，但{','.join(missing)}为空",
+                title="Special characteristic control incomplete",
+                description=f"Step {item.step_no or '?'} is marked {item.special_class}, but {','.join(missing)} is empty",
                 stable_key=sk,
                 key_content=f"special_class_{sc}",
                 item_id=str(item.item_id),
@@ -179,7 +182,7 @@ def rule_r005_specification(items: list[Any]) -> tuple[list[ValidationFinding], 
         if not _norm(item.specification_tolerance):
             findings.append(ValidationFinding(
                 rule_id="R005", severity="warning", category="completeness",
-                title="特性规范缺失", description="请填写规范、定性要求或受控规范引用",
+                title="Characteristic specification missing", description="Please fill in the specification, qualitative requirement or controlled specification reference",
                 stable_key=_stable_key(item), key_content="specification_empty",
                 item_id=str(item.item_id),
             ))
@@ -194,7 +197,7 @@ def rule_r006_legacy_dual_object(items: list[Any]) -> tuple[list[ValidationFindi
                 and _norm(getattr(item, "process_characteristic", None))):
             findings.append(ValidationFinding(
                 rule_id="R006", severity="warning", category="consistency",
-                title="历史双对象归属待复核", description="此历史行同时记录产品和过程特性，请人工确认归属；系统不自动拆分或猜测类型",
+                title="Legacy dual-object ownership needs review", description="This historical row records both a product and a process characteristic; please confirm the assignment manually. The system does not split or guess the type",
                 stable_key=_stable_key(item), key_content="legacy_dual_object",
                 item_id=str(item.item_id),
             ))

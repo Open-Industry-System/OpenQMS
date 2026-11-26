@@ -224,7 +224,7 @@ def _require_scope(entity, scope):
             or scope.pl_scope.mode == "NONE"
             or scope.pl_scope.mode == "EXPLICIT"
             and entity.product_line_code not in (scope.pl_scope.codes or [])):
-        raise ValueError("对象不存在或不在请求作用域内")
+        raise ValueError("Object does not exist or is outside the request scope")
 
 
 def _frozen_safety(sc):
@@ -280,7 +280,7 @@ async def sync_from_fmea(db: AsyncSession, fmea_id: uuid.UUID, user_id: uuid.UUI
         SpecialCharacteristic.source_fmea_id == fmea_id).with_for_update()
         .execution_options(populate_existing=True))).all())
     if any(sc.factory_id != fmea.factory_id or sc.product_line_code != fmea.product_line_code for sc in existing):
-        raise ValueError("特殊特性来源范围不一致，请人工复核")
+        raise ValueError("Special characteristic source scope inconsistent, please review manually")
     by_identity = {(str(sc.source_characteristic_id) if sc.source_characteristic_id else sc.source_node_id,
                     sc.source_characteristic_id is not None): sc for sc in existing}
     desired = {}
@@ -305,10 +305,10 @@ async def sync_from_fmea(db: AsyncSession, fmea_id: uuid.UUID, user_id: uuid.UUI
                                     and legacy[identity[0]].get("severity", 0) < 9)
             if scope_changed or _frozen_safety(sc) and (changes or legacy_severity_drop):
                 await _create_audit(db, "SAFETY_SEVERITY_DROP" if legacy_severity_drop else "SAFETY_SOURCE_REVIEW_REQUIRED", sc.sc_id, user_id,
-                                    {"warning": "来源材料已变化，保留受控特殊特性，请人工复核"})
+                                    {"warning": "Source material changed; controlled special characteristic kept, please review manually"})
                 response = _to_response(sc)
                 response.review_required = True
-                response.review_message = "来源材料已变化，保留受控特殊特性，请人工复核"
+                response.review_message = "Source material changed; controlled special characteristic kept, please review manually"
                 output.append(response)
                 continue
             for k, v in changes.items():
@@ -319,7 +319,7 @@ async def sync_from_fmea(db: AsyncSession, fmea_id: uuid.UUID, user_id: uuid.UUI
                     sc.is_safety_suggested = True
                 if sc.is_safety_related and node.get("severity", 0) < 9:
                     await _create_audit(db, "SAFETY_SEVERITY_DROP", sc.sc_id, user_id,
-                                        {"warning": "FMEA严重度已下降，请人工评估是否保留安全属性"})
+                                        {"warning": "FMEA severity decreased; please assess manually whether to keep the safety attribute"})
         else:
             sc = SpecialCharacteristic(sc_id=uuid.uuid4(), sc_code=await generate_sc_code(db),
                 **material, source_fmea_id=fmea_id, source_type=fmea.fmea_type,
@@ -341,7 +341,7 @@ async def sync_from_fmea(db: AsyncSession, fmea_id: uuid.UUID, user_id: uuid.UUI
         legacy_adopted = (sc.source_characteristic_id is None
                           and sc.source_node_id in canonical_functions | canonical_failures)
         if sc.is_safety_related or sc.safety_approval_status or legacy_adopted:
-            message = "来源取消分类、删除或已结构化；保留历史记录，请人工复核"
+            message = "Source unclassified, deleted or already structured; history kept, please review manually"
             await _create_audit(db, "SAFETY_DELETE_WARNING" if not legacy_adopted else "LEGACY_SOURCE_REVIEW_REQUIRED",
                                 sc.sc_id, user_id, {"warning": message})
             response = _to_response(sc)
@@ -364,7 +364,7 @@ async def _lock_cp_link_target(db, sc, cp, item_id):
         .execution_options(populate_existing=True))
     if (target is None or sc.factory_id != cp.factory_id
             or sc.product_line_code != cp.product_line_code):
-        raise ValueError("特殊特性控制计划链接目标不存在或范围不一致")
+        raise ValueError("Special characteristic control plan link target missing or scope inconsistent")
     # Recheck review state after waiting, before any automatic SC rebinding.
     locked_sc = await db.scalar(select(SpecialCharacteristic).where(
         SpecialCharacteristic.sc_id == sc.sc_id).with_for_update()
@@ -383,7 +383,7 @@ def _source_review_required(sc, record):
         criteria_with_unit(char.specification, char.unit) or char.reference)
 
 
-_VERSION_SYNC_GUIDANCE = "请使用已批准 FMEA 版本的正式同步预览与确认；此入口不改写来源字段"
+_VERSION_SYNC_GUIDANCE = "Please use the formal sync preview and confirmation of the approved FMEA version; this entry point does not rewrite source fields"
 
 
 def _cp_source_record(fmea, cp, item, records):
@@ -487,7 +487,7 @@ async def sync_to_cp(db: AsyncSession, cp_id: uuid.UUID, user_id: uuid.UUID, *, 
     if fmea:
         _require_scope(fmea, scope)
         if fmea.factory_id != cp.factory_id or fmea.product_line_code != cp.product_line_code:
-            raise ValueError("FMEA与控制计划范围不一致")
+            raise ValueError("FMEA and control plan scope inconsistent")
     graph = fmea.graph_data if fmea and fmea.graph_data and isinstance(fmea.graph_data, dict) else {}
     step_to_fms: dict[str, list[str]] = {}
     for edge in graph.get("edges", []):
@@ -525,7 +525,7 @@ async def sync_to_cp(db: AsyncSession, cp_id: uuid.UUID, user_id: uuid.UUID, *, 
                    "old": item.special_class, "new": sc.sc_type}
         if cp.status == "approved" or _frozen_safety(sc) or not await _lock_cp_link_target(db, sc, cp, item.item_id):
             updated.append({**outcome, "updated": False, "requires_version_sync": True,
-                            "guidance": "受控材料保留不变，请通过正式版本同步或人工复核"})
+                            "guidance": "Controlled material kept unchanged; please use the formal version sync or a manual review"})
             continue
         item.special_class = sc.sc_type
         sc.cp_item_id = item.item_id
@@ -651,7 +651,7 @@ async def check_cp_sync_status(db: AsyncSession, cp_id: uuid.UUID, *, scope=None
 
     _require_scope(fmea, scope)
     if fmea.factory_id != cp.factory_id or fmea.product_line_code != cp.product_line_code:
-        raise ValueError("FMEA与控制计划范围不一致")
+        raise ValueError("FMEA and control plan scope inconsistent")
     graph = fmea.graph_data if isinstance(fmea.graph_data, dict) else {}
 
     # Build ProcessStep -> FailureMode node mapping via graph edges
@@ -744,7 +744,7 @@ async def get_traceability_chain(db: AsyncSession, sc_id: uuid.UUID, *, scope=No
     # All CP controls are derived read-only from provenance, not the last link.
     sc = await db.get(SpecialCharacteristic, sc_id)
     if not sc:
-        raise ValueError("特殊特性不存在")
+        raise ValueError("Special characteristic does not exist")
     _require_scope(sc, scope)
     fmea = await db.get(FMEADocument, sc.source_fmea_id) if sc.source_fmea_id else None
     if fmea and (fmea.factory_id != sc.factory_id or fmea.product_line_code != sc.product_line_code):
@@ -761,7 +761,7 @@ async def get_traceability_chain(db: AsyncSession, sc_id: uuid.UUID, *, scope=No
         "sc_code": sc.sc_code, "sc_name": sc.sc_name, "sc_type": sc.sc_type,
         "sc_category": sc.sc_category,
         "review_required": review_required,
-        "review_message": "来源材料已变化，保留受控特殊特性，请人工复核" if review_required else None,
+        "review_message": "Source material changed; controlled special characteristic kept, please review manually" if review_required else None,
         "source_characteristic_id": str(sc.source_characteristic_id) if sc.source_characteristic_id else None,
         "spec_requirement": sc.spec_requirement, "product_line_code": sc.product_line_code,
         "msa_study_id": msa_study_id, "msa_status": msa_status,
@@ -803,7 +803,7 @@ async def get_traceability_chain(db: AsyncSession, sc_id: uuid.UUID, *, scope=No
                     or accepted_record[1] != record[1] or accepted_record[2] != record[2]))
         if diverged:
             chain["review_required"] = True
-            chain["review_message"] = "当前 FMEA 来源与已接受批准版本不同；保留控制行追溯，请人工复核"
+            chain["review_message"] = "The current FMEA source differs from the accepted approved version; control row traceability kept, please review manually"
         expected = record[1].classification if record else sc.sc_type
         mismatch = review_required or diverged or (item.special_class or "") != (expected or "")
         chain["control_plan_items"].append(dict(item_id=str(item.item_id), cp_id=str(cp.cp_id),
@@ -878,9 +878,9 @@ async def safety_submit(
     ):
         raise ValueError(f"Cannot transition from {sc.safety_approval_status} to submitted")
     if not data.safety_regulation_ref or not data.safety_regulation_ref.strip():
-        raise ValueError("提交审批时必须填写法规引用")
+        raise ValueError("A regulation reference is required when submitting for approval")
     if not data.safety_verification_method or not data.safety_verification_method.strip():
-        raise ValueError("提交审批时必须填写安全验证方法")
+        raise ValueError("A safety verification method is required when submitting for approval")
 
     sc.safety_approval_status = SafetyApprovalStatus.SUBMITTED.value
     sc.safety_regulation_ref = data.safety_regulation_ref.strip()
@@ -893,7 +893,7 @@ async def safety_submit(
         "notification_type": "safety_circular",
         "required_roles": ["manager", "quality_engineer"],
         "read_by_users": [],
-        "auto_roles": ["质量经理", "工艺工程师"] + (["供应链管理员"] if sc.is_supplier_shared else []),
+        "auto_roles": ["Qualitätsmanager", "Prozessingenieur"] + (["Supply-Chain-Administrator"] if sc.is_supplier_shared else []),
     })
     await db.commit()
     await db.refresh(sc)
@@ -1036,7 +1036,7 @@ async def mark_audit_log_read(
     })
     changed["read_by_users"] = read_by
     log.changed_fields = changed
-    # SQLAlchemy JSONB 原位修改陷阱：必须显式标记字段已变，否则 commit 不会触发 UPDATE
+    # SQLAlchemy JSONB in-place mutation trap: the field must be flagged as modified explicitly, otherwise commit does not issue UPDATE
     flag_modified(log, "changed_fields")
     await db.commit()
     await db.refresh(log)

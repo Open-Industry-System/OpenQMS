@@ -20,24 +20,24 @@ PPAP_TRANSITIONS = {
 }
 
 PPAP_ELEMENTS = [
-    (1,  "设计记录", "Design Records"),
-    (2,  "工程变更文件", "Authorized Engineering Change Documents"),
-    (3,  "客户工程批准", "Customer Engineering Approval"),
-    (4,  "设计 FMEA", "Design FMEA"),
-    (5,  "过程流程图", "Process Flow Diagrams"),
-    (6,  "过程 FMEA", "Process FMEA"),
-    (7,  "控制计划", "Control Plan"),
-    (8,  "测量系统分析", "Measurement System Analysis"),
-    (9,  "尺寸结果", "Dimensional Results"),
-    (10, "材料/性能试验结果", "Material / Performance Test Results"),
-    (11, "初始过程研究", "Initial Process Studies"),
-    (12, "合格实验室文件", "Qualified Laboratory Documentation"),
-    (13, "外观批准报告", "Appearance Approval Report"),
-    (14, "样件", "Sample Production Parts"),
-    (15, "检具", "Checking Aids"),
-    (16, "客户特殊要求", "Customer-Specific Requirements"),
-    (17, "零件提交保证书", "Part Submission Warrant — PSW"),
-    (18, "散装材料要求检查表", "Bulk Material Requirements Checklist"),
+    (1,  "Konstruktionsunterlagen", "Design Records"),
+    (2,  "Dokumente zu technischen Änderungen", "Authorized Engineering Change Documents"),
+    (3,  "Technische Freigabe durch den Kunden", "Customer Engineering Approval"),
+    (4,  "Konstruktions-FMEA", "Design FMEA"),
+    (5,  "Prozessablaufdiagramme", "Process Flow Diagrams"),
+    (6,  "Prozess-FMEA", "Process FMEA"),
+    (7,  "Produktionslenkungsplan", "Control Plan"),
+    (8,  "Messsystemanalyse", "Measurement System Analysis"),
+    (9,  "Maßergebnisse", "Dimensional Results"),
+    (10, "Werkstoff-/Funktionsprüfergebnisse", "Material / Performance Test Results"),
+    (11, "Erste Prozessuntersuchungen", "Initial Process Studies"),
+    (12, "Dokumentation qualifiziertes Labor", "Qualified Laboratory Documentation"),
+    (13, "Bericht Freigabe Erscheinungsbild", "Appearance Approval Report"),
+    (14, "Musterteile", "Sample Production Parts"),
+    (15, "Prüfmittel", "Checking Aids"),
+    (16, "Kundenspezifische Anforderungen", "Customer-Specific Requirements"),
+    (17, "Teilevorlagebestätigung", "Part Submission Warrant — PSW"),
+    (18, "Checkliste Schüttgutanforderungen", "Bulk Material Requirements Checklist"),
 ]
 
 LEVEL_REQUIRED = {
@@ -156,7 +156,7 @@ async def create_ppap(
 ) -> SupplierPPAPSubmission:
     supplier = await db.get(Supplier, supplier_id)
     if not supplier:
-        raise ValueError("供应商不存在")
+        raise ValueError("Supplier does not exist")
 
     for attempt in range(3):
         ppap_no = await _next_ppap_no(db)
@@ -182,7 +182,7 @@ async def create_ppap(
                 raise
             await db.rollback()
             if attempt == 2:
-                raise ValueError("PPAP 编号生成冲突，请重试")
+                raise ValueError("PPAP number generation conflict, please retry")
             continue
 
     # Auto-generate 18 elements
@@ -213,15 +213,15 @@ async def update_ppap(
     notes: str | None = _UNSET,
 ) -> SupplierPPAPSubmission:
     if ppap.status != "draft":
-        raise ValueError("仅草稿状态可以编辑")
+        raise ValueError("Only drafts can be edited")
 
     # Guard: non-nullable fields must not be explicitly None
     if part_no is not _UNSET and part_no is None:
-        raise ValueError("零件号不能为空")
+        raise ValueError("Part number must not be empty")
     if part_name is not _UNSET and part_name is None:
-        raise ValueError("零件名称不能为空")
+        raise ValueError("Part name must not be empty")
     if submission_level is not _UNSET and submission_level is None:
-        raise ValueError("提交等级不能为空")
+        raise ValueError("Submission level must not be empty")
 
     changed: dict[str, object] = {}
 
@@ -271,11 +271,11 @@ async def update_element(
     # Parent status guard: only allow element edits when submission is draft or under_review
     parent = await db.get(SupplierPPAPSubmission, element.submission_id)
     if parent and parent.status not in ("draft", "under_review"):
-        raise ValueError(f"当前提交状态 {parent.status} 不允许编辑元素")
+        raise ValueError(f"Elements cannot be edited in submission status {parent.status}")
 
     # Guard: status must not be None if explicitly passed
     if status is not _UNSET and status is None:
-        raise ValueError("元素状态不能为空")
+        raise ValueError("Element status must not be empty")
 
     changed: dict[str, object] = {}
 
@@ -320,11 +320,11 @@ async def transition_ppap(
     rejection_reason: str | None = None,
 ) -> SupplierPPAPSubmission:
     if action not in PPAP_TRANSITIONS:
-        raise ValueError(f"无效动作: {action}")
+        raise ValueError(f"Invalid action: {action}")
 
     expected_from, to_status = PPAP_TRANSITIONS[action]
     if ppap.status != expected_from:
-        raise ValueError(f"当前状态 {ppap.status} 不允许执行 {action}（需要 {expected_from}）")
+        raise ValueError(f"Current status {ppap.status} does not allow {action} (requires {expected_from})")
 
     # Approve gate: all required elements must be approved
     if action == "approve":
@@ -337,11 +337,11 @@ async def transition_ppap(
         elements = result.scalars().all()
         not_approved = [el for el in elements if el.status != "approved"]
         if not_approved:
-            raise ValueError("存在未批准的必填元素")
+            raise ValueError("There are unapproved required elements")
 
     # Reject requires reason
     if action == "reject" and not rejection_reason:
-        raise ValueError("驳回原因不能为空")
+        raise ValueError("Rejection reason must not be empty")
 
     old_status = ppap.status
     ppap.status = to_status
@@ -375,7 +375,7 @@ async def delete_ppap(
     user_id: uuid.UUID,
 ) -> None:
     if ppap.status != "draft":
-        raise ValueError("仅草稿状态可以删除")
+        raise ValueError("Only drafts can be deleted")
 
     db.add(AuditLog(
         table_name="supplier_ppap_submissions",

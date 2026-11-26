@@ -13,7 +13,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 
-# ─── 常量 ───
+# ─── constants ───
 HEADER_FONT = Font(bold=True, color="FFFFFF")
 HEADER_FILL = PatternFill(start_color="1677FF", end_color="1677FF", fill_type="solid")
 HEADER_ALIGN = Alignment(horizontal="center", vertical="center")
@@ -62,7 +62,7 @@ def csv_safe_value(value: Any) -> Any:
 async def read_upload_bounded(file: UploadFile) -> bytes:
     raw = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="文件超过 10MB 限制")
+        raise HTTPException(status_code=413, detail="File exceeds the 10 MB limit")
     return raw
 
 
@@ -117,20 +117,20 @@ def _validate_archive(file_bytes: bytes) -> None:
     from openpyxl.utils.cell import coordinate_from_string, column_index_from_string, range_boundaries
 
     if len(file_bytes) > MAX_UPLOAD_BYTES:
-        raise ExcelParseError("文件超过 10MB 限制")
+        raise ExcelParseError("File exceeds the 10 MB limit")
     with zipfile.ZipFile(BytesIO(file_bytes)) as archive:
         entries = archive.infolist()
         if len(entries) > MAX_ZIP_ENTRIES or len({i.filename for i in entries}) != len(entries):
-            raise ExcelParseError("工作簿 ZIP 条目过多或重复")
+            raise ExcelParseError("Too many or duplicate ZIP entries in workbook")
         total = 0
         for entry in entries:
             total += entry.file_size
             if (entry.file_size > MAX_ZIP_ENTRY_BYTES or total > MAX_ZIP_TOTAL_BYTES
                     or entry.file_size > MAX_ZIP_COMPRESSION_RATIO * max(1, entry.compress_size)):
-                raise ExcelParseError("工作簿解压大小或压缩比超过限制")
+                raise ExcelParseError("Workbook uncompressed size or compression ratio exceeds the limit")
         sheets = [e for e in entries if e.filename.startswith("xl/worksheets/") and e.filename.endswith(".xml")]
         if len(sheets) > MAX_IMPORT_SHEETS:
-            raise ExcelParseError("工作表数量超过限制")
+            raise ExcelParseError("Number of worksheets exceeds the limit")
         cell_count = 0
         for entry in entries:
             if not entry.filename.endswith((".xml", ".rels")):
@@ -139,7 +139,7 @@ def _validate_archive(file_bytes: bytes) -> None:
             xml = archive.read(entry)
             upper = xml.upper().replace(b"\x00", b"")
             if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
-                raise ExcelParseError("工作簿不允许 XML 实体声明")
+                raise ExcelParseError("Workbook must not contain XML entity declarations")
             # Inspect all XML parts: relationship targets can use nonstandard paths.
             rows = 0
             row_cells = 0
@@ -148,24 +148,24 @@ def _validate_archive(file_bytes: bytes) -> None:
                 if tag == "dimension":
                     _, _, max_col, max_row = range_boundaries(element.attrib["ref"])
                     if max_col > MAX_IMPORT_COLUMNS or max_row > MAX_IMPORT_ROWS + 1:
-                        raise ExcelParseError("工作表行数或列数超过限制")
+                        raise ExcelParseError("Worksheet row or column count exceeds the limit")
                 elif tag == "row":
                     rows += 1
                     row_cells = 0
                     if rows > MAX_IMPORT_ROWS + 1 or int(element.attrib.get("r", rows)) > MAX_IMPORT_ROWS + 1:
-                        raise ExcelParseError("导入行数超过限制")
+                        raise ExcelParseError("Number of import rows exceeds the limit")
                 elif tag == "c":
                     cell_count += 1
                     row_cells += 1
                     if row_cells > MAX_IMPORT_COLUMNS:
-                        raise ExcelParseError("工作表列数超过限制")
+                        raise ExcelParseError("Worksheet column count exceeds the limit")
                     ref = element.attrib.get("r")
                     if ref:
                         col, row = coordinate_from_string(ref)
                         if column_index_from_string(col) > MAX_IMPORT_COLUMNS or row > MAX_IMPORT_ROWS + 1:
-                            raise ExcelParseError("工作表单元格范围超过限制")
+                            raise ExcelParseError("Worksheet cell range exceeds the limit")
                     if cell_count > MAX_IMPORT_CELLS:
-                        raise ExcelParseError("工作簿单元格数量超过限制")
+                        raise ExcelParseError("Workbook cell count exceeds the limit")
                 element.clear()
 
 
@@ -181,14 +181,14 @@ def parse_upload(
         _validate_archive(file_bytes)
         wb = load_workbook(BytesIO(file_bytes), read_only=True, keep_links=False)
     except (zipfile.BadZipFile, OSError, InvalidFileException, ElementTree.ParseError, ValueError, KeyError) as e:
-        raise ExcelParseError(f"文件格式无效，仅支持 .xlsx 格式: {e}")
+        raise ExcelParseError(f"Invalid file format, only .xlsx is supported: {e}")
 
     try:
         if sheet_index < 0 or sheet_index >= len(wb.worksheets):
-            raise ExcelParseError("工作表不存在")
+            raise ExcelParseError("Worksheet does not exist")
         ws = wb.worksheets[sheet_index]
         if (ws.max_row or 0) > MAX_IMPORT_ROWS + 1 or (ws.max_column or 0) > MAX_IMPORT_COLUMNS:
-            raise ExcelParseError("工作表行数或列数超过限制")
+            raise ExcelParseError("Worksheet row or column count exceeds the limit")
         header_row = next(ws.iter_rows(min_row=1, max_row=1, values_only=True))
 
         col_map: dict[int, str] = {}
@@ -205,18 +205,18 @@ def parse_upload(
         if required_headers:
             for req in required_headers:
                 if req.strip().lower() not in matched_headers:
-                    raise ExcelParseError(f"缺少必需表头：{req}")
+                    raise ExcelParseError(f"Required header missing: {req}")
 
         rows = []
         for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
             if row_idx > MAX_IMPORT_ROWS + 1:
-                raise ExcelParseError("导入行数超过限制")
+                raise ExcelParseError("Number of import rows exceeds the limit")
             record = {}
             all_none = True
             for col_idx, internal_key in col_map.items():
                 value = row[col_idx] if col_idx < len(row) else None
                 if value is not None:
-                    # trim 字符串值，避免 "   " 通过必填校验
+                    # trim string values so that "   " cannot pass the required check
                     if isinstance(value, str):
                         value = value.strip()
                     if value is not None and value != "":
@@ -260,11 +260,11 @@ def coerce_int_strict(value: Any) -> int:
         return value
     if isinstance(value, float):
         if not value.is_integer():
-            raise ValueError(f"必须为整数，不能为小数: {value}")
+            raise ValueError(f"Must be an integer, not a decimal: {value}")
         return int(value)
     if isinstance(value, str):
         s = value.strip()
         if not s or '.' in s or not s.lstrip('-').isdigit():
-            raise ValueError(f"必须为整数: {value}")
+            raise ValueError(f"Must be an integer: {value}")
         return int(s)
-    raise ValueError(f"无法转换为整数: {value}")
+    raise ValueError(f"Cannot convert to integer: {value}")

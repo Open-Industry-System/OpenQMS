@@ -111,7 +111,7 @@ async def create_scar(
     # Validate supplier exists
     supplier = await db.get(Supplier, supplier_id)
     if not supplier:
-        raise ValueError("供应商不存在")
+        raise ValueError("Supplier does not exist")
 
     # Generate SCAR number with retry on collision
     for attempt in range(3):
@@ -138,7 +138,7 @@ async def create_scar(
                 raise
             await db.rollback()
             if attempt == 2:
-                raise ValueError("SCAR 编号生成冲突，请重试")
+                raise ValueError("SCAR number generation conflict, please retry")
             continue
 
     db.add(AuditLog(
@@ -172,7 +172,7 @@ async def _create_scar_without_commit(
     """Create SCAR without committing — caller must commit."""
     supplier = await db.get(Supplier, supplier_id)
     if not supplier:
-        raise ValueError("供应商不存在")
+        raise ValueError("Supplier does not exist")
 
     # Inherit factory_id from supplier if not provided
     scar_factory_id = factory_id or supplier.factory_id
@@ -202,7 +202,7 @@ async def _create_scar_without_commit(
             if "supplier_scars_scar_no" not in str(e.orig):
                 raise
             if attempt == 2:
-                raise ValueError("SCAR 编号生成冲突，请重试")
+                raise ValueError("SCAR number generation conflict, please retry")
             continue
     return scar
 
@@ -244,18 +244,18 @@ async def transition_scar(
     resolution_summary: str | None = None,
 ) -> SupplierSCAR:
     if action not in SCAR_TRANSITIONS:
-        raise ValueError(f"无效动作: {action}")
+        raise ValueError(f"Invalid action: {action}")
 
     expected_from, to_status = SCAR_TRANSITIONS[action]
     if scar.status != expected_from:
-        raise ValueError(f"当前状态 {scar.status} 不允许执行 {action}（需要 {expected_from}）")
+        raise ValueError(f"Current status {scar.status} does not allow {action} (requires {expected_from})")
 
     # Check required fields
     required = SCAR_REQUIRED_FIELDS.get(action, [])
     if "supplier_response" in required and not supplier_response:
-        raise ValueError("供应商回复为必填项")
+        raise ValueError("Supplier response is required")
     if "resolution_summary" in required and not resolution_summary:
-        raise ValueError("解决摘要为必填项")
+        raise ValueError("Resolution summary is required")
 
     old_status = scar.status
     scar.status = to_status
@@ -327,9 +327,9 @@ async def link_capa(
     capa = await load_capa_visible_or_404(db, capa_ref_id, scope)
 
     if capa.factory_id != scar.factory_id:
-        raise ValueError("SCAR 与 CAPA 必须同厂")
+        raise ValueError("SCAR and CAPA must belong to the same plant")
     if scar.product_line_code != capa.product_line_code:
-        raise ValueError("SCAR 与 CAPA 必须同产品线")
+        raise ValueError("SCAR and CAPA must belong to the same product line")
 
     # Target CAPA product-line (403) — complements same-PL invariant above
     check_product_line_access(capa.product_line_code, scope)
@@ -345,15 +345,15 @@ async def link_capa(
 
     # Re-validate after lock (TOCTOU: concurrent CAPA PL/factory change)
     if capa.factory_id != scar.factory_id:
-        raise ValueError("SCAR 与 CAPA 必须同厂")
+        raise ValueError("SCAR and CAPA must belong to the same plant")
     if scar.product_line_code != capa.product_line_code:
-        raise ValueError("SCAR 与 CAPA 必须同产品线")
+        raise ValueError("SCAR and CAPA must belong to the same product line")
     check_product_line_access(capa.product_line_code, scope)
 
     if capa.scar_ref_id is not None and capa.scar_ref_id != scar.scar_id:
-        raise ValueError("目标 8D 已关联其他 SCAR")
+        raise ValueError("Target 8D is already linked to another SCAR")
     if scar.capa_ref_id is not None and scar.capa_ref_id != capa.report_id:
-        raise ValueError("SCAR 已关联其他 8D，禁止换绑")
+        raise ValueError("SCAR is already linked to another 8D; rebinding not allowed")
 
     try:
         scar.capa_ref_id = capa.report_id
@@ -370,6 +370,6 @@ async def link_capa(
         await db.rollback()
         err = str(getattr(e, "orig", e))
         if "uq_capa_eightd_scar_ref_id" in err or "uq_supplier_scars_capa_ref_id" in err:
-            raise ValueError("关联冲突：1:1 约束") from e
+            raise ValueError("Link conflict: 1:1 constraint") from e
         raise
     return await get_scar(db, scar.scar_id)

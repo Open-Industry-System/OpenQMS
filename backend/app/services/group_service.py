@@ -46,7 +46,7 @@ async def get_group_dashboard(
 
     if not factories:
         return GroupDashboardResponse(factories=[], totals=FactoryKPI(
-            factory_id=uuid.UUID(int=0), factory_code="", factory_name="合计",
+            factory_id=uuid.UUID(int=0), factory_code="", factory_name="Total",
         ))
 
     factory_ids = [f.id for f in factories]
@@ -163,7 +163,7 @@ async def get_group_dashboard(
     totals = FactoryKPI(
         factory_id=uuid.UUID(int=0),
         factory_code="",
-        factory_name="合计",
+        factory_name="Total",
         open_fmea_count=sum(k.open_fmea_count for k in factory_kpis),
         open_capa_count=sum(k.open_capa_count for k in factory_kpis),
         overdue_capa_count=sum(k.overdue_capa_count for k in factory_kpis),
@@ -354,7 +354,7 @@ async def merge_suppliers(
 ) -> MergedSupplierResponse:
     """Merge two+ supplier records from different factories into a shared profile."""
     if len(supplier_ids) < 2:
-        raise ValueError("至少需要两个供应商记录才能合并")
+        raise ValueError("At least two supplier records are required to merge")
 
     rows = await db.execute(
         select(Supplier).where(Supplier.supplier_id.in_(supplier_ids))
@@ -362,18 +362,18 @@ async def merge_suppliers(
     suppliers = list(rows.scalars().all())
 
     if len(suppliers) != len(supplier_ids):
-        raise ValueError("部分供应商 ID 不存在")
+        raise ValueError("Some supplier IDs do not exist")
 
     # Verify they're from different factories
     factory_ids = list({s.factory_id for s in suppliers})
     if len(factory_ids) < 2:
-        raise ValueError("合并的供应商必须来自不同工厂")
+        raise ValueError("Merged suppliers must come from different plants")
 
     # Get or create shared profile
     if shared_profile_id:
         profile = await db.get(SupplierSharedProfile, shared_profile_id)
         if not profile:
-            raise ValueError("指定的共享档案不存在")
+            raise ValueError("Specified shared profile does not exist")
     else:
         # Use first supplier's name as default for new profile
         first = suppliers[0]
@@ -416,7 +416,7 @@ async def get_audit_program_factories(
     """
     program = await db.get(AuditProgram, program_id)
     if not program:
-        raise ValueError("审核项目不存在")
+        raise ValueError("Audit program does not exist")
 
     stmt = (
         select(AuditProgramTargetFactory.factory_id)
@@ -448,11 +448,11 @@ async def add_factory_to_audit_program(
     """Add a factory to an audit program."""
     program = await db.get(AuditProgram, program_id)
     if not program:
-        raise ValueError("审核项目不存在")
+        raise ValueError("Audit program does not exist")
 
     factory = await db.get(Factory, factory_id)
     if not factory:
-        raise ValueError("工厂不存在")
+        raise ValueError("Plant does not exist")
 
     existing = await db.scalar(
         select(AuditProgramTargetFactory)
@@ -460,7 +460,7 @@ async def add_factory_to_audit_program(
         .where(AuditProgramTargetFactory.factory_id == factory_id)
     )
     if existing:
-        raise ValueError("该工厂已分配到此审核项目")
+        raise ValueError("This plant is already assigned to the audit program")
 
     db.add(AuditProgramTargetFactory(program_id=program_id, factory_id=factory_id))
     await db.flush()
@@ -481,7 +481,7 @@ async def remove_factory_from_audit_program(
         .where(AuditProgramTargetFactory.factory_id == factory_id)
     )
     if not link:
-        raise ValueError("该工厂未分配到此审核项目")
+        raise ValueError("This plant is not assigned to the audit program")
 
     await db.delete(link)
     await db.flush()

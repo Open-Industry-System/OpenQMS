@@ -73,7 +73,7 @@ async def run_retrievers(
         for c in sem_cands
     )
 
-    # --- lessons_learned (经验教训库; queries non-FMEA sources directly) ---
+    # --- lessons_learned (lessons learned; queries non-FMEA sources directly) ---
     # NOTE: LessonsLearnedService.recommend writes RecommendationCache, whose model
     # declares `stage_runs` but the test/CI schema lags that column — pre-existing
     # migration drift. Calling the orchestrator here would always error in tests,

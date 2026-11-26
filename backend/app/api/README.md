@@ -120,8 +120,9 @@ Consumed by the frontend over HTTP and by automated tests via FastAPI's
   product-line assignment and cannot see any rows.
 - **No business logic.** If a handler grows past 30 lines or starts
   loading ORM rows directly, push the work into `services/`.
-- **Chinese error messages** for user-facing details (`"需要 fmea 模块的
-  VIEW 权限"`) — they surface in the UI verbatim.
+- **English error messages** for user-facing details (`"VIEW permission
+  required for the fmea module"`); `app/i18n` translates them to German per
+  `Accept-Language` (catalog `app/i18n/messages.json`).
 - **Platform routes are separate.** `api/platform/*` uses
   `require_platform_admin` and `get_platform_db` — it must not depend
   on tenant `RequestScope` or `get_db`.

@@ -10,7 +10,7 @@ class PermissionItem(BaseModel):
     @classmethod
     def validate_level(cls, v: int) -> int:
         if not 0 <= v <= 5:
-            raise ValueError('权限级别必须在 0-5 之间')
+            raise ValueError('Permission level must be between 0 and 5')
         return v
 
 

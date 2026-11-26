@@ -41,7 +41,7 @@ _LLM_RESPONSE_SCHEMA = {
 class KnowledgeSinkBlockedError(Exception):
     """LLM unavailable — fail closed with outcome=blocked."""
 
-    def __init__(self, message: str = "知识库沉淀需要 LLM，当前未配置", *, reason: str = "llm_unavailable"):
+    def __init__(self, message: str = "Knowledge sink requires an LLM, currently not configured", *, reason: str = "llm_unavailable"):
         super().__init__(message)
         self.reason = reason
         self.message = message
@@ -94,17 +94,17 @@ async def _assemble_d3(db: AsyncSession, capa: CAPAEightD) -> str:
             return base
         parts: list[str] = []
         if report.risk_level:
-            parts.append(f"风险等级={report.risk_level}")
+            parts.append(f"risk level={report.risk_level}")
         if report.risk_explanation:
             parts.append(report.risk_explanation.strip())
         if report.batches:
-            parts.append(f"批次={report.batches}")
+            parts.append(f"batches={report.batches}")
         if not parts:
             return base
-        scope = "；".join(parts)
+        scope = ";".join(parts)
         if base:
-            return f"{base}\n受影响范围：{scope}"
-        return f"受影响范围：{scope}"
+            return f"{base}\nAffected scope: {scope}"
+        return f"Affected scope: {scope}"
     except Exception as e:
         logger.exception("D3 impact summary load failed")
         try:
@@ -112,7 +112,7 @@ async def _assemble_d3(db: AsyncSession, capa: CAPAEightD) -> str:
         except Exception:
             logger.exception("rollback after D3 assemble failure also failed")
         raise KnowledgeSinkFailedError(
-            f"D3 影响范围装载失败: {e}", reason="db_error"
+            f"Failed to load D3 impact scope: {e}", reason="db_error"
         ) from e
 
 
@@ -272,18 +272,18 @@ def _build_embedding_text(
 ) -> str:
     tags = fields.get("tags") or []
     tag_str = ", ".join(str(t) for t in tags)
-    summary_prefix = "未审核补充（closure 未纳入审核，不得作为已审根因或已验证效果）: " if fields.get("closure") else ""
+    summary_prefix = "unreviewed supplement (closure was not part of the review and must not be used as reviewed root cause or verified effect): " if fields.get("closure") else ""
     return (
         f"[{document_no}] {title}\n"
-        f"严重度: {severity or ''}\n"
+        f"Severity: {severity or ''}\n"
         f"D2: {fields.get('d2', '')}\n"
         f"D3: {fields.get('d3', '')}\n"
         f"D4: {fields.get('d4_root_cause', '')}\n"
         f"D5: {fields.get('d5', '')}\n"
         f"D7: {fields.get('d7_node_action', '')}\n"
-        f"关闭（未审核补充）: {fields.get('closure', '')}\n"
-        f"摘要: {summary_prefix}{fields.get('lesson_summary', '')}\n"
-        f"标签: {tag_str}"
+        f"Closure (unreviewed supplement): {fields.get('closure', '')}\n"
+        f"Summary: {summary_prefix}{fields.get('lesson_summary', '')}\n"
+        f"Tags: {tag_str}"
     )
 
 
@@ -300,15 +300,15 @@ def _build_prompt(capa: CAPAEightD, fields: dict) -> str:
         f"D7: {fields['d7_node_action']}\n"
         f"linkage: {fields['linkage']}\n"
         f"closure_review_scope: {fields['closure_review_scope']}\n"
-        f"closure（未审核补充）: {fields['closure']}\n"
+        f"closure(unreviewed supplement): {fields['closure']}\n"
     )
     return (
-        "你是质量知识库编辑。根据以下 8D 确定性字段，生成 JSON："
-        '{"lesson_summary": string(非空), "tags": string[3..8]}。'
-        "lesson_summary 用中文总结可复用的经验教训；tags 为短标签。"
-        "closure 是未审核补充，未纳入本次审核，不得解释为已审根因或已验证效果；"
-        "若摘要引用 closure，必须保留其未审核补充身份，不得覆盖 D4/D5/D6/D7 正式材料。"
-        "只输出 JSON，不要 markdown。\n\n"
+        "You are a quality knowledge base editor. Generate JSON from the deterministic 8D fields below:"
+        '{"lesson_summary": string(non-empty), "tags": string[3..8]}. '
+        "lesson_summary summarizes the reusable lessons learned; tags are short labels. "
+        "closure is an unreviewed supplement that was not part of this review and must not be interpreted as reviewed root cause or verified effect; "
+        "if the summary cites the closure, keep its unreviewed-supplement status and never override the formal D4/D5/D6/D7 material. "
+        "Output JSON only, no markdown.\n\n"
         f"{blocks}"
     )
 
@@ -323,7 +323,7 @@ def _normalize_tags(tags) -> list[str]:
     """
     if not isinstance(tags, list):
         raise KnowledgeSinkFailedError(
-            f"tags 须为长度 3–8 的字符串列表，实际={tags!r}", reason="llm_failed"
+            f"tags must be a list of strings with length 3–8, actual={tags!r}", reason="llm_failed"
         )
     cleaned: list[str] = []
     seen: set[str] = set()
@@ -337,9 +337,9 @@ def _normalize_tags(tags) -> list[str]:
         cleaned.append(s)
     if not cleaned:
         raise KnowledgeSinkFailedError(
-            f"tags 须为长度 3–8 的字符串列表，实际={tags!r}", reason="llm_failed"
+            f"tags must be a list of strings with length 3–8, actual={tags!r}", reason="llm_failed"
         )
-    defaults = ["8D经验", "质量改进", "预防措施", "根因分析", "过程控制"]
+    defaults = ["8Dlessons", "Quality improvement", "Preventive action", "Root cause analysis", "Process control"]
     for d in defaults:
         if len(cleaned) >= 3:
             break
@@ -349,7 +349,7 @@ def _normalize_tags(tags) -> list[str]:
     # Still short (pathological defaults collision) — pad with numbered fillers
     i = 1
     while len(cleaned) < 3:
-        filler = f"标签{i}"
+        filler = f"Tag{i}"
         if filler not in seen:
             cleaned.append(filler)
             seen.add(filler)
@@ -370,11 +370,11 @@ async def sink_capa_on_close(
         pc = await provider_adapter.build_client(db)
     except ProviderNotConfiguredError as e:
         raise KnowledgeSinkBlockedError(
-            "知识库沉淀需要 LLM，当前未配置", reason="llm_unavailable"
+            "Knowledge sink requires an LLM, currently not configured", reason="llm_unavailable"
         ) from e
     if pc is None:
         raise KnowledgeSinkBlockedError(
-            "知识库沉淀需要 LLM，当前未配置", reason="llm_unavailable"
+            "Knowledge sink requires an LLM, currently not configured", reason="llm_unavailable"
         )
 
     # 2. Deterministic fields
@@ -385,15 +385,15 @@ async def sink_capa_on_close(
     try:
         raw = await provider_adapter.complete_json(pc, prompt, _LLM_RESPONSE_SCHEMA)
     except Exception as e:
-        raise KnowledgeSinkFailedError(f"LLM 调用失败: {e}", reason="llm_failed") from e
+        raise KnowledgeSinkFailedError(f"LLM call failed: {e}", reason="llm_failed") from e
 
     if not isinstance(raw, dict):
-        raise KnowledgeSinkFailedError("LLM 返回非对象", reason="llm_failed")
+        raise KnowledgeSinkFailedError("LLM did not return an object", reason="llm_failed")
 
     summary = raw.get("lesson_summary")
     tags = raw.get("tags")
     if not isinstance(summary, str) or not summary.strip():
-        raise KnowledgeSinkFailedError("lesson_summary 为空或非法", reason="llm_failed")
+        raise KnowledgeSinkFailedError("lesson_summary is empty or invalid", reason="llm_failed")
     # Normalize before hard-fail: small models often return 1–2 tags (US-E2E-01.9).
     tags = _normalize_tags(tags)
 
@@ -478,7 +478,7 @@ async def sink_capa_on_close(
         )
     if entry is None:
         raise KnowledgeSinkFailedError(
-            "知识库 upsert 后无法读取条目", reason="db_error"
+            "Knowledge entry unreadable after upsert", reason="db_error"
         )
     await db.flush()
 

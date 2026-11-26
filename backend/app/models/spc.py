@@ -93,25 +93,25 @@ class SPCAlarm(Base):
     linked_capa_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("capa_eightd.report_id"), nullable=True)
     linked_fmea_node_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
 
-    # 新增：推荐的 FMEA 失效模式缓存（异步预匹配结果）
-    # 默认 NULL 表示"未计算"，空列表 [] 表示"已计算但无匹配"
+    # new: cached recommended FMEA failure modes (asynchronous pre-matching result)
+    # NULL by default means "not computed", an empty list [] means "computed but no match"
     fmea_recommendations: Mapped[list | None] = mapped_column(
         JSONB,
         nullable=True,
-        comment="缓存的FMEA推荐列表"
+        comment="Cached FMEA recommendation list"
     )
 
-    # 新增：用户最终确认的关联 FMEA 信息
+    # new: FMEA link finally confirmed by the user
     confirmed_fmea_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
         sa.ForeignKey("fmea_documents.fmea_id"),
         nullable=True,
-        comment="用户确认的FMEA文档ID"
+        comment="FMEA document ID confirmed by the userID"
     )
     confirmed_fmea_node_id: Mapped[Optional[str]] = mapped_column(
         String(50),
         nullable=True,
-        comment="用户确认的FMEA节点ID（如 fm_1），与 confirmed_fmea_id 成对使用"
+        comment="FMEA node ID confirmed by the user (e.g. fm_1), used together with confirmed_fmea_id"
     )
 
     acknowledged_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=True)

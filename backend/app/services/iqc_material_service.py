@@ -63,7 +63,7 @@ async def _create_material_inner(
     product_line_code: str = "DC-DC-100",
     user_id: uuid.UUID | None = None,
 ) -> IqcMaterial:
-    """创建 IqcMaterial + AuditLog，flush 但不 commit。"""
+    """Create IqcMaterial + AuditLog, flush without commit."""
     material = IqcMaterial(
         part_no=part_no,
         part_name=part_name,
@@ -76,7 +76,7 @@ async def _create_material_inner(
         created_by=user_id,
     )
     db.add(material)
-    await db.flush()  # 先 flush 获取 material_id
+    await db.flush()  # flush first to get material_id
 
     if user_id:
         db.add(AuditLog(
@@ -100,12 +100,12 @@ async def bulk_import_materials(
     from app.utils.excel import ImportError as ExcelImportError
 
     if len(rows) > MAX_IMPORT_ROWS:
-        return ImportResult(0, [ExcelImportError(0, "", f"导入行数超过上限 {MAX_IMPORT_ROWS}")])
+        return ImportResult(0, [ExcelImportError(0, "", f"Import row count exceeds the limit {MAX_IMPORT_ROWS}")])
 
     if not rows:
-        return ImportResult(0, [ExcelImportError(0, "", "没有可导入的数据行")])
+        return ImportResult(0, [ExcelImportError(0, "", "No data rows to import")])
 
-    # 预检查 DB 已存在的 part_no
+    # pre-check existing part_no
     existing: set[str] = set()
     for row in rows:
         pn = row.get("part_no")
@@ -121,22 +121,22 @@ async def bulk_import_materials(
         row_no = row["_row"]
         errs = []
         if not row.get("part_no"):
-            errs.append(ExcelImportError(row_no, "part_no", "物料号为必填项"))
+            errs.append(ExcelImportError(row_no, "part_no", "Part number is required"))
         if not row.get("part_name"):
-            errs.append(ExcelImportError(row_no, "part_name", "名称为必填项"))
+            errs.append(ExcelImportError(row_no, "part_name", "Name is required"))
         pn = row.get("part_no")
         if pn:
             if pn in seen:
-                errs.append(ExcelImportError(row_no, "part_no", f"批次内重复: {pn}"))
+                errs.append(ExcelImportError(row_no, "part_no", f"Duplicate within batch: {pn}"))
             if pn in existing:
-                errs.append(ExcelImportError(row_no, "part_no", f"数据库已存在: {pn}"))
+                errs.append(ExcelImportError(row_no, "part_no", f"Already exists in database: {pn}"))
             seen.add(pn)
-        # default_aql 类型校验（在校验阶段做，避免创建阶段 ValueError）
+        # default_aql type check (during validation, avoiding ValueError at creation)
         if row.get("default_aql") is not None:
             try:
                 float(row["default_aql"])
             except (ValueError, TypeError):
-                errs.append(ExcelImportError(row_no, "default_aql", "默认AQL必须为数字"))
+                errs.append(ExcelImportError(row_no, "default_aql", "Default AQL must be a number"))
         if errs:
             errors.extend(errs)
         else:
@@ -164,7 +164,7 @@ async def bulk_import_materials(
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        return ImportResult(0, [ExcelImportError(0, "", "数据库写入冲突，请重试")])
+        return ImportResult(0, [ExcelImportError(0, "", "Database write conflict, please retry")])
     return ImportResult(len(created), [])
 
 
@@ -188,7 +188,7 @@ async def create_material(
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise ValueError(f"物料号 '{part_no}' 已存在")
+        raise ValueError(f"Material number '{part_no}' already exists")
     return material
 
 
@@ -200,7 +200,7 @@ async def update_material(
 ) -> IqcMaterial:
     material = await get_material(db, material_id)
     if not material:
-        raise ValueError("物料不存在")
+        raise ValueError("Material does not exist")
 
     changed = {}
     for key, new_val in kwargs.items():
@@ -227,7 +227,7 @@ async def update_material(
 async def delete_material(db: AsyncSession, material_id: uuid.UUID, user_id: uuid.UUID) -> None:
     material = await get_material(db, material_id)
     if not material:
-        raise ValueError("物料不存在")
+        raise ValueError("Material does not exist")
 
     db.add(AuditLog(
         table_name="iqc_materials",

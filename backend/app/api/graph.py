@@ -67,9 +67,9 @@ class GlobalStatsOut(BaseModel):
 
 
 def mask_name(name: Any) -> str:
-    """安全脱敏：保留前 2 个字符（去除首尾空格后），其余替换为 ***；
-    短名称（≤2 字符）仅保留首字符 + ***，防止完整暴露原值。
-    非字符串类型直接返回 ***，避免异常类型被意外展示。
+    """Safe masking: keep the first 2 characters (after trimming) and replace the rest with ***;
+    short names (<=2 characters) keep only the first character + *** so the value is never fully exposed.
+    Non-string values return *** directly so unexpected types are never shown.
     """
     if name is None:
         return "***"
@@ -84,7 +84,7 @@ def mask_name(name: Any) -> str:
 
 
 def _sanitize_global_stats(raw: dict) -> dict:
-    """白名单重建：只保留统计字段，对 name 脱敏，丢弃所有可追溯标识。"""
+    """Allowlist rebuild: keep only statistic fields, mask name, drop all traceable identifiers."""
 
     def _mask_node(node: dict) -> dict:
         return {
@@ -114,10 +114,10 @@ async def impact_chain(
     scope: RequestScope = Depends(get_request_scope),
     db: AsyncSession = Depends(get_db),
 ):
-    """下游影响链：从指定节点出发追踪失效效应和控制措施。"""
+    """Downstream effect chain: trace failure effects and controls from the given node."""
     level = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the knowledge_graph module")
     fmea = await fmea_service.get_fmea(db, fmea_id)
     if fmea is None:
         raise HTTPException(status_code=404, detail="FMEA not found")
@@ -133,10 +133,10 @@ async def cause_chain(
     scope: RequestScope = Depends(get_request_scope),
     db: AsyncSession = Depends(get_db),
 ):
-    """上游原因链：从指定节点出发追踪失效原因。"""
+    """Upstream cause chain: trace failure causes from the given node."""
     level = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the knowledge_graph module")
     fmea = await fmea_service.get_fmea(db, fmea_id)
     if fmea is None:
         raise HTTPException(status_code=404, detail="FMEA not found")
@@ -146,25 +146,25 @@ async def cause_chain(
 
 @router.get("/similar", response_model=list[SimilarNodeOut])
 async def similar_nodes(
-    node_type: str = Query(..., description="节点类型，如 FailureMode"),
-    name_keyword: str = Query(..., min_length=1, description="名称关键词"),
-    product_line_code: str = Query(..., min_length=1, description="产品线代码（必填，租户隔离）"),
+    node_type: str = Query(..., description="Node type, e.g. FailureMode"),
+    name_keyword: str = Query(..., min_length=1, description="Name keyword"),
+    product_line_code: str = Query(..., min_length=1, description="Product line code (required, tenant isolation)"),
     limit: int = Query(20, ge=1, le=100),
     repo: FMEAGraphRepository = Depends(get_graph_repository),
     scope: RequestScope = Depends(get_request_scope),
     db: AsyncSession = Depends(get_db),
 ):
-    """跨 FMEA 搜索相似节点。product_line_code 必填且不能为空字符串。返回白名单字段。"""
+    """Search similar nodes across FMEAs. product_line_code is required and must not be empty. Returns allowlisted fields."""
     level = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the knowledge_graph module")
     product_line_code = product_line_code.strip()
     name_keyword = name_keyword.strip()
     if not product_line_code:
         raise HTTPException(status_code=422, detail="product_line_code cannot be empty")
     if not name_keyword:
         raise HTTPException(status_code=422, detail="name_keyword cannot be empty")
-    # 产品线访问校验
+    # product line access check
     if scope.pl_scope.mode == "EXPLICIT" and product_line_code not in (scope.pl_scope.codes or []):
         raise HTTPException(status_code=403, detail="No access to this product line")
     if scope.pl_scope.mode == "NONE":
@@ -174,19 +174,19 @@ async def similar_nodes(
 
 @router.get("/stats", response_model=CrossFmeaStatsOut)
 async def cross_fmea_stats(
-    product_line_code: str = Query(..., min_length=1, description="产品线代码（必填，租户隔离）"),
+    product_line_code: str = Query(..., min_length=1, description="Product line code (required, tenant isolation)"),
     repo: FMEAGraphRepository = Depends(get_graph_repository),
     scope: RequestScope = Depends(get_request_scope),
     db: AsyncSession = Depends(get_db),
 ):
-    """跨 FMEA 聚合统计。product_line_code 必填且不能为空字符串。返回白名单字段。"""
+    """Aggregate statistics across FMEAs. product_line_code is required and must not be empty. Returns allowlisted fields."""
     level = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the knowledge_graph module")
     product_line_code = product_line_code.strip()
     if not product_line_code:
         raise HTTPException(status_code=422, detail="product_line_code cannot be empty")
-    # 产品线访问校验
+    # product line access check
     if scope.pl_scope.mode == "EXPLICIT" and product_line_code not in (scope.pl_scope.codes or []):
         raise HTTPException(status_code=403, detail="No access to this product line")
     if scope.pl_scope.mode == "NONE":
@@ -201,8 +201,8 @@ async def global_stats(
     repo: FMEAGraphRepository = Depends(get_graph_repository),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """跨产品线全局知识库统计（Admin Only）。返回数据已脱敏。
-    不接受 product_line_code 参数，传入则返回 400。
+    """Global knowledge base statistics across product lines (admin only). Returned data is masked.
+    Does not accept product_line_code; passing it returns 400.
     """
     level = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db)
     if level < PermissionLevel.ADMIN:
@@ -223,17 +223,17 @@ async def similar_nodes_advanced(
     repo: FMEAGraphRepository = Depends(get_graph_repository),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """跨 FMEA 相似节点搜索（增强版，用于调试和预览）。
-    无 KNOWLEDGE_GRAPH 权限时，global scope 强制降级为 current_product_line。
+    """Cross-FMEA similar node search (extended, for debugging and preview).
+    Without KNOWLEDGE_GRAPH permission the global scope is downgraded to current_product_line.
     """
 
-    # 产品线访问校验（仅在调用方显式指定了 product_line_code 时检查；
-    # product_line_code 为 None 时由 resolver 按 pl_scope 收敛）
+    # product line access check (only when the caller explicitly passed product_line_code;
+    # product_line_code with None the resolver narrows by pl_scope)
     if req.product_line_code is not None and scope.pl_scope.mode == "EXPLICIT":
         if req.product_line_code not in (scope.pl_scope.codes or []):
             raise HTTPException(status_code=403, detail="No access to this product line")
 
-    # scope 强制降级：无 KNOWLEDGE_GRAPH 权限时，global/current_product_type 降级为 current_product_line
+    # scope forced downgrade: without KNOWLEDGE_GRAPH permission, global/current_product_type is downgraded to current_product_line
     has_kg = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) >= PermissionLevel.VIEW
     effective_scope = "current_product_line" if (not has_kg and req.scope in ("global", "current_product_type")) else req.scope
 
@@ -248,7 +248,7 @@ async def similar_nodes_advanced(
         min_similarity=req.min_similarity,
     )
 
-    # 防御性脱敏：无全局权限用户的跨产品线节点
+    # defensive masking: cross-product-line nodes for users without global permission
     current_pl = req.product_line_code
     result_matches = []
     for m in matches:
@@ -280,7 +280,7 @@ async def trigger_rebuild(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """触发全量重建 (admin only)。异步执行，秒回防超时。"""
+    """Trigger a full rebuild (admin only). Runs asynchronously and returns immediately to avoid timeouts."""
     if settings.TENANT_MODE != "single":
         raise HTTPException(status_code=503, detail="Global graph rebuild unavailable in multi-tenant mode")
     level = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db)

@@ -48,7 +48,7 @@ async def export_suppliers(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     allowed_pls = _resolve_allowed_pls(scope)
     excel_bytes = await supplier_service.export_suppliers_excel(
         db, status, grade, search,
@@ -67,7 +67,7 @@ async def import_suppliers(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the supplier module")
     from dataclasses import asdict
 
     from fastapi.responses import JSONResponse
@@ -77,13 +77,13 @@ async def import_suppliers(
     raw = await read_upload_bounded(file)
 
     header_mapping = {
-        "名称*": "name", "简称*": "short_name",
-        "联系人": "contact_name", "电话": "contact_phone",
-        "邮箱": "contact_email", "地址": "address",
-        "供货范围": "product_scope",
+        "Name*": "name", "Kurzname*": "short_name",
+        "Ansprechpartner": "contact_name", "Telefon": "contact_phone",
+        "E-Mail": "contact_email", "Adresse": "address",
+        "Lieferumfang": "product_scope",
     }
     try:
-        rows = parse_upload(raw, header_mapping, required_headers=["名称*", "简称*"])
+        rows = parse_upload(raw, header_mapping, required_headers=["Name*", "Kurzname*"])
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 
@@ -96,10 +96,10 @@ async def import_suppliers(
 # Import template MUST be before "/{supplier_id}"
 @router.get("/import-template")
 async def download_supplier_import_template():
-    headers = ["名称*", "简称*", "联系人", "电话", "邮箱", "地址", "供货范围"]
-    example = ["示例供应商", "示例", "张三", "13800138000", "test@example.com", "上海市", "电子元器件"]
+    headers = ["Name*", "Kurzname*", "Ansprechpartner", "Telefon", "E-Mail", "Adresse", "Lieferumfang"]
+    example = ["Beispiellieferant", "Beispiel", "Max Mustermann", "+49 89 1234567", "test@example.com", "München", "Elektronische Bauteile"]
     from app.utils.excel import create_template
-    template_bytes = create_template(headers, "供应商导入模板", example)
+    template_bytes = create_template(headers, "Importvorlage Lieferanten", example)
     return excel_response(template_bytes, "supplier_import_template.xlsx")
 
 
@@ -111,7 +111,7 @@ async def get_stats(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     stats = await supplier_service.get_supplier_stats(
         db,
         factory_id=scope.effective_factory_id,
@@ -129,7 +129,7 @@ async def get_expiry_alerts(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     return await supplier_service.get_expiry_alerts(
         db, days,
         factory_id=scope.effective_factory_id,
@@ -149,7 +149,7 @@ async def get_quality_dashboard(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     return await supplier_quality_service.get_quality_dashboard(
         db, start_date, end_date, product_line_code,
         factory_id=scope.effective_factory_id,
@@ -166,7 +166,7 @@ async def get_supplier_quality_detail(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     return await supplier_quality_service.get_supplier_quality_detail(
         db, str(supplier_id), start_date, end_date,
         factory_id=scope.effective_factory_id,
@@ -183,7 +183,7 @@ async def get_supplier_compare(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     ids = supplier_ids.split(",")
     return await supplier_quality_service.get_supplier_compare(
         db, ids, start_date, end_date,
@@ -201,7 +201,7 @@ async def export_quality_dashboard(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     excel_bytes = await supplier_quality_service.export_quality_dashboard_excel(
         db, start_date, end_date, product_line_code,
         factory_id=scope.effective_factory_id,
@@ -226,7 +226,7 @@ async def list_suppliers(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
 
     allowed_pls = _resolve_allowed_pls(scope)
     if allowed_pls is not None and not allowed_pls:
@@ -253,7 +253,7 @@ async def create_supplier(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the supplier module")
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
@@ -278,7 +278,7 @@ async def get_supplier_related(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -294,7 +294,7 @@ async def get_supplier(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -311,7 +311,7 @@ async def update_supplier(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -337,7 +337,7 @@ async def delete_supplier(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -359,7 +359,7 @@ async def approve_supplier(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -381,7 +381,7 @@ async def reject_supplier(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -402,7 +402,7 @@ async def confirm_approved(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -424,7 +424,7 @@ async def suspend_supplier(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -445,7 +445,7 @@ async def reinstate_supplier(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -468,7 +468,7 @@ async def list_certifications(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -488,7 +488,7 @@ async def create_certification(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the supplier module")
     try:
         cert = await supplier_service.create_certification(
             db, supplier_id=supplier_id, cert_type=req.cert_type, cert_no=req.cert_no,
@@ -509,7 +509,7 @@ async def update_certification(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the supplier module")
     cert = await supplier_service.get_certification(db, cert_id)
     if cert is None or cert.supplier_id != supplier_id:
         raise HTTPException(status_code=404, detail="certification not found")
@@ -532,7 +532,7 @@ async def delete_certification(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the supplier module")
     cert = await supplier_service.get_certification(db, cert_id)
     if cert is None or cert.supplier_id != supplier_id:
         raise HTTPException(status_code=404, detail="certification not found")
@@ -553,7 +553,7 @@ async def list_evaluations(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier module")
     supplier = await supplier_service.get_supplier(db, supplier_id)
     if supplier is None:
         raise HTTPException(status_code=404, detail="supplier not found")
@@ -573,7 +573,7 @@ async def create_evaluation(
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the supplier module")
     try:
         evaluation = await supplier_service.create_evaluation(
             db, supplier_id=supplier_id, eval_period=req.eval_period, eval_type=req.eval_type,

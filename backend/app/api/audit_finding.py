@@ -36,7 +36,7 @@ async def list_audit_findings(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     items, total = await audit_service.list_audit_findings(
         db, page, page_size, audit_id, finding_type, status,
         factory_id=scope.effective_factory_id,
@@ -57,13 +57,13 @@ async def create_audit_finding(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     try:
         # Derive factory_id from parent AuditPlan
         from app.models.audit_program import AuditPlan
         parent_plan = await db.get(AuditPlan, req.audit_id)
         if parent_plan is None:
-            raise HTTPException(status_code=404, detail="审核计划不存在")
+            raise HTTPException(status_code=404, detail="Audit plan does not exist")
         _check_factory_access(parent_plan, scope)
         factory_id = parent_plan.factory_id or await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
@@ -94,7 +94,7 @@ async def get_audit_finding(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     finding = await audit_service.get_audit_finding(db, finding_id)
     if finding is None:
         raise HTTPException(status_code=404, detail="audit finding not found")
@@ -111,7 +111,7 @@ async def update_audit_finding(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     finding = await audit_service.get_audit_finding(db, finding_id)
     if finding is None:
         raise HTTPException(status_code=404, detail="audit finding not found")
@@ -143,7 +143,7 @@ async def transition_audit_finding(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     finding = await audit_service.get_audit_finding(db, finding_id)
     if finding is None:
         raise HTTPException(status_code=404, detail="audit finding not found")
@@ -172,7 +172,7 @@ async def confirm_customer_finding(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     finding = await audit_service.get_audit_finding(db, finding_id)
     if finding is None:
         raise HTTPException(status_code=404, detail="audit finding not found")
@@ -198,7 +198,7 @@ async def close_audit_finding(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     finding = await audit_service.get_audit_finding(db, finding_id)
     if finding is None:
         raise HTTPException(status_code=404, detail="audit finding not found")
@@ -224,7 +224,7 @@ async def create_capa_from_finding(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     finding = await audit_service.get_audit_finding(db, finding_id)
     if finding is None:
         raise HTTPException(status_code=404, detail="audit finding not found")

@@ -63,7 +63,7 @@ def compute_bias(study: BiasStudy, measurements: list[BiasMeasurement]) -> BiasR
     # Conclusion: accept if |bias| < 5% of reference or p > 0.05
     ref = abs(study.reference_value) if study.reference_value != 0 else 1
     bias_percent = (bias / ref) * 100
-    conclusion = "可接受" if abs(bias_percent) < 5 and p_value > 0.05 else "不可接受"
+    conclusion = "Acceptable" if abs(bias_percent) < 5 and p_value > 0.05 else "Not acceptable"
     return BiasResult(
         study_id=study.study_id,
         factory_id=study.factory_id,

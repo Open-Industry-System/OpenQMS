@@ -57,18 +57,18 @@ def build_docgate_item_canon() -> dict:
     """Return the immutable-shape input for the doc-gate CP demonstration item."""
     return {
         "step_no": "10",
-        "process_name": "定位",
+        "process_name": "Positionieren",
         "equipment": None,
         "characteristic_no": "CP-DOC-001",
-        "product_characteristic": "孔径",
-        "process_characteristic": "定位销磨损量",
+        "product_characteristic": "Bohrungsdurchmesser",
+        "process_characteristic": "Verschleißmaß Positionierstift",
         "special_class": None,
         "specification_tolerance": None,
-        "evaluation_method": "首件定位销磨损量检测",
+        "evaluation_method": "Erstteilprüfung Verschleiß Positionierstift",
         "sample_size": None,
         "sample_frequency": None,
-        "control_method": "首件+巡检",
-        "reaction_plan": "隔离并换销",
+        "control_method": "Erstteil + Rundgangsprüfung",
+        "reaction_plan": "Sperren und Stift tauschen",
         "source_fmea_node_id": None,
         "source_characteristic_ref": None,
         "sort_order": 0,
@@ -336,7 +336,7 @@ async def _seed_known_docs(db, factory_ids):
         db.add(FMEADocument(
             fmea_id=PFMEA_E2E_ID,
             document_no="PFMEA-E2E-001",
-            title="E2E 已知 PFMEA",
+            title="E2E Bekanntes PFMEA",
             fmea_type="PFMEA",
             product_line_code="DC-DC-100-E2E",
             factory_id=factory_ids[E2E_FACTORY_DC100["code"]],
@@ -349,7 +349,7 @@ async def _seed_known_docs(db, factory_ids):
         db.add(CAPAEightD(
             report_id=CAPA_E2E_ID,
             document_no="8D-E2E-001",
-            title="E2E 已知 8D",
+            title="E2E Bekannter 8D",
             product_line_code="DC-DC-100-E2E",
             factory_id=factory_ids[E2E_FACTORY_DC100["code"]],
             created_by=admin.user_id,
@@ -469,7 +469,7 @@ async def _seed_d3_test_capas(db):
             capa = CAPAEightD(
                 report_id=uuid.uuid4(),
                 document_no=doc_no,
-                title=f"E2E D3 测试 {doc_no}",
+                title=f"E2E D3 Test {doc_no}",
                 product_line_code="DC-DC-100-E2E",
                 factory_id=dc_factory.id,
                 created_by=user.user_id,
@@ -520,7 +520,7 @@ async def _seed_doc_gate_capa(db, factory_ids):
     factory_id = factory_ids[E2E_FACTORY_DC100["code"]]
     product_line = E2E_PRODUCT_LINE["code"]
     snapshot = {
-        "nodes": [{"id": "node-1", "type": "ProcessStep", "name": "焊接"}],
+        "nodes": [{"id": "node-1", "type": "ProcessStep", "name": "Schweißen"}],
         "edges": [],
     }
 
@@ -774,9 +774,9 @@ async def _seed_doc_gate_capa(db, factory_ids):
             factory_id=factory_id,
             status=EightDState.D8_GATE_PENDING.value,
             severity="serious",
-            d4_root_cause="定位销磨损导致孔径超差",
-            d5_correction="更换定位销并校准夹具",
-            d7_prevention="将定位销磨损检测纳入首件检验",
+            d4_root_cause="Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz",
+            d5_correction="Positionierstift tauschen und Vorrichtung kalibrieren",
+            d7_prevention="Verschleißprüfung des Positionierstifts in die Erstteilprüfung aufnehmen",
             fmea_ref_id=fmea.fmea_id,
             created_by=admin.user_id,
             created_at=datetime.now(timezone.utc) - timedelta(days=1),
@@ -806,9 +806,9 @@ async def _seed_doc_gate_capa(db, factory_ids):
         # `version.created_at <= capa.created_at` lookup (capa_doc_gate_service.py).
         capa.created_at = datetime.now(timezone.utc) - timedelta(days=1)
         capa.fmea_ref_id = fmea.fmea_id
-        capa.d4_root_cause = "定位销磨损导致孔径超差"
-        capa.d5_correction = "更换定位销并校准夹具"
-        capa.d7_prevention = "将定位销磨损检测纳入首件检验"
+        capa.d4_root_cause = "Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz"
+        capa.d5_correction = "Positionierstift tauschen und Vorrichtung kalibrieren"
+        capa.d7_prevention = "Verschleißprüfung des Positionierstifts in die Erstteilprüfung aufnehmen"
         await db.flush()
 
 
@@ -832,9 +832,9 @@ async def _seed_fmea_linkage(db, factory_ids):
     product_line = E2E_PRODUCT_LINE["code"]
     graph = {
         "nodes": [
-            {"id": FMEA_LINK_E2E_FM_NODE, "type": "FailureMode", "name": "孔径超差"},
-            {"id": FMEA_LINK_E2E_CAUSE_NODE, "type": "FailureCause", "name": "定位销磨损"},
-            {"id": FMEA_LINK_E2E_PC_NODE, "type": "PreventionControl", "name": "定位销周检"},
+            {"id": FMEA_LINK_E2E_FM_NODE, "type": "FailureMode", "name": "Bohrungsdurchmesser außer Toleranz"},
+            {"id": FMEA_LINK_E2E_CAUSE_NODE, "type": "FailureCause", "name": "Verschleiß des Positionierstifts"},
+            {"id": FMEA_LINK_E2E_PC_NODE, "type": "PreventionControl", "name": "Wöchentliche Prüfung Positionierstift"},
         ],
         "edges": [
             {
@@ -849,7 +849,7 @@ async def _seed_fmea_linkage(db, factory_ids):
             },
         ],
     }
-    root_cause = "定位销磨损导致孔径超差（E2E FMEA 联动）"
+    root_cause = "Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz (E2E FMEA-Verknüpfung)"
 
     fmea = (await db.execute(
         select(FMEADocument).where(FMEADocument.document_no == FMEA_LINK_E2E_FMEA_DOC_NO)
@@ -858,7 +858,7 @@ async def _seed_fmea_linkage(db, factory_ids):
         fmea = FMEADocument(
             fmea_id=FMEA_LINK_FMEA_ID,
             document_no=FMEA_LINK_E2E_FMEA_DOC_NO,
-            title="E2E FMEA 联动 PFMEA",
+            title="E2E FMEA-Verknüpfung PFMEA",
             fmea_type="PFMEA",
             product_line_code=product_line,
             factory_id=factory_id,
@@ -887,15 +887,15 @@ async def _seed_fmea_linkage(db, factory_ids):
         capa = CAPAEightD(
             report_id=FMEA_LINK_CAPA_ID,
             document_no=FMEA_LINK_E2E_CAPA_DOC_NO,
-            title="E2E FMEA 联动 8D",
+            title="E2E FMEA-Verknüpfung 8D",
             product_line_code=product_line,
             factory_id=factory_id,
             status=EightDState.D4_ROOT_CAUSE.value,
             severity="serious",
-            d2_description="孔径超差投诉：定位销磨损导致孔径超差（E2E FMEA 联动）",
+            d2_description="Reklamation Bohrungsdurchmesser außer Toleranz: Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz (E2E FMEA-Verknüpfung)",
             d4_root_cause=root_cause,
-            d5_correction="更换定位销并校准夹具",
-            d7_prevention="将定位销磨损检测纳入首件检验",
+            d5_correction="Positionierstift tauschen und Vorrichtung kalibrieren",
+            d7_prevention="Verschleißprüfung des Positionierstifts in die Erstteilprüfung aufnehmen",
             fmea_ref_id=fmea.fmea_id,
             fmea_node_id=FMEA_LINK_E2E_FM_NODE,
             created_by=admin.user_id,
@@ -904,10 +904,10 @@ async def _seed_fmea_linkage(db, factory_ids):
         await db.flush()
     else:
         capa.status = EightDState.D4_ROOT_CAUSE.value
-        capa.d2_description = "孔径超差投诉：定位销磨损导致孔径超差（E2E FMEA 联动）"
+        capa.d2_description = "Reklamation Bohrungsdurchmesser außer Toleranz: Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz (E2E FMEA-Verknüpfung)"
         capa.d4_root_cause = root_cause
-        capa.d5_correction = "更换定位销并校准夹具"
-        capa.d7_prevention = "将定位销磨损检测纳入首件检验"
+        capa.d5_correction = "Positionierstift tauschen und Vorrichtung kalibrieren"
+        capa.d7_prevention = "Verschleißprüfung des Positionierstifts in die Erstteilprüfung aufnehmen"
         capa.fmea_ref_id = fmea.fmea_id
         capa.fmea_node_id = FMEA_LINK_E2E_FM_NODE
         capa.product_line_code = product_line
@@ -927,7 +927,7 @@ async def _seed_fmea_linkage(db, factory_ids):
         factory_id=factory_id,
         root_cause_text=root_cause,
         method="measurement",
-        result="孔径实测超差，定位销磨损确认",
+        result="Bohrungsdurchmesser gemessen außer Toleranz, Verschleiß des Positionierstifts bestätigt",
         is_verified=True,
         conclusion="passed",
         source_ref=source_ref,
@@ -944,8 +944,8 @@ async def _seed_fmea_linkage(db, factory_ids):
         failure_cause_node_id=FMEA_LINK_E2E_CAUSE_NODE,
         match_source="linked",
         prevention_control_node_id=FMEA_LINK_E2E_PC_NODE,
-        prevention_control_name_before="定位销周检",
-        prevention_control_name_after="定位销周检",
+        prevention_control_name_before="Wöchentliche Prüfung Positionierstift",
+        prevention_control_name_after="Wöchentliche Prüfung Positionierstift",
         acted_by=admin.user_id,
     ))
     await db.flush()
@@ -958,12 +958,12 @@ async def _seed_fmea_linkage(db, factory_ids):
         capa_skip = CAPAEightD(
             report_id=FMEA_LINK_CAPA_SKIPPED_ID,
             document_no=FMEA_LINK_E2E_CAPA_SKIPPED_DOC_NO,
-            title="E2E FMEA 联动 8D（skipped 对照）",
+            title="E2E FMEA-Verknüpfung 8D (skipped-Vergleich)",
             product_line_code=product_line,
             factory_id=factory_id,
             status=EightDState.D7_PREVENTION.value,
             severity="general",
-            d4_root_cause="对照根因（不反查）",
+            d4_root_cause="Vergleichsursache (keine Rückverfolgung)",
             created_by=admin.user_id,
         )
         db.add(capa_skip)
@@ -1046,13 +1046,13 @@ async def _seed_scar_trigger(db, factory_ids):
         capa = CAPAEightD(
             report_id=SCAR_TRIGGER_CAPA_ID,
             document_no=SCAR_TRIGGER_E2E_CAPA_DOC_NO,
-            title="E2E 8D→SCAR 触发",
+            title="E2E 8D→SCAR Auslösung",
             product_line_code=product_line,
             factory_id=factory_id,
             status="D3_INTERIM",
-            d2_description="来料外观不良，需向供应商发起 SCAR",
-            d3_interim="隔离批次并通知供应商",
-            d4_root_cause="供应商工艺偏移",
+            d2_description="Optischer Mangel am Zukaufteil, SCAR an den Lieferanten erforderlich",
+            d3_interim="Charge sperren und Lieferanten informieren",
+            d4_root_cause="Prozessabweichung beim Lieferanten",
             created_by=admin.user_id,
         )
         db.add(capa)
@@ -1072,12 +1072,12 @@ async def _seed_scar_trigger(db, factory_ids):
             .where(CAPAEightD.report_id == capa.report_id)
             .values(
                 status="D3_INTERIM",
-                title="E2E 8D→SCAR 触发",
+                title="E2E 8D→SCAR Auslösung",
                 product_line_code=product_line,
                 factory_id=factory_id,
-                d2_description="来料外观不良，需向供应商发起 SCAR",
-                d3_interim="隔离批次并通知供应商",
-                d4_root_cause="供应商工艺偏移",
+                d2_description="Optischer Mangel am Zukaufteil, SCAR an den Lieferanten erforderlich",
+                d3_interim="Charge sperren und Lieferanten informieren",
+                d4_root_cause="Prozessabweichung beim Lieferanten",
                 scar_ref_id=None,
             )
         )
@@ -1151,22 +1151,22 @@ async def _seed_knowledge_sink(db, factory_ids):
     )).scalar_one_or_none()
 
     values = dict(
-        title="E2E 8D 知识库沉淀",
+        title="E2E 8D Wissensdatenbank-Übernahme",
         product_line_code=product_line,
         factory_id=factory_id,
         status=EightDState.D8_APPROVAL_PENDING.value,
         severity="serious",
-        d1_team=[{"name": "E2E 知识沉淀", "role": "质量工程师"}],
+        d1_team=[{"name": "E2E Wissensübernahme", "role": "Qualitätsingenieur"}],
         d2_description=(
-            "现场抽检一批 DC-DC-100-E2E 来料螺栓，发现 M8 螺栓孔径超差，"
-            "实测 8.12mm（上限 8.05mm）。"
+            "Stichprobe einer Charge DC-DC-100-E2E-Zukaufschrauben: Bohrung der M8-Schrauben außer Toleranz, "
+            "gemessen 8,12 mm (Obergrenze 8,05 mm)."
         ),
-        d3_interim="对该批螺栓 100% 复检隔离，超差件判退供应商。",
-        d4_root_cause="定位销磨损导致孔径超差",
-        d5_correction="更换定位销并校准夹具，建立定期磨损检测周期。",
-        d6_verification="更换后连续 3 批抽检孔径均合格，CPK 1.67。",
-        d7_prevention="将定位销磨损检测纳入首件检验 + 周保养点检表。",
-        d8_closure="8D 关闭：根因已验证，纠正与预防措施已落地并有效。",
+        d3_interim="Schrauben der Charge zu 100 % nachgeprüft und gesperrt, Teile außer Toleranz an den Lieferanten zurückgewiesen.",
+        d4_root_cause="Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz",
+        d5_correction="Positionierstift tauschen und Vorrichtung kalibrieren, regelmäßigen Verschleißprüfzyklus einführen.",
+        d6_verification="Nach dem Tausch 3 Chargen in Folge mit Bohrungsdurchmesser i. O., CPK 1,67.",
+        d7_prevention="Verschleißprüfung des Positionierstifts in die Erstteilprüfung + wöchentliche Wartungscheckliste aufnehmen.",
+        d8_closure="8D abgeschlossen: Ursache verifiziert, Korrektur- und Vorbeugemaßnahmen umgesetzt und wirksam.",
     )
 
     if capa is None:
@@ -1202,11 +1202,11 @@ async def _seed_knowledge_sink(db, factory_ids):
         factory_id=factory_id,
         root_cause_text=capa.d4_root_cause,
         method="reproduction",
-        result="复现定位销磨损后孔径超差",
+        result="Bohrungsdurchmesser nach reproduziertem Verschleiß des Positionierstifts außer Toleranz",
         is_verified=True,
         conclusion="passed",
         evidence_attachments=[{
-            "filename": "D4-定位销磨损复现实验记录.pdf",
+            "filename": "D4-Versuchsprotokoll Verschleiß Positionierstift.pdf",
             "content_type": "application/pdf",
         }],
         verified_by=admin.user_id,
@@ -1218,12 +1218,12 @@ async def _seed_knowledge_sink(db, factory_ids):
         factory_id=factory_id,
         action="confirmed",
         fmea_id=None,
-        failure_mode_node_id="rule:定位销磨损导致孔径超差",
+        failure_mode_node_id="rule:Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz",
         failure_cause_node_id=None,
         match_source="rule",
         prevention_control_node_id=None,
         prevention_control_name_before=None,
-        prevention_control_name_after="定位销磨损周检",
+        prevention_control_name_after="Wöchentliche Verschleißprüfung Positionierstift",
         acted_by=admin.user_id,
     ))
     await db.flush()
@@ -1280,8 +1280,8 @@ async def _seed_supplier_risk_input(db, factory_ids):
     admin = (await db.execute(select(User).where(User.username == "admin"))).scalar_one()
     factory_id = factory_ids[E2E_FACTORY_DC100["code"]]
     product_line = E2E_PRODUCT_LINE["code"]
-    root_cause = "定位销磨损导致孔径超差（E2E 供应商风险）"
-    prevention = "将定位销磨损检测纳入来料首件检验（E2E 供应商风险）"
+    root_cause = "Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz (E2E Lieferantenrisiko)"
+    prevention = "Verschleißprüfung des Positionierstifts in die Wareneingangs-Erstteilprüfung aufnehmen (E2E Lieferantenrisiko)"
 
     # R11 configs are required for evaluate_supplier_risk_in_tx (worker + confirm-repeat).
     await seed_supplier_risk_configs(db, factory_id)
@@ -1305,9 +1305,9 @@ async def _seed_supplier_risk_input(db, factory_ids):
         # _seed_fmea_linkage should have run first; create minimal graph if not.
         graph = {
             "nodes": [
-                {"id": FMEA_LINK_E2E_FM_NODE, "type": "FailureMode", "name": "孔径超差"},
-                {"id": FMEA_LINK_E2E_CAUSE_NODE, "type": "FailureCause", "name": "定位销磨损"},
-                {"id": FMEA_LINK_E2E_PC_NODE, "type": "PreventionControl", "name": "定位销周检"},
+                {"id": FMEA_LINK_E2E_FM_NODE, "type": "FailureMode", "name": "Bohrungsdurchmesser außer Toleranz"},
+                {"id": FMEA_LINK_E2E_CAUSE_NODE, "type": "FailureCause", "name": "Verschleiß des Positionierstifts"},
+                {"id": FMEA_LINK_E2E_PC_NODE, "type": "PreventionControl", "name": "Wöchentliche Prüfung Positionierstift"},
             ],
             "edges": [
                 {
@@ -1325,7 +1325,7 @@ async def _seed_supplier_risk_input(db, factory_ids):
         fmea = FMEADocument(
             fmea_id=FMEA_LINK_FMEA_ID,
             document_no=FMEA_LINK_E2E_FMEA_DOC_NO,
-            title="E2E FMEA 联动 PFMEA",
+            title="E2E FMEA-Verknüpfung PFMEA",
             fmea_type="PFMEA",
             product_line_code=product_line,
             factory_id=factory_id,
@@ -1346,13 +1346,13 @@ async def _seed_supplier_risk_input(db, factory_ids):
         hist = CAPAEightD(
             report_id=SUPPLIER_RISK_HIST_CAPA_ID,
             document_no=SUPPLIER_RISK_E2E_HIST_CAPA_DOC_NO,
-            title="E2E 供应商风险 8D（历史归档）",
+            title="E2E Lieferantenrisiko 8D (historisch archiviert)",
             product_line_code=product_line,
             factory_id=factory_id,
             status=EightDState.ARCHIVED.value,
             severity="serious",
-            d4_root_cause="历史根因：定位销磨损",
-            d7_prevention="历史预防措施",
+            d4_root_cause="Historische Ursache: Verschleiß des Positionierstifts",
+            d7_prevention="Historische Vorbeugemaßnahme",
             fmea_ref_id=fmea.fmea_id,
             fmea_node_id=FMEA_LINK_E2E_FM_NODE,
             supplier_id=supplier.supplier_id,
@@ -1380,15 +1380,15 @@ async def _seed_supplier_risk_input(db, factory_ids):
         capa = CAPAEightD(
             report_id=SUPPLIER_RISK_CAPA_ID,
             document_no=SUPPLIER_RISK_E2E_CAPA_DOC_NO,
-            title="E2E 8D→供应商风险输入",
+            title="E2E 8D→Lieferantenrisiko-Eingabe",
             product_line_code=product_line,
             factory_id=factory_id,
             status=EightDState.D7_PREVENTION.value,
             severity="serious",
-            d2_description="来料不良涉及供应商，需写入供应商风险输入",
+            d2_description="Mangel am Zukaufteil betrifft den Lieferanten, Lieferantenrisiko-Eingabe erforderlich",
             d4_root_cause=root_cause,
-            d5_correction="更换定位销并校准夹具",
-            d6_verification="措施已验证有效",
+            d5_correction="Positionierstift tauschen und Vorrichtung kalibrieren",
+            d6_verification="Maßnahme als wirksam verifiziert",
             d7_prevention=prevention,
             fmea_ref_id=fmea.fmea_id,
             fmea_node_id=FMEA_LINK_E2E_FM_NODE,
@@ -1399,14 +1399,14 @@ async def _seed_supplier_risk_input(db, factory_ids):
         await db.flush()
     else:
         capa.status = EightDState.D7_PREVENTION.value
-        capa.title = "E2E 8D→供应商风险输入"
+        capa.title = "E2E 8D→Lieferantenrisiko-Eingabe"
         capa.product_line_code = product_line
         capa.factory_id = factory_id
         capa.severity = "serious"
-        capa.d2_description = "来料不良涉及供应商，需写入供应商风险输入"
+        capa.d2_description = "Mangel am Zukaufteil betrifft den Lieferanten, Lieferantenrisiko-Eingabe erforderlich"
         capa.d4_root_cause = root_cause
-        capa.d5_correction = "更换定位销并校准夹具"
-        capa.d6_verification = "措施已验证有效"
+        capa.d5_correction = "Positionierstift tauschen und Vorrichtung kalibrieren"
+        capa.d6_verification = "Maßnahme als wirksam verifiziert"
         capa.d7_prevention = prevention
         capa.fmea_ref_id = fmea.fmea_id
         capa.fmea_node_id = FMEA_LINK_E2E_FM_NODE
@@ -1427,11 +1427,11 @@ async def _seed_supplier_risk_input(db, factory_ids):
         fmea_id=fmea.fmea_id,
         failure_mode_node_id=FMEA_LINK_E2E_FM_NODE,
         failure_cause_node_id=FMEA_LINK_E2E_CAUSE_NODE,
-        failure_mode_name="孔径超差",
-        failure_cause_name="定位销磨损",
-        match_reason="关联FMEA失效模式",
+        failure_mode_name="Bohrungsdurchmesser außer Toleranz",
+        failure_cause_name="Verschleiß des Positionierstifts",
+        match_reason="Linked FMEA failure mode",
         prevention_control_node_id=FMEA_LINK_E2E_PC_NODE,
-        prevention_control_name="定位销周检",
+        prevention_control_name="Wöchentliche Prüfung Positionierstift",
     )
     db.add(
         CapaD7NodeAction(
@@ -1444,8 +1444,8 @@ async def _seed_supplier_risk_input(db, factory_ids):
             failure_cause_node_id=FMEA_LINK_E2E_CAUSE_NODE,
             match_source="linked",
             prevention_control_node_id=FMEA_LINK_E2E_PC_NODE,
-            prevention_control_name_before="定位销周检",
-            prevention_control_name_after="定位销周检",
+            prevention_control_name_before="Wöchentliche Prüfung Positionierstift",
+            prevention_control_name_after="Wöchentliche Prüfung Positionierstift",
             recommendation_hash=rec_hash,
             acted_by=admin.user_id,
         )
@@ -1595,10 +1595,10 @@ async def _seed_lateral_diffusion(db, factory_ids):
 
     # four CAPAs at D8_APPROVAL_PENDING
     capa_specs = [
-        (LATERAL_E2E_CAPA_001, LATERAL_E2E_CAPA_001_ID, True, "E2E 横向扩散通知"),
-        (LATERAL_E2E_CAPA_002, LATERAL_E2E_CAPA_002_ID, True, "E2E 横向扩散跳过"),
-        (LATERAL_E2E_CAPA_BLOCK, LATERAL_E2E_CAPA_BLOCK_ID, True, "E2E 横向扩散阻塞"),
-        (LATERAL_E2E_CAPA_EMPTY, LATERAL_E2E_CAPA_EMPTY_ID, False, "E2E 横向扩散空命中"),
+        (LATERAL_E2E_CAPA_001, LATERAL_E2E_CAPA_001_ID, True, "E2E Laterale Ausbreitung Benachrichtigung"),
+        (LATERAL_E2E_CAPA_002, LATERAL_E2E_CAPA_002_ID, True, "E2E Laterale Ausbreitung übersprungen"),
+        (LATERAL_E2E_CAPA_BLOCK, LATERAL_E2E_CAPA_BLOCK_ID, True, "E2E Laterale Ausbreitung blockiert"),
+        (LATERAL_E2E_CAPA_EMPTY, LATERAL_E2E_CAPA_EMPTY_ID, False, "E2E Laterale Ausbreitung ohne Treffer"),
     ]
     for doc_no, cid, with_hits, title in capa_specs:
         capa_id = uuid.UUID(cid)
@@ -1612,13 +1612,13 @@ async def _seed_lateral_diffusion(db, factory_ids):
             severity="serious",
             supplier_id=sup.supplier_id if with_hits else None,
             fmea_ref_id=fmea_src.fmea_id if with_hits else None,
-            d2_description="横向扩散 E2E 问题描述",
-            d3_interim="临时围堵",
-            d4_root_cause="定位销磨损导致孔径超差",
-            d5_correction="更换定位销",
-            d6_verification="已验证",
-            d7_prevention="周检",
-            d8_closure="准备关闭",
+            d2_description="Laterale Ausbreitung E2E Problembeschreibung",
+            d3_interim="Sofortige Eindämmung",
+            d4_root_cause="Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz",
+            d5_correction="Positionierstift tauschen",
+            d6_verification="Verifiziert",
+            d7_prevention="Wöchentliche Prüfung",
+            d8_closure="Abschluss vorbereitet",
             d1_team=[],
         )
         if capa is None:
@@ -1694,10 +1694,10 @@ async def _seed_d4_audit(db, factory_ids):
     )).scalar_one_or_none()
     if not fmea:
         raise RuntimeError(
-            f"{FMEA_LINK_E2E_FMEA_DOC_NO} 不存在——_seed_d4_audit 必须在 _seed_fmea_linkage 之后运行"
+            f"{FMEA_LINK_E2E_FMEA_DOC_NO} does not exist -- _seed_d4_audit must run after _seed_fmea_linkage"
         )
 
-    root_cause = "定位销磨损导致孔径超差（E2E 01.3 验收）"
+    root_cause = "Verschleiß des Positionierstifts führt zu Bohrungsdurchmesser außer Toleranz (E2E 01.3 Abnahme)"
 
     # ── 8D-E2E-D4-001: D4_ROOT_CAUSE for pre-gate ──
     capa = (await db.execute(
@@ -1707,18 +1707,18 @@ async def _seed_d4_audit(db, factory_ids):
         capa = CAPAEightD(
             report_id=D4_AUDIT_CAPA_ID,
             document_no=D4_AUDIT_E2E_CAPA_DOC_NO,
-            title="E2E 01.3 验收 8D（D4→gate）",
+            title="E2E 01.3 Abnahme 8D (D4→gate)",
             product_line_code=product_line,
             factory_id=factory_id,
             status=EightDState.D4_ROOT_CAUSE.value,
             severity="serious",
-            d1_team=[{"name": "E2E 验证", "role": "质量工程师"}],
-            d2_description="孔径超差投诉（E2E 01.3 验收）",
-            d3_interim="隔离受影响批次",
+            d1_team=[{"name": "E2E Verifizierung", "role": "Qualitätsingenieur"}],
+            d2_description="Reklamation Bohrungsdurchmesser außer Toleranz (E2E 01.3 Abnahme)",
+            d3_interim="Betroffene Chargen gesperrt",
             d4_root_cause=root_cause,
-            d5_correction="更换定位销并校准夹具",
-            d6_verification="首件检验确认孔径合格",
-            d7_prevention="将定位销磨损检测纳入首件检验",
+            d5_correction="Positionierstift tauschen und Vorrichtung kalibrieren",
+            d6_verification="Erstteilprüfung bestätigt Bohrungsdurchmesser i. O.",
+            d7_prevention="Verschleißprüfung des Positionierstifts in die Erstteilprüfung aufnehmen",
             fmea_ref_id=fmea.fmea_id,
             created_by=admin.user_id,
         )
@@ -1727,9 +1727,9 @@ async def _seed_d4_audit(db, factory_ids):
     else:
         capa.status = EightDState.D4_ROOT_CAUSE.value
         capa.d4_root_cause = root_cause
-        capa.d5_correction = "更换定位销并校准夹具"
-        capa.d6_verification = "首件检验确认孔径合格"
-        capa.d7_prevention = "将定位销磨损检测纳入首件检验"
+        capa.d5_correction = "Positionierstift tauschen und Vorrichtung kalibrieren"
+        capa.d6_verification = "Erstteilprüfung bestätigt Bohrungsdurchmesser i. O."
+        capa.d7_prevention = "Verschleißprüfung des Positionierstifts in die Erstteilprüfung aufnehmen"
         capa.fmea_ref_id = fmea.fmea_id
         capa.product_line_code = product_line
         capa.factory_id = factory_id
@@ -1755,19 +1755,19 @@ async def _seed_d4_audit(db, factory_ids):
         capa_rej = CAPAEightD(
             report_id=D4_AUDIT_APPROVAL_CAPA_ID,
             document_no=D4_AUDIT_E2E_APPROVAL_CAPA_DOC_NO,
-            title="E2E 01.3 审批驳回 8D",
+            title="E2E 01.3 Freigabe abgelehnt 8D",
             product_line_code=product_line,
             factory_id=factory_id,
             status=EightDState.D8_APPROVAL_PENDING.value,
             severity="general",
-            d1_team=[{"name": "E2E 审批人", "role": "质量经理"}],
-            d2_description="驳回验收 CAPA（E2E 01.3）",
-            d3_interim="临时措施已完成",
-            d4_root_cause="测试根因（审批驳回验收）",
-            d5_correction="测试纠正措施",
-            d6_verification="测试验证",
-            d7_prevention="测试预防措施",
-            d8_closure="待审批",
+            d1_team=[{"name": "E2E Freigeber", "role": "Qualitätsmanager"}],
+            d2_description="Abgelehnte Abnahme-CAPA (E2E 01.3)",
+            d3_interim="Sofortmaßnahmen abgeschlossen",
+            d4_root_cause="Test-Ursache (Abnahme Freigabe abgelehnt)",
+            d5_correction="Test-Korrekturmaßnahme",
+            d6_verification="Test-Verifizierung",
+            d7_prevention="Test-Vorbeugemaßnahme",
+            d8_closure="Freigabe ausstehend",
             created_by=admin.user_id,
         )
         db.add(capa_rej)

@@ -31,7 +31,7 @@ async def post_message(
         raise HTTPException(status_code=404, detail="Session not found")
     check_factory_access(session.factory_id, scope)
     if session.user_id != scope.user.user_id:
-        raise HTTPException(status_code=403, detail="无权操作他人会话")
+        raise HTTPException(status_code=403, detail="Not allowed to operate on another user's session")
     run_result = await harness.run_message(
         db, session, scope.user, redis=None, user_message=req.content
     )

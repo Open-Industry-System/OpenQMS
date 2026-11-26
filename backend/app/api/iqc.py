@@ -47,10 +47,10 @@ def _check_factory_access(entity, scope: RequestScope):
     if not hasattr(entity, "factory_id") or entity.factory_id is None:
         return
     if scope.effective_factory_id and entity.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="记录不存在")
+        raise HTTPException(status_code=404, detail="Record does not exist")
     if scope.factory_scope.accessible_factory_ids is not None:
         if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="记录不存在")
+            raise HTTPException(status_code=404, detail="Record does not exist")
 
 
 # ─── Material routes ───
@@ -66,7 +66,7 @@ async def list_materials(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     # Product line filtering via RequestScope
     if scope.pl_scope.mode == "NONE":
@@ -78,7 +78,7 @@ async def list_materials(
     # Merge query param with scope: if user specified product_line_code, validate it's in their scope
     if product_line_code:
         if allowed_pls is not None and product_line_code not in allowed_pls:
-            raise HTTPException(status_code=403, detail=f"无权访问产品线 '{product_line_code}'")
+            raise HTTPException(status_code=403, detail=f"No access to product line '{product_line_code}'")
         filter_codes = [product_line_code]
     else:
         filter_codes = allowed_pls
@@ -102,7 +102,7 @@ async def create_material(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
@@ -135,7 +135,7 @@ async def import_materials(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     from dataclasses import asdict
 
@@ -146,12 +146,12 @@ async def import_materials(
     raw = await read_upload_bounded(file)
 
     header_mapping = {
-        "物料号*": "part_no", "名称*": "part_name", "规格": "part_spec",
-        "类型": "material_type", "默认AQL": "default_aql", "检验水平": "default_inspection_level",
-        "单位": "unit", "产品线": "product_line_code",
+        "Materialnummer*": "part_no", "Name*": "part_name", "Spezifikation": "part_spec",
+        "Typ": "material_type", "Standard-AQL": "default_aql", "Prüfniveau": "default_inspection_level",
+        "Einheit": "unit", "Product line": "product_line_code",
     }
     try:
-        rows = parse_upload(raw, header_mapping, required_headers=["物料号*", "名称*"])
+        rows = parse_upload(raw, header_mapping, required_headers=["Materialnummer*", "Name*"])
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 
@@ -164,9 +164,9 @@ async def import_materials(
 @router.get("/materials/import-template")
 async def download_material_import_template():
     from app.utils.excel import create_template, excel_response
-    headers = ["物料号*", "名称*", "规格", "类型", "默认AQL", "检验水平", "单位", "产品线"]
-    example = ["PN-001", "示例物料", "10x20mm", "raw", "0.65", "II", "pcs", "DC-DC-100"]
-    template_bytes = create_template(headers, "物料导入模板", example)
+    headers = ["Materialnummer*", "Name*", "Spezifikation", "Typ", "Standard-AQL", "Prüfniveau", "Einheit", "Product line"]
+    example = ["PN-001", "Beispielmaterial", "10x20mm", "raw", "0.65", "II", "pcs", "DC-DC-100"]
+    template_bytes = create_template(headers, "Importvorlage Material", example)
     return excel_response(template_bytes, "iqc_material_import_template.xlsx")
 
 
@@ -178,11 +178,11 @@ async def get_material(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     material = await iqc_material_service.get_material(db, material_id)
     if not material:
-        raise HTTPException(404, "物料不存在")
+        raise HTTPException(404, "Material does not exist")
     _check_factory_access(material, scope)
     return schemas.iqc.IqcMaterialResponse.model_validate(material)
 
@@ -196,12 +196,12 @@ async def update_material(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     material = await iqc_material_service.get_material(db, material_id)
     if not material:
-        raise HTTPException(404, "物料不存在")
+        raise HTTPException(404, "Material does not exist")
     _check_factory_access(material, scope)
 
     try:
@@ -222,12 +222,12 @@ async def delete_material(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the IQC module")
 
     # Fetch to check factory access
     material = await iqc_material_service.get_material(db, material_id)
     if not material:
-        raise HTTPException(404, "物料不存在")
+        raise HTTPException(404, "Material does not exist")
     _check_factory_access(material, scope)
 
     try:
@@ -249,7 +249,7 @@ async def list_templates(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     items, total = await iqc_template_service.list_templates(db, page, page_size, material_id)
     return schemas.iqc.IqcTemplateListResponse(
@@ -266,7 +266,7 @@ async def create_template(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     try:
         template = await iqc_template_service.create_template(
@@ -289,11 +289,11 @@ async def get_template(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     template = await iqc_template_service.get_template(db, template_id)
     if not template:
-        raise HTTPException(404, "模板不存在")
+        raise HTTPException(404, "Template does not exist")
     _check_factory_access(template, scope)
     return schemas.iqc.IqcTemplateResponse.model_validate(template)
 
@@ -307,12 +307,12 @@ async def update_template(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     template = await iqc_template_service.get_template(db, template_id)
     if not template:
-        raise HTTPException(404, "模板不存在")
+        raise HTTPException(404, "Template does not exist")
     _check_factory_access(template, scope)
 
     try:
@@ -334,12 +334,12 @@ async def delete_template(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the IQC module")
 
     # Fetch to check factory access
     template = await iqc_template_service.get_template(db, template_id)
     if not template:
-        raise HTTPException(404, "模板不存在")
+        raise HTTPException(404, "Template does not exist")
     _check_factory_access(template, scope)
 
     try:
@@ -368,7 +368,7 @@ async def list_inspections(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     # Product line filtering via RequestScope
     if scope.pl_scope.mode == "NONE":
@@ -380,7 +380,7 @@ async def list_inspections(
     # Merge query param with scope
     if product_line_code:
         if allowed_pls is not None and product_line_code not in allowed_pls:
-            raise HTTPException(status_code=403, detail=f"无权访问产品线 '{product_line_code}'")
+            raise HTTPException(status_code=403, detail=f"No access to product line '{product_line_code}'")
         filter_codes = [product_line_code]
     else:
         filter_codes = allowed_pls
@@ -409,7 +409,7 @@ async def create_inspection(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
@@ -462,7 +462,7 @@ async def get_stats(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     # Product line filtering via RequestScope
     if scope.pl_scope.mode == "NONE":
@@ -474,7 +474,7 @@ async def get_stats(
 
     if product_line_code:
         if allowed_pls is not None and product_line_code not in allowed_pls:
-            raise HTTPException(status_code=403, detail=f"无权访问产品线 '{product_line_code}'")
+            raise HTTPException(status_code=403, detail=f"No access to product line '{product_line_code}'")
         filter_codes = [product_line_code]
     else:
         filter_codes = allowed_pls
@@ -497,11 +497,11 @@ async def get_inspection(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
     return schemas.iqc.IqcInspectionResponse.model_validate(inspection)
 
@@ -515,12 +515,12 @@ async def update_inspection(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
 
     try:
@@ -541,12 +541,12 @@ async def delete_inspection(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the IQC module")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
 
     try:
@@ -564,12 +564,12 @@ async def start_inspection(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
 
     try:
@@ -588,12 +588,12 @@ async def update_items(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
 
     try:
@@ -616,12 +616,12 @@ async def judge_inspection(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
 
     try:
@@ -644,12 +644,12 @@ async def request_reinspect(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
 
     try:
@@ -668,12 +668,12 @@ async def approve_concession(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the IQC module")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
 
     try:
@@ -693,12 +693,12 @@ async def close_inspection(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the IQC module")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
 
     try:
@@ -716,12 +716,12 @@ async def trigger_scar(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
     if not inspection:
-        raise HTTPException(404, "检验单不存在")
+        raise HTTPException(404, "Inspection does not exist")
     _check_factory_access(inspection, scope)
 
     try:
@@ -745,7 +745,7 @@ async def list_aql_profiles(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     # Product line filtering via RequestScope
     if scope.pl_scope.mode == "NONE":
@@ -755,7 +755,7 @@ async def list_aql_profiles(
     # Merge query param with scope
     if product_line_code:
         if allowed_pls is not None and product_line_code not in allowed_pls:
-            raise HTTPException(status_code=403, detail=f"无权访问产品线 '{product_line_code}'")
+            raise HTTPException(status_code=403, detail=f"No access to product line '{product_line_code}'")
         effective_pl = product_line_code
     else:
         # When no explicit filter, use scope codes
@@ -809,7 +809,7 @@ async def create_aql_profile(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
@@ -832,13 +832,13 @@ async def get_aql_profile(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     from sqlalchemy import select
     result = await db.execute(select(IqcAqlProfile).where(IqcAqlProfile.profile_id == profile_id))
     profile = result.scalar_one_or_none()
     if not profile:
-        raise HTTPException(404, "AQL档案不存在")
+        raise HTTPException(404, "AQL profile does not exist")
     _check_factory_access(profile, scope)
     return AqlProfileResponse.model_validate(profile)
 
@@ -852,13 +852,13 @@ async def update_aql_profile(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     from sqlalchemy import select
     result = await db.execute(select(IqcAqlProfile).where(IqcAqlProfile.profile_id == profile_id))
     profile = result.scalar_one_or_none()
     if not profile:
-        raise HTTPException(404, "AQL档案不存在")
+        raise HTTPException(404, "AQL profile does not exist")
     _check_factory_access(profile, scope)
     changed = {}
     for key, val in req.model_dump(exclude_none=True).items():
@@ -887,14 +887,14 @@ async def get_aql_profile_history(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     from sqlalchemy import select
     # Get profile to find supplier_id/material_id
     result = await db.execute(select(IqcAqlProfile).where(IqcAqlProfile.profile_id == profile_id))
     profile = result.scalar_one_or_none()
     if not profile:
-        raise HTTPException(404, "AQL档案不存在")
+        raise HTTPException(404, "AQL profile does not exist")
     _check_factory_access(profile, scope)
     snapshots = (await db.execute(
         select(IqcAqlQualitySnapshot)
@@ -924,7 +924,7 @@ async def list_aql_recommendations(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     # Product line filtering via RequestScope
     if scope.pl_scope.mode == "NONE":
@@ -982,7 +982,7 @@ async def get_aql_recommendation(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     from sqlalchemy import select
     result = await db.execute(
@@ -990,7 +990,7 @@ async def get_aql_recommendation(
     )
     rec = result.scalar_one_or_none()
     if not rec:
-        raise HTTPException(404, "建议记录不存在")
+        raise HTTPException(404, "Recommendation does not exist")
     _check_factory_access(rec, scope)
     return AqlRecommendationResponse.model_validate(rec)
 
@@ -1004,7 +1004,7 @@ async def engineer_approve_recommendation(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     from sqlalchemy import select
@@ -1013,7 +1013,7 @@ async def engineer_approve_recommendation(
     )
     rec = result.scalar_one_or_none()
     if not rec:
-        raise HTTPException(404, "建议记录不存在")
+        raise HTTPException(404, "Recommendation does not exist")
     _check_factory_access(rec, scope)
 
     try:
@@ -1033,7 +1033,7 @@ async def engineer_reject_recommendation(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     from sqlalchemy import select
@@ -1042,7 +1042,7 @@ async def engineer_reject_recommendation(
     )
     rec = result.scalar_one_or_none()
     if not rec:
-        raise HTTPException(404, "建议记录不存在")
+        raise HTTPException(404, "Recommendation does not exist")
     _check_factory_access(rec, scope)
 
     try:
@@ -1061,7 +1061,7 @@ async def forward_recommendation(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     from sqlalchemy import select
@@ -1070,7 +1070,7 @@ async def forward_recommendation(
     )
     rec = result.scalar_one_or_none()
     if not rec:
-        raise HTTPException(404, "建议记录不存在")
+        raise HTTPException(404, "Recommendation does not exist")
     _check_factory_access(rec, scope)
 
     try:
@@ -1090,7 +1090,7 @@ async def manager_approve_recommendation(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the IQC module")
 
     # Fetch to check factory access
     from sqlalchemy import select
@@ -1099,7 +1099,7 @@ async def manager_approve_recommendation(
     )
     rec = result.scalar_one_or_none()
     if not rec:
-        raise HTTPException(404, "建议记录不存在")
+        raise HTTPException(404, "Recommendation does not exist")
     _check_factory_access(rec, scope)
 
     try:
@@ -1119,7 +1119,7 @@ async def manager_reject_recommendation(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the IQC module")
 
     # Fetch to check factory access
     from sqlalchemy import select
@@ -1128,7 +1128,7 @@ async def manager_reject_recommendation(
     )
     rec = result.scalar_one_or_none()
     if not rec:
-        raise HTTPException(404, "建议记录不存在")
+        raise HTTPException(404, "Recommendation does not exist")
     _check_factory_access(rec, scope)
 
     try:
@@ -1147,7 +1147,7 @@ async def mark_recommendation_expired(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     # Fetch to check factory access
     from sqlalchemy import select
@@ -1156,7 +1156,7 @@ async def mark_recommendation_expired(
     )
     rec = result.scalar_one_or_none()
     if not rec:
-        raise HTTPException(404, "建议记录不存在")
+        raise HTTPException(404, "Recommendation does not exist")
     _check_factory_access(rec, scope)
 
     try:
@@ -1175,7 +1175,7 @@ async def trigger_aql_evaluation(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     try:
         recommendation = await AqlService.on_inspection_judged(
@@ -1197,7 +1197,7 @@ async def preview_aql_recommendation(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the IQC module")
 
     try:
         ctx = await QualitySnapshotCalculator.calculate(db, req.supplier_id, req.material_id)
@@ -1235,7 +1235,7 @@ async def get_quality_snapshot(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     from sqlalchemy import select
     result = await db.execute(
@@ -1249,7 +1249,7 @@ async def get_quality_snapshot(
     )
     snapshot = result.scalar_one_or_none()
     if not snapshot:
-        raise HTTPException(404, "质量快照不存在")
+        raise HTTPException(404, "Quality snapshot does not exist")
     _check_factory_access(snapshot, scope)
     return AqlQualitySnapshotResponse.model_validate(snapshot)
 
@@ -1263,7 +1263,7 @@ async def get_quality_snapshot_trend(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     from sqlalchemy import select
     snapshots = (await db.execute(
@@ -1289,7 +1289,7 @@ async def list_aql_configs(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the IQC module")
 
     configs = await AqlConfigManager.list_all(db, product_line_code)
     return [AqlConfigResponse.model_validate(c) for c in configs]
@@ -1305,7 +1305,7 @@ async def update_aql_config(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the IQC module")
 
     try:
         cfg = await AqlConfigManager.set(db, config_key, req.config_value, product_line_code)
@@ -1322,7 +1322,7 @@ async def reset_aql_configs(
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the IQC module")
 
     configs = await AqlConfigManager.reset_defaults(db)
     await db.commit()

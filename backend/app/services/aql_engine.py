@@ -1,9 +1,9 @@
 """ISO 2859-1 / GB/T 2828.1 AQL Sampling Plan Auto-Calculation Engine.
 
 Given lot_qty, aql_level, and inspection_level, computes:
-- sample_size (应抽检数)
-- accept_number (Ac, 合格判定数)
-- reject_number (Re, 不合格判定数)
+- sample_size (samples to inspect)
+- accept_number (Ac, acceptance number)
+- reject_number (Re, rejection number)
 """
 
 # Table 1: Lot size ranges → sample size code letters
@@ -125,9 +125,9 @@ def calculate_aql_plan(
     """Calculate AQL sampling plan per ISO 2859-1 / GB/T 2828.1.
 
     Args:
-        lot_qty: Lot/batch size (批量)
-        aql_level: Acceptable Quality Limit (可接收质量限), e.g. 0.65, 1.0, 2.5
-        inspection_level: Inspection level (检验水平), e.g. "I", "II", "III", "S-1".."S-4"
+        lot_qty: Lot/batch size (lot size)
+        aql_level: Acceptable Quality Limit (acceptable quality limit), e.g. 0.65, 1.0, 2.5
+        inspection_level: Inspection level (inspection level), e.g. "I", "II", "III", "S-1".."S-4"
 
     Returns:
         dict with: code_letter, sample_size, accept_number, reject_number, aql_level, inspection_level
@@ -136,9 +136,9 @@ def calculate_aql_plan(
         ValueError: if inputs are invalid or no plan exists for the combination.
     """
     if lot_qty < 2:
-        raise ValueError("批量必须 ≥ 2")
+        raise ValueError("Lot size must be ≥ 2")
     if inspection_level not in _LEVEL_ADJUST:
-        raise ValueError(f"检验水平必须是: {', '.join(_LEVEL_ADJUST.keys())}")
+        raise ValueError(f"Inspection level must be one of: {', '.join(_LEVEL_ADJUST.keys())}")
 
     # Normalize AQL to nearest supported value
     aql_level = float(aql_level)
@@ -165,8 +165,8 @@ def calculate_aql_plan(
 
     if result is None:
         raise ValueError(
-            f"无对应抽样方案: 批量={lot_qty}, AQL={nearest_aql}, "
-            f"检验水平={inspection_level}, 代码={code_letter}。请调整参数。"
+            f"No matching sampling plan: lot size={lot_qty}, AQL={nearest_aql}, "
+            f"inspection level={inspection_level}, code={code_letter}. Please adjust the parameters."
         )
 
     accept, reject = result

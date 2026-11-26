@@ -17,17 +17,17 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     op.execute(
-        "UPDATE special_characteristics SET sc_category = 'product' WHERE sc_category = '产品特性'"
+        "UPDATE special_characteristics SET sc_category = 'product' WHERE sc_category = '\u4ea7\u54c1\u7279\u6027'"
     )
     op.execute(
-        "UPDATE special_characteristics SET sc_category = 'process' WHERE sc_category = '过程特性'"
+        "UPDATE special_characteristics SET sc_category = 'process' WHERE sc_category = '\u8fc7\u7a0b\u7279\u6027'"
     )
 
 
 def downgrade() -> None:
     op.execute(
-        "UPDATE special_characteristics SET sc_category = '产品特性' WHERE sc_category = 'product'"
+        "UPDATE special_characteristics SET sc_category = '\u4ea7\u54c1\u7279\u6027' WHERE sc_category = 'product'"
     )
     op.execute(
-        "UPDATE special_characteristics SET sc_category = '过程特性' WHERE sc_category = 'process'"
+        "UPDATE special_characteristics SET sc_category = '\u8fc7\u7a0b\u7279\u6027' WHERE sc_category = 'process'"
     )

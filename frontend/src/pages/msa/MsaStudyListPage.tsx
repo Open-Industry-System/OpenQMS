@@ -29,13 +29,13 @@ import { PageShell, DataCard, StatusBadge } from "../../components/design";
 
 const { Option } = Select;
 
-// Backend stores Chinese study type values; this map links them to English keys and routes.
+// Backend study type codes -> translation keys and routes.
 const MSA_TYPE_KEY: Record<string, string> = {
   "GRR": "grr",
-  "偏倚": "bias",
-  "线性": "linearity",
-  "稳定性": "stability",
-  "计数型": "attribute",
+  "bias": "bias",
+  "linearity": "linearity",
+  "stability": "stability",
+  "attribute": "attribute",
 };
 
 export default function MsaStudyListPage() {
@@ -111,10 +111,10 @@ export default function MsaStudyListPage() {
     try {
       const typeMap: Record<string, (id: string) => Promise<void>> = {
         GRR: deleteGrrStudy,
-        偏倚: deleteBiasStudy,
-        线性: deleteLinearityStudy,
-        稳定性: deleteStabilityStudy,
-        计数型: deleteAttributeStudy,
+        bias: deleteBiasStudy,
+        linearity: deleteLinearityStudy,
+        stability: deleteStabilityStudy,
+        attribute: deleteAttributeStudy,
       };
       const fn = typeMap[record.type];
       if (!fn) return;
@@ -281,10 +281,10 @@ export default function MsaStudyListPage() {
             }}
           >
             <Option value="GRR">{t("study.type.grr")}</Option>
-            <Option value="偏倚">{t("study.type.bias")}</Option>
-            <Option value="线性">{t("study.type.linearity")}</Option>
-            <Option value="稳定性">{t("study.type.stability")}</Option>
-            <Option value="计数型">{t("study.type.attribute")}</Option>
+            <Option value="bias">{t("study.type.bias")}</Option>
+            <Option value="linearity">{t("study.type.linearity")}</Option>
+            <Option value="stability">{t("study.type.stability")}</Option>
+            <Option value="attribute">{t("study.type.attribute")}</Option>
           </Select>
           <Select
             placeholder={t("study.columns.status")}
@@ -337,7 +337,7 @@ export default function MsaStudyListPage() {
         <Form form={createForm} layout="vertical">
           <Form.Item label={t("study.selectType")} name="study_type" rules={[{ required: true }]}>
             <Select placeholder={t("study.placeholders.selectType")}>
-              <Option value="grr">{t("study.type.grr")}（{t("study.method.average_range")}）</Option>
+              <Option value="grr">{t("study.type.grr")} ({t("study.method.average_range")})</Option>
               <Option value="bias">{t("study.type.bias")}</Option>
               <Option value="linearity">{t("study.type.linearity")}</Option>
               <Option value="stability">{t("study.type.stability")}</Option>

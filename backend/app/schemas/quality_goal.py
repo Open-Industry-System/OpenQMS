@@ -25,8 +25,8 @@ class QualityGoalCreate(BaseModel):
     @field_validator("period")
     @classmethod
     def validate_period(cls, v: str) -> str:
-        if v not in ("月度", "季度", "年度"):
-            raise ValueError('period must be one of "月度", "季度", "年度"')
+        if v not in ("monthly", "quarterly", "yearly"):
+            raise ValueError('period must be one of "monthly", "quarterly", "yearly"')
         return v
 
 
@@ -44,8 +44,8 @@ class QualityGoalUpdate(BaseModel):
     def validate_period(cls, v: str | None) -> str | None:
         if v is None:
             return v
-        if v not in ("月度", "季度", "年度"):
-            raise ValueError('period must be one of "月度", "季度", "年度"')
+        if v not in ("monthly", "quarterly", "yearly"):
+            raise ValueError('period must be one of "monthly", "quarterly", "yearly"')
         return v
 
 

@@ -56,7 +56,7 @@ template downloads), and Alembic migration scripts (`vector.py`).
 - **Conventions callers rely on:**
   - `parse_upload` returns `list[dict]`; every row carries a `_row` key
     with the 1-indexed Excel row number, so callers can produce
-    actionable error messages (`"第 12 行：缺少必填字段"`).
+    actionable error messages (`"Row 12: required field missing"`).
   - `coerce_int_strict` raises `ValueError` (not `TypeError`) on every
     failure mode — services translate that into a Chinese
     `ImportError` row and continue, instead of aborting the whole

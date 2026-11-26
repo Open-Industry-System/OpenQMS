@@ -49,14 +49,14 @@ async def update_role_permissions(
         .execution_options(populate_existing=True)
     )
     if not role:
-        raise ValueError(f"角色 '{role_key}' 不存在")
+        raise ValueError(f"Role '{role_key}' does not exist")
     if not role.is_editable:
-        raise ValueError(f"角色 '{role_key}' 权限不可修改")
+        raise ValueError(f"Permissions of role '{role_key}' cannot be changed")
 
     valid_modules = set(m.value for m in Module)
     for p in permissions:
         if p["module"] not in valid_modules:
-            raise ValueError(f"无效模块 '{p['module']}'")
+            raise ValueError(f"Invalid module '{p['module']}'")
 
     await db.execute(
         delete(RolePermission).where(RolePermission.role_id == role.id)
@@ -76,13 +76,13 @@ async def assign_product_line(
 
     user_result = await db.execute(select(User).where(User.user_id == user_id))
     if not user_result.scalar_one_or_none():
-        raise ValueError(f"用户 '{user_id}' 不存在")
+        raise ValueError(f"User '{user_id}' does not exist")
 
     pl_result = await db.execute(
         select(ProductLine).where(ProductLine.code == product_line_code)
     )
     if not pl_result.scalar_one_or_none():
-        raise ValueError(f"产品线 '{product_line_code}' 不存在")
+        raise ValueError(f"Product line '{product_line_code}' does not exist")
 
     existing = await db.execute(
         select(UserProductLine)
@@ -90,7 +90,7 @@ async def assign_product_line(
         .where(UserProductLine.product_line_code == product_line_code)
     )
     if existing.scalar_one_or_none():
-        raise ValueError(f"用户已分配产品线 '{product_line_code}'")
+        raise ValueError(f"User is already assigned to product line '{product_line_code}'")
 
     upl = UserProductLine(user_id=user_id, product_line_code=product_line_code)
     db.add(upl)

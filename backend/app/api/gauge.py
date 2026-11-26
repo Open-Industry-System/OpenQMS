@@ -33,7 +33,7 @@ async def get_expiring_gauges(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     items, total = await gauge_service.list_gauges(
         db, page=1, page_size=100, expiring_days=days,
@@ -60,7 +60,7 @@ async def list_gauges(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     items, total = await gauge_service.list_gauges(
         db, page, page_size, status, department, search,
@@ -83,7 +83,7 @@ async def create_gauge(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
 
     try:
         factory_id = await resolve_create_factory_id(db, scope)
@@ -119,7 +119,7 @@ async def get_gauge(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     gauge = await gauge_service.get_gauge(db, gauge_id)
     if gauge is None:
@@ -138,7 +138,7 @@ async def update_gauge(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
 
     gauge = await gauge_service.get_gauge(db, gauge_id)
     if gauge is None:
@@ -175,7 +175,7 @@ async def delete_gauge(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
 
     gauge = await gauge_service.get_gauge(db, gauge_id)
     if gauge is None:
@@ -200,7 +200,7 @@ async def list_calibrations(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     gauge = await gauge_service.get_gauge(db, gauge_id)
     if gauge is None:
@@ -228,7 +228,7 @@ async def create_calibration(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
 
     gauge = await gauge_service.get_gauge(db, gauge_id)
     if gauge is None:

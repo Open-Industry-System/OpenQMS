@@ -64,13 +64,13 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True),
                   server_default=sa.text("now()"), nullable=False),
     )
-    # notify 行：同 (check,type,pl,recipient) 唯一；NULLS NOT DISTINCT 保证无人行不重复
+    # notify rows: unique per (check,type,pl,recipient); NULLS NOT DISTINCT keeps rows without recipient unique
     op.execute(
         "CREATE UNIQUE INDEX uq_lateral_notif_notify "
         "ON capa_lateral_notifications (check_id, product_type_code, product_line_code, recipient_user_id) "
         "NULLS NOT DISTINCT WHERE decision = 'notified'"
     )
-    # skip 行：每 (check,type) 一行
+    # skip rows: one row per (check,type)
     op.execute(
         "CREATE UNIQUE INDEX uq_lateral_notif_skip "
         "ON capa_lateral_notifications (check_id, product_type_code) "

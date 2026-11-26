@@ -35,7 +35,7 @@ async def create_product_type(
             operated_by=operated_by,
         ))
         await db.commit()
-        raise ValueError(f"产品类型 '{code}' 已存在")
+        raise ValueError(f"Product type '{code}' already exists")
     pt = ProductType(code=code, name=name, description=description)
     db.add(pt)
     db.add(AuditLog(
@@ -80,7 +80,7 @@ async def delete_product_type(db: AsyncSession, pt: ProductType, operated_by: uu
         {"code": pt.code},
     )
     if result.scalar() > 0:
-        raise ValueError(f"产品类型 {pt.code} 仍被活跃产品线引用，无法停用")
+        raise ValueError(f"Product type {pt.code} is still used by active product lines and cannot be deactivated")
     pt.is_active = False
     db.add(AuditLog(
         table_name="product_types",

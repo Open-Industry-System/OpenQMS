@@ -24,7 +24,7 @@ class ImpactSummary(BaseModel):
 
 
 class ChangeImpactResult(BaseModel):
-    """Repository 返回的纯分析结果，不含评分（评分由 Service 单点计算）"""
+    """Repository Pure analysis result returned by the repository, without scoring (the service computes the score in one place)"""
     affected_nodes: list[AffectedNode]
     summary: ImpactSummary
 

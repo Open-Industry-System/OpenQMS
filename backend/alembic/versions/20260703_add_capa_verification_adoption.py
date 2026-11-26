@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision: str = "20260703_capa_verif"
-down_revision: Union[str, None] = "c0b6287b3d61"   # ← 替换为 Step 1 记下的 head revision
+down_revision: Union[str, None] = "c0b6287b3d61"   # ← replace with the head revision noted in Step 1 head revision
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -55,8 +55,8 @@ def upgrade() -> None:
     )
     op.create_index("ix_capa_adopt_capa_step", "capa_ai_adoption", ["capa_id", "d_step"])
     op.create_index("ix_capa_adopt_factory", "capa_ai_adoption", ["factory_id"])
-    # 幂等去重：同 (capa, d_step, source, item_ref, adopted_text) 重复采纳 → 命中 unique 兜底，服务层 catch 后返回既有 adoption
-    # 用 md5(...) 哈希表达式而非原始 TEXT，避免长 LLM 文本 / 大 item_ref 超过 Postgres btree 索引项最大字节数导致 insert 失败
+    # Idempotent dedupe: repeated adoption of the same (capa, d_step, source, item_ref, adopted_text) -> hits the unique fallback; the service layer catches it and returns the existing adoption
+    # Use md5(...) hash expressions instead of raw TEXT so long LLM texts / large item_ref values cannot exceed the Postgres btree max index entry size and break inserts
     op.execute(
         "CREATE UNIQUE INDEX ix_capa_ai_adoption_dedupe ON capa_ai_adoption "
         "(capa_id, d_step, source, md5(COALESCE(item_ref::text, '')), md5(adopted_text))"
@@ -85,7 +85,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_capa_d7_capa", "capa_d7_node_action", ["capa_id"])
     op.create_index("ix_capa_d7_factory", "capa_d7_node_action", ["factory_id"])
-    # 表达式唯一索引（COALESCE 收口 nullable failure_cause_node_id，见 R3-Finding 4）
+    # Expression unique index (COALESCE folds nullable failure_cause_node_id, see R3-Finding 4)
     op.execute(
         "CREATE UNIQUE INDEX ix_capa_d7_node_unique ON capa_d7_node_action "
         "(capa_id, fmea_id, failure_mode_node_id, COALESCE(failure_cause_node_id, ''))"

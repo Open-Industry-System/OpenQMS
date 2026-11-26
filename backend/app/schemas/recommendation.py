@@ -31,7 +31,7 @@ class SuggestionItem(BaseModel):
     source: Literal["rule", "graph", "semantic_search", "lessons_learned", "llm"] = "rule"
     recommendation_id: str | None = None  # backend-stamped content hash (Phase-1 Task P1.4)
     explanation: str = ""
-    # 来源文档标注（仅 source == "graph" 时填充）
+    # source document annotation (only filled when source == "graph")
     source_fmea_id: str | None = None
     source_document_no: str | None = None
     source_product_line_code: str | None = None
@@ -70,11 +70,11 @@ class RecommendResponse(BaseModel):
 
 
 class SuggestionList(BaseModel):
-    """LLM 输出校验模型。"""
+    """LLM LLM output validation model."""
     suggestions: list[SuggestionItem]
 
 
-# --- 独立调试端点 schema ---
+# --- standalone debug endpoint schema ---
 
 class SimilarNodesRequest(BaseModel):
     node_type: str

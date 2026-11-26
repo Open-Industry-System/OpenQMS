@@ -5,7 +5,7 @@ from app.services.recommendation_types import RecommendationCandidate
 
 
 class LessonsRuleSource(LessonsSource):
-    """Lessons 专用规则引擎 fallback — 复用 RuleEngine，适配 LessonsLearnedContext。"""
+    """Lessons-specific rule engine fallback -- reuses RuleEngine, adapted to LessonsLearnedContext."""
 
     name = "rule_engine"
 
@@ -22,7 +22,7 @@ class LessonsRuleSource(LessonsSource):
                     content=s.name,
                     category=None,
                     confidence=s.confidence,
-                    match_reason=s.explanation or "规则引擎匹配",
+                    match_reason=s.explanation or "Rule engine match",
                     metadata={
                         "source_type": "fmea",
                     },

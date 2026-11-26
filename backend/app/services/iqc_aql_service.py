@@ -1,7 +1,7 @@
-"""IQC AQL 动态调整服务 — 规则引擎 + AQL 计算 + 建议管理。
+"""IQC AQL dynamic adjustment service -- rule engine + AQL calculation + recommendation management.
 
-基于 ISO 2859-1 状态转移规则，结合供应商表现、SCAR/客诉等多维因素，
-生成可解释的 AQL 调整建议，经工程师/经理审批后生效。
+Based on the ISO 2859-1 switching rules combined with supplier performance, SCARs/complaints and other factors,
+generates explainable AQL adjustment recommendations that take effect after engineer/manager approval.
 """
 
 import logging
@@ -26,12 +26,12 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# AqlContext — 规则引擎输入
+# AqlContext — rule engine input
 # ---------------------------------------------------------------------------
 
 @dataclass
 class AqlContext:
-    """规则引擎输入上下文"""
+    """Rule engine input context"""
     supplier_id: uuid.UUID
     material_id: uuid.UUID
     profile_state: str
@@ -51,7 +51,7 @@ class AqlContext:
 
 
 # ---------------------------------------------------------------------------
-# AQL 阶梯映射
+# AQL ladder mapping
 # ---------------------------------------------------------------------------
 
 def get_aql_by_state(
@@ -62,13 +62,13 @@ def get_aql_by_state(
     min_aql: float | None = None,
     max_aql: float | None = None,
 ) -> float:
-    """基于基准 AQL、状态和偏移档数计算目标 AQL。
+    """Compute the target AQL from the base AQL, the state and the number of steps.
 
-    状态映射规则（基于 ISO 2859-1 转移规则）：
-    - normal:    基准 AQL（不变，aql_steps 忽略）
-    - tightened: 基准 AQL 左移（减小）aql_steps 档
-    - reduced:   基准 AQL 右移（增大）aql_steps 档
-    - frozen:    保持 current_aql 不变（必须传入 current_aql）
+    State mapping rules (based on the ISO 2859-1 switching rules):
+    - normal:    base AQL (unchanged, aql_steps ignored)
+    - tightened: base AQL shifted left (smaller) by aql_steps steps
+    - reduced:   base AQL shifted right (larger) by aql_steps steps
+    - frozen:    keep current_aql unchanged (current_aql must be passed)
     """
     if state == "frozen":
         return current_aql if current_aql is not None else base_aql
@@ -86,7 +86,7 @@ def get_aql_by_state(
 
     target_aql = AQL_VALUES[target_idx]
 
-    # 应用边界约束
+    # apply the boundary constraints
     if min_aql is not None:
         target_aql = max(min_aql, target_aql)
     if max_aql is not None:
@@ -96,11 +96,11 @@ def get_aql_by_state(
 
 
 # ---------------------------------------------------------------------------
-# 规则定义
+# rule definitions
 # ---------------------------------------------------------------------------
 
 AQL_RULES = [
-    # ── 冻结规则（最高优先级）──
+    # ── freeze rules (highest priority)──
     {
         "id": "FREEZE_SAFETY_DEFECT",
         "category": "freeze",
@@ -108,10 +108,10 @@ AQL_RULES = [
         "condition": lambda ctx: ctx.has_safety_defect,
         "target_state": "frozen",
         "frozen_reason": "safety_defect",
-        "reason_cn": "发现安全/法规相关缺陷",
+        "reason_cn": "Safety/regulatory defect found",
         "approval_level": "manager",
         "frozen_days": 90,
-        "frozen_aql_policy": "tighten",  # 冻结时先加严到 tightened 档位
+        "frozen_aql_policy": "tighten",  # when freezing, tighten to the tightened level first
         "aql_steps": 1,
     },
     {
@@ -121,20 +121,20 @@ AQL_RULES = [
         "condition": lambda ctx: ctx.open_scar_count > 0 and ctx.profile_state == "reduced",
         "target_state": "frozen",
         "frozen_reason": "scar_unresolved",
-        "reason_cn": "SCAR未关闭期间不允许放宽",
+        "reason_cn": "SCARNo reduction while a SCAR is open",
         "approval_level": "manager",
         "frozen_days": 30,
-        "frozen_aql_policy": "current",  # 冻结时保持当前 AQL 不变
+        "frozen_aql_policy": "current",  # when freezing, keep the current AQL unchanged
         "aql_steps": 0,
     },
-    # ── 加严规则 ──
+    # ── tightening rules ──
     {
         "id": "TIGHTEN_CUSTOMER_COMPLAINT",
         "category": "tighten",
         "priority": 90,
         "condition": lambda ctx: ctx.linked_customer_complaint,
         "target_state": "tightened",
-        "reason_cn": "关联客户投诉",
+        "reason_cn": "Linked customer complaint",
         "approval_level": "manager",
         "aql_steps": 1,
     },
@@ -144,7 +144,7 @@ AQL_RULES = [
         "priority": 80,
         "condition": lambda ctx: ctx.consecutive_rejected >= 2,
         "target_state": "tightened",
-        "reason_cn": "连续2批不合格",
+        "reason_cn": "2 consecutive lots rejected",
         "approval_level": "manager",
         "aql_steps": 2,
     },
@@ -154,7 +154,7 @@ AQL_RULES = [
         "priority": 70,
         "condition": lambda ctx: ctx.consecutive_rejected >= 1,
         "target_state": "tightened",
-        "reason_cn": "本批拒收",
+        "reason_cn": "Current lot rejected",
         "approval_level": "manager",
         "aql_steps": 1,
     },
@@ -164,7 +164,7 @@ AQL_RULES = [
         "priority": 60,
         "condition": lambda ctx: ctx.open_scar_count > 0,
         "target_state": "tightened",
-        "reason_cn": "有未关闭SCAR",
+        "reason_cn": "Open SCAR",
         "approval_level": "manager",
         "aql_steps": 1,
     },
@@ -174,22 +174,22 @@ AQL_RULES = [
         "priority": 50,
         "condition": lambda ctx: ctx.last_90d_ppm is not None and ctx.last_90d_ppm > ctx.ppm_threshold_high,
         "target_state": "tightened",
-        "reason_cn": "近90天PPM超过阈值",
+        "reason_cn": "PPM of the last 90 days above threshold",
         "approval_level": "manager",
         "aql_steps": 1,
     },
-    # ── 恢复正常规则（加严后必须先恢复）──
+    # ── back-to-normal rules (after tightening, normal must be restored first)──
     {
         "id": "RETURN_TO_NORMAL",
         "category": "normal",
         "priority": 30,
         "condition": lambda ctx: ctx.profile_state == "tightened" and ctx.consecutive_accepted >= 5,
         "target_state": "normal",
-        "reason_cn": "加严状态下连续5批合格，恢复正常检验",
+        "reason_cn": "5 consecutive lots accepted under tightened inspection, back to normal inspection",
         "approval_level": "engineer",
         "aql_steps": 0,
     },
-    # ── 放宽规则（最低优先级，在 normal 或已放宽状态下可触发）──
+    # ── reduction rules (lowest priority, can trigger in normal or already reduced state)──
     {
         "id": "REDUCE_LEVEL_2",
         "category": "reduce",
@@ -203,7 +203,7 @@ AQL_RULES = [
             and not ctx.has_safety_defect
         ),
         "target_state": "reduced",
-        "reason_cn": "正常或已放宽状态下连续10批合格，供应商评级A/B，PPM达标",
+        "reason_cn": "10 consecutive lots accepted in normal or reduced state, supplier rating A/B, PPM on target",
         "approval_level": "manager",
         "aql_steps": 2,
     },
@@ -218,7 +218,7 @@ AQL_RULES = [
             and not ctx.has_safety_defect
         ),
         "target_state": "reduced",
-        "reason_cn": "正常状态下连续5批合格，无未关闭SCAR",
+        "reason_cn": "5 consecutive lots accepted in normal state, no open SCAR",
         "approval_level": "manager",
         "aql_steps": 1,
     },
@@ -230,7 +230,7 @@ AQL_RULES = [
 # ---------------------------------------------------------------------------
 
 class RuleEngine:
-    """规则引擎：评估上下文，返回目标状态和建议"""
+    """Rule engine: evaluate the context and return the target state and recommendation"""
 
     RULES: list[dict] = AQL_RULES
 
@@ -242,7 +242,7 @@ class RuleEngine:
         return {
             "target_state": ctx.profile_state,
             "direction": "keep",
-            "reason_cn": "无匹配规则，保持当前状态",
+            "reason_cn": "No matching rule, keep the current state",
             "approval_level": "engineer",
             "aql_steps": 0,
             "frozen_aql_policy": None,
@@ -271,23 +271,23 @@ class RuleEngine:
 
 # Default config values — used when no DB row exists and for reset
 DEFAULT_CONFIGS = [
-    {"config_key": "consecutive_accepted_for_reduce_1", "config_value": "5", "value_type": "int", "description": "放宽一级所需连续合格批次"},
-    {"config_key": "consecutive_accepted_for_reduce_2", "config_value": "10", "value_type": "int", "description": "放宽两级所需连续合格批次"},
-    {"config_key": "consecutive_rejected_for_tighten_1", "config_value": "1", "value_type": "int", "description": "加严一级所需连续不合格批次"},
-    {"config_key": "consecutive_rejected_for_tighten_2", "config_value": "2", "value_type": "int", "description": "加严两级所需连续不合格批次"},
-    {"config_key": "ppm_threshold_high", "config_value": "5000", "value_type": "float", "description": "PPM加严阈值 (parts per million)"},
-    {"config_key": "ppm_threshold_low", "config_value": "1000", "value_type": "float", "description": "PPM放宽阈值 (parts per million)"},
-    {"config_key": "recommendation_expiry_days", "config_value": "7", "value_type": "int", "description": "建议过期天数"},
-    {"config_key": "max_aql_default", "config_value": "2.5", "value_type": "float", "description": "默认最大AQL"},
-    {"config_key": "min_aql_default", "config_value": "0.40", "value_type": "float", "description": "默认最小AQL"},
-    {"config_key": "safety_defect_freeze_days", "config_value": "90", "value_type": "int", "description": "安全缺陷冻结天数"},
-    {"config_key": "default_inspection_level", "config_value": "II", "value_type": "string", "description": "默认检验水平"},
-    {"config_key": "default_aql_fallback", "config_value": "1.0", "value_type": "float", "description": "物料默认 AQL 为 NULL 时的回退值"},
+    {"config_key": "consecutive_accepted_for_reduce_1", "config_value": "5", "value_type": "int", "description": "Consecutive accepted lots to reduce by one level"},
+    {"config_key": "consecutive_accepted_for_reduce_2", "config_value": "10", "value_type": "int", "description": "Consecutive accepted lots to reduce by two levels"},
+    {"config_key": "consecutive_rejected_for_tighten_1", "config_value": "1", "value_type": "int", "description": "Consecutive rejected lots to tighten by one level"},
+    {"config_key": "consecutive_rejected_for_tighten_2", "config_value": "2", "value_type": "int", "description": "Consecutive rejected lots to tighten by two levels"},
+    {"config_key": "ppm_threshold_high", "config_value": "5000", "value_type": "float", "description": "PPM threshold for tightening (parts per million)"},
+    {"config_key": "ppm_threshold_low", "config_value": "1000", "value_type": "float", "description": "PPM threshold for reduction (parts per million)"},
+    {"config_key": "recommendation_expiry_days", "config_value": "7", "value_type": "int", "description": "Recommendation expiry in days"},
+    {"config_key": "max_aql_default", "config_value": "2.5", "value_type": "float", "description": "Default maximum AQL"},
+    {"config_key": "min_aql_default", "config_value": "0.40", "value_type": "float", "description": "Default minimum AQL"},
+    {"config_key": "safety_defect_freeze_days", "config_value": "90", "value_type": "int", "description": "Freeze days after safety defect"},
+    {"config_key": "default_inspection_level", "config_value": "II", "value_type": "string", "description": "Default inspection level"},
+    {"config_key": "default_aql_fallback", "config_value": "1.0", "value_type": "float", "description": "fallback value when the material default AQL is NULL"},
 ]
 
 
 class AqlConfigManager:
-    """配置参数管理"""
+    """Configuration parameter management"""
 
     @staticmethod
     async def get(db: AsyncSession, key: str, product_line_code: str | None = None) -> str:
@@ -400,7 +400,7 @@ class AqlConfigManager:
 # ---------------------------------------------------------------------------
 
 class QualitySnapshotCalculator:
-    """计算 (supplier, material) 的实时质量画像"""
+    """Compute the live quality profile of (supplier, material)"""
 
     @staticmethod
     async def calculate(
@@ -597,7 +597,7 @@ class QualitySnapshotCalculator:
 # ---------------------------------------------------------------------------
 
 class ProfileManager:
-    """AQL Profile CRUD + 生效管理"""
+    """AQL Profile CRUD + activation management"""
 
     @staticmethod
     async def get_profile(
@@ -677,10 +677,10 @@ class ProfileManager:
     def _calculate_default_bounds(base_aql: float) -> tuple[float | None, float | None]:
         """Calculate default min/max AQL bounds based on base_aql position in AQL_VALUES."""
         base_idx = min(range(len(AQL_VALUES)), key=lambda i: abs(AQL_VALUES[i] - base_aql))
-        # min_aql: base_aql 左侧1档或 base_aql 本身，取更严者（数值更小）
+        # min_aql: base_aql one step left of base_aql or base_aql itself, whichever is stricter (smaller)
         min_idx = max(0, base_idx - 1)
         min_aql = AQL_VALUES[min_idx] if min_idx < base_idx else base_aql
-        # max_aql: base_aql 右侧2档和 2.5 的较小者
+        # max_aql: base_aql the smaller of two steps right of base_aql and 2.5
         max_idx = min(len(AQL_VALUES) - 1, base_idx + 2)
         max_aql = min(AQL_VALUES[max_idx], 2.5)
         return min_aql, max_aql
@@ -698,7 +698,7 @@ class ProfileManager:
         )
         profile = result.scalar_one_or_none()
         if not profile:
-            raise ValueError("AQL档案不存在")
+            raise ValueError("AQL profile does not exist")
 
         # 2. Record old_state
         old_state = profile.state
@@ -762,7 +762,7 @@ class ProfileManager:
 # ---------------------------------------------------------------------------
 
 class RecommendationManager:
-    """建议生成、审批、状态管理"""
+    """recommendation generation, approval, state management"""
 
     @staticmethod
     async def generate_recommendation(
@@ -779,14 +779,14 @@ class RecommendationManager:
         aql_steps = rule_result.get("aql_steps", 0)
 
         if target_state == "frozen" and frozen_aql_policy == "tighten":
-            # 冻结时先加严到 tightened 档位
+            # when freezing, tighten to the tightened level first
             recommended_aql = get_aql_by_state(
                 profile.base_aql, "tightened", aql_steps,
                 current_aql=profile.current_aql,
                 min_aql=profile.min_aql, max_aql=profile.max_aql,
             )
         elif target_state == "frozen" and frozen_aql_policy == "current":
-            # 冻结时保持当前 AQL 不变
+            # when freezing, keep the current AQL unchanged
             recommended_aql = profile.current_aql
         else:
             recommended_aql = get_aql_by_state(
@@ -889,9 +889,9 @@ class RecommendationManager:
 
         if is_engineer:
             if rec.direction == "reduce":
-                raise ValueError("放宽建议需提交经理审批，请使用 forward 操作")
+                raise ValueError("Relaxation recommendations require manager approval; use forward")
             if rec.status != "pending":
-                raise ValueError(f"当前状态 {rec.status} 不允许工程师批准")
+                raise ValueError(f"Current status {rec.status} does not allow engineer approval")
             rec.engineer_decision = "approve"
             rec.engineer_decided_by = user_id
             rec.engineer_decided_at = datetime.now(UTC)
@@ -899,7 +899,7 @@ class RecommendationManager:
         else:
             # Manager approval
             if rec.status not in ("pending", "forwarded"):
-                raise ValueError(f"当前状态 {rec.status} 不允许经理批准")
+                raise ValueError(f"Current status {rec.status} does not allow manager approval")
             rec.manager_decision = "approve"
             rec.manager_decided_by = user_id
             rec.manager_decided_at = datetime.now(UTC)
@@ -937,13 +937,13 @@ class RecommendationManager:
 
         if is_engineer:
             if rec.status != "pending":
-                raise ValueError(f"当前状态 {rec.status} 不允许工程师拒绝")
+                raise ValueError(f"Current status {rec.status} does not allow engineer rejection")
             rec.engineer_decision = "reject"
             rec.engineer_decided_by = user_id
             rec.engineer_decided_at = datetime.now(UTC)
         else:
             if rec.status not in ("pending", "forwarded"):
-                raise ValueError(f"当前状态 {rec.status} 不允许经理拒绝")
+                raise ValueError(f"Current status {rec.status} does not allow manager rejection")
             rec.manager_decision = "reject"
             rec.manager_decided_by = user_id
             rec.manager_decided_at = datetime.now(UTC)
@@ -971,9 +971,9 @@ class RecommendationManager:
         rec = await RecommendationManager._get_rec(db, recommendation_id)
 
         if rec.status != "pending":
-            raise ValueError(f"当前状态 {rec.status} 不允许提交经理")
+            raise ValueError(f"Current status {rec.status} does not allow forwarding to the manager")
         if rec.direction != "reduce":
-            raise ValueError("仅放宽建议需提交经理审批")
+            raise ValueError("Only relaxation recommendations require manager approval")
 
         rec.engineer_decision = "forward"
         rec.engineer_decided_by = user_id
@@ -999,7 +999,7 @@ class RecommendationManager:
         """Mark a single recommendation as expired."""
         rec = await RecommendationManager._get_rec(db, recommendation_id)
         if rec.status not in ("pending", "forwarded"):
-            raise ValueError(f"当前状态 {rec.status} 不允许标记过期")
+            raise ValueError(f"Current status {rec.status} cannot be marked as expired")
         rec.status = "expired"
         await db.flush()
         return rec
@@ -1030,7 +1030,7 @@ class RecommendationManager:
         )
         rec = result.scalar_one_or_none()
         if not rec:
-            raise ValueError("建议记录不存在")
+            raise ValueError("Recommendation does not exist")
         return rec
 
 
@@ -1039,7 +1039,7 @@ class RecommendationManager:
 # ---------------------------------------------------------------------------
 
 class AqlService:
-    """AQL 动态调整服务门面"""
+    """AQL dynamic adjustment service facade"""
 
     @staticmethod
     async def get_profile(

@@ -22,9 +22,9 @@
     "pending": "Eingabe ausstehend"
   },
   "period": {
-    "monthly": { "value": "月度", "label": "Monatlich" },
-    "quarterly": { "value": "季度", "label": "Quartalsweise" },
-    "yearly": { "value": "年度", "label": "Jährlich" }
+    "monthly": { "value": "monthly", "label": "Monatlich" },
+    "quarterly": { "value": "quarterly", "label": "Quartalsweise" },
+    "yearly": { "value": "yearly", "label": "Jährlich" }
   },
   "stats": {
     "totalGoals": "Ziele gesamt",

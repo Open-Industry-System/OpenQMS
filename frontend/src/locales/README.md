@@ -61,10 +61,11 @@ Each namespace maps to one feature area, e.g.:
 - **Keys are dotted `camelCase`**, e.g. `editor.addStep`,
   `messages.documentNoExists`, `wizard.steps.0.title`. Folder-style
   nesting in the JSON, not flat `editor_addStep` keys.
-- **Stored data values stay in original form.** Backend enum values
-  such as severity (`致命`, `严重`, `一般`, `轻微`), audit results
-  (`符合`, …) or MSA study types are stored data; locale files keep
-  them as `value`/keys and translate only the displayed label.
+- **Stored data values are neutral English codes.** Backend enum values
+  such as severity (`fatal`, `serious`, `general`, `minor`), audit
+  results (`conform`, `nonconform`, `not_applicable`) or MSA study types
+  (`bias`, `linearity`, …) are stored data; locale files keep them as
+  `value`/keys and translate only the displayed label.
   Document prefixes (`PFMEA-2026-001`, `8D-2026-001`) are not translated.
 - **Interpolation uses `{{var}}`.** ICU plural rules are not
   configured; count-style messages (e.g. `relativeTime.minutesAgo`)

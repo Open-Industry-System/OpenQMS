@@ -199,15 +199,15 @@ async def _send_email(channel: SupplierRiskNotificationChannel, alert: SupplierR
     smtp_user = os.environ.get("SMTP_USER", "")
     smtp_password = os.environ.get("SMTP_PASSWORD", "")
 
-    subject = f"供应商风险预警 [{alert.risk_level.upper()}] {alert.snapshot_date}"
+    subject = f"Supplier risk alert [{alert.risk_level.upper()}] {alert.snapshot_date}"
     body = (
-        f"供应商风险等级: {alert.risk_level}\n"
-        f"风险分: {alert.risk_score}\n"
-        f"质量分: {alert.quality_score}\n"
-        f"交付分: {alert.delivery_score}\n"
-        f"合规分: {alert.compliance_score}\n"
-        f"快照日期: {alert.snapshot_date}\n"
-        f"查看详情: /supplier-risk/alerts/{alert.alert_id}\n"
+        f"Supplier risk level: {alert.risk_level}\n"
+        f"Risk score: {alert.risk_score}\n"
+        f"Quality score: {alert.quality_score}\n"
+        f"Delivery score: {alert.delivery_score}\n"
+        f"Compliance score: {alert.compliance_score}\n"
+        f"Snapshot date: {alert.snapshot_date}\n"
+        f"Details: /supplier-risk/alerts/{alert.alert_id}\n"
     )
 
     try:

@@ -238,8 +238,9 @@
       "detection": "Detection"
     },
     "categories": {
-      "预防措施": "Preventive",
-      "纠正措施": "Corrective"
+      "preventive": "Preventive",
+      "corrective": "Corrective",
+      "detection": "Detection"
     },
     "sources": {
       "fmea_graph": "FMEA Graph",

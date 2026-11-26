@@ -1005,7 +1005,7 @@ class MESLifecycleService:
                     connection_id,
                     COALESCE(product_line_code, '__none__'),
                     TO_CHAR(recorded_at, 'YYYY-MM'),
-                    COALESCE(defect_category, '未知'),
+                    COALESCE(defect_category, 'unknown'),
                     SUM(defect_qty),
                     SUM(total_qty),
                     COUNT(*),
@@ -1014,7 +1014,7 @@ class MESLifecycleService:
                 WHERE connection_id = :cid AND recorded_at < :cutoff
                 GROUP BY connection_id, COALESCE(product_line_code, '__none__'),
                          TO_CHAR(recorded_at, 'YYYY-MM'),
-                         COALESCE(defect_category, '未知')
+                         COALESCE(defect_category, 'unknown')
                 ON CONFLICT (connection_id, product_line_code, year_month, defect_category)
                 DO UPDATE SET
                     total_defect_qty = mes_scrap_monthly_summary.total_defect_qty + EXCLUDED.total_defect_qty,

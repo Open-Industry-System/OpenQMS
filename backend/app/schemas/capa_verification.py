@@ -33,10 +33,10 @@ class VerificationCreate(BaseModel):
     @field_validator("root_cause_text")
     @classmethod
     def root_cause_text_must_be_non_empty(cls, v: str) -> str:
-        # 防 D4 门禁被空验证记录绕过：gate 只数 is_verified=True 且绑定当前 d4_root_cause，
-        # 根因文本必须非空白；strip 归一化后落库，与 gate 的 strip 比较一致
+        # prevents the D4 gate from being bypassed by empty verification records: the gate only counts is_verified=True bound to the current d4_root_cause,
+        # the root cause text must be non-blank; stored after strip normalization, consistent with the gate's strip comparison
         if not v or not v.strip():
-            raise ValueError("root_cause_text 不能为空")
+            raise ValueError("root_cause_text must not be empty")
         return v.strip()
 
 
@@ -55,7 +55,7 @@ class VerificationResponse(BaseModel):
     root_cause_text: str
     method: Literal["measurement", "observation", "reproduction"] | None
     result: str | None
-    is_verified: bool  # 响应字段保留（列派生）
+    is_verified: bool  # response field kept (derived from columns)
     conclusion: Literal["pending", "passed", "failed"]
     evidence_attachments: list[dict]
     source_ref: dict | None
@@ -71,8 +71,8 @@ class VerificationCreatedResponse(VerificationResponse):
 
 class D7NodeActionCreate(BaseModel):
     action: Literal["confirmed", "skipped"]
-    fmea_id: uuid.UUID | None = None  # 规则引擎兜底推荐无关联 FMEA
-    failure_mode_node_id: str  # FMEA 节点 id 或合成 key（rule:<hash>）
+    fmea_id: uuid.UUID | None = None  # rule-engine fallback recommendations have no linked FMEA
+    failure_mode_node_id: str  # FMEA node id or synthetic key (rule:<hash>)
     failure_cause_node_id: str | None = None
     match_source: str
     reason: str | None = None

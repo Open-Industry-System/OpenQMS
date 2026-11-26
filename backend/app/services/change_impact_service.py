@@ -11,9 +11,9 @@ from app.schemas.change_impact import ChangeImpactAnalysisResponse, ChangeImpact
 
 
 def _calculate_impact_score(result: ChangeImpactResult) -> int:
-    """Service 层单点评分算法。
+    """Service layer single-point scoring algorithm.
 
-    公式：failure_modes_affected * 2 + ap_upgraded_count * 3 + (max_hop_distance > 2 ? 2 : 0)，封顶 10
+    formula: failure_modes_affected * 2 + ap_upgraded_count * 3 + (max_hop_distance > 2 ? 2 : 0), capped at 10
     """
     summary = result.summary
     score = (
@@ -50,7 +50,7 @@ class ChangeImpactService:
         if repo is not None:
             self._repo = repo
         else:
-            # 默认回退到 JSONBRepository（向后兼容）
+            # fall back to JSONBRepository by default (backward compatible)
             from app.graph.jsonb_repository import JSONBRepository
             self._repo = JSONBRepository(db)
 
@@ -66,8 +66,8 @@ class ChangeImpactService:
         old_value: str | None,
         user_id: uuid.UUID,
     ) -> ChangeImpactAnalysisResponse:
-        """执行变更影响分析、评分、持久化并记录审计日志。"""
-        # 获取 FMEA 以提取 product_line_code
+        """Run the change impact analysis, score it, persist it and write the audit log."""
+        # load the FMEA to get product_line_code
         fmea_result = await self._db.execute(
             select(FMEADocument).where(FMEADocument.fmea_id == fmea_id)
         )
@@ -77,7 +77,7 @@ class ChangeImpactService:
 
         product_line_code = fmea.product_line_code
 
-        # 调用 Repository 分析（不含评分）
+        # call the repository analysis (without scoring)
         result = await self._repo.analyze_change_impact(
             fmea_id=fmea_id,
             node_id=node_id,
@@ -86,10 +86,10 @@ class ChangeImpactService:
             new_value=new_value,
         )
 
-        # Service 层单点评分
+        # Service layer single-point scoring
         impact_score = _calculate_impact_score(result)
 
-        # 持久化
+        # persist
         record = ChangeImpactAnalysis(
             fmea_id=fmea_id,
             product_line_code=product_line_code,
@@ -110,7 +110,7 @@ class ChangeImpactService:
         await self._db.flush()
         await self._db.refresh(record)
 
-        # 审计日志
+        # audit log
         await _create_audit_log(
             db=self._db,
             user_id=user_id,
@@ -135,7 +135,7 @@ class ChangeImpactService:
     async def list_by_fmea(
         self, fmea_id: uuid.UUID, page: int = 1, page_size: int = 20
     ) -> tuple[list[ChangeImpactAnalysisResponse], int]:
-        """按 FMEA 查询历史分析记录。"""
+        """Query historical analyses of an FMEA."""
         count_result = await self._db.execute(
             select(func.count())
             .select_from(ChangeImpactAnalysis)
@@ -163,7 +163,7 @@ class ChangeImpactService:
         page_size: int = 20,
         factory_id: uuid.UUID | None = None,
     ) -> tuple[list[ChangeImpactAnalysisResponse], int]:
-        """查询所有分析记录，支持按产品线和工厂过滤（None = 不过滤）。"""
+        """Query all analyses, optionally filtered by product line and factory (None = no filter)."""
         count_stmt = select(func.count()).select_from(ChangeImpactAnalysis)
         query = select(ChangeImpactAnalysis)
 
@@ -200,7 +200,7 @@ class ChangeImpactService:
     async def get_by_id(
         self, analysis_id: uuid.UUID
     ) -> ChangeImpactAnalysisResponse | None:
-        """按 ID 查询分析详情。"""
+        """Query analysis details by ID."""
         result = await self._db.execute(
             select(ChangeImpactAnalysis).where(ChangeImpactAnalysis.id == analysis_id)
         )

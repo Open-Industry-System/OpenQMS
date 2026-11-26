@@ -21,7 +21,7 @@ class LLMOutcome:
 
 
 class LLMFusionLayer:
-    """LLM 融合层：为候选生成推荐理由 + 候选不足时回退生成。"""
+    """LLM fusion layer: writes recommendation reasons for candidates + fallback generation when there are too few candidates."""
 
     def __init__(self, pc, timeout: float | None = None):
         # Default to configured LLM_TIMEOUT (not a hardcoded 2s). Stage-11 fusion
@@ -45,7 +45,7 @@ class LLMFusionLayer:
         enriched: list[RecommendationCandidate] = []
 
         try:
-            # 阶段 1：为候选生成推荐理由（一次批量 fusion 调用）
+            # stage 1: write recommendation reasons for the candidates (one batched fusion call)
             if candidates:
                 attempted += 1
                 try:
@@ -63,7 +63,7 @@ class LLMFusionLayer:
             else:
                 enriched = []
 
-            # 阶段 2：候选不足时独立生成（一次 fallback 调用）
+            # stage 2: generate independently when there are too few candidates (one fallback call)
             if len(enriched) < 3 and context is not None:
                 attempted += 1
                 try:
@@ -74,7 +74,7 @@ class LLMFusionLayer:
                     logger.warning(f"LLM fallback generation failed: {e}")
                     failed += 1
         except Exception as e:
-            # R4-修复：enrich 硬化为 catch-all，任何未预期异常都不抛，返回带计数的 LLMOutcome
+            # R4-fix: enrich is hardened as catch-all; unexpected errors never propagate and an LLMOutcome with counts is returned LLMOutcome
             logger.warning(f"LLM enrich unexpected error (catch-all): {e}")
             return LLMOutcome(
                 candidates=list(candidates),
@@ -106,24 +106,24 @@ class LLMFusionLayer:
             })
 
         system = (
-            "你是一名资深质量工程师，擅长 AIAG-VDA 8D 问题解决方法。"
-            "请根据提供的候选列表，为每条推荐写一句中文推荐理由。\n\n"
-            "规则：\n"
-            "1. 你只能改写 match_reason 字段，不允许生成新的 content、node_id 等主键字段\n"
-            "2. 输出必须保留每条候选的 candidate_id\n"
-            "3. 不增减候选数量，只优化理由\n"
-            "4. 输出 JSON 数组"
+            "You are a senior quality engineer experienced with the AIAG-VDA 8D problem-solving method. "
+            "For every recommendation in the candidate list, write a one-sentence recommendation reason.\n\n"
+            "Rules:\n"
+            "1. You may only rewrite the match_reason field; never generate new content, node_id or other key fields\n"
+            "2. The output must keep every candidate's candidate_id\n"
+            "3. Do not add or remove candidates, only improve the reasons\n"
+            "4. Output a JSON array"
         )
 
         user = f"""
-当前 8D 阶段: {stage}
-D2 问题描述: {d2}
-D4 根因: {d4}
+Current 8D stage: {stage}
+D2 problem description: {d2}
+D4 root cause: {d4}
 
-候选列表:
+Candidate list:
 {json.dumps(items, ensure_ascii=False)}
 
-请输出 JSON 数组: [{{"candidate_id": 0, "match_reason": "..."}}, ...]
+Output a JSON array: [{{"candidate_id": 0, "match_reason": "..."}}, ...]
 """
         return f"{system}\n\n{user}"
 
@@ -160,13 +160,13 @@ D4 根因: {d4}
         stage = context.stage
 
         prompt = f"""
-你是一名质量工程师。请基于以下信息生成 8D {stage.upper()} 阶段的建议：
+You are a quality engineer. Generate suggestions for 8D stage {stage.upper()} based on the following information:
 
-D2 问题描述: {d2}
-D4 根因: {d4}
+D2 problem description: {d2}
+D4 root cause: {d4}
 
-请输出 JSON 数组，每条包含 content、confidence(0.0-1.0)、match_reason{"、category（仅 D5 阶段必填，值为：预防措施 / 探测措施 / 纠正措施）" if stage == "d5" else ""}：
-[{{"content": "...", "confidence": 0.5, "match_reason": "..."{', "category": "预防措施"' if stage == "d5" else ""}}}]
+Output a JSON array; every item contains content, confidence (0.0-1.0), match_reason{", category (required for stage D5 only; one of: preventive / detection / corrective)" if stage == "d5" else ""}:
+[{{"content": "...", "confidence": 0.5, "match_reason": "..."{', "category": "preventive"' if stage == "d5" else ""}}}]
 """
 
         result = await asyncio.wait_for(
@@ -183,7 +183,7 @@ D4 根因: {d4}
                         content=item["content"],
                         category=item.get("category") if stage == "d5" else None,
                         confidence=float(item.get("confidence", 0.5)),
-                        match_reason=item.get("match_reason", "LLM 生成建议"),
+                        match_reason=item.get("match_reason", "LLM generated suggestion"),
                         metadata={},
                     ))
                 else:

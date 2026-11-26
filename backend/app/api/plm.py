@@ -71,14 +71,14 @@ async def _check_factory_access(entity, scope: RequestScope, db: AsyncSession, d
     if not isinstance(entity, PLMConnection) and getattr(entity, "connection_id", None):
         parent = await db.get(PLMConnection, entity.connection_id)
         if parent is None:
-            raise HTTPException(status_code=404, detail="对象不存在")
+            raise HTTPException(status_code=404, detail="Object does not exist")
         await _check_factory_access(parent, scope, db)
         if product_line is None:
             product_line = parent.product_line_code
     try:
         check_product_line_access(product_line, scope)
     except HTTPException:
-        raise HTTPException(status_code=404, detail="对象不存在")
+        raise HTTPException(status_code=404, detail="Object does not exist")
     if scope.effective_factory_id is not None and entity.factory_id != scope.effective_factory_id:
         raise HTTPException(status_code=404, detail=detail)
     if not hasattr(entity, "factory_id") or entity.factory_id is None:
@@ -135,13 +135,13 @@ async def create_connection(
     """Create a PLM connection. User must have access to the target product line."""
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the plm module")
     _ensure_connector_type_implemented(req.connector_type)
     # Enforce product line access
     if scope.pl_scope.mode == "NONE":
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
+        raise HTTPException(status_code=403, detail="No access to this product line")
     if scope.pl_scope.mode == "EXPLICIT" and req.product_line_code not in scope.pl_scope.codes:
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
+        raise HTTPException(status_code=403, detail="No access to this product line")
 
     check_product_line_access(req.product_line_code, scope)
     factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
@@ -172,7 +172,7 @@ async def list_connections(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the plm module")
 
     query = select(PLMConnection)
     query = _apply_scope_filter(query, scope, PLMConnection)
@@ -200,7 +200,7 @@ async def get_connection(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the plm module")
     result = await db.execute(
         select(PLMConnection).where(PLMConnection.connection_id == connection_id)
     )
@@ -220,7 +220,7 @@ async def update_connection(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the plm module")
     result = await db.execute(
         select(PLMConnection).where(PLMConnection.connection_id == connection_id)
     )
@@ -235,7 +235,7 @@ async def update_connection(
         destination_factory = await resolve_create_factory_id(db, scope, req.product_line_code)
         check_factory_access(destination_factory, scope)
         if destination_factory != conn.factory_id:
-            raise HTTPException(status_code=403, detail="产品线必须属于当前工厂")
+            raise HTTPException(status_code=403, detail="Product line must belong to the current plant")
 
     data = req.model_dump(exclude_unset=True)
     if "connector_type" in data:
@@ -245,9 +245,9 @@ async def update_connection(
     new_plc = data.get("product_line_code")
     if new_plc and new_plc != conn.product_line_code:
         if scope.pl_scope.mode == "NONE":
-            raise HTTPException(status_code=403, detail="无权访问该产品线")
+            raise HTTPException(status_code=403, detail="No access to this product line")
         if scope.pl_scope.mode == "EXPLICIT" and new_plc not in scope.pl_scope.codes:
-            raise HTTPException(status_code=403, detail="无权访问该产品线")
+            raise HTTPException(status_code=403, detail="No access to this product line")
 
     for field, value in data.items():
         setattr(conn, field, value)
@@ -265,7 +265,7 @@ async def delete_connection(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the plm module")
     result = await db.execute(
         select(PLMConnection).where(PLMConnection.connection_id == connection_id)
     )
@@ -286,7 +286,7 @@ async def test_connection(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the plm module")
     result = await db.execute(
         select(PLMConnection).where(PLMConnection.connection_id == connection_id)
     )
@@ -306,7 +306,7 @@ async def manual_sync(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the plm module")
     result = await db.execute(
         select(PLMConnection).where(PLMConnection.connection_id == connection_id)
     )
@@ -335,7 +335,7 @@ async def list_parts(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the plm module")
 
     if scope.pl_scope.mode == "NONE":
         return {
@@ -409,7 +409,7 @@ async def get_part(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the plm module")
     result = await db.execute(select(PLMPart).where(PLMPart.part_id == part_id))
     part = result.scalar_one_or_none()
     if part is None:
@@ -437,7 +437,7 @@ async def list_boms(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the plm module")
 
     if scope.pl_scope.mode == "NONE":
         return {
@@ -482,7 +482,7 @@ async def get_bom_tree(
     """Multi-level BOM tree via BFS starting from part_number."""
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the plm module")
 
     # Verify connection exists and user has access
     conn_result = await db.execute(
@@ -575,7 +575,7 @@ async def list_change_orders(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the plm module")
 
     if scope.pl_scope.mode == "NONE":
         return {
@@ -616,7 +616,7 @@ async def get_change_order(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the plm module")
     result = await db.execute(
         select(PLMChangeOrder).where(PLMChangeOrder.change_id == change_id)
     )
@@ -640,7 +640,7 @@ async def get_dashboard(
     """Dashboard with factory + product-line-filtered counts."""
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the plm module")
 
     if scope.pl_scope.mode == "NONE":
         return schemas.PLMDashboardResponse(
@@ -716,12 +716,12 @@ async def link_part_to_fmea(
     """Link a PLM part to an FMEA node. Both must share the same product line."""
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the plm module")
 
     if len(req.node_id) > _MAX_NODE_ID_LENGTH:
         raise HTTPException(
             status_code=400,
-            detail=f"node_id 长度不能超过 {_MAX_NODE_ID_LENGTH}",
+            detail=f"node_id must not exceed {_MAX_NODE_ID_LENGTH} characters",
         )
 
     # Fetch part
@@ -742,9 +742,9 @@ async def link_part_to_fmea(
         part_plc = conn_r.scalar_one_or_none()
     # Enforce PL access on part
     if scope.pl_scope.mode == "NONE":
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
+        raise HTTPException(status_code=403, detail="No access to this product line")
     if scope.pl_scope.mode == "EXPLICIT" and part_plc and part_plc not in scope.pl_scope.codes:
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
+        raise HTTPException(status_code=403, detail="No access to this product line")
 
     # Fetch FMEA
     fmea = await get_fmea(db, req.fmea_id)
@@ -754,7 +754,7 @@ async def link_part_to_fmea(
 
     # Enforce PL access on FMEA
     if scope.pl_scope.mode == "EXPLICIT" and fmea.product_line_code and fmea.product_line_code not in scope.pl_scope.codes:
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
+        raise HTTPException(status_code=403, detail="No access to this product line")
 
     # Product line match check
     if part_plc and fmea.product_line_code and part_plc != fmea.product_line_code:
@@ -766,7 +766,7 @@ async def link_part_to_fmea(
     graph = fmea.graph_data if isinstance(fmea.graph_data, dict) else {}
     graph_nodes = graph.get("nodes", []) if isinstance(graph.get("nodes"), list) else []
     if not any(isinstance(node, dict) and node.get("id") == req.node_id for node in graph_nodes):
-        raise HTTPException(status_code=400, detail="目标 FMEA 节点不存在")
+        raise HTTPException(status_code=400, detail="Target FMEA node does not exist")
 
     stmt = (
         pg_insert(PLMPartFMEALink)
@@ -803,15 +803,15 @@ async def confirm_part_sc(
 ):
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the plm module")
     sc_level = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if sc_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 special_characteristic 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the special_characteristic module")
 
     if len(req.node_id) > _MAX_NODE_ID_LENGTH:
         raise HTTPException(
             status_code=400,
-            detail=f"node_id 长度不能超过 {_MAX_NODE_ID_LENGTH}",
+            detail=f"node_id must not exceed {_MAX_NODE_ID_LENGTH} characters",
         )
 
     part_result = await db.execute(select(PLMPart).where(PLMPart.part_id == part_id))
@@ -830,9 +830,9 @@ async def confirm_part_sc(
         part_plc = conn_result.scalar_one_or_none()
     # Enforce PL access on part
     if scope.pl_scope.mode == "NONE":
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
+        raise HTTPException(status_code=403, detail="No access to this product line")
     if scope.pl_scope.mode == "EXPLICIT" and part_plc and part_plc not in scope.pl_scope.codes:
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
+        raise HTTPException(status_code=403, detail="No access to this product line")
 
     fmea = await get_fmea(db, req.fmea_id)
     if fmea is None:
@@ -841,10 +841,10 @@ async def confirm_part_sc(
 
     # Enforce PL access on FMEA
     if scope.pl_scope.mode == "EXPLICIT" and fmea.product_line_code and fmea.product_line_code not in scope.pl_scope.codes:
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
+        raise HTTPException(status_code=403, detail="No access to this product line")
 
     if fmea.fmea_type not in _VALID_FMEA_TYPES:
-        raise HTTPException(status_code=400, detail="FMEA 类型必须是 DFMEA 或 PFMEA")
+        raise HTTPException(status_code=400, detail="FMEA type must be DFMEA or PFMEA")
 
     if part_plc and fmea.product_line_code and part_plc != fmea.product_line_code:
         raise HTTPException(
@@ -853,9 +853,9 @@ async def confirm_part_sc(
         )
 
     if req.characteristic_type == "safety" and not part.is_safety_related:
-        raise HTTPException(status_code=400, detail="该零件不是安全件，无法确认安全特性")
+        raise HTTPException(status_code=400, detail="This part is not safety-related; cannot confirm a safety characteristic")
     if req.characteristic_type == "key_characteristic" and not part.is_key_characteristic:
-        raise HTTPException(status_code=400, detail="该零件不是关键特性，无法确认关键特性")
+        raise HTTPException(status_code=400, detail="This part is not a key characteristic; cannot confirm a key characteristic")
 
     link_result = await db.execute(
         select(PLMPartSCLink)
@@ -867,14 +867,14 @@ async def confirm_part_sc(
     )
     link = link_result.scalar_one_or_none()
     if link is None:
-        raise HTTPException(status_code=400, detail="该零件没有对应的待确认请求")
+        raise HTTPException(status_code=400, detail="No pending confirmation request for this part")
     if link.status != "pending":
-        raise HTTPException(status_code=400, detail="该请求已处理，无法重复确认")
+        raise HTTPException(status_code=400, detail="This request has already been processed")
 
     graph = fmea.graph_data if isinstance(fmea.graph_data, dict) else {}
     graph_nodes = graph.get("nodes", []) if isinstance(graph.get("nodes"), list) else []
     if not any(isinstance(node, dict) and node.get("id") == req.node_id for node in graph_nodes):
-        raise HTTPException(status_code=400, detail="目标 FMEA 节点不存在")
+        raise HTTPException(status_code=400, detail="Target FMEA node does not exist")
 
     fmea_link_result = await db.execute(
         select(PLMPartFMEALink).where(
@@ -884,11 +884,11 @@ async def confirm_part_sc(
         )
     )
     if fmea_link_result.scalar_one_or_none() is None:
-        raise HTTPException(status_code=400, detail="目标 FMEA 节点未关联该 PLM 零件")
+        raise HTTPException(status_code=400, detail="Target FMEA node is not linked to this PLM part")
 
     product_line_code = fmea.product_line_code or part_plc
     if not product_line_code:
-        raise HTTPException(status_code=400, detail="无法确定特殊特性的产品线")
+        raise HTTPException(status_code=400, detail="Cannot determine the product line of the special characteristic")
 
     sc_type_by_characteristic_type = {
         "safety": "CC",
@@ -936,7 +936,7 @@ async def trigger_impact_analysis(
     """Upsert an impact analysis task for a change order."""
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the plm module")
 
     # Fetch change order
     co_result = await db.execute(
@@ -1011,7 +1011,7 @@ async def import_bom_to_fmea(
     """
     level = await get_user_permission(scope.user, Module.PLM, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the plm module")
 
     # Verify connection
     conn_result = await db.execute(

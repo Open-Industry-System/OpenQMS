@@ -9,7 +9,7 @@ from app.graph.repository import FMEAGraphRepository
 async def get_graph_repository(
     db: AsyncSession = Depends(get_db),
 ) -> FMEAGraphRepository:
-    """根据 GRAPH_REPOSITORY 配置选择 Neo4j 或 JSONB 实现。"""
+    """Select the Neo4j or JSONB implementation based on the GRAPH_REPOSITORY setting."""
     if settings.GRAPH_REPOSITORY == "neo4j":
         from app.graph.neo4j_driver import get_neo4j_driver
         from app.graph.neo4j_repository import Neo4jRepository

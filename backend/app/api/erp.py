@@ -43,14 +43,14 @@ async def _check_factory_access(entity, scope: RequestScope, db: AsyncSession):
     if not isinstance(entity, ERPConnection) and getattr(entity, "connection_id", None):
         parent = await db.get(ERPConnection, entity.connection_id)
         if parent is None:
-            raise HTTPException(status_code=404, detail="对象不存在")
+            raise HTTPException(status_code=404, detail="Object does not exist")
         await _check_factory_access(parent, scope, db)
         if product_line is None:
             product_line = parent.product_line_code
     try:
         check_product_line_access(product_line, scope)
     except HTTPException:
-        raise HTTPException(status_code=404, detail="对象不存在")
+        raise HTTPException(status_code=404, detail="Object does not exist")
     if not hasattr(entity, "factory_id") or entity.factory_id is None:
         return
     if scope.effective_factory_id and entity.factory_id != scope.effective_factory_id:
@@ -134,7 +134,7 @@ async def create_connection(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     config = _validate_rest_config(data.connector_type, data.config)
     config = _process_credentials(config)
@@ -176,7 +176,7 @@ async def list_connections(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     query = select(ERPConnection)
     # Factory filtering
@@ -221,7 +221,7 @@ async def get_connection(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     conn = await db.get(ERPConnection, connection_id)
     if not conn:
@@ -241,7 +241,7 @@ async def update_connection(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     conn = await db.get(ERPConnection, connection_id)
     if not conn:
@@ -254,12 +254,12 @@ async def update_connection(
         destination_factory = await resolve_create_factory_id(db, scope, data.product_line_code)
         check_factory_access(destination_factory, scope)
         if destination_factory != conn.factory_id:
-            raise HTTPException(status_code=403, detail="产品线必须属于当前工厂")
+            raise HTTPException(status_code=403, detail="Product line must belong to the current plant")
 
     # Validate new product_line_code BEFORE applying changes
     if data.product_line_code is not None and data.product_line_code != conn.product_line_code:
         if scope.pl_scope.mode == "NONE" or scope.pl_scope.mode == "EXPLICIT" and data.product_line_code not in (scope.pl_scope.codes or []):
-            raise HTTPException(status_code=403, detail="无权访问该产品线")
+            raise HTTPException(status_code=403, detail="No access to this product line")
 
     if data.config is not None:
         data.config = _validate_rest_config(data.connector_type or conn.connector_type, data.config)
@@ -282,7 +282,7 @@ async def delete_connection(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     conn = await db.get(ERPConnection, connection_id)
     if not conn:
@@ -301,7 +301,7 @@ async def test_connection(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     conn = await db.get(ERPConnection, connection_id)
     if not conn:
@@ -327,7 +327,7 @@ async def trigger_sync(
     """
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     conn = await db.get(ERPConnection, connection_id)
     if not conn:
@@ -407,7 +407,7 @@ async def list_suppliers(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await _list_entities(db, scope, ERPSupplier, schemas.SupplierOut, page, page_size,
                                 {"link_status": link_status})
 
@@ -420,7 +420,7 @@ async def get_supplier(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     sup = await db.get(ERPSupplier, supplier_id)
     if not sup:
@@ -439,7 +439,7 @@ async def link_supplier(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     sup = await db.get(ERPSupplier, supplier_id)
     if not sup:
@@ -460,7 +460,7 @@ async def unlink_supplier(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     sup = await db.get(ERPSupplier, supplier_id)
     if not sup:
@@ -482,7 +482,7 @@ async def list_customers(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await _list_entities(db, scope, ERPCustomer, schemas.CustomerOut, page, page_size,
                                 {"link_status": link_status})
 
@@ -495,7 +495,7 @@ async def get_customer(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     cust = await db.get(ERPCustomer, customer_id)
     if not cust:
@@ -514,7 +514,7 @@ async def link_customer(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     cust = await db.get(ERPCustomer, customer_id)
     if not cust:
@@ -535,7 +535,7 @@ async def unlink_customer(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     cust = await db.get(ERPCustomer, customer_id)
     if not cust:
@@ -556,7 +556,7 @@ async def list_materials(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await _list_entities(db, scope, ERPMaterial, schemas.MaterialOut, page, page_size)
 
 
@@ -568,7 +568,7 @@ async def list_locations(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await _list_entities(db, scope, ERPLocation, schemas.LocationOut, page, page_size)
 
 
@@ -580,7 +580,7 @@ async def list_purchase_orders(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await _list_entities(db, scope, ERPPurchaseOrder, schemas.PurchaseOrderOut, page, page_size)
 
 
@@ -592,7 +592,7 @@ async def list_sales_orders(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await _list_entities(db, scope, ERPSalesOrder, schemas.SalesOrderOut, page, page_size)
 
 
@@ -604,7 +604,7 @@ async def list_inventory_balances(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await _list_entities(db, scope, ERPInventoryBalance, schemas.InventoryBalanceOut, page, page_size)
 
 
@@ -616,7 +616,7 @@ async def list_shipments(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await _list_entities(db, scope, ERPShipment, schemas.ShipmentOut, page, page_size)
 
 
@@ -628,7 +628,7 @@ async def list_cost_records(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await _list_entities(db, scope, ERPCostRecord, schemas.CostRecordOut, page, page_size)
 
 
@@ -643,7 +643,7 @@ async def get_dashboard(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
 
     kpis: list[schemas.DashboardKPI] = []
 
@@ -676,7 +676,7 @@ async def get_dashboard(
     conn_active_result = await db.execute(conn_active_query)
     conn_active = conn_active_result.scalar() or 0
     kpis.append(schemas.DashboardKPI(
-        label="活跃连接", value=f"{conn_active}/{conn_total}",
+        label="Active connections", value=f"{conn_active}/{conn_total}",
         status="success" if conn_active > 0 else "error",
     ))
 
@@ -705,8 +705,8 @@ async def get_dashboard(
     sync_failed_result = await db.execute(sync_failed_query)
     sync_failed = sync_failed_result.scalar() or 0
     kpis.append(schemas.DashboardKPI(
-        label="同步状态",
-        value=f"{sync_success} 成功 / {sync_failed} 失败",
+        label="Sync status",
+        value=f"{sync_success} succeeded / {sync_failed} failed",
         status="error" if sync_failed > 0 else "success" if sync_success > 0 else "warning",
     ))
 
@@ -724,7 +724,7 @@ async def get_dashboard(
     sup_total_result = await db.execute(sup_query_base)
     sup_total = sup_total_result.scalar() or 0
     kpis.append(schemas.DashboardKPI(
-        label="供应商关联率",
+        label="Supplier link rate",
         value=f"{sup_linked}/{sup_total}",
         status="success" if sup_total == 0 or sup_linked / sup_total >= 0.5 else "warning",
     ))
@@ -742,7 +742,7 @@ async def get_dashboard(
     cust_total_result = await db.execute(cust_query_base)
     cust_total = cust_total_result.scalar() or 0
     kpis.append(schemas.DashboardKPI(
-        label="客户关联率",
+        label="Customer link rate",
         value=f"{cust_linked}/{cust_total}",
         status="success" if cust_total == 0 or cust_linked / cust_total >= 0.5 else "warning",
     ))
@@ -756,7 +756,7 @@ async def get_dashboard(
     coq_total_result = await db.execute(coq_query)
     coq_total = float(coq_total_result.scalar() or 0)
     kpis.append(schemas.DashboardKPI(
-        label="质量成本总计",
+        label="Total cost of quality",
         value=f"¥{coq_total:,.2f}",
         status="warning" if coq_total > 0 else "success",
     ))
@@ -810,5 +810,5 @@ async def query_traceability(
 ):
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient permission")
     return await ERPTraceabilityService.query(db, lot_no, direction)

@@ -1,4 +1,4 @@
-"""PPT 响应助手（镜像 utils/excel.py 的 excel_response）。"""
+"""PPT response helper (mirrors excel_response of utils/excel.py)."""
 import urllib.parse
 from io import BytesIO
 

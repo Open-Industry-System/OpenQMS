@@ -6,7 +6,7 @@ _driver: AsyncDriver | None = None
 
 
 async def get_neo4j_driver() -> AsyncDriver:
-    """获取或创建 Neo4j async driver 单例。"""
+    """Get or create the Neo4j async driver singleton."""
     global _driver
     if _driver is None:
         _driver = AsyncGraphDatabase.driver(
@@ -17,7 +17,7 @@ async def get_neo4j_driver() -> AsyncDriver:
 
 
 async def close_neo4j_driver() -> None:
-    """关闭 Neo4j driver 连接池。"""
+    """Close the Neo4j driver connection pool."""
     global _driver
     if _driver is not None:
         await _driver.close()
@@ -25,7 +25,7 @@ async def close_neo4j_driver() -> None:
 
 
 async def ensure_constraints() -> None:
-    """创建 Neo4j 唯一性约束和索引（幂等）。"""
+    """Create Neo4j uniqueness constraints and indexes (idempotent)."""
     driver = await get_neo4j_driver()
     async with driver.session(database=settings.NEO4J_DATABASE) as session:
         await session.run(

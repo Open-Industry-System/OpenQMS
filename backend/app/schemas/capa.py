@@ -89,7 +89,7 @@ class CAPAResponse(BaseModel):
     created_by: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
-    d4_retry_count: int = 0  # P1-3: D4 验证回退计数，API/e2e 可观察
+    d4_retry_count: int = 0  # P1-3: D4 D4 verification rollback count, observable via API/e2e
     supplier_id: uuid.UUID | None = None
     supplier_no: str | None = None
     supplier_name: str | None = None
@@ -119,7 +119,7 @@ class CAPAListResponse(BaseModel):
 class D7Recommendation(BaseModel):
     fmea_id: uuid.UUID | None = None
     fmea_document_no: str | None = None
-    failure_mode_node_id: str  # FMEA 命中为节点 id；规则引擎兜底为合成 key（rule:<hash>）
+    failure_mode_node_id: str  # FMEA node id for FMEA hits; synthetic key (rule:<hash>) for rule-engine fallbacks
     failure_mode_name: str | None = None
     failure_cause_node_id: str | None = None
     failure_cause_name: str | None = None
@@ -147,14 +147,14 @@ class D4Recommendation(BaseModel):
     match_reason: str
     related_d2_keywords: list[str] = []
     confidence: float = 0.5
-    # --- 新增字段（可选，历史 CAPA 来源标识） ---
+    # --- new fields (optional, historical CAPA source identifiers) ---
     source_capa_id: str | None = None
     source_capa_document_no: str | None = None
     source_product_line_code: str | None = None
-    # --- 知识库条目来源标识 ---
+    # --- knowledge entry source identifiers ---
     source_knowledge_entry_id: str | None = None
     stage_index: int | None = None
-    # --- AP / S/O/D provenance（FMEA 命中时来自 FailureMode 节点；规则引擎兜底仅 AP=M） ---
+    # --- AP / S/O/D provenance(from the FailureMode node on FMEA hits; rule-engine fallback only AP=M) ---
     ap: str | None = None
     severity: int | None = None
     occurrence: int | None = None
@@ -188,15 +188,15 @@ class D5ExistingControl(BaseModel):
 
 class D5GeneralSuggestion(BaseModel):
     content: str
-    category: str  # "预防措施" | "探测措施" | "纠正措施"
+    category: str  # "preventive" | "detection" | "corrective"
     basis: str
     confidence: float
     match_reason: str | None = None
-    # --- 新增字段（可选，历史 CAPA 来源标识） ---
+    # --- new fields (optional, historical CAPA source identifiers) ---
     match_source: str | None = None
     source_capa_id: str | None = None
     source_capa_document_no: str | None = None
-    # --- 知识库条目来源标识 ---
+    # --- knowledge entry source identifiers ---
     source_knowledge_entry_id: str | None = None
     stage_index: int | None = None
     # --- AP / S/O/D provenance ---
@@ -215,6 +215,6 @@ class D5RecommendationResponse(BaseModel):
 class AdvanceRequest(BaseModel):
     expected_outcome_revision: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     expected_review_round_id: uuid.UUID | None = None
-    target_state: EightDState | None = None   # 显式；None = 线性 next（D1→D6→D7_PREVENTION、D8→ARCHIVED）
-    reject_reason: str | None = None          # target=D7_PREVENTION（自 D8_APPROVAL_PENDING）时必填
-    d7_skip_reasons: list[dict] | None = None  # 不变
+    target_state: EightDState | None = None   # explicit; None = linear next (D1->D6->D7_PREVENTION, D8->ARCHIVED)
+    reject_reason: str | None = None          # target=D7_PREVENTIONrequired when coming from D8_APPROVAL_PENDING
+    d7_skip_reasons: list[dict] | None = None  # unchanged

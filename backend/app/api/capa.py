@@ -220,7 +220,7 @@ async def list_capas(
     # Permission check
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
 
     # Product line filtering
     allowed_pls = None
@@ -263,7 +263,7 @@ async def list_capa_supplier_options(
     """
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the capa module")
     from app.services import supplier_service
 
     factory_id = scope.effective_factory_id
@@ -316,7 +316,7 @@ async def create_capa(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the capa module")
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_factory_access(factory_id, scope)
@@ -339,7 +339,7 @@ async def get_capas_by_fmea_node(
     scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
 
     # FMEA visibility: never leak existence. Build a factory-scoped query; missing → 404.
     fq = select(FMEADocument).where(FMEADocument.fmea_id == fmea_id)
@@ -349,7 +349,7 @@ async def get_capas_by_fmea_node(
         fq = fq.where(FMEADocument.factory_id == scope.effective_factory_id)
     fmea = (await db.execute(fq)).scalar_one_or_none()
     if fmea is None:
-        raise HTTPException(status_code=404, detail="目标 FMEA 不存在或不可见")
+        raise HTTPException(status_code=404, detail="Target FMEA does not exist or is not visible")
 
     capas = await capa_service.get_capas_by_fmea_node(
         db, fmea_id, fmea_node_id,
@@ -370,10 +370,10 @@ async def capa_capabilities(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """获取 AI 草拟功能是否可用及当前 LLM Provider"""
+    """Whether AI drafting is available and the current LLM Provider"""
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
     from app.services.agent import provider_adapter
     from app.services.agent.provider_adapter import ProviderNotConfiguredError
     try:
@@ -498,7 +498,7 @@ async def get_capa(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None or not is_factory_visible(capa.factory_id, scope):
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -515,7 +515,7 @@ async def trigger_scar(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     try:
         scar = await capa_scar_service.trigger_scar_from_capa(
             db,
@@ -545,10 +545,10 @@ async def confirm_repeat(
     """Confirm/deny supplier-risk repeat flag and re-evaluate risk in one transaction."""
     capa_level = await get_user_permission(scope.user, Module.CAPA, db)
     if capa_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     risk_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if risk_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要供应商风险模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the supplier risk module")
 
     from app.models.supplier_risk_capa_input import SupplierRiskCapaInput
     from app.services.supplier_risk.exceptions import SupplierRiskConfigurationError
@@ -576,11 +576,11 @@ async def confirm_repeat(
         )
     ).scalar_one_or_none()
     if inp is None:
-        raise HTTPException(status_code=404, detail="无供应商风险输入记录")
+        raise HTTPException(status_code=404, detail="No supplier risk input record")
     if inp.status != "processed":
-        raise HTTPException(status_code=409, detail="风险输入尚未处理完成，无法确认")
+        raise HTTPException(status_code=409, detail="Risk input not yet processed; cannot confirm")
     if capa.supplier_id is None or inp.supplier_id != capa.supplier_id:
-        raise HTTPException(status_code=400, detail="输入记录与 8D 供应商不一致")
+        raise HTTPException(status_code=400, detail="Input record does not match the 8D supplier")
 
     old_level = inp.evaluated_risk_level
     inp.repeat_confirmed = body.repeat_confirmed
@@ -628,7 +628,7 @@ async def update_capa(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None or not is_factory_visible(capa.factory_id, scope):
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -639,13 +639,13 @@ async def update_capa(
     try:
         capa = await current_capa_actor_target(db, scope.user.user_id, report_id, PermissionLevel.EDIT)
     except PermissionError:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     try:
         capa = await capa_service.update_capa(db, capa, update_data, scope.user.user_id)
     except PermissionError:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
@@ -665,14 +665,14 @@ async def require_advance_permission(
         from app.services.capa_review_guard import lock_capa_parent
         capa = await lock_capa_parent(db, report_id)
     except PermissionError:
-        raise HTTPException(status_code=403, detail="编辑权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient edit permission")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     target = body.target_state if body else None
-    # target_state=None（线性 advance）时算出实际 target，否则归档边 (D8_CLOSURE→ARCHIVED)
-    # 因 target=None 不命中 approve_edges，会误落 EDIT 分支放行 field_qe 归档。
+    # target_state=None(linear advance) compute the actual target, otherwise the archive edge (D8_CLOSURE→ARCHIVED)
+    # misses approve_edges because target=None and would fall into the EDIT branch, letting field_qe archive.
     target = target or _linear_next_safe(capa.status)
-    # APPROVE 边：审批 / 驳回 / 归档（capa.status 此时为锁后刷新值，与 advance_capa 迁移同一状态）
+    # APPROVE edges: approve / reject / archive (capa.status is the refreshed value after locking, the same state advance_capa transitions)
     approve_edges = (
         (EightDState.D8_APPROVAL_PENDING.value, EightDState.D8_CLOSURE.value),
         (EightDState.D8_APPROVAL_PENDING.value, EightDState.D7_PREVENTION.value),
@@ -684,7 +684,7 @@ async def require_advance_permission(
     try:
         capa = await current_capa_actor_target(db, actor_id, report_id, required)
     except PermissionError:
-        raise HTTPException(status_code=403, detail="审批权限不足" if required == PermissionLevel.APPROVE else "编辑权限不足")
+        raise HTTPException(status_code=403, detail="Insufficient approval permission" if required == PermissionLevel.APPROVE else "Insufficient edit permission")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     return scope, capa
@@ -761,7 +761,7 @@ async def advance_capa(
     await db.commit()
     warning = None
     if from_status == EightDState.D4_ROOT_CAUSE.value and (capa.d4_retry_count or 0) >= D4_RETRY_THRESHOLD:
-        warning = "建议升级处理（D4 验证已回退 {} 次）".format(capa.d4_retry_count)
+        warning = "Escalation recommended (D4 verification rolled back {} times)".format(capa.d4_retry_count)
     return CAPAAdvanceResponse(
         capa=await _capa_response_with_projections(db, capa),
         warning=warning,
@@ -778,7 +778,7 @@ async def link_fmea(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -788,13 +788,13 @@ async def link_fmea(
     try:
         capa = await current_capa_actor_target(db, scope.user.user_id, report_id, PermissionLevel.EDIT)
     except PermissionError:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     try:
         capa = await capa_service.link_fmea(db, capa, fmea_id, scope.user.user_id, fmea_node_id)
     except LookupError:
-        raise HTTPException(status_code=404, detail="目标 FMEA 不存在")
+        raise HTTPException(status_code=404, detail="Target FMEA does not exist")
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
     return await _capa_response_with_projections(db, capa)
@@ -808,7 +808,7 @@ async def get_related_fmea(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
 
     capa = (
         await db.execute(
@@ -852,10 +852,10 @@ async def get_d7_fmea_recommendations(
     # Require both CAPA VIEW and FMEA VIEW
     capa_level = await get_user_permission(scope.user, Module.CAPA, db)
     if capa_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 CAPA 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the CAPA module")
     fmea_level = await get_user_permission(scope.user, Module.FMEA, db)
     if fmea_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 FMEA 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the FMEA module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -910,10 +910,10 @@ async def get_d4_fmea_recommendations(
 ):
     capa_level = await get_user_permission(scope.user, Module.CAPA, db)
     if capa_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 CAPA 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the CAPA module")
     fmea_level = await get_user_permission(scope.user, Module.FMEA, db)
     if fmea_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 FMEA 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the FMEA module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -971,7 +971,7 @@ async def get_d4_fmea_recommendations(
         },
         user_product_lines=allowed_pls,
         stage="d4",
-        factory_id=capa.factory_id,   # R13-修复：源查询按 factory_id 隔离
+        factory_id=capa.factory_id,   # R13-fix: source queries isolated by factory_id
         fmea_docs=fmea_docs,
         linked_fmea=linked_fmea,
     )
@@ -1005,10 +1005,10 @@ async def get_d5_fmea_recommendations(
 ):
     capa_level = await get_user_permission(scope.user, Module.CAPA, db)
     if capa_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 CAPA 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the CAPA module")
     fmea_level = await get_user_permission(scope.user, Module.FMEA, db)
     if fmea_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 FMEA 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the FMEA module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -1066,7 +1066,7 @@ async def get_d5_fmea_recommendations(
         },
         user_product_lines=allowed_pls,
         stage="d5",
-        factory_id=capa.factory_id,   # R13-修复：源查询按 factory_id 隔离
+        factory_id=capa.factory_id,   # R13-fix: source queries isolated by factory_id
         fmea_docs=fmea_docs,
         linked_fmea=linked_fmea,
     )
@@ -1108,20 +1108,20 @@ async def draft_capabilities(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """获取当前 CAPA 报告可生成 AI 草稿的步骤列表"""
+    """List the steps of the current CAPA report for which an AI draft can be generated"""
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if not capa:
-        raise HTTPException(status_code=404, detail="CAPA 报告不存在")
+        raise HTTPException(status_code=404, detail="CAPA report does not exist")
     check_factory_access(capa.factory_id, scope)
 
     current_status = capa.status
     if current_status in ("ARCHIVED", "CLOSED", "D1_TEAM"):
         return {"available_steps": [], "current_step": current_status}
 
-    # 根据当前状态返回可用步骤（仅 D2_DESCRIPTION ~ D8_CLOSURE）
+    # return the available steps for the current status (only D2_DESCRIPTION ~ D8_CLOSURE)
     status_to_steps = {
         "D2_DESCRIPTION": ["d2"],
         "D3_INTERIM": ["d3"],
@@ -1130,7 +1130,7 @@ async def draft_capabilities(
         "D6_VERIFICATION": ["d6"],
         "D7_PREVENTION": ["d7"],
         "D8_CLOSURE": ["d8"],
-        # 新壳状态：无可用编辑步骤（D7 已冻结、D8 待审批冻结）
+        # new shell states: no editable steps (D7 frozen, D8 frozen while pending approval)
         "D7_COMPLETED": [],
         "D8_GATE_PENDING": [],
         "D8_APPROVAL_PENDING": [],
@@ -1151,12 +1151,12 @@ async def draft_capa_step(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """为指定步骤生成 AI 草稿"""
+    """Generate an AI draft for the given step"""
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     if step not in {"d2", "d3", "d4", "d5", "d6", "d7", "d8"}:
-        raise HTTPException(status_code=400, detail="无效的步骤")
+        raise HTTPException(status_code=400, detail="Invalid step")
     result = await generate_draft(db, report_id, step, req, scope.user, request, scope=scope)
     return DraftResponse(**result)
 
@@ -1172,7 +1172,7 @@ async def get_capa_lessons(
     """Get lessons learned recommendations for a newly created CAPA."""
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
     capa_doc = await capa_service.get_capa(db, report_id)
     if capa_doc is None:
         raise HTTPException(status_code=404, detail="CAPA not found")
@@ -1199,7 +1199,7 @@ async def adopt_recommendation_ep(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1208,7 +1208,7 @@ async def adopt_recommendation_ep(
     try:
         adoption, field_value = await capa_verification_service.adopt_recommendation(db, capa, req, scope.user)
     except PermissionError:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     return AdoptResponse(adoption_id=adoption.adoption_id, d_step=req.d_step, field_value=field_value)
@@ -1221,7 +1221,7 @@ async def create_verification_ep(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1236,7 +1236,7 @@ async def create_verification_ep(
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except LookupError:
-        raise HTTPException(status_code=404, detail="目标 FMEA 不存在")
+        raise HTTPException(status_code=404, detail="Target FMEA does not exist")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return VerificationCreatedResponse.model_validate(rec)
@@ -1249,7 +1249,7 @@ async def list_verifications_ep(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1266,7 +1266,7 @@ async def update_verification_ep(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1289,9 +1289,9 @@ async def d7_record_action_ep(
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the fmea module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1300,9 +1300,9 @@ async def d7_record_action_ep(
     try:
         rec = await capa_d7_action_service.record_d7_action(db, capa, req, scope.user)
     except LookupError:
-        raise HTTPException(status_code=404, detail="目标 FMEA 不存在")
+        raise HTTPException(status_code=404, detail="Target FMEA does not exist")
     except PermissionError:
-        raise HTTPException(status_code=403, detail="目标 FMEA 跨工厂")
+        raise HTTPException(status_code=403, detail="Target FMEA belongs to another plant")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return D7NodeActionResponse.model_validate(rec)
@@ -1314,10 +1314,10 @@ async def d7_list_actions_ep(
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
-    # D7 action 行含 fmea_id/node_id/control 状态，属 FMEA 衍生数据——读也要 FMEA VIEW（与 POST 对齐，防 CAPA-only 用户绕过 FMEA 权限读 D7 元数据）
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
+    # D7 action rows contain fmea_id/node_id/control status and are FMEA-derived data -- reading also requires FMEA VIEW (aligned with POST, prevents CAPA-only users from reading D7 metadata without FMEA permission)
     if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the fmea module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1333,9 +1333,9 @@ async def d7_auto_fill_ep(
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 fmea 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the fmea module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1346,11 +1346,11 @@ async def d7_auto_fill_ep(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except LookupError:
-        raise HTTPException(status_code=404, detail="目标 FMEA 不存在")
+        raise HTTPException(status_code=404, detail="Target FMEA does not exist")
     except PermissionError:
-        raise HTTPException(status_code=403, detail="目标 FMEA 跨工厂")
+        raise HTTPException(status_code=403, detail="Target FMEA belongs to another plant")
     except ConflictError:
-        raise HTTPException(status_code=409, detail="已自动回填")
+        raise HTTPException(status_code=409, detail="Auto-filled")
     return D7AutoFillResponse(action_id=rec.action_id,
                               prevention_control_node_id=info["prevention_control_node_id"],
                               prevention_control_name_after=info["prevention_control_name_after"],
@@ -1377,11 +1377,11 @@ async def sink_knowledge(
     check_product_line_access(capa.product_line_code, scope)
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     if capa.status not in (EightDState.D8_CLOSURE.value, EightDState.ARCHIVED.value):
         raise HTTPException(
             status_code=400,
-            detail="仅 D8_CLOSURE / ARCHIVED 状态可手动重沉淀",
+            detail="Manual re-sink only in D8_CLOSURE / ARCHIVED status",
         )
     try:
         entry = await sink_capa_on_close(db, capa, scope.user.user_id, manual=True)
@@ -1425,34 +1425,34 @@ async def export_ppt(
 ):
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
-        raise HTTPException(404, "CAPA 不存在")
+        raise HTTPException(404, "CAPA does not exist")
     check_factory_access(capa.factory_id, scope)
     level = await get_user_permission(scope.user, Module.CAPA, db)
-    if level < PermissionLevel.CREATE:  # engineer+（L2=CREATE，seed quality_engineer capa=2）
-        raise HTTPException(403, "生成权限不足（需 engineer+）")
+    if level < PermissionLevel.CREATE:  # engineer+(L2=CREATE, seeded quality_engineer capa=2)
+        raise HTTPException(403, "Insufficient permission to generate (engineer+ required)")
     if capa.status not in (EightDState.D8_CLOSURE.value, EightDState.ARCHIVED.value):
-        raise HTTPException(400, "8D 未关闭，不可生成 PPT")
+        raise HTTPException(400, "8D not closed; cannot generate PPT")
 
-    # 预生成 export 元数据
+    # pre-generate export metadata
     export_id = uuid.uuid4()
     generated_at = datetime.now(UTC)
     version = generated_at.strftime("%Y%m%dT%H%M%SZ")
     tenant = tenant_schema(request)
 
-    # 解析 LLM provider client（None = 未配置）
+    # resolve the LLM provider client (None = not configured)
     try:
         pc = await provider_adapter.build_client(db)
     except provider_adapter.ProviderNotConfiguredError:
         pc = None
 
-    # 审查闭环 + 渲染：审查闭环异常（非 LLM 缺失）/ 渲染失败均属故事 §92 FAILED 条件 → 500，不落 export
+    # review loop + rendering: review loop errors (other than a missing LLM) / rendering failures are FAILED conditions of story §92 -> 500, no export
     try:
         from app.services.capa_d5_measures import _formal_ids
         kwargs = {'scope': scope} if await _formal_ids(db, report_id) else {}
         content, review = await capa_ppt_review_service.review_and_correct(
             db, report_id, pc, tenant, **kwargs,
         )
-        # 最终渲染一次（审查后 review_status 已知）
+        # render once at the end (review_status is known after the review)
         meta = capa_ppt_service.ExportMeta(
             export_id=export_id, version=version,
             generated_at=generated_at, generated_by=scope.user.user_id,
@@ -1463,9 +1463,9 @@ async def export_ppt(
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception:
-        raise HTTPException(500, "PPT 生成失败（审查闭环异常或渲染失败）")
+        raise HTTPException(500, "PPT generation failed (review loop or rendering error)")
 
-    # 写 capa_ppt_export + PPT_GENERATED 审计
+    # write capa_ppt_export + PPT_GENERATED audit
     export = CapaPptExport(
         export_id=export_id, capa_id=report_id, factory_id=capa.factory_id,
         tenant_schema=tenant, generated_at=generated_at, generated_by=scope.user.user_id,
@@ -1498,14 +1498,14 @@ async def get_ppt_export(
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
-        raise HTTPException(404, "CAPA 不存在")
+        raise HTTPException(404, "CAPA does not exist")
     check_factory_access(capa.factory_id, scope)
     export = await capa_ppt_service.get_export(db, export_id, report_id)
     if export is None:
-        raise HTTPException(404, "PPT 生成记录不存在")
+        raise HTTPException(404, "PPT generation record does not exist")
     return PptExportDetailResponse(
         export_id=str(export.export_id), capa_id=str(export.capa_id),
         generated_at=export.generated_at, generated_by=str(export.generated_by),
@@ -1533,7 +1533,7 @@ def _d3_check_scope(entity, scope: RequestScope):
 
 def _assert_d3_stage(capa: CAPAEightD):
     if capa.status != EightDState.D3_INTERIM.value:
-        raise HTTPException(status_code=400, detail="仅 D3 阶段可操作")
+        raise HTTPException(status_code=400, detail="Only possible in phase D3")
 
 
 @router.post("/{report_id}/d3/import", response_model=D3ImportResponse)
@@ -1542,7 +1542,7 @@ async def d3_import_ep(
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1563,7 +1563,7 @@ async def d3_list_runs_ep(
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1602,7 +1602,7 @@ async def d3_list_snapshots_ep(
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1625,15 +1625,15 @@ async def d3_get_report_ep(
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
     target_run = await _resolve_d3_run(db, report_id, run_id)
     if target_run is None:
-        raise HTTPException(status_code=404, detail="当前导入运行不存在")
-    # Spec §7: GET returns the "当前代报告" = the is_current=true report (what the
+        raise HTTPException(status_code=404, detail="Current import run does not exist")
+    # Spec §7: GET returns the "current-generation report" = the is_current=true report (what the
     # D3→D4 gate also reads). A failed/superseded retry does NOT switch current
     # (spec §4.3), so the still-valid current report stays visible. When no current
     # exists yet (first attempt failed before any success), fall back to the latest
@@ -1653,7 +1653,7 @@ async def d3_get_report_ep(
     )
     report = current_report or latest_attempt
     if report is None:
-        raise HTTPException(status_code=404, detail="D3 影响报告不存在")
+        raise HTTPException(status_code=404, detail="D3 impact report does not exist")
     resp = D3ReportResponse.model_validate(report)
     # If the current (valid) report differs from the newest attempt and that
     # newest attempt failed/superseded, surface it so the UI shows a retry banner
@@ -1675,7 +1675,7 @@ async def d3_generate_report_ep(
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1687,7 +1687,7 @@ async def d3_generate_report_ep(
         .where(CapaD3ImportRun.capa_id == report_id, CapaD3ImportRun.is_current == True)
     )
     if current_run is None:
-        raise HTTPException(status_code=400, detail="需先导入遏制数据")
+        raise HTTPException(status_code=400, detail="Import containment data first")
 
     # 1. Already running -> 202
     running_report = await db.scalar(
@@ -1705,7 +1705,7 @@ async def d3_generate_report_ep(
             headers={"Retry-After": str(retry_after)},
         )
 
-    # 2. POST = manual regeneration (per spec §7: "手动重生成当前 run 报告（重试）").
+    # 2. POST = manual regeneration (per spec §7: "manually regenerate the current run report (retry)").
     #    Any existing done/failed/superseded report is demoted (is_current=false) by the
     #    service's 4-step promotion when the new report succeeds. Running → 202 (above).
     #    No early-return of the existing done report.
@@ -1715,7 +1715,7 @@ async def d3_generate_report_ep(
     if result["status"] == "blocked":
         raise HTTPException(
             status_code=422,
-            detail={"blocked": True, "message": "LLM 凭证未配置，报告生成被阻断"},
+            detail={"blocked": True, "message": "LLM credentials not configured; report generation blocked"},
         )
     if result["status"] == "running":
         retry_after = result.get("retry_after", capa_d3_containment_service.RETRY_AFTER_SECONDS)
@@ -1737,7 +1737,7 @@ async def d3_generate_report_ep(
             .limit(1)
         )
     if report is None:
-        raise HTTPException(status_code=404, detail="D3 影响报告不存在")
+        raise HTTPException(status_code=404, detail="D3 impact report does not exist")
     return D3ReportResponse.model_validate(report)
 """D3 Advice endpoint implementation to append to capa.py"""
 
@@ -1751,7 +1751,7 @@ async def d3_generate_advice_ep(
 ):
     """POST /d3/advice: Generate AI advice for a CAPA's current impact report."""
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1764,7 +1764,7 @@ async def d3_generate_advice_ep(
         .where(CapaD3ImportRun.capa_id == report_id, CapaD3ImportRun.is_current == True)
     )
     if current_run is None:
-        raise HTTPException(status_code=400, detail="需先导入遏制数据")
+        raise HTTPException(status_code=400, detail="Import containment data first")
 
     current_report = await db.scalar(
         select(CapaD3ImpactReport)
@@ -1774,7 +1774,7 @@ async def d3_generate_advice_ep(
         )
     )
     if current_report is None:
-        raise HTTPException(status_code=400, detail="需先生成影响报告")
+        raise HTTPException(status_code=400, detail="Generate the impact report first")
 
     # 1. Already running -> 202
     running_gen = await db.scalar(
@@ -1792,7 +1792,7 @@ async def d3_generate_advice_ep(
             headers={"Retry-After": str(retry_after)},
         )
 
-    # 2. POST = manual regeneration (per spec §7: "手动重生成当前 run 建议（重试）").
+    # 2. POST = manual regeneration (per spec §7: "manually regenerate the current run advice (retry)").
     #    Any existing done/failed generation is demoted by the service's 5-step
     #    promotion when the new generation succeeds. Running → 202 (above).
     #    No early-return of the existing done generation.
@@ -1802,7 +1802,7 @@ async def d3_generate_advice_ep(
     if result["status"] == "blocked":
         raise HTTPException(
             status_code=422,
-            detail={"blocked": True, "message": "LLM 凭证未配置，建议生成被阻断"},
+            detail={"blocked": True, "message": "LLM credentials not configured; advice generation blocked"},
         )
     if result["status"] == "running":
         retry_after = result.get("retry_after", capa_d3_containment_service.RETRY_AFTER_SECONDS)
@@ -1834,7 +1834,7 @@ async def d3_get_advice_ep(
     """GET /d3/advice: Return current generation's advice list with provenance and adoption status.
     Optional run_id queries a specific (historical) run's report/generation."""
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
@@ -1854,7 +1854,7 @@ async def d3_get_advice_ep(
     if current_report is None:
         return D3AdviceResponse(advice=[])
 
-    # Spec §7: GET returns the "当前 advice generation" = the is_current=true
+    # Spec §7: GET returns the "current advice generation" = the is_current=true
     # generation (what the D3→D4 gate also reads). A failed retry does NOT switch
     # current (spec §4.4), so the still-valid current advice stays visible. When no
     # current exists yet (first attempt failed before any success), fall back to the
@@ -1957,7 +1957,7 @@ async def d3_decision_advice_ep(
 ):
     """POST /d3/advice/{advice_id}/decision: Adopt or reject an advice item."""
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -1992,7 +1992,7 @@ async def d3_list_adoptions_ep(
 ):
     """GET /d3/adoptions: Return list of adoptions for the selected run's generation."""
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -2060,7 +2060,7 @@ async def d3_record_execution_ep(
     Note: Uses report_id as both CAPA ID and URL parameter.
     """
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -2076,7 +2076,7 @@ async def d3_record_execution_ep(
             )
         )
         if current_run is None:
-            raise HTTPException(status_code=400, detail="需先导入遏制数据")
+            raise HTTPException(status_code=400, detail="Import containment data first")
 
         current_report = await db.scalar(
             select(CapaD3ImpactReport).where(
@@ -2085,7 +2085,7 @@ async def d3_record_execution_ep(
             )
         )
         if current_report is None:
-            raise HTTPException(status_code=400, detail="需先生成影响报告")
+            raise HTTPException(status_code=400, detail="Generate the impact report first")
 
         # First param is capa_id, second is report_id
         result = await capa_d3_containment_service.record_execution(
@@ -2111,7 +2111,7 @@ async def d3_update_execution_ep(
 ):
     """PATCH /d3/execution/{id}: Update execution status/text/evidence."""
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -2140,7 +2140,7 @@ async def d3_list_executions_ep(
     """GET /d3/executions: List executions for current report.
     Optional run_id queries a specific (historical) run's report executions."""
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -2179,7 +2179,7 @@ def _assert_d8_gate_stage(capa: CAPAEightD):
         from app.services.capa_review_guard import ReviewedContentLocked
         raise ReviewedContentLocked()
     if capa.status != EightDState.D8_GATE_PENDING.value:
-        raise HTTPException(status_code=400, detail="仅 D8_GATE_PENDING 阶段可操作")
+        raise HTTPException(status_code=400, detail="Only possible in phase D8_GATE_PENDING")
 
 
 async def _load_capa_for_doc_gate(
@@ -2188,7 +2188,7 @@ async def _load_capa_for_doc_gate(
     if await get_user_permission(scope.user, Module.CAPA, db) < min_level:
         raise HTTPException(
             status_code=403,
-            detail=f"需要 capa 模块的 {min_level.name} 权限",
+            detail=f"{min_level.name} permission required for the capa module",
         )
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -2197,7 +2197,7 @@ async def _load_capa_for_doc_gate(
     try:
         return await current_capa_actor_target(db, scope.user.user_id, report_id, min_level)
     except PermissionError:
-        raise HTTPException(status_code=403, detail=f"需要 capa 模块的 {min_level.name} 权限")
+        raise HTTPException(status_code=403, detail=f"{min_level.name} permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
 
@@ -2216,7 +2216,7 @@ async def doc_gate_impact_ep(
             db, capa, scope.user.user_id
         )
     except PermissionError:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
@@ -2238,7 +2238,7 @@ async def doc_gate_get_impact_ep(
     capa = await _load_capa_for_doc_gate(report_id, db, scope, PermissionLevel.VIEW)
     result = await capa_doc_gate_service.get_latest_analysis(db, capa)
     if result is None:
-        raise HTTPException(status_code=404, detail="尚未生成影响分析")
+        raise HTTPException(status_code=404, detail="No impact analysis generated yet")
     return result
 
 
@@ -2254,7 +2254,7 @@ async def doc_gate_audit_ep(
     try:
         result = await capa_doc_gate_service.run_audit(db, capa, scope.user.user_id)
     except PermissionError:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
@@ -2283,7 +2283,7 @@ async def doc_gate_get_audit_ep(
         )
     )
     if analysis is None:
-        raise HTTPException(status_code=404, detail="尚未生成影响分析")
+        raise HTTPException(status_code=404, detail="No impact analysis generated yet")
     # Latest audit_run_id by audited_at
     latest_run = await db.scalar(
         select(CapaDocgAudit.audit_run_id)
@@ -2334,13 +2334,13 @@ async def doc_gate_defer_ep(
     try:
         owner_id = uuid.UUID(body.owner_id)
     except ValueError:
-        raise HTTPException(status_code=400, detail="owner_id 非法")
+        raise HTTPException(status_code=400, detail="owner_id invalid")
     try:
         result = await capa_doc_gate_service.record_defer(
             db, capa, body.reason, owner_id, body.deadline, scope.user.user_id
         )
     except PermissionError:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
@@ -2362,7 +2362,7 @@ async def doc_gate_confirm_no_affected_ep(
             db, capa, scope.user.user_id
         )
     except PermissionError:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
@@ -2434,7 +2434,7 @@ async def doc_gate_waiver_ep(
             scope.user.user_id,
         )
     except PermissionError:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the capa module")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
@@ -2462,7 +2462,7 @@ async def decide_lateral_route(
 
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None or not is_factory_visible(capa.factory_id, scope):
@@ -2499,7 +2499,7 @@ async def rerun_lateral_route(
 
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
 
     capa = await capa_service.get_capa(db, report_id)
     if capa is None or not is_factory_visible(capa.factory_id, scope):

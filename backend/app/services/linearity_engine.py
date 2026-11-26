@@ -38,7 +38,7 @@ def compute_linearity(study: LinearityStudy, measurements: list[LinearityMeasure
     bias_at_upper = slope * max(x) + intercept
 
     # Conclusion: accept if |linearity%| < 5% and R² > 0.8
-    conclusion = "可接受" if (linearity_percent is not None and linearity_percent < 5 and r_squared > 0.8) else "不可接受"
+    conclusion = "Acceptable" if (linearity_percent is not None and linearity_percent < 5 and r_squared > 0.8) else "Not acceptable"
 
     return LinearityResult(
         study_id=study.study_id,

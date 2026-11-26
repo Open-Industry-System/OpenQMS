@@ -92,8 +92,9 @@ emit recommendation/draft payloads as Pydantic objects.
   `AuditPlanUpdate`, `AuditFindingUpdate`). For wider schemas
   (`FMEAUpdate`) silent ignore of extras is intentional so the editor
   can post a superset.
-- **Chinese error messages are allowed** in validator messages where the
-  end-user surface is Chinese (`"必须为整数"`). Match the UI locale.
+- **Validator messages are English source text** (`"must be an integer"`);
+  `app/i18n` translates them to German per `Accept-Language` via
+  `app/i18n/messages.json`. Add new user-facing messages to that catalog.
 - **Graph schemas (`fmea.GraphNodeSchema`) are shared with the
   frontend.** Field names match the TypeScript interface in
   `frontend/src/types/index.ts` — add fields in both places.

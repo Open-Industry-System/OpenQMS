@@ -886,14 +886,14 @@ export default function StudyDetailPage() {
               )},
               { title: t("study.measurementColumns.known_standard"), dataIndex: "known_standard", render: (_: unknown, __: unknown, idx: number) => (
                 <Select value={measurements[idx].known_standard as string} onChange={(v) => updateRow(idx, "known_standard", v)} size="small" style={{ width: 90 }}>
-                  <Option value="合格">{t("study.measurementColumns.pass")}</Option>
-                  <Option value="不合格">{t("study.measurementColumns.fail")}</Option>
+                  <Option value="pass">{t("study.measurementColumns.pass")}</Option>
+                  <Option value="fail">{t("study.measurementColumns.fail")}</Option>
                 </Select>
               )},
               { title: t("study.measurementColumns.appraiser_decision"), dataIndex: "appraiser_decision", render: (_: unknown, __: unknown, idx: number) => (
                 <Select value={measurements[idx].appraiser_decision as string} onChange={(v) => updateRow(idx, "appraiser_decision", v)} size="small" style={{ width: 90 }}>
-                  <Option value="合格">{t("study.measurementColumns.pass")}</Option>
-                  <Option value="不合格">{t("study.measurementColumns.fail")}</Option>
+                  <Option value="pass">{t("study.measurementColumns.pass")}</Option>
+                  <Option value="fail">{t("study.measurementColumns.fail")}</Option>
                 </Select>
               )},
               { title: t("study.measurementColumns.trial_no"), dataIndex: "trial_no", render: (_: unknown, __: unknown, idx: number) => (

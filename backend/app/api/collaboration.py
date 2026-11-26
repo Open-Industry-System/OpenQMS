@@ -22,7 +22,7 @@ async def _require_document_access(
     if document_type == "control_plan":
         level = await get_user_permission(scope.user, Module.PLANNING, db)
         if level < PermissionLevel.VIEW:
-            raise HTTPException(status_code=403, detail="需要计划模块的 VIEW 权限")
+            raise HTTPException(status_code=403, detail="VIEW permission required for the planning module")
     try:
         if document_type == "control_plan":
             factory_id, product_line_code = await collaboration_service.resolve_document_scope(
@@ -102,7 +102,7 @@ async def active_users(
         users=[
             ActiveUser(
                 user_id=str(session.user_id),
-                user_name=session.user_name or "未知用户",
+                user_name=session.user_name or "Unknown user",
                 action=session.action,  # type: ignore[arg-type]
                 editing_area=session.editing_area,
             )

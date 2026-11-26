@@ -42,7 +42,7 @@ async def create_ic(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the spc module")
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=data.product_line if hasattr(data, 'product_line') else None)
         check_factory_access(factory_id, scope)
@@ -66,7 +66,7 @@ async def list_ics(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the spc module")
 
     # Product line scope early return
     if scope.pl_scope.mode == "NONE":
@@ -94,7 +94,7 @@ async def get_ic(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -111,7 +111,7 @@ async def update_ic(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -133,7 +133,7 @@ async def delete_ic(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -154,7 +154,7 @@ async def lock_limits(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -177,7 +177,7 @@ async def add_samples(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -216,7 +216,7 @@ async def import_samples(
 
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the spc module")
 
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
@@ -226,14 +226,14 @@ async def import_samples(
     raw = await read_upload_bounded(file)
 
     if ic.chart_type in ("p", "np", "c", "u"):
-        header_mapping = {"批次号*": "batch_no", "采样时间*": "sampled_at", "检验数": "inspected_count", "缺陷数": "defect_count"}
+        header_mapping = {"Chargennummer*": "batch_no", "Probenahmezeit*": "sampled_at", "Prüfmenge": "inspected_count", "Fehleranzahl": "defect_count"}
     else:
-        header_mapping = {"批次号*": "batch_no", "采样时间*": "sampled_at"}
+        header_mapping = {"Chargennummer*": "batch_no", "Probenahmezeit*": "sampled_at"}
         for i in range(1, ic.subgroup_size + 1):
-            header_mapping[f"样本值{i}"] = f"value_{i}"
+            header_mapping[f"Messwert{i}"] = f"value_{i}"
 
     try:
-        rows = parse_upload(raw, header_mapping, required_headers=["批次号*", "采样时间*"])
+        rows = parse_upload(raw, header_mapping, required_headers=["Chargennummer*", "Probenahmezeit*"])
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 
@@ -253,7 +253,7 @@ async def download_sample_import_template(
 
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the spc module")
 
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
@@ -261,13 +261,13 @@ async def download_sample_import_template(
     _check_factory_access(ic, scope)
 
     if ic.chart_type in ("p", "np", "c", "u"):
-        headers = ["批次号*", "采样时间*", "检验数", "缺陷数"]
+        headers = ["Chargennummer*", "Probenahmezeit*", "Prüfmenge", "Fehleranzahl"]
         example = ["B001", "2026-05-28 10:00", "100", "3"]
     else:
-        headers = ["批次号*", "采样时间*"] + [f"样本值{i}" for i in range(1, ic.subgroup_size + 1)]
+        headers = ["Chargennummer*", "Probenahmezeit*"] + [f"Messwert{i}" for i in range(1, ic.subgroup_size + 1)]
         example = ["B001", "2026-05-28 10:00"] + ["10.5"] * ic.subgroup_size
 
-    template_bytes = create_template(headers, "样本导入模板", example)
+    template_bytes = create_template(headers, "Importvorlage Stichproben", example)
     filename = f"spc_samples_{ic.chart_type}_template.xlsx"
     return excel_response(template_bytes, filename)
 
@@ -280,7 +280,7 @@ async def get_chart_data(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -299,7 +299,7 @@ async def get_capability(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -322,7 +322,7 @@ async def list_ic_alarms(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -344,7 +344,7 @@ async def acknowledge_alarm(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the spc module")
     # Fetch alarm first to check factory access
     alarm = await db.get(SPCAlarm, alarm_id)
     if not alarm:
@@ -365,7 +365,7 @@ async def create_capa_from_alarm(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the spc module")
     # Fetch alarm first to check factory access
     alarm = await db.get(SPCAlarm, alarm_id)
     if not alarm:
@@ -383,14 +383,14 @@ async def create_capa_from_alarm(
 @router.get("/alarms/{alarm_id}/fmea-recommendations", response_model=schemas.spc.FMEAMatchResponse)
 async def get_fmea_recommendations(
     alarm_id: UUID,
-    force: bool = Query(False, description="强制重新匹配，忽略缓存"),
+    force: bool = Query(False, description="Force re-matching, ignore the cache"),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """获取 SPC 告警的 FMEA 失效模式推荐。"""
+    """Get FMEA failure mode recommendations for an SPC alarm."""
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the spc module")
     alarm = await db.get(SPCAlarm, alarm_id)
     if not alarm:
         raise HTTPException(status_code=404, detail="Alarm not found")
@@ -424,16 +424,16 @@ async def confirm_fmea_association(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """用户确认 FMEA 关联。"""
+    """The user confirms the FMEA link."""
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the spc module")
     alarm = await db.get(SPCAlarm, alarm_id)
     if not alarm:
         raise HTTPException(status_code=404, detail="Alarm not found")
     _check_factory_access(alarm, scope)
 
-    # 验证 node_id 在 FMEA 文档中存在且为 FailureMode
+    # verify node_id exists in the FMEA document and is a FailureMode
     from sqlalchemy import select
 
     from app.models.fmea import FMEADocument
@@ -472,7 +472,7 @@ async def get_snapshots(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -496,7 +496,7 @@ async def activate_snapshot(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the spc module")
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")

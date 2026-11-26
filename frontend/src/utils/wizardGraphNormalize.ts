@@ -53,9 +53,10 @@ export function createWizardFailureChain(
  *  are NOT real measures — treat them as empty so step5MissingControl gates
  *  finish and the Step 5 O/D lock engages, forcing the user to write a real
  *  measure. Hardcoded (not via i18n) because legacy drafts may have been saved
- *  under either locale. */
+ *  under either locale (older Chinese placeholders are rewritten to the English ones
+ *  by the neutral-codes database migration). */
 const LEGACY_PLACEHOLDER_NAMES = new Set([
-  "预防措施", "探测措施", "Prevention measure", "Detection measure",
+  "Prevention measure", "Detection measure",
 ]);
 
 /** For every FailureCause (a node that is the source of a CAUSE_OF edge),

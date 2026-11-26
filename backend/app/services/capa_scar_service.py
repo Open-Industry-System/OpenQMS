@@ -20,8 +20,8 @@ from app.services import scar_service
 
 _BLOCKED_STATUSES = frozenset({"D1_TEAM", "D2_DESCRIPTION", "ARCHIVED"})
 _DESC_MAX = 8000  # soft cap; align with practical Text size
-# Match only the lot-summary line we emit; won't cull user prose mentioning 受影响批次
-_LOT_LINE_RE = re.compile(r"^[ \t]*受影响批次\s*[:：]", re.MULTILINE)
+# Match only the lot-summary line we emit; won't cull user prose mentioning Affected lots
+_LOT_LINE_RE = re.compile(r"^[ \t]*(?:Affected lots|\u53d7\u5f71\u54cd\u6279\u6b21)\s*[:\uff1a]", re.MULTILINE)
 
 
 async def load_capa_visible_or_404(
@@ -70,8 +70,8 @@ async def load_d3_affected_lots(db: AsyncSession, capa_id: uuid.UUID) -> list[st
 def _strip_lot_lines(text: str) -> str:
     """Remove pre-existing lot-summary lines so lots are owned by `lots` param.
 
-    Only matches lines of the form ``受影响批次: ...`` (the lot line we emit),
-    so user prose like ``受影响批次分析结论：风险低`` is preserved.
+    Only matches lines of the form ``Affected lots: ...`` (the lot line we emit),
+    so user prose like ``Affected lots analysis: low risk`` is preserved.
     """
     return "\n".join(
         ln for ln in text.splitlines()
@@ -87,7 +87,7 @@ def build_scar_description(
 ) -> str:
     """Build SCAR description; lot line is derived solely from `lots`.
 
-    Body description is the narrative base (any embedded 受影响批次 lines are
+    Body description is the narrative base (any embedded Affected lots lines are
     stripped). Empty `lots` clears the lot surface (``affected_batches: []``);
     non-empty always appends a single lot line. Lot line is reserved inside the
     soft length cap so truncation cannot drop it.
@@ -97,12 +97,12 @@ def build_scar_description(
     else:
         parts = [f"{capa.document_no} {capa.title}".strip()]
         if capa.d2_description:
-            parts.append(f"[问题描述] {capa.d2_description}")
+            parts.append(f"[Problem description] {capa.d2_description}")
         if capa.d4_root_cause:
-            parts.append(f"[根因] {capa.d4_root_cause}")
+            parts.append(f"[Root cause] {capa.d4_root_cause}")
         text = "\n".join(parts)
     if lots:
-        lot_line = "受影响批次: " + ", ".join(lots)
+        lot_line = "Affected lots: " + ", ".join(lots)
         # Reserve room for lot line (+ newline) so soft cap cannot drop it
         budget = max(0, _DESC_MAX - len(lot_line) - (1 if text else 0))
         text = text[:budget]
@@ -137,15 +137,15 @@ async def trigger_scar_from_capa(
     check_product_line_access(capa.product_line_code, scope)  # HTTPException 403
 
     if capa.status in _BLOCKED_STATUSES:
-        raise ValueError(f"当前状态 {capa.status} 不允许发起 SCAR")
+        raise ValueError(f"Current status {capa.status} does not allow raising a SCAR")
     if capa.scar_ref_id is not None:
-        raise ValueError("该 8D 已关联 SCAR")
+        raise ValueError("This 8D is already linked to a SCAR")
 
     supplier = await db.get(Supplier, supplier_id)
     if supplier is None:
-        raise ValueError("供应商不存在")
+        raise ValueError("Supplier does not exist")
     if supplier.factory_id != capa.factory_id:
-        raise ValueError("供应商与 8D 必须同厂")
+        raise ValueError("Supplier and 8D must belong to the same plant")
 
     if affected_batches is None:
         lots = await load_d3_affected_lots(db, capa.report_id)
@@ -191,7 +191,7 @@ async def trigger_scar_from_capa(
         await db.rollback()
         err = str(getattr(e, "orig", e))
         if "uq_capa_eightd_scar_ref_id" in err or "uq_supplier_scars_capa_ref_id" in err:
-            raise ValueError("该 8D 已关联 SCAR") from e
+            raise ValueError("This 8D is already linked to a SCAR") from e
         raise
 
     return await scar_service.get_scar(db, scar.scar_id)

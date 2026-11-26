@@ -174,7 +174,7 @@ async def create_inspection(
         try:
             profile = await AqlService.get_profile(db, supplier_id, material_id)
             if profile:
-                # frozen 状态继续使用 profile.current_aql，不降级
+                # frozen state keeps using profile.current_aql, no downgrade
                 aql_level = profile.current_aql
         except Exception:
             pass  # Fall through to material default
@@ -258,9 +258,9 @@ async def update_inspection(
 ) -> IqcInspection:
     inspection = await get_inspection(db, inspection_id)
     if not inspection:
-        raise ValueError("检验单不存在")
+        raise ValueError("Inspection does not exist")
     if inspection.status != "pending":
-        raise ValueError("仅待检验状态可编辑")
+        raise ValueError("Only pending inspections can be edited")
 
     changed = {}
     for key, new_val in kwargs.items():
@@ -285,9 +285,9 @@ async def update_inspection(
 async def delete_inspection(db: AsyncSession, inspection_id: uuid.UUID, user_id: uuid.UUID) -> None:
     inspection = await get_inspection(db, inspection_id)
     if not inspection:
-        raise ValueError("检验单不存在")
+        raise ValueError("Inspection does not exist")
     if inspection.status != "pending":
-        raise ValueError("仅待检验状态可删除")
+        raise ValueError("Only pending inspections can be deleted")
 
     db.add(AuditLog(
         table_name="iqc_inspections",
@@ -305,7 +305,7 @@ async def delete_inspection(db: AsyncSession, inspection_id: uuid.UUID, user_id:
 async def start_inspection(db: AsyncSession, inspection_id: uuid.UUID, user_id: uuid.UUID) -> IqcInspection:
     inspection = await get_inspection(db, inspection_id)
     if not inspection:
-        raise ValueError("检验单不存在")
+        raise ValueError("Inspection does not exist")
     new_status = _transition(inspection.status, "start")
     inspection.status = new_status
     inspection.inspected_by = user_id
@@ -328,9 +328,9 @@ async def update_items(
 ) -> IqcInspection:
     inspection = await get_inspection(db, inspection_id)
     if not inspection:
-        raise ValueError("检验单不存在")
+        raise ValueError("Inspection does not exist")
     if inspection.status != "inspecting":
-        raise ValueError("仅检验中状态可录入结果")
+        raise ValueError("Results can only be entered while inspecting")
 
     for item_data in items_data:
         item_id = item_data.get("item_id")
@@ -383,7 +383,7 @@ async def judge_inspection(
 ) -> IqcInspection:
     inspection = await get_inspection(db, inspection_id)
     if not inspection:
-        raise ValueError("检验单不存在")
+        raise ValueError("Inspection does not exist")
     new_status = _transition(inspection.status, "judge")
     inspection.status = new_status
     inspection.inspection_result = inspection_result
@@ -436,9 +436,9 @@ async def request_reinspect(
     """Clone-and-link: creates a new inspection from the rejected one."""
     original = await get_inspection(db, inspection_id)
     if not original:
-        raise ValueError("检验单不存在")
+        raise ValueError("Inspection does not exist")
     if original.status != "judged" or original.inspection_result != "rejected":
-        raise ValueError("仅已拒收的检验单可申请复检")
+        raise ValueError("Re-inspection is only possible for rejected inspections")
 
     # Count existing re-inspections for suffix
     count_result = await db.execute(
@@ -517,15 +517,15 @@ async def approve_concession(
 ) -> IqcInspection:
     inspection = await get_inspection(db, inspection_id)
     if not inspection:
-        raise ValueError("检验单不存在")
+        raise ValueError("Inspection does not exist")
     if inspection.status != "judged" or inspection.inspection_result != "rejected":
-        raise ValueError("仅已拒收的检验单可让步接收")
+        raise ValueError("Concession is only possible for rejected inspections")
 
     inspection.inspection_result = "concession"
     inspection.defect_description = (
-        f"让步接收原因: {reason}"
+        f"Concession reason: {reason}"
         if not inspection.defect_description
-        else f"{inspection.defect_description}; 让步接收: {reason}"
+        else f"{inspection.defect_description}; Concession: {reason}"
     )
     db.add(AuditLog(
         table_name="iqc_inspections",
@@ -543,7 +543,7 @@ async def close_inspection(
 ) -> IqcInspection:
     inspection = await get_inspection(db, inspection_id)
     if not inspection:
-        raise ValueError("检验单不存在")
+        raise ValueError("Inspection does not exist")
     new_status = _transition(inspection.status, "close")
     inspection.status = new_status
     db.add(AuditLog(
@@ -564,7 +564,7 @@ async def trigger_scar(
 ) -> IqcInspection:
     inspection = await get_inspection(db, inspection_id)
     if not inspection:
-        raise ValueError("检验单不存在")
+        raise ValueError("Inspection does not exist")
 
     # Generate SCAR number
     today = datetime.now(UTC).strftime("%y%m%d")
@@ -580,9 +580,9 @@ async def trigger_scar(
         supplier_id=inspection.supplier_id,
         source_type="iqc",
         source_id=inspection_id,
-        description=f"IQC 检验 {inspection.inspection_no} 拒收 — "
-                    f"物料 {inspection.part_no or 'N/A'}、批号 {inspection.lot_no or 'N/A'}、"
-                    f"缺陷数 {inspection.defect_qty}",
+        description=f"IQC inspection {inspection.inspection_no} rejected — "
+                    f"Material {inspection.part_no or 'N/A'}, lot {inspection.lot_no or 'N/A'}, "
+                    f"defects {inspection.defect_qty}",
         requested_action=inspection.defect_description or None,
         status="open",
         issued_by=user_id,

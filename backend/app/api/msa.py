@@ -61,7 +61,7 @@ async def list_grr(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     if scope.pl_scope.mode == "NONE":
         return schemas.grr.GrrStudyListResponse(items=[], total=0, page=page, page_size=page_size)
@@ -87,7 +87,7 @@ async def create_grr(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
@@ -124,7 +124,7 @@ async def get_grr(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await grr_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -141,7 +141,7 @@ async def update_grr(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await grr_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -178,7 +178,7 @@ async def delete_grr(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await grr_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -199,7 +199,7 @@ async def upsert_grr_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await grr_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -221,7 +221,7 @@ async def get_grr_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await grr_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -248,7 +248,7 @@ async def compute_grr(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await grr_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -256,7 +256,7 @@ async def compute_grr(
     try:
         measurements = await grr_service.get_measurements(db, study_id)
         if not measurements:
-            raise ValueError("请先录入测量数据")
+            raise ValueError("Please enter measurement data first")
         result = grr_engine.compute_grr(study, measurements)
         result = await grr_service.save_result(db, result)
         return schemas.grr.GrrResultResponse.model_validate(result)
@@ -272,7 +272,7 @@ async def get_grr_result(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await grr_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -292,7 +292,7 @@ async def complete_grr(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await grr_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -317,7 +317,7 @@ async def list_bias(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     if scope.pl_scope.mode == "NONE":
         return schemas.bias.BiasStudyListResponse(items=[], total=0, page=page, page_size=page_size)
@@ -343,7 +343,7 @@ async def create_bias(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
@@ -375,7 +375,7 @@ async def get_bias(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await bias_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -392,7 +392,7 @@ async def update_bias(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await bias_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -424,7 +424,7 @@ async def delete_bias(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await bias_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -445,7 +445,7 @@ async def upsert_bias_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await bias_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -467,7 +467,7 @@ async def get_bias_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await bias_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -492,7 +492,7 @@ async def compute_bias(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await bias_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -500,7 +500,7 @@ async def compute_bias(
     try:
         measurements = await bias_service.get_measurements(db, study_id)
         if not measurements:
-            raise ValueError("请先录入测量数据")
+            raise ValueError("Please enter measurement data first")
         result = bias_engine.compute_bias(study, measurements)
         result = await bias_service.save_result(db, result)
         return schemas.bias.BiasResultResponse.model_validate(result)
@@ -516,7 +516,7 @@ async def get_bias_result(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await bias_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -536,7 +536,7 @@ async def complete_bias(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await bias_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -561,7 +561,7 @@ async def list_linearity(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     if scope.pl_scope.mode == "NONE":
         return schemas.linearity.LinearityStudyListResponse(items=[], total=0, page=page, page_size=page_size)
@@ -587,7 +587,7 @@ async def create_linearity(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
@@ -620,7 +620,7 @@ async def get_linearity(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await linearity_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="linearity study not found")
@@ -637,7 +637,7 @@ async def update_linearity(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await linearity_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="linearity study not found")
@@ -670,7 +670,7 @@ async def delete_linearity(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await linearity_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="linearity study not found")
@@ -691,7 +691,7 @@ async def upsert_linearity_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await linearity_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="linearity study not found")
@@ -713,7 +713,7 @@ async def get_linearity_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await linearity_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="linearity study not found")
@@ -739,7 +739,7 @@ async def compute_linearity(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await linearity_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="linearity study not found")
@@ -747,7 +747,7 @@ async def compute_linearity(
     try:
         measurements = await linearity_service.get_measurements(db, study_id)
         if not measurements:
-            raise ValueError("请先录入测量数据")
+            raise ValueError("Please enter measurement data first")
         result = linearity_engine.compute_linearity(study, measurements)
         result = await linearity_service.save_result(db, result)
         return schemas.linearity.LinearityResultResponse.model_validate(result)
@@ -763,7 +763,7 @@ async def get_linearity_result(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await linearity_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="linearity study not found")
@@ -783,7 +783,7 @@ async def complete_linearity(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await linearity_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="linearity study not found")
@@ -808,7 +808,7 @@ async def list_stability(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     if scope.pl_scope.mode == "NONE":
         return schemas.stability.StabilityStudyListResponse(items=[], total=0, page=page, page_size=page_size)
@@ -834,7 +834,7 @@ async def create_stability(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
@@ -866,7 +866,7 @@ async def get_stability(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await stability_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="stability study not found")
@@ -883,7 +883,7 @@ async def update_stability(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await stability_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="stability study not found")
@@ -915,7 +915,7 @@ async def delete_stability(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await stability_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="stability study not found")
@@ -936,7 +936,7 @@ async def upsert_stability_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await stability_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="stability study not found")
@@ -958,7 +958,7 @@ async def get_stability_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await stability_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="stability study not found")
@@ -985,7 +985,7 @@ async def compute_stability(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await stability_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="stability study not found")
@@ -993,7 +993,7 @@ async def compute_stability(
     try:
         measurements = await stability_service.get_measurements(db, study_id)
         if not measurements:
-            raise ValueError("请先录入测量数据")
+            raise ValueError("Please enter measurement data first")
         result = stability_engine.compute_stability(study, measurements)
         result = await stability_service.save_result(db, result)
         return schemas.stability.StabilityResultResponse.model_validate(result)
@@ -1009,7 +1009,7 @@ async def get_stability_result(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await stability_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="stability study not found")
@@ -1029,7 +1029,7 @@ async def complete_stability(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await stability_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="stability study not found")
@@ -1054,7 +1054,7 @@ async def list_attribute(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     if scope.pl_scope.mode == "NONE":
         return schemas.attribute.AttributeStudyListResponse(items=[], total=0, page=page, page_size=page_size)
@@ -1080,7 +1080,7 @@ async def create_attribute(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
@@ -1112,7 +1112,7 @@ async def get_attribute(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await attribute_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="attribute study not found")
@@ -1129,7 +1129,7 @@ async def update_attribute(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await attribute_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="attribute study not found")
@@ -1161,7 +1161,7 @@ async def delete_attribute(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await attribute_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="attribute study not found")
@@ -1182,7 +1182,7 @@ async def upsert_attribute_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await attribute_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="attribute study not found")
@@ -1204,7 +1204,7 @@ async def get_attribute_measurements(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await attribute_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="attribute study not found")
@@ -1232,7 +1232,7 @@ async def compute_attribute(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await attribute_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="attribute study not found")
@@ -1240,7 +1240,7 @@ async def compute_attribute(
     try:
         measurements = await attribute_service.get_measurements(db, study_id)
         if not measurements:
-            raise ValueError("请先录入测量数据")
+            raise ValueError("Please enter measurement data first")
         result = attribute_engine.compute_attribute(study, measurements)
         result = await attribute_service.save_result(db, result)
         return schemas.attribute.AttributeResultResponse.model_validate(result)
@@ -1256,7 +1256,7 @@ async def get_attribute_result(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
     study = await attribute_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="attribute study not found")
@@ -1276,7 +1276,7 @@ async def complete_attribute(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the msa module")
     study = await attribute_service.get_study(db, study_id)
     if not study:
         raise HTTPException(status_code=404, detail="attribute study not found")
@@ -1301,7 +1301,7 @@ async def list_all_msa_studies(
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the msa module")
 
     # Product line scope early return
     if scope.pl_scope.mode == "NONE":
@@ -1309,10 +1309,10 @@ async def list_all_msa_studies(
 
     type_map = {
         "grr": (GrrStudy, "GRR"),
-        "bias": (BiasStudy, "偏倚"),
-        "linearity": (LinearityStudy, "线性"),
-        "stability": (StabilityStudy, "稳定性"),
-        "attribute": (AttributeStudy, "计数型"),
+        "bias": (BiasStudy, "bias"),
+        "linearity": (LinearityStudy, "linearity"),
+        "stability": (StabilityStudy, "stability"),
+        "attribute": (AttributeStudy, "attribute"),
     }
 
     results = []
@@ -1370,7 +1370,7 @@ async def list_spc_characteristics(
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the spc module")
 
     # Product line scope early return
     if scope.pl_scope.mode == "NONE":

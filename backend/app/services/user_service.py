@@ -1,7 +1,7 @@
-"""用户管理服务：更新、停用、删除。
+"""User management service: update, deactivate, delete.
 
-Service 负责校验与变更，抛 LookupError(不存在)/ValueError(校验/护栏)，不 commit；
-API 层转换 HTTPException 并在单事务内 commit。
+Service validates and applies changes, raises LookupError (not found)/ValueError (validation/guard rails), no commit;
+API layer converts to HTTPException and commits in a single transaction.
 """
 import uuid
 
@@ -17,7 +17,7 @@ from app.models.user import User
 from app.schemas.auth import validate_password_complexity
 from app.services.refresh_session_service import revoke_all_refresh_sessions
 
-# 显式 null 视为非法的字段（不可"清空"）
+# fields where an explicit null is invalid (cannot be "cleared")
 _NON_NULLABLE_FIELDS = ("role_key", "password", "is_active", "factory_ids")
 
 
@@ -32,72 +32,72 @@ async def update_user(
     updates: dict,
     acting_user_id: uuid.UUID,
 ) -> User:
-    """校验并应用用户字段变更（含 factory 集合 + 默认工厂），不 commit。"""
+    """Validate and apply user field changes (incl. factory set + default factory), no commit."""
     user_query = select(User).where(User.user_id == user_id)
     if "password" in updates:
         user_query = user_query.with_for_update(of=User)
     result = await db.execute(user_query)
     user = result.scalar_one_or_none()
     if user is None:
-        raise LookupError(f"用户 '{user_id}' 不存在")
+        raise LookupError(f"User '{user_id}' does not exist")
 
-    # 1. 显式 null 拒绝（不可清空字段）
+    # 1. reject explicit null (fields that cannot be cleared)
     for key in _NON_NULLABLE_FIELDS:
         if key in updates and updates[key] is None:
-            raise ValueError(f"字段 '{key}' 不能为空")
+            raise ValueError(f"Field '{key}' must not be empty")
 
-    # 2. role_key 校验（暂存，guards 之后再写）
+    # 2. role_key validation (staged, written after the guards)
     new_role_key = None
     if "role_key" in updates:
         new_role_key = updates["role_key"]
         rd = await db.execute(select(RoleDefinition).where(RoleDefinition.role_key == new_role_key))
         if rd.scalar_one_or_none() is None:
-            raise ValueError(f"无效角色 '{new_role_key}'")
+            raise ValueError(f"Invalid role '{new_role_key}'")
 
-    # 3. password 校验（暂存；复杂度不合法在此抛错，先于任何变更）
+    # 3. password validation (staged; invalid complexity raises here, before any change)
     new_password = None
     if "password" in updates:
         new_password = updates["password"]
         validate_password_complexity(new_password)
 
-    # 4. factory_ids 校验（暂存）
+    # 4. factory_ids validation (staged)
     new_factory_ids: list[uuid.UUID] | None = None
     if "factory_ids" in updates:
         new_factory_ids = list(updates["factory_ids"])
         if len(new_factory_ids) != len(set(new_factory_ids)):
-            raise ValueError("factory_ids 中存在重复工厂")
+            raise ValueError("factory_ids contains duplicate plants")
         for fid in new_factory_ids:
             fr = await db.execute(select(Factory).where(Factory.id == fid))
             f = fr.scalar_one_or_none()
             if f is None or not f.is_active:
-                raise ValueError(f"无效或已停用的工厂 '{fid}'")
+                raise ValueError(f"Invalid or deactivated plant '{fid}'")
 
-    # 5. 计算有效工厂集合
+    # 5. compute the effective factory set
     if new_factory_ids is not None:
         effective = set(new_factory_ids)
     else:
         effective = set(await get_user_factory_ids(user, db))
 
-    # 6. default_factory_id 校验
+    # 6. default_factory_id validation
     explicit_default = "default_factory_id" in updates
     if explicit_default:
         val = updates["default_factory_id"]
         if val is not None and val not in effective:
-            raise ValueError("默认工厂必须在可访问工厂集合内")
+            raise ValueError("Default plant must be among the accessible plants")
 
-    # 7. 护栏（基于当前状态）
+    # 7. guard rails (based on the current state)
     current_is_admin = user.role_definition.role_key == "admin" and user.is_active
     will_deactivate = "is_active" in updates and updates["is_active"] is False
     will_demote_admin = current_is_admin and new_role_key is not None and new_role_key != "admin"
     if will_deactivate and user.user_id == acting_user_id:
-        raise ValueError("不能停用自己的账号")
+        raise ValueError("You cannot deactivate your own account")
     if (will_deactivate or will_demote_admin) and current_is_admin:
         if await _count_active_admins(db) <= 1:
-            raise ValueError("不能停用或降级最后一个管理员")
+            raise ValueError("The last administrator cannot be deactivated or downgraded")
 
     changes: dict = {}
 
-    # 8. 应用标量变更
+    # 8. apply scalar changes
     if "display_name" in updates:
         val = updates["display_name"]
         if isinstance(val, str):
@@ -128,7 +128,7 @@ async def update_user(
         user.refresh_token_expires = None
         changes["password"] = "[reset]"
 
-    # 9. 默认工厂 + 工厂集合
+    # 9. default factory + factory set
     if explicit_default:
         val = updates["default_factory_id"]
         if val != user.factory_id:
@@ -149,7 +149,7 @@ async def update_user(
             db.add(UserFactory(user_id=user.user_id, factory_id=fid))
         changes["factory_ids"] = [str(f) for f in new_factory_ids]
 
-    # 10. 审计日志
+    # 10. audit log
     db.add(AuditLog(
         table_name="users",
         record_id=user.user_id,
@@ -165,18 +165,18 @@ async def delete_user(
     user_id: uuid.UUID,
     acting_user_id: uuid.UUID,
 ) -> None:
-    """校验并删除用户（不 commit；API 层 commit 并捕获 IntegrityError→409）。"""
+    """Validate and delete the user (no commit; the API layer commits and maps IntegrityError -> 409)."""
     result = await db.execute(select(User).where(User.user_id == user_id))
     user = result.scalar_one_or_none()
     if user is None:
-        raise LookupError(f"用户 '{user_id}' 不存在")
+        raise LookupError(f"User '{user_id}' does not exist")
 
     if user.user_id == acting_user_id:
-        raise ValueError("不能删除自己的账号")
+        raise ValueError("You cannot delete your own account")
 
     if user.role_definition.role_key == "admin" and user.is_active:
         if await _count_active_admins(db) <= 1:
-            raise ValueError("不能删除最后一个管理员")
+            raise ValueError("The last administrator cannot be deleted")
 
     db.add(AuditLog(
         table_name="users",

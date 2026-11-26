@@ -1,7 +1,7 @@
 """Shared tenant-schema resolver for non-agent routes.
 
 Mirrors backend/app/api/dashboard.py's _tenant_schema and
-backend/app/api/agent/sessions.py:17's取法 — extracted here so dashboard
+backend/app/api/agent/sessions.py:17'sapproach — extracted here so dashboard
 and fmea routes share one implementation.
 """
 from __future__ import annotations

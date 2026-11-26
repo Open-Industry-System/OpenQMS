@@ -31,7 +31,7 @@ async def get_audit_stats(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     stats = await audit_service.get_audit_stats(db, factory_id=scope.effective_factory_id)
     return schemas.audit.AuditStatsResponse(**stats)
 
@@ -48,7 +48,7 @@ async def list_audit_programs(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     items, total = await audit_service.list_audit_programs(
         db, page, page_size, year, audit_type, status,
         factory_id=scope.effective_factory_id,
@@ -69,7 +69,7 @@ async def create_audit_program(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
@@ -96,7 +96,7 @@ async def get_audit_program(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     program = await audit_service.get_audit_program(db, program_id)
     if program is None:
         raise HTTPException(status_code=404, detail="audit program not found")
@@ -113,7 +113,7 @@ async def update_audit_program(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     program = await audit_service.get_audit_program(db, program_id)
     if program is None:
         raise HTTPException(status_code=404, detail="audit program not found")
@@ -142,7 +142,7 @@ async def delete_audit_program(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     program = await audit_service.get_audit_program(db, program_id)
     if program is None:
         raise HTTPException(status_code=404, detail="audit program not found")

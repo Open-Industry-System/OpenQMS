@@ -315,7 +315,7 @@ export default function GaugeListPage() {
             <Option value="IQC">{t("gauge.department.IQC")}</Option>
             <Option value="PQC">{t("gauge.department.PQC")}</Option>
             <Option value="OQC">{t("gauge.department.OQC")}</Option>
-            <Option value="实验室">{t("gauge.department.labValue")}</Option>
+            <Option value="laboratory">{t("gauge.department.labValue")}</Option>
           </Select>
           <Button type="primary" onClick={() => setPage(1)}>
             {tc("actions.search")}
@@ -414,7 +414,7 @@ export default function GaugeListPage() {
               <Option value="IQC">{t("gauge.department.IQC")}</Option>
               <Option value="PQC">{t("gauge.department.PQC")}</Option>
               <Option value="OQC">{t("gauge.department.OQC")}</Option>
-              <Option value="实验室">{t("gauge.department.labValue")}</Option>
+              <Option value="laboratory">{t("gauge.department.labValue")}</Option>
             </Select>
           </Form.Item>
           <Form.Item label={t("gauge.fields.location")} name="location">

@@ -36,9 +36,9 @@ def can_transition(current: EightDState, target: EightDState) -> bool:
     return target in EIGHTD_TRANSITIONS.get(current, [])
 
 
-# 线性推进表：仅 D1→D6→D7_PREVENTION 与 D8_CLOSURE→ARCHIVED。
-# 壳/分支状态（D7_PREVENTION/D7_COMPLETED/D8_GATE_PENDING/D8_APPROVAL_PENDING）不在表内，
-# 强制 advance_capa 显式传 target_state（_linear_next raise）。
+# linear advance table: only D1->D6->D7_PREVENTION and D8_CLOSURE->ARCHIVED.
+# shell/branch states (D7_PREVENTION/D7_COMPLETED/D8_GATE_PENDING/D8_APPROVAL_PENDING) are not in the table,
+# forcing advance_capa to pass target_state explicitly (_linear_next raises).
 _LINEAR_NEXT: dict[EightDState, EightDState] = {
     EightDState.D1_TEAM: EightDState.D2_DESCRIPTION,
     EightDState.D2_DESCRIPTION: EightDState.D3_INTERIM,
@@ -51,16 +51,16 @@ _LINEAR_NEXT: dict[EightDState, EightDState] = {
 
 
 def _linear_next(current: EightDState) -> EightDState:
-    """服务层用：线性推进下一态。壳/分支状态 raise（强制显式 target_state）。"""
+    """For the service layer: next state of a linear advance. Shell/branch states raise (explicit target_state required)."""
     if current not in _LINEAR_NEXT:
-        raise ValueError(f"状态 {current.value} 需显式传 target_state，不可线性推进")
+        raise ValueError(f"Status {current.value} requires an explicit target_state; no linear advance")
     return _LINEAR_NEXT[current]
 
 
 def _linear_next_safe(status: str) -> EightDState | None:
-    """权限层用：解析 target_state=None 时的实际 target。
-    无线性边的状态返回 None（落 EDIT 默认分支）；D8_CLOSURE 返回 ARCHIVED（命中归档 APPROVE 边）。
-    与 _linear_next 共用 _LINEAR_NEXT 表，但不 raise。"""
+    """For the permission layer: resolve the actual target when target_state=None.
+    States without a linear edge return None (EDIT default branch); D8_CLOSURE returns ARCHIVED (hits the archive APPROVE edge).
+    Shares the _LINEAR_NEXT table with _linear_next but never raises."""
     try:
         current = EightDState(status)
     except ValueError:
@@ -72,27 +72,27 @@ _CLOSED_STATES = {EightDState.D8_CLOSURE, EightDState.ARCHIVED}
 
 
 def is_capa_open_value(status: str | EightDState) -> bool:
-    """Python 值判断：D8_CLOSURE/ARCHIVED → False，其余（含 3 新状态）→ True。"""
+    """Python value check: D8_CLOSURE/ARCHIVED -> False, everything else (incl. the 3 new states) -> True."""
     return EightDState(status) not in _CLOSED_STATES
 
 
 def capa_open_clause(column):
-    """SQLAlchemy 查询表达式：column NOT IN ('D8_CLOSURE','ARCHIVED')。
-    用法：query.where(capa_open_clause(CAPAEightD.status))"""
+    """SQLAlchemy query expression: column NOT IN ('D8_CLOSURE','ARCHIVED').
+    Usage: query.where(capa_open_clause(CAPAEightD.status))"""
     return column.notin_([EightDState.D8_CLOSURE.value, EightDState.ARCHIVED.value])
 
 
 EIGHTD_STEP_LABELS = {
-    EightDState.D1_TEAM: "D1 团队组建",
-    EightDState.D2_DESCRIPTION: "D2 问题描述",
-    EightDState.D3_INTERIM: "D3 临时措施",
-    EightDState.D4_ROOT_CAUSE: "D4 根因分析",
-    EightDState.D5_CORRECTION: "D5 永久措施",
-    EightDState.D6_VERIFICATION: "D6 实施验证",
-    EightDState.D7_PREVENTION: "D7 预防复发",
-    EightDState.D7_COMPLETED: "D7 已完成",
-    EightDState.D8_GATE_PENDING: "D8 文档门禁",
-    EightDState.D8_APPROVAL_PENDING: "D8 待审批",
-    EightDState.D8_CLOSURE: "D8 关闭",
-    EightDState.ARCHIVED: "已归档",
+    EightDState.D1_TEAM: "D1 Team",
+    EightDState.D2_DESCRIPTION: "D2 Problem description",
+    EightDState.D3_INTERIM: "D3 Interim containment",
+    EightDState.D4_ROOT_CAUSE: "D4 Root cause analysis",
+    EightDState.D5_CORRECTION: "D5 Permanent corrective actions",
+    EightDState.D6_VERIFICATION: "D6 Implementation verification",
+    EightDState.D7_PREVENTION: "D7 Prevent recurrence",
+    EightDState.D7_COMPLETED: "D7 Completed",
+    EightDState.D8_GATE_PENDING: "D8 Document gate",
+    EightDState.D8_APPROVAL_PENDING: "D8 Pending approval",
+    EightDState.D8_CLOSURE: "D8 Closure",
+    EightDState.ARCHIVED: "Archived",
 }

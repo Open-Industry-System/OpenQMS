@@ -4,7 +4,7 @@ from datetime import date, datetime
 from pydantic import BaseModel, Field, field_validator
 
 VALID_CATEGORIES = {"safety", "function", "appearance", "delivery"}
-VALID_SEVERITIES = {"致命", "严重", "一般", "轻微"}
+VALID_SEVERITIES = {"fatal", "serious", "general", "minor"}
 VALID_COMPLAINT_STATUSES = {"open", "investigating", "responded", "closed", "cancelled"}
 VALID_RMA_STATUSES = {"open", "analysis", "action_pending", "closed", "cancelled"}
 VALID_RESPONSIBILITIES = {"supplier", "internal", "transport", "customer_misuse", "unknown"}

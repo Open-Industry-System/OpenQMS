@@ -156,7 +156,7 @@ async def list_connections(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the mes module")
 
     # Product line filtering
     if scope.pl_scope.mode == "NONE":
@@ -199,7 +199,7 @@ async def create_connection(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the mes module")
 
     # Validate REST config first
     config = _validate_rest_config(req.connector_type, req.config)
@@ -209,10 +209,10 @@ async def create_connection(
 
     # Enforce product line access
     if scope.pl_scope.mode == "NONE":
-        raise HTTPException(status_code=403, detail="无权访问该产线")
+        raise HTTPException(status_code=403, detail="No access to this production line")
     if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
         if req.product_line_code not in scope.pl_scope.codes:
-            raise HTTPException(status_code=403, detail="无权访问该产线")
+            raise HTTPException(status_code=403, detail="No access to this production line")
 
     factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
     check_factory_access(factory_id, scope)
@@ -251,7 +251,7 @@ async def get_connection(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the mes module")
 
     conn = await db.get(MESConnection, connection_id)
     if not conn or not conn.is_active:
@@ -281,7 +281,7 @@ async def update_connection(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the mes module")
 
     conn = await db.get(MESConnection, connection_id)
     if not conn or not conn.is_active:
@@ -333,10 +333,10 @@ async def update_connection(
     if req.product_line_code is not None:
         # Verify user has access to the new product line
         if scope.pl_scope.mode == "NONE":
-            raise HTTPException(status_code=403, detail="无权访问该产线")
+            raise HTTPException(status_code=403, detail="No access to this production line")
         if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
             if req.product_line_code not in scope.pl_scope.codes:
-                raise HTTPException(status_code=403, detail="无权访问该产线")
+                raise HTTPException(status_code=403, detail="No access to this production line")
         conn.product_line_code = req.product_line_code
 
     await db.commit()
@@ -356,7 +356,7 @@ async def delete_connection(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the mes module")
 
     conn = await db.get(MESConnection, connection_id)
     if not conn or not conn.is_active:
@@ -409,7 +409,7 @@ async def test_connection(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the mes module")
 
     conn = await db.get(MESConnection, connection_id)
     if not conn or not conn.is_active:
@@ -500,7 +500,7 @@ async def manual_sync(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the mes module")
 
     conn = await db.get(MESConnection, connection_id)
     if not conn or not conn.is_active:
@@ -538,7 +538,7 @@ async def list_production_orders(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the mes module")
 
     # Product line filtering
     if scope.pl_scope.mode == "NONE":
@@ -577,7 +577,7 @@ async def get_production_order(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the mes module")
 
     order = await db.get(MESProductionOrder, order_id)
     if not order:
@@ -609,7 +609,7 @@ async def list_equipment_status(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the mes module")
 
     # Product line filtering
     if scope.pl_scope.mode == "NONE":
@@ -641,7 +641,7 @@ async def list_scrap_records(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the mes module")
 
     # Product line filtering
     if scope.pl_scope.mode == "NONE":
@@ -685,7 +685,7 @@ async def get_dashboard(
 ):
     level = await get_user_permission(scope.user, Module.MES, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the mes module")
 
     # Product line isolation via scope
     if scope.pl_scope.mode == "NONE":
@@ -704,7 +704,7 @@ async def get_dashboard(
         # If a specific product line is requested, enforce access
         if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
             if product_line_code not in scope.pl_scope.codes:
-                raise HTTPException(status_code=403, detail="无权访问该产线")
+                raise HTTPException(status_code=403, detail="No access to this production line")
         effective_codes = [product_line_code]
     elif scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
         effective_codes = scope.pl_scope.codes
@@ -794,7 +794,7 @@ async def get_dashboard(
         scrap_cat_query = scrap_cat_query.where(MESScrapRecord.factory_id.in_(accessible_factory_ids))
     scrap_cat_result = await db.execute(scrap_cat_query)
     scrap_by_category = {
-        row.defect_category or "未分类": int(row.total_defect_qty)
+        row.defect_category or "Unclassified": int(row.total_defect_qty)
         for row in scrap_cat_result.all()
     }
 

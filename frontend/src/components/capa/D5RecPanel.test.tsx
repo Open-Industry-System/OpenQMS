@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { render, screen, fireEvent, waitFor, configure } from "@testing-library/react";
-configure({ testIdAttribute: "data-e2e" }); // 生产组件用 data-e2e（计划 Global Constraint），切 Testing Library 的 testIdAttribute
-afterAll(() => configure({ testIdAttribute: "data-testid" })); // 复位默认，防止 vitest 非默认隔离配置下泄漏到后续测试文件
+configure({ testIdAttribute: "data-e2e" }); // production components use data-e2e (plan Global Constraint); switch Testing Library testIdAttribute
+afterAll(() => configure({ testIdAttribute: "data-testid" })); // reset to default so it cannot leak into later test files under non-default vitest isolation
 import { App, ConfigProvider } from "antd";
 import D5RecPanel from "./D5RecPanel";
 import { getD5Recommendations } from "../../api/capa";
@@ -30,7 +30,7 @@ vi.mock("../../api/capa", () => ({
     stages: mockStages,
     existing_controls: [{
       control_node_id: "ctrl1",
-      control_name: "焊接监控",
+      control_name: "Welding monitoring",
       control_type: "prevention",
       match_source: "fmea_graph",
       match_reason: "r",
@@ -40,8 +40,8 @@ vi.mock("../../api/capa", () => ({
       stage_index: 3,
     }],
     general_suggestions: [{
-      content: "通用措施",
-      category: "预防措施",
+      content: "General measure",
+      category: "preventive",
       basis: "",
       confidence: 0.5,
       match_reason: "r",
@@ -79,7 +79,7 @@ describe("D5RecPanel adopt", () => {
     fireEvent.click(screen.getByTestId("d5-adopt-control"));
     await waitFor(() => expect(adoptRecommendation).toHaveBeenCalledWith("c1", expect.objectContaining({
       d_step: "d5",
-      adopted_text: "焊接监控",
+      adopted_text: "Welding monitoring",
       source: "fmea_graph",
       stage_index: 3,
       item_ref: expect.objectContaining({ control_node_id: "ctrl1", failure_cause_node_id: "c1" }),
@@ -92,7 +92,7 @@ describe("D5RecPanel adopt", () => {
     fireEvent.click(screen.getByTestId("d5-adopt-suggestion"));
     await waitFor(() => expect(adoptRecommendation).toHaveBeenCalledWith("c1", expect.objectContaining({
       d_step: "d5",
-      adopted_text: "通用措施",
+      adopted_text: "General measure",
       source: "rule",
       stage_index: 4,
     }), expect.any(AbortSignal)));

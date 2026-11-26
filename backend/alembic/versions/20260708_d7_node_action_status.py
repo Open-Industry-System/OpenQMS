@@ -15,7 +15,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # PostgreSQL 在单语句内加 NOT NULL DEFAULT 列时，用默认值回填所有现存行
+    # PostgreSQL adds a NOT NULL DEFAULT column in one statement and backfills all existing rows with the default
     op.add_column(
         "capa_d7_node_action",
         sa.Column(

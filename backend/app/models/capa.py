@@ -110,7 +110,7 @@ class CapaD7NodeAction(Base):
     capa_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("capa_eightd.report_id", ondelete="CASCADE"), nullable=False)
     factory_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("factories.id", ondelete="RESTRICT"), nullable=False)
     action: Mapped[str] = mapped_column(String(20), nullable=False)
-    # 可空：规则引擎兜底推荐无关联 FMEA（US-E2E-01 D7 兜底）
+    # nullable: rule-engine fallback recommendations have no linked FMEA (US-E2E-01 D7 fallback)
     fmea_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("fmea_documents.fmea_id", ondelete="CASCADE"), nullable=True
     )
@@ -124,7 +124,7 @@ class CapaD7NodeAction(Base):
     acted_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=False)
     acted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     recommendation_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    # US-E2E-01.3：node-action 执行生命周期（pending→executed→verified）；本切片止于 pending
+    # US-E2E-01.3: node-action execution lifecycle (pending->executed->verified); this slice stops at pending
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
 
 
@@ -137,7 +137,7 @@ class CapaPptExport(Base):
     generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     generated_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=False)
     version: Mapped[str] = mapped_column(String(40), nullable=False)  # YYYYMMDDTHHMMSSZ
-    file_url: Mapped[str | None] = mapped_column(String(500), nullable=True)  # 恒 None（不落盘）
+    file_url: Mapped[str | None] = mapped_column(String(500), nullable=True)  # always None (not stored)
     review_status: Mapped[str] = mapped_column(String(20), default="skipped", nullable=False)
     review_rounds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     review_report: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

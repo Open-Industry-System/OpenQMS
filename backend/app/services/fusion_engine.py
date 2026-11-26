@@ -26,7 +26,7 @@ class FusionEngine:
         (product line match +0.05, severity match +0.03), capped at 0.95.
         The original candidate objects are not mutated.
         """
-        # 1. 来源优先级归一化 + 元数据 bonus
+        # 1. source priority normalization + metadata bonus
         scored: list[RecommendationCandidate] = []
         for c in candidates:
             priority = self.SOURCE_PRIORITY.get(c.source, 0.5)
@@ -48,7 +48,7 @@ class FusionEngine:
             )
             scored.append(dataclasses.replace(c, confidence=new_confidence))
 
-        # 2. 去重（归一化文本匹配）
+        # 2. dedupe (normalized text match)
         seen: set[str] = set()
         deduped: list[RecommendationCandidate] = []
         for c in sorted(scored, key=lambda x: x.confidence, reverse=True):
@@ -57,5 +57,5 @@ class FusionEngine:
                 seen.add(normalized)
                 deduped.append(c)
 
-        # 3. 截断 Top 10
+        # 3. truncate Top 10
         return deduped[:10]

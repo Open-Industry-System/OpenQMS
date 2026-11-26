@@ -23,11 +23,11 @@ aggregate-only maintenance pass without accepting paths, tenants, or wildcards.
 These primitives are not routes and do not enable attachment upload, plugin/model delivery, or lifecycle behavior.
 
 
-## R5 D5 命令（T4 内部服务，准入未开放）
+## R5 D5 commands (T4 internal service, admission not yet open)
 
-`d5_commands.save_proposal` 从签名 run 重新解析目标，沿用安装→任务→运行锁，随后锁 CAPA、完整来源父行和当期 ACL。保存、并列备选及明确替代在同一事务内写建议、任务序号、命令账本和引用审计。`POST /api/agent/runtime/capa/d5/proposals` 已登记但 `model_d5_proposal_v1` 不在 profile 目录，默认拒绝；metadata、R4b 与员工凭据均不获得写能力。
+`d5_commands.save_proposal` re-resolves the target from the signed run, keeps the installation -> task -> run lock order, then locks the CAPA, the complete source parent rows and the current ACL. Save, parallel alternatives and explicit replacement write the proposal, task sequence number, command ledger and reference audit in one transaction. `POST /api/agent/runtime/capa/d5/proposals` is registered, but `model_d5_proposal_v1` is not in the profile directory and is rejected by default; metadata, R4b and staff credentials gain no write capability.
 
-来源闭环与重试合同见 [R5 D5 建议服务说明](../../../../docs/development/capa-d5-proposals.md)。T6/T7 必须接入真实部署绑定、完整工具/消息释放和模型出口后才能开放。T4 的真实数据库测试只替代最终 R5 准入条件，仍执行签名 run、既有 canonical 安装/任务来源授权及实时 ACL；没有调用模型。
+See [R5 D5 proposal service](../../../../docs/development/capa-d5-proposals.md) for the source closure and retry contract. T6/T7 must wire in real deployment bindings, complete tool/message release and model egress before this opens. The T4 real-database tests only stand in for the final R5 admission condition; they still execute the signed run, existing canonical installation/task source authorization and live ACL; no model is called.
 
 R5 T6 adds a default-off Darwin controlled model pilot, immutable selected model
 versions/task bindings, a managed-only claim path and platform-owned pinned model

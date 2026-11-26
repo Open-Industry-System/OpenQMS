@@ -11,23 +11,23 @@ from app.state_machines.eightd_state import capa_open_clause
 
 
 def _parse_integrity_error(error: IntegrityError, operation: str) -> str:
-    """将数据库完整性错误转换为中文友好提示"""
+    """Convert database integrity errors into user-friendly messages"""
     msg = str(error.orig) if hasattr(error, "orig") else str(error)
 
     if "doc_no" in msg and "unique" in msg.lower():
-        return "该年份下的评审编号已存在，请刷新后重试"
+        return "A review number already exists for this year, please refresh and retry"
     if "chair_person_id" in msg and "foreign key" in msg.lower():
-        return "主持人不存在或已被删除"
+        return "Chairperson does not exist or has been deleted"
     if "product_line_code" in msg and "foreign key" in msg.lower():
-        return "产品线不存在或已被删除"
+        return "Product line does not exist or has been deleted"
     if "responsible_id" in msg and "foreign key" in msg.lower():
-        return "责任人不存在或已被删除"
+        return "Responsible person does not exist or has been deleted"
     if "verified_by" in msg and "foreign key" in msg.lower():
-        return "验证人不存在或已被删除"
+        return "Verifier does not exist or has been deleted"
     if "review_id" in msg and "foreign key" in msg.lower():
-        return "关联的评审记录不存在"
+        return "Linked review record does not exist"
 
-    return f"{operation}失败，数据冲突或约束违规"
+    return f"{operation} failed: data conflict or constraint violation"
 
 
 async def _generate_doc_no(db: AsyncSession) -> str:
@@ -129,7 +129,7 @@ async def create_review(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise ValueError(_parse_integrity_error(e, "创建评审"))
+        raise ValueError(_parse_integrity_error(e, "Create review"))
     await db.refresh(review)
     return review
 
@@ -168,7 +168,7 @@ async def update_review(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise ValueError(_parse_integrity_error(e, "更新评审"))
+        raise ValueError(_parse_integrity_error(e, "Update review"))
     await db.refresh(review)
     return review
 
@@ -496,7 +496,7 @@ async def create_output(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise ValueError(_parse_integrity_error(e, "创建措施"))
+        raise ValueError(_parse_integrity_error(e, "Create action"))
     await db.refresh(output)
     return output
 
@@ -544,7 +544,7 @@ async def update_output(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise ValueError(_parse_integrity_error(e, "更新措施"))
+        raise ValueError(_parse_integrity_error(e, "Update action"))
     await db.refresh(output)
     return output
 
@@ -592,6 +592,6 @@ async def verify_output(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise ValueError(_parse_integrity_error(e, "效果验证"))
+        raise ValueError(_parse_integrity_error(e, "Effectiveness verification"))
     await db.refresh(output)
     return output

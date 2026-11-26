@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class HybridRecommendationPipeline:
-    """8D D4/D5 全混合推荐管道（薄壳）：委托 RecommendationOrchestrator 执行 12 阶段流水线。"""
+    """8D D4/D5 fully hybrid recommendation pipeline (thin shell): delegates the 12-stage pipeline to RecommendationOrchestrator."""
 
     def __init__(self, db, pc, embedding_provider, llm_timeout: float | None = None):
         self.db = db
@@ -41,7 +41,7 @@ class HybridRecommendationPipeline:
         factory_id: uuid.UUID,
         tenant_schema: str,
     ) -> RecommendationResult:
-        """执行完整推荐管道。"""
+        """Run the complete recommendation pipeline."""
         result = await self.orchestrator.run(
             context,
             user=user,
@@ -49,7 +49,7 @@ class HybridRecommendationPipeline:
             factory_id=factory_id,
             tenant_schema=tenant_schema,
         )
-        if not result.blocked:  # BLOCKED 时跳过审计与 cache 写入
+        if not result.blocked:  # BLOCKED skip audit and cache writes when BLOCKED
             await self._maybe_write_llm_audit(
                 result, context, user, report_id, factory_id, tenant_schema
             )
@@ -57,7 +57,7 @@ class HybridRecommendationPipeline:
         return result
 
     def _serialize_capa_suggestions(self, stage: str, items: list[RecommendationCandidate]) -> list[dict]:
-        """统一为候选 list + kind 判别（D4: d4_cause；D5: d5_control|d5_suggestion 互斥单次遍历）。"""
+        """Unify into a candidate list + kind discriminator (D4: d4_cause; D5: d5_control|d5_suggestion, mutually exclusive single pass)."""
         out: list[dict] = []
         if stage == "d4":
             for c in items:
@@ -72,7 +72,7 @@ class HybridRecommendationPipeline:
         return out
 
     async def _cache_capa_result(self, report_id, context: RecommendationContext, result: RecommendationResult) -> None:
-        """CAPA 专属缓存写入（write-only，report_id 键 + uq_cache_capa upsert）。"""
+        """CAPA CAPA-specific cache write (write-only, report_id key + uq_cache_capa upsert)."""
         if report_id is None:
             return
         context_hash = hashlib.sha256(json.dumps({
@@ -86,7 +86,7 @@ class HybridRecommendationPipeline:
         trigger_type = context.stage
         suggestions = self._serialize_capa_suggestions(context.stage, result.items)
         try:
-            # 整个列表推导放入 try（StageRunSchema 构造 + model_dump 才是可能抛错点）
+            # the whole list comprehension goes inside try (StageRunSchema construction + model_dump are what can raise)
             stage_runs_json = [StageRunSchema(**s.__dict__).model_dump() for s in result.stages]
         except Exception as e:
             logger.warning(f"stage_runs serialize failed (degrade to NULL): {e}")
@@ -123,10 +123,10 @@ class HybridRecommendationPipeline:
         factory_id: uuid.UUID,
         tenant_schema: str,
     ) -> None:
-        # R4-修复：从 stage 11 StageRun 结构化字段取计数（非 summary 字符串），避免 error 时审计层抛错
+        # R4-fix: take counts from the structured fields of the stage 11 StageRun (not the summary string) so the audit layer does not raise on error
         stage11 = next((s for s in result.stages if s.index == 11), None)
         if stage11 is None or stage11.llm_attempted is None or stage11.llm_attempted == 0:
-            return  # skipped（无 pc）/ error（attempted=0）→ 无 LLM 尝试，不写 llm_recommend audit
+            return  # skipped(no pc) / error (attempted=0) -> no LLM attempt, do not write llm_recommend audit
 
         if stage11.llm_failed == 0:
             status = "success"

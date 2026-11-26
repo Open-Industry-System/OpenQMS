@@ -86,13 +86,13 @@ class MockMESConnector(MESConnector):
 
     _ORDER_STATUSES = ["planned", "in_progress", "completed", "closed"]
     _EQUIPMENT_DEFS = [
-        {"code": "EQ-001", "name": "注塑机"},
-        {"code": "EQ-002", "name": "焊接机"},
-        {"code": "EQ-003", "name": "组装线"},
+        {"code": "EQ-001", "name": "Spritzgießmaschine"},
+        {"code": "EQ-002", "name": "Schweißmaschine"},
+        {"code": "EQ-003", "name": "Montagelinie"},
     ]
     _EQUIPMENT_STATUSES = ["running", "idle", "down", "changeover"]
-    _DEFECT_TYPES = ["尺寸超差", "外观缺陷", "功能不良", "材料异常"]
-    _DEFECT_CATEGORIES = ["来料问题", "过程异常", "设备故障", "操作失误"]
+    _DEFECT_TYPES = ["Maßabweichung", "Optischer Fehler", "Funktionsfehler", "Materialfehler"]
+    _DEFECT_CATEGORIES = ["Zulieferproblem", "Prozessabweichung", "Anlagenstörung", "Bedienfehler"]
 
     async def fetch_production_orders(self, since: datetime) -> list[dict]:
         now = datetime.now(UTC)
@@ -105,7 +105,7 @@ class MockMESConnector(MESConnector):
                 {
                     "order_no": f"WO-2026-{seq:03d}",
                     "product_model": f"DC-DC-100-{random.choice(['A', 'B', 'C'])}",
-                    "process_route": random.choice(["冲压-注塑-组装", "SMT-焊接-测试"]),
+                    "process_route": random.choice(["Stanzen-Spritzgießen-Montage", "SMT-Löten-Prüfen"]),
                     "planned_qty": random.randint(100, 1000),
                     "actual_qty": random.randint(0, 1000) if status != "planned" else 0,
                     "status": status,
@@ -135,7 +135,7 @@ class MockMESConnector(MESConnector):
                     "performance": performance,
                     "quality": quality,
                     "oee": oee,
-                    "downtime_reason": random.choice(["换模", "例行保养", "故障待修"]) if status in ("maintenance", "down") else None,
+                    "downtime_reason": random.choice(["Werkzeugwechsel", "Routinewartung", "Störung, Reparatur ausstehend"]) if status in ("maintenance", "down") else None,
                     "recorded_at": now.isoformat(),
                 }
             )
@@ -157,7 +157,7 @@ class MockMESConnector(MESConnector):
                     "defect_category": random.choice(self._DEFECT_CATEGORIES),
                     "defect_qty": defect_qty,
                     "total_qty": total_qty,
-                    "defect_description": "模拟报废记录",
+                    "defect_description": "Simulierter Ausschussdatensatz",
                     "recorded_at": now.isoformat(),
                     "source_updated_at": now.isoformat(),
                 }

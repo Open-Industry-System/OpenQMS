@@ -1,6 +1,6 @@
-"""JSONB 实现：从 PostgreSQL graph_data JSONB 字段执行图查询。
+"""JSONB implementation: runs graph queries on the PostgreSQL graph_data JSONB field.
 
-不需要 Neo4j，适合开发/测试环境或 Neo4j 不可用时的 fallback。
+No Neo4j required; suitable for dev/test environments or as fallback when Neo4j is unavailable.
 """
 import uuid
 from collections import deque
@@ -57,14 +57,14 @@ class JSONBRepository(FMEAGraphRepository):
         return matches
 
     def _collect_failure_mode_rpn(self, graph_data: dict) -> list[dict]:
-        """按 FMEARow 语义逐行计算每个 FailureMode 的 RPN/AP。
+        """Compute RPN/AP per FailureMode row by row with FMEARow semantics.
 
-        口径与前端 FMEA 编辑器表格一致：
-        - S 取第一个 FailureEffect 的 severity（edges 顺序中的第一个）
-        - O 取每个 FailureCause 的 occurrence
-        - D 优先取该 Cause 的第一个 DetectionControl，否则取 FailureMode 的第一个
-        每行 = effect.severity × cause.occurrence × detection.detection
-        取该 FailureMode 下所有真实行的最大 RPN 作为代表值。
+        Same rules as the frontend FMEA editor table:
+        - S takes the severity of the first FailureEffect (first in edge order)
+        - O takes each FailureCause's occurrence
+        - D prefers the first DetectionControl of the cause, otherwise the FailureMode's first
+        each row = effect.severity × cause.occurrence × detection.detection
+        The maximum RPN over all real rows of the FailureMode is the representative value.
         """
         nodes = graph_data.get("nodes", [])
         edges = graph_data.get("edges", [])
@@ -82,7 +82,7 @@ class JSONBRepository(FMEAGraphRepository):
                 in_edges.setdefault((tgt, etype), []).append(src)
 
         def _first_detection(source_id: str) -> int:
-            """取 source 的第一个 DetectionControl 的 detection 值（与前端 detectionControlIds[0] 一致）。"""
+            """Take the detection value of the source's first DetectionControl (matches frontend detectionControlIds[0])."""
             det_ids = out_edges.get((source_id, "DETECTED_BY"), [])
             first_id = det_ids[0] if det_ids else None
             node = node_map.get(first_id) if first_id else None
@@ -96,7 +96,7 @@ class JSONBRepository(FMEAGraphRepository):
             fm_id = node["id"]
             fm_name = node.get("name", "")
 
-            # S: 取第一个 FailureEffect 的 severity（与前端 effectEdges[0] 一致）
+            # S: take the severity of the first FailureEffect (matches frontend effectEdges[0])
             effect_ids = out_edges.get((fm_id, "EFFECT_OF"), [])
             first_effect = node_map.get(effect_ids[0]) if effect_ids else None
             s = first_effect.get("severity", 0) or 0 if first_effect else 0
@@ -104,19 +104,19 @@ class JSONBRepository(FMEAGraphRepository):
             # Causes
             cause_ids = in_edges.get((fm_id, "CAUSE_OF"), [])
 
-            # 按 (effect, cause, detection) 逐行计算 RPN，取最大真实行
+            # compute RPN per (effect, cause, detection) row and take the largest real row
             rows: list[tuple[int, int, int]] = []  # (o, d, rpn)
 
             if not cause_ids:
-                # 无 cause：O=0，D 取 fm 的第一个 detection
+                # no cause: O=0, D from the fm's first detection
                 d = _first_detection(fm_id)
                 rows.append((0, d, 0))
             else:
                 for cause_id in cause_ids:
                     cause = node_map.get(cause_id)
                     o = cause.get("occurrence", 0) or 0 if cause else 0
-                    # D：优先取 cause 的第一个 detection，否则取 fm 的第一个
-                    # 与前端 findDetectionControls(causeId=xx) → [0] 一致
+                    # D: prefer the cause's first detection, otherwise the fm's first
+                    # matches frontend findDetectionControls(causeId=xx) -> [0]
                     cause_dets = out_edges.get((cause_id, "DETECTED_BY"), [])
                     if cause_dets:
                         d = _first_detection(cause_id)
@@ -124,7 +124,7 @@ class JSONBRepository(FMEAGraphRepository):
                         d = _first_detection(fm_id)
                     rows.append((o, d, s * o * d))
 
-            # 取最大 RPN 的真实行
+            # take the real row with the largest RPN
             best = max(rows, key=lambda x: x[2]) if rows else (0, 0, 0)
             o_best, d_best, max_rpn = best
 
@@ -143,7 +143,7 @@ class JSONBRepository(FMEAGraphRepository):
         return results
 
     def _aggregate_stats(self, fmeas) -> dict:
-        """从 FMEADocument 列表聚合统计，供 get_cross_fmea_stats / get_global_stats 复用。"""
+        """Aggregate statistics from a list of FMEADocument, shared by get_cross_fmea_stats / get_global_stats."""
         type_counts: dict[str, int] = {}
         total_nodes = 0
         ap_counts = {"H": 0, "M": 0, "L": 0}
@@ -210,7 +210,7 @@ class JSONBRepository(FMEAGraphRepository):
         return self._aggregate_stats(fmeas)
 
     async def _load_product_line_names(self, codes: set[str]) -> dict[str, str]:
-        """批量加载产品线名称，避免 N+1。"""
+        """Batch-load product line names to avoid N+1."""
         if not codes:
             return {}
         from sqlalchemy import select as sa_select
@@ -274,7 +274,7 @@ class JSONBRepository(FMEAGraphRepository):
         return result.scalar_one_or_none()
 
     def _trace_chain(self, graph_data: dict, start_node_id: str, direction: str) -> dict:
-        """BFS 遍历图，收集影响链或原因链。"""
+        """BFS traversal of the graph collecting the effect chain or the cause chain."""
         nodes = graph_data.get("nodes", [])
         edges = graph_data.get("edges", [])
         node_map = {n["id"]: n for n in nodes}
@@ -297,7 +297,7 @@ class JSONBRepository(FMEAGraphRepository):
                 src = edge.get("source", "")
                 tgt = edge.get("target", "")
                 edge_type = edge.get("type", "")
-                # 用 (source, target, type, index) 做唯一标识，因为 edge 没有 id 字段
+                # use (source, target, type, index) as unique key because edges have no id field
                 edge_key = (src, tgt, edge_type, idx)
 
                 if direction == "downstream" and src == current and edge_key not in seen_edge_keys:
@@ -309,7 +309,7 @@ class JSONBRepository(FMEAGraphRepository):
                     result_edges.append({"source": src, "target": tgt, "type": edge_type, "_key": edge_key})
                     queue.append(src)
 
-        # 去掉内部 _key
+        # drop internal _key
         for e in result_edges:
             e.pop("_key", None)
 
@@ -340,7 +340,7 @@ class JSONBRepository(FMEAGraphRepository):
                 ap_upgraded_count=0, max_hop_distance=0,
             ))
 
-        # 方向控制逻辑
+        # direction control
         if change_type == "attribute" and field_name in ("name", "description"):
             return ChangeImpactResult(affected_nodes=[], summary=ImpactSummary(
                 total_affected=0, failure_modes_affected=0, controls_affected=0,
@@ -383,7 +383,7 @@ class JSONBRepository(FMEAGraphRepository):
                     risk_change=risk_change,
                 ))
 
-        # 统计摘要
+        # summary statistics
         fm_count = sum(1 for a in affected if a.node_type == "FailureMode")
         ctrl_count = sum(1 for a in affected if a.node_type in ("PreventionControl", "DetectionControl"))
         ap_upgraded = sum(
@@ -405,15 +405,15 @@ class JSONBRepository(FMEAGraphRepository):
     def _bfs_with_path(
         self, graph_data: dict, start_node_id: str, edge_filter: set[str], max_depth: int, direction: str,
     ) -> list[dict]:
-        """BFS 遍历图，返回每个可达节点的路径信息。
+        """BFS traversal of the graph returning path information for every reachable node.
 
-        结果项: {"node_id": str, "path": list[str], "hop_distance": int}
+        Result item: {"node_id": str, "path": list[str], "hop_distance": int}
         """
         nodes = graph_data.get("nodes", [])
         edges = graph_data.get("edges", [])
         node_map = {n["id"]: n for n in nodes}
 
-        # 构建邻接表
+        # build adjacency lists
         adj: dict[str, list[tuple[str, str]]] = {}
         for e in edges:
             src = e.get("source", "")
@@ -455,11 +455,11 @@ class JSONBRepository(FMEAGraphRepository):
         edges: list[dict],
         direction: str,
     ) -> dict | None:
-        """计算风险变化。仅对 FailureMode 和 FailureCause 有意义。"""
+        """Compute the risk change. Only meaningful for FailureMode and FailureCause."""
         start_type = start_node.get("type", "")
         affected_type = affected_node.get("type", "")
 
-        # 辅助：从 edges 构建 out/in 映射
+        # helper: build out/in maps from edges
         out_edges: dict[tuple[str, str], list[str]] = {}
         in_edges: dict[tuple[str, str], list[str]] = {}
         for e in edges:
@@ -478,7 +478,7 @@ class JSONBRepository(FMEAGraphRepository):
             return node.get("detection", 0) or 0 if node else 0
 
         def _get_fm_sod(fm_id: str) -> tuple[int, int, int, str]:
-            """返回 (s, o, d, ap)"""
+            """Return (s, o, d, ap)"""
             effect_ids = out_edges.get((fm_id, "EFFECT_OF"), [])
             first_effect = node_map.get(effect_ids[0]) if effect_ids else None
             s = first_effect.get("severity", 0) or 0 if first_effect else 0
@@ -487,7 +487,7 @@ class JSONBRepository(FMEAGraphRepository):
                 d = _first_detection(fm_id)
                 o = 0
             else:
-                # 取最大 RPN 的 cause 的 O/D（与 _collect_failure_mode_rpn 一致）
+                # take O/D of the cause with the largest RPN (consistent with _collect_failure_mode_rpn)
                 best_rpn = -1
                 o = 0
                 d = 0
@@ -507,7 +507,7 @@ class JSONBRepository(FMEAGraphRepository):
             ap = compute_ap(s, o, d) if s > 0 and o > 0 and d > 0 else ""
             return s, o, d, ap
 
-        # Case 1: FailureMode 自身 S/O/D 变更
+        # Case 1: FailureMode own S/O/D change
         if start_type == "FailureMode" and affected_node["id"] == start_node["id"]:
             if field_name in ("severity", "occurrence", "detection"):
                 old_val = start_node.get(field_name, 0) or 0
@@ -532,10 +532,10 @@ class JSONBRepository(FMEAGraphRepository):
                 }
             return None
 
-        # Case 2: FailureCause 的 O/D 变更 → 影响关联 FailureMode
+        # Case 2: FailureCause O/D change -> affects the linked FailureMode
         if start_type == "FailureCause" and affected_type == "FailureMode":
             if field_name in ("occurrence", "detection"):
-                # 找到该 cause 关联的 FailureMode（通过 CAUSE_OF）
+                # find the FailureMode linked to this cause (via CAUSE_OF)
                 fm_ids = out_edges.get((start_node["id"], "CAUSE_OF"), [])
                 if not fm_ids:
                     return None
@@ -545,7 +545,7 @@ class JSONBRepository(FMEAGraphRepository):
                     new_val_int = int(new_value) if new_value is not None else (start_node.get(field_name, 0) or 0)
                 except (ValueError, TypeError):
                     new_val_int = start_node.get(field_name, 0) or 0
-                # 重新计算：替换该 cause 的值后重新选最佳行
+                # recompute: replace this cause's values and pick the best row again
                 effect_ids = out_edges.get((fm_id, "EFFECT_OF"), [])
                 first_effect = node_map.get(effect_ids[0]) if effect_ids else None
                 s = first_effect.get("severity", 0) or 0 if first_effect else 0
@@ -561,7 +561,7 @@ class JSONBRepository(FMEAGraphRepository):
                         oc = cause.get("occurrence", 0) or 0 if cause else 0
                     cause_dets = out_edges.get((cause_id, "DETECTED_BY"), [])
                     if cause_id == start_node["id"] and field_name == "detection":
-                        # 该 cause 的 detection 变了，重新取第一个 detection
+                        # this cause's detection changed; take the first detection
                         dc = _first_detection(cause_id) if not cause_dets else new_val_int
                         if cause_dets:
                             first_det = node_map.get(cause_dets[0])
@@ -588,7 +588,7 @@ class JSONBRepository(FMEAGraphRepository):
                 }
             return None
 
-        # Case 3: Component/ProcessStep 的 design_parameter 变更
+        # Case 3: Component/ProcessStep design_parameter change
         if start_type in ("Component", "ProcessStep") and field_name == "design_parameter":
             if affected_type == "FailureMode":
                 return {"needs_reassessment": True, "reason": f"{start_type} design_parameter changed"}

@@ -23,12 +23,12 @@ import { DataCard, PageShell, StatusBadge } from "../../components/design";
 
 const severityVariant = (severity: string) => {
   switch (severity) {
-    case "致命":
+    case "fatal":
       return "fatal";
-    case "严重":
+    case "serious":
       return "rework";
-    case "一般":
-    case "轻微":
+    case "general":
+    case "minor":
     default:
       return "normal";
   }

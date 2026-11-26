@@ -1,7 +1,7 @@
-"""CAPA lessons 抽取服务（Task 13 + Task 14）。
+"""CAPA lessons lessons extraction service (Task 13 + Task 14).
 
-从 d7_prevention / d8_closure 文本切句、去重、启发式分类、upsert 到 capa_lessons_learned，
-并为每条 lesson enqueue embedding outbox 事件（同事务，savepoint 包裹，fail-closed）。
+Splits d7_prevention / d8_closure text into sentences, deduplicates, classifies heuristically, upserts into capa_lessons_learned,
+and enqueues an embedding outbox event for every lesson (same transaction, savepoint wrapped, fail-closed).
 """
 import uuid
 from datetime import UTC, datetime
@@ -20,17 +20,17 @@ async def _extract_d8_with_cleanup(
     capa,
     new_d8_closure: str,
 ) -> list[CapaLessonLearned]:
-    """d8_closure 更新时 delete-and-rebuild d8 lessons（savepoint + embedding 清理 + fail-closed）。
+    """d8_closure update deletes and rebuilds the d8 lessons (savepoint + embedding cleanup + fail-closed).
 
-    R4+R13: 传 new_d8_closure 文本，不先 mutate capa.d8_closure。
-    任意步骤失败 → savepoint rollback，旧 d8 lessons 集合保持不变，capa.d8_closure 未被修改。
+    R4+R13: pass the new_d8_closure text; do not mutate capa.d8_closure first.
+    Any step fails -> savepoint rollback; the old d8 lesson set stays unchanged and capa.d8_closure is not modified.
     """
     capa_id = capa.report_id
     factory_id = capa.factory_id
 
     try:
         async with db.begin_nested():
-            # ① 取旧 d8 lesson_ids
+            # ① load the old d8 lesson_ids
             result = await db.execute(
                 text("""
                     SELECT lesson_id FROM capa_lessons_learned
@@ -41,7 +41,7 @@ async def _extract_d8_with_cleanup(
             old_ids = [row[0] for row in result.fetchall()]
 
             if old_ids:
-                # ② 取消 pending outbox 事件（Fix 5：真实表名 embedding_sync_outbox）
+                # ② cancel pending outbox events (Fix 5: real table name embedding_sync_outbox)
                 await db.execute(
                     text("""
                         UPDATE embedding_sync_outbox
@@ -50,7 +50,7 @@ async def _extract_d8_with_cleanup(
                     """),
                     {"ids": old_ids},
                 )
-                # ③ 删除旧 embeddings
+                # ③ delete the old embeddings
                 await db.execute(
                     text("""
                         DELETE FROM document_embeddings
@@ -58,7 +58,7 @@ async def _extract_d8_with_cleanup(
                     """),
                     {"ids": old_ids},
                 )
-                # ④ 删除旧 d8 lesson 行
+                # ④ delete the old d8 lesson rows
                 await db.execute(
                     text("""
                         DELETE FROM capa_lessons_learned
@@ -67,10 +67,10 @@ async def _extract_d8_with_cleanup(
                     {"capa_id": capa_id, "factory_id": factory_id},
                 )
 
-            # ⑤ 用新文本重新抽取（R13：text_override 传新文本，不读 capa.d8_closure）
+            # ⑤ re-extract from the new text (R13: text_override carries the new text; capa.d8_closure is not read)
             lessons = await _extract_lessons(db, capa, "d8", text_override=new_d8_closure)
 
-            # ⑥ 写 LESSON_EXTRACTED 审计
+            # ⑥ write LESSON_EXTRACTED audit
             db.add(AuditLog(
                 table_name="capa_eightd",
                 record_id=capa_id,
@@ -84,8 +84,8 @@ async def _extract_d8_with_cleanup(
             ))
         return lessons
     except Exception as exc:
-        # savepoint 已 rollback；fail-closed：阻止 d8_closure 字段 mutation
-        raise ValueError("D8 lessons 抽取失败，无法保存闭环总结，请重试") from exc
+        # savepoint rolled back; fail-closed: block the d8_closure field mutation
+        raise ValueError("D8 lessons extraction failed; cannot save closure summary, please retry") from exc
 
 
 async def _extract_lessons(
@@ -94,10 +94,10 @@ async def _extract_lessons(
     source_d_step: str,
     text_override: str | None = None,
 ) -> list[CapaLessonLearned]:
-    """从 capa 抽取 lessons 并 upsert + enqueue embedding。
+    """Extract lessons from the capa, upsert them and enqueue embeddings.
 
-    text_override 非 None → 用它（Task 14 d8 抽取传新 d8_closure，不 mutate capa 字段）；
-    None → 读 capa.d7_prevention（source_d_step="d7"）或 capa.d8_closure（="d8"）。
+    text_override not None -> use it (Task 14 d8 extraction passes the new d8_closure without mutating capa fields);
+    None → read capa.d7_prevention (source_d_step="d7") or capa.d8_closure (="d8").
     """
     if text_override is not None:
         raw = text_override
@@ -151,7 +151,7 @@ async def _extract_lessons(
             },
         )
         await db.execute(stmt)
-        # enqueue_embedding BEFORE savepoint exit / commit（防 outbox 行丢失）
+        # enqueue_embedding BEFORE savepoint exit / commit(prevents outbox row loss)
         await enqueue_embedding(db, "capa_lesson", lesson_id, product_line_code, factory_id)
         lessons.append(
             CapaLessonLearned(
@@ -170,12 +170,12 @@ async def _extract_lessons(
 
 
 def _split_sentences(text: str) -> list[str]:
-    """按句号 / 换行切句，过滤空句。"""
+    """Split into sentences at full stops / line breaks and drop empty sentences."""
     if not text:
         return []
     parts: list[str] = []
     for chunk in text.replace("\r\n", "\n").split("\n"):
-        for s in chunk.split("。"):
+        for s in chunk.split("."):
             s = s.strip()
             if s:
                 parts.append(s)
@@ -188,10 +188,10 @@ def _normalize(text: str) -> str:
 
 def _category_for(text: str) -> str:
     low = text.lower()
-    if any(k in low for k in ("预防", "防呆", "poka")):
+    if any(k in low for k in ("Prevention", "poka-yoke", "Fehlerverhütung", "poka")):
         return "prevention"
-    if any(k in low for k in ("检测", "探测", "检验")):
+    if any(k in low for k in ("inspection", "detection", "Prüfung")):
         return "detection"
-    if any(k in low for k in ("体系", "流程", "制度")):
+    if any(k in low for k in ("system", "process", "procedure")):
         return "systemic"
     return "process"

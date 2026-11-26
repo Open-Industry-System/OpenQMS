@@ -361,9 +361,9 @@ async def test_ai_config(
         if provider is None:
             llm_result = ProviderTestResult(
                 ok=False,
-                detail=("测试需要重新输入 API Key，不会使用已保存的密钥"
+                detail=("The test requires re-entering the API key; the saved key is not used"
                         if snapshot.LLM_PROVIDER in ("openai", "claude") and not snapshot.LLM_API_KEY
-                        else "未配置 LLM Provider（纯规则引擎模式，无需测试）"),
+                        else "No LLM provider configured (rule-engine-only mode, no test needed)"),
             )
         else:
             start = time.perf_counter()
@@ -377,10 +377,10 @@ async def test_ai_config(
             llm_result = ProviderTestResult(
                 ok=True,
                 latency_ms=int((time.perf_counter() - start) * 1000),
-                detail="LLM 调用成功",
+                detail="LLM call successful",
             )
     except asyncio.TimeoutError:
-        llm_result = ProviderTestResult(ok=False, detail=f"请求超时（{timeout}秒）")
+        llm_result = ProviderTestResult(ok=False, detail=f"Request timeout ({timeout} seconds)")
     except Exception as e:
         llm_result = ProviderTestResult(ok=False, detail=f"{type(e).__name__}: {e}")
     finally:
@@ -397,10 +397,10 @@ async def test_ai_config(
         if provider is None:
             emb_result = ProviderTestResult(
                 ok=False,
-                detail=("测试需要重新输入 API Key，不会使用已保存的密钥"
+                detail=("The test requires re-entering the API key; the saved key is not used"
                         if (snapshot.EMBEDDING_PROVIDER or snapshot.LLM_PROVIDER) == "openai"
                         and not (snapshot.EMBEDDING_API_KEY or snapshot.LLM_API_KEY)
-                        else "未配置 Embedding Provider"),
+                        else "No embedding provider configured"),
             )
         else:
             start = time.perf_counter()
@@ -409,10 +409,10 @@ async def test_ai_config(
             emb_result = ProviderTestResult(
                 ok=True,
                 latency_ms=int((time.perf_counter() - start) * 1000),
-                detail=f"向量维度 {dims}",
+                detail=f"Vector dimension {dims}",
             )
     except asyncio.TimeoutError:
-        emb_result = ProviderTestResult(ok=False, detail=f"请求超时（{timeout}秒）")
+        emb_result = ProviderTestResult(ok=False, detail=f"Request timeout ({timeout} seconds)")
     except Exception as e:
         emb_result = ProviderTestResult(ok=False, detail=f"{type(e).__name__}: {e}")
     finally:

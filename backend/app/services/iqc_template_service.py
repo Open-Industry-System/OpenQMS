@@ -103,7 +103,7 @@ async def create_template(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise ValueError(f"创建检验模板失败: {e}")
+        raise ValueError(f"Failed to create inspection template: {e}")
     await db.refresh(template)
     return template
 
@@ -118,7 +118,7 @@ async def update_template(
     """Creates a new version — deactivates old, creates new with version+1."""
     old = await get_template(db, template_id)
     if not old:
-        raise ValueError("模板不存在")
+        raise ValueError("Template does not exist")
 
     old.is_active = False
     new_version = old.version + 1
@@ -166,7 +166,7 @@ async def update_template(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise ValueError(f"更新检验模板失败: {e}")
+        raise ValueError(f"Failed to update inspection template: {e}")
     await db.refresh(new_template)
     return new_template
 
@@ -178,7 +178,7 @@ async def delete_template(
 ) -> None:
     template = await get_template(db, template_id)
     if not template:
-        raise ValueError("模板不存在")
+        raise ValueError("Template does not exist")
 
     audit_log = AuditLog(
         table_name="iqc_inspection_templates",
@@ -197,4 +197,4 @@ async def delete_template(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise ValueError(f"删除检验模板失败: {e}")
+        raise ValueError(f"Failed to delete inspection template: {e}")

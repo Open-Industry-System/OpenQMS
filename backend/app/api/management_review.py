@@ -46,7 +46,7 @@ async def list_reviews(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the management_review module")
 
     allowed_pls = _resolve_allowed_pls(scope)
     if allowed_pls is not None and not allowed_pls:
@@ -73,7 +73,7 @@ async def create_review(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_factory_access(factory_id, scope)
@@ -102,7 +102,7 @@ async def get_review(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -119,7 +119,7 @@ async def update_review(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -142,7 +142,7 @@ async def delete_review(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -162,7 +162,7 @@ async def collect_data(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -182,7 +182,7 @@ async def refresh_data(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -202,7 +202,7 @@ async def back_to_draft(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -222,7 +222,7 @@ async def start_review(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -242,7 +242,7 @@ async def close_review(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -262,7 +262,7 @@ async def reopen_review(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -282,7 +282,7 @@ async def list_outputs(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -300,7 +300,7 @@ async def create_output(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -329,7 +329,7 @@ async def update_output(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -360,7 +360,7 @@ async def delete_output(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -386,7 +386,7 @@ async def verify_output(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -418,7 +418,7 @@ async def generate_report(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -449,7 +449,7 @@ async def save_report_draft(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -474,7 +474,7 @@ async def finalize_report(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -494,7 +494,7 @@ async def reopen_report(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -514,7 +514,7 @@ async def list_report_versions(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -532,7 +532,7 @@ async def get_report_version(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -551,7 +551,7 @@ async def export_report(
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the management_review module")
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")

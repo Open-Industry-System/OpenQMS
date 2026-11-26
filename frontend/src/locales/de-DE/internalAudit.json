@@ -44,15 +44,15 @@
   },
   "resultOptions": {
     "conform": {
-      "value": "符合",
+      "value": "conform",
       "label": "Konform"
     },
     "nonConform": {
-      "value": "不符合",
+      "value": "nonconform",
       "label": "Nicht konform"
     },
     "notApplicable": {
-      "value": "不适用",
+      "value": "not_applicable",
       "label": "Nicht zutreffend"
     }
   },

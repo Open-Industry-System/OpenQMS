@@ -41,7 +41,7 @@ async def list_fmeas(
         query = query.where(FMEADocument.status == status)
         count_query = count_query.where(FMEADocument.status == status)
 
-    # 仪表盘「待办事项」下钻：草稿 + 评审中
+    # dashboard "To-dos" drill-down: draft + in review
     if pending:
         query = query.where(FMEADocument.status.in_(["draft", "in_review"]))
         count_query = count_query.where(FMEADocument.status.in_(["draft", "in_review"]))
@@ -135,7 +135,7 @@ async def create_fmea(
         graph_data["nodes"].append({
             "id": f"pi_{uuid.uuid4().hex[:8]}",
             "type": "ProcessItem",
-            "name": "新建过程项目",
+            "name": "New process item",
             "severity": 0,
             "occurrence": 0,
             "detection": 0
@@ -144,7 +144,7 @@ async def create_fmea(
         graph_data["nodes"].append({
             "id": f"sys_{uuid.uuid4().hex[:8]}",
             "type": "System",
-            "name": "新建系统",
+            "name": "New system",
             "severity": 0,
             "occurrence": 0,
             "detection": 0
@@ -199,16 +199,16 @@ async def create_fmea(
 
 
 def _validate_step6_optimization(graph_data: dict) -> None:
-    """AIAG-VDA Step6 风险处置门禁（spec US-E2E-02.6 / 02.13）。
+    """AIAG-VDA Step6 risk treatment gate (spec US-E2E-02.6 / 02.13).
 
     - status=completed → action_taken/completion_date/revised_occurrence/revised_detection/
-      revised_ap 必填（revised_severity 可留空若 S 不变）
-    - status=not_executed → 关联 FailureCause 的 control_sufficiency_reason 或
-      risk_acceptance_reason 非空（placeholder 行回退到 FailureMode）
-    - S=9-10 且 AP=H/M → 关联 FailureCause 的 management_review_evidence 非空
+      revised_ap required (revised_severity may stay empty if S is unchanged)
+    - status=not_executed → the linked FailureCause's control_sufficiency_reason or
+      risk_acceptance_reason non-empty (placeholder rows fall back to the FailureMode)
+    - S=9-10 and AP=H/M -> the linked FailureCause's management_review_evidence non-empty
 
-    抛 ValueError(sentinel) 由 API 层映射为 422。在 RecommendedAction.status
-    归一化之后调用，确保检查的是 canonical 状态值。
+    raises ValueError(sentinel), which the API layer maps to 422. Called after RecommendedAction.status
+    normalization so the canonical status values are checked.
     """
     from app.services.action_priority import calculate_ap
     nodes = graph_data.get("nodes") or []
@@ -216,7 +216,7 @@ def _validate_step6_optimization(graph_data: dict) -> None:
     node_map = {n.get("id"): n for n in nodes}
 
     def _source_of(ra_id):
-        """反向 OPTIMIZED_BY 找 RA 的源节点（FC，或 placeholder 行的 FM）。"""
+        """Find the RA's source node (FC, or the FM of a placeholder row) via reverse OPTIMIZED_BY."""
         for e in edges:
             if e.get("type") == "OPTIMIZED_BY" and e.get("target") == ra_id:
                 return node_map.get(e.get("source"))
@@ -248,9 +248,9 @@ def _validate_step6_optimization(graph_data: dict) -> None:
             )
             if not reason_ok:
                 raise ValueError("step6_not_executed_reason_required")
-        # S=9-10 且 AP=H/M → management_review_evidence 必填（源节点 FC，或 FM 回退）。
-        # S = 该失效模式各 FailureEffect severity 的最大值（镜像前端 getRowSeverity）；
-        # O = 源节点 occurrence；D = 源节点（FC）DETECTED_BY 探测度，回退到 FM。
+        # S=9-10 and AP=H/M -> management_review_evidence required (source node FC, or FM fallback).
+        # S = the maximum FailureEffect severity of this failure mode (mirrors frontend getRowSeverity);
+        # O = source node occurrence; D = detection of the source node (FC) DETECTED_BY, falling back to the FM.
         if source is not None:
             fm_id = source.get("id") if source.get("type") == "FailureMode" else None
             if fm_id is None:
@@ -291,7 +291,7 @@ async def _apply_fmea_update(
     confirmed_latest_lock_version: int | None = None,
     scope=None,
 ) -> FMEADocument:
-    """无提交核心：执行 update_fmea 的全部副作用但不 commit/refresh，供 auto_fill_d7 单事务复用。"""
+    """Commit-free core: all side effects of update_fmea without commit/refresh, reused by auto_fill_d7 in one transaction."""
     observed_product_line = fmea.product_line_code
     if product_line_code is not None:
         await lock_candidate_scopes(db, [
@@ -314,7 +314,7 @@ async def _apply_fmea_update(
             from app.core.factory_scope import resolve_create_factory_id
             destination_factory = await resolve_create_factory_id(db, scope, product_line_code)
             if destination_factory != fresh.factory_id:
-                raise ValueError("产品线必须属于当前工厂")
+                raise ValueError("Product line must belong to the current plant")
     if (
         product_line_code is not None
         and fresh.product_line_code != observed_product_line
@@ -338,9 +338,9 @@ async def _apply_fmea_update(
             raise ValueError("wizard_scope_required")
         from app.services.fmea_characteristics import validate_characteristics
         validate_characteristics(fmea.fmea_type, graph_data)
-        # 归一 RecommendedAction.status：legacy（planned/done/undecided/notExecuted/closed）
-        # → canonical 4-state（open/in_progress/completed/not_executed）。
-        # 在 diff 比较前做，确保归一后的值随 graph_data 落库并计入 changed_fields。
+        # normalize RecommendedAction.status: legacy (planned/done/undecided/notExecuted/closed)
+        # → canonical 4-state(open/in_progress/completed/not_executed).
+        # done before the diff so the normalized values are stored with graph_data and counted in changed_fields.
         from app.services.recommended_action_status import normalize_action_status
         for node in graph_data.get("nodes") or []:
             if node.get("type") == "RecommendedAction" and "status" in node:
@@ -530,9 +530,9 @@ async def transition_fmea(
     if target in (FMEAState.IN_REVIEW, FMEAState.APPROVED):
         change_type = "approve" if target == FMEAState.APPROVED else "submit"
         change_summary = (
-            f"状态变更：{old_status} → {target_status}"
+            f"Status change: {old_status} → {target_status}"
             if target == FMEAState.IN_REVIEW
-            else "审批通过，版本发布"
+            else "Approved, version released"
         )
         version = await _create_fmea_version_no_commit(db, fmea, change_type, change_summary, user_id)
 
@@ -560,7 +560,7 @@ async def transition_fmea(
         payload={"version": fmea.version, "product_line_code": fmea.product_line_code, "status": target_status},
     ))
 
-    # CP sync_pending outbox — 仅 PFMEA 审批触发（DFMEA 不关联控制计划）。
+    # CP sync_pending outbox — only triggered by PFMEA approval (DFMEA has no linked control plan).
     if target == FMEAState.APPROVED and version is not None and fmea.fmea_type == "PFMEA":
         from app.models.cp_sync_outbox import CPSyncOutbox
         db.add(CPSyncOutbox(

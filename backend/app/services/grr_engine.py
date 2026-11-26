@@ -130,18 +130,18 @@ def compute_grr(study: GrrStudy, measurements: list[GrrMeasurement]) -> GrrResul
     # Conclusion (Chinese labels per project convention)
     if grr_percent_tol is not None:
         if grr_percent_tol < 10 and ndc >= 5:
-            conclusion = "可接受"
+            conclusion = "Acceptable"
         elif grr_percent_tol <= 30 and ndc >= 2:
-            conclusion = "条件接受"
+            conclusion = "Conditionally acceptable"
         else:
-            conclusion = "不可接受"
+            conclusion = "Not acceptable"
     else:
         if grr_percent_tv < 10 and ndc >= 5:
-            conclusion = "可接受"
+            conclusion = "Acceptable"
         elif grr_percent_tv <= 30 and ndc >= 2:
-            conclusion = "条件接受"
+            conclusion = "Conditionally acceptable"
         else:
-            conclusion = "不可接受"
+            conclusion = "Not acceptable"
 
     return GrrResult(
         study_id=study.study_id,

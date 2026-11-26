@@ -27,23 +27,22 @@ export default function CAPAListPage() {
   };
 
   const statusVariant = (s: string): string => {
-    // StatusBadge 的 status 输入是 *alias 字符串*，经内部 switch 映射到 variant（success/warning/error/info/draft）。
-    // 认识的 alias：success 类=approved/closed/done/completed/ok/pass；warning 类=in_review/rework/pending/processing/open；
-    // error 类=high/fatal/critical/error/failed/reject/overdue；info 类=medium/normal/info。
-    // 直接传 "success"/"warning" 不命中任何 case → 落 draft 变体。故返回 alias，而非 variant 名。
+    // StatusBadge takes an *alias string* as status and maps it to a variant (success/warning/error/info/draft) via an internal switch.
+    // Known aliases: success = approved/closed/done/completed/ok/pass; warning = in_review/rework/pending/processing/open;
+    // error = high/fatal/critical/error/failed/reject/overdue; info = medium/normal/info.
+    // Passing "success"/"warning" directly matches no case -> draft variant. So return an alias, not a variant name.
     if (["D8_CLOSURE", "ARCHIVED"].includes(s)) return "done";        // → success
-    if (s === "D8_APPROVAL_PENDING") return "pending";                // → warning（待审批高亮）
+    if (s === "D8_APPROVAL_PENDING") return "pending";                // -> warning (pending approval highlight)
     if (s === "OVERDUE") return "overdue";                            // → error
-    if (["D7_COMPLETED", "D8_GATE_PENDING"].includes(s)) return "info";  // → info（进行中）
-    return "processing";                                              // → warning（D1-D7 默认进行中）
+    if (["D7_COMPLETED", "D8_GATE_PENDING"].includes(s)) return "info";  // -> info (in progress)
+    return "processing";                                              // -> warning (D1-D7 default in progress)
   };
 
   const severityKeyToVariant: Record<string, string> = {
     fatal: "error", serious: "warning", general: "info", minor: "info",
   };
   const severityVariant = (s: string): string => {
-    const keyMap: Record<string, string> = { "致命": "fatal", "严重": "serious", "一般": "general", "轻微": "minor" };
-    return severityKeyToVariant[keyMap[s] || s] || "info";
+    return severityKeyToVariant[s] || "info";
   };
   const { message } = App.useApp();
   const [data, setData] = useState<CAPAReport[]>([]);
@@ -179,12 +178,12 @@ export default function CAPAListPage() {
           <Form.Item name="title" label={t("fields.title")} rules={[{ required: true }]}>
             <Input placeholder={t("fields.titlePlaceholder")} />
           </Form.Item>
-          <Form.Item name="severity" label={t("fields.severity")} initialValue="一般">
+          <Form.Item name="severity" label={t("fields.severity")} initialValue="general">
             <Select options={[
-                    { value: "致命", label: t("severity.fatal") },
-                    { value: "严重", label: t("severity.serious") },
-                    { value: "一般", label: t("severity.general") },
-                    { value: "轻微", label: t("severity.minor") },
+                    { value: "fatal", label: t("severity.fatal") },
+                    { value: "serious", label: t("severity.serious") },
+                    { value: "general", label: t("severity.general") },
+                    { value: "minor", label: t("severity.minor") },
                   ]} />
           </Form.Item>
           <Form.Item name="due_date" label={t("fields.dueDate")}>

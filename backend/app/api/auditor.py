@@ -20,7 +20,7 @@ async def list_auditors(
     scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.AUDIT, db) < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     auditors = await audit_service.list_auditors(db)
     return [
         {

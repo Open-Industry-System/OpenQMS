@@ -34,7 +34,7 @@ class SPCAnomalySource:
 
     async def should_skip(self, context: RecommendationContext) -> str | None:
         pl = context.capa_data.get("product_line_code")
-        fid = context.factory_id  # R1-修复：factory_id 隔离
+        fid = context.factory_id  # R1-fix: factory_id isolation
         since = datetime.now(timezone.utc) - timedelta(days=30)
         cnt = await self.db.scalar(
             select(func.count())
@@ -42,16 +42,16 @@ class SPCAnomalySource:
             .join(InspectionCharacteristic, SPCAlarm.ic_id == InspectionCharacteristic.ic_id)
             .where(
                 InspectionCharacteristic.product_line == pl,
-                InspectionCharacteristic.factory_id == fid,  # R1-修复
-                SPCAlarm.factory_id == fid,  # R14-修复：spc_alarms 自身也带 factory_id，按 ADR-0003 显式过滤主表
+                InspectionCharacteristic.factory_id == fid,  # R1-fix
+                SPCAlarm.factory_id == fid,  # R14-fix: spc_alarms carries factory_id itself; filter the main table explicitly per ADR-0003
                 SPCAlarm.triggered_at >= since,
             )
         )
-        return "产品线暂无 SPC 数据" if cnt == 0 else None
+        return "No SPC data for this product line yet" if cnt == 0 else None
 
     async def retrieve(self, context: RecommendationContext) -> list[RecommendationCandidate]:
         pl = context.capa_data.get("product_line_code")
-        fid = context.factory_id  # R1-修复
+        fid = context.factory_id  # R1-fix
         since = datetime.now(timezone.utc) - timedelta(days=30)
         alarms = (
             await self.db.execute(
@@ -59,8 +59,8 @@ class SPCAnomalySource:
                 .join(InspectionCharacteristic, SPCAlarm.ic_id == InspectionCharacteristic.ic_id)
                 .where(
                     InspectionCharacteristic.product_line == pl,
-                    InspectionCharacteristic.factory_id == fid,  # R1-修复
-                    SPCAlarm.factory_id == fid,  # R14-修复：主表 factory_id 过滤
+                    InspectionCharacteristic.factory_id == fid,  # R1-fix
+                    SPCAlarm.factory_id == fid,  # R14-fix: filter the main table by factory_id
                     SPCAlarm.triggered_at >= since,
                 )
                 .order_by(SPCAlarm.triggered_at.desc())
@@ -76,10 +76,10 @@ class SPCAnomalySource:
                 cands.append(
                     RecommendationCandidate(
                         source="spc_anomaly",
-                        content=f"SPC 判异：规则 {alarm.rule_no} 触发，关联失效模式 {m.get('failure_mode_name', '')}",
+                        content=f"SPC out of control: rule {alarm.rule_no} triggered, linked failure mode {m.get('failure_mode_name', '')}",
                         category=None,
                         confidence=0.5,
-                        match_reason="SPC 判异关联失效模式",
+                        match_reason="SPC out-of-control linked failure mode",
                         metadata={
                             "spc_chart_id": str(alarm.ic_id),
                             "alarm_id": str(alarm.alarm_id),
@@ -112,7 +112,7 @@ class IQCSource:
                 IqcInspection.inspection_date >= since.date(),
             )
         )
-        return "产品线暂无 IQC 不良数据" if cnt == 0 else None
+        return "No IQC defect data for this product line yet" if cnt == 0 else None
 
     async def retrieve(self, context: RecommendationContext) -> list[RecommendationCandidate]:
         pl = context.capa_data.get("product_line_code")
@@ -134,15 +134,15 @@ class IQCSource:
 
         cands = []
         for insp in inspections:
-            part_name = insp.part_name or insp.part_no or "未知料号"
-            defect = insp.defect_description or "未说明"
+            part_name = insp.part_name or insp.part_no or "Unknown part number"
+            defect = insp.defect_description or "not specified"
             cands.append(
                 RecommendationCandidate(
                     source="iqc",
-                    content=f"来料不良：{part_name} 缺陷 {defect}（{insp.defect_qty} 件）",
+                    content=f"Incoming defect: {part_name} defect {defect} ({insp.defect_qty} pcs)",
                     category=None,
                     confidence=0.5,
-                    match_reason="IQC 来料不良记录",
+                    match_reason="IQC incoming defect record",
                     metadata={
                         "supplier_id": str(insp.supplier_id),
                         "part_no": insp.part_no,
@@ -168,7 +168,7 @@ class SupplierHistorySource:
         since = datetime.now(timezone.utc) - timedelta(days=30)
         supplier_ids = set()
 
-        # 路径 (a)：该工厂 + 产品线近 30 天有不良的 IQC 检验
+        # path (a): IQC inspections with defects in the last 30 days for this factory + product line
         if pl and fid:
             rows = await self.db.execute(
                 select(distinct(IqcInspection.supplier_id)).where(
@@ -180,8 +180,8 @@ class SupplierHistorySource:
             )
             supplier_ids.update(rows.scalars().all())
 
-        # 路径 (b)：关联到当前 CAPA 的 SupplierSCAR（工厂级作用域）
-        # 注：当前 context.capa_data 未携带 report_id，此分支在未来补齐后才生效
+        # path (b): SupplierSCARs linked to the current CAPA (factory scope)
+        # note: context.capa_data does not carry report_id yet; this branch only takes effect once it does
         capa_report_id = context.capa_data.get("report_id")
         if capa_report_id and fid:
             scar_rows = await self.db.execute(
@@ -192,14 +192,14 @@ class SupplierHistorySource:
             )
             supplier_ids.update(scar_rows.scalars().all())
 
-        return None if supplier_ids else "产品线无关联供应商历史"
+        return None if supplier_ids else "No supplier history linked to this product line"
 
     async def retrieve(self, context: RecommendationContext) -> list[RecommendationCandidate]:
         pl = context.capa_data.get("product_line_code")
         fid = context.factory_id
         since = datetime.now(timezone.utc) - timedelta(days=30)
 
-        # 路径 (a)：近 30 天有不良 IQC 检验的供应商
+        # path (a): suppliers with defective IQC inspections in the last 30 days
         rows = await self.db.execute(
             select(distinct(IqcInspection.supplier_id))
             .where(
@@ -211,7 +211,7 @@ class SupplierHistorySource:
         )
         supplier_ids = list(rows.scalars().all())
 
-        # 路径 (b)：当前 CAPA 关联的 SupplierSCAR 供应商（report_id 已知时生效）
+        # path (b): SupplierSCAR suppliers linked to the current CAPA (effective when report_id is known)
         capa_report_id = context.capa_data.get("report_id")
         if capa_report_id and fid:
             scar_rows = await self.db.execute(
@@ -222,7 +222,7 @@ class SupplierHistorySource:
             )
             supplier_ids.extend(scar_rows.scalars().all())
 
-        # 去重并保留顺序（IQC 优先，SCAR 补充），再限制数量
+        # dedupe while keeping the order (IQC first, SCAR as supplement), then limit the count
         supplier_ids = list(dict.fromkeys(supplier_ids))[:5]
 
         cands = []
@@ -236,17 +236,17 @@ class SupplierHistorySource:
                 continue
             supplier = detail.get("supplier")
             stats = detail.get("stats") or {}
-            name = getattr(supplier, "name", None) or "未知"
+            name = getattr(supplier, "name", None) or "unknown"
             grade = stats.get("grade") or "N/A"
             ppm = stats.get("ppm") or 0.0
             scar_count = stats.get("open_scar_count") or 0
             cands.append(
                 RecommendationCandidate(
                     source="supplier_history",
-                    content=f"供应商 {name} 评级 {grade}，PPM={ppm:.2f}，历史 SCAR {scar_count} 条",
+                    content=f"Supplier {name} rating {grade}, PPM={ppm:.2f}, {scar_count} historical SCARs",
                     category=None,
                     confidence=0.5,
-                    match_reason="供应商历史质量表现",
+                    match_reason="Supplier quality history",
                     metadata={
                         "supplier_id": str(sid),
                         "grade": grade,
@@ -290,7 +290,7 @@ class MESSource:
                 MESEquipmentStatus.recorded_at >= since,
             )
         )
-        return "产品线暂无 MES 数据" if scrap_cnt == 0 and equipment_cnt == 0 else None
+        return "No MES data for this product line yet" if scrap_cnt == 0 and equipment_cnt == 0 else None
 
     async def retrieve(self, context: RecommendationContext) -> list[RecommendationCandidate]:
         pl = context.capa_data.get("product_line_code")
@@ -329,10 +329,10 @@ class MESSource:
             cands.append(
                 RecommendationCandidate(
                     source="mes",
-                    content=f"MES 报废：{record.defect_type}（{record.defect_qty} 件）",
+                    content=f"MES scrap: {record.defect_type} ({record.defect_qty} pcs)",
                     category=None,
                     confidence=0.5,
-                    match_reason="MES 报废记录",
+                    match_reason="MES scrap record",
                     metadata={
                         "scrap_record_id": str(record.scrap_id),
                         "defect_type": record.defect_type,
@@ -348,10 +348,10 @@ class MESSource:
             cands.append(
                 RecommendationCandidate(
                     source="mes",
-                    content=f"设备停机：{equipment_label} {record.downtime_reason}",
+                    content=f"Equipment downtime: {equipment_label} {record.downtime_reason}",
                     category=None,
                     confidence=0.5,
-                    match_reason="MES 设备停机记录",
+                    match_reason="MES equipment downtime record",
                     metadata={
                         "equipment_id": str(record.record_id),
                         "equipment_code": record.equipment_code,
@@ -366,7 +366,7 @@ class MESSource:
 
 
 class SameTypeProductKBSource:
-    """同类型产品 KB 召回：同 factory、同 product_type_code、跨 product_line 的 FMEA 语义搜索。"""
+    """Same-type product KB recall: FMEA semantic search within the same factory and product_type_code across product lines."""
 
     name = "same_type_product_kb"
 
@@ -390,14 +390,14 @@ class SameTypeProductKBSource:
     async def should_skip(self, context: RecommendationContext) -> str | None:
         pt = await self._resolve_product_type_code(context)
         if not pt:
-            return "无同类型产品 KB"
+            return "No same-type product KB"
         return None
 
     async def retrieve(self, context: RecommendationContext) -> list[RecommendationCandidate]:
         if not self.embedding:
             return []
 
-        # 与 SemanticSearchSource 一致：无授权产品线时直接返回空
+        # consistent with SemanticSearchSource: return empty when there are no authorized product lines
         if context.user_product_lines == []:
             return []
 
@@ -413,7 +413,7 @@ class SameTypeProductKBSource:
         if not pt:
             return []
 
-        # 构造查询文本（D4 用 d2_description，D5 优先 d4_root_cause）
+        # build the query text (D4 uses d2_description, D5 prefers d4_root_cause)
         if context.stage == "d4":
             query_text = context.capa_data.get("d2_description", "")
         else:
@@ -443,8 +443,8 @@ class SameTypeProductKBSource:
             pl_filter = "AND de.product_line_code = ANY(:product_line_codes)"
             params["product_line_codes"] = user_pls
 
-        # R16-修复：按 factory_id 收口，同时过滤 document_embeddings 与 product_lines，
-        # 防止同 product_type 跨工厂串读。
+        # R16-fix: scope by factory_id and filter both document_embeddings and product_lines
+        # to prevent cross-factory reads of the same product_type.
         stmt = text(f"""
             SELECT de.entity_id AS fmea_id, de.node_id,
                    1 - (de.embedding <=> CAST(:query_vector AS vector)) AS similarity,
@@ -466,9 +466,9 @@ class SameTypeProductKBSource:
         rows = await self.db.execute(stmt, params)
         raw_matches = rows.fetchall()
 
-        # 关键修复：D4/D5 API 预加载的 fmea_docs 仅含当前 PL，跨 PL 召回时
-        # 无法通过 context.fmea_docs 回溯图结构。这里直接按 fmea_id 从 DB 拉取
-        # 当前工厂内的 FMEA 文档，自建 doc_map。
+        # key fix: the fmea_docs preloaded by the D4/D5 APIs only contain the current PL, so cross-PL recalls
+        # cannot backtrack the graph via context.fmea_docs. Load the FMEA documents of the current factory
+        # directly by fmea_id from the DB and build our own doc_map.
         fmea_ids = {str(row.fmea_id) for row in raw_matches}
         docs = (await self.db.execute(
             select(FMEADocument).where(
@@ -505,7 +505,7 @@ class SameTypeProductKBSource:
             node_type = node.get("type")
             edges = graph.get("edges", [])
 
-            # D4: 召回 FailureCause 或 FailureMode
+            # D4: recall FailureCause or FailureMode
             if context.stage == "d4":
                 if node_type == "FailureCause":
                     fm_id = None
@@ -522,7 +522,7 @@ class SameTypeProductKBSource:
                         content=node.get("name", ""),
                         category=None,
                         confidence=similarity * 0.7,
-                        match_reason="同类型产品 KB 相关失效原因",
+                        match_reason="Same-type product KB related failure cause",
                         metadata={
                             "failure_cause_node_id": node_id,
                             "failure_cause_desc": node.get("description"),
@@ -541,7 +541,7 @@ class SameTypeProductKBSource:
                         content=node.get("name", ""),
                         category=None,
                         confidence=similarity * 0.5,
-                        match_reason="同类型产品 KB 相关失效模式",
+                        match_reason="Same-type product KB related failure mode",
                         metadata={
                             "failure_mode_node_id": node_id,
                             "failure_mode_name": node.get("name"),
@@ -553,7 +553,7 @@ class SameTypeProductKBSource:
                         },
                     ))
 
-            # D5: 只召回 FailureCause（后续交给 FMEAControlExpander）
+            # D5: only recall FailureCauses (handed to FMEAControlExpander afterwards)
             elif context.stage == "d5" and node_type == "FailureCause":
                 fm_id = None
                 fm_name = None
@@ -569,7 +569,7 @@ class SameTypeProductKBSource:
                     content=node.get("name", ""),
                     category=None,
                     confidence=similarity * 0.8,
-                    match_reason="同类型产品 KB 相关失效原因",
+                    match_reason="Same-type product KB related failure cause",
                     metadata={
                         "failure_cause_node_id": node_id,
                         "failure_cause_desc": node.get("description"),
@@ -587,7 +587,7 @@ class SameTypeProductKBSource:
 
 
 class LessonsLearnedSource:
-    """经验教训库语义召回：按 factory + 产品线权限检索 capa_lessons_learned。"""
+    """Lessons learned semantic recall: searches capa_lessons_learned by factory + product line permissions."""
 
     name = "lessons_learned"
 
@@ -597,17 +597,17 @@ class LessonsLearnedSource:
 
     async def should_skip(self, context: RecommendationContext) -> str | None:
         if self.embedding is None:
-            return "未配置 embedding"
+            return "No embedding"
         fid = context.factory_id
         if not fid:
-            return "无经验教训库数据"
-        # R16-修复：三表 factory_id 过滤，但 should_skip 仅数 lesson 表即可（NOT NULL factory_id）
+            return "No lessons learned data"
+        # R16-fix: filter factory_id on all three tables, but should_skip only needs to count the lesson table (NOT NULL factory_id)
         cnt = await self.db.scalar(
             select(func.count())
             .select_from(CapaLessonLearned)
             .where(CapaLessonLearned.factory_id == fid)
         )
-        return "无经验教训库数据" if cnt == 0 else None
+        return "No lessons learned data" if cnt == 0 else None
 
     async def retrieve(self, context: RecommendationContext) -> list[RecommendationCandidate]:
         if not self.embedding:
@@ -620,7 +620,7 @@ class LessonsLearnedSource:
         if not fid:
             return []
 
-        # 构造查询文本：D4 用 d2_description；D5 优先 d4_root_cause，fallback d2_description
+        # build the query text: D4 uses d2_description; D5 prefers d4_root_cause,fallback d2_description
         if context.stage == "d4":
             query_text = context.capa_data.get("d2_description", "")
         else:
@@ -648,8 +648,8 @@ class LessonsLearnedSource:
             pl_filter = "AND de.product_line_code = ANY(:product_line_codes)"
             params["product_line_codes"] = user_pls
 
-        # R15-修复：JOIN capa_eightd 取 source_capa_document_no（lesson 表无 document_no）
-        # R16-修复：三表 factory_id 过滤（de + lesson + capa），防止孤儿/跨工厂串读
+        # R15-fix: JOIN capa_eightd to get source_capa_document_no (the lesson table has no document_no)
+        # R16-fix: factory_id filter on all three tables (de + lesson + capa) to prevent orphan/cross-factory reads
         stmt = text(f"""
             SELECT de.entity_id AS lesson_id, de.chunk_text,
                    1 - (de.embedding <=> CAST(:query_vector AS vector)) AS similarity,
@@ -681,15 +681,15 @@ class LessonsLearnedSource:
             similarity = float(row.similarity)
             confidence = min(similarity * 0.8, 0.8)
             unreviewed = row.source_d_step == "d8"
-            prefix = "未审核补充（不得作为已审根因或已验证效果）: " if unreviewed else ""
+            prefix = "Unreviewed supplement (must not be used as reviewed root cause or verified effect): " if unreviewed else ""
 
             candidates.append(
                 RecommendationCandidate(
                     source="lessons_learned",
-                    content=f"{prefix}经验教训：{lesson_text}（来自 {source_capa_document_no}，类别 {category}）",
+                    content=f"{prefix}Lesson learned: {lesson_text} (from {source_capa_document_no}, category {category})",
                     category=None,
                     confidence=confidence,
-                    match_reason="经验教训库相似命中",
+                    match_reason="Similar lessons learned hit",
                     metadata={
                         "source_capa_id": str(source_capa_id),
                         "source_capa_document_no": source_capa_document_no,
@@ -706,7 +706,7 @@ class LessonsLearnedSource:
 
 
 class KnowledgeEntrySource:
-    """知识库条目语义召回：factory + 当前产品线 + ready embedding；命中写 KNOWLEDGE_RETRIEVED。"""
+    """Knowledge entry semantic recall: factory + current product line + ready embedding; hits write KNOWLEDGE_RETRIEVED."""
 
     name = "knowledge_entry"
 
@@ -716,15 +716,15 @@ class KnowledgeEntrySource:
 
     async def should_skip(self, context: RecommendationContext) -> str | None:
         if self.embedding is None:
-            return "未配置 embedding"
+            return "No embedding"
         fid = context.factory_id
         if not fid:
-            return "无知识库数据"
+            return "No knowledge base data"
         if context.user_product_lines == []:
-            return "无产品线权限"
+            return "No product line permission"
         pl = context.capa_data.get("product_line_code")
         if not pl:
-            return "无知识库数据"
+            return "No knowledge base data"
         cnt = await self.db.scalar(
             select(func.count())
             .select_from(KnowledgeEntry)
@@ -735,7 +735,7 @@ class KnowledgeEntrySource:
                 KnowledgeEntry.embedding_status == "ready",
             )
         )
-        return "无知识库 ready 条目" if cnt == 0 else None
+        return "No ready knowledge base entries" if cnt == 0 else None
 
     async def retrieve(self, context: RecommendationContext) -> list[RecommendationCandidate]:
         if not self.embedding:
@@ -810,7 +810,7 @@ class KnowledgeEntrySource:
             content = (summary or row.embedding_text or row.chunk_text or "")[:500]
             unreviewed = row.source_type == "capa" and "closure" in fields
             if unreviewed:
-                content = f"未审核补充（closure 未纳入审核，不得作为已审根因或已验证效果）: {content}"[:500]
+                content = f"Unreviewed supplement (closure was not part of the review and must not be used as reviewed root cause or verified effect): {content}"[:500]
             similarity = float(row.similarity)
             confidence = min(similarity * 0.8, 0.8)
             entry_id_str = str(row.entry_id)
@@ -821,7 +821,7 @@ class KnowledgeEntrySource:
                     content=content,
                     category=None,
                     confidence=confidence,
-                    match_reason="知识库条目相似命中",
+                    match_reason="Similar knowledge entry hit",
                     metadata={
                         "entry_id": entry_id_str,
                         **({"closure_review_scope": "unreviewed_supplement"} if unreviewed else {}),

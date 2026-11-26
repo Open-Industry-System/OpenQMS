@@ -44,7 +44,7 @@ async def get_checklist_templates(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     return CHECKLIST_TEMPLATES
 
 
@@ -56,7 +56,7 @@ async def get_customer_audit_stats(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     stats = await customer_audit_service.get_customer_audit_stats(
         db, product_line_code=product_line_code, factory_id=scope.effective_factory_id,
     )
@@ -81,7 +81,7 @@ async def list_audit_plans(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     # Apply product line scope
     allowed_pls = None
     if scope.pl_scope.mode == "NONE":
@@ -110,7 +110,7 @@ async def create_audit_plan(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_factory_access(factory_id, scope)
@@ -157,7 +157,7 @@ async def get_audit_plan(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     plan = await audit_service.get_audit_plan(db, audit_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="audit plan not found")
@@ -174,7 +174,7 @@ async def update_audit_plan(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     plan = await audit_service.get_audit_plan(db, audit_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="audit plan not found")
@@ -224,7 +224,7 @@ async def delete_audit_plan(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     plan = await audit_service.get_audit_plan(db, audit_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="audit plan not found")
@@ -244,7 +244,7 @@ async def start_audit_plan(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     plan = await audit_service.get_audit_plan(db, audit_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="audit plan not found")
@@ -264,7 +264,7 @@ async def complete_audit_plan(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     plan = await audit_service.get_audit_plan(db, audit_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="audit plan not found")
@@ -287,7 +287,7 @@ async def cancel_audit_plan(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     plan = await audit_service.get_audit_plan(db, audit_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="audit plan not found")
@@ -308,7 +308,7 @@ async def confirm_customer_audit(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the audit module")
     plan = await audit_service.get_audit_plan(db, audit_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="audit plan not found")
@@ -343,7 +343,7 @@ async def get_plan_findings(
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the audit module")
     items, total = await audit_service.list_audit_findings(
         db, page, page_size, audit_id=audit_id,
         factory_id=scope.effective_factory_id,

@@ -49,7 +49,7 @@ RMA_TRANSITIONS = {
 }
 
 VALID_CATEGORIES = {"safety", "function", "appearance", "delivery"}
-VALID_SEVERITIES = {"致命", "严重", "一般", "轻微"}
+VALID_SEVERITIES = {"fatal", "serious", "general", "minor"}
 VALID_RESPONSIBILITIES = {"supplier", "internal", "transport", "customer_misuse", "unknown"}
 
 
@@ -468,7 +468,7 @@ async def customer_summary(
         1 for complaint in complaints if complaint_is_overdue(complaint.status, complaint.due_date)
     )
     open_fatal_count = sum(
-        1 for complaint in open_complaints if complaint.severity == "致命"
+        1 for complaint in open_complaints if complaint.severity == "fatal"
     )
     impact_qty = sum(complaint.impact_qty or 0 for complaint in complaints)
     independent_rma_qty = sum(
@@ -1400,7 +1400,7 @@ async def dashboard(
     rma_records = list(rma_result.scalars().all())
 
     complaints_by_status = {status.value: 0 for status in ComplaintStatus}
-    complaints_by_severity = {"致命": 0, "严重": 0, "一般": 0, "轻微": 0}
+    complaints_by_severity = {"fatal": 0, "serious": 0, "general": 0, "minor": 0}
     rma_by_status = {status.value: 0 for status in RMAStatus}
     rma_by_responsibility = {
         "supplier": 0,
@@ -1546,7 +1546,7 @@ async def update_shipment(db: AsyncSession, customer_id: uuid.UUID, shipment_id:
     result = await db.execute(select(ShipmentRecord).where(ShipmentRecord.shipment_id == shipment_id, ShipmentRecord.customer_id == customer_id))
     shipment = result.scalar_one_or_none()
     if not shipment:
-        raise ValueError("发运记录不存在")
+        raise ValueError("Shipment does not exist")
     for key, value in data.items():
         setattr(shipment, key, value)
     audit = AuditLog(table_name="shipment_records", record_id=shipment_id, action="UPDATE", changed_fields=data, operated_by=user_id)
@@ -1558,13 +1558,13 @@ async def delete_shipment(db: AsyncSession, customer_id: uuid.UUID, shipment_id:
     result = await db.execute(select(ShipmentRecord).where(ShipmentRecord.shipment_id == shipment_id, ShipmentRecord.customer_id == customer_id))
     shipment = result.scalar_one_or_none()
     if not shipment:
-        raise ValueError("发运记录不存在")
+        raise ValueError("Shipment does not exist")
     await db.delete(shipment)
     audit = AuditLog(table_name="shipment_records", record_id=shipment_id, action="DELETE", operated_by=user_id)
     db.add(audit)
     await db.commit()
 
-# ─── PPM 发运量查询 ───
+# ─── PPM shipped quantity query ───
 
 async def _get_shipment_qty_for_window(db: AsyncSession, customer_id: uuid.UUID | None, product_line_code: str | None, date_from: date, date_to: date) -> int | None:
     query = select(func.coalesce(func.sum(ShipmentRecord.quantity), 0)).where(
@@ -1593,23 +1593,23 @@ async def create_scar_from_complaint(
     )
     complaint = result.scalar_one_or_none()
     if not complaint:
-        raise ValueError("客诉不存在")
+        raise ValueError("Complaint does not exist")
 
     # 2. Verify supplier responsibility
     if not complaint.supplier_responsibility:
-        raise ValueError("该客诉未判定为供应商责任，无法创建 SCAR")
+        raise ValueError("This complaint is not attributed to the supplier; cannot create SCAR")
 
     # 3. Verify not already linked
     if complaint.scar_ref_id:
-        raise ValueError("该客诉已关联 SCAR，无法重复创建")
+        raise ValueError("This complaint is already linked to a SCAR")
 
     # 4. Determine supplier_id
     supplier_id = req_data.get("supplier_id") or complaint.supplier_id
     if not supplier_id:
-        raise ValueError("缺少责任供应商信息")
+        raise ValueError("Responsible supplier information missing")
 
     # 5. Determine description
-    description = req_data.get("description") or complaint.defect_desc or "客诉关联 SCAR"
+    description = req_data.get("description") or complaint.defect_desc or "Complaint-linked SCAR"
 
     # 6. Create SCAR + backfill in same transaction
     scar = await scar_service._create_scar_without_commit(
@@ -1649,17 +1649,17 @@ async def create_scar_from_rma(
     )
     rma = result.scalar_one_or_none()
     if not rma:
-        raise ValueError("RMA 不存在")
+        raise ValueError("RMA does not exist")
 
     if rma.responsibility != "supplier":
-        raise ValueError('该 RMA 责任判定不是"供应商"，无法创建 SCAR')
+        raise ValueError('This RMA is not attributed to the "supplier"; cannot create SCAR')
 
     if rma.scar_ref_id:
-        raise ValueError("该 RMA 已关联 SCAR，无法重复创建")
+        raise ValueError("This RMA is already linked to a SCAR")
 
     supplier_id = req_data.get("supplier_id")
     if not supplier_id:
-        raise ValueError("缺少责任供应商信息（RMA 未记录供应商，请手动指定）")
+        raise ValueError("Responsible supplier missing (RMA has no supplier, please specify manually)")
 
     description = req_data.get("description")
     if not description:

@@ -97,13 +97,13 @@ def upgrade() -> None:
     # ---- 2. seed 7 role_definitions -----------------------------------------
     roles = [
         # (role_key, name_zh, name_en, description, is_system, is_editable, bypass, sort)
-        ('admin',        '系统管理员',           'System Admin',  None, True,  False, True,  1),
-        ('manager',      '质量经理',             'Quality Manager', None, True, True,  False, 2),
-        ('viewer',       '只读用户',             'Viewer',        None, True,  False, False, 3),
-        ('customer_qe',  '客户质量工程师',       'Customer QE',   None, True,  True,  False, 4),
-        ('supplier_qe',  '供应商质量工程师',     'Supplier QE',   None, True,  True,  False, 5),
-        ('field_qe',     '现场质量工程师',       'Field QE',      None, True,  True,  False, 6),
-        ('planning_qe',  '前期策划质量工程师',   'Planning QE',   None, True,  True,  False, 7),
+        ('admin',        '\u7cfb\u7edf\u7ba1\u7406\u5458',           'System Admin',  None, True,  False, True,  1),
+        ('manager',      '\u8d28\u91cf\u7ecf\u7406',             'Quality Manager', None, True, True,  False, 2),
+        ('viewer',       '\u53ea\u8bfb\u7528\u6237',             'Viewer',        None, True,  False, False, 3),
+        ('customer_qe',  '\u5ba2\u6237\u8d28\u91cf\u5de5\u7a0b\u5e08',       'Customer QE',   None, True,  True,  False, 4),
+        ('supplier_qe',  '\u4f9b\u5e94\u5546\u8d28\u91cf\u5de5\u7a0b\u5e08',     'Supplier QE',   None, True,  True,  False, 5),
+        ('field_qe',     '\u73b0\u573a\u8d28\u91cf\u5de5\u7a0b\u5e08',       'Field QE',      None, True,  True,  False, 6),
+        ('planning_qe',  '\u524d\u671f\u7b56\u5212\u8d28\u91cf\u5de5\u7a0b\u5e08',   'Planning QE',   None, True,  True,  False, 7),
     ]
     for role_key, name_zh, name_en, desc, is_sys, is_edit, bypass, sort in roles:
         desc_sql = 'NULL' if desc is None else f"'{_escape(desc)}'"

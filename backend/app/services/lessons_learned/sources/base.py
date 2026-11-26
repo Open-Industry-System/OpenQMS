@@ -5,7 +5,7 @@ from app.services.recommendation_types import RecommendationCandidate
 
 
 class LessonsSource(ABC):
-    """经验教训召回源基类。"""
+    """Base class of lessons learned recall sources."""
 
     name: str
 

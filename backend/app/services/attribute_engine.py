@@ -33,7 +33,7 @@ def compute_attribute(study: AttributeStudy, measurements: list[AttributeMeasure
             total_decisions += 1
             if decision == standard:
                 correct_decisions += 1
-            if standard == "接受" or standard == "1":
+            if standard == "pass" or standard == "1":
                 standard_accept_count += 1
                 if decision != standard:
                     miss_count += 1
@@ -53,11 +53,11 @@ def compute_attribute(study: AttributeStudy, measurements: list[AttributeMeasure
 
     # Conclusion: AIAG guidelines — effectiveness ≥ 90%, miss rate ≤ 2%, false alarm ≤ 5%
     if effectiveness >= 90 and miss_rate <= 2 and false_alarm_rate <= 5:
-        conclusion = "可接受"
+        conclusion = "Acceptable"
     elif effectiveness >= 80:
-        conclusion = "条件接受"
+        conclusion = "Conditionally acceptable"
     else:
-        conclusion = "不可接受"
+        conclusion = "Not acceptable"
 
     return AttributeResult(
         study_id=study.study_id,

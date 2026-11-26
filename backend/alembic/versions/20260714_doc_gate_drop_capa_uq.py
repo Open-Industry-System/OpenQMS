@@ -1,4 +1,4 @@
-"""Drop uq_docg_analysis_capa_factory full UNIQUE (终审第七轮 P0#1)
+"""Drop uq_docg_analysis_capa_factory full UNIQUE (final review round 7 P0#1)
 
 Revision ID: 20260714_doc_gate_drop_capa_uq
 Revises: 20260713_doc_gate

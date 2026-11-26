@@ -39,7 +39,7 @@ async def evaluate_supplier_risk_in_tx(
     trigger_input: Optional[SupplierRiskCapaInput] = None,
     preloaded: Optional[dict] = None,
 ):
-    """事务内核心：不 commit。消费者与 confirm 共用。
+    """In-transaction core: no commit. Shared by the consumer and confirm.
 
     Serializes all writers for the same supplier via a **supplier-level**
     transaction-scoped advisory lock (key ignores product_line_code) so that:
@@ -65,13 +65,13 @@ async def evaluate_supplier_risk_in_tx(
     pre = preloaded or {}
     supplier = pre.get("supplier") or await db.get(Supplier, supplier_id)
     if not supplier:
-        raise ValueError("供应商不存在")
+        raise ValueError("Supplier does not exist")
 
     configs = pre.get("configs")
     if configs is None:
         configs = await get_effective_configs(db, product_line_code, supplier_id)
     if not configs:
-        raise ValueError("无有效的风险规则配置")
+        raise ValueError("No valid risk rule configuration")
 
     inspections = pre.get("inspections")
     if inspections is None:
@@ -88,13 +88,13 @@ async def evaluate_supplier_risk_in_tx(
     # Always under lock — never trust a pre-lock CAPA snapshot.
     incidents = await _gather_capa_inputs(db, supplier_id, product_line_code)
 
-    # 显式注入 trigger_input（绕过 status 限制，但须仍在 90 天窗口内）
+    # inject trigger_input explicitly (bypasses the status restriction but must still be inside the 90-day window)
     if trigger_input is not None:
         incidents = [i for i in incidents if i.input_id != trigger_input.input_id]
         cutoff = datetime.now(timezone.utc) - timedelta(days=CAPA_INPUT_WINDOW_DAYS)
         if trigger_input.created_at is not None and _as_utc(trigger_input.created_at) >= cutoff:
             incidents.append(trigger_input)
-        # inject 会破坏 gather 的 created_at DESC 序；重排使 R11 同级选择确定性
+        # inject breaks gather's created_at DESC order; re-sort so the R11 tie-break is deterministic
         incidents = sorted(incidents, key=capa_incident_sort_key, reverse=True)
 
     input_data = SupplierRiskInput(
@@ -107,7 +107,7 @@ async def evaluate_supplier_risk_in_tx(
     )
     results, failed_ids = run_all_rules(input_data, configs)
 
-    # 强制契约：trigger_input 评估时必须实际产出 R11
+    # enforced contract: evaluating trigger_input must actually produce R11
     if trigger_input is not None:
         r11 = next((r for r in results if r.rule_id == "R11"), None)
         if r11 is None:
@@ -121,7 +121,7 @@ async def evaluate_supplier_risk_in_tx(
         factory_id=supplier.factory_id, force_update=force_update,
     )
 
-    # 回填 trigger_input 快照
+    # backfill the trigger_input snapshot
     if trigger_input is not None and alert is not None:
         trigger_input.evaluated_risk_level = alert.risk_level
         trigger_input.evaluated_risk_score = alert.risk_score
@@ -442,7 +442,7 @@ async def _gather_certifications(db, supplier_id):
 
 
 async def _gather_capa_inputs(db: AsyncSession, supplier_id: uuid.UUID, product_line_code: Optional[str]):
-    """读该 supplier 的 processed/error capa inputs，90 天窗口。"""
+    """Read the supplier's processed/error capa inputs in a 90-day window."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=CAPA_INPUT_WINDOW_DAYS)
     query = select(SupplierRiskCapaInput).where(
         SupplierRiskCapaInput.supplier_id == supplier_id,
@@ -508,7 +508,7 @@ async def _batch_gather_certifications(db, supplier_ids):
 
 
 async def _batch_gather_capa_inputs(db: AsyncSession, supplier_ids: list[uuid.UUID], product_line_code: Optional[str]):
-    """批量版：一次查询按 supplier 分组。"""
+    """Batch version: one query grouped by supplier."""
     if not supplier_ids:
         return {}
     cutoff = datetime.now(timezone.utc) - timedelta(days=CAPA_INPUT_WINDOW_DAYS)
@@ -631,25 +631,25 @@ async def handle_alert(
     """
     alert = await db.get(SupplierRiskAlert, alert_id)
     if not alert:
-        raise ValueError("预警不存在")
+        raise ValueError("Alert does not exist")
 
     if action == "acknowledge":
         if alert.status != "open":
-            raise ValueError("只能确认开放状态的预警")
+            raise ValueError("Only open alerts can be acknowledged")
         alert.status = "acknowledged"
     elif action == "ignore":
         if alert.status != "open":
-            raise ValueError("只能忽略开放状态的预警")
+            raise ValueError("Only open alerts can be ignored")
         if not note or not note.strip():
-            raise ValueError("忽略预警需填写理由")
+            raise ValueError("A reason is required to ignore an alert")
         alert.status = "ignored"
         alert.handle_note = note.strip()
     elif action == "close":
         if alert.status not in ("acknowledged", "action_taken"):
-            raise ValueError("只能关闭已确认或已处置的预警")
+            raise ValueError("Only acknowledged or handled alerts can be closed")
         alert.status = "closed"
     else:
-        raise ValueError(f"无效的操作: {action}")
+        raise ValueError(f"Invalid action: {action}")
 
     alert.handled_by = user_id
     alert.handled_at = func.now()
@@ -667,7 +667,7 @@ async def create_scar_from_alert(
     """Create a SCAR from an alert atomically."""
     alert = await db.get(SupplierRiskAlert, alert_id)
     if not alert:
-        raise ValueError("预警不存在")
+        raise ValueError("Alert does not exist")
 
     from app.services.embedding_outbox import enqueue_embedding
     from app.services.scar_service import _create_scar_without_commit
@@ -678,7 +678,7 @@ async def create_scar_from_alert(
         supplier_id=alert.supplier_id,
         source_type="risk_alert",
         source_id=alert.alert_id,
-        description=f"由风险预警 {alert.alert_id} 自动创建",
+        description=f"Created automatically from risk alert {alert.alert_id}",
         issued_by=user_id,
         product_line_code=alert.product_line_code,
         factory_id=alert.factory_id,
@@ -707,7 +707,7 @@ async def create_capa_from_alert(
     """Create a CAPA from an alert atomically."""
     alert = await db.get(SupplierRiskAlert, alert_id)
     if not alert:
-        raise ValueError("预警不存在")
+        raise ValueError("Alert does not exist")
 
 
     from app.services.capa_service import _create_capa_without_commit
@@ -719,9 +719,9 @@ async def create_capa_from_alert(
     # Create CAPA without commit
     capa = await _create_capa_without_commit(
         db,
-        title=f"供应商风险预警处置 — {alert.alert_id}",
+        title=f"Supplier risk alert handling – {alert.alert_id}",
         document_no=doc_no,
-        severity="严重" if alert.risk_level in ("high", "critical") else "一般",
+        severity="serious" if alert.risk_level in ("high", "critical") else "general",
         due_date=date.today(),
         user_id=user_id,
         product_line_code=alert.product_line_code or "DC-DC-100",

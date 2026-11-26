@@ -8,7 +8,7 @@ from app.services.recommendation_types import RecommendationCandidate
 
 
 class AuditFindingSource(LessonsSource):
-    """审核发现项召回源 — pgvector 语义搜索 + audit_plans JOIN。"""
+    """Audit finding recall source -- pgvector semantic search + audit_plans JOIN."""
 
     name = "audit_finding"
 
@@ -75,7 +75,7 @@ class AuditFindingSource(LessonsSource):
                     content=chunk_text[:100],
                     category=None,
                     confidence=round(confidence, 2),
-                    match_reason="语义搜索" if similarity > 0.5 else "审核发现匹配",
+                    match_reason="Semantic search" if similarity > 0.5 else "Audit finding match",
                     metadata={
                         "finding_id": str(finding_id),
                         "document_no": plan_no,

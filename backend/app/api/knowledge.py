@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
 def _require_capa_view(level: int) -> None:
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the capa module")
 
 
 def _resolve_list_factory_predicate(
@@ -47,7 +47,7 @@ def _resolve_list_factory_predicate(
         if query_factory_id is not None and query_factory_id != effective:
             raise HTTPException(
                 status_code=403,
-                detail=f"无权访问工厂 '{query_factory_id}'",
+                detail=f"No access to plant '{query_factory_id}'",
             )
         return KnowledgeEntry.factory_id == effective
 
@@ -55,7 +55,7 @@ def _resolve_list_factory_predicate(
         if accessible is not None and query_factory_id not in accessible:
             raise HTTPException(
                 status_code=403,
-                detail=f"无权访问工厂 '{query_factory_id}'",
+                detail=f"No access to plant '{query_factory_id}'",
             )
         return KnowledgeEntry.factory_id == query_factory_id
 
