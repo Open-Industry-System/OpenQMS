@@ -159,12 +159,12 @@ PostgreSQL 15 (asyncpg), 50+ tables across 7 modules. Multi-tenant with factory 
 
 ## Key Conventions
 
-- German/English UI (`frontend/src/locales/{de-DE,en-US}`); code comments remain mixed Chinese/English
+- German/English UI (`frontend/src/locales/{de-DE,en-US}`); code comments are English
 - UI strings without a translation key use `tr(de, en)` / `useTr()` from `frontend/src/i18n/tr.ts`
-- Backend messages stay in their original (Chinese) source form; `backend/app/i18n` translates JSON responses per `Accept-Language` (catalog `backend/app/i18n/messages.json`) and appends an output-language directive to LLM prompts. Add new user-facing backend messages to the catalog.
+- Backend source messages, comments and LLM prompts are English; `backend/app/i18n` translates JSON responses to German for `Accept-Language: de` (catalog `backend/app/i18n/messages.json`, English -> German) and appends an output-language directive to LLM prompts. Add new user-facing backend messages to the catalog. No Chinese characters in `backend/`.
 - Document numbering: `PFMEA-2026-001`, `DFMEA-2026-001`, `8D-2026-001`
 - Product line: `DC-DC-100` (seed data default)
-- Severity values (stored data, unchanged): `致命`, `严重`, `一般`, `轻微` — displayed via translations
+- Stored enum values are neutral English codes (migration `20261125_neutral_codes`): severity `fatal`/`serious`/`general`/`minor`, audit result `conform`/`nonconform`/`not_applicable`, quality goal period `monthly`/`quarterly`/`yearly`, D5 category `preventive`/`corrective`/`detection` — displayed via translations
 - Every CRUD operation manually creates an `AuditLog` in its service method
 - FMEA graph nodes carry AIAG-VDA 7-step properties
 - `frontend/src/utils/fmea.ts` has the AIAG-VDA Action Priority lookup table (H/M/L from S×O×D)

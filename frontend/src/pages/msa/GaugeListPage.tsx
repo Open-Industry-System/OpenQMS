@@ -101,7 +101,7 @@ export default function GaugeListPage() {
     }
   };
 
-  // 仪表盘「MSA 量具到期」下钻：自动打开到期抽屉
+  // dashboard "MSA gauges due" drill-down: open the expiry drawer automatically
   useEffect(() => {
     if (searchParams.get("expiring") === "30d") {
       handleOpenExpiryDrawer();
