@@ -325,7 +325,7 @@ async def test_update_not_found_raises(db, admin_user):
 @pytest.mark.asyncio
 async def test_update_last_admin_deactivate_raises(db, default_factory):
     # actor: a non-admin role with no admin privileges; target: the only active admin
-    mgr_role = RoleDefinition(role_key="user_mgr_test", name_zh="用户管理员", name_en="User Mgr",
+    mgr_role = RoleDefinition(role_key="user_mgr_test", name_zh="User admin", name_en="User Mgr",
                               is_system=False, is_active=True)
     db.add(mgr_role); await db.flush()
     actor = User(user_id=uuid.uuid4(), username="mgr_actor", display_name="M",
@@ -372,7 +372,7 @@ async def test_delete_not_found_raises(db, admin_user):
 
 @pytest.mark.asyncio
 async def test_delete_last_admin_raises(db, default_factory):
-    mgr_role = RoleDefinition(role_key="user_mgr_test2", name_zh="用户管理员", name_en="User Mgr",
+    mgr_role = RoleDefinition(role_key="user_mgr_test2", name_zh="User admin", name_en="User Mgr",
                               is_system=False, is_active=True)
     db.add(mgr_role); await db.flush()
     actor = User(user_id=uuid.uuid4(), username="mgr_actor2", display_name="M",

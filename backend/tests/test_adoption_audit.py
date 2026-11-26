@@ -12,7 +12,7 @@ from app.services.adoption_audit import write_adoption_audits
 def _a(rid, fid="fm1"):
     return RecommendationAdoption(
         field_id=fid, recommendation_id=rid, source="graph",
-        stage_index=0, adopted_text="焊接电流不足",
+        stage_index=0, adopted_text="Insufficient welding current",
     )
 
 

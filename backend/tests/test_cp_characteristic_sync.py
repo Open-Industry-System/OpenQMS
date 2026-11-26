@@ -39,11 +39,11 @@ async def test_five_real_rows_clears_rename_delete_step_and_stable_add(db, admin
     ids = [str(r.item_id) for r in before]
     g = graph()
     g['nodes'][0]['process_number'] = 'OP20'
-    g['nodes'][2]['characteristics'][0]['name'] = '改名'
+    g['nodes'][2]['characteristics'][0]['name'] = 'Renamed'
     g['nodes'][2]['characteristics'][0]['specification'] = None
     g['nodes'][2]['characteristics'][1]['classification'] = None
     g['nodes'][3]['characteristics'].pop()
-    g['nodes'][3]['characteristics'].append({'id': str(uuid.uuid4()), 'kind': 'process', 'name': '新增'})
+    g['nodes'][3]['characteristics'].append({'id': str(uuid.uuid4()), 'kind': 'process', 'name': 'Added'})
     v = await target(db, documents, admin_user, g)
     r = await sync_preview(admin_client, cp, v)
     assert r.status_code == 200, r.text
@@ -64,7 +64,7 @@ async def test_five_real_rows_clears_rename_delete_step_and_stable_add(db, admin
     after = await rows(db, cp.cp_id)
     assert len(after) == 5
     assert after[0].item_id == before[0].item_id
-    assert after[0].product_characteristic == '改名'
+    assert after[0].product_characteristic == 'Renamed'
     assert after[0].specification_tolerance is None
     assert after[1].special_class is None
     assert all(r.step_no == 'OP20' for r in after)
@@ -104,7 +104,7 @@ async def test_partial_baselines_multiple_controls_and_manual_preservation(db, a
     p3 = (await sync_preview(admin_client, cp, v3)).json()
     assert len(p3['items']) == 2
     assert all(i['applicable'] and not i['conflicts'] for i in p3['items'])
-    assert {i['base_value']['product_characteristic'] for i in p3['items']} == {'V2', '孔距'}
+    assert {i['base_value']['product_characteristic'] for i in p3['items']} == {'V2', 'Hole distance'}
     assert (await sync_apply(admin_client, cp, p3)).status_code == 200
     assert cp.source_fmea_version_id == v3.version_id and not cp.sync_pending
 

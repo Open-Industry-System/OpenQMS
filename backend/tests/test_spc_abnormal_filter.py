@@ -1,4 +1,4 @@
-"""Tests for list_inspection_characteristics abnormal filter (仪表盘「SPC 异常」下钻)."""
+"""Tests for list_inspection_characteristics abnormal filter (dashboard "SPC anomalies" drill-down)."""
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -34,7 +34,7 @@ def _make_ic(ic_code, pl, factory_id, created_by_id, process_name):
 
 @pytest.mark.asyncio
 async def test_abnormal_filter_returns_only_ics_with_open_recent_alarms(db, default_factory, admin_user):
-    """abnormal=true 只返回近 7 天有 open 告警的检验特性。"""
+    """abnormal=true returns only inspection characteristics with open alarms in the last 7 days."""
     pl = _pl_code()
     ic_with = _make_ic(f"IC-{uuid.uuid4().hex[:8]}", pl, default_factory.id, admin_user.user_id, "P1")
     ic_without = _make_ic(f"IC-{uuid.uuid4().hex[:8]}", pl, default_factory.id, admin_user.user_id, "P2")
@@ -60,7 +60,7 @@ async def test_abnormal_filter_returns_only_ics_with_open_recent_alarms(db, defa
 
 @pytest.mark.asyncio
 async def test_abnormal_filter_excludes_closed_and_old_alarms(db, default_factory, admin_user):
-    """closed 告警与超过 7 天的告警不计入异常。"""
+    """closed alarms and alarms older than 7 days do not count as anomalies."""
     pl = _pl_code()
     ic_closed = _make_ic(f"IC-{uuid.uuid4().hex[:8]}", pl, default_factory.id, admin_user.user_id, "PC")
     ic_old = _make_ic(f"IC-{uuid.uuid4().hex[:8]}", pl, default_factory.id, admin_user.user_id, "PO")

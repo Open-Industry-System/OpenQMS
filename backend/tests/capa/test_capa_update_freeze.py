@@ -1,4 +1,4 @@
-"""update_capa 冻结字段后端约束测试（US-E2E-01.3）：防 direct API 修改冻结字段。"""
+"""update_capa frozen field backend constraint tests (US-E2E-01.3): prevents direct API changes of frozen fields."""
 import uuid
 import pytest
 from app.models.capa import CAPAEightD
@@ -12,8 +12,8 @@ async def _make_capa(db, factory_id, user_id, status, **extra):
     capa = CAPAEightD(
         report_id=uuid.uuid4(), document_no=f"8D-FRZ-{uuid.uuid4().hex[:6]}",
         title="t", product_line_code="DC-DC-100", factory_id=factory_id,
-        created_by=user_id, status=status, d5_correction="措施A",
-        d6_verification="已验证", d7_prevention="预防", d8_closure="关闭报告",
+        created_by=user_id, status=status, d5_correction="ActionA",
+        d6_verification="Verifiziert", d7_prevention="Prevention", d8_closure="Closure report",
         **extra,
     )
     db.add(capa); await db.flush()
@@ -23,53 +23,53 @@ async def _make_capa(db, factory_id, user_id, status, **extra):
 @pytest.mark.asyncio
 async def test_d7_completed_freezes_d7_prevention(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "D7_COMPLETED")
-    with pytest.raises(ValueError, match="冻结字段不可修改"):
-        await update_capa(db, capa, {"d7_prevention": "改写"}, admin_user.user_id)
+    with pytest.raises(ValueError, match="Frozen fields cannot be changed"):
+        await update_capa(db, capa, {"d7_prevention": "Rewritten"}, admin_user.user_id)
 
 
 @pytest.mark.asyncio
 async def test_d7_completed_allows_other_fields(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "D7_COMPLETED", d2_description="orig")
-    await update_capa(db, capa, {"d2_description": "改"}, admin_user.user_id)
+    await update_capa(db, capa, {"d2_description": "Changed"}, admin_user.user_id)
     await db.refresh(capa)
-    assert capa.d2_description == "改"
+    assert capa.d2_description == "Changed"
 
 
 @pytest.mark.parametrize("status", ["D8_GATE_PENDING", "D8_APPROVAL_PENDING"])
 @pytest.mark.asyncio
 async def test_d8_pending_states_freeze_d8_closure(status, db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, status)
-    with pytest.raises(ValueError, match="冻结字段不可修改"):
-        await update_capa(db, capa, {"d8_closure": "改写"}, admin_user.user_id)
+    with pytest.raises(ValueError, match="Frozen fields cannot be changed"):
+        await update_capa(db, capa, {"d8_closure": "Rewritten"}, admin_user.user_id)
 
 
 @pytest.mark.asyncio
 async def test_d8_closure_allows_d8_closure_edit(db, default_factory, admin_user):
-    """例外：D8_CLOSURE 态 d8_closure 不冻结（关闭后可补报告）。"""
+    """Exception: d8_closure is not frozen in D8_CLOSURE (the report can be completed after closure)."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "D8_CLOSURE")
-    await update_capa(db, capa, {"d8_closure": "补报告"}, admin_user.user_id)
+    await update_capa(db, capa, {"d8_closure": "Completed report"}, admin_user.user_id)
     await db.refresh(capa)
-    assert capa.d8_closure == "补报告"
+    assert capa.d8_closure == "Completed report"
 
 
 @pytest.mark.asyncio
 async def test_d8_closure_freezes_d7_prevention(db, default_factory, admin_user):
-    """D7 永久冻结：D8_CLOSURE 态也不可改 d7_prevention。"""
+    """D7 permanently frozen: d7_prevention cannot be changed in D8_CLOSURE either."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "D8_CLOSURE")
     with pytest.raises(ReviewedContentLocked, match="^CAPA_REVIEWED_CONTENT_LOCKED$"):
-        await update_capa(db, capa, {"d7_prevention": "改写"}, admin_user.user_id)
+        await update_capa(db, capa, {"d7_prevention": "Rewritten"}, admin_user.user_id)
 
 
 @pytest.mark.asyncio
 async def test_archived_freezes_all(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "ARCHIVED")
     with pytest.raises(ReviewedContentLocked, match="^CAPA_REVIEWED_CONTENT_LOCKED$"):
-        await update_capa(db, capa, {"d7_prevention": "改"}, admin_user.user_id)
-    with pytest.raises(ValueError, match="冻结字段不可修改"):
-        await update_capa(db, capa, {"d8_closure": "改"}, admin_user.user_id)
+        await update_capa(db, capa, {"d7_prevention": "Changed"}, admin_user.user_id)
+    with pytest.raises(ValueError, match="Frozen fields cannot be changed"):
+        await update_capa(db, capa, {"d8_closure": "Changed"}, admin_user.user_id)
 
 
-# ── HTTP 级：验证 API try/except 映 400（非 500）──
+# ── HTTP level: the API try/except maps to 400 (not 500)──
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from app.core.deps import get_current_user, get_db, get_request_scope
@@ -80,7 +80,7 @@ from tests.conftest import _scope_for
 
 @pytest.fixture
 async def capa_put_client(db, admin_user, default_factory):
-    """复制自 test_capa_verification_api.py:24 capa_client（PUT 需 admin scope）。"""
+    """Copied from the capa_client of test_capa_verification_api.py:24 (PUT needs admin scope)."""
     for mod, lvl in [("capa", 5), ("fmea", 5)]:
         existing = await db.execute(select(RolePermission).where(
             RolePermission.role_id == admin_user.role_id, RolePermission.module == mod))
@@ -99,15 +99,15 @@ async def capa_put_client(db, admin_user, default_factory):
 
 @pytest.mark.asyncio
 async def test_put_frozen_field_returns_400_not_500(capa_put_client, db, default_factory, admin_user):
-    """D7_COMPLETED 态 PUT d7_prevention → 400（非 500，验证 API 层 try/except）。"""
+    """D7_COMPLETED PUT d7_prevention in this state -> 400 (not 500, verifies the API layer try/except)."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "D7_COMPLETED")
-    resp = await capa_put_client.put(f"/api/capa/{capa.report_id}", json={"d7_prevention": "改写"})
+    resp = await capa_put_client.put(f"/api/capa/{capa.report_id}", json={"d7_prevention": "Rewritten"})
     assert resp.status_code == 400, f"expected 400, got {resp.status_code}"
 
 
 @pytest.mark.asyncio
 async def test_put_allowed_field_returns_200(capa_put_client, db, default_factory, admin_user):
-    """D7_COMPLETED 态 PUT 非冻结字段 → 200。"""
+    """D7_COMPLETED PUT of non-frozen fields in this state -> 200."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "D7_COMPLETED", d2_description="orig")
-    resp = await capa_put_client.put(f"/api/capa/{capa.report_id}", json={"d2_description": "改"})
+    resp = await capa_put_client.put(f"/api/capa/{capa.report_id}", json={"d2_description": "Changed"})
     assert resp.status_code == 200, f"expected 200, got {resp.status_code}: {resp.text}"

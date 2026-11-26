@@ -4,16 +4,16 @@ from app.services.graph_projection_service import build_cypher_sync
 
 
 def test_build_cypher_sync_basic_structure():
-    """验证生成的 Cypher 语句序列包含 DELETE + FMEDocument + nodes + edges。"""
+    """The generated Cypher sequence contains DELETE + FMEDocument + nodes + edges."""
     statements = build_cypher_sync(
-        fmea_id="f1", document_no="PFMEA-001", title="测试",
+        fmea_id="f1", document_no="PFMEA-001", title="Test",
         fmea_type="PFMEA", product_line_code="DC-DC-100",
-        product_line_name="DC-DC 电源模块",
+        product_line_name="DC-DC power module",
         status="approved", version=1,
         graph_data={
             "nodes": [
-                {"id": "n1", "type": "FailureMode", "name": "焊接虚焊"},
-                {"id": "n2", "type": "FailureEffect", "name": "功能丧失"},
+                {"id": "n1", "type": "FailureMode", "name": "Cold weld joint"},
+                {"id": "n2", "type": "FailureEffect", "name": "Loss of function"},
             ],
             "edges": [
                 {"source": "n1", "target": "n2", "type": "EFFECT_OF"},
@@ -24,23 +24,23 @@ def test_build_cypher_sync_basic_structure():
     # 1 DELETE + 1 FMEDocument + (2 nodes × 2 each) + 1 edge = 7 statements
     assert len(statements) == 7
 
-    # 第 1 条是 DELETE
+    # statement 1 is DELETE
     assert "DETACH DELETE" in statements[0][0]
 
-    # 第 2 条是 FMEDocument
+    # statement 2 is FMEDocument
     assert "CREATE (d:FMEDocument" in statements[1][0]
 
-    # 检查 edge 语句
+    # check the edge statements
     edge_statements = [s for s in statements if "EFFECT_OF" in s[0]]
     assert len(edge_statements) == 1
 
 
 def test_build_cypher_sync_empty_graph():
-    """空 graph_data 时只返回 DELETE 语句。"""
+    """Empty graph_data returns only the DELETE statement."""
     statements = build_cypher_sync(
-        fmea_id="f1", document_no="PFMEA-001", title="测试",
+        fmea_id="f1", document_no="PFMEA-001", title="Test",
         fmea_type="PFMEA", product_line_code="DC-DC-100",
-        product_line_name="DC-DC 电源模块",
+        product_line_name="DC-DC power module",
         status="approved", version=1,
         graph_data={"nodes": [], "edges": []},
     )
@@ -49,16 +49,16 @@ def test_build_cypher_sync_empty_graph():
 
 
 def test_build_cypher_sync_skips_unknown_node_type():
-    """未知节点类型被跳过，不生成 Cypher。"""
+    """Unknown node types are skipped, no Cypher generated."""
     statements = build_cypher_sync(
-        fmea_id="f1", document_no="PFMEA-001", title="测试",
+        fmea_id="f1", document_no="PFMEA-001", title="Test",
         fmea_type="PFMEA", product_line_code="DC-DC-100",
-        product_line_name="DC-DC 电源模块",
+        product_line_name="DC-DC power module",
         status="approved", version=1,
         graph_data={
             "nodes": [
-                {"id": "n1", "type": "UnknownType", "name": "未知"},
-                {"id": "n2", "type": "FailureMode", "name": "焊接虚焊"},
+                {"id": "n1", "type": "UnknownType", "name": "Unknown"},
+                {"id": "n2", "type": "FailureMode", "name": "Cold weld joint"},
             ],
             "edges": [],
         },
@@ -70,37 +70,37 @@ def test_build_cypher_sync_skips_unknown_node_type():
 
 
 def test_build_cypher_sync_skips_unknown_edge_type():
-    """未知边类型被跳过。"""
+    """Unknown edge types are skipped."""
     statements = build_cypher_sync(
-        fmea_id="f1", document_no="PFMEA-001", title="测试",
+        fmea_id="f1", document_no="PFMEA-001", title="Test",
         fmea_type="PFMEA", product_line_code="DC-DC-100",
-        product_line_name="DC-DC 电源模块",
+        product_line_name="DC-DC power module",
         status="approved", version=1,
         graph_data={
             "nodes": [
-                {"id": "n1", "type": "FailureMode", "name": "焊接虚焊"},
-                {"id": "n2", "type": "FailureEffect", "name": "功能丧失"},
+                {"id": "n1", "type": "FailureMode", "name": "Cold weld joint"},
+                {"id": "n2", "type": "FailureEffect", "name": "Loss of function"},
             ],
             "edges": [
                 {"source": "n1", "target": "n2", "type": "UNKNOWN_EDGE"},
             ],
         },
     )
-    # 没有未知边语句
+    # no statements for unknown edges
     edge_statements = [s for s in statements if "UNKNOWN_EDGE" in s[0]]
     assert len(edge_statements) == 0
 
 
 def test_build_cypher_sync_skips_edge_with_missing_node():
-    """边的 source/target 不在 nodes 中时跳过。"""
+    """Edges whose source/target is not among the nodes are skipped."""
     statements = build_cypher_sync(
-        fmea_id="f1", document_no="PFMEA-001", title="测试",
+        fmea_id="f1", document_no="PFMEA-001", title="Test",
         fmea_type="PFMEA", product_line_code="DC-DC-100",
-        product_line_name="DC-DC 电源模块",
+        product_line_name="DC-DC power module",
         status="approved", version=1,
         graph_data={
             "nodes": [
-                {"id": "n1", "type": "FailureMode", "name": "焊接虚焊"},
+                {"id": "n1", "type": "FailureMode", "name": "Cold weld joint"},
             ],
             "edges": [
                 {"source": "n1", "target": "n_missing", "type": "EFFECT_OF"},
@@ -112,16 +112,16 @@ def test_build_cypher_sync_skips_edge_with_missing_node():
 
 
 def test_build_cypher_sync_control_label_mapping():
-    """PreventionControl/DetectionControl 映射为 Control label。"""
+    """PreventionControl/DetectionControl maps to the Control label."""
     statements = build_cypher_sync(
-        fmea_id="f1", document_no="PFMEA-001", title="测试",
+        fmea_id="f1", document_no="PFMEA-001", title="Test",
         fmea_type="PFMEA", product_line_code="DC-DC-100",
-        product_line_name="DC-DC 电源模块",
+        product_line_name="DC-DC power module",
         status="approved", version=1,
         graph_data={
             "nodes": [
-                {"id": "n1", "type": "PreventionControl", "name": "参数监控"},
-                {"id": "n2", "type": "DetectionControl", "name": "AOI检测"},
+                {"id": "n1", "type": "PreventionControl", "name": "Parameter monitoring"},
+                {"id": "n2", "type": "DetectionControl", "name": "AOIinspection"},
             ],
             "edges": [],
         },
@@ -133,19 +133,19 @@ def test_build_cypher_sync_control_label_mapping():
 
 
 def test_build_cypher_sync_includes_product_line_name():
-    """FMEDocument CREATE 语句 params 必须包含 product_line_name。"""
+    """FMEDocument CREATE statement params must contain product_line_name."""
     statements = build_cypher_sync(
-        fmea_id="f1", document_no="PFMEA-001", title="测试",
+        fmea_id="f1", document_no="PFMEA-001", title="Test",
         fmea_type="PFMEA", product_line_code="DC-DC-100",
-        product_line_name="DC-DC 电源模块",
+        product_line_name="DC-DC power module",
         status="approved", version=1,
-        graph_data={"nodes": [{"id": "n1", "type": "FailureMode", "name": "测试"}], "edges": []},
+        graph_data={"nodes": [{"id": "n1", "type": "FailureMode", "name": "Test"}], "edges": []},
     )
     doc_statements = [s for s in statements if "CREATE (d:FMEDocument" in s[0]]
     assert len(doc_statements) == 1
     _, params = doc_statements[0]
     assert "product_line_name" in params
-    assert params["product_line_name"] == "DC-DC 电源模块"
+    assert params["product_line_name"] == "DC-DC power module"
 
 
 def test_build_cypher_sync_serializes_explicit_characteristics_without_graph_schema_changes():
@@ -154,7 +154,7 @@ def test_build_cypher_sync_serializes_explicit_characteristics_without_graph_sch
         {
             "id": "char-b",
             "kind": "product",
-            "name": "贴装偏移量",
+            "name": "Placement offset",
             "specification": "≤0.05",
             "unit": "mm",
             "classification": None,
@@ -163,15 +163,15 @@ def test_build_cypher_sync_serializes_explicit_characteristics_without_graph_sch
         }
     ]
     statements = build_cypher_sync(
-        fmea_id="f1", document_no="PFMEA-001", title="测试",
+        fmea_id="f1", document_no="PFMEA-001", title="Test",
         fmea_type="PFMEA", product_line_code="DC-DC-100",
-        product_line_name="DC-DC 电源模块",
+        product_line_name="DC-DC power module",
         status="approved", version=1,
         graph_data={
             "nodes": [
-                {"id": "n1", "type": "ProcessStepFunction", "name": "准确贴装", "characteristics": characteristics},
-                {"id": "n2", "type": "FailureMode", "name": "虚焊"},
-                {"id": "n3", "type": "FailureCause", "name": "历史原因", "characteristics": None},
+                {"id": "n1", "type": "ProcessStepFunction", "name": "Accurate placement", "characteristics": characteristics},
+                {"id": "n2", "type": "FailureMode", "name": "Cold solder joint"},
+                {"id": "n3", "type": "FailureCause", "name": "Historic cause", "characteristics": None},
             ],
             "edges": [],
         },

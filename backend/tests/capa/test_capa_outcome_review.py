@@ -23,11 +23,11 @@ async def test_all_verification_rows_participate_in_revision(review_case):
     async with review_case.session_factory() as db:
         await db.execute(update(CapaRootCauseVerification).where(
             CapaRootCauseVerification.verification_id == review_case.verification_id
-        ).values(result='复测结果已补充'))
+        ).values(result='Re-test result added'))
         await db.commit()
     new = await read(review_case)
     assert old.revision != new.revision
-    assert new.verifications[0].result == '复测结果已补充'
+    assert new.verifications[0].result == 'Re-test result added'
 
 
 @pytest.mark.asyncio
@@ -51,14 +51,14 @@ async def test_get_is_pure_strict_complete_and_does_not_repr_bodies(review_case)
     assert result.binding_status == 'pending'
     assert result.review_round_id is not None
     assert result.decision is None
-    assert result.core.d4_root_cause == '扭矩不足'
+    assert result.core.d4_root_cause == 'Insufficient torque'
     assert result.supplement.review_scope == 'unreviewed_supplement'
-    assert '扭矩不足' not in repr(result)
+    assert 'Insufficient torque' not in repr(result)
     async with review_case.session_factory() as db:
         material = await collect_outcome_material(db, await review_case.report(db))
         assert set(material) == {'contract', 'tenant_identity', 'report_id', 'factory_id',
             'product_line_code', 'round_id', 'core', 'verifications', 'd7_actions', 'doc_gate', 'source_versions'}
-        assert '扭矩不足' not in repr(material)
+        assert 'Insufficient torque' not in repr(material)
     assert before == await review_case.snapshot()
 
 
@@ -111,7 +111,7 @@ async def test_canonical_order_and_key_order_are_deterministic(review_case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('field,value', [('d8_closure', '补充'), ('updated_at', datetime(2030, 1, 1, tzinfo=UTC)), ('title', 'maintenance')])
+@pytest.mark.parametrize('field,value', [('d8_closure', 'Supplement'), ('updated_at', datetime(2030, 1, 1, tzinfo=UTC)), ('title', 'maintenance')])
 async def test_non_core_maintenance_does_not_rebind(review_case, field, value):
     old = await read(review_case)
     async with review_case.session_factory() as db:

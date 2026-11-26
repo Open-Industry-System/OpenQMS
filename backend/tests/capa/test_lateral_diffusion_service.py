@@ -130,7 +130,7 @@ async def test_hits_llm_success_writes_suggestions(db):
                     "items": [
                         {
                             "product_type_code": "TYPE-LAT-OK",
-                            "suggestion_direction": "复核 FMEA 与控制计划",
+                            "suggestion_direction": "Review FMEA and control plan",
                         }
                     ]
                 }
@@ -148,7 +148,7 @@ async def test_hits_llm_success_writes_suggestions(db):
     assert check.status == "done"
     assert check.llm_status == "done"
     assert len(check.similar_products) == 1
-    assert check.similar_products[0]["suggestion_direction"] == "复核 FMEA 与控制计划"
+    assert check.similar_products[0]["suggestion_direction"] == "Review FMEA and control plan"
     assert "same_product_type" in check.similar_products[0]["hit_criteria"]
 
 
@@ -193,19 +193,19 @@ def test_lateral_prompt_requires_json_object_shape():
     prompt = _build_prompt(
         SimpleNamespace(
             document_no="8D-TEST-001",
-            severity="严重",
-            d2_description="测试问题",
-            d4_root_cause="测试根因",
+            severity="serious",
+            d2_description="Test problem",
+            d4_root_cause="Test root cause",
         ),
         [{"product_type_code": "TYPE-A", "hit_criteria": ["same_product_type"]}],
     )
 
-    assert "JSON 对象" in prompt
+    assert "JSON object" in prompt
     assert '{"items":' in prompt
     assert '"product_type_code"' in prompt
     assert '"suggestion_direction"' in prompt
-    assert "只返回 JSON，不要 Markdown/解释" in prompt
-    assert "≤120字" in prompt
+    assert "Return JSON only, no Markdown/explanations" in prompt
+    assert "≤120at most 120 characters" in prompt
 
 
 # ─── decide / rerun (Task 5) ────────────────────────────────────────────────
@@ -234,7 +234,7 @@ async def _seed_check_with_hits(db, suffix: str, *, with_recipient: bool = False
             "product_type_code": f"TYPE-{suffix}",
             "product_type_name": f"TYPE-{suffix}",
             "hit_criteria": ["same_product_type"],
-            "suggestion_direction": "请复核",
+            "suggestion_direction": "Please review",
             "product_lines": [
                 {"code": f"PL-A-{suffix}", "factory_id": str(factory.id)}
             ],
@@ -261,7 +261,7 @@ async def _seed_check_with_hits(db, suffix: str, *, with_recipient: bool = False
         role = RoleDefinition(
             id=uuid.uuid4(),
             role_key="field_qe",
-            name_zh="现场QE",
+            name_zh="FieldQE",
             name_en="Field QE",
             description="test",
             is_system=False,
@@ -317,7 +317,7 @@ async def test_decide_notify_writes_notifications(db):
     assert any(n["status"] in ("notified", "pending") for n in out["notifications"])
     # recipient should be resolved
     labels = {n["recipient_label"] for n in out["notifications"]}
-    assert recipient.username in labels or "未找到负责人" in labels
+    assert recipient.username in labels or "Owner not found" in labels
 
 
 @pytest.mark.asyncio
@@ -326,7 +326,7 @@ async def test_decide_skip_writes_skipped_with_reason(db):
     out = await decide_lateral(
         db,
         capa.report_id,
-        LateralDecisionRequest(decision="skip", skip_reason="无需扩散"),
+        LateralDecisionRequest(decision="skip", skip_reason="No diffusion needed"),
         user_id=user.user_id,
     )
     assert out["decision"] == "skipped"
@@ -340,7 +340,7 @@ async def test_decide_skip_writes_skipped_with_reason(db):
         )
     ).scalars().first()
     assert audit is not None
-    assert audit.changed_fields["skip_reason"] == "无需扩散"
+    assert audit.changed_fields["skip_reason"] == "No diffusion needed"
 
 
 @pytest.mark.asyncio
@@ -385,7 +385,7 @@ async def test_recipient_factory_scope_excludes_wrong_factory_user(db):
         role = RoleDefinition(
             id=uuid.uuid4(),
             role_key="field_qe",
-            name_zh="现场QE",
+            name_zh="FieldQE",
             name_en="Field QE",
             description="t",
             is_system=False,
@@ -466,7 +466,7 @@ async def test_lateral_blocked_after_sink_succeeds(review_case, monkeypatch):
         return ProviderClient(provider="openai", client=object(), model="test-model")
     async def complete(pc, prompt, schema):
         assert "lesson_summary" in schema["properties"]
-        return {"lesson_summary": "关闭验证摘要", "tags": ["关闭", "验证", "预防"]}
+        return {"lesson_summary": "Closure verification summary", "tags": ["Closure", "Verification", "Prevention"]}
     monkeypatch.setattr("app.services.agent.provider_adapter.build_client", client)
     monkeypatch.setattr("app.services.agent.provider_adapter.complete_json", complete)
     monkeypatch.setattr("app.services.capa_lateral_diffusion_service.build_client",
@@ -501,8 +501,8 @@ def test_fill_missing_lateral_suggestions():
         {"product_type_code": "TYPE-A", "hit_criteria": ["same_product_type"]},
         {"product_type_code": "TYPE-B", "hit_criteria": ["shared_fmea_mode"]},
     ]
-    by_type = {"TYPE-A": "请更新 FMEA 预防控制"}
+    by_type = {"TYPE-A": "Please update the FMEA prevention control"}
     merged = _merge_llm_suggestions(similar, by_type)
-    assert merged[0]["suggestion_direction"] == "请更新 FMEA 预防控制"
+    assert merged[0]["suggestion_direction"] == "Please update the FMEA prevention control"
     assert "TYPE-B" in merged[1]["suggestion_direction"] or len(merged[1]["suggestion_direction"]) > 0
     assert all(sp.get("suggestion_direction") for sp in merged)

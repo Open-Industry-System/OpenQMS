@@ -80,7 +80,7 @@ def test_production_merge_preserves_both_deployed_histories(mig_db_url, source):
     user_id, role_id, session_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     try:
         with engine.begin() as conn:
-            conn.execute(sa.text("INSERT INTO role_definitions (id,role_key,name_zh,name_en) VALUES (:id,:key,'合并验证','Merge validation')"),
+            conn.execute(sa.text("INSERT INTO role_definitions (id,role_key,name_zh,name_en) VALUES (:id,:key,'Merge validation','Merge validation')"),
                          {"id": role_id, "key": uuid.uuid4().hex[:25]})
             conn.execute(sa.text("INSERT INTO users (user_id,username,password_hash,role_id,legacy_role,is_active) VALUES (:id,:name,'preserved-password-hash',:role,'viewer',true)"),
                          {"id": user_id, "name": uuid.uuid4().hex, "role": role_id})

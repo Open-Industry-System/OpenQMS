@@ -11,7 +11,7 @@ class StubDB:
 
 
 def test_jsonb_repo_has_find_similar_nodes_advanced():
-    """验证 JSONBRepository 已实现 find_similar_nodes_advanced。"""
+    """JSONBRepository implements find_similar_nodes_advanced."""
     repo = JSONBRepository(StubDB())
     assert hasattr(repo, "find_similar_nodes_advanced")
     import inspect
@@ -19,7 +19,7 @@ def test_jsonb_repo_has_find_similar_nodes_advanced():
 
 
 def test_neo4j_repo_has_find_similar_nodes_advanced():
-    """验证 Neo4jRepository 已实现 find_similar_nodes_advanced。"""
+    """Neo4jRepository implements find_similar_nodes_advanced."""
     from app.graph.neo4j_repository import Neo4jRepository
     assert hasattr(Neo4jRepository, "find_similar_nodes_advanced")
     import inspect

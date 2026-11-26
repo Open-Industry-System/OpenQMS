@@ -1,6 +1,6 @@
 import os
 
-# 必须先设置 SECRET_KEY，否则 app.main 导入时会拒绝默认 secret
+# SECRET_KEY must be set first, otherwise importing app.main rejects the default secret
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-graph-api-tests")
 
 import pytest
@@ -16,8 +16,8 @@ from app.graph.deps import get_graph_repository
 
 
 class StubGraphRepo:
-    """确定性 stub，不依赖真实 PostgreSQL。
-    故意在返回中加入敏感字段，用于验证 ResponseModel 白名单过滤。
+    """Deterministic stub without a real PostgreSQL.
+    Deliberately returns sensitive fields to verify the ResponseModel allowlist filtering.
     """
 
     async def get_cross_fmea_stats(self, product_line_code: str):
@@ -29,7 +29,7 @@ class StubGraphRepo:
             "high_ap_nodes": [
                 {
                     "node_id": "n1",
-                    "name": "焊接不良",
+                    "name": "Weld defect",
                     "ap": "H",
                     "rpn": 360,
                     "fmea_id": "fmea-1",
@@ -41,7 +41,7 @@ class StubGraphRepo:
             ],
             "avg_rpn": 180.0,
             "top_failure_modes": [
-                {"name": "焊接不良", "rpn": 360, "fmea_id": "fmea-1", "document_no": "PFMEA-2026-001"}
+                {"name": "Weld defect", "rpn": 360, "fmea_id": "fmea-1", "document_no": "PFMEA-2026-001"}
             ],
             "secret_field": "should-be-filtered",
         }
@@ -50,7 +50,7 @@ class StubGraphRepo:
         return [
             {
                 "node_id": "n1",
-                "name": "焊接不良",
+                "name": "Weld defect",
                 "type": "FailureMode",
                 "fmea_id": "fmea-1",
                 "document_no": "PFMEA-2026-001",
@@ -66,7 +66,7 @@ class StubGraphRepo:
         return {"nodes": [], "edges": []}
 
     async def get_global_stats(self):
-        # 模拟跨产品线数据，故意加入敏感字段验证白名单过滤
+        # simulated cross-product-line data with deliberate sensitive fields to verify the allowlist filtering
         return {
             "total_fmeas": 5,
             "total_nodes": 50,
@@ -75,7 +75,7 @@ class StubGraphRepo:
             "high_ap_nodes": [
                 {
                     "node_id": "n1",
-                    "name": "焊接不良",
+                    "name": "Weld defect",
                     "ap": "H",
                     "rpn": 360,
                     "fmea_id": "fmea-1",
@@ -87,7 +87,7 @@ class StubGraphRepo:
             "avg_rpn": 180.0,
             "top_failure_modes": [
                 {
-                    "name": "密封失效",
+                    "name": "Seal failure",
                     "rpn": 280,
                     "fmea_id": "fmea-2",
                     "document_no": "PFMEA-2026-002",
@@ -102,12 +102,12 @@ class StubGraphRepo:
         return [
             {
                 "node_id": "fm_001",
-                "name": "焊接虚焊",
+                "name": "Cold weld joint",
                 "type": "FailureMode",
                 "fmea_id": "fmea-1",
                 "document_no": "PFMEA-2026-001",
                 "product_line_code": pl,
-                "product_line_name": "DC-DC 电源模块",
+                "product_line_name": "DC-DC power module",
                 "similarity_score": 0.75,
                 "match_reason": "substring_match",
             }
@@ -118,7 +118,7 @@ import uuid as _uuid
 
 
 def _make_user(role_key: str):
-    """构造测试用的 User + RoleDefinition。"""
+    """Build the User + RoleDefinition for the test."""
     from app.models.user import User
     from app.models.role import RoleDefinition
     role_id = _uuid.uuid4()
@@ -174,7 +174,7 @@ async def _override_request_scope(request=None, factory_id=None):
 
 @pytest.fixture
 async def client():
-    """基于 ASGI transport 的测试客户端，注入 stub repo 和 mock user。"""
+    """Test client on the ASGI transport with the stub repo and mock user injected."""
     from app.core.deps import get_request_scope
     app.dependency_overrides[get_current_user] = _override_get_current_user
     app.dependency_overrides[get_graph_repository] = _override_repo
@@ -190,7 +190,7 @@ async def client():
 
 @pytest.mark.asyncio
 async def test_graph_stats_product_line_required(client: AsyncClient):
-    """验证 product_line_code 缺失或纯空白返回 422。"""
+    """A missing or blank product_line_code returns 422."""
     with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.VIEW):
         resp = await client.get("/api/graph/stats")
         assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
@@ -201,7 +201,7 @@ async def test_graph_stats_product_line_required(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_graph_similar_name_keyword_required(client: AsyncClient):
-    """验证 name_keyword 纯空白返回 422。"""
+    """A blank name_keyword returns 422."""
     with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.VIEW):
         resp = await client.get(
             "/api/graph/similar?node_type=FailureMode&name_keyword=%20%20%20&product_line_code=DC-DC-100"
@@ -211,7 +211,7 @@ async def test_graph_similar_name_keyword_required(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_graph_stats_response_has_whitelist_fields_only(client: AsyncClient):
-    """验证 stats 响应仅含白名单字段，无敏感字段外泄。"""
+    """The stats response only contains allowlisted fields, no sensitive field leaks."""
     with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.VIEW):
         resp = await client.get("/api/graph/stats?product_line_code=DC-DC-100")
     assert resp.status_code == status.HTTP_200_OK
@@ -225,7 +225,7 @@ async def test_graph_stats_response_has_whitelist_fields_only(client: AsyncClien
     assert "approved_by" not in data
     assert "secret_field" not in data
     assert "H" in data["ap_distribution"] and "M" in data["ap_distribution"] and "L" in data["ap_distribution"]
-    # high_ap_nodes 中敏感字段被 ResponseModel 过滤
+    # high_ap_nodes sensitive fields are filtered by the ResponseModel
     first_node = data["high_ap_nodes"][0]
     assert "responsible" not in first_node
     assert "created_by" not in first_node
@@ -233,10 +233,10 @@ async def test_graph_stats_response_has_whitelist_fields_only(client: AsyncClien
 
 @pytest.mark.asyncio
 async def test_graph_similar_response_has_document_no(client: AsyncClient):
-    """验证 similar 响应含 document_no。"""
+    """The similar response contains document_no."""
     with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.VIEW):
         resp = await client.get(
-            "/api/graph/similar?node_type=FailureMode&name_keyword=焊&product_line_code=DC-DC-100"
+            "/api/graph/similar?node_type=FailureMode&name_keyword=Weld&product_line_code=DC-DC-100"
         )
     assert resp.status_code == status.HTTP_200_OK
     data = resp.json()
@@ -246,7 +246,7 @@ async def test_graph_similar_response_has_document_no(client: AsyncClient):
     assert "document_no" in first
     assert "node_id" in first
     assert "name" in first
-    # ResponseModel 白名单过滤
+    # ResponseModel allowlist filtering
     assert "created_by" not in first
     assert "responsible" not in first
 
@@ -256,7 +256,7 @@ from app.api.graph import mask_name
 
 @pytest.mark.asyncio
 async def test_global_stats_admin_only(client: AsyncClient):
-    """验证 /global-stats 仅 admin 可访问。"""
+    """/global-stats is admin only."""
     from app.core.deps import get_request_scope
     from app.core.factory_scope import FactoryScope, ProductLineScope
     from app.core.deps import RequestScope
@@ -279,7 +279,7 @@ async def test_global_stats_admin_only(client: AsyncClient):
         resp = await client.get("/api/graph/global-stats")
     assert resp.status_code == status.HTTP_200_OK
 
-    # 切换为 non-admin 角色
+    # switch to a non-admin role
     viewer_user = _make_user("viewer")
     viewer_scope = RequestScope(
         factory_scope=FactoryScope(accessible_factory_ids=[], default_factory_id=None),
@@ -301,13 +301,13 @@ async def test_global_stats_admin_only(client: AsyncClient):
     app.dependency_overrides[get_request_scope] = _override_request_scope
 
 
-# mask_name 边界测试（纯函数，不依赖 HTTP）
+# mask_name boundary tests (pure function, no HTTP)
 def test_mask_name_normal():
-    assert mask_name("焊接不良") == "焊接***"
+    assert mask_name("Weld defect") == "We***"
 
 
 def test_mask_name_short_two_chars():
-    assert mask_name("短路") == "短***"
+    assert mask_name("Ab") == "A***"
 
 
 def test_mask_name_short_one_char():
@@ -337,44 +337,44 @@ def test_mask_name_two_char_alphanumeric():
 
 @pytest.mark.asyncio
 async def test_global_stats_response_sanitized(client: AsyncClient):
-    """验证 /global-stats 响应已脱敏，无敏感字段。"""
+    """The /global-stats response is masked and has no sensitive fields."""
     with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.ADMIN):
         resp = await client.get("/api/graph/global-stats")
     assert resp.status_code == status.HTTP_200_OK
     data = resp.json()
 
-    # 基本统计字段存在
+    # basic statistic fields present
     assert "total_fmeas" in data
     assert "ap_distribution" in data
     assert "high_ap_nodes" in data
     assert "top_failure_modes" in data
 
-    # 敏感字段不存在
+    # sensitive fields absent
     assert "fmea_id" not in data
     assert "document_no" not in data
     assert "product_line_code" not in data
     assert "node_id" not in data
     assert "leaked_field" not in data
 
-    # high_ap_nodes 脱敏检查
+    # high_ap_nodes masking check
     first = data["high_ap_nodes"][0]
     assert "name" in first
-    assert first["name"] == "焊接***"  # 精确值：保留前 2 字符 + ***
+    assert first["name"] == "We***"  # exact value: keep the first 2 characters + ***
     assert "fmea_id" not in first
     assert "document_no" not in first
     assert "node_id" not in first
-    assert "ap" in first  # high_ap_nodes 有 ap
+    assert "ap" in first  # high_ap_nodes has ap
 
-    # top_failure_modes 脱敏检查（ap 不应出现，因为原始数据无 ap）
+    # top_failure_modes masking check (ap must not appear because the raw data has none)
     top = data["top_failure_modes"][0]
     assert "name" in top
-    assert top["name"] == "密封***"  # 精确值
+    assert top["name"] == "Se***"  # exact value
     assert "fmea_id" not in top
     assert "document_no" not in top
-    assert "ap" not in top  # response_model_exclude_none=True 过滤了 null
+    assert "ap" not in top  # response_model_exclude_none=True filtered null
 
-    # 验证原始名称未出现在任何响应字段中（防御性检查）
-    raw_names = {"焊接不良", "密封失效"}
+    # the raw names appear in no response field (defensive check)
+    raw_names = {"Weld defect", "Seal failure"}
     def _check_no_raw_names(obj):
         if isinstance(obj, dict):
             for v in obj.values():
@@ -390,7 +390,7 @@ async def test_global_stats_response_sanitized(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_global_stats_rejects_product_line_code_param(client: AsyncClient):
-    """验证 /global-stats 传入 product_line_code 参数返回 400。"""
+    """/global-stats with a product_line_code parameter returns 400."""
     with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.ADMIN):
         resp = await client.get("/api/graph/global-stats?product_line_code=DC-DC-100")
     assert resp.status_code == status.HTTP_400_BAD_REQUEST
@@ -402,18 +402,18 @@ async def test_similar_nodes_advanced_success(client: AsyncClient):
     from unittest.mock import patch
     from app.core.permissions import PermissionLevel
 
-    # 避免测试环境查询真实数据库
+    # avoid querying a real database in the test environment
     with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.NONE):
         resp = await client.post("/api/graph/similar-nodes", json={
             "node_type": "FailureMode",
-            "query_text": "焊接",
+            "query_text": "Schweißen",
             "scope": "global",
             "product_line_code": "DC-DC-100",
         })
     assert resp.status_code == 200
     data = resp.json()
     assert "matches" in data
-    # 无 KNOWLEDGE_GRAPH 权限记录时会被降级为 current_product_line
+    # without a KNOWLEDGE_GRAPH permission record this is downgraded to current_product_line
     assert data["effective_scope"] == "current_product_line"
     assert len(data["matches"]) > 0
     first = data["matches"][0]
@@ -424,7 +424,7 @@ async def test_similar_nodes_advanced_success(client: AsyncClient):
 @pytest.mark.requires_db
 @pytest.mark.asyncio
 async def test_similar_nodes_advanced_scope_downgrade(client: AsyncClient):
-    """viewer 无 KNOWLEDGE_GRAPH 权限，global 被降级为 current_product_line。"""
+    """viewer has no KNOWLEDGE_GRAPH permission, so global is downgraded to current_product_line."""
     from app.core.permissions import PermissionLevel
 
     viewer_user = _make_user("viewer")
@@ -444,7 +444,7 @@ async def test_similar_nodes_advanced_scope_downgrade(client: AsyncClient):
         with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.NONE):
             resp = await client.post("/api/graph/similar-nodes", json={
                 "node_type": "FailureMode",
-                "query_text": "焊接",
+                "query_text": "Schweißen",
                 "scope": "global",
                 "product_line_code": "DC-DC-100",
             })
@@ -460,7 +460,7 @@ async def test_similar_nodes_advanced_scope_downgrade(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_similar_nodes_advanced_rejects_unauthorized_product_line(client: AsyncClient):
-    """无权产品线返回 403。"""
+    """A product line without permission returns 403."""
     from app.core.permissions import PermissionLevel
 
     viewer_user = _make_user("viewer")
@@ -480,7 +480,7 @@ async def test_similar_nodes_advanced_rejects_unauthorized_product_line(client: 
         with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.NONE):
             resp = await client.post("/api/graph/similar-nodes", json={
                 "node_type": "FailureMode",
-                "query_text": "焊接",
+                "query_text": "Schweißen",
                 "scope": "current_product_line",
                 "product_line_code": "UNAUTHORIZED-PL",
             })

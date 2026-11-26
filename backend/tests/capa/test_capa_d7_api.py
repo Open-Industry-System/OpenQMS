@@ -33,7 +33,7 @@ async def d7_client(db, admin_user, default_factory):
     app.dependency_overrides.clear()
 
 
-async def _make(db, factory_id, user_id, doc_no, d5="监控"):
+async def _make(db, factory_id, user_id, doc_no, d5="Monitoring"):
     capa = CAPAEightD(
         report_id=uuid.uuid4(), document_no=doc_no, title="t",
         product_line_code="DC-DC-100", factory_id=factory_id,
@@ -44,11 +44,11 @@ async def _make(db, factory_id, user_id, doc_no, d5="监控"):
         product_line_code="DC-DC-100", factory_id=factory_id, status="draft",
         created_by=user_id,
         graph_data={"nodes": [
-            {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-            {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
+            {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+            {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
         ], "edges": [{"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"}]})
     db.add(fmea); await db.flush()
-    # R13 backfill：record/auto-fill 现要求 key 在当前 D7 推荐集中——关联 FMEA + 指向 FailureMode。
+    # R13 backfill: record/auto-fill now require the key in the current D7 recommendation set -- link the FMEA + point at the FailureMode.
     capa.fmea_ref_id = fmea.fmea_id
     capa.fmea_node_id = "fm-1"
     await db.flush()
@@ -70,14 +70,14 @@ async def test_d7_record_and_list(d7_client, db, default_factory, admin_user):
 
 @pytest.mark.asyncio
 async def test_d7_auto_fill_returns_new_control(d7_client, db, default_factory, admin_user):
-    capa, fmea = await _make(db, default_factory.id, admin_user.user_id, "8D-D7-API-2", d5="新监控")
+    capa, fmea = await _make(db, default_factory.id, admin_user.user_id, "8D-D7-API-2", d5="New monitoring")
     r = await d7_client.post(f"/api/capa/{capa.report_id}/d7-auto-fill",
         json={"fmea_id": str(fmea.fmea_id), "failure_mode_node_id": "fm-1",
               "failure_cause_node_id": "c-1", "match_source": "linked"})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["is_new_control"] is True
-    assert body["prevention_control_name_after"] == "新监控"
+    assert body["prevention_control_name_after"] == "New monitoring"
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,7 @@ async def test_d7_record_cross_factory_fmea_403(d7_client, db, default_factory, 
 
 @pytest.fixture
 async def low_perm_client_builder(db, admin_user, default_factory):
-    """工厂：按指定 capa/fmea 权限级别构造 AsyncClient。级别用 PermissionLevel 数值（NONE=0/VIEW=1/CREATE=2/EDIT=3/APPROVE=4/ADMIN=5）。"""
+    """Factory: build an AsyncClient with the given capa/fmea permission levels. Levels use PermissionLevel values (NONE=0/VIEW=1/CREATE=2/EDIT=3/APPROVE=4/ADMIN=5)."""
     async def _build(capa_level: int, fmea_level: int):
         for mod, lvl in (("capa", capa_level), ("fmea", fmea_level)):
             existing = (await db.execute(select(RolePermission).where(
@@ -139,7 +139,7 @@ async def low_perm_client_builder(db, admin_user, default_factory):
 
 @pytest.mark.asyncio
 async def test_d7_record_403_without_capa_edit(low_perm_client_builder, db, default_factory, admin_user):
-    # capa=CREATE(2) < EDIT(3) → d7-node-actions 应 403（fmea 给到 ADMIN 仍不够）
+    # capa=CREATE(2) < EDIT(3) → d7-node-actions must be 403 (even ADMIN on fmea is not enough)
     capa, fmea = await _make(db, default_factory.id, admin_user.user_id, "8D-D7-API-6")
     ac = await low_perm_client_builder(capa_level=2, fmea_level=5)
     async with ac:
@@ -151,7 +151,7 @@ async def test_d7_record_403_without_capa_edit(low_perm_client_builder, db, defa
 
 @pytest.mark.asyncio
 async def test_d7_record_403_without_fmea_view(low_perm_client_builder, db, default_factory, admin_user):
-    # fmea=NONE(0) < VIEW(1) → d7-node-actions 应 403（capa 给到 ADMIN 仍不够）
+    # fmea=NONE(0) < VIEW(1) → d7-node-actions must be 403 (even ADMIN on capa is not enough)
     capa, fmea = await _make(db, default_factory.id, admin_user.user_id, "8D-D7-API-7")
     ac = await low_perm_client_builder(capa_level=5, fmea_level=0)
     async with ac:
@@ -163,8 +163,8 @@ async def test_d7_record_403_without_fmea_view(low_perm_client_builder, db, defa
 
 @pytest.mark.asyncio
 async def test_d7_auto_fill_403_without_fmea_edit(low_perm_client_builder, db, default_factory, admin_user):
-    # fmea=CREATE(2) < EDIT(3) → d7-auto-fill 应 403（capa 给到 ADMIN 仍不够）
-    capa, fmea = await _make(db, default_factory.id, admin_user.user_id, "8D-D7-API-8", d5="新监控")
+    # fmea=CREATE(2) < EDIT(3) → d7-auto-fill must be 403 (even ADMIN on capa is not enough)
+    capa, fmea = await _make(db, default_factory.id, admin_user.user_id, "8D-D7-API-8", d5="New monitoring")
     ac = await low_perm_client_builder(capa_level=5, fmea_level=2)
     async with ac:
         r = await ac.post(f"/api/capa/{capa.report_id}/d7-auto-fill",
@@ -175,7 +175,7 @@ async def test_d7_auto_fill_403_without_fmea_edit(low_perm_client_builder, db, d
 
 @pytest.mark.asyncio
 async def test_d7_list_403_without_fmea_view(low_perm_client_builder, db, default_factory, admin_user):
-    # capa=VIEW(1) 但 fmea=NONE(0)：GET /d7-node-actions 返回 FMEA 衍生元数据，读也需 FMEA VIEW → 403
+    # capa=VIEW(1) but fmea=NONE(0): GET /d7-node-actions returns FMEA-derived metadata, so reading also needs FMEA VIEW → 403
     capa, _ = await _make(db, default_factory.id, admin_user.user_id, "8D-D7-API-9")
     ac = await low_perm_client_builder(capa_level=1, fmea_level=0)
     async with ac:
@@ -185,7 +185,7 @@ async def test_d7_list_403_without_fmea_view(low_perm_client_builder, db, defaul
 
 @pytest.mark.asyncio
 async def test_d7_record_403_when_capa_product_line_out_of_scope(db, default_factory, admin_user):
-    # 用户 pl_scope EXPLICIT 只允许 OTHER-PL；CAPA 在 DC-DC-100 → D7 record 应 403（产品线隔离）
+    # the user's pl_scope EXPLICIT only allows OTHER-PL; the CAPA is in DC-DC-100 -> D7 record must be 403 (product line isolation)
     capa, fmea = await _make(db, default_factory.id, admin_user.user_id, "8D-D7-API-PL")
     scope = _scope_for(admin_user, default_factory, accessible_factory_ids=None,
                        pl_mode="EXPLICIT", pl_codes=["OTHER-PL"])

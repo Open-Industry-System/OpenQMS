@@ -41,10 +41,10 @@ def _item_snapshot(item_id: uuid.UUID, source_ref: dict | None, *, control_metho
     snapshot = {
         "item_id": str(item_id),
         "step_no": "OP10",
-        "process_name": "装配",
-        "equipment": "压装机",
+        "process_name": "Assembly",
+        "equipment": "Press",
         "characteristic_no": None,
-        "product_characteristic": "孔距",
+        "product_characteristic": "Hole distance",
         "process_characteristic": None,
         "special_class": "CC",
         "specification_tolerance": "10.0±0.1",
@@ -65,7 +65,7 @@ async def _make_cp(db, default_factory, admin_user) -> ControlPlan:
     cp = ControlPlan(
         cp_id=uuid.uuid4(),
         document_no=f"CP-CHAR-{uuid.uuid4().hex[:8]}",
-        title="特性来源版本",
+        title="Characteristic source version",
         product_line_code="DC-DC-100",
         factory_id=default_factory.id,
         status="draft",
@@ -104,20 +104,20 @@ async def test_snapshot_preserves_two_rows_with_one_source_and_complete_provenan
     db.add_all([
         ControlPlanItem(
             item_id=first_id, cp_id=cp.cp_id, factory_id=default_factory.id,
-            step_no="OP10", product_characteristic="孔距", control_method="measure",
+            step_no="OP10", product_characteristic="Hole distance", control_method="measure",
             source_fmea_node_id="step-10", source_characteristic_ref=copy.deepcopy(source_ref),
             sort_order=0,
         ),
         ControlPlanItem(
             item_id=second_id, cp_id=cp.cp_id, factory_id=default_factory.id,
-            step_no="OP10", product_characteristic="孔距", control_method="verify",
+            step_no="OP10", product_characteristic="Hole distance", control_method="verify",
             source_fmea_node_id="step-10", source_characteristic_ref=copy.deepcopy(source_ref),
             sort_order=1,
         ),
     ])
     await db.flush()
 
-    version = await create_cp_version(db, cp, "manual", "保留双控制行", admin_user.user_id)
+    version = await create_cp_version(db, cp, "manual", "Keep two control rows", admin_user.user_id)
 
     assert [row["item_id"] for row in version.items_snapshot] == [str(first_id), str(second_id)]
     assert [row["source_characteristic_ref"] for row in version.items_snapshot] == [source_ref, source_ref]
@@ -134,8 +134,8 @@ async def test_rollback_old_snapshot_clears_new_provenance_without_mutating_hist
     source_ref = _source_ref(accepted_source_version_id=uuid.uuid4())
     db.add(ControlPlanItem(
         item_id=item_id, cp_id=cp.cp_id, factory_id=default_factory.id,
-        step_no="OP10", process_name="装配", equipment="压装机",
-        product_characteristic="孔距", special_class="CC", specification_tolerance="10.0±0.1",
+        step_no="OP10", process_name="Assembly", equipment="Press",
+        product_characteristic="Hole distance", special_class="CC", specification_tolerance="10.0±0.1",
         control_method="measure", source_fmea_node_id="step-10",
         source_characteristic_ref=copy.deepcopy(source_ref), sort_order=0,
     ))
@@ -162,7 +162,7 @@ async def test_rollback_old_snapshot_clears_new_provenance_without_mutating_hist
     old_snapshot_before = copy.deepcopy(old_version.items_snapshot)
 
     rollback = await rollback_control_plan(
-        db, cp, 1, 0, "验证旧快照", admin_user.user_id,
+        db, cp, 1, 0, "Verify old snapshot", admin_user.user_id,
     )
     restored = (await db.execute(select(ControlPlanItem).where(ControlPlanItem.item_id == item_id))).scalar_one()
 
@@ -183,20 +183,20 @@ async def test_generic_update_preserves_server_provenance_and_manual_rows_have_n
     source_ref = _source_ref(accepted_source_version_id=uuid.uuid4())
     db.add(ControlPlanItem(
         item_id=item_id, cp_id=cp.cp_id, factory_id=default_factory.id,
-        step_no="OP10", product_characteristic="孔距", control_method="measure",
+        step_no="OP10", product_characteristic="Hole distance", control_method="measure",
         source_fmea_node_id="step-10", source_characteristic_ref=copy.deepcopy(source_ref),
         sort_order=0,
     ))
     await db.flush()
 
     existing_request = ControlPlanItemCreate.model_validate({
-        "item_id": str(item_id), "step_no": "OP10", "product_characteristic": "孔距修订",
+        "item_id": str(item_id), "step_no": "OP10", "product_characteristic": "Hole distance revised",
         "control_method": "verify", "source_fmea_node_id": "step-10",
         "source_characteristic_ref": _source_ref(),
     })
     await update_control_plan(db, cp, ControlPlanUpdate(items=[
         existing_request,
-        ControlPlanItemCreate(step_no="OP20", product_characteristic="手工特性", control_method="visual"),
+        ControlPlanItemCreate(step_no="OP20", product_characteristic="Manual characteristic", control_method="visual"),
     ]), admin_user.user_id)
 
     rows = (await db.execute(
@@ -217,14 +217,14 @@ async def test_generic_update_rejects_source_step_that_conflicts_with_provenance
     source_ref = _source_ref()
     db.add(ControlPlanItem(
         item_id=item_id, cp_id=cp.cp_id, factory_id=default_factory.id,
-        step_no="OP10", product_characteristic="孔距", control_method="measure",
+        step_no="OP10", product_characteristic="Hole distance", control_method="measure",
         source_fmea_node_id="step-10", source_characteristic_ref=copy.deepcopy(source_ref),
         sort_order=0,
     ))
     await db.flush()
 
     conflicting = ControlPlanItemCreate(
-        item_id=str(item_id), step_no="OP10", product_characteristic="孔距",
+        item_id=str(item_id), step_no="OP10", product_characteristic="Hole distance",
         control_method="measure", source_fmea_node_id="other-step",
     )
     with pytest.raises(ValueError, match="source_fmea_node_id"):

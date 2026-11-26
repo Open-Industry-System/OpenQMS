@@ -60,7 +60,7 @@ async def add_grant(db, scope, capa, plugin, **changes):
     return grant
 
 
-async def create(db, scope, capa, plugin, key=None, message='调查'):
+async def create(db, scope, capa, plugin, key=None, message='Investigate'):
     return await service().create_task(db, scope, capa.report_id, plugin.installation_id,
         key or uuid.uuid4().hex, message)
 
@@ -71,8 +71,8 @@ def test_task_dto_forbids_caller_identity_and_bounds_text():
     except ImportError:
         pytest.fail('task schemas are not implemented')
     fields = dict(report_id=uuid.uuid4(), installation_id=uuid.uuid4(),
-        request_key='key', initial_text='调查')
-    assert TaskCreate(**fields).initial_text == '调查'
+        request_key='key', initial_text='Investigate')
+    assert TaskCreate(**fields).initial_text == 'Investigate'
     for key in ['user', 'actor', 'executor_user_id', 'scope', 'factory_id']:
         with pytest.raises(ValidationError):
             TaskCreate(**fields, **{key: 'untrusted'})
@@ -94,7 +94,7 @@ async def test_default_deny_is_durable_blocked_task(db, scope, sample_capa, enab
         1, 'restricted', task.request_key, 'queued')
     audit = await db.scalar(select(AuditLog).where(AuditLog.record_id == task.task_id))
     assert audit.operated_by == scope.user.user_id
-    assert '调查' not in str(audit.changed_fields)
+    assert 'Investigate' not in str(audit.changed_fields)
     assert sample_capa.status == 'D1_TEAM'
 
 

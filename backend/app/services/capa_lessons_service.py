@@ -3,6 +3,7 @@
 Splits d7_prevention / d8_closure text into sentences, deduplicates, classifies heuristically, upserts into capa_lessons_learned,
 and enqueues an embedding outbox event for every lesson (same transaction, savepoint wrapped, fail-closed).
 """
+import re
 import uuid
 from datetime import UTC, datetime
 
@@ -175,7 +176,9 @@ def _split_sentences(text: str) -> list[str]:
         return []
     parts: list[str] = []
     for chunk in text.replace("\r\n", "\n").split("\n"):
-        for s in chunk.split("."):
+        # full stops followed by whitespace/end (keeps decimals such as 8.12 intact),
+        # plus the legacy ideographic full stop
+        for s in re.split(r"\.(?=\s|$)|\u3002", chunk):
             s = s.strip()
             if s:
                 parts.append(s)
@@ -188,10 +191,10 @@ def _normalize(text: str) -> str:
 
 def _category_for(text: str) -> str:
     low = text.lower()
-    if any(k in low for k in ("Prevention", "poka-yoke", "Fehlerverhütung", "poka")):
+    if any(k in low for k in ("prevent", "vorbeug", "poka-yoke", "fehlerverhütung", "poka")):
         return "prevention"
-    if any(k in low for k in ("inspection", "detection", "Prüfung")):
+    if any(k in low for k in ("inspection", "detection", "detect", "prüfung", "prüf")):
         return "detection"
-    if any(k in low for k in ("system", "process", "procedure")):
+    if any(k in low for k in ("system", "procedure", "verfahren", "prozess")):
         return "systemic"
     return "process"

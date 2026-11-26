@@ -684,7 +684,7 @@ async def test_active_tenant_growth_and_permission_edit_keep_resume_read_only(
         """), {"factory": extra_factory})
         await ordinary.execute(text("""
             INSERT INTO role_definitions (id,role_key,name_zh,name_en,is_system,is_editable,is_active,sort_order)
-            VALUES (:id,'extra_role','额外角色','Extra role',false,true,true,99)
+            VALUES (:id,'extra_role','Zusatzrolle','Extra role',false,true,true,99)
         """), {"id": extra_role})
         await ordinary.execute(text("""
             INSERT INTO role_permissions (id,role_id,module,permission_level)

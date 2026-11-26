@@ -42,9 +42,9 @@ async def _make_capa(db, factory_id, user_id, status="D7_PREVENTION", **extra):
         factory_id=factory_id,
         created_by=user_id,
         status=status,
-        d5_correction="措施A",
-        d6_verification="已验证",
-        d7_prevention="预防措施",
+        d5_correction="ActionA",
+        d6_verification="Verifiziert",
+        d7_prevention="preventive",
         **extra,
     )
     db.add(capa)
@@ -64,8 +64,8 @@ async def _make_fmea(db, factory_id, user_id):
         created_by=user_id,
         graph_data={
             "nodes": [
-                {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-                {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
+                {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+                {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
             ],
             "edges": [{"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"}],
         },
@@ -96,7 +96,7 @@ async def _seed_d7_action(db, capa, fmea, user):
 
 @pytest.mark.asyncio
 async def test_advance_to_d7_completed_writes_pending_input(db, default_factory, admin_user):
-    """D7_PREVENTION→D7_COMPLETED 且有 supplier_id → 写 pending input + QUEUED 审计。"""
+    """D7_PREVENTION→D7_COMPLETED with supplier_id -> writes a pending input + QUEUED audit."""
     sup = await _make_supplier(db, default_factory.id, admin_user.user_id)
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id, supplier_id=sup.supplier_id
@@ -133,14 +133,14 @@ async def test_advance_to_d7_completed_writes_pending_input(db, default_factory,
     assert len(logs) == 1
     assert "supplier_id" in logs[0].changed_fields
     assert "disposition" in logs[0].changed_fields
-    assert logs[0].changed_fields["disposition"] == "预防措施"
+    assert logs[0].changed_fields["disposition"] == "preventive"
     assert logs[0].changed_fields["capa_id"] == str(capa.report_id)
     assert logs[0].changed_fields["supplier_id"] == str(sup.supplier_id)
 
 
 @pytest.mark.asyncio
 async def test_advance_skips_when_no_supplier(db, default_factory, admin_user):
-    """capa.supplier_id 为空 → 不写 input。"""
+    """capa.supplier_id is empty -> no input written."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, supplier_id=None)
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
     await _seed_d7_action(db, capa, fmea, admin_user)
@@ -159,7 +159,7 @@ async def test_advance_skips_when_no_supplier(db, default_factory, admin_user):
 
 @pytest.mark.asyncio
 async def test_repeat_detection_matched_with_history(db, default_factory, admin_user):
-    """同 supplier + 同 fmea_node_id 的归档 8D 存在 → matched。"""
+    """An archived 8D with the same supplier + fmea_node_id exists -> matched."""
     sup = await _make_supplier(db, default_factory.id, admin_user.user_id)
     archived = await _make_capa(
         db,
@@ -191,7 +191,7 @@ async def test_repeat_detection_matched_with_history(db, default_factory, admin_
 
 @pytest.mark.asyncio
 async def test_repeat_detection_unavailable_without_fmea(db, default_factory, admin_user):
-    """capa 无 fmea_node_id → repeat_detection_status='unavailable'。"""
+    """capa without fmea_node_id -> repeat_detection_status='unavailable'."""
     sup = await _make_supplier(db, default_factory.id, admin_user.user_id)
     # No fmea link/node → _d7_completion_gate recs empty → trivial pass
     capa = await _make_capa(
@@ -219,7 +219,7 @@ async def test_repeat_detection_unavailable_without_fmea(db, default_factory, ad
 
 @pytest.mark.asyncio
 async def test_advance_other_transitions_no_input(db, default_factory, admin_user):
-    """非 D7_COMPLETED 的推进不写 input。"""
+    """Advances other than D7_COMPLETED do not write inputs."""
     sup = await _make_supplier(db, default_factory.id, admin_user.user_id)
     capa = await _make_capa(
         db,
@@ -244,7 +244,7 @@ async def test_advance_other_transitions_no_input(db, default_factory, admin_use
 
 @pytest.mark.asyncio
 async def test_d7_completed_reentry_is_idempotent(db, default_factory, admin_user):
-    """D8 reject 后再次 D7_COMPLETED：不二次 insert，不二次 QUEUED 审计。"""
+    """D8 reject D7_COMPLETED again after reject: no second insert, no second QUEUED audit."""
     sup = await _make_supplier(db, default_factory.id, admin_user.user_id)
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id, supplier_id=sup.supplier_id

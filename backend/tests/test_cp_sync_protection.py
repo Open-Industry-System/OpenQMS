@@ -46,7 +46,7 @@ async def test_active_target_blocks_modify_delete_no_waiver_escape(db, admin_cli
     assert not i['applicable'] and any(x['code'] == 'protected_capa_material' for x in i['issues'])
     assert 'Do not disclose' not in str(p) and capa.document_no not in str(p)
     assert (await sync_apply(admin_client, cp, p, [i['candidate_key']])).status_code == 409
-    assert initial[0].product_characteristic == '孔距'
+    assert initial[0].product_characteristic == 'Hole distance'
     assert initial[0].source_characteristic_ref['accepted_source_version_id'] == str(original.version_id)
 
 @pytest.mark.parametrize('status', ['D8_CLOSURE', 'ARCHIVED'])
@@ -425,7 +425,7 @@ async def test_malformed_known_cp_shapes_block_changes_but_allow_independent_add
     assert len(await rows(db, cp.cp_id)) == 5
     assert (await sync_apply(admin_client, cp, p, [added['candidate_key']])).status_code == 200
     await db.refresh(row)
-    assert row.process_characteristic == '时间'
+    assert row.process_characteristic == 'Time'
     assert row.source_characteristic_ref['accepted_source_version_id'] == str(original.version_id)
     assert cp.sync_pending and cp.source_fmea_version_id == original.version_id
     assert len(await rows(db, cp.cp_id)) == 6

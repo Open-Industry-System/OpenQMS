@@ -1,4 +1,4 @@
-"""8D 状态机细化真值表 + 辅助函数测试（US-E2E-01.3 状态机切片）。"""
+"""8D state machine refined truth table + helper tests (US-E2E-01.3 state machine slice)."""
 import pytest
 from app.state_machines.eightd_state import (
     EIGHTD_TRANSITIONS,
@@ -12,7 +12,7 @@ from app.state_machines.eightd_state import (
 
 
 def test_d7_prevention_no_longer_transitions_directly_to_d8_closure():
-    # 回归守卫：D7_PREVENTION→D8_CLOSURE 直连已废除
+    # regression guard: the direct D7_PREVENTION->D8_CLOSURE edge was removed
     assert can_transition(EightDState.D7_PREVENTION, EightDState.D8_CLOSURE) is False
 
 
@@ -38,7 +38,7 @@ def test_d8_closure_to_archived_unchanged():
     EightDState.D8_APPROVAL_PENDING,
 ])
 def test_linear_next_raises_on_shell_states(shell_state):
-    with pytest.raises(ValueError, match="需显式传 target_state"):
+    with pytest.raises(ValueError, match="requires an explicit target_state"):
         _linear_next(shell_state)
 
 
@@ -61,7 +61,7 @@ def test_linear_next_safe_returns_none_for_shell_states():
 
 
 def test_linear_next_safe_returns_archived_for_d8_closure():
-    # 关键：D8_CLOSURE→ARCHIVED 线性，权限层用此解析归档边
+    # key: D8_CLOSURE->ARCHIVED is linear; the permission layer resolves the archive edge with it
     assert _linear_next_safe(EightDState.D8_CLOSURE.value) == EightDState.ARCHIVED
 
 

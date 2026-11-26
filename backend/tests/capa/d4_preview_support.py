@@ -18,12 +18,12 @@ async def owned_d4_preview(owned_local_trial):
     owned = owned_local_trial
     async with owned.session() as db:
         report = await db.get(CAPAEightD, owned.report_id)
-        report.d4_root_cause = '机密客户 ACME；联系 sam@example.test；扭矩10N·m'
+        report.d4_root_cause = 'Confidential customer ACME; contact sam@example.test; torque10N·m'
         rows = list((await db.scalars(select(CapaRootCauseVerification).where(
             CapaRootCauseVerification.capa_id == owned.report_id))).all())
         for row in rows:
-            row.root_cause_text = '机密客户验证根因'
-            row.result = '号码13800138000，温度85°C'
+            row.root_cause_text = 'Confidential customer verified root cause'
+            row.result = 'Number 13800138000, temperature85°C'
             row.source_ref = None
         owned.verification_ids = [row.verification_id for row in rows]
         await db.commit()

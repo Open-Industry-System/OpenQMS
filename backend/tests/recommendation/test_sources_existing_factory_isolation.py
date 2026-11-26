@@ -79,7 +79,7 @@ async def test_semantic_search_adds_factory_filter_when_factory_id_set():
 
     factory_a = uuid.uuid4()
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": "PL-A"},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": "PL-A"},
         user_product_lines=None,  # admin: no PL filter
         stage="d4",
         factory_id=factory_a,
@@ -99,7 +99,7 @@ async def test_semantic_search_omits_factory_filter_when_factory_id_none():
     src = SemanticSearchSource(db, _make_embedding())
 
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": "PL-A"},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": "PL-A"},
         user_product_lines=None,
         stage="d4",
         factory_id=None,
@@ -122,7 +122,7 @@ async def test_historical_capa_adds_factory_filter_when_factory_id_set():
 
     factory_a = uuid.uuid4()
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": "PL-A"},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": "PL-A"},
         user_product_lines=None,
         stage="d4",
         factory_id=factory_a,
@@ -142,7 +142,7 @@ async def test_historical_capa_omits_factory_filter_when_factory_id_none():
     src = HistoricalCAPASource(db, _make_embedding())
 
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": "PL-A"},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": "PL-A"},
         user_product_lines=None,
         stage="d4",
         factory_id=None,
@@ -162,20 +162,20 @@ async def test_historical_capa_none_factory_returns_rows():
     capa_id = uuid.uuid4()
     rows = [{
         "entity_id": capa_id,
-        "chunk_text": "螺栓尺寸超差",
+        "chunk_text": "Bolt dimension out of tolerance",
         "similarity": 0.75,
         "document_no": "8D-A-001",
-        "severity": "严重",
+        "severity": "serious",
         "source_updated_at": "2026-05-01",
-        "d4_root_cause": "螺栓尺寸超差",
-        "d5_correction": "增加温控",
+        "d4_root_cause": "Bolt dimension out of tolerance",
+        "d5_correction": "Add temperature control",
         "product_line_code": "PL-A",
     }]
     captured = _capture_execute_mappings(db, rows=rows)
     src = HistoricalCAPASource(db, _make_embedding())
 
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": "PL-A"},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": "PL-A"},
         user_product_lines=None,
         stage="d4",
         factory_id=None,
@@ -199,7 +199,7 @@ async def test_historical_capa_measure_adds_factory_filter_when_factory_id_set()
 
     factory_a = uuid.uuid4()
     ctx = RecommendationContext(
-        capa_data={"d4_root_cause": "螺栓尺寸超差", "product_line_code": "PL-A"},
+        capa_data={"d4_root_cause": "Bolt dimension out of tolerance", "product_line_code": "PL-A"},
         user_product_lines=None,
         stage="d5",
         factory_id=factory_a,
@@ -219,7 +219,7 @@ async def test_historical_capa_measure_omits_factory_filter_when_factory_id_none
     src = HistoricalCAPAMeasureSource(db, _make_embedding())
 
     ctx = RecommendationContext(
-        capa_data={"d4_root_cause": "螺栓尺寸超差", "product_line_code": "PL-A"},
+        capa_data={"d4_root_cause": "Bolt dimension out of tolerance", "product_line_code": "PL-A"},
         user_product_lines=None,
         stage="d5",
         factory_id=None,
@@ -237,19 +237,19 @@ async def test_historical_capa_measure_none_factory_returns_rows():
     capa_id = uuid.uuid4()
     rows = [{
         "entity_id": capa_id,
-        "chunk_text": "螺栓尺寸超差",
+        "chunk_text": "Bolt dimension out of tolerance",
         "similarity": 0.75,
         "document_no": "8D-A-001",
-        "severity": "严重",
+        "severity": "serious",
         "source_updated_at": "2026-05-01",
-        "d5_correction": "增加温控",
+        "d5_correction": "Add temperature control",
         "product_line_code": "PL-A",
     }]
     captured = _capture_execute_mappings(db, rows=rows)
     src = HistoricalCAPAMeasureSource(db, _make_embedding())
 
     ctx = RecommendationContext(
-        capa_data={"d4_root_cause": "螺栓尺寸超差", "product_line_code": "PL-A"},
+        capa_data={"d4_root_cause": "Bolt dimension out of tolerance", "product_line_code": "PL-A"},
         user_product_lines=None,
         stage="d5",
         factory_id=None,
@@ -305,10 +305,10 @@ async def _seed_capa(db, factory_id, pl_code, user_id, suffix):
         product_line_code=pl_code,
         factory_id=factory_id,
         status="D8_CLOSURE",
-        severity="严重",
-        d2_description=f"问题 {suffix}",
-        d4_root_cause=f"根因 {suffix}",
-        d5_correction=f"措施 {suffix}",
+        severity="serious",
+        d2_description=f"Problem {suffix}",
+        d4_root_cause=f"Root cause {suffix}",
+        d5_correction=f"Action {suffix}",
         created_by=user_id,
     )
     db.add(capa)
@@ -430,7 +430,7 @@ async def test_semantic_search_blocks_cross_factory_rows(db, default_factory, ad
     }
 
     ctx = RecommendationContext(
-        capa_data={"d2_description": f"问题 {suffix_a}", "product_line_code": pl_a_code},
+        capa_data={"d2_description": f"Problem {suffix_a}", "product_line_code": pl_a_code},
         user_product_lines=None,
         stage="d4",
         factory_id=default_factory.id,

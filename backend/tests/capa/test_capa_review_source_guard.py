@@ -205,7 +205,7 @@ async def test_committed_json_creator_serializes_after_deletion_final_recheck(re
         assert not creation.done()
         release.set()
         await asyncio.wait_for(deletion, 10)
-        with pytest.raises(ValueError, match="Version parent not found|分析输入已变更"):
+        with pytest.raises(ValueError, match="Version parent not found|Analysis inputs changed"):
             await asyncio.wait_for(creation, 10)
         async with review_case.session_factory() as db:
             assert await db.get(FMEADocument if doc_type == "fmea" else ControlPlan, review_sources.identity(doc_type)) is None

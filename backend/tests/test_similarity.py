@@ -3,15 +3,15 @@ from app.utils.similarity import compute_similarity
 
 
 def test_substring_match():
-    score, reason = compute_similarity("焊接不良", "焊接不良原因分析")
+    score, reason = compute_similarity("Weld defect", "Weld defect cause analysis")
     assert score == 0.75
     assert reason == "substring_match"
 
 
 def test_bigram_jaccard():
-    # "密封失效" vs "密封不良" — bigram Jaccard = 1/5 = 0.2，不足
-    # 改用共享 bigram 更多的词对来测试 Jaccard 路径
-    score, reason = compute_similarity("焊接参数偏移", "焊接参数失控")
+    # "Seal failure" vs "Seal defect" -- bigram Jaccard too low
+    # use a word pair sharing more bigrams to test the Jaccard path
+    score, reason = compute_similarity("Welding parameter drift", "Welding parameter runaway")
     assert score > 0.3
     assert score < 1.0
     assert reason == "text_similarity"

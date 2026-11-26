@@ -45,7 +45,7 @@ def e2e_user_id(mig_db_url):
         # Create a role first (required for user.role_id FK)
         c.execute(text(
             "INSERT INTO role_definitions (id, role_key, name_zh, name_en, description, is_system, is_editable, is_active, created_at) "
-            "VALUES (:rid, 'test_role', '测试角色', 'Test Role', 'Test role for D3 migration tests', false, true, true, now())"
+            "VALUES (:rid, 'test_role', 'Testrolle', 'Test Role', 'Test role for D3 migration tests', false, true, true, now())"
         ), {"rid": role_id})
         # Create user with role_id
         c.execute(text(

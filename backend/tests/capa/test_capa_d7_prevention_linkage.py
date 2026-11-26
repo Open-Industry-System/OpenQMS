@@ -13,7 +13,7 @@ from app.services.capa_d7_action_service import (
 pytestmark = pytest.mark.requires_db
 
 
-async def _make_capa(db, factory_id, user_id, d5="措施A", status="D7_PREVENTION"):
+async def _make_capa(db, factory_id, user_id, d5="ActionA", status="D7_PREVENTION"):
     capa = CAPAEightD(
         report_id=uuid.uuid4(), document_no=f"8D-D7L-{uuid.uuid4().hex[:6]}",
         title="t", product_line_code="DC-DC-100", factory_id=factory_id,
@@ -25,9 +25,9 @@ async def _make_capa(db, factory_id, user_id, d5="措施A", status="D7_PREVENTIO
 
 async def _make_fmea_with_prevention(db, factory_id, user_id, pl_code="DC-DC-100"):
     graph = {"nodes": [
-        {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-        {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
-        {"id": "pc-1", "type": "PreventionControl", "name": "已有控制"},
+        {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+        {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
+        {"id": "pc-1", "type": "PreventionControl", "name": "Existing control"},
     ], "edges": [
         {"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"},
         {"source": "c-1", "target": "pc-1", "type": "PREVENTED_BY"},
@@ -72,8 +72,8 @@ async def test_confirmed_copies_prevention_and_writes_linkage(db, default_factor
         action="confirmed", fmea_id=fmea.fmea_id, failure_mode_node_id="fm-1",
         failure_cause_node_id="c-1", match_source="linked"), admin_user)
     assert rec.prevention_control_node_id == "pc-1"
-    assert rec.prevention_control_name_before == "已有控制"
-    assert rec.prevention_control_name_after == "已有控制"  # confirmed: before==after==canonical
+    assert rec.prevention_control_name_before == "Existing control"
+    assert rec.prevention_control_name_after == "Existing control"  # confirmed: before==after==canonical
     audits = (await db.execute(select(AuditLog).where(AuditLog.record_id == capa.report_id))).scalars().all()
     linkages = [a for a in audits if a.action == "FMEA_LINKAGE_CREATED"]
     assert len(linkages) == 1
@@ -84,9 +84,9 @@ async def test_confirmed_copies_prevention_and_writes_linkage(db, default_factor
 @pytest.mark.asyncio
 async def test_confirmed_rule_no_linkage(db, default_factory, admin_user):
     from app.services.capa_service import get_d7_recommendations
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="收紧螺栓尺寸公差")
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="Tighten the bolt dimension tolerance")
     # No linked FMEA → rule engine fallback rec (fmea_id=None); use real synthetic key.
-    capa.d4_root_cause = "来料螺栓尺寸超差"
+    capa.d4_root_cause = "Incoming bolt dimensions out of tolerance"
     await db.flush()
     recs = get_d7_recommendations(
         {"fmea_ref_id": None, "fmea_node_id": None, "d4_root_cause": capa.d4_root_cause,
@@ -165,8 +165,8 @@ async def test_autofill_new_prevention_gate_passes(db, default_factory, admin_us
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     # graph WITHOUT prevention control → auto-fill creates one
     graph = {"nodes": [
-        {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-        {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
+        {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+        {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
     ], "edges": [{"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"}]}
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(), document_no=f"PFMEA-AF-{uuid.uuid4().hex[:6]}", title="t",
@@ -191,8 +191,8 @@ async def test_autofill_new_prevention_gate_passes(db, default_factory, admin_us
 async def test_autofill_writes_linkage_prevention(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     graph = {"nodes": [
-        {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-        {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
+        {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+        {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
     ], "edges": [{"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"}]}
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(), document_no=f"PFMEA-AFL-{uuid.uuid4().hex[:6]}", title="t",

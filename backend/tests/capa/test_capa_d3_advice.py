@@ -55,7 +55,7 @@ async def test_advice_three_phase_running_then_done(db, capa_d3_done_report, llm
     llm_mock.return_value = {
         "advice": [{
             "advice_type": "recall",
-            "advice_text": "建议召回批次 customer_01",
+            "advice_text": "Recall recommended for batch customer_01",
             "target_batch_refs": [batch_key] if batch_key else None,
             "provenance_sources_hint": ["shipment"],
         }]
@@ -267,7 +267,7 @@ async def test_advice_text_customer_name_restored(db, capa_d3_done_report, llm_m
     capa, report, run, user = capa_d3_done_report
     batch_key = report.batches[0]["batch_key"]
     llm_mock.return_value = {
-        "advice": [{"advice_type": "recall", "advice_text": "召回 customer_01 批次", "target_batch_refs": [batch_key], "provenance_sources_hint": ["shipment"]}]
+        "advice": [{"advice_type": "recall", "advice_text": "recall customer_01 batch", "target_batch_refs": [batch_key], "provenance_sources_hint": ["shipment"]}]
     }
     r = await generate_advice(db, capa.report_id, report.report_id, user, D3AdviceRequest())
     advice = (await db.execute(select(CapaD3AiAdvice).where(CapaD3AiAdvice.generation_id == r["generation_id"]))).scalars().first()

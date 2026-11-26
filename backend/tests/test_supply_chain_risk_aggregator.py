@@ -19,7 +19,7 @@ async def test_user(db, default_factory):
     )
     role = result.scalar_one_or_none()
     if role is None:
-        db.add(RoleDefinition(role_key="admin", name_zh="管理员", name_en="Admin", is_system=True, is_active=True))
+        db.add(RoleDefinition(role_key="admin", name_zh="Administrator", name_en="Admin", is_system=True, is_active=True))
         await db.flush()
         result = await db.execute(select(RoleDefinition).where(RoleDefinition.role_key == "admin"))
         role = result.scalar_one()

@@ -169,10 +169,10 @@ DEFAULT_FACTORY_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 @pytest.fixture
 def sessionmaker():
-    """返回测试引擎上的 async_sessionmaker，用于需要真实提交会话的并发测试。
+    """Return the async_sessionmaker of the test engine for concurrency tests that need really committing sessions.
 
-    常规 ``db`` fixture 把 commit() 替换为 flush 并在外层事务内回滚，无法验证
-    FOR UPDATE 行锁的并发语义。此 fixture 提供独立的、真实提交的 AsyncSession。
+    The regular ``db`` fixture replaces commit() with flush and rolls back in an outer transaction, so it cannot verify
+    FOR UPDATE row lock concurrency semantics. This fixture provides an independent, really committing AsyncSession.
     """
     _require_database_lane()
     return _test_session_factory
@@ -283,13 +283,13 @@ async def admin_user(db: AsyncSession, default_factory: Factory) -> User:
     role_result = await db.execute(select(RoleDefinition))
     existing_roles = {r.role_key for r in role_result.scalars().all()}
     _SYSTEM_ROLES = [
-        ("admin", "系统管理员", "System Admin", True, False, True, 1),
-        ("manager", "质量经理", "Quality Manager", True, True, False, 2),
-        ("viewer", "只读用户", "Viewer", True, False, False, 3),
-        ("customer_qe", "客户质量工程师", "Customer QE", True, True, False, 4),
-        ("supplier_qe", "供应商质量工程师", "Supplier QE", True, True, False, 5),
-        ("field_qe", "现场质量工程师", "Field QE", True, True, False, 6),
-        ("planning_qe", "前期策划质量工程师", "Planning QE", True, True, False, 7),
+        ("admin", "Systemadministrator", "System Admin", True, False, True, 1),
+        ("manager", "Qualitätsmanager", "Quality Manager", True, True, False, 2),
+        ("viewer", "Nur-Lese-Benutzer", "Viewer", True, False, False, 3),
+        ("customer_qe", "Kundenqualitätsingenieur", "Customer QE", True, True, False, 4),
+        ("supplier_qe", "Lieferantenqualitätsingenieur", "Supplier QE", True, True, False, 5),
+        ("field_qe", "Fertigungsqualitätsingenieur", "Field QE", True, True, False, 6),
+        ("planning_qe", "Qualitätsingenieur Vorausplanung", "Planning QE", True, True, False, 7),
     ]
     for role_key, name_zh, name_en, is_system, is_editable, bypass, sort in _SYSTEM_ROLES:
         if role_key not in existing_roles:
@@ -416,7 +416,7 @@ async def viewer_user(db: AsyncSession, default_factory: Factory) -> User:
     result = await db.execute(select(RoleDefinition).where(RoleDefinition.role_key == "viewer"))
     role = result.scalar_one_or_none()
     if role is None:
-        role = RoleDefinition(role_key="viewer", name_zh="只读用户", name_en="Viewer", is_system=True, is_active=True)
+        role = RoleDefinition(role_key="viewer", name_zh="Nur-Lese-Benutzer", name_en="Viewer", is_system=True, is_active=True)
         db.add(role)
         await db.flush()
     user = User(

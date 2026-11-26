@@ -99,7 +99,7 @@ async def test_employee_http_tenant_current_scope_and_source_denial(owned_outcom
         first = await client.get(path)
         second = await other.get(path)
         assert first.status_code == second.status_code == 200
-        assert first.json()['core']['d6_verification'] == '实施后复测合格'
+        assert first.json()['core']['d6_verification'] == 'Re-test after implementation passed'
         assert second.json()['core']['d6_verification'] == 'OTHER TENANT MATERIAL'
         assert first.json()['revision'] != second.json()['revision']
         wrong = await client.get(path, headers={'X-Tenant-ID': owned.other_slug})
@@ -158,12 +158,12 @@ async def test_employee_http_terminal_writes_have_no_material_or_closure_side_ef
         assert response.status_code == 403
         assert await owned.snapshot() == before
         seen = (await approver.get(path + '/outcome-review')).json()
-        supplement = await editor.put(path, json={'d8_closure': '结案后追补；不属于已审依据。'})
+        supplement = await editor.put(path, json={'d8_closure': 'Added after closure; not part of the reviewed basis.'})
         assert supplement.status_code == 200
         after = (await approver.get(path + '/outcome-review')).json()
         assert after['core'] == seen['core'] and after['revision'] == seen['revision']
         assert after['supplement']['review_scope'] == 'unreviewed_supplement'
-        assert after['supplement']['text'] == '结案后追补；不属于已审依据。'
+        assert after['supplement']['text'] == 'Added after closure; not part of the reviewed basis.'
         archived = await approver.post(path + '/advance', json={'target_state': 'ARCHIVED'})
         assert archived.status_code == 200
         assert archived.json()['capa']['status'] == 'ARCHIVED'
@@ -206,7 +206,7 @@ async def test_employee_controlled_document_http_provisioning_needs_no_provider(
         fmea = await client.get(f"/api/fmea/{sources['fmea_id']}")
         assert cp.status_code == fmea.status_code == 200
         assert len(cp.json()['items']) == 1
-        assert cp.json()['items'][0]['control_method'] == '更换扭矩工具并点检'
+        assert cp.json()['items'][0]['control_method'] == 'Replace torque tool and inspect'
         assert fmea.json()['graph_data']['wizardScope']['wizard_completed'] is True
         report = await client.get(f'/api/capa/{owned.report_id}')
         assert report.status_code == 200

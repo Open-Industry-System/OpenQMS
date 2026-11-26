@@ -78,7 +78,7 @@ async def evidence(owned):
 
 def test_allowlist_serializer_sorted_utc_and_full_digest():
     mod = projection()
-    capa = SimpleNamespace(report_id=uuid.uuid4(), document_no="8D-中文", status="D4_ANALYSIS", severity="major",
+    capa = SimpleNamespace(report_id=uuid.uuid4(), document_no="8D-\u4e2d\u6587", status="D4_ANALYSIS", severity="major",
         factory_id=uuid.uuid4(), product_line_code="LINE", updated_at=datetime(2026, 1, 1, 8, tzinfo=timezone(timedelta(hours=8))),
         title="SECRET", d4_root_cause="SECRET")
     rows = [SimpleNamespace(verification_id=uuid.UUID(int=i), conclusion="pending", is_verified=False, result="SECRET") for i in (2, 1)]

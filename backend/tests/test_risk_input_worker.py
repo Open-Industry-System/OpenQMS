@@ -47,7 +47,7 @@ async def _make_capa(db, factory_id, user_id, supplier_id=None) -> CAPAEightD:
         factory_id=factory_id,
         created_by=user_id,
         status="D8_CLOSURE",
-        severity="严重",
+        severity="serious",
         supplier_id=supplier_id,
     )
     db.add(capa)
@@ -117,8 +117,8 @@ async def _make_input(
         factory_id=factory_id,
         product_line_code="DC-DC-100",
         created_by=user_id,
-        severity="严重",
-        disposition="退货",
+        severity="serious",
+        disposition="Return",
         repeat_suggested=True,
         repeat_confirmed=True,
         repeat_detection_status="matched",
@@ -258,7 +258,7 @@ async def test_claim_batch_locks_pending(db, pending_input_factory):
 
 @pytest.mark.asyncio
 async def test_process_one_uses_claim_token_and_processes(db, pending_input_with_r11):
-    """process_one 重锁 + claim_token 校验 + 成功 processed + 写 SENT。"""
+    """process_one re-locks + claim_token check + successful processed + writes SENT."""
     inp, _supplier = pending_input_with_r11
     claimed = await claim_batch(db, 10)
     await db.commit()
@@ -290,7 +290,7 @@ async def test_process_one_uses_claim_token_and_processes(db, pending_input_with
 
 @pytest.mark.asyncio
 async def test_process_one_aborts_when_claim_token_mismatch(db, pending_input_factory):
-    """token 不匹配 → 放弃不处理。"""
+    """token mismatch -> give up without processing."""
     inp = await pending_input_factory()
     claimed = await claim_batch(db, 10)
     await db.commit()
@@ -305,7 +305,7 @@ async def test_process_one_aborts_when_claim_token_mismatch(db, pending_input_fa
 
 @pytest.mark.asyncio
 async def test_process_one_failure_retries_then_error(db, pending_input_without_r11):
-    """缺 R11 → raise → attempt 累加 + pending+next_retry；超 max → error。"""
+    """R11 missing -> raise -> attempt incremented + pending+next_retry; beyond max -> error."""
     inp, _supplier = pending_input_without_r11
     claimed = await claim_batch(db, 10)
     await db.commit()
@@ -344,7 +344,7 @@ async def test_process_one_failure_retries_then_error(db, pending_input_without_
 
 @pytest.mark.asyncio
 async def test_recover_stale_resets_old_processing(db, input_factory):
-    """processing 超 10min → reset pending；达 max_attempts 的不重置为 pending，标 error。"""
+    """processing older than 10 min -> reset to pending; rows at max_attempts are not reset but marked error."""
     stale = await input_factory(
         status="processing",
         locked_at=datetime.now(timezone.utc) - timedelta(minutes=11),
@@ -376,7 +376,7 @@ async def test_recover_stale_resets_old_processing(db, input_factory):
 
 @pytest.mark.asyncio
 async def test_claim_batch_serializes_same_supplier_pl(db, admin_user, default_factory, seed_supplier):
-    """同一 supplier+PL 的多个 pending 一次最多 claim 1 条；已有 processing 时不 claim 同组。"""
+    """At most 1 pending row per supplier+PL is claimed at a time; no claim while the group has a processing row."""
     fid = default_factory.id
     uid = admin_user.user_id
     sid = seed_supplier.supplier_id

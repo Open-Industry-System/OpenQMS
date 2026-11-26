@@ -41,8 +41,8 @@ def _make_template_item(**overrides) -> IqcTemplateItem:
         "item_id": uuid.uuid4(),
         "template_id": uuid.uuid4(),
         "sort_order": 0,
-        "category": "外观",
-        "item_name": "外观检查",
+        "category": "Appearance",
+        "item_name": "Visual check",
         "inspect_type": "attribute",
         "sample_size": 5,
     }
@@ -110,7 +110,7 @@ async def test_start_inspection_success():
 async def test_start_inspection_not_found():
     db = create_mock_db()
     with patch.object(iqc_inspection_service, "get_inspection", return_value=None):
-        with pytest.raises(ValueError, match="检验单不存在"):
+        with pytest.raises(ValueError, match="Inspection does not exist"):
             await iqc_inspection_service.start_inspection(db, uuid.uuid4(), uuid.uuid4())
 
 
@@ -153,14 +153,14 @@ async def test_judge_inspection_rejected():
             inspection.inspection_id,
             inspection_result="rejected",
             defect_qty=3,
-            defect_description="发现3个外观缺陷",
+            defect_description="3 visual defects found",
             sample_qty=20,
             user_id=user_id,
         )
 
     assert result.inspection_result == "rejected"
     assert result.defect_qty == 3
-    assert result.defect_description == "发现3个外观缺陷"
+    assert result.defect_description == "3 visual defects found"
 
 
 # ─── close_inspection ───
@@ -191,13 +191,13 @@ async def test_request_reinspect_validation():
     # Not judged - should fail
     inspection_pending = _make_inspection(status="pending")
     with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection_pending):
-        with pytest.raises(ValueError, match="仅已拒收的检验单可申请复检"):
+        with pytest.raises(ValueError, match="Re-inspection is only possible for rejected inspections"):
             await iqc_inspection_service.request_reinspect(db, uuid.uuid4(), uuid.uuid4())
 
     # Accepted (not rejected) - should fail
     inspection_accepted = _make_inspection(status="judged", inspection_result="accepted")
     with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection_accepted):
-        with pytest.raises(ValueError, match="仅已拒收的检验单可申请复检"):
+        with pytest.raises(ValueError, match="Re-inspection is only possible for rejected inspections"):
             await iqc_inspection_service.request_reinspect(db, uuid.uuid4(), uuid.uuid4())
 
 
@@ -211,17 +211,17 @@ async def test_approve_concession():
     inspection = _make_inspection(
         status="judged",
         inspection_result="rejected",
-        defect_description="尺寸超差",
+        defect_description="Dimension out of tolerance",
     )
 
     with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection):
         result = await iqc_inspection_service.approve_concession(
-            db, inspection.inspection_id, "客户同意让步接收", user_id
+            db, inspection.inspection_id, "Customer agreed to concession", user_id
         )
 
     assert result.inspection_result == "concession"
-    assert "让步接收" in result.defect_description
-    assert "尺寸超差" in result.defect_description
+    assert "Concession" in result.defect_description
+    assert "Dimension out of tolerance" in result.defect_description
 
 
 @pytest.mark.asyncio
@@ -236,11 +236,11 @@ async def test_approve_concession_no_existing_description():
 
     with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection):
         result = await iqc_inspection_service.approve_concession(
-            db, inspection.inspection_id, "紧急让步", user_id
+            db, inspection.inspection_id, "Urgent concession", user_id
         )
 
     assert result.inspection_result == "concession"
-    assert result.defect_description.startswith("让步接收原因:")
+    assert result.defect_description.startswith("Concession reason::")
 
 
 @pytest.mark.asyncio
@@ -249,7 +249,7 @@ async def test_approve_concession_wrong_status():
     inspection = _make_inspection(status="pending")
 
     with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection):
-        with pytest.raises(ValueError, match="仅已拒收的检验单可让步接收"):
+        with pytest.raises(ValueError, match="Concession is only possible for rejected inspections"):
             await iqc_inspection_service.approve_concession(
                 db, uuid.uuid4(), "reason", uuid.uuid4()
             )
@@ -274,7 +274,7 @@ async def test_update_inspection_only_pending():
     # Inspecting - should fail
     inspection2 = _make_inspection(status="inspecting")
     with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection2):
-        with pytest.raises(ValueError, match="仅待检验状态可编辑"):
+        with pytest.raises(ValueError, match="Only pending inspections can be edited"):
             await iqc_inspection_service.update_inspection(
                 db, inspection2.inspection_id, user_id, part_no="NEW-PART"
             )
@@ -299,7 +299,7 @@ async def test_delete_inspection_only_pending():
     # Inspecting - should fail
     inspection2 = _make_inspection(status="inspecting")
     with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection2):
-        with pytest.raises(ValueError, match="仅待检验状态可删除"):
+        with pytest.raises(ValueError, match="Only pending inspections can be deleted"):
             await iqc_inspection_service.delete_inspection(
                 db, inspection2.inspection_id, user_id
             )

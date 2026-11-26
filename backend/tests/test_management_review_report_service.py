@@ -17,8 +17,8 @@ async def test_build_sections_maps_data_package():
         "previous_review_actions": {"total_outputs": 10, "completed": 8},
     }
     manual_inputs = {
-        "external_factors": "市场竞争加剧",
-        "customer_satisfaction": {"summary": "客户满意度 92%"},
+        "external_factors": "Increasing market competition",
+        "customer_satisfaction": {"summary": "Customer satisfaction 92%"},
     }
     sections = report_service._build_sections(data_package, manual_inputs)
     keys = [s["key"] for s in sections]
@@ -28,7 +28,7 @@ async def test_build_sections_maps_data_package():
     quality_section = next(s for s in sections if s["key"] == "quality_goals")
     assert "5" in quality_section["base_text"]
     external_section = next(s for s in sections if s["key"] == "external_factors")
-    assert "市场竞争加剧" in external_section["base_text"]
+    assert "Increasing market competition" in external_section["base_text"]
 
 
 async def _review(db, default_factory, user=None):

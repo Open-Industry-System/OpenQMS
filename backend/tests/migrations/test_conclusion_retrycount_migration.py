@@ -15,7 +15,7 @@ def _cfg(mig_url: str) -> Config:
 
 
 def test_migration_aborts_on_dirty_method_data(mig_db_url):
-    """非法 method 行存在时 upgrade 抛 RuntimeError 且 method CHECK / conclusion 列 / d4_retry_count 列均未残留。"""
+    """With invalid method rows the upgrade raises RuntimeError and leaves no method CHECK / conclusion column / d4_retry_count column behind."""
     command.upgrade(_cfg(mig_db_url), A3_HEAD)
 
     engine = create_engine(mig_db_url.replace("postgresql+asyncpg://", "postgresql+psycopg://"))
@@ -27,7 +27,7 @@ def test_migration_aborts_on_dirty_method_data(mig_db_url):
             "INSERT INTO capa_eightd (report_id, document_no, title, product_line_code, status, severity, "
             " factory_id, d1_team, d2_description, d3_interim, d4_root_cause, d5_correction, d6_verification, "
             " d7_prevention, d8_closure, due_date, created_at, updated_at) "
-            "VALUES (gen_random_uuid(), '8D-TEST-001', 't', 'PL', 'D4_ROOT_CAUSE', '一般', "
+            "VALUES (gen_random_uuid(), '8D-TEST-001', 't', 'PL', 'D4_ROOT_CAUSE', '\u4e00\u822c', "
             " '00000000-0000-0000-0000-000000000001', '[]'::jsonb, '', '', '', '', '', '', '', NULL, now(), now())"))
         conn.execute(sa.text(
             "INSERT INTO capa_root_cause_verification "
@@ -59,8 +59,8 @@ def test_migration_aborts_on_dirty_method_data(mig_db_url):
 
 
 def test_backfill_passed_to_conclusion(mig_db_url):
-    """CASE-WHEN IS_VERIFIED THEN 'passed' ELSE 'pending' — 映射结果正确。"""
-    # 1) 升到 A3_HEAD：有 is_verified，无 conclusion
+    """CASE-WHEN IS_VERIFIED THEN 'passed' ELSE 'pending' — mapping result is correct."""
+    # 1) upgrade to A3_HEAD: is_verified present, no conclusion
     command.upgrade(_cfg(mig_db_url), A3_HEAD)
 
     engine = create_engine(mig_db_url.replace("postgresql+asyncpg://", "postgresql+psycopg://"))
@@ -72,7 +72,7 @@ def test_backfill_passed_to_conclusion(mig_db_url):
             "INSERT INTO capa_eightd (report_id, document_no, title, product_line_code, status, severity, "
             " factory_id, d1_team, d2_description, d3_interim, d4_root_cause, d5_correction, d6_verification, "
             " d7_prevention, d8_closure, due_date, created_at, updated_at) "
-            "VALUES (gen_random_uuid(), '8D-BF-001', 't', 'PL', 'D4_ROOT_CAUSE', '一般', "
+            "VALUES (gen_random_uuid(), '8D-BF-001', 't', 'PL', 'D4_ROOT_CAUSE', '\u4e00\u822c', "
             " '00000000-0000-0000-0000-000000000001', '[]'::jsonb, '', '', '', '', '', '', '', NULL, now(), now())"))
         conn.execute(sa.text(
             "INSERT INTO capa_root_cause_verification "
@@ -91,10 +91,10 @@ def test_backfill_passed_to_conclusion(mig_db_url):
         conn.commit()
     engine.dispose()
 
-    # 2) 升到 B1_REV — 执行 backfill
+    # 2) upgrade to B1_REV -- run the backfill
     command.upgrade(_cfg(mig_db_url), B1_REV)
 
-    # 3) 断言映射结果
+    # 3) assert the mapping result
     engine = create_engine(mig_db_url.replace("postgresql+asyncpg://", "postgresql+psycopg://"))
     with engine.connect() as conn:
         row = conn.execute(sa.text(
@@ -110,7 +110,7 @@ def test_backfill_passed_to_conclusion(mig_db_url):
 
 
 def test_migration_clean_upgrade_downgrade(mig_db_url):
-    """无脏数据时 upgrade B1 新增结论列、method/conclusion CHECK、d4_retry_count；downgrade 回 A3 全部移除。"""
+    """Without dirty data upgrade B1 adds the conclusion column, method/conclusion CHECKs, d4_retry_count; downgrade to A3 removes them all."""
     command.upgrade(_cfg(mig_db_url), B1_REV)
 
     engine = create_engine(mig_db_url.replace("postgresql+asyncpg://", "postgresql+psycopg://"))

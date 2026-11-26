@@ -96,7 +96,7 @@ async def test_create_capa_persists_supplier_id(db, default_factory, admin_user)
         db,
         title="t",
         document_no=f"8D-CREATE-{uuid.uuid4().hex[:6]}",
-        severity="严重",
+        severity="serious",
         due_date=None,
         user_id=admin_user.user_id,
         product_line_code="DC-DC-100",
@@ -113,12 +113,12 @@ async def test_create_capa_rejects_cross_factory_supplier(db, default_factory, a
     db.add(other)
     await db.flush()
     other_supplier = await _make_supplier(db, other.id, admin_user.user_id)
-    with pytest.raises(ValueError, match="同一工厂"):
+    with pytest.raises(ValueError, match="same plant"):
         await create_capa(
             db,
             title="t",
             document_no=f"8D-CREATE-{uuid.uuid4().hex[:6]}",
-            severity="严重",
+            severity="serious",
             due_date=None,
             user_id=admin_user.user_id,
             product_line_code="DC-DC-100",
@@ -130,12 +130,12 @@ async def test_create_capa_rejects_cross_factory_supplier(db, default_factory, a
 @pytest.mark.requires_db
 @pytest.mark.asyncio
 async def test_create_capa_rejects_missing_supplier(db, default_factory, admin_user):
-    with pytest.raises(ValueError, match="供应商不存在"):
+    with pytest.raises(ValueError, match="Supplier does not exist"):
         await create_capa(
             db,
             title="t",
             document_no=f"8D-CREATE-{uuid.uuid4().hex[:6]}",
-            severity="严重",
+            severity="serious",
             due_date=None,
             user_id=admin_user.user_id,
             product_line_code="DC-DC-100",
@@ -147,14 +147,14 @@ async def test_create_capa_rejects_missing_supplier(db, default_factory, admin_u
 @pytest.mark.requires_db
 @pytest.mark.asyncio
 async def test_update_capa_rejects_cross_factory_supplier(db, default_factory, admin_user):
-    """supplier 与 capa 不同厂 → ValueError。"""
+    """supplier in a different factory than the capa -> ValueError."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, status="D4_ROOT_CAUSE")
     other = Factory(id=uuid.uuid4(), code=f"OF-{uuid.uuid4().hex[:6]}", name="Other")
     db.add(other)
     await db.flush()
     other_supplier = await _make_supplier(db, other.id, admin_user.user_id)
 
-    with pytest.raises(ValueError, match="同一工厂"):
+    with pytest.raises(ValueError, match="same plant"):
         await update_capa(
             db, capa, {"supplier_id": other_supplier.supplier_id}, admin_user.user_id
         )
@@ -164,7 +164,7 @@ async def test_update_capa_rejects_cross_factory_supplier(db, default_factory, a
 @pytest.mark.asyncio
 async def test_update_capa_rejects_missing_supplier(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, status="D4_ROOT_CAUSE")
-    with pytest.raises(ValueError, match="供应商不存在"):
+    with pytest.raises(ValueError, match="Supplier does not exist"):
         await update_capa(db, capa, {"supplier_id": uuid.uuid4()}, admin_user.user_id)
 
 
@@ -181,7 +181,7 @@ async def test_update_capa_allows_same_factory_supplier_before_d7(db, default_fa
 @pytest.mark.requires_db
 @pytest.mark.asyncio
 async def test_update_capa_locks_supplier_id_after_d7_completed(db, default_factory, admin_user):
-    """D7_COMPLETED 后改 supplier_id → ValueError。"""
+    """D7_COMPLETED changing supplier_id after D7_COMPLETED -> ValueError."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, status="D7_COMPLETED")
     sup = await _make_supplier(db, default_factory.id, admin_user.user_id)
     with pytest.raises(ValueError, match="D7"):
@@ -191,7 +191,7 @@ async def test_update_capa_locks_supplier_id_after_d7_completed(db, default_fact
 @pytest.mark.requires_db
 @pytest.mark.asyncio
 async def test_update_capa_allows_same_supplier_id_after_d7(db, default_factory, admin_user):
-    """同值重提在锁定态允许（未实际变更）。"""
+    """Re-submitting the same value is allowed in the locked state (no real change)."""
     sup = await _make_supplier(db, default_factory.id, admin_user.user_id)
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id, status="D7_COMPLETED",
@@ -225,8 +225,8 @@ async def test_update_capa_locks_supplier_id_when_risk_input_exists_at_d7_preven
             factory_id=default_factory.id,
             product_line_code="DC-DC-100",
             created_by=admin_user.user_id,
-            severity="严重",
-            disposition="退货",
+            severity="serious",
+            disposition="return",
             repeat_suggested=True,
             repeat_confirmed=True,
             repeat_detection_status="matched",
@@ -236,7 +236,7 @@ async def test_update_capa_locks_supplier_id_when_risk_input_exists_at_d7_preven
     )
     await db.flush()
 
-    with pytest.raises(ValueError, match="已生成供应商风险输入"):
+    with pytest.raises(ValueError, match="Supplier risk input already generated"):
         await update_capa(db, capa, {"supplier_id": sup_b.supplier_id}, admin_user.user_id)
 
 
@@ -635,7 +635,7 @@ async def test_evaluate_in_tx_sees_concurrent_capa_under_lock(sessionmaker, monk
                 factory_id=factory_id,
                 product_line_code="DC-DC-100",
                 created_by=user_id,
-                severity="一般",
+                severity="general",
                 repeat_detection_status="not_matched",
                 matched_capa_nos=[],
                 status="processed",
@@ -1059,13 +1059,13 @@ async def test_update_capa_clear_supplier_blocked_when_input_exists(
         factory_id=default_factory.id,
         product_line_code="DC-DC-100",
         created_by=admin_user.user_id,
-        severity="一般",
+        severity="general",
         repeat_detection_status="not_matched",
         matched_capa_nos=[],
         status="pending",
     ))
     await db.flush()
-    with pytest.raises(ValueError, match="供应商风险输入"):
+    with pytest.raises(ValueError, match="Supplier risk input"):
         await update_capa(db, capa, {"supplier_id": None}, admin_user.user_id)
 
 
@@ -1144,11 +1144,11 @@ async def test_update_capa_product_line_frozen_when_input_exists(
         factory_id=default_factory.id,
         product_line_code="DC-DC-100",
         created_by=admin_user.user_id,
-        severity="一般",
+        severity="general",
         repeat_detection_status="not_matched",
         matched_capa_nos=[],
         status="pending",
     ))
     await db.flush()
-    with pytest.raises(ValueError, match="产品线"):
+    with pytest.raises(ValueError, match="Product line"):
         await update_capa(db, capa, {"product_line_code": "ALT-PL"}, admin_user.user_id)

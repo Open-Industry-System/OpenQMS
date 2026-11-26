@@ -128,7 +128,7 @@ async def test_update_rejects_duplicate_item_id(db, default_factory, admin_user)
         ControlPlanItemCreate(item_id=str(iid), step_no="20", product_characteristic="B",
                               control_method="m", source_fmea_node_id="s"),
     ])
-    with pytest.raises(ValueError, match="重复 item_id"):
+    with pytest.raises(ValueError, match="Duplicate item_id"):
         await update_control_plan(db, cp, data, admin_user.user_id)
 
 
@@ -150,7 +150,7 @@ async def test_update_rejects_foreign_item_id(db, default_factory, admin_user):
         ControlPlanItemCreate(item_id=str(foreign), step_no="10", product_characteristic="A",
                               control_method="m", source_fmea_node_id="s"),
     ])
-    with pytest.raises(ValueError, match="不属于当前控制计划"):
+    with pytest.raises(ValueError, match="does not belong to the current control plan"):
         await update_control_plan(db, cp, data, admin_user.user_id)
 
 
@@ -200,7 +200,7 @@ async def test_update_rejects_duplicate_temp_id(db, default_factory, admin_user)
         ControlPlanItemCreate(item_id="temp-x", step_no="20", product_characteristic="B",
                               control_method="m", source_fmea_node_id="s2"),
     ])
-    with pytest.raises(ValueError, match="重复 item_id"):
+    with pytest.raises(ValueError, match="Duplicate item_id"):
         await update_control_plan(db, cp, data, admin_user.user_id)
 
 
@@ -229,7 +229,7 @@ async def test_update_rejects_garbage_id_even_when_content_unchanged(db, default
         ControlPlanItemCreate(item_id="typo-not-uuid", step_no="10", product_characteristic="A",
                               control_method="m", source_fmea_node_id="s"),
     ])
-    with pytest.raises(ValueError, match="非法 item_id"):
+    with pytest.raises(ValueError, match="invalid item_id"):
         await update_control_plan(db, cp, data, admin_user.user_id)
 
 
@@ -259,5 +259,5 @@ async def test_update_rejects_foreign_id_same_content_count(db, default_factory,
         ControlPlanItemCreate(item_id=str(foreign), step_no="10", product_characteristic="A",
                               control_method="m", source_fmea_node_id="s"),
     ])
-    with pytest.raises(ValueError, match="不属于当前控制计划"):
+    with pytest.raises(ValueError, match="does not belong to the current control plan"):
         await update_control_plan(db, cp, data, admin_user.user_id)

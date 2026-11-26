@@ -16,7 +16,7 @@ from app.services.agent import provider_adapter
 
 @pytest.fixture
 def override_dependencies():
-    """注入 mock 数据库和认证用户"""
+    """Inject a mock database and an authenticated user"""
     async def mock_get_db():
         db = MagicMock()
         db.commit = AsyncMock()
@@ -60,23 +60,23 @@ def override_dependencies():
     app.dependency_overrides.clear()
 
 
-# ---------- 路由顺序验证 ----------
+# ---------- route order check ----------
 
 @pytest.mark.asyncio
 async def test_capabilities_not_intercepted_by_report_id():
-    """GET /api/capa/capabilities 不应被 /{report_id} 拦截"""
+    """GET /api/capa/capabilities must not be captured by /{report_id}"""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.get("/api/capa/capabilities")
-    # 不认证 → 401，说明路由匹配到 capabilities 而非 {report_id}
+    # unauthenticated -> 401 shows the route matched capabilities rather than {report_id}
     assert resp.status_code == status.HTTP_401_UNAUTHORIZED
 
 
-# ---------- 认证测试 ----------
+# ---------- authentication tests ----------
 
 @pytest.mark.asyncio
 async def test_draft_unauthenticated():
-    """未认证应返回 401"""
+    """Unauthenticated must return 401"""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
@@ -88,18 +88,18 @@ async def test_draft_unauthenticated():
 
 @pytest.mark.asyncio
 async def test_capabilities_unauthenticated():
-    """未认证访问 /{report_id}/draft/capabilities 应返回 401"""
+    """Unauthenticated access to /{report_id}/draft/capabilities must return 401"""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.get("/api/capa/{}/draft/capabilities".format(str(uuid.uuid4())))
     assert resp.status_code == status.HTTP_401_UNAUTHORIZED
 
 
-# ---------- capabilities 已认证 ----------
+# ---------- capabilities authenticated ----------
 
 @pytest.mark.asyncio
 async def test_global_capabilities_authenticated(override_dependencies):
-    """GET /api/capa/capabilities 认证后返回 ai_draft_enabled"""
+    """GET /api/capa/capabilities returns after authentication ai_draft_enabled"""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.get("/api/capa/capabilities")
@@ -136,7 +136,7 @@ async def test_invalid_step_returns_400(override_dependencies):
             json={"format": "structured", "request_id": str(uuid.uuid4())},
         )
     assert resp.status_code == status.HTTP_400_BAD_REQUEST
-    assert "无效的步骤" in resp.json()["detail"]
+    assert "Invalid step" in resp.json()["detail"]
 
 
 # ---------- P1-D capa_capabilities build_client probe ----------

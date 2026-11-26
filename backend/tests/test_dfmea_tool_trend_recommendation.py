@@ -8,32 +8,32 @@ from app.api.fmea import _recommend_anchor
 
 class TestRecommendAnchor:
     def test_failure_mode_uses_function_description(self):
-        assert _recommend_anchor("failure_mode", {"function_description": "电压采集"}) == "电压采集"
+        assert _recommend_anchor("failure_mode", {"function_description": "Voltage acquisition"}) == "Voltage acquisition"
 
     def test_failure_mode_falls_back_to_input_text(self):
-        assert _recommend_anchor("failure_mode", {"input_text": "采集"}) == "采集"
+        assert _recommend_anchor("failure_mode", {"input_text": "Acquisition"}) == "Acquisition"
 
     def test_empty_stored_key_does_not_gate_other_filled_field(self):
-        # 空的 function_description 不能挡住已填的 input_text（`or` 链式回退）
-        assert _recommend_anchor("failure_mode", {"function_description": "", "input_text": "采集"}) == "采集"
+        # an empty function_description must not hide a filled input_text (`or` fallback chain)
+        assert _recommend_anchor("failure_mode", {"function_description": "", "input_text": "Acquisition"}) == "Acquisition"
 
     def test_dfmea_tool_uses_task(self):
-        assert _recommend_anchor("dfmea_tool", {"task": "分析DC-DC转换器"}) == "分析DC-DC转换器"
+        assert _recommend_anchor("dfmea_tool", {"task": "Analyze the DC-DC converter"}) == "Analyze the DC-DC converter"
 
     def test_dfmea_trend_falls_back_to_title(self):
-        assert _recommend_anchor("dfmea_trend", {"fmea_title": "DC-DC转换器设计FMEA"}) == "DC-DC转换器设计FMEA"
+        assert _recommend_anchor("dfmea_trend", {"fmea_title": "DC-DC converter designFMEA"}) == "DC-DC converter designFMEA"
 
     def test_dfmea_tool_falls_back_to_team(self):
-        assert _recommend_anchor("dfmea_tool", {"team": "质量小组"}) == "质量小组"
+        assert _recommend_anchor("dfmea_tool", {"team": "Quality team"}) == "Quality team"
 
     def test_dfmea_trigger_input_text_last_resort(self):
-        assert _recommend_anchor("dfmea_trend", {"input_text": "客户投诉"}) == "客户投诉"
+        assert _recommend_anchor("dfmea_trend", {"input_text": "Customer complaints"}) == "Customer complaints"
 
     def test_dfmea_tool_empty_when_no_context(self):
         assert _recommend_anchor("dfmea_tool", {}) == ""
 
     def test_other_trigger_uses_failure_mode(self):
-        assert _recommend_anchor("failure_effect", {"failure_mode": "焊缝气孔"}) == "焊缝气孔"
+        assert _recommend_anchor("failure_effect", {"failure_mode": "Weld porosity"}) == "Weld porosity"
 
     def test_other_trigger_empty_when_no_failure_mode(self):
         assert _recommend_anchor("optimization", {}) == ""
@@ -70,16 +70,16 @@ class TestBuildPromptForToolTrend:
 
     def test_tool_template_fills_placeholders(self):
         prompt = self._svc()._build_prompt("dfmea_tool", {
-            "fmea_title": "DC-DC转换器设计FMEA",
+            "fmea_title": "DC-DC converter designFMEA",
             "product_line_code": "DC-DC-100",
-            "task": "分析电压采集功能",
-            "team": "质量小组",
+            "task": "Analyze the voltage acquisition function",
+            "team": "Quality team",
         })
-        assert "DC-DC转换器设计FMEA" in prompt
+        assert "DC-DC converter designFMEA" in prompt
         assert "DC-DC-100" in prompt
-        assert "分析电压采集功能" in prompt
-        assert "质量小组" in prompt
-        # 无残留占位符
+        assert "Analyze the voltage acquisition function" in prompt
+        assert "Quality team" in prompt
+        # no leftover placeholders
         assert "{fmea_title}" not in prompt
         assert "{task}" not in prompt
         assert "{product_line_code}" not in prompt
@@ -87,28 +87,28 @@ class TestBuildPromptForToolTrend:
 
     def test_trend_template_fills_placeholders(self):
         prompt = self._svc()._build_prompt("dfmea_trend", {
-            "fmea_title": "DC-DC转换器设计FMEA",
+            "fmea_title": "DC-DC converter designFMEA",
             "product_line_code": "DC-DC-100",
-            "task": "分析电压采集功能",
+            "task": "Analyze the voltage acquisition function",
         })
-        assert "DC-DC转换器设计FMEA" in prompt
+        assert "DC-DC converter designFMEA" in prompt
         assert "DC-DC-100" in prompt
-        assert "分析电压采集功能" in prompt
+        assert "Analyze the voltage acquisition function" in prompt
         assert "{fmea_title}" not in prompt
         assert "{task}" not in prompt
         assert "{product_line_code}" not in prompt
 
     def test_missing_context_does_not_raise_and_keeps_body(self):
-        # _SafeDict 对缺失键返回 ""，不得抛 KeyError
+        # _SafeDict returns "" for missing keys and must not raise KeyError
         prompt = self._svc()._build_prompt("dfmea_tool", {})
-        assert "分析工具" in prompt  # 模板正文仍在
+        assert "analysis tools" in prompt  # template body still present
         assert "{task}" not in prompt
 
 
 class TestBuildPromptLanguageDirective:
-    """缺陷修复 #7：PROMPT_TEMPLATES 中文写死 → LLM 无论 UI 语言都返回中文名
-    （report 02.8 i18n 缺口）。单一 zh 模板 + 英文输出指令（output-language
-    directive），按 context["language"] 选择，避免 9 份重复英文模板漂移。"""
+    """Bug fix #7: hard-coded language in PROMPT_TEMPLATES -> the LLM returned names in that language regardless of the UI language
+    (report 02.8 i18n gap). One canonical template + output-language instruction (output-language
+    directive), selected by context["language"], avoids drift between duplicated templates."""
 
     def _svc(self):
         return RecommendationService(db=None, graph_repo=StubGraphRepo())
@@ -119,25 +119,25 @@ class TestBuildPromptLanguageDirective:
             "task": "analyze voltage sensing",
             "language": "en-US",
         })
-        assert "English" in prompt  # 追加了英文输出指令
-        assert "分析工具" in prompt  # 模板正文仍是 canonical zh
+        assert "English" in prompt  # English output directive appended
+        assert "analysis tools" in prompt  # template body is still the canonical canonical zh
 
     def test_chinese_language_has_no_english_directive(self):
         prompt = self._svc()._build_prompt("dfmea_tool", {
             "fmea_title": "DFMEA", "task": "t", "language": "zh-CN",
         })
-        assert "English" not in prompt  # 中文 → 不追加英文指令
+        assert "English" not in prompt  # other language -> no English directive
 
     def test_absent_language_has_no_english_directive(self):
         prompt = self._svc()._build_prompt("dfmea_tool", {"fmea_title": "DFMEA", "task": "t"})
-        assert "English" not in prompt  # 未指定 → 默认中文，不追加英文指令
+        assert "English" not in prompt  # not specified -> no English directive
 
 
-# --- recommend() 集成：验证新 trigger 走完整链路 + source 分支（spec §9） ---
-# 通过 monkeypatch 绕过 db（_get_fmea_or_404 / _get_cached / _assemble_context /
-# _cache_result）与权限（get_user_permission），直接驱动 recommend() 逻辑。
-# RuleEngine.evaluate 对未知 trigger 返回空、quality="generic"（已核实
-# recommendation_service.py:138-140），不抛异常，故无需 patch rules。
+# --- recommend() integration: the new triggers run the full chain + source branch (spec §9) ---
+# bypass the db via monkeypatch (_get_fmea_or_404 / _get_cached / _assemble_context /
+# _cache_result) and permissions (get_user_permission) and drive recommend() directly.
+# RuleEngine.evaluate returns empty, quality="generic" for unknown triggers (verified in
+# recommendation_service.py:138-140) and does not raise, so the rules need no patching.
 import uuid as _uuid
 from unittest.mock import AsyncMock
 
@@ -154,7 +154,7 @@ class _StubFmea:
         self.fmea_id = self.id
         self.product_line_code = "DC-DC-100"
         self.fmea_type = "DFMEA"
-        self.title = "DC-DC转换器设计FMEA"
+        self.title = "DC-DC converter designFMEA"
         self.factory_id = _uuid.uuid4()
 
 
@@ -169,7 +169,7 @@ def _stub_request_scope(user):
 
 
 class TestRecommendIntegrationForToolTrend:
-    """dfmea_tool/trend 真正走完 recommend()：规则→（可选）LLM→source 分支。"""
+    """dfmea_tool/trend really runs recommend(): rules -> (optional) LLM -> source branch."""
 
     def _svc(self):
         return RecommendationService(db=None, graph_repo=StubGraphRepo())
@@ -206,19 +206,19 @@ class TestRecommendIntegrationForToolTrend:
             return _PC()
 
         async def _ok_complete(pc, prompt, schema):
-            return {"suggestions": [{"name": "边界图", "confidence": 0.85, "explanation": "适合结构分析"}]}
+            return {"suggestions": [{"name": "Boundary diagram", "confidence": 0.85, "explanation": "Suits structure analysis"}]}
 
         svc = self._svc()
         fmea = self._patch(svc, monkeypatch, build_client=_ok_client, complete_json=_ok_complete)
         req = RecommendRequest(
             trigger_type="dfmea_tool",
-            context={"task": "分析DC-DC转换器", "fmea_title": fmea.title},
+            context={"task": "Analyze the DC-DC converter", "fmea_title": fmea.title},
             scope="current_product_line",
             include_graph=False,
         )
         user = object()
         res = await svc.recommend(fmea.id, req, user, _stub_request_scope(user), tenant_schema="public")
-        assert any(s.name == "边界图" for s in res.suggestions)
+        assert any(s.name == "Boundary diagram" for s in res.suggestions)
         assert res.source in ("hybrid", "graph_enriched")
 
     async def test_dfmea_tool_no_llm_returns_empty_with_source_rule(self, monkeypatch):
@@ -230,7 +230,7 @@ class TestRecommendIntegrationForToolTrend:
         fmea = self._patch(svc, monkeypatch, build_client=_raise)
         req = RecommendRequest(
             trigger_type="dfmea_tool",
-            context={"task": "分析DC-DC转换器"},
+            context={"task": "Analyze the DC-DC converter"},
             scope="current_product_line",
             include_graph=False,
         )
@@ -252,7 +252,7 @@ class TestRecommendIntegrationForToolTrend:
         fmea = self._patch(svc, monkeypatch, build_client=_ok_client, complete_json=_boom)
         req = RecommendRequest(
             trigger_type="dfmea_trend",
-            context={"task": "分析DC-DC转换器"},
+            context={"task": "Analyze the DC-DC converter"},
             scope="current_product_line",
             include_graph=False,
         )

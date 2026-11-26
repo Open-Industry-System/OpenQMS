@@ -52,7 +52,7 @@ async def test_reject_empty_content(admin_client):
 
 
 async def test_reject_non_default_skill_name(admin_client):
-    """固定单 skill：非 capa_ppt_review 的 name -> 404（不创建新 skill）。"""
+    """Single fixed skill: a name other than capa_ppt_review -> 404 (no new skill created)."""
     r = await admin_client.put(
         "/api/admin/review-skills/some_other_skill",
         json={"content": "x"},
@@ -63,7 +63,7 @@ async def test_reject_non_default_skill_name(admin_client):
 
 
 async def test_upsert_skill_writes_skill_updated_audit(admin_client, db):
-    """故事 §89：admin 改 skill content 必须写 SKILL_UPDATED 审计事件。"""
+    """Story §89: admin changing skill content must write a SKILL_UPDATED audit event."""
     r = await admin_client.put(
         "/api/admin/review-skills/capa_ppt_review",
         json={"content": "audit-test standard"},
@@ -74,7 +74,7 @@ async def test_upsert_skill_writes_skill_updated_audit(admin_client, db):
         AuditLog.action == "SKILL_UPDATED",
         AuditLog.record_id == skill_id,
     ))).scalars().all()
-    assert len(logs) >= 1, "SKILL_UPDATED 审计未写入"
+    assert len(logs) >= 1, "SKILL_UPDATED audit not written"
     log = logs[-1]
     assert log.table_name == "agent_review_skill"
     assert log.operated_by is not None

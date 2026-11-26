@@ -1,12 +1,12 @@
-"""N5 安全回归：transition 端点缺 EDIT 校验（越权）。
+"""N5 security regression: the transition endpoint lacked the EDIT check (privilege escalation).
 
-修复前：require_approve_permission 只在 target_status == "approved" 时校验 APPROVE，
-任意已认证用户（哪怕 fmea 模块只有 VIEW(1)）也能执行 draft->in_review 等过渡。
-修复后：所有过渡需 >= EDIT(3)；target_status == "approved" 另需 >= APPROVE(4)。
+Before the fix: require_approve_permission only checked APPROVE when target_status == "approved";
+any authenticated user (even with only VIEW(1) on the fmea module) could run draft->in_review and other transitions.
+After the fix: every transition needs >= EDIT(3); target_status == "approved" additionally needs >= APPROVE(4).
 
-权限级别用 PermissionLevel 数值：NONE=0/VIEW=1/CREATE=2/EDIT=3/APPROVE=4/ADMIN=5。
-测试 harness 复制自 tests/capa/test_capa_advance_permission.py（perm_client_builder），
-FMEA 文档构造复制自 tests/fmea/test_fmea_version_factory_id.py（_make_fmea）。
+Permission levels use PermissionLevel values: NONE=0/VIEW=1/CREATE=2/EDIT=3/APPROVE=4/ADMIN=5.
+The test harness is copied from tests/capa/test_capa_advance_permission.py (perm_client_builder),
+FMEA the document construction from tests/fmea/test_fmea_version_factory_id.py (_make_fmea).
 """
 import uuid
 import pytest
@@ -26,8 +26,8 @@ async def _make_fmea(db, factory_id, user_id, status):
         fmea_id=uuid.uuid4(), document_no=f"PFMEA-N5-{uuid.uuid4().hex[:6]}", title="t",
         fmea_type="PFMEA", product_line_code="DC-DC-100", factory_id=factory_id,
         status=status, created_by=user_id,
-        # P1.10 起 draft→in_review 需 wizardScope.wizard_completed==true（422 门禁），
-        # 这里置 True 以满足提交前提（不影响 VIEW/EDIT/APPROVE 权限断言）。
+        # P1.10 since then draft->in_review requires wizardScope.wizard_completed==true (422 gate);
+        # set True here to satisfy the submit precondition (does not affect the VIEW/EDIT/APPROVE permission assertions).
         graph_data={"nodes": [], "edges": [], "wizardScope": {"wizard_completed": True}},
     )
     db.add(fmea); await db.flush()
@@ -36,7 +36,7 @@ async def _make_fmea(db, factory_id, user_id, status):
 
 @pytest.fixture
 async def perm_client_builder(db, admin_user, default_factory):
-    """工厂：按指定 fmea 权限级别构造 AsyncClient（复制自 test_capa_advance_permission.py）。"""
+    """Factory: build an AsyncClient with the given fmea permission level (copied from test_capa_advance_permission.py)."""
     async def _build(fmea_level: int):
         existing = (await db.execute(select(RolePermission).where(
             RolePermission.role_id == admin_user.role_id, RolePermission.module == "fmea"))).scalar_one_or_none()
@@ -56,7 +56,7 @@ async def perm_client_builder(db, admin_user, default_factory):
 
 @pytest.mark.asyncio
 async def test_view_only_cannot_transition(perm_client_builder, db, default_factory, admin_user):
-    """Case A: VIEW(1) 用户对 draft FMEA 提交 in_review → 403（修复前：成功，即越权）。"""
+    """Case A: VIEW(1) user submits a draft FMEA to in_review -> 403 (before the fix: success, i.e. escalation)."""
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id, "draft")
     ac = await perm_client_builder(fmea_level=1)  # VIEW
     async with ac:
@@ -67,7 +67,7 @@ async def test_view_only_cannot_transition(perm_client_builder, db, default_fact
 
 @pytest.mark.asyncio
 async def test_edit_cannot_approve(perm_client_builder, db, default_factory, admin_user):
-    """Case B: EDIT(3) 但无 APPROVE 的用户对 in_review FMEA 审批 approved → 403。"""
+    """Case B: EDIT(3) without APPROVE approves an in_review FMEA -> 403."""
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id, "in_review")
     ac = await perm_client_builder(fmea_level=3)  # EDIT
     async with ac:
@@ -78,7 +78,7 @@ async def test_edit_cannot_approve(perm_client_builder, db, default_factory, adm
 
 @pytest.mark.asyncio
 async def test_edit_can_submit(perm_client_builder, db, default_factory, admin_user):
-    """正向控制：EDIT(3) 可提交 draft->in_review → 200（避免过度阻断合法流程）。"""
+    """Positive control: EDIT(3) can submit draft->in_review -> 200 (no over-blocking of legitimate flows)."""
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id, "draft")
     ac = await perm_client_builder(fmea_level=3)  # EDIT
     async with ac:
@@ -89,7 +89,7 @@ async def test_edit_can_submit(perm_client_builder, db, default_factory, admin_u
 
 @pytest.mark.asyncio
 async def test_approve_can_approve(perm_client_builder, db, default_factory, admin_user):
-    """正向控制：APPROVE(4) 可审批 in_review->approved → 200。"""
+    """Positive control: APPROVE(4) can approve in_review->approved -> 200."""
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id, "in_review")
     ac = await perm_client_builder(fmea_level=4)  # APPROVE
     async with ac:

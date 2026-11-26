@@ -17,7 +17,8 @@ def test_security_merge_preserves_published_parent_histories():
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_heads() == [HEAD]
+    assert graph.get_heads() == ["20261125_neutral_codes"]
+    assert graph.get_revision("20261125_neutral_codes").down_revision == HEAD
     assert set(graph.get_revision(HEAD).down_revision) == PARENTS
     assert graph.get_revision("20261116_platform_login_limits").down_revision == "20261114_production_merge"
     assert graph.get_revision("20261115_r5_responses").down_revision == "20261115_r5_main_merge"

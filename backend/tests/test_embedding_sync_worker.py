@@ -1,11 +1,11 @@
-"""embedding_sync_worker capa_lesson + factory_id 写入测试（Task 13）。
+"""embedding_sync_worker capa_lesson + factory_id write tests (Task 13).
 
-R14：worker 支持与首次 enqueue 同 commit 落地。
-R15：upsert_embeddings INSERT 含 factory_id 列。
-R16：fmea_node 分支也带 factory_id（回归）。
-R17：6 元组 table_field_map，所有 entity_type 都写 factory_id。
-R18：capa 通用路径回归（5→6 元组改造后）。
-R9：capa_lesson upsert 前重查存在性，已删则丢弃。
+R14: the worker supports landing in the same commit as the first enqueue.
+R15: the upsert_embeddings INSERT includes the factory_id column.
+R16: the fmea_node branch carries factory_id too (regression).
+R17: 6-tuple table_field_map; every entity_type writes factory_id.
+R18: regression of the generic capa path (after the 5->6 tuple change).
+R9: capa_lesson re-checks existence before upsert and drops deleted ones.
 """
 # Opt-in per-module fixtures; never process the retained public/browser queue.
 from tests.embedding_isolation import embedding_test_engine, db, sessionmaker
@@ -125,7 +125,7 @@ async def _seed_knowledge_entry(
         product_line_code="DC-DC-100",
         document_no=f"8D-KNOW-{uuid.uuid4().hex[:6]}",
         title="knowledge entry title",
-        severity="一般",
+        severity="general",
         fields={"lesson_summary": embedding_text, "tags": ["a", "b", "c"]},
         status="active",
         llm_status="done",
@@ -139,7 +139,7 @@ async def _seed_knowledge_entry(
     return entry
 
 
-# ── capa_lesson 处理 ──────────────────────────────────────────────────────
+# ── capa_lesson handling ──────────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
@@ -153,7 +153,7 @@ async def test_worker_processes_capa_lesson(vector_db, default_factory, admin_us
         factory_id=default_factory.id,
         created_by=admin_user.user_id,
         status="D8_CLOSURE",
-        d7_prevention="预防内容",
+        d7_prevention="Prevention content",
     )
     db.add(capa)
     await db.flush()
@@ -163,8 +163,8 @@ async def test_worker_processes_capa_lesson(vector_db, default_factory, admin_us
         capa_id=capa.report_id,
         factory_id=default_factory.id,
         product_line_code="DC-DC-100",
-        lesson_text="防呆工装避免误装。",
-        lesson_text_normalized="防呆工装避免误装。",
+        lesson_text="Poka-yoke fixture prevents wrong assembly.",
+        lesson_text_normalized="Poka-yoke fixture prevents wrong assembly.",
         category="prevention",
         source_d_step="d7",
         tags=[],
@@ -184,7 +184,7 @@ async def test_worker_processes_capa_lesson(vector_db, default_factory, admin_us
     )
     assert de is not None
     assert de.entity_field == "lesson_text"
-    # R17：显式断言 factory_id 写入（非空 + 正确工厂）
+    # R17: explicitly assert factory_id is written (non-null + correct factory)
     assert de.factory_id == default_factory.id
 
 
@@ -192,7 +192,7 @@ async def test_worker_processes_capa_lesson(vector_db, default_factory, admin_us
 async def test_worker_skips_deleted_lesson(vector_db, default_factory, admin_user):
     db, dim = vector_db
     lesson_id = uuid.uuid5(uuid.NAMESPACE_URL, "capa_lesson:test:skip_deleted")
-    # 不创建 lesson 行（模拟 lesson 已被删），只 seed outbox 事件
+    # do not create the lesson row (simulates a deleted lesson), only seed the outbox event
     await _seed_outbox(db, "capa_lesson", lesson_id, factory_id=default_factory.id)
 
     provider = _FakeProvider(dimensions=dim)
@@ -201,10 +201,10 @@ async def test_worker_skips_deleted_lesson(vector_db, default_factory, admin_use
     de = await db.scalar(
         select(DocumentEmbedding).where(DocumentEmbedding.entity_type == "capa_lesson")
     )
-    assert de is None  # R9：不写 stale embedding
+    assert de is None  # R9: no stale embedding
 
 
-# ── R16: fmea_node 回归 ────────────────────────────────────────────────────
+# ── R16: fmea_node regression ────────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
@@ -213,8 +213,8 @@ async def test_worker_processes_fmea_node_factory_id(vector_db, default_factory,
     fmea_id = uuid.uuid4()
     graph = {
         "nodes": [
-            {"id": "fm-1", "type": "FailureMode", "name": "虚焊",
-             "description": "焊点虚焊", "requirement": "", "specification": ""},
+            {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint",
+             "description": "Cold solder joint at the pad", "requirement": "", "specification": ""},
         ],
         "edges": [],
     }
@@ -303,7 +303,7 @@ async def _committed_worker_fixtures(sessionmaker):
                 factory_id=factory_id,
                 created_by=user_id,
                 status="D8_CLOSURE",
-                d7_prevention="预防内容",
+                d7_prevention="Prevention content",
             )
         )
         await s.commit()
@@ -429,7 +429,7 @@ async def test_worker_rollback_then_mark_failed_after_aborted_tx(
         await _teardown_worker_fixtures(sessionmaker, fx)
 
 
-# ── R18: capa 通用路径回归 ────────────────────────────────────────────────
+# ── R18: capa generic path regression ────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
@@ -443,10 +443,10 @@ async def test_worker_processes_capa_factory_id(vector_db, default_factory, admi
         factory_id=default_factory.id,
         created_by=admin_user.user_id,
         status="D8_CLOSURE",
-        d2_description="描述内容",
-        d4_root_cause="根因内容",
-        d5_correction="纠正内容",
-        d7_prevention="预防内容",
+        d2_description="Description content",
+        d4_root_cause="Root cause content",
+        d5_correction="Correction content",
+        d7_prevention="Prevention content",
     )
     db.add(capa)
     await db.flush()

@@ -56,7 +56,7 @@ async def test_dashboard_widgets_passes_quality_trend_module_permissions(monkeyp
             "quality_trend": {
                 "summary": {
                     "risk_level": "insufficient_data",
-                    "headline": "数据不足以判断趋势",
+                    "headline": "Not enough data to judge the trend",
                     "evidence": [],
                     "actions": [],
                     "data_window_days": 30,

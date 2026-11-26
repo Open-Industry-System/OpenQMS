@@ -1,4 +1,4 @@
-"""Regression tests for 终审第七轮 findings (US-E2E-01.7).
+"""Regression tests for final review round 7 findings (US-E2E-01.7).
 
 Covers the four paths the reviewer called out as untested:
 1. regenerate (P0#1) — same CAPA can generate twice; old row is demoted
@@ -52,7 +52,7 @@ async def test_regenerate_succeeds_without_unique_violation(db, capa_d8_gate_wit
                         "target_key": "node-1",
                     }
                 ],
-                "update_suggestion": "建议更新预防控制",
+                "update_suggestion": "Recommend updating the prevention control",
             }
         ]
     }
@@ -351,7 +351,7 @@ async def test_waiver_rejects_version_created_after_audit(db, capa_with_cp_block
     ))
     await db.flush()
 
-    with pytest.raises(ValueError, match="审核后文档已变更"):
+    with pytest.raises(ValueError, match="Document changed after audit"):
         await capa_doc_gate_service.record_gate_waiver(
             db,
             capa,
@@ -381,7 +381,7 @@ async def test_waiver_rejects_truncated_audit_coverage(db, capa_with_cp_blocked_
     audit.coverage = []
     await db.flush()
 
-    with pytest.raises(ValueError, match="审核覆盖明细不完整"):
+    with pytest.raises(ValueError, match="Audit coverage details incomplete"):
         await capa_doc_gate_service.record_gate_waiver(
             db,
             capa,
@@ -425,7 +425,7 @@ async def test_version_creation_waits_for_waiver_decision_commit(sessionmaker):
     async with sessionmaker() as seed:
         seed.add(Factory(id=factory_id, code=f"W{suffix}", name="Waiver lock factory"))
         seed.add(RoleDefinition(
-            id=role_id, role_key=f"waiver_lock_{suffix}", name_zh="豁免锁",
+            id=role_id, role_key=f"waiver_lock_{suffix}", name_zh="Waiver-Sperre",
             name_en="Waiver lock", is_system=False, is_editable=True, is_active=True,
         ))
         await seed.flush()
@@ -583,7 +583,7 @@ async def test_gate_waits_for_concurrent_latest_decision_writer(sessionmaker):
     async with sessionmaker() as seed:
         seed.add(Factory(id=factory_id, code=f"D{suffix}", name="Decision lock factory"))
         seed.add(RoleDefinition(
-            id=role_id, role_key=f"decision_lock_{suffix}", name_zh="决策锁",
+            id=role_id, role_key=f"decision_lock_{suffix}", name_zh="Entscheidungs-Sperre",
             name_en="Decision lock", is_system=False, is_editable=True, is_active=True,
         ))
         await seed.flush()
@@ -640,7 +640,7 @@ async def test_gate_waits_for_concurrent_latest_decision_writer(sessionmaker):
             )
             await writer.commit()
 
-        with pytest.raises(ValueError, match="文档门禁未通过：blocked"):
+        with pytest.raises(ValueError, match="Document gate not passed:blocked"):
             await asyncio.wait_for(gate_task, timeout=2)
     finally:
         if gate_task is not None and not gate_task.done():
@@ -699,7 +699,7 @@ async def test_normal_passed_gate_blocks_version_writer_until_transition_commit(
     async with sessionmaker() as seed:
         seed.add(Factory(id=factory_id, code=f"G{suffix}", name="Gate lock factory"))
         seed.add(RoleDefinition(
-            id=role_id, role_key=f"gate_lock_{suffix}", name_zh="门禁锁",
+            id=role_id, role_key=f"gate_lock_{suffix}", name_zh="Gate-Sperre",
             name_en="Gate lock", is_system=False, is_editable=True, is_active=True,
         ))
         await seed.flush()
@@ -902,7 +902,7 @@ async def test_gate_blocks_matching_control_plan_create_until_transition_commit(
     async with sessionmaker() as seed:
         seed.add(Factory(id=factory_id, code=f"S{suffix}", name="Scope lock factory"))
         seed.add(RoleDefinition(
-            id=role_id, role_key=f"scope_lock_{suffix}", name_zh="候选锁",
+            id=role_id, role_key=f"scope_lock_{suffix}", name_zh="Kandidaten-Sperre",
             name_en="Scope lock", is_system=False, is_editable=True, is_active=True,
         ))
         await seed.flush()
@@ -1057,7 +1057,7 @@ async def test_control_plan_move_into_candidate_scope_waits_for_scope_lock(
     async with sessionmaker() as seed:
         seed.add(Factory(id=factory_id, code=f"M{suffix}", name="Move lock factory"))
         seed.add(RoleDefinition(
-            id=role_id, role_key=f"move_lock_{suffix}", name_zh="调入锁",
+            id=role_id, role_key=f"move_lock_{suffix}", name_zh="Übernahme-Sperre",
             name_en="Move lock", is_system=False, is_editable=True, is_active=True,
         ))
         await seed.flush()
@@ -1207,7 +1207,7 @@ async def test_record_gate_waiver_rejects_no_bump(db, capa_with_done_analysis_no
     from app.services import capa_doc_gate_service
     capa, user = capa_with_done_analysis_no_bump
     await capa_doc_gate_service.run_audit(db, capa, user.user_id)
-    with pytest.raises(ValueError, match="无 blocked_modify|不在 blocked audit"):
+    with pytest.raises(ValueError, match="no waivable blocked_modify|not in blocked audit"):
         await capa_doc_gate_service.record_gate_waiver(
             db, capa, "bypass attempt",
             [{"doc_type": "control_plan", "doc_id": str(uuid.uuid4()),
@@ -1221,7 +1221,7 @@ async def test_record_gate_waiver_requires_reason(db, capa_with_cp_blocked_modif
     from app.services import capa_doc_gate_service
     capa, user, cp, tk, field = capa_with_cp_blocked_modify
     await capa_doc_gate_service.run_audit(db, capa, user.user_id)
-    with pytest.raises(ValueError, match="waiver reason 必填"):
+    with pytest.raises(ValueError, match="waiver reason is required"):
         await capa_doc_gate_service.record_gate_waiver(
             db, capa, "  ",
             [{"doc_type": "control_plan", "doc_id": str(cp.cp_id),
@@ -1235,7 +1235,7 @@ async def test_record_gate_waiver_requires_analysis(db, capa_d8_gate):
     """No current analysis → raise (cannot waive a non-existent gate)."""
     from app.services import capa_doc_gate_service
     capa, user = capa_d8_gate
-    with pytest.raises(ValueError, match="未生成影响分析"):
+    with pytest.raises(ValueError, match="No impact analysis generated"):
         await capa_doc_gate_service.record_gate_waiver(
             db, capa, "r",
             [{"doc_type": "control_plan", "doc_id": str(uuid.uuid4()),
@@ -1269,7 +1269,7 @@ async def test_gate_rejects_malformed_persisted_waiver_item(
     decision.waiver_items = [{}]
     await db.flush()
 
-    with pytest.raises(ValueError, match="waiver_items 非法"):
+    with pytest.raises(ValueError, match="waiver_items invalid"):
         await capa_service._d8_doc_gate_gate(db, capa)
 
 
@@ -1300,7 +1300,7 @@ async def test_gate_rejects_persisted_waiver_item_from_other_audit_run(
     decision.waiver_items = [tampered]
     await db.flush()
 
-    with pytest.raises(ValueError, match="waiver_items 非法"):
+    with pytest.raises(ValueError, match="waiver_items invalid"):
         await capa_service._d8_doc_gate_gate(db, capa)
 
 
@@ -1337,7 +1337,7 @@ async def test_gate_rejects_persisted_waiver_with_missing_audit_batch(
         await db.delete(audit)
     await db.flush()
 
-    with pytest.raises(ValueError, match="waiver audit 不完整"):
+    with pytest.raises(ValueError, match="waiver audit incomplete"):
         await capa_service._d8_doc_gate_gate(db, capa)
 
 
@@ -1407,7 +1407,7 @@ async def test_partial_waiver_rejects_residual_keypoint(db, capa_with_cp_blocked
     await db.flush()
 
     await capa_doc_gate_service.run_audit(db, capa, user.user_id)
-    with pytest.raises(ValueError, match="局部豁免被拒绝|未列入 items"):
+    with pytest.raises(ValueError, match="Partial waiver rejected|missing from items"):
         await capa_doc_gate_service.record_gate_waiver(
             db, capa, "only one",
             [{"doc_type": "control_plan", "doc_id": str(cp.cp_id),
@@ -1462,17 +1462,17 @@ async def test_waiver_rejects_when_fmea_residual_present(db, capa_with_cp_blocke
         "baseline_version": {"major": 1, "minor": 0, "sha256": bsha},
         "key_points": [{"target_kind": "fmea_node", "expected_action": "modify",
                         "field": "prevention_control", "target_key": "node-1"}],
-        "update_suggestion": "更新预防控制",
+        "update_suggestion": "Update prevention control",
     }
     analysis.affected_docs = list(analysis.affected_docs or []) + [fmea_doc]
     # Adding the FMEA changed the allowlist -> recompute input hash so run_audit
-    # does not reject with "分析输入已变更".
+    # does not reject with "Analysis inputs changed".
     from app.services.capa_doc_gate_service import _build_allowlist, _compute_input_hash
     analysis.analysis_input_hash = _compute_input_hash(capa, await _build_allowlist(db, capa))
     await db.flush()
 
     await capa_doc_gate_service.run_audit(db, capa, user.user_id)
-    with pytest.raises(ValueError, match="不可豁免的阻塞项"):
+    with pytest.raises(ValueError, match="Non-waivable blocking items"):
         await capa_doc_gate_service.record_gate_waiver(
             db, capa, "try partial",
             [{"doc_type": "control_plan", "doc_id": str(cp.cp_id),
@@ -1512,7 +1512,7 @@ async def test_waiver_version_bump_invalidates_gate(db, capa_with_cp_blocked_mod
     ))
     await db.flush()
 
-    with pytest.raises(ValueError, match="文档已变更|版本已变更"):
+    with pytest.raises(ValueError, match="Document changed|version changed|changed"):
         await capa_service._d8_doc_gate_gate(db, capa)
 
 
@@ -1622,8 +1622,8 @@ def test_discriminant_presence_not_truthiness():
     """Both target_key + add_anchor present: coerce by action, then validate remainder.
 
     Small models often emit both; validator pops the wrong discriminant rather
-    than hard-failing with 互斥. Empty target_key after coerce still fails
-    'modify 须 target_key'.
+    than hard-failing with mutual exclusion. Empty target_key after coerce still fails
+    'modify requires target_key'.
     """
     from app.services.capa_doc_gate_service import _validate_key_point
     cand = {
@@ -1640,7 +1640,7 @@ def test_discriminant_presence_not_truthiness():
          "target_key": "", "add_anchor": {}, "field": "prevention_control"},
         cand,
     )
-    assert err is not None and ("target_key" in err or "互斥" in err)
+    assert err is not None and ("target_key" in err or "mutually exclusive" in err)
     # both present with valid target_key → coerces cleanly to modify
     kp = {"expected_action": "modify", "target_kind": "fmea_node",
           "target_key": "node-1", "add_anchor": {"parent_node_id": "node-1"},
@@ -1756,7 +1756,7 @@ def test_non_object_llm_output_returns_error_string():
         "existing_targets": [], "add_anchors": [],
     }
     r1 = _validate_and_backfill({"affected_docs": [None]}, [cand])
-    assert isinstance(r1, str) and "对象" in r1
+    assert isinstance(r1, str) and "object" in r1
     # Non-list key_points on a known doc → error (not silent drop)
     r2 = _validate_and_backfill(
         {"affected_docs": [{"doc_id": "d1", "key_points": "oops", "update_suggestion": "s"}]},
@@ -1911,7 +1911,7 @@ async def test_wrong_field_bump_does_not_pass_audit(db, capa_d8_gate_with_docs):
         "baseline_version_id": str(baseline_ver.version_id), "baseline_version": baseline_version,
         "key_points": [{"target_kind": "fmea_node", "expected_action": "modify",
                         "field": "prevention_control", "target_key": "node-1"}],
-        "update_suggestion": "更新预防控制",
+        "update_suggestion": "Update prevention control",
     }]
     await _make_done_analysis(db, capa, user, affected)
 
@@ -1928,7 +1928,7 @@ def test_validate_remaps_item_id_used_as_doc_id():
     """Small models sometimes put CP item_id in doc_id; remap to parent CP doc_id.
 
     Regression US-E2E-01.7: LLM returned DOCGATE item UUID as doc_id →
-    'LLM 输出非法 doc_id' even though item belongs to an allowlisted CP.
+    'LLM invalid output doc_id' even though item belongs to an allowlisted CP.
     """
     item_id = "a0000007-0001-4000-8000-000000000002"
     cp_id = "a0000007-0001-4000-8000-000000000001"
@@ -1951,7 +1951,7 @@ def test_validate_remaps_item_id_used_as_doc_id():
         "affected_docs": [
             {
                 "doc_id": item_id,  # wrong: item_id used as doc_id
-                "update_suggestion": "更新控制方法",
+                "update_suggestion": "Update control method",
                 "key_points": [
                     {
                         "expected_action": "modify",
@@ -2012,7 +2012,7 @@ def test_validate_skips_unknown_doc_id():
                 },
                 {
                     "doc_id": "d1",
-                    "update_suggestion": "更新 FMEA",
+                    "update_suggestion": "Update FMEA",
                     "key_points": [
                         {"expected_action": "add", "target_kind": "document"}
                     ],
@@ -2028,7 +2028,7 @@ def test_validate_coerces_control_plan_item_node_type():
     """LLM may invent node_type=ControlPlanItem for CP adds; coerce to allowlisted type.
 
     US-E2E-01.7 live: after doc_id remap, validation failed on
-    '非法 node_type: ControlPlanItem'. CP add_anchors use FailureMode.
+    'invalid node_type: ControlPlanItem'. CP add_anchors use FailureMode.
     """
     parent = "fm-seed-1"
     cand = {
@@ -2044,7 +2044,7 @@ def test_validate_coerces_control_plan_item_node_type():
         "affected_docs": [
             {
                 "doc_id": "cp1",
-                "update_suggestion": "新增控制项",
+                "update_suggestion": "Add control item",
                 "key_points": [
                     {
                         "expected_action": "add",
@@ -2053,7 +2053,7 @@ def test_validate_coerces_control_plan_item_node_type():
                         "add_anchor": {
                             "parent_node_id": parent,
                             "node_type": "ControlPlanItem",
-                            "business_key": "孔径",
+                            "business_key": "Bohrungsdurchmesser",
                         },
                     }
                 ],
@@ -2127,7 +2127,7 @@ def test_validate_coerces_target_key_add_anchor_mutex():
         "affected_docs": [
             {
                 "doc_id": "cp1",
-                "update_suggestion": "改",
+                "update_suggestion": "Change",
                 "key_points": [
                     {
                         "expected_action": "modify",
@@ -2172,7 +2172,7 @@ def test_validate_strips_fields_suffix_from_target_key():
         "affected_docs": [
             {
                 "doc_id": "cp1",
-                "update_suggestion": "改控制方法",
+                "update_suggestion": "Change control method",
                 "key_points": [
                     {
                         "expected_action": "modify",
@@ -2211,7 +2211,7 @@ def test_validate_recovers_single_existing_target_key():
         "affected_docs": [
             {
                 "doc_id": "cp1",
-                "update_suggestion": "改",
+                "update_suggestion": "Change",
                 "key_points": [
                     {
                         "expected_action": "modify",

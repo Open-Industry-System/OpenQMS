@@ -12,7 +12,7 @@ from app.services.capa_d7_action_service import (
 pytestmark = pytest.mark.requires_db
 
 
-async def _make_capa(db, factory_id, user_id, d5="措施A", status="D7_PREVENTION"):
+async def _make_capa(db, factory_id, user_id, d5="ActionA", status="D7_PREVENTION"):
     capa = CAPAEightD(
         report_id=uuid.uuid4(), document_no=f"8D-D7-{uuid.uuid4().hex[:6]}",
         title="t", product_line_code="DC-DC-100", factory_id=factory_id,
@@ -24,8 +24,8 @@ async def _make_capa(db, factory_id, user_id, d5="措施A", status="D7_PREVENTIO
 
 async def _make_fmea(db, factory_id, user_id, fm_id="fm-1", cause_id="c-1", pl_code="DC-DC-100"):
     graph = {"nodes": [
-        {"id": fm_id, "type": "FailureMode", "name": "虚焊"},
-        {"id": cause_id, "type": "FailureCause", "name": "参数偏移"},
+        {"id": fm_id, "type": "FailureMode", "name": "Cold solder joint"},
+        {"id": cause_id, "type": "FailureCause", "name": "Parameter drift"},
     ], "edges": [{"source": cause_id, "target": fm_id, "type": "CAUSE_OF"}]}
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(), document_no=f"PFMEA-D7-{uuid.uuid4().hex[:6]}", title="t",
@@ -37,8 +37,8 @@ async def _make_fmea(db, factory_id, user_id, fm_id="fm-1", cause_id="c-1", pl_c
 
 
 async def _link_capa_fmea(db, capa, fmea, fm_id="fm-1"):
-    # R13 backfill：record/auto_fill 现在要求 req key 在当前 D7 推荐集中——
-    # 关联 FMEA + 指向 FailureMode 节点，使 linked matching 产出该 key 的推荐。
+    # R13 backfill: record/auto_fill now require the req key in the current D7 recommendation set --——
+    # link the FMEA + point at the FailureMode node so linked matching yields a recommendation with that key.
     capa.fmea_ref_id = fmea.fmea_id
     capa.fmea_node_id = fm_id
     await db.flush()
@@ -58,10 +58,10 @@ async def test_record_confirmed_inserts_and_audits(db, default_factory, admin_us
 
 @pytest.mark.asyncio
 async def test_record_action_on_rule_engine_fallback_rec(db, default_factory, admin_user):
-    """规则引擎兜底推荐（fmea_id=None）的 confirm/skip 可落库（US-E2E-01 缺陷 5）。"""
+    """confirm/skip of rule-engine fallback recommendations (fmea_id=None) can be stored (US-E2E-01 defect 5)."""
     from app.services.capa_service import get_d7_recommendations
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="收紧螺栓尺寸公差")
-    capa.d4_root_cause = "来料螺栓尺寸超差"
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="Tighten the bolt dimension tolerance")
+    capa.d4_root_cause = "Incoming bolt dimensions out of tolerance"
     await db.flush()
     recs = get_d7_recommendations(
         {"fmea_ref_id": None, "fmea_node_id": None, "d4_root_cause": capa.d4_root_cause,
@@ -89,7 +89,7 @@ async def test_record_idempotent_same_action_and_reason(db, default_factory, adm
                             match_source="linked")
     first = await record_d7_action(db, capa, req, admin_user)
     second = await record_d7_action(db, capa, req, admin_user)
-    assert second.action_id == first.action_id   # 幂等返回既有行，无新行
+    assert second.action_id == first.action_id   # idempotent: returns the existing row, no new row
     all_rows = (await db.execute(
         select(CapaD7NodeAction).where(CapaD7NodeAction.capa_id == capa.report_id)
     )).scalars().all()
@@ -98,7 +98,7 @@ async def test_record_idempotent_same_action_and_reason(db, default_factory, adm
 
 @pytest.mark.asyncio
 async def test_record_d7_action_idempotent_refreshes_hash(db, default_factory, admin_user):
-    # 幂等 re-confirm 应刷新 recommendation_hash，避免 FMEA 节点改名后 stale 锁死。
+    # an idempotent re-confirm must refresh recommendation_hash so an FMEA node rename does not cause a stale lock.
     from app.services.capa_d7_action_service import _compute_current_d7_recs, _find_rec, _hash_for_rec
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
@@ -118,11 +118,11 @@ async def test_record_d7_action_idempotent_refreshes_hash(db, default_factory, a
     h1 = _hash_for_rec(rec1)
     assert action.recommendation_hash == h1
 
-    # 改名 FailureMode → 当前 rec hash 变 (H2)
+    # rename the FailureMode -> current rec hash becomes (H2)
     graph = copy.deepcopy(fmea.graph_data)
     for n in graph["nodes"]:
         if n["id"] == "fm-1":
-            n["name"] = "虚焊（已改名）"
+            n["name"] = "Cold solder joint (renamed)"
     fmea.graph_data = graph
     await db.flush()
 
@@ -135,7 +135,7 @@ async def test_record_d7_action_idempotent_refreshes_hash(db, default_factory, a
     h2 = _hash_for_rec(rec2)
     assert h2 != h1
 
-    # 同 action + reason 重新确认：走 idempotent 分支，hash 应刷新为 H2
+    # re-confirm with the same action + reason: idempotent branch, hash must refresh to H2
     refreshed = await record_d7_action(db, capa, req, admin_user)
     assert refreshed.action_id == action.action_id
     assert refreshed.recommendation_hash == h2
@@ -151,9 +151,9 @@ async def test_record_change_action_writes_changed_audit(db, default_factory, ad
         failure_cause_node_id="c-1", match_source="linked"), admin_user)
     rec = await record_d7_action(db, capa, D7NodeActionCreate(
         action="skipped", fmea_id=fmea.fmea_id, failure_mode_node_id="fm-1",
-        failure_cause_node_id="c-1", match_source="linked", reason="不适用"), admin_user)
+        failure_cause_node_id="c-1", match_source="linked", reason="not_applicable"), admin_user)
     assert rec.action == "skipped"
-    assert rec.reason == "不适用"
+    assert rec.reason == "not_applicable"
 
 
 @pytest.mark.asyncio
@@ -168,7 +168,7 @@ async def test_record_fmea_not_found_lookup(db, default_factory, admin_user):
 @pytest.mark.asyncio
 async def test_record_cross_factory_fmea_permission(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
-    # 在另一个 factory 建 FMEA
+    # create the FMEA
     from app.models.factory import Factory
     other = Factory(id=uuid.uuid4(), code="OTHER", name="Other")
     db.add(other); await db.flush()
@@ -191,7 +191,7 @@ async def test_list_d7_actions_filters_by_capa_and_orders_desc(db, default_facto
     await _link_capa_fmea(db, capa_a, fmea_a2, fm_id="fm-2")
     await record_d7_action(db, capa_a, D7NodeActionCreate(
         action="skipped", fmea_id=fmea_a2.fmea_id, failure_mode_node_id="fm-2",
-        failure_cause_node_id="c-2", match_source="manual", reason="不适用"), admin_user)
+        failure_cause_node_id="c-2", match_source="manual", reason="not_applicable"), admin_user)
     capa_b = await _make_capa(db, default_factory.id, admin_user.user_id)
     fmea_b = await _make_fmea(db, default_factory.id, admin_user.user_id, fm_id="fm-b", cause_id="c-b")
     await _link_capa_fmea(db, capa_b, fmea_b, fm_id="fm-b")
@@ -207,35 +207,35 @@ async def test_list_d7_actions_filters_by_capa_and_orders_desc(db, default_facto
 
 @pytest.mark.asyncio
 async def test_auto_fill_new_control_persists_graph(db, default_factory, admin_user):
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="新监控")
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="New monitoring")
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
     await _link_capa_fmea(db, capa, fmea)
     rec, info = await auto_fill_d7(db, capa, D7AutoFillRequest(
         fmea_id=fmea.fmea_id, failure_mode_node_id="fm-1",
         failure_cause_node_id="c-1", match_source="linked"), admin_user)
     assert info["is_new_control"] is True
-    assert info["prevention_control_name_after"] == "新监控"
-    # 重新查询 FMEA，graph_data 已持久化（防原地改 JSONB）
+    assert info["prevention_control_name_after"] == "New monitoring"
+    # re-query the FMEA: graph_data was persisted (guards against in-place JSONB mutation)
     refreshed = await db.get(FMEADocument, fmea.fmea_id)
     ctrl = [n for n in refreshed.graph_data["nodes"] if n["type"] == "PreventionControl"]
     assert len(ctrl) == 1
-    assert ctrl[0]["name"] == "新监控"
+    assert ctrl[0]["name"] == "New monitoring"
     assert rec.action == "auto_filled"
-    assert rec.prevention_control_name_after == "新监控"
+    assert rec.prevention_control_name_after == "New monitoring"
 
 
 @pytest.mark.asyncio
 async def test_auto_fill_existing_control_captures_before(db, default_factory, admin_user):
     ctrl_id = "ctrl-1"
     graph = {"nodes": [
-        {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-        {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
-        {"id": ctrl_id, "type": "PreventionControl", "name": "旧监控"},
+        {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+        {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
+        {"id": ctrl_id, "type": "PreventionControl", "name": "Old monitoring"},
     ], "edges": [
         {"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"},
         {"source": "c-1", "target": ctrl_id, "type": "PREVENTED_BY"},
     ]}
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="新监控")
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="New monitoring")
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(), document_no=f"PFMEA-EX-{uuid.uuid4().hex[:6]}", title="t",
         fmea_type="PFMEA", product_line_code="DC-DC-100", factory_id=default_factory.id,
@@ -247,8 +247,8 @@ async def test_auto_fill_existing_control_captures_before(db, default_factory, a
         fmea_id=fmea.fmea_id, failure_mode_node_id="fm-1",
         failure_cause_node_id="c-1", match_source="linked"), admin_user)
     assert info["is_new_control"] is False
-    assert rec.prevention_control_name_before == "旧监控"
-    assert rec.prevention_control_name_after == "新监控"
+    assert rec.prevention_control_name_before == "Old monitoring"
+    assert rec.prevention_control_name_after == "New monitoring"
 
 
 @pytest.mark.asyncio
@@ -263,7 +263,7 @@ async def test_auto_fill_d5_empty_raises(db, default_factory, admin_user):
 
 @pytest.mark.asyncio
 async def test_auto_fill_idempotent_conflict(db, default_factory, admin_user):
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="监控")
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="Monitoring")
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
     await _link_capa_fmea(db, capa, fmea)
     req = D7AutoFillRequest(fmea_id=fmea.fmea_id, failure_mode_node_id="fm-1",
@@ -275,7 +275,7 @@ async def test_auto_fill_idempotent_conflict(db, default_factory, admin_user):
 
 @pytest.mark.asyncio
 async def test_auto_fill_upgrades_confirmed_to_auto_filled(db, default_factory, admin_user):
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="监控")
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="Monitoring")
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
     await _link_capa_fmea(db, capa, fmea)
     await record_d7_action(db, capa, D7NodeActionCreate(
@@ -286,16 +286,16 @@ async def test_auto_fill_upgrades_confirmed_to_auto_filled(db, default_factory, 
         failure_cause_node_id="c-1", match_source="linked"), admin_user)
     assert rec.action == "auto_filled"
     rows = (await db.execute(_sel(CapaD7NodeAction).where(CapaD7NodeAction.capa_id == capa.report_id))).scalars().all()
-    assert len(rows) == 1   # 升级同一行，未新增
+    assert len(rows) == 1   # the same row was upgraded, nothing added
 
 
 @pytest.mark.asyncio
 async def test_auto_fill_integrity_error_maps_to_conflict_not_500(db, default_factory, admin_user, monkeypatch):
-    """并发 auto-fill 撞 ix_capa_d7_node_unique 时应映 ConflictError(409)，不泄漏 IntegrityError/500；
-    rollback 应撤销 FMEA graph 改动（无 stale graph write）。
-    db fixture 是 flush-only，无法起真并发——用 monkeypatch 让首次 commit 抛 IntegrityError 模拟撞约束。"""
+    """A concurrent auto-fill hitting ix_capa_d7_node_unique must map to ConflictError(409) without leaking IntegrityError/500;
+    rollback must undo the FMEA graph change (no stale graph write).
+    db fixture is flush-only and cannot run real concurrency -- monkeypatch the first commit to raise IntegrityError to simulate the constraint hit."""
     from sqlalchemy.exc import IntegrityError as _IntErr
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="监控")
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="Monitoring")
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
     await _link_capa_fmea(db, capa, fmea)
     graph_before = copy.deepcopy(fmea.graph_data)
@@ -309,25 +309,25 @@ async def test_auto_fill_integrity_error_maps_to_conflict_not_500(db, default_fa
             raise _IntErr("simulated unique violation", {}, Exception("unique"))
         return await real_commit(*a, **kw)
     monkeypatch.setattr(db, "commit", _patched_commit)
-    # db fixture 包了一层外层事务；service 真调 db.rollback() 会连外层 tx 一起回滚，
-    # fmea 行被删 → db.refresh 抛 InvalidRequestError。改用 SAVEPOINT：把 service 的
-    # rollback 引导到 savepoint.rollback()，仅回滚 savepoint 内的 pending graph 改动，
-    # 外层 tx 与 fmea 行保留，refresh 能从 DB 重读原始 graph（验证 stale write 被撤销）。
-    # ConflictError 映射仍由 service 真实 raise 路径验证。
+    # db fixture wraps an outer transaction; a real db.rollback() in the service would roll back the outer tx too,
+    # fmea row deleted -> db.refresh raises InvalidRequestError. Use a SAVEPOINT instead: route the service's
+    # rollback to savepoint.rollback(), rolling back only the pending graph change inside the savepoint;
+    # the outer tx and the fmea row stay, so refresh re-reads the original graph from the DB (verifying the stale write was undone).
+    # ConflictError mapping is still verified via the service's real raise path.
     sp = await db.begin_nested()
     async def _sp_rollback(*a, **kw):
         await sp.rollback()
     monkeypatch.setattr(db, "rollback", _sp_rollback)
     with pytest.raises(ConflictError):
         await auto_fill_d7(db, capa, req, admin_user)
-    # savepoint 回滚后 pending graph 改动撤销；refresh 从 DB 重读原始 graph
+    # savepoint after the savepoint rollback the pending graph change is undone; refresh re-reads the original graph
     await db.refresh(fmea)
     assert fmea.graph_data == graph_before
 
 
 @pytest.mark.asyncio
 async def test_record_d7_action_rejects_non_d7_stage(db, default_factory, admin_user):
-    # 非 D7_PREVENTION 阶段不允许记录 D7 动作（防跨阶段写入）
+    # D7 actions may not be recorded outside D7_PREVENTION (prevents cross-stage writes)
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, status="D5_CORRECTION")
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
     with pytest.raises(ValueError, match="D7"):
@@ -338,7 +338,7 @@ async def test_record_d7_action_rejects_non_d7_stage(db, default_factory, admin_
 
 @pytest.mark.asyncio
 async def test_auto_fill_d7_rejects_non_d7_stage(db, default_factory, admin_user):
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="新监控", status="D5_CORRECTION")
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="New monitoring", status="D5_CORRECTION")
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
     with pytest.raises(ValueError, match="D7"):
         await auto_fill_d7(db, capa, D7AutoFillRequest(
@@ -348,10 +348,10 @@ async def test_auto_fill_d7_rejects_non_d7_stage(db, default_factory, admin_user
 
 @pytest.mark.asyncio
 async def test_auto_fill_d7_rejects_nonexistent_cause_node(db, default_factory, admin_user):
-    # cause 节点不在 graph → 不应写悬空 PREVENTED_BY 边
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="新监控")
+    # cause node not in the graph -> no dangling PREVENTED_BY edge may be written
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="New monitoring")
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
-    with pytest.raises(ValueError, match="失效原因节点不存在"):
+    with pytest.raises(ValueError, match="Target failure cause node"):
         await auto_fill_d7(db, capa, D7AutoFillRequest(
             fmea_id=fmea.fmea_id, failure_mode_node_id="fm-1",
             failure_cause_node_id="c-x", match_source="linked"), admin_user)
@@ -359,13 +359,13 @@ async def test_auto_fill_d7_rejects_nonexistent_cause_node(db, default_factory, 
 
 @pytest.mark.asyncio
 async def test_auto_fill_d7_rejects_missing_cause_of_edge(db, default_factory, admin_user):
-    # cause/mode 节点都在但无 CAUSE_OF 关系 → 拒绝
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="新监控")
-    # _make_fmea 默认带 c-1→fm-1 CAUSE_OF；用一个独立 cause 节点 c-2 但不连边
+    # cause/mode both nodes exist but no CAUSE_OF relation -> rejected
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="New monitoring")
+    # _make_fmea includes c-1->fm-1 CAUSE_OF by default; use a separate cause node c-2 without an edge
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id, fm_id="fm-1", cause_id="c-1")
-    # 额外加一个孤立 cause c-2
+    # add an isolated cause c-2
     graph = copy.deepcopy(fmea.graph_data)
-    graph["nodes"].append({"id": "c-2", "type": "FailureCause", "name": "孤立原因"})
+    graph["nodes"].append({"id": "c-2", "type": "FailureCause", "name": "Isolated cause"})
     fmea.graph_data = graph
     await db.flush()
     with pytest.raises(ValueError, match="CAUSE_OF"):
@@ -376,10 +376,10 @@ async def test_auto_fill_d7_rejects_missing_cause_of_edge(db, default_factory, a
 
 @pytest.mark.asyncio
 async def test_record_d7_action_rejects_cross_product_line_fmea(db, default_factory, admin_user):
-    # 同工厂、不同产品线 FMEA：防绕过 pl_scope 写入 → PermissionError
+    # FMEA of the same factory but another product line: prevents bypassing pl_scope → PermissionError
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)  # product_line_code=DC-DC-100
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id, pl_code="OTHER-PL")
-    with pytest.raises(PermissionError, match="跨产品线"):
+    with pytest.raises(PermissionError, match="another product line"):
         await record_d7_action(db, capa, D7NodeActionCreate(
             action="confirmed", fmea_id=fmea.fmea_id, failure_mode_node_id="fm-1",
             failure_cause_node_id="c-1", match_source="linked"), admin_user)
@@ -387,9 +387,9 @@ async def test_record_d7_action_rejects_cross_product_line_fmea(db, default_fact
 
 @pytest.mark.asyncio
 async def test_auto_fill_d7_rejects_cross_product_line_fmea(db, default_factory, admin_user):
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="新监控")
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d5="New monitoring")
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id, pl_code="OTHER-PL")
-    with pytest.raises(PermissionError, match="跨产品线"):
+    with pytest.raises(PermissionError, match="another product line"):
         await auto_fill_d7(db, capa, D7AutoFillRequest(
             fmea_id=fmea.fmea_id, failure_mode_node_id="fm-1",
             failure_cause_node_id="c-1", match_source="linked"), admin_user)
@@ -397,8 +397,8 @@ async def test_auto_fill_d7_rejects_cross_product_line_fmea(db, default_factory,
 
 @pytest.mark.asyncio
 async def test_fmea_delete_cascades_d7_actions(db, default_factory, admin_user):
-    # capa_d7_node_action.fmea_id ON DELETE CASCADE：删 FMEA 不应 IntegrityError，
-    # 且其 D7 action 行应被级联删除（D7 action 状态在 FMEA 删除后无意义）
+    # capa_d7_node_action.fmea_id ON DELETE CASCADE: deleting the FMEA must not raise IntegrityError,
+    # and its D7 action rows must be cascade-deleted (D7 action state is meaningless after the FMEA is deleted)
     from app.services.fmea_service import delete_fmea
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
@@ -414,15 +414,15 @@ async def test_fmea_delete_cascades_d7_actions(db, default_factory, admin_user):
 
 @pytest.mark.asyncio
 async def test_record_d7_action_accepts_wizard_length_node_ids(db, default_factory, admin_user):
-    # FMEA wizard 生成的节点 ID 形如 w${uuid}_${type}，远超 36 字符；String(128) 列须能存
+    # FMEA wizard wizard node IDs look like w${uuid}_${type}, far beyond 36 characters; the String(128) column must hold
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     fm_id = f"w{uuid.uuid4()}_FailureMode"
     cause_id = f"w{uuid.uuid4()}_FailureCause"
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id, fm_id=fm_id, cause_id=cause_id)
-    # capa.fmea_node_id 列是 String(36)，装不下 wizard ID；改用 d4_root_cause 关键词匹配
-    # 命中 linked FMEA 的 FailureMode（fmea_node_id=None 路径），仍产出 (fmea_id, fm_id, cause_id) 推荐。
+    # capa.fmea_node_id column is String(36) and cannot hold wizard IDs; use d4_root_cause keyword matching instead
+    # to hit the linked FMEA's FailureMode (fmea_node_id=None path), still yielding a (fmea_id, fm_id, cause_id) recommendation.
     capa.fmea_ref_id = fmea.fmea_id
-    capa.d4_root_cause = "虚焊"
+    capa.d4_root_cause = "Cold solder joint"
     await db.flush()
     rec = await record_d7_action(db, capa, D7NodeActionCreate(
         action="confirmed", fmea_id=fmea.fmea_id, failure_mode_node_id=fm_id,
@@ -433,12 +433,12 @@ async def test_record_d7_action_accepts_wizard_length_node_ids(db, default_facto
 
 @pytest.mark.asyncio
 async def test_node_action_defaults_to_pending_status(db, default_factory, admin_user):
-    """新列 status 在 insert 时由模型默认置 'pending'（US-E2E-01.3 node-action.status 切片）。"""
+    """The new status column defaults to 'pending' on insert via the model (US-E2E-01.3 node-action.status slice)."""
     capa = CAPAEightD(
         report_id=uuid.uuid4(), document_no=f"8D-NA-{uuid.uuid4().hex[:6]}",
         title="t", product_line_code="DC-DC-100", factory_id=default_factory.id,
-        created_by=admin_user.user_id, status="D7_PREVENTION", d5_correction="措施A",
-        d6_verification="已验证",
+        created_by=admin_user.user_id, status="D7_PREVENTION", d5_correction="ActionA",
+        d6_verification="Verifiziert",
     )
     db.add(capa); await db.flush()
     fmea = FMEADocument(
@@ -446,8 +446,8 @@ async def test_node_action_defaults_to_pending_status(db, default_factory, admin
         title="t", fmea_type="PFMEA", product_line_code="DC-DC-100",
         factory_id=default_factory.id, status="draft", created_by=admin_user.user_id,
         graph_data={"nodes": [
-            {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-            {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
+            {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+            {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
         ], "edges": [{"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"}]},
     )
     db.add(fmea); await db.flush()
@@ -466,14 +466,14 @@ async def test_node_action_defaults_to_pending_status(db, default_factory, admin
 
 @pytest.mark.asyncio
 async def test_record_d7_action_rejects_d7_completed(db, default_factory, admin_user):
-    """D7_COMPLETED 态 record_d7_action 应被拒（D7 写操作仅 D7_PREVENTION 允许）。
-    现有 test_record_d7_action_rejects_non_d7_stage（:329）用 D5_CORRECTION 验通用路径；
-    本测试显式断言 D7_COMPLETED（新状态）也走同一拒绝。"""
+    """D7_COMPLETED record_d7_action must be rejected in D7_COMPLETED (D7 writes are only allowed in D7_PREVENTION).
+    The existing test_record_d7_action_rejects_non_d7_stage (:329) covers the generic path with D5_CORRECTION;
+    this test explicitly asserts that D7_COMPLETED (new state) takes the same rejection."""
     capa = CAPAEightD(
         report_id=uuid.uuid4(), document_no=f"8D-NA-REJ-{uuid.uuid4().hex[:6]}",
         title="t", product_line_code="DC-DC-100", factory_id=default_factory.id,
-        created_by=admin_user.user_id, status="D7_COMPLETED", d5_correction="措施A",
-        d6_verification="已验证",
+        created_by=admin_user.user_id, status="D7_COMPLETED", d5_correction="ActionA",
+        d6_verification="Verifiziert",
     )
     db.add(capa); await db.flush()
     fmea = FMEADocument(
@@ -481,8 +481,8 @@ async def test_record_d7_action_rejects_d7_completed(db, default_factory, admin_
         title="t", fmea_type="PFMEA", product_line_code="DC-DC-100",
         factory_id=default_factory.id, status="draft", created_by=admin_user.user_id,
         graph_data={"nodes": [
-            {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-            {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
+            {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+            {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
         ], "edges": [{"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"}]},
     )
     db.add(fmea); await db.flush()

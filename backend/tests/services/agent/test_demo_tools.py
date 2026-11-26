@@ -20,4 +20,4 @@ async def test_draft_note_returns_text_or_empty_marker():
     out = await demo.draft_note(ctx, text="hello")
     assert out == {"draft": "hello"}
     out2 = await demo.draft_note(ctx, text="")
-    assert out2 == {"draft": "（空草稿）"}
+    assert out2 == {"draft": "(empty draft)"}

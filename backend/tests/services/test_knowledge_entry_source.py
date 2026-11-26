@@ -79,7 +79,7 @@ def _make_entry(
     factory_id: uuid.UUID,
     product_line_code: str = "DC-DC-100",
     document_no: str | None = None,
-    lesson_summary: str = "沉淀经验摘要",
+    lesson_summary: str = "Captured lesson summary",
     embedding_status: str = "ready",
     status: str = "active",
     embedding_id: uuid.UUID | None = None,
@@ -93,7 +93,7 @@ def _make_entry(
         product_line_code=product_line_code,
         document_no=document_no or f"8D-KE-{uuid.uuid4().hex[:6]}",
         title="knowledge entry",
-        severity="一般",
+        severity="general",
         fields={
             "d2": "",
             "d3": "",
@@ -123,7 +123,7 @@ def _ctx(
     pl: str = "DC-DC-100",
     report_id=None,
     user_product_lines=("DC-DC-100",),
-    d2: str = "螺栓尺寸超差",
+    d2: str = "Bolt dimension out of tolerance",
 ):
     # Default to list with current PL; pass None for admin-all; pass [] for empty gate.
     if isinstance(user_product_lines, tuple):
@@ -179,7 +179,7 @@ def test_knowledge_entry_registered_in_orchestrator():
 async def test_should_skip_no_embedding(db, default_factory):
     src = KnowledgeEntrySource(db, None)
     reason = await src.should_skip(_ctx(factory_id=default_factory.id, user_product_lines=["DC-DC-100"]))
-    assert reason == "未配置 embedding"
+    assert reason == "No embedding"
 
 
 @pytest.mark.asyncio
@@ -225,21 +225,21 @@ async def test_retrieve_filters_factory_and_pl(db, default_factory):
         factory_id=default_factory.id,
         product_line_code="DC-DC-100",
         document_no=f"8D-MATCH-{suffix}",
-        lesson_summary="匹配条目摘要",
+        lesson_summary="Matching entry summary",
     )
     wrong_pl = _make_entry(
         db,
         factory_id=default_factory.id,
         product_line_code="AC-AC-200",
         document_no=f"8D-WPL-{suffix}",
-        lesson_summary="错误产品线",
+        lesson_summary="Wrong product line",
     )
     other_factory = _make_entry(
         db,
         factory_id=other.id,
         product_line_code="DC-DC-100",
         document_no=f"8D-OF-{suffix}",
-        lesson_summary="其他工厂",
+        lesson_summary="Other factory",
     )
     await db.flush()
 
@@ -307,7 +307,7 @@ async def test_retrieved_audit_on_hit(db, default_factory):
         db,
         factory_id=default_factory.id,
         document_no="8D-AUDIT-HIT",
-        lesson_summary="审计命中摘要",
+        lesson_summary="Audit hit summary",
     )
     await db.flush()
     emb_id = await _seed_embedding(db, dim, entry.entry_id, default_factory.id, "DC-DC-100")
@@ -432,7 +432,7 @@ async def test_audit_error_propagates_through_orchestrator():
 
     ctx = RecommendationContext(
         capa_data={
-            "d2_description": "螺栓尺寸超差",
+            "d2_description": "Bolt dimension out of tolerance",
             "d4_root_cause": "",
             "product_line_code": "DC-DC-100",
             "report_id": str(uuid.uuid4()),
@@ -463,7 +463,7 @@ async def test_d4_stage5_runs_knowledge_entry_extra():
 
     ll_cand = RecommendationCandidate(
         source="lessons_learned",
-        content="经验教训",
+        content="Lesson learned",
         category=None,
         confidence=0.8,
         match_reason="ll",
@@ -471,10 +471,10 @@ async def test_d4_stage5_runs_knowledge_entry_extra():
     )
     ke_cand = RecommendationCandidate(
         source="knowledge_entry",
-        content="知识条目",
+        content="Knowledge entry",
         category=None,
         confidence=0.7,
-        match_reason="知识库命中",
+        match_reason="Knowledge base hit",
         metadata={"marker": "knowledge_entry", "entry_id": str(uuid.uuid4())},
     )
     orch._sources["lessons_learned"] = _async_stub_source(ll_cand)
@@ -482,7 +482,7 @@ async def test_d4_stage5_runs_knowledge_entry_extra():
 
     ctx = RecommendationContext(
         capa_data={
-            "d2_description": "螺栓尺寸超差",
+            "d2_description": "Bolt dimension out of tolerance",
             "d4_root_cause": "",
             "product_line_code": "DC-DC-100",
             "report_id": str(uuid.uuid4()),
@@ -512,10 +512,10 @@ def test_knowledge_entry_candidate_serializes_entry_id():
     capa_id = str(uuid.uuid4())
     cand = RecommendationCandidate(
         source="knowledge_entry",
-        content="知识条目摘要",
+        content="Knowledge entry summary",
         category=None,
         confidence=0.72,
-        match_reason="知识库条目相似命中",
+        match_reason="Similar knowledge entry hit",
         metadata={
             "entry_id": entry_id,
             "document_no": "8D-KE-SER",
@@ -543,19 +543,19 @@ async def test_legacy_capa_closure_retrieval_preserves_unreviewed_text_and_metad
     from tests.recommendation.test_capa_lesson_embedding_chain import _make_provider
     dim = await _embedding_dim(db)
     assert dim is not None
-    entry = _make_entry(db, factory_id=default_factory.id, lesson_summary='可能有效的补充意见' * 200 if text_source == 'summary' else '')
-    entry.fields = {**entry.fields, 'closure': '尚未经验证的补充'}
-    entry.embedding_text = '旧 embedding 补充' * 200 if text_source == 'embedding' else ''
+    entry = _make_entry(db, factory_id=default_factory.id, lesson_summary='Possibly useful supplementary remark' * 200 if text_source == 'summary' else '')
+    entry.fields = {**entry.fields, 'closure': 'Not yet verified supplement'}
+    entry.embedding_text = 'Old embedding supplement' * 200 if text_source == 'embedding' else ''
     await db.flush()
-    await _seed_embedding(db, dim, entry.entry_id, default_factory.id, 'DC-DC-100', chunk_text='旧 chunk 补充' * 200)
+    await _seed_embedding(db, dim, entry.entry_id, default_factory.id, 'DC-DC-100', chunk_text='Old chunk supplement' * 200)
     stored = deepcopy(entry.fields)
     candidates = await KnowledgeEntrySource(db, _make_provider(dim)).retrieve(_ctx(factory_id=default_factory.id))
     candidate = next(c for c in candidates if c.metadata['entry_id'] == str(entry.entry_id))
     assert candidate.metadata['closure_review_scope'] == 'unreviewed_supplement'
-    assert candidate.content.startswith('未审核补充')
+    assert candidate.content.startswith('Unreviewed supplement')
     assert len(candidate.content) <= 500
-    assert candidate.to_d4_schema()['failure_cause_name'].startswith('未审核补充')
-    assert candidate.to_d5_suggestion_schema()['content'].startswith('未审核补充')
+    assert candidate.to_d4_schema()['failure_cause_name'].startswith('Unreviewed supplement')
+    assert candidate.to_d5_suggestion_schema()['content'].startswith('Unreviewed supplement')
     assert entry.fields == stored
     assert not db.is_modified(entry, include_collections=True)
     await db.refresh(entry)

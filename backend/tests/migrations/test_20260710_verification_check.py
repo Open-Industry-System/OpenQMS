@@ -27,7 +27,7 @@ def _constraint_names(conn) -> set:
 
 
 def test_check_constraint_upgrade_downgrade(mig_db_url):
-    """CHECK_REV 含 conclusion-is_verified CHECK；downgrade 到 widen 后该 CHECK 被移除。
+    """CHECK_REV contains the conclusion-is_verified CHECK; downgrading to widen removes it.
 
     Stops at CHECK_REV rather than head: later irreversible migrations
     (e.g. 20260715_version_hash_backfill) refuse downgrade past them.

@@ -43,9 +43,9 @@ async def progress_real_outcome(owned, *, sources=None):
     assert os.environ.get('OPENQMS_OUTCOME_LIVE_TEST') == '1', 'Live test-provider opt-in required'
     path = f'/api/capa/{owned.report_id}'
     async with owned.client('editor') as editor:
-        await business_response(editor, 'PUT', path, {'d1_team': [{'name': '合成工程师', 'role': '质量'}],
-            'd2_description': '合成产品扭矩不足，复现实验样件，不含真实客户资料。',
-            'd3_interim': '合成样件已隔离并完成复测。'})
+        await business_response(editor, 'PUT', path, {'d1_team': [{'name': 'Synthetic engineer', 'role': 'Quality'}],
+            'd2_description': 'Synthetic product with insufficient torque, reproduced test samples, no real customer data.',
+            'd3_interim': 'Synthetic samples isolated and re-tested.'})
         for target in ('D2_DESCRIPTION', 'D3_INTERIM'):
             await business_response(editor, 'POST', path + '/advance', {'target_state': target})
         imported = await business_response(editor, 'POST', path + '/d3/import', {})
@@ -53,22 +53,22 @@ async def progress_real_outcome(owned, *, sources=None):
             f"LIVE_PROVIDER_BLOCKED: config={os.environ.get('OPENQMS_OUTCOME_PROVIDER_CONFIG')}; "
             f"D3 report_status={imported['report_status']}; report_error={imported['report_error']}")
         await business_response(editor, 'POST', path + '/d3/execution', {'source': 'manual',
-            'measure_text': '合成样件已隔离，复测记录已确认。', 'result_status': 'completed',
+            'measure_text': 'Synthetic samples isolated, re-test records confirmed.', 'result_status': 'completed',
             'evidence_refs': [{'name': 'synthetic containment fixture data',
                 'url': './fixtures/capa-outcome-containment.txt'}]})
         await business_response(editor, 'POST', path + '/advance', {'target_state': 'D4_ROOT_CAUSE'})
-        await business_response(editor, 'PUT', path, {'d4_root_cause': '合成样件扭矩不足'})
+        await business_response(editor, 'PUT', path, {'d4_root_cause': 'Synthetic sample insufficient torque'})
         response = await editor.post(path + '/advance', json={'target_state': 'D5_CORRECTION'})
         assert response.status_code == 400
         verification = await business_response(editor, 'POST', path + '/root-cause-verifications', {
-            'root_cause_text': '合成样件扭矩不足', 'method': 'measurement', 'conclusion': 'passed',
-            'result': '合成扭矩实验确认根因', 'evidence_attachments': [{'name': 'synthetic torque worksheet'}]})
+            'root_cause_text': 'Synthetic sample insufficient torque', 'method': 'measurement', 'conclusion': 'passed',
+            'result': 'Synthetic torque experiment confirms the root cause', 'evidence_attachments': [{'name': 'synthetic torque worksheet'}]})
         await business_response(editor, 'POST', path + '/advance', {'target_state': 'D5_CORRECTION'})
-        await business_response(editor, 'PUT', path, {'d5_correction': '已更换合成工装扭矩控制工具并执行点检。'})
+        await business_response(editor, 'PUT', path, {'d5_correction': 'Synthetic fixture torque control tool replaced and inspection performed.'})
         await business_response(editor, 'POST', path + '/advance', {'target_state': 'D6_VERIFICATION'})
-        await business_response(editor, 'PUT', path, {'d6_verification': '实施后复测合格'})
+        await business_response(editor, 'PUT', path, {'d6_verification': 'Re-test after implementation passed'})
         await business_response(editor, 'POST', path + '/advance', {'target_state': 'D7_PREVENTION'})
-        await business_response(editor, 'PUT', path, {'d7_prevention': '已更新合成工装点检要求并培训。'})
+        await business_response(editor, 'PUT', path, {'d7_prevention': 'Synthetic fixture inspection requirements updated and training held.'})
         await complete_real_d7(editor, path)
         await submit_real_document_gate(editor, path, owned=owned, sources=sources)
     return verification['verification_id']
@@ -78,23 +78,23 @@ async def prepare_real_documents(owned):
     """Synthetic new controlled documents, over real employee endpoints only."""
     async with owned.client() as client:
         fmea = await business_response(client, 'POST', '/api/fmea', {
-            'title': '合成工装扭矩不足的预防控制 FMEA（新文件）', 'document_no': 'PFMEA-OUTCOME-LIVE',
+            'title': 'Preventive control FMEA for synthetic fixture insufficient torque (new file)', 'document_no': 'PFMEA-OUTCOME-LIVE',
             'product_line_code': 'OUTCOME-LIVE', 'fmea_type': 'PFMEA'}, expected=201)
         fmea_id = fmea['fmea_id']
         await business_response(client, 'PUT', f'/api/fmea/{fmea_id}', {'graph_data': {
-            'nodes': [{'id': 'fm-owned', 'type': 'FailureMode', 'name': '合成样件扭矩不足'},
-                {'id': 'cause-owned', 'type': 'FailureCause', 'name': '合成样件扭矩不足'},
-                {'id': 'pc-owned', 'type': 'PreventionControl', 'name': '更换扭矩工具并完成点检'}],
+            'nodes': [{'id': 'fm-owned', 'type': 'FailureMode', 'name': 'Synthetic sample insufficient torque'},
+                {'id': 'cause-owned', 'type': 'FailureCause', 'name': 'Synthetic sample insufficient torque'},
+                {'id': 'pc-owned', 'type': 'PreventionControl', 'name': 'Replace torque tool and complete the inspection'}],
             'edges': [{'source': 'cause-owned', 'target': 'fm-owned', 'type': 'CAUSE_OF'},
                 {'source': 'cause-owned', 'target': 'pc-owned', 'type': 'PREVENTED_BY'}],
             'wizardScope': {'wizard_completed': True}}})
         cp = await business_response(client, 'POST', '/api/control-plans', {
-            'title': '合成工装扭矩复测及点检控制计划（新文件）', 'document_no': 'CP-OUTCOME-LIVE',
+            'title': 'Synthetic fixture torque re-test and inspection control plan (new file)', 'document_no': 'CP-OUTCOME-LIVE',
             'fmea_ref_id': fmea_id, 'product_line_code': 'OUTCOME-LIVE'}, expected=201)
         await business_response(client, 'PUT', f"/api/control-plans/{cp['cp_id']}", {'items': [{
-            'step_no': 'OP10', 'process_name': '合成工装装配', 'process_characteristic': '扭矩',
-            'control_method': '更换扭矩工具并点检', 'reaction_plan': '隔离合成样件并复测',
-            'sample_frequency': '每批合成样件', 'sample_size': '3', 'source_fmea_node_id': 'fm-owned'}]})
+            'step_no': 'OP10', 'process_name': 'Synthetic fixture assembly', 'process_characteristic': 'Torque',
+            'control_method': 'Replace torque tool and inspect', 'reaction_plan': 'Isolate synthetic samples and re-test',
+            'sample_frequency': 'Every batch of synthetic samples', 'sample_size': '3', 'source_fmea_node_id': 'fm-owned'}]})
         await business_response(client, 'POST', f'/api/capa/{owned.report_id}/link-fmea?fmea_id={fmea_id}', {})
     return {'fmea_id': fmea_id, 'cp_id': cp['cp_id']}
 
@@ -167,7 +167,7 @@ async def complete_real_d7(editor, path):
             'action': 'skipped', 'fmea_id': rec['fmea_id'],
             'failure_mode_node_id': rec['failure_mode_node_id'],
             'failure_cause_node_id': rec.get('failure_cause_node_id'), 'match_source': rec['match_source'],
-            'reason': '合成试验产品线，无适用量产文件；措施已实施并留复测结果。'})
+            'reason': 'Synthetic test product line, no applicable series documents; actions implemented with re-test results kept.'})
     for target in ('D7_COMPLETED', 'D8_GATE_PENDING'):
         await business_response(editor, 'POST', path + '/advance', {'target_state': target})
 
@@ -181,8 +181,8 @@ async def exercise_real_pending_http(owned, verification_id):
         denied = await editor.post(path + '/advance', json={'target_state': 'D8_CLOSURE', **displayed_expectation(seen)})
         assert denied.status_code == 403
         assert await owned.snapshot() == before
-        for suffix, method, data in [('', 'PUT', {'d6_verification': '实施后新增复测记录'}),
-                (f'/root-cause-verifications/{verification_id}', 'PATCH', {'result': '新增合成验证结论'})]:
+        for suffix, method, data in [('', 'PUT', {'d6_verification': 'Additional re-test record after implementation'}),
+                (f'/root-cause-verifications/{verification_id}', 'PATCH', {'result': 'Additional synthetic verification conclusion'})]:
             seen = await business_response(approver, 'GET', path + '/outcome-review')
             await business_response(editor, method, path + suffix, data)
             before = await owned.snapshot()
@@ -190,7 +190,7 @@ async def exercise_real_pending_http(owned, verification_id):
             assert conflict.status_code == 409
             assert conflict.json() == {'detail': 'CAPA_OUTCOME_REVIEW_CHANGED'}
             assert await owned.snapshot() == before
-        await business_response(editor, 'PUT', path, {'d6_verification': '实施后复测合格'})
+        await business_response(editor, 'PUT', path, {'d6_verification': 'Re-test after implementation passed'})
         seen = await business_response(approver, 'GET', path + '/outcome-review')
         before = await owned.snapshot()
         empty = await approver.post(path + '/advance', json={'target_state': 'D7_PREVENTION',
@@ -198,9 +198,9 @@ async def exercise_real_pending_http(owned, verification_id):
         assert empty.status_code == 400
         assert await owned.snapshot() == before
         rejected = await business_response(approver, 'POST', path + '/advance', {
-            'target_state': 'D7_PREVENTION', 'reject_reason': '需补足合成复测证据', **displayed_expectation(seen)})
+            'target_state': 'D7_PREVENTION', 'reject_reason': 'Synthetic re-test evidence must be completed', **displayed_expectation(seen)})
         assert rejected['capa']['status'] == 'D7_PREVENTION'
-        await business_response(editor, 'PUT', path, {'d6_verification': '实施后复测合格'})
+        await business_response(editor, 'PUT', path, {'d6_verification': 'Re-test after implementation passed'})
         await complete_real_d7(editor, path)
         await submit_real_document_gate(editor, path)
         current = await business_response(approver, 'GET', path + '/outcome-review')

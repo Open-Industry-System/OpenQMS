@@ -6,11 +6,11 @@ from app.services.product_type_service import create_product_type
 
 async def _seed_two_types(db, default_factory, request_scope_all):
     # Use unique codes (PT-* prefix) — admin_user fixture pre-creates DC-DC-100.
-    await create_product_type(db, "POWER", "电源类", None, request_scope_all.user.user_id)
-    await create_product_type(db, "MOTOR", "电机类", None, request_scope_all.user.user_id)
+    await create_product_type(db, "POWER", "Power supplies", None, request_scope_all.user.user_id)
+    await create_product_type(db, "MOTOR", "Motors", None, request_scope_all.user.user_id)
     await create_product_line(db, "PT-DC-100", "DC-DC 100W", factory_id=default_factory.id, product_type_code="POWER")
     await create_product_line(db, "PT-AC-200", "AC-DC 200W", factory_id=default_factory.id, product_type_code="POWER")
-    await create_product_line(db, "PT-MOTOR-100", "电机 100W", factory_id=default_factory.id, product_type_code="MOTOR")
+    await create_product_line(db, "PT-MOTOR-100", "Motor 100W", factory_id=default_factory.id, product_type_code="MOTOR")
 
 
 @pytest.mark.asyncio
@@ -35,7 +35,7 @@ async def test_current_product_type_returns_same_type_codes(db, request_scope_al
 
 @pytest.mark.asyncio
 async def test_current_product_type_untyped_degrades_to_current(db, request_scope_all, default_factory):
-    await create_product_line(db, "PT-UNTYPED-1", "未分类线", factory_id=default_factory.id, product_type_code=None)
+    await create_product_line(db, "PT-UNTYPED-1", "Unclassified line", factory_id=default_factory.id, product_type_code=None)
     codes = await resolve_product_line_codes("current_product_type", "PT-UNTYPED-1", db, request_scope_all)
     assert codes == ["PT-UNTYPED-1"]
 

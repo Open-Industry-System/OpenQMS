@@ -21,7 +21,7 @@ def _fake_recommend(captured: dict):
 async def test_d4_handler_passes_factory_id_in_context(
     admin_client, db, default_factory, admin_user, monkeypatch
 ):
-    """D4 handler 构造的 RecommendationContext 必须携带 capa.factory_id。"""
+    """D4 handler must carry capa.factory_id in the RecommendationContext it builds."""
     captured = {}
     monkeypatch.setattr(
         "app.services.hybrid_recommendation_pipeline.HybridRecommendationPipeline.recommend",
@@ -53,7 +53,7 @@ async def test_d4_handler_passes_factory_id_in_context(
 async def test_d5_handler_passes_factory_id_in_context(
     admin_client, db, default_factory, admin_user, monkeypatch
 ):
-    """D5 handler 构造的 RecommendationContext 必须携带 capa.factory_id。"""
+    """D5 handler must carry capa.factory_id in the RecommendationContext it builds."""
     captured = {}
     monkeypatch.setattr(
         "app.services.hybrid_recommendation_pipeline.HybridRecommendationPipeline.recommend",

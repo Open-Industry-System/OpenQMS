@@ -20,7 +20,7 @@ async def test_strict_declaration_422_never_echoes_inputs(proof_case, declaratio
     before = await counts(c)
     response = await c.client.post(c.url, json=c.body)
     assert response.status_code == 422
-    assert 'sensitive-sentinel' not in response.text and '原始根因' not in response.text
+    assert 'sensitive-sentinel' not in response.text and 'Original root cause' not in response.text
     assert await counts(c) == before
 
 

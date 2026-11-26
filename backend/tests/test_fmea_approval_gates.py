@@ -1,8 +1,8 @@
 # backend/tests/test_fmea_approval_gates.py
-"""审批闭环门禁（spec「审批权限矩阵」）。
+"""approval loop gates (spec "approval permission matrix").
 
-权限级别：NONE=0/VIEW=1/CREATE=2/EDIT=3/APPROVE=4/ADMIN=5。
-perm_client_builder 复制自 tests/fmea/test_fmea_transition_permissions.py:34-51。
+Permission levels: NONE=0/VIEW=1/CREATE=2/EDIT=3/APPROVE=4/ADMIN=5.
+perm_client_builder copied from tests/fmea/test_fmea_transition_permissions.py:34-51.
 """
 import uuid
 from datetime import UTC, datetime
@@ -20,7 +20,7 @@ pytestmark = pytest.mark.requires_db
 
 @pytest.fixture
 async def perm_client_builder(db, admin_user, default_factory):
-    """工厂：按指定 fmea 权限级别构造 AsyncClient（复制自 test_fmea_transition_permissions.py）。"""
+    """Factory: build an AsyncClient with the given fmea permission level (copied from test_fmea_transition_permissions.py)."""
     async def _build(fmea_level: int):
         existing = (await db.execute(select(RolePermission).where(
             RolePermission.role_id == admin_user.role_id, RolePermission.module == "fmea"))).scalar_one_or_none()
@@ -46,8 +46,8 @@ async def _mk(db, factory_id, user_id, status, wizard_done=True):
         graph_data={"nodes": [], "edges": [],
                     "wizardScope": {"wizard_completed": wizard_done}},
         version=1, created_by=user_id,
-        # approved 状态的 FMEA 必须带有 approved_by/approved_at（模拟真实审批），
-        # 否则 APPROVED→REWORK 的「保留 approved_by」断言无对象可守。
+        # approved approved FMEAs must carry approved_by/approved_at (simulating a real approval),
+        # otherwise the "keep approved_by" assertion of APPROVED->REWORK has nothing to guard.
         approved_by=user_id if status == "approved" else None,
         approved_at=datetime.now(UTC) if status == "approved" else None,
     )
@@ -87,7 +87,7 @@ async def test_submit_requires_wizard_completed(perm_client_builder, db, default
 async def test_update_rejected_when_in_review(perm_client_builder, db, default_factory, admin_user):
     fmea = await _mk(db, default_factory.id, admin_user.user_id, "in_review")
     client = await perm_client_builder(fmea_level=3)
-    resp = await client.put(f"/api/fmea/{fmea.fmea_id}", json={"title": "新标题"})
+    resp = await client.put(f"/api/fmea/{fmea.fmea_id}", json={"title": "New title"})
     assert resp.status_code == 409
 
 
@@ -96,62 +96,62 @@ async def test_approved_to_rework_keeps_approved_by(perm_client_builder, db, def
     fmea = await _mk(db, default_factory.id, admin_user.user_id, "approved")
     client = await perm_client_builder(fmea_level=4)
     resp = await client.post(f"/api/fmea/{fmea.fmea_id}/transition",
-                             json={"target_status": "rework", "reason": "复审"})
+                             json={"target_status": "rework", "reason": "Re-review"})
     assert resp.status_code == 200
     assert resp.json()["status"] == "rework"
-    assert resp.json()["approved_by"] is not None  # 保留历史，不清空
+    assert resp.json()["approved_by"] is not None  # history kept, not cleared
 
 
 @pytest.mark.asyncio
 async def test_rework_reason_persisted_in_audit(perm_client_builder, db, default_factory, admin_user):
-    """缺陷修复 #1：rework reason 仅校验未持久化（fmea.py:224 未传 req.reason）。
-    期望：TRANSITION AuditLog.changed_fields 含 reason。"""
+    """Bug fix #1: the rework reason was validated but not persisted (fmea.py:224 did not pass req.reason).
+    Expected: TRANSITION AuditLog.changed_fields contains reason."""
     from app.models.audit import AuditLog
     fmea = await _mk(db, default_factory.id, admin_user.user_id, "in_review")
     client = await perm_client_builder(fmea_level=4)
     resp = await client.post(f"/api/fmea/{fmea.fmea_id}/transition",
-                             json={"target_status": "rework", "reason": "风险评审核改"})
+                             json={"target_status": "rework", "reason": "Risk review revision"})
     assert resp.status_code == 200
     rows = (await db.execute(select(AuditLog).where(
         AuditLog.table_name == "fmea_documents",
         AuditLog.record_id == fmea.fmea_id,
         AuditLog.action == "TRANSITION",
     ))).scalars().all()
-    assert rows, "TRANSITION audit 缺失"
+    assert rows, "TRANSITION audit missing"
     latest = rows[-1]
-    assert latest.changed_fields.get("reason") == "风险评审核改", (
-        f"reason 未落审计：changed_fields={latest.changed_fields}")
+    assert latest.changed_fields.get("reason") == "Risk review revision", (
+        f"reason not audited:changed_fields={latest.changed_fields}")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["in_review", "approved", "archived"])
 async def test_recommend_rejected_when_not_editable(perm_client_builder, db, default_factory, admin_user, status):
-    """缺陷修复 #6：/recommend 端点无 status 门禁（report 02.16 §I）。
-    PUT 已门禁 draft/rework（fmea.py:130-131 409），但 recommend 仍向锁定的
-    FMEA 喂 AI 内容。期望：非 draft/rework → 409，与 PUT 门禁一致。"""
+    """Bug fix #6: the /recommend endpoint had no status gate (report 02.16 §I).
+    PUT already gates draft/rework (fmea.py:130-131 409), but recommend still fed a locked
+    FMEA with AI content. Expected: not draft/rework -> 409, consistent with the PUT gate."""
     fmea = await _mk(db, default_factory.id, admin_user.user_id, status)
     client = await perm_client_builder(fmea_level=3)  # EDIT
     resp = await client.post(
         f"/api/fmea/{fmea.fmea_id}/recommend",
         json={"trigger_type": "failure_mode",
-              "context": {"function_description": "焊接固定电池极耳"}})
+              "context": {"function_description": "Weld battery tabs in place"}})
     assert resp.status_code == 409, (
-        f"status={status} 应 409，实际 {resp.status_code}: {resp.text[:200]}")
+        f"status={status} expected 409, got {resp.status_code}: {resp.text[:200]}")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["draft", "rework"])
 async def test_recommend_allowed_when_editable(perm_client_builder, db, default_factory, admin_user, status):
-    """缺陷修复 #6 对照：draft/rework 可编辑，门禁不得误伤。
-    期望：不返回 409（短 anchor/无 LLM 时可 200 空建议，但绝不能 409）。"""
+    """Bug fix #6 counterpart: draft/rework are editable and the gate must not block them.
+    Expected: no 409 (short anchor/no LLM may give 200 with empty suggestions, but never 409)."""
     fmea = await _mk(db, default_factory.id, admin_user.user_id, status)
     client = await perm_client_builder(fmea_level=3)  # EDIT
     resp = await client.post(
         f"/api/fmea/{fmea.fmea_id}/recommend",
         json={"trigger_type": "failure_mode",
-              "context": {"function_description": "焊接固定电池极耳"}})
+              "context": {"function_description": "Weld battery tabs in place"}})
     assert resp.status_code != 409, (
-        f"status={status} 不应 409，实际 {resp.status_code}: {resp.text[:200]}")
+        f"status={status} must not be 409, got {resp.status_code}: {resp.text[:200]}")
 
 
 @pytest.mark.asyncio
@@ -163,25 +163,25 @@ async def test_update_round_trips_explicit_characteristics_without_rewriting_leg
     characteristic_id = str(uuid.uuid4())
     graph = {
         "nodes": [
-            {"id": "step-10", "type": "ProcessStep", "name": "贴装", "severity": 7},
-            {"id": "sf-10", "type": "ProcessStepFunction", "name": "准确贴装",
-             "characteristics": [{"id": characteristic_id, "kind": "product", "name": "偏移量",
+            {"id": "step-10", "type": "ProcessStep", "name": "Placement", "severity": 7},
+            {"id": "sf-10", "type": "ProcessStepFunction", "name": "Accurate placement",
+             "characteristics": [{"id": characteristic_id, "kind": "product", "name": "Offset",
                                   "specification": "≤0.05 mm", "classification": "CC"}]},
         ],
         "edges": [{"source": "step-10", "target": "sf-10", "type": "HAS_FUNCTION"}],
-        "wizardScope": {"wizard_completed": True, "task": "结构化特性"},
+        "wizardScope": {"wizard_completed": True, "task": "Structured characteristics"},
     }
 
     saved = await client.put(f"/api/fmea/{fmea.fmea_id}", json={"graph_data": graph})
     assert saved.status_code == 200, saved.text
     response_graph = saved.json()["graph_data"]
     assert response_graph["wizardScope"]["wizard_completed"] is True
-    assert response_graph["wizardScope"]["task"] == "结构化特性"
+    assert response_graph["wizardScope"]["task"] == "Structured characteristics"
     assert response_graph["nodes"][0]["severity"] == 7
     assert "characteristics" not in response_graph["nodes"][0]
     characteristic = response_graph["nodes"][1]["characteristics"][0]
     assert characteristic["id"] == characteristic_id
-    assert characteristic["name"] == "偏移量"
+    assert characteristic["name"] == "Offset"
     assert characteristic["specification"] == "≤0.05 mm"
     assert characteristic["classification"] == "CC"
     assert characteristic["related_product_characteristic_ids"] == []
@@ -199,9 +199,9 @@ async def test_update_preserves_explicit_empty_characteristics_without_legacy_fa
     client = await perm_client_builder(fmea_level=3)
     graph = {
         "nodes": [
-            {"id": "step-10", "type": "ProcessStep", "name": "贴装"},
-            {"id": "sf-10", "type": "ProcessStepFunction", "name": "准确贴装",
-             "requirement": "历史功能要求", "specification": "历史规格", "classification": "CC",
+            {"id": "step-10", "type": "ProcessStep", "name": "Placement"},
+            {"id": "sf-10", "type": "ProcessStepFunction", "name": "Accurate placement",
+             "requirement": "Historic function requirement", "specification": "Historic specification", "classification": "CC",
              "characteristics": []},
         ],
         "edges": [{"source": "step-10", "target": "sf-10", "type": "HAS_FUNCTION"}],
@@ -213,4 +213,4 @@ async def test_update_preserves_explicit_empty_characteristics_without_legacy_fa
     function = saved.json()["graph_data"]["nodes"][1]
     assert function["characteristics"] == []
     assert function["classification"] == "CC"
-    assert function["specification"] == "历史规格"
+    assert function["specification"] == "Historic specification"

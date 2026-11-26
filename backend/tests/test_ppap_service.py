@@ -163,7 +163,7 @@ class TestCreatePPAP:
 
     async def test_create_with_invalid_supplier(self, db: AsyncSession):
         user = await _make_user(db, "ppap_invalid", "quality_engineer")
-        with pytest.raises(ValueError, match="供应商不存在"):
+        with pytest.raises(ValueError, match="Supplier does not exist"):
             await _make_ppap(db, user, uuid.uuid4())
 
     async def test_create_level_1_elements(self, db: AsyncSession):
@@ -189,7 +189,7 @@ class TestTransition:
         await ppap_service.transition_ppap(db, ppap, "submit", user.user_id)
         ppap = await ppap_service.get_ppap(db, ppap.submission_id)
         # Don't approve any elements — should fail
-        with pytest.raises(ValueError, match="未批准的必填元素"):
+        with pytest.raises(ValueError, match="There are unapproved required elements"):
             await ppap_service.transition_ppap(db, ppap, "approve", user.user_id)
 
     async def test_approve_succeeds_when_elements_approved(self, db: AsyncSession):
@@ -216,7 +216,7 @@ class TestTransition:
         for el in ppap.elements:
             if el.required:
                 await ppap_service.update_element(db, el, user_id=user.user_id, status="not_applicable")
-        with pytest.raises(ValueError, match="未批准的必填元素"):
+        with pytest.raises(ValueError, match="There are unapproved required elements"):
             await ppap_service.transition_ppap(db, ppap, "approve", user.user_id)
 
     async def test_reject_requires_reason(self, db: AsyncSession):
@@ -225,7 +225,7 @@ class TestTransition:
         ppap = await _make_ppap(db, user, supplier.supplier_id)
         await ppap_service.transition_ppap(db, ppap, "submit", user.user_id)
         ppap = await ppap_service.get_ppap(db, ppap.submission_id)
-        with pytest.raises(ValueError, match="驳回原因不能为空"):
+        with pytest.raises(ValueError, match="Rejection reason must not be empty"):
             await ppap_service.transition_ppap(db, ppap, "reject", user.user_id)
 
     async def test_resubmit_increments_revision(self, db: AsyncSession):
@@ -234,9 +234,9 @@ class TestTransition:
         supplier = await _make_supplier(db, user)
         ppap = await _make_ppap(db, user, supplier.supplier_id)
         ppap = await ppap_service.transition_ppap(db, ppap, "submit", user.user_id)
-        ppap = await ppap_service.transition_ppap(db, ppap, "reject", manager.user_id, rejection_reason="材料不全")
+        ppap = await ppap_service.transition_ppap(db, ppap, "reject", manager.user_id, rejection_reason="Incomplete documents")
         assert ppap.status == "rejected"
-        assert ppap.rejection_reason == "材料不全"
+        assert ppap.rejection_reason == "Incomplete documents"
         ppap = await ppap_service.transition_ppap(db, ppap, "resubmit", user.user_id)
         assert ppap.status == "under_review"
         assert ppap.revision == 2
@@ -245,7 +245,7 @@ class TestTransition:
         user = await _make_user(db, "ppap_bad", "quality_engineer")
         supplier = await _make_supplier(db, user)
         ppap = await _make_ppap(db, user, supplier.supplier_id)
-        with pytest.raises(ValueError, match="不允许"):
+        with pytest.raises(ValueError, match="does not allow"):
             await ppap_service.transition_ppap(db, ppap, "approve", user.user_id)
 
 
@@ -276,7 +276,7 @@ class TestUpdateElement:
         supplier = await _make_supplier(db, user)
         ppap = await _make_ppap(db, user, supplier.supplier_id)
         el = ppap.elements[0]
-        with pytest.raises(ValueError, match="元素状态不能为空"):
+        with pytest.raises(ValueError, match="Element status must not be empty"):
             await ppap_service.update_element(db, el, user_id=user.user_id, status=None)
 
 
@@ -297,28 +297,28 @@ class TestUpdatePPAP:
         supplier = await _make_supplier(db, user)
         ppap = await _make_ppap(db, user, supplier.supplier_id)
         ppap = await ppap_service.transition_ppap(db, ppap, "submit", user.user_id)
-        with pytest.raises(ValueError, match="草稿"):
+        with pytest.raises(ValueError, match="drafts"):
             await ppap_service.update_ppap(db, ppap, user_id=user.user_id, part_no="NEW")
 
     async def test_update_rejects_null_part_name(self, db: AsyncSession):
         user = await _make_user(db, "ppap_null_name", "quality_engineer")
         supplier = await _make_supplier(db, user)
         ppap = await _make_ppap(db, user, supplier.supplier_id)
-        with pytest.raises(ValueError, match="零件名称不能为空"):
+        with pytest.raises(ValueError, match="Part name must not be empty"):
             await ppap_service.update_ppap(db, ppap, user_id=user.user_id, part_name=None)
 
     async def test_update_rejects_null_part_no(self, db: AsyncSession):
         user = await _make_user(db, "ppap_null_pn", "quality_engineer")
         supplier = await _make_supplier(db, user)
         ppap = await _make_ppap(db, user, supplier.supplier_id)
-        with pytest.raises(ValueError, match="零件号不能为空"):
+        with pytest.raises(ValueError, match="Part number must not be empty"):
             await ppap_service.update_ppap(db, ppap, user_id=user.user_id, part_no=None)
 
     async def test_update_rejects_null_submission_level(self, db: AsyncSession):
         user = await _make_user(db, "ppap_null_sl", "quality_engineer")
         supplier = await _make_supplier(db, user)
         ppap = await _make_ppap(db, user, supplier.supplier_id)
-        with pytest.raises(ValueError, match="提交等级不能为空"):
+        with pytest.raises(ValueError, match="Submission level must not be empty"):
             await ppap_service.update_ppap(db, ppap, user_id=user.user_id, submission_level=None)
 
 
@@ -336,5 +336,5 @@ class TestDeletePPAP:
         supplier = await _make_supplier(db, user)
         ppap = await _make_ppap(db, user, supplier.supplier_id)
         ppap = await ppap_service.transition_ppap(db, ppap, "submit", user.user_id)
-        with pytest.raises(ValueError, match="草稿"):
+        with pytest.raises(ValueError, match="drafts"):
             await ppap_service.delete_ppap(db, ppap, user.user_id)

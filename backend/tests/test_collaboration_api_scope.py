@@ -334,7 +334,7 @@ async def test_cp_collaboration_admission_never_reads_or_mutates_hidden_presence
         event.remove(db.sync_session, "do_orm_execute", observed)
     permission_denied = denial.startswith("permission")
     assert response.status_code == (403 if permission_denied else 404)
-    assert response.json() == {"detail": "需要计划模块的 VIEW 权限" if permission_denied else "document_not_found"}
+    assert response.json() == {"detail": "VIEW permission required for the planning module" if permission_denied else "document_not_found"}
     assert row.user_name not in response.text
     assert not any("collaboration_sessions" in sql for sql in statements)
     if permission_denied:

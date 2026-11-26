@@ -190,7 +190,7 @@ async def test_create_capa_from_finding_success(monkeypatch):
     finding = AuditFinding(
         finding_id=uuid.uuid4(),
         finding_type="major_nc",
-        description="严重不符合项描述",
+        description="Major nonconformity description",
         clause_ref="8.1",
         due_date=date.today(),
         capa_ref_id=None
@@ -210,9 +210,9 @@ async def test_create_capa_from_finding_success(monkeypatch):
     db.execute.return_value = mock_result
 
     capa = await audit_service.create_capa_from_finding(db, finding, user_id)
-    assert capa.title == "【审核发现】8.1 - 严重不符合项描述"
-    assert capa.severity == "严重"
-    assert capa.d2_description == "严重不符合项描述"
+    assert capa.title == "[Audit finding] 8.1 - Major nonconformity description"
+    assert capa.severity == "serious"
+    assert capa.d2_description == "Major nonconformity description"
     assert capa.status == "D1_TEAM"
     assert capa.created_by == user_id
     assert capa.factory_id == finding.factory_id
@@ -292,8 +292,8 @@ async def test_create_customer_audit_success():
 
     plan = await customer_audit_service.create_customer_audit(
         db,
-        audit_scope="范围",
-        audit_criteria="准则",
+        audit_scope="Scope",
+        audit_criteria="Criteria",
         planned_date=date(2026, 6, 1),
         customer_name="Tesla",
         customer_type="OEM",
@@ -319,8 +319,8 @@ async def test_create_customer_audit_empty_name():
     with pytest.raises(ValueError, match="customer_name is required"):
         await customer_audit_service.create_customer_audit(
             db,
-            audit_scope="范围",
-            audit_criteria="准则",
+            audit_scope="Scope",
+            audit_criteria="Criteria",
             planned_date=date(2026, 6, 1),
             customer_name="",
             customer_type="OEM",
@@ -339,8 +339,8 @@ async def test_create_customer_audit_invalid_type():
     with pytest.raises(ValueError, match="invalid customer_type"):
         await customer_audit_service.create_customer_audit(
             db,
-            audit_scope="范围",
-            audit_criteria="准则",
+            audit_scope="Scope",
+            audit_criteria="Criteria",
             planned_date=date(2026, 6, 1),
             customer_name="X",
             customer_type="invalid",
@@ -359,8 +359,8 @@ async def test_create_customer_audit_invalid_mode():
     with pytest.raises(ValueError, match="invalid audit_mode"):
         await customer_audit_service.create_customer_audit(
             db,
-            audit_scope="范围",
-            audit_criteria="准则",
+            audit_scope="Scope",
+            audit_criteria="Criteria",
             planned_date=date(2026, 6, 1),
             customer_name="X",
             customer_type="OEM",

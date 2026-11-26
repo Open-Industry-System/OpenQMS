@@ -18,7 +18,7 @@ _DEFAULT_RULE_CONFIGS = [
     {"rule_id": "R07", "category": "delivery", "weight": 10.0, "thresholds": {"from_grades": ["A", "B"], "to_grades": ["C", "D"]}},
     {"rule_id": "R08", "category": "compliance", "weight": 8.0, "thresholds": {"warning_days": [90, 60, 30]}},
     {"rule_id": "R09", "category": "compliance", "weight": 8.0, "thresholds": {"score_decline_limit": 15}},
-    {"rule_id": "R10", "category": "compliance", "weight": 15.0, "thresholds": {"keywords": ["安全", "安全特性", "safety"]}},
+    {"rule_id": "R10", "category": "compliance", "weight": 15.0, "thresholds": {"keywords": ["safety", "Sicherheit", "safety"]}},
 ]
 
 

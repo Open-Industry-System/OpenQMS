@@ -40,7 +40,7 @@ async def test_d8_gate_blocks_when_decision_blocked(db, capa_with_done_analysis_
     capa, user = capa_with_done_analysis_no_bump
     result = await capa_doc_gate_service.run_audit(db, capa, user.user_id)
     assert result["decision"] == "blocked"
-    with pytest.raises(ValueError, match="文档门禁未通过"):
+    with pytest.raises(ValueError, match="Document gate not passed"):
         await capa_service.advance_capa(
             db, capa, user.user_id,
             AdvanceRequest(target_state=EightDState.D8_APPROVAL_PENDING),
@@ -53,9 +53,9 @@ async def test_d8_gate_blocks_when_deferred(db, capa_with_done_analysis_no_bump)
     capa, user = capa_with_done_analysis_no_bump
     await capa_doc_gate_service.run_audit(db, capa, user.user_id)
     await capa_doc_gate_service.record_defer(
-        db, capa, "等待更新", user.user_id, "2026-08-01", user.user_id
+        db, capa, "Waiting for update", user.user_id, "2026-08-01", user.user_id
     )
-    with pytest.raises(ValueError, match="文档门禁未通过"):
+    with pytest.raises(ValueError, match="Document gate not passed"):
         await capa_service.advance_capa(
             db, capa, user.user_id,
             AdvanceRequest(target_state=EightDState.D8_APPROVAL_PENDING),
@@ -88,7 +88,7 @@ async def test_api_advance_blocks_without_analysis(docgate_admin_client, capa_d8
         json={"target_state": "D8_APPROVAL_PENDING"},
     )
     assert resp.status_code == 400
-    assert "影响分析" in resp.json()["detail"]
+    assert "impact analysis" in resp.json()["detail"]
     await db.refresh(capa)
     assert capa.status == "D8_GATE_PENDING"
     assert not (await db.scalars(select(AuditLog).where(
@@ -160,7 +160,7 @@ async def test_api_defer(docgate_admin_client, capa_with_done_analysis_no_bump, 
     resp = await docgate_admin_client.post(
         f"/api/capa/{capa.report_id}/doc-gate/defer",
         json={
-            "reason": "等待 SOP",
+            "reason": "Waiting for SOP",
             "owner_id": str(user.user_id),
             "deadline": "2026-08-15",
         },
@@ -169,11 +169,11 @@ async def test_api_defer(docgate_admin_client, capa_with_done_analysis_no_bump, 
     assert resp.json()["decision"] == "deferred"
     dec = await docgate_admin_client.get(f"/api/capa/{capa.report_id}/doc-gate/decision")
     assert dec.json()["decision"] == "deferred"
-    assert dec.json()["defer_reason"] == "等待 SOP"
+    assert dec.json()["defer_reason"] == "Waiting for SOP"
     persisted = (await db.scalars(select(CapaDocgDecision).order_by(
         CapaDocgDecision.revision.desc()))).first()
     assert persisted.decision == "deferred"
-    assert persisted.defer_reason == "等待 SOP"
+    assert persisted.defer_reason == "Waiting for SOP"
     assert persisted.defer_owner == user.user_id
     assert str(persisted.defer_deadline) == "2026-08-15"
 
@@ -185,7 +185,7 @@ async def test_api_confirm_rejects_non_empty(docgate_admin_client, capa_with_don
         f"/api/capa/{capa.report_id}/doc-gate/confirm-no-affected"
     )
     assert resp.status_code == 400
-    assert "空清单" in resp.json()["detail"]
+    assert "empty list" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -278,7 +278,7 @@ async def test_api_waiver_rejects_without_audit(docgate_admin_client, capa_with_
         },
     )
     assert resp.status_code == 400
-    assert "请先运行文档审核" in resp.json()["detail"]
+    assert "Please run the document audit first" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -307,7 +307,7 @@ async def test_api_waiver_rejects_on_deferred(docgate_admin_client, capa_with_cp
     await docgate_admin_client.post(f"/api/capa/{capa.report_id}/doc-gate/audit")
     await docgate_admin_client.post(
         f"/api/capa/{capa.report_id}/doc-gate/defer",
-        json={"reason": "等待更新", "owner_id": str(user.user_id), "deadline": "2026-08-01"},
+        json={"reason": "Waiting for update", "owner_id": str(user.user_id), "deadline": "2026-08-01"},
     )
     resp = await docgate_admin_client.post(
         f"/api/capa/{capa.report_id}/doc-gate/waiver",

@@ -31,7 +31,7 @@ async def test_generate_rejects_empty_key_points(db, capa_d8_gate_with_docs, doc
             {
                 "doc_id": str(capa.fmea_ref_id),
                 "key_points": [],
-                "update_suggestion": "建议",
+                "update_suggestion": "Suggestion",
             }
         ]
     }
@@ -76,7 +76,7 @@ async def test_get_latest_analysis_returns_failed(db, capa_d8_gate):
     from datetime import datetime, timezone
     failed = CapaDocgAnalysis(
         analysis_id=uuid.uuid4(), capa_id=capa.report_id, factory_id=capa.factory_id,
-        is_current=False, status="failed", error="LLM 未配置", llm_available=False,
+        is_current=False, status="failed", error="LLM not configured", llm_available=False,
         completed_at=datetime.now(timezone.utc),
         generated_by=user.user_id,
     )
@@ -86,4 +86,4 @@ async def test_get_latest_analysis_returns_failed(db, capa_d8_gate):
     assert result is not None
     assert result["status"] == "failed"
     assert result["is_current"] is False
-    assert result["error"] == "LLM 未配置"
+    assert result["error"] == "LLM not configured"

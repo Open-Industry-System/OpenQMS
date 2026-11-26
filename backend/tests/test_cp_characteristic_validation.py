@@ -26,8 +26,8 @@ def test_missing_specification_is_warning_not_a_gate():
 
 
 def test_controlled_reference_and_qualitative_requirements_are_valid_without_type_guessing():
-    assert rules([item(specification_tolerance='见受控图纸 DWG-17 rev B'),
-                  item(specification_tolerance='外观无裂纹', product_characteristic='速度')]) == []
+    assert rules([item(specification_tolerance='see controlled drawing DWG-17 rev B'),
+                  item(specification_tolerance='no cracks on surface', product_characteristic='Speed')]) == []
 
 
 def test_legacy_dual_object_is_advisory_not_automatically_fixed():

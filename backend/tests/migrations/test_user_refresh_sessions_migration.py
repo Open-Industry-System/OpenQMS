@@ -434,7 +434,8 @@ def test_filename_convention_and_single_head():
     assert not (versions_dir / OLD_FILENAME).exists()
 
     script = ScriptDirectory.from_config(_cfg("postgresql+psycopg://unused"))
-    assert script.get_heads() == [PUBLIC_HEAD]
+    assert script.get_heads() == ["20261125_neutral_codes"]
+    assert script.get_revision("20261125_neutral_codes").down_revision == PUBLIC_HEAD
     assert set(script.get_revision("20261114_production_merge").down_revision) == {
         "20261114_r4b_main_merge", REV,
     }

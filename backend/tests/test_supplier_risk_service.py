@@ -169,12 +169,12 @@ async def test_handle_alert_acknowledge(db, seed_open_alert, admin_user):
 @pytest.mark.asyncio
 async def test_handle_alert_ignore_requires_note(db, seed_open_alert, admin_user):
     """Ignore action requires a non-empty note."""
-    with pytest.raises(ValueError, match="理由"):
+    with pytest.raises(ValueError, match="reason"):
         await handle_alert(
             db, seed_open_alert.alert_id, "ignore", None, admin_user.user_id
         )
 
-    with pytest.raises(ValueError, match="理由"):
+    with pytest.raises(ValueError, match="reason"):
         await handle_alert(
             db, seed_open_alert.alert_id, "ignore", "   ", admin_user.user_id
         )
@@ -278,7 +278,7 @@ _DEFAULT_RULE_CONFIGS = [
     {"rule_id": "R09", "category": "compliance", "weight": 8.0,
      "thresholds": {"score_decline_limit": 15}},
     {"rule_id": "R10", "category": "compliance", "weight": 15.0,
-     "thresholds": {"keywords": ["安全", "安全特性", "safety"]}},
+     "thresholds": {"keywords": ["safety", "Sicherheit", "safety"]}},
 ]
 
 

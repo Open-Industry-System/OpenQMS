@@ -401,10 +401,10 @@ class BrowserHarness:
         for router in (capa.router, product_line.router, fmea.router, knowledge.router):
             self.server.app.include_router(router)
         async with self.owned.factory(binding=self.owned.binding) as db:
-            second = Factory(code='BROWSER-OTHER', name='浏览器第二工厂', location='synthetic')
+            second = Factory(code='BROWSER-OTHER', name='Browser second factory', location='synthetic')
             db.add(second)
             await db.flush()
-            second_line = ProductLine(code='BROWSER-OTHER', name='浏览器第二产品线', factory_id=second.id)
+            second_line = ProductLine(code='BROWSER-OTHER', name='Browser second product line', factory_id=second.id)
             db.add(second_line)
             await db.flush()
             other = CAPAEightD(document_no='8D-BROWSER-B', title='Synthetic browser B', status='D4_ROOT_CAUSE',
@@ -450,7 +450,7 @@ class BrowserHarness:
             maximum = await db.scalar(select(func.coalesce(func.max(AgentTaskUpdate.sequence),0)))
         assert maximum <= target
         for sequence in range(maximum+1, target+1):
-            await append(self.server, f'浏览器活动 {sequence}', key=f'window-{sequence}')
+            await append(self.server, f'Browser activity {sequence}', key=f'window-{sequence}')
         async with self.owned.factory(binding=self.owned.binding) as db:
             assert await db.scalar(select(func.max(AgentTaskUpdate.sequence))) == target
         return {'watermark':target}

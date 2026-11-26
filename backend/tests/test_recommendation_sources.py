@@ -20,9 +20,9 @@ def sample_graph():
     func_id = str(uuid.uuid4())
     return {
         "nodes": [
-            {"id": func_id, "type": "ProcessStepFunction", "name": "焊接功能"},
-            {"id": fm_id, "type": "FailureMode", "name": "焊接虚焊"},
-            {"id": cause_id, "type": "FailureCause", "name": "焊接参数偏移"},
+            {"id": func_id, "type": "ProcessStepFunction", "name": "Welding function"},
+            {"id": fm_id, "type": "FailureMode", "name": "Cold weld joint"},
+            {"id": cause_id, "type": "FailureCause", "name": "Welding parameter drift"},
         ],
         "edges": [
             {"source": func_id, "target": fm_id, "type": "HAS_FAILURE_MODE"},
@@ -49,7 +49,7 @@ class TestFMEAGraphSource:
         )
         results = await source.retrieve(ctx)
         assert len(results) == 1
-        assert results[0].content == "焊接参数偏移"
+        assert results[0].content == "Welding parameter drift"
         assert results[0].source == "fmea_graph"
         assert results[0].metadata["failure_mode_node_id"] == fm_id
 
@@ -66,16 +66,16 @@ class TestFMEAGraphSource:
 
     @pytest.mark.asyncio
     async def test_linked_fmea_carries_risk_provenance(self):
-        """FMEA 命中候选携带 FailureMode 节点的 AP/S/O/D 进入 metadata。"""
+        """FMEA hit candidates carry the FailureMode node's AP/S/O/D in metadata."""
         source = FMEAGraphSource()
         fmea_id = uuid.uuid4()
         fm_id = str(uuid.uuid4())
         cause_id = str(uuid.uuid4())
         graph = {
             "nodes": [
-                {"id": fm_id, "type": "FailureMode", "name": "螺栓尺寸超差",
+                {"id": fm_id, "type": "FailureMode", "name": "Bolt dimension out of tolerance",
                  "severity": 9, "occurrence": 4, "detection": 6, "ap": "H"},
-                {"id": cause_id, "type": "FailureCause", "name": "螺栓老化"},
+                {"id": cause_id, "type": "FailureCause", "name": "Bolt aging"},
             ],
             "edges": [{"source": cause_id, "target": fm_id, "type": "CAUSE_OF"}],
         }
@@ -102,7 +102,7 @@ class TestHistoricalCAPASource:
 
         source = HistoricalCAPASource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接问题", "product_line_code": "DC-DC-100"},
+            capa_data={"d2_description": "Welding problem", "product_line_code": "DC-DC-100"},
             user_product_lines=[],  # no permission
             stage="d4",
         )
@@ -117,13 +117,13 @@ class TestHistoricalCAPASource:
         mock_db = AsyncMock()
         mock_row = {
             "entity_id": uuid.uuid4(),
-            "chunk_text": "温度不稳定",
+            "chunk_text": "Unstable temperature",
             "similarity": 0.75,
             "document_no": "8D-2026-001",
-            "severity": "严重",
+            "severity": "serious",
             "source_updated_at": "2026-05-01",
-            "d4_root_cause": "温度不稳定",
-            "d5_correction": "增加温控",
+            "d4_root_cause": "Unstable temperature",
+            "d5_correction": "Add temperature control",
             "product_line_code": "DC-DC-100",
         }
         mock_mappings = MagicMock()
@@ -138,14 +138,14 @@ class TestHistoricalCAPASource:
 
         source = HistoricalCAPASource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接温度问题", "product_line_code": "DC-DC-100"},
+            capa_data={"d2_description": "Welding temperature problem", "product_line_code": "DC-DC-100"},
             user_product_lines=["DC-DC-100"],
             stage="d4",
         )
         results = await source.retrieve(ctx)
         assert len(results) >= 1
         assert results[0].source == "historical_capa"
-        assert results[0].content == "温度不稳定"
+        assert results[0].content == "Unstable temperature"
         assert results[0].confidence == pytest.approx(0.6, abs=0.01)  # 0.75 * 0.8 = 0.6
 
         # Verify SQL contains CAST and D8_CLOSURE
@@ -181,8 +181,8 @@ class TestSemanticSearchSourceWithGraph:
             "product_line_code": "DC-DC-100",
             "graph_data": {
                 "nodes": [
-                    {"id": node_id, "type": "FailureCause", "name": "焊接参数偏移"},
-                    {"id": fm_id, "type": "FailureMode", "name": "焊接虚焊"},
+                    {"id": node_id, "type": "FailureCause", "name": "Welding parameter drift"},
+                    {"id": fm_id, "type": "FailureMode", "name": "Cold weld joint"},
                 ],
                 "edges": [
                     {"source": node_id, "target": fm_id, "type": "CAUSE_OF"},
@@ -192,18 +192,18 @@ class TestSemanticSearchSourceWithGraph:
 
         source = SemanticSearchSource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接问题", "product_line_code": "DC-DC-100"},
+            capa_data={"d2_description": "Welding problem", "product_line_code": "DC-DC-100"},
             user_product_lines=["DC-DC-100"],
             stage="d4",
             fmea_docs=[doc],
         )
         results = await source.retrieve(ctx)
         assert len(results) == 1
-        assert results[0].content == "焊接参数偏移"
+        assert results[0].content == "Welding parameter drift"
         assert results[0].source == "semantic_search"
         assert results[0].confidence == pytest.approx(0.56, abs=0.01)  # 0.8 * 0.7 = 0.56
         assert results[0].metadata["failure_mode_node_id"] == fm_id
-        assert results[0].metadata["failure_mode_name"] == "焊接虚焊"
+        assert results[0].metadata["failure_mode_name"] == "Cold weld joint"
 
     @pytest.mark.asyncio
     async def test_empty_user_pls_returns_empty(self):
@@ -213,7 +213,7 @@ class TestSemanticSearchSourceWithGraph:
 
         source = SemanticSearchSource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接问题", "product_line_code": "DC-DC-100"},
+            capa_data={"d2_description": "Welding problem", "product_line_code": "DC-DC-100"},
             user_product_lines=[],  # no permission
             stage="d4",
             fmea_docs=[],
@@ -236,7 +236,7 @@ class TestSemanticSearchSourceWithGraph:
 
         source = SemanticSearchSource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接问题"},
+            capa_data={"d2_description": "Welding problem"},
             user_product_lines=None,  # admin
             stage="d4",
             fmea_docs=[],
@@ -264,14 +264,14 @@ class TestSemanticSearchSource:
 
         source = SemanticSearchSource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接虚焊问题", "d4_root_cause": ""},
+            capa_data={"d2_description": "Cold weld joint problem", "d4_root_cause": ""},
             user_product_lines=None,
             stage="d4",
             fmea_docs=[],
         )
         results = await source.retrieve(ctx)
         assert results == []
-        mock_embedding.embed.assert_called_once_with(["焊接虚焊问题"])
+        mock_embedding.embed.assert_called_once_with(["Cold weld joint problem"])
 
     @pytest.mark.asyncio
     async def test_d5_uses_d4_root_cause(self):
@@ -286,14 +286,14 @@ class TestSemanticSearchSource:
 
         source = SemanticSearchSource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接虚焊问题", "d4_root_cause": "参数偏移"},
+            capa_data={"d2_description": "Cold weld joint problem", "d4_root_cause": "Parameter drift"},
             user_product_lines=None,
             stage="d5",
             fmea_docs=[],
         )
         results = await source.retrieve(ctx)
         assert results == []
-        mock_embedding.embed.assert_called_once_with(["参数偏移"])
+        mock_embedding.embed.assert_called_once_with(["Parameter drift"])
 
     @pytest.mark.asyncio
     async def test_d5_falls_back_to_d2_when_d4_empty(self):
@@ -308,14 +308,14 @@ class TestSemanticSearchSource:
 
         source = SemanticSearchSource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接虚焊问题", "d4_root_cause": ""},
+            capa_data={"d2_description": "Cold weld joint problem", "d4_root_cause": ""},
             user_product_lines=None,
             stage="d5",
             fmea_docs=[],
         )
         results = await source.retrieve(ctx)
         assert results == []
-        mock_embedding.embed.assert_called_once_with(["焊接虚焊问题"])
+        mock_embedding.embed.assert_called_once_with(["Cold weld joint problem"])
 
 
 class TestRuleEngineSource:
@@ -323,16 +323,16 @@ class TestRuleEngineSource:
     async def test_returns_candidates_for_d2_text(self):
         source = RuleEngineSource()
         ctx = RecommendationContext(
-            capa_data={"d2_description": "密封失效"},
+            capa_data={"d2_description": "Seal failure"},
             user_product_lines=None,
             stage="d4",
         )
         results = await source.retrieve(ctx)
-        # RuleEngine should produce at least one suggestion for "密封失效"
+        # RuleEngine should produce at least one suggestion for "Seal failure"
         assert len(results) >= 1
         assert results[0].source == "rule_engine"
         assert results[0].confidence <= 0.5  # scaled by 0.5
-        assert results[0].match_reason == "规则引擎推断"
+        assert results[0].match_reason == "Rule engine inference"
 
     @pytest.mark.asyncio
     async def test_empty_d2_returns_empty(self):
@@ -351,7 +351,7 @@ class TestRuleEngineMeasureSource:
     async def test_returns_measure_candidates(self):
         source = RuleEngineMeasureSource()
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接虚焊"},
+            capa_data={"d2_description": "Cold weld joint"},
             user_product_lines=None,
             stage="d5",
         )
@@ -359,7 +359,7 @@ class TestRuleEngineMeasureSource:
         assert len(results) >= 1
         assert results[0].source == "rule_engine"
         # Category should be mapped correctly
-        assert results[0].category in ("预防措施", "探测措施")
+        assert results[0].category in ("preventive", "detection")
 
     @pytest.mark.asyncio
     async def test_ap_lookup_from_linked_fmea(self):
@@ -367,7 +367,7 @@ class TestRuleEngineMeasureSource:
         fm_id = str(uuid.uuid4())
         source = RuleEngineMeasureSource()
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接虚焊", "fmea_node_id": fm_id},
+            capa_data={"d2_description": "Cold weld joint", "fmea_node_id": fm_id},
             user_product_lines=None,
             stage="d5",
             linked_fmea={
@@ -375,7 +375,7 @@ class TestRuleEngineMeasureSource:
                 "document_no": "PFMEA-001",
                 "graph_data": {
                     "nodes": [
-                        {"id": fm_id, "type": "FailureMode", "name": "焊接虚焊", "ap": "H"},
+                        {"id": fm_id, "type": "FailureMode", "name": "Cold weld joint", "ap": "H"},
                     ],
                     "edges": [],
                 },
@@ -400,14 +400,14 @@ class TestFMEAControlExpander:
 
         cause_candidate = RecommendationCandidate(
             source="semantic_search",
-            content="焊接参数偏移",
+            content="Welding parameter drift",
             category=None,
             confidence=0.7,
-            match_reason="语义匹配",
+            match_reason="Semantic match",
             metadata={
                 "failure_cause_node_id": cause_id,
                 "failure_mode_node_id": fm_id,
-                "failure_mode_name": "焊接虚焊",
+                "failure_mode_name": "Cold weld joint",
                 "fmea_id": fmea_id,
             },
         )
@@ -417,10 +417,10 @@ class TestFMEAControlExpander:
             "document_no": "PFMEA-001",
             "graph_data": {
                 "nodes": [
-                    {"id": cause_id, "type": "FailureCause", "name": "焊接参数偏移"},
-                    {"id": fm_id, "type": "FailureMode", "name": "焊接虚焊"},
-                    {"id": prev_id, "type": "PreventionControl", "name": "参数监控"},
-                    {"id": det_id, "type": "DetectionControl", "name": "AOI检测"},
+                    {"id": cause_id, "type": "FailureCause", "name": "Welding parameter drift"},
+                    {"id": fm_id, "type": "FailureMode", "name": "Cold weld joint"},
+                    {"id": prev_id, "type": "PreventionControl", "name": "Parameter monitoring"},
+                    {"id": det_id, "type": "DetectionControl", "name": "AOIinspection"},
                 ],
                 "edges": [
                     {"source": cause_id, "target": fm_id, "type": "CAUSE_OF"},
@@ -437,8 +437,8 @@ class TestFMEAControlExpander:
         detection = [r for r in results if r.metadata.get("control_type") == "detection"]
         assert len(prevention) == 1
         assert len(detection) == 1
-        assert prevention[0].content == "参数监控"
-        assert detection[0].content == "AOI检测"
+        assert prevention[0].content == "Parameter monitoring"
+        assert detection[0].content == "AOIinspection"
         assert prevention[0].confidence == 0.6
         assert detection[0].confidence == 0.55
 
@@ -455,7 +455,7 @@ class TestFMEAControlExpander:
         candidates = [
             RecommendationCandidate(
                 source="semantic_search",
-                content="原因A",
+                content="CauseA",
                 category=None,
                 confidence=0.7,
                 match_reason="",
@@ -467,7 +467,7 @@ class TestFMEAControlExpander:
             ),
             RecommendationCandidate(
                 source="semantic_search",
-                content="原因B",
+                content="CauseB",
                 category=None,
                 confidence=0.7,
                 match_reason="",
@@ -484,9 +484,9 @@ class TestFMEAControlExpander:
             "document_no": "PFMEA-001",
             "graph_data": {
                 "nodes": [
-                    {"id": cause_id, "type": "FailureCause", "name": "原因"},
-                    {"id": fm_id, "type": "FailureMode", "name": "失效"},
-                    {"id": prev_id, "type": "PreventionControl", "name": "监控"},
+                    {"id": cause_id, "type": "FailureCause", "name": "Cause"},
+                    {"id": fm_id, "type": "FailureMode", "name": "Failure"},
+                    {"id": prev_id, "type": "PreventionControl", "name": "Monitoring"},
                 ],
                 "edges": [
                     {"source": cause_id, "target": fm_id, "type": "CAUSE_OF"},

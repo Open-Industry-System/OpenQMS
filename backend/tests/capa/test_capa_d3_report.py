@@ -200,7 +200,7 @@ def test_risk_floor_unknown_mapping_version_returns_error_code():
 @pytest.mark.asyncio
 async def test_report_three_phase_running_then_done(db, capa_d3_imported, llm_mock):
     capa, run, user = capa_d3_imported
-    llm_mock.return_value = {"risk_level": "medium", "risk_explanation": "customer_01 风险中等"}
+    llm_mock.return_value = {"risk_level": "medium", "risk_explanation": "customer_01 medium risk"}
     r = await generate_impact_report(db, run.run_id, user)
     assert r["status"] == "done"
     report = await db.get(CapaD3ImpactReport, r["report_id"])
@@ -346,7 +346,7 @@ async def test_prompt_truncated_within_max_chars_with_prompt_stats(db, capa_d3_i
 @pytest.mark.asyncio
 async def test_risk_explanation_customer_name_restored(db, capa_d3_imported, llm_mock):
     capa, run, user = capa_d3_imported
-    llm_mock.return_value = {"risk_level": "high", "risk_explanation": "customer_01 需召回"}
+    llm_mock.return_value = {"risk_level": "high", "risk_explanation": "customer_01 recall needed"}
     r = await generate_impact_report(db, run.run_id, user)
     report = await db.get(CapaD3ImpactReport, r["report_id"])
     assert "customer_01" not in report.risk_explanation and "Acme" in report.risk_explanation

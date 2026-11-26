@@ -467,7 +467,7 @@ async def test_advice_post_done_returns_200_with_advice_list(client, capa_d3_don
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -501,7 +501,7 @@ async def test_advice_post_after_done_regenerates_new_generation(
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -550,7 +550,7 @@ async def test_advice_get_coexistence_current_done_and_newer_failed(
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -662,7 +662,7 @@ async def test_advice_get_current_generation_list(client, db, capa_d3_done_repor
         "advice": [
             {
                 "advice_type": "isolate",
-                "advice_text": "隔离库存",
+                "advice_text": "Isolate inventory",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["inventory"],
             }
@@ -694,7 +694,7 @@ async def capa_d3_with_current_advice_url(client, db, capa_d3_done_report, llm_m
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -743,14 +743,14 @@ async def two_capas_with_advice(client, db, capa_d3_setup, llm_mock):
 
     # Generate advice for capa_b
     llm_mock.return_value = {
-        "advice": [{"advice_type": "strict_inspection", "advice_text": "加强检验B", "target_batch_refs": None, "provenance_sources_hint": ["iqc"]}]
+        "advice": [{"advice_type": "strict_inspection", "advice_text": "Strengthen inspectionB", "target_batch_refs": None, "provenance_sources_hint": ["iqc"]}]
     }
     resp_b = await client.post(f"/api/capa/{capa_b.report_id}/d3/advice")
     assert resp_b.status_code == 200
 
     # Return advice_a from capa_a (need to generate first)
     llm_mock.return_value = {
-        "advice": [{"advice_type": "strict_inspection", "advice_text": "加强检验A", "target_batch_refs": None, "provenance_sources_hint": ["iqc"]}]
+        "advice": [{"advice_type": "strict_inspection", "advice_text": "Strengthen inspectionA", "target_batch_refs": None, "provenance_sources_hint": ["iqc"]}]
     }
     resp_a = await client.post(f"/api/capa/{capa_a.report_id}/d3/advice")
     assert resp_a.status_code == 200
@@ -770,7 +770,7 @@ async def capa_d3_with_adopted(client, db, capa_d3_done_report, llm_mock):
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -783,7 +783,7 @@ async def capa_d3_with_adopted(client, db, capa_d3_done_report, llm_mock):
     # Adopt it
     resp_adopt = await client.post(
         f"/api/capa/{capa.report_id}/d3/advice/{advice_id}/decision",
-        json={"decision": "adopted", "adopted_text": "已采纳执行"},
+        json={"decision": "adopted", "adopted_text": "Adopted and executed"},
     )
     assert resp_adopt.status_code == 200
 
@@ -795,7 +795,7 @@ async def test_decision_post_adopted(client, capa_d3_with_current_advice_url):
     capa, advice, _ = capa_d3_with_current_advice_url
     resp = await client.post(
         f"/api/capa/{capa.report_id}/d3/advice/{advice.advice_id}/decision",
-        json={"decision": "adopted", "adopted_text": "采纳执行"},
+        json={"decision": "adopted", "adopted_text": "Adopt and execute"},
     )
     assert resp.status_code == 200
 
@@ -851,7 +851,7 @@ async def test_decision_effective_factory_mismatch_404(
     llm_mock.return_value = {
         "advice": [{
             "advice_type": "strict_inspection",
-            "advice_text": "加强检验",
+            "advice_text": "Strengthen inspection",
             "target_batch_refs": None,
             "provenance_sources_hint": ["iqc"],
         }]
@@ -924,7 +924,7 @@ async def capa_d3_with_execution_url(client, db, capa_d3_with_done_report_url):
         f"/api/capa/{capa.report_id}/d3/execution",
         json={
             "source": "manual",
-            "measure_text": "隔离库位 A",
+            "measure_text": "Quarantine location A",
             "result_status": "completed",
         },
     )

@@ -47,7 +47,7 @@ async def test_update_rejects_canonical_equivalent_uuid_variants(db, default_fac
         ControlPlanItemCreate(item_id=braced, step_no="10", product_characteristic="A",
                               control_method="m", source_fmea_node_id="s"),
     ])
-    with pytest.raises(ValueError, match="重复 item_id"):
+    with pytest.raises(ValueError, match="Duplicate item_id"):
         await update_control_plan(db, cp, data, admin_user.user_id)
 
 
@@ -89,8 +89,8 @@ async def test_update_accepts_braced_uuid_when_single(db, default_factory, admin
 
 @pytest.mark.asyncio
 async def test_update_fmea_ref_id_audit_serializes_uuid(db, default_factory, admin_user):
-    """缺陷修复 #3：control_plan_service.py:214 把 UUID 直接塞进 changed_fields →
-    AuditLog JSONB 序列化崩溃（500）。期望：changed_fields 存 str，更新本身成功。"""
+    """Bug fix #3: control_plan_service.py:214 put a UUID straight into changed_fields →
+    AuditLog JSONB serialization crash (500). Expected: changed_fields stores str and the update itself succeeds."""
     import json
     from app.models.audit import AuditLog
     cp = ControlPlan(
@@ -104,7 +104,7 @@ async def test_update_fmea_ref_id_audit_serializes_uuid(db, default_factory, adm
     )
     db.add(cp)
     await db.flush()
-    # fmea_ref_id 有 FK → 需先落一条真实 FMEA
+    # fmea_ref_id has an FK -> a real FMEA
     from app.models.fmea import FMEADocument
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(), document_no=f"PFMEA-REF-{uuid.uuid4().hex[:6]}",
@@ -124,6 +124,6 @@ async def test_update_fmea_ref_id_audit_serializes_uuid(db, default_factory, adm
         AuditLog.record_id == cp.cp_id,
         AuditLog.action == "UPDATE",
     ))).scalars().all()[-1]
-    # changed_fields 必须可 JSON 序列化（不抛 TypeError），且值是 str 形式
+    # changed_fields must be JSON serializable (no TypeError) and the value is a str
     json.dumps(row.changed_fields)
     assert row.changed_fields["fmea_ref_id"] == str(new_ref)

@@ -1,4 +1,4 @@
-"""测试 EmbeddingProvider 工厂逻辑和向量维度解析（纯逻辑测试）。"""
+"""Tests of the EmbeddingProvider factory and vector dimension resolution (pure logic)."""
 import pytest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,11 +8,11 @@ from app.utils.vector import parse_vector_dimensions
 
 
 class TestCreateEmbeddingProvider:
-    """测试工厂函数。"""
+    """Tests of the factory function."""
 
     @patch("app.services.embedding_provider.app_settings")
     def test_returns_none_when_no_provider(self, mock_settings):
-        """未配置 provider 时返回 None。"""
+        """No configured provider returns None."""
         mock_settings.EMBEDDING_PROVIDER = ""
         mock_settings.LLM_PROVIDER = ""
         mock_settings.E2E_MODE = False
@@ -20,7 +20,7 @@ class TestCreateEmbeddingProvider:
 
     @patch("app.services.embedding_provider.app_settings")
     def test_returns_ollama_provider(self, mock_settings):
-        """配置 ollama 时返回 OllamaEmbeddingProvider。"""
+        """Configured ollama returns OllamaEmbeddingProvider."""
         mock_settings.EMBEDDING_PROVIDER = "ollama"
         mock_settings.EMBEDDING_MODEL = ""
         mock_settings.EMBEDDING_BASE_URL = "http://localhost:11434"
@@ -31,7 +31,7 @@ class TestCreateEmbeddingProvider:
 
     @patch("app.services.embedding_provider.app_settings")
     def test_returns_none_for_unsupported_provider(self, mock_settings):
-        """不支持的 provider 返回 None。"""
+        """Unsupported provider returns None."""
         mock_settings.EMBEDDING_PROVIDER = "unsupported"
         mock_settings.LLM_API_KEY = ""
         mock_settings.E2E_MODE = False
@@ -90,47 +90,47 @@ class TestHashEmbeddingProvider:
 
 
 class TestOllamaDimensions:
-    """测试 Ollama 维度映射。"""
+    """Ollama dimension mapping."""
 
     def test_nomic_embed_text_dimensions(self):
-        """nomic-embed-text 默认 768 维。"""
+        """nomic-embed-text defaults to 768 dimensions."""
         provider = OllamaEmbeddingProvider(model="nomic-embed-text")
         assert provider.dimensions == 768
 
     def test_bge_m3_dimensions(self):
-        """bge-m3 默认 1024 维。"""
+        """bge-m3 defaults to 1024 dimensions."""
         provider = OllamaEmbeddingProvider(model="bge-m3")
         assert provider.dimensions == 1024
 
     def test_unknown_model_defaults_to_768(self):
-        """未知模型默认 768 维。"""
+        """Unknown models default to 768 dimensions."""
         provider = OllamaEmbeddingProvider(model="unknown-model")
         assert provider.dimensions == 768
 
 
 class TestOllamaDimensionsFromConfig:
-    """Ollama 维度来自模型固定输出，而非 EMBEDDING_DIMENSIONS。
+    """Ollama dimensions come from the model's fixed output, not EMBEDDING_DIMENSIONS.
 
-    回归 / 与 OpenAI 维度测试对称：OpenAI 的 /v1/embeddings 支持 dimensions
-    参数，因此配置值即真实值；Ollama 的 /api/embeddings 无该参数，模型输出维度
-    固定，配置值只在与模型不一致时告警（告警后仍以模型维度为准，避免向存储层
-    谎报一个模型从不产生的维度）。
+    regression / symmetric with the OpenAI dimension test: OpenAI's /v1/embeddings supports the dimensions
+    parameter, so the configured value is the real value; Ollama's /api/embeddings has no such parameter and the model output dimension
+    is fixed; the configured value only warns on mismatch (the model dimension still wins after the warning, so the storage layer
+    is never told a dimension the model never produces).
     """
 
     def test_config_matches_model_known_dim(self, caplog):
-        """配置维度与模型已知维度一致时，照常返回该维度且不告警。"""
+        """When the configured dimension matches the model's known dimension, return it without warning."""
         with caplog.at_level("WARNING", logger="app.services.embedding_provider"):
             provider = OllamaEmbeddingProvider(model="nomic-embed-text", dimensions=768)
         assert provider.dimensions == 768
         assert not [r for r in caplog.records if "model-fixed" in r.message]
 
     def test_config_disagrees_with_model_is_ignored_and_warned(self):
-        """配置维度与模型不符时：以模型维度为准（model-fixed），并告警。"""
+        """When the configured dimension mismatches the model: the model dimension wins (model-fixed) and a warning is logged."""
         from unittest.mock import patch
 
         with patch("app.services.embedding_provider.logger.warning") as warn:
             provider = OllamaEmbeddingProvider(model="nomic-embed-text", dimensions=1024)
-        # 模型固定输出 768，配置 1024 被忽略 —— 否则存储层的列/向量会错配
+        # the model always outputs 768, the configured 1024 is ignored -- otherwise storage columns/vectors would mismatch
         assert provider.dimensions == 768
         assert warn.called, "expected warning when config dims disagree with model"
         # logger.warning is called with a format string; join args for the match.
@@ -138,7 +138,7 @@ class TestOllamaDimensionsFromConfig:
         assert "model-fixed" in rendered, rendered
 
     def test_factory_passes_dimensions_to_ollama(self):
-        """工厂应把 EMBEDDING_DIMENSIONS 传给 OllamaEmbeddingProvider。"""
+        """The factory must pass EMBEDDING_DIMENSIONS to OllamaEmbeddingProvider."""
         cfg = SimpleNamespace(
             EMBEDDING_PROVIDER="ollama",
             EMBEDDING_MODEL="nomic-embed-text",
@@ -147,11 +147,11 @@ class TestOllamaDimensionsFromConfig:
         )
         provider = create_embedding_provider(cfg)
         assert isinstance(provider, OllamaEmbeddingProvider)
-        # 配置 1024 与 nomic 的 768 不符 → 模型维度为准
+        # configured 1024 mismatches nomic's 768 -> the model dimension wins
         assert provider.dimensions == 768
 
     def test_factory_defaults_to_model_known_dim_without_config(self):
-        """未配置 EMBEDDING_DIMENSIONS 时使用模型已知维度。"""
+        """Without EMBEDDING_DIMENSIONS the model's known dimension is used."""
         cfg = SimpleNamespace(
             EMBEDDING_PROVIDER="ollama",
             EMBEDDING_MODEL="bge-m3",
@@ -163,33 +163,33 @@ class TestOllamaDimensionsFromConfig:
 
 
 class TestParseVectorDimensions:
-    """测试迁移中的维度参数解析（使用与迁移相同的 parse_vector_dimensions 函数）。"""
+    """Tests of the dimension parameter parsing in the migration (same parse_vector_dimensions function as the migration)."""
 
     def test_valid_dimensions(self):
-        """有效维度通过校验。"""
+        """Valid dimensions pass validation."""
         assert parse_vector_dimensions("768") == 768
         assert parse_vector_dimensions("1024") == 1024
         assert parse_vector_dimensions("1536") == 1536
 
     def test_none_returns_default(self):
-        """None 返回默认值。"""
+        """None returns the default."""
         assert parse_vector_dimensions(None) == 1536
         assert parse_vector_dimensions(None, default=768) == 768
 
     def test_empty_string_returns_default(self):
-        """空字符串返回默认值。"""
+        """An empty string returns the default."""
         assert parse_vector_dimensions("") == 1536
         assert parse_vector_dimensions("  ") == 1536
 
     def test_invalid_string_raises(self):
-        """非法字符串直接 raise，不静默回退。"""
+        """Invalid strings raise right away, no silent fallback."""
         with pytest.raises(ValueError, match="Must be an integer"):
             parse_vector_dimensions("768x")
         with pytest.raises(ValueError, match="Must be an integer"):
             parse_vector_dimensions("abc")
 
     def test_out_of_range_raises(self):
-        """超范围直接 raise。"""
+        """Out of range raises right away."""
         with pytest.raises(ValueError, match="Must be 1-2000"):
             parse_vector_dimensions("0")
         with pytest.raises(ValueError, match="Must be 1-2000"):
@@ -199,14 +199,14 @@ class TestParseVectorDimensions:
 
 
 class TestEmbeddingBaseUrlAndApiKey:
-    """openai embedding provider 应当使用自定义 base_url，并支持独立的 EMBEDDING_API_KEY。
+    """openai embedding provider must use the custom base_url and support a separate EMBEDDING_API_KEY.
 
-    回归：OpenAIEmbeddingProvider 曾忽略 base_url（始终连 api.openai.com），且只读
-    LLM_API_KEY，无法用与 LLM 不同的密钥/端点做 embedding。
+    Regression: OpenAIEmbeddingProvider used to ignore base_url (always api.openai.com) and only read
+    LLM_API_KEY, so embeddings could not use a key/endpoint different from the LLM.
     """
 
     def test_wires_embedding_base_url_to_openai_client(self):
-        """配置的 EMBEDDING_BASE_URL 应传到 OpenAI embedding client。"""
+        """The configured EMBEDDING_BASE_URL must reach the OpenAI embedding client."""
         cfg = SimpleNamespace(
             EMBEDDING_PROVIDER="openai",
             EMBEDDING_API_KEY="sk-test",
@@ -223,7 +223,7 @@ class TestEmbeddingBaseUrlAndApiKey:
         )
 
     def test_uses_embedding_api_key_when_set(self):
-        """设置了 EMBEDDING_API_KEY 时应优先于 LLM_API_KEY。"""
+        """A set EMBEDDING_API_KEY wins over LLM_API_KEY."""
         cfg = SimpleNamespace(
             EMBEDDING_PROVIDER="openai",
             EMBEDDING_API_KEY="sk-emb",
@@ -240,7 +240,7 @@ class TestEmbeddingBaseUrlAndApiKey:
         )
 
     def test_falls_back_to_llm_api_key(self):
-        """未设置 EMBEDDING_API_KEY 时回退到 LLM_API_KEY（跟随 LLM）。"""
+        """Without EMBEDDING_API_KEY fall back to LLM_API_KEY (follows the LLM)."""
         cfg = SimpleNamespace(
             EMBEDDING_PROVIDER="openai",
             EMBEDDING_API_KEY="",
@@ -255,7 +255,7 @@ class TestEmbeddingBaseUrlAndApiKey:
         assert provider._client.api_key == "sk-llm"
 
     def test_openai_defaults_to_openai_without_base_url(self):
-        """base_url 均为空时仍指向官方 api.openai.com。"""
+        """base_url With both base_urls empty it still points at the official api.openai.com."""
         cfg = SimpleNamespace(
             EMBEDDING_PROVIDER="openai",
             EMBEDDING_API_KEY="sk-test",
@@ -270,7 +270,7 @@ class TestEmbeddingBaseUrlAndApiKey:
         assert "openai.com" in str(provider._client.base_url)
 
     def test_openai_dimensions_read_from_config(self):
-        """OpenAIEmbeddingProvider 的 dimensions 应取自 EMBEDDING_DIMENSIONS，而非硬编码 1536。"""
+        """OpenAIEmbeddingProvider dimensions must come from EMBEDDING_DIMENSIONS, not a hard-coded 1536."""
         cfg = SimpleNamespace(
             EMBEDDING_PROVIDER="openai",
             EMBEDDING_API_KEY="sk-test",
@@ -288,7 +288,7 @@ class TestEmbeddingBaseUrlAndApiKey:
         )
 
     def test_openai_dimensions_defaults_to_1536(self):
-        """未配置 EMBEDDING_DIMENSIONS 时默认 1536。"""
+        """Without EMBEDDING_DIMENSIONS the default is 1536."""
         cfg = SimpleNamespace(
             EMBEDDING_PROVIDER="openai",
             EMBEDDING_API_KEY="sk-test",

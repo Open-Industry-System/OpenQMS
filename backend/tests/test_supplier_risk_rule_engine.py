@@ -48,7 +48,7 @@ def make_config(rule_id, thresholds=None, enabled=True, weight=None, category=No
     )
 
 
-# ── R01  PPM超标 ────────────────────────────────────────────────────
+# ── R01  PPMexceeded ────────────────────────────────────────────────────
 
 
 class TestR01PPM:
@@ -80,7 +80,7 @@ class TestR01PPM:
         assert result.score == 0
 
 
-# ── R02  批次合格率下降 ──────────────────────────────────────────────
+# ── R02  lot acceptance rate declining ──────────────────────────────────────────────
 
 
 class TestR02AcceptanceRate:
@@ -125,7 +125,7 @@ class TestR02AcceptanceRate:
         assert result.triggered is False
 
 
-# ── R03  连续拒收 ────────────────────────────────────────────────────
+# ── R03  consecutive rejections ────────────────────────────────────────────────────
 
 
 class TestR03ConsecutiveRejection:
@@ -166,7 +166,7 @@ class TestR03ConsecutiveRejection:
         assert result.triggered is False
 
 
-# ── R04  SCAR超期未关闭 ──────────────────────────────────────────────
+# ── R04  SCARoverdue and open ──────────────────────────────────────────────
 
 
 class TestR04SCAROverdue:
@@ -194,7 +194,7 @@ class TestR04SCAROverdue:
         assert result.triggered is False
 
 
-# ── R05  SCAR频发 ────────────────────────────────────────────────────
+# ── R05  SCARfrequent ────────────────────────────────────────────────────
 
 
 class TestR05SCARFrequent:
@@ -228,7 +228,7 @@ class TestR05SCARFrequent:
         assert result.triggered is False
 
 
-# ── R06  交付准时率下降 ──────────────────────────────────────────────
+# ── R06  on-time delivery rate declining ──────────────────────────────────────────────
 
 
 class TestR06DeliveryScore:
@@ -250,7 +250,7 @@ class TestR06DeliveryScore:
         assert result.triggered is False
 
 
-# ── R07  评级降级 ────────────────────────────────────────────────────
+# ── R07  rating downgrade ────────────────────────────────────────────────────
 
 
 class TestR07GradeDowngrade:
@@ -276,7 +276,7 @@ class TestR07GradeDowngrade:
         assert result.triggered is False
 
 
-# ── R08  证书即将过期 ────────────────────────────────────────────────
+# ── R08  certificate expiring soon ────────────────────────────────────────────────
 
 
 class TestR08CertExpiry:
@@ -302,7 +302,7 @@ class TestR08CertExpiry:
         assert result.triggered is False
 
 
-# ── R09  评价分数下滑 ────────────────────────────────────────────────
+# ── R09  evaluation score declining ────────────────────────────────────────────────
 
 
 class TestR09ScoreDecline:
@@ -328,7 +328,7 @@ class TestR09ScoreDecline:
         assert result.triggered is False
 
 
-# ── R10  安全缺陷检测 ────────────────────────────────────────────────
+# ── R10  safety defect detection ────────────────────────────────────────────────
 
 
 class TestR10SafetyDefect:
@@ -337,11 +337,11 @@ class TestR10SafetyDefect:
             SimpleNamespace(
                 inspection_result="rejected", defect_qty=5, lot_qty=100,
                 inspection_date=date.today(), status="judged",
-                defect_description="发现安全特性不合格",
+                defect_description="Safety characteristic nonconforming",
                 product_line_code=None,
             ),
         ])
-        result = rule_r10_safety_defect(data, {"keywords": ["安全", "安全特性", "safety"]})
+        result = rule_r10_safety_defect(data, {"keywords": ["safety", "Sicherheit", "safety"]})
         assert result.triggered is True
         assert result.score == 100
         assert result.critical is True
@@ -351,11 +351,11 @@ class TestR10SafetyDefect:
             SimpleNamespace(
                 inspection_result="rejected", defect_qty=5, lot_qty=100,
                 inspection_date=date.today(), status="judged",
-                defect_description="尺寸偏差",
+                defect_description="Dimension deviation",
                 product_line_code=None,
             ),
         ])
-        result = rule_r10_safety_defect(data, {"keywords": ["安全", "安全特性", "safety"]})
+        result = rule_r10_safety_defect(data, {"keywords": ["safety", "Sicherheit", "safety"]})
         assert result.triggered is False
         assert result.critical is False
 
@@ -475,7 +475,7 @@ def test_scorer_critical_bypass():
         RuleResult(rule_id="R07", triggered=False, score=0, detail="", category="delivery"),
         RuleResult(rule_id="R08", triggered=False, score=0, detail="", category="compliance"),
         RuleResult(rule_id="R09", triggered=False, score=0, detail="", category="compliance"),
-        RuleResult(rule_id="R10", triggered=True, score=100, detail="安全缺陷", category="compliance", critical=True),
+        RuleResult(rule_id="R10", triggered=True, score=100, detail="Safety defect", category="compliance", critical=True),
     ]
     score = calculate_risk_score(results, configs)
     # Without bypass: compliance = 100*15/31 * 0.20 = ~9.68

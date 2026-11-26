@@ -46,11 +46,11 @@ async def _make_capa(db, factory_id, user_id, doc_no):
 async def test_adopt_endpoint_appends_d4(capa_client, db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "8D-API-ADOPT")
     resp = await capa_client.post(f"/api/capa/{capa.report_id}/adopt-recommendation",
-        json={"d_step": "d4", "adopted_text": "根因B", "source": "fmea_graph",
+        json={"d_step": "d4", "adopted_text": "Root causeB", "source": "fmea_graph",
               "item_ref": {"failure_cause_node_id": "c1"}})
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["field_value"] == "根因B"
+    assert body["field_value"] == "Root causeB"
     assert body["d_step"] == "d4"
 
 
@@ -59,7 +59,7 @@ async def test_adopt_rejects_d7_step(capa_client, db, default_factory, admin_use
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "8D-API-D7REJ")
     resp = await capa_client.post(f"/api/capa/{capa.report_id}/adopt-recommendation",
         json={"d_step": "d7", "adopted_text": "x", "source": "rule"})
-    assert resp.status_code == 422   # Literal["d4","d5"] 拒绝
+    assert resp.status_code == 422   # Literal["d4","d5"] rejected
 
 
 @pytest.mark.asyncio
@@ -81,7 +81,7 @@ async def test_patch_verification_other_capa_404(capa_client, db, default_factor
     r = await capa_client.post(f"/api/capa/{capa_b.report_id}/root-cause-verifications",
         json={"root_cause_text": "b"})
     vid = r.json()["verification_id"]
-    # 用 capa_a 的 URL 改 capa_b 的记录
+    # use capa_a's URL to change capa_b's record
     patch = await capa_client.patch(f"/api/capa/{capa_a.report_id}/root-cause-verifications/{vid}",
         json={"conclusion": "passed"})
     assert patch.status_code == 404
@@ -96,7 +96,7 @@ async def test_advance_d4_to_d5_blocked_api(capa_client, db, default_factory, ad
 
 @pytest.fixture
 async def low_perm_client_builder(db, admin_user, default_factory):
-    """工厂：按指定 capa 权限级别构造 AsyncClient（这些端点只校验 CAPA 模块；fmea 固定 5 不影响）。级别用 PermissionLevel 数值（NONE=0/VIEW=1/CREATE=2/EDIT=3/APPROVE=4/ADMIN=5）。"""
+    """Factory: build an AsyncClient with the given capa permission level (these endpoints only check the CAPA module; fmea fixed at 5 has no effect). Levels use PermissionLevel values (NONE="""
     async def _build(capa_level: int):
         existing = (await db.execute(select(RolePermission).where(
             RolePermission.role_id == admin_user.role_id, RolePermission.module == "capa"))).scalar_one_or_none()
@@ -116,7 +116,7 @@ async def low_perm_client_builder(db, admin_user, default_factory):
 
 @pytest.mark.asyncio
 async def test_adopt_403_without_capa_edit(low_perm_client_builder, db, default_factory, admin_user):
-    # capa=CREATE(2) < EDIT(3) → adopt 应 403
+    # capa=CREATE(2) < EDIT(3) → adopt must be 403
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "8D-API-ADOPT-403")
     ac = await low_perm_client_builder(capa_level=2)
     async with ac:
@@ -127,7 +127,7 @@ async def test_adopt_403_without_capa_edit(low_perm_client_builder, db, default_
 
 @pytest.mark.asyncio
 async def test_create_verification_403_without_capa_edit(low_perm_client_builder, db, default_factory, admin_user):
-    # capa=CREATE(2) < EDIT(3) → create verification 应 403
+    # capa=CREATE(2) < EDIT(3) → create verification must be 403
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "8D-API-CRT-403")
     ac = await low_perm_client_builder(capa_level=2)
     async with ac:
@@ -138,7 +138,7 @@ async def test_create_verification_403_without_capa_edit(low_perm_client_builder
 
 @pytest.mark.asyncio
 async def test_list_verification_200_with_capa_view(low_perm_client_builder, db, default_factory, admin_user):
-    # capa=VIEW(1) ≥ VIEW(1) → list 应 200（先以 EDIT 建一条记录，再降到 VIEW 列举）
+    # capa=VIEW(1) ≥ VIEW(1) → list must be 200 (first create a record with EDIT, then list with VIEW)
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "8D-API-LIST-200")
     ac_edit = await low_perm_client_builder(capa_level=3)
     async with ac_edit:
@@ -153,7 +153,7 @@ async def test_list_verification_200_with_capa_view(low_perm_client_builder, db,
 
 @pytest.mark.asyncio
 async def test_list_verification_403_without_capa_view(low_perm_client_builder, db, default_factory, admin_user):
-    # capa=NONE(0) < VIEW(1) → list 应 403
+    # capa=NONE(0) < VIEW(1) → list must be 403
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "8D-API-LIST-403")
     ac = await low_perm_client_builder(capa_level=0)
     async with ac:
@@ -163,7 +163,7 @@ async def test_list_verification_403_without_capa_view(low_perm_client_builder, 
 
 @pytest.mark.asyncio
 async def test_adopt_403_when_capa_product_line_out_of_scope(db, default_factory, admin_user):
-    # 用户 pl_scope EXPLICIT 只允许 OTHER-PL；CAPA 在 DC-DC-100 → adopt 应 403（产品线隔离）
+    # the user's pl_scope EXPLICIT only allows OTHER-PL; the CAPA is in DC-DC-100 -> adopt must be 403 (product line isolation)
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "8D-API-PL-ADOPT")
     scope = _scope_for(admin_user, default_factory, accessible_factory_ids=None,
                        pl_mode="EXPLICIT", pl_codes=["OTHER-PL"])
@@ -196,7 +196,7 @@ async def test_create_verification_403_when_capa_product_line_out_of_scope(db, d
 
 @pytest.mark.asyncio
 async def test_patch_verification_to_verified_without_details_returns_400(capa_client, db, default_factory, admin_user):
-    # conclusion=passed 但无 method/result/evidence → 400（不是 500）
+    # conclusion=passed but no method/result/evidence -> 400 (not 500)
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "8D-API-VRF-400")
     r = await capa_client.post(f"/api/capa/{capa.report_id}/root-cause-verifications",
         json={"root_cause_text": "rc", "conclusion": "pending"})
@@ -217,7 +217,7 @@ async def test_create_verification_to_verified_without_details_returns_400(capa_
 
 @pytest.mark.asyncio
 async def test_old_is_verified_request_rejected_422(capa_client, db, default_factory, admin_user):
-    # extra='forbid' 拒绝旧 is_verified 字段 → 422
+    # extra='forbid' rejects the old is_verified field → 422
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, "8D-API-OLD-422")
     r = await capa_client.post(f"/api/capa/{capa.report_id}/root-cause-verifications",
         json={"root_cause_text": "rc", "is_verified": True})

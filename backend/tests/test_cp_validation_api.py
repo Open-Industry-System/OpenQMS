@@ -133,11 +133,11 @@ def override_dependencies_results():
     fake_occ.finding_id = fake_finding_id
     fake_occ.cp_id = fake_cp_id
     fake_occ.validation_type = "rule"
-    fake_occ.title = "控制方法缺失"
-    fake_occ.description = "该控制计划项缺少控制方法"
+    fake_occ.title = "Control method missing"
+    fake_occ.description = "This control plan item lacks a control method"
     fake_occ.affected_items = []
     fake_occ.fmea_node_ids = []
-    fake_occ.suggestion = "请添加控制方法"
+    fake_occ.suggestion = "Please add a control method"
     fake_occ.suggestion_data = None
     fake_occ.present = True
     fake_occ.created_at = datetime.now(timezone.utc)
@@ -333,9 +333,9 @@ async def test_results_returns_200(override_dependencies_results):
     assert item["rule_id"] == "R001"
     assert item["severity"] == "error"
     assert item["status"] == "open"
-    assert item["title"] == "控制方法缺失"
-    assert item["description"] == "该控制计划项缺少控制方法"
-    assert item["suggestion"] == "请添加控制方法"
+    assert item["title"] == "Control method missing"
+    assert item["description"] == "This control plan item lacks a control method"
+    assert item["suggestion"] == "Please add a control method"
 
 
 @pytest.mark.asyncio

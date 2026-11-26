@@ -1,12 +1,12 @@
 # backend/tests/fmea/test_fmea_step6_gates.py
-"""AIAG-VDA Step6 风险处置门禁（spec US-E2E-02.6 / 02.13）。
+"""AIAG-VDA Step6 risk treatment gates (spec US-E2E-02.6 / 02.13).
 
-覆盖三类门禁：
-- Defect B: status=completed → action_taken/completion_date/revised_occurrence/revised_detection/revised_ap 必填
-- Defect C: status=not_executed → 关联 FailureCause 的 control_sufficiency_reason 或 risk_acceptance_reason 非空
-- Defect D: S=9-10 + AP=H/M → 关联 FailureCause 的 management_review_evidence 非空
+Covers three gates:
+- Defect B: status=completed → action_taken/completion_date/revised_occurrence/revised_detection/revised_ap required
+- Defect C: status=not_executed → the linked FailureCause's control_sufficiency_reason or risk_acceptance_reason non-empty
+- Defect D: S=9-10 + AP=H/M → the linked FailureCause's management_review_evidence non-empty
 
-perm_client_builder + _mk 复制自 tests/test_fmea_approval_gates.py:21-56。
+perm_client_builder + _mk copied from tests/test_fmea_approval_gates.py:21-56.
 """
 import uuid
 from datetime import UTC, datetime
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.requires_db
 
 @pytest.fixture
 async def perm_client_builder(db, admin_user, default_factory):
-    """工厂：按指定 fmea 权限级别构造 AsyncClient（复制自 test_fmea_approval_gates.py）。"""
+    """Factory: build an AsyncClient with the given fmea permission level (copied from test_fmea_approval_gates.py)."""
     async def _build(fmea_level: int):
         existing = (await db.execute(select(RolePermission).where(
             RolePermission.role_id == admin_user.role_id, RolePermission.module == "fmea"))).scalar_one_or_none()
@@ -60,14 +60,14 @@ async def _mk(db, factory_id, user_id, status, wizard_done=True):
 
 @pytest.mark.asyncio
 async def test_completed_action_requires_completion_fields(perm_client_builder, db, default_factory, admin_user):
-    """Defect B: status=completed 但 action_taken/completion_date/revised_* 缺失 → 422。"""
+    """Defect B: status=completed but action_taken/completion_date/revised_* missing -> 422."""
     fmea = await _mk(db, default_factory.id, admin_user.user_id, "draft")
     client = await perm_client_builder(fmea_level=3)  # EDIT
     graph = {
         "nodes": [
             {"id": "fc1", "type": "FailureCause", "name": "c", "occurrence": 5},
             {"id": "ra1", "type": "RecommendedAction", "name": "act",
-             "status": "completed", "responsible": "张工", "due_date": "2026-08-31",
+             "status": "completed", "responsible": "J. Smith", "due_date": "2026-08-31",
              "revised_occurrence": 0, "revised_detection": 0, "revised_ap": None},
         ],
         "edges": [{"source": "fc1", "target": "ra1", "type": "OPTIMIZED_BY"}],
@@ -79,15 +79,15 @@ async def test_completed_action_requires_completion_fields(perm_client_builder, 
 
 @pytest.mark.asyncio
 async def test_completed_action_with_all_fields_succeeds(perm_client_builder, db, default_factory, admin_user):
-    """正向：status=completed 且 5 字段齐 → 200（不过度拦截）。"""
+    """Positive: status=completed with all 5 fields -> 200 (no over-blocking)."""
     fmea = await _mk(db, default_factory.id, admin_user.user_id, "draft")
     client = await perm_client_builder(fmea_level=3)
     graph = {
         "nodes": [
             {"id": "fc1", "type": "FailureCause", "name": "c", "occurrence": 5},
             {"id": "ra1", "type": "RecommendedAction", "name": "act",
-             "status": "completed", "responsible": "张工", "due_date": "2026-08-31",
-             "action_taken": "已增加 AOI 复检工位", "completion_date": "2026-08-15",
+             "status": "completed", "responsible": "J. Smith", "due_date": "2026-08-31",
+             "action_taken": "Added an AOI re-inspection station", "completion_date": "2026-08-15",
              "revised_occurrence": 3, "revised_detection": 2, "revised_ap": "L"},
         ],
         "edges": [{"source": "fc1", "target": "ra1", "type": "OPTIMIZED_BY"}],
@@ -99,7 +99,7 @@ async def test_completed_action_with_all_fields_succeeds(perm_client_builder, db
 
 @pytest.mark.asyncio
 async def test_not_executed_requires_reason(perm_client_builder, db, default_factory, admin_user):
-    """Defect C: status=not_executed 但无 control_sufficiency_reason/risk_acceptance_reason → 422。"""
+    """Defect C: status=not_executed without control_sufficiency_reason/risk_acceptance_reason -> 422."""
     fmea = await _mk(db, default_factory.id, admin_user.user_id, "draft")
     client = await perm_client_builder(fmea_level=3)
     graph = {
@@ -117,13 +117,13 @@ async def test_not_executed_requires_reason(perm_client_builder, db, default_fac
 
 @pytest.mark.asyncio
 async def test_not_executed_with_reason_succeeds(perm_client_builder, db, default_factory, admin_user):
-    """正向：status=not_executed 且 control_sufficiency_reason 非空 → 200。"""
+    """Positive: status=not_executed with a non-empty control_sufficiency_reason -> 200."""
     fmea = await _mk(db, default_factory.id, admin_user.user_id, "draft")
     client = await perm_client_builder(fmea_level=3)
     graph = {
         "nodes": [
             {"id": "fc1", "type": "FailureCause", "name": "c", "occurrence": 5,
-             "control_sufficiency_reason": "现有 PC 已覆盖 H 级风险"},
+             "control_sufficiency_reason": "Existing PC already covers the H-level risk"},
             {"id": "ra1", "type": "RecommendedAction", "name": "act", "status": "not_executed"},
         ],
         "edges": [{"source": "fc1", "target": "ra1", "type": "OPTIMIZED_BY"}],
@@ -135,11 +135,11 @@ async def test_not_executed_with_reason_succeeds(perm_client_builder, db, defaul
 
 @pytest.mark.asyncio
 async def test_s9_ap_h_requires_management_review(perm_client_builder, db, default_factory, admin_user):
-    """Defect D: S=9-10 + AP=H/M 但无 management_review_evidence → 422。"""
+    """Defect D: S=9-10 + AP=H/M without management_review_evidence -> 422."""
     fmea = await _mk(db, default_factory.id, admin_user.user_id, "draft")
     client = await perm_client_builder(fmea_level=3)
-    # S=9 (FE severity), O=5 (FC occurrence), D=5 (DC detection) → calculate_ap(9,5,5)="H"。
-    # RA completed 且 5 字段齐（过 completed 门禁），但 FC 无 management_review_evidence。
+    # S=9 (FE severity), O=5 (FC occurrence), D=5 (DC detection) → calculate_ap(9,5,5)="H".
+    # RA completed with all 5 fields (passes the completed gate), but the FC has no management_review_evidence.
     graph = {
         "nodes": [
             {"id": "fc1", "type": "FailureCause", "name": "c", "occurrence": 5},
@@ -164,13 +164,13 @@ async def test_s9_ap_h_requires_management_review(perm_client_builder, db, defau
 
 @pytest.mark.asyncio
 async def test_s9_ap_h_with_management_review_succeeds(perm_client_builder, db, default_factory, admin_user):
-    """正向：S=9 + AP=H 且 management_review_evidence 非空 → 200。"""
+    """Positive: S=9 + AP=H with non-empty management_review_evidence -> 200."""
     fmea = await _mk(db, default_factory.id, admin_user.user_id, "draft")
     client = await perm_client_builder(fmea_level=3)
     graph = {
         "nodes": [
             {"id": "fc1", "type": "FailureCause", "name": "c", "occurrence": 5,
-             "management_review_evidence": "管理层评审纪要 2026-07-27"},
+             "management_review_evidence": "Management review minutes 2026-07-27"},
             {"id": "fm1", "type": "FailureMode", "name": "m"},
             {"id": "fe1", "type": "FailureEffect", "name": "e", "severity": 9},
             {"id": "dc1", "type": "DetectionControl", "name": "d", "detection": 5},

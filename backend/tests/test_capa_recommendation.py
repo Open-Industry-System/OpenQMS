@@ -21,12 +21,12 @@ def sample_graph():
 
     return {
         "nodes": [
-            {"id": func_id, "type": "ProcessStepFunction", "name": "焊接功能"},
-            {"id": fm_id, "type": "FailureMode", "name": "焊接虚焊", "ap": "H"},
-            {"id": cause_id, "type": "FailureCause", "name": "焊接参数偏移"},
-            {"id": prev_ctrl_id, "type": "PreventionControl", "name": "焊接参数监控"},
-            {"id": det_ctrl_id, "type": "DetectionControl", "name": "AOI光学检测"},
-            {"id": det_fm_ctrl_id, "type": "DetectionControl", "name": "X-Ray检测"},
+            {"id": func_id, "type": "ProcessStepFunction", "name": "Welding function"},
+            {"id": fm_id, "type": "FailureMode", "name": "Cold weld joint", "ap": "H"},
+            {"id": cause_id, "type": "FailureCause", "name": "Welding parameter drift"},
+            {"id": prev_ctrl_id, "type": "PreventionControl", "name": "Welding parameter monitoring"},
+            {"id": det_ctrl_id, "type": "DetectionControl", "name": "AOIoptical inspection"},
+            {"id": det_fm_ctrl_id, "type": "DetectionControl", "name": "X-Rayinspection"},
         ],
         "edges": [
             {"source": func_id, "target": fm_id, "type": "HAS_FAILURE_MODE"},
@@ -53,7 +53,7 @@ def test_d4_linked_match_with_node_id(sample_graph):
     fmea_id = uuid.uuid4()
     fm_id = sample_graph["nodes"][1]["id"]
     capa_data = {
-        "d2_description": "焊接虚焊；焊接参数偏移",
+        "d2_description": "Cold weld joint; welding parameter drift",
         "d3_interim": "",
         "fmea_ref_id": fmea_id,
         "fmea_node_id": fm_id,
@@ -64,7 +64,7 @@ def test_d4_linked_match_with_node_id(sample_graph):
     results = get_d4_recommendations(capa_data, fmea_docs)
 
     assert len(results) >= 1
-    assert results[0]["failure_cause_name"] == "焊接参数偏移"
+    assert results[0]["failure_cause_name"] == "Welding parameter drift"
     assert results[0]["match_source"] == "linked"
 
 
@@ -72,7 +72,7 @@ def test_d4_linked_match_without_node_id(sample_graph):
     """CAPA with fmea_ref_id but no fmea_node_id searches by D2 keywords."""
     fmea_id = uuid.uuid4()
     capa_data = {
-        "d2_description": "焊接参数偏移",
+        "d2_description": "Welding parameter drift",
         "d3_interim": "",
         "fmea_ref_id": fmea_id,
         "fmea_node_id": None,
@@ -84,13 +84,13 @@ def test_d4_linked_match_without_node_id(sample_graph):
 
     assert len(results) >= 1
     found_names = [r["failure_cause_name"] for r in results]
-    assert "焊接参数偏移" in found_names
+    assert "Welding parameter drift" in found_names
 
 
 def test_d4_keyword_match_across_fmeas(sample_graph):
     """No linked FMEA — matches by keyword across all FMEAs."""
     capa_data = {
-        "d2_description": "焊接参数偏移；焊接虚焊",
+        "d2_description": "Welding parameter drift; cold weld joint",
         "d3_interim": "",
         "fmea_ref_id": None,
         "fmea_node_id": None,
@@ -120,7 +120,7 @@ def test_d4_empty_description_returns_empty():
 def test_d4_no_match_returns_rule_fallback():
     """No FMEA match falls back to rule engine."""
     capa_data = {
-        "d2_description": "产品密封失效",
+        "d2_description": "Product seal failure",
         "d3_interim": "",
         "fmea_ref_id": None,
         "fmea_node_id": None,
@@ -137,8 +137,8 @@ def test_d5_existing_controls_three_paths(sample_graph):
     """D5 finds PreventionControl, cause-level DetectionControl, and FM-level DetectionControl."""
     fmea_id = uuid.uuid4()
     capa_data = {
-        "d4_root_cause": "焊接参数偏移",
-        "d2_description": "焊接虚焊",
+        "d4_root_cause": "Welding parameter drift",
+        "d2_description": "Cold weld joint",
         "fmea_ref_id": fmea_id,
         "fmea_node_id": sample_graph["nodes"][1]["id"],
         "product_line_code": "DC-DC-100",
@@ -161,8 +161,8 @@ def test_d5_general_suggestions(sample_graph):
     """D5 returns rule engine general suggestions."""
     fmea_id = uuid.uuid4()
     capa_data = {
-        "d4_root_cause": "焊接参数偏移",
-        "d2_description": "焊接虚焊",
+        "d4_root_cause": "Welding parameter drift",
+        "d2_description": "Cold weld joint",
         "fmea_ref_id": fmea_id,
         "fmea_node_id": sample_graph["nodes"][1]["id"],
         "product_line_code": "DC-DC-100",
@@ -172,9 +172,9 @@ def test_d5_general_suggestions(sample_graph):
     result = get_d5_recommendations(capa_data, fmea_docs)
 
     assert len(result["general_suggestions"]) >= 1
-    # Verify "检测措施" -> "探测措施" mapping
+    # Verify "detection" category" mapping
     for s in result["general_suggestions"]:
-        assert s["category"] in ("预防措施", "探测措施")
+        assert s["category"] in ("preventive", "detection")
 
 
 def test_d5_empty_root_cause_falls_back_to_d2(sample_graph):
@@ -182,7 +182,7 @@ def test_d5_empty_root_cause_falls_back_to_d2(sample_graph):
     fmea_id = uuid.uuid4()
     capa_data = {
         "d4_root_cause": "",
-        "d2_description": "焊接参数偏移",
+        "d2_description": "Welding parameter drift",
         "fmea_ref_id": fmea_id,
         "fmea_node_id": sample_graph["nodes"][1]["id"],
         "product_line_code": "DC-DC-100",
@@ -198,8 +198,8 @@ def test_d5_cause_level_detection_control(sample_graph):
     """FailureCause --DETECTED_BY--> DetectionControl is found."""
     fmea_id = uuid.uuid4()
     capa_data = {
-        "d4_root_cause": "焊接参数偏移",
-        "d2_description": "焊接虚焊",
+        "d4_root_cause": "Welding parameter drift",
+        "d2_description": "Cold weld joint",
         "fmea_ref_id": fmea_id,
         "fmea_node_id": sample_graph["nodes"][1]["id"],
         "product_line_code": "DC-DC-100",
@@ -209,9 +209,9 @@ def test_d5_cause_level_detection_control(sample_graph):
     result = get_d5_recommendations(capa_data, fmea_docs)
 
     cause_det = [c for c in result["existing_controls"]
-                 if c["control_type"] == "detection" and "原因级" in c.get("match_reason", "")]
+                 if c["control_type"] == "detection" and "cause level" in c.get("match_reason", "")]
     assert len(cause_det) >= 1
-    assert cause_det[0]["control_name"] == "AOI光学检测"
+    assert cause_det[0]["control_name"] == "AOIoptical inspection"
 
 
 def test_d5_fm_level_detection_without_cause():
@@ -223,9 +223,9 @@ def test_d5_fm_level_detection_without_cause():
 
     graph = {
         "nodes": [
-            {"id": func_id, "type": "ProcessStepFunction", "name": "密封功能"},
-            {"id": fm_id, "type": "FailureMode", "name": "密封失效"},
-            {"id": det_ctrl_id, "type": "DetectionControl", "name": "气密性检测"},
+            {"id": func_id, "type": "ProcessStepFunction", "name": "Sealing function"},
+            {"id": fm_id, "type": "FailureMode", "name": "Seal failure"},
+            {"id": det_ctrl_id, "type": "DetectionControl", "name": "Leak tightness test"},
         ],
         "edges": [
             {"source": func_id, "target": fm_id, "type": "HAS_FAILURE_MODE"},
@@ -234,8 +234,8 @@ def test_d5_fm_level_detection_without_cause():
     }
     fmea_id = _uuid.uuid4()
     capa_data = {
-        "d4_root_cause": "密封失效",
-        "d2_description": "密封失效",
+        "d4_root_cause": "Seal failure",
+        "d2_description": "Seal failure",
         "fmea_ref_id": fmea_id,
         "fmea_node_id": fm_id,
         "product_line_code": "DC-DC-100",
@@ -247,7 +247,7 @@ def test_d5_fm_level_detection_without_cause():
     assert len(result["existing_controls"]) >= 1
     det = [c for c in result["existing_controls"] if c["control_type"] == "detection"]
     assert len(det) >= 1
-    assert det[0]["control_name"] == "气密性检测"
+    assert det[0]["control_name"] == "Leak tightness test"
     assert det[0]["failure_cause_node_id"] is None
 
 

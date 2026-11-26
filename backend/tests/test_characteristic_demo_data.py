@@ -38,8 +38,8 @@ def test_main_demo_builders_keep_dcdc_characteristics_independent_and_unclassifi
     }]
     all_text = str(graph)
     assert "RPM" not in all_text
-    assert "空载转速" not in all_text
-    assert "压力" not in all_text
+    assert "Leerlaufdrehzahl" not in all_text
+    assert "Einpressdruck" not in all_text
     assert "CC" not in all_text
     assert "SC" not in all_text
 
@@ -119,9 +119,9 @@ def test_doc_gate_canonical_item_keeps_object_and_activity_separate_with_unknown
     item = build_docgate_item_canon()
     snapshot = build_docgate_item_snapshot(UUID("00000000-0000-0000-0000-00000000e701"))
 
-    assert item["product_characteristic"] == "孔径"
-    assert item["process_characteristic"] == "定位销磨损量"
-    assert item["evaluation_method"] == "首件定位销磨损量检测"
+    assert item["product_characteristic"] == "Bohrungsdurchmesser"
+    assert item["process_characteristic"] == "Verschleißmaß Positionierstift"
+    assert item["evaluation_method"] == "Erstteilprüfung Verschleiß Positionierstift"
     assert item["specification_tolerance"] is None
     assert item["special_class"] is None
     assert snapshot["source_characteristic_ref"] is None

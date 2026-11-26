@@ -22,7 +22,7 @@ async def _make_capa_at_d4(db, factory_id, user_id, doc_no, retry_count=0):
         factory_id=factory_id,
         created_by=user_id,
         status="D4_ROOT_CAUSE",
-        d4_root_cause="参数偏移",
+        d4_root_cause="Parameter drift",
         d4_retry_count=retry_count,
     )
     db.add(capa)
@@ -33,9 +33,9 @@ async def _make_capa_at_d4(db, factory_id, user_id, doc_no, retry_count=0):
         verification_id=uuid.uuid4(),
         capa_id=capa.report_id,
         factory_id=factory_id,
-        root_cause_text="参数偏移",
+        root_cause_text="Parameter drift",
         method="measurement",
-        result="复现成功",
+        result="Reproduced successfully",
         is_verified=True,
         conclusion="passed",
         evidence_attachments=[{"name": "x.jpg"}],
@@ -72,8 +72,8 @@ async def capa_at_d5(db, default_factory, admin_user):
         factory_id=default_factory.id,
         created_by=admin_user.user_id,
         status="D5_CORRECTION",
-        d4_root_cause="参数偏移",
-        d5_correction="调整参数",
+        d4_root_cause="Parameter drift",
+        d5_correction="Adjust parameters",
     )
     db.add(capa)
     await db.flush()
@@ -88,7 +88,7 @@ async def test_advance_d4_to_d5_warns_at_threshold(admin_client, capa_at_d4_with
     body = resp.json()
     assert "warning" in body
     assert "capa" in body
-    assert "建议升级处理" in (body["warning"] or "")
+    assert "Escalation recommended" in (body["warning"] or "")
     assert body["capa"]["status"] == "D5_CORRECTION"
     assert body["capa"]["d4_retry_count"] == 3
 

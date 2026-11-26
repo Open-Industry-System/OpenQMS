@@ -165,7 +165,7 @@ async def test_advance_api_returns_422_blocked_lateral_stage(review_case, review
         return ProviderClient(provider="openai", client=object(), model="test-model")
     async def complete(pc, prompt, schema):
         assert "lesson_summary" in schema["properties"]
-        return {"lesson_summary": "关闭验证摘要", "tags": ["关闭", "验证", "预防"]}
+        return {"lesson_summary": "Closure verification summary", "tags": ["Closure", "Verification", "Prevention"]}
     monkeypatch.setattr("app.services.agent.provider_adapter.build_client", client)
     monkeypatch.setattr("app.services.agent.provider_adapter.complete_json", complete)
     monkeypatch.setattr("app.services.capa_lateral_diffusion_service.build_client",

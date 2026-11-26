@@ -24,18 +24,18 @@ async def test_persist_lesson(db, default_factory, admin_user):
     await db.flush()
     lesson = CapaLessonLearned(
         lesson_id=uuid.uuid5(
-            uuid.NAMESPACE_URL, f"capa_lesson:{capa.report_id}:d7:螺栓尺寸超差"
+            uuid.NAMESPACE_URL, f"capa_lesson:{capa.report_id}:d7:Bolt dimension out of tolerance"
         ),
         capa_id=capa.report_id,
         factory_id=default_factory.id,
         product_line_code="DC-DC-100",
-        lesson_text="螺栓尺寸超差",
-        lesson_text_normalized="螺栓尺寸超差",
+        lesson_text="Bolt dimension out of tolerance",
+        lesson_text_normalized="Bolt dimension out of tolerance",
         category="prevention",
         source_d_step="d7",
     )
     db.add(lesson)
-    # CapaD7NodeAction.recommendation_hash 列存在
+    # CapaD7NodeAction.recommendation_hash column exists
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(),
         document_no="PFMEA-L-001",

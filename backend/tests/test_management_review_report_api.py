@@ -66,7 +66,7 @@ def _sample_report_content():
         "sections": [
             {
                 "key": "quality_goals",
-                "title": "2. 质量目标实现程度",
+                "title": "2. Achievement of quality objectives",
                 "source": "data_package",
                 "base_text": "total: 1",
                 "ai_analysis": "",

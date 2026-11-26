@@ -23,7 +23,7 @@ def test_request_rejects_invalid_terms_and_client_authority(value):
 def test_response_enforces_restricted_candidate_and_fixed_field_set():
     mod = types()
     field = mod.D4PreviewField(field='d4_root_cause', verification_id=None,
-        redacted_text='技术描述', source_status='unverified', source_ref=None, match_counts={})
+        redacted_text='Technical description', source_status='unverified', source_ref=None, match_counts={})
     now = datetime(2030, 1, 1, tzinfo=UTC)
     output = mod.D4TextPreview(report_id=REPORT, rule_version='capa.d4.redaction.v1', source_version='a'*64,
         generated_at=now, expires_at=now+timedelta(seconds=30), fields=[field])

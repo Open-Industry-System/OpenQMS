@@ -373,7 +373,7 @@ def test_remaining_security_labels_and_versions_are_exact(receiver, field):
     assert len(requests) == 4
 
 
-@pytest.mark.parametrize('value,count', [(None, 0), ('', 0), ('候选', 1)])
+@pytest.mark.parametrize('value,count', [(None, 0), ('', 0), ('Candidate', 1)])
 def test_nullable_text_preserves_field_count_without_output(receiver, value, count):
     replies = fx.responses()
     replies[3]['text'] = value

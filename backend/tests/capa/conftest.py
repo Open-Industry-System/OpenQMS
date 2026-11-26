@@ -107,7 +107,7 @@ async def capa_d3_setup(db: AsyncSession):
     role = RoleDefinition(
         id=uuid.uuid4(),
         role_key="test_role_d3",
-        name_zh="测试角色",
+        name_zh="Testrolle",
         name_en="Test Role D3",
         description="Test role for D3 tests",
         is_system=False,
@@ -747,7 +747,7 @@ async def capa_d8_gate(db: AsyncSession):
     db.add(factory)
     await db.flush()
     role = RoleDefinition(
-        id=uuid.uuid4(), role_key="test_role_docg", name_zh="测试角色",
+        id=uuid.uuid4(), role_key="test_role_docg", name_zh="Testrolle",
         name_en="Test Role DocGate", description="Test role for doc-gate tests",
         is_system=False, is_editable=True, is_active=True,
     )
@@ -774,8 +774,8 @@ async def capa_d8_gate(db: AsyncSession):
     capa = CAPAEightD(
         report_id=uuid.uuid4(), document_no="CAPA-DOCG-001", title="DocGate Test CAPA",
         product_line_code=product_line_code, factory_id=factory.id, status="D8_GATE_PENDING",
-        severity="serious", d4_root_cause="测试根因", d5_correction="永久措施",
-        d7_prevention="预防复发", created_by=user.user_id,
+        severity="serious", d4_root_cause="Test root cause", d5_correction="Permanent action",
+        d7_prevention="Prevent recurrence", created_by=user.user_id,
         created_at=datetime.now(timezone.utc) - timedelta(days=1),
     )
     db.add(capa)
@@ -872,7 +872,7 @@ async def capa_with_done_analysis_no_bump(db, capa_d8_gate_with_docs):
         "baseline_version_id": None, "baseline_version": None,
         "key_points": [{"target_kind": "fmea_node", "expected_action": "modify",
                         "field": "prevention_control", "target_key": "node-1"}],
-        "update_suggestion": "更新预防控制",
+        "update_suggestion": "Update prevention control",
     }]
     await _make_done_analysis(db, capa, user, affected)
     return capa, user
@@ -905,7 +905,7 @@ async def capa_with_done_analysis_and_bumped_doc(db, capa_d8_gate_with_docs):
         "baseline_version_id": str(baseline_ver.version_id), "baseline_version": baseline_version,
         "key_points": [{"target_kind": "fmea_node", "expected_action": "modify",
                         "field": "prevention_control", "target_key": "node-1"}],
-        "update_suggestion": "更新预防控制",
+        "update_suggestion": "Update prevention control",
     }]
     await _make_done_analysis(db, capa, user, affected)
     return capa, user
@@ -997,7 +997,7 @@ async def capa_with_cp_blocked_modify(db, capa_d8_gate):
             "field": "control_method",
             "target_key": "old-item",
         }],
-        "update_suggestion": "保留 item_id 后改 control_method",
+        "update_suggestion": "Keep item_id, then change control_method",
     }]
     await _make_done_analysis(db, capa, user, affected)
     return capa, user, cp, "old-item", "control_method"

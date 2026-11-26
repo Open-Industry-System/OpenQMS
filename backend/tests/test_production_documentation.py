@@ -47,7 +47,7 @@ def _normalized(text: str) -> str:
     ("path", "start_heading", "end_heading"),
     [
         (README, "## Produktivbetrieb auf Oracle ARM64", "## Stand der Module"),
-        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 生产部署", "## 2. 本地开发环境"),
+        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 \u751f\u4ea7\u90e8\u7f72", "## 2. \u672c\u5730\u5f00\u53d1\u73af\u5883"),
         (EN_DEPLOYMENT, "## 1. Oracle ARM64 Production Deployment", "## 2. Local Development Environment"),
     ],
 )
@@ -79,7 +79,7 @@ def test_production_docs_explain_wrapper_and_data_safe_rollback(path):
     text = _text(path)
     assert "openqms" in text
     assert "production-compose.sh" in text
-    assert "ambient" in text.lower() or "环境覆盖" in text or "Umgebungsvariablen aus der Shell" in text
+    assert "ambient" in text.lower() or "\u73af\u5883\u8986\u76d6" in text or "Umgebungsvariablen aus der Shell" in text
     assert "down -v" not in text
     assert "qms.smartindustry.world" in text
     assert "Namecheap" in text
@@ -115,10 +115,10 @@ def test_bilingual_runbooks_cover_launch_security_and_restore_boundaries(path):
     )
     for literal in required_literals:
         assert literal in text
-    assert re.search(r"(?:public|公开).{0,30}/", text, flags=re.IGNORECASE)
-    assert re.search(r"(?:privileged|特权).{0,60}(?:rotate|轮换|password|密码)", text, flags=re.IGNORECASE)
-    assert re.search(r"(?:SSH).{0,100}(?:HTTPS).{0,100}(?:private|私网|Tailscale)", text, flags=re.IGNORECASE | re.DOTALL)
-    assert re.search(r"(?:restore|恢复).{0,200}(?:empty|空).{0,100}(?:database|数据库)", text, flags=re.IGNORECASE | re.DOTALL)
+    assert re.search(r"(?:public|\u516c\u5f00).{0,30}/", text, flags=re.IGNORECASE)
+    assert re.search(r"(?:privileged|\u7279\u6743).{0,60}(?:rotate|\u8f6e\u6362|password|\u5bc6\u7801)", text, flags=re.IGNORECASE)
+    assert re.search(r"(?:SSH).{0,100}(?:HTTPS).{0,100}(?:private|\u79c1\u7f51|Tailscale)", text, flags=re.IGNORECASE | re.DOTALL)
+    assert re.search(r"(?:restore|\u6062\u590d).{0,200}(?:empty|\u7a7a).{0,100}(?:database|\u6570\u636e\u5e93)", text, flags=re.IGNORECASE | re.DOTALL)
 
 
 def test_docs_distinguish_compose_env_from_standalone_vite_public_values():
@@ -129,17 +129,17 @@ def test_docs_distinguish_compose_env_from_standalone_vite_public_values():
         assert "Viewer@2026" in text
         assert "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS" in text
         assert "Namecheap" in text
-        assert re.search(r"(?:browser-visible|浏览器可见|公开|im Browser sichtbar).{0,120}(?:Viewer|viewer)", text, flags=re.IGNORECASE | re.DOTALL)
+        assert re.search(r"(?:browser-visible|\u6d4f\u89c8\u5668\u53ef\u89c1|\u516c\u5f00|im Browser sichtbar).{0,120}(?:Viewer|viewer)", text, flags=re.IGNORECASE | re.DOTALL)
         assert "groupadmin" in text
-        assert "real data" in text or "真实数据" in text or "echten Daten" in text
-        assert "API key" in text or "API 密钥" in text or "API-Schlüssel" in text
+        assert "real data" in text or "\u771f\u5b9e\u6570\u636e" in text or "echten Daten" in text
+        assert "API key" in text or "API \u5bc6\u94a5" in text or "API-Schlüssel" in text
 
 
 @pytest.mark.parametrize(
     ("path", "replace_instruction", "append_instruction"),
     [
         (README, "vorhandenen leeren Wert ersetzen", "nur anhängen, wenn der Schlüssel"),
-        (ZH_DEPLOYMENT, "替换已有空值", "仅当旧文件缺少该键才追加"),
+        (ZH_DEPLOYMENT, "\u66ff\u6362\u5df2\u6709\u7a7a\u503c", "\u4ec5\u5f53\u65e7\u6587\u4ef6\u7f3a\u5c11\u8be5\u952e\u624d\u8ffd\u52a0"),
         (EN_DEPLOYMENT, "replace an existing blank value", "append only when the key is absent"),
     ],
 )
@@ -153,7 +153,7 @@ def test_optional_demo_env_migration_avoids_duplicate_keys(path, replace_instruc
     ("path", "start_heading", "end_heading"),
     [
         (README, "## Produktivbetrieb auf Oracle ARM64", "## Stand der Module"),
-        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 生产部署", "## 2. 本地开发环境"),
+        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 \u751f\u4ea7\u90e8\u7f72", "## 2. \u672c\u5730\u5f00\u53d1\u73af\u5883"),
         (EN_DEPLOYMENT, "## 1. Oracle ARM64 Production Deployment", "## 2. Local Development Environment"),
     ],
 )
@@ -270,7 +270,7 @@ def test_operator_and_oracle_use_one_tracked_immutable_release(path):
     ("path", "start_heading", "end_heading"),
     [
         (README, "## Produktivbetrieb auf Oracle ARM64", "## Stand der Module"),
-        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 生产部署", "## 2. 本地开发环境"),
+        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 \u751f\u4ea7\u90e8\u7f72", "## 2. \u672c\u5730\u5f00\u53d1\u73af\u5883"),
         (EN_DEPLOYMENT, "## 1. Oracle ARM64 Production Deployment", "## 2. Local Development Environment"),
     ],
 )
@@ -316,7 +316,7 @@ def test_release_uses_exact_precreated_test_database_through_nested_make(
     ("path", "start_heading", "end_heading"),
     [
         (README, "## Produktivbetrieb auf Oracle ARM64", "## Stand der Module"),
-        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 生产部署", "## 2. 本地开发环境"),
+        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 \u751f\u4ea7\u90e8\u7f72", "## 2. \u672c\u5730\u5f00\u53d1\u73af\u5883"),
         (EN_DEPLOYMENT, "## 1. Oracle ARM64 Production Deployment", "## 2. Local Development Environment"),
     ],
 )
@@ -350,14 +350,14 @@ def test_all_local_release_gates_execute_from_archive_stage(
     assert commands.index(python_venv) < commands.index(frontend_install)
     assert commands.index(frontend_install) < commands.index(stage_cd)
     assert commands.index(stage_cd) < commands.index("make deploy-release")
-    assert "mutable working tree" in text or "可变 working tree" in text or "veränderlichen Arbeitsverzeichnis" in text
+    assert "mutable working tree" in text or "\u53ef\u53d8 working tree" in text or "veränderlichen Arbeitsverzeichnis" in text
 
 
 @pytest.mark.parametrize(
     ("path", "start_heading", "end_heading"),
     [
         (README, "## Produktivbetrieb auf Oracle ARM64", "## Stand der Module"),
-        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 生产部署", "## 2. 本地开发环境"),
+        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 \u751f\u4ea7\u90e8\u7f72", "## 2. \u672c\u5730\u5f00\u53d1\u73af\u5883"),
         (EN_DEPLOYMENT, "## 1. Oracle ARM64 Production Deployment", "## 2. Local Development Environment"),
     ],
 )
@@ -407,7 +407,7 @@ def test_remote_images_are_bound_to_release_before_migration(
     ("path", "start_heading", "end_heading"),
     [
         (README, "## Produktivbetrieb auf Oracle ARM64", "## Stand der Module"),
-        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 生产部署", "## 2. 本地开发环境"),
+        (ZH_DEPLOYMENT, "## 1. Oracle ARM64 \u751f\u4ea7\u90e8\u7f72", "## 2. \u672c\u5730\u5f00\u53d1\u73af\u5883"),
         (EN_DEPLOYMENT, "## 1. Oracle ARM64 Production Deployment", "## 2. Local Development Environment"),
     ],
 )
@@ -554,7 +554,7 @@ def test_user_and_architecture_docs_describe_safe_automatic_refresh():
     user_guide = _text(USER_GUIDE)
     architecture = _text(EN_ARCHITECTURE)
     combined = user_guide + architecture
-    assert "暂不支持自动刷新" not in user_guide
+    assert "\u6682\u4e0d\u652f\u6301\u81ea\u52a8\u5237\u65b0" not in user_guide
     assert "does not auto-refresh tokens" not in architecture
     assert "users must re-login after 120 minutes" not in architecture
     assert "120" in combined
@@ -583,9 +583,9 @@ def test_adr_0014_supersedes_legacy_refresh_decision_with_security_boundaries():
         "legacy",
     ):
         assert literal.lower() in adr_0014.lower()
-    assert re.search(r"(?:row lock|行锁).{0,120}(?:replay|重放)", adr_0014, flags=re.IGNORECASE | re.DOTALL)
-    assert re.search(r"(?:rolling|滚动).{0,80}(?:inactivity|不活跃)", adr_0014, flags=re.IGNORECASE | re.DOTALL)
-    assert re.search(r"(?:password reset|密码重置).{0,160}(?:revoke|撤销).{0,160}(?:access|访问)", adr_0014, flags=re.IGNORECASE | re.DOTALL)
+    assert re.search(r"(?:row lock|\u884c\u9501).{0,120}(?:replay|\u91cd\u653e)", adr_0014, flags=re.IGNORECASE | re.DOTALL)
+    assert re.search(r"(?:rolling|\u6eda\u52a8).{0,80}(?:inactivity|\u4e0d\u6d3b\u8dc3)", adr_0014, flags=re.IGNORECASE | re.DOTALL)
+    assert re.search(r"(?:password reset|\u5bc6\u7801\u91cd\u7f6e).{0,160}(?:revoke|\u64a4\u9500).{0,160}(?:access|\u8bbf\u95ee)", adr_0014, flags=re.IGNORECASE | re.DOTALL)
     assert decisions.index("## ADR-0014") > decisions.index("## ADR-0013")
 
 
@@ -596,14 +596,14 @@ def test_adr_0015_records_deliberate_public_writable_demo_exception():
     assert decisions.index("## ADR-0015") > decisions.index("## ADR-0014")
     for literal in ("Namecheap", "admin", "groupadmin", "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS", "Viewer"):
         assert literal in adr
-    assert "真实数据" in adr
-    assert "API 密钥" in adr
-    assert "自动重置" in adr
+    assert "\u771f\u5b9e\u6570\u636e" in adr
+    assert "API \u5bc6\u94a5" in adr
+    assert "\u81ea\u52a8\u91cd\u7f6e" in adr
 
 
 def test_adr_0016_keeps_admin_roles_private_and_public_demo_nonadministrative():
     decisions = _text(DECISIONS)
-    adr = _section(DECISIONS, "## ADR-0016", "## 何时写新 ADR")
+    adr = _section(DECISIONS, "## ADR-0016", "## \u4f55\u65f6\u5199\u65b0 ADR")
     assert decisions.index("## ADR-0016") > decisions.index("## ADR-0015")
     for literal in (
         "Viewer",
@@ -616,6 +616,6 @@ def test_adr_0016_keeps_admin_roles_private_and_public_demo_nonadministrative():
         "403",
     ):
         assert literal in adr
-    assert "保持私密" in adr
-    assert "真实数据" in adr
-    assert "API 密钥" in adr
+    assert "\u4fdd\u6301\u79c1\u5bc6" in adr
+    assert "\u771f\u5b9e\u6570\u636e" in adr
+    assert "API \u5bc6\u94a5" in adr

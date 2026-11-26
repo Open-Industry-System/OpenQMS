@@ -75,7 +75,7 @@ async def test_cached_material_writer_waits_for_actual_approval_then_locked(revi
         writer_pid, approver_pid = await pid(writer), await pid(approver)
         await lock_capa_parent(approver, case.report_id)
         async with lock_witness(case, writer_pid) as reached:
-            task = asyncio.create_task(update_capa(writer, cached, {'d6_verification': '不能覆盖'}, case.actor_id))
+            task = asyncio.create_task(update_capa(writer, cached, {'d6_verification': 'Must not overwrite'}, case.actor_id))
             try:
                 await asyncio.wait_for(reached.wait(), 5)
                 await wait_for_pg_blocker(case, writer_pid, approver_pid)
@@ -91,7 +91,7 @@ async def test_cached_material_writer_waits_for_actual_approval_then_locked(revi
     async with case.session_factory() as db:
         capa = await case.report(db)
         assert capa.status == 'D8_CLOSURE'
-        assert capa.d6_verification == '实施后复测合格'
+        assert capa.d6_verification == 'Re-test after implementation passed'
 
 
 @pytest.mark.asyncio
@@ -113,10 +113,10 @@ async def test_material_commits_first_old_token_approval_waits_and_conflicts(rev
                 await asyncio.wait_for(reached.wait(), 5)
                 await wait_for_pg_blocker(case, approver_pid, writer_pid)
                 if kind == 'd6':
-                    await update_capa(writer, capa_w, {'d6_verification': '实际变更已提交'}, case.actor_id)
+                    await update_capa(writer, capa_w, {'d6_verification': 'Real change committed'}, case.actor_id)
                 else:
                     await update_verification(writer, capa_w, case.verification_id,
-                        VerificationUpdate(result='实际验证变更已提交'), await writer.get(User, case.actor_id))
+                        VerificationUpdate(result='Real verification change committed'), await writer.get(User, case.actor_id))
                 with pytest.raises(OutcomeReviewConflict):
                     await asyncio.wait_for(task, 5)
                 await approver.rollback()
@@ -138,12 +138,12 @@ async def test_approve_reject_race_emits_only_first_actual_decision(review_case,
         cached = await case.report(second)
         async with lock_witness(case, second_pid) as reached:
             task = asyncio.create_task(advance_capa(second, cached, case.actor_id,
-                AdvanceRequest(target_state=second_target, reject_reason='需要返工', **seen)))
+                AdvanceRequest(target_state=second_target, reject_reason='Rework needed', **seen)))
             try:
                 await asyncio.wait_for(reached.wait(), 5)
                 await wait_for_pg_blocker(case, second_pid, first_pid)
                 await advance_capa(first, await case.report(first), case.actor_id,
-                    AdvanceRequest(target_state=first_target, reject_reason='需要返工', **seen))
+                    AdvanceRequest(target_state=first_target, reject_reason='Rework needed', **seen))
                 with pytest.raises(ValueError, match='Cannot transition'):
                     await asyncio.wait_for(task, 5)
                 await second.rollback()
@@ -201,7 +201,7 @@ async def test_complete_source_wait_revalidates_version_and_current_access(revie
         await lock_version_parent(holder, 'fmea', review_sources.fmea_id)
         async with lock_witness(case, approver_pid, 'fmea_documents') as reached:
             task = asyncio.create_task(advance_capa(approver, await case.report(approver), case.actor_id,
-                AdvanceRequest(target_state=target, reject_reason='需补足实施证据', **seen)))
+                AdvanceRequest(target_state=target, reject_reason='Implementation evidence must be completed', **seen)))
             try:
                 await asyncio.wait_for(reached.wait(), 5)
                 await wait_for_pg_blocker(case, approver_pid, holder_pid)
@@ -452,7 +452,7 @@ async def test_source_wait_material_writer_rechecks_current_actor(
         source_ref = {'fmea_id': str(review_sources.fmea_id), 'cause_node_id': 'cause'}
         if writer_kind == 'create':
             operation = create_verification(writer, cached_capa, VerificationCreate(
-                root_cause_text='扭矩不足', result='new result', conclusion='failed',
+                root_cause_text='Insufficient torque', result='new result', conclusion='failed',
                 source_ref=source_ref), cached_actor)
         elif writer_kind == 'update':
             operation = update_verification(writer, cached_capa, case.verification_id,

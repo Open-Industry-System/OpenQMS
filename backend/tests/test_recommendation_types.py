@@ -3,7 +3,7 @@ from app.services.recommendation_types import RecommendationContext, Recommendat
 
 def test_recommendation_context_creation():
     ctx = RecommendationContext(
-        capa_data={"d2_description": "焊接虚焊"},
+        capa_data={"d2_description": "Cold weld joint"},
         user_product_lines=["DC-DC-100"],
         stage="d4",
     )
@@ -14,10 +14,10 @@ def test_recommendation_context_creation():
 def test_recommendation_candidate_creation():
     c = RecommendationCandidate(
         source="fmea_graph",
-        content="焊接参数偏移",
+        content="Welding parameter drift",
         category=None,
         confidence=0.6,
-        match_reason="关联 FMEA 失效原因",
+        match_reason="Linked FMEA failure cause",
         metadata={"fmea_id": "abc"},
     )
     assert c.source == "fmea_graph"

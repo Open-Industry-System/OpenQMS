@@ -16,17 +16,17 @@ from tests.capa.d4_preview_support import owned_d4_preview, owned_local_trial
 async def test_preview_only_mutates_safe_audit_and_is_stable_restricted_snapshot(owned_d4_preview):
     owned = owned_d4_preview
     before = await owned.business_snapshot()
-    output = await owned.preview(['机密客户'])
+    output = await owned.preview(['Confidential customer'])
     assert output.data_class == 'restricted' and not output.external_delivery_allowed
     assert output.declassification_status == 'not_approved' and len(output.fields) == 5
     serialized = str(output.model_dump())
-    assert all(value not in serialized for value in ('机密客户', 'sam@example.test', '13800138000', 'BODY-MUST-NOT-LEAVE-D4-TRIAL'))
-    assert '扭矩10N·m' in serialized and '温度85°C' in serialized
+    assert all(value not in serialized for value in ('Confidential customer', 'sam@example.test', '13800138000', 'BODY-MUST-NOT-LEAVE-D4-TRIAL'))
+    assert 'torque10N·m' in serialized and 'temperature85°C' in serialized
     assert output.source_version == (await owned.version()).source_version
     assert await owned.business_snapshot() == before
     audit = (await owned.preview_audits())[0]
     assert set(audit) == {'report_id', 'rule_version', 'source_version', 'outcome'}
-    assert '机密客户' not in str(audit) and 'sam@example.test' not in str(audit)
+    assert 'Confidential customer' not in str(audit) and 'sam@example.test' not in str(audit)
 
 
 @pytest.mark.asyncio
@@ -84,7 +84,7 @@ async def test_budget_is_all_or_nothing_without_success_audit(owned_d4_preview, 
     owned = owned_d4_preview
     async with owned.session() as db:
         if damage == 'one-text':
-            await db.execute(update(CAPAEightD).where(CAPAEightD.report_id == owned.report_id).values(d4_root_cause='中'*22000))
+            await db.execute(update(CAPAEightD).where(CAPAEightD.report_id == owned.report_id).values(d4_root_cause='\u4e2d'*22000))
         elif damage == 'all-text':
             await db.execute(update(CAPAEightD).where(CAPAEightD.report_id == owned.report_id).values(d4_root_cause='x'*65536))
             await db.execute(update(CapaRootCauseVerification).where(CapaRootCauseVerification.capa_id == owned.report_id)
@@ -114,7 +114,7 @@ async def test_actual_committed_change_between_snapshot_and_final_check_prevents
             ready.set(); await release.wait()
         return snapshot
     monkeypatch.setattr(capa_d4_text_preview, 'read_snapshot', held)
-    task = asyncio.create_task(owned.preview(['机密客户']))
+    task = asyncio.create_task(owned.preview(['Confidential customer']))
     try:
         await asyncio.wait_for(ready.wait(), 3)
         async with owned.session() as db:
@@ -142,7 +142,7 @@ async def test_commit_failure_rolls_back_safe_audit_and_never_returns_candidate(
         async def unavailable(): raise RuntimeError('owned commit fault')
         monkeypatch.setattr(db, 'commit', unavailable)
         with pytest.raises(RuntimeError):
-            await create_preview(db, scope, owned.report_id, D4PreviewRequest(replacement_terms=['机密客户']))
+            await create_preview(db, scope, owned.report_id, D4PreviewRequest(replacement_terms=['Confidential customer']))
     assert await owned.preview_audits() == []
 
 

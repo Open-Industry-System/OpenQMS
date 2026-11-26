@@ -71,7 +71,7 @@ async def db_session():
             )
             role = role_result.scalar_one_or_none()
             if role is None:
-                role = RoleDefinition(role_key="admin", name_zh="管理员", name_en="Admin", is_system=True, is_active=True)
+                role = RoleDefinition(role_key="admin", name_zh="Administrator", name_en="Admin", is_system=True, is_active=True)
                 session.add(role)
                 await session.commit()
             user = User(
@@ -128,7 +128,7 @@ def test_grr_engine_math():
     assert result.pv > 0
     assert result.tv > 0
     assert result.ndc > 0
-    assert result.conclusion in ["可接受", "条件接受", "不可接受"]
+    assert result.conclusion in ["Acceptable", "Conditionally acceptable", "Not acceptable"]
 
 
 # ─── 2. BIAS ENGINE TESTS ───────────────────────────────────────────────────
@@ -231,18 +231,18 @@ def test_attribute_engine_math():
     )
     
     measurements = [
-        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part1", appraiser_decision="接受", known_standard="接受"),
-        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part1", appraiser_decision="接受", known_standard="接受"),
-        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part2", appraiser_decision="接受", known_standard="接受"),
-        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part2", appraiser_decision="接受", known_standard="接受"),
-        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part3", appraiser_decision="拒绝", known_standard="拒绝"),
-        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part3", appraiser_decision="拒绝", known_standard="拒绝"),
-        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part1", appraiser_decision="接受", known_standard="接受"),
-        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part1", appraiser_decision="接受", known_standard="接受"),
-        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part2", appraiser_decision="接受", known_standard="接受"),
-        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part2", appraiser_decision="接受", known_standard="接受"),
-        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part3", appraiser_decision="拒绝", known_standard="拒绝"),
-        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part3", appraiser_decision="拒绝", known_standard="拒绝"),
+        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part1", appraiser_decision="pass", known_standard="pass"),
+        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part1", appraiser_decision="pass", known_standard="pass"),
+        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part2", appraiser_decision="pass", known_standard="pass"),
+        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part2", appraiser_decision="pass", known_standard="pass"),
+        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part3", appraiser_decision="fail", known_standard="fail"),
+        AttributeMeasurement(appraiser_name="AppraiserA", part_no="Part3", appraiser_decision="fail", known_standard="fail"),
+        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part1", appraiser_decision="pass", known_standard="pass"),
+        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part1", appraiser_decision="pass", known_standard="pass"),
+        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part2", appraiser_decision="pass", known_standard="pass"),
+        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part2", appraiser_decision="pass", known_standard="pass"),
+        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part3", appraiser_decision="fail", known_standard="fail"),
+        AttributeMeasurement(appraiser_name="AppraiserB", part_no="Part3", appraiser_decision="fail", known_standard="fail"),
     ]
     
     result = attribute_engine.compute_attribute(study, measurements)
@@ -252,7 +252,7 @@ def test_attribute_engine_math():
     assert result.miss_rate == 0.0
     assert result.false_alarm_rate == 0.0
     assert result.kappa_within == 1.0
-    assert result.conclusion == "可接受"
+    assert result.conclusion == "Acceptable"
 
 
 # ─── 6. SERVICE INTEGRATION TESTS ───────────────────────────────────────────

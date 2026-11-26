@@ -99,7 +99,7 @@ async def test_seed_docs_actually_exist_in_db():
         assert len(items) == 1, f"docgate CP must have exactly 1 item, got {len(items)}"
         assert items[0].item_id == DOCGATE_CP_ITEM_ID
         assert items[0].factory_id == cp.factory_id, "item factory_id must match CP"
-        assert items[0].control_method == "首件+巡检", (
+        assert items[0].control_method == "Erstteil + Rundgangsprüfung", (
             f"item not reset to ITEM_CANON: control_method={items[0].control_method}"
         )
 

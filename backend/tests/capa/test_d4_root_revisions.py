@@ -100,11 +100,11 @@ def test_field_hmac_canonical_namespace_null_empty_and_domain():
     from app.services.capa_d4_provenance import field_hmac
     key, report, tenant = b'fixture-key', uuid4(), uuid4()
     namespace = {'kind': 'tenant', 'tenant_id': str(tenant)}
-    payload = {'namespace': namespace, 'report': str(report), 'is_null': False, 'text': '根因\nA'}
+    payload = {'namespace': namespace, 'report': str(report), 'is_null': False, 'text': 'Root cause\nA'}
     expected = hmac.new(key, b'openqms.capa.root-field.v1\n' + json.dumps(payload,
         sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode(), hashlib.sha256).hexdigest()
-    assert field_hmac(key, namespace, report, '根因\nA') == expected
-    assert expected != field_hmac(key, {'kind': 'single_public'}, report, '根因\nA')
+    assert field_hmac(key, namespace, report, 'Root cause\nA') == expected
+    assert expected != field_hmac(key, {'kind': 'single_public'}, report, 'Root cause\nA')
     assert field_hmac(key, namespace, report, None) != field_hmac(key, namespace, report, '')
 
 

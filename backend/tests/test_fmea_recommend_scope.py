@@ -17,13 +17,13 @@ from app.services.recommendation_service import RecommendationService
 
 @pytest.mark.asyncio
 async def test_recommend_current_product_type_passes_sibling_codes(db, default_factory, admin_user, request_scope_all):
-    """current_product_type scope 应将同产品类型下的兄弟产品线代码透传给 graph repo。
+    """current_product_type scope must pass the sibling product line codes of the same product type through to the graph repo.
 
-    使用 PT-* 前缀的唯一代码（admin_user fixture 预创建了 DC-DC-100），
-    用一个捕获 kwargs 的 fake graph_repo 断言 product_line_codes 集合。
+    Uses unique PT-* codes (the admin_user fixture pre-creates DC-DC-100)
+    and a fake graph_repo capturing kwargs to assert the product_line_codes set.
     """
     # Seed a product type + two sibling product lines under POWER
-    await create_product_type(db, "POWER", "电源类", None, admin_user.user_id)
+    await create_product_type(db, "POWER", "Power supplies", None, admin_user.user_id)
     await create_product_line(db, "PT-DC-100", "DC-DC 100W", factory_id=default_factory.id, product_type_code="POWER")
     await create_product_line(db, "PT-AC-200", "AC-DC 200W", factory_id=default_factory.id, product_type_code="POWER")
 
@@ -55,7 +55,7 @@ async def test_recommend_current_product_type_passes_sibling_codes(db, default_f
     service = RecommendationService(db=db, graph_repo=fake_repo)
     req = RecommendRequest(
         trigger_type="failure_mode",
-        context={"function_description": "采集单体电压"},
+        context={"function_description": "Acquire cell voltage"},
         scope="current_product_type",
     )
     # Admin's KG VIEW permission is normally migration-seeded (029_knowledge_graph_permissions);
@@ -72,12 +72,12 @@ async def test_recommend_current_product_type_passes_sibling_codes(db, default_f
 
 @pytest.mark.asyncio
 async def test_recommend_no_kg_current_product_type_downgrades_to_current_product_line(db, default_factory, admin_user, request_scope_all):
-    """无 KG VIEW 权限 + scope=current_product_type → 强制降级到 current_product_line。
+    """No KG VIEW permission + scope=current_product_type -> forced downgrade to current_product_line.
 
-    用 fake graph_repo 捕获传给 find_similar_nodes_advanced 的 product_line_codes，
-    必须只有当前产品线 PT-DC-100（不包含兄弟 PT-AC-200）。
+    A fake graph_repo captures the product_line_codes passed to find_similar_nodes_advanced;
+    it must contain only the current product line PT-DC-100 (not the sibling PT-AC-200).
     """
-    await create_product_type(db, "POWER", "电源类", None, admin_user.user_id)
+    await create_product_type(db, "POWER", "Power supplies", None, admin_user.user_id)
     await create_product_line(db, "PT-DC-100", "DC-DC 100W", factory_id=default_factory.id, product_type_code="POWER")
     await create_product_line(db, "PT-AC-200", "AC-DC 200W", factory_id=default_factory.id, product_type_code="POWER")
 
@@ -108,7 +108,7 @@ async def test_recommend_no_kg_current_product_type_downgrades_to_current_produc
     service = RecommendationService(db=db, graph_repo=fake_repo)
     req = RecommendRequest(
         trigger_type="failure_mode",
-        context={"function_description": "采集单体电压"},
+        context={"function_description": "Acquire cell voltage"},
         scope="current_product_type",
     )
 

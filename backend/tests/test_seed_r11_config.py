@@ -7,7 +7,7 @@ from app.models.supplier_risk import SupplierRiskConfig
 
 @pytest.mark.asyncio
 async def test_seed_includes_r11_with_factory_id(db, default_factory, admin_user):
-    """seed 后 R11 存在且 factory_id 非空。"""
+    """seed After seeding R11 exists and factory_id is not null."""
     from app.seed import seed_supplier_risk_configs
 
     await seed_supplier_risk_configs(db, default_factory.id)

@@ -48,7 +48,7 @@ async def redis_client():
 async def test_remember_enqueues_queued_status(db, admin_user, default_factory):
     s = await harness.create_session(db, admin_user, default_factory.id, "public", "copilot")
     ctx = await harness.build_context(db, s, admin_user)
-    m = await memory.remember(db, ctx, kind="preference", content="用户偏好简短 8D 报告")
+    m = await memory.remember(db, ctx, kind="preference", content="User prefers short 8D reports")
     assert m.embedding_status == "queued"
     assert m.factory_id == default_factory.id
     outbox_row = (
@@ -67,7 +67,7 @@ async def test_remember_enqueues_queued_status(db, admin_user, default_factory):
 async def test_recall_fallback_matches_content(db, admin_user, default_factory):
     s = await harness.create_session(db, admin_user, default_factory.id, "public", "copilot")
     ctx = await harness.build_context(db, s, admin_user)
-    await memory.remember(db, ctx, kind="preference", content="用户偏好简短 8D 报告")
+    await memory.remember(db, ctx, kind="preference", content="User prefers short 8D reports")
     hits = await memory.recall_fallback(db, default_factory.id, admin_user.user_id, "8D")
     assert any("8D" in h.content for h in hits)
 

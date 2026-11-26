@@ -52,7 +52,7 @@ def test_models_register_exact_control_shapes_and_python_uuid_defaults():
 
 def test_reviewed_heads_and_static_equivalent_deltas(mig_db_url):
     from alembic_tenant import REVIEWED_REVISIONS
-    assert ScriptDirectory.from_config(_migration_config(mig_db_url)).get_heads() == [HEAD]
+    assert ScriptDirectory.from_config(_migration_config(mig_db_url)).get_heads() == ["20261125_neutral_codes"]
     assert REVIEWED_REVISIONS == (
         "tv001_business_snapshot",
         "tv002_agent_task_core",
@@ -82,7 +82,7 @@ def _seed_history(conn, schema="public", runtime=True, outputs=True):
     conn.execute(sa.text(f'SET LOCAL search_path TO "{schema}", public'))
     ids = {name: uuid.uuid4() for name in ("role", "user", "factory", "capa", "plugin", "task", "run", "message", "event", "result", "receipt", "audit")}
     ids["time"] = datetime(2026, 9, 29, 10, tzinfo=UTC)
-    conn.execute(sa.text("INSERT INTO role_definitions (id,role_key,name_zh,name_en) VALUES (:role,:key,'测试','Test')"), {**ids,"key":uuid.uuid4().hex[:25]})
+    conn.execute(sa.text("INSERT INTO role_definitions (id,role_key,name_zh,name_en) VALUES (:role,:key,'Test','Test')"), {**ids,"key":uuid.uuid4().hex[:25]})
     conn.execute(sa.text("INSERT INTO users (user_id,username,password_hash,role_id,legacy_role,is_active) VALUES (:user,:name,'hash',:role,'admin',true)"), {**ids,"name":uuid.uuid4().hex})
     conn.execute(sa.text("INSERT INTO factories (id,code,name) VALUES (:factory,:code,'Historic')"), {**ids,"code":uuid.uuid4().hex[:16]})
     conn.execute(sa.text("INSERT INTO capa_eightd (report_id,document_no,title,factory_id,product_line_code,status,severity,d1_team) VALUES (:capa,:code,'Historic',:factory,'DC-DC-100','D1_TEAM','general','[]')"), {**ids,"code":uuid.uuid4().hex})

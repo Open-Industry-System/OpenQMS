@@ -34,7 +34,7 @@ async def run_r5_ui(c,tmp_path,spec='r5-collaboration.spec.ts'):
     assert inferred.status_code==200,inferred.text
     checkpoint=await c.client.post('/api/agent/runtime/capa/d5/checkpoints',json={},headers=token)
     assert checkpoint.status_code==200,checkpoint.text
-    saved=await c.client.post('/api/agent/runtime/capa/d5/proposals',json={'command_key':'t8-browser','text':'T8 Agent 原文'},headers=token)
+    saved=await c.client.post('/api/agent/runtime/capa/d5/proposals',json={'command_key':'t8-browser','text':'T8 Agent original text'},headers=token)
     assert saved.status_code==200,saved.text
     proposal=saved.json()['proposal_id']
     model_b=await c.admin.post('/api/agent/models',json=dict(c.model_body,name='synthetic B',base_url=f'http://127.0.0.1:{c.witness.b.server_port}/v1'))
@@ -99,7 +99,7 @@ async def run_r5_ui(c,tmp_path,spec='r5-collaboration.spec.ts'):
                 assert any(str(b.deployment_id)==model_b.json()['deployment_id'] and b.task_id!=c.task_id for b in bindings)
             measure=await db.scalar(select(CapaD5Measure).where(CapaD5Measure.proposal_id==proposal))
             if spec=='r5-collaboration.spec.ts':
-                assert measure.final_text=='T8 同事确认最终措施' and measure.adopted_by==colleague_id
+                assert measure.final_text=='T8 colleague confirms final action' and measure.adopted_by==colleague_id
             else:
                 from app.models.capa_d5_proposal import CapaD5Proposal, CapaD5Withdrawal
                 assert measure is None

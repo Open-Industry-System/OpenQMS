@@ -3,7 +3,7 @@ from app.services.recommendation_types import RecommendationCandidate
 
 def _cand(source: str) -> RecommendationCandidate:
     return RecommendationCandidate(
-        source=source, content="x", category="预防措施",
+        source=source, content="x", category="preventive",
         confidence=0.5, match_reason="r", metadata={},
     )
 
@@ -16,7 +16,7 @@ def test_d5_suggestion_rule_engine_measure_maps_to_rule():
 def test_d5_suggestion_historical_capa_keeps_source():
     s = _cand("historical_capa").to_d5_suggestion_schema()
     assert s["match_source"] == "historical_capa"
-    assert s["source_capa_id"] is None  # metadata 无 historical_capa_id
+    assert s["source_capa_id"] is None  # metadata has no historical_capa_id
 
 
 def test_d5_suggestion_semantic_search_emits_source():
@@ -25,10 +25,10 @@ def test_d5_suggestion_semantic_search_emits_source():
 
 
 def test_d4_schema_exposes_risk_from_metadata():
-    """FMEA 命中候选的 AP/S/O/D 从 metadata 流入 D4 响应字段。"""
+    """FMEA hit candidates pass AP/S/O/D from metadata into the D4 response fields."""
     cand = RecommendationCandidate(
-        source="fmea_graph", content="螺栓老化", category=None, confidence=0.6,
-        match_reason="关联 FMEA 失效原因",
+        source="fmea_graph", content="Bolt aging", category=None, confidence=0.6,
+        match_reason="Linked FMEA failure cause",
         metadata={"ap": "M", "severity": 8, "occurrence": 5, "detection": 3,
                   "failure_mode_node_id": "fm-1"},
     )
@@ -40,10 +40,10 @@ def test_d4_schema_exposes_risk_from_metadata():
 
 
 def test_d4_schema_rule_engine_fallback_ap_only():
-    """规则引擎兜底候选仅 AP=M，S/O/D 留空（不臆造）。"""
+    """Rule-engine fallback candidates only have AP=M, S/O/D stay empty (nothing invented)."""
     cand = RecommendationCandidate(
-        source="rule_engine", content="零部件老化", category=None, confidence=0.25,
-        match_reason="规则引擎推断", metadata={"ap": "M"},
+        source="rule_engine", content="Component aging", category=None, confidence=0.25,
+        match_reason="Rule engine inference", metadata={"ap": "M"},
     )
     s = cand.to_d4_schema()
     assert s["ap"] == "M"
@@ -54,8 +54,8 @@ def test_d4_schema_rule_engine_fallback_ap_only():
 
 def test_d5_suggestion_exposes_risk_from_metadata():
     cand = RecommendationCandidate(
-        source="rule_engine_measure", content="优化设计参数", category="预防措施",
-        confidence=0.33, match_reason="AP=M 规则建议",
+        source="rule_engine_measure", content="Optimize design parameters", category="preventive",
+        confidence=0.33, match_reason="AP=M rule suggestion",
         metadata={"basis": "AP=M", "ap": "M", "severity": 8, "occurrence": 5, "detection": 3},
     )
     s = cand.to_d5_suggestion_schema()

@@ -37,8 +37,8 @@ def _make_doc(document_no: str, title: str, product_line_code: str,
 
 async def test_fmea_type_filter(db, default_factory, admin_user):
     pl = _pl_code()
-    pfmea = _make_doc(f"PFMEA-{uuid.uuid4().hex[:8]}", "过程 FMEA", pl, "PFMEA", factory_id=default_factory.id, created_by=admin_user.user_id)
-    dfmea = _make_doc(f"DFMEA-{uuid.uuid4().hex[:8]}", "设计 FMEA", pl, "DFMEA", factory_id=default_factory.id, created_by=admin_user.user_id)
+    pfmea = _make_doc(f"PFMEA-{uuid.uuid4().hex[:8]}", "Process FMEA", pl, "PFMEA", factory_id=default_factory.id, created_by=admin_user.user_id)
+    dfmea = _make_doc(f"DFMEA-{uuid.uuid4().hex[:8]}", "Design FMEA", pl, "DFMEA", factory_id=default_factory.id, created_by=admin_user.user_id)
     db.add_all([pfmea, dfmea])
     await db.flush()
 
@@ -65,16 +65,16 @@ async def test_search_by_document_no_case_insensitive(db, default_factory, admin
 
 async def test_search_by_title(db, default_factory, admin_user):
     pl = _pl_code()
-    a = _make_doc(f"PFMEA-{uuid.uuid4().hex[:8]}", "焊接工艺失效分析", pl, factory_id=default_factory.id, created_by=admin_user.user_id)
+    a = _make_doc(f"PFMEA-{uuid.uuid4().hex[:8]}", "Welding process failure analysis", pl, factory_id=default_factory.id, created_by=admin_user.user_id)
     b = _make_doc(f"DFMEA-{uuid.uuid4().hex[:8]}", "Other", pl, factory_id=default_factory.id, created_by=admin_user.user_id)
     db.add_all([a, b])
     await db.flush()
 
     items, total = await list_fmeas(
-        db, 1, 20, product_line=pl, factory_id=default_factory.id, search="焊接"
+        db, 1, 20, product_line=pl, factory_id=default_factory.id, search="Schweißen"
     )
     assert total == 1
-    assert items[0].title == "焊接工艺失效分析"
+    assert items[0].title == "Welding process failure analysis"
 
 
 async def test_search_blank_skips_filter(db, default_factory, admin_user):
@@ -109,10 +109,10 @@ def _graph(severity: int, occurrence: int, detection: int):
     """A 3-node-per-role graph; build_rpn_rows yields S×O×D from these."""
     return {
         "nodes": [
-            {"id": "fm_1", "type": "FailureMode", "name": "偏移"},
-            {"id": "fe_1", "type": "FailureEffect", "name": "失效后果", "severity": severity},
-            {"id": "fc_1", "type": "FailureCause", "name": "原因", "occurrence": occurrence},
-            {"id": "dc_1", "type": "DetectionControl", "name": "探测", "detection": detection},
+            {"id": "fm_1", "type": "FailureMode", "name": "Offset"},
+            {"id": "fe_1", "type": "FailureEffect", "name": "Failure consequence", "severity": severity},
+            {"id": "fc_1", "type": "FailureCause", "name": "Cause", "occurrence": occurrence},
+            {"id": "dc_1", "type": "DetectionControl", "name": "Detection", "detection": detection},
         ],
         "edges": [
             {"source": "fm_1", "target": "fe_1", "type": "EFFECT_OF"},
@@ -141,7 +141,7 @@ async def test_high_rpn_with_fmea_type_filters_first(db, default_factory, admin_
     items, total = await list_fmeas(
         db, 1, 20, product_line=pl, factory_id=default_factory.id, high_rpn=True, fmea_type="PFMEA"
     )
-    # 只剩 PFMEA（fmea_type 过滤掉 DFMEA），再按 RPN 排除 low_pfmea
+    # only PFMEAs remain (fmea_type filters out DFMEA), then exclude by RPN low_pfmea
     assert total == 1
     assert items[0].fmea_type == "PFMEA"
     assert items[0].document_no == high_pfmea.document_no
@@ -149,20 +149,20 @@ async def test_high_rpn_with_fmea_type_filters_first(db, default_factory, admin_
 
 async def test_high_rpn_with_search_filters_first(db, default_factory, admin_user):
     pl = _pl_code()
-    h_a = _make_doc(f"PFMEA-{uuid.uuid4().hex[:8]}", "焊接失效", pl, "PFMEA", _high_rpn_graph(), default_factory.id, created_by=admin_user.user_id)
+    h_a = _make_doc(f"PFMEA-{uuid.uuid4().hex[:8]}", "Welding failure", pl, "PFMEA", _high_rpn_graph(), default_factory.id, created_by=admin_user.user_id)
     h_b = _make_doc(f"PFMEA-{uuid.uuid4().hex[:8]}", "Other", pl, "PFMEA", _high_rpn_graph(), default_factory.id, created_by=admin_user.user_id)
     db.add_all([h_a, h_b])
     await db.flush()
 
     items, total = await list_fmeas(
-        db, 1, 20, product_line=pl, factory_id=default_factory.id, high_rpn=True, search="焊接"
+        db, 1, 20, product_line=pl, factory_id=default_factory.id, high_rpn=True, search="Schweißen"
     )
     assert total == 1
-    assert items[0].title == "焊接失效"
+    assert items[0].title == "Welding failure"
 
 
 async def test_pending_filter_returns_draft_and_in_review(db, default_factory, admin_user):
-    """仪表盘「待办事项」下钻：pending=true 只返回 draft + in_review。"""
+    """Dashboard "To-dos" drill-down: pending=true returns only draft + in_review."""
     pl = _pl_code()
     draft = _make_doc(f"PFMEA-{uuid.uuid4().hex[:8]}", "draft", pl, factory_id=default_factory.id, created_by=admin_user.user_id)
     review = _make_doc(f"PFMEA-{uuid.uuid4().hex[:8]}", "review", pl, factory_id=default_factory.id, created_by=admin_user.user_id)

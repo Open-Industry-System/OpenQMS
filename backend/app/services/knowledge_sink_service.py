@@ -272,7 +272,7 @@ def _build_embedding_text(
 ) -> str:
     tags = fields.get("tags") or []
     tag_str = ", ".join(str(t) for t in tags)
-    summary_prefix = "unreviewed supplement (closure was not part of the review and must not be used as reviewed root cause or verified effect): " if fields.get("closure") else ""
+    summary_prefix = "Unreviewed supplement (closure was not part of the review and must not be used as reviewed root cause or verified effect): " if fields.get("closure") else ""
     return (
         f"[{document_no}] {title}\n"
         f"Severity: {severity or ''}\n"
@@ -339,7 +339,7 @@ def _normalize_tags(tags) -> list[str]:
         raise KnowledgeSinkFailedError(
             f"tags must be a list of strings with length 3–8, actual={tags!r}", reason="llm_failed"
         )
-    defaults = ["8Dlessons", "Quality improvement", "Preventive action", "Root cause analysis", "Process control"]
+    defaults = ["8D lessons", "Quality improvement", "Preventive action", "Root cause analysis", "Process control"]
     for d in defaults:
         if len(cleaned) >= 3:
             break

@@ -54,7 +54,7 @@ def _make_alarm(db, ic, factory_id, rule_no=1):
         ic_id=ic.ic_id,
         factory_id=factory_id,
         rule_no=rule_no,
-        severity="严重",
+        severity="serious",
         status="open",
         triggered_at=datetime.now(timezone.utc),
     )
@@ -76,14 +76,14 @@ async def test_spc_should_skip_no_alarms(db, default_factory):
 
 @pytest.mark.asyncio
 async def test_spc_retrieves_when_alarms(db, default_factory, admin_user):
-    ic = _make_ic(db, default_factory.id, admin_user, "IC-SPC-01", "车削工序", "尺寸")
+    ic = _make_ic(db, default_factory.id, admin_user, "IC-SPC-01", "Turning operation", "Dimensions")
     alarm = _make_alarm(db, ic, default_factory.id, rule_no=1)
 
     # Seed a matching PFMEA so spc_service.match_fmea_for_alarm returns a hit
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(),
         document_no="PFMEA-SPC-01",
-        title="SPC匹配PFMEA",
+        title="SPCmatchesPFMEA",
         fmea_type="PFMEA",
         product_line_code="DC-DC-100",
         factory_id=default_factory.id,
@@ -91,8 +91,8 @@ async def test_spc_retrieves_when_alarms(db, default_factory, admin_user):
         created_by=admin_user.user_id,
         graph_data={
             "nodes": [
-                {"id": "ps1", "type": "ProcessStep", "name": "车削工序"},
-                {"id": "fm1", "type": "FailureMode", "name": "尺寸超差"},
+                {"id": "ps1", "type": "ProcessStep", "name": "Turning operation"},
+                {"id": "fm1", "type": "FailureMode", "name": "Dimension out of tolerance"},
             ],
             "edges": [
                 {"source": "ps1", "target": "fm1", "type": "HAS_FAILURE_MODE"},
@@ -121,18 +121,18 @@ async def test_spc_factory_isolation(db, default_factory, admin_user):
     await db.flush()
 
     # Default factory SPC data
-    ic_a = _make_ic(db, default_factory.id, admin_user, "IC-SPC-A", "车削工序", "尺寸")
+    ic_a = _make_ic(db, default_factory.id, admin_user, "IC-SPC-A", "Turning operation", "Dimensions")
     alarm_a = _make_alarm(db, ic_a, default_factory.id, rule_no=1)
 
     # Other factory SPC data on the same product line
-    ic_b = _make_ic(db, other.id, admin_user, "IC-SPC-B", "车削工序", "尺寸")
+    ic_b = _make_ic(db, other.id, admin_user, "IC-SPC-B", "Turning operation", "Dimensions")
     alarm_b = _make_alarm(db, ic_b, other.id, rule_no=2)
 
     # Matching PFMEA in default factory
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(),
         document_no="PFMEA-SPC-02",
-        title="SPC匹配PFMEA",
+        title="SPCmatchesPFMEA",
         fmea_type="PFMEA",
         product_line_code="DC-DC-100",
         factory_id=default_factory.id,
@@ -140,8 +140,8 @@ async def test_spc_factory_isolation(db, default_factory, admin_user):
         created_by=admin_user.user_id,
         graph_data={
             "nodes": [
-                {"id": "ps1", "type": "ProcessStep", "name": "车削工序"},
-                {"id": "fm1", "type": "FailureMode", "name": "尺寸超差"},
+                {"id": "ps1", "type": "ProcessStep", "name": "Turning operation"},
+                {"id": "fm1", "type": "FailureMode", "name": "Dimension out of tolerance"},
             ],
             "edges": [
                 {"source": "ps1", "target": "fm1", "type": "HAS_FAILURE_MODE"},
@@ -160,8 +160,8 @@ async def test_spc_factory_isolation(db, default_factory, admin_user):
     )
     cands = await src.retrieve(ctx)
 
-    # R13-修复：断言 default 数据命中（非空）+ other 数据不命中（factory_id 全是 default）
-    assert len(cands) > 0, "default 工厂有 SPC 数据，retrieve 不应为空"
+    # R13-fix: assert the default data hits (non-empty) + the other data does not (factory_id all default)
+    assert len(cands) > 0, "default factory has SPC data, retrieve must not be empty"
     assert all(c.metadata.get("factory_id") == str(default_factory.id) for c in cands)
 
     other_alarm_ids = {str(alarm_b.alarm_id)}
@@ -188,7 +188,7 @@ def _make_supplier_evaluation(db, supplier_id, factory_id, admin_user, grade="A"
         supplier_id=supplier_id,
         factory_id=factory_id,
         eval_period="2026-Q2",
-        eval_type="季度",
+        eval_type="quarterly",
         quality_score=85.0,
         delivery_score=85.0,
         service_score=85.0,
@@ -255,7 +255,7 @@ async def test_iqc_should_skip_no_defects(db, default_factory):
     )
     reason = await src.should_skip(ctx)
     assert reason is not None
-    assert "IQC" in reason or "不良" in reason
+    assert "IQC" in reason or "defect" in reason
 
 
 @pytest.mark.asyncio
@@ -269,7 +269,7 @@ async def test_iqc_retrieves_when_defects(db, default_factory, admin_user):
         admin_user,
         "IQC-2026-001",
         defect_qty=3,
-        defect_description="尺寸超差",
+        defect_description="Dimension out of tolerance",
         part_no="PART-001",
     )
     await db.flush()
@@ -286,7 +286,7 @@ async def test_iqc_retrieves_when_defects(db, default_factory, admin_user):
     assert all(c.source == "iqc" for c in cands)
     assert all(c.metadata.get("factory_id") == str(default_factory.id) for c in cands)
     assert any(c.metadata.get("part_no") == "PART-001" for c in cands)
-    assert any("尺寸超差" in c.content for c in cands)
+    assert any("Dimension out of tolerance" in c.content for c in cands)
 
 
 @pytest.mark.asyncio
@@ -304,7 +304,7 @@ async def test_iqc_factory_isolation(db, default_factory, admin_user):
         admin_user,
         "IQC-2026-A",
         defect_qty=5,
-        defect_description="外观划伤",
+        defect_description="Surface scratch",
         part_no="PART-A",
     )
 
@@ -318,7 +318,7 @@ async def test_iqc_factory_isolation(db, default_factory, admin_user):
         "IQC-2026-B",
         product_line_code="DC-DC-100",
         defect_qty=7,
-        defect_description="镀层脱落",
+        defect_description="Plating peeling",
         part_no="PART-B",
     )
     await db.flush()
@@ -332,7 +332,7 @@ async def test_iqc_factory_isolation(db, default_factory, admin_user):
     )
     cands = await src.retrieve(ctx)
 
-    assert len(cands) > 0, "default 工厂有 IQC 不良数据，retrieve 不应为空"
+    assert len(cands) > 0, "default factory has IQC defect data, retrieve must not be empty"
     assert all(c.metadata.get("factory_id") == str(default_factory.id) for c in cands)
 
     other_inspection_ids = {str(inspection_b.inspection_id)}
@@ -351,7 +351,7 @@ async def test_supplier_should_skip_no_suppliers(db, default_factory):
     )
     reason = await src.should_skip(ctx)
     assert reason is not None
-    assert "无关联供应商历史" in reason
+    assert "No supplier history linked" in reason
 
 
 @pytest.mark.asyncio
@@ -366,7 +366,7 @@ async def test_supplier_retrieves_when_history(db, default_factory, admin_user):
         admin_user,
         "IQC-SUP-001",
         defect_qty=3,
-        defect_description="镀层脱落",
+        defect_description="Plating peeling",
         part_no="PART-SUP-001",
         lot_qty=100,
     )
@@ -385,7 +385,7 @@ async def test_supplier_retrieves_when_history(db, default_factory, admin_user):
     assert all(c.metadata.get("factory_id") == str(default_factory.id) for c in cands)
     assert any(c.metadata.get("supplier_id") == str(supplier.supplier_id) for c in cands)
     assert all(c.metadata.get("grade") is not None for c in cands)
-    assert any("评级" in c.content and "PPM=" in c.content for c in cands)
+    assert any("rating" in c.content and "PPM=" in c.content for c in cands)
 
 
 @pytest.mark.asyncio
@@ -403,7 +403,7 @@ async def test_supplier_factory_isolation(db, default_factory, admin_user):
         admin_user,
         "IQC-SUP-A",
         defect_qty=5,
-        defect_description="外观划伤",
+        defect_description="Surface scratch",
         part_no="PART-A",
         lot_qty=100,
     )
@@ -418,7 +418,7 @@ async def test_supplier_factory_isolation(db, default_factory, admin_user):
         "IQC-SUP-B",
         product_line_code="DC-DC-100",
         defect_qty=7,
-        defect_description="镀层脱落",
+        defect_description="Plating peeling",
         part_no="PART-B",
         lot_qty=100,
     )
@@ -433,7 +433,7 @@ async def test_supplier_factory_isolation(db, default_factory, admin_user):
     )
     cands = await src.retrieve(ctx)
 
-    assert len(cands) > 0, "default 工厂有 IQC 不良数据，retrieve 不应为空"
+    assert len(cands) > 0, "default factory has IQC defect data, retrieve must not be empty"
     assert all(c.metadata.get("factory_id") == str(default_factory.id) for c in cands)
 
     other_supplier_ids = {str(supplier_b.supplier_id)}
@@ -525,7 +525,7 @@ def _make_scrap_record(
     factory_id,
     connection_id,
     external_id,
-    defect_type="划伤",
+    defect_type="Scratch",
     defect_qty=5,
     total_qty=100,
     defect_description=None,
@@ -582,7 +582,7 @@ async def test_mes_should_skip_no_data(db, default_factory):
     )
     reason = await src.should_skip(ctx)
     assert reason is not None
-    assert "MES" in reason or "暂无" in reason
+    assert "MES" in reason or "yet" in reason
 
 
 @pytest.mark.asyncio
@@ -594,9 +594,9 @@ async def test_mes_retrieves_when_data(db, default_factory, admin_user):
         default_factory.id,
         conn.connection_id,
         "SCRAP-001",
-        defect_type="划伤",
+        defect_type="Scratch",
         defect_qty=3,
-        defect_description="表面划伤",
+        defect_description="Surface scratch",
     )
     _make_equipment_status(
         db,
@@ -604,8 +604,8 @@ async def test_mes_retrieves_when_data(db, default_factory, admin_user):
         conn.connection_id,
         "EQ-001",
         equipment_code="P1-01",
-        equipment_name="贴片机 1",
-        downtime_reason="轨道卡滞",
+        equipment_name="Placement machine 1",
+        downtime_reason="Conveyor jammed",
     )
     await db.flush()
 
@@ -624,8 +624,8 @@ async def test_mes_retrieves_when_data(db, default_factory, admin_user):
     assert all(c.metadata.get("factory_id") == str(default_factory.id) for c in cands)
     assert any(c.metadata.get("scrap_record_id") for c in cands)
     assert any(c.metadata.get("equipment_id") for c in cands)
-    assert any("MES 报废" in c.content for c in cands)
-    assert any("设备停机" in c.content for c in cands)
+    assert any("MES scrap" in c.content for c in cands)
+    assert any("Equipment downtime" in c.content for c in cands)
 
 
 @pytest.mark.asyncio
@@ -643,7 +643,7 @@ async def test_mes_factory_isolation(db, default_factory, admin_user):
         default_factory.id,
         conn_a.connection_id,
         "SCRAP-A",
-        defect_type="裂纹",
+        defect_type="Crack",
         defect_qty=2,
     )
     equip_a = _make_equipment_status(
@@ -652,7 +652,7 @@ async def test_mes_factory_isolation(db, default_factory, admin_user):
         conn_a.connection_id,
         "EQ-A",
         equipment_code="P1-A",
-        downtime_reason="缺料停机",
+        downtime_reason="Stopped for missing material",
     )
 
     scrap_b = _make_scrap_record(
@@ -660,7 +660,7 @@ async def test_mes_factory_isolation(db, default_factory, admin_user):
         other.id,
         conn_b.connection_id,
         "SCRAP-B",
-        defect_type="变形",
+        defect_type="Deformation",
         defect_qty=4,
     )
     equip_b = _make_equipment_status(
@@ -669,7 +669,7 @@ async def test_mes_factory_isolation(db, default_factory, admin_user):
         conn_b.connection_id,
         "EQ-B",
         equipment_code="P1-B",
-        downtime_reason="气压不足",
+        downtime_reason="Insufficient air pressure",
     )
     await db.flush()
 
@@ -682,7 +682,7 @@ async def test_mes_factory_isolation(db, default_factory, admin_user):
     )
     cands = await src.retrieve(ctx)
 
-    assert len(cands) > 0, "default 工厂有 MES 数据，retrieve 不应为空"
+    assert len(cands) > 0, "default factory has MES data, retrieve must not be empty"
     assert all(c.metadata.get("factory_id") == str(default_factory.id) for c in cands)
 
     other_ids = {str(scrap_b.scrap_id), str(equip_b.record_id)}
@@ -800,7 +800,7 @@ async def _seed_embedding(
 @pytest.mark.asyncio
 @pytest.mark.requires_db
 async def test_same_type_should_skip_no_product_type(db, default_factory):
-    """当前 PL 无 product_type_code → should_skip 返回原因。"""
+    """The current PL has no product_type_code -> should_skip returns a reason."""
     suffix = uuid.uuid4().hex[:8]
     pl_code = f"PL-NULL-{suffix}"
     pl = ProductLine(code=pl_code, name=f"PL NULL {suffix}", factory_id=default_factory.id, product_type_code=None)
@@ -809,20 +809,20 @@ async def test_same_type_should_skip_no_product_type(db, default_factory):
 
     src = SameTypeProductKBSource(db, MagicMock())
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": pl_code},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": pl_code},
         user_product_lines=None,
         stage="d4",
         factory_id=default_factory.id,
     )
     reason = await src.should_skip(ctx)
     assert reason is not None
-    assert "无同类型产品 KB" in reason
+    assert "No same-type product KB" in reason
 
 
 @pytest.mark.asyncio
 @pytest.mark.requires_db
 async def test_same_type_retrieves_cross_pl(db, default_factory, admin_user):
-    """同工厂、同 product_type、不同 PL 的 FMEA embedding 应被召回。"""
+    """FMEA embeddings of the same factory and product_type but another PL must be recalled."""
     suffix = uuid.uuid4().hex[:8]
     pt_code = f"PT-CROSS-{suffix}"
     await _seed_product_type(db, pt_code)
@@ -836,7 +836,7 @@ async def test_same_type_retrieves_cross_pl(db, default_factory, admin_user):
 
     doc, node_id = await _seed_fmea_doc(db, default_factory.id, pl_other.code, admin_user.user_id, f"CROSS-{suffix}")
     await _seed_embedding(
-        db, dim, "fmea_node", doc.fmea_id, "name", "螺栓尺寸超差",
+        db, dim, "fmea_node", doc.fmea_id, "name", "Bolt dimension out of tolerance",
         default_factory.id, pl_other.code, "test-model", hot_idx=0, node_id=node_id,
         metadata={"node_type": "FailureCause"},
     )
@@ -848,7 +848,7 @@ async def test_same_type_retrieves_cross_pl(db, default_factory, admin_user):
     emb.embed = AsyncMock(return_value=[query_vec])
     src = SameTypeProductKBSource(db, emb)
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": pl_current.code},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": pl_current.code},
         user_product_lines=None,
         stage="d4",
         factory_id=default_factory.id,
@@ -868,7 +868,7 @@ async def test_same_type_retrieves_cross_pl(db, default_factory, admin_user):
 @pytest.mark.asyncio
 @pytest.mark.requires_db
 async def test_same_type_factory_isolation(db, default_factory, admin_user):
-    """同 product_type 但跨工厂时，只返回当前工厂的候选。"""
+    """Same product_type across factories: only the current factory's candidates are returned."""
     suffix = uuid.uuid4().hex[:8]
     pt_code = f"PT-ISO-{suffix}"
     await _seed_product_type(db, pt_code)
@@ -890,12 +890,12 @@ async def test_same_type_factory_isolation(db, default_factory, admin_user):
     fmea_b, node_id_b = await _seed_fmea_doc(db, factory_b.id, pl_other_b.code, admin_user.user_id, f"ISO-B-{suffix}")
 
     await _seed_embedding(
-        db, dim, "fmea_node", fmea_a.fmea_id, "name", "问题 A",
+        db, dim, "fmea_node", fmea_a.fmea_id, "name", "Problem A",
         default_factory.id, pl_other_a.code, "test-model", hot_idx=0, node_id=node_id_a,
         metadata={"node_type": "FailureCause"},
     )
     await _seed_embedding(
-        db, dim, "fmea_node", fmea_b.fmea_id, "name", "问题 B",
+        db, dim, "fmea_node", fmea_b.fmea_id, "name", "Problem B",
         factory_b.id, pl_other_b.code, "test-model", hot_idx=1, node_id=node_id_b,
         metadata={"node_type": "FailureCause"},
     )
@@ -907,7 +907,7 @@ async def test_same_type_factory_isolation(db, default_factory, admin_user):
     emb.embed = AsyncMock(return_value=[query_vec])
     src = SameTypeProductKBSource(db, emb)
     ctx = RecommendationContext(
-        capa_data={"d2_description": "问题 A", "product_line_code": pl_current.code},
+        capa_data={"d2_description": "Problem A", "product_line_code": pl_current.code},
         user_product_lines=None,
         stage="d4",
         factory_id=default_factory.id,
@@ -957,13 +957,13 @@ def _make_lesson(db, factory_id, capa_id, lesson_id, lesson_text, category="prev
 async def test_lessons_should_skip_no_embedding(db, default_factory):
     src = LessonsLearnedSource(db, None)
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": "DC-DC-100"},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": "DC-DC-100"},
         user_product_lines=["DC-DC-100"],
         stage="d4",
         factory_id=default_factory.id,
     )
     reason = await src.should_skip(ctx)
-    assert reason == "未配置 embedding"
+    assert reason == "No embedding"
 
 
 @pytest.mark.asyncio
@@ -971,14 +971,14 @@ async def test_lessons_should_skip_no_embedding(db, default_factory):
 async def test_lessons_should_skip_no_lessons(db, default_factory):
     src = LessonsLearnedSource(db, MagicMock())
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": "DC-DC-100"},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": "DC-DC-100"},
         user_product_lines=["DC-DC-100"],
         stage="d4",
         factory_id=default_factory.id,
     )
     reason = await src.should_skip(ctx)
     assert reason is not None
-    assert "经验教训" in reason or "无" in reason
+    assert "lessons learned" in reason or "No" in reason
 
 
 @pytest.mark.asyncio
@@ -995,7 +995,7 @@ async def test_lessons_retrieves_when_data(db, default_factory):
         default_factory.id,
         report_id,
         lesson_id,
-        "预防螺栓尺寸超差",
+        "Prevent bolt dimensions out of tolerance",
         category="prevention",
     )
     await db.flush()
@@ -1010,7 +1010,7 @@ async def test_lessons_retrieves_when_data(db, default_factory):
         "capa_lesson",
         lesson_id,
         "lesson_text",
-        "预防螺栓尺寸超差",
+        "Prevent bolt dimensions out of tolerance",
         default_factory.id,
         "DC-DC-100",
         "test-model",
@@ -1024,7 +1024,7 @@ async def test_lessons_retrieves_when_data(db, default_factory):
     emb.embed = AsyncMock(return_value=[query_vec])
     src = LessonsLearnedSource(db, emb)
     ctx = RecommendationContext(
-        capa_data={"d2_description": "螺栓尺寸超差", "product_line_code": "DC-DC-100"},
+        capa_data={"d2_description": "Bolt dimension out of tolerance", "product_line_code": "DC-DC-100"},
         user_product_lines=["DC-DC-100"],
         stage="d4",
         factory_id=default_factory.id,
@@ -1037,7 +1037,7 @@ async def test_lessons_retrieves_when_data(db, default_factory):
     assert any(c.metadata.get("source_capa_document_no") == doc_no for c in cands)
     assert any(c.metadata.get("category") == "prevention" for c in cands)
     assert any(c.metadata.get("lesson_id") == str(lesson_id) for c in cands)
-    assert any("预防螺栓尺寸超差" in c.content for c in cands)
+    assert any("Prevent bolt dimensions out of tolerance" in c.content for c in cands)
 
 
 @pytest.mark.asyncio
@@ -1051,12 +1051,12 @@ async def test_lessons_factory_isolation(db, default_factory, admin_user):
     report_a = uuid.uuid4()
     lesson_a = uuid.uuid4()
     _make_capa(db, default_factory.id, report_a, "8D-A")
-    _make_lesson(db, default_factory.id, report_a, lesson_a, "问题 A", category="prevention")
+    _make_lesson(db, default_factory.id, report_a, lesson_a, "Problem A", category="prevention")
 
     report_b = uuid.uuid4()
     lesson_b = uuid.uuid4()
     _make_capa(db, other.id, report_b, "8D-B")
-    _make_lesson(db, other.id, report_b, lesson_b, "问题 B", category="prevention")
+    _make_lesson(db, other.id, report_b, lesson_b, "Problem B", category="prevention")
     await db.flush()
 
     dim = await _embedding_dim(db)
@@ -1069,7 +1069,7 @@ async def test_lessons_factory_isolation(db, default_factory, admin_user):
         "capa_lesson",
         lesson_a,
         "lesson_text",
-        "问题 A",
+        "Problem A",
         default_factory.id,
         "DC-DC-100",
         "test-model",
@@ -1081,7 +1081,7 @@ async def test_lessons_factory_isolation(db, default_factory, admin_user):
         "capa_lesson",
         lesson_b,
         "lesson_text",
-        "问题 B",
+        "Problem B",
         other.id,
         "DC-DC-100",
         "test-model",
@@ -1095,14 +1095,14 @@ async def test_lessons_factory_isolation(db, default_factory, admin_user):
     emb.embed = AsyncMock(return_value=[query_vec])
     src = LessonsLearnedSource(db, emb)
     ctx = RecommendationContext(
-        capa_data={"d2_description": "问题 A", "product_line_code": "DC-DC-100"},
+        capa_data={"d2_description": "Problem A", "product_line_code": "DC-DC-100"},
         user_product_lines=["DC-DC-100"],
         stage="d4",
         factory_id=default_factory.id,
     )
     cands = await src.retrieve(ctx)
 
-    assert len(cands) > 0, "default 工厂有经验教训数据，retrieve 不应为空"
+    assert len(cands) > 0, "default factory has lessons learned data, retrieve must not be empty"
     returned_doc_nos = {c.metadata.get("source_capa_document_no") for c in cands}
     assert "8D-A" in returned_doc_nos
     assert "8D-B" not in returned_doc_nos
@@ -1115,7 +1115,7 @@ async def test_lessons_factory_isolation(db, default_factory, admin_user):
 @pytest.mark.asyncio
 @pytest.mark.requires_db
 async def test_historical_capa_measure_source_value(db, default_factory):
-    """HistoricalCAPAMeasureSource 返回的候选 source 必须是 historical_capa_measure，而非 historical_capa。"""
+    """HistoricalCAPAMeasureSource must return candidates with source historical_capa_measure, not historical_capa."""
     suffix = uuid.uuid4().hex[:8]
     report_id = uuid.uuid4()
     capa = CAPAEightD(
@@ -1125,8 +1125,8 @@ async def test_historical_capa_measure_source_value(db, default_factory):
         factory_id=default_factory.id,
         product_line_code="DC-DC-100",
         status="D8_CLOSURE",
-        d4_root_cause="温度不稳定导致偏移",
-        d5_correction="增加温控并校准",
+        d4_root_cause="Unstable temperature causes offset",
+        d5_correction="Add temperature control and calibrate",
     )
     db.add(capa)
     await db.flush()
@@ -1141,7 +1141,7 @@ async def test_historical_capa_measure_source_value(db, default_factory):
         "capa",
         report_id,
         "d4_root_cause",
-        "温度不稳定导致偏移",
+        "Unstable temperature causes offset",
         default_factory.id,
         "DC-DC-100",
         "test-model",
@@ -1156,8 +1156,8 @@ async def test_historical_capa_measure_source_value(db, default_factory):
     src = HistoricalCAPAMeasureSource(db, emb)
     ctx = RecommendationContext(
         capa_data={
-            "d4_root_cause": "温度不稳定导致偏移",
-            "d2_description": "焊接问题",
+            "d4_root_cause": "Unstable temperature causes offset",
+            "d2_description": "Welding problem",
             "product_line_code": "DC-DC-100",
         },
         user_product_lines=["DC-DC-100"],
@@ -1166,7 +1166,7 @@ async def test_historical_capa_measure_source_value(db, default_factory):
     )
     cands = await src.retrieve(ctx)
 
-    assert len(cands) > 0, " seeded D8_CLOSURE CAPA d5_correction 应被召回"
+    assert len(cands) > 0, " seeded D8_CLOSURE CAPA d5_correction must be recalled"
     assert all(c.source == "historical_capa_measure" for c in cands)
-    assert any(c.content == "增加温控并校准" for c in cands)
-    assert all(c.category == "纠正措施" for c in cands)
+    assert any(c.content == "Add temperature control and calibrate" for c in cands)
+    assert all(c.category == "corrective" for c in cands)
