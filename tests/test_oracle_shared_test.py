@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
 import runpy
+import sys
 
 import pytest
+import yaml
 
 
 ROOT = Path(__file__).parents[1]
@@ -28,7 +30,9 @@ def fixture_row(pr):
 
 
 @pytest.mark.parametrize('transport,origin', [('', 'ORACLE_TEST_URL'), ('cloudflare', 'MAC_TEST_URL')])
-def test_existing_prs_have_one_slot_and_confirmation_releases_before_next(tmp_path, monkeypatch, transport, origin):
+@pytest.mark.parametrize('acceptance_event,fail_cleanup', [(None, False), ((45, 81), False), ((45, 81), True)])
+def test_existing_prs_have_one_slot_and_confirmation_releases_before_next(
+        tmp_path, monkeypatch, transport, origin, acceptance_event, fail_cleanup):
     monkeypatch.setenv('ORACLE_PREVIEW_SSH_TRANSPORT', transport)
     queue = core['Queue'](tmp_path / 'queue.sqlite')
     events = []
@@ -40,6 +44,7 @@ def test_existing_prs_have_one_slot_and_confirmation_releases_before_next(tmp_pa
     monkeypatch.setattr(queue_client['time'], 'time', lambda: now)
 
     def host(request):
+        nonlocal fail_cleanup
         action = request['action']
         if action == 'tick':
             return queue.tick(request['eligible'])
@@ -47,6 +52,10 @@ def test_existing_prs_have_one_slot_and_confirmation_releases_before_next(tmp_pa
             with queue.transaction() as conn:
                 return queue.describe(queue.slot(conn))
         if action == 'release':
+            if fail_cleanup:
+                fail_cleanup = False
+                events.append(('cleanup-failed', request['lease']))
+                raise RuntimeError('host cleanup failed')
             events.append(('clean', request['lease']))
             return {}
         if action == 'released':
@@ -61,17 +70,17 @@ def test_existing_prs_have_one_slot_and_confirmation_releases_before_next(tmp_pa
         'deployment_notice': lambda api, pr, *args, **kwargs: events.append(('start', pr)),
         'publication': lambda api, pr, queue_lease: published.get(queue_lease),
         'shared_test_ready_notice': lambda api, pr, run, plan: api.notice(pr['number'], f'ready {pr["number"]}'),
-        'verified_acceptance': lambda api, pr, run, plan: pr['number'] in confirmed,
+        'verified_acceptance': lambda api, pr, run, plan: {'id': 81} if pr['number'] in confirmed else None,
         'shared_test_released_notice': lambda api, slot: events.append(('retired', slot['pr'])),
     }
     monkeypatch.setitem(queue_client, 'ACCEPTANCE', callbacks)
     receipt = tmp_path / 'evidence.json'
 
-    def reconcile():
+    def reconcile(event=None):
         client['reconcile'](
             API(), lambda: next_candidates, host,
             lambda slot, ci: events.append(('deploy', slot['pr'], ci)),
-            lambda slot: events.append(('health', slot['pr'])), receipt,
+            lambda slot: events.append(('health', slot['pr'])), receipt, acceptance_event=event,
         )
 
     reconcile()
@@ -84,13 +93,57 @@ def test_existing_prs_have_one_slot_and_confirmation_releases_before_next(tmp_pa
 
     reconcile()
     assert events[3:] == [('health', 45)]
+    reconcile((45, 81))  # A command with no verified confirmation cannot release or deploy.
+    assert len(events) == 4
     confirmed.add(45)
-    reconcile()
-    assert events[4:] == [
-        ('health', 45), ('clean', first['queue_lease']), ('retired', 45),
+    reconcile((46, 81))  # An event on another PR cannot release this slot.
+    reconcile((45, 82))  # An unrelated or stale comment cannot use a different comment's proof.
+    assert len(events) == 4
+    preceding = [('health', 45)]
+    if fail_cleanup:
+        with pytest.raises(RuntimeError, match='host cleanup failed'):
+            reconcile(acceptance_event)
+        preceding.append(('cleanup-failed', first['queue_lease']))
+        assert events[4:] == preceding  # No released notice is written before host cleanup succeeds.
+        assert host({'action': 'status'})['phase'] == 'releasing'
+    reconcile(acceptance_event)
+    assert events[4:] == preceding + [
+        ('clean', first['queue_lease']), ('retired', 45),
         ('start', 46), ('deploy', 46, 146), ('health', 46),
     ]
     assert json.loads(receipt.read_text())['pr'] == 46
+    reconcile((45, 81))
+    assert events[-1] == ('health', 46)  # A duplicate delivery cannot release the new slot.
+
+
+@pytest.mark.parametrize('action, user_type, body, expected', [
+    ('created', 'User', '/preview-accept binding\nreport-read: 通过', (65, 81)),
+    ('edited', 'User', '更新\r\n```\r\n /preview-accept binding\r\n```', (65, 81)),
+    ('edited', 'User', 'Removed /preview-accept from this comment', None),
+    ('deleted', 'User', '/preview-accept binding', None),
+    ('created', 'Bot', '/preview-accept binding', None),
+])
+def test_queue_routes_only_acceptance_comment_events(tmp_path, monkeypatch, action, user_type, body, expected):
+    workflow = yaml.load((ROOT / '.github/workflows/oracle-shared-test.yml').read_text(), Loader=yaml.BaseLoader)
+    assert workflow['on']['issue_comment']['types'] == ['created', 'edited']
+    assert "contains(github.event.comment.body, '/preview-accept')" in workflow['jobs']['reconcile']['if']
+    assert workflow['jobs']['reconcile']['concurrency']['queue'] == 'max'
+    event_path = tmp_path / 'event.json'
+    event_path.write_text(json.dumps({
+        'action': action, 'issue': {'number': 65, 'pull_request': {'url': 'PR'}},
+        'comment': {'id': 81, 'body': body, 'user': {'type': user_type}},
+    }))
+    monkeypatch.setenv('GITHUB_EVENT_NAME', 'issue_comment')
+    monkeypatch.setenv('GITHUB_EVENT_PATH', str(event_path))
+    monkeypatch.setattr(sys, 'argv', ['queue', '--receipt', str(tmp_path / 'receipt.json')])
+    main = client['main']
+    functions = main.__globals__
+    monkeypatch.setitem(client['ACCEPTANCE'], 'API', API)
+    monkeypatch.setitem(client['GATE'], 'GitHub', lambda repo: None)
+    calls = []
+    monkeypatch.setitem(functions, 'reconcile', lambda *args, acceptance_event: calls.append(acceptance_event))
+    main()
+    assert calls == ([expected] if expected else [])
 
 
 def test_only_preview_commands_can_include_shared_lease(tmp_path):

@@ -76,6 +76,20 @@ def switch_comment(api, event):
     return pr, comment_id
 
 
+def acceptance_comment_target(event):
+    issue = event.get('issue') or {}
+    comment = event.get('comment') or {}
+    number, comment_id = issue.get('number'), comment.get('id')
+    if (event.get('action') not in {'created', 'edited'} or not issue.get('pull_request')
+            or (comment.get('user') or {}).get('type') != 'User'
+            or type(number) is not int or not 0 < number < 10**9
+            or type(comment_id) is not int or not 0 < comment_id < 2**63):
+        return None
+    if ACCEPTANCE['confirmation_commands']((comment.get('body') or '').splitlines()):
+        return number, comment_id
+    return None
+
+
 def queue_call(payload):
     context = dict(os.environ, PREVIEW_PR='1', RELEASE_KIND='preview', RELEASE_SHA='0' * 40,
                    ORACLE_REVALIDATE_CMD='true')
@@ -197,7 +211,14 @@ def publication_receipt(api, slot):
                 expires_at=slot['expires_at'], test_roles=slot['test_roles'], url=shared_origin())
 
 
-def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_file, d4_file=None):
+def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_file, d4_file=None,
+              *, acceptance_event=None):
+    current = host(dict(action='status'))
+    resuming_acceptance = current['phase'] == 'releasing' and current.get('outcome') == 'passed'
+    if acceptance_event is not None:
+        number, _ = acceptance_event
+        if current.get('pr') != number or (current['phase'] != 'testing' and not resuming_acceptance):
+            return
     eligible = get_eligible()
     versions = [entry[0] for entry in eligible]
 
@@ -207,18 +228,23 @@ def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_fi
         host(dict(action='released', lease=slot['lease']))
 
     # Prefer a valid human receipt before tick considers switching the lease.
-    current = host(dict(action='status'))
+    accepted = False
     if current['phase'] == 'testing':
         row = next((row for row in eligible if row[0]['pr'] == current['pr']), None)
         if row and all(row[0][key] == current[key] for key in row[0]):
             run = ACCEPTANCE['publication'](api, row[2], queue_lease=current['lease'])
-            if run and ACCEPTANCE['verified_acceptance'](api, row[2], run, current['plan']):
+            confirmation = run and ACCEPTANCE['verified_acceptance'](api, row[2], run, current['plan'])
+            if confirmation and (acceptance_event is None or confirmation['id'] == acceptance_event[1]):
                 check_health(current)
                 proofs = run.get('d4_evidence')
                 request = dict(action='passed', lease=current['lease'], eligible=versions)
                 if proofs:
                     request.update(action='d4-passed', proofs=proofs)
                 release(host(request))
+                accepted = True
+
+    if acceptance_event is not None and not (accepted or resuming_acceptance):
+        return
 
     slot = host(dict(action='tick', eligible=versions))
     if slot['phase'] == 'releasing':
@@ -299,20 +325,29 @@ def main():
         return
     if args.receipt is None:
         parser.error('--receipt is required when running the queue')
+    acceptance_event = None
     if os.environ.get('GITHUB_EVENT_NAME') == 'issue_comment':
-        number, comment_id = switch_comment(api, json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()))
-        releases = [row[0] for row in get_eligible()]
-        target = next((release for release in releases if release['pr'] == number), None)
-        if target is None:
-            parser.error('test switch requires a current CI-authorized release')
-        queue_call(dict(action='switch', comment_id=comment_id, release=target, eligible=releases))
-        print(f'Test switch requested for PR #{number}', flush=True)
+        event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+        body = (event.get('comment') or {}).get('body') or ''
+        if event.get('action') == 'created' and body.startswith('/test-switch'):
+            number, comment_id = switch_comment(api, event)
+            releases = [row[0] for row in get_eligible()]
+            target = next((release for release in releases if release['pr'] == number), None)
+            if target is None:
+                parser.error('test switch requires a current CI-authorized release')
+            queue_call(dict(action='switch', comment_id=comment_id, release=target, eligible=releases))
+            print(f'Test switch requested for PR #{number}', flush=True)
+        else:
+            acceptance_event = acceptance_comment_target(event)
+            if acceptance_event is None:
+                return
     if args.retry_pr:
         matching = next((row[0] for row in get_eligible() if row[0]['pr'] == args.retry_pr), None)
         if matching is None:
             parser.error('retry requires a current CI-authorized release')
         queue_call(dict(action='retry', release=matching))
-    reconcile(api, get_eligible, queue_call, deploy, public_health, args.receipt, args.d4_evidence)
+    reconcile(api, get_eligible, queue_call, deploy, public_health, args.receipt, args.d4_evidence,
+              acceptance_event=acceptance_event)
 
 
 if __name__ == '__main__':
