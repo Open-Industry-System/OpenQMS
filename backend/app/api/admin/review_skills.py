@@ -40,10 +40,10 @@ async def get_review_skill(
     _user: User = Depends(require_admin),
 ):
     if name != "capa_ppt_review":
-        raise HTTPException(404, "不支持的审查 skill")
+        raise HTTPException(404, "Unsupported review skill")
     skill = await agent_review_skill_service.get_by_name(db, tenant_schema(request), name)
     if skill is None:
-        raise HTTPException(404, "审查 skill 不存在")
+        raise HTTPException(404, "Review skill does not exist")
     return _to_response(skill)
 
 
@@ -56,9 +56,9 @@ async def upsert_review_skill(
     user: User = Depends(require_admin),
 ):
     if name != "capa_ppt_review":
-        raise HTTPException(404, "不支持的审查 skill（本切片固定 capa_ppt_review）")
+        raise HTTPException(404, "Unsupported review skill (only capa_ppt_review in this slice)")
     if not body.content or not body.content.strip():
-        raise HTTPException(400, "审查标准不可为空")
+        raise HTTPException(400, "Review standard must not be empty")
     skill = await agent_review_skill_service.upsert(
         db, tenant_schema(request), name, body.content, user.user_id,
     )

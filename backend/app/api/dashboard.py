@@ -30,7 +30,7 @@ def _resolve_filter_codes(scope: RequestScope, product_line: str | None = None) 
     else:  # EXPLICIT
         if product_line:
             if product_line not in (scope.pl_scope.codes or []):
-                raise HTTPException(403, f"无权访问产品线 '{product_line}'")
+                raise HTTPException(403, f"No access to product line '{product_line}'")
             return [product_line], False
         return scope.pl_scope.codes, False
 
@@ -43,7 +43,7 @@ async def get_dashboard(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the dashboard module")
     filter_codes, empty = _resolve_filter_codes(scope, product_line)
     if empty:
         return {"kpi": {}, "trends": {}, "alerts": []}
@@ -58,7 +58,7 @@ async def get_kpi(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the dashboard module")
     filter_codes, empty = _resolve_filter_codes(scope, product_line)
     if empty:
         return {}
@@ -74,7 +74,7 @@ async def get_trends(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the dashboard module")
     filter_codes, empty = _resolve_filter_codes(scope, product_line)
     if empty:
         return {}
@@ -90,7 +90,7 @@ async def get_alerts(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the dashboard module")
     filter_codes, empty = _resolve_filter_codes(scope, product_line)
     if empty:
         return {}
@@ -105,7 +105,7 @@ async def get_summary(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the dashboard module")
     filter_codes, empty = _resolve_filter_codes(scope, product_line)
     if empty:
         return {}
@@ -119,7 +119,7 @@ async def get_recent_actions(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the dashboard module")
     return await dashboard_service.get_recent_actions(db, scope.user.user_id)
 
 @router.get("/layout")
@@ -129,7 +129,7 @@ async def get_layout(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the dashboard module")
     result = await db.execute(
         select(UserDashboardLayout).where(UserDashboardLayout.user_id == scope.user.user_id)
     )
@@ -167,7 +167,7 @@ async def save_layout(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the dashboard module")
     from app.services.dashboard_service import (
         WIDGET_MIN_SIZES,
         WIDGET_MODULE_MAP,
@@ -244,7 +244,7 @@ async def get_widgets(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the dashboard module")
     type_list = list(dict.fromkeys(t.strip() for t in (types or "").split(",") if t.strip()))
     if not type_list:
         return layout_schemas.DashboardWidgetsResponse()
@@ -307,11 +307,11 @@ async def interpret_quality_trend(
 ):
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the dashboard module")
 
     filter_codes, empty = _resolve_filter_codes(scope, req.product_line)
     if empty:
-        raise HTTPException(status_code=403, detail="无可访问产品线")
+        raise HTTPException(status_code=403, detail="No accessible product lines")
 
     quality_trend_allowed_modules = set()
     for module in ("spc", "capa", "fmea"):
@@ -342,4 +342,4 @@ async def interpret_quality_trend(
     except LLMResponseParseError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="AI 解读生成失败") from exc
+        raise HTTPException(status_code=502, detail="AI interpretation generation failed") from exc

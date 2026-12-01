@@ -496,7 +496,7 @@ async def rollback_fmea(
 
     if expected_lock_version is not None and fmea.lock_version != expected_lock_version:
         raise ValueError(
-            "文档已被他人修改，请刷新后再试。"
+            "The document was modified by someone else; please refresh and try again."
         )
 
     target = await get_fmea_version(db, fmea.fmea_id, target_major, target_minor)
@@ -509,7 +509,7 @@ async def rollback_fmea(
     capa_result = await db.execute(
         select(CAPAEightD.report_id, CAPAEightD.document_no)
         .where(CAPAEightD.fmea_ref_id == fmea.fmea_id)
-        .where(capa_open_clause(CAPAEightD.status))  # P2: 仅「未关闭」CAPA 阻断回滚；ARCHIVED 不算活动
+        .where(capa_open_clause(CAPAEightD.status))  # P2: only "open" CAPAs block a rollback; ARCHIVED does not count as active
     )
     for row in capa_result.all():
         cascade_refs.append(f"8D/CAPA {row.document_no}")
@@ -520,12 +520,12 @@ async def rollback_fmea(
         .where(ControlPlan.status != "archived")
     )
     for row in cp_result.all():
-        cascade_refs.append(f"控制计划 {row.document_no}")
+        cascade_refs.append(f"Control plan {row.document_no}")
 
     if cascade_refs:
         raise ValueError(
-            f"无法回退：以下 {len(cascade_refs)} 个关联文档仍在使用当前 FMEA 的节点数据，"
-            f"请先处理或归档这些文档：{'、'.join(cascade_refs)}"
+            f"Cannot roll back: the following {len(cascade_refs)} linked documents still use node data of the current FMEA; "
+            f"please handle or archive these documents first: {','.join(cascade_refs)}"
         )
 
     # Restore graph_data
@@ -534,7 +534,7 @@ async def rollback_fmea(
     fmea.lock_version = (fmea.lock_version or 0) + 1
 
     # Create rollback version
-    summary = f"回退原因：{reason}。从 v{target_major}.{target_minor} 回退"
+    summary = f"Rollback reason: {reason}. Rolled back from v{target_major}.{target_minor}"
     version = await _create_fmea_version_no_commit(
         db, fmea, change_type="rollback", change_summary=summary, user_id=user_id,
     )
@@ -582,7 +582,7 @@ async def rollback_control_plan(
 
     if expected_lock_version is not None and cp.lock_version != expected_lock_version:
         raise ValueError(
-            "文档已被他人修改，请刷新后再试。"
+            "The document was modified by someone else; please refresh and try again."
         )
 
     target = await get_cp_version(db, cp.cp_id, target_major, target_minor)
@@ -665,7 +665,7 @@ async def rollback_control_plan(
             await db.delete(item)
 
     # Create rollback version
-    summary = f"回退原因：{reason}。从 v{target_major}.{target_minor} 回退"
+    summary = f"Rollback reason: {reason}. Rolled back from v{target_major}.{target_minor}"
     version = await create_cp_version(
         db, cp, change_type="rollback", change_summary=summary, user_id=user_id,
     )
@@ -711,7 +711,7 @@ async def _sync_context(db, cp_id, source_version_id, scope, *, expected_lock=No
     cp = await db.scalar(select(ControlPlan).where(ControlPlan.cp_id == cp_id)
                          .execution_options(populate_existing=True))
     if cp is None or cp.fmea_ref_id is None:
-        raise cps.CharacteristicImportError('控制计划或关联来源不存在', 404)
+        raise cps.CharacteristicImportError('Control plan or linked source does not exist', 404)
     factory_scope, pl_scope = await cps._import_authority(db, scope, lock=False)
     cps._import_check_access(cp, scope, factory_scope, pl_scope)
     if source_version_id is None:
@@ -720,7 +720,7 @@ async def _sync_context(db, cp_id, source_version_id, scope, *, expected_lock=No
             FMEAVersion.change_type == 'approve', FMEAVersion.minor_no == 0,
             FMEAVersion.major_no >= 1).order_by(FMEAVersion.major_no.desc()))).all())
         if not versions or (len(versions) > 1 and versions[0].major_no == versions[1].major_no):
-            raise cps.CharacteristicImportError('无法唯一确定批准来源，请明确选择版本')
+            raise cps.CharacteristicImportError('Approved source cannot be determined uniquely; select a version explicitly')
         source_version_id = versions[0].version_id
     req = SimpleNamespace(fmea_id=cp.fmea_ref_id, source_fmea_version_id=source_version_id,
                           expected_lock_version=cp.lock_version if expected_lock is None else expected_lock)
@@ -746,7 +746,7 @@ async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
         query = query.with_for_update()
     existing = list((await db.scalars(query)).all())
     if any(i.factory_id != cp.factory_id for i in existing):
-        raise CharacteristicImportError('控制计划行范围不一致')
+        raise CharacteristicImportError('Control plan row scope inconsistent')
     mapped = _mapped_snapshot(fmea.fmea_id, version.snapshot)
     issues = [asdict(i) for i in mapped.issues]
     target = {source_key(i.source_ref): i for i in mapped.items}
@@ -762,7 +762,7 @@ async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
                 raise ValueError('source mismatch')
         except (ValueError, TypeError):
             issues.append({'code': 'manual_or_legacy_source', 'item_id': iid, 'blocking': True,
-                           'message': '人工或历史混合来源需人工确认，不重绑或删除'})
+                           'message': 'Manual or legacy mixed sources need manual confirmation; no rebinding or deletion'})
             continue
         key = source_key(ref)
         seen.add(key)
@@ -782,7 +782,7 @@ async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
         base = baselines[baseline_id].get(key)
         conflict = []
         if base is None or base.source_ref.work_element_id != ref.work_element_id:
-            conflict.append({'code': 'baseline_unavailable', 'message': '无可信逐行接受基线，需人工复核'})
+            conflict.append({'code': 'baseline_unavailable', 'message': 'No trusted row-level acceptance baseline; manual review needed'})
         action = 'sync' if new else 'delete'
         merged = dict(current) if new else None
         if new and base:
@@ -794,7 +794,7 @@ async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
                 if source_changed:
                     merged[field] = n
         elif base and not new and any(current[f] != base.fields[f] for f in _SYNCABLE_ITEM_FIELDS):
-            conflict.append({'code': 'local_change_on_delete', 'message': '本地源字段已修改，不自动删除'})
+            conflict.append({'code': 'local_change_on_delete', 'message': 'Local source fields modified; no automatic deletion'})
         new_ref = new.source_ref.model_copy(update={'accepted_source_version_id': version.version_id}) if new else ref
         source_changed = not new or not base or any(new.fields[f] != base.fields[f] for f in _SYNCABLE_ITEM_FIELDS)
         if new and base and not conflict and not source_changed and new_ref.work_element_id == ref.work_element_id:
@@ -802,19 +802,19 @@ async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
             if local_fields:
                 issues.append({'code': 'local_source_override', 'item_id': iid, 'blocking': False,
                                'diff_fields': local_fields, 'current_value': current,
-                               'fmea_new_value': new.fields, 'message': '保留本地源字段修改，请复核'})
+                               'fmea_new_value': new.fields, 'message': 'Local source field changes kept; please review'})
             continue  # no source change: never rebase protected material solely for metadata
         row_issues = []
         if blocking_mapping:
             row_issues.append({'code': 'source_projection_blocked', 'blocking': True})
         for code in codes[iid]:
-            row_issues.append({'code': code, 'blocking': True, 'message': '存在受控流程引用，需复核'})
+            row_issues.append({'code': code, 'blocking': True, 'message': 'Controlled process references exist; review needed'})
         if action == 'delete' and iid in execution:
             row_issues.append({'code': 'linked_execution_reference', 'blocking': True,
-                               'message': '执行或特殊特性关联禁止自动删除'})
+                               'message': 'Execution or special characteristic links must not be deleted automatically'})
         elif iid in execution:
             row_issues.append({'code': 'review_execution_applicability', 'blocking': False,
-                               'message': '保留执行关联，请复核适用性'})
+                               'message': 'Execution link kept; please review applicability'})
         candidates.append({'candidate_key': candidate_key(action, ref, row.item_id), 'item_id': iid,
                            'source_fmea_node_id': ref.step_id, 'source_ref': new_ref.model_dump(mode='json'),
                            'step_no': new.fields['step_no'] if new else row.step_no, 'action': action,
@@ -860,13 +860,13 @@ async def apply_sync_preview(db, cp_id, req, user_id, *, scope):
     from app.services.control_plan_service import CharacteristicImportError, _cp_has_handled_latest_approval
     from app.schemas.version import ControlPlanVersionListItem
     if scope is None or scope.user.user_id != user_id:
-        raise CharacteristicImportError('需要当前请求授权上下文', 403)
+        raise CharacteristicImportError('Authorization context of the current request required', 403)
     if (req.source_fmea_version_id is None or req.expected_lock_version is None
             or not req.preview_digest or req.selected_candidate_keys is None or req.selected_item_ids):
-        raise CharacteristicImportError('缺少稳定预览上下文，请重新预览')
+        raise CharacteristicImportError('Stable preview context missing, please preview again')
     keys = req.selected_candidate_keys
     if len(keys) != len(set(keys)):
-        raise CharacteristicImportError('重复候选选择')
+        raise CharacteristicImportError('Duplicate candidate selection')
     savepoint = await db.begin_nested()
     released = False
     try:
@@ -877,7 +877,7 @@ async def apply_sync_preview(db, cp_id, req, user_id, *, scope):
         if preview['preview_digest'] != req.preview_digest:
             logging.getLogger(__name__).warning('CP_SYNC_REJECTED cp=%s actor=%s reason=stale_preview basis=%s',
                                                 cp_id, user_id, preview['preview_digest'])
-            raise CharacteristicImportError('预览已过期，请重新预览')
+            raise CharacteristicImportError('Preview expired, please preview again')
         candidates = {i['candidate_key']: i for i in preview['items']}
         if not set(keys) <= candidates.keys() or any(not candidates[k]['applicable'] for k in keys):
             reasons = [{'item_id': candidates[k]['item_id'], 'action': candidates[k]['action'],
@@ -885,12 +885,12 @@ async def apply_sync_preview(db, cp_id, req, user_id, *, scope):
                        for k in keys if k in candidates and not candidates[k]['applicable']]
             logging.getLogger(__name__).warning('CP_SYNC_REJECTED cp=%s actor=%s reason=blocked_selection basis=%s rows=%s',
                                                 cp_id, user_id, preview['preview_digest'], reasons)
-            raise CharacteristicImportError('所选候选存在冲突或保护，需复核')
+            raise CharacteristicImportError('Selected candidates have conflicts or protections; review needed')
         if any(i['blocking'] for i in preview['issues'] if i['code'] != 'manual_or_legacy_source'):
-            raise CharacteristicImportError('来源投影存在阻塞问题')
+            raise CharacteristicImportError('Source projection has blocking issues')
         if not keys:
             if preview['items'] or any(i['blocking'] for i in preview['issues']):
-                raise CharacteristicImportError('仍有待处理项，请选择可应用候选')
+                raise CharacteristicImportError('Pending items remain; select applicable candidates')
             if (cp.source_fmea_version_id == version.version_id and not cp.sync_pending
                     and await _cp_has_handled_latest_approval(db, cp)):
                 latest = await get_latest_cp_version(db, cp_id)
@@ -925,7 +925,7 @@ async def apply_sync_preview(db, cp_id, req, user_id, *, scope):
         cp.sync_pending = selected_pending or not await _cp_has_handled_latest_approval(db, cp)
         cp.updated_by = user_id
         cp.lock_version += 1
-        staged = await stage_cp_version(db, cp, 'fmea_sync', 'PFMEA 逐特性同步', user_id,
+        staged = await stage_cp_version(db, cp, 'fmea_sync', 'PFMEA per-characteristic sync', user_id,
                                         source_fmea_version_id=version.version_id)
         db.add(AuditLog(table_name='control_plans', record_id=cp_id, action='SYNC_FMEA',
             operated_by=user_id, factory_id=cp.factory_id, changed_fields={

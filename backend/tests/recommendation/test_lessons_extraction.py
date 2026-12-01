@@ -1,11 +1,11 @@
-"""D7 + D8 lessons 抽取测试（Task 13 + Task 14）。
+"""D7 + D8 lessons extraction tests (Task 13 + Task 14).
 
-advance_capa D7_PREVENTION → D8_CLOSURE 在闸口（Task 12）通过后、状态 mutation 前
-于 savepoint 内抽 d7_prevention lessons，fail-closed：抽取失败 → savepoint rollback
-+ 状态未 mutate + 无 TRANSITION audit + 无 lesson 行。
+advance_capa D7_PREVENTION → D8_CLOSURE after the gate (Task 12) passes and before the status mutation,
+extracts d7_prevention lessons in a savepoint, fail-closed: extraction failure → savepoint rollback
++ status not mutated + no TRANSITION audit + no lesson rows.
 
-update_capa 修改 d8_closure 且 status=D8_CLOSURE 时，savepoint 内 delete-and-rebuild
-d8 lessons + 清理旧 embedding/outbox，fail-closed：抽取失败 → 旧 lessons 集合完全不变。
+update_capa changes d8_closure while status=D8_CLOSURE, inside a savepoint delete-and-rebuild
+d8 lessons + cleans old embeddings/outbox, fail-closed: extraction failure -> the old lesson set stays unchanged.
 """
 # Opt-in per-module fixtures; never process the retained public/browser queue.
 from tests.embedding_isolation import embedding_test_engine, db, sessionmaker
@@ -35,7 +35,7 @@ async def _make_capa(db, factory_id, user_id, *, d7_prevention="", d8_closure=No
         factory_id=factory_id,
         created_by=user_id,
         status=status,
-        d5_correction="措施A",
+        d5_correction="ActionA",
         d7_prevention=d7_prevention,
         d8_closure=d8_closure,
     )
@@ -46,10 +46,10 @@ async def _make_capa(db, factory_id, user_id, *, d7_prevention="", d8_closure=No
 
 @pytest.mark.asyncio
 async def test_d7_lessons_extracted_on_advance(db, default_factory, admin_user):
-    # 无 FMEA → 闸口平凡通过 → 抽 d7_prevention lessons
+    # no FMEA -> gate passes trivially -> extract d7_prevention lessons
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id,
-        d7_prevention="更新防呆工装避免误装。\n增加检测工序识别偏移。完善流程制度。",
+        d7_prevention="Update the poka-yoke fixture against wrong assembly.\nAdd an inspection step for offsets.\nImprove system procedures.",
     )
     advanced = await advance_capa(db, capa, admin_user.user_id, AdvanceRequest(target_state="D7_COMPLETED"))
     assert advanced.status == "D7_COMPLETED"
@@ -60,20 +60,20 @@ async def test_d7_lessons_extracted_on_advance(db, default_factory, admin_user):
         )
     ).scalars().all()
     assert lessons and all(l.source_d_step == "d7" for l in lessons)
-    # 三句非空 → 至少 3 条 lesson
+    # three non-empty sentences -> at least 3 lesson
     assert len(lessons) >= 3
-    # category 启发式覆盖
+    # category heuristic category coverage
     cats = {l.category for l in lessons}
-    assert "prevention" in cats  # "防呆"
-    assert "detection" in cats  # "检测"
-    assert "systemic" in cats  # "流程制度"
+    assert "prevention" in cats  # "poka-yoke"
+    assert "detection" in cats  # "inspection"
+    assert "systemic" in cats  # "system procedures"
 
 
 @pytest.mark.asyncio
 async def test_d7_extraction_failure_blocks_transition(db, default_factory, admin_user, monkeypatch):
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id,
-        d7_prevention="预防性措施一。\n预防性措施二。",
+        d7_prevention="Preventive action one.\nPreventive action two.",
     )
 
     from app.services import capa_lessons_service as svc
@@ -83,10 +83,10 @@ async def test_d7_extraction_failure_blocks_transition(db, default_factory, admi
 
     monkeypatch.setattr(svc, "enqueue_embedding", _boom)
 
-    with pytest.raises(ValueError, match="D7 lessons 抽取失败"):
+    with pytest.raises(ValueError, match="D7 lessons extraction failed"):
         await advance_capa(db, capa, admin_user.user_id, AdvanceRequest(target_state="D7_COMPLETED"))
 
-    # R4：重查 DB（非仅内存对象）确认状态未推进 + 无 TRANSITION audit + 无 lesson 行
+    # R4: re-query the DB (not just the in-memory object) to confirm the status did not advance + no TRANSITION audit + no lesson rows
     await db.refresh(capa)
     assert capa.status == "D7_PREVENTION"
     audits = (
@@ -108,10 +108,10 @@ async def test_d7_extraction_failure_blocks_transition(db, default_factory, admi
 
 @pytest.mark.asyncio
 async def test_d7_no_d8_closure_extracted(db, default_factory, admin_user):
-    # D7→D8 时 d8_closure 为空 → 不产 source_d_step='d8' 行
+    # D7→D8 with an empty d8_closure on D7->D8 -> no source_d_step='d8' rows
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id,
-        d7_prevention="预防措施。\n检测措施。",
+        d7_prevention="Preventive action.\nDetection action.",
     )
     capa.d8_closure = None
     await db.flush()
@@ -124,11 +124,11 @@ async def test_d7_no_d8_closure_extracted(db, default_factory, admin_user):
             select(CapaLessonLearned).where(CapaLessonLearned.capa_id == capa.report_id)
         )
     ).scalars().all()
-    assert lessons  # d7 lessons 有
+    assert lessons  # d7 lessons exist
     assert not any(l.source_d_step == "d8" for l in lessons)
 
 
-# ── D8 delete-and-rebuild 测试（Task 14）────────────────────────────────────
+# ── D8 delete-and-rebuild test (Task 14)────────────────────────────────────
 
 
 async def _embedding_column_exists(db) -> tuple[bool, int | None]:
@@ -169,54 +169,54 @@ class _FakeProvider:
 
 @pytest.mark.asyncio
 async def test_d8_lessons_delete_and_rebuild(db, default_factory, admin_user):
-    # 进 D8 + 填 d8_closure 2 句保存 → 2 行 d8 lesson；改 d8_closure（删1改1加1）→ 行数=新句数，旧句 delete
+    # enter D8 + save d8_closure with 2 sentences -> 2 d8 lesson rows; edit d8_closure (delete 1, change 1, add 1) -> rows = new sentences, old sentences delete
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id,
-        status="D8_CLOSURE", d8_closure="初始占位。",
+        status="D8_CLOSURE", d8_closure="Initial placeholder.",
     )
-    await update_capa(db, capa, {"d8_closure": "旧经验第一句。旧经验第二句。"}, admin_user.user_id)
+    await update_capa(db, capa, {"d8_closure": "Old lesson first sentence. Old lesson second sentence."}, admin_user.user_id)
     old = {(l.lesson_id, l.lesson_text) for l in (await db.execute(
         select(CapaLessonLearned).where(CapaLessonLearned.capa_id == capa.report_id,
                                          CapaLessonLearned.source_d_step == "d8"))).scalars().all()}
     assert len(old) == 2
 
-    await update_capa(db, capa, {"d8_closure": "旧经验第一句已修改。全新经验第三句。"}, admin_user.user_id)
+    await update_capa(db, capa, {"d8_closure": "Old lesson first sentence changed. Brand-new lesson third sentence."}, admin_user.user_id)
 
     lessons = (await db.execute(
         select(CapaLessonLearned).where(CapaLessonLearned.capa_id == capa.report_id,
                                          CapaLessonLearned.source_d_step == "d8"))).scalars().all()
     assert len(lessons) == 2
     texts = {l.lesson_text for l in lessons}
-    assert texts == {"旧经验第一句已修改", "全新经验第三句"}
-    # 旧集合完全不应再存在
+    assert texts == {"Old lesson first sentence changed", "Brand-new lesson third sentence"}
+    # the old set must be gone completely
     assert not any((l.lesson_id, l.lesson_text) in old for l in lessons)
 
 
 @pytest.mark.asyncio
 async def test_d8_duplicate_sentences_deduped(db, default_factory, admin_user):
-    # d8_closure 含重复句 → 去重后 1 行
+    # d8_closure with duplicate sentences -> 1 row after dedupe
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id,
-        status="D8_CLOSURE", d8_closure="占位。",
+        status="D8_CLOSURE", d8_closure="Placeholder.",
     )
-    await update_capa(db, capa, {"d8_closure": "重复句。重复句。另一句。"}, admin_user.user_id)
+    await update_capa(db, capa, {"d8_closure": "Duplicate sentence. Duplicate sentence. Another sentence."}, admin_user.user_id)
 
     lessons = (await db.execute(
         select(CapaLessonLearned).where(CapaLessonLearned.capa_id == capa.report_id,
                                          CapaLessonLearned.source_d_step == "d8"))).scalars().all()
     assert len(lessons) == 2
     texts = {l.lesson_text for l in lessons}
-    assert texts == {"重复句", "另一句"}
+    assert texts == {"Duplicate sentence", "Another sentence"}
 
 
 @pytest.mark.asyncio
 async def test_d8_extraction_failure_blocks_save(db, default_factory, admin_user, monkeypatch):
-    # 先 seed 旧 d8 lessons；mock enqueue_embedding 抛错 → 保存失败；断言旧 lessons 集合完全不变（非 len==0）
+    # seed old d8 lessons first; mock enqueue_embedding raises -> save fails; assert the old lesson set is completely unchanged (not len==0)
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id,
-        status="D8_CLOSURE", d8_closure="占位。",
+        status="D8_CLOSURE", d8_closure="Placeholder.",
     )
-    await update_capa(db, capa, {"d8_closure": "旧经验A。旧经验B。"}, admin_user.user_id)
+    await update_capa(db, capa, {"d8_closure": "Old lesson A. Old lesson B."}, admin_user.user_id)
     old_lessons = {(l.lesson_id, l.lesson_text) for l in (await db.execute(
         select(CapaLessonLearned).where(CapaLessonLearned.capa_id == capa.report_id,
                                          CapaLessonLearned.source_d_step == "d8"))).scalars().all()}
@@ -229,12 +229,12 @@ async def test_d8_extraction_failure_blocks_save(db, default_factory, admin_user
 
     monkeypatch.setattr(svc, "enqueue_embedding", _boom)
 
-    with pytest.raises(ValueError, match="D8 lessons 抽取失败"):
-        await update_capa(db, capa, {"d8_closure": "新经验A。新经验B。"}, admin_user.user_id)
+    with pytest.raises(ValueError, match="D8 lessons extraction failed"):
+        await update_capa(db, capa, {"d8_closure": "New lesson A. New lesson B."}, admin_user.user_id)
 
-    # 重查 DB 确认 d8_closure 仍是旧值 + 旧 d8 lessons 集合完全相同（savepoint rollback 撤销 delete+rebuild）
+    # re-query the DB: d8_closure keeps the old value + the old d8 lesson set is identical (savepoint rollback undoes delete+rebuild)
     await db.refresh(capa)
-    assert capa.d8_closure == "旧经验A。旧经验B。"
+    assert capa.d8_closure == "Old lesson A. Old lesson B."
     new_lessons = {(l.lesson_id, l.lesson_text) for l in (await db.execute(
         select(CapaLessonLearned).where(CapaLessonLearned.capa_id == capa.report_id,
                                          CapaLessonLearned.source_d_step == "d8"))).scalars().all()}
@@ -243,19 +243,19 @@ async def test_d8_extraction_failure_blocks_save(db, default_factory, admin_user
 
 @pytest.mark.asyncio
 async def test_d8_embedding_cleanup(db, default_factory, admin_user):
-    # 删改 d8_closure 后，被删句的 document_embeddings（entity_type='capa_lesson'）行已清理
+    # after editing d8_closure the document_embeddings rows (entity_type='capa_lesson') of deleted sentences are cleaned up
     exists, dim = await _embedding_column_exists(db)
     if not exists:
         pytest.skip("document_embeddings.embedding vector column not available")
 
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id,
-        status="D8_CLOSURE", d8_closure="占位。",
+        status="D8_CLOSURE", d8_closure="Placeholder.",
     )
-    await update_capa(db, capa, {"d8_closure": "将被删除的经验。保留的经验。"}, admin_user.user_id)
+    await update_capa(db, capa, {"d8_closure": "Lesson that will be deleted. Lesson that is kept."}, admin_user.user_id)
 
-    # 修正测试库中 status 默认值的引号问题（真实 DB 默认值把 'pending' 存成了带引号字符串），
-    # 让 worker 能认领这些事件并写入 embeddings。
+    # fix the quoting of the status default in the test DB (the real DB default stored 'pending' as a quoted string)
+    # so the worker can claim these events and write embeddings.
     capa_lesson_ids = [l.lesson_id for l in (await db.execute(
         select(CapaLessonLearned).where(CapaLessonLearned.capa_id == capa.report_id,
                                          CapaLessonLearned.source_d_step == "d8"))).scalars().all()]
@@ -283,8 +283,8 @@ async def test_d8_embedding_cleanup(db, default_factory, admin_user):
                                           DocumentEmbedding.entity_id.in_(old_ids)))).scalars().all()
     assert len(old_embeddings) == len(old_ids)
 
-    # 更新为完全不同的句子 → 旧 lesson_id 集合的 embeddings 应被清空
-    await update_capa(db, capa, {"d8_closure": "完全不同的新经验。"}, admin_user.user_id)
+    # update to completely different sentences -> embeddings of the old lesson_id set must be cleared
+    await update_capa(db, capa, {"d8_closure": "A completely different new lesson."}, admin_user.user_id)
 
     remaining = (await db.execute(
         select(DocumentEmbedding).where(DocumentEmbedding.entity_type == "capa_lesson",
@@ -294,16 +294,16 @@ async def test_d8_embedding_cleanup(db, default_factory, admin_user):
 
 @pytest.mark.asyncio
 async def test_d8_inflight_worker_race(db, default_factory, admin_user):
-    # 模拟 worker 已认领旧 lesson_id job（status='processing'）；cleanup 后 worker 完成 job 时重查 lesson 行不存在 → 丢弃不写 stale
+    # simulate a worker that already claimed an old lesson_id job (status='processing'); after cleanup the worker finishing the job re-checks, finds no lesson row -> drops it stale
     exists, dim = await _embedding_column_exists(db)
     if not exists:
         pytest.skip("document_embeddings.embedding vector column not available")
 
     capa = await _make_capa(
         db, default_factory.id, admin_user.user_id,
-        status="D8_CLOSURE", d8_closure="占位。",
+        status="D8_CLOSURE", d8_closure="Placeholder.",
     )
-    await update_capa(db, capa, {"d8_closure": "旧经验A。旧经验B。"}, admin_user.user_id)
+    await update_capa(db, capa, {"d8_closure": "Old lesson A. Old lesson B."}, admin_user.user_id)
 
     old_lessons = (await db.execute(
         select(CapaLessonLearned).where(CapaLessonLearned.capa_id == capa.report_id,
@@ -311,7 +311,7 @@ async def test_d8_inflight_worker_race(db, default_factory, admin_user):
     assert len(old_lessons) == 2
     old_lesson_id = old_lessons[0].lesson_id
 
-    # 模拟 worker 已认领该事件
+    # simulate the worker having claimed this event
     await db.execute(
         text("""
             INSERT INTO embedding_sync_outbox
@@ -322,16 +322,16 @@ async def test_d8_inflight_worker_race(db, default_factory, admin_user):
     )
     await db.flush()
 
-    # cleanup 只取消 pending，不碰 processing；但它会删除 lesson 行与 embeddings
-    await update_capa(db, capa, {"d8_closure": "完全不同的新经验。"}, admin_user.user_id)
+    # cleanup only cancels pending, never processing; but it deletes the lesson rows and embeddings
+    await update_capa(db, capa, {"d8_closure": "A completely different new lesson."}, admin_user.user_id)
 
-    # 模拟 worker 完成旧事件：fetch_chunks 因 lesson 行不存在返回空
+    # simulate the worker finishing the old event: fetch_chunks returns nothing because the lesson row is gone
     event = {"entity_type": "capa_lesson", "entity_id": old_lesson_id,
              "product_line_code": "DC-DC-100", "retry_count": 0, "max_attempts": 5}
     chunks = await fetch_chunks(db, [event])
     assert not chunks
 
-    # 再直接驱动 upsert_embeddings（带显式 re-check）也不会写 stale embedding
+    # driving upsert_embeddings directly (with explicit re-check) does not write the stale embedding
     provider = _FakeProvider(dim)
     chunk = {
         "entity_type": "capa_lesson",
@@ -351,4 +351,4 @@ async def test_d8_inflight_worker_race(db, default_factory, admin_user):
             DocumentEmbedding.entity_id == old_lesson_id,
         )
     )
-    assert de is None  # R9：不写 stale embedding
+    assert de is None  # R9: no stale embedding

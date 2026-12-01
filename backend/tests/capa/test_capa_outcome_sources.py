@@ -109,7 +109,7 @@ async def test_approval_archive_supplement_and_source_evolution_preserve_binding
         await db.commit()
         await create_cp_version(db, cp, 'edit', 'legitimate new CP version', review_case.actor_id)
         capa = await review_case.report(db)
-        capa.d8_closure = '结案后补写，不是审核依据'
+        capa.d8_closure = 'Added after closure, not an audit basis'
         db.add(AuditLog(table_name='capa_eightd', record_id=review_case.report_id,
             action='UPDATE', changed_fields={'d8_closure': capa.d8_closure},
             operated_by=review_case.actor_id, factory_id=review_case.factory_id))
@@ -120,7 +120,7 @@ async def test_approval_archive_supplement_and_source_evolution_preserve_binding
     assert [v.model_dump(mode='json') for v in supplemented.documents] == receipt['source_versions']
     assert supplemented.supplement.updated_by == review_case.actor_id
     assert supplemented.supplement.updated_at is not None
-    assert supplemented.supplement.text == '结案后补写，不是审核依据'
+    assert supplemented.supplement.text == 'Added after closure, not an audit basis'
     await review_case.set_status('ARCHIVED')
     archived = await read(review_case)
     assert archived.binding_status == 'verified'
@@ -248,7 +248,7 @@ async def test_exact_nested_receipt_verification_states(review_case, damage):
     if damage == 'contract': receipt['contract'] = 'wrong'
     if damage == 'round': receipt.pop('round_id')
     if damage == 'revision': receipt['revision'] = '0' * 64
-    if damage == 'revision_unicode': receipt['revision'] = '无法验证'
+    if damage == 'revision_unicode': receipt['revision'] = '\u65e0\u6cd5\u9a8c\u8bc1'
     async with review_case.session_factory() as db:
         await db.execute(update(AuditLog).where(AuditLog.record_id == review_case.report_id,
             AuditLog.action == 'D8_APPROVED').values(changed_fields=receipt if damage == 'flat' else {'outcome_review': receipt}))

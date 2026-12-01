@@ -118,17 +118,17 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
             if tenant.status == "suspended":
                 return JSONResponse(
                     status_code=503,
-                    content={"message": "租户已暂停", "tenant_suspended": True},
+                    content={"message": "Tenant suspended", "tenant_suspended": True},
                 )
             if tenant.status == "deactivated":
                 return JSONResponse(
                     status_code=410,
-                    content={"message": "租户已停用"},
+                    content={"message": "Tenant deactivated"},
                 )
             if tenant.status != "active":
                 return JSONResponse(
                     status_code=503,
-                    content={"message": "租户尚未就绪"},
+                    content={"message": "Tenant not ready yet"},
                 )
         elif settings.TENANT_MODE != "single":
             # Multi-tenant mode but tenant could not be resolved — reject the
@@ -136,7 +136,7 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
             # queries hit the public schema (which lacks tenant tables).
             return JSONResponse(
                 status_code=400,
-                content={"message": "无法解析租户，请使用正确的访问地址", "tenant_unresolved": True},
+                content={"message": "Cannot resolve tenant, please use the correct access address", "tenant_unresolved": True},
             )
 
         # Freeze admission identity at request entry, not after later registry changes.

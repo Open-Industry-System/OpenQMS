@@ -787,8 +787,8 @@ async def create_capa_from_finding(
 
     year = datetime.now().year
     doc_no = await _generate_8d_no(db, year)
-    title = f"【审核发现】{finding.clause_ref or ''} - {finding.description[:50]}"
-    severity = "严重" if finding.finding_type == "major_nc" else "一般"
+    title = f"[Audit finding] {finding.clause_ref or ''} - {finding.description[:50]}"
+    severity = "serious" if finding.finding_type == "major_nc" else "general"
 
     capa = CAPAEightD(
         document_no=doc_no,
@@ -907,7 +907,7 @@ async def _check_auditor_qualification(db: AsyncSession, auditor_id: uuid.UUID) 
         try:
             qual_date = datetime.fromisoformat(user.auditor_info['last_qualification_date']).date()
             if (date_type.today() - qual_date).days > 365:
-                raise ValueError("审核员资格已过期，请先完成资格再评审")
+                raise ValueError("Auditor qualification expired, please renew before reviewing")
         except (ValueError, TypeError):
             pass  # If date parse fails, allow assignment (warn in logs in production)
 

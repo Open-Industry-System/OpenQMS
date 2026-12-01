@@ -34,7 +34,7 @@ class FakeItem:
 # ─── stable_key ─────────────────────────────────────────────────────────────
 
 def test_stable_key_uses_fmea_node_id_and_persisted_row_id():
-    item = FakeItem(source_fmea_node_id="node-1", step_no="10", product_characteristic="尺寸A")
+    item = FakeItem(source_fmea_node_id="node-1", step_no="10", product_characteristic="DimensionA")
     assert _stable_key(item) == f"node-1|{item.item_id}"
 
 
@@ -46,8 +46,8 @@ def test_stable_key_falls_back_to_step_no_and_row_id():
 def test_stable_key_distinguishes_same_fmea_node_different_characteristic():
     """Two CP items sharing the same FMEA ProcessStep but different characteristics
     must produce different stable_key (and thus different findings)."""
-    item_a = FakeItem(source_fmea_node_id="node-1", product_characteristic="尺寸A", control_method="")
-    item_b = FakeItem(source_fmea_node_id="node-1", product_characteristic="尺寸B", control_method="")
+    item_a = FakeItem(source_fmea_node_id="node-1", product_characteristic="DimensionA", control_method="")
+    item_b = FakeItem(source_fmea_node_id="node-1", product_characteristic="DimensionB", control_method="")
     assert _stable_key(item_a) != _stable_key(item_b)
 
     findings_a, _ = rule_r001_control_method([item_a])
@@ -75,7 +75,7 @@ def test_r001_ignores_valid_control_method():
 
 
 def test_r001_detects_placeholder_sop():
-    items = [FakeItem(source_fmea_node_id="n1", control_method="见SOP")]
+    items = [FakeItem(source_fmea_node_id="n1", control_method="siehe SOP")]
     findings, _ = rule_r001_control_method(items)
     assert len(findings) == 1
 
@@ -92,28 +92,28 @@ def test_r002_detects_empty_reaction_plan():
 # ─── R003 ───────────────────────────────────────────────────────────────────
 
 def test_r003_detects_deleted_fmea_node():
-    items = [FakeItem(step_no="10", process_name="焊接", source_fmea_node_id="node-1")]
+    items = [FakeItem(step_no="10", process_name="Schweißen", source_fmea_node_id="node-1")]
     fmea_graph = {"nodes": [], "edges": []}
     findings, _ = rule_r003_fmea_consistency(items, fmea_graph)
     assert len(findings) == 1
-    assert findings[0].title == "FMEA源工序已删除"
+    assert findings[0].title == "FMEA source operation deleted"
 
 
 def test_r003_detects_name_mismatch():
-    items = [FakeItem(step_no="10", process_name="旧名称", source_fmea_node_id="node-1")]
+    items = [FakeItem(step_no="10", process_name="Old name", source_fmea_node_id="node-1")]
     fmea_graph = {
-        "nodes": [{"id": "node-1", "type": "ProcessStep", "process_number": "10", "name": "新名称"}],
+        "nodes": [{"id": "node-1", "type": "ProcessStep", "process_number": "10", "name": "New name"}],
         "edges": [],
     }
     findings, _ = rule_r003_fmea_consistency(items, fmea_graph)
     assert len(findings) == 1
-    assert "不一致" in findings[0].title
+    assert "inconsistent" in findings[0].title
 
 
 def test_r003_passes_matching():
-    items = [FakeItem(step_no="10", process_name="焊接", source_fmea_node_id="node-1")]
+    items = [FakeItem(step_no="10", process_name="Schweißen", source_fmea_node_id="node-1")]
     fmea_graph = {
-        "nodes": [{"id": "node-1", "type": "ProcessStep", "process_number": "10", "name": "焊接"}],
+        "nodes": [{"id": "node-1", "type": "ProcessStep", "process_number": "10", "name": "Schweißen"}],
         "edges": [],
     }
     findings, _ = rule_r003_fmea_consistency(items, fmea_graph)
@@ -135,7 +135,7 @@ def test_r004_detects_cc_missing_methods():
 
 
 def test_r004_passes_when_methods_present():
-    items = [FakeItem(special_class="CC", evaluation_method="目视检查", control_method="SPC")]
+    items = [FakeItem(special_class="CC", evaluation_method="Visual inspection", control_method="SPC")]
     findings, _ = rule_r004_special_class(items)
     assert len(findings) == 0
 

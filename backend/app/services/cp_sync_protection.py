@@ -61,7 +61,7 @@ async def lock_analysis_inputs(db, analysis):
     """
     await db.refresh(analysis, with_for_update=True)
     if not analysis.is_current or analysis.status != 'done':
-        raise ValueError('影响分析已替换，请重新生成影响分析')
+        raise ValueError('Impact analysis was replaced, please regenerate')
     capa = await db.get(CAPAEightD, analysis.capa_id, populate_existing=True)
     await cp_input_state(db, capa.factory_id, capa.product_line_code, lock=True)
 

@@ -1,4 +1,4 @@
-"""Tests for dashboard pending_breakdown (仪表盘「待办事项」下钻分项计数)."""
+"""Tests for dashboard pending_breakdown (Dashboard "To-dos" drill-down itemized counts)."""
 import os
 import uuid
 
@@ -32,7 +32,7 @@ def _make_fmea(document_no, product_line_code, status, factory_id, created_by):
 
 @pytest.mark.asyncio
 async def test_get_summary_pending_breakdown_counts_fmea(db, default_factory, admin_user):
-    """get_summary 返回 pending_breakdown；fmea 项 = draft + in_review 计数。"""
+    """get_summary returns pending_breakdown; the fmea item = draft + in_review count."""
     from app.services.dashboard_service import get_summary
 
     pl = _pl_code()
@@ -47,16 +47,16 @@ async def test_get_summary_pending_breakdown_counts_fmea(db, default_factory, ad
     summary = await get_summary(db, product_line=pl, factory_id=default_factory.id)
     bd = summary["pending_breakdown"]
     assert bd["fmea"] == 2
-    # 结构完整：capa / complaint 键存在；本用例未建对应行，应为 0
+    # complete structure: capa / complaint keys exist; this case creates no such rows, so they must be 0
     assert bd["capa"] == 0
     assert bd["complaint"] == 0
-    # 合计 = 三者之和
+    # total = sum of the three
     assert summary["pending_actions"] == bd["fmea"] + bd["capa"] + bd["complaint"]
 
 
 @pytest.mark.asyncio
 async def test_get_widgets_data_propagates_pending_breakdown(monkeypatch):
-    """get_widgets_data 把 get_summary 的 pending_breakdown 透传到 kpi。"""
+    """get_widgets_data passes get_summary's pending_breakdown through to kpi."""
     from app.services import dashboard_service
 
     async def fake_get_summary(db, **kwargs):

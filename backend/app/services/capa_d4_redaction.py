@@ -10,19 +10,19 @@ INVALID_INPUT = 'PREVIEW_INPUT_INVALID'
 SOURCE_LIMIT = 'PREVIEW_SOURCE_LIMIT'
 
 MARKERS = {
-    'literal': '[指定词已遮盖]', 'credential': '[凭据已遮盖]', 'url': '[URL已遮盖]',
-    'email': '[邮箱已遮盖]', 'id_number': '[证件号已遮盖]', 'mobile': '[手机号已遮盖]',
-    'phone': '[电话号码已遮盖]',
+    'literal': '[literal redacted]', 'credential': '[credential redacted]', 'url': '[URL redacted]',
+    'email': '[email redacted]', 'id_number': '[ID number redacted]', 'mobile': '[mobile number redacted]',
+    'phone': '[phone number redacted]',
 }
 _PATTERNS = (
-    ('credential', 1, re.compile(r'\b(?:password|secret|api_key|token)\s*[:=]\s*(?:"[^"\r\n]*"|\x27[^\x27\r\n]*\x27|[^\s,，;；]+)')),
-    ('credential', 1, re.compile(r'\bbearer\s+[^\s,，;；]+')),
+    ('credential', 1, re.compile(r'\b(?:password|secret|api_key|token)\s*[:=]\s*(?:"[^"\r\n]*"|\x27[^\x27\r\n]*\x27|[^\s,\uff0c;\uff1b]+)')),
+    ('credential', 1, re.compile(r'\bbearer\s+[^\s,\uff0c;\uff1b]+')),
     ('credential', 1, re.compile(r'\beyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+\b')),
-    ('url', 2, re.compile(r'https?://[^\s<>"\x27，；]+')),
+    ('url', 2, re.compile(r'https?://[^\s<>"\x27\uff0c\uff1b]+')),
     ('email', 3, re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+")),
     ('id_number', 4, re.compile(r'(?<!\d)[1-9]\d{16}[0-9x](?!\d)')),
     ('mobile', 5, re.compile(r'(?<!\d)(?:\+?86[ -]*)?1[3-9]\d(?:[ -]?\d){8}(?!\d)')),
-    ('phone', 6, re.compile(r'(?:电话|tel|phone)\s*[:：]?\s*(?P<value>\+?\d[\d ()-]{5,}\d)')),
+    ('phone', 6, re.compile(r'(?:\u7535\u8bdd|telefon|tel|phone)\s*[:\uff1a]?\s*(?P<value>\+?\d[\d ()-]{5,}\d)')),
 )
 
 
@@ -38,7 +38,7 @@ def _matching_view(text: str):
     start = 0
     while start < len(text):
         end = start + 1
-        while end < len(text) and (unicodedata.combining(text[end]) or text[end] in 'ﾞﾟ'):
+        while end < len(text) and (unicodedata.combining(text[end]) or text[end] in '\uff9e\uff9f'):
             end += 1
         normalized = unicodedata.normalize('NFKC', text[start:end]).casefold()
         chunks.append(normalized)

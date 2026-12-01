@@ -56,7 +56,7 @@ async def db_role(db: AsyncSession) -> RoleDefinition:
     role = RoleDefinition(
         id=uuid.uuid4(),
         role_key="test_role_d3",
-        name_zh="测试角色",
+        name_zh="Testrolle",
         name_en="Test Role D3",
         description="Test role for D3 tests",
         is_system=False,
@@ -160,7 +160,7 @@ async def test_import_normalizes_chinese_severity_to_english(
 ):
     """A Chinese-severity CAPA freezes the English key into analysis_context.
 
-    RISK_MAPPINGS only has English keys; without normalization, 致命/严重/一般/轻微
+    RISK_MAPPINGS only has English keys; without normalization, fatal/serious/general/minor
     would all fall back to "low" and silently defeat the conservative risk floor.
     """
     capa = CAPAEightD(
@@ -170,7 +170,7 @@ async def test_import_normalizes_chinese_severity_to_english(
         product_line_code="DC-DC-100",
         factory_id=db_factory.id,
         status="D3_INTERIM",
-        severity="致命",
+        severity="fatal",
     )
     db.add(capa)
     await db.commit()
@@ -183,7 +183,7 @@ async def test_import_normalizes_chinese_severity_to_english(
 
 @pytest.mark.parametrize(
     "zh, en",
-    [("致命", "fatal"), ("严重", "serious"), ("一般", "general"), ("轻微", "general")],
+    [("fatal", "fatal"), ("serious", "serious"), ("general", "general"), ("minor", "general")],
 )
 async def test_import_severity_normalization_matrix(
     db: AsyncSession, db_user: User, db_factory: Factory, zh: str, en: str

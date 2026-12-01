@@ -66,13 +66,13 @@ def _prev_period(period: str) -> str:
 
 # Column definitions for the heatmap
 HEATMAP_COLUMNS = [
-    HeatmapColumn(key="risk_score", label="风险分", type="risk", polarity="higher_is_risk"),
-    HeatmapColumn(key="quality_score", label="质量分", type="score", polarity="higher_is_risk"),
-    HeatmapColumn(key="delivery_score", label="交付分", type="score", polarity="higher_is_risk"),
-    HeatmapColumn(key="compliance_score", label="合规分", type="score", polarity="higher_is_risk"),
-    HeatmapColumn(key="erp_on_time_rate", label="ERP准时率", type="percent", polarity="lower_is_risk"),
-    HeatmapColumn(key="purchase_amount_pct", label="采购占比", type="percent", polarity="neutral_exposure"),
-    HeatmapColumn(key="open_scar_count", label="开放SCAR", type="count", polarity="higher_is_risk"),
+    HeatmapColumn(key="risk_score", label="Risk score", type="risk", polarity="higher_is_risk"),
+    HeatmapColumn(key="quality_score", label="Quality score", type="score", polarity="higher_is_risk"),
+    HeatmapColumn(key="delivery_score", label="Delivery score", type="score", polarity="higher_is_risk"),
+    HeatmapColumn(key="compliance_score", label="Compliance score", type="score", polarity="higher_is_risk"),
+    HeatmapColumn(key="erp_on_time_rate", label="ERP on-time rate", type="percent", polarity="lower_is_risk"),
+    HeatmapColumn(key="purchase_amount_pct", label="Purchase share", type="percent", polarity="neutral_exposure"),
+    HeatmapColumn(key="open_scar_count", label="Open SCAR", type="count", polarity="higher_is_risk"),
     HeatmapColumn(key="ppm_value", label="PPM", type="number", polarity="higher_is_risk"),
 ]
 
@@ -428,10 +428,10 @@ async def export_heatmap(
 
         wb = Workbook()
         ws = wb.active
-        ws.title = "风险热力图"
+        ws.title = "Risk heat map"
 
         # Header
-        headers = ["供应商"] + [c.label for c in heatmap.columns] + [c.label + "(来源)" for c in heatmap.columns]
+        headers = ["Supplier"] + [c.label for c in heatmap.columns] + [c.label + " (source)" for c in heatmap.columns]
         append_row(ws, headers)
 
         # Rows with conditional formatting
@@ -458,7 +458,7 @@ async def export_heatmap(
 
     output = StringIO()
     writer = csv.writer(output)
-    headers = ["供应商"] + [c.label for c in heatmap.columns] + [c.label + "(来源)" for c in heatmap.columns]
+    headers = ["Supplier"] + [c.label for c in heatmap.columns] + [c.label + " (source)" for c in heatmap.columns]
     writer.writerow([csv_safe_value(value) for value in headers])
     for row in heatmap.rows:
         values = [row.supplier_name]

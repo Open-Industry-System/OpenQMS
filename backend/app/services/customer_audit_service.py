@@ -11,7 +11,7 @@ from app.models.audit_plan import AuditPlan
 from app.models.audit_program import AuditProgram
 from app.models.capa import CAPAEightD
 
-VALID_CUSTOMER_TYPES = {"OEM", "Tier 1", "Tier 2", "其他"}
+VALID_CUSTOMER_TYPES = {"OEM", "Tier 1", "Tier 2", "other"}
 VALID_AUDIT_MODES = {"on_site", "remote"}
 
 
@@ -34,8 +34,8 @@ async def _get_or_create_customer_program(
         program_no=f"AP-{year}-CUS-001",
         program_year=year,
         audit_type="customer",
-        scope="客户审核方案",
-        criteria="客户审核标准",
+        scope="Customer audit program",
+        criteria="Customer audit criteria",
         status="active",
         created_by=user_id,
     )

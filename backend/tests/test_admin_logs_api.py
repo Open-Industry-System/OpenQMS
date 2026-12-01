@@ -57,7 +57,7 @@ async def test_logs_forbidden_for_non_admin(db, default_factory, admin_user):
     # viewer user
     role = (await db.execute(select(RoleDefinition).where(RoleDefinition.role_key == "viewer"))).scalar_one_or_none()
     if role is None:
-        role = RoleDefinition(role_key="viewer", name_zh="只读", name_en="Viewer", is_system=True, is_active=True)
+        role = RoleDefinition(role_key="viewer", name_zh="Nur-Lese", name_en="Viewer", is_system=True, is_active=True)
         db.add(role); await db.flush()
     viewer = User(user_id=uuid.uuid4(), username="v_log", display_name="V", password_hash="h",
                   role_id=role.id, legacy_role="viewer", is_active=True, factory_id=default_factory.id)

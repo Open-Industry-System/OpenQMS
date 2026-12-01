@@ -59,7 +59,7 @@ async def db_session():
             )
             role = role_result.scalar_one_or_none()
             if role is None:
-                role = RoleDefinition(role_key="admin", name_zh="管理员", name_en="Admin", is_system=True, is_active=True)
+                role = RoleDefinition(role_key="admin", name_zh="Administrator", name_en="Admin", is_system=True, is_active=True)
                 session.add(role)
                 await session.commit()
             user = User(

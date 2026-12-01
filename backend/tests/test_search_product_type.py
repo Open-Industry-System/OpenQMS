@@ -23,7 +23,7 @@ async def _admin_user_with_permissions(db, factory: Factory) -> User:
     if role is None:
         role = RoleDefinition(
             role_key="admin",
-            name_zh="管理员",
+            name_zh="Administrator",
             name_en="Admin",
             is_system=True,
             is_active=True,
@@ -68,7 +68,7 @@ async def _admin_user_with_permissions(db, factory: Factory) -> User:
 async def test_semantic_search_filters_by_product_type(db, default_factory):
     """product_type_code=POWER should keep only product lines whose product_type_code is POWER."""
     # Seed product types
-    for code, name in [("POWER", "动力类"), ("MOTOR", "电机类")]:
+    for code, name in [("POWER", "Power"), ("MOTOR", "Motors")]:
         db.add(ProductType(code=code, name=name, is_active=True))
     await db.flush()
 
@@ -178,7 +178,7 @@ async def test_semantic_search_mismatched_pl_and_type_returns_empty(db, default_
     """When both product_line_code and product_type_code are supplied but the PL
     does not belong to that type, return empty instead of silently honoring the
     (stale) product_line_code and ignoring the type filter."""
-    for code, name in [("POWER", "动力类"), ("MOTOR", "电机类")]:
+    for code, name in [("POWER", "Power"), ("MOTOR", "Motors")]:
         db.add(ProductType(code=code, name=name, is_active=True))
     await db.flush()
     pl_codes = [("PT-DC-100", "POWER"), ("PT-AC-200", "POWER"), ("PT-MOTOR-100", "MOTOR")]
@@ -234,7 +234,7 @@ async def test_semantic_search_product_type_excludes_inactive_pl(db, default_fac
     """product_type_code expansion must only include active product lines, matching
     recommendation_scope's is_active filter — a deactivated PL's codes must not be
     passed to the embedding query for an admin querying by type."""
-    db.add(ProductType(code="POWER", name="动力类", is_active=True))
+    db.add(ProductType(code="POWER", name="Power", is_active=True))
     await db.flush()
     # PT-DC-100 active, PT-AC-200 inactive (soft-deleted) — both POWER type.
     db.add(ProductLine(code="PT-DC-100", name="PT-DC-100", factory_id=default_factory.id, product_type_code="POWER", is_active=True))

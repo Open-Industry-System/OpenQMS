@@ -98,7 +98,7 @@ export interface GraphNode {
   revised_detection?: number;
   ap?: string;
   revised_ap?: string;
-  // FailureCause/FailureMode 风险处置字段（Step6 优化门禁）
+  // FailureCause/FailureMode risk-treatment fields (Step 6 optimization gate)
   control_sufficiency_reason?: string;
   risk_acceptance_reason?: string;
   management_review_evidence?: string;
@@ -538,7 +538,7 @@ export interface AuditChecklistItem {
   item_no: string;
   clause: string;
   question: string;
-  result: "符合" | "不符合" | "不适用" | "";
+  result: "conform" | "nonconform" | "not_applicable" | "";
   evidence: string;
   note: string;
 }
@@ -1229,7 +1229,7 @@ export interface CustomerComplaint {
   batch_no: string | null;
   serial_number: string | null;
   category: "safety" | "function" | "appearance" | "delivery";
-  severity: "致命" | "严重" | "一般" | "轻微";
+  severity: "fatal" | "serious" | "general" | "minor";
   defect_desc: string;
   impact_qty: number;
   occurred_date: string | null;
@@ -1425,7 +1425,7 @@ export interface SCARLinkCAPARequest {
   capa_ref_id: string;
 }
 
-// ─── APQP 项目质量策划 ───
+// ─── APQP advanced product quality planning ───
 
 export interface APQPProject {
   project_id: string;
@@ -2184,7 +2184,7 @@ export interface D3ImpactReport {
   generated_at: string;
   created_at: string;
   // Populated by GET when a newer failed/superseded attempt exists alongside the
-  // still-valid current report, so the UI can show a "最近一次重试失败" banner.
+  // still-valid current report, so the UI can show a "last retry failed" banner.
   latest_attempt_status?: "done" | "failed" | "superseded" | null;
   latest_attempt_error?: string | null;
 }
@@ -2218,7 +2218,7 @@ export interface D3AdviceResponse {
   status?: "done" | "failed";
   error?: string | null;
   // Populated by GET when a newer failed attempt exists alongside the still-valid
-  // current generation, so the UI can show a "最近一次重试失败" banner.
+  // current generation, so the UI can show a "last retry failed" banner.
   latest_attempt_status?: "done" | "failed" | null;
   latest_attempt_error?: string | null;
 }

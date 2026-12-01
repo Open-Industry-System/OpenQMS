@@ -52,14 +52,14 @@ async def test_run_blocked_when_pc_none(pc_none_orchestrator, basic_d4_context):
     assert result.items == []
     assert len(result.stages) == 12
 
-    # Stage 1 (上下文采集) = done
+    # Stage 1 (Context collection) = done
     s1 = next(s for s in result.stages if s.index == 1)
     assert s1.status == "done"
 
-    # Stage 11 (LLM 融合排序) = blocked
+    # Stage 11 (LLM fusion ranking) = blocked
     s11 = next(s for s in result.stages if s.index == 11)
     assert s11.status == "blocked"
-    assert "未配置" in s11.summary
+    assert "No LLM" in s11.summary
 
     # All other stages = skipped
     others = [s for s in result.stages if s.index not in (1, 11)]

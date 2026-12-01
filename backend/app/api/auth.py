@@ -63,7 +63,7 @@ def _check_login_rate_limit(client_ip: str) -> None:
     if len(_login_attempts[client_ip]) >= _LOGIN_RATE_LIMIT:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="登录尝试过于频繁，请 5 分钟后再试",
+            detail="Too many login attempts, please try again in 5 minutes",
         )
     _login_attempts[client_ip].append(now)
 
@@ -173,7 +173,7 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         user.refresh_token = None
         user.refresh_token_expires = None
         await db.commit()
-        raise HTTPException(status_code=403, detail="管理员密码须通过私密初始化命令更换")
+        raise HTTPException(status_code=403, detail="The admin password must be changed via the private bootstrap command")
     # Build JWT payload — include tenant_id when request has a resolved tenant
     tenant = getattr(request.state, "tenant", None)
     token_data = {
@@ -271,10 +271,10 @@ async def delete_user_endpoint(
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="该用户存在关联业务记录，无法删除；建议改为停用",
+            detail="This user has linked business records and cannot be deleted; deactivate instead",
         )
     logger.info("AUTH_USER_DELETE user_id=%s by=%s", user_id, _admin.user_id)
-    return {"message": "用户已删除"}
+    return {"message": "User deleted"}
 
 
 @router.get("/roles")

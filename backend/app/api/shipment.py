@@ -42,7 +42,7 @@ async def list_shipments(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the customer_quality module")
 
     items, total = await customer_quality_service.list_shipments(
         db, customer_id, page, page_size,
@@ -66,7 +66,7 @@ async def create_shipment(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the customer_quality module")
 
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
@@ -90,7 +90,7 @@ async def update_shipment(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the customer_quality module")
 
     # Factory access check
     result = await db.execute(
@@ -101,7 +101,7 @@ async def update_shipment(
     )
     shipment = result.scalar_one_or_none()
     if not shipment:
-        raise HTTPException(status_code=404, detail="发运记录不存在")
+        raise HTTPException(status_code=404, detail="Shipment does not exist")
     _check_factory_access(shipment, scope)
 
     try:
@@ -121,7 +121,7 @@ async def delete_shipment(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the customer_quality module")
 
     # Factory access check
     result = await db.execute(
@@ -132,7 +132,7 @@ async def delete_shipment(
     )
     shipment = result.scalar_one_or_none()
     if not shipment:
-        raise HTTPException(status_code=404, detail="发运记录不存在")
+        raise HTTPException(status_code=404, detail="Shipment does not exist")
     _check_factory_access(shipment, scope)
 
     try:

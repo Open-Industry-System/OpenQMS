@@ -19,16 +19,16 @@ IDS = [f"00000000-0000-0000-0000-{n:012d}" for n in (101, 102, 201, 202, 203)]
 def graph():
     return {
         "nodes": [
-            {"id": "s1", "type": "ProcessStep", "process_number": "OP10", "name": "装配"},
-            {"id": "w1", "type": "ProcessWorkElement", "classification": "Machine", "name": "装配机"},
+            {"id": "s1", "type": "ProcessStep", "process_number": "OP10", "name": "Assembly"},
+            {"id": "w1", "type": "ProcessWorkElement", "classification": "Machine", "name": "Assembly machine"},
             {"id": "sf1", "type": "ProcessStepFunction", "characteristics": [
-                {"id": IDS[0], "kind": "product", "name": "孔距", "specification": "10±0.1"},
-                {"id": IDS[1], "kind": "product", "name": "平面度"},
+                {"id": IDS[0], "kind": "product", "name": "Hole distance", "specification": "10±0.1"},
+                {"id": IDS[1], "kind": "product", "name": "Flatness"},
             ]},
             {"id": "wf1", "type": "ProcessWorkElementFunction", "characteristics": [
-                {"id": IDS[2], "kind": "process", "name": "压力", "related_product_characteristic_ids": [IDS[0]]},
-                {"id": IDS[3], "kind": "process", "name": "速度"},
-                {"id": IDS[4], "kind": "process", "name": "时间"},
+                {"id": IDS[2], "kind": "process", "name": "Pressure", "related_product_characteristic_ids": [IDS[0]]},
+                {"id": IDS[3], "kind": "process", "name": "Speed"},
+                {"id": IDS[4], "kind": "process", "name": "Time"},
             ]},
         ],
         "edges": [
@@ -129,7 +129,7 @@ async def test_legacy_call_fails_closed_with_preview_guidance(admin_client, docu
     response = await admin_client.post(f"/api/control-plans/{documents[0].cp_id}/import-from-fmea",
                                        json={"fmea_id": str(documents[1].fmea_id)})
     assert response.status_code == 409
-    assert "preview" in response.text.lower() or "预览" in response.text
+    assert "preview" in response.text.lower() or "preview" in response.text
 
 
 @pytest.mark.asyncio
@@ -154,7 +154,7 @@ async def test_server_derived_fields_not_client_display_are_imported(db, admin_c
                            selected_candidate_keys=[result['items'][0]['candidate_key']])
     assert response.status_code == 200, response.text
     imported = await rows(db, documents[0].cp_id)
-    assert len(imported) == 1 and imported[0].product_characteristic == '孔距'
+    assert len(imported) == 1 and imported[0].product_characteristic == 'Hole distance'
 
 
 @pytest.mark.asyncio
@@ -261,7 +261,7 @@ async def test_revoked_authority_between_preview_and_apply(db, admin_client, doc
     from app.core.deps import RequestScope, get_request_scope
     from app.core.factory_scope import FactoryScope, ProductLineScope
     from app.main import app
-    role = RoleDefinition(id=uuid.uuid4(), role_key=uuid.uuid4().hex[:20], name_zh='测试', name_en='Test', bypass_row_level_security=False)
+    role = RoleDefinition(id=uuid.uuid4(), role_key=uuid.uuid4().hex[:20], name_zh='Test', name_en='Test', bypass_row_level_security=False)
     db.add(role)
     await db.flush()
     user = User(user_id=uuid.uuid4(), username=uuid.uuid4().hex, password_hash='not-used', legacy_role='viewer', role_id=role.id, factory_id=None)

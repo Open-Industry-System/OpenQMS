@@ -54,9 +54,9 @@ async def _validate_product_type_code(db: AsyncSession, product_type_code: str |
     existing = await db.execute(select(ProductType).where(ProductType.code == product_type_code))
     pt = existing.scalar_one_or_none()
     if pt is None:
-        raise ValueError(f"产品类型 '{product_type_code}' 不存在")
+        raise ValueError(f"Product type '{product_type_code}' does not exist")
     if not pt.is_active:
-        raise ValueError(f"产品类型 '{product_type_code}' 已停用，不可分配")
+        raise ValueError(f"Product type '{product_type_code}' is deactivated and cannot be assigned")
     return product_type_code
 
 
@@ -84,7 +84,7 @@ async def create_product_line(
 ) -> ProductLine:
     existing = await get_product_line(db, code)
     if existing:
-        raise ValueError(f"产品线 '{code}' 已存在")
+        raise ValueError(f"Product line '{code}' already exists")
     product_type_code = await _validate_product_type_code(db, product_type_code)
     pl = ProductLine(code=code, name=name, factory_id=factory_id, product_type_code=product_type_code)
     db.add(pl)
@@ -139,7 +139,7 @@ async def delete_product_line(db: AsyncSession, pl: ProductLine) -> None:
 
     if references:
         ref_list = ', '.join(f'{t}({c})' for t, c in references.items())
-        raise ValueError(f"产品线 {pl.code} 仍被以下模块引用，无法停用: {ref_list}")
+        raise ValueError(f"Product line {pl.code} is still referenced by these modules and cannot be deactivated: {ref_list}")
 
     pl.is_active = False
     await db.commit()
@@ -149,6 +149,6 @@ async def validate_product_line(db: AsyncSession, code: str) -> None:
     """Raise ValueError if product_line code doesn't exist or is inactive."""
     pl = await get_product_line(db, code)
     if pl is None:
-        raise ValueError(f"产品线 '{code}' 不存在")
+        raise ValueError(f"Product line '{code}' does not exist")
     if not pl.is_active:
-        raise ValueError(f"产品线 '{code}' 已停用")
+        raise ValueError(f"Product line '{code}' is deactivated")

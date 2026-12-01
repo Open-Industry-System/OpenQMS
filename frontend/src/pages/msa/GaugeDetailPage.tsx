@@ -279,7 +279,7 @@ export default function GaugeDetailPage() {
                       <Option value="IQC">{t("gauge.department.IQC")}</Option>
                       <Option value="PQC">{t("gauge.department.PQC")}</Option>
                       <Option value="OQC">{t("gauge.department.OQC")}</Option>
-                      <Option value="实验室">{t("gauge.department.lab")}</Option>
+                      <Option value="laboratory">{t("gauge.department.lab")}</Option>
                     </Select>
                   </Form.Item>
                 </Col>

@@ -39,7 +39,7 @@ async def test_actual_employee_preview_masks_text_and_withdraws_changed_or_denie
         if action == 'change':
             async with owned.session() as db:
                 await db.execute(update(CAPAEightD).where(CAPAEightD.report_id == owned.report_id)
-                    .values(d4_root_cause='机密客户新描述；contact@example.test；扭矩12N·m'))
+                    .values(d4_root_cause='Confidential customer new description; contact@example.test; torque12N·m'))
                 await db.commit()
         elif action in ('withdraw', 'restore'):
             async with owned.session() as db:

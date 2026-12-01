@@ -65,7 +65,7 @@ async def batch_validation_summaries(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the planning module")
 
     # Filter cp_ids to those in accessible factories
     if scope.effective_factory_id:
@@ -223,7 +223,7 @@ async def list_validation_results(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the planning module")
 
     # Factory access check on the control plan
     cp = await _get_control_plan(db, cp_id)
@@ -262,7 +262,7 @@ async def trigger_validation(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
     if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the planning module")
 
     # Factory access check on the control plan
     cp = await _get_control_plan(db, cp_id)
@@ -273,11 +273,11 @@ async def trigger_validation(
     try:
         run = await engine.validate(db, cp_id, scope.user.user_id, trigger="manual")
     except ValidationAlreadyRunning:
-        raise HTTPException(status_code=409, detail="该控制计划的校验正在运行中")
+        raise HTTPException(status_code=409, detail="Validation of this control plan is already running")
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception:
-        raise HTTPException(status_code=500, detail="校验执行失败")
+        raise HTTPException(status_code=500, detail="Validation failed")
 
     return ValidationRunResponse.model_validate(run)
 
@@ -293,7 +293,7 @@ async def list_validation_runs(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the planning module")
 
     # Factory access check on the control plan
     cp = await _get_control_plan(db, cp_id)
@@ -319,7 +319,7 @@ async def get_validation_summary(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the planning module")
 
     # Factory access check on the control plan
     cp = await _get_control_plan(db, cp_id)
@@ -364,7 +364,7 @@ async def _get_finding(db: AsyncSession, finding_id: uuid.UUID) -> CPValidationF
     )
     finding = result.scalar_one_or_none()
     if finding is None:
-        raise HTTPException(status_code=404, detail="校验结果不存在")
+        raise HTTPException(status_code=404, detail="Validation result does not exist")
     return finding
 
 
@@ -394,7 +394,7 @@ async def reject_validation_result(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
     if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the planning module")
 
     finding = await _get_finding(db, finding_id)
     _check_factory_access(finding, scope)
@@ -415,7 +415,7 @@ async def resolve_validation_result(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
     if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the planning module")
 
     finding = await _get_finding(db, finding_id)
     _check_factory_access(finding, scope)
@@ -436,12 +436,12 @@ async def reopen_validation_result(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
     if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the planning module")
 
     finding = await _get_finding(db, finding_id)
     _check_factory_access(finding, scope)
     if finding.status not in ("rejected", "resolved"):
-        raise HTTPException(status_code=400, detail="只能重新打开已拒绝或已解决的项目")
+        raise HTTPException(status_code=400, detail="Only rejected or resolved items can be reopened")
     finding.status = "open"
     finding.resolved_by = None
     finding.resolved_at = None

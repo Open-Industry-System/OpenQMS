@@ -34,20 +34,20 @@ async def test_update_fmea_public_behavior_unchanged(db, default_factory, admin_
 
 @pytest.mark.asyncio
 async def test_apply_fmea_update_does_not_commit(db, default_factory, admin_user):
-    """_apply_fmea_update 不 commit：在调用方未 commit 前，新 session 看不到 graph 变化占位——
-    这里用同 session flush 后即可查到 audit/outbox 行（证明副作用已 add），且函数无返回外 commit。"""
+    """_apply_fmea_update does not commit: until the caller commits a new session cannot see graph changes;——
+    here the same session finds the audit/outbox rows after flush (side effects added) and the function commits nothing."""
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id,
                             graph={"nodes": [{"id": "n1", "type": "FailureMode", "name": "x"}], "edges": []})
     new_graph = {"nodes": [{"id": "n1", "type": "FailureMode", "name": "y"}], "edges": []}
     await _apply_fmea_update(db, fmea, title=None, graph_data=new_graph, user_id=admin_user.user_id)
     await db.flush()
     outbox = (await db.execute(select(GraphSyncOutbox).where(GraphSyncOutbox.aggregate_id == fmea.fmea_id))).scalars().all()
-    assert len(outbox) >= 1   # 副作用已 add 到 session，但函数未 commit
+    assert len(outbox) >= 1   # side effects were added to the session, but the function did not commit
 
 
 @pytest.mark.asyncio
 async def test_update_cannot_drop_wizard_scope(db, default_factory, admin_user):
-    """N4：已带 wizardScope 的文档，更新时 incoming graph_data 丢掉 wizardScope 必须被拒绝。"""
+    """N4: for a document with wizardScope, incoming graph_data dropping wizardScope must be rejected."""
     graph = {
         "nodes": [{"id": "n1", "type": "FailureMode", "name": "x"}],
         "edges": [],

@@ -52,7 +52,7 @@ def test_models_register_exact_control_shapes_and_python_uuid_defaults():
 
 def test_reviewed_heads_and_static_equivalent_deltas(mig_db_url):
     from alembic_tenant import REVIEWED_REVISIONS
-    assert ScriptDirectory.from_config(_migration_config(mig_db_url)).get_heads() == [HEAD]
+    assert ScriptDirectory.from_config(_migration_config(mig_db_url)).get_heads() == ["20261125_neutral_codes"]
     assert REVIEWED_REVISIONS == (
         "tv001_business_snapshot",
         "tv002_agent_task_core",
@@ -70,6 +70,7 @@ def test_reviewed_heads_and_static_equivalent_deltas(mig_db_url):
         "tv012_r5_models",
         "tv013_r5_main_merge",
         "tv014_r5_responses",
+        "tv015_neutral_codes",
     )
     root = Path(__file__).resolve().parents[2]
     public = (root / "alembic/versions/20261001_agent_readonly_controls.py").read_text()
@@ -82,7 +83,7 @@ def _seed_history(conn, schema="public", runtime=True, outputs=True):
     conn.execute(sa.text(f'SET LOCAL search_path TO "{schema}", public'))
     ids = {name: uuid.uuid4() for name in ("role", "user", "factory", "capa", "plugin", "task", "run", "message", "event", "result", "receipt", "audit")}
     ids["time"] = datetime(2026, 9, 29, 10, tzinfo=UTC)
-    conn.execute(sa.text("INSERT INTO role_definitions (id,role_key,name_zh,name_en) VALUES (:role,:key,'测试','Test')"), {**ids,"key":uuid.uuid4().hex[:25]})
+    conn.execute(sa.text("INSERT INTO role_definitions (id,role_key,name_zh,name_en) VALUES (:role,:key,'Test','Test')"), {**ids,"key":uuid.uuid4().hex[:25]})
     conn.execute(sa.text("INSERT INTO users (user_id,username,password_hash,role_id,legacy_role,is_active) VALUES (:user,:name,'hash',:role,'admin',true)"), {**ids,"name":uuid.uuid4().hex})
     conn.execute(sa.text("INSERT INTO factories (id,code,name) VALUES (:factory,:code,'Historic')"), {**ids,"code":uuid.uuid4().hex[:16]})
     conn.execute(sa.text("INSERT INTO capa_eightd (report_id,document_no,title,factory_id,product_line_code,status,severity,d1_team) VALUES (:capa,:code,'Historic',:factory,'DC-DC-100','D1_TEAM','general','[]')"), {**ids,"code":uuid.uuid4().hex})
@@ -145,8 +146,11 @@ def test_public_populated_delta_backfill_and_downgrade_preserve_original_rows(mi
         command.upgrade(config,"head")
         with engine.connect() as conn:
             assert TABLES <= set(sa.inspect(conn).get_table_names())
-            assert conn.scalar(sa.text("SELECT version_num FROM alembic_version")) == HEAD
-            assert _history_rows(conn,"public") == before
+            assert conn.scalar(sa.text("SELECT version_num FROM alembic_version")) == "20261125_neutral_codes"
+            # 20261125_neutral_codes renames the default factory inserted by revision 035.
+            renamed = {**before, "factories": [{**row, "name": "Standardwerk"} if row.get("name") == "\u9ed8\u8ba4\u5de5\u5382" else row
+                                               for row in before["factories"]]}
+            assert _history_rows(conn,"public") == renamed
             _assert_backfill(conn,"public",ids)
             _assert_backfill(conn,"public",second_ids)
         command.downgrade(config,PARENT)

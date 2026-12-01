@@ -53,7 +53,7 @@ async def test_create_session_and_post_message(admin_client, stub_llm):
     sid = body["session_id"]
 
     r2 = await admin_client.post(
-        f"/api/agent/sessions/{sid}/messages", json={"content": "帮我查 SPC"}
+        f"/api/agent/sessions/{sid}/messages", json={"content": "Find SPC"}
     )
     assert r2.status_code == 200
     msg = r2.json()
@@ -135,13 +135,13 @@ async def test_post_message_ownership_check(admin_client, other_admin_user, defa
     app.dependency_overrides[get_request_scope] = lambda: _scope_for(other_admin_user, default_factory)
     try:
         r2 = await admin_client.post(
-            f"/api/agent/sessions/{sid}/messages", json={"content": "帮我查 SPC"}
+            f"/api/agent/sessions/{sid}/messages", json={"content": "Find SPC"}
         )
     finally:
         # admin_client fixture teardown will clear overrides; restore in case other tests share scope
         pass
     assert r2.status_code == 403
-    assert "无权操作他人会话" in r2.json()["detail"]
+    assert "Not allowed to operate on another user's session" in r2.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -152,7 +152,7 @@ async def test_action_decision_not_found_returns_404(admin_client):
         payload = {"reason": "test"} if endpoint != "modify" else {"reason": "test", "new_payload": {}}
         r = await admin_client.post(url, json=payload)
         assert r.status_code == 404, f"{endpoint} should return 404 for missing action"
-        assert "动作不存在" in r.json()["detail"]
+        assert "Action does not exist" in r.json()["detail"]
 
 
 @pytest.mark.asyncio

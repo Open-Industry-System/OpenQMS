@@ -118,4 +118,4 @@ async def export_heatmap_route(
 async def _authorize_suppliers(db, scope, supplier_ids):
     rows = (await db.execute(select(Supplier).where(Supplier.supplier_id.in_(supplier_ids)))).scalars().all()
     if len(rows) != len(set(supplier_ids)) or any(not is_factory_visible(s.factory_id, scope) for s in rows):
-        raise HTTPException(status_code=404, detail="供应商不存在")
+        raise HTTPException(status_code=404, detail="Supplier does not exist")

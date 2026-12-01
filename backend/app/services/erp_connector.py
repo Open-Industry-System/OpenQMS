@@ -88,18 +88,18 @@ class MockERPConnector(ERPConnector):
                 "external_id": f"ERP-SUP-{i:03d}",
                 "supplier_code": f"SUP-{i:03d}",
                 "name": [
-                    "深圳电子",
-                    "东莞五金",
-                    "苏州塑胶",
-                    "上海芯片",
-                    "北京线缆",
+                    "Elektronik Süd GmbH",
+                    "Metallwaren Nord GmbH",
+                    "Kunststofftechnik West GmbH",
+                    "Halbleiter Ost GmbH",
+                    "Kabelwerk Mitte GmbH",
                 ][i],
                 "status": "active",
                 "payment_terms": "T/T 30 days",
                 "currency": "CNY",
                 "tax_id": f"91310000{i:08d}X",
                 "bank_info": {
-                    "bank": "中国银行",
+                    "bank": "Musterbank AG",
                     "account": f"6222{i:012d}",
                 },
             }
@@ -112,13 +112,13 @@ class MockERPConnector(ERPConnector):
                 "external_id": f"ERP-CUST-{i:03d}",
                 "customer_code": f"CUST-{i:03d}",
                 "name": [
-                    "比亚迪",
-                    "宁德时代",
-                    "蔚来汽车",
-                    "理想汽车",
+                    "Fahrzeugbau Alpha AG",
+                    "Batteriesysteme Beta GmbH",
+                    "E-Mobil Gamma AG",
+                    "Automobil Delta GmbH",
                 ][i],
                 "status": "active",
-                "region": "华东",
+                "region": "Süd",
                 "customer_level": "A",
                 "tax_id": f"91440000{i:08d}Y",
             }
@@ -139,12 +139,12 @@ class MockERPConnector(ERPConnector):
             }
             for i, (name, mtype, isp) in enumerate(
                 [
-                    ("PCB板 DC-DC-100", "raw_material", True),
-                    ("MOSFET N沟道", "raw_material", True),
-                    ("电感 47uH", "raw_material", True),
-                    ("电容 100uF", "raw_material", True),
-                    ("DC-DC模块半成品", "semi_product", False),
-                    ("DC-DC-100 成品", "finished_good", False),
+                    ("PCB-Leiterplatte DC-DC-100", "raw_material", True),
+                    ("MOSFET N-Kanal", "raw_material", True),
+                    ("Induktivität 47uH", "raw_material", True),
+                    ("Kondensator 100uF", "raw_material", True),
+                    ("DC-DC-Modul Halbfertigteil", "semi_product", False),
+                    ("DC-DC-100 Fertigprodukt", "finished_good", False),
                 ]
             )
         ]
@@ -161,14 +161,14 @@ class MockERPConnector(ERPConnector):
             }
             for i, (code, zone, ltype) in enumerate(
                 [
-                    ("RCV-01", "接收区", "receiving"),
-                    ("IQC-01", "检验区", "inspection"),
-                    ("QAR-01", "隔离区", "quarantine"),
-                    ("FRZ-01", "冻结区", "frozen"),
-                    ("SCR-01", "报废区", "scrap"),
-                    ("STK-A1", "A区", "normal"),
-                    ("STK-B1", "B区", "normal"),
-                    ("STK-C1", "C区", "normal"),
+                    ("RCV-01", "Wareneingangsbereich", "receiving"),
+                    ("IQC-01", "Prüfbereich", "inspection"),
+                    ("QAR-01", "Quarantänebereich", "quarantine"),
+                    ("FRZ-01", "Sperrbereich", "frozen"),
+                    ("SCR-01", "Ausschussbereich", "scrap"),
+                    ("STK-A1", "A-Bereich", "normal"),
+                    ("STK-B1", "B-Bereich", "normal"),
+                    ("STK-C1", "C-Bereich", "normal"),
                 ]
             )
         ]
@@ -489,7 +489,7 @@ async def test_erp_connection(
         )
         return {
             "success": True,
-            "message": f"已连接，获取到 {len(suppliers)} 条供应商数据。",
+            "message": f"Connected, retrieved {len(suppliers)} supplier records.",
         }
     except Exception as e:
         return {"success": False, "message": str(e)}

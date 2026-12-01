@@ -292,7 +292,7 @@ async def test_build_client_local_returns_base_url_and_no_client(monkeypatch):
 @pytest.mark.asyncio
 async def test_build_client_ollama_aliases_local(monkeypatch):
     """ollama provider is recognized and routed through the local (/api/generate) path,
-    so .env.e2e's LLM_PROVIDER=ollama no longer falls through to '未知 provider'."""
+    so .env.e2e's LLM_PROVIDER=ollama no longer falls through to 'unknown provider'."""
     from app.schemas.ai_config import AIConfigOut
 
     async def _cfg(db):

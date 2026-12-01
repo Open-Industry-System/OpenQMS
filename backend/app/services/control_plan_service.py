@@ -176,7 +176,7 @@ async def update_control_plan(
             (cp.factory_id, requested_product_line),
         ])
 
-    # 原子乐观锁校验：强制刷新 + SELECT ... FOR UPDATE
+    # atomic optimistic lock check: force refresh + SELECT ... FOR UPDATE
     result = await db.execute(
         select(ControlPlan)
         .where(ControlPlan.cp_id == cp.cp_id)
@@ -193,7 +193,7 @@ async def update_control_plan(
             from app.core.factory_scope import resolve_create_factory_id
             destination_factory = await resolve_create_factory_id(db, scope, requested_product_line)
             if destination_factory != fresh.factory_id:
-                raise ValueError("产品线必须属于当前工厂")
+                raise ValueError("Product line must belong to the current plant")
     if (
         requested_product_line is not None
         and fresh.product_line_code != observed_product_line
@@ -227,8 +227,8 @@ async def update_control_plan(
     ]:
         value = getattr(data, field, None)
         if value is not None and value != getattr(cp, field, None):
-            # AuditLog.changed_fields is JSONB: UUID 须先序列化成 str，否则
-            # json.dumps 抛 TypeError（fmea_ref_id 是 UUID 类型）。
+            # AuditLog.changed_fields is JSONB: UUID must be serialized to str first, otherwise
+            # json.dumps raises TypeError (fmea_ref_id is a UUID).
             changed_fields[field] = str(value) if isinstance(value, uuid.UUID) else value
             setattr(cp, field, value)
 
@@ -257,7 +257,7 @@ async def update_control_plan(
                 continue
             if raw_s.lower().startswith("temp-"):
                 if raw_s in seen_temp_ids:
-                    raise ValueError(f"重复 item_id: {raw_s}")
+                    raise ValueError(f"Duplicate item_id: {raw_s}")
                 seen_temp_ids.add(raw_s)
                 resolved.append((item_data, None))
                 continue
@@ -266,13 +266,13 @@ async def update_control_plan(
             try:
                 cand = uuid.UUID(raw_s)
             except (ValueError, AttributeError, TypeError) as e:
-                raise ValueError(f"非法 item_id（须为空、temp-* 或本 CP 的 UUID）: {raw_s}") from e
+                raise ValueError(f"Invalid item_id (must be empty, temp-* or a UUID of this CP): {raw_s}") from e
             sid = str(cand)
             if sid in seen_uuid_ids:
-                raise ValueError(f"重复 item_id: {sid}")
+                raise ValueError(f"Duplicate item_id: {sid}")
             seen_uuid_ids.add(sid)
             if sid not in existing_by_id:
-                raise ValueError(f"item_id 不属于当前控制计划: {sid}")
+                raise ValueError(f"item_id does not belong to the current control plan: {sid}")
             source_ref = existing_by_id[sid].source_characteristic_ref
             if source_ref is not None:
                 try:
@@ -372,7 +372,7 @@ async def update_control_plan(
             changed_fields["items_deleted"] = deleted
 
     if changed_fields:
-        cp.lock_version += 1  # 只在有实际变更时递增乐观锁版本
+        cp.lock_version += 1  # only increment the optimistic lock version on real changes
         await create_audit_log(
             db,
             user_id=user_id,
@@ -382,7 +382,7 @@ async def update_control_plan(
             detail=changed_fields,
         )
 
-        # 强制覆盖时记录审计日志
+        # write an audit log on forced overwrite
         if confirmed_latest_lock_version is not None:
             await create_audit_log(
                 db,
@@ -476,7 +476,7 @@ async def approve_control_plan(
     cp.updated_by = user_id
 
     # Create version snapshot on approve
-    await create_cp_version(db, cp, "approve", "审批通过，版本发布", user_id)
+    await create_cp_version(db, cp, "approve", "Approved, version released", user_id)
 
     await create_audit_log(
         db,
@@ -511,7 +511,7 @@ async def _import_tenant_boundary(db: AsyncSession, *, extra_tables=()) -> str:
     actual = await db.scalar(text("SELECT current_schema()"))
     if schema is not None:
         if actual != schema:
-            raise CharacteristicImportError("资源不存在", 404)
+            raise CharacteristicImportError("Resource does not exist", 404)
         for table in (
             "control_plans", "control_plan_items", "control_plan_versions",
             "fmea_documents", "fmea_versions", "users", "role_definitions",
@@ -523,7 +523,7 @@ async def _import_tenant_boundary(db: AsyncSession, *, extra_tables=()) -> str:
                 "WHERE c.oid=to_regclass(:table)"
             ), {"table": table})
             if namespace != schema:
-                raise CharacteristicImportError("资源不存在", 404)
+                raise CharacteristicImportError("Resource does not exist", 404)
     return actual
 
 
@@ -550,17 +550,17 @@ async def _import_authority(db: AsyncSession, scope, *, lock: bool):
         User.user_id == scope.user.user_id
     ), parent=True)).scalar_one_or_none()
     if user is None or not user.is_active:
-        raise CharacteristicImportError("无导入权限", 403)
+        raise CharacteristicImportError("No import permission", 403)
     role = (await fresh(select(RoleDefinition).where(RoleDefinition.id == user.role_id), parent=True)).scalar_one_or_none()
     if role is None or not role.is_active:
-        raise CharacteristicImportError("无导入权限", 403)
+        raise CharacteristicImportError("No import permission", 403)
     permissions = (await fresh(select(RolePermission).where(
         RolePermission.role_id == role.id,
         RolePermission.module.in_(["planning", "fmea", "group"]),
     ).order_by(RolePermission.module))).scalars().all()
     levels = {p.module: p.permission_level for p in permissions}
     if levels.get("planning", 0) < 2 or levels.get("fmea", 0) < 1:
-        raise CharacteristicImportError("需要计划写权限和 FMEA 查看权限", 403)
+        raise CharacteristicImportError("Planning write and FMEA view permission required", 403)
     factories = (await fresh(select(UserFactory).where(UserFactory.user_id == user.user_id)
                              .order_by(UserFactory.factory_id))).scalars().all()
     lines = (await fresh(select(UserProductLine).where(UserProductLine.user_id == user.user_id)
@@ -581,7 +581,7 @@ def _import_check_access(entity, scope, factory_scope, pl_scope):
         or scope.pl_scope.mode == "NONE"
         or (scope.pl_scope.mode == "EXPLICIT" and entity.product_line_code not in (scope.pl_scope.codes or []))
     ):
-        raise CharacteristicImportError("资源不存在", 404)
+        raise CharacteristicImportError("Resource does not exist", 404)
 
 
 async def _characteristic_import_context(db, cp_id, req, scope, *, lock=False):
@@ -590,13 +590,13 @@ async def _characteristic_import_context(db, cp_id, req, scope, *, lock=False):
 
     tenant = await _import_tenant_boundary(db)
     if req.source_fmea_version_id is None or req.expected_lock_version is None:
-        raise CharacteristicImportError("缺少预览上下文，请重新 preview / 预览后导入")
+        raise CharacteristicImportError("Preview context missing, please preview again before importing")
     cp = await db.scalar(select(ControlPlan).where(ControlPlan.cp_id == cp_id)
                          .execution_options(populate_existing=True))
     fmea = await db.scalar(select(FMEADocument).where(FMEADocument.fmea_id == req.fmea_id)
                            .execution_options(populate_existing=True))
     if cp is None or fmea is None:
-        raise CharacteristicImportError("资源不存在", 404)
+        raise CharacteristicImportError("Resource does not exist", 404)
     if lock:
         # Existing scope-before-parent ordering and deterministic version locks.
         observed = (cp.factory_id, cp.product_line_code, fmea.factory_id, fmea.product_line_code)
@@ -604,22 +604,22 @@ async def _characteristic_import_context(db, cp_id, req, scope, *, lock=False):
             await lock_candidate_scopes(db, [(cp.factory_id, cp.product_line_code), (fmea.factory_id, fmea.product_line_code)])
             await lock_version_parents_in_order(db, [("control_plan", cp_id), ("fmea", req.fmea_id)])
         except ValueError as exc:
-            raise CharacteristicImportError("资源范围已变化，请重新预览") from exc
+            raise CharacteristicImportError("Resource scope changed, please preview again") from exc
         await db.refresh(cp)
         await db.refresh(fmea)
         if observed != (cp.factory_id, cp.product_line_code, fmea.factory_id, fmea.product_line_code):
-            raise CharacteristicImportError("资源范围已变化，请重新预览")
+            raise CharacteristicImportError("Resource scope changed, please preview again")
     factory_scope, pl_scope = await _import_authority(db, scope, lock=lock)
     for entity in (cp, fmea):
         _import_check_access(entity, scope, factory_scope, pl_scope)
     if cp.factory_id != fmea.factory_id or cp.product_line_code != fmea.product_line_code:
-        raise CharacteristicImportError("来源与目标范围不一致")
+        raise CharacteristicImportError("Source and target scope do not match")
     if cp.status != "draft":
-        raise CharacteristicImportError("仅草稿控制计划允许首次导入")
+        raise CharacteristicImportError("Initial import is only allowed into draft control plans")
     if cp.lock_version != req.expected_lock_version:
-        raise CharacteristicImportError("控制计划已变化，请重新预览")
+        raise CharacteristicImportError("Control plan changed, please preview again")
     if cp.fmea_ref_id not in (None, fmea.fmea_id):
-        raise CharacteristicImportError("source_conflict: 控制计划已关联其他来源")
+        raise CharacteristicImportError("source_conflict: control plan is linked to another source")
     if cp.source_fmea_version_id is not None:
         accepted_source = await db.scalar(select(FMEAVersion).where(
             FMEAVersion.version_id == cp.source_fmea_version_id,
@@ -627,9 +627,9 @@ async def _characteristic_import_context(db, cp_id, req, scope, *, lock=False):
             FMEAVersion.factory_id == cp.factory_id,
         ))
         if accepted_source is None:
-            raise CharacteristicImportError("source_conflict: 控制计划版本关联其他来源")
+            raise CharacteristicImportError("source_conflict: control plan version is linked to another source")
     if fmea.fmea_type != "PFMEA":
-        raise CharacteristicImportError("仅允许 PFMEA 来源")
+        raise CharacteristicImportError("Only PFMEA is allowed as source")
     version = await db.scalar(select(FMEAVersion).where(
         FMEAVersion.version_id == req.source_fmea_version_id,
         FMEAVersion.fmea_id == fmea.fmea_id,
@@ -639,25 +639,25 @@ async def _characteristic_import_context(db, cp_id, req, scope, *, lock=False):
     # a status wrapper. The current document may already be in rework.
     if (version is None or version.change_type != "approve" or version.major_no < 1
             or version.minor_no != 0 or not await verify_fmea_version(db, version.version_id)):
-        raise CharacteristicImportError("来源必须为本 PFMEA 的真实批准快照，请重新预览")
+        raise CharacteristicImportError("Source must be a real approved snapshot of this PFMEA, please preview again")
     return cp, fmea, version, tenant
 
 
 def _import_step_ids(req, graph):
     if req.step_ids is not None and req.step_nos is not None:
-        raise CharacteristicImportError("step_ids 与 step_nos 不可同时指定")
+        raise CharacteristicImportError("step_ids and step_nos cannot both be specified")
     if req.step_nos is not None:
         ids = []
         for number in req.step_nos:
             matches = [str(n["id"]) for n in graph.get("nodes", [])
                        if n.get("type") == "ProcessStep" and n.get("process_number") == number]
             if len(matches) != 1:
-                raise CharacteristicImportError("step_nos 必须唯一匹配工序，请按 ID 重新预览")
+                raise CharacteristicImportError("step_nos must map to a unique operation; preview again by ID")
             ids.extend(matches)
     else:
         ids = req.step_ids or []
     if not ids:
-        raise CharacteristicImportError("请选择工序后重新预览；空选择不代表全部")
+        raise CharacteristicImportError("Select operations and preview again; an empty selection does not mean all")
     return tuple(sorted(set(ids)))
 
 
@@ -671,7 +671,7 @@ async def _build_characteristic_import_preview(db, cp, fmea, version, tenant, re
     result = derive_cp_items(fmea_id=fmea.fmea_id, fmea_type=fmea.fmea_type,
                              graph=version.snapshot, step_ids=step_ids)
     if any(i.code == "invalid_step_selection" for i in result.issues):
-        raise CharacteristicImportError("工序选择无效，请重新预览")
+        raise CharacteristicImportError("Invalid operation selection, please preview again")
     existing = list((await db.scalars(select(ControlPlanItem).where(
         ControlPlanItem.cp_id == cp.cp_id
     ).order_by(ControlPlanItem.sort_order, ControlPlanItem.item_id)
@@ -679,17 +679,17 @@ async def _build_characteristic_import_preview(db, cp, fmea, version, tenant, re
     by_source = {}
     for row in existing:
         if row.factory_id != cp.factory_id:
-            raise CharacteristicImportError("控制计划行范围不一致")
+            raise CharacteristicImportError("Control plan row scope inconsistent")
         if row.source_characteristic_ref is not None:
             try:
                 ref = CharacteristicSourceRef.model_validate(row.source_characteristic_ref)
             except ValueError as exc:
-                raise CharacteristicImportError("旧来源需人工确认，不可首次导入覆盖") from exc
+                raise CharacteristicImportError("Legacy source needs manual confirmation; initial import cannot overwrite") from exc
             if ref.fmea_id != fmea.fmea_id:
-                raise CharacteristicImportError("source_conflict: 已有行关联其他来源")
+                raise CharacteristicImportError("source_conflict: existing row is linked to another source")
             by_source.setdefault(source_key(ref), []).append(row)
         elif row.source_fmea_node_id is not None:
-            raise CharacteristicImportError("旧自由文本来源需人工确认，请使用同步流程")
+            raise CharacteristicImportError("Legacy free-text source needs manual confirmation; use the sync flow")
     issues = [asdict(i) for i in result.issues]
     items = []
     for mapped in result.items:
@@ -697,10 +697,10 @@ async def _build_characteristic_import_preview(db, cp, fmea, version, tenant, re
         matches = by_source.get(source_key(ref), [])
         if len(matches) > 1:
             issues.append({"code": "ambiguous_existing_rows", "node_id": ref.step_id,
-                           "blocking": True, "message": "同源多个控制行，请人工确认；不覆盖或合并"})
+                           "blocking": True, "message": "Multiple control rows from the same source; confirm manually; no overwrite or merge"})
         if len(matches) == 1:
             issues.append({"code": "existing_source_requires_sync", "node_id": ref.step_id,
-                           "blocking": False, "message": "已有同源行原样保留，变更请使用同步流程"})
+                           "blocking": False, "message": "Existing rows from the same source are kept as is; use the sync flow for changes"})
         action = "existing" if matches else "add"
         item_id = matches[0].item_id if len(matches) == 1 else None
         items.append({"candidate_key": candidate_key(action, ref, item_id), "action": action,
@@ -741,11 +741,11 @@ async def import_from_fmea(
     the sole commit. No post-commit business queries can lose tenant binding.
     """
     if scope is None or scope.user.user_id != user_id:
-        raise CharacteristicImportError("需要当前请求授权上下文", 403)
+        raise CharacteristicImportError("Authorization context of the current request required", 403)
     if not req.preview_digest or req.selected_candidate_keys is None:
-        raise CharacteristicImportError("缺少预览上下文，请重新 preview / 预览后导入")
+        raise CharacteristicImportError("Preview context missing, please preview again before importing")
     if not req.selected_candidate_keys or len(set(req.selected_candidate_keys)) != len(req.selected_candidate_keys):
-        raise CharacteristicImportError("请选择有效候选，空或重复选择不可导入")
+        raise CharacteristicImportError("Select valid candidates; empty or duplicate selections cannot be imported")
     savepoint = await db.begin_nested()
     released = False
     try:
@@ -753,12 +753,12 @@ async def import_from_fmea(
         cp, fmea, version, _ = context
         preview, existing = await _build_characteristic_import_preview(db, *context, req)
         if preview["preview_digest"] != req.preview_digest:
-            raise CharacteristicImportError("预览已过期，请重新预览")
+            raise CharacteristicImportError("Preview expired, please preview again")
         candidates = {i["candidate_key"]: i for i in preview["items"]}
         if not set(req.selected_candidate_keys) <= candidates.keys():
-            raise CharacteristicImportError("候选键不属于本次预览")
+            raise CharacteristicImportError("Candidate key does not belong to this preview")
         if any(i["blocking"] for i in preview["issues"]):
-            raise CharacteristicImportError("预览存在阻塞问题，请人工确认后重新预览")
+            raise CharacteristicImportError("Preview has blocking issues; review manually and preview again")
         selected = set(req.selected_candidate_keys)
         by_id = {str(r.item_id): r for r in existing}
         accepted = []
@@ -793,7 +793,7 @@ async def import_from_fmea(
             # Approval may already have been delivered before this CP existed.
             # Persist incomplete coverage now; never wait for another event.
             cp.sync_pending = not await _cp_has_handled_latest_approval(db, cp)
-            await stage_cp_version(db, cp, "import", "PFMEA 特性首次导入", user_id,
+            await stage_cp_version(db, cp, "import", "PFMEA characteristics first import", user_id,
                                     source_fmea_version_id=version.version_id)
         response = [ControlPlanItemResponse.model_validate(row) for row in accepted]
         await savepoint.commit()
@@ -970,7 +970,7 @@ async def sync_csr_to_control_plan(
     result = await db.execute(select(ControlPlan).where(ControlPlan.cp_id == plan_id))
     plan = result.scalar_one_or_none()
     if not plan:
-        raise ValueError("控制计划不存在")
+        raise ValueError("Control plan does not exist")
 
     # 2. Query customer CSR
     result = await db.execute(select(Customer).where(Customer.customer_id.in_(customer_ids)))

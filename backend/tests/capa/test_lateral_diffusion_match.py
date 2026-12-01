@@ -47,7 +47,7 @@ def test_aggregate_unknown_type_for_untyped_pl():
     }]
     out, truncated = aggregate_by_type(hits)
     assert out[0]["product_type_code"] == "unknown"
-    assert out[0]["product_type_name"] == "未分类"
+    assert out[0]["product_type_name"] == "Unclassified"
     assert out[0]["product_lines"][0]["code"] == "PL-X"
     assert truncated is False
 
@@ -137,7 +137,7 @@ async def _seed_base(db, suffix: str):
     role = RoleDefinition(
         id=uuid.uuid4(),
         role_key=f"lat_role_{suffix}",
-        name_zh="横向测试角色",
+        name_zh="Laterale Testrolle",
         name_en="Lateral Test Role",
         description="test",
         is_system=False,

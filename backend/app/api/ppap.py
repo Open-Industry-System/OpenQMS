@@ -78,7 +78,7 @@ async def list_ppaps(
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 PPAP 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the PPAP module")
 
     # Product line filtering via RequestScope
     if scope.pl_scope.mode == "NONE":
@@ -105,7 +105,7 @@ async def get_ppap(
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 PPAP 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the PPAP module")
 
     ppap = await ppap_service.get_ppap(db, ppap_id)
     if not ppap:
@@ -122,7 +122,7 @@ async def create_ppap(
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the PPAP module")
 
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
@@ -155,7 +155,7 @@ async def update_ppap(
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the PPAP module")
 
     ppap = await ppap_service.get_ppap(db, ppap_id)
     if not ppap:
@@ -182,7 +182,7 @@ async def update_ppap_element(
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the PPAP module")
 
     # Check parent PPAP factory access
     ppap = await ppap_service.get_ppap(db, ppap_id)
@@ -233,10 +233,10 @@ async def transition_ppap(
     perm_level = await get_user_permission(scope.user, Module.PPAP, db)
     if req.action in ("approve", "reject"):
         if perm_level < PermissionLevel.APPROVE:
-            raise HTTPException(403, "需要 manager 或 admin 权限")
+            raise HTTPException(403, "Manager or admin rights required")
     elif req.action in ("submit", "resubmit"):
         if perm_level < PermissionLevel.CREATE:
-            raise HTTPException(403, "需要 engineer 或更高权限")
+            raise HTTPException(403, "Engineer or higher rights required")
 
     ppap = await ppap_service.get_ppap(db, ppap_id)
     if not ppap:
@@ -260,7 +260,7 @@ async def delete_ppap(
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the PPAP module")
 
     ppap = await ppap_service.get_ppap(db, ppap_id)
     if not ppap:
@@ -268,6 +268,6 @@ async def delete_ppap(
     _check_factory_access(ppap, scope)
     try:
         await ppap_service.delete_ppap(db, ppap, scope.user.user_id)
-        return {"message": "PPAP 已删除"}
+        return {"message": "PPAP deleted"}
     except ValueError as e:
         raise HTTPException(400, str(e))

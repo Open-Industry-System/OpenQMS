@@ -251,9 +251,9 @@ async def validate_gauge_for_use(db: AsyncSession, gauge_id: uuid.UUID) -> Gauge
     """
     gauge = await db.get(Gauge, gauge_id)
     if gauge is None:
-        raise ValueError(f"量具 {gauge_id} 不存在")
+        raise ValueError(f"Gauge {gauge_id} does not exist")
     if gauge.status != "active":
-        raise ValueError(f"量具 '{gauge.name}' ({gauge.gauge_no}) 当前状态为 '{gauge.status}'，不可用于检验。仅 'active' 状态量具可用。")
+        raise ValueError(f"Gauge '{gauge.name}' ({gauge.gauge_no}) has status '{gauge.status}' and cannot be used for inspection. Only 'active' gauges are allowed.")
     if gauge.next_calibration_date and gauge.next_calibration_date < date.today():
-        raise ValueError(f"量具 '{gauge.name}' ({gauge.gauge_no}) 校准已过期 (到期日: {gauge.next_calibration_date.isoformat()})，请先完成校准。")
+        raise ValueError(f"Calibration of gauge '{gauge.name}' ({gauge.gauge_no}) has expired (due: {gauge.next_calibration_date.isoformat()}); please calibrate first.")
     return gauge

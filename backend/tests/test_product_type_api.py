@@ -4,7 +4,7 @@ from app.models.product_line import ProductLine
 
 @pytest.mark.asyncio
 async def test_create_product_type_admin_ok(admin_client):
-    resp = await admin_client.post("/api/product-types", json={"code": "POWER", "name": "电源类"})
+    resp = await admin_client.post("/api/product-types", json={"code": "POWER", "name": "Power supplies"})
     assert resp.status_code == 200
     assert resp.json()["code"] == "POWER"
 
@@ -17,10 +17,10 @@ async def test_create_product_type_duplicate_logs_failed_audit(db, default_facto
     from app.models.audit import AuditLog
     from sqlalchemy import select
 
-    await create_product_type(db, "POWER", "电源类", None, admin_user.user_id)
+    await create_product_type(db, "POWER", "Power supplies", None, admin_user.user_id)
     # Second create with the same code → 400 at the API / ValueError at the service.
     with pytest.raises(ValueError):
-        await create_product_type(db, "POWER", "电源类", None, admin_user.user_id)
+        await create_product_type(db, "POWER", "Power supplies", None, admin_user.user_id)
 
     failed = (await db.execute(
         select(AuditLog).where(AuditLog.table_name == "product_types", AuditLog.action == "CREATE_FAILED")
@@ -58,18 +58,18 @@ async def test_create_product_type_non_admin_forbidden(db, viewer_user, default_
 
 @pytest.mark.asyncio
 async def test_delete_product_type_refused_when_active_product_line_references(admin_client, db, default_factory):
-    await admin_client.post("/api/product-types", json={"code": "POWER", "name": "电源类"})
+    await admin_client.post("/api/product-types", json={"code": "POWER", "name": "Power supplies"})
     # Use a unique product-line code (admin_user fixture pre-creates DC-DC-100).
     db.add(ProductLine(code="PT-REF-1", name="Ref PL", factory_id=default_factory.id, product_type_code="POWER"))
     await db.commit()
     resp = await admin_client.delete("/api/product-types/POWER")
     assert resp.status_code == 400
-    assert "引用" in resp.json()["detail"]
+    assert "still used by active product lines" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
 async def test_delete_product_type_soft_deletes_when_no_references(admin_client):
-    await admin_client.post("/api/product-types", json={"code": "MOTOR", "name": "电机类"})
+    await admin_client.post("/api/product-types", json={"code": "MOTOR", "name": "Motors"})
     resp = await admin_client.delete("/api/product-types/MOTOR")
     assert resp.status_code == 200
     resp = await admin_client.get("/api/product-types")

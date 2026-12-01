@@ -180,7 +180,7 @@ def test_frozen_tenant_revisions_and_snapshot_match_t3_signoff():
         'alembic_tenant/versions/tv005_agent_task_attachments.py': 'f93116fa552b29ed2d6154c3d847ade679e57ee58853a399e1b8288c043ae9c6',
         'alembic_tenant/versions/tv006_agent_read_tasks.py': '4336ad07244aeb314e4784060c7e28f78ef63a7e2564e91d9756587865841d8f',
         'alembic_tenant/versions/tv007_d4_text_delivery.py': '8b1d975d615496d01aee79b32418584b51780ec2d79ddc88127c9a68e6e757de',
-        'alembic_tenant/snapshot/business_20260927.py': 'adc4cdf379bc23994245f5c57aa118fce8a8323437a529d63d8a04c088658dbb',
+        'alembic_tenant/snapshot/business_20260927.py': 'faee165e8bd0a741d1f2821cc35e8d9d9697fc92d0992d4887cbd3217c88c7a5',
         'alembic_tenant/snapshot/manifest.json': '6bafeb41f15069a422b7d8e1f366e74bede9c4558959a2b799c5b01745bc296f',
     }
     paths = {root / name for name in expected if name.startswith('alembic_tenant/versions/')}

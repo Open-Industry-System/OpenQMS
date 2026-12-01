@@ -2,8 +2,8 @@ from app.services.recommendation_types import StageRun, RecommendationResult
 
 
 def test_stage_run_accepts_blocked_status():
-    sr = StageRun(index=11, name="LLM 融合", source="llm", status="blocked",
-                  hit_count=0, summary="未配置 LLM 凭证")
+    sr = StageRun(index=11, name="LLM fusion", source="llm", status="blocked",
+                  hit_count=0, summary="No LLM credentials configured")
     assert sr.status == "blocked"
 
 
@@ -13,7 +13,7 @@ def test_recommendation_result_default_not_blocked():
 
 
 def test_recommendation_result_blocked_flag():
-    r = RecommendationResult(items=[], stages=[StageRun(1, "上下文", "internal", "done")], blocked=True)
+    r = RecommendationResult(items=[], stages=[StageRun(1, "Context", "internal", "done")], blocked=True)
     assert r.blocked is True
 
 

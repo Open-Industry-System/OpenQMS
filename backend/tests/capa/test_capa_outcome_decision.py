@@ -27,13 +27,13 @@ def decision_provider(monkeypatch):
         return ProviderClient(provider='openai', client=object(), model='task4-unit')
     async def complete(pc, prompt, schema):
         assert 'lesson_summary' in schema['properties']
-        return {'lesson_summary': '已实施措施及验证结果', 'tags': ['措施', '验证', '预防']}
+        return {'lesson_summary': 'Implemented actions and verification results', 'tags': ['Actions', 'Verification', 'Prevention']}
     monkeypatch.setattr(provider_adapter, 'build_client', client)
     monkeypatch.setattr(provider_adapter, 'complete_json', complete)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('target,reason', [('D8_CLOSURE', None), ('D7_PREVENTION', '证据不足')])
+@pytest.mark.parametrize('target,reason', [('D8_CLOSURE', None), ('D7_PREVENTION', 'Insufficient evidence')])
 async def test_without_seen_revision_is_rejected(review_http_client, review_case, target, reason):
     before = await review_case.snapshot()
     response = await review_http_client.post(f'/api/capa/{review_case.report_id}/advance',
@@ -50,9 +50,9 @@ async def test_stale_material_rejected(review_http_client, review_case, field):
     async with review_case.session_factory() as db:
         if field == 'verification':
             row = await db.get(CapaRootCauseVerification, review_case.verification_id)
-            row.result = '补充验证结果'
+            row.result = 'Additional verification result'
         else:
-            await update_capa(db, await review_case.report(db), {field: '补充复测'}, review_case.actor_id)
+            await update_capa(db, await review_case.report(db), {field: 'Additional re-test'}, review_case.actor_id)
         await db.commit()
     before = await review_case.snapshot()
     response = await review_http_client.post(f'/api/capa/{review_case.report_id}/advance',
@@ -86,7 +86,7 @@ async def test_empty_rejection_reason_still_rejected(review_http_client, review_
     response = await review_http_client.post(f'/api/capa/{review_case.report_id}/advance',
         json={'target_state': 'D7_PREVENTION', 'reject_reason': '  ', **seen})
     assert response.status_code == 400
-    assert response.json()['detail'] == '驳回需填写理由'
+    assert response.json()['detail'] == 'A reason is required for rejection'
     assert await review_case.snapshot() == before
 
 
@@ -116,13 +116,13 @@ async def test_actual_approval_receipt_reader_and_archive(review_http_client, re
 async def test_rejection_receipt_and_resubmitted_round(review_http_client, review_case):
     seen = await expectation(review_case)
     response = await review_http_client.post(f'/api/capa/{review_case.report_id}/advance',
-        json={'target_state': 'D7_PREVENTION', 'reject_reason': '验证不足', **seen})
+        json={'target_state': 'D7_PREVENTION', 'reject_reason': 'Insufficient verification', **seen})
     assert response.status_code == 200, response.text
     async with review_case.session_factory() as db:
         audit = (await db.scalars(select(AuditLog).where(AuditLog.record_id == review_case.report_id,
             AuditLog.action == 'D8_REJECTED'))).one()
         assert set(audit.changed_fields['outcome_review']) == {'contract', 'round_id', 'revision', 'doc_decision_id', 'source_versions'}
-        assert audit.changed_fields['reject_reason'] == '验证不足'
+        assert audit.changed_fields['reject_reason'] == 'Insufficient verification'
         capa = await review_case.report(db)
         capa.status = 'D8_GATE_PENDING'
         await db.commit()
@@ -130,7 +130,7 @@ async def test_rejection_receipt_and_resubmitted_round(review_http_client, revie
     new = await read(review_case)
     assert str(new.review_round_id) != seen['expected_review_round_id']
     response = await review_http_client.post(f'/api/capa/{review_case.report_id}/advance',
-        json={'target_state': 'D7_PREVENTION', 'reject_reason': '旧轮次', **seen})
+        json={'target_state': 'D7_PREVENTION', 'reject_reason': 'Old round', **seen})
     assert response.status_code == 409
 
 
@@ -206,7 +206,7 @@ async def test_partial_expectation_rejected(review_http_client, review_case, mis
     seen = await expectation(review_case)
     seen.pop(missing)
     response = await review_http_client.post(f'/api/capa/{review_case.report_id}/advance',
-        json={'target_state': 'D7_PREVENTION', 'reject_reason': '需补证据', **seen})
+        json={'target_state': 'D7_PREVENTION', 'reject_reason': 'Evidence needed', **seen})
     assert response.status_code == 409
     assert response.json()['detail'] == 'CAPA_OUTCOME_REVIEW_REQUIRED'
 
@@ -231,7 +231,7 @@ async def test_current_outcome_prerequisites_not_nonempty_text_inference(review_
     response = await review_http_client.post(f'/api/capa/{review_case.report_id}/advance',
         json={'target_state': 'D8_CLOSURE', **seen})
     assert response.status_code == 400
-    assert 'D8 审批需' in response.json()['detail']
+    assert 'D8 approval requires' in response.json()['detail']
     assert await review_case.snapshot() == before
 
 
@@ -249,7 +249,7 @@ async def test_current_cp_version_gate_rechecked_at_approval(review_http_client,
     response = await review_http_client.post(f'/api/capa/{review_case.report_id}/advance',
         json={'target_state': 'D8_CLOSURE', **seen})
     assert response.status_code == 400
-    assert response.json()['detail'] == '文档已变更，请重新审核'
+    assert response.json()['detail'] == 'Document changed, please re-audit'
 
 
 @pytest.mark.asyncio
@@ -328,23 +328,23 @@ async def test_real_employee_http_rr_decision_binding(owned_local_trial, decisio
     async with owned.session() as db:
         report_id = await bootstrap(db, owned.admin_user_id)
         capa = await db.get(CAPAEightD, report_id)
-        capa.d5_correction, capa.d6_verification, capa.d7_prevention = '已实施', '实施后验证结果', '预防'
+        capa.d5_correction, capa.d6_verification, capa.d7_prevention = 'Implemented', 'Verification result after implementation', 'Prevention'
         db.add(CapaRootCauseVerification(capa_id=report_id, factory_id=capa.factory_id,
-            root_cause_text=capa.d4_root_cause, result='验证通过', method='observation',
+            root_cause_text=capa.d4_root_cause, result='Verification passed', method='observation',
             is_verified=True, conclusion='passed', evidence_attachments=[], verified_by=owned.admin_user_id))
         await db.flush()
         analysis = await db.scalar(select(CapaDocgAnalysis).where(CapaDocgAnalysis.capa_id == report_id))
         analysis.analysis_input_hash = _compute_input_hash(capa, await _build_allowlist(db, capa))
         await db.commit()
     path = f'/api/capa/{report_id}/advance'
-    response = await owned.admin.post(path, json={'target_state': target, 'reject_reason': '需补验证'})
+    response = await owned.admin.post(path, json={'target_state': target, 'reject_reason': 'Verification needed'})
     assert response.status_code == 409, response.text
     assert response.json()['detail'] == 'CAPA_OUTCOME_REVIEW_REQUIRED'
     response = await owned.admin.get(f'/api/capa/{report_id}/outcome-review')
     assert response.status_code == 200, response.text
     assert response.headers['cache-control'] == 'no-store'
     review = response.json()
-    response = await owned.admin.post(path, json={'target_state': target, 'reject_reason': '需补验证',
+    response = await owned.admin.post(path, json={'target_state': target, 'reject_reason': 'Verification needed',
         'expected_outcome_revision': review['revision'], 'expected_review_round_id': review['review_round_id']})
     assert response.status_code == 200, response.text
     assert response.json()['capa']['status'] == target
@@ -391,13 +391,13 @@ async def test_e2e_pending_fixture_backfill_does_not_preproduce_receipt_or_commi
 @pytest.mark.asyncio
 async def test_fresh_token_does_not_replace_approval_c9_gate(review_http_client, review_case):
     async with review_case.session_factory() as db:
-        await update_capa(db, await review_case.report(db), {'d5_correction': '新措施'}, review_case.actor_id)
+        await update_capa(db, await review_case.report(db), {'d5_correction': 'New action'}, review_case.actor_id)
     seen = await expectation(review_case)
     before = await review_case.snapshot()
     response = await review_http_client.post(f'/api/capa/{review_case.report_id}/advance',
         json={'target_state': 'D8_CLOSURE', **seen})
     assert response.status_code == 400
-    assert response.json()['detail'] == '分析输入已变更，请重新生成影响分析'
+    assert response.json()['detail'] == 'Analysis inputs changed, please regenerate the impact analysis'
     assert await review_case.snapshot() == before
 
 
@@ -449,7 +449,7 @@ async def test_three_argument_early_edit_progression_stays_compatible(review_cas
 async def test_none_request_cannot_approve_pending_by_direct_service(review_case):
     before = await review_case.snapshot()
     async with review_case.session_factory() as db:
-        with pytest.raises(ValueError, match='需显式传 target_state'):
+        with pytest.raises(ValueError, match='requires an explicit target_state'):
             await advance_capa(db, await review_case.report(db), review_case.actor_id)
     assert await review_case.snapshot() == before
 

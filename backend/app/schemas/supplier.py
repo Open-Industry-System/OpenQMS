@@ -201,9 +201,9 @@ class SupplierExpiryAlertResponse(BaseModel):
 
 
 # ─── PPAP (DEPRECATED) ───
-# 这些旧 PPAP schema 已被 schemas/ppap.py 取代，保留以兼容已有模型引用。
-# 新 PPAP 模块请使用 schemas/ppap.py。
-# DEPRECATED: 迁移至 schemas/ppap.py
+# These old PPAP schemas were replaced by schemas/ppap.py and are kept for existing model references.
+# New PPAP code must use schemas/ppap.py.
+# DEPRECATED: moved to schemas/ppap.py
 
 class PPAPElementCreate(BaseModel):
     element_no: int
@@ -257,7 +257,7 @@ class PPAPSubmissionListResponse(BaseModel):
     items: list[PPAPSubmissionResponse]
 
 
-# DEPRECATED: 以下 SCAR schemas 已被 app.schemas.scar 替代，保留仅供 trigger-scar 兼容，后续清理
+# DEPRECATED: the following SCAR schemas were replaced by app.schemas.scar and are kept only for trigger-scar compatibility; to be cleaned up
 # ─── SCAR ───
 
 class SCARCreate(BaseModel):

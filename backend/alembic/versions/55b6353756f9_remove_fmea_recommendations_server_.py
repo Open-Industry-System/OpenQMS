@@ -17,10 +17,10 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # 1. 把未计算过的空数组 [] 更新为 NULL（无法区分"未计算"和"已计算为空"的历史数据）
+    # 1. Set never-computed empty arrays [] to NULL (historic data cannot distinguish "not computed" from "computed as empty")
     op.execute("UPDATE spc_alarms SET fmea_recommendations = NULL WHERE fmea_recommendations = '[]'::jsonb")
 
-    # 2. 去掉 server_default
+    # 2. Drop server_default
     op.alter_column(
         'spc_alarms',
         'fmea_recommendations',
@@ -31,7 +31,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # 恢复 server_default
+    # Restore server_default
     op.alter_column(
         'spc_alarms',
         'fmea_recommendations',

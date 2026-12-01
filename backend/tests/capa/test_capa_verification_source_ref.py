@@ -26,8 +26,8 @@ async def _make_capa_linked(db, factory_id, user_id, fmea_id, pl_code="DC-DC-100
 
 async def _make_fmea_with_cause(db, factory_id, user_id, cause_id="cause-1", pl_code="DC-DC-100"):
     graph = {"nodes": [
-        {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-        {"id": cause_id, "type": "FailureCause", "name": "参数偏移"},
+        {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+        {"id": cause_id, "type": "FailureCause", "name": "Parameter drift"},
     ], "edges": [{"source": cause_id, "target": "fm-1", "type": "CAUSE_OF"}]}
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(), document_no=f"PFMEA-SR-{uuid.uuid4().hex[:6]}", title="t",
@@ -95,7 +95,7 @@ async def test_create_pending_with_cause_writes_updated_and_linkage(db, default_
     fmea = await _make_fmea_with_cause(db, default_factory.id, admin_user.user_id)
     capa = await _make_capa_linked(db, default_factory.id, admin_user.user_id, fmea.fmea_id)
     rec = await create_verification(db, capa, VerificationCreate(
-        root_cause_text="根因", conclusion="pending",
+        root_cause_text="Root cause", conclusion="pending",
         source_ref={"fmea_id": str(fmea.fmea_id), "cause_node_id": "cause-1"},
     ), admin_user)
     assert rec.source_ref == {"fmea_id": str(fmea.fmea_id), "cause_node_id": "cause-1"}
@@ -114,7 +114,7 @@ async def test_create_passed_with_cause_carries_source_ref(db, default_factory, 
     fmea = await _make_fmea_with_cause(db, default_factory.id, admin_user.user_id)
     capa = await _make_capa_linked(db, default_factory.id, admin_user.user_id, fmea.fmea_id)
     rec = await create_verification(db, capa, VerificationCreate(
-        root_cause_text="根因", conclusion="passed", method="measurement", result="ok",
+        root_cause_text="Root cause", conclusion="passed", method="measurement", result="ok",
         source_ref={"fmea_id": str(fmea.fmea_id), "cause_node_id": "cause-1"},
     ), admin_user)
     audits = (await db.execute(select(AuditLog).where(AuditLog.record_id == capa.report_id))).scalars().all()
@@ -128,7 +128,7 @@ async def test_update_clear_cause_writes_updated_no_linkage(db, default_factory,
     fmea = await _make_fmea_with_cause(db, default_factory.id, admin_user.user_id)
     capa = await _make_capa_linked(db, default_factory.id, admin_user.user_id, fmea.fmea_id)
     rec = await create_verification(db, capa, VerificationCreate(
-        root_cause_text="根因", conclusion="pending",
+        root_cause_text="Root cause", conclusion="pending",
         source_ref={"fmea_id": str(fmea.fmea_id), "cause_node_id": "cause-1"},
     ), admin_user)
     vid = rec.verification_id  # capture before any session mutation
@@ -158,7 +158,7 @@ async def test_update_same_cause_is_idempotent(db, default_factory, admin_user):
     fmea = await _make_fmea_with_cause(db, default_factory.id, admin_user.user_id)
     capa = await _make_capa_linked(db, default_factory.id, admin_user.user_id, fmea.fmea_id)
     rec = await create_verification(db, capa, VerificationCreate(
-        root_cause_text="根因", conclusion="pending",
+        root_cause_text="Root cause", conclusion="pending",
         source_ref={"fmea_id": str(fmea.fmea_id), "cause_node_id": "cause-1"},
     ), admin_user)
     before = len((await db.execute(select(AuditLog).where(AuditLog.record_id == capa.report_id))).scalars().all())
@@ -174,7 +174,7 @@ async def test_update_change_cause_writes_linkage(db, default_factory, admin_use
     fmea = await _make_fmea_with_cause(db, default_factory.id, admin_user.user_id, cause_id="cause-2")
     capa = await _make_capa_linked(db, default_factory.id, admin_user.user_id, fmea.fmea_id)
     rec = await create_verification(db, capa, VerificationCreate(
-        root_cause_text="根因", conclusion="passed", method="measurement", result="ok",
+        root_cause_text="Root cause", conclusion="passed", method="measurement", result="ok",
         source_ref={"fmea_id": str(fmea.fmea_id), "cause_node_id": "cause-2"},
     ), admin_user)
     # graph has only cause-2; add cause-3 via a second FMEA? No—same FMEA, add node directly:
@@ -203,7 +203,7 @@ async def test_update_conclusion_and_cause_carries_old_source_ref_no_updated(
     await db.flush()
     capa = await _make_capa_linked(db, default_factory.id, admin_user.user_id, fmea.fmea_id)
     rec = await create_verification(db, capa, VerificationCreate(
-        root_cause_text="根因", conclusion="pending", method="measurement", result="ok",
+        root_cause_text="Root cause", conclusion="pending", method="measurement", result="ok",
         source_ref={"fmea_id": str(fmea.fmea_id), "cause_node_id": "cause-a"},
     ), admin_user)
     old_ref = rec.source_ref

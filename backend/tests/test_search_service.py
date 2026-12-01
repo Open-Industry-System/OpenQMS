@@ -1,4 +1,4 @@
-"""测试 SearchService 的核心逻辑（纯逻辑测试，不连数据库）。"""
+"""Tests of the SearchService core logic (pure logic, no database)."""
 import hashlib
 import uuid
 from unittest.mock import AsyncMock, MagicMock
@@ -24,7 +24,7 @@ async def _fake_semantic_search(**kw):
             entity_id=uuid.uuid4(),
             node_id=None,
             entity_field="graph_data",
-            chunk_text="焊接虚焊",
+            chunk_text="Cold weld joint",
             score=0.9,
             source="vector",
             metadata={"document_no": "PFMEA-2026-001"},
@@ -40,7 +40,7 @@ async def _fake_semantic_search_two(**kw):
             entity_id=uuid.UUID("12345678-1234-5678-1234-567812345678"),
             node_id=None,
             entity_field="graph_data",
-            chunk_text="焊接虚焊 A",
+            chunk_text="Cold weld joint A",
             score=0.9,
             source="vector",
             metadata={"document_no": "PFMEA-2026-001"},
@@ -50,7 +50,7 @@ async def _fake_semantic_search_two(**kw):
             entity_id=uuid.UUID("87654321-4321-8765-4321-876543218765"),
             node_id=None,
             entity_field="graph_data",
-            chunk_text="焊接虚焊 B",
+            chunk_text="Cold weld joint B",
             score=0.8,
             source="vector",
             metadata={"document_no": "PFMEA-2026-002"},
@@ -74,24 +74,24 @@ async def _fake_semantic_search_empty(**kw):
 
 
 class TestRAGAgentMigration:
-    """RAG Q&A 迁移到 provider_adapter + write_audit_raw 的审计测试。"""
+    """RAG Q&A Audit tests of RAG Q&A after moving to provider_adapter + write_audit_raw."""
 
     @pytest.mark.asyncio
     async def test_rag_writes_success_audit(self, db, default_factory, admin_user, monkeypatch):
-        """pc ok + complete_json 返回回答 -> audit new_values.status=success,
-        record_id 是稳定哨兵（table_name='rag_qa'）。"""
+        """pc ok + complete_json returns an answer -> audit new_values.status=success,
+        record_id is a stable sentinel (table_name='rag_qa')."""
         async def _ok_client(db_arg):
             return _PC()
 
         async def _ok_complete(pc, prompt, schema):
-            return {"answer": "建议：检查焊接温度。"}
+            return {"answer": "Suggestion: check the welding temperature."}
 
         monkeypatch.setattr(provider_adapter, "build_client", _ok_client)
         monkeypatch.setattr(provider_adapter, "complete_json", _ok_complete)
         svc = SearchService(db=db, embedding_provider=None)
         monkeypatch.setattr(svc, "semantic_search", _fake_semantic_search)
         res = await svc.ask(
-            question="虚焊怎么办", user=admin_user, tenant_schema="public"
+            question="What to do about cold solder joints", user=admin_user, tenant_schema="public"
         )
         await db.commit()
         rows = (
@@ -118,9 +118,9 @@ class TestRAGAgentMigration:
         svc = SearchService(db=db, embedding_provider=None)
         monkeypatch.setattr(svc, "semantic_search", _fake_semantic_search)
         res = await svc.ask(
-            question="虚焊怎么办", user=admin_user, tenant_schema="public"
+            question="What to do about cold solder joints", user=admin_user, tenant_schema="public"
         )
-        assert "LLM 调用失败" in res.answer
+        assert "LLM call failed" in res.answer
         await db.commit()
         rows = (
             await db.execute(
@@ -138,7 +138,7 @@ class TestRAGAgentMigration:
         svc = SearchService(db=db, embedding_provider=None)
         monkeypatch.setattr(svc, "semantic_search", _fake_semantic_search)
         res = await svc.ask(
-            question="虚焊怎么办", user=admin_user, tenant_schema="public"
+            question="What to do about cold solder joints", user=admin_user, tenant_schema="public"
         )
         assert res.llm_available is False
         await db.commit()
@@ -157,7 +157,7 @@ class TestRAGAgentMigration:
             return _PC()
 
         async def _ok_complete(pc, prompt, schema):
-            return {"answer": "焊接虚焊处理建议。"}
+            return {"answer": "Advice on cold weld joints."}
 
         monkeypatch.setattr(provider_adapter, "build_client", _ok_client)
         monkeypatch.setattr(provider_adapter, "complete_json", _ok_complete)
@@ -165,11 +165,11 @@ class TestRAGAgentMigration:
         svc = SearchService(db=db, embedding_provider=None)
         monkeypatch.setattr(svc, "semantic_search", _fake_semantic_search_two)
         res1 = await svc.ask(
-            question="虚焊怎么办", user=admin_user, tenant_schema="public"
+            question="What to do about cold solder joints", user=admin_user, tenant_schema="public"
         )
         monkeypatch.setattr(svc, "semantic_search", _fake_semantic_search_two_reversed)
         res2 = await svc.ask(
-            question="虚焊怎么办", user=admin_user, tenant_schema="public"
+            question="What to do about cold solder joints", user=admin_user, tenant_schema="public"
         )
         await db.commit()
         rows = (
@@ -192,10 +192,10 @@ class TestRAGAgentMigration:
         svc = SearchService(db=db, embedding_provider=None)
         monkeypatch.setattr(svc, "semantic_search", _fake_semantic_search_empty)
         res = await svc.ask(
-            question="虚焊怎么办", user=admin_user, tenant_schema="public"
+            question="What to do about cold solder joints", user=admin_user, tenant_schema="public"
         )
         assert res.llm_available is True
-        assert res.answer == "未找到相关记录。"
+        assert res.answer == "No relevant records found."
         assert res.sources == []
         await db.commit()
         rows = (
@@ -207,11 +207,11 @@ class TestRAGAgentMigration:
 
 
 class TestGetUserProductLines:
-    """测试产品线获取逻辑。"""
+    """Tests of the product line lookup."""
 
     @pytest.mark.asyncio
     async def test_admin_returns_none(self):
-        """管理员返回 None（不过滤）。"""
+        """Admins return None (no filter)."""
         db = AsyncMock()
         service = SearchService(db=db)
         user = MagicMock()
@@ -221,7 +221,7 @@ class TestGetUserProductLines:
 
     @pytest.mark.asyncio
     async def test_user_with_no_product_lines_returns_empty(self):
-        """无产品线的普通用户返回空列表。"""
+        """Regular users without product lines get an empty list."""
         db = AsyncMock()
         db.execute = AsyncMock(return_value=MagicMock(fetchall=MagicMock(return_value=[])))
         service = SearchService(db=db)
@@ -233,7 +233,7 @@ class TestGetUserProductLines:
 
     @pytest.mark.asyncio
     async def test_user_with_product_lines_returns_list(self):
-        """有产品线的用户返回产品线列表。"""
+        """Users with product lines get their product line list."""
         db = AsyncMock()
         db.execute = AsyncMock(return_value=MagicMock(
             fetchall=MagicMock(return_value=[("DC-DC-100",), ("AC-DC-200",)])
@@ -247,24 +247,24 @@ class TestGetUserProductLines:
 
 
 class TestEntityModuleMap:
-    """测试实体类型到模块的映射完整性。"""
+    """Tests of the entity type to module mapping."""
 
     def test_all_entity_types_have_module_mapping(self):
-        """所有 6 种实体类型都有对应的模块权限映射。"""
+        """All 6 entity types have a module permission mapping."""
         expected = {"fmea_node", "capa", "audit_finding", "complaint", "scar", "rma"}
         assert set(ENTITY_MODULE_MAP.keys()) == expected
 
     def test_rma_maps_to_customer_quality(self):
-        """RMA 映射到 CUSTOMER_QUALITY 模块（无独立 RMA 模块）。"""
+        """RMA maps to the CUSTOMER_QUALITY module (no separate RMA module)."""
         from app.core.permissions import Module
         assert ENTITY_MODULE_MAP["rma"] == Module.CUSTOMER_QUALITY
 
 
 class TestRRFFusion:
-    """测试 RRF 融合逻辑。"""
+    """Tests of the RRF fusion."""
 
     def test_rrf_basic(self):
-        """基本 RRF 融合：两个列表中的共同元素得分更高。"""
+        """Basic RRF fusion: elements present in both lists score higher."""
         from app.config import settings
 
         vector_results = [

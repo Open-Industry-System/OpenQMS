@@ -36,10 +36,10 @@ async def test_normal_employee_api_and_safe_validation_boundaries(owned_d4_previ
     available = await owned.client.get(path+'/availability')
     assert available.status_code == 200 and available.json() == {'enabled': True}
     assert await owned.preview_audits() == []
-    result = await owned.client.post(path, json={'replacement_terms':['机密客户']})
+    result = await owned.client.post(path, json={'replacement_terms':['Confidential customer']})
     assert result.status_code == 200, result.text
     assert result.json()['data_class'] == 'restricted' and result.json()['external_delivery_allowed'] is False
-    assert '机密客户' not in result.text and 'sam@example.test' not in result.text
+    assert 'Confidential customer' not in result.text and 'sam@example.test' not in result.text
     version = await owned.client.get(path+'/version')
     assert version.status_code == 200 and 'fields' not in version.json()
     assert version.json()['source_version'] == result.json()['source_version']
@@ -84,8 +84,8 @@ async def test_denied_fmea_source_errors_have_no_content_ids_or_counts(owned_d4_
         await db.execute(update(RolePermission).where(RolePermission.role_id == owned.role_id,
             RolePermission.module == Module.FMEA).values(permission_level=PermissionLevel.NONE))
         await db.commit()
-    for method, suffix, body in [('POST','',{'replacement_terms':['机密客户']}),('GET','/version',None)]:
+    for method, suffix, body in [('POST','',{'replacement_terms':['Confidential customer']}),('GET','/version',None)]:
         response = await owned.client.request(method, path+suffix, json=body)
         assert response.status_code == 403 and response.json() == {'detail':'PREVIEW_ACCESS_DENIED'}
-        assert str(owned.fmea_id) not in response.text and '机密客户' not in response.text
+        assert str(owned.fmea_id) not in response.text and 'Confidential customer' not in response.text
         assert not {'fields','counts','source_version'} & response.json().keys()

@@ -27,7 +27,7 @@ async def get_factory(db: AsyncSession, factory_id: uuid.UUID) -> Factory:
     result = await db.execute(select(Factory).where(Factory.id == factory_id))
     factory = result.scalar_one_or_none()
     if factory is None:
-        raise ValueError(f"工厂 '{factory_id}' 不存在")
+        raise ValueError(f"Plant '{factory_id}' does not exist")
     return factory
 
 
@@ -35,7 +35,7 @@ async def create_factory(db: AsyncSession, data: FactoryCreate, user_id: uuid.UU
     # Check unique code
     existing = await db.execute(select(Factory).where(Factory.code == data.code))
     if existing.scalar_one_or_none() is not None:
-        raise ValueError(f"工厂编码 '{data.code}' 已存在")
+        raise ValueError(f"Plant code '{data.code}' already exists")
 
     factory = Factory(code=data.code, name=data.name, location=data.location)
     db.add(factory)
@@ -90,7 +90,7 @@ async def deactivate_factory(db: AsyncSession, factory_id: uuid.UUID, user_id: u
     factory = await get_factory(db, factory_id)
 
     if not factory.is_active:
-        raise ValueError(f"工厂 '{factory.code}' 已经停用")
+        raise ValueError(f"Plant '{factory.code}' is already deactivated")
 
     # Check if any product_lines reference this factory
     result = await db.execute(
@@ -99,7 +99,7 @@ async def deactivate_factory(db: AsyncSession, factory_id: uuid.UUID, user_id: u
     )
     count = result.scalar()
     if count > 0:
-        raise ValueError(f"工厂 '{factory.code}' 仍被 {count} 条活跃产品线引用，无法停用")
+        raise ValueError(f"Plant '{factory.code}' is still used by {count} active product lines and cannot be deactivated")
 
     factory.is_active = False
     db.add(AuditLog(

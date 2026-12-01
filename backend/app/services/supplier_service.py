@@ -140,8 +140,8 @@ async def export_suppliers_excel(
         db, page=1, page_size=MAX_EXPORT_ROWS, status=status, grade=grade, search=search,
         allowed_product_line_codes=allowed_product_line_codes, factory_id=factory_id,
     )
-    headers = ["供应商编号", "名称", "简称", "联系人", "电话", "邮箱", "地址", "供货范围", "状态", "创建时间"]
-    wb, ws = create_workbook("供应商", headers)
+    headers = ["Supplier no.", "Name", "Short name", "Contact", "Phone", "Email", "Address", "Supply scope", "Status", "Created at"]
+    wb, ws = create_workbook("Suppliers", headers)
     for s in items:
         append_row(ws, [
             s.supplier_no, s.name, s.short_name,
@@ -161,12 +161,12 @@ async def bulk_import_suppliers(
     from app.utils.excel import ImportError as ExcelImportError
 
     if len(rows) > MAX_IMPORT_ROWS:
-        return ImportResult(0, [ExcelImportError(0, "", f"导入行数超过上限 {MAX_IMPORT_ROWS}")])
+        return ImportResult(0, [ExcelImportError(0, "", f"Import row count exceeds the limit {MAX_IMPORT_ROWS}")])
 
     if not rows:
-        return ImportResult(0, [ExcelImportError(0, "", "没有可导入的数据行")])
+        return ImportResult(0, [ExcelImportError(0, "", "No data rows to import")])
 
-    # 预检查 DB 已存在
+    # pre-check existing in DB
     existing_names: set[str] = set()
     existing_short: set[str] = set()
     for row in rows:
@@ -181,7 +181,7 @@ async def bulk_import_suppliers(
             if r.scalar_one_or_none():
                 existing_short.add(short)
 
-    # 逐行校验
+    # validate row by row
     errors = []
     seen_names: set[str] = set()
     seen_short: set[str] = set()
@@ -190,19 +190,19 @@ async def bulk_import_suppliers(
         row_no = row["_row"]
         errs = []
         if not row.get("name"):
-            errs.append(ExcelImportError(row_no, "name", "名称为必填项"))
+            errs.append(ExcelImportError(row_no, "name", "Name is required"))
         if not row.get("short_name"):
-            errs.append(ExcelImportError(row_no, "short_name", "简称为必填项"))
+            errs.append(ExcelImportError(row_no, "short_name", "Short name is required"))
         name = row.get("name")
         short = row.get("short_name")
         if name and name in seen_names:
-            errs.append(ExcelImportError(row_no, "name", f"批次内重复: {name}"))
+            errs.append(ExcelImportError(row_no, "name", f"Duplicate within batch: {name}"))
         if short and short in seen_short:
-            errs.append(ExcelImportError(row_no, "short_name", f"批次内重复: {short}"))
+            errs.append(ExcelImportError(row_no, "short_name", f"Duplicate within batch: {short}"))
         if name and name in existing_names:
-            errs.append(ExcelImportError(row_no, "name", f"数据库已存在: {name}"))
+            errs.append(ExcelImportError(row_no, "name", f"Already exists in database: {name}"))
         if short and short in existing_short:
-            errs.append(ExcelImportError(row_no, "short_name", f"数据库已存在: {short}"))
+            errs.append(ExcelImportError(row_no, "short_name", f"Already exists in database: {short}"))
         if errs:
             errors.extend(errs)
         else:
@@ -213,7 +213,7 @@ async def bulk_import_suppliers(
     if errors:
         return ImportResult(0, errors)
 
-    # 批量创建
+    # bulk create
     created = []
     try:
         from datetime import datetime as dt
@@ -236,7 +236,7 @@ async def bulk_import_suppliers(
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        return ImportResult(0, [ExcelImportError(0, "", "数据库写入冲突，请重试")])
+        return ImportResult(0, [ExcelImportError(0, "", "Database write conflict, please retry")])
     return ImportResult(len(created), [])
 
 

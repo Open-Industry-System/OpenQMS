@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.characteristic import Characteristic
 
-# DFMEA 专用节点类型（语义标识，字段与现有 Function 节点相同）
+# DFMEA specific node type (semantic marker, same fields as the existing Function node)
 # SystemFunction = "SystemFunction"
 # SubsystemFunction = "SubsystemFunction"
 # ComponentFunction = "ComponentFunction"
@@ -27,44 +27,44 @@ class GraphNodeSchema(BaseModel):
     type: str
     name: str
     
-    # 结构分析层级属性 (Step 2)
-    process_number: str | None = None  # 仅用于 ProcessStep 的工序号，如 "OP30"
-    classification: str | None = None  # 用于 ProcessWorkElement 的 4M 类型（Man/Machine/Material/Environment）或特性分类 (CC/SC)
+    # structure analysis level attributes (Step 2)
+    process_number: str | None = None  # only for the process step number of a ProcessStep, e.g. "OP30"
+    classification: str | None = None  # 4M type (Man/Machine/Material/Environment) or characteristic class of a ProcessWorkElement (CC/SC)
     
-    # 功能分析与要求属性 (Step 3)
-    requirement: str | None = None     # 期望功能描述/技术要求
-    specification: str | None = None   # 产品特性参数公差规格
+    # function analysis and requirement attributes (Step 3)
+    requirement: str | None = None     # expected function description/technical requirement
+    specification: str | None = None   # product characteristic parameter tolerance specification
     # New structured characteristics. None means this legacy node has no collection;
     # an explicit [] is retained as a confirmed empty collection.
     characteristics: list[Characteristic] | None = None
 
-    # 风险分析属性 (Step 4 & 5)
-    severity: int = Field(default=0, ge=0, le=10)            # 综合严重度 (1-10)
-    severity_plant: int | None = Field(default=None, ge=0, le=10)     # 本厂影响严重度 (1-10)
-    severity_customer: int | None = Field(default=None, ge=0, le=10)  # 直接客户/下级工厂影响严重度 (1-10)
-    severity_user: int | None = Field(default=None, ge=0, le=10)      # 最终用户影响严重度 (1-10)
+    # risk analysis attributes (Step 4 & 5)
+    severity: int = Field(default=0, ge=0, le=10)            # overall severity (1-10)
+    severity_plant: int | None = Field(default=None, ge=0, le=10)     # severity of the effect on the own plant (1-10)
+    severity_customer: int | None = Field(default=None, ge=0, le=10)  # severity of the effect on the direct customer/downstream plant (1-10)
+    severity_user: int | None = Field(default=None, ge=0, le=10)      # severity of the effect on the end user (1-10)
     
-    occurrence: int = Field(default=0, ge=0, le=10)          # 频度 (1-10)
-    detection: int = Field(default=0, ge=0, le=10)           # 探测度 (1-10)
+    occurrence: int = Field(default=0, ge=0, le=10)          # occurrence (1-10)
+    detection: int = Field(default=0, ge=0, le=10)           # detection (1-10)
     
-    # 优化措施跟进属性 (Step 6)
-    responsible: str | None = None      # 措施责任人
-    due_date: str | None = None         # 计划完成日期
-    status: str | None = None           # 措施状态 (如 open / closed / in_progress)
-    action_taken: str | None = None     # 实际采取的措施描述
-    completion_date: str | None = None  # 实际完成日期
+    # optimization action follow-up attributes (Step 6)
+    responsible: str | None = None      # action owner
+    due_date: str | None = None         # planned completion date
+    status: str | None = None           # action status (e.g. open / closed / in_progress)
+    action_taken: str | None = None     # description of the action actually taken
+    completion_date: str | None = None  # actual completion date
     
-    revised_severity: int = Field(default=0, ge=0, le=10)    # 改进后严重度 (1-10)
-    revised_occurrence: int = Field(default=0, ge=0, le=10)  # 改进后频度 (1-10)
-    revised_detection: int = Field(default=0, ge=0, le=10)   # 改进后探测度 (1-10)
-    ap: str | None = None                                    # 初始措施优先级 (H / M / L)
-    revised_ap: str | None = None                            # 改进后的措施优先级 (H / M / L)
+    revised_severity: int = Field(default=0, ge=0, le=10)    # revised severity (1-10)
+    revised_occurrence: int = Field(default=0, ge=0, le=10)  # revised occurrence (1-10)
+    revised_detection: int = Field(default=0, ge=0, le=10)   # revised detection (1-10)
+    ap: str | None = None                                    # initial action priority (H / M / L)
+    revised_ap: str | None = None                            # revised action priority (H / M / L)
 
-    # Step 6 风险处置理由（挂 FailureCause；placeholder 行回退到 FailureMode）
+    # Step 6 risk treatment justification (on the FailureCause; placeholder rows fall back to the FailureMode)
     control_sufficiency_reason: str | None = None
     risk_acceptance_reason: str | None = None
     management_review_evidence: str | None = None
-    # RecommendedAction canonical 状态（与 legacy `status` 并存，迁移期）
+    # RecommendedAction canonical status (coexists with legacy `status` during the migration period)
     recommended_action_status: RecommendedActionStatus | None = None
 
     @field_validator("ap")

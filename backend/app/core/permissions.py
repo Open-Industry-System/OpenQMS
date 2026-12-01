@@ -44,7 +44,7 @@ class Module(StrEnum):
     SPECIAL_CHARACTERISTIC = "special_characteristic"
     QUALITY_GOAL = "quality_goal"
     SCAR = "scar"
-    KNOWLEDGE_GRAPH = "knowledge_graph"  # 新增
+    KNOWLEDGE_GRAPH = "knowledge_graph"  # new
     MES = "mes"
     PLM = "plm"
     ERP = "erp"
@@ -111,7 +111,7 @@ async def get_current_user(
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
     if has_published_admin_password(user):
-        raise HTTPException(status_code=401, detail="管理员密码须通过私密初始化命令更换")
+        raise HTTPException(status_code=401, detail="The admin password must be changed via the private bootstrap command")
     return user
 
 
@@ -138,7 +138,7 @@ def require_permission(module: Module, min_level: PermissionLevel):
         if level < min_level:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"需要 {module.value} 模块的 {min_level.name} 权限",
+                detail=f"{min_level.name} permission required for the {module.value} module",
             )
         return user
     return _check

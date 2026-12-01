@@ -310,7 +310,7 @@ async def test_preflight_rejects_waiver_replaced_after_validation(
         ))
         seed.add(RoleDefinition(
             id=role_id, role_key=f"preflight_race_{suffix}",
-            name_zh="预检竞态", name_en="Preflight race",
+            name_zh="Preflight-Race", name_en="Preflight race",
             is_system=False, is_editable=True, is_active=True,
         ))
         await seed.flush()

@@ -13,7 +13,7 @@ def extract_keywords(text: str, min_length: int = 2) -> list[str]:
         return []
 
     # Split on Chinese/English punctuation, whitespace, newlines
-    tokens = re.split(r"[；，。、！？：；\s,.!?;:\n\r\t]+", text)
+    tokens = re.split(r"[\uff1b\uff0c\u3002\u3001\uff01\uff1f\uff1a\s,.!?;:\n\r\t]+", text)
 
     seen: set[str] = set()
     result: list[str] = []

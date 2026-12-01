@@ -1,10 +1,10 @@
-"""测试 GraphSyncWorker 的去重和退避逻辑（不连 Neo4j/PG，纯逻辑测试）。"""
+"""Tests of GraphSyncWorker deduplication and backoff (no Neo4j/PG, pure logic)."""
 import pytest
 from app.services.graph_sync_worker import deduplicate_tasks, backoff_delay
 
 
 def _make_task(aggregate_id: str, event_type: str, created_offset: float = 0):
-    """构造简化 task 对象用于去重测试。"""
+    """Build a simplified task object for the dedupe tests."""
     from datetime import datetime, timezone, timedelta
     return {
         "id": f"task-{aggregate_id}-{event_type}",
@@ -16,7 +16,7 @@ def _make_task(aggregate_id: str, event_type: str, created_offset: float = 0):
 
 class TestDeduplicate:
     def test_same_aggregate_keeps_newest(self):
-        """同一 fmea_id 多条事件只保留最新一条。"""
+        """Several events of the same fmea_id keep only the newest."""
         tasks = [
             _make_task("fmea-1", "fmea.updated", created_offset=30),
             _make_task("fmea-1", "fmea.updated", created_offset=10),
@@ -28,7 +28,7 @@ class TestDeduplicate:
         assert len(result["skip"]) == 2
 
     def test_different_aggregates_all_kept(self):
-        """不同 fmea_id 不互相去重。"""
+        """Different fmea_ids are not deduplicated against each other."""
         tasks = [
             _make_task("fmea-1", "fmea.updated"),
             _make_task("fmea-2", "fmea.created"),
@@ -57,5 +57,5 @@ class TestBackoff:
         assert backoff_delay(4) == 270
 
     def test_fifth_is_dead(self):
-        """第 5 次不应返回退避，应直接标记 dead。"""
+        """The 5th attempt returns no backoff and is marked dead directly."""
         assert backoff_delay(5) is None

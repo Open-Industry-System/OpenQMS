@@ -303,24 +303,24 @@ def calculate_ppm(values_1d: List[float], usl: float, lsl: float) -> Dict[str, f
 
 def get_capability_grade(cpk: float) -> str:
     if cpk >= 1.67:
-        return "优秀"
+        return "Excellent"
     elif cpk >= 1.33:
-        return "合格"
+        return "Capable"
     elif cpk >= 1.0:
-        return "警告"
+        return "Warning"
     else:
-        return "不合格"
+        return "Not capable"
 
 
 def get_capability_advice(cpk: float) -> str:
     if cpk >= 1.67:
-        return "过程能力充足，维持现状。"
+        return "Process capability sufficient, keep the current state."
     elif cpk >= 1.33:
-        return "过程能力可接受，持续监控。"
+        return "Process capability acceptable, keep monitoring."
     elif cpk >= 1.0:
-        return "过程能力不足，需分析变异来源并采取改进措施。"
+        return "Process capability insufficient; analyze the sources of variation and take improvement actions."
     else:
-        return "过程能力严重不足，立即停止生产并启动整改。"
+        return "Process capability severely insufficient; stop production immediately and start corrective actions."
 
 
 def calculate_p_limits(batches: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -352,7 +352,7 @@ def calculate_np_limits(batches: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {"cl": None, "ucl": None, "lcl": None}
     n_values = [b["inspected_count"] for b in batches]
     if len(set(n_values)) > 1:
-        raise ValueError("NP图要求每批次样本量固定一致")
+        raise ValueError("NP chart requires a constant sample size per batch")
     n = n_values[0]
     np_bar = sum(b["defect_count"] for b in batches) / len(batches)
     p_bar = np_bar / n if n > 0 else 0

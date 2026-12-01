@@ -48,7 +48,7 @@ async def message_context(db, admin_user, sample_capa, enabled_plugin, monkeypat
     monkeypatch.setattr(settings, 'TENANT_MODE', 'single')
     scope = cached_scope(admin_user, sample_capa.factory_id)
     task = await create_task(db, scope, sample_capa.report_id,
-        enabled_plugin.installation_id, uuid.uuid4().hex, '初始指令')
+        enabled_plugin.installation_id, uuid.uuid4().hex, 'Initial instruction')
     return task, scope
 
 
@@ -62,7 +62,7 @@ async def counts(db, task_id):
 
 def test_message_request_is_strict_bounded_and_output_has_only_safe_fields():
     Request, Output = message_schemas()
-    fields = {'content': '补充证据', 'idempotency_key': 'key'}
+    fields = {'content': 'Additional evidence', 'idempotency_key': 'key'}
     assert Request(**fields).content == fields['content']
     for forbidden in ['author_id', 'user', 'executor_user_id', 'sensitivity', 'state', 'sequence']:
         with pytest.raises(ValidationError):
@@ -79,15 +79,15 @@ def test_message_request_is_strict_bounded_and_output_has_only_safe_fields():
 @pytest.mark.asyncio
 async def test_append_retry_and_conflict_preserve_order_and_safe_audit(db, message_context):
     task, scope = message_context
-    first = await queue().append_task_message(db, task, scope, '补充证据', 'key-1')
-    retry = await queue().append_task_message(db, task, scope, '补充证据', 'key-1')
+    first = await queue().append_task_message(db, task, scope, 'Additional evidence', 'key-1')
+    retry = await queue().append_task_message(db, task, scope, 'Additional evidence', 'key-1')
     assert (first.message_id, first.sequence) == (retry.message_id, retry.sequence)
     assert first.sequence == 2  # real Task 4 creation queued sequence 1
     before = await counts(db, task.task_id)
     with pytest.raises(ValueError, match='different content'):
         await queue().append_task_message(db, task, scope, 'conflicting text', 'key-1')
     assert await counts(db, task.task_id) == before
-    second = await queue().append_task_message(db, task, scope, '核对反证', 'key-2')
+    second = await queue().append_task_message(db, task, scope, 'Check counter-evidence', 'key-2')
     assert second.sequence == 3
     assert (second.sensitivity, second.state, second.author_id) == ('restricted', 'queued', scope.user.user_id)
     assert await counts(db, task.task_id) == (3, 2)
@@ -96,10 +96,10 @@ async def test_append_retry_and_conflict_preserve_order_and_safe_audit(db, messa
     assert audit.factory_id == task.factory_id
     assert audit.changed_fields == {'task_id': str(task.task_id), 'message_id': str(first.message_id),
         'sequence': 2, 'target_capa_id': str(task.target_capa_id)}
-    assert '补充证据' not in str(audit.changed_fields)
+    assert 'Additional evidence' not in str(audit.changed_fields)
     assert 'key-1' not in str(audit.changed_fields)
     _, Output = message_schemas()
-    assert Output.model_validate(first).model_dump()['content'] == '补充证据'
+    assert Output.model_validate(first).model_dump()['content'] == 'Additional evidence'
 
 
 @pytest.mark.asyncio

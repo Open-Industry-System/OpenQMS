@@ -46,7 +46,7 @@ async def _make_capa(db, factory_id, user_id, supplier_id=None) -> CAPAEightD:
         factory_id=factory_id,
         created_by=user_id,
         status="D8_CLOSURE",
-        severity="严重",
+        severity="serious",
         supplier_id=supplier_id,
     )
     db.add(capa)
@@ -109,7 +109,7 @@ async def _make_capa_input(
     factory_id,
     user_id,
     status: str = "processed",
-    severity: str = "严重",
+    severity: str = "serious",
     product_line_code: str | None = None,
     created_at: datetime | None = None,
 ) -> SupplierRiskCapaInput:
@@ -122,7 +122,7 @@ async def _make_capa_input(
         product_line_code=product_line_code,
         created_by=user_id,
         severity=severity,
-        disposition="退货",
+        disposition="Return",
         repeat_suggested=True,
         repeat_detection_status="matched",
         matched_capa_nos=["8D-2025-001"],
@@ -241,7 +241,7 @@ async def supplier_with_r11_disabled(db, admin_user, default_factory, seed_suppl
 
 @pytest.mark.asyncio
 async def test_in_tx_does_not_commit(db, supplier_with_r11_config):
-    """_in_tx 不 commit（调用方负责）。"""
+    """_in_tx does not commit (the caller does)."""
     supplier, pl = supplier_with_r11_config
     alert, score, *_ = await evaluate_supplier_risk_in_tx(db, supplier.supplier_id, pl)
     # session still usable; return types present
@@ -263,7 +263,7 @@ async def test_in_tx_does_not_commit(db, supplier_with_r11_config):
 async def test_in_tx_raises_when_r11_missing_for_trigger(
     db, supplier_without_r11_config, admin_user, default_factory
 ):
-    """trigger_input 评估时缺 R11 → raise（不假成功）。"""
+    """trigger_input R11 missing when evaluating trigger_input -> raise (no fake success)."""
     supplier, pl = supplier_without_r11_config
     inp = await _make_capa_input(
         db,
@@ -283,7 +283,7 @@ async def test_in_tx_raises_when_r11_missing_for_trigger(
 async def test_in_tx_raises_when_r11_disabled(
     db, supplier_with_r11_disabled, admin_user, default_factory
 ):
-    """R11 disabled → run_all_rules 静默跳过 → results 无 R11 → raise。"""
+    """R11 disabled → run_all_rules silently skipped -> no R11 in results -> raise."""
     supplier, pl = supplier_with_r11_disabled
     inp = await _make_capa_input(
         db,
@@ -301,7 +301,7 @@ async def test_in_tx_raises_when_r11_disabled(
 
 @pytest.mark.asyncio
 async def test_in_tx_no_trigger_tolerates_missing_r11(db, supplier_without_r11_config):
-    """无 trigger_input 的普通评估容忍缺 R11（不 raise）。"""
+    """Regular evaluation without trigger_input tolerates a missing R11 (no raise)."""
     supplier, pl = supplier_without_r11_config
     alert, score, *_ = await evaluate_supplier_risk_in_tx(db, supplier.supplier_id, pl)
     assert score is not None
@@ -312,7 +312,7 @@ async def test_in_tx_no_trigger_tolerates_missing_r11(db, supplier_without_r11_c
 async def test_gather_capa_inputs_filters_window_and_status(
     db, seed_supplier, admin_user, default_factory
 ):
-    """_gather_capa_inputs 读 processed/error + 90 天窗口。"""
+    """_gather_capa_inputs reads processed/error + 90-day window."""
     sup = seed_supplier
     now = datetime.now(timezone.utc)
     await _make_capa_input(
@@ -348,14 +348,14 @@ async def test_gather_capa_inputs_filters_window_and_status(
         created_at=now - timedelta(days=100),
     )
     incidents = await _gather_capa_inputs(db, sup.supplier_id, None)
-    assert len(incidents) == 2  # processed + error；超期与 pending 排除
+    assert len(incidents) == 2  # processed + error; overdue and pending excluded
 
 
 @pytest.mark.asyncio
 async def test_in_tx_injects_trigger_input_into_incidents(
     db, supplier_with_r11_config, admin_user, default_factory
 ):
-    """trigger_input 被显式注入 incidents（即使 status=processing，gather 读不到也能消费）。"""
+    """trigger_input is injected into incidents explicitly (even with status=processing, which gather cannot read)."""
     supplier, pl = supplier_with_r11_config
     inp = await _make_capa_input(
         db,
@@ -363,7 +363,7 @@ async def test_in_tx_injects_trigger_input_into_incidents(
         factory_id=default_factory.id,
         user_id=admin_user.user_id,
         status="processing",
-        severity="严重",
+        severity="serious",
         product_line_code=pl,
     )
     alert, score, results, event_type = await evaluate_supplier_risk_in_tx(
@@ -373,7 +373,7 @@ async def test_in_tx_injects_trigger_input_into_incidents(
         trigger_input=inp,
         force_update=True,
     )
-    # input 快照回填
+    # input snapshot backfill
     assert inp.evaluated_risk_level is not None
     assert inp.evaluated_risk_score is not None
     assert inp.evaluated_at is not None
@@ -390,7 +390,7 @@ async def test_in_tx_injects_trigger_input_into_incidents(
 
 
 def test_r11_severity_score_tiers():
-    """致命/严重 high, 一般 mid, 轻微 low — must be distinguishable."""
+    """fatal/serious high, general mid, minor low — must be distinguishable."""
     from types import SimpleNamespace
     from app.services.supplier_risk.rule_engine import rule_r11_capa_issue, SupplierRiskInput
 
@@ -409,9 +409,9 @@ def test_r11_severity_score_tiers():
         )
         return rule_r11_capa_issue(data, thresholds)
 
-    fatal = _run("致命")
-    general = _run("一般")
-    minor = _run("轻微")
+    fatal = _run("fatal")
+    general = _run("general")
+    minor = _run("minor")
     assert fatal.score > general.score > minor.score
     assert fatal.critical is True
     assert general.critical is False
@@ -423,7 +423,7 @@ def test_r11_error_status_marks_detail():
     from app.services.supplier_risk.rule_engine import rule_r11_capa_issue, SupplierRiskInput
 
     inc = SimpleNamespace(
-        severity="一般", disposition="返工", matched_capa_nos=[],
+        severity="general", disposition="Rework", matched_capa_nos=[],
         repeat_confirmed=False, repeat_suggested=None,
         created_at=None, input_id="00000000-0000-0000-0000-000000000002",
         status="error",
@@ -433,4 +433,4 @@ def test_r11_error_status_marks_detail():
         evaluations=[], certifications=[], capa_incidents=[inc],
     )
     r = rule_r11_capa_issue(data, {"base_score": 10, "severe_bonus": 10, "repeat_bonus": 0})
-    assert "曾失败" in r.detail
+    assert "Failed before" in r.detail

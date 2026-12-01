@@ -70,7 +70,7 @@ async def apply_product_line_filter(
     requested_code = get_requested_product_line(request)
     if requested_code:
         if requested_code not in user_codes:
-            raise HTTPException(403, f"无权访问产品线 '{requested_code}'")
+            raise HTTPException(403, f"No access to product line '{requested_code}'")
         query = query.where(getattr(model, field_name) == requested_code)
     else:
         query = query.where(getattr(model, field_name).in_(user_codes))
@@ -93,5 +93,5 @@ async def enforce_product_line_access(
     if entity_product_line_code not in user_codes:
         raise HTTPException(
             status_code=403,
-            detail=f"无权访问产品线 '{entity_product_line_code}'",
+            detail=f"No access to product line '{entity_product_line_code}'",
         )

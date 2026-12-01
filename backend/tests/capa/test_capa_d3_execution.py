@@ -54,7 +54,7 @@ async def capa_d3_with_adopted_advice(db, capa_d3_with_done_report, llm_mock):
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -83,7 +83,7 @@ async def capa_d3_with_adopted_advice(db, capa_d3_with_done_report, llm_mock):
         advice_id=advice.advice_id,
         factory_id=advice.factory_id,
         decision="adopted",
-        adopted_text="已采纳执行",
+        adopted_text="Adopted and executed",
         advice_type=advice.advice_type,
         source_provenance=advice.source_provenance,
         decided_by=user.user_id,
@@ -107,7 +107,7 @@ async def capa_d3_with_execution(db, capa_d3_with_done_report):
         advice_id=None,
         factory_id=report.factory_id,
         source="manual",
-        measure_text="隔离库位 A",
+        measure_text="Quarantine location A",
         result_status="completed",
         evidence_refs=[],
         executed_by=user.user_id,
@@ -186,7 +186,7 @@ async def test_manual_execution_null_advice_generation(db, capa_d3_with_done_rep
         user,
         {
             "source": "manual",
-            "measure_text": "隔离库位 A",
+            "measure_text": "Quarantine location A",
             "result_status": "in_progress",
         },
     )
@@ -208,7 +208,7 @@ async def test_adopted_execution_requires_advice_same_generation(
         {
             "source": "adopted",
             "advice_id": advice.advice_id,
-            "measure_text": "召回批次",
+            "measure_text": "Recall batch",
             "result_status": "in_progress",
         },
     )
@@ -262,7 +262,7 @@ async def test_patch_writes_full_field_audit(
         user,
         {
             "result_status": "failed",
-            "measure_text": "新文本",
+            "measure_text": "New text",
             "evidence_refs": [
                 {
                     "name": "e2",
@@ -338,7 +338,7 @@ async def test_evidence_refs_https_allowed(db, capa_d3_with_done_report):
 async def test_evidence_refs_javascript_rejected(db, capa_d3_with_done_report):
     """Reject javascript: URLs in evidence_refs."""
     capa, report, user = capa_d3_with_done_report
-    with pytest.raises(ValueError, match="非法 url scheme"):
+    with pytest.raises(ValueError, match="Invalid URL scheme"):
         await record_execution(
             db,
             capa.report_id,
@@ -363,7 +363,7 @@ async def test_evidence_refs_file_data_rejected(db, capa_d3_with_done_report):
     """Reject file: and data: URLs in evidence_refs."""
     capa, report, user = capa_d3_with_done_report
     for bad in ["file:///etc/passwd", "data:text/html,x"]:
-        with pytest.raises(ValueError, match="非法 url scheme"):
+        with pytest.raises(ValueError, match="Invalid URL scheme"):
             await record_execution(
                 db,
                 capa.report_id,
@@ -387,7 +387,7 @@ async def test_evidence_refs_file_data_rejected(db, capa_d3_with_done_report):
 async def test_evidence_refs_protocol_relative_rejected(db, capa_d3_with_done_report):
     """Reject // URLs in evidence_refs."""
     capa, report, user = capa_d3_with_done_report
-    with pytest.raises(ValueError, match="非法 url scheme"):
+    with pytest.raises(ValueError, match="Invalid URL scheme"):
         await record_execution(
             db,
             capa.report_id,
@@ -413,7 +413,7 @@ async def test_execution_cross_capa_same_factory_404(
 ):
     """Cross-CAPA report_id returns 404."""
     capa_a, report_a, capa_b, user = two_capas_same_factory_with_done_report
-    with pytest.raises(LookupError, match="报告不属于该 CAPA"):
+    with pytest.raises(LookupError, match="Report does not belong to this CAPA"):
         await record_execution(
             db,
             capa_b.report_id,
@@ -486,7 +486,7 @@ async def test_execution_cross_factory_404(db, capa_d3_with_execution, default_f
     await db.flush()
 
     # Try to update execution with wrong capa_id (different factory)
-    with pytest.raises(LookupError, match="执行记录不属于该 CAPA"):
+    with pytest.raises(LookupError, match="Execution record does not belong to this CAPA"):
         await update_execution(
             db,
             other_capa.report_id,

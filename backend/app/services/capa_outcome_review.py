@@ -497,7 +497,7 @@ async def apply_outcome_expectation(db, capa, req, actor_id) -> dict:
     capa._d5_material = await full_d5_material(db, capa, scope=scope)
     if req.target_state == 'D7_PREVENTION':
         if not req.reject_reason or not req.reject_reason.strip():
-            raise ValueError('驳回需填写理由')
+            raise ValueError('A reason is required for rejection')
     parents = [('control_plan' if ref['module'] == 'planning' else 'fmea', UUID(ref['object_id']))
                for ref in receipt['source_versions']]
     if req.target_state == 'D8_CLOSURE':
@@ -523,14 +523,14 @@ async def apply_outcome_expectation(db, capa, req, actor_id) -> dict:
         from app.services.capa_d5_measures import has_formal_d5
         if (not current_rc or not await has_formal_d5(db, capa)
                 or not (capa.d6_verification or '').strip()):
-            raise ValueError('D8 审批需当前根因、正式措施及验证结果')
+            raise ValueError('D8 approval requires current root cause, formal actions and verification result')
         passed = await db.scalar(select(func.count()).select_from(CapaRootCauseVerification).where(
             CapaRootCauseVerification.capa_id == report_id,
             CapaRootCauseVerification.factory_id == capa.factory_id,
             CapaRootCauseVerification.root_cause_text == current_rc,
             CapaRootCauseVerification.conclusion == 'passed'))
         if not passed:
-            raise ValueError('D8 审批需当前根因已验证')
+            raise ValueError('D8 approval requires the current root cause to be verified')
     return locked
 
 

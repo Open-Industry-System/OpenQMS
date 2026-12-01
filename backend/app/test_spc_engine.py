@@ -144,10 +144,10 @@ def test_cm():
 
 
 def test_capability_grades():
-    assert get_capability_grade(1.67) == "优秀"
-    assert get_capability_grade(1.5) == "合格"
-    assert get_capability_grade(1.2) == "警告"
-    assert get_capability_grade(0.8) == "不合格"
+    assert get_capability_grade(1.67) == "Excellent"
+    assert get_capability_grade(1.5) == "Capable"
+    assert get_capability_grade(1.2) == "Warning"
+    assert get_capability_grade(0.8) == "Not capable"
     print("Pass: Capability grades correct")
 
 
@@ -209,7 +209,7 @@ def test_calculate_np_limits_variable_n_raises():
         calculate_np_limits(batches)
         assert False, "Should have raised ValueError"
     except ValueError as e:
-        assert "固定" in str(e) or "fixed" in str(e).lower()
+        assert "fixed" in str(e) or "fixed" in str(e).lower()
 
 
 def test_calculate_c_limits_basic():

@@ -44,7 +44,7 @@ async def test_c8_blocks_when_doc_changed_after_passed(db, capa_with_done_analys
     })
     await db.flush()
 
-    with pytest.raises(ValueError, match="文档已变更"):
+    with pytest.raises(ValueError, match="Document changed"):
         await capa_service._d8_doc_gate_gate(db, capa)
 
 
@@ -54,16 +54,16 @@ async def test_c9_blocks_when_capa_root_cause_changed(db, capa_with_done_analysi
     capa, user = capa_with_done_analysis_no_bump
     # Ensure a decision exists so gate reaches C9 (or fails at decision check after C9)
     # Actually gate checks C9 BEFORE decision — so just having current analysis is enough.
-    capa.d4_root_cause = "根因已被修改"
+    capa.d4_root_cause = "Root cause was changed"
     await db.flush()
 
-    with pytest.raises(ValueError, match="分析输入已变更"):
+    with pytest.raises(ValueError, match="Analysis inputs changed"):
         await capa_service._d8_doc_gate_gate(db, capa)
 
 
 @pytest.mark.asyncio
 async def test_normal_update_flow_not_blocked_by_c9(db, capa_with_done_analysis_and_bumped_doc):
-    """分析→更新文档→审核→passed: C9 hash excludes latest so normal doc updates don't invalidate analysis."""
+    """analysis -> update documents -> audit→passed: C9 hash excludes latest so normal doc updates don't invalidate analysis."""
     capa, user = capa_with_done_analysis_and_bumped_doc
     # C9 hash computed at analysis time (fixture) should still match even though
     # a bumped version exists after capa.created_at — hash uses baseline only.

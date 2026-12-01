@@ -13,11 +13,11 @@ from app.services import apqp_service
 router = APIRouter(prefix="/api/apqp-projects", tags=["apqp"])
 
 PHASE_NAMES = {
-    1: "策划与定义",
-    2: "产品设计与开发",
-    3: "过程设计与开发",
-    4: "产品与过程确认",
-    5: "量产启动与反馈",
+    1: "Plan and define program",
+    2: "Product design and development",
+    3: "Process design and development",
+    4: "Product and process validation",
+    5: "Launch, assessment and corrective action",
 }
 
 
@@ -84,7 +84,7 @@ async def list_projects(
 ):
     level = await get_user_permission(scope.user, Module.PLANNING, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the planning module")
     items, total = await apqp_service.list_projects(
         db, page, page_size, project_status, current_phase,
         factory_id=scope.effective_factory_id,
@@ -102,7 +102,7 @@ async def get_stats(
 ):
     level = await get_user_permission(scope.user, Module.PLANNING, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the planning module")
     return await apqp_service.get_stats(db, factory_id=scope.effective_factory_id)
 
 
@@ -114,7 +114,7 @@ async def get_project(
 ):
     level = await get_user_permission(scope.user, Module.PLANNING, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the planning module")
     project = await apqp_service.get_project(db, project_id)
     if not project:
         raise HTTPException(404, "APQP project not found")
@@ -130,7 +130,7 @@ async def create_project(
 ):
     level = await get_user_permission(scope.user, Module.PLANNING, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the planning module")
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_factory_access(factory_id, scope)
@@ -165,13 +165,13 @@ async def update_project(
 ):
     level = await get_user_permission(scope.user, Module.PLANNING, db)
     if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the planning module")
     project = await apqp_service.get_project(db, project_id)
     if not project:
         raise HTTPException(404, "APQP project not found")
     _check_factory_access(project, scope)
     if project.project_status != "active":
-        raise HTTPException(400, "只能编辑进行中的项目")
+        raise HTTPException(400, "Only active projects can be edited")
     try:
         update_data = req.model_dump(exclude_unset=True)
         project = await apqp_service.update_project(db, project, user_id=scope.user.user_id, **update_data)
@@ -191,13 +191,13 @@ async def transition_project(
     perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
     if req.action in ("approve_gate", "reject_gate"):
         if perm_level < PermissionLevel.APPROVE:
-            raise HTTPException(403, "需要经理或管理员权限")
+            raise HTTPException(403, "Manager or administrator rights required")
     elif req.action in ("submit_gate",):
         if perm_level < PermissionLevel.CREATE:
-            raise HTTPException(403, "需要工程师或更高权限")
+            raise HTTPException(403, "Engineer or higher rights required")
     elif req.action == "cancel":
         if perm_level < PermissionLevel.ADMIN:
-            raise HTTPException(403, "仅管理员可取消项目")
+            raise HTTPException(403, "Only administrators can cancel projects")
 
     project = await apqp_service.get_project(db, project_id)
     if not project:

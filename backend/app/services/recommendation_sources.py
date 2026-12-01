@@ -7,10 +7,10 @@ from app.services.recommendation_types import RecommendationCandidate, Recommend
 
 
 def _fmea_risk(node: dict[str, Any] | None) -> dict[str, Any]:
-    """从 FMEA 图节点提取 AP / S / O / D（FMEA 命中推荐 provenance）。
+    """Extract AP / S / O / D from an FMEA graph node (provenance of FMEA-hit recommendations).
 
-    FailureMode 节点携带 severity/occurrence/detection/ap。缺字段返回 None，不臆造。
-    规则引擎兜底候选不调用此函数（由调用方按默认 AP=M 处理）。
+    FailureMode nodes carry severity/occurrence/detection/ap. Missing fields return None; nothing is invented.
+    Rule-engine fallback candidates do not call this function (the caller uses the default AP=M).
     """
     if not node:
         return {"ap": None, "severity": None, "occurrence": None, "detection": None}
@@ -23,7 +23,7 @@ def _fmea_risk(node: dict[str, Any] | None) -> dict[str, Any]:
 
 
 class FMEAGraphSource:
-    """关联 FMEA 结构性图匹配。纯结构解析，不做文本匹配。"""
+    """Structural graph match of the linked FMEA. Pure structure parsing, no text matching."""
 
     name = "fmea_graph"
 
@@ -83,7 +83,7 @@ class FMEAGraphSource:
                     content=cause_node.get("name", ""),
                     category=None,
                     confidence=0.6,
-                    match_reason="关联 FMEA 失效原因",
+                    match_reason="Linked FMEA failure cause",
                     metadata={
                         "failure_cause_node_id": cause_id,
                         "failure_cause_desc": cause_node.get("description"),
@@ -103,7 +103,7 @@ class FMEAGraphSource:
                     content=fm_node.get("name", ""),
                     category=None,
                     confidence=0.4,
-                    match_reason="关联 FMEA 失效模式",
+                    match_reason="Linked FMEA failure mode",
                     metadata={
                         "failure_mode_node_id": fm_id,
                         "failure_mode_name": fm_node.get("name"),
@@ -123,7 +123,7 @@ from app.services.embedding_provider import EmbeddingProvider
 
 
 class SemanticSearchSource:
-    """FMEA 节点语义搜索。通过 pgvector 检索 + 图结构回溯。"""
+    """FMEA node semantic search via pgvector retrieval + graph structure backtracking."""
 
     name = "semantic_search"
 
@@ -166,7 +166,7 @@ class SemanticSearchSource:
             pl_filter = "AND de.product_line_code = ANY(:product_line_codes)"
             params["product_line_codes"] = user_pls
 
-        # R17-修复：按 factory_id 收口，防跨工厂同 PL 串读（None 不加过滤，保持既有行为）
+        # R17-fix: scope by factory_id to prevent cross-factory reads of the same PL (None adds no filter, existing behavior)
         factory_filter = ""
         if context.factory_id is not None:
             factory_filter = "AND de.factory_id = :factory_id"
@@ -191,7 +191,7 @@ class SemanticSearchSource:
         rows = await self.db.execute(stmt, params)
         raw_matches = rows.fetchall()
 
-        # 将预加载的 fmea_docs 转为映射，方便 O(1) 回溯
+        # turn the preloaded fmea_docs into a map for O(1) backtracking
         doc_map = {str(d["fmea_id"]): d for d in (context.fmea_docs or []) if d.get("graph_data")}
 
         candidates: list[RecommendationCandidate] = []
@@ -213,7 +213,7 @@ class SemanticSearchSource:
             node_type = node.get("type")
             edges = graph.get("edges", [])
 
-            # D4: 召回 FailureCause 或 FailureMode
+            # D4: recall FailureCause or FailureMode
             if context.stage == "d4":
                 if node_type == "FailureCause":
                     fm_id = None
@@ -231,7 +231,7 @@ class SemanticSearchSource:
                         content=node.get("name", ""),
                         category=None,
                         confidence=similarity * 0.7,
-                        match_reason="语义相关失效原因",
+                        match_reason="Semantically related failure cause",
                         metadata={
                             "failure_cause_node_id": node_id,
                             "failure_cause_desc": node.get("description"),
@@ -249,7 +249,7 @@ class SemanticSearchSource:
                         content=node.get("name", ""),
                         category=None,
                         confidence=similarity * 0.5,
-                        match_reason="语义相关失效模式",
+                        match_reason="Semantically related failure mode",
                         metadata={
                             "failure_mode_node_id": node_id,
                             "failure_mode_name": node.get("name"),
@@ -260,7 +260,7 @@ class SemanticSearchSource:
                         },
                     ))
 
-            # D5: 只召回 FailureCause（后续交给 FMEAControlExpander）
+            # D5: only recall FailureCauses (handed to FMEAControlExpander afterwards)
             elif context.stage == "d5" and node_type == "FailureCause":
                 fm_id = None
                 fm_name = None
@@ -277,7 +277,7 @@ class SemanticSearchSource:
                     content=node.get("name", ""),
                     category=None,
                     confidence=similarity * 0.8,
-                    match_reason="语义相关失效原因",
+                    match_reason="Semantically related failure cause",
                     metadata={
                         "failure_cause_node_id": node_id,
                         "failure_cause_desc": node.get("description"),
@@ -294,7 +294,7 @@ class SemanticSearchSource:
 
 
 class HistoricalCAPASource:
-    """历史 CAPA D2→D2 语义匹配。只搜索 D8_CLOSURE。"""
+    """Historical CAPA D2->D2 semantic match. Only searches D8_CLOSURE."""
 
     name = "historical_capa"
 
@@ -321,20 +321,20 @@ class HistoricalCAPASource:
         vec_str = "[" + ",".join(str(v) for v in query_vector[0]) + "]"
         user_pls = context.user_product_lines
 
-        # 先尝试同产品线（或用户允许的产品线）
-        # 注意：user_pls 为 None 时表示 admin（无限制），不应放宽
-        # user_pls 为 [] 时表示无权限，应返回空
-        # user_pls 为 ["xxx"] 时优先搜索这些产品线的 CAPA
+        # try the same product line (or the user's allowed product lines) first
+        # note: user_pls None means admin (unrestricted) and must not be widened
+        # user_pls is [] means no permission and must return empty
+        # user_pls is ["xxx"] -> search these product lines' CAPAs first CAPA
         capa_pl = context.capa_data.get("product_line_code")
         search_pls = user_pls
         if user_pls is not None and capa_pl and capa_pl in user_pls:
-            # 优先搜索当前 CAPA 的产品线
+            # search the current CAPA's product line first
             search_pls = [capa_pl]
 
         results = await self._search(vec_str, search_pls, "d2_description", limit=5,
                                      factory_id=context.factory_id)
         if not results and user_pls is not None and len(user_pls) > 1 and capa_pl in user_pls:
-            # 当前产品线无结果，放宽到用户允许的所有产品线
+            # no results in the current product line, widen to all product lines the user may access
             results = await self._search(vec_str, user_pls, "d2_description", limit=5,
                                         factory_id=context.factory_id)
 
@@ -358,7 +358,7 @@ class HistoricalCAPASource:
             pl_filter = "AND de.product_line_code = ANY(:product_line_codes)"
             params["product_line_codes"] = product_line_codes
 
-        # R17-修复：按 factory_id 收口，防跨工厂同 PL 串读（None 不加过滤，保持既有行为）
+        # R17-fix: scope by factory_id to prevent cross-factory reads of the same PL (None adds no filter, existing behavior)
         factory_filter = ""
         if factory_id is not None:
             factory_filter = "AND de.factory_id = :factory_id AND capa.factory_id = :factory_id"
@@ -390,7 +390,7 @@ class HistoricalCAPASource:
                 content=row["d4_root_cause"] or row["chunk_text"],
                 category=None,
                 confidence=min(float(sim) * 0.8, 0.8),
-                match_reason=f"历史 CAPA [{row['document_no']}] 相似问题",
+                match_reason=f"Historical CAPA [{row['document_no']}] similar problem",
                 metadata={
                     "historical_capa_id": capa_id,
                     "document_no": row["document_no"],
@@ -404,7 +404,7 @@ class HistoricalCAPASource:
 
 
 class HistoricalCAPAMeasureSource:
-    """历史 CAPA D4→D4 匹配 → 推荐 D5 措施。"""
+    """Historical CAPA D4->D4 match -> recommend D5 actions."""
 
     name = "historical_capa_measure"
 
@@ -462,7 +462,7 @@ class HistoricalCAPAMeasureSource:
             pl_filter = "AND de.product_line_code = ANY(:product_line_codes)"
             params["product_line_codes"] = product_line_codes
 
-        # R17-修复：按 factory_id 收口，防跨工厂同 PL 串读（None 不加过滤，保持既有行为）
+        # R17-fix: scope by factory_id to prevent cross-factory reads of the same PL (None adds no filter, existing behavior)
         factory_filter = ""
         if factory_id is not None:
             factory_filter = "AND de.factory_id = :factory_id AND capa.factory_id = :factory_id"
@@ -495,9 +495,9 @@ class HistoricalCAPAMeasureSource:
             candidates.append(RecommendationCandidate(
                 source="historical_capa_measure",
                 content=d5,
-                category="纠正措施",
+                category="corrective",
                 confidence=min(float(sim) * 0.85, 0.85),
-                match_reason=f"历史 CAPA [{row['document_no']}] 相似根因已验证有效",
+                match_reason=f"Historical CAPA [{row['document_no']}] similar root cause, verified effective",
                 metadata={
                     "historical_capa_id": capa_id,
                     "document_no": row["document_no"],
@@ -510,7 +510,7 @@ class HistoricalCAPAMeasureSource:
 
 
 class RuleEngineSource:
-    """规则引擎兜底 — D4 根因建议。"""
+    """Rule-engine fallback -- D4 root-cause suggestions."""
 
     name = "rule_engine"
 
@@ -531,15 +531,15 @@ class RuleEngineSource:
                 content=s.name,
                 category=None,
                 confidence=s.confidence * 0.5,
-                match_reason="规则引擎推断",
-                # 规则引擎兜底无 FMEA 命中：AP 默认 M，S/O/D 留空（不臆造）
+                match_reason="Rule engine inference",
+                # rule-engine fallback without FMEA hit: AP defaults to M, S/O/D stay empty (nothing invented)
                 metadata={"explanation": s.explanation, "ap": "M"},
             ))
         return candidates
 
 
 class RuleEngineMeasureSource:
-    """规则引擎兜底 — D5 通用措施建议。"""
+    """Rule-engine fallback -- D5 generic action suggestions."""
 
     name = "rule_engine_measure"
 
@@ -589,15 +589,13 @@ class RuleEngineMeasureSource:
 
         candidates: list[RecommendationCandidate] = []
         for s in result.suggestions:
-            cat = s.explanation or "预防措施"
-            if cat == "检测措施":
-                cat = "探测措施"
+            cat = s.explanation or "preventive"
             candidates.append(RecommendationCandidate(
                 source="rule_engine",
                 content=s.name,
                 category=cat,
                 confidence=s.confidence,
-                match_reason=f"AP={ap_level or 'M'} 规则建议",
+                match_reason=f"AP={ap_level or 'M'} rule suggestion",
                 metadata={
                     "basis": f"AP={ap_level or 'M'}",
                     "ap": ap_level or "M",
@@ -610,7 +608,7 @@ class RuleEngineMeasureSource:
 
 
 class FMEAControlExpander:
-    """D5 Stage 2: 基于召回的 FailureCause 做图遍历扩展 Controls。"""
+    """D5 Stage 2: expand Controls by graph traversal from the recalled FailureCauses."""
 
     name = "fmea_graph"
 
@@ -619,7 +617,7 @@ class FMEAControlExpander:
         cause_candidates: list[RecommendationCandidate],
         fmea_docs: list[dict[str, Any]],
     ) -> list[RecommendationCandidate]:
-        """接收 Stage 1 召回的 FailureCause 候选，扩展出 Control 候选。"""
+        """Take the FailureCause candidates recalled in stage 1 and expand them into Control candidates."""
         controls: list[RecommendationCandidate] = []
         seen: set[tuple[str, str]] = set()
 
@@ -662,7 +660,7 @@ class FMEAControlExpander:
                                 content=ctrl.get("name", ""),
                                 category="prevention",
                                 confidence=0.6,
-                                match_reason="FMEA 预防措施",
+                                match_reason="FMEA prevention control",
                                 metadata={
                                     "failure_mode_node_id": fm_id,
                                     "failure_mode_name": fm_name,
@@ -689,7 +687,7 @@ class FMEAControlExpander:
                                 content=ctrl.get("name", ""),
                                 category="detection",
                                 confidence=0.55,
-                                match_reason="FMEA 探测措施（原因级）",
+                                match_reason="FMEA detection control (cause level)",
                                 metadata={
                                     "failure_mode_node_id": fm_id,
                                     "failure_mode_name": fm_name,
@@ -717,7 +715,7 @@ class FMEAControlExpander:
                                     content=ctrl.get("name", ""),
                                     category="detection",
                                     confidence=0.5,
-                                    match_reason="FMEA 探测措施（失效模式级）",
+                                    match_reason="FMEA detection control (failure mode level)",
                                     metadata={
                                         "failure_mode_node_id": fm_id,
                                         "failure_mode_name": fm_name,

@@ -389,8 +389,8 @@ async def export_quality_dashboard_excel(
 
     dashboard_data = await get_quality_dashboard(db, start_date, end_date, product_line_code, factory_id=factory_id)
 
-    headers = ["排名", "供应商编号", "供应商名称", "评级", "PPM", "批次合格率", "交付准时率", "开放SCAR"]
-    wb, ws = create_workbook("供应商质量排名", headers)
+    headers = ["Rank", "Supplier no.", "Supplier name", "Rating", "PPM", "Lot acceptance rate", "On-time delivery rate", "Open SCAR"]
+    wb, ws = create_workbook("Supplier quality ranking", headers)
 
     for idx, item in enumerate(dashboard_data["ranking"], 1):
         append_row(ws, [
@@ -404,8 +404,8 @@ async def export_quality_dashboard_excel(
             item["open_scar_count"],
         ])
 
-    ws2 = wb.create_sheet("PPM月度趋势")
-    ws2.append(["月份", "PPM"])
+    ws2 = wb.create_sheet("PPMmonthly trend")
+    ws2.append(["Month", "PPM"])
     for point in dashboard_data["ppm_trend"]:
         ws2.append([point["month"], round(point["ppm"], 2)])
 

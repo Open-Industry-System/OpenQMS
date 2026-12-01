@@ -23,7 +23,7 @@ async def _make_fmea(db, factory_id, user_id, graph=None):
 async def test_fmea_version_carries_factory_id(db, default_factory, admin_user):
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id,
                             graph={"nodes": [], "edges": []})
-    version = await create_fmea_version(db, fmea, "submit", "提交评审", admin_user.user_id)
+    version = await create_fmea_version(db, fmea, "submit", "Submit for review", admin_user.user_id)
     assert version.factory_id == default_factory.id
 
     # round-trip from DB to prove the column is populated, not just the ORM object

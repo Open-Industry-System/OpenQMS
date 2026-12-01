@@ -230,5 +230,5 @@ class FMEAMatchResponse(BaseModel):
 
 
 class ConfirmFMEARequest(BaseModel):
-    fmea_id: UUID  # FMEA 文档 ID
-    node_id: str   # FMEA 节点 ID（成对使用）
+    fmea_id: UUID  # FMEA document ID
+    node_id: str   # FMEA node ID (used as a pair)

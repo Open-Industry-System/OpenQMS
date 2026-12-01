@@ -14,16 +14,16 @@ from app.models.product_line import ProductLine
 from app.models.supplier import SupplierPPAPSubmission
 
 PHASE_NAMES = {
-    1: "策划与定义",
-    2: "产品设计与开发",
-    3: "过程设计与开发",
-    4: "产品与过程确认",
-    5: "量产启动与反馈",
+    1: "Plan and define program",
+    2: "Product design and development",
+    3: "Process design and development",
+    4: "Product and process validation",
+    5: "Launch, assessment and corrective action",
 }
 
 DELIVERABLE_CHECKS = {
     2: [{"field": "dfmea_id", "label": "DFMEA"}],
-    3: [{"field": "pfmea_id", "label": "PFMEA"}, {"field": "control_plan_id", "label": "控制计划"}],
+    3: [{"field": "pfmea_id", "label": "PFMEA"}, {"field": "control_plan_id", "label": "Control plan"}],
     4: [{"field": "ppap_submission_id", "label": "PPAP"}],
 }
 
@@ -129,19 +129,19 @@ async def create_project(
     # Validate linked IDs if provided
     if product_line_code:
         if not await db.get(ProductLine, product_line_code):
-            raise ValueError("产品线记录不存在")
+            raise ValueError("Product line record does not exist")
     if dfmea_id:
         if not await db.get(FMEADocument, dfmea_id):
-            raise ValueError("DFMEA 记录不存在")
+            raise ValueError("DFMEA record does not exist")
     if pfmea_id:
         if not await db.get(FMEADocument, pfmea_id):
-            raise ValueError("PFMEA 记录不存在")
+            raise ValueError("PFMEA record does not exist")
     if control_plan_id:
         if not await db.get(ControlPlan, control_plan_id):
-            raise ValueError("控制计划记录不存在")
+            raise ValueError("Control plan record does not exist")
     if ppap_submission_id:
         if not await db.get(SupplierPPAPSubmission, ppap_submission_id):
-            raise ValueError("PPAP 提交记录不存在")
+            raise ValueError("PPAP submission does not exist")
 
     for attempt in range(3):
         project_code = await _next_project_code(db)
@@ -170,7 +170,7 @@ async def create_project(
                 raise
             await db.rollback()
             if attempt == 2:
-                raise ValueError("项目编号生成冲突，请重试")
+                raise ValueError("Project number generation conflict, please retry")
             continue
 
     db.add(AuditLog(
@@ -193,16 +193,16 @@ async def update_project(
 ) -> APQPProject:
     # Validate linked IDs if being updated
     fk_fields = {
-        "product_line_code": (ProductLine, "产品线"),
+        "product_line_code": (ProductLine, "Product line"),
         "dfmea_id": (FMEADocument, "DFMEA"),
         "pfmea_id": (FMEADocument, "PFMEA"),
-        "control_plan_id": (ControlPlan, "控制计划"),
+        "control_plan_id": (ControlPlan, "Control plan"),
         "ppap_submission_id": (SupplierPPAPSubmission, "PPAP"),
     }
     for key, (model, label) in fk_fields.items():
         val = kwargs.get(key)
         if val is not None and not await db.get(model, val):
-            raise ValueError(f"{label} 记录不存在")
+            raise ValueError(f"{label} record does not exist")
 
     changed = {}
     field_map = {
@@ -292,21 +292,21 @@ async def transition_project(
     comments: str | None = None,
 ) -> APQPProject:
     if project.project_status != "active":
-        raise ValueError("项目不在进行中，无法操作")
+        raise ValueError("Project is not in progress; operation not possible")
 
     if action == "submit_gate":
         if project.phase_status != "in_progress":
-            raise ValueError("当前阶段不在进行中")
+            raise ValueError("Current phase is not in progress")
         project.phase_status = "pending_approval"
         _append_gate_history(project, "submit", user_id, user_name, comments)
 
     elif action == "approve_gate":
         if project.phase_status != "pending_approval":
-            raise ValueError("当前阶段未提交审批")
+            raise ValueError("Current phase has not been submitted for approval")
         checks = DELIVERABLE_CHECKS.get(project.current_phase, [])
         for check in checks:
             if not getattr(project, check["field"]):
-                raise ValueError(f"Phase {project.current_phase} 需关联 {check['label']} 后方可审批通过")
+                raise ValueError(f"Phase {project.current_phase} can only be approved after linking {check['label']}")
         now = datetime.now(UTC)
         project.gate_approved_by = user_id
         project.gate_approved_at = now
@@ -322,7 +322,7 @@ async def transition_project(
 
     elif action == "reject_gate":
         if project.phase_status != "pending_approval":
-            raise ValueError("当前阶段未提交审批")
+            raise ValueError("Current phase has not been submitted for approval")
         project.phase_status = "in_progress"
         project.gate_comments = comments
         _append_gate_history(project, "reject", user_id, user_name, comments)
@@ -331,7 +331,7 @@ async def transition_project(
         project.project_status = "cancelled"
 
     else:
-        raise ValueError(f"无效动作: {action}")
+        raise ValueError(f"Invalid action: {action}")
 
     db.add(AuditLog(
         table_name="apqp_projects",

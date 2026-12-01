@@ -47,20 +47,20 @@ async def _normalize_and_validate_source_ref(db: AsyncSession, capa, source_ref)
     if source_ref is None:
         return None
     if not isinstance(source_ref, dict):
-        raise ValueError("source_ref 必须为对象")
+        raise ValueError("source_ref must be an object")
     if set(source_ref.keys()) != {"fmea_id", "cause_node_id"}:
-        raise ValueError("source_ref 只允许 fmea_id 与 cause_node_id")
+        raise ValueError("source_ref only allows fmea_id and cause_node_id")
     if capa.fmea_ref_id is None:
-        raise ValueError("须先关联 FMEA")
+        raise ValueError("Link an FMEA first")
     try:
         req_fmea = uuid.UUID(str(source_ref["fmea_id"]))
     except (ValueError, TypeError):
-        raise ValueError("source_ref.fmea_id 非合法 UUID")
+        raise ValueError("source_ref.fmea_id is not a valid UUID")
     if req_fmea != capa.fmea_ref_id:
-        raise ValueError("source_ref.fmea_id 须等于已关联 FMEA")
+        raise ValueError("source_ref.fmea_id must match the linked FMEA")
     cause_node_id = str(source_ref["cause_node_id"]).strip()
     if not cause_node_id:
-        raise ValueError("cause_node_id 不能为空")
+        raise ValueError("cause_node_id must not be empty")
     # source_ref is JSON-only, so serialize creation with source deletion in
     # the same CAPA -> ProductLine -> FMEA order before inspecting its graph.
     from app.services.product_line_service import lock_candidate_scopes
@@ -70,27 +70,27 @@ async def _normalize_and_validate_source_ref(db: AsyncSession, capa, source_ref)
         .with_for_update().execution_options(populate_existing=True)
     )
     if fmea is None:
-        raise LookupError("目标 FMEA 不存在")
+        raise LookupError("Target FMEA does not exist")
     if fmea.factory_id != capa.factory_id:
-        raise PermissionError("目标 FMEA 跨工厂")
+        raise PermissionError("Target FMEA belongs to another plant")
     if fmea.product_line_code != capa.product_line_code:
-        raise PermissionError("目标 FMEA 跨产品线")
+        raise PermissionError("Target FMEA belongs to another product line")
     nodes = (fmea.graph_data or {}).get("nodes", [])
     if not any(n.get("id") == cause_node_id and n.get("type") == "FailureCause" for n in nodes):
-        raise ValueError("cause_node_id 不存在于 FMEA 图或非 FailureCause")
+        raise ValueError("cause_node_id not found in FMEA graph or not a FailureCause")
     return {"fmea_id": str(capa.fmea_ref_id), "cause_node_id": cause_node_id}
 
 
 def _assert_verified_has_details(method, result, evidence) -> None:
-    # 已验证记录须留下现场验证细节（方法/结果/证据至少一项非空白），防空/纯空格验证记录绕过 D4 门禁
+    # verified records must keep on-site verification details (at least one of method/result/evidence non-blank), so empty/whitespace-only records cannot bypass the D4 gate
     if not ((method or "").strip() or (result or "").strip() or (evidence or [])):
-        raise ValueError("已验证记录须填写验证方法、结果或证据")
+        raise ValueError("Verified records require method, result or evidence")
 
 
 async def _find_existing_adoption(db: AsyncSession, capa_id, req: AdoptRequest):
-    # 幂等去重 key：同 (capa, d_step, source, item_ref, adopted_text)。item_ref 是 JSONB，
-    # SQLAlchemy == None 生成 IS NULL、== {} 生成 = '{}'::jsonb，与 ix_capa_ai_adoption_dedupe 的 COALESCE 收口一致
-    # 接收标量 capa_id（非 capa 对象）：rollback 会 expire capa，async 下访问 capa.report_id 会 MissingGreenlet
+    # idempotent dedupe key: same (capa, d_step, source, item_ref, adopted_text). item_ref is JSONB,
+    # SQLAlchemy == None generates IS NULL, == {} generates = '{}'::jsonb, consistent with the COALESCE folding of ix_capa_ai_adoption_dedupe
+    # takes the scalar capa_id (not the capa object): rollback expires capa and accessing capa.report_id in async raises MissingGreenlet
     return await db.scalar(select(CapaAIAdoption).where(
         CapaAIAdoption.capa_id == capa_id,
         CapaAIAdoption.d_step == req.d_step,
@@ -108,13 +108,13 @@ async def adopt_recommendation(db: AsyncSession, capa, req: AdoptRequest, user):
         db, capa, actor_id, PermissionLevel.EDIT
     )
     field = FIELD_MAP[req.d_step]
-    # 归一化 item_ref: None (省略) → {} (空 dict)。JSONB 把 Python None 存成 JSON null 而非 SQL NULL，
-    # 若不归一化，pre-query 的 IS NULL 查不到刚插的 JSON null 行，重试会撞 unique index 后 re-raise 500。
-    # 统一成 {} 后 insert 与 pre-query 用同一表示，幂等正确。
+    # normalize item_ref: None (omitted) -> {} (empty dict). JSONB stores Python None as JSON null, not SQL NULL;
+    # without normalization the pre-query's IS NULL misses the freshly inserted JSON null row and the retry hits the unique index and re-raises a 500.
+    # with {} insert and pre-query use the same representation, so idempotency holds.
     if req.item_ref is None:
         req = req.model_copy(update={"item_ref": {}})
-    # 幂等：重复采纳（双击/重试/代理重发）直接返回既有 adoption，不重复追加 d-step 文本、不重复 audit
-    capa_id = capa.report_id  # 捕获标量，供 IntegrityError handler 在 rollback（expire capa）后使用
+    # idempotent: repeated adoption (double click/retry/proxy resend) returns the existing adoption without appending the d-step text again or duplicating the audit
+    capa_id = capa.report_id  # capture the scalar for the IntegrityError handler after rollback (which expires capa)
     existing = await _find_existing_adoption(db, capa_id, req)
     if existing is not None:
         await db.refresh(capa)
@@ -149,12 +149,12 @@ async def adopt_recommendation(db: AsyncSession, capa, req: AdoptRequest, user):
             await record_root_revision(db, report_id=capa.report_id, actor_id=actor_id, write_path="capa.adopt")
         await db.commit()
     except IntegrityError:
-        # 并发下另一事务先插同 dedupe key（ix_capa_ai_adoption_dedupe 兜底）→ 回滚后查既有返回，幂等（不重复追加、不 500）
-        # rollback 会 expire capa；async 下访问 capa.report_id 会 MissingGreenlet → 用上方捕获的标量 capa_id
+        # concurrently another transaction inserted the same dedupe key first (ix_capa_ai_adoption_dedupe catches it) -> after rollback return the existing row, idempotent (no duplicate append, no 500)
+        # rollback expires capa; accessing capa.report_id in async raises MissingGreenlet -> use the scalar captured above capa_id
         await db.rollback()
         existing = await _find_existing_adoption(db, capa_id, req)
         if existing is None:
-            raise   # 不是 dedupe index 冲突——不掩盖真实 DB 错误
+            raise   # not a dedupe index conflict -- do not hide real DB errors
         capa = await lock_capa_parent(db, capa_id)
         capa = await lock_current_material_write(
             db, capa, actor_id, PermissionLevel.EDIT
@@ -217,7 +217,7 @@ async def create_verification(db: AsyncSession, capa, req: VerificationCreate, u
             operated_by=actor_id, factory_id=capa.factory_id,
         ))
     elif conclusion == "failed":
-        # 创建即 failed（罕见，但支持）→ 递增
+        # created as failed (rare but supported) -> increment
         capa.d4_retry_count = (capa.d4_retry_count or 0) + 1
         db.add(AuditLog(
             table_name="capa_eightd", record_id=capa.report_id,
@@ -272,7 +272,7 @@ async def update_verification(db: AsyncSession, capa, vid, req: VerificationUpda
     capa = await lock_current_material_write(
         db, capa, actor_id, PermissionLevel.EDIT
     )
-    # 锁 verification 行，序列化同记录并发跃迁（去重）
+    # lock the verification row to serialize concurrent transitions of the same record (dedupe)
     rec = await db.scalar(select(CapaRootCauseVerification).where(
         CapaRootCauseVerification.verification_id == vid,
         CapaRootCauseVerification.capa_id == capa.report_id,
@@ -280,7 +280,7 @@ async def update_verification(db: AsyncSession, capa, vid, req: VerificationUpda
     ).with_for_update())
     if rec is None:
         raise LookupError("verification not found")
-    # 用 exclude_unset 区分"省略"与"显式 null"：PATCH {method: null} 应清空，而非被当作省略跳过
+    # use exclude_unset to distinguish "omitted" from "explicit null": PATCH {method: null} must clear, not be skipped as omitted
     updates = req.model_dump(exclude_unset=True)
     old_conclusion = rec.conclusion
     old_source_ref = rec.source_ref
@@ -294,7 +294,7 @@ async def update_verification(db: AsyncSession, capa, vid, req: VerificationUpda
     if "result" in updates:
         rec.result = updates["result"]
     if "evidence_attachments" in updates:
-        # 列为 NOT NULL（默认 []）：显式 null 视为清空到 []，避免 IntegrityError/500
+        # column is NOT NULL (default []): explicit null clears to [] to avoid IntegrityError/500
         rec.evidence_attachments = updates["evidence_attachments"] or []
     source_ref_changed = False
     if "source_ref" in updates:
@@ -303,7 +303,7 @@ async def update_verification(db: AsyncSession, capa, vid, req: VerificationUpda
             source_ref_changed = True
     if "conclusion" in updates and updates["conclusion"] is not None:
         rec.conclusion = updates["conclusion"]
-    # is_verified 派生
+    # is_verified derived
     rec.is_verified = (rec.conclusion == "passed")
     if rec.is_verified:
         rec.verified_by = actor_id
@@ -313,7 +313,7 @@ async def update_verification(db: AsyncSession, capa, vid, req: VerificationUpda
         rec.verified_at = None
     if rec.is_verified:
         _assert_verified_has_details(rec.method, rec.result, rec.evidence_attachments)
-    # conclusion→failed 跃迁递增 retry_count（仅跃迁，防重复计；锁 capa 行防跨记录丢计数）
+    # conclusion→failed transition increments retry_count (transitions only, no double counting; locking the capa row prevents lost counts across records)
     conclusion_transitioned = False
     if old_conclusion != "failed" and rec.conclusion == "failed":
         capa.d4_retry_count = (capa.d4_retry_count or 0) + 1

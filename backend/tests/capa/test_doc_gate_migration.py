@@ -38,7 +38,7 @@ def _bootstrap_capa(engine, capa_id: uuid.UUID, factory_id: uuid.UUID, user_id: 
         c.execute(text(
             "INSERT INTO role_definitions (id, role_key, name_zh, name_en, "
             "description, is_system, is_editable, is_active, created_at) "
-            "VALUES (:rid, 'test', '测试', 'Test', 'test role', false, true, true, now())"
+            "VALUES (:rid, 'test', 'Test', 'Test', 'test role', false, true, true, now())"
         ), {"rid": role_id})
         c.execute(text(
             "INSERT INTO users (user_id, username, password_hash, is_active, "

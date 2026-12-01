@@ -25,9 +25,9 @@ def test_quality_trend_widget_registered():
 def test_quality_trend_summary_metadata_fields():
     summary = QualityTrendSummary(
         risk_level="medium",
-        headline="SPC 异常增加",
-        evidence=[{"id": "spc_alarm_count", "label": "SPC 异常告警", "value": 4, "trend": "+2", "severity": "warning"}],
-        actions=[{"priority": "high", "text": "复核异常"}],
+        headline="SPC anomalies increasing",
+        evidence=[{"id": "spc_alarm_count", "label": "SPC alarm", "value": 4, "trend": "+2", "severity": "warning"}],
+        actions=[{"priority": "high", "text": "Review anomalies"}],
         data_window_days=30,
         generated_at="2026-06-09T00:00:00Z",
         evidence_hash="hash",
@@ -36,7 +36,7 @@ def test_quality_trend_summary_metadata_fields():
         metadata=QualityTrendMetadata(
             omitted_modules=[],
             available_modules=["spc", "capa"],
-            scope_description="产品线范围：DC-DC-100",
+            scope_description="Product line scope:DC-DC-100",
             selected_product_line="DC-DC-100",
         ),
     )
@@ -46,10 +46,10 @@ def test_quality_trend_summary_metadata_fields():
 
 def test_quality_trend_interpretation_instantiation():
     interp = QualityTrendInterpretation(
-        summary="趋势分析",
-        possible_causes=["原因1"],
+        summary="Trend analysis",
+        possible_causes=["Cause1"],
         impact_scope=["DC-DC-100"],
-        recommended_actions=[{"priority": "high", "action": "采取行动", "reason": "原因"}],
+        recommended_actions=[{"priority": "high", "action": "Take action", "reason": "Cause"}],
         evidence_refs=["ref1"],
         confidence="high",
         model="claude",
@@ -64,7 +64,7 @@ def test_quality_trend_interpretation_instantiation():
 def test_quality_trend_summary_default_window_days():
     summary = QualityTrendSummary(
         risk_level="low",
-        headline="正常",
+        headline="Normal",
         evidence=[],
         actions=[],
         generated_at="2026-06-09T00:00:00Z",
@@ -79,7 +79,7 @@ def test_invalid_risk_level_raises_validation_error():
     with pytest.raises(ValidationError):
         QualityTrendSummary(
             risk_level="invalid_level",
-            headline="测试",
+            headline="Test",
             evidence=[],
             actions=[],
             generated_at="2026-06-09T00:00:00Z",
@@ -104,7 +104,7 @@ async def test_returns_insufficient_data_when_no_modules_allowed():
         db=AsyncMock(),
         filter_codes=["DC-DC-100"],
         allowed_modules=set(),
-        scope_description="产品线范围：DC-DC-100",
+        scope_description="Product line scope:DC-DC-100",
         selected_product_line="DC-DC-100",
     )
     assert summary.risk_level == "insufficient_data"
@@ -126,7 +126,7 @@ async def test_single_effective_module_is_insufficient_data():
         db=db,
         filter_codes=["DC-DC-100"],
         allowed_modules={"spc"},
-        scope_description="产品线范围：DC-DC-100",
+        scope_description="Product line scope:DC-DC-100",
         selected_product_line="DC-DC-100",
     )
     assert summary.risk_level == "insufficient_data"
@@ -149,7 +149,7 @@ async def test_detects_open_spc_and_capa_risk():
         db=db,
         filter_codes=["DC-DC-100"],
         allowed_modules={"spc", "capa"},
-        scope_description="产品线范围：DC-DC-100",
+        scope_description="Product line scope:DC-DC-100",
         selected_product_line="DC-DC-100",
     )
     assert summary.risk_level in {"medium", "high"}

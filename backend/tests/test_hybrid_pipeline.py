@@ -209,7 +209,7 @@ class TestHybridRecommendationPipeline:
         pipeline = HybridRecommendationPipeline(mock_db, mock_llm, mock_embedding)
         pipeline._cache_capa_result = AsyncMock()
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接问题", "d4_root_cause": ""},
+            capa_data={"d2_description": "Welding problem", "d4_root_cause": ""},
             user_product_lines=["DC-DC-100"],
             stage="d4",
             linked_fmea=None,
@@ -236,10 +236,10 @@ class TestHybridRecommendationPipeline:
         # Create a candidate with failure_cause_node_id
         cause_candidate = RecommendationCandidate(
             source="semantic_search",
-            content="焊接参数偏移",
+            content="Welding parameter drift",
             category=None,
             confidence=0.7,
-            match_reason="语义匹配",
+            match_reason="Semantic match",
             metadata={
                 "failure_cause_node_id": "cause-123",
                 "failure_mode_node_id": "fm-123",
@@ -250,7 +250,7 @@ class TestHybridRecommendationPipeline:
         with patch.object(semantic_source, 'retrieve', return_value=[cause_candidate]):
             with patch.object(pipeline.orchestrator.d5_control_expander, 'expand', return_value=[]) as mock_expand:
                 ctx = RecommendationContext(
-                    capa_data={"d2_description": "焊接问题", "d4_root_cause": "参数偏移"},
+                    capa_data={"d2_description": "Welding problem", "d4_root_cause": "Parameter drift"},
                     user_product_lines=["DC-DC-100"],
                     stage="d5",
                     linked_fmea=None,
@@ -269,13 +269,13 @@ class TestHybridPipelineEndToEnd:
         mock_db = MagicMock()
         mock_row = {
             "entity_id": uuid.uuid4(),
-            "chunk_text": "温度不稳定",
+            "chunk_text": "Unstable temperature",
             "similarity": 0.75,
             "document_no": "8D-2026-001",
-            "severity": "严重",
+            "severity": "serious",
             "source_updated_at": "2026-05-01",
-            "d4_root_cause": "温度不稳定",
-            "d5_correction": "增加温控",
+            "d4_root_cause": "Unstable temperature",
+            "d5_correction": "Add temperature control",
             "product_line_code": "DC-DC-100",
         }
         mock_mappings = MagicMock()
@@ -289,7 +289,7 @@ class TestHybridPipelineEndToEnd:
 
         source = HistoricalCAPASource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接温度问题", "product_line_code": "DC-DC-100"},
+            capa_data={"d2_description": "Welding temperature problem", "product_line_code": "DC-DC-100"},
             user_product_lines=["DC-DC-100"],
             stage="d4",
         )
@@ -303,17 +303,17 @@ class TestHybridPipelineEndToEnd:
         assert schema["match_source"] == "historical_capa"
 
     @pytest.mark.asyncio
-    async def test_d5_category_纠正措施(self):
+    async def test_d5_category_corrective(self):
         candidate = RecommendationCandidate(
             source="historical_capa",
-            content="增加温控闭环",
-            category="纠正措施",
+            content="Add closed-loop temperature control",
+            category="corrective",
             confidence=0.8,
-            match_reason="历史 CAPA 相似根因",
+            match_reason="Historical CAPA similar root cause",
             metadata={"historical_capa_id": "abc", "document_no": "8D-001"},
         )
         schema = candidate.to_d5_suggestion_schema()
-        assert schema["category"] == "纠正措施"
+        assert schema["category"] == "corrective"
         assert schema["match_source"] == "historical_capa"
         assert schema["source_capa_document_no"] == "8D-001"
 
@@ -321,10 +321,10 @@ class TestHybridPipelineEndToEnd:
     async def test_match_source_rule_backward_compat(self):
         candidate = RecommendationCandidate(
             source="rule_engine",
-            content="规则建议",
+            content="Rule suggestion",
             category=None,
             confidence=0.5,
-            match_reason="规则",
+            match_reason="Rule",
             metadata={},
         )
         schema = candidate.to_d4_schema()
@@ -356,8 +356,8 @@ class TestHybridPipelineEndToEnd:
             "product_line_code": "OTHER-PL",
             "graph_data": {
                 "nodes": [
-                    {"id": node_id, "type": "FailureCause", "name": "跨线原因"},
-                    {"id": "fm1", "type": "FailureMode", "name": "跨线失效"},
+                    {"id": node_id, "type": "FailureCause", "name": "Cross-line cause"},
+                    {"id": "fm1", "type": "FailureMode", "name": "Cross-line failure"},
                 ],
                 "edges": [
                     {"source": node_id, "target": "fm1", "type": "CAUSE_OF"},
@@ -367,7 +367,7 @@ class TestHybridPipelineEndToEnd:
 
         source = SemanticSearchSource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接问题", "product_line_code": "DC-DC-100"},
+            capa_data={"d2_description": "Welding problem", "product_line_code": "DC-DC-100"},
             user_product_lines=["DC-DC-100", "OTHER-PL"],  # allowed PLs include OTHER-PL
             stage="d4",
             fmea_docs=[other_pl_doc],
@@ -375,7 +375,7 @@ class TestHybridPipelineEndToEnd:
 
         results = await source.retrieve(ctx)
         assert len(results) == 1
-        assert results[0].content == "跨线原因"
+        assert results[0].content == "Cross-line cause"
         assert results[0].metadata["fmea_document_no"] == "PFMEA-OTHER-001"
 
     @pytest.mark.asyncio
@@ -393,7 +393,7 @@ class TestHybridPipelineEndToEnd:
 
         source = HistoricalCAPAMeasureSource(mock_db, mock_embedding)
         ctx = RecommendationContext(
-            capa_data={"d4_root_cause": "参数偏移", "product_line_code": "DC-DC-100"},
+            capa_data={"d4_root_cause": "Parameter drift", "product_line_code": "DC-DC-100"},
             user_product_lines=["DC-DC-100"],
             stage="d5",
         )

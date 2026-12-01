@@ -39,10 +39,10 @@ def test_recommend_response_has_observability_fields():
 
 
 def test_compute_recommendation_id_deterministic_and_scoped():
-    a = compute_recommendation_id("failure_mode", "焊接", "电流不足", "graph")
-    b = compute_recommendation_id("failure_mode", "焊接", "电流不足", "graph")
-    c = compute_recommendation_id("failure_mode", "焊接", "电流不足", "llm")
-    d = compute_recommendation_id("failure_mode", "焊接", "电压不足", "graph")
+    a = compute_recommendation_id("failure_mode", "Schweißen", "Insufficient current", "graph")
+    b = compute_recommendation_id("failure_mode", "Schweißen", "Insufficient current", "graph")
+    c = compute_recommendation_id("failure_mode", "Schweißen", "Insufficient current", "llm")
+    d = compute_recommendation_id("failure_mode", "Schweißen", "Insufficient voltage", "graph")
     assert a == b                      # deterministic
     assert a.startswith("rec_") and len(a) == 16
     assert a != c                      # source is part of the hash

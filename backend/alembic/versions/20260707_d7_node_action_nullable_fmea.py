@@ -4,10 +4,10 @@ Revision ID: 20260707_d7_null_fmea
 Revises: 20260706_lessons
 Create Date: 2026-07-07
 
-背景：US-E2E-01 验收发现 D7 预防节点动作在无 FMEA 命中时不出现。补规则引擎兜底推荐后，
-这些兜底推荐没有关联 FMEA（fmea_id 为空），需要 capa_d7_node_action.fmea_id 可空以记录
-confirm/skip 动作。failure_mode_node_id 保持非空，兜底推荐用合成 key（rule:<hash>）。
-唯一索引改为 COALESCE(fmea_id, 零 UUID) 以便兜底行也能去重。
+Background: US-E2E-01 acceptance found that D7 prevention node actions do not appear without an FMEA hit. After adding rule-engine fallback recommendations,
+these fallback recommendations have no linked FMEA (fmea_id is empty), so capa_d7_node_action.fmea_id must be nullable to record
+confirm/skip actions. failure_mode_node_id stays NOT NULL; fallback recommendations use a synthetic key (rule:<hash>).
+The unique index becomes COALESCE(fmea_id, zero UUID) so fallback rows are deduplicated too.
 """
 from alembic import op
 import sqlalchemy as sa
@@ -20,7 +20,7 @@ depends_on: str | None = None
 
 def upgrade() -> None:
     op.execute("ALTER TABLE capa_d7_node_action ALTER COLUMN fmea_id DROP NOT NULL")
-    # 重建唯一索引：fmea_id 为空时按零 UUID 归口，兜底行也能去重
+    # Rebuild unique index: empty fmea_id folds to the zero UUID so fallback rows are deduplicated too
     op.execute("DROP INDEX IF EXISTS ix_capa_d7_node_unique")
     op.execute(
         "CREATE UNIQUE INDEX ix_capa_d7_node_unique ON capa_d7_node_action "
@@ -35,6 +35,6 @@ def downgrade() -> None:
         "CREATE UNIQUE INDEX ix_capa_d7_node_unique ON capa_d7_node_action "
         "(capa_id, fmea_id, failure_mode_node_id, COALESCE(failure_cause_node_id, ''))"
     )
-    # 回滚为 NOT NULL 前需清掉空 fmea_id 行（兜底动作），否则 ALTER 失败
+    # Before rolling back to NOT NULL, rows with empty fmea_id (fallback actions) must be removed, otherwise ALTER fails
     op.execute("DELETE FROM capa_d7_node_action WHERE fmea_id IS NULL")
     op.execute("ALTER TABLE capa_d7_node_action ALTER COLUMN fmea_id SET NOT NULL")

@@ -991,7 +991,7 @@ async def test_link_part_to_fmea_rejects_missing_fmea_node(monkeypatch):
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == "目标 FMEA 节点不存在"
+    assert exc.value.detail == "Target FMEA node does not exist"
     assert not [stmt for stmt in db.executed if isinstance(stmt, PGInsert)]
     assert db.commits == 0
     db.assert_consumed()
@@ -1017,7 +1017,7 @@ async def test_link_part_to_fmea_rejects_oversized_node_id(monkeypatch):
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == f"node_id 长度不能超过 {plm_api._MAX_NODE_ID_LENGTH}"
+    assert exc.value.detail == f"node_id must not exceed {plm_api._MAX_NODE_ID_LENGTH} characters"
     assert db.executed == []
     assert db.commits == 0
 
@@ -1064,7 +1064,7 @@ async def test_confirm_sc_rejects_unlinked_fmea_node(monkeypatch):
         )
 
     assert exc.value.status_code == 400
-    assert exc.value.detail == "目标 FMEA 节点未关联该 PLM 零件"
+    assert exc.value.detail == "Target FMEA node is not linked to this PLM part"
     assert prepared == []
     db.assert_consumed()
 
@@ -1327,7 +1327,7 @@ async def test_confirm_sc_rejects_missing_fmea_node(monkeypatch):
         )
 
     assert exc.value.status_code == 400
-    assert "节点" in exc.value.detail
+    assert "node" in exc.value.detail
     db.assert_consumed()
 
 
@@ -1366,7 +1366,7 @@ async def test_confirm_sc_rejects_invalid_fmea_type(monkeypatch):
         )
 
     assert exc.value.status_code == 400
-    assert "FMEA 类型" in exc.value.detail
+    assert "FMEA type" in exc.value.detail
     db.assert_consumed()
 
 
@@ -1413,7 +1413,7 @@ async def test_confirm_sc_rejects_missing_product_line(monkeypatch):
         )
 
     assert exc.value.status_code == 400
-    assert "产品线" in exc.value.detail
+    assert "product line" in exc.value.detail
     db.assert_consumed()
 
 

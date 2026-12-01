@@ -21,7 +21,7 @@ async def _make_capa(db, factory_id, user_id, status="D4_ROOT_CAUSE"):
 @pytest.mark.asyncio
 async def test_advance_d4_to_d5_blocked_without_verified(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
-    with pytest.raises(ValueError, match="已验证"):
+    with pytest.raises(ValueError, match="verified"):
         await advance_capa(db, capa, admin_user.user_id)
 
 
@@ -43,19 +43,19 @@ async def test_advance_d4_to_d5_blocked_with_only_unverified(db, default_factory
 
 @pytest.mark.asyncio
 async def test_advance_d4_to_d5_blocked_when_root_cause_changed_after_verify(db, default_factory, admin_user):
-    # 陈旧验证：先验证 "rc"，再把 d4_root_cause 改成 "rc2"——闸口绑定当前根因，应阻断
+    # stale verification: verify "rc", then change d4_root_cause to "rc2" -- the gate binds the current root cause and must block
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     await create_verification(db, capa, VerificationCreate(root_cause_text="rc", method="measurement", conclusion="passed"), admin_user)
     capa.d4_root_cause = "rc2"; await db.flush()
-    with pytest.raises(ValueError, match="已验证"):
+    with pytest.raises(ValueError, match="verified"):
         await advance_capa(db, capa, admin_user.user_id)
 
 
 @pytest.mark.asyncio
 async def test_advance_d4_to_d5_blocked_when_d4_root_cause_empty(db, default_factory, admin_user):
-    # d4_root_cause 为空：即使有验证记录也不应放行
+    # d4_root_cause is empty: even with verification records it must not pass
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     capa.d4_root_cause = None; await db.flush()
     await create_verification(db, capa, VerificationCreate(root_cause_text="rc", method="measurement", conclusion="passed"), admin_user)
-    with pytest.raises(ValueError, match="根因"):
+    with pytest.raises(ValueError, match="root cause"):
         await advance_capa(db, capa, admin_user.user_id)

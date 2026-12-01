@@ -1,7 +1,7 @@
-"""GraphProjectionService: 将 FMEA JSONB graph_data 映射为 Neo4j Cypher 语句。
+"""GraphProjectionService: maps FMEA JSONB graph_data to Neo4j Cypher statements.
 
-核心逻辑是 build_cypher_sync()：给定一个 FMEA 文档的完整数据，生成一组
-(Cypher, params) 元组，worker 逐条执行实现幂等投影。
+The core is build_cypher_sync(): given the full data of one FMEA document it produces a list of
+(Cypher, params) tuples; the worker executes them one by one for an idempotent projection.
 """
 import json
 import logging
@@ -13,7 +13,7 @@ from app.core.tenant_transaction import require_single_tenant_global_feature
 
 logger = logging.getLogger(__name__)
 
-# ── 白名单：防止用户输入直接进入 Cypher ──
+# ── allowlist: keeps user input out of Cypher ──
 
 ALLOWED_NODE_TYPES: set[str] = {
     "ProcessItem", "System", "ProcessStep", "Subsystem",
@@ -28,7 +28,7 @@ ALLOWED_NODE_TYPES: set[str] = {
 NODE_TYPE_LABEL_MAP: dict[str, str] = {
     "PreventionControl": "Control",
     "DetectionControl": "Control",
-    # 其他类型保持原名
+    # other types keep their name
 }
 
 ALLOWED_EDGE_TYPES: set[str] = {
@@ -42,7 +42,7 @@ ALLOWED_EDGE_TYPES: set[str] = {
 
 
 def _node_properties(node: dict) -> dict[str, Any]:
-    """从 GraphNode JSONB 提取 Neo4j 节点属性。"""
+    """Extract Neo4j node properties from a GraphNode JSONB."""
     props: dict[str, Any] = {
         "node_id": node["id"],
         "name": node.get("name", ""),
@@ -79,12 +79,12 @@ def build_cypher_sync(
     version: int,
     graph_data: dict,
 ) -> list[tuple[str, dict]]:
-    """为单个 FMEA 文档生成完整的 Neo4j 投影 Cypher 语句序列。
+    """Generate the complete sequence of Neo4j projection Cypher statements for one FMEA document.
 
-    策略：逐条生成简单、参数化的 Cypher（不用动态字符串拼接标签/关系类型）。
-    每个 (cypher, params) 对应一条独立语句，在同一个 Neo4j transaction 中顺序执行。
+    Strategy: generate simple, parameterized Cypher statements one by one (no dynamic string building of labels/relationship types).
+    Each (cypher, params) is an independent statement executed in order in the same Neo4j transaction.
 
-    Returns: [(cypher, params), ...] — 按顺序在同一个 Neo4j write transaction 中执行即为幂等同步。
+    Returns: [(cypher, params), ...] — executing them in order in one Neo4j write transaction is an idempotent sync.
     """
     statements: list[tuple[str, dict]] = []
 
@@ -118,7 +118,7 @@ def build_cypher_sync(
         },
     ))
 
-    # Step 3: CREATE each GraphNode (逐条，标签在白名单内直接拼接)
+    # Step 3: CREATE each GraphNode (one by one; labels from the allowlist are concatenated directly)
     for node in nodes:
         raw_type = node.get("type", "")
         if raw_type not in ALLOWED_NODE_TYPES:
@@ -144,7 +144,7 @@ def build_cypher_sync(
         ))
 
     # Step 4: CREATE edges — MATCH by (fmea_id, node_id) for exact binding
-    # edge_index 保持原始顺序，Neo4j 查询 ORDER BY rel.edge_index 可稳定取第一条
+    # edge_index keeps the original order so Neo4j queries with ORDER BY rel.edge_index reliably get the first one
     node_ids = {n["id"] for n in nodes if n.get("type") in ALLOWED_NODE_TYPES}
     for edge_idx, edge in enumerate(edges):
         edge_type = edge.get("type", "")
@@ -168,14 +168,14 @@ def build_cypher_sync(
 
 
 class GraphProjectionService:
-    """JSONB → Neo4j 投影服务。"""
+    """JSONB → Neo4j projection service."""
 
     def __init__(self, neo4j_driver, db_session_factory):
         self._driver = neo4j_driver
         self._session_factory = db_session_factory
 
     async def sync_fmea_to_neo4j(self, fmea_id: uuid.UUID) -> None:
-        """从 PG 读取 FMEA → 生成 Cypher → 执行到 Neo4j。"""
+        """Read the FMEA from PG -> generate Cypher -> execute in Neo4j."""
         from sqlalchemy import select
 
         from app.models.fmea import FMEADocument
@@ -189,7 +189,7 @@ class GraphProjectionService:
             if fmea is None:
                 return
 
-            # 获取产品线名称
+            # load the product line name
             pl_result = await db.execute(
                 select(ProductLine.name).where(ProductLine.code == fmea.product_line_code)
             )
@@ -210,13 +210,13 @@ class GraphProjectionService:
         async def _tx(tx):
             for cypher, params in statements:
                 result = await tx.run(cypher, params)
-                await result.consume()  # 确保每条语句执行完成并检查错误
+                await result.consume()  # make sure every statement completes and check for errors
 
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
             await session.execute_write(_tx)
 
     async def delete_fmea_projection(self, fmea_id: uuid.UUID) -> None:
-        """从 Neo4j 删除该 FMEA 的所有投影节点（FMEA 行已从 PG 删除）。"""
+        """Delete all projected nodes of this FMEA from Neo4j (the FMEA row was deleted from PG)."""
 
         async def _tx(tx):
             result = await tx.run(
@@ -229,7 +229,7 @@ class GraphProjectionService:
             await session.execute_write(_tx)
 
     async def full_rebuild(self) -> dict:
-        """全量重建：清空 Neo4j + 遍历所有 FMEA 逐个同步。"""
+        """Full rebuild: clear Neo4j + sync every FMEA one by one."""
         require_single_tenant_global_feature("global graph rebuild")
         from sqlalchemy import func, select
 
@@ -239,15 +239,15 @@ class GraphProjectionService:
         synced = 0
         failed = 0
 
-        # 清空 Neo4j
+        # clear Neo4j
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
             await session.run("MATCH (n) DETACH DELETE n")
 
-        # 重新创建约束
+        # recreate constraints
         from app.graph.neo4j_driver import ensure_constraints
         await ensure_constraints()
 
-        # 遍历所有 FMEA
+        # iterate all FMEA
         async with self._session_factory() as db:
             count_result = await db.execute(select(func.count(FMEADocument.fmea_id)))
             total = count_result.scalar() or 0

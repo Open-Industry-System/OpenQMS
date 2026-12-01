@@ -1,4 +1,4 @@
-"""D7_PREVENTION → D7_COMPLETED → D8_GATE_PENDING → D8_APPROVAL_PENDING → D8_CLOSURE 端到端（US-E2E-01.3）。"""
+"""D7_PREVENTION → D7_COMPLETED → D8_GATE_PENDING → D8_APPROVAL_PENDING → D8_CLOSURE end to end (US-E2E-01.3)."""
 import uuid
 import pytest
 from sqlalchemy import select
@@ -19,8 +19,8 @@ async def _make_capa(db, factory_id, user_id, status="D7_PREVENTION"):
     capa = CAPAEightD(
         report_id=uuid.uuid4(), document_no=f"8D-FLOW-{uuid.uuid4().hex[:6]}",
         title="t", product_line_code="DC-DC-100", factory_id=factory_id,
-        created_by=user_id, status=status, d4_root_cause="参数偏移", d5_correction="措施A", d6_verification="已验证",
-        d7_prevention="预防",
+        created_by=user_id, status=status, d4_root_cause="Parameter drift", d5_correction="ActionA", d6_verification="Verifiziert",
+        d7_prevention="Prevention",
     )
     db.add(capa); await db.flush()
     return capa
@@ -32,8 +32,8 @@ async def _make_fmea(db, factory_id, user_id):
         title="t", fmea_type="PFMEA", product_line_code="DC-DC-100",
         factory_id=factory_id, status="draft", created_by=user_id,
         graph_data={"nodes": [
-            {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-            {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
+            {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+            {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
         ], "edges": [{"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"}]},
     )
     db.add(fmea); await db.flush()
@@ -54,11 +54,11 @@ async def _to_d7_completed(db, capa, fmea, user):
 
 @pytest.mark.asyncio
 async def test_linear_advance_d7_prevention_without_target_state_raises(db, default_factory, admin_user):
-    """D7_PREVENTION 是分支态，target_state=None 必须 raise（强制显式）。"""
+    """D7_PREVENTION is a branch state; target_state=None must raise (explicit required)."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     fmea = await _make_fmea(db, default_factory.id, admin_user.user_id)
     capa.fmea_ref_id = fmea.fmea_id; capa.fmea_node_id = "fm-1"; await db.flush()
-    with pytest.raises(ValueError, match="需显式传 target_state"):
+    with pytest.raises(ValueError, match="requires an explicit target_state"):
         await advance_capa(db, capa, admin_user.user_id, AdvanceRequest())
 
 
@@ -90,8 +90,8 @@ async def test_full_flow_d7_to_d8_closure(db, default_factory, admin_user, monke
 
     async def _ok_json(pc, prompt, schema):
         return {
-            "lesson_summary": "流程测试沉淀摘要",
-            "tags": ["流程", "关闭", "沉淀"],
+            "lesson_summary": "Flow test captured summary",
+            "tags": ["process", "closure", "capture"],
         }
 
     monkeypatch.setattr("app.services.agent.provider_adapter.build_client", _ok_client)
@@ -102,7 +102,7 @@ async def test_full_flow_d7_to_d8_closure(db, default_factory, admin_user, monke
         target_state="D8_CLOSURE", **await review_expectation(db, capa)))
     await db.refresh(capa); assert capa.status == "D8_CLOSURE"
 
-    # D8_APPROVED 审计已发
+    # D8_APPROVED audit emitted
     approved = (await db.execute(select(AuditLog).where(
         AuditLog.record_id == capa.report_id, AuditLog.action == "D8_APPROVED"
     ))).scalars().all()
@@ -122,26 +122,26 @@ async def test_reject_requires_reason(db, default_factory, admin_user):
     await advance_capa(db, capa, admin_user.user_id, AdvanceRequest(target_state="D8_APPROVAL_PENDING"))
     await db.refresh(capa)
 
-    # 缺理由 → 400 ValueError
-    with pytest.raises(ValueError, match="驳回需填写理由"):
+    # missing reason → 400 ValueError
+    with pytest.raises(ValueError, match="A reason is required for rejection"):
         await advance_capa(db, capa, admin_user.user_id,
                            AdvanceRequest(target_state="D7_PREVENTION", **await review_expectation(db, capa)))
 
-    # 有理由 → 回退 D7_PREVENTION + D8_REJECTED 审计
+    # with reason -> back to D7_PREVENTION + D8_REJECTED audit
     await advance_capa(db, capa, admin_user.user_id,
-                       AdvanceRequest(target_state="D7_PREVENTION", reject_reason="证据不足",
+                       AdvanceRequest(target_state="D7_PREVENTION", reject_reason="Insufficient evidence",
                            **await review_expectation(db, capa)))
     await db.refresh(capa); assert capa.status == "D7_PREVENTION"
     rejected = (await db.execute(select(AuditLog).where(
         AuditLog.record_id == capa.report_id, AuditLog.action == "D8_REJECTED"
     ))).scalars().all()
     assert len(rejected) == 1
-    assert rejected[0].changed_fields["reject_reason"] == "证据不足"
+    assert rejected[0].changed_fields["reject_reason"] == "Insufficient evidence"
 
 
 @pytest.mark.asyncio
 async def test_d8_closure_to_archived_linear(db, default_factory, admin_user):
-    """D8_CLOSURE→ARCHIVED 线性（target_state=None），_LINEAR_NEXT 含此边。"""
+    """D8_CLOSURE→ARCHIVED is linear (target_state=None); _LINEAR_NEXT contains this edge."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, status="D8_CLOSURE")
     await advance_capa(db, capa, admin_user.user_id, AdvanceRequest())  # None → ARCHIVED
     await db.refresh(capa); assert capa.status == "ARCHIVED"

@@ -1,4 +1,4 @@
-"""审查 skill CRUD（admin 管理，按租户隔离，回退 public 全局默认）。"""
+"""Review skill CRUD (admin managed, tenant isolated, falls back to the public global default)."""
 from __future__ import annotations
 
 from sqlalchemy import select
@@ -9,7 +9,7 @@ from app.models.audit import AuditLog
 
 
 async def get_by_name(db: AsyncSession, tenant_schema: str, name: str) -> AgentReviewSkill | None:
-    """先按 (tenant, name) 查；未命中回退 (public, name)。都不中 → None。"""
+    """Look up (tenant, name) first; otherwise fall back to (public, name). Neither -> None."""
     result = await db.execute(select(AgentReviewSkill).where(
         AgentReviewSkill.tenant_schema == tenant_schema,
         AgentReviewSkill.name == name,
@@ -18,7 +18,7 @@ async def get_by_name(db: AsyncSession, tenant_schema: str, name: str) -> AgentR
     skill = result.scalar_one_or_none()
     if skill is not None:
         return skill
-    # 回退 public 全局默认
+    # fall back to the public global default
     result = await db.execute(select(AgentReviewSkill).where(
         AgentReviewSkill.tenant_schema == "public",
         AgentReviewSkill.name == name,
@@ -28,19 +28,19 @@ async def get_by_name(db: AsyncSession, tenant_schema: str, name: str) -> AgentR
 
 
 async def list_skills(db: AsyncSession, tenant_schema: str) -> list[AgentReviewSkill]:
-    """列出该租户的 effective skills：tenant 自定义覆盖 public 同名 skill（按 name 去重，不返回两条）。"""
+    """List the tenant's effective skills: tenant customizations override public skills of the same name (deduplicated by name, never two rows)."""
     result = await db.execute(select(AgentReviewSkill).where(
         AgentReviewSkill.tenant_schema.in_([tenant_schema, "public"]),
         AgentReviewSkill.is_active.is_(True),
     ))
     rows = list(result.scalars().all())
-    # 按 name 去重：tenant 版优先于 public 版
+    # dedupe by name: tenant version wins over public version
     by_name: dict[str, AgentReviewSkill] = {}
     for r in rows:
         if r.name not in by_name or r.tenant_schema == tenant_schema:
-            # tenant 版覆盖已存在的 public 版
+            # tenant version overrides an existing public version
             if r.name in by_name and by_name[r.name].tenant_schema == tenant_schema:
-                continue  # 已是 tenant 版，不覆盖
+                continue  # already the tenant version, do not override
             by_name[r.name] = r
     return list(by_name.values())
 
@@ -48,7 +48,7 @@ async def list_skills(db: AsyncSession, tenant_schema: str) -> list[AgentReviewS
 async def upsert(
     db: AsyncSession, tenant_schema: str, name: str, content: str, user_id
 ) -> AgentReviewSkill:
-    """存在则更新 content + version+1；不存在则创建 version=1。"""
+    """Update content + version+1 if it exists; otherwise create version=1."""
     result = await db.execute(select(AgentReviewSkill).where(
         AgentReviewSkill.tenant_schema == tenant_schema,
         AgentReviewSkill.name == name,
@@ -67,7 +67,7 @@ async def upsert(
         if user_id is not None:
             skill.updated_by = user_id
     await db.flush()
-    # 故事 §89：admin 改 skill content → SKILL_UPDATED 审计事件
+    # story §89: admin changes skill content -> SKILL_UPDATED audit event
     db.add(AuditLog(
         table_name="agent_review_skill",
         record_id=skill.skill_id,

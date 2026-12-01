@@ -269,7 +269,7 @@ class SearchService:
         if not search_result.results:
             elapsed = int((time.monotonic() - start) * 1000)
             return QAResponse(
-                answer="未找到相关记录。",
+                answer="No relevant records found.",
                 sources=[],
                 llm_available=pc is not None,
                 query_time_ms=elapsed,
@@ -287,7 +287,7 @@ class SearchService:
 
         if pc is None:
             elapsed = int((time.monotonic() - start) * 1000)
-            answer_parts = ["未配置 LLM，无法生成智能回答。以下是相关搜索结果：\n"]
+            answer_parts = ["No LLM configured, so no smart answer can be generated. Related search results:\n"]
             for i, s in enumerate(sources, 1):
                 answer_parts.append(f"[{i}] {s.document_no} — {s.chunk_text[:100]}...")
             return QAResponse(
@@ -302,31 +302,31 @@ class SearchService:
             context_parts.append(f"[{i}] ({s.entity_type}) {s.document_no}: {s.chunk_text}")
         context = "\n".join(context_parts)
 
-        prompt = f"""你是一个质量管理系统助手。根据以下历史质量记录回答用户问题。
+        prompt = f"""You are an assistant of a quality management system. Answer the user's question based on the historical quality records below.
 
-## 相关记录
+## Related records
 {context}
 
-## 用户问题
+## User question
 {question}
 
-## 输出要求
-请用中文回答。在回答中引用来源时使用 [1], [2] 等编号。
-如果记录中没有相关信息，请如实说明。
+## Output requirements
+When citing sources in the answer, use numbers such as [1], [2].
+If the records contain no relevant information, say so honestly.
 
-**必须只返回以下 JSON 格式，不要添加任何其他文本、markdown 围栏或解释：**
-{{"answer": "你的回答内容"}}"""
+**Return only the following JSON format, without any other text, markdown fences or explanations:**
+{{"answer": "your answer"}}"""
 
         try:
             rag_schema = {
                 "type": "object",
                 "properties": {
-                    "answer": {"type": "string", "description": "基于上下文生成的回答，支持 markdown 格式"}
+                    "answer": {"type": "string", "description": "answer generated from the context, markdown supported"}
                 },
                 "required": ["answer"],
             }
             llm_response = await provider_adapter.complete_json(pc, prompt, rag_schema)
-            answer = llm_response.get("answer", "生成回答失败。")
+            answer = llm_response.get("answer", "Failed to generate an answer.")
             await self._write_rag_audit(
                 user=user,
                 question=question,
@@ -337,7 +337,7 @@ class SearchService:
             )
         except Exception as e:
             logger.error(f"LLM call failed: {e}")
-            answer = f"LLM 调用失败: {e}"
+            answer = f"LLM call failed: {e}"
             await self._write_rag_audit(
                 user=user,
                 question=question,

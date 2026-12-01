@@ -72,7 +72,7 @@ async def list_scars(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SCAR, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 scar 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the scar module")
 
     statuses = status.split(",") if status else None
     allowed_pls = _resolve_allowed_pls(scope)
@@ -99,7 +99,7 @@ async def get_scar(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SCAR, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 scar 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the scar module")
 
     scar = await scar_service.get_scar(db, scar_id)
     if not scar:
@@ -117,7 +117,7 @@ async def create_scar(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SCAR, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 scar 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the scar module")
 
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
@@ -151,7 +151,7 @@ async def update_scar(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SCAR, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 scar 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the scar module")
 
     scar = await scar_service.get_scar(db, scar_id)
     if not scar:
@@ -180,14 +180,14 @@ async def transition_scar(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SCAR, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 scar 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the scar module")
 
     if req.action in ("verify", "reject", "close", "reopen"):
         if perm_level < PermissionLevel.APPROVE:
-            raise HTTPException(403, "需要 manager 或 admin 权限")
+            raise HTTPException(403, "Manager or admin rights required")
     elif req.action in ("start", "respond"):
         if perm_level < PermissionLevel.CREATE:
-            raise HTTPException(403, "需要 engineer 或更高权限")
+            raise HTTPException(403, "Engineer or higher rights required")
 
     scar = await scar_service.get_scar(db, scar_id)
     if not scar:
@@ -214,10 +214,10 @@ async def link_capa(
     # SCAR CREATE + CAPA EDIT (writes capa.scar_ref_id)
     perm_level = await get_user_permission(scope.user, Module.SCAR, db)
     if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 scar 模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the scar module")
     capa_level = await get_user_permission(scope.user, Module.CAPA, db)
     if capa_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the capa module")
 
     scar = await scar_service.get_scar(db, scar_id)
     if not scar:

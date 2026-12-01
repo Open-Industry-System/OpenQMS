@@ -194,9 +194,9 @@ async def owned_outcome_server(monkeypatch):
                 terminal = CAPAEightD(report_id=terminal_id, document_no='8D-OUTCOME-PROTECTION',
                     title='Protection fixture only', status='D8_CLOSURE', factory_id=line.factory_id,
                     product_line_code=line.code, created_by=users[0].user_id,
-                    d4_root_cause='扭矩不足', d5_correction='已更换扭矩控制工具',
-                    d6_verification='实施后复测合格' if index == 0 else 'OTHER TENANT MATERIAL',
-                    d7_prevention='已更新点检要求')
+                    d4_root_cause='Insufficient torque', d5_correction='Torque control tool replaced',
+                    d6_verification='Re-test after implementation passed' if index == 0 else 'OTHER TENANT MATERIAL',
+                    d7_prevention='Inspection requirements updated')
                 db.add(terminal)
                 db.add(CAPAEightD(report_id=source_report_id, document_no='8D-OUTCOME-UNBOUND-SOURCE',
                     title='Unbound legacy source protection only', status='D8_CLOSURE',
@@ -204,7 +204,7 @@ async def owned_outcome_server(monkeypatch):
                     created_by=users[0].user_id, fmea_ref_id=fmea_id))
                 await db.flush()
                 db.add(CapaRootCauseVerification(verification_id=verification_id, capa_id=terminal_id,
-                    factory_id=line.factory_id, root_cause_text='扭矩不足', result='复测合格',
+                    factory_id=line.factory_id, root_cause_text='Insufficient torque', result='Re-test passed',
                     method='measurement', conclusion='passed', is_verified=True,
                     verified_by=users[0].user_id, evidence_attachments=[]))
                 await db.commit()

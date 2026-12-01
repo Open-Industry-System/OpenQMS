@@ -261,7 +261,7 @@ async def seed_supplier_risk_configs(db, factory_id):
         {"rule_id": "R09", "enabled": True, "category": "compliance", "weight": 8.0,
          "thresholds": {"score_decline_limit": 15}},
         {"rule_id": "R10", "enabled": True, "category": "compliance", "weight": 15.0,
-         "thresholds": {"keywords": ["安全", "安全特性", "safety", "Sicherheit", "sicherheitsrelevant"]}},
+         "thresholds": {"keywords": ["safety", "Sicherheit", "sicherheitsrelevant"]}},
         {"rule_id": "R11", "enabled": True, "category": "quality", "weight": 1.0,
          "thresholds": {"base_score": 10, "severe_bonus": 10, "repeat_bonus": 10}},
     ]
@@ -1016,7 +1016,7 @@ async def seed_iqc_inspections(db, admin_id, default_factory_id, supplier1_id, i
     db.add_all(insp1_items)
     await db.flush()
 
-    # Measurements for the variable item (阻值偏差)
+    # Measurements for the variable item (Widerstandsabweichung)
     for seq, val in enumerate([9985, 10012, 9973, 10008, 9942], 1):
         db.add(IqcItemMeasurement(
             item_id=insp1_items[2].item_id, factory_id=default_factory_id,
@@ -1174,11 +1174,11 @@ async def seed_audits(db, admin_id, engineer_id, manager_id, default_factory_id,
             {"user_id": str(admin_id), "name": "Systemadministrator", "role": "Auditor"},
         ],
         checklist=[
-            {"clause": "8.3.2", "question": "Wurde ein Entwicklungsplan erstellt?", "result": "符合"},
-            {"clause": "8.3.3", "question": "Sind die Designeingaben ausreichend?", "result": "符合"},
-            {"clause": "8.3.4", "question": "Werden Designreviews planmäßig durchgeführt?", "result": "不符合"},
-            {"clause": "8.4.2", "question": "Sind die Lieferanten freigegeben?", "result": "符合"},
-            {"clause": "8.5.1", "question": "Erfolgt die Produktion unter beherrschten Bedingungen?", "result": "符合"},
+            {"clause": "8.3.2", "question": "Wurde ein Entwicklungsplan erstellt?", "result": "conform"},
+            {"clause": "8.3.3", "question": "Sind die Designeingaben ausreichend?", "result": "conform"},
+            {"clause": "8.3.4", "question": "Werden Designreviews planmäßig durchgeführt?", "result": "nonconform"},
+            {"clause": "8.4.2", "question": "Sind die Lieferanten freigegeben?", "result": "conform"},
+            {"clause": "8.5.1", "question": "Erfolgt die Produktion unter beherrschten Bedingungen?", "result": "conform"},
         ],
         status="completed",
         created_by=admin_id,
@@ -1271,8 +1271,8 @@ async def seed_audits(db, admin_id, engineer_id, manager_id, default_factory_id,
         lead_auditor=manager_id,
         team_members=[],
         checklist=[
-            {"clause": "CSR-01", "question": "Ist ein 24-Stunden-Reaktionsprozess eingerichtet?", "result": "符合"},
-            {"clause": "CSR-02", "question": "Ist das Chargenrückverfolgungssystem vollständig?", "result": "符合"},
+            {"clause": "CSR-01", "question": "Ist ein 24-Stunden-Reaktionsprozess eingerichtet?", "result": "conform"},
+            {"clause": "CSR-02", "question": "Ist das Chargenrückverfolgungssystem vollständig?", "result": "conform"},
         ],
         status="completed",
         created_by=admin_id,
@@ -1949,7 +1949,7 @@ async def seed(*, print_credentials: bool = True):
             review_date=date(2026, 3, 15),
             actual_date=date(2026, 3, 16),
             status="closed",
-            product_line_code=None,  # 全厂级
+            product_line_code=None,  # plant-wide
             location="Qualitäts-Besprechungsraum",
             chair_person_id=manager.user_id,
             participants=[
@@ -2169,7 +2169,7 @@ async def seed(*, print_credentials: bool = True):
             batch_no="B20260518-01",
             serial_number="SN-DCDC-20260518-0007",
             category="safety",
-            severity="致命",
+            severity="fatal",
             defect_desc="Kunde meldet ungewöhnliche Erwärmung des Leistungsmoduls mit Fahrzeugalarm",
             impact_qty=12,
             occurred_date=date(2026, 5, 24),
@@ -2195,7 +2195,7 @@ async def seed(*, print_credentials: bool = True):
             product_id="DCDC-100W-A",
             batch_no="B20260510-03",
             category="function",
-            severity="严重",
+            severity="serious",
             defect_desc="Stichprobe beim Kunden zeigt sporadische Drift der Ausgangsspannung",
             impact_qty=35,
             occurred_date=date(2026, 5, 18),
@@ -2217,7 +2217,7 @@ async def seed(*, print_credentials: bool = True):
             product_id="PCB-CTRL-200",
             batch_no="SMT20260428-02",
             category="appearance",
-            severity="一般",
+            severity="general",
             defect_desc="Kunde meldet leichte Kratzer, Funktion nicht beeinträchtigt",
             impact_qty=8,
             occurred_date=date(2026, 4, 29),

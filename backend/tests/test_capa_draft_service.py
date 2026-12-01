@@ -25,7 +25,7 @@ from app.services.capa_draft_service import (
 )
 
 
-# ---------- 初始化 ----------
+# ---------- initialization ----------
 
 class _FakeReq:
     """Clean request double: avoids MagicMock auto-creating app.state.llm_provider.
@@ -41,11 +41,11 @@ class _PC:
 
 @pytest.fixture(autouse=True)
 def clear_state(monkeypatch):
-    """每个测试前清理全局状态"""
+    """Reset global state before every test"""
     _draft_cache.clear()
     _rate_limit.clear()
     _in_flight.clear()
-    # 固定超时，避免环境差异
+    # fixed timeout, avoids environment differences
     monkeypatch.setattr(settings, "CAPA_DRAFT_LLM_TIMEOUT", 15)
     # These unit doubles represent legacy reports without formal D5 items.
     # Actual database tests below still execute the real material query.
@@ -66,14 +66,14 @@ def clear_state(monkeypatch):
 
 
 class TestGenerateDraftSuccess:
-    """Issue 17: 成功路径完整断言"""
+    """Issue 17: full assertions on the success path"""
 
     @pytest.mark.asyncio
     async def test_draft_success(self, monkeypatch):
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -98,8 +98,8 @@ class TestGenerateDraftSuccess:
         async def _complete_json(pc, prompt, schema):
             return {
                 "structured_data": {
-                    "problem_statement": "陈述", "affected_product": "DC-DC-100",
-                    "defect_description": "描述", "occurrence_context": "场景", "impact_scope": "范围",
+                    "problem_statement": "Statement", "affected_product": "DC-DC-100",
+                    "defect_description": "Description", "occurrence_context": "Context", "impact_scope": "Scope",
                 }
             }
 
@@ -112,15 +112,15 @@ class TestGenerateDraftSuccess:
         # Validate the actual generated payload against the API response contract.
         assert DraftResponse.model_validate(resp).step == "d2"
         assert "request_id" in resp
-        assert resp["content"].startswith("问题陈述")
-        assert resp["structured_data"]["problem_statement"] == "陈述"
+        assert resp["content"].startswith("Problem statement")
+        assert resp["structured_data"]["problem_statement"] == "Statement"
 
     @pytest.mark.asyncio
     async def test_paragraph_format(self, monkeypatch):
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -143,7 +143,7 @@ class TestGenerateDraftSuccess:
             return _PC()
 
         async def _complete_json(pc, prompt, schema):
-            return {"content": "这是一段描述"}
+            return {"content": "This is a description"}
 
         monkeypatch.setattr(provider_adapter, "build_client", _build_client)
         monkeypatch.setattr(provider_adapter, "complete_json", _complete_json)
@@ -151,17 +151,17 @@ class TestGenerateDraftSuccess:
         req = DraftRequest(format="paragraph", request_id=str(uuid.uuid4()))
         resp = await generate_draft(db, capa.report_id, "d2", req, user, _FakeReq())
 
-        assert resp["content"] == "这是一段描述"
+        assert resp["content"] == "This is a description"
         assert resp["structured_data"] is None
         assert resp["step"] == "d2"
 
     @pytest.mark.asyncio
     async def test_cache_hit(self, monkeypatch):
-        """Issue 18: 相同参数应命中缓存"""
+        """Issue 18: identical parameters must hit the cache"""
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -188,7 +188,7 @@ class TestGenerateDraftSuccess:
             nonlocal call_count
             call_count += 1
             return {
-                "structured_data": {"problem_statement": "缓存测试", "affected_product": "A", "defect_description": "B", "occurrence_context": "C", "impact_scope": "D"}
+                "structured_data": {"problem_statement": "Cache test", "affected_product": "A", "defect_description": "B", "occurrence_context": "C", "impact_scope": "D"}
             }
 
         monkeypatch.setattr(provider_adapter, "build_client", _build_client)
@@ -203,11 +203,11 @@ class TestGenerateDraftSuccess:
 
 
 class TestGenerateDraftValidation:
-    """Issue 15: 前置条件校验"""
+    """Issue 15: precondition checks"""
 
     @pytest.mark.asyncio
     async def test_invalid_request_id(self):
-        """request_id 非标准 UUID → 400, 审计仍然写入"""
+        """request_id non-standard UUID -> 400, audit still written"""
         req = DraftRequest(format="structured", request_id="not-a-uuid")
         audit_session = MagicMock()
         audit_session.commit = AsyncMock()
@@ -227,7 +227,7 @@ class TestGenerateDraftValidation:
 
     @pytest.mark.asyncio
     async def test_non_v4_request_id(self):
-        """request_id 是 UUID 但非 v4 → 400, 审计仍然写入"""
+        """request_id is a UUID but not v4 -> 400, audit still written"""
         req = DraftRequest(format="structured", request_id="192a2fa8-6082-11f1-84b8-12fd368e6bd2")
         audit_session = MagicMock()
         audit_session.commit = AsyncMock()
@@ -250,7 +250,7 @@ class TestGenerateDraftValidation:
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -274,7 +274,7 @@ class TestGenerateDraftValidation:
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "ARCHIVED"
-        capa.title = "已归档报告"
+        capa.title = "Archived report"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -295,11 +295,11 @@ class TestGenerateDraftValidation:
 
     @pytest.mark.asyncio
     async def test_insufficient_data(self):
-        """Issue 15: 字段不足 → 409（非 422）"""
+        """Issue 15: insufficient fields -> 409 (not 422)"""
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "短"  # 小于 _FIELD_MIN_LENGTH["title"]=6
+        capa.title = "Short"  # shorter than _FIELD_MIN_LENGTH["title"]=6
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -320,14 +320,14 @@ class TestGenerateDraftValidation:
 
     @pytest.mark.asyncio
     async def test_status_mismatch_d3(self):
-        """D3 步骤但状态不是 D3_INTERIM → 409"""
+        """D3 step but status is not D3_INTERIM → 409"""
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
-        capa.status = "D2_DESCRIPTION"  # 只允许 d2
-        capa.title = "测试报告标题"
+        capa.status = "D2_DESCRIPTION"  # only allows d2
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
-        capa.d2_description = "已有描述"
+        capa.d2_description = "Existing description"
         capa.d3_interim = ""
 
         db = MagicMock()
@@ -346,14 +346,14 @@ class TestGenerateDraftValidation:
 
     @pytest.mark.asyncio
     async def test_backward_step_blocked(self):
-        """D8_CLOSURE 状态下请求 d2 → 409（不允许回头草拟）"""
+        """D8_CLOSURE requesting d2 in this state -> 409 (no drafting backwards)"""
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D8_CLOSURE"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
-        capa.d2_description = "已有描述"
+        capa.d2_description = "Existing description"
 
         db = MagicMock()
         db.get = AsyncMock(return_value=capa)
@@ -371,11 +371,11 @@ class TestGenerateDraftValidation:
 
     @pytest.mark.asyncio
     async def test_d1_team_status_blocked(self):
-        """D1_TEAM 状态下请求 d2 → 409（D1 无可草拟步骤）"""
+        """D1_TEAM requesting d2 in this state -> 409 (D1 has no draftable step)"""
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D1_TEAM"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -396,14 +396,14 @@ class TestGenerateDraftValidation:
 
     @pytest.mark.asyncio
     async def test_closed_status_blocked(self):
-        """CLOSED 状态下请求 d8 → 409（已关闭无可草拟步骤）"""
+        """CLOSED requesting d8 in this state -> 409 (closed, no draftable step)"""
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "CLOSED"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
-        capa.d2_description = "描述"
+        capa.d2_description = "Description"
 
         db = MagicMock()
         db.get = AsyncMock(return_value=capa)
@@ -421,14 +421,14 @@ class TestGenerateDraftValidation:
 
 
 class TestRateLimitAndErrors:
-    """Issue 16: 限流与异常路径"""
+    """Issue 16: rate limiting and error paths"""
 
     @pytest.mark.asyncio
     async def test_rate_limit(self, monkeypatch):
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -444,7 +444,7 @@ class TestRateLimitAndErrors:
 
         req = DraftRequest(format="structured", request_id=str(uuid.uuid4()))
 
-        # 连续调用 11 次（超限制 10 次/分钟）
+        # call 11 times in a row (limit is 10 per minute)
         for i in range(RATE_LIMIT_PER_MIN):
             _rate_limit.setdefault(str(user.user_id), []).append(time.time())
 
@@ -457,7 +457,7 @@ class TestRateLimitAndErrors:
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -493,11 +493,11 @@ class TestRateLimitAndErrors:
 
     @pytest.mark.asyncio
     async def test_llm_invalid_json(self, monkeypatch):
-        """Issue 14: LLM 返回非法 JSON → 422（非 503）"""
+        """Issue 14: LLM returns invalid JSON -> 422 (not 503)"""
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -530,10 +530,10 @@ class TestRateLimitAndErrors:
 
 
 class TestBuildPrompt:
-    """Issue 6/21: Prompt 构建与截断策略"""
+    """Issue 6/21: Prompt building and truncation strategy"""
 
     def test_prompt_truncation(self):
-        """超长字段应被截断，系统指令保留"""
+        """Overlong fields must be truncated, system instructions kept"""
         capa = MagicMock()
         capa.title = "A" * 5000
         capa.document_no = "8D-2026-001"
@@ -550,17 +550,17 @@ class TestBuildPrompt:
 
         prompt = _build_prompt(capa, "d2", "structured", None)
         assert len(prompt) <= MAX_PROMPT_CHARS
-        assert "【用户数据结束】" in prompt
-        assert "...（已截断）" in prompt or len(prompt) < 5000
+        assert "[User data ends]" in prompt
+        assert "...(truncated)" in prompt or len(prompt) < 5000
 
     def test_prompt_fixed_section_too_long(self):
-        """Issue 6: 固定部分超限应抛配置错误"""
+        """Issue 6: fixed part exceeding the limit must raise a configuration error"""
         import app.services.capa_draft_service as svc
         orig_max = svc.MAX_PROMPT_CHARS
         try:
-            svc.MAX_PROMPT_CHARS = 100  # 极小值，让固定部分必然超限
+            svc.MAX_PROMPT_CHARS = 100  # tiny value so the fixed part necessarily exceeds it
             capa = MagicMock()
-            capa.title = "测试"
+            capa.title = "Test"
             capa.document_no = "8D-2026-001"
             capa.d2_description = ""
             capa.d3_interim = ""
@@ -574,17 +574,17 @@ class TestBuildPrompt:
             capa.fmea_node_id = None
             with pytest.raises(ValueError) as exc:
                 _build_prompt(capa, "d2", "structured", None)
-            assert "固定部分" in str(exc.value)
+            assert "Fixed prompt part" in str(exc.value)
         finally:
             svc.MAX_PROMPT_CHARS = orig_max
 
 
 class TestFMEAContext:
-    """Issue 12/21: FMEA 上下文提取"""
+    """Issue 12/21: FMEA context extraction"""
 
     @pytest.mark.asyncio
     async def test_fmea_context_no_link(self):
-        """无关联时应返回提示文本"""
+        """Without a link a hint text must be returned"""
         capa = MagicMock()
         capa.fmea_ref_id = None
         capa.fmea_node_id = None
@@ -599,14 +599,14 @@ class TestFMEAContext:
 
 
 class TestProductLineEnforcement:
-    """Issue 20: 产品线隔离"""
+    """Issue 20: product line isolation"""
 
     @pytest.mark.asyncio
     async def test_product_line_access_denied(self, monkeypatch):
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -622,9 +622,9 @@ class TestProductLineEnforcement:
         user.user_id = uuid.uuid4()
         user.role_definition.bypass_row_level_security = False
 
-        # 模拟 enforce 内部查询 db.execute 返回空（用户无该产品线权限）
+        # mock the inner enforce query db.execute returning nothing (user lacks this product line)
         mock_result = MagicMock()
-        mock_result.all.return_value = []  # 无权限
+        mock_result.all.return_value = []  # no permission
         db.execute = AsyncMock(return_value=mock_result)
 
         req = DraftRequest(format="structured", request_id=str(uuid.uuid4()))
@@ -634,11 +634,11 @@ class TestProductLineEnforcement:
 
     @pytest.mark.asyncio
     async def test_product_line_access_allowed(self, monkeypatch):
-        """有权限时应正常通过产品线检查"""
+        """With permission the product line check must pass"""
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -654,7 +654,7 @@ class TestProductLineEnforcement:
         user.user_id = uuid.uuid4()
         user.role_definition.bypass_row_level_security = False
 
-        # 模拟 enforce 内部查询返回用户有权限的产品线
+        # mock the inner enforce query returning the user's permitted product lines
         mock_result = MagicMock()
         mock_result.all.return_value = [("DC-DC-100",)]
         db.execute = AsyncMock(return_value=mock_result)
@@ -668,11 +668,11 @@ class TestProductLineEnforcement:
         async def _complete_json(pc, prompt, schema):
             return {
                 "structured_data": {
-                    "problem_statement": "问题描述",
-                    "affected_product": "产品A",
-                    "defect_description": "缺陷",
-                    "occurrence_context": "场景",
-                    "impact_scope": "范围",
+                    "problem_statement": "Problem description",
+                    "affected_product": "ProductA",
+                    "defect_description": "Defect",
+                    "occurrence_context": "Context",
+                    "impact_scope": "Scope",
                 }
             }
 
@@ -685,13 +685,13 @@ class TestProductLineEnforcement:
 
     @pytest.mark.asyncio
     async def test_inflight_deduplication(self, monkeypatch):
-        """Issue 19: 并发相同请求只调用一次 LLM"""
+        """Issue 19: concurrent identical requests call the LLM only once LLM"""
         from app.services import capa_draft_service
 
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -720,8 +720,8 @@ class TestProductLineEnforcement:
             await asyncio.sleep(0.1)
             return {
                 "structured_data": {
-                    "problem_statement": "测试", "affected_product": "DC-DC-100",
-                    "defect_description": "描述", "occurrence_context": "场景", "impact_scope": "范围",
+                    "problem_statement": "Test", "affected_product": "DC-DC-100",
+                    "defect_description": "Description", "occurrence_context": "Context", "impact_scope": "Scope",
                 }
             }
 
@@ -744,11 +744,11 @@ class TestProductLineEnforcement:
 
     @pytest.mark.asyncio
     async def test_audit_log(self, monkeypatch):
-        """Issue 22: 成功/失败均写审计日志（独立 session）"""
+        """Issue 22: success/failure both write audit logs (separate session)"""
         capa = MagicMock()
         capa.report_id = uuid.uuid4()
         capa.status = "D2_DESCRIPTION"
-        capa.title = "测试报告标题"
+        capa.title = "Test report title"
         capa.document_no = "8D-2026-001"
         capa.product_line_code = "DC-DC-100"
         capa.d2_description = ""
@@ -773,7 +773,7 @@ class TestProductLineEnforcement:
         async def _complete_json(pc, prompt, schema):
             return {
                 "structured_data": {
-                    "problem_statement": "审计测试", "affected_product": "A",
+                    "problem_statement": "Audit test", "affected_product": "A",
                     "defect_description": "B", "occurrence_context": "C", "impact_scope": "D",
                 }
             }
@@ -807,7 +807,7 @@ async def test_draft_uses_complete_json_and_no_write_audit_raw(
         return _PC()
     async def _ok_complete(pc, prompt, schema):
         # paragraph format validates against ParagraphLLMOutput(content: str)
-        return {"content": "AI 草稿正文"}
+        return {"content": "AI draft body"}
     monkeypatch.setattr(provider_adapter, "build_client", _ok_client)
     monkeypatch.setattr(provider_adapter, "complete_json", _ok_complete)
 
@@ -823,7 +823,7 @@ async def test_draft_uses_complete_json_and_no_write_audit_raw(
     from app.schemas.capa_draft import DraftRequest
     from app.models.capa import CAPAEightD
     # CAPAEightD: document_no (not doc_no) is the field; title is nullable=False.
-    capa = CAPAEightD(report_id=uuid.uuid4(), document_no="8D-2026-902", title="测试标题足够长",
+    capa = CAPAEightD(report_id=uuid.uuid4(), document_no="8D-2026-902", title="Test title long enough",
                       factory_id=default_factory.id, product_line_code="DC-DC-100",
                       status="D2_DESCRIPTION")
     db.add(capa); await db.commit()
@@ -851,7 +851,7 @@ async def test_draft_503_when_pc_none_no_attribute_error(
     from app.services.capa_draft_service import generate_draft
     from app.schemas.capa_draft import DraftRequest
     from app.models.capa import CAPAEightD
-    capa = CAPAEightD(report_id=uuid.uuid4(), document_no="8D-2026-903", title="测试标题足够长",
+    capa = CAPAEightD(report_id=uuid.uuid4(), document_no="8D-2026-903", title="Test title long enough",
                       factory_id=default_factory.id, product_line_code="DC-DC-100",
                       status="D2_DESCRIPTION")
     db.add(capa); await db.commit()

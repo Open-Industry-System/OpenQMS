@@ -16,7 +16,7 @@ async def test_outcome_includes_complete_bound_gate_and_responsibility(review_ca
         async with review_case.session_factory() as db:
             await db.execute(update(CapaDocgDecision).where(
                 CapaDocgDecision.analysis_id == review_case.owned_ids['analysis_id']).values(
-                    no_affected_confirmed=False, waiver_reason='历史条目已移除 <script>unsafe</script>',
+                    no_affected_confirmed=False, waiver_reason='Historic entry removed <script>unsafe</script>',
                     waiver_items=[{'doc_type': 'control_plan', 'doc_id': str(review_case.report_id),
                                    'target_key': 'removed-item', 'field': 'control_method'}]))
             await db.commit()
@@ -34,7 +34,7 @@ async def test_outcome_includes_complete_bound_gate_and_responsibility(review_ca
     assert result.revision == outcome_revision(material)
     if waiver:
         assert payload['doc_gate']['waiver_items'][0]['target_key'] == 'removed-item'
-        assert '历史条目' not in repr(result)
+        assert 'Historic entry' not in repr(result)
     assert before == await review_case.snapshot()
 
 

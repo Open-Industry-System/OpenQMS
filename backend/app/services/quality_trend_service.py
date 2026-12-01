@@ -54,10 +54,10 @@ async def build_quality_trend_summary(
         trend_delta = current_count - previous_count
         if current_count or previous_count or open_count:
             effective_modules.add("spc")
-        evidence.append({"id": "spc_alarm_count", "label": "SPC 异常告警", "value": current_count, "trend": f"{trend_delta:+d}", "severity": "warning" if current_count else "none"})
+        evidence.append({"id": "spc_alarm_count", "label": "SPC alarm", "value": current_count, "trend": f"{trend_delta:+d}", "severity": "warning" if current_count else "none"})
         if open_count:
-            evidence.append({"id": "spc_open_unack", "label": "未确认告警", "value": open_count, "trend": "-", "severity": "warning"})
-            actions.append({"priority": "high", "text": "优先复核未确认 SPC 异常"})
+            evidence.append({"id": "spc_open_unack", "label": "Unacknowledged alarms", "value": open_count, "trend": "-", "severity": "warning"})
+            actions.append({"priority": "high", "text": "Review unconfirmed SPC anomalies first"})
         score += max(0, trend_delta)
 
     if "capa" in allowed_modules:
@@ -70,10 +70,10 @@ async def build_quality_trend_summary(
         overdue_capa = await db.scalar(overdue_capa_q) or 0
         if open_capa or overdue_capa:
             effective_modules.add("capa")
-        evidence.append({"id": "capa_open_count", "label": "打开 CAPA", "value": open_capa, "trend": "-", "severity": "info" if open_capa else "none"})
+        evidence.append({"id": "capa_open_count", "label": "Open CAPA", "value": open_capa, "trend": "-", "severity": "info" if open_capa else "none"})
         if overdue_capa:
-            evidence.append({"id": "capa_overdue_count", "label": "超期 CAPA", "value": overdue_capa, "trend": "-", "severity": "warning"})
-            actions.append({"priority": "high", "text": "清理超期 CAPA"})
+            evidence.append({"id": "capa_overdue_count", "label": "Overdue CAPA", "value": overdue_capa, "trend": "-", "severity": "warning"})
+            actions.append({"priority": "high", "text": "Clear overdue CAPA"})
             score += overdue_capa
 
     if "fmea" in allowed_modules:
@@ -91,9 +91,9 @@ async def build_quality_trend_summary(
                     high_rpn += 1
         if rows:
             effective_modules.add("fmea")
-        evidence.append({"id": "high_rpn_count", "label": "高 RPN 节点", "value": high_rpn, "trend": "-", "severity": "warning" if high_rpn else "none"})
+        evidence.append({"id": "high_rpn_count", "label": "High RPN nodes", "value": high_rpn, "trend": "-", "severity": "warning" if high_rpn else "none"})
         if high_rpn:
-            actions.append({"priority": "high", "text": "复核高 RPN 风险项"})
+            actions.append({"priority": "high", "text": "Review high-RPN risk items"})
             score += high_rpn
 
     has_enough_data = len(effective_modules) >= MIN_EFFECTIVE_MODULES
@@ -106,7 +106,7 @@ async def build_quality_trend_summary(
             risk_level = "medium"
 
     if not actions:
-        actions.append({"priority": "low", "text": "继续监控关键指标"})
+        actions.append({"priority": "low", "text": "Keep monitoring key indicators"})
 
     generated_at = datetime.now(UTC).isoformat()
     metadata = QualityTrendMetadata(
@@ -132,12 +132,12 @@ async def build_quality_trend_summary(
 
 def _headline_for_level(risk_level: str) -> str:
     if risk_level == "high":
-        return "质量风险明显上升"
+        return "Quality risk rising sharply"
     if risk_level == "medium":
-        return "质量风险呈上升趋势"
+        return "Quality risk trending upward"
     if risk_level == "low":
-        return "质量趋势暂无明显恶化"
-    return "数据不足以判断趋势"
+        return "No clear deterioration of the quality trend"
+    return "Not enough data to judge the trend"
 
 
 def _hash_evidence(scope_description: str, available_modules: list[str], omitted_modules: list[str], window_days: int, evidence: list[dict], actions: list[dict]) -> str:
@@ -160,11 +160,11 @@ async def build_scope_hash(filter_codes: list[str]) -> str:
 
 def build_scope_description(product_line_codes: list[str] | None) -> str:
     if not product_line_codes:
-        return "全部可访问产品线"
+        return "All accessible product lines"
     canonical = sorted(set(product_line_codes))
     if len(canonical) == 1:
-        return f"产品线范围：{canonical[0]}"
-    return "产品线范围：" + ", ".join(canonical)
+        return f"Product line scope: {canonical[0]}"
+    return "Product line scope: " + ", ".join(canonical)
 
 
 import time
@@ -229,14 +229,14 @@ async def interpret_quality_trend(
 
     if summary.risk_level == "insufficient_data":
         await _write_interpret_audit(db, user_id, "insufficient_data", audit_context, factory_id, tenant_schema, scope_hash)
-        raise InsufficientTrendDataError("数据不足，无法生成 AI 解读")
+        raise InsufficientTrendDataError("Insufficient data for an AI interpretation")
 
     # Config check FIRST — legacy behavior: unconfigured LLM raises even if cache is warm.
     try:
         pc = await provider_adapter.build_client(db)
     except provider_adapter.ProviderNotConfiguredError as exc:
         await _write_interpret_audit(db, user_id, "llm_not_configured", audit_context, factory_id, tenant_schema, scope_hash)
-        raise LLMNotConfiguredError("LLM 未配置") from exc
+        raise LLMNotConfiguredError("LLM not configured") from exc
 
     cache_key = f"{scope_hash}:{summary.data_window_days}:{summary.evidence_hash}"
     cached = _get_cached_interpretation(cache_key)
@@ -251,8 +251,8 @@ async def interpret_quality_trend(
             timeout=LLM_TIMEOUT,
         )
     except TimeoutError as exc:
-        await _write_interpret_audit(db, user_id, "llm_failed", audit_context | {"error": f"LLM 调用超时（>{LLM_TIMEOUT}s）"}, factory_id, tenant_schema, scope_hash)
-        raise LLMNotConfiguredError("AI 解读服务响应超时，请稍后重试") from exc
+        await _write_interpret_audit(db, user_id, "llm_failed", audit_context | {"error": f"LLM call timeout (>{LLM_TIMEOUT}s)"}, factory_id, tenant_schema, scope_hash)
+        raise LLMNotConfiguredError("AI interpretation service timed out, please try again later") from exc
     except Exception as exc:
         await _write_interpret_audit(db, user_id, "llm_failed", audit_context | {"error": str(exc)}, factory_id, tenant_schema, scope_hash)
         raise
@@ -339,27 +339,27 @@ def _build_interpret_prompt(summary, allowed_modules: set[str], scope_descriptio
     )
     actions_text = "\n".join(f"- [{a.priority}] {a.text}" for a in summary.actions)
     allowed_ids = ", ".join(e.id for e in summary.evidence)
-    return f"""你是一位质量趋势分析专家。请基于以下数据生成结构化解读。
+    return f"""You are a quality trend analysis expert. Produce a structured interpretation based on the data below.
 
-产品线范围：{scope_description}
-可用模块：{', '.join(sorted(allowed_modules))}
-风险等级：{summary.risk_level}
+Product line scope: {scope_description}
+Available modules: {', '.join(sorted(allowed_modules))}
+Risk level: {summary.risk_level}
 
-证据（每条证据都有唯一 id，后续引用时必须使用这些 id）：
+Evidence (every item has a unique id; always reference these ids):
 {evidence_text}
 
-建议动作：
+Suggested actions:
 {actions_text}
 
-请用中文输出以下 JSON 格式。注意：evidence_refs 必须且只能使用上面列出的 evidence id（{allowed_ids}），不要编造 id，也不要用 label 代替 id。
+Output the following JSON format. Note: evidence_refs must use only the evidence ids listed above ({allowed_ids}); do not invent ids and do not use labels instead of ids.
 {{
-  "summary": "总体趋势判断（一句话）",
-  "possible_causes": ["可能原因1", "可能原因2"],
-  "impact_scope": ["影响范围"],
+  "summary": "overall trend assessment (one sentence)",
+  "possible_causes": ["possible cause 1", "possible cause2"],
+  "impact_scope": ["impact scope"],
   "recommended_actions": [
-    {{"priority": "high|medium|low", "action": "具体动作", "reason": "原因"}}
+    {{"priority": "high|medium|low", "action": "concrete action", "reason": "reason"}}
   ],
-  "evidence_refs": ["从上面证据列表中选择对应的 id"],
+  "evidence_refs": ["the matching id"],
   "confidence": "low|medium|high"
 }}"""
 

@@ -7,7 +7,7 @@ from app.services.recommendation_types import RecommendationCandidate
 
 
 class LessonsSemanticSource(LessonsSource):
-    """Lessons 专用语义搜索 adapter — 复用 pgvector 基础设施，搜索 FMEA nodes。"""
+    """Lessons-specific semantic search adapter -- reuses the pgvector infrastructure to search FMEA nodes."""
 
     name = "semantic_search"
 
@@ -69,7 +69,7 @@ class LessonsSemanticSource(LessonsSource):
                     content=chunk_text[:100],
                     category=None,
                     confidence=round(confidence, 2),
-                    match_reason="语义搜索",
+                    match_reason="Semantic search",
                     metadata={
                         "fmea_id": str(entity_id),
                         "document_no": meta.get("document_no", "") if isinstance(meta, dict) else "",

@@ -106,10 +106,10 @@
     },
     "typeMapping": [
       { "backend": "GRR", "route": "grr" },
-      { "backend": "偏倚", "route": "bias" },
-      { "backend": "线性", "route": "linearity" },
-      { "backend": "稳定性", "route": "stability" },
-      { "backend": "计数型", "route": "attribute" }
+      { "backend": "bias", "route": "bias" },
+      { "backend": "linearity", "route": "linearity" },
+      { "backend": "stability", "route": "stability" },
+      { "backend": "attribute", "route": "attribute" }
     ],
     "counts": {
       "grr": "GRR",

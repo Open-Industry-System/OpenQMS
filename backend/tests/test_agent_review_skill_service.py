@@ -5,7 +5,7 @@ pytestmark = pytest.mark.requires_db
 
 
 async def test_get_by_name_fallback_to_public(db):
-    """tenant A 未自定义 → 回退 public 全局默认（seed）。"""
+    """tenant A has no customization -> falls back to the public global default (seed)."""
     skill = await agent_review_skill_service.get_by_name(db, "tenant_a", "capa_ppt_review")
     assert skill is not None
     assert skill.tenant_schema == "public"
@@ -13,7 +13,7 @@ async def test_get_by_name_fallback_to_public(db):
 
 
 async def test_get_by_name_tenant_specific_wins(db):
-    """tenant 自定义 skill 优先于 public 回退。"""
+    """tenant customized skill wins over the public fallback."""
     await agent_review_skill_service.upsert(db, "tenant_a", "capa_ppt_review", "tenant A content", None)
     skill = await agent_review_skill_service.get_by_name(db, "tenant_a", "capa_ppt_review")
     assert skill is not None
@@ -22,7 +22,7 @@ async def test_get_by_name_tenant_specific_wins(db):
 
 
 async def test_upsert_new_version_increments(db):
-    """upsert 已存在 → version+1；新建 → version=1。"""
+    """upsert exists -> version+1; new -> version=1."""
     s1 = await agent_review_skill_service.upsert(db, "tenant_b", "capa_ppt_review", "v1 content", None)
     assert s1.version == 1
     s2 = await agent_review_skill_service.upsert(db, "tenant_b", "capa_ppt_review", "v2 content", None)
@@ -31,22 +31,22 @@ async def test_upsert_new_version_increments(db):
 
 
 async def test_get_by_name_not_found(db):
-    """不存在的 skill name → None（即使回退也只回退 capa_ppt_review）。"""
+    """Non-existent skill name -> None (fallback only applies to capa_ppt_review)."""
     skill = await agent_review_skill_service.get_by_name(db, "tenant_a", "nonexistent_skill")
     assert skill is None
 
 
 async def test_list_skills_returns_public_default(db):
-    """无自定义时 list 返回 public 默认（仅 1 条，不重复）。"""
+    """Without customization list returns the public default (exactly 1 row, no duplicate)."""
     skills = await agent_review_skill_service.list_skills(db, "tenant_c")
     names = [s.name for s in skills]
     assert "capa_ppt_review" in names
-    # 无自定义时只有 public 那一条，不应重复
+    # without customization only the public row exists, no duplicate
     assert names.count("capa_ppt_review") == 1
 
 
 async def test_list_skills_tenant_overrides_public_no_dup(db):
-    """租户自定义后 list 只返回租户那条（tenant 覆盖 public，不出现两条同名）。"""
+    """After tenant customization list returns only the tenant row (tenant overrides public, never two rows with the same name)."""
     await agent_review_skill_service.upsert(db, "tenant_a", "capa_ppt_review", "tenant A content", None)
     skills = await agent_review_skill_service.list_skills(db, "tenant_a")
     names = [s.name for s in skills]

@@ -28,7 +28,7 @@ async def create_session(
 ):
     factory_id = scope.effective_factory_id
     if factory_id is None:
-        raise HTTPException(status_code=400, detail="无法确定工厂")
+        raise HTTPException(status_code=400, detail="Cannot determine plant")
     check_factory_access(factory_id, scope)
     session = await harness.create_session(
         db,

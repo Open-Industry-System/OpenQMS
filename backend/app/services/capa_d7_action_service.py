@@ -29,8 +29,8 @@ def recommendation_fingerprint(
     prevention_control_node_id,
     prevention_control_name,
 ) -> str:
-    # Canonical content hash (R11): record + gate 调同一函数，byte-identical 输入 → 相同输出。
-    # node_id 稳定 + name/reason/prevention 内容指纹：FMEA 节点改名/推荐内容变/prevention 变 → hash 变 → stale。
+    # Canonical content hash (R11): record + gate call the same function; byte-identical input -> identical output.
+    # node_id stable + content fingerprint of name/reason/prevention: FMEA node renamed / recommendation changed / prevention changed -> hash changes -> stale.
     raw = (
         f"{fmea_id}|{failure_mode_node_id}|{failure_cause_node_id or ''}|"
         f"{failure_mode_name}|{failure_cause_name or ''}|{match_reason}|"
@@ -40,8 +40,8 @@ def recommendation_fingerprint(
 
 
 async def _compute_current_d7_recs(db: AsyncSession, capa) -> list[dict]:
-    # 复用 D7 recommend 端点的 fmea_docs 预加载方式（canonical scope: capa 自己的工厂+产品线），
-    # 重算当前 D7 推荐集。record + gate 均调此函数，确保 key/hash 一致。
+    # Reuse the fmea_docs preloading of the D7 recommend endpoint (canonical scope: the CAPA's own factory + product line)
+    # to recompute the current D7 recommendation set. record + gate both call this function so key/hash stay consistent.
     from app.services.capa_service import get_d7_recommendations
 
     result = await db.execute(
@@ -126,18 +126,18 @@ def _d7_linkage_audit(capa, rec, user_id) -> AuditLog:
 
 
 class ConflictError(Exception):
-    """D7 动作幂等冲突（如已 auto_filled 再 auto-fill）—— handler 映 409。"""
+    """D7 action idempotency conflict (e.g. auto-fill after auto_filled) -- the handler maps it to 409."""
 
 
 async def _assert_d7_stage(capa) -> None:
-    # D7 写操作（confirm/skip/auto-fill）只能在 D7_PREVENTION 阶段执行，防跨阶段写入
+    # D7 write operations (confirm/skip/auto-fill) are only allowed in D7_PREVENTION, preventing cross-stage writes
     if capa.status != EightDState.D7_PREVENTION:
-        raise ValueError("D7 动作只能在 D7 预防复发阶段执行")
+        raise ValueError("D7 actions are only allowed in the D7 prevention phase")
 
 
 async def _fetch_fmea_for_d7(db: AsyncSession, capa, fmea_id, *, lock: bool = False) -> FMEADocument:
-    # lock=True 时 SELECT ... FOR UPDATE，串行化并发 auto-fill（必须在读 graph_data 之前锁，
-    # 否则另一事务可能在读 graph 与 _apply_fmea_update 之间改 FMEA graph）
+    # lock=True -> SELECT ... FOR UPDATE serializes concurrent auto-fill (must lock before reading graph_data,
+    # otherwise another transaction could change the FMEA graph between reading the graph and _apply_fmea_update)
     if lock:
         fmea = (await db.execute(
             select(FMEADocument).where(FMEADocument.fmea_id == fmea_id).with_for_update()
@@ -145,12 +145,12 @@ async def _fetch_fmea_for_d7(db: AsyncSession, capa, fmea_id, *, lock: bool = Fa
     else:
         fmea = await db.get(FMEADocument, fmea_id)
     if fmea is None:
-        raise LookupError("目标 FMEA 不存在")
+        raise LookupError("Target FMEA does not exist")
     if fmea.factory_id != capa.factory_id:
-        raise PermissionError("目标 FMEA 跨工厂")
-    # 产品线隔离：目标 FMEA 必须与 CAPA 同产品线，防同工厂跨产品线写入（绕过 pl_scope）
+        raise PermissionError("Target FMEA belongs to another plant")
+    # product line isolation: the target FMEA must share the CAPA's product line, preventing same-factory cross-product-line writes (bypassing pl_scope)
     if fmea.product_line_code != capa.product_line_code:
-        raise PermissionError("目标 FMEA 跨产品线")
+        raise PermissionError("Target FMEA belongs to another product line")
     return fmea
 
 
@@ -163,7 +163,7 @@ async def _current_d7_actor_target(db, capa, actor_id, fmea_level):
         raise PermissionError("Current CAPA permission required")
     capa = await current_capa_target(db, capa.report_id, factories, lines)
     if levels.get(Module.FMEA, PermissionLevel.NONE) < fmea_level:
-        raise PermissionError(f"需要 fmea 模块的 {fmea_level.name} 权限")
+        raise PermissionError(f"{fmea_level.name} permission required for the fmea module")
     return capa
 
 
@@ -182,11 +182,11 @@ async def record_d7_action(db: AsyncSession, capa, req: D7NodeActionCreate, user
         db, capa, user.user_id, PermissionLevel.VIEW
     )
     await _assert_d7_stage(capa)
-    # 规则引擎兜底推荐无关联 FMEA（fmea_id=None）——跳过 FMEA 校验，仅记录 confirm/skip
+    # rule-engine fallback recommendations have no linked FMEA (fmea_id=None) -- skip FMEA validation, only record confirm/skip
     if req.fmea_id is not None:
         await _fetch_fmea_for_d7(db, capa, req.fmea_id)
-    # R13: 重算当前 D7 推荐集，要求 req 的 key 在其中——防 stale UI / 恶意 key 写入悬空 action。
-    # key 命中 → 用 canonical helper 算 recommendation_hash；未命中 → 400，不落 action。
+    # R13: recompute the current D7 recommendation set and require req's key in it -- prevents stale UI / malicious keys writing dangling actions.
+    # key hit -> compute recommendation_hash with the canonical helper; miss -> 400, no action stored.
     current_recs = await _compute_current_d7_recs(db, capa)
     rec = _find_rec(
         current_recs,
@@ -195,7 +195,7 @@ async def record_d7_action(db: AsyncSession, capa, req: D7NodeActionCreate, user
         failure_cause_node_id=req.failure_cause_node_id,
     )
     if rec is None:
-        raise ValueError("D7 推荐 key 不存在于当前推荐集")
+        raise ValueError("D7 recommendation key not in current recommendation set")
     rec_hash = _hash_for_rec(rec)
     existing_query = select(CapaD7NodeAction).where(
         CapaD7NodeAction.capa_id == capa.report_id,
@@ -209,10 +209,10 @@ async def record_d7_action(db: AsyncSession, capa, req: D7NodeActionCreate, user
     existing = await db.scalar(existing_query)
     if existing is not None:
         if existing.action == "auto_filled":
-            raise ValueError("已自动回填，不可改判")
+            raise ValueError("Already auto-filled; cannot change decision")
         if existing.action == req.action and (existing.reason or None) == (req.reason or None):
-            # 幂等：同 action + reason 不变，但仍刷新 recommendation_hash——
-            # 若 FMEA 节点改名/推荐内容变，重新确认应让 hash 与当前 rec 保持一致，避免 stale 锁死。
+            # idempotent: same action + reason unchanged, but still refresh recommendation_hash——
+            # if the FMEA node was renamed / the recommendation changed, re-confirming must align the hash with the current rec to avoid a stale lock.
             existing.recommendation_hash = rec_hash
             pv = _prevention_fields_from_rec(rec)
             existing.prevention_control_node_id = pv["prevention_control_node_id"]
@@ -275,13 +275,13 @@ async def record_d7_action(db: AsyncSession, capa, req: D7NodeActionCreate, user
     ))
     if req.fmea_id is not None and req.action == "confirmed":
         db.add(_d7_linkage_audit(capa, rec, user.user_id))
-    capa_id = capa.report_id  # 捕获标量，供 rollback（expire capa）后的重试查询使用
+    capa_id = capa.report_id  # capture the scalar for the retry query after rollback (which expires capa)
     try:
         await db.commit()
     except IntegrityError:
-        # 并发 confirm/skip 同节点：另一事务先插 → ix_capa_d7_node_unique 兜底。
-        # 回滚后查既有行返回（幂等），不泄漏 500；既有行不存在则重新抛（非 dedupe 冲突）
-        # rollback 会 expire capa；async 下访问 capa.report_id 会 MissingGreenlet → 用捕获的标量 capa_id
+        # concurrent confirm/skip on the same node: another transaction inserted first -> ix_capa_d7_node_unique catches it.
+        # after rollback return the existing row (idempotent) instead of leaking a 500; re-raise if no existing row (not a dedupe conflict)
+        # rollback expires capa; accessing capa.report_id in async raises MissingGreenlet -> use the captured scalar capa_id
         await db.rollback()
         retry_query = select(CapaD7NodeAction).where(
             CapaD7NodeAction.capa_id == capa_id,
@@ -316,18 +316,18 @@ async def auto_fill_d7(db: AsyncSession, capa, req: D7AutoFillRequest, user):
     from app.services.capa_d5_measures import require_legacy_d5_only
     await require_legacy_d5_only(db, capa.report_id)
     if not capa.d5_correction:
-        raise ValueError("D5 永久措施为空，无法自动回填")
+        raise ValueError("D5 permanent action is empty; cannot auto-fill")
     if req.fmea_id is None or not req.failure_cause_node_id:
-        # 规则引擎兜底推荐无 FMEA 节点，不支持 auto-fill（UI 已禁用，兜底拒绝）
-        raise ValueError("规则引擎兜底推荐不支持自动回填到 FMEA")
+        # rule-engine fallback recommendations have no FMEA node and do not support auto-fill (disabled in the UI, rejected here)
+        raise ValueError("Rule-engine fallback recommendations cannot be auto-filled into the FMEA")
     await _assert_d7_stage(capa)
-    # 锁 FMEA 行（FOR UPDATE），串行化并发 auto-fill；必须在读 graph_data 之前锁，
-    # 否则两个并发请求都读到旧 graph、都过既有行检查，一个 commit 时撞 unique index → 500
+    # lock the FMEA row (FOR UPDATE) to serialize concurrent auto-fill; the lock must happen before reading graph_data,
+    # otherwise two concurrent requests both read the old graph, both pass the existing-row check, and one commit hits the unique index → 500
     fmea = await _fetch_fmea_for_d7(db, capa, req.fmea_id, lock=True)
     # The source lock can also wait while role grants change. Keep the parent
     # already held, but recheck live CAPA/FMEA authority before source mutation.
     capa = await _current_d7_actor_target(db, capa, user.user_id, PermissionLevel.EDIT)
-    # 先查既有行：已 auto_filled 直接 409，必须在改 FMEA graph 之前，避免污染 session
+    # check existing rows first: already auto_filled -> 409 right away; must happen before changing the FMEA graph to avoid polluting the session
     existing = await db.scalar(select(CapaD7NodeAction).where(
         CapaD7NodeAction.capa_id == capa.report_id,
         CapaD7NodeAction.fmea_id == req.fmea_id,
@@ -335,23 +335,23 @@ async def auto_fill_d7(db: AsyncSession, capa, req: D7AutoFillRequest, user):
         CapaD7NodeAction.failure_cause_node_id == req.failure_cause_node_id,
     ))
     if existing is not None and existing.action == "auto_filled":
-        raise ConflictError("已自动回填")
-    # 校验目标节点存在于 graph 且 cause→mode CAUSE_OF 关系匹配，防过期/恶意请求写悬空边
+        raise ConflictError("Auto-filled")
+    # verify the target nodes exist in the graph and the cause->mode CAUSE_OF relation matches, preventing stale/malicious requests from writing dangling edges
     pre_graph = fmea.graph_data or {"nodes": [], "edges": []}
     node_ids = {n.get("id") for n in pre_graph.get("nodes", [])}
     if req.failure_mode_node_id not in node_ids:
-        raise ValueError("目标失效模式节点不存在于 FMEA graph")
+        raise ValueError("Target failure mode node not in FMEA graph")
     if req.failure_cause_node_id not in node_ids:
-        raise ValueError("目标失效原因节点不存在于 FMEA graph")
+        raise ValueError("Target failure cause node not in FMEA graph")
     if not any(
         e.get("source") == req.failure_cause_node_id
         and e.get("target") == req.failure_mode_node_id
         and e.get("type") == "CAUSE_OF"
         for e in pre_graph.get("edges", [])
     ):
-        raise ValueError("失效原因与失效模式无 CAUSE_OF 关系")
-    # R13: graph 结构校验通过后、mutation 前，重算当前 D7 推荐集并要求 req key 在其中。
-    # 防 stale UI / 恶意 key 写悬空 action；命中 → 用 canonical helper 算 recommendation_hash。
+        raise ValueError("No CAUSE_OF relation between failure cause and failure mode")
+    # R13: graph after the graph structure check and before mutation, recompute the current D7 recommendation set and require the req key in it.
+    # prevents stale UI / malicious keys writing dangling actions; hit -> compute recommendation_hash with the canonical helper.
     current_recs = await _compute_current_d7_recs(db, capa)
     rec_match = _find_rec(
         current_recs,
@@ -360,7 +360,7 @@ async def auto_fill_d7(db: AsyncSession, capa, req: D7AutoFillRequest, user):
         failure_cause_node_id=req.failure_cause_node_id,
     )
     if rec_match is None:
-        raise ValueError("D7 推荐 key 不存在于当前推荐集")
+        raise ValueError("D7 recommendation key not in current recommendation set")
     graph = copy.deepcopy(fmea.graph_data or {"nodes": [], "edges": []})
     ctrl_node = None
     name_before = None
@@ -384,7 +384,7 @@ async def auto_fill_d7(db: AsyncSession, capa, req: D7AutoFillRequest, user):
         ctrl_node = graph["nodes"][-1]
     else:
         ctrl_node["name"] = capa.d5_correction
-    # 复用 FMEA 全部副作用（lock_version++/outbox/cache/embedding），不 commit
+    # reuse all FMEA side effects (lock_version++/outbox/cache/embedding), do not commit
     await _apply_fmea_update(db, fmea, title=None, graph_data=graph, user_id=user.user_id)
     # Post-mutation hash: prevention now exists/renamed in ctrl_node. Gate recomputes from
     # the mutated FMEA, so the stored hash must reflect the post-mutation prevention value
@@ -397,7 +397,7 @@ async def auto_fill_d7(db: AsyncSession, capa, req: D7AutoFillRequest, user):
     rec_hash = _hash_for_rec(post_rec)
 
     if existing is not None:
-        # existing.action in {confirmed, skipped} → 升级为 auto_filled（auto_filled 已在上方提前 409）
+        # existing.action in {confirmed, skipped} → upgraded to auto_filled (auto_filled already returned 409 above)
         old_action = existing.action
         existing.action = "auto_filled"
         existing.prevention_control_node_id = ctrl_node["id"]
@@ -448,10 +448,10 @@ async def auto_fill_d7(db: AsyncSession, capa, req: D7AutoFillRequest, user):
     try:
         await db.commit()
     except IntegrityError:
-        # 并发 auto-fill：另一事务先 commit 同 (capa, fmea, fm, cause) → ix_capa_d7_node_unique 兜底
-        # 命中 → 回滚后映 409（不是 500），与"已自动回填"语义一致
+        # concurrent auto-fill: another transaction committed the same (capa, fmea, fm, cause) first -> ix_capa_d7_node_unique catches it
+        # hit -> map to 409 after rollback (not 500), consistent with "already auto-filled"
         await db.rollback()
-        raise ConflictError("已自动回填")
+        raise ConflictError("Auto-filled")
     await db.refresh(rec)
     return rec, {
         "prevention_control_node_id": ctrl_node["id"],

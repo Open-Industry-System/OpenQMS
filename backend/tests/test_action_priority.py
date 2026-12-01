@@ -1,9 +1,9 @@
 # backend/tests/test_action_priority.py
-"""Parity 测试：app.services.action_priority.calculate_ap 必须与前端
-utils/fmea.ts calculateAP 完全一致（前端是 spec）。
+"""Parity test: app.services.action_priority.calculate_ap must match the frontend
+utils/fmea.ts calculateAP exactly (the frontend is the spec).
 
-期望值取自对前端 calculateAP 在全部 1728 组 (S,O,D)∈[0,11]³ 上执行的真值
-（node 跑前端函数导出，与本模块比对 0 mismatch 后挑选的边界用例）。
+Expected values come from running the frontend calculateAP over all 1728 (S,O,D) in [0,11]^3 as ground truth
+(node ran the exported frontend function; boundary cases picked after 0 mismatches against this module).
 """
 import pytest
 from app.services.action_priority import calculate_ap
@@ -12,7 +12,7 @@ from app.services.action_priority import calculate_ap
 @pytest.mark.parametrize("s,o,d,expected", [
     # Severity 9-10
     (10, 5, 5, "H"),
-    (9, 4, 1, "H"),   # s>=9, o>=4 → H（与 d 无关）
+    (9, 4, 1, "H"),   # s>=9, o>=4 → H(independent of d)
     (9, 3, 7, "H"),   # o∈{2,3}, d>=7 → H
     (9, 3, 6, "M"),   # o∈{2,3}, 5<=d<7 → M
     (9, 2, 7, "H"),
@@ -54,7 +54,7 @@ from app.services.action_priority import calculate_ap
     (3, 7, 10, "L"),  # o<8 → L
     (2, 1, 1, "L"),
     (1, 1, 1, "L"),
-    # 越界 → ""
+    # out of range → ""
     (0, 5, 5, ""),
     (11, 5, 5, ""),
     (5, 0, 5, ""),

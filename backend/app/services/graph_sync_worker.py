@@ -1,8 +1,8 @@
-"""GraphSyncWorker: 异步轮询 outbox 表，投影 FMEA 图数据到 Neo4j。
+"""GraphSyncWorker: polls the outbox table asynchronously and projects FMEA graph data to Neo4j.
 
-运行方式:
+How to run:
     python -m app.services.graph_sync_worker
-    或 docker compose up graph-worker
+    or docker compose up graph-worker
 """
 import asyncio
 import logging
@@ -24,7 +24,7 @@ BATCH_SIZE = 10
 
 
 def backoff_delay(attempt: int) -> int | None:
-    """Exponential backoff: 10s → 30s → 90s → 270s。第 5 次返回 None (dead)。"""
+    """Exponential backoff: 10s → 30s → 90s → 270s. The 5th returns None (dead)."""
     if attempt >= 5:
         return None
     delays = {1: 10, 2: 30, 3: 90, 4: 270}
@@ -32,7 +32,7 @@ def backoff_delay(attempt: int) -> int | None:
 
 
 def deduplicate_tasks(tasks: list[dict]) -> dict[str, list[dict]]:
-    """按 aggregate_id 分组，每个 fmea_id 只保留 created_at 最新的一条事件。
+    """Group by aggregate_id and keep only the newest event (created_at) per fmea_id.
 
     Returns: {"process": [...], "skip": [...]}
     """
@@ -44,7 +44,7 @@ def deduplicate_tasks(tasks: list[dict]) -> dict[str, list[dict]]:
         aid = task["aggregate_id"]
         if aid not in latest or task["created_at"] > latest[aid]["created_at"]:
             if aid in latest:
-                # 之前的那条要 skip
+                # the earlier ones are skip
                 pass
             latest[aid] = task
 
@@ -56,14 +56,14 @@ def deduplicate_tasks(tasks: list[dict]) -> dict[str, list[dict]]:
 
 
 async def _poll_and_lock(db: AsyncSession) -> list[GraphSyncOutbox]:
-    """使用 PG FOR UPDATE SKIP LOCKED 原子领取一批 pending 任务。
+    """Atomically claim a batch of pending tasks with PG FOR UPDATE SKIP LOCKED.
 
-    同时回收超过 10 分钟仍在 processing 的任务（Worker 崩溃残留）。
+    Also reclaims tasks stuck in processing for more than 10 minutes (left over by worker crashes).
     """
     now = datetime.now(UTC)
     stale_cutoff = now - timedelta(minutes=10)
 
-    # 先回收 stale processing 任务
+    # reclaim stale processing tasks first
     await db.execute(
         update(GraphSyncOutbox)
         .where(
@@ -76,7 +76,7 @@ async def _poll_and_lock(db: AsyncSession) -> list[GraphSyncOutbox]:
     )
     await db.flush()
 
-    # 领取 pending 任务
+    # claim pending tasks
     result = await db.execute(
         select(GraphSyncOutbox)
         .where(
@@ -104,9 +104,9 @@ async def _poll_and_lock(db: AsyncSession) -> list[GraphSyncOutbox]:
 
 
 async def _cleanup_stale_processing() -> int:
-    """将 status='processing' 且超过 10 分钟的任务重置为 pending。
+    """Reset tasks with status='processing' older than 10 minutes to pending.
 
-    Worker 启动时调用，清理上次崩溃残留。
+    Worker called on startup to clean up leftovers of the last crash.
     """
     stale_cutoff = datetime.now(UTC) - timedelta(minutes=10)
     async with get_tenant_aware_session() as db:
@@ -166,7 +166,7 @@ async def _mark_failed(db: AsyncSession, task: GraphSyncOutbox, error: str) -> N
 
 
 async def run_worker() -> None:
-    """Worker 主入口：无限循环轮询 outbox。"""
+    """Worker main entry: polls the outbox in an endless loop."""
     logging.basicConfig(level=logging.INFO)
     logger.info("GraphSyncWorker starting...")
 
@@ -176,7 +176,7 @@ async def run_worker() -> None:
 
     logger.info("Neo4j connected, constraints ensured. Polling outbox...")
 
-    # 启动时清理上次崩溃残留的 processing 任务
+    # on startup clean up processing tasks left over by the last crash
     stale_count = await _cleanup_stale_processing()
     if stale_count:
         logger.info(f"Cleaned up {stale_count} stale processing tasks")

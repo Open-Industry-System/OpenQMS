@@ -11,7 +11,7 @@ def test_final_json_budget_counts_encoded_bytes_and_hides_candidate_repr():
     from app.services.capa_d4_redaction import RULE_VERSION
     identity = SimpleNamespace(run=SimpleNamespace(run_id=uuid4()), task=SimpleNamespace(task_id=uuid4()),
         installation=SimpleNamespace(installation_id=uuid4(), plugin_version='1.0.0'))
-    secret = '保密内容' * 20
+    secret = '\u4fdd\u5bc6\u5185\u5bb9' * 20
     snapshot = RootCandidateSnapshot(uuid4(), uuid4(), 'LINE', uuid4(), uuid4(), 'a' * 64,
         'b' * 64, 'c' * 64, 'd' * 64, RULE_VERSION, secret)
     release = encode_bounded_release(identity, snapshot, limit=256 * 1024)

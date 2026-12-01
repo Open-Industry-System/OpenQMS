@@ -22,7 +22,7 @@ async def test_real_8mib_preflight_does_not_load_oversized_body(review_case, loc
     from app.models.capa_doc_gate import CapaDocgDecision
     from app.services.capa_outcome_review import MAX_OUTCOME_REVIEW_BYTES
     assert MAX_OUTCOME_REVIEW_BYTES == 8 * 1024 * 1024
-    oversized = '界' * (MAX_OUTCOME_REVIEW_BYTES // 3 + 1)
+    oversized = '\u754c' * (MAX_OUTCOME_REVIEW_BYTES // 3 + 1)
     async with review_case.session_factory() as db:
         if location in {'core', 'supplement'}:
             await db.execute(update(CAPAEightD).where(CAPAEightD.report_id == review_case.report_id).values(
@@ -200,8 +200,8 @@ async def test_committed_parent_and_child_change_during_rr_does_not_mix_versions
         finally:
             resume.set()
         material, dto, _ = await asyncio.wait_for(task, 5)
-    assert material['core']['d4_root_cause'] == dto.core.d4_root_cause == '扭矩不足'
-    assert dto.verifications[0].result == '复测合格'
+    assert material['core']['d4_root_cause'] == dto.core.d4_root_cause == 'Insufficient torque'
+    assert dto.verifications[0].result == 'Re-test passed'
     current = await read(review_case)
     assert current.core.d4_root_cause == 'new root'
     assert current.verifications[0].result == 'new child'
@@ -324,7 +324,7 @@ async def test_read_committed_collector_does_not_change_isolation_or_write(revie
     async with review_case.session_factory() as db:
         await db.execute(select(CAPAEightD.report_id).where(CAPAEightD.report_id == review_case.report_id).with_for_update())
         material = await collect_outcome_material(db, await review_case.report(db))
-        assert material['core']['d4_root_cause'] == '扭矩不足'
+        assert material['core']['d4_root_cause'] == 'Insufficient torque'
         assert await db.scalar(text('SHOW transaction_isolation')) == 'read committed'
         assert await db.scalar(text('SHOW transaction_read_only')) == 'off'
     assert before == await review_case.snapshot()

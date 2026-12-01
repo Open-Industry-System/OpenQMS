@@ -1,12 +1,13 @@
 """Response language support (German / English).
 
-Service code keeps its original (Chinese) message strings so that behaviour and
-tests stay unchanged. Messages are translated on the way out, based on the
-request's ``Accept-Language`` header (see ``middleware.py``).
+Service code raises and returns English message strings. Messages are
+translated on the way out, based on the request's ``Accept-Language`` header
+(see ``middleware.py``): ``de`` gets the German catalog text, ``en`` (and any
+other language) keeps the English source.
 
-``messages.json`` holds ``[source, de, en]`` triples. ``{}`` marks a value that
-was interpolated into the message (f-string / ``str.format``); ``{0}``/``{1}``
-in a translation reorder those values.
+``messages.json`` maps English source text to German. ``{}`` marks a value
+that was interpolated into the message (f-string / ``str.format``);
+``{0}``/``{1}`` in a German text reorder those values.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ _OUTPUT_DIRECTIVE = {
         "structure, keys and enum values unchanged.\n"
     ),
 }
-_CJK = re.compile(r"[\u4e00-\u9fff]")
+_LETTER = re.compile(r"[^\W\d_]")
 # Patterns with very short fixed text would match arbitrary user data.
 _MIN_PATTERN_LITERAL = 4
 
@@ -44,21 +45,32 @@ def _compile(template: str) -> re.Pattern[str]:
     return re.compile("^" + "(.+?)".join(parts) + "$", re.S)
 
 
+Pattern = tuple[re.Pattern[str], str]
+
+
 @lru_cache(maxsize=1)
-def _catalog() -> tuple[dict[str, tuple[str, str]], list[tuple[re.Pattern[str], str, str]]]:
-    rows = json.loads((Path(__file__).with_name("messages.json")).read_text(encoding="utf-8"))
-    exact: dict[str, tuple[str, str]] = {}
-    patterns: list[tuple[int, re.Pattern[str], str, str]] = []
-    for source, de, en in rows:
+def _catalog() -> tuple[dict[str, str], dict[str, list[Pattern]], list[Pattern]]:
+    """Return (exact, patterns indexed by their first character, patterns starting with a value)."""
+    rows: dict[str, str] = json.loads((Path(__file__).with_name("messages.json")).read_text(encoding="utf-8"))
+    exact: dict[str, str] = {}
+    patterns: list[tuple[int, str, Pattern]] = []
+    for source, de in rows.items():
         if "{}" not in source.replace("{{", "").replace("}}", ""):
-            exact.setdefault(source.replace("{{", "{").replace("}}", "}"), (de, en))
+            exact.setdefault(source.replace("{{", "{").replace("}}", "}"), de)
             continue
         fixed = source.replace("{}", "")
-        if len(_CJK.findall(fixed)) < _MIN_PATTERN_LITERAL:
+        if len(_LETTER.findall(fixed)) < _MIN_PATTERN_LITERAL:
             continue
-        patterns.append((len(fixed), _compile(source), de, en))
+        patterns.append((len(fixed), source, (_compile(source), de)))
     patterns.sort(key=lambda p: -p[0])
-    return exact, [(rx, de, en) for _, rx, de, en in patterns]
+    indexed: dict[str, list[Pattern]] = {}
+    leading: list[Pattern] = []
+    for _, source, pattern in patterns:
+        if source.startswith("{}"):
+            leading.append(pattern)
+        else:
+            indexed.setdefault(source[0], []).append(pattern)
+    return exact, indexed, leading
 
 
 def pick_language(accept_language: str | None) -> str | None:
@@ -74,19 +86,18 @@ def pick_language(accept_language: str | None) -> str | None:
 
 
 def translate(text: str, lang: str | None) -> str:
-    """Translate one known backend message; unknown text is returned unchanged."""
-    if lang not in SUPPORTED or not text or not _CJK.search(text):
+    """Translate one known backend message to German; unknown text is returned unchanged."""
+    if lang != "de" or not text or not _LETTER.search(text):
         return text
-    idx = 0 if lang == "de" else 1
-    exact, patterns = _catalog()
+    exact, indexed, leading = _catalog()
     hit = exact.get(text)
-    if hit:
-        return hit[idx]
-    for rx, de, en in patterns:
+    if hit is not None:
+        return hit
+    for rx, de in (*indexed.get(text[0], ()), *leading):
         m = rx.match(text)
         if m:
             values = [translate(v, lang) for v in m.groups()]
-            return (de, en)[idx].format(*values)
+            return de.format(*values)
     return text
 
 
@@ -99,6 +110,11 @@ def translate_json(value: object, lang: str | None) -> object:
     if isinstance(value, dict):
         return {k: translate_json(v, lang) for k, v in value.items()}
     return value
+
+
+def output_language_directive(lang: str) -> str:
+    """The output-language instruction for 'de' or 'en' (empty for anything else)."""
+    return _OUTPUT_DIRECTIVE.get(lang, "")
 
 
 def with_output_language(prompt: str) -> str:

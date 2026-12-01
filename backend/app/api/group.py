@@ -35,14 +35,14 @@ async def _require_group_view(user: User, db: AsyncSession):
     """Require GROUP VIEW permission."""
     level = await get_user_permission(user, Module.GROUP, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 group 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the group module")
 
 
 async def _require_group_admin(user: User, db: AsyncSession):
     """Require GROUP ADMIN permission."""
     level = await get_user_permission(user, Module.GROUP, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 group 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the group module")
 
 
 # --- Dashboard & Comparison ---
@@ -60,7 +60,7 @@ async def dashboard(
 
 @router.get("/comparison", response_model=FactoryComparisonResponse)
 async def comparison(
-    metric_names: Optional[str] = Query(None, description="逗号分隔的指标名称"),
+    metric_names: Optional[str] = Query(None, description="Comma-separated metric names"),
     scope: RequestScope = Depends(get_request_scope),
     db: AsyncSession = Depends(get_db),
 ):
@@ -146,7 +146,7 @@ async def remove_audit_factory(
     """Remove a factory from an audit program."""
     level = await get_user_permission(scope.user, Module.GROUP, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 group 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the group module")
     try:
         return await group_service.remove_factory_from_audit_program(db, program_id, fid, accessible_factory_ids=scope.factory_scope.accessible_factory_ids)
     except ValueError as e:

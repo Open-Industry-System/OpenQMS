@@ -95,7 +95,7 @@ describe("ensureCauseControls", () => {
     const nodes = [
       node("fm", "FailureMode"),
       node("fc", "FailureCause"),
-      node("pc", "PreventionControl", "已有预防"),
+      node("pc", "PreventionControl", "Existing prevention"),
     ];
     const edges = [
       edge("fc", "fm", "CAUSE_OF"),
@@ -108,7 +108,7 @@ describe("ensureCauseControls", () => {
     expect(dc!.name).toBe("");
     expect(e2).toContainEqual(edge("fc", dc!.id, "DETECTED_BY"));
     // Existing PC untouched.
-    expect(n2.find(n => n.id === "pc")!.name).toBe("已有预防");
+    expect(n2.find(n => n.id === "pc")!.name).toBe("Existing prevention");
     expect(n2.filter(n => n.type === "PreventionControl")).toHaveLength(1);
   });
 
@@ -145,7 +145,7 @@ describe("ensureCauseControls", () => {
     const nodes = [
       node("fm", "FailureMode"),
       node("fc", "FailureCause"),
-      node("dc", "DetectionControl", "探测措施"), // legacy placeholder
+      node("dc", "DetectionControl", "Detection measure"), // legacy placeholder
     ];
     const edges = [
       edge("fc", "fm", "CAUSE_OF"),

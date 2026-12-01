@@ -1,6 +1,6 @@
-"""PPT sub-agent 审查 + 校正闭环（US-E2E-01.10）。
+"""PPT sub-agent review + correction loop (US-E2E-01.10).
 
-只返回 (PptContent, ReviewResult)，不渲染 pptx——最终渲染在 API 层做一次。
+Only returns (PptContent, ReviewResult) and does not render pptx -- the final rendering happens once in the API layer.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ REVIEW_SCHEMA = {
 }
 
 
-# 校正输出：仅各页 section 的 value（呈现层），不动 linked/verification 等落库事实
+# correction output: only the section values of each page (presentation layer); stored facts such as linked/verification stay untouched
 CORRECTION_SCHEMA = {
     "type": "object",
     "properties": {
@@ -56,10 +56,10 @@ CORRECTION_SCHEMA = {
 
 
 PPT_REVIEW_RUNTIME_CONTEXT = (
-    "generation-info 的 version/status/rounds 由审查完成后的渲染层填充，"
-    "当前审查阶段不得评估、质疑或校正它们。\n"
-    "缺少关联 FMEA、SCAR 或风险预警时，附录中的“无”是忠实反映数据库的有效值，"
-    "不得要求补充或编造链接事实。"
+    "The version/status/rounds of the generation info are filled in by the rendering layer after the review; "
+    "this review stage must not assess, question or correct them.\n"
+    "When no FMEA, SCAR or risk alert is linked, 'none' in the appendix faithfully reflects the database and is valid; "
+    "do not request or invent link facts."
 )
 
 
@@ -77,79 +77,79 @@ class ReviewOutcome:
 @dataclass
 class ReviewResult:
     status: str           # passed/skipped/needs_review
-    rounds: int           # 0=未审查/跳过，1-3=审查轮数
-    report: dict | None   # {"issues":[...], "suggestions":[...]} 或 None（skipped）
+    rounds: int           # 0=not reviewed/skipped, 1-3 = review rounds
+    report: dict | None   # {"issues":[...], "suggestions":[...]} or None (skipped)
 
 
 async def review_and_correct(
     db: AsyncSession, capa_id: uuid.UUID, pc, tenant_schema: str, *, scope=None,
 ) -> tuple[PptContent, ReviewResult]:
-    """生成 → 审查 → 校正闭环，3 轮上限。pc=None 表示 LLM 未配置。返回 (content, review)。"""
+    """Generate -> review -> correct loop, at most 3 rounds. pc=None means no LLM is configured. Returns (content, review)."""
     capa = await capa_service.get_capa(db, capa_id)
     if capa is None:
-        raise ValueError("CAPA 不存在")
+        raise ValueError("CAPA does not exist")
     from app.services.capa_d5_measures import require_legacy_d5_only
     if pc is not None:
         await require_legacy_d5_only(db, capa_id)
     content = await capa_ppt_service.generate_content(db, capa_id, scope=scope)
 
-    # 1. 内置规则校验（不耗 LLM 轮次）
+    # 1. built-in rule check (does not use LLM rounds)
     rule_issues = capa_ppt_service._validate_ppt_content(content, capa)
     if rule_issues:
         content = await _correct_by_issues(db, capa_id, rule_issues, scope=scope)
-        # 校正后重新校验；若仍存在（数据缺失无法自动补全，§101 不编造数据），保留以暴露
+        # re-check after correction; if still present (missing data cannot be completed automatically, §101 no invented data), keep them to expose
         rule_issues = capa_ppt_service._validate_ppt_content(content, capa)
 
-    # 残留规则 issues = 结构/数据缺口，校正（重新查数据，§46）无法补全 → needs_review 并暴露报告；
-    # 不静默 skipped，也不耗 LLM 轮次（数据缺失 LLM 亦无法修复，跑 3 轮等同空耗）。
+    # remaining rule issues = structure/data gaps that correction (re-reading data, §46) cannot fill -> needs_review and expose the report;
+    # never silently skipped and no LLM rounds used (the LLM cannot fix missing data either; 3 rounds would be wasted).
     if rule_issues:
         return content, ReviewResult("needs_review", 0, {"issues": rule_issues, "suggestions": []})
 
-    # 2. 无规则 issues：LLM 未配置 → 跳过 sub-agent 审查
+    # 2. no rule issues: LLM not configured -> skip the sub-agent review
     if pc is None:
         return content, ReviewResult("skipped", 0, None)
 
-    # 3. LLM 审查闭环（3 轮上限）
+    # 3. LLM review loop (at most 3 rounds)
     skill = await agent_review_skill_service.get_by_name(db, tenant_schema, "capa_ppt_review")
     if skill is None:
-        # skill 未配置/未 seed —— 不掩盖成 "LLM 调用异常"，直接报具体配置问题
+        # skill not configured/not seeded -- do not disguise it as "LLM call error", report the concrete configuration problem
         return content, ReviewResult("needs_review", 0, {
-            "issues": ["审查 skill 未配置（capa_ppt_review），请管理员配置或检查 seed"],
+            "issues": ["Review skill not configured (capa_ppt_review); ask an administrator to configure it or check the seed"],
             "suggestions": [],
         })
     last_report: dict = {"issues": [], "suggestions": []}
-    corrected = False  # 是否采用了 LLM 校正后的内容（采用 → 不得自动 passed，强制 needs_review）
+    corrected = False  # whether LLM-corrected content was adopted (adopted -> never passed automatically, forces needs_review)
     for round_idx in range(1, 4):
-        # 审查闭环异常（超时/鉴权/响应格式）属故事 §92 FAILED 条件，不在此吞掉降级为 needs_review；
-        # 让异常上抛，由 API 层转为 500。LLM 未配置（ProviderNotConfigured）已在 API 层 pc=None 处理为 skipped。
+        # review loop errors (timeout/auth/response format) are FAILED conditions of story §92; do not swallow them as needs_review here;
+        # let the error propagate so the API layer returns 500. LLM not configured (ProviderNotConfigured) is already handled as skipped via pc=None in the API layer.
         review = await _subagent_review(pc, skill, content)
         last_report = review.report
         if review.passed:
             if corrected:
-                # 内容经 LLM 自动校正（§101「不编造数据」无法用结构校验保证事实真实）→
-                # 不自动标记 passed，强制 needs_review + 标注需人工复核确认未编造数据。
+                # content was auto-corrected by the LLM (§101 "no invented data" cannot be guaranteed by structural checks)→
+                # never mark passed automatically; force needs_review + flag that a human must confirm no data was invented.
                 last_report = {
-                    "issues": list(last_report.get("issues", [])) + ["内容经 LLM 自动校正，需人工复核确认未编造数据"],
+                    "issues": list(last_report.get("issues", [])) + ["Content was auto-corrected by the LLM; a human must confirm that no data was invented"],
                     "suggestions": last_report.get("suggestions", []),
                 }
                 return content, ReviewResult("needs_review", round_idx, last_report)
             return content, ReviewResult("passed", round_idx, last_report)
         if round_idx < 3:
             corrected_content = await _correct_by_suggestions(pc, skill, content, review.suggestions)
-            # 仅当校正产生了「新内容且通过规则校验」才采用并标记 corrected（回退原内容不计）
+            # only adopt and mark corrected when the correction produced "new content that passes the rule check" (reverting to the original does not count)
             if corrected_content is not content and not capa_ppt_service._validate_ppt_content(corrected_content, capa):
                 content = corrected_content
                 corrected = True
-            # else: 校正回退原内容（结构不符/LLM 异常）或破坏规则 → 保留原 content，corrected 不变
+            # else: correction reverted to the original (structure mismatch/LLM error) or broke the rules -> keep the original content, corrected unchanged
         else:
             return content, ReviewResult("needs_review", 3, last_report)
 
 
 async def _subagent_review(pc, skill, content) -> ReviewOutcome:
-    """构造审查 prompt = skill.content + 运行上下文 + PptContent 序列化 → LLM → 解析。"""
+    """Build the review prompt = skill.content + runtime context + serialized PptContent -> LLM -> parse."""
     prompt = (
-        f"{skill.content}\n\n--- 审查运行上下文 ---\n{PPT_REVIEW_RUNTIME_CONTEXT}"
-        f"\n\n--- 待审查 PPT 内容 ---\n{_serialize_content(content)}"
+        f"{skill.content}\n\n--- Review runtime context ---\n{PPT_REVIEW_RUNTIME_CONTEXT}"
+        f"\n\n--- PPT content to review ---\n{_serialize_content(content)}"
     )
     result = await provider_adapter.complete_json(pc, prompt, REVIEW_SCHEMA)
     return ReviewOutcome(
@@ -158,35 +158,35 @@ async def _subagent_review(pc, skill, content) -> ReviewOutcome:
 
 
 async def _subagent_correct(pc, skill, content, suggestions) -> PptContent:
-    """LLM 按 suggestions 重写各页 section 的 value（呈现层）。
+    """LLM The LLM rewrites the section values of each page according to the suggestions (presentation layer).
 
-    约束（故事 §101「不编造数据」）：仅改写已存在内容的呈现，不得添加输入中不存在的
-    事实；保持 11 页结构与 label 不变；linked_fmea_node/scars/alerts/verifications
-    等落库事实不动。结构不符（页数/标题对不上）→ 回退原内容（不破坏），下一轮审查原内容。
+    Constraint (story §101 "no invented data"): only rephrase existing content, never add facts not present in the input
+    facts; keep the 11-page structure and labels unchanged;linked_fmea_node/scars/alerts/verifications
+    stored facts stay untouched. Structure mismatch (page count/titles differ) -> revert to the original (no damage); the next round reviews the original.
     """
-    sug_text = "\n".join(f"- {s}" for s in suggestions) or "- (无具体建议)"
+    sug_text = "\n".join(f"- {s}" for s in suggestions) or "- (no concrete suggestion)"
     prompt = (
-        f"{skill.content}\n\n--- 审查运行上下文 ---\n{PPT_REVIEW_RUNTIME_CONTEXT}"
-        f"\n\n--- 待校正 PPT 内容 ---\n{_serialize_content(content)}"
-        f"\n\n--- 审查建议 ---\n{sug_text}"
-        "\n\n请据此修订各页 section 的 value 以回应建议。约束：仅改写已存在内容的呈现，"
-        "不得添加输入中不存在的事实（不编造数据）；保持页数与各页 title/label 不变。"
-        "输出 JSON: {pages: [{title, sections: [{label, value}]}]}"
+        f"{skill.content}\n\n--- Review runtime context ---\n{PPT_REVIEW_RUNTIME_CONTEXT}"
+        f"\n\n--- PPT content to correct ---\n{_serialize_content(content)}"
+        f"\n\n--- Review suggestions ---\n{sug_text}"
+        "\n\nRevise the section values of each page accordingly to address the suggestions. Constraint: only rephrase existing content, "
+        "never add facts that are not in the input (no invented data); keep the page count and every page's title/label unchanged. "
+        "Output JSON: {pages: [{title, sections: [{label, value}]}]}"
     )
     result = await provider_adapter.complete_json(pc, prompt, CORRECTION_SCHEMA)
     return _apply_revised_pages(content, result.get("pages", []))
 
 
 def _apply_revised_pages(content: PptContent, revised_pages: list) -> PptContent:
-    """将 LLM 修订的 pages 应用回 PptContent。
+    """Apply the LLM-revised pages back to the PptContent.
 
-    严格结构保护（防止 LLM 破坏 PPT 结构）：页数、各页 title、各页 section 数量、label
-    序列必须与原内容完全一致；任一不符 → 回退原内容（不删除 section、不改 label、不新增）。
-    仅允许改写各 section 的 value（呈现层）。语义校验（必填非空等）由调用方重新跑
-    _validate_ppt_content 兜底。
+    Strict structure protection (prevents the LLM from breaking the PPT structure): page count, page titles, section count per page,label
+    sequence must match the original exactly; any mismatch -> revert to the original (never delete sections, change labels or add).
+    Only the section values may be rewritten (presentation layer). Semantic checks (required non-empty etc.) are re-run by the caller via
+    _validate_ppt_content as safety net.
 
-    no-op 检测：若所有 value 均与原值一致（LLM 原样返回），返回原对象——使调用方的
-    `corrected_content is not content` 判定不计为校正，避免 no-op 重写被误判为 corrected。
+    no-op detection: if every value equals the original (LLM returned it unchanged), return the original object so the caller's
+    `corrected_content is not content` check does not count it as a correction and a no-op rewrite is not mistaken for corrected.
     """
     if not revised_pages or len(revised_pages) != len(content.pages):
         return content
@@ -198,7 +198,7 @@ def _apply_revised_pages(content: PptContent, revised_pages: list) -> PptContent
         rev_sections = rev.get("sections") or []
         orig_labels = [s["label"] for s in orig.sections]
         rev_labels = [s.get("label", "") for s in rev_sections]
-        # section 数量与 label 序列必须一致（不允许删除/新增/改 label）
+        # section section count and label sequence must match (no deleting/adding/renaming labels)
         if len(rev_sections) != len(orig.sections) or rev_labels != orig_labels:
             return content
         new_sections = [
@@ -209,7 +209,7 @@ def _apply_revised_pages(content: PptContent, revised_pages: list) -> PptContent
                 changed = True
         revised.append(PptPage(title=orig.title, sections=new_sections))
     if not changed:
-        return content  # LLM 原样返回 → 视为未校正，返回原对象
+        return content  # LLM returned unchanged -> treated as not corrected, return the original object
     return PptContent(
         capa_id=content.capa_id, pages=revised,
         linked_fmea_node=content.linked_fmea_node, linked_scars=content.linked_scars,
@@ -219,7 +219,7 @@ def _apply_revised_pages(content: PptContent, revised_pages: list) -> PptContent
 
 
 def _serialize_content(content) -> str:
-    """PptContent 序列化为 LLM 可读文本。"""
+    """PptContent Serialize to text readable by the LLM."""
     lines = []
     for p in content.pages:
         lines.append(f"## {p.title}")
@@ -229,20 +229,20 @@ def _serialize_content(content) -> str:
 
 
 async def _correct_by_issues(db, capa_id, issues, *, scope=None) -> PptContent:
-    """按规则 issues 重组 PptContent：重新查最新落库数据（§46「重新查数据」）。
+    """Rebuild PptContent for rule issues: re-read the latest stored data (§46 "re-read data").
 
-    规则 issues（页数/必填非空/FMEA 一致性）属结构或数据缺口：结构由 generate_content 固定
-    产出 11 页（页数 issue 不会触发）；「D 页内容为空」属数据缺失，按 §101「不编造数据」
-    不可自动补全 → 残留时由 review_and_correct 短路为 needs_review（不耗 LLM 轮次）。
+    Rule issues (page count/required non-empty/FMEA consistency) are structure or data gaps: the structure is fixed by generate_content
+    (always 11 pages, so page count issues never trigger); "D page empty" is missing data and per §101 "no invented data"
+    cannot be completed automatically -> if it remains, review_and_correct short-circuits to needs_review (no LLM rounds).
     """
     return await capa_ppt_service.generate_content(db, capa_id, scope=scope)
 
 
 async def _correct_by_suggestions(pc, skill, content, suggestions) -> PptContent:
-    """按 LLM suggestions 用 LLM 重写各页 section 呈现（§101「不编造数据」约束下）。
+    """Rewrite each page's sections with the LLM according to the LLM suggestions (under the §101 "no invented data" constraint).
 
-    校正异常 → 不上抛 500：审查已成功产出报告，仅自动校正失败 → 回退原内容，下一轮审查
-    原内容；最终达 3 轮仍不通过 → needs_review + 报告（保留审查产出，用户可见 issues/suggestions）。
+    Correction errors -> no 500: the review already produced a report and only the auto-correction failed -> revert to the original; the next round reviews
+    the original; still failing after 3 rounds -> needs_review + report (review output kept, issues/suggestions visible to the user).
     """
     try:
         return await _subagent_correct(pc, skill, content, suggestions)

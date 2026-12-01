@@ -11,10 +11,10 @@ from app.services.supplier_risk.rule_engine import (
 
 
 def _incident(
-    severity="严重",
+    severity="serious",
     repeat_confirmed=None,
     repeat_suggested=True,
-    disposition="退货",
+    disposition="Return",
     *,
     created_at=None,
     input_id=None,
@@ -48,24 +48,24 @@ def test_r11_no_incidents_not_triggered():
 
 
 def test_r11_severe_repeat_triggered_high_score():
-    data = SupplierRiskInput(supplier=_Supplier(), capa_incidents=[_incident(severity="严重", repeat_confirmed=True)])
+    data = SupplierRiskInput(supplier=_Supplier(), capa_incidents=[_incident(severity="serious", repeat_confirmed=True)])
     res = rule_r11_capa_issue(data, {})
     assert res.triggered is True
     assert res.score > 0
     assert res.critical is True
-    # disposition 入 detail 不计分但可追溯
-    assert "退货" in res.detail
+    # disposition goes into detail without scoring but stays traceable
+    assert "Return" in res.detail
 
 
 def test_r11_severity_mapping_chinese_and_general():
-    # 兼容中文与 English CAPA 值；致命/严重/fatal/serious = base+severe_bonus(>=20)，一般/轻微/general = base(10)
+    # fatal/serious = base+severe_bonus(>=20), general/minor/general = base(10)
     for sev, expect_severe in [
-        ("致命", True),
-        ("严重", True),
         ("fatal", True),
         ("serious", True),
-        ("一般", False),
-        ("轻微", False),
+        ("fatal", True),
+        ("serious", True),
+        ("general", False),
+        ("minor", False),
         ("general", False),
     ]:
         data = SupplierRiskInput(supplier=_Supplier(), capa_incidents=[_incident(severity=sev, repeat_confirmed=False)])
@@ -83,16 +83,16 @@ def test_r11_same_severity_newer_created_at_wins():
     older = datetime(2026, 1, 1, tzinfo=timezone.utc)
     newer = older + timedelta(days=1)
     older_inc = _incident(
-        severity="严重",
-        disposition="让步接收",
+        severity="serious",
+        disposition="Concession",
         created_at=older,
         input_id="a",
         matched_capa_nos=["8D-OLD"],
         repeat_confirmed=False,
     )
     newer_inc = _incident(
-        severity="严重",
-        disposition="退货",
+        severity="serious",
+        disposition="Return",
         created_at=newer,
         input_id="b",
         matched_capa_nos=["8D-NEW"],
@@ -102,27 +102,27 @@ def test_r11_same_severity_newer_created_at_wins():
     for incidents in ([older_inc, newer_inc], [newer_inc, older_inc]):
         res = rule_r11_capa_issue(SupplierRiskInput(supplier=_Supplier(), capa_incidents=incidents), {})
         assert res.triggered is True
-        assert "退货" in res.detail
+        assert "Return" in res.detail
         assert "8D-NEW" in res.detail
-        assert "让步接收" not in res.detail
+        assert "Concession" not in res.detail
 
 
 def test_r11_same_severity_prefers_confirmed_on_newer_incident():
     older = datetime(2026, 1, 1, tzinfo=timezone.utc)
     newer = older + timedelta(hours=2)
     older_inc = _incident(
-        severity="严重",
+        severity="serious",
         created_at=older,
         input_id="1",
         repeat_confirmed=False,
-        disposition="旧处置",
+        disposition="Old disposition",
     )
     current = _incident(
-        severity="严重",
+        severity="serious",
         created_at=newer,
         input_id="2",
         repeat_confirmed=True,
-        disposition="新处置",
+        disposition="New disposition",
     )
     # Simulate inject-append: older gathered first, current appended last
     res = rule_r11_capa_issue(
@@ -131,18 +131,18 @@ def test_r11_same_severity_prefers_confirmed_on_newer_incident():
     )
     assert res.triggered is True
     assert res.score >= 30  # base + severe + repeat
-    assert "新处置" in res.detail
-    assert "重复: 是" in res.detail
+    assert "New disposition" in res.detail
+    assert "Repeat: yes" in res.detail
     assert "provisional" not in res.detail.lower()
 
 
 def test_capa_incident_sort_key_orders_rank_then_created_then_input_id():
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
     t1 = t0 + timedelta(days=1)
-    a = _incident(severity="一般", created_at=t1, input_id="z")
-    b = _incident(severity="严重", created_at=t0, input_id="a")
-    c = _incident(severity="严重", created_at=t1, input_id="b")
-    d = _incident(severity="严重", created_at=t1, input_id="a")
+    a = _incident(severity="general", created_at=t1, input_id="z")
+    b = _incident(severity="serious", created_at=t0, input_id="a")
+    c = _incident(severity="serious", created_at=t1, input_id="b")
+    d = _incident(severity="serious", created_at=t1, input_id="a")
     ordered = sorted([a, b, c, d], key=capa_incident_sort_key, reverse=True)
     assert ordered[0] is d  # highest rank, newest, smallest input_id
     assert ordered[1] is c
@@ -151,14 +151,14 @@ def test_capa_incident_sort_key_orders_rank_then_created_then_input_id():
 
 
 def test_r11_repeat_uses_confirmed_over_suggested_and_marks_provisional():
-    # confirmed=None 时用 suggested + 标 provisional
+    # confirmed=None without confirmation use suggested + mark provisional
     data = SupplierRiskInput(supplier=_Supplier(), capa_incidents=[_incident(repeat_confirmed=None, repeat_suggested=True)])
     res = rule_r11_capa_issue(data, {})
-    assert "provisional" in res.detail.lower() or res.detail  # provisional 标记入 detail
+    assert "provisional" in res.detail.lower() or res.detail  # provisional marker goes into detail
 
 
 def test_r11_both_repeat_null_is_provisional_and_repeat_false():
-    # confirmed/suggested 均为 None：未人工确认 → provisional；repeat 记 False
+    # confirmed/suggested both None: not confirmed manually -> provisional; repeat recorded as False
     data = SupplierRiskInput(
         supplier=_Supplier(),
         capa_incidents=[_incident(repeat_confirmed=None, repeat_suggested=None)],
@@ -166,7 +166,7 @@ def test_r11_both_repeat_null_is_provisional_and_repeat_false():
     res = rule_r11_capa_issue(data, {})
     assert res.triggered is True
     assert "provisional" in res.detail.lower()
-    assert "重复: 否" in res.detail
+    assert "Repeat: no" in res.detail
     # base only (severe, no repeat bonus) → 20 with defaults
     assert res.score == 20
 

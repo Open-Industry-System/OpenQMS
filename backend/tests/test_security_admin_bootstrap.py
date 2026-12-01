@@ -23,7 +23,7 @@ async def test_startup_does_not_create_a_public_admin(sessionmaker, monkeypatch)
     role_id = None
     async with sessionmaker() as session:
         if (await session.execute(select(RoleDefinition).where(RoleDefinition.role_key == "admin"))).scalar_one_or_none() is None:
-            role = RoleDefinition(role_key="admin", name_zh="管理员", name_en="Admin", bypass_row_level_security=True)
+            role = RoleDefinition(role_key="admin", name_zh="Administrator", name_en="Admin", bypass_row_level_security=True)
             session.add(role)
             await session.flush()
             role_id = role.id

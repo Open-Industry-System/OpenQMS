@@ -147,7 +147,7 @@ async def admin_user(db: AsyncSession):
         # Create admin role
         admin_role = RoleDefinition(
             role_key="admin",
-            name_zh="系统管理员",
+            name_zh="Systemadministrator",
             name_en="Administrator",
             is_system=True,
             bypass_row_level_security=True,
@@ -797,7 +797,7 @@ class TestScrapOrderBackfill:
             "connection_id": str(test_connection.connection_id),
             "external_id": external_id,
             "order_no": order_no,
-            "defect_type": "尺寸超差",
+            "defect_type": "Dimension out of tolerance",
             "defect_qty": 5,
             "total_qty": 100,
             "recorded_at": datetime.now(timezone.utc),
@@ -843,7 +843,7 @@ class TestScrapOrderBackfill:
             "connection_id": str(test_connection.connection_id),
             "external_id": external_id,
             "order_no": "WO-001",
-            "defect_type": "尺寸超差",
+            "defect_type": "Dimension out of tolerance",
             "defect_qty": 5,
             "total_qty": 100,
             "defect_description": "Original description",
@@ -859,7 +859,7 @@ class TestScrapOrderBackfill:
             "connection_id": str(test_connection.connection_id),
             "external_id": external_id,
             "order_no": "WO-002",  # Different order_no
-            "defect_type": "外观缺陷",  # Different type
+            "defect_type": "Visual defect",  # Different type
             "defect_qty": 10,
             "total_qty": 200,
             "defect_description": "Modified description",
@@ -879,7 +879,7 @@ class TestScrapOrderBackfill:
         scrap = result.scalar_one()
         # The ON CONFLICT only updates order_id and order_no via COALESCE
         # Other fields should remain from first insert
-        assert scrap.defect_type == "尺寸超差"
+        assert scrap.defect_type == "Dimension out of tolerance"
         assert scrap.defect_qty == 5
         assert scrap.total_qty == 100
         assert scrap.defect_description == "Original description"

@@ -64,7 +64,7 @@ async def committed_task(sessionmaker):
     async with sessionmaker() as setup:
         setup.add(Factory(id=factory_id, code=f"RT-{token}", name="Read task factory"))
         setup.add(RoleDefinition(
-            id=role_id, role_key=f"rt_{token}", name_zh="测试", name_en="Read Task Test",
+            id=role_id, role_key=f"rt_{token}", name_zh="Test", name_en="Read Task Test",
             is_system=False, is_active=True,
         ))
         await setup.flush()

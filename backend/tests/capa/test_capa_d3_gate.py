@@ -281,25 +281,25 @@ async def capa_d3_cross_factory_run(db, capa_d3_imported):
 
 async def test_gate_rejects_no_import(db, capa_d3_empty):
     capa, user = capa_d3_empty
-    with pytest.raises(ValueError, match="需先导入遏制数据"):
+    with pytest.raises(ValueError, match="Import containment data first"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())
 
 
 async def test_gate_rejects_missing_one_type(db, capa_d3_3types):
     capa, user = capa_d3_3types
-    with pytest.raises(ValueError, match="4 类数据齐全"):
+    with pytest.raises(ValueError, match="All 4 data categories required"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())
 
 
 async def test_gate_rejects_no_report_done(db, capa_d3_imported_no_done_report):
     capa, user = capa_d3_imported_no_done_report
-    with pytest.raises(ValueError, match="报告已生成"):
+    with pytest.raises(ValueError, match="Report must be generated"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())
 
 
 async def test_gate_rejects_no_execution(db, capa_d3_imported_4types_done_report):
     capa, user = capa_d3_imported_4types_done_report
-    with pytest.raises(ValueError, match="记录遏制执行结果"):
+    with pytest.raises(ValueError, match="Containment execution result must be recorded"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())
 
 
@@ -317,7 +317,7 @@ async def test_gate_passes_never_generated_advice_pure_manual(db, capa_d3_pure_m
 
 async def test_gate_rejects_old_generation_adopted_execution(db, capa_d3_regenerated_advice):
     capa, user = capa_d3_regenerated_advice
-    with pytest.raises(ValueError, match="记录遏制执行结果"):
+    with pytest.raises(ValueError, match="Containment execution result must be recorded"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())
 
 
@@ -329,23 +329,23 @@ async def test_gate_manual_unaffected_by_advice_regenerate(db, capa_d3_manual_af
 
 async def test_gate_fails_after_execution_demote_to_failed(db, capa_d3_execution_demoted):
     capa, user = capa_d3_execution_demoted
-    with pytest.raises(ValueError, match="记录遏制执行结果"):
+    with pytest.raises(ValueError, match="Containment execution result must be recorded"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())
 
 
 async def test_gate_rejects_failed_report(db, capa_d3_failed_report):
     capa, user = capa_d3_failed_report
-    with pytest.raises(ValueError, match="报告已生成"):
+    with pytest.raises(ValueError, match="Report must be generated"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())
 
 
 async def test_gate_rejects_superseded_report(db, capa_d3_superseded_report):
     capa, user = capa_d3_superseded_report
-    with pytest.raises(ValueError, match="报告已生成"):
+    with pytest.raises(ValueError, match="Report must be generated"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())
 
 
 async def test_gate_factory_mismatch_rejected(db, capa_d3_cross_factory_run):
     capa, user = capa_d3_cross_factory_run
-    with pytest.raises(ValueError, match="工厂"):
+    with pytest.raises(ValueError, match="(?i)plant"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())

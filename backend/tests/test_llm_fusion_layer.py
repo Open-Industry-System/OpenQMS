@@ -13,7 +13,7 @@ from app.services.agent import provider_adapter
 
 def _ctx(stage="d4"):
     return RecommendationContext(
-        capa_data={"d2_description": "虚焊", "d4_root_cause": "温度不足"},
+        capa_data={"d2_description": "Cold solder joint", "d4_root_cause": "Insufficient temperature"},
         user_product_lines=None, stage=stage, fmea_docs=[], linked_fmea=None,
     )
 
@@ -167,7 +167,7 @@ class TestLLMFusionLayer:
 
         layer = LLMFusionLayer(pc=_PC())
         context = RecommendationContext(
-            capa_data={"d2_description": "问题描述", "d4_root_cause": "根因"},
+            capa_data={"d2_description": "Problem description", "d4_root_cause": "Root cause"},
             user_product_lines=None,
             stage="d4",
         )
@@ -178,44 +178,44 @@ class TestLLMFusionLayer:
 
     @pytest.mark.asyncio
     async def test_d5_fallback_prompt_requires_category(self, monkeypatch):
-        """D5 fallback prompt 必须要求输出 category 字段。"""
+        """D5 fallback prompt must require the category field."""
         captured = {}
         async def _capture(pc, prompt, schema):
             captured["prompt"] = prompt
-            return [{"content": "加强监控", "confidence": 0.7, "match_reason": "test", "category": "探测措施"}]
+            return [{"content": "Strengthen monitoring", "confidence": 0.7, "match_reason": "test", "category": "detection"}]
         monkeypatch.setattr(provider_adapter, "complete_json", _capture)
 
         layer = LLMFusionLayer(pc=_PC(), timeout=1.0)
 
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接虚焊", "d4_root_cause": "参数偏移"},
+            capa_data={"d2_description": "Cold weld joint", "d4_root_cause": "Parameter drift"},
             user_product_lines=None,
             stage="d5",
         )
 
         candidates = await layer._generate_fallback(ctx)
         assert len(candidates) == 1
-        assert candidates[0].category == "探测措施"
+        assert candidates[0].category == "detection"
 
         prompt = captured["prompt"]
         assert "category" in prompt
-        assert "预防措施" in prompt
-        assert "探测措施" in prompt
-        assert "纠正措施" in prompt
+        assert "preventive" in prompt
+        assert "detection" in prompt
+        assert "corrective" in prompt
 
     @pytest.mark.asyncio
     async def test_d4_fallback_prompt_no_category(self, monkeypatch):
-        """D4 fallback prompt 不应要求 category。"""
+        """D4 fallback prompt must not require category."""
         captured = {}
         async def _capture(pc, prompt, schema):
             captured["prompt"] = prompt
-            return [{"content": "检查焊接参数", "confidence": 0.7, "match_reason": "test"}]
+            return [{"content": "Check the welding parameters", "confidence": 0.7, "match_reason": "test"}]
         monkeypatch.setattr(provider_adapter, "complete_json", _capture)
 
         layer = LLMFusionLayer(pc=_PC(), timeout=1.0)
 
         ctx = RecommendationContext(
-            capa_data={"d2_description": "焊接虚焊", "d4_root_cause": "参数偏移"},
+            capa_data={"d2_description": "Cold weld joint", "d4_root_cause": "Parameter drift"},
             user_product_lines=None,
             stage="d4",
         )

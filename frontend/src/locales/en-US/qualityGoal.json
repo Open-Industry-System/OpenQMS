@@ -22,9 +22,9 @@
     "pending": "Pending Entry"
   },
   "period": {
-    "monthly": { "value": "月度", "label": "Monthly" },
-    "quarterly": { "value": "季度", "label": "Quarterly" },
-    "yearly": { "value": "年度", "label": "Yearly" }
+    "monthly": { "value": "monthly", "label": "Monthly" },
+    "quarterly": { "value": "quarterly", "label": "Quarterly" },
+    "yearly": { "value": "yearly", "label": "Yearly" }
   },
   "stats": {
     "totalGoals": "Total Goals",

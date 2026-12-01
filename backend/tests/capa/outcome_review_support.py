@@ -43,9 +43,9 @@ async def prepare_decision_material(db, capa, actor_id):
     """Explicit prerequisites for legacy closure unit fixtures (not HTTP/RR evidence)."""
     from app.services.capa_doc_gate_service import _build_allowlist
     if not (capa.d4_root_cause or '').strip():
-        capa.d4_root_cause = '已验证根因'
+        capa.d4_root_cause = 'Verified root cause'
     db.add(CapaRootCauseVerification(capa_id=capa.report_id, factory_id=capa.factory_id,
-        root_cause_text=capa.d4_root_cause.strip(), method='observation', result='实施后复测合格',
+        root_cause_text=capa.d4_root_cause.strip(), method='observation', result='Re-test after implementation passed',
         is_verified=True, conclusion='passed', evidence_attachments=[], verified_by=actor_id,
         verified_at=datetime.now(timezone.utc)))
     await db.flush()
@@ -163,7 +163,7 @@ async def review_case(sessionmaker, monkeypatch):
         db.add_all([
             Factory(id=factory_id, code=f"OR-{suffix}", name="Outcome Review Factory"),
             ProductType(code=product_type_code, name="Outcome Review Type"),
-            RoleDefinition(id=role_id, role_key=f"outcome_review_{suffix}", name_zh="审核测试角色",
+            RoleDefinition(id=role_id, role_key=f"outcome_review_{suffix}", name_zh="Review test role",
                            name_en="Outcome Review Test Role", is_system=False, is_editable=True,
                            is_active=True),
         ])
@@ -181,14 +181,14 @@ async def review_case(sessionmaker, monkeypatch):
             report_id=report_id, document_no=f"8D-OUT-{suffix}",
             title="Outcome review guard fixture", product_line_code=product_line_code,
             factory_id=factory_id, status="D8_APPROVAL_PENDING", severity="serious",
-            created_by=actor_id, d4_root_cause="扭矩不足", d5_correction="更换扭矩控制工具",
-            d6_verification="实施后复测合格", d7_prevention="更新点检要求",
+            created_by=actor_id, d4_root_cause="Insufficient torque", d5_correction="Replace torque control tool",
+            d6_verification="Re-test after implementation passed", d7_prevention="Update inspection requirements",
         ))
         await db.flush()
         db.add_all([
             CapaRootCauseVerification(verification_id=verification_id, capa_id=report_id,
-                                      factory_id=factory_id, root_cause_text="扭矩不足",
-                                      method="observation", result="复测合格", is_verified=True,
+                                      factory_id=factory_id, root_cause_text="Insufficient torque",
+                                      method="observation", result="Re-test passed", is_verified=True,
                                       conclusion="passed", evidence_attachments=[], verified_by=actor_id,
                                       verified_at=datetime.now(timezone.utc)),
             UserFactory(user_id=actor_id, factory_id=factory_id),

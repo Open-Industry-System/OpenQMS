@@ -208,7 +208,7 @@ async def list_cp_version_list(
     await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
+        raise HTTPException(status_code=404, detail="Control plan does not exist")
     check_factory_access(cp.factory_id, scope)
     items, total = await list_cp_versions(db, cp_id, page, page_size, major_only)
     return VersionListResponse(
@@ -247,7 +247,7 @@ async def manual_create_cp_version(
     await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
+        raise HTTPException(status_code=404, detail="Control plan does not exist")
     check_factory_access(cp.factory_id, scope)
     version = await create_cp_version(
         db, cp, "manual", req.change_summary, user.user_id, scope=scope,
@@ -269,7 +269,7 @@ async def rollback_cp_version(
     await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
+        raise HTTPException(status_code=404, detail="Control plan does not exist")
     check_factory_access(cp.factory_id, scope)
     try:
         version = await rollback_control_plan(

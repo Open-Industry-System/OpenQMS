@@ -24,7 +24,7 @@ async def test_thin_shell_delegates_and_audits_structured(monkeypatch):
         factory_id=uuid.uuid4(),
         tenant_schema="t",
     )
-    # 审计被调用，new_values 含结构化计数
+    # the audit is called, new_values contains structured counts
     assert audit.await_args.kwargs["action"] == "llm_recommend"
     assert audit.await_args.kwargs["new_values"]["attempted"] == 2
 

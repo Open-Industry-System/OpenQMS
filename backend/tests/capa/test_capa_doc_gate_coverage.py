@@ -10,7 +10,7 @@ from app.models.capa_doc_gate import CapaDocgAudit, CapaDocgDecision
 async def test_empty_affected_docs_run_audit_raises(db, capa_with_empty_done_analysis):
     """Empty affected_docs -> run_audit raises (must use confirm_no_affected)."""
     capa, user = capa_with_empty_done_analysis
-    with pytest.raises(ValueError, match="空影响清单须人工确认"):
+    with pytest.raises(ValueError, match="An empty impact list must be confirmed manually"):
         await capa_doc_gate_service.run_audit(db, capa, user.user_id)
 
 

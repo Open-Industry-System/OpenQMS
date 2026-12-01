@@ -21,7 +21,7 @@ def _cfg(mig_url: str) -> Config:
 
 
 def test_widen_audit_action_downgrade_blocked_with_long_action(mig_db_url):
-    """升级后存在 action >20 chars 的审计行时，downgrade 必须显式拒绝。"""
+    """When audit rows with action >20 chars exist after the upgrade, the downgrade must refuse explicitly."""
     command.upgrade(_cfg(mig_db_url), WIDEN_REV)
 
     engine = create_engine(mig_db_url.replace("postgresql+asyncpg://", "postgresql+psycopg://"))
@@ -38,7 +38,7 @@ def test_widen_audit_action_downgrade_blocked_with_long_action(mig_db_url):
 
 
 def test_widen_audit_action_downgrade_succeeds_without_long_action(mig_db_url):
-    """无长 action 行时 downgrade 可正常缩窄列。"""
+    """Without long action rows the downgrade narrows the column normally."""
     command.upgrade(_cfg(mig_db_url), WIDEN_REV)
 
     engine = create_engine(mig_db_url.replace("postgresql+asyncpg://", "postgresql+psycopg://"))

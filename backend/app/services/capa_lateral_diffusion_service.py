@@ -24,7 +24,7 @@ class PLHit:
 def aggregate_by_type(
     hits: list[dict], *, max_types: int = 50, max_pls_per_type: int = 30
 ) -> tuple[list[dict], bool]:
-    """合并同 PL 命中、按 type 分组、稳定排序+截断。返回 (similar_products, truncated)。"""
+    """Merge same-PL hits, group by type, sort stably and truncate. Returns (similar_products, truncated)."""
     by_pl: dict[str, dict] = {}
     for h in hits:
         code = h["product_line_code"]
@@ -45,7 +45,7 @@ def aggregate_by_type(
             cur["evidence"].setdefault(k, [])
             cur["evidence"][k].extend(v)
 
-    # 按 type 分组
+    # group by type
     groups: dict[str, list[dict]] = {}
     for pl in by_pl.values():
         type_code = pl["product_type_code"] or "unknown"
@@ -69,9 +69,9 @@ def aggregate_by_type(
                         merged_evidence[k].append(item)
         out.append({
             "product_type_code": type_code,
-            "product_type_name": "未分类" if type_code == "unknown" else type_code,
+            "product_type_name": "Unclassified" if type_code == "unknown" else type_code,
             "hit_criteria": sorted({c for p in pls for c in p["hit_criteria"]}),
-            "suggestion_direction": None,  # LLM 填（Task 4）
+            "suggestion_direction": None,  # LLM fills it (Task 4)
             "product_lines": [
                 {"code": p["product_line_code"], "factory_id": p["factory_id"]} for p in pls
             ],
@@ -250,7 +250,7 @@ async def match_criteria(db, snap: SourceSnapshot) -> list[dict]:
     ).scalars().all()
     pl_by_code = {p.code: p for p in pl_rows}
 
-    # 依据 1: same product type
+    # criterion 1: same product type
     if snap.source_type:
         for p in pl_rows:
             if p.product_type_code == snap.source_type:
@@ -258,7 +258,7 @@ async def match_criteria(db, snap: SourceSnapshot) -> list[dict]:
                     "hit_criteria"
                 ].append("same_product_type")
 
-    # 依据 2: shared FMEA FailureMode/Cause name
+    # criterion 2: shared FMEA FailureMode/Cause name
     if snap.fmea_mode_texts:
         fm_rows = (
             await db.execute(
@@ -287,7 +287,7 @@ async def match_criteria(db, snap: SourceSnapshot) -> list[dict]:
                                 }
                             )
 
-    # 依据 3: shared control plan characteristic key
+    # criterion 3: shared control plan characteristic key
     if snap.cp_keys:
         cp_rows = (
             await db.execute(
@@ -310,7 +310,7 @@ async def match_criteria(db, snap: SourceSnapshot) -> list[dict]:
                         {"cp_id": str(cp.cp_id), "characteristic_keys": [key]}
                     )
 
-    # 依据 4: same supplier + material (A ∪ B)
+    # criterion 4: same supplier + material (A ∪ B)
     if snap.source_supplier_id and snap.material_codes:
         from uuid import UUID as _UUID
 
@@ -410,11 +410,11 @@ LATERAL_SCHEMA = {
 
 
 class LateralBlockedError(RuntimeError):
-    """有命中但无 LLM 凭证。"""
+    """Hits exist but no LLM credentials."""
 
 
 class LateralFailedError(RuntimeError):
-    """确定性匹配异常或 LLM 失败。"""
+    """Deterministic matching error or LLM failure."""
 
 
 def _check_id_for(capa_id) -> _uuid.UUID:
@@ -423,13 +423,13 @@ def _check_id_for(capa_id) -> _uuid.UUID:
 
 def _build_prompt(capa, similar) -> str:
     return (
-        f"8D 报告 {capa.document_no}（严重度 {capa.severity}）已关闭。\n"
-        f"D2: {capa.d2_description or ''}\nD4 根因: {capa.d4_root_cause or ''}\n"
-        f"命中类似产品类型:\n{_json.dumps([{'product_type_code': s['product_type_code'], 'hit_criteria': s['hit_criteria']} for s in similar], ensure_ascii=False)}\n"
-        "为每个 product_type_code 生成 suggestion_direction（建议相关产品负责人更新方向，中文，≤120字）。"
-        "请严格返回一个 JSON 对象，顶层必须包含 items 数组，每个 item 必须包含 product_type_code 和 suggestion_direction。"
-        '格式示例：{"items":[{"product_type_code":"TYPE-A","suggestion_direction":"建议复核该产品类型的 FMEA 与控制计划，并评估横向措施。"}]}。'
-        "只返回 JSON，不要 Markdown/解释。"
+        f"8D report {capa.document_no} (severity {capa.severity}) has been closed.\n"
+        f"D2: {capa.d2_description or ''}\nD4 root cause: {capa.d4_root_cause or ''}\n"
+        f"Similar product types hit:\n{_json.dumps([{'product_type_code': s['product_type_code'], 'hit_criteria': s['hit_criteria']} for s in similar], ensure_ascii=False)}\n"
+        "Generate a suggestion_direction for every product_type_code (suggested update direction for the owners of related products, at most 120 characters). "
+        "Return exactly one JSON object; the top level must contain an items array and every item must contain product_type_code and suggestion_direction. "
+        'Format example: {"items":[{"product_type_code":"TYPE-A","suggestion_direction":"Review the FMEA and control plan of this product type and assess lateral actions."}]}. '
+        "Return JSON only, no Markdown/explanations."
     )
 
 
@@ -447,10 +447,10 @@ def _merge_llm_suggestions(similar: list[dict], by_type: dict) -> list[dict]:
         if isinstance(direction, str) and direction.strip():
             sp["suggestion_direction"] = direction.strip()[:120]
         else:
-            criteria = "、".join(sp.get("hit_criteria") or []) or "相似产品"
+            criteria = ", ".join(sp.get("hit_criteria") or []) or "similar product"
             sp["suggestion_direction"] = (
-                f"请复核产品类型 {code} 的 FMEA/控制计划是否存在与本 8D 相同的失效模式"
-                f"（命中依据：{criteria}），并评估横向扩散措施。"
+                f"Please check whether the FMEA/control plan of product type {code} contains the same failure mode as this 8D"
+                f"(hit criteria: {criteria}) and assess lateral diffusion actions."
             )[:120]
     return similar
 
@@ -735,7 +735,7 @@ async def decide_lateral(db, capa_id, req, user_id) -> dict:
                             None,
                             now,
                             user_id,
-                            label="未找到负责人",
+                            label="Owner not found",
                         )
                     )
                     notif_count += 1

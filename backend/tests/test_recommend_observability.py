@@ -20,7 +20,7 @@ async def test_recommend_reports_three_required_retrievers(
     resp = await admin_client.post(
         f"/api/fmea/{fmea.fmea_id}/recommend",
         json={"trigger_type": "failure_mode",
-              "context": {"function_description": "焊接"},
+              "context": {"function_description": "Schweißen"},
               "include_graph": True},
     )
     assert resp.status_code == 200

@@ -646,7 +646,7 @@ class ERPTraceabilityService:
                         _add_edge(f"shipment:{ship.shipment_number}", f"customer:{ship.customer_code}", "delivered_to")
 
             # MES gap
-            gaps.append({"type": "missing_mes_consumption", "message": "MES 工单投料/产出关联尚未建立", "node_id": lot_node_id})
+            gaps.append({"type": "missing_mes_consumption", "message": "MES work order input/output linkage not yet established", "node_id": lot_node_id})
 
         else:  # backward
             _add_node(lot_node_id, "erp_lot", lot_no)
@@ -676,6 +676,6 @@ class ERPTraceabilityService:
                         _add_edge(f"po:{po.po_number}", f"supplier:{po.supplier_code}", "ordered_from")
 
             # MES gap
-            gaps.append({"type": "missing_mes_consumption", "message": "MES 工单投料/产出关联尚未建立", "node_id": lot_node_id})
+            gaps.append({"type": "missing_mes_consumption", "message": "MES work order input/output linkage not yet established", "node_id": lot_node_id})
 
         return {"nodes": nodes, "edges": edges, "gaps": gaps}

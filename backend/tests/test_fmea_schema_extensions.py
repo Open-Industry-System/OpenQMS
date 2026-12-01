@@ -6,7 +6,7 @@ from app.schemas.fmea import (
 def test_recommendation_adoption_roundtrip():
     a = RecommendationAdoption(
         field_id="fm_node_123", recommendation_id="rec_abc456",
-        source="graph", stage_index=2, adopted_text="焊接电流不足",
+        source="graph", stage_index=2, adopted_text="Insufficient welding current",
     )
     assert a.recommendation_id == "rec_abc456"
     assert a.stage_index == 2
@@ -21,19 +21,19 @@ def test_fmea_update_has_adoptions_field():
 
 
 def test_transition_request_accepts_reason():
-    t = TransitionRequest(target_status="rework", reason="数据不完整")
-    assert t.reason == "数据不完整"
+    t = TransitionRequest(target_status="rework", reason="Incomplete data")
+    assert t.reason == "Incomplete data"
     assert TransitionRequest(target_status="approved").reason is None
 
 
 def test_graph_node_risk_fields_and_canonical_status():
     n = GraphNodeSchema(
-        id="fc1", type="FailureCause", name="原因",
-        control_sufficiency_reason="现有控制充分",
-        management_review_evidence="管理层已评审",
+        id="fc1", type="FailureCause", name="Cause",
+        control_sufficiency_reason="Existing controls sufficient",
+        management_review_evidence="Reviewed by management",
         recommended_action_status="not_executed",
     )
-    assert n.control_sufficiency_reason == "现有控制充分"
+    assert n.control_sufficiency_reason == "Existing controls sufficient"
     assert n.recommended_action_status == "not_executed"
 
 
@@ -45,9 +45,9 @@ def test_recommended_action_status_rejects_legacy_value():
 
 
 def test_graph_node_distinguishes_absent_and_explicit_empty_characteristics():
-    absent = GraphNodeSchema(id="sf-legacy", type="ProcessStepFunction", name="旧功能")
+    absent = GraphNodeSchema(id="sf-legacy", type="ProcessStepFunction", name="Old function")
     explicit_empty = GraphNodeSchema(
-        id="sf-empty", type="ProcessStepFunction", name="新功能", characteristics=[],
+        id="sf-empty", type="ProcessStepFunction", name="New function", characteristics=[],
     )
 
     assert "characteristics" not in absent.model_fields_set

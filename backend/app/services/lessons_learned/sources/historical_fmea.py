@@ -9,7 +9,7 @@ from app.services.recommendation_types import RecommendationCandidate
 
 
 class HistoricalFMEASource(LessonsSource):
-    """历史 FMEA 失效模式召回源 — 关键词匹配 approved FMEA 的 FailureMode 节点。"""
+    """Historical FMEA failure mode recall source -- keyword match on FailureMode nodes of approved FMEAs."""
 
     name = "historical_fmea"
 
@@ -118,13 +118,13 @@ class HistoricalFMEASource(LessonsSource):
 
                 controls_str = ""
                 if prevention:
-                    controls_str += f"预防措施: {', '.join(prevention)}; "
+                    controls_str += f"Prevention controls: {', '.join(prevention)}; "
                 if detection:
-                    controls_str += f"探测措施: {', '.join(detection)}"
+                    controls_str += f"Detection controls: {', '.join(detection)}"
 
-                summary = f"失效模式: {fm_name}"
+                summary = f"Failure mode: {fm_name}"
                 if cause_names:
-                    summary += f" | 根因: {', '.join(cause_names)}"
+                    summary += f" | Root cause: {', '.join(cause_names)}"
                 if controls_str:
                     summary += f" | {controls_str}"
 
@@ -134,7 +134,7 @@ class HistoricalFMEASource(LessonsSource):
                         content=fm_name,
                         category=None,
                         confidence=confidence,
-                        match_reason="相似失效模式" if same_pl else "关键词匹配",
+                        match_reason="Similar failure mode" if same_pl else "Keyword match",
                         metadata={
                             "fmea_id": str(fmea.fmea_id),
                             "document_no": fmea.document_no,
@@ -158,5 +158,5 @@ class HistoricalFMEASource(LessonsSource):
             return []
         # Simple heuristic: split by common delimiters, filter short words
         import re
-        words = re.split(r"[,，;；\s]+", text)
+        words = re.split(r"[,\uff0c;\uff1b\s]+", text)
         return [w.strip() for w in words if len(w.strip()) >= 2][:5]

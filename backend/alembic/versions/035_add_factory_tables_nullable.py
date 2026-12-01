@@ -86,7 +86,7 @@ def upgrade() -> None:
 
     op.execute(
         "INSERT INTO factories (id, code, name, is_active) "
-        "VALUES (gen_random_uuid(), 'DEFAULT', '默认工厂', true)"
+        "VALUES (gen_random_uuid(), 'DEFAULT', '\u9ed8\u8ba4\u5de5\u5382', true)"
     )
 
     # Get the default factory ID for backfilling

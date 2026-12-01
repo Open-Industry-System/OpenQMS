@@ -34,7 +34,7 @@ async def create_product_line(
 ):
     level = await get_user_permission(scope.user, Module.PLANNING, db)
     if level < PermissionLevel.ADMIN:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 ADMIN 权限")
+        raise HTTPException(status_code=403, detail="ADMIN permission required for the planning module")
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
@@ -55,7 +55,7 @@ async def update_product_line(
 ):
     pl = await product_line_service.get_product_line(db, code)
     if not pl:
-        raise HTTPException(status_code=404, detail=f"产品线 '{code}' 不存在")
+        raise HTTPException(status_code=404, detail=f"Product line '{code}' does not exist")
     pt_code = req.product_type_code if "product_type_code" in req.model_fields_set else product_line_service.UNSET
     try:
         updated = await product_line_service.update_product_line(db, pl, req.name, req.is_active, pt_code)
@@ -72,6 +72,6 @@ async def delete_product_line(
 ):
     pl = await product_line_service.get_product_line(db, code)
     if not pl:
-        raise HTTPException(status_code=404, detail=f"产品线 '{code}' 不存在")
+        raise HTTPException(status_code=404, detail=f"Product line '{code}' does not exist")
     await product_line_service.delete_product_line(db, pl)
-    return {"message": f"产品线 '{code}' 已停用"}
+    return {"message": f"Product line '{code}' is deactivated"}

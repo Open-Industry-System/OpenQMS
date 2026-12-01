@@ -1,6 +1,6 @@
-"""Neo4j 实现：使用 Cypher 查询图投影。
+"""Neo4j implementation: queries the graph projection with Cypher.
 
-需要 worker 同步完成后数据才可用。
+Data is only available after the worker has synced.
 """
 import uuid
 from typing import Any
@@ -58,7 +58,7 @@ class Neo4jRepository(FMEAGraphRepository):
 
     async def get_cross_fmea_stats(self, product_line_code: str) -> dict:
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
-            # 节点类型分布
+            # node type distribution
             type_result = await session.run(
                 "MATCH (n:GraphNode) WHERE n.product_line_code = $pl "
                 "RETURN n.type AS type, count(*) AS cnt ORDER BY cnt DESC",
@@ -67,12 +67,12 @@ class Neo4jRepository(FMEAGraphRepository):
             type_records = await type_result.data()
             type_dist = {r["type"]: r["cnt"] for r in type_records}
 
-            # 获取所有 FailureMode 的 S/O/D：按 FMEARow 语义逐行计算真实 RPN
-            # 口径与前端 FMEA 编辑器表格一致：
-            # - S 取第一个 FailureEffect 的 severity
-            # - O 取每个 FailureCause 的 occurrence
-            # - D 优先取该 Cause 的第一个 DetectionControl，否则取 FailureMode 的第一个
-            # 每行 = effect.severity × cause.occurrence × detection.detection
+            # get S/O/D of all FailureModes: compute the real per-row RPN
+            # same rules as the frontend FMEA editor table:
+            # - S takes the first FailureEffect's severity
+            # - O takes each FailureCause's occurrence
+            # - D prefers the first DetectionControl of the cause, otherwise the FailureMode's first
+            # each row = effect.severity × cause.occurrence × detection.detection
             fm_result = await session.run(
                 """
                 MATCH (fm:GraphNode {type: 'FailureMode'}) WHERE fm.product_line_code = $pl
@@ -150,10 +150,10 @@ class Neo4jRepository(FMEAGraphRepository):
                             "document_no": r.get("document_no"),
                         })
 
-            # 平均 RPN：用 Python 累加结果计算（与 JSONB 实现一致）
+            # average RPN: accumulated in Python (consistent with the JSONB implementation)
             avg_rpn = round(total_rpn / rpn_count, 1) if rpn_count > 0 else 0
 
-            # FMEA 文档数
+            # FMEA document count
             doc_result = await session.run(
                 "MATCH (d:FMEDocument) WHERE d.product_line_code = $pl RETURN count(*) AS cnt",
                 pl=product_line_code,
@@ -172,14 +172,14 @@ class Neo4jRepository(FMEAGraphRepository):
 
     async def get_global_stats(self) -> dict:
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
-            # 节点类型分布（移除 product_line_code 过滤）
+            # node type distribution (without product_line_code filter)
             type_result = await session.run(
                 "MATCH (n:GraphNode) RETURN n.type AS type, count(*) AS cnt ORDER BY cnt DESC"
             )
             type_records = await type_result.data()
             type_dist = {r["type"]: r["cnt"] for r in type_records}
 
-            # FailureMode RPN 计算（同 get_cross_fmea_stats，移除 WHERE fm.product_line_code = $pl）
+            # FailureMode RPN computation (as get_cross_fmea_stats, without WHERE fm.product_line_code = $pl)
             fm_result = await session.run(
                 """
                 MATCH (fm:GraphNode {type: 'FailureMode'})
@@ -325,7 +325,7 @@ class Neo4jRepository(FMEAGraphRepository):
         field_name: str | None,
         new_value: str | None,
     ) -> ChangeImpactResult:
-        # 方向控制逻辑
+        # direction control
         if change_type == "attribute" and field_name in ("name", "description"):
             return ChangeImpactResult(affected_nodes=[], summary=ImpactSummary(
                 total_affected=0, failure_modes_affected=0, controls_affected=0,
@@ -344,7 +344,7 @@ class Neo4jRepository(FMEAGraphRepository):
         seen_node_ids: set[str] = set()
 
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
-            # 获取起始节点信息
+            # get the start node
             start_result = await session.run(
                 "MATCH (n:GraphNode {fmea_id: $fmea_id, node_id: $node_id}) RETURN n",
                 fmea_id=str(fmea_id), node_id=node_id,
@@ -381,7 +381,7 @@ class Neo4jRepository(FMEAGraphRepository):
                     seen_node_ids.add(nid)
 
                     path_names = r.get("path_names", []) or []
-                    # 去掉起始节点名称，保留从 start 之后的路径
+                    # drop the start node name, keep the path after start
                     if path_names and path_names[0] == start_node.get("name", ""):
                         path_names = path_names[1:]
 
@@ -398,7 +398,7 @@ class Neo4jRepository(FMEAGraphRepository):
                         risk_change=risk_change,
                     ))
 
-        # 统计摘要
+        # summary statistics
         fm_count = sum(1 for a in affected if a.node_type == "FailureMode")
         ctrl_count = sum(1 for a in affected if a.node_type in ("PreventionControl", "DetectionControl"))
         ap_upgraded = sum(
@@ -425,12 +425,12 @@ class Neo4jRepository(FMEAGraphRepository):
         new_value: str | None,
         direction: str,
     ) -> dict | None:
-        """Neo4j 版风险变化计算（简化版，依赖 Service 层做完整计算）。"""
+        """Neo4j risk change calculation (simplified; the service layer does the full calculation)."""
         start_type = start_node.get("type", "")
         affected_type = affected_record.get("node_type", "")
         affected_id = affected_record.get("node_id", "")
 
-        # Case 1: FailureMode 自身 S/O/D 变更
+        # Case 1: FailureMode own S/O/D change
         if start_type == "FailureMode" and affected_id == start_node.get("node_id"):
             if field_name in ("severity", "occurrence", "detection"):
                 old_val = start_node.get(field_name, 0) or 0
@@ -458,7 +458,7 @@ class Neo4jRepository(FMEAGraphRepository):
                 }
             return None
 
-        # Case 2: FailureCause 的 O/D 变更 → 影响关联 FailureMode
+        # Case 2: FailureCause O/D change -> affects the linked FailureMode
         if start_type == "FailureCause" and affected_type == "FailureMode":
             if field_name in ("occurrence", "detection"):
                 old_val = start_node.get(field_name, 0) or 0
@@ -466,7 +466,7 @@ class Neo4jRepository(FMEAGraphRepository):
                     new_val_int = int(new_value) if new_value is not None else old_val
                 except (ValueError, TypeError):
                     new_val_int = old_val
-                # 简化：标记需要重新评估，具体 AP 变化由 Service 层结合完整图计算
+                # simplified: mark for re-evaluation; the service layer computes the exact AP change on the full graph
                 return {
                     "old_value": old_val,
                     "new_value": new_val_int,
@@ -475,7 +475,7 @@ class Neo4jRepository(FMEAGraphRepository):
                 }
             return None
 
-        # Case 3: Component/ProcessStep 的 design_parameter 变更
+        # Case 3: Component/ProcessStep design_parameter change
         if start_type in ("Component", "ProcessStep") and field_name == "design_parameter":
             if affected_type == "FailureMode":
                 return {"needs_reassessment": True, "reason": f"{start_type} design_parameter changed"}
@@ -488,7 +488,7 @@ class Neo4jRepository(FMEAGraphRepository):
         return {"H": 3, "M": 2, "L": 1}.get(ap, 0)
 
     async def _path_result_to_dict(self, result) -> dict:
-        """将 Neo4j path 查询结果转为 {nodes, edges} dict。"""
+        """Convert a Neo4j path query result into a {nodes, edges} dict."""
         nodes = []
         edges = []
         seen_node_ids = set()

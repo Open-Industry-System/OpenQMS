@@ -42,11 +42,11 @@ class FakeLLMProvider:
     async def complete(self, prompt: str, response_schema: dict) -> dict:
         self.last_prompt = prompt
         return {
-            "summary": "SPC 告警与 CAPA 超期共同推高趋势风险。",
-            "possible_causes": ["制程波动未及时确认"],
+            "summary": "SPC alarms and overdue CAPAs together push up the trend risk.",
+            "possible_causes": ["Process fluctuation not confirmed in time"],
             "impact_scope": ["DC-DC-100"],
             "recommended_actions": [
-                {"priority": "high", "action": "复核未确认 SPC 告警", "reason": "SPC 告警数在 30 天内有上升趋势"}
+                {"priority": "high", "action": "Review unconfirmed SPC alarms", "reason": "SPC alarm count trending upward over 30 days"}
             ],
             "evidence_refs": ["spc_alarm_count", "capa_overdue_count"],
             "confidence": "medium",
@@ -154,7 +154,7 @@ async def test_interpret_returns_success_with_fake_llm_and_writes_audit():
     assert provider.last_prompt is not None
     assert "id=spc_alarm_count" in provider.last_prompt
     assert "id=capa_overdue_count" in provider.last_prompt
-    assert "evidence_refs 必须且只能使用上面列出的 evidence id" in provider.last_prompt
+    assert "evidence_refs must use only the evidence ids listed above" in provider.last_prompt
     audit = next(obj for obj in db.add.call_args_list if isinstance(obj.args[0], AuditLog)).args[0]
     assert audit.table_name == "quality_trends"
     assert audit.action == "AI_TREND_INTERPRET"
@@ -188,7 +188,7 @@ async def test_interpret_returns_422_for_insufficient_data_and_writes_audit(monk
 
         return QualityTrendSummary(
             risk_level="insufficient_data",
-            headline="数据不足以判断趋势",
+            headline="Not enough data to judge the trend",
             evidence=[],
             actions=[],
             data_window_days=30,

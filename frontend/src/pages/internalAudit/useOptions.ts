@@ -52,8 +52,8 @@ export function useResultOptions(): { value: string; label: string }[] {
   const { t } = useTranslation("internalAudit");
   // Values are backend data keys (Chinese), labels are localized
   return [
-    { value: "符合", label: t("resultOptions.conform.label") },
-    { value: "不符合", label: t("resultOptions.nonConform.label") },
-    { value: "不适用", label: t("resultOptions.notApplicable.label") },
+    { value: "conform", label: t("resultOptions.conform.label") },
+    { value: "nonconform", label: t("resultOptions.nonConform.label") },
+    { value: "not_applicable", label: t("resultOptions.notApplicable.label") },
   ];
 }

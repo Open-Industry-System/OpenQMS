@@ -35,7 +35,7 @@ async def seeded_projection(sessionmaker):
     async with sessionmaker() as db:
         db.add(Factory(id=factory_id, code=f"P{token}", name="Projection test"))
         db.add(RoleDefinition(id=role_id, role_key=f"projection_{token}",
-            name_zh="投影测试", name_en="Projection test", is_active=True,
+            name_zh="Projektionstest", name_en="Projection test", is_active=True,
             bypass_row_level_security=False))
         await db.flush()
         db.add(ProductLine(code=line, name="Projection test", factory_id=factory_id))

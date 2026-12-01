@@ -14,7 +14,7 @@ def test_to_d4_schema_emits_stage_index():
 
 
 def test_to_d5_suggestion_schema_emits_stage_index():
-    c = RecommendationCandidate(source="rule_engine_measure", content="m", category="预防措施",
+    c = RecommendationCandidate(source="rule_engine_measure", content="m", category="preventive",
                                 confidence=0.5, match_reason="r", metadata={"stage_index": 10})
     assert c.to_d5_suggestion_schema()["stage_index"] == 10
     assert c.to_d5_suggestion_schema()["match_source"] == "rule"
@@ -23,8 +23,8 @@ def test_to_d5_suggestion_schema_emits_stage_index():
 def test_to_d5_suggestion_schema_historical_capa_measure_provenance():
     # historical_capa_measure (D5) must emit source_capa_id/source_capa_document_no
     # so D5 adopt/audit provenance is preserved (not just historical_capa).
-    c = RecommendationCandidate(source="historical_capa_measure", content="更换供应商批次",
-                                category="纠正措施", confidence=0.8, match_reason="历史 CAPA 相似措施",
+    c = RecommendationCandidate(source="historical_capa_measure", content="Change supplier batch",
+                                category="corrective", confidence=0.8, match_reason="Similar historical CAPA action",
                                 metadata={"stage_index": 5, "historical_capa_id": "capa-abc",
                                           "document_no": "8D-2026-001"})
     schema = c.to_d5_suggestion_schema()
@@ -38,10 +38,10 @@ def test_to_d4_schema_knowledge_entry_provenance():
     capa_id = "capa-uuid-1"
     c = RecommendationCandidate(
         source="knowledge_entry",
-        content="沉淀经验摘要",
+        content="Captured lesson summary",
         category=None,
         confidence=0.7,
-        match_reason="知识库条目相似命中",
+        match_reason="Similar knowledge entry hit",
         metadata={
             "stage_index": 5,
             "entry_id": entry_id,
@@ -61,10 +61,10 @@ def test_to_d5_suggestion_schema_knowledge_entry_provenance():
     capa_id = "capa-uuid-2"
     c = RecommendationCandidate(
         source="knowledge_entry",
-        content="知识条目措施",
-        category="预防措施",
+        content="Knowledge entry action",
+        category="preventive",
         confidence=0.65,
-        match_reason="知识库条目相似命中",
+        match_reason="Similar knowledge entry hit",
         metadata={
             "stage_index": 5,
             "entry_id": entry_id,

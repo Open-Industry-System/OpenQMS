@@ -190,7 +190,7 @@ class TestGateTransitions:
     async def test_approve_gate_requires_submit_first(self, db: AsyncSession):
         manager = await _make_user(db, "mgr_require", "manager")
         proj = await _make_project(db, manager)
-        with pytest.raises(ValueError, match="未提交审批"):
+        with pytest.raises(ValueError, match="has not been submitted for approval"):
             await apqp_service.transition_project(
                 db, proj, "approve_gate", manager.user_id, manager.display_name,
             )
@@ -288,7 +288,7 @@ class TestGuardClauses:
     async def test_completed_project_cannot_transition(self, db: AsyncSession):
         manager = await _make_user(db, "mgr_guard_c", "manager")
         proj = await _make_project(db, manager, project_status="completed", phase_status="completed")
-        with pytest.raises(ValueError, match="不在进行中"):
+        with pytest.raises(ValueError, match="is not in progress"):
             await apqp_service.transition_project(
                 db, proj, "submit_gate", manager.user_id, manager.display_name,
             )
@@ -296,7 +296,7 @@ class TestGuardClauses:
     async def test_cancelled_project_cannot_transition(self, db: AsyncSession):
         manager = await _make_user(db, "mgr_guard_x", "manager")
         proj = await _make_project(db, manager, project_status="cancelled", phase_status="in_progress")
-        with pytest.raises(ValueError, match="不在进行中"):
+        with pytest.raises(ValueError, match="is not in progress"):
             await apqp_service.transition_project(
                 db, proj, "submit_gate", manager.user_id, manager.display_name,
             )

@@ -41,12 +41,12 @@ from app.state_machines.fmea_state import compute_ap
 # ─── FMEA Match Helpers ───
 
 def _extract_node_id(node: dict) -> str:
-    """统一获取节点 ID：不同来源返回的字段名可能是 'id' 或 'node_id'。"""
+    """Get the node ID uniformly: different sources name the field 'id' or 'node_id'."""
     return node.get("id") or node.get("node_id", "")
 
 
 def _compute_name_similarity(a: str, b: str) -> float:
-    """中文特性名相似度计算。"""
+    """Similarity of characteristic names."""
     a, b = a.lower().strip(), b.lower().strip()
     if not a or not b:
         return 0.0
@@ -62,7 +62,7 @@ def _build_recommendation(
     fmea_id: str,
     document_no: str | None = None,
 ) -> dict:
-    """将 FMEA 节点装配为推荐条目。RPN/AP 等由 enrichment 填入。"""
+    """Assemble an FMEA node into a recommendation entry. RPN/AP etc. are filled in by enrichment."""
     return {
         "node_id": _extract_node_id(node),
         "name": node.get("name", ""),
@@ -97,13 +97,13 @@ async def compute_failure_mode_metrics(
     fmea_id: uuid.UUID,
     fm_node_id: str
 ) -> dict:
-    """按 FMEARow 语义计算单个 FailureMode 的 S/O/D/RPN/AP。
+    """Compute S/O/D/RPN/AP of a single FailureMode with FMEARow semantics.
 
-    口径与 JSONBRepository._collect_failure_mode_rpn 一致（backend/app/graph/jsonb_repository.py:59）。
-    - S: 取第一个 FailureEffect 的 severity
-    - O: 取每个 FailureCause 的 occurrence，取有最大 RPN 行的值
-    - D: 优先取该 Cause 的第一个 DetectionControl，否则取 FailureMode 的第一个
-    - RPN = S x O x D，取所有真实行的最大值
+    Same rules as JSONBRepository._collect_failure_mode_rpn (backend/app/graph/jsonb_repository.py:59).
+    - S: take the first FailureEffect's severity
+    - O: each FailureCause's occurrence, taking the value of the row with the largest RPN
+    - D: prefer the first DetectionControl of the cause, otherwise the FailureMode's first
+    - RPN = S x O x D, maximum over all real rows
     """
     fmea_result = await db.execute(select(FMEADocument).where(FMEADocument.fmea_id == fmea_id))
     fmea = fmea_result.scalar_one_or_none()
@@ -115,7 +115,7 @@ async def compute_failure_mode_metrics(
     edges = graph_data.get("edges", [])
     node_map = {n["id"]: n for n in nodes}
 
-    # 构建 edges 索引
+    # build the edges index
     out_edges: dict[tuple[str, str], list[str]] = {}
     in_edges: dict[tuple[str, str], list[str]] = {}
     for e in edges:
@@ -137,7 +137,7 @@ async def compute_failure_mode_metrics(
     if not fm or fm.get("type") != "FailureMode":
         return {"severity": 0, "occurrence": 0, "detection": 0, "rpn": 0, "ap": ""}
 
-    # S: 第一个 FailureEffect 的 severity
+    # S: the first FailureEffect's severity
     effect_ids = out_edges.get((fm_node_id, "EFFECT_OF"), [])
     first_effect = node_map.get(effect_ids[0]) if effect_ids else None
     s = first_effect.get("severity", 0) or 0 if first_effect else 0
@@ -179,11 +179,11 @@ async def _enrich_recommendation(
     fmea_id: uuid.UUID,
     repo
 ) -> dict:
-    """为推荐节点补充 UI 所需字段。"""
+    """Add the fields the UI needs to recommended nodes."""
     enriched = dict(node)
     node_id = enriched["node_id"]
 
-    # 1. 计算 RPN / AP
+    # 1. compute RPN / AP
     metrics = await compute_failure_mode_metrics(db, fmea_id, node_id)
     enriched["rpn"] = metrics["rpn"]
     enriched["ap"] = metrics["ap"]
@@ -191,7 +191,7 @@ async def _enrich_recommendation(
     enriched["occurrence"] = metrics["occurrence"]
     enriched["detection"] = metrics["detection"]
 
-    # 2. 构建 path
+    # 2. build path
     chain = await repo.get_cause_chain(fmea_id, node_id)
     nodes = chain.get("nodes", [])
     edges = chain.get("edges", [])
@@ -240,11 +240,11 @@ async def _enrich_recommendation(
     path_parts.append(enriched.get("name", ""))
     enriched["path"] = " -> ".join(path_parts)
 
-    # 3. 失效原因预览
+    # 3. failure cause preview
     cause_nodes = [n for n in nodes if n.get("type") == "FailureCause"]
     enriched["cause_preview"] = [c.get("name", "") for c in cause_nodes[:2]]
 
-    # 4. 控制措施数量
+    # 4. control count
     impact = await repo.get_impact_chain(fmea_id, node_id)
     all_nodes = {n.get("node_id", n.get("id", "")): n for n in nodes + impact.get("nodes", [])}
     all_edges = edges + impact.get("edges", [])
@@ -267,7 +267,7 @@ async def _match_via_control_plan(
     ic: InspectionCharacteristic,
     seen: set[tuple[str, str]]
 ) -> list[dict]:
-    """通过控制计划 spc_chart_id -> source_fmea_node_id 桥接。"""
+    """Bridge via control plan spc_chart_id -> source_fmea_node_id."""
     from sqlalchemy.orm import joinedload
 
     query = (
@@ -278,7 +278,7 @@ async def _match_via_control_plan(
     result = await db.execute(query)
     items = result.scalars().all()
 
-    # 批量查 FMEADocument document_no
+    # batch-load FMEADocument document_no
     fmea_ids = {item.control_plan.fmea_ref_id for item in items if item.control_plan.fmea_ref_id}
     fmea_doc_map: dict[uuid.UUID, str] = {}
     if fmea_ids:
@@ -316,11 +316,11 @@ async def _match_via_name(
     ic: InspectionCharacteristic,
     seen: set[tuple[str, str]]
 ) -> list[dict]:
-    """工序名/特性名模糊匹配 PFMEA 节点。"""
+    """Fuzzy-match PFMEA nodes by process step/characteristic name."""
     repo = await _get_graph_repo(db)
     recommendations = []
 
-    # 步骤 A：工序名匹配 ProcessStep
+    # step A: process step name match ProcessStep
     similar_steps = await repo.find_similar_nodes(
         node_type="ProcessStep",
         name_keyword=ic.process_name,
@@ -350,7 +350,7 @@ async def _match_via_name(
                     fmea_id=fmea_id, document_no=doc_no
                 ))
 
-    # 步骤 B：特性名直接匹配 FailureMode（兜底）
+    # step B: match FailureMode directly by characteristic name (fallback)
     if len(recommendations) < 3:
         similar_fms = await repo.find_similar_nodes(
             node_type="FailureMode",
@@ -380,10 +380,10 @@ async def match_fmea_for_alarm(
     db: AsyncSession,
     alarm: SPCAlarm
 ) -> list[dict]:
-    """为 SPC 告警匹配关联的 FMEA 失效模式。
+    """Match linked FMEA failure modes for an SPC alarm.
 
-    双路径：控制计划桥接（精确）+ 名称模糊匹配（兜底）。
-    返回最多 3 条推荐。
+    Two paths: control plan bridge (exact) + fuzzy name match (fallback).
+    Returns at most 3 recommendations.
     """
     ic = await get_inspection_characteristic(db, alarm.ic_id)
     if not ic:
@@ -392,31 +392,31 @@ async def match_fmea_for_alarm(
     seen: set[tuple[str, str]] = set()
     recommendations = []
 
-    # 路径 1：控制计划桥接
+    # path 1: control plan bridge
     cp_recs = await _match_via_control_plan(db, ic, seen)
     recommendations.extend(cp_recs)
 
-    # 路径 2：名称模糊匹配（如果控制计划结果不足 3 条）
+    # path 2: fuzzy name match (if the control plan gave fewer than 3 results)
     if len(recommendations) < 3:
         name_recs = await _match_via_name(db, ic, seen)
         recommendations.extend(name_recs)
 
-    # 排序并截取前 3
+    # sort and keep the first 3
     recommendations.sort(key=lambda x: x["match_score"], reverse=True)
     top_recs = recommendations[:3]
 
-    # Enrichment：补充 RPN/AP/path/cause/control_count
+    # Enrichment: add RPN/AP/path/cause/control_count
     repo = await _get_graph_repo(db)
     enriched = []
     for rec in top_recs:
         try:
             rec = await _enrich_recommendation(db, rec, uuid.UUID(rec["fmea_id"]), repo)
         except Exception:
-            # Enrichment 失败不影响返回，使用默认值
+            # Enrichment enrichment failures do not affect the result; defaults are used
             pass
         enriched.append(rec)
 
-    # 写入缓存
+    # write the cache
     alarm.fmea_recommendations = enriched
     await db.commit()
 
@@ -427,7 +427,7 @@ async def _add_audit_log_no_commit(
     db: AsyncSession, user_id: uuid.UUID, action: str, table_name: str,
     record_id: uuid.UUID, changed_fields: Optional[dict] = None
 ) -> None:
-    """db.add(AuditLog) + db.flush()，不 commit。"""
+    """db.add(AuditLog) + db.flush(), no commit."""
     db.add(AuditLog(
         table_name=table_name,
         record_id=record_id,
@@ -636,7 +636,7 @@ async def list_inspection_characteristics(
         filters.append(InspectionCharacteristic.factory_id == factory_id)
     if allowed_product_line_codes:
         filters.append(InspectionCharacteristic.product_line.in_(allowed_product_line_codes))
-    # 仪表盘「SPC 异常」下钻：近 7 天有未关闭告警的检验特性
+    # dashboard "SPC anomalies" drill-down: inspection characteristics with open alarms in the last 7 days
     if abnormal:
         week_ago = datetime.now(UTC) - timedelta(days=7)
         abnormal_ic_ids = select(SPCAlarm.ic_id).where(
@@ -785,7 +785,7 @@ async def lock_unlock_control_limits(
 async def _create_sample_batch_inner(
     db: AsyncSession, user_id: uuid.UUID, ic_id: uuid.UUID, data: dict
 ) -> SampleBatch:
-    """创建 SampleBatch + SampleValues + AuditLog，flush 但不 commit。"""
+    """Create SampleBatch + SampleValues + AuditLog, flush without commit."""
     ic = await get_inspection_characteristic(db, ic_id)
     if not ic:
         raise ValueError("Inspection characteristic not found")
@@ -798,9 +798,9 @@ async def _create_sample_batch_inner(
         inspected_count = data.get("inspected_count")
         defect_count = data.get("defect_count")
         if inspected_count is None or defect_count is None:
-            raise ValueError(f"计数值图（{ic.chart_type}）必须提供 inspected_count 和 defect_count")
+            raise ValueError(f"Attribute chart ({ic.chart_type}) requires inspected_count and defect_count")
         if defect_count > inspected_count:
-            raise ValueError("defect_count 不能超过 inspected_count")
+            raise ValueError("defect_count cannot exceed inspected_count")
         values = []
     else:
         values = data.get("values")
@@ -973,9 +973,9 @@ async def _compute_chart_data(db: AsyncSession, ic: InspectionCharacteristic) ->
 
 
 async def _reevaluate_alarms_no_commit(db: AsyncSession, ic: InspectionCharacteristic) -> list[SPCAlarm]:
-    """计算告警 + 生成 SPCAlarm 记录 + db.flush()，不 commit。
-    批量导入只创建 SPCAlarm，不自动创建 CAPA。
-    返回新创建的告警列表。"""
+    """Compute alarms + create SPCAlarm records + db.flush(), no commit.
+    Bulk import only creates SPCAlarms and never creates CAPAs automatically.
+    Returns the newly created alarms."""
     chart_data = await _compute_chart_data(db, ic)
     data_points = chart_data["data_points"]
     limits = chart_data["limits"]
@@ -1042,12 +1042,12 @@ async def bulk_import_samples(
     from app.utils.excel import ImportError as ExcelImportError
 
     if len(rows) > MAX_IMPORT_ROWS:
-        return ImportResult(0, [ExcelImportError(0, "", f"导入行数超过上限 {MAX_IMPORT_ROWS}")])
+        return ImportResult(0, [ExcelImportError(0, "", f"Import row count exceeds the limit {MAX_IMPORT_ROWS}")])
 
     if not rows:
-        return ImportResult(0, [ExcelImportError(0, "", "没有可导入的数据行")])
+        return ImportResult(0, [ExcelImportError(0, "", "No data rows to import")])
 
-    # 预检查 DB 已存在的 batch_no
+    # pre-check existing batch_no
     result = await db.execute(
         select(SampleBatch.batch_no).where(SampleBatch.ic_id == ic.ic_id)
     )
@@ -1063,64 +1063,64 @@ async def bulk_import_samples(
         errs = []
 
         if not row.get("batch_no"):
-            errs.append(ExcelImportError(row_no, "batch_no", "批次号为必填项"))
+            errs.append(ExcelImportError(row_no, "batch_no", "Batch number is required"))
         if not row.get("sampled_at"):
-            errs.append(ExcelImportError(row_no, "sampled_at", "采样时间为必填项"))
+            errs.append(ExcelImportError(row_no, "sampled_at", "Sampling time is required"))
 
         sampled_at = coerce_datetime(row.get("sampled_at"))
         if sampled_at is None and row.get("sampled_at"):
-            errs.append(ExcelImportError(row_no, "sampled_at", "日期格式无效"))
+            errs.append(ExcelImportError(row_no, "sampled_at", "Invalid date format"))
         elif sampled_at:
             row["sampled_at"] = sampled_at
 
         batch_no = row.get("batch_no")
         if batch_no:
             if batch_no in seen:
-                errs.append(ExcelImportError(row_no, "batch_no", f"批次内重复: {batch_no}"))
+                errs.append(ExcelImportError(row_no, "batch_no", f"Duplicate within batch: {batch_no}"))
             if batch_no in existing_batch_nos:
-                errs.append(ExcelImportError(row_no, "batch_no", f"数据库已存在: {batch_no}"))
+                errs.append(ExcelImportError(row_no, "batch_no", f"Already exists in database: {batch_no}"))
             seen.add(batch_no)
 
         if ic.chart_type in attribute_charts:
             ic_val = row.get("inspected_count")
             if ic_val is None:
-                errs.append(ExcelImportError(row_no, "inspected_count", "计数值图需要检验数"))
+                errs.append(ExcelImportError(row_no, "inspected_count", "Attribute charts require the inspected count"))
             else:
                 try:
                     ic_int = coerce_int_strict(ic_val)
                     if ic_int < 0:
-                        errs.append(ExcelImportError(row_no, "inspected_count", "检验数必须为非负整数"))
+                        errs.append(ExcelImportError(row_no, "inspected_count", "Inspected count must be a non-negative integer"))
                     else:
                         row["inspected_count"] = ic_int
                 except (ValueError, TypeError):
-                    errs.append(ExcelImportError(row_no, "inspected_count", "检验数必须为整数（不能为小数）"))
+                    errs.append(ExcelImportError(row_no, "inspected_count", "Inspected count must be an integer (no decimals)"))
 
             dc_val = row.get("defect_count")
             if dc_val is None:
-                errs.append(ExcelImportError(row_no, "defect_count", "计数值图需要缺陷数"))
+                errs.append(ExcelImportError(row_no, "defect_count", "Attribute charts require the defect count"))
             else:
                 try:
                     dc_int = coerce_int_strict(dc_val)
                     if dc_int < 0:
-                        errs.append(ExcelImportError(row_no, "defect_count", "缺陷数必须为非负整数"))
+                        errs.append(ExcelImportError(row_no, "defect_count", "Defect count must be a non-negative integer"))
                     elif "inspected_count" in row and dc_int > row["inspected_count"]:
-                        errs.append(ExcelImportError(row_no, "defect_count", "缺陷数不能超过检验数"))
+                        errs.append(ExcelImportError(row_no, "defect_count", "Defect count must not exceed the inspected count"))
                     else:
                         row["defect_count"] = dc_int
                 except (ValueError, TypeError):
-                    errs.append(ExcelImportError(row_no, "defect_count", "缺陷数必须为整数（不能为小数）"))
+                    errs.append(ExcelImportError(row_no, "defect_count", "Defect count must be an integer (no decimals)"))
         else:
             values = []
             for i in range(1, ic.subgroup_size + 1):
                 key = f"value_{i}"
                 val = row.get(key)
                 if val is None:
-                    errs.append(ExcelImportError(row_no, key, f"样本值{i}为必填项"))
+                    errs.append(ExcelImportError(row_no, key, f"Sample value {i} is required"))
                 else:
                     try:
                         values.append(float(val))
                     except (ValueError, TypeError):
-                        errs.append(ExcelImportError(row_no, key, f"样本值{i}必须为数字"))
+                        errs.append(ExcelImportError(row_no, key, f"Sample value {i} must be a number"))
             if not errs:
                 row["_values"] = values
 
@@ -1149,14 +1149,14 @@ async def bulk_import_samples(
         await db.commit()
     except Exception:
         await db.rollback()
-        return ImportResult(0, [ExcelImportError(0, "", "数据库写入失败，请重试")])
+        return ImportResult(0, [ExcelImportError(0, "", "Database write failed, please retry")])
 
     return ImportResult(len(created), [])
 
 
 async def _reevaluate_alarms(db: AsyncSession, ic: InspectionCharacteristic) -> list[SPCAlarm]:
     """Re-evaluate all Western Electric rules after new data is added.
-    返回新创建的告警列表。"""
+    Returns the newly created alarms."""
     chart_data = await _compute_chart_data(db, ic)
     data_points = chart_data["data_points"]
     limits = chart_data["limits"]
@@ -1214,10 +1214,10 @@ async def _reevaluate_alarms(db: AsyncSession, ic: InspectionCharacteristic) -> 
             year = datetime.now(UTC).year
             capa = CAPAEightD(
                 document_no=f"8D-{year}-{str(uuid.uuid4())[:4].upper()}",
-                title=f"SPC异常: {ic.ic_code} 触发规则{alarm['rule_no']}",
+                title=f"SPC anomaly: {ic.ic_code} triggered rule {alarm['rule_no']}",
                 product_line_code=ic.product_line,
                 status="D1_TEAM",
-                severity="严重",
+                severity="serious",
                 created_by=ic.created_by_id,
                 factory_id=ic.factory_id,
             )
@@ -1330,10 +1330,10 @@ async def create_capa_from_alarm(
     year = datetime.now(UTC).year
     capa = CAPAEightD(
         document_no=f"8D-{year}-{str(uuid.uuid4())[:8].upper()}",
-        title=f"SPC异常: {ic.ic_code} 触发规则{alarm.rule_no}",
+        title=f"SPC anomaly: {ic.ic_code} triggered rule {alarm.rule_no}",
         product_line_code=ic.product_line,
         status="D1_TEAM",
-        severity="严重",
+        severity="serious",
         created_by=user_id,
         fmea_ref_id=alarm.confirmed_fmea_id,
         fmea_node_id=alarm.confirmed_fmea_node_id,
@@ -1394,7 +1394,7 @@ async def activate_snapshot(
     if not ic:
         raise ValueError("Inspection characteristic not found")
     if not change_reason.strip():
-        raise ValueError("激活控制限必须提供变更原因 (change_reason)")
+        raise ValueError("A change reason (change_reason) is required to activate control limits")
 
     snap_result = await db.execute(
         select(ControlLimitSnapshot).where(

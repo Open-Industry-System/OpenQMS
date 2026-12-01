@@ -44,7 +44,7 @@ async def _make_capa(db, factory_id, user_id, supplier_id) -> CAPAEightD:
         factory_id=factory_id,
         created_by=user_id,
         status="D8_CLOSURE",
-        severity="严重",
+        severity="serious",
         supplier_id=supplier_id,
     )
     db.add(capa)
@@ -123,8 +123,8 @@ async def processed_input_with_capa(db, admin_user, default_factory):
         factory_id=default_factory.id,
         product_line_code=capa.product_line_code,
         created_by=admin_user.user_id,
-        severity="严重",
-        disposition="退货",
+        severity="serious",
+        disposition="return",
         repeat_suggested=True,
         repeat_detection_status="matched",
         matched_capa_nos=["8D-2025-001"],
@@ -140,7 +140,7 @@ async def processed_input_with_capa(db, admin_user, default_factory):
 
 @pytest.mark.asyncio
 async def test_confirm_repeat_409_when_not_processed(admin_client, processed_input_with_capa, db):
-    """input 非 processed → 409。"""
+    """input not processed -> 409."""
     capa, inp = processed_input_with_capa
     inp.status = "pending"
     await db.flush()
@@ -156,7 +156,7 @@ async def test_confirm_repeat_409_when_not_processed(admin_client, processed_inp
 async def test_confirm_repeat_success_writes_changed_audit(
     admin_client, processed_input_with_capa, db
 ):
-    """processed → confirm → SUPPLIER_RISK_CHANGED + 投影返回。"""
+    """processed → confirm → SUPPLIER_RISK_CHANGED + projection returned."""
     capa, inp = processed_input_with_capa
     inp.status = "processed"
     inp.evaluated_risk_level = "medium"
@@ -192,7 +192,7 @@ async def test_confirm_repeat_success_writes_changed_audit(
 async def test_get_capa_includes_supplier_risk_input_projection(
     admin_client, processed_input_with_capa, db
 ):
-    """GET /capa/{id} 含 supplier_risk_input 投影。"""
+    """GET /capa/{id} includes the supplier_risk_input projection."""
     capa, inp = processed_input_with_capa
     inp.status = "processed"
     inp.evaluated_risk_level = "high"

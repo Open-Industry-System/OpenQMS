@@ -128,7 +128,7 @@ async def test_actual_artifact_allows_zero_one_or_multiple_queries(r5_case, tool
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('turn', [call('delete_report'), call('query_source',{'url':'http://forbidden'}),
-    call('save_proposal',{'text':'字'*6000}), {'content':None,'tool_calls':[call('query_source',identifier=str(i))['tool_calls'][0] for i in range(9)]}])
+    call('save_proposal',{'text':'W'*6000}), {'content':None,'tool_calls':[call('query_source',identifier=str(i))['tool_calls'][0] for i in range(9)]}])
 async def test_malformed_unapproved_and_over_budget_model_tools_stop(r5_case,turn):
     c=r5_case
     await _managed_claim(c)

@@ -1,6 +1,6 @@
 def compute_similarity(query: str, candidate: str) -> tuple[float, str]:
-    """混合相似度：子串命中给基础分，否则走 bigram Jaccard。
-    返回 (score, match_reason)。
+    """Hybrid similarity: substring hits get a base score, otherwise bigram Jaccard.
+    Returns (score, match_reason).
     """
     q, c = query.lower().strip(), candidate.lower().strip()
     if not q or not c:

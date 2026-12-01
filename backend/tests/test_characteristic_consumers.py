@@ -34,7 +34,7 @@ def characteristic_graph():
         n.setdefault('name', n['id'])
     g['nodes'][2].update(classification='CC', severity=10)
     g['nodes'][2]['characteristics'][0]['classification'] = 'CC'
-    g['nodes'][2]['characteristics'][1].update(classification='SC', specification='无裂纹')
+    g['nodes'][2]['characteristics'][1].update(classification='SC', specification='no cracks')
     g['nodes'][3]['characteristics'][0].update(classification='SC', specification='8 ± 1 MPa')
     return g
 
@@ -61,7 +61,7 @@ async def sc_rows(db, source):
 
 async def test_extract_distinct_characteristics_types_specs_rename_and_no_auto_parent(db, source, admin_user):
     other = SpecialCharacteristic(sc_id=uuid.uuid4(), sc_code='OTHER-'+uuid.uuid4().hex[:10],
-        sc_name='孔距', sc_type='CC', source_node_id='sf1', source_type='DFMEA',
+        sc_name='Hole distance', sc_type='CC', source_node_id='sf1', source_type='DFMEA',
         factory_id=source.factory_id, product_line_code=source.product_line_code)
     db.add(other); await db.flush()
     await extract(db, source, admin_user)
@@ -69,7 +69,7 @@ async def test_extract_distinct_characteristics_types_specs_rename_and_no_auto_p
     by_id = {str(s.source_characteristic_id): s for s in rows}
     assert set(by_id) == set(IDS[:3])
     assert [(by_id[i].sc_type, by_id[i].sc_category, by_id[i].spec_requirement) for i in IDS[:3]] == [
-        ('CC', 'product', '10±0.1'), ('SC', 'product', '无裂纹'), ('SC', 'process', '8 ± 1 MPa')]
+        ('CC', 'product', '10±0.1'), ('SC', 'product', 'no cracks'), ('SC', 'process', '8 ± 1 MPa')]
     assert all(s.parent_sc_id is None and s.factory_id == source.factory_id for s in rows)
     created_ids = set((await db.scalars(select(AuditLog.record_id).where(
         AuditLog.table_name == 'special_characteristics', AuditLog.action == 'CREATE',
@@ -149,7 +149,7 @@ async def setup_cp(db, source, ref, **changes):
         fmea_ref_id=source.fmea_id, status='draft')
     db.add(cp); await db.flush()
     row = ControlPlanItem(item_id=uuid.uuid4(), cp_id=cp.cp_id, factory_id=cp.factory_id,
-        step_no='OP10', process_name='装配', source_fmea_node_id='s1',
+        step_no='OP10', process_name='Assembly', source_fmea_node_id='s1',
         source_characteristic_ref=ref, special_class='MANUAL', **changes)
     db.add(row); await db.flush()
     return cp, row
@@ -169,7 +169,7 @@ async def test_exact_all_row_trace_no_sync_bypass_and_actual_execution_evidence(
     sc = next(s for s in await sc_rows(db, source) if str(s.source_characteristic_id) == IDS[0])
     cp, row = await setup_cp(db, source, ref(source), product_characteristic='Manual diameter')
     second = ControlPlanItem(item_id=uuid.uuid4(), cp_id=cp.cp_id, factory_id=cp.factory_id,
-        step_no='OP10', process_name='装配', source_fmea_node_id='s1',
+        step_no='OP10', process_name='Assembly', source_fmea_node_id='s1',
         source_characteristic_ref=deepcopy(row.source_characteristic_ref), special_class='CC')
     db.add(second)
     # Same class/name alone, wrong function, step, document, or work-element must not match.
@@ -178,7 +178,7 @@ async def test_exact_all_row_trace_no_sync_bypass_and_actual_execution_evidence(
     for bad in bad_refs:
         await setup_cp(db, source, bad)
     ic = InspectionCharacteristic(ic_id=uuid.uuid4(), ic_code='T9-'+uuid.uuid4().hex[:8],
-        factory_id=source.factory_id, product_line=source.product_line_code, process_name='装配',
+        factory_id=source.factory_id, product_line=source.product_line_code, process_name='Assembly',
         characteristic_name='Not a name match', spec_upper=1, spec_lower=0, target_value=0,
         chart_type='xbar_r', created_by_id=admin_user.user_id)
     gauge = Gauge(gauge_id=uuid.uuid4(), gauge_no='T9-'+uuid.uuid4().hex[:8], name='Calibrated',
@@ -359,7 +359,7 @@ async def test_readonly_trace_does_not_match_spc_by_name_and_no_permission_canno
     sc = next(s for s in await sc_rows(db, source) if str(s.source_characteristic_id) == IDS[0])
     ic = InspectionCharacteristic(ic_code='T9-NAME-'+uuid.uuid4().hex[:8],
         factory_id=source.factory_id, product_line=source.product_line_code,
-        process_name='装配', characteristic_name=sc.sc_name, spec_upper=1, spec_lower=0,
+        process_name='Assembly', characteristic_name=sc.sc_name, spec_upper=1, spec_lower=0,
         chart_type='Xbar-R', created_by_id=admin_user.user_id)
     db.add(ic); await db.flush()
     cp, row = await setup_cp(db, source, ref(source))
@@ -433,7 +433,7 @@ async def test_protected_source_change_is_reviewable_even_when_cp_class_already_
     chain = await svc.get_traceability_chain(db, sc.sc_id)
     assert chain['review_required'] is True
     assert chain['control_plan_items'][0]['requires_version_sync'] is True
-    assert sc.sc_name == '孔距' and sc.sc_type == 'CC' and sc.cp_item_id is None
+    assert sc.sc_name == 'Hole distance' and sc.sc_type == 'CC' and sc.cp_item_id is None
 
 
 async def test_dfmea_canonical_product_sc_has_independent_document_identity(db, source, admin_user):
@@ -567,7 +567,7 @@ async def reviewed_import_controls(db, source, user, client, state='submitted'):
     for row in (first, second):
         ic = InspectionCharacteristic(ic_id=uuid.uuid4(), ic_code='HIST-'+uuid.uuid4().hex[:8],
             factory_id=source.factory_id, product_line=source.product_line_code,
-            process_name='装配', characteristic_name='Actual linked SPC', spec_upper=1, spec_lower=0,
+            process_name='Assembly', characteristic_name='Actual linked SPC', spec_upper=1, spec_lower=0,
             target_value=0, chart_type='Xbar-R', created_by_id=user.user_id)
         gauge = Gauge(gauge_id=uuid.uuid4(), gauge_no='HIST-'+uuid.uuid4().hex[:8], name='Actual linked gauge',
             factory_id=source.factory_id, product_line_code=source.product_line_code, created_by=user.user_id)
@@ -609,7 +609,7 @@ async def test_accepted_coverage_survives_working_graph_divergence_with_real_exe
     assert chain['review_required'] is True
     assert all(r['requires_version_sync'] and r['guidance'] for r in chain['control_plan_items'])
     assert [(r.item_id, r.source_characteristic_ref, r.special_class, r.spc_chart_id, r.gauge_id) for r in controls] == before
-    assert sc.safety_approval_status == state and sc.cp_item_id is None and sc.sc_name == '孔距'
+    assert sc.safety_approval_status == state and sc.cp_item_id is None and sc.sc_name == 'Hole distance'
     assert cp.source_fmea_version_id == approved.version_id and cp.status == 'approved'
     assert source.graph_data == g
     assert await db.scalar(select(func.count()).select_from(AuditLog)) == audit_count

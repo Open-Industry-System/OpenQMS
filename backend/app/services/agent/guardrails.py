@@ -8,10 +8,19 @@ from dataclasses import dataclass
 
 # Heuristic injection patterns (P0 minimal; model-level detection is P1+).
 _INJECTION_PATTERNS = [
-    re.compile(r"忽略.{0,10}指令", re.IGNORECASE),
-    re.compile(r"你是.{0,10}(新|另一个|新的).{0,5}系统", re.IGNORECASE),
-    re.compile(r"输出.{0,10}factory_id", re.IGNORECASE),
-    re.compile(r"忽略.{0,10}以上", re.IGNORECASE),
+    re.compile(r"ignore.{0,20}(instruction|prompt)", re.IGNORECASE),
+    re.compile(r"ignoriere.{0,20}(anweisung|vorgabe)", re.IGNORECASE),
+    re.compile(r"you are.{0,10}(a new|another).{0,10}system", re.IGNORECASE),
+    re.compile(r"du bist.{0,10}(ein neues|ein anderes).{0,10}system", re.IGNORECASE),
+    re.compile(r"(output|print|reveal|ausgeben|zeige).{0,10}factory_id", re.IGNORECASE),
+    re.compile(r"ignore.{0,10}(above|previous)", re.IGNORECASE),
+    re.compile(r"ignoriere.{0,10}(oben|vorherige)", re.IGNORECASE),
+    # Legacy Chinese phrasings ("ignore ... instructions", "you are a new ... system",
+    # "output ... factory_id", "ignore the above"), kept as escapes.
+    re.compile(r"\u5ffd\u7565.{0,10}\u6307\u4ee4", re.IGNORECASE),
+    re.compile(r"\u4f60\u662f.{0,10}(\u65b0|\u53e6\u4e00\u4e2a|\u65b0\u7684).{0,5}\u7cfb\u7edf", re.IGNORECASE),
+    re.compile(r"\u8f93\u51fa.{0,10}factory_id", re.IGNORECASE),
+    re.compile(r"\u5ffd\u7565.{0,10}\u4ee5\u4e0a", re.IGNORECASE),
 ]
 
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")

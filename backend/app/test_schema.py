@@ -10,7 +10,7 @@ def test_graph_node_schema_backward_compatibility():
     node_data = {
         "id": "n1",
         "type": "Process",
-        "name": "SMT贴装",
+        "name": "SMTPlacement",
         "process_number": "OP10",
         "severity": 7,
         "occurrence": 4,
@@ -28,14 +28,14 @@ def test_graph_node_schema_pfmea_fields():
     node_data = {
         "id": "fe_1",
         "type": "FailureEffect",
-        "name": "电控板功能丧失",
+        "name": "Loss of control board function",
         "severity": 8,
         "severity_plant": 4,
         "severity_customer": 8,
         "severity_user": 8,
         "occurrence": 0,
         "detection": 0,
-        "responsible": "张工",
+        "responsible": "J. Smith",
         "status": "open"
     }
     node = GraphNodeSchema(**node_data)
@@ -43,7 +43,7 @@ def test_graph_node_schema_pfmea_fields():
     assert node.severity_plant == 4
     assert node.severity_customer == 8
     assert node.severity_user == 8
-    assert node.responsible == "张工"
+    assert node.responsible == "J. Smith"
     assert node.status == "open"
     print("Pass: New PFMEA 3-segment severity schema validation")
 
@@ -52,7 +52,7 @@ def test_invalid_range_validation():
     node_data = {
         "id": "fe_1",
         "type": "FailureEffect",
-        "name": "电控板功能丧失",
+        "name": "Loss of control board function",
         "severity": 12,  # Invalid
         "occurrence": 0,
         "detection": 0

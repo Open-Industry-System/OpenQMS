@@ -67,7 +67,7 @@ def test_activity_query_strict_bounded_window_contract():
                    {'page_size':True}, {'page_size':1.0}, {'page_size':'1'}, {'window_end_sequence':False}, {'spoof':1}):
         with pytest.raises(ValidationError):
             mod.ActivityQuery(**fields)
-    for raw in ('true', '-1', '+1', '1.0', '１２', '9'*100):
+    for raw in ('true', '-1', '+1', '1.0', '\uff11\uff12', '9'*100):
         with pytest.raises(ValidationError):
             mod.ActivityHTTPQuery(window_end_sequence=raw)
     assert mod.ActivityHTTPQuery(before_sequence='51', window_end_sequence='100', page_size='50').before_sequence == 51

@@ -89,7 +89,7 @@ class D3ReportResponse(BaseModel):
 
     # When the body is the current (done) artifact but a newer failed/superseded
     # attempt exists (is_current=false), these carry that attempt's status/error so
-    # the UI can surface "最近一次重试失败" without losing the still-valid current data.
+    # the UI can surface "last retry failed" without losing the still-valid current data.
     # Populated by the GET endpoint; None when there is no newer failed attempt.
     latest_attempt_status: Literal["done", "failed", "superseded"] | None = None
     latest_attempt_error: str | None = None
@@ -145,7 +145,7 @@ class D3AdviceResponse(BaseModel):
     error: str | None = None
     # When `status` reflects the current (done) generation but a newer failed
     # attempt exists (is_current=false), these carry that attempt's status/error so
-    # the UI can surface "最近一次重试失败" without losing the still-valid current advice.
+    # the UI can surface "last retry failed" without losing the still-valid current advice.
     latest_attempt_status: Literal["done", "failed"] | None = None
     latest_attempt_error: str | None = None
 

@@ -1,7 +1,7 @@
 """Integration and permission tests for the supply chain risk map module.
 
 Covers:
-1. CSV export includes source column (来源)
+1. CSV export includes source column (source)
 2. Viewer role gets 403 on snapshot generation
 3. field_qe role has EDIT permission (not 403)
 4. UNIQUE NULLS NOT DISTINCT constraint prevents duplicate snapshots
@@ -35,7 +35,7 @@ async def admin_user(db, default_factory):
     )
     role = result.scalar_one_or_none()
     if role is None:
-        db.add(RoleDefinition(role_key="admin", name_zh="管理员", name_en="Admin", is_system=True, is_active=True))
+        db.add(RoleDefinition(role_key="admin", name_zh="Administrator", name_en="Admin", is_system=True, is_active=True))
         await db.flush()
         result = await db.execute(select(RoleDefinition).where(RoleDefinition.role_key == "admin"))
         role = result.scalar_one()
@@ -68,7 +68,7 @@ async def viewer_user(db, default_factory):
     )
     role = result.scalar_one_or_none()
     if role is None:
-        db.add(RoleDefinition(role_key="viewer", name_zh="查看者", name_en="Viewer", is_system=True, is_active=True))
+        db.add(RoleDefinition(role_key="viewer", name_zh="Viewer", name_en="Viewer", is_system=True, is_active=True))
         await db.flush()
         result = await db.execute(select(RoleDefinition).where(RoleDefinition.role_key == "viewer"))
         role = result.scalar_one()
@@ -141,7 +141,7 @@ async def test_csv_export_contains_source_column(admin_client, db):
     assert response.status_code == 200
     assert "text/csv" in response.headers["content-type"]
     lines = response.text.split("\n")
-    assert any("来源" in line for line in lines[:2])
+    assert any("source" in line for line in lines[:2])
 
 
 @pytest.mark.asyncio
@@ -165,7 +165,7 @@ async def test_field_qe_has_edit_permission(db, client, admin_user, default_fact
     )
     role = result.scalar_one_or_none()
     if role is None:
-        db.add(RoleDefinition(role_key="field_qe", name_zh="现场质量工程师", name_en="Field QE", is_system=True, is_active=True))
+        db.add(RoleDefinition(role_key="field_qe", name_zh="Fertigungsqualitätsingenieur", name_en="Field QE", is_system=True, is_active=True))
         await db.flush()
         result = await db.execute(select(RoleDefinition).where(RoleDefinition.role_key == "field_qe"))
         role = result.scalar_one()

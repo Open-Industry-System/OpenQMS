@@ -56,8 +56,7 @@ export default function CustomerQualityPage() {
     fatal: "error", serious: "warning", general: "info", minor: "info",
   };
   const severityVariant = (s: string): string => {
-    const keyMap: Record<string, string> = { "致命": "fatal", "严重": "serious", "一般": "general", "轻微": "minor" };
-    return severityKeyToVariant[keyMap[s] || s] || "info";
+    return severityKeyToVariant[s] || "info";
   };
 
   const complaintStatusVariant = (s: string): string => {

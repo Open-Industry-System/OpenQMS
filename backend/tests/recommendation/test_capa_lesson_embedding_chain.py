@@ -80,7 +80,7 @@ async def test_capa_lesson_chain_d7_to_retrieval(db, default_factory, admin_user
     if dim is None:
         pytest.skip("document_embeddings.embedding column not present (pgvector schema not available)")
 
-    d7_text = "预防螺栓尺寸超差。增加首检频次。"
+    d7_text = "Prevent bolt dimensions out of tolerance. Increase first-article inspection frequency."
     capa = await _make_capa(
         db,
         default_factory.id,
@@ -105,8 +105,8 @@ async def test_capa_lesson_chain_d7_to_retrieval(db, default_factory, admin_user
     assert len(lessons) == 2
     lesson_ids = {str(l.lesson_id) for l in lessons}
     lesson_texts = {l.lesson_text for l in lessons}
-    assert "预防螺栓尺寸超差" in lesson_texts
-    assert "增加首检频次" in lesson_texts
+    assert "Prevent bolt dimensions out of tolerance" in lesson_texts
+    assert "Increase first-article inspection frequency" in lesson_texts
 
     outbox = (
         await db.execute(
@@ -138,7 +138,7 @@ async def test_capa_lesson_chain_d7_to_retrieval(db, default_factory, admin_user
 
     ctx = RecommendationContext(
         capa_data={
-            "d2_description": "螺栓尺寸超差",
+            "d2_description": "Bolt dimension out of tolerance",
             "product_line_code": "DC-DC-100",
             "report_id": capa.report_id,
         },
@@ -154,7 +154,7 @@ async def test_capa_lesson_chain_d7_to_retrieval(db, default_factory, admin_user
     returned_lesson_ids = {c.metadata.get("lesson_id") for c in cands}
     assert returned_lesson_ids & lesson_ids
     assert all(c.metadata.get("factory_id") == str(default_factory.id) for c in cands)
-    assert any("预防螺栓尺寸超差" in c.content for c in cands)
+    assert any("Prevent bolt dimensions out of tolerance" in c.content for c in cands)
 
 
 @pytest.mark.asyncio
@@ -171,7 +171,7 @@ async def test_capa_lesson_chain_d8_edit_to_retrieval(db, default_factory, admin
         status="D8_CLOSURE",
     )
 
-    d8_text = "更新作业指导书。培训操作员。"
+    d8_text = "Update the work instruction. Train the operators."
     await update_capa(db, capa, {"d8_closure": d8_text}, admin_user.user_id)
 
     lessons = (
@@ -201,7 +201,7 @@ async def test_capa_lesson_chain_d8_edit_to_retrieval(db, default_factory, admin
     assert len(embeddings_initial) == 2
 
     # Edit d8_closure: remove the training sentence.
-    d8_text_edited = "更新作业指导书。"
+    d8_text_edited = "Update the work instruction."
     await update_capa(db, capa, {"d8_closure": d8_text_edited}, admin_user.user_id)
 
     lessons_after = (
@@ -215,7 +215,7 @@ async def test_capa_lesson_chain_d8_edit_to_retrieval(db, default_factory, admin
     ).scalars().all()
     assert len(lessons_after) == 1
     kept_lesson = lessons_after[0]
-    assert kept_lesson.lesson_text == "更新作业指导书"
+    assert kept_lesson.lesson_text == "Update the work instruction"
 
     # Old embeddings for the deleted lesson should have been cleaned up.
     embeddings_old = (
@@ -247,7 +247,7 @@ async def test_capa_lesson_chain_d8_edit_to_retrieval(db, default_factory, admin
     # Query matching the kept text: should return the kept lesson.
     ctx_kept = RecommendationContext(
         capa_data={
-            "d2_description": "更新作业指导书",
+            "d2_description": "Update the work instruction",
             "product_line_code": "DC-DC-100",
             "report_id": capa.report_id,
         },
@@ -262,7 +262,7 @@ async def test_capa_lesson_chain_d8_edit_to_retrieval(db, default_factory, admin
     # Query matching the deleted text: the deleted lesson_id must not be returned.
     ctx_deleted = RecommendationContext(
         capa_data={
-            "d2_description": "培训操作员",
+            "d2_description": "Train the operators",
             "product_line_code": "DC-DC-100",
             "report_id": capa.report_id,
         },
@@ -284,7 +284,7 @@ async def test_capa_lesson_chain_d8_edit_to_retrieval(db, default_factory, admin
 async def test_d8_tags_and_legacy_text_only_retrieval_keep_unreviewed_scope(db, default_factory, admin_user):
     from app.services.capa_lessons_service import _extract_lessons
     capa = await _make_capa(db, default_factory.id, admin_user.user_id,
-        status='D8_CLOSURE', d7_prevention='正式预防要求', d8_closure='未验证的效果建议')
+        status='D8_CLOSURE', d7_prevention='Formal prevention requirement', d8_closure='Unverified effectiveness proposal')
     first = await _extract_lessons(db, capa, 'd8')
     repeated = await _extract_lessons(db, capa, 'd8')
     d7 = await _extract_lessons(db, capa, 'd7')
@@ -302,19 +302,19 @@ async def test_d8_tags_and_legacy_text_only_retrieval_keep_unreviewed_scope(db, 
     assert dim is not None
     provider = _make_provider(dim)
     await process_batch_once(db, provider)
-    context = RecommendationContext(capa_data={'d2_description': '效果建议',
+    context = RecommendationContext(capa_data={'d2_description': 'Effectiveness proposal',
         'product_line_code': 'DC-DC-100', 'report_id': capa.report_id}, stage='d4',
         factory_id=default_factory.id, user_product_lines=['DC-DC-100'])
     candidates = await LessonsLearnedSource(db, provider).retrieve(context)
     supplement = next(c for c in candidates if c.metadata['lesson_id'] == str(d8.lesson_id))
     assert supplement.metadata['review_scope'] == 'unreviewed_supplement'
     assert supplement.metadata['source_d_step'] == 'd8'
-    assert supplement.content.startswith('未审核补充')
-    assert supplement.to_d4_schema()['failure_cause_name'].startswith('未审核补充')
-    assert supplement.to_d5_suggestion_schema()['content'].startswith('未审核补充')
+    assert supplement.content.startswith('Unreviewed supplement')
+    assert supplement.to_d4_schema()['failure_cause_name'].startswith('Unreviewed supplement')
+    assert supplement.to_d5_suggestion_schema()['content'].startswith('Unreviewed supplement')
     formal = next(c for c in candidates if c.metadata['lesson_id'] == str(d7[0].lesson_id))
     assert 'review_scope' not in formal.metadata
-    assert '未审核补充' not in formal.content
+    assert 'Unreviewed supplement' not in formal.content
     assert d8.tags == []
     assert not db.is_modified(d8, include_collections=True)
     await db.refresh(d8)

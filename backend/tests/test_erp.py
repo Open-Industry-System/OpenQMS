@@ -102,7 +102,7 @@ async def erp_admin(erp_db: AsyncSession) -> User:
     if role is None:
         role = RoleDefinition(
             role_key="admin",
-            name_zh="管理员",
+            name_zh="Administrator",
             name_en="Admin",
             is_system=True,
             is_active=True,

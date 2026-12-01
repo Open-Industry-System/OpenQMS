@@ -118,7 +118,7 @@ async def test_patch_not_found_404(user_mgmt_client):
 async def test_patch_forbidden_without_user_mgmt(db, default_factory):
     # temp role WITHOUT user_mgmt permission + temp user -> must get 403
     from httpx import ASGITransport, AsyncClient
-    role = RoleDefinition(role_key="no_user_mgmt_test", name_zh="无用户管理", name_en="NoUM",
+    role = RoleDefinition(role_key="no_user_mgmt_test", name_zh="No user management", name_en="NoUM",
                           is_system=False, is_active=True)
     db.add(role); await db.flush()
     user = User(user_id=uuid.uuid4(), username="no_um_user", display_name="N",

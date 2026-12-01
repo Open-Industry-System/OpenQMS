@@ -118,7 +118,7 @@ async def claim_batch(db: AsyncSession, batch_size: int) -> list[dict]:
 
 async def process_one(db: AsyncSession, claimed: dict) -> None:
     """Process a single claimed input in its own transaction. Idempotent via claim_token."""
-    # 重新锁 + claim_token 校验
+    # re-lock + claim_token check
     row = (
         await db.execute(
             text(
@@ -132,22 +132,22 @@ async def process_one(db: AsyncSession, claimed: dict) -> None:
         )
     ).first()
     if row is None:
-        # token 不匹配 / 已被 recovery 重置 → 放弃。SELECT 已开事务，关闭以免
-        # idle-in-transaction 拖到批次结束。
+        # token mismatch / already reset by recovery -> give up. The SELECT opened a transaction; close it so it does not
+        # idle-in-transaction idle-in-transaction until the end of the batch.
         if db.in_transaction():
             await db.commit()
         return
 
     inp = row._mapping
     if inp["status"] != "processing":
-        # 释放 FOR UPDATE 行锁，不丢弃已提交的 claim 状态。
+        # release the FOR UPDATE row lock without discarding the committed claim state.
         await db.commit()
         return
 
     attempt_count = int(inp["attempt_count"])
     max_attempts = int(inp["max_attempts"])
 
-    # max_attempts 终态（claim 后 attempt 已 +1，可能已超过上限）
+    # max_attempts terminal state (attempt was already +1 after claim and may exceed the limit)
     if attempt_count > max_attempts:
         await db.execute(
             text(

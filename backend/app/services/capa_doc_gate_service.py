@@ -53,7 +53,7 @@ async def _lock_doc_gate_write(
         db, capa, user_id, required_level
     )
     if capa.status != "D8_GATE_PENDING":
-        raise ValueError("当前状态不可写入文档门禁")
+        raise ValueError("Document gate cannot be written in the current status")
     from types import SimpleNamespace
     from app.services.capa_d5_measures import full_d5_material
     capa._d5_material = await full_d5_material(db, capa,
@@ -122,20 +122,20 @@ async def _phase1_create_running(db: AsyncSession, capa: CAPAEightD, user_id: uu
         now = datetime.now(timezone.utc)
         failed = CapaDocgAnalysis(
             analysis_id=uuid.uuid4(), capa_id=capa.report_id, factory_id=capa.factory_id,
-            is_current=False, status="failed", error="LLM 未配置", llm_available=False,
+            is_current=False, status="failed", error="LLM not configured", llm_available=False,
             completed_at=now, generated_by=user_id,
         )
         db.add(failed)
         db.add(AuditLog(
             table_name="capa_eightd", record_id=capa.report_id, action="DOC_IMPACT_ANALYZED",
             changed_fields={
-                "status": "failed", "error": "LLM 未配置",
+                "status": "failed", "error": "LLM not configured",
                 "llm_available": False, "affected_doc_count": 0,
             },
             operated_by=user_id, factory_id=capa.factory_id, operated_at=now,
         ))
         await db.commit()
-        raise ValueError("BLOCKED: 无 LLM 凭证")
+        raise ValueError("BLOCKED: no LLM credentials")
     # Create running
     attempt_token = uuid.uuid4()
     analysis = CapaDocgAnalysis(
@@ -171,7 +171,7 @@ async def _phase2_llm(db: AsyncSession, capa: CAPAEightD, p1: dict) -> dict:
     # complete_json may return non-dict (array/null) if provider ignores schema —
     # convert to llm_error so phase3 CAS marks failed instead of leaving running.
     if not isinstance(raw, dict):
-        return {"llm_error": f"LLM 输出非对象: {type(raw).__name__}"}
+        return {"llm_error": f"LLM output is not an object: {type(raw).__name__}"}
     raw["model"] = getattr(pc, "model", "unknown")
     raw["_input_hash"] = input_hash
     raw["_cp_input_hash"] = cp_inputs
@@ -469,36 +469,36 @@ def _build_prompt(capa: CAPAEightD, candidates: list[dict]) -> str:
             line += f" can-add-under: {[f'{p}/{t}' for p,t in unique]}"
         doc_lines.append(line)
 
-    return f"""你是一个质量工程师的文档影响分析助手。
-请根据以下 8D 报告内容，分析哪些受控文档（控制计划 CP、FMEA）需要更新。
+    return f"""You are a document impact analysis assistant for quality engineers.
+Based on the 8D report below, analyze which controlled documents (control plan CP, FMEA) need to be updated.
 
-8D 信息：
-- 产品线: {capa.product_line_code}
-- 根因: {capa.d4_root_cause or '（未填写）'}
-- 永久措施: {capa.d5_correction or '（未填写）'}
-- 预防复发: {capa.d7_prevention or '（未填写）'}
-- 严重度: {capa.severity}
-- 关联 FMEA: {capa.fmea_ref_id or '（无）'}
+8D information:
+- Product line: {capa.product_line_code}
+- Root cause: {capa.d4_root_cause or '(not filled in)'}
+- Permanent actions: {capa.d5_correction or '(not filled in)'}
+- Recurrence prevention: {capa.d7_prevention or '(not filled in)'}
+- Severity: {capa.severity}
+- Linked FMEA: {capa.fmea_ref_id or '(none)'}
 
-可影响的文档（仅从以下清单选择）：
+Documents that may be affected (choose only from this list):
 {chr(10).join(doc_lines)}
 
-请以 JSON 格式输出 affected_docs 列表，每项含：
-- doc_id: 从上面清单中选择的文档 ID
-- key_points: 关键更新点列表，每项含：
+Output the affected_docs list as JSON; each item contains:
+- doc_id: document chosen from the list above ID
+- key_points: list of key update points; each item contains:
   - target_kind: "fmea_node" | "cp_item" | "document"
   - expected_action: "add" | "modify" | "delete"
-  - field: 字段名（必须来自 existing 的 allowed fields；add 时也须声明目标字段）
-  - 对于 modify/delete: target_key（必须等于 existing 中的完整 target_key；CP 为 item_id；FMEA 为 node_id）
-  - 对于 add: add_anchor = {{parent_node_id, node_type, business_key}}
-- update_suggestion: 更新建议文本
+  - field: field name (must come from the allowed fields of existing; add must also declare the target field)
+  - for modify/delete: target_key (must equal the full target_key in existing; item_id for CP, node_id for FMEA)
+  - for add: add_anchor = {{parent_node_id, node_type, business_key}}
+- update_suggestion: update suggestion text
 
-约束：
-- key_points 每项不可为空
-- doc_id 仅从上方清单选择
-- field 必须在该 target 的 allowed fields 内
-- 新增项必须用 add_anchor 表达，不得编造不存在的 node_id
-- document target_kind 仅用于 baseline 为空的新文档（FMEA 或 CP），expected_action 必须为 add"""
+Constraints:
+- key_points no item may be empty
+- doc_id choose only from the list above
+- field must be within the allowed fields of that target
+- new items must be expressed with add_anchor; never invent a non-existent node_id
+- document target_kind only for new documents with an empty baseline (FMEA or CP); expected_action must be add"""
 
 
 _RESPONSE_SCHEMA = {
@@ -564,7 +564,7 @@ def _remap_doc_id_via_target_keys(doc_id: str, candidates: list[dict]) -> str | 
     """If LLM put an existing target_key (e.g. CP item_id) in doc_id, map to parent doc.
 
     Small models often confuse allowlist item keys with document ids
-    (US-E2E-01.7: item UUID returned as doc_id → 'LLM 输出非法 doc_id').
+    (US-E2E-01.7: item UUID returned as doc_id → 'LLM invalid output doc_id').
     """
     for c in candidates:
         for t in c.get("existing_targets") or []:
@@ -589,7 +589,7 @@ def _validate_and_backfill(phase2: dict, candidates: list[dict]) -> list[dict] |
     """
     raw_docs = phase2.get("affected_docs")
     if not isinstance(raw_docs, list):
-        return "LLM 输出缺 affected_docs"
+        return "LLM output lacks affected_docs"
     if not raw_docs:
         return []
     cand_by_id = {str(c["doc_id"]): c for c in candidates}
@@ -597,7 +597,7 @@ def _validate_and_backfill(phase2: dict, candidates: list[dict]) -> list[dict] |
     out = []
     for d in raw_docs:
         if not isinstance(d, dict):
-            return "affected_docs 项必须为对象"
+            return "affected_docs items must be objects"
         doc_id = str(d.get("doc_id", ""))
         if doc_id not in cand_by_id:
             remapped = _remap_doc_id_via_target_keys(doc_id, candidates)
@@ -614,11 +614,11 @@ def _validate_and_backfill(phase2: dict, candidates: list[dict]) -> list[dict] |
         kps = d.get("key_points", [])
         if not isinstance(kps, list):
             # Treat non-list key_points as vacuous for a known doc → fail.
-            return f"文档「{cand.get('doc_name') or cand['doc_id']}」key_points 须为列表"
+            return f"Document '{cand.get('doc_name') or cand['doc_id']}': key_points must be a list"
         suggestion = d.get("update_suggestion")
         if not suggestion or not str(suggestion).strip():
             # Small models often leave this blank; default rather than fail whole analysis.
-            suggestion = f"请按关键更新点修订文档「{cand.get('doc_name') or cand['doc_id']}」"
+            suggestion = f"Please revise document '{cand.get('doc_name') or cand['doc_id']}' according to the key update points"
         seen_kps: set[str] = set()
         valid_kps: list[dict] = []
         for kp in kps:
@@ -650,7 +650,7 @@ def _validate_and_backfill(phase2: dict, candidates: list[dict]) -> list[dict] |
         if not valid_kps:
             # Known doc but zero usable key_points — vacuous pass; fail the
             # whole analysis rather than silently dropping the doc.
-            return f"文档「{cand.get('doc_name') or cand['doc_id']}」缺少有效 key_points"
+            return f"Document '{cand.get('doc_name') or cand['doc_id']}' lacks valid key_points"
         out.append({
             "doc_type": cand["doc_type"], "doc_id": cand["doc_id"], "doc_name": cand["doc_name"],
             "baseline_version_id": str(cand["baseline_version_id"]) if cand.get("baseline_version_id") else None,
@@ -671,29 +671,29 @@ _FMEA_ADD_FIELDS = {"prevention_control", "detection_control", "name"}
 def _validate_key_point(kp: dict, cand: dict) -> str | None:
     action = kp.get("expected_action")
     if action not in ("add", "modify", "delete"):
-        return f"非法 expected_action: {action}"
+        return f"invalid expected_action: {action}"
     kind = kp.get("target_kind")
     if kind not in ("fmea_node", "cp_item", "document"):
-        return f"非法 target_kind: {kind}"
+        return f"invalid target_kind: {kind}"
     # Presence (not truthiness) for discriminant mutual exclusion
     has_target_key = "target_key" in kp
     has_add_anchor = "add_anchor" in kp
     # document: baseline=NULL + add only; allowed for FMEA and CP (new docs after CAPA)
     if kind == "document":
         if cand["doc_type"] not in ("fmea", "control_plan"):
-            return "document target_kind 仅用于 fmea/control_plan"
+            return "document target_kind is only for fmea/control_plan"
         if action != "add":
-            return "document 仅允许 expected_action=add"
+            return "document only allows expected_action=add"
         if cand.get("baseline_version") is not None:
-            return "document add 仅允许 baseline=NULL"
+            return "document add only allows baseline=NULL"
         if has_target_key or has_add_anchor:
-            return "document add 不得带 target_key/add_anchor"
+            return "document add must not have target_key/add_anchor"
         return None
     if not (
         (kind == "cp_item" and cand["doc_type"] == "control_plan")
         or (kind == "fmea_node" and cand["doc_type"] == "fmea")
     ):
-        return "doc_type/target_kind 错配"
+        return "doc_type/target_kind mismatch"
     if has_target_key and has_add_anchor:
         # Small models often emit both; keep the field required by action.
         if action == "add":
@@ -704,7 +704,7 @@ def _validate_key_point(kp: dict, cand: dict) -> str | None:
             has_add_anchor = False
     if action in ("modify", "delete"):
         if not has_target_key or not str(kp.get("target_key") or "").strip():
-            return f"{action} 须 target_key"
+            return f"{action} requires target_key"
         cleaned = _clean_target_key(kp.get("target_key"))
         kp["target_key"] = cleaned
         existing = {t["target_key"]: t for t in cand.get("existing_targets", [])}
@@ -723,21 +723,21 @@ def _validate_key_point(kp: dict, cand: dict) -> str | None:
                     cleaned = matches[0]
                     kp["target_key"] = cleaned
                 else:
-                    return f"target_key 不在 allowlist: {kp['target_key']}"
+                    return f"target_key not in allowlist: {kp['target_key']}"
         field = kp.get("field")
         if not field or not str(field).strip():
-            return f"{action} 须 field"
+            return f"{action} requires field"
         allowed_fields = set(existing[kp["target_key"]].get("allowed_fields", []))
         if str(field) not in allowed_fields:
-            return f"field '{field}' 不在允许字段: {sorted(allowed_fields)}"
+            return f"field '{field}' not in allowed fields: {sorted(allowed_fields)}"
     if action == "add":
         if not has_add_anchor or not isinstance(kp.get("add_anchor"), dict) or not kp["add_anchor"]:
-            return "add 须 add_anchor"
+            return "add requires add_anchor"
         if has_target_key:
-            return "add 不得带 target_key"
+            return "add must not have target_key"
         a = kp["add_anchor"]
         if not a.get("parent_node_id") or not a.get("node_type") or not str(a.get("business_key", "")).strip():
-            return "add_anchor 三字段须非空"
+            return "add_anchor all three fields must be non-empty"
         # Coerce common LLM inventions for CP adds (e.g. ControlPlanItem) to an
         # allowlisted (parent, node_type) pair for this candidate when unique.
         if a["node_type"] not in _ALLOWED_NODE_TYPES:
@@ -753,16 +753,16 @@ def _validate_key_point(kp: dict, cand: dict) -> str | None:
             elif len(set(matches)) == 1:
                 a["node_type"] = matches[0]
             else:
-                return f"非法 node_type: {a['node_type']}"
+                return f"invalid node_type: {a['node_type']}"
         allowed_parents = {(x["parent_node_id"], x["node_type"]) for x in cand.get("add_anchors", [])}
         if (a["parent_node_id"], a["node_type"]) not in allowed_parents:
-            return "add_anchor 不在 allowlist"
+            return "add_anchor not in allowlist"
         field = kp.get("field")
         if not field or not str(field).strip():
-            return "add 须 field"
+            return "add requires field"
         allowed = _CP_ADD_FIELDS if kind == "cp_item" else _FMEA_ADD_FIELDS
         if str(field) not in allowed:
-            return f"add field '{field}' 不在允许字段: {sorted(allowed)}"
+            return f"add field '{field}' not in allowed fields: {sorted(allowed)}"
     return None
 
 # ---------------------------------------------------------------------------
@@ -781,9 +781,9 @@ async def run_audit(db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID) -> d
         )
     )
     if analysis is None or analysis.status != "done":
-        raise ValueError("未生成有效影响分析")
+        raise ValueError("No valid impact analysis generated")
     if not analysis.affected_docs:
-        raise ValueError("空影响清单须人工确认，不可运行自动审核")
+        raise ValueError("An empty impact list must be confirmed manually; automatic audit not possible")
     # JSON references have no FK to their source.  Serialize their creation
     # with source deletion in CAPA -> ProductLine -> document order.
     from app.services.product_line_service import lock_candidate_scopes
@@ -791,11 +791,11 @@ async def run_audit(db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID) -> d
     identities = []
     for doc in analysis.affected_docs:
         if not isinstance(doc, dict) or doc.get("doc_type") not in {"fmea", "control_plan"}:
-            raise ValueError("影响清单文档非法")
+            raise ValueError("Impact list document invalid")
         try:
             identities.append((doc["doc_type"], uuid.UUID(str(doc["doc_id"]))))
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("影响清单文档非法") from exc
+            raise ValueError("Impact list document invalid") from exc
     await lock_candidate_scopes(db, [(capa.factory_id, capa.product_line_code)])
     # Lock the complete CP input set before a referenced subset: otherwise
     # another CAPA publisher can take the same CPs in the reverse UUID order.
@@ -811,14 +811,14 @@ async def run_audit(db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID) -> d
         ).execution_options(populate_existing=True)
     )
     if analysis is None or analysis.status != "done":
-        raise ValueError("影响分析已失效，请重新生成影响分析")
+        raise ValueError("Impact analysis is invalid, please regenerate")
     # C9 precheck
     candidates = await _build_allowlist(db, capa)
     cur_hash = _compute_input_hash(capa, candidates)
     if cur_hash != analysis.analysis_input_hash:
-        raise ValueError("分析输入已变更，请重新生成影响分析")
+        raise ValueError("Analysis inputs changed, please regenerate the impact analysis")
     if not analysis.affected_docs:
-        raise ValueError("空影响清单须人工确认，不可运行自动审核")
+        raise ValueError("An empty impact list must be confirmed manually; automatic audit not possible")
     audit_run_id = uuid.uuid4()
     now = datetime.now(timezone.utc)
     audits = []
@@ -911,7 +911,7 @@ async def _insert_decision(db, analysis_id, factory_id, decision, user_id, now, 
         current._d5_material = await full_d5_material(db, current,
             scope=SimpleNamespace(user=SimpleNamespace(user_id=user_id)))
         if _compute_input_hash(current, candidates) != identity.analysis_input_hash:
-            raise ValueError("分析输入已变更，请重新生成影响分析")
+            raise ValueError("Analysis inputs changed, please regenerate the impact analysis")
     db.add(CapaDocgDecision(
         analysis_id=analysis_id, audit_run_id=audit_run_id,
         revision=(max_rev if max_rev is not None else -1) + 1,
@@ -1116,28 +1116,28 @@ async def record_defer(db: AsyncSession, capa: CAPAEightD, reason: str, owner_id
     """
     capa = await _lock_doc_gate_write(db, capa, user_id)
     if not reason or not str(reason).strip():
-        raise ValueError("defer reason 必填")
+        raise ValueError("defer reason is required")
     from app.models.user import User
     from app.core.factory_scope import get_user_factory_ids
     owner = await db.get(User, owner_id)
     if owner is None or not owner.is_active:
-        raise ValueError("defer_owner 不存在或未激活")
+        raise ValueError("defer_owner does not exist or is inactive")
     if owner.factory_id != capa.factory_id:
         user_fids = await get_user_factory_ids(owner, db)
         if capa.factory_id not in user_fids:
-            raise ValueError("defer_owner 无当前工厂授权")
+            raise ValueError("defer_owner has no authorization for the current plant")
     analysis = await db.scalar(
         select(CapaDocgAnalysis).where(
             CapaDocgAnalysis.capa_id == capa.report_id, CapaDocgAnalysis.is_current == True
         )
     )
     if analysis is None:
-        raise ValueError("未生成影响分析")
+        raise ValueError("No impact analysis generated")
     await lock_analysis_inputs(db, analysis)
     # C9 precheck
     candidates = await _build_allowlist(db, capa)
     if _compute_input_hash(capa, candidates) != analysis.analysis_input_hash:
-        raise ValueError("分析输入已变更，请重新生成影响分析")
+        raise ValueError("Analysis inputs changed, please regenerate the impact analysis")
     from datetime import date as date_cls
     dl = deadline if isinstance(deadline, date_cls) else date_cls.fromisoformat(str(deadline))
     now = datetime.now(timezone.utc)
@@ -1161,19 +1161,19 @@ async def confirm_no_affected(db: AsyncSession, capa: CAPAEightD, user_id: uuid.
         )
     )
     if analysis is None or analysis.status != "done":
-        raise ValueError("未生成有效影响分析")
+        raise ValueError("No valid impact analysis generated")
     await lock_analysis_inputs(db, analysis)
     candidates = await _build_allowlist(db, capa)
     if _compute_input_hash(capa, candidates) != analysis.analysis_input_hash:
-        raise ValueError("分析输入已变更，请重新生成影响分析")
+        raise ValueError("Analysis inputs changed, please regenerate the impact analysis")
     if analysis.affected_docs:
-        raise ValueError("仅空清单可确认")
+        raise ValueError("Only an empty list can be confirmed")
     now = datetime.now(timezone.utc)
     await _insert_decision(db, analysis.analysis_id, capa.factory_id, "passed", user_id, now, None, [],
                           no_affected_confirmed=True)
     db.add(AuditLog(
         table_name="capa_eightd", record_id=capa.report_id, action="DOC_GATE_PASSED",
-        changed_fields={"reason": "空清单人工确认", "no_affected_confirmed": True, "doc_count": 0},
+        changed_fields={"reason": "Empty list confirmed manually", "no_affected_confirmed": True, "doc_count": 0},
         operated_by=user_id, factory_id=capa.factory_id, operated_at=now,
     ))
     await db.commit()
@@ -1206,9 +1206,9 @@ async def record_gate_waiver(
     """
     capa = await _lock_doc_gate_write(db, capa, user_id, PermissionLevel.APPROVE)
     if not reason or not str(reason).strip():
-        raise ValueError("waiver reason 必填")
+        raise ValueError("waiver reason is required")
     if not items:
-        raise ValueError("waiver items 必填（至少一个 blocked_modify keypoint）")
+        raise ValueError("waiver items are required (at least one blocked_modify keypoint)")
 
     # Phase A: locate current analysis (no lock yet — may 404 early)
     analysis = await db.scalar(
@@ -1217,7 +1217,7 @@ async def record_gate_waiver(
         )
     )
     if analysis is None or analysis.status != "done":
-        raise ValueError("未生成影响分析")
+        raise ValueError("No impact analysis generated")
 
     # Phase B: lock analysis, then re-read latest decision under the lock (TOCTOU)
     await db.execute(
@@ -1230,11 +1230,11 @@ async def record_gate_waiver(
         .order_by(CapaDocgDecision.revision.desc()).limit(1)
     )
     if latest_decision is None:
-        raise ValueError("请先运行文档审核")
+        raise ValueError("Please run the document audit first")
     if latest_decision.decision != "blocked":
-        raise ValueError(f"当前决策状态为 {latest_decision.decision}，只能豁免已阻塞的审核")
+        raise ValueError(f"Current decision status is {latest_decision.decision}; only blocked audits can be waived")
     if latest_decision.audit_run_id is None:
-        raise ValueError("blocked 决策缺少 audit_run_id，请重新运行文档审核")
+        raise ValueError("Blocked decision missing audit_run_id, please rerun the document audit")
 
     from app.services.capa_doc_gate_waiver import prepare_structured_waiver
 

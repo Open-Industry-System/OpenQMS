@@ -210,8 +210,8 @@ def test_complaint_schema_rejects_invalid_category():
             product_line_code="DC-DC-100",
             customer_id="00000000-0000-0000-0000-000000000001",
             category="bad",
-            severity="一般",
-            defect_desc="功能异常",
+            severity="general",
+            defect_desc="Malfunction",
             received_date=date.today(),
         )
 
@@ -255,13 +255,13 @@ def test_ppm_returns_none_when_no_denominator():
 def test_customer_requirements_item_structure():
     from app.schemas.control_plan import CustomerRequirementItem
     item = CustomerRequirementItem(
-        title="包装要求",
-        description="外箱标识",
+        title="Packaging requirement",
+        description="Outer box label",
         source_customer_id=uuid.uuid4(),
         source="csr",
     )
     assert item.source == "csr"
-    assert item.title == "包装要求"
+    assert item.title == "Packaging requirement"
 
 
 def test_dashboard_schema_accepts_new_fields():

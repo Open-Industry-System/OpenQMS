@@ -42,10 +42,10 @@ def _check_factory_access(entity, scope: RequestScope):
     if not hasattr(entity, "factory_id") or entity.factory_id is None:
         return
     if scope.effective_factory_id and entity.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="预警不存在")
+        raise HTTPException(status_code=404, detail="Alert does not exist")
     if scope.factory_scope.accessible_factory_ids is not None:
         if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="预警不存在")
+            raise HTTPException(status_code=404, detail="Alert does not exist")
 
 
 def _apply_factory_filter(query, model, scope: RequestScope):
@@ -96,7 +96,7 @@ async def list_alerts(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier_risk module")
 
     query = select(SupplierRiskAlert)
     count_query = select(func.count()).select_from(SupplierRiskAlert)
@@ -152,11 +152,11 @@ async def get_alert(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier_risk module")
 
     alert = await db.get(SupplierRiskAlert, alert_id)
     if not alert:
-        raise HTTPException(status_code=404, detail="预警不存在")
+        raise HTTPException(status_code=404, detail="Alert does not exist")
     _check_factory_access(alert, scope)
 
     ar = AlertResponse.model_validate(alert)
@@ -176,17 +176,17 @@ async def handle_alert_route(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the supplier_risk module")
 
     # close requires APPROVE level (manager or admin)
     if req.action == "close":
         if perm_level < PermissionLevel.APPROVE:
-            raise HTTPException(status_code=403, detail="关闭预警需要审批权限")
+            raise HTTPException(status_code=403, detail="Approval permission required to close an alert")
 
     # Factory access check
     alert = await db.get(SupplierRiskAlert, alert_id)
     if not alert:
-        raise HTTPException(status_code=404, detail="预警不存在")
+        raise HTTPException(status_code=404, detail="Alert does not exist")
     _check_factory_access(alert, scope)
 
     try:
@@ -205,12 +205,12 @@ async def create_scar_from_alert_route(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the supplier_risk module")
 
     # Factory access check
     alert = await db.get(SupplierRiskAlert, alert_id)
     if not alert:
-        raise HTTPException(status_code=404, detail="预警不存在")
+        raise HTTPException(status_code=404, detail="Alert does not exist")
     _check_factory_access(alert, scope)
 
     try:
@@ -229,12 +229,12 @@ async def create_capa_from_alert_route(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the supplier_risk module")
 
     # Factory access check
     alert = await db.get(SupplierRiskAlert, alert_id)
     if not alert:
-        raise HTTPException(status_code=404, detail="预警不存在")
+        raise HTTPException(status_code=404, detail="Alert does not exist")
     _check_factory_access(alert, scope)
 
     try:
@@ -256,12 +256,12 @@ async def evaluate_one(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the supplier_risk module")
 
     # If user specified a product_line_code, check it's within scope
     if product_line_code and scope.pl_scope.mode == "EXPLICIT":
         if scope.pl_scope.codes and product_line_code not in scope.pl_scope.codes:
-            raise HTTPException(status_code=403, detail="无权访问该产品线")
+            raise HTTPException(status_code=403, detail="No access to this product line")
 
     try:
         result = await evaluate_supplier_risk(db, supplier_id, product_line_code)
@@ -279,12 +279,12 @@ async def evaluate_all(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier_risk module")
 
     # If user specified a product_line_code, check it's within scope
     if product_line_code and scope.pl_scope.mode == "EXPLICIT":
         if scope.pl_scope.codes and product_line_code not in scope.pl_scope.codes:
-            raise HTTPException(status_code=403, detail="无权访问该产品线")
+            raise HTTPException(status_code=403, detail="No access to this product line")
 
     results = await evaluate_all_suppliers(db, product_line_code)
     return [EvaluationResponse(**r) for r in results]
@@ -300,7 +300,7 @@ async def dashboard(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier_risk module")
 
     # Build base alert query with factory + pl scope filters
     base_alert = select(SupplierRiskAlert)
@@ -377,7 +377,7 @@ async def list_rule_configs(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier_risk module")
 
     # If user specified a product_line_code, check it's within scope
     if product_line_code and scope.pl_scope.mode == "EXPLICIT":
@@ -398,12 +398,12 @@ async def update_rule_config(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier_risk module")
 
     # Factory access check on the config
     config = await db.get(SupplierRiskConfig, config_id)
     if not config:
-        raise HTTPException(status_code=404, detail="配置不存在")
+        raise HTTPException(status_code=404, detail="Configuration does not exist")
     _check_factory_access(config, scope)
 
     try:
@@ -423,7 +423,7 @@ async def list_channels(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the supplier_risk module")
 
     query = select(SupplierRiskNotificationChannel).order_by(SupplierRiskNotificationChannel.created_at.desc())
     query = _apply_factory_filter(query, SupplierRiskNotificationChannel, scope)
@@ -454,7 +454,7 @@ async def create_channel(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier_risk module")
 
     from app.services.supplier_risk.notifier import encrypt_secret
     config = req.config.copy()
@@ -495,11 +495,11 @@ async def update_channel(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier_risk module")
 
     channel = await db.get(SupplierRiskNotificationChannel, channel_id)
     if not channel:
-        raise HTTPException(status_code=404, detail="通知渠道不存在")
+        raise HTTPException(status_code=404, detail="Notification channel does not exist")
     _check_factory_access(channel, scope)
 
     from app.services.supplier_risk.notifier import encrypt_secret
@@ -533,11 +533,11 @@ async def delete_channel(
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the supplier_risk module")
 
     channel = await db.get(SupplierRiskNotificationChannel, channel_id)
     if not channel:
-        raise HTTPException(status_code=404, detail="通知渠道不存在")
+        raise HTTPException(status_code=404, detail="Notification channel does not exist")
     _check_factory_access(channel, scope)
     await db.delete(channel)
     await db.commit()

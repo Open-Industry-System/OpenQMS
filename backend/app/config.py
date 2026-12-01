@@ -39,14 +39,14 @@ class Settings(BaseSettings):
     NEO4J_DATABASE: str = "neo4j"
     GRAPH_REPOSITORY: str = "jsonb"  # "jsonb" or "neo4j"
 
-    # LLM 推荐（可选，未设置则纯规则引擎模式）
-    LLM_PROVIDER: str = ""       # claude | openai | local | 留空=纯规则
+    # LLM recommendations (optional; pure rule-engine mode when unset)
+    LLM_PROVIDER: str = ""       # claude | openai | local | empty = rules only
     LLM_API_KEY: str = ""
-    LLM_MODEL: str = ""          # 各 provider 有内部默认值
-    LLM_BASE_URL: str = ""       # 仅 local 模式
-    LLM_TIMEOUT: int = 5         # 超时秒数
-    CAPA_DRAFT_LLM_TIMEOUT: int = Field(default=15, ge=1, le=60)  # CAPA 8D AI 起草超时
-    REPORT_LLM_TIMEOUT: int = Field(default=10, ge=1, le=120)  # 管理评审报告 AI 生成超时
+    LLM_MODEL: str = ""          # each provider has an internal default
+    LLM_BASE_URL: str = ""       # local mode only
+    LLM_TIMEOUT: int = 5         # timeout in seconds
+    CAPA_DRAFT_LLM_TIMEOUT: int = Field(default=15, ge=1, le=60)  # CAPA 8D AI drafting timeout
+    REPORT_LLM_TIMEOUT: int = Field(default=10, ge=1, le=120)  # management review report AI generation timeout
 
     # Embedding & semantic search
     EMBEDDING_PROVIDER: str = ""        # "openai" | "ollama" | "" (follows LLM_PROVIDER)

@@ -34,7 +34,7 @@ async def proof_case(committed_runtime, monkeypatch):
         report = await db.scalar(select(CAPAEightD))
         user = await db.get(User, case.user_id)
         report.status = 'D4_ROOT_CAUSE'
-        report.d4_root_cause = '\t原始根因\u00a0'
+        report.d4_root_cause = '\tOriginal root cause\u00a0'
         fmea = FMEADocument(document_no='T4-' + uuid4().hex[:12], title='fixture',
             factory_id=report.factory_id, product_line_code=report.product_line_code,
             graph_data={'nodes': [{'id': 'cause-1', 'type': 'FailureCause'},
@@ -50,7 +50,7 @@ async def proof_case(committed_runtime, monkeypatch):
         app.include_router(router)
         app.dependency_overrides[get_db] = lambda: db
         app.dependency_overrides[get_request_scope] = lambda: scope
-        body = {'root_cause_text': '原始根因', 'method': 'measurement', 'conclusion': 'passed',
+        body = {'root_cause_text': 'Original root cause', 'method': 'measurement', 'conclusion': 'passed',
             'source_ref': {'fmea_id': str(fmea.fmea_id), 'cause_node_id': 'cause-1'},
             'source_declaration': {'declares_complete_coverage': True}}
         async with AsyncClient(transport=ASGITransport(app=app, client=('127.0.0.1', 1234)), base_url='http://test') as client:
@@ -182,7 +182,7 @@ async def test_matching_revision_binds_current_id_and_new_node_version(proof_cas
     first = await c.client.post(c.url, json=c.body)
     assert first.status_code == 200
     old = await c.db.scalar(select(CapaD4RootCauseSourceProof))
-    for text in ('different', '\t原始根因\u00a0'):
+    for text in ('different', '\tOriginal root cause\u00a0'):
         await update_capa(c.db, c.report, {'d4_root_cause': text}, c.user.user_id)
     c.fmea.graph_data = {'nodes': [{'id': 'cause-1', 'type': 'FailureCause', 'data': {'name': 'new version'}}]}
     await c.db.commit()

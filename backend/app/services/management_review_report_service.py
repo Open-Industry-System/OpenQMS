@@ -22,19 +22,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 REPORT_SECTIONS = [
-    {"key": "previous_review_actions", "title": "1. 以往管理评审措施落实情况", "source": "data_package"},
-    {"key": "quality_goals", "title": "2. 质量目标实现程度", "source": "data_package"},
-    {"key": "internal_audits", "title": "3. 审核结果", "source": "data_package"},
-    {"key": "capa_stats", "title": "4. 不合格与纠正措施", "source": "data_package"},
-    {"key": "fmea_risks", "title": "5. FMEA 风险分析", "source": "data_package"},
-    {"key": "spc_capability", "title": "6. SPC 过程能力", "source": "data_package"},
-    {"key": "supplier_performance", "title": "7. 外部供方绩效", "source": "data_package"},
-    {"key": "external_factors", "title": "8. 内外部因素变化", "source": "manual_input"},
-    {"key": "resource_adequacy", "title": "9. 资源充分性", "source": "manual_input"},
-    {"key": "customer_satisfaction", "title": "10. 顾客满意与反馈", "source": "manual_input"},
-    {"key": "equipment_monitoring", "title": "11. 监视测量结果（设备）", "source": "manual_input"},
-    {"key": "copq", "title": "12. 不良质量成本", "source": "manual_input"},
-    {"key": "manufacturing_feasibility", "title": "13. 制造可行性评估", "source": "manual_input"},
+    {"key": "previous_review_actions", "title": "1. Status of actions from previous management reviews", "source": "data_package"},
+    {"key": "quality_goals", "title": "2. Achievement of quality objectives", "source": "data_package"},
+    {"key": "internal_audits", "title": "3. Audit results", "source": "data_package"},
+    {"key": "capa_stats", "title": "4. Nonconformities and corrective actions", "source": "data_package"},
+    {"key": "fmea_risks", "title": "5. FMEA risk analysis", "source": "data_package"},
+    {"key": "spc_capability", "title": "6. SPC process capability", "source": "data_package"},
+    {"key": "supplier_performance", "title": "7. External provider performance", "source": "data_package"},
+    {"key": "external_factors", "title": "8. Changes in internal and external issues", "source": "manual_input"},
+    {"key": "resource_adequacy", "title": "9. Adequacy of resources", "source": "manual_input"},
+    {"key": "customer_satisfaction", "title": "10. Customer satisfaction and feedback", "source": "manual_input"},
+    {"key": "equipment_monitoring", "title": "11. Monitoring and measurement results (equipment)", "source": "manual_input"},
+    {"key": "copq", "title": "12. Cost of poor quality", "source": "manual_input"},
+    {"key": "manufacturing_feasibility", "title": "13. Manufacturing feasibility assessment", "source": "manual_input"},
 ]
 
 LLM_SECTION_SCHEMA = {
@@ -72,24 +72,24 @@ LLM_OUTPUT_SCHEMA = {
 
 def _format_data_package_section(key: str, data: dict | None) -> str:
     if not data:
-        return "暂无数据。"
+        return "No data yet."
     lines = []
     for k, v in data.items():
         if isinstance(v, dict):
             lines.append(f"- {k}: {json.dumps(v, ensure_ascii=False)}")
         else:
             lines.append(f"- {k}: {v}")
-    return "\n".join(lines) or "暂无数据。"
+    return "\n".join(lines) or "No data yet."
 
 
 def _format_manual_input_section(key: str, data: dict | str | None) -> str:
     if data is None:
-        return "未录入。"
+        return "Not entered."
     if isinstance(data, str):
         return data
     if isinstance(data, dict):
-        return data.get("summary", "未录入。")
-    return "未录入。"
+        return data.get("summary", "Not entered.")
+    return "Not entered."
 
 
 def _build_sections(data_package: dict | None, manual_inputs: dict | None) -> list[dict]:
@@ -119,20 +119,20 @@ def _build_sections(data_package: dict | None, manual_inputs: dict | None) -> li
 
 
 def _build_section_prompt(section: dict, review: ManagementReview) -> str:
-    return f"""你是一位资深的质量管理体系审核员，正在为 ISO 9001 §9.3 管理评审撰写报告章节。
+    return f"""You are a senior quality management system auditor writing a report section for an ISO 9001 §9.3 management review.
 
-【评审信息】
-评审编号：{review.doc_no}
-评审主题：{review.title}
-产品线：{review.product_line_code or "全厂"}
+[Review information]
+Review number: {review.doc_no}
+Review topic: {review.title}
+Product line: {review.product_line_code or "whole plant"}
 
-【章节】{section['title']}
+[Section] {section['title']}
 
-【基础内容】
+[Base content]
 {section['base_text'][:1500]}
 
-请基于以上内容，生成该章节的分析、关键发现和改进建议。
-输出必须严格为 JSON，不要包含任何 Markdown 代码块或其他说明。"""
+Based on the content above, generate the analysis, key findings and improvement recommendations for this section.
+The output must be strict JSON without any Markdown code blocks or other explanations."""
 
 
 async def _enrich_with_llm(
@@ -169,15 +169,15 @@ def _build_executive_prompt(sections: list[dict], review: ManagementReview) -> s
     for s in sections:
         summary_lines.append(f"{s['title']}: {s['base_text'][:200]}")
     combined = "\n".join(summary_lines)
-    return f"""基于以下管理评审各章节摘要，生成一份执行摘要（executive summary）和整体改进建议列表。
+    return f"""Based on the following management review section summaries, generate an executive summary and a list of overall improvement recommendations.
 
-【评审编号】{review.doc_no}
-【评审主题】{review.title}
+[Review number] {review.doc_no}
+[Review topic] {review.title}
 
-【章节摘要】
+[Section summaries]
 {combined[:3000]}
 
-请输出 JSON，包含 executive_summary（字符串）和 overall_recommendations（字符串数组）。"""
+Output JSON containing executive_summary (string) and overall_recommendations (string array)."""
 
 
 async def _generate_executive_summary(
@@ -217,8 +217,8 @@ async def _generate_executive_summary(
 
 def _fallback_executive_summary(review: ManagementReview) -> str:
     if not review.data_package:
-        return "【提示】当前尚未汇总数据，报告内容基于现有手工输入生成。建议在「汇总数据」后重新生成以获得完整报告。"
-    return "（未配置 AI 服务或 AI 生成失败，已回退到规则生成的章节内容。）"
+        return "[Note] Data has not been aggregated yet; the report is based on the existing manual input. Regenerate after 'Aggregate data' for a complete report."
+    return "(AI service not configured or AI generation failed; fell back to rule-generated section content.)"
 
 
 async def generate_report(
@@ -438,15 +438,15 @@ async def _write_audit(
 
 def export_report_markdown(content: dict) -> str:
     lines = []
-    lines.append("# 管理评审报告")
+    lines.append("# Management review report")
     lines.append("")
-    lines.append(f"生成时间：{content.get('generated_at', '')}")
-    lines.append(f"生成模型：{content.get('generation_model', '')}")
+    lines.append(f"Generated at: {content.get('generated_at', '')}")
+    lines.append(f"Generation model: {content.get('generation_model', '')}")
     lines.append("")
 
     summary = content.get("executive_summary", "")
     if summary:
-        lines.append("## 执行摘要")
+        lines.append("## Executive summary")
         lines.append(summary)
         lines.append("")
 
@@ -458,23 +458,23 @@ def export_report_markdown(content: dict) -> str:
             lines.append(section.get("base_text", ""))
             if section.get("ai_analysis"):
                 lines.append("")
-                lines.append("**分析：**")
+                lines.append("**Analysis:**")
                 lines.append(section["ai_analysis"])
             if section.get("findings"):
                 lines.append("")
-                lines.append("**关键发现：**")
+                lines.append("**Key findings:**")
                 for finding in section["findings"]:
                     lines.append(f"- {finding}")
             if section.get("recommendations"):
                 lines.append("")
-                lines.append("**改进建议：**")
+                lines.append("**Improvement recommendations:**")
                 for rec in section["recommendations"]:
                     lines.append(f"- {rec}")
         lines.append("")
 
     overall = content.get("overall_recommendations", [])
     if overall:
-        lines.append("## 总体改进建议")
+        lines.append("## Overall improvement recommendations")
         for rec in overall:
             lines.append(f"- {rec}")
         lines.append("")

@@ -1,4 +1,4 @@
-"""available_steps + _STATUS_ORDER 映射测试（US-E2E-01.3）。"""
+"""available_steps + _STATUS_ORDER mapping tests (US-E2E-01.3)."""
 import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -15,7 +15,7 @@ pytestmark = pytest.mark.requires_db
 
 @pytest.fixture
 async def capa_client(db, admin_user, default_factory):
-    """复制自 test_capa_verification_api.py:23（capa_client 不在 conftest，需本文件自带）。"""
+    """Copied from test_capa_verification_api.py:23 (capa_client is not in conftest, so this file brings its own)."""
     for mod, lvl in [("capa", 5), ("fmea", 5)]:
         existing = await db.execute(select(RolePermission).where(
             RolePermission.role_id == admin_user.role_id, RolePermission.module == mod))
@@ -33,9 +33,9 @@ async def capa_client(db, admin_user, default_factory):
 
 
 def test_status_order_contains_new_states_in_correct_sequence():
-    """结构性测试：_STATUS_ORDER 在 capa_draft_service.py:43 定义但全仓未被引用
-    （草稿路由用 local _STATUS_TO_STEP :345）。本测试只验结构一致性，不验草稿行为——
-    行为由 test_available_steps_empty_for_shell_states 覆盖。"""
+    """Structural test: _STATUS_ORDER is defined in capa_draft_service.py:43 but referenced nowhere in the repo
+    (the draft route uses the local _STATUS_TO_STEP :345). This test only checks structural consistency, not draft behavior——
+    behavior is covered by test_available_steps_empty_for_shell_states."""
     order = {s: i for i, s in enumerate(_STATUS_ORDER)}
     assert order["D7_PREVENTION"] < order["D7_COMPLETED"]
     assert order["D7_COMPLETED"] < order["D8_GATE_PENDING"]
@@ -44,7 +44,7 @@ def test_status_order_contains_new_states_in_correct_sequence():
 
 
 def test_status_order_includes_all_new_states():
-    """结构性：_STATUS_ORDER 含 3 新状态（结构一致性，非行为驱动）。"""
+    """Structural: _STATUS_ORDER contains the 3 new states (structural consistency, not behavior-driven)."""
     assert "D7_COMPLETED" in _STATUS_ORDER
     assert "D8_GATE_PENDING" in _STATUS_ORDER
     assert "D8_APPROVAL_PENDING" in _STATUS_ORDER
@@ -52,8 +52,8 @@ def test_status_order_includes_all_new_states():
 
 @pytest.mark.asyncio
 async def test_available_steps_empty_for_shell_states(capa_client, db, default_factory, admin_user):
-    """D7_COMPLETED/D8_GATE_PENDING/D8_APPROVAL_PENDING → available_steps: []。
-    端点为 GET /api/capa/{report_id}/draft/capabilities（capa.py:530）。"""
+    """D7_COMPLETED/D8_GATE_PENDING/D8_APPROVAL_PENDING → available_steps: [].
+    The endpoint is GET /api/capa/{report_id}/draft/capabilities (capa.py:530)."""
     for status in ("D7_COMPLETED", "D8_GATE_PENDING", "D8_APPROVAL_PENDING"):
         capa = CAPAEightD(
             report_id=uuid.uuid4(), document_no=f"8D-STEPS-{uuid.uuid4().hex[:6]}",

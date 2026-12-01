@@ -68,7 +68,7 @@ async def bootstrap() -> None:
         await db.flush()
         accounts = {}
         for label, level in [('editor', 3), ('approver', 4)]:
-            role = RoleDefinition(id=uuid.uuid4(), role_key=f't11_{label}_{run}', name_zh=f'专项测试 {label}', name_en=f'Task11 {label}', is_system=False, bypass_row_level_security=False)
+            role = RoleDefinition(id=uuid.uuid4(), role_key=f't11_{label}_{run}', name_zh=f'Spezialtest {label}', name_en=f'Task11 {label}', is_system=False, bypass_row_level_security=False)
             db.add(role)
             await db.flush()
             for module, permission in [('fmea', level), ('planning', level), ('dashboard', 1), ('special_characteristic', level)]:

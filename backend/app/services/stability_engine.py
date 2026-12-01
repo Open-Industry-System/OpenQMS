@@ -54,7 +54,7 @@ def compute_stability(study: StabilityStudy, measurements: list[StabilityMeasure
 
     # Conclusion: accept if no points outside control limits (simplified)
     out_of_control = any(m > ucl_mean or m < lcl_mean for m in means)
-    conclusion = "不可接受" if out_of_control else "可接受"
+    conclusion = "Not acceptable" if out_of_control else "Acceptable"
 
     return StabilityResult(
         study_id=study.study_id,

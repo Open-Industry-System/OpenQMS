@@ -52,11 +52,11 @@ const { TextArea } = Input;
 const stepIndex: Record<string, number> = {
   D1_TEAM: 0, D2_DESCRIPTION: 1, D3_INTERIM: 2, D4_ROOT_CAUSE: 3,
   D5_CORRECTION: 4, D6_VERIFICATION: 5,
-  D7_PREVENTION: 6, D7_COMPLETED: 6,        // 折叠到 D7 主步骤
-  D8_GATE_PENDING: 7, D8_APPROVAL_PENDING: 7, D8_CLOSURE: 7, ARCHIVED: 7,  // 折叠到 D8 主步骤
+  D7_PREVENTION: 6, D7_COMPLETED: 6,        // folded into the D7 main step
+  D8_GATE_PENDING: 7, D8_APPROVAL_PENDING: 7, D8_CLOSURE: 7, ARCHIVED: 7,  // folded into the D8 main step
 };
 
-// 子状态标记：status → i18n key（在 useMemo 内用 t() 解析，确保 en-US 正确翻译，不硬编码中文）
+// Sub-status labels: status -> i18n key (resolved with t() inside useMemo so every locale translates correctly)
 const stepSubLabelKey: Record<string, string> = {
   D7_COMPLETED: "status.D7_COMPLETED",
   D8_GATE_PENDING: "status.D8_GATE_PENDING",
@@ -65,10 +65,10 @@ const stepSubLabelKey: Record<string, string> = {
 };
 
 const severityMap: Record<string, string> = {
-  致命: "fatal",
-  严重: "error",
-  一般: "warning",
-  轻微: "info",
+  fatal: "fatal",
+  serious: "error",
+  general: "warning",
+  minor: "info",
 };
 
 export default function CAPADetailPage() {
@@ -138,15 +138,15 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       { title: t("steps.d6") },
       {
         title: t("steps.d7"),
-        // D7 主步骤副标：仅 D7_COMPLETED 时显示
+        // D7 main-step subtitle: only shown for D7_COMPLETED
         description: capa?.status === "D7_COMPLETED" ? subLabel : undefined,
       },
       {
         title: t("steps.d8"),
-        // D8 主步骤副标：D8_GATE_PENDING/D8_APPROVAL_PENDING/ARCHIVED 时显示
+        // D8 main-step subtitle: shown for D8_GATE_PENDING/D8_APPROVAL_PENDING/ARCHIVED
         description: ["D8_GATE_PENDING", "D8_APPROVAL_PENDING", "ARCHIVED"].includes(capa?.status ?? "")
           ? subLabel : undefined,
-        // ARCHIVED 时整步标 finish（已完成）
+        // ARCHIVED marks the whole step as finish (completed)
         status: capa?.status === "ARCHIVED" ? "finish" as const : undefined,
       },
     ];
@@ -533,8 +533,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       const updated = await getCAPA(id!, request.signal);
       if (request.current()) setCapa(updated);
     } finally { request.finish(); }
-    // 不在此处用闭包 localData 覆盖 d4/d5——交给下方 useEffect([capa]) 统一同步全部 localData，
-    // 避免闭包陈旧 localData 覆盖刚同步的其它字段（如 d6/d7/d8）造成闪回
+    // Do not overwrite d4/d5 with the closure localData here - the useEffect([capa]) below syncs all localData,
+    // so a stale closure localData cannot overwrite freshly synced fields (e.g. d6/d7/d8) and cause flicker
   };
 
   const stepToField: Record<string, string> = {
@@ -640,12 +640,12 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const handleAdvance = async () => {
     if (!id || !credentialsCurrent() || !coreEditable || capa?.status === "D8_APPROVAL_PENDING") return;
-    // D7_PREVENTION 未全确认 → skip 对话框
+    // D7_PREVENTION not fully confirmed -> skip dialog
     if (capa?.status === "D7_PREVENTION" && !allD7Confirmed) {
       setD7SkipDialogOpen(true);
       return;
     }
-    // 分支态显式 target_state；线性态（D1-D6、D8_CLOSURE→ARCHIVED 已单独处理）传空对象（无 target_state）
+    // Branch states pass an explicit target_state; linear states (D1-D6, D8_CLOSURE->ARCHIVED handled separately) pass an empty object (no target_state)
     const branchTarget: Record<string, string> = {
       D7_PREVENTION: "D7_COMPLETED",
       D7_COMPLETED: "D8_GATE_PENDING",
@@ -747,7 +747,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     if (!id || !credentialsCurrent() || capa?.status !== "D8_CLOSURE" || !canApprove("capa")) return;
     const request = requests.begin();
     try {
-      const updated = await advanceCAPA(id, {}, request.signal);  // target_state 缺省 → ARCHIVED（线性）
+      const updated = await advanceCAPA(id, {}, request.signal);  // target_state omitted -> ARCHIVED (linear)
       if (!request.current()) return;
       setCapa(updated);
       message.success(t("messages.archiveSuccess"));
@@ -769,7 +769,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       if (reviewStatus === "skipped") {
         message.warning(t("capa:ppt.llmNotConfigured"));
       } else if (reviewStatus === "needs_review") {
-        // rounds=0 = 内置规则校验未通过（数据/结构缺口）；>0 = LLM 审查 3 轮仍不合格
+        // rounds=0 = built-in rule check failed (data/structure gap); >0 = LLM review still failing after 3 rounds
         message.warning(reviewRounds > 0
           ? t("capa:ppt.needsReview", { rounds: reviewRounds })
           : t("capa:ppt.needsReviewRuleIssues"));
@@ -852,7 +852,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     } catch (err: any) {
       if (!request.current()) return;
       const detail = err?.response?.data?.detail;
-      if (typeof detail === "string" && ["供应商风险输入", "Lieferantenrisiko-Eingabe", "Supplier risk input"].some((m) => detail.includes(m))) {
+      if (typeof detail === "string" && ["Lieferantenrisiko-Eingabe", "Supplier risk input"].some((m) => detail.includes(m))) {
         setSupplierLocked(true);
       }
       message.error(detail || t("messages.supplierSaveFailed"));

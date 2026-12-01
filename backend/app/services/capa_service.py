@@ -109,9 +109,9 @@ async def create_capa(
         from app.models.supplier import Supplier
         sup = await db.get(Supplier, supplier_id)
         if sup is None:
-            raise ValueError("供应商不存在")
+            raise ValueError("Supplier does not exist")
         if sup.factory_id != factory_id:
-            raise ValueError("供应商与 8D 不属于同一工厂")
+            raise ValueError("Supplier and 8D do not belong to the same plant")
 
     report_id = uuid.uuid4()
     capa = CAPAEightD(
@@ -182,9 +182,9 @@ async def _create_capa_without_commit(
         from app.models.supplier import Supplier
         sup = await db.get(Supplier, supplier_id)
         if sup is None:
-            raise ValueError("供应商不存在")
+            raise ValueError("Supplier does not exist")
         if sup.factory_id != factory_id:
-            raise ValueError("供应商与 8D 不属于同一工厂")
+            raise ValueError("Supplier and 8D do not belong to the same plant")
 
     report_id = uuid.uuid4()
     capa = CAPAEightD(
@@ -249,15 +249,15 @@ async def update_capa(
         new_pl = update_data["product_line_code"]
         pl_row = await db.scalar(select(ProductLine).where(ProductLine.code == new_pl))
         if pl_row is None:
-            raise ValueError(f"产品线 '{new_pl}' 不存在")
+            raise ValueError(f"Product line '{new_pl}' does not exist")
         if not pl_row.is_active:
-            raise ValueError(f"产品线 '{new_pl}' 已停用")
+            raise ValueError(f"Product line '{new_pl}' is deactivated")
         if pl_row.factory_id != capa.factory_id:
-            raise ValueError(f"产品线 '{new_pl}' 不属于当前工厂")
+            raise ValueError(f"Product line '{new_pl}' does not belong to the current plant")
 
         # US-E2E-01.5: CAPA↔SCAR same-PL invariant — refuse unilateral PL move while linked
         if capa.scar_ref_id is not None and new_pl != capa.product_line_code:
-            raise ValueError("已关联 SCAR，禁止单独修改产品线")
+            raise ValueError("Linked to SCAR; product line cannot be changed separately")
 
         # US-E2E-01.6: freeze product_line once risk input exists or D7+
         # (mirror supplier_id freeze — input.product_line_code must stay aligned).
@@ -275,9 +275,9 @@ async def update_capa(
                 EightDState.ARCHIVED.value,
             }
             if existing_input is not None:
-                raise ValueError("已生成供应商风险输入，不可修改产品线")
+                raise ValueError("Supplier risk input already generated; product line cannot be changed")
             if capa.status in locked_states:
-                raise ValueError("8D 已推进至 D7+，不可修改产品线")
+                raise ValueError("8D already at D7+; product line cannot be changed")
 
     # US-E2E-01.6: supplier_id same-factory + freeze once risk input / D7+
     # Handle both set and clear (null). Generic setattr loop skips None, so clear
@@ -300,34 +300,34 @@ async def update_capa(
         if new_supplier_id is not None:
             sup = await db.get(Supplier, new_supplier_id)
             if sup is None:
-                raise ValueError("供应商不存在")
+                raise ValueError("Supplier does not exist")
             if sup.factory_id != capa.factory_id:
-                raise ValueError("供应商与 8D 不属于同一工厂")
+                raise ValueError("Supplier and 8D do not belong to the same plant")
             if existing_input is not None and capa.supplier_id != new_supplier_id:
-                raise ValueError("已生成供应商风险输入，不可修改供应商")
+                raise ValueError("Supplier risk input already generated; supplier cannot be changed")
             if capa.status in locked_states and capa.supplier_id != new_supplier_id:
-                raise ValueError("8D 已推进至 D7+，不可修改供应商")
+                raise ValueError("8D already at D7+; supplier cannot be changed")
         else:
             # Clear to null — only when no risk input and not D7+
             if existing_input is not None and capa.supplier_id is not None:
-                raise ValueError("已生成供应商风险输入，不可修改供应商")
+                raise ValueError("Supplier risk input already generated; supplier cannot be changed")
             if capa.status in locked_states and capa.supplier_id is not None:
-                raise ValueError("8D 已推进至 D7+，不可修改供应商")
+                raise ValueError("8D already at D7+; supplier cannot be changed")
             if capa.supplier_id is not None:
                 supplier_clear_requested = True
 
-    # US-E2E-01.3：冻结字段后端约束（防 direct API 修改）
+    # US-E2E-01.3: backend constraint on frozen fields (prevents direct API changes)
     _FROZEN_FIELDS_BY_STATUS = {
         EightDState.D7_COMPLETED.value: {"d7_prevention"},
         EightDState.D8_GATE_PENDING.value: {"d7_prevention", "d8_closure"},
         EightDState.D8_APPROVAL_PENDING.value: {"d7_prevention", "d8_closure"},
-        EightDState.D8_CLOSURE.value: {"d7_prevention"},      # d8_closure 例外不冻结
+        EightDState.D8_CLOSURE.value: {"d7_prevention"},      # d8_closure is the exception and not frozen
         EightDState.ARCHIVED.value: {"d7_prevention", "d8_closure"},
     }
     frozen = _FROZEN_FIELDS_BY_STATUS.get(capa.status, set())
     violations = {k for k in update_data if k in frozen and update_data[k] is not None}
     if violations:
-        raise ValueError(f"当前状态 {capa.status} 冻结字段不可修改: {sorted(violations)}")
+        raise ValueError(f"Frozen fields cannot be changed in status {capa.status}: {sorted(violations)}")
 
     # Detect embedding field changes BEFORE mutating capa
     embedding_changed = {
@@ -335,8 +335,8 @@ async def update_capa(
         if k in EMBEDDING_FIELDS and getattr(capa, k) != v
     }
 
-    # Task 14: d8_closure 变更且 status=D8_CLOSURE 时，先 savepoint 内 delete-and-rebuild
-    # d8 lessons + 清理旧 embedding/outbox，成功后才 mutate capa.d8_closure（R4 fail-closed）。
+    # Task 14: d8_closure changes while status=D8_CLOSURE, first inside a savepoint delete-and-rebuild
+    # d8 lessons + clean up old embeddings/outbox, and only mutate capa.d8_closure on success (R4 fail-closed).
     if (
         "d8_closure" in update_data
         and update_data["d8_closure"] is not None
@@ -397,8 +397,8 @@ async def update_capa(
 
 
 async def _load_d7_gate_fmea_docs(db: AsyncSession, capa) -> list[dict]:
-    # Canonical scope: capa 自己的 factory_id + product_line_code（R2+R5：不用用户 allowed_pls，
-    # 不用整工厂）。FOR UPDATE 锁 FMEA 依赖集（R11：防并发 FMEA 编辑 race）。
+    # Canonical scope: capa own factory_id + product_line_code (R2+R5: not the user's allowed_pls,
+    # not the whole factory). FOR UPDATE locks the FMEA dependency set (R11: prevents concurrent FMEA edit races).
     from app.models.fmea import FMEADocument
 
     result = await db.execute(
@@ -414,7 +414,7 @@ async def _load_d7_gate_fmea_docs(db: AsyncSession, capa) -> list[dict]:
 
 
 async def _detect_repeat_capa(db: AsyncSession, capa) -> tuple[bool | None, str, list[str]]:
-    """返回 (repeat_suggested, detection_status, matched_capa_nos)。"""
+    """Returns (repeat_suggested, detection_status, matched_capa_nos)."""
     if not capa.fmea_node_id:
         return None, "unavailable", []
     rows = (
@@ -438,12 +438,12 @@ async def _d7_completion_gate(db: AsyncSession, capa) -> None:
     from app.models.fmea import FMEADocument
     from app.services.capa_d7_action_service import recommendation_fingerprint
 
-    # 1. 锁 capa 行（re-fetch FOR UPDATE，串行化并发 advance，决策 17）
+    # 1. lock the capa row (re-fetch FOR UPDATE, serializes concurrent advance, decision 17)
     await db.execute(
         select(CAPAEightD).where(CAPAEightD.report_id == capa.report_id).with_for_update()
     )
 
-    # 2. completeness check（R7+R8+R9：生成前跑，partial preload / 关联 FMEA 缺失 → fail-closed）
+    # 2. completeness check(R7+R8+R9: runs before generation; partial preload / missing linked FMEA -> fail-closed)
     fmea_count = await db.scalar(
         select(func.count()).select_from(FMEADocument).where(
             FMEADocument.factory_id == capa.factory_id,
@@ -452,13 +452,13 @@ async def _d7_completion_gate(db: AsyncSession, capa) -> None:
     )
     fmea_docs = await _load_d7_gate_fmea_docs(db, capa)
     if len(fmea_docs) != fmea_count:
-        raise ValueError("D7 推荐重算异常：FMEA 预加载不完整")
+        raise ValueError("D7 recommendation recalculation error: FMEA preload incomplete")
     if capa.fmea_ref_id is not None and not any(
         d["fmea_id"] == capa.fmea_ref_id for d in fmea_docs
     ):
-        raise ValueError("D7 推荐重算异常：FMEA 预加载不完整")
+        raise ValueError("D7 recommendation recalculation error: FMEA preload incomplete")
 
-    # 3. 重算 D7 推荐（canonical scope，allowed_pls=[capa.product_line_code]）
+    # 3. recompute D7 recommendations (canonical scope, allowed_pls=[capa.product_line_code])
     capa_data = {
         "fmea_ref_id": capa.fmea_ref_id,
         "fmea_node_id": capa.fmea_node_id,
@@ -470,12 +470,12 @@ async def _d7_completion_gate(db: AsyncSession, capa) -> None:
         capa_data, fmea_docs, allowed_product_lines=[capa.product_line_code]
     )
 
-    # 4. 真无推荐（completeness 通过 + count=0 + 无 linked）→ 平凡通过
+    # 4. really no recommendations (completeness passed + count=0 + nothing linked) -> trivially passes
     if not recs:
         return
 
-    # 5. per-rec action check：capa_id 过滤（R8）+ recommendation_hash 匹配（R10+R11，同一 helper）
-    #    + action IN (confirmed/skipped/auto_filled)（R6）。未处置/stale → fail-closed。
+    # 5. per-rec action check: capa_id filter (R8) + recommendation_hash match (R10+R11, same helper)
+    #    + action IN (confirmed/skipped/auto_filled)(R6). Unhandled/stale -> fail-closed.
     unprocessed = 0
     for rec in recs:
         current_hash = recommendation_fingerprint(
@@ -503,7 +503,7 @@ async def _d7_completion_gate(db: AsyncSession, capa) -> None:
             unprocessed += 1
     if unprocessed:
         raise ValueError(
-            f"D7 有 {unprocessed} 条推荐未处置或已 stale（FMEA 变更），不可关闭"
+            f"D7 has {unprocessed} unhandled or stale recommendations (FMEA changed); cannot close"
         )
 
 
@@ -532,7 +532,7 @@ async def _d8_doc_gate_gate(
         )
     )
     if analysis is None:
-        raise ValueError("请先生成文档影响分析")
+        raise ValueError("Please generate the document impact analysis first")
     # Serialize with every decision writer (_insert_decision uses the same row
     # lock). The caller transaction retains this and all version-parent locks
     # through the D8 transition commit.
@@ -543,7 +543,7 @@ async def _d8_doc_gate_gate(
         .execution_options(populate_existing=True)
     )
     if analysis is None:
-        raise ValueError("影响分析已失效，请重新生成影响分析")
+        raise ValueError("Impact analysis is invalid, please regenerate")
 
     # Lock the candidate-set predicate before any document parent. Candidate
     # writers acquire this same ProductLine row before their document row.
@@ -556,14 +556,14 @@ async def _d8_doc_gate_gate(
     # only the later check participates in the concurrency guarantee.
     candidates = await _build_allowlist(db, capa)
     if _compute_input_hash(capa, candidates) != analysis.analysis_input_hash:
-        raise ValueError("分析输入已变更，请重新生成影响分析")
+        raise ValueError("Analysis inputs changed, please regenerate the impact analysis")
 
     candidate_decision = await db.scalar(
         select(CapaDocgDecision).where(CapaDocgDecision.analysis_id == analysis.analysis_id)
         .order_by(CapaDocgDecision.revision.desc(), CapaDocgDecision.decided_at.desc()).limit(1)
     )
     if candidate_decision is None:
-        raise ValueError("请先运行文档审核")
+        raise ValueError("Please run the document audit first")
     candidate_identity = (
         candidate_decision.decision_id,
         candidate_decision.revision,
@@ -571,21 +571,21 @@ async def _d8_doc_gate_gate(
 
     snapshot = candidate_decision.version_snapshot
     if not isinstance(snapshot, list):
-        raise ValueError("文档审核版本快照非法，请重新运行审核")
+        raise ValueError("Document audit version snapshot invalid, please rerun the audit")
     parent_identities: list[tuple[str, uuid.UUID]] = []
     for snap in snapshot:
         if not isinstance(snap, dict) or snap.get("doc_type") not in {
             "control_plan", "fmea",
         }:
-            raise ValueError("文档审核版本快照非法，请重新运行审核")
+            raise ValueError("Document audit version snapshot invalid, please rerun the audit")
         try:
             parent_identities.append(
                 (snap["doc_type"], uuid.UUID(str(snap["doc_id"])))
             )
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            raise ValueError("文档审核版本快照非法，请重新运行审核") from exc
+            raise ValueError("Document audit version snapshot invalid, please rerun the audit") from exc
     if len(set(parent_identities)) != len(parent_identities):
-        raise ValueError("文档审核版本快照非法，请重新运行审核")
+        raise ValueError("Document audit version snapshot invalid, please rerun the audit")
 
     # Version writers lock the same parent rows before reading/inserting latest.
     # Sorted acquisition prevents CP/FMEA multi-document lock-order deadlocks.
@@ -599,10 +599,10 @@ async def _d8_doc_gate_gate(
         )
     )
     if current_analysis_id != analysis.analysis_id:
-        raise ValueError("影响分析已失效，请重新生成影响分析")
+        raise ValueError("Impact analysis is invalid, please regenerate")
     candidates = await _build_allowlist(db, capa)
     if _compute_input_hash(capa, candidates) != analysis.analysis_input_hash:
-        raise ValueError("分析输入已变更，请重新生成影响分析")
+        raise ValueError("Analysis inputs changed, please regenerate the impact analysis")
     decision = await db.scalar(
         select(CapaDocgDecision)
         .where(CapaDocgDecision.analysis_id == analysis.analysis_id)
@@ -611,9 +611,9 @@ async def _d8_doc_gate_gate(
         .execution_options(populate_existing=True)
     )
     if decision is None or (decision.decision_id, decision.revision) != candidate_identity:
-        raise ValueError("最新文档门禁决策已变更，请重新校验")
+        raise ValueError("Latest document gate decision changed, please re-validate")
     if decision.decision != "passed":
-        raise ValueError(f"文档门禁未通过：{decision.decision}")
+        raise ValueError(f"Document gate not passed: {decision.decision}")
     if decision.waiver_reason is not None or decision.waiver_items is not None:
         from app.services.capa_doc_gate_waiver import validate_persisted_waiver
         await validate_persisted_waiver(
@@ -632,25 +632,25 @@ async def _d8_doc_gate_gate(
             or str(latest.version_id) != snap.get("version_after_id")
             or latest.sha256_hash != snap.get("sha256")
         ):
-            raise ValueError("文档已变更，请重新审核")
+            raise ValueError("Document changed, please re-audit")
 
 
 async def advance_capa(
     db: AsyncSession,
     capa: CAPAEightD,
     user_id: uuid.UUID,
-    req: "AdvanceRequest | None" = None,  # 默认 None 保 9 个现存 3-arg 调用方（test_capa_d4_gate / recommendation lessons tests）
+    req: "AdvanceRequest | None" = None,  # default None keeps the 9 existing 3-arg callers working (test_capa_d4_gate / recommendation lessons tests)
 ) -> CAPAEightD:
     from sqlalchemy import select
     from app.schemas.capa import AdvanceRequest
 
     if req is None:
-        req = AdvanceRequest()  # 3-arg 调用方走线性 next（D1→D6→D7_PREVENTION、D8→ARCHIVED）
+        req = AdvanceRequest()  # 3-arg callers take the linear next (D1->D6->D7_PREVENTION, D8->ARCHIVED)
 
-    # P1 并发安全：锁 capa 行 FOR UPDATE 串行化并发 advance。审批/驳回/归档边无闸口，
-    # 若不锁，两并发请求都从同一状态推进 → 重复 TRANSITION/D8_APPROVED 审计/MES 事件。
-    # populate_existing 强制把 identity-mapped 对象属性刷新为最新 DB 值，防 dep 加载的
-    # capa.status 陈旧（另一事务已推进）→ can_transition 误判放行重复推进。
+    # P1 concurrency safety: lock the capa row FOR UPDATE to serialize concurrent advance. Approve/reject/archive edges have no gate,
+    # so without the lock two concurrent requests advance from the same state -> duplicate TRANSITION/D8_APPROVED audit/MES events.
+    # populate_existing forces identity-mapped object attributes to refresh to the latest DB values, so a dependency-loaded
+    # capa.status stale value (another transaction already advanced) cannot make can_transition allow a duplicate advance.
     # Admission before locking must not reveal invisible targets. Recompute the
     # required edge authority after the wait, never from a cached ORM role.
     from app.services.capa_current_access import current_capa_actor_target
@@ -662,7 +662,7 @@ async def advance_capa(
     current = EightDState(capa.status)
     target = req.target_state
     if target is None:
-        target = _linear_next(current)  # 壳/分支状态 raise；D1→D6→D7_PREVENTION、D8→ARCHIVED 线性
+        target = _linear_next(current)  # shell/branch states raise; D1->D6->D7_PREVENTION, D8->ARCHIVED are linear
 
     required_level = PermissionLevel.APPROVE if (
         current == EightDState.D8_APPROVAL_PENDING
@@ -700,10 +700,10 @@ async def _apply_capa_transition(db, capa, user_id, req, current, target, receip
         if await require_outcome_expectation(db, scope, pending, req) != receipt:
             raise OutcomeReviewConflict()
 
-    # per-edge 闸口分发
+    # per-edge gate dispatch
     if current == EightDState.D7_PREVENTION and target == EightDState.D7_COMPLETED:
         await _d7_completion_gate(db, capa)
-        # savepoint 内抽 d7 lessons（fail-closed）
+        # savepoint extract d7 lessons inside a savepoint (fail-closed)
         from app.services.capa_lessons_service import _extract_lessons
         try:
             async with db.begin_nested():
@@ -720,7 +720,7 @@ async def _apply_capa_transition(db, capa, user_id, req, current, target, receip
                     ),
                 ))
         except Exception as e:
-            raise ValueError("D7 lessons 抽取失败，不可推进，请重试") from e
+            raise ValueError("D7 lessons extraction failed; cannot advance, please retry") from e
     elif current == EightDState.D8_GATE_PENDING and target == EightDState.D8_APPROVAL_PENDING:
         from types import SimpleNamespace
         from app.services.capa_d5_measures import full_d5_material
@@ -736,15 +736,15 @@ async def _apply_capa_transition(db, capa, user_id, req, current, target, receip
         await revalidate_decision()
     elif current == EightDState.D8_APPROVAL_PENDING and target == EightDState.D7_PREVENTION:
         if not req.reject_reason or not req.reject_reason.strip():
-            raise ValueError("驳回需填写理由")
+            raise ValueError("A reason is required for rejection")
     elif current == EightDState.D3_INTERIM and target == EightDState.D4_ROOT_CAUSE:
         await _d3_to_d4_gate(db, capa)
     elif current == EightDState.D4_ROOT_CAUSE and target == EightDState.D5_CORRECTION:
-        # 闸口绑定"当前"d4_root_cause：必须有已验证记录的 root_cause_text 与当前 d4_root_cause（空白归一化后）一致，
-        # 防 d4_root_cause 被改后用陈旧验证记录放行
+        # the gate binds the "current" d4_root_cause: a verified record's root_cause_text must equal the current d4_root_cause (after whitespace normalization),
+        # so a stale verification record cannot pass after d4_root_cause was changed
         current_rc = (capa.d4_root_cause or "").strip()
         if not current_rc:
-            raise ValueError("D4→D5 需先填写根因并验证")
+            raise ValueError("D4→D5 requires a root cause that is entered and verified")
         cnt = await db.scalar(select(func.count()).select_from(CapaRootCauseVerification).where(
             CapaRootCauseVerification.capa_id == capa.report_id,
             CapaRootCauseVerification.factory_id == capa.factory_id,
@@ -752,11 +752,11 @@ async def _apply_capa_transition(db, capa, user_id, req, current, target, receip
             CapaRootCauseVerification.root_cause_text == current_rc,
         ))
         if cnt < 1:
-            raise ValueError("D4→D5 需当前根因已验证")
+            raise ValueError("D4→D5 requires the current root cause to be verified")
     elif current == EightDState.D5_CORRECTION and target == EightDState.D6_VERIFICATION:
         from app.services.capa_d5_measures import has_formal_d5
         if not await has_formal_d5(db, capa):
-            raise ValueError("D5→D6 需正式纠正措施")
+            raise ValueError("D5→D6 requires formal corrective actions")
 
     old_status = capa.status
     capa.status = target.value
@@ -770,7 +770,7 @@ async def _apply_capa_transition(db, capa, user_id, req, current, target, receip
     )
     db.add(audit_log)
 
-    # D7 skip reasons audit（仅 D7_PREVENTION→D7_COMPLETED）
+    # D7 skip reasons audit(only D7_PREVENTION->D7_COMPLETED)
     if req.d7_skip_reasons and old_status == "D7_PREVENTION":
         skip_log = AuditLog(
             table_name="capa_eightd",
@@ -781,7 +781,7 @@ async def _apply_capa_transition(db, capa, user_id, req, current, target, receip
         )
         db.add(skip_log)
 
-    # 审批/驳回专项审计
+    # dedicated approve/reject audit
     if current == EightDState.D8_APPROVAL_PENDING and target == EightDState.D8_CLOSURE:
         db.add(AuditLog(
             table_name="capa_eightd", record_id=capa.report_id,
@@ -824,8 +824,8 @@ async def _apply_capa_transition(db, capa, user_id, req, current, target, receip
                 },
             )
 
-    # 01.6: D7_PREVENTION→D7_COMPLETED 时写供应商风险输入 outbox（pending）
-    # capa_id UNIQUE：D8 reject 后再次 D7_COMPLETED 必须幂等，不得因 side effect 回滚 advance。
+    # 01.6: D7_PREVENTION→D7_COMPLETED write the supplier risk input outbox (pending) on
+    # capa_id UNIQUE: a repeated D7_COMPLETED after a D8 reject must be idempotent and must not roll back the advance because of a side effect.
     if (
         old_status == EightDState.D7_PREVENTION.value
         and capa.status == EightDState.D7_COMPLETED.value
@@ -902,11 +902,11 @@ async def link_fmea(
     old_fmea_node_id = capa.fmea_node_id
     fmea = await db.get(FMEADocument, fmea_ref_id)
     if fmea is None:
-        raise LookupError("目标 FMEA 不存在")
+        raise LookupError("Target FMEA does not exist")
     if fmea.factory_id != capa.factory_id:
-        raise PermissionError("目标 FMEA 跨工厂")
+        raise PermissionError("Target FMEA belongs to another plant")
     if fmea.product_line_code != capa.product_line_code:
-        raise PermissionError("目标 FMEA 跨产品线")
+        raise PermissionError("Target FMEA belongs to another product line")
     capa.fmea_ref_id = fmea_ref_id
     capa.fmea_node_id = fmea_node_id
 
@@ -1053,7 +1053,7 @@ def get_d7_recommendations(
                     "prevention_control_node_id": control_id,
                     "prevention_control_name": control_name,
                     "match_source": "linked",
-                    "match_reason": "关联FMEA失效模式",
+                    "match_reason": "Linked FMEA failure mode",
                     "related_d4_keywords": extract_keywords(capa_data.get("d4_root_cause", "")),
                     "suggested_prevention": capa_data.get("d5_correction"),
                 })
@@ -1131,7 +1131,7 @@ def get_d7_recommendations(
                         "prevention_control_node_id": None,
                         "prevention_control_name": None,
                         "match_source": "keyword",
-                        "match_reason": f"关键词匹配: {', '.join(matched_kws)}",
+                        "match_reason": f"Keyword match: {', '.join(matched_kws)}",
                         "related_d4_keywords": matched_kws,
                         "suggested_prevention": capa_data.get("d5_correction"),
                     }))
@@ -1162,7 +1162,7 @@ def get_d7_recommendations(
                         "prevention_control_node_id": control_id,
                         "prevention_control_name": control_name,
                         "match_source": "keyword",
-                        "match_reason": f"关键词匹配: {', '.join(matched_kws)}",
+                        "match_reason": f"Keyword match: {', '.join(matched_kws)}",
                         "related_d4_keywords": matched_kws,
                         "suggested_prevention": capa_data.get("d5_correction"),
                     }))
@@ -1172,7 +1172,7 @@ def get_d7_recommendations(
         for _, rec in keyword_results[:5]:
             recommendations.append(rec)
 
-    # --- 规则引擎兜底：FMEA 命中为空时，给出预防措施建议让 D7 节点动作可操作 ---
+    # --- rule-engine fallback: when there are no FMEA hits, provide preventive suggestions so D7 node actions stay actionable ---
     if not recommendations:
         recommendations = _d7_rule_engine_fallback(capa_data)
 
@@ -1180,11 +1180,11 @@ def get_d7_recommendations(
 
 
 def _d7_rule_engine_fallback(capa_data: dict) -> list[dict]:
-    """无 FMEA 命中时的 D7 规则引擎兜底：基于 D2/D4 文本生成预防措施建议。
+    """D7 rule-engine fallback without FMEA hits: generate preventive suggestions from the D2/D4 text.
 
-    每条兜底推荐无关联 FMEA（fmea_id=None），用合成 failure_mode_node_id（rule:<hash>）
-    作为动作 key，使 D7RecPanel 的 d7-confirm/d7-skip 可操作（d7-auto-fill 因无 cause 节点
-    自动禁用）。AP 默认 M，S/O/D 不臆造。
+    Each fallback recommendation has no linked FMEA (fmea_id=None) and uses a synthetic failure_mode_node_id (rule:<hash>)
+    as action key, so d7-confirm/d7-skip in D7RecPanel work (d7-auto-fill is disabled automatically because there is no cause node
+    ). AP defaults to M; S/O/D are not invented.
     """
     import hashlib
 
@@ -1199,9 +1199,7 @@ def _d7_rule_engine_fallback(capa_data: dict) -> list[dict]:
     keywords = extract_keywords(text)
     recs: list[dict] = []
     for s in result.suggestions:
-        cat = s.explanation or "预防措施"
-        if cat == "检测措施":
-            cat = "探测措施"
+        cat = s.explanation or "preventive"
         synthetic_key = "rule:" + hashlib.sha256(s.name.encode()).hexdigest()[:16]
         recs.append({
             "fmea_id": None,
@@ -1213,7 +1211,7 @@ def _d7_rule_engine_fallback(capa_data: dict) -> list[dict]:
             "prevention_control_node_id": None,
             "prevention_control_name": None,
             "match_source": "rule",
-            "match_reason": "规则引擎预防建议",
+            "match_reason": "Rule engine preventive suggestion",
             "related_d4_keywords": keywords,
             "suggested_prevention": s.name,
         })

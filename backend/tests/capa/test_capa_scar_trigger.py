@@ -45,8 +45,8 @@ async def _make_capa(
     *,
     status="D3_INTERIM",
     product_line_code="DC-DC-100",
-    d2_description="来料外观不良",
-    d4_root_cause="供应商工艺偏移",
+    d2_description="Incoming visual defect",
+    d4_root_cause="Prozessabweichung beim Lieferanten",
     document_no=None,
     title="SCAR trigger CAPA",
 ):
@@ -167,10 +167,10 @@ async def test_trigger_success_bidirectional_and_audit(
     assert body["source_id"] == str(capa.report_id)
     assert body["supplier_id"] == str(supplier.supplier_id)
     assert body["product_line_code"] == capa.product_line_code
-    assert "来料外观不良" in body["description"]
-    assert "供应商工艺偏移" in body["description"]
+    assert "Incoming visual defect" in body["description"]
+    assert "Prozessabweichung beim Lieferanten" in body["description"]
     assert "LOT-E2E-SCAR-001" in body["description"]
-    assert "受影响批次" in body["description"]
+    assert "Affected lots" in body["description"]
 
     await db.refresh(capa)
     assert capa.scar_ref_id == uuid.UUID(body["scar_id"])
@@ -217,7 +217,7 @@ async def test_trigger_without_d3_report_succeeds(
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["source_type"] == "capa"
-    assert "受影响批次" not in body["description"]
+    assert "Affected lots" not in body["description"]
 
 
 @pytest.mark.asyncio
@@ -236,7 +236,7 @@ async def test_trigger_duplicate_400(engineer_client, db, default_factory, admin
         json={"supplier_id": str(supplier.supplier_id)},
     )
     assert r2.status_code == 400
-    assert "已关联" in r2.json()["detail"]
+    assert "already linked" in r2.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -253,7 +253,7 @@ async def test_trigger_d1_d2_archived_400(
             json={"supplier_id": str(supplier.supplier_id)},
         )
         assert resp.status_code == 400, (status, resp.text)
-        assert "不允许发起 SCAR" in resp.json()["detail"]
+        assert "does not allow raising a SCAR" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -273,7 +273,7 @@ async def test_trigger_cross_factory_supplier_400(
         json={"supplier_id": str(foreign_supplier.supplier_id)},
     )
     assert resp.status_code == 400
-    assert "同厂" in resp.json()["detail"]
+    assert "same plant" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -408,16 +408,16 @@ async def test_trigger_body_description_still_appends_lots(
         f"/api/capa/{capa.report_id}/trigger-scar",
         json={
             "supplier_id": str(supplier.supplier_id),
-            "description": f"{capa.document_no} {capa.title}\n[问题描述] {capa.d2_description}",
+            "description": f"{capa.document_no} {capa.title}\n[Problem description] {capa.d2_description}",
             "affected_batches": ["LOT-E2E-SCAR-001"],
         },
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert "LOT-E2E-SCAR-001" in body["description"]
-    assert "受影响批次" in body["description"]
+    assert "Affected lots" in body["description"]
     # Lot line owned by affected_batches — single append, no double line
-    assert body["description"].count("受影响批次") == 1
+    assert body["description"].count("Affected lots") == 1
 
     # Embedded stale lot lines in description are replaced by affected_batches
     capa2 = await _make_capa(db, default_factory.id, admin_user.user_id)
@@ -426,7 +426,7 @@ async def test_trigger_body_description_still_appends_lots(
         f"/api/capa/{capa2.report_id}/trigger-scar",
         json={
             "supplier_id": str(supplier2.supplier_id),
-            "description": f"{capa2.document_no}\n受影响批次: OLD-LOT",
+            "description": f"{capa2.document_no}\nAffected lots: OLD-LOT",
             "affected_batches": ["NEW-LOT"],
         },
     )
@@ -434,7 +434,7 @@ async def test_trigger_body_description_still_appends_lots(
     desc2 = resp2.json()["description"]
     assert "NEW-LOT" in desc2
     assert "OLD-LOT" not in desc2
-    assert desc2.count("受影响批次") == 1
+    assert desc2.count("Affected lots") == 1
 
 
 @pytest.mark.asyncio
@@ -566,7 +566,7 @@ async def test_update_linked_capa_product_line_forbidden(
         json={"product_line_code": "DC-DC-200"},
     )
     assert put.status_code == 400, put.text
-    assert "已关联 SCAR" in put.json()["detail"]
+    assert "Linked to SCAR" in put.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -583,14 +583,14 @@ async def test_trigger_empty_batches_clears_embedded_lots(
             "supplier_id": str(supplier.supplier_id),
             "description": (
                 f"{capa.document_no} {capa.title}\n"
-                "受影响批次: LOT-SHOULD-CLEAR, LOT-OLD"
+                "Affected lots: LOT-SHOULD-CLEAR, LOT-OLD"
             ),
             "affected_batches": [],
         },
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert "受影响批次" not in body["description"]
+    assert "Affected lots" not in body["description"]
     assert "LOT-SHOULD-CLEAR" not in body["description"]
     assert "LOT-OLD" not in body["description"]
 
@@ -783,7 +783,7 @@ async def test_link_capa_cross_pl_400(engineer_client, db, default_factory, admi
         json={"capa_ref_id": str(capa.report_id)},
     )
     assert resp.status_code == 400
-    assert "产品线" in resp.json()["detail"]
+    assert "product line" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -859,7 +859,7 @@ async def test_link_capa_rebind_forbidden_400(engineer_client, db, default_facto
         json={"capa_ref_id": str(capa_b.report_id)},
     )
     assert resp.status_code == 400
-    assert "换绑" in resp.json()["detail"] or "已关联" in resp.json()["detail"]
+    assert "rebind" in resp.json()["detail"] or "already linked" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -886,7 +886,7 @@ async def test_link_capa_target_already_bound_400(
         json={"capa_ref_id": str(capa.report_id)},
     )
     assert resp.status_code == 400
-    assert "已关联" in resp.json()["detail"]
+    assert "already linked" in resp.json()["detail"]
 
 
 # ─── P1 round 3: effective-factory visibility + PL-change race ────────────────
@@ -957,7 +957,7 @@ async def test_update_capa_effective_factory_mismatch_404(
 async def test_lot_strip_preserves_prose_mentioning_batch(
     engineer_client, db, default_factory, admin_user
 ):
-    """User prose mentioning 受影响批次 in a sentence must survive lot-line stripping."""
+    """User prose mentioning Affected lots in a sentence must survive lot-line stripping."""
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     supplier = await _make_supplier(db, default_factory.id, admin_user.user_id)
 
@@ -965,17 +965,17 @@ async def test_lot_strip_preserves_prose_mentioning_batch(
         f"/api/capa/{capa.report_id}/trigger-scar",
         json={
             "supplier_id": str(supplier.supplier_id),
-            "description": "受影响批次分析结论：风险低，但需复测",
+            "description": "Affected lots analysis: low risk, but re-test needed",
             "affected_batches": ["LOT-NEW"],
         },
     )
     assert resp.status_code == 200, resp.text
     desc = resp.json()["description"]
-    assert "受影响批次分析结论：风险低" in desc  # prose preserved
+    assert "Affected lots analysis: low risk" in desc  # prose preserved
     assert "LOT-NEW" in desc
     # Single emitted lot line; prose line kept
-    assert desc.count("受影响批次:") == 1
-    assert "受影响批次分析结论" in desc
+    assert desc.count("Affected lots:") == 1
+    assert "Affected lots analysis" in desc
 
 
 # ─── P2: true two-session concurrency ─────────────────────────────────────────
@@ -1033,7 +1033,7 @@ async def _committed_scar_trigger_fixtures(sessionmaker):
             created_by=user.user_id,
             status="D3_INTERIM",
             severity="serious",
-            d2_description="来料外观不良",
+            d2_description="Incoming visual defect",
         )
         s.add(capa)
         await s.commit()
@@ -1131,7 +1131,7 @@ async def test_concurrent_trigger_one_succeeds_one_400(sessionmaker):
         await asyncio.wait_for(asyncio.gather(worker(), worker()), timeout=30.0)
         assert sorted(results) == ["conflict", "ok"], f"expected one ok + one conflict, got {results}"
         # The conflict must be the 1:1 already-linked error, not an unrelated ValueError
-        assert any("已关联" in e for e in errors), f"conflict was not the 1:1 invariant: {errors}"
+        assert any("already linked" in e for e in errors), f"conflict was not the 1:1 invariant: {errors}"
 
         async with sessionmaker() as s:
             rows = (
@@ -1217,7 +1217,7 @@ async def test_concurrent_link_capa_one_succeeds_one_400(sessionmaker):
         assert results.count("ok") == 1, f"expected exactly one ok, got {results}"
         assert all(r == "conflict" for r in results if r != "ok"), f"non-conflict error leaked: {results}"
         # Conflict must be the 1:1 invariant, not an unrelated ValueError
-        assert any("已关联" in e or "1:1" in e for e in errors), f"conflict was not the 1:1 invariant: {errors}"
+        assert any("already linked" in e or "1:1" in e for e in errors), f"conflict was not the 1:1 invariant: {errors}"
     finally:
         await _teardown_committed_fixtures(
             sessionmaker, fx, extra_scar_ids=[scar_id], extra_capa_ids=[capa_b_id]

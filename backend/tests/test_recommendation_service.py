@@ -15,12 +15,12 @@ class StubGraphRepo:
         return [
             {
                 "node_id": "fm_001",
-                "name": "焊接虚焊",
+                "name": "Cold weld joint",
                 "type": "FailureMode",
                 "fmea_id": str(uuid.uuid4()),
                 "document_no": "PFMEA-2026-001",
                 "product_line_code": "DC-DC-100",
-                "product_line_name": "DC-DC 电源模块",
+                "product_line_name": "DC-DC power module",
                 "similarity_score": 0.75,
                 "match_reason": "substring_match",
             }
@@ -51,7 +51,7 @@ def test_default_llm_timeout_covers_normal_provider_latency(monkeypatch):
 
     Ark/DeepSeek-compatible endpoints commonly take around 9s for the FMEA
     JSON prompt; the default must leave enough room or the UI falls back to
-    "AI 建议暂不可用" despite a configured provider.
+    "AI AI suggestions temporarily unavailable" despite a configured provider.
     """
     monkeypatch.setattr("app.services.recommendation_service.settings.LLM_TIMEOUT", 5)
 
@@ -62,8 +62,8 @@ def test_default_llm_timeout_covers_normal_provider_latency(monkeypatch):
 
 def test_merge_and_deduplicate_prefers_higher_confidence():
     svc = RecommendationService(db=None, graph_repo=StubGraphRepo())
-    a = [SuggestionItem(name="焊接不良", confidence=0.7, source="rule")]
-    b = [SuggestionItem(name="焊接不良", confidence=0.85, source="graph")]
+    a = [SuggestionItem(name="Weld defect", confidence=0.7, source="rule")]
+    b = [SuggestionItem(name="Weld defect", confidence=0.85, source="graph")]
     result = svc._merge_and_deduplicate(a, b)
     assert len(result) == 1
     assert result[0].source == "graph"
@@ -83,7 +83,7 @@ def test_graph_matches_to_suggestions():
     matches = [
         {
             "node_id": "n1",
-            "name": "焊接不良",
+            "name": "Weld defect",
             "type": "FailureMode",
             "fmea_id": "f1",
             "document_no": "PFMEA-001",
@@ -95,68 +95,68 @@ def test_graph_matches_to_suggestions():
     ]
     items = svc._graph_matches_to_suggestions(matches, "DC-DC-100")
     assert len(items) == 1
-    assert items[0].name == "焊接不良"
+    assert items[0].name == "Weld defect"
     assert items[0].source == "graph"
     assert items[0].confidence == 0.88  # round(0.5 + 0.75 * 0.5, 2)
     assert items[0].source_document_no == "PFMEA-001"
 
 
 def test_rule_engine_pfmea_cause_fallback_uses_4m_buckets():
-    """PFMEA 失效原因无图谱匹配时，回退到 4M 组织的原因提示而非通用默认。"""
+    """PFMEA failure cause without graph match falls back to 4M-organized cause hints instead of the generic default."""
     engine = RuleEngine()
-    result = engine.evaluate("failure_cause", {"failure_mode": "未知失效模式", "fmea_type": "PFMEA"})
+    result = engine.evaluate("failure_cause", {"failure_mode": "Unknown failure mode", "fmea_type": "PFMEA"})
     names = [s.name for s in result.suggestions]
     explanations = " ".join(s.explanation for s in result.suggestions)
-    # 至少包含每个 4M 类别中的一项
-    assert any("操作未按SOP" in n or "培训不足" in n for n in names)
-    assert any("设备校准漂移" in n or "设备磨损" in n for n in names)
-    assert any("来料尺寸超差" in n or "来料材质不符" in n for n in names)
-    assert any("温湿度超范围" in n or "粉尘/洁净度不足" in n for n in names)
-    # explanation 标注 4M 类别
+    # at least one item of every 4M category
+    assert any("SOP not followed" in n or "Insufficient training" in n for n in names)
+    assert any("Equipment calibration drift" in n or "Equipment wear" in n for n in names)
+    assert any("Incoming dimension out of tolerance" in n or "Wrong incoming material" in n for n in names)
+    assert any("Temperature/humidity out of range" in n or "Insufficient cleanliness/dust" in n for n in names)
+    # explanation explanation names the 4M category
     assert "Man" in explanations or "Machine" in explanations or "Material" in explanations or "Environment" in explanations
 
 
 def test_rule_engine_dfmea_cause_fallback_keeps_generic_defaults():
-    """DFMEA 失效原因无图谱匹配时，仍使用通用默认原因。"""
+    """DFMEA failure cause without graph match still uses the generic default causes."""
     engine = RuleEngine()
-    result = engine.evaluate("failure_cause", {"failure_mode": "未知失效模式", "fmea_type": "DFMEA"})
+    result = engine.evaluate("failure_cause", {"failure_mode": "Unknown failure mode", "fmea_type": "DFMEA"})
     names = [s.name for s in result.suggestions]
-    assert "零部件老化" in names
-    assert "环境因素" in names
-    assert "制造缺陷" in names
+    assert "Component aging" in names
+    assert "Environmental factors" in names
+    assert "Manufacturing defect" in names
 
 
 def test_rule_engine_failure_mode():
     engine = RuleEngine()
-    result = engine.evaluate("failure_mode", {"function_description": "采集数据"})
+    result = engine.evaluate("failure_mode", {"function_description": "Acquire data"})
     assert len(result.suggestions) > 0
     assert result.quality == "specific"
 
 
 def test_rule_engine_generic_fallback():
     engine = RuleEngine()
-    result = engine.evaluate("failure_mode", {"function_description": "未知操作"})
+    result = engine.evaluate("failure_mode", {"function_description": "Unknown operation"})
     assert len(result.suggestions) == 4
     assert result.quality == "generic"
 
 
 def test_graph_matches_to_suggestions_with_parent_node():
-    """neighbor_match 结果 explanation 应包含父节点名称。"""
+    """neighbor_match result explanations must contain the parent node name."""
     svc = RecommendationService(db=None, graph_repo=StubGraphRepo())
     matches = [{
-        "node_id": "n1", "name": "密封件老化", "type": "FailureCause",
+        "node_id": "n1", "name": "Seal aging", "type": "FailureCause",
         "fmea_id": "f1", "document_no": "PFMEA-001",
         "product_line_code": "DC-DC-100", "product_line_name": "DC-DC",
         "similarity_score": 0.75, "match_reason": "substring_match_neighbor",
-        "parent_node_name": "密封失效",
+        "parent_node_name": "Seal failure",
     }]
     items = svc._graph_matches_to_suggestions(matches, "DC-DC-100")
-    assert "密封失效" in items[0].explanation
+    assert "Seal failure" in items[0].explanation
     assert items[0].source_node_type == "FailureCause"
 
 
 def test_need_llm_generic_quality_with_four_suggestions():
-    """generic rule 返回 4 条建议时，LLM 仍应被调用（防止条件回退到 len < 3 单一路径）。"""
+    """generic rule returning 4 suggestions must still call the LLM (prevents regressing to the single len < 3 path)."""
     assert RecommendationService._need_llm(
         llm_available=True,
         has_specific=False,
@@ -166,7 +166,7 @@ def test_need_llm_generic_quality_with_four_suggestions():
 
 
 def test_need_llm_len_threshold_without_generic():
-    """非 generic + 4 条建议时，不调用 LLM。"""
+    """Not generic + 4 suggestions: the LLM is not called."""
     assert RecommendationService._need_llm(
         llm_available=True,
         has_specific=False,
@@ -176,7 +176,7 @@ def test_need_llm_len_threshold_without_generic():
 
 
 def test_need_llm_no_llm_available():
-    """LLM 不可用时，不调用。"""
+    """LLM unavailable: not called."""
     assert RecommendationService._need_llm(
         llm_available=False,
         has_specific=False,
@@ -186,7 +186,7 @@ def test_need_llm_no_llm_available():
 
 
 def test_need_llm_has_specific_suggestions():
-    """已有针对性(specific)高置信建议时，不调用 LLM。"""
+    """Specific high-confidence suggestions present: the LLM is not called."""
     assert RecommendationService._need_llm(
         llm_available=True,
         has_specific=True,
@@ -196,8 +196,8 @@ def test_need_llm_has_specific_suggestions():
 
 
 def test_need_llm_generic_quality_calls_llm_despite_high_confidence():
-    """规则质量为 generic（未针对具体失效模式，如 measure/optimization 的 AP 分级
-    通用模板）时，即便 confidence≥0.6(has_specific) 也应调用 LLM 给出针对性建议。"""
+    """When the rule quality is generic (not specific to the failure mode, e.g. the AP-graded generic templates of measure/optimization),
+    the LLM must be called for targeted suggestions even with confidence>=0.6 (has_specific)."""
     assert RecommendationService._need_llm(
         llm_available=True,
         has_specific=True,
@@ -207,8 +207,8 @@ def test_need_llm_generic_quality_calls_llm_despite_high_confidence():
 
 
 def test_recommend_request_accepts_new_triggers():
-    """RecommendRequest schema 接受新 trigger_type；service 不抛未路由错误。"""
-    req = RecommendRequest(trigger_type="prevention_control", context={"failure_mode": "采集数据失效", "ap": "H"})
+    """RecommendRequest schema accepts the new trigger_type; the service raises no unrouted error."""
+    req = RecommendRequest(trigger_type="prevention_control", context={"failure_mode": "Data acquisition failure", "ap": "H"})
     assert req.trigger_type == "prevention_control"
     engine = RuleEngine()
     result = engine.evaluate(req.trigger_type, req.context)
@@ -216,57 +216,57 @@ def test_recommend_request_accepts_new_triggers():
 
 
 def test_rule_engine_prevention_control_returns_only_prevention():
-    """prevention_control trigger 必须只返回预防项，不混入探测项。"""
+    """prevention_control trigger must only return prevention items, no detection items mixed in."""
     engine = RuleEngine()
-    result = engine.evaluate("prevention_control", {"failure_mode": "采集数据失效", "ap": "H"})
+    result = engine.evaluate("prevention_control", {"failure_mode": "Data acquisition failure", "ap": "H"})
     assert len(result.suggestions) > 0
-    # 预防项 explanation 标注「预防措施」；不得出现检测专属词
+    # prevention items carry the "preventive" explanation; detection-only terms must not appear
     for s in result.suggestions:
-        assert "预防" in s.explanation
-    detection_only_keywords = ["在线实时监测", "自诊断功能", "出厂100%功能测试", "传感器信号校验", "气密性测试", "接触电阻测试"]
+        assert "preventive" in s.explanation
+    detection_only_keywords = ["Online real-time monitoring", "Self-diagnosis function", "100% functional test before shipment", "Sensor signal plausibility check", "Leak tightness test", "Contact resistance test"]
     names = [s.name for s in result.suggestions]
     for kw in detection_only_keywords:
-        assert kw not in names, f"探测项 {kw} 不应出现在 prevention_control 结果中"
+        assert kw not in names, f"Detection item {kw} must not appear in prevention_control results"
 
 
 def test_rule_engine_detection_control_returns_only_detection():
-    """detection_control trigger 必须只返回探测项。"""
+    """detection_control trigger must only return detection items."""
     engine = RuleEngine()
-    result = engine.evaluate("detection_control", {"failure_mode": "采集数据失效", "ap": "H"})
+    result = engine.evaluate("detection_control", {"failure_mode": "Data acquisition failure", "ap": "H"})
     assert len(result.suggestions) > 0
     for s in result.suggestions:
-        assert "检测" in s.explanation or "探测" in s.explanation
-    prevention_only_keywords = ["冗余设计", "降额设计", "失效安全设计", "传感器冗余布置", "信号滤波设计", "双重密封结构", "防松结构设计"]
+        assert "detection" in s.explanation or "detection" in s.explanation
+    prevention_only_keywords = ["Redundant design (dual channel/backup)", "Derating design", "Fail-safe design", "Redundant sensor arrangement", "Signal filter design", "Double sealing structure", "Anti-loosening design"]
     names = [s.name for s in result.suggestions]
     for kw in prevention_only_keywords:
-        assert kw not in names, f"预防项 {kw} 不应出现在 detection_control 结果中"
+        assert kw not in names, f"Prevention item {kw} must not appear in detection_control results"
 
 
 def test_rule_engine_measure_still_returns_mixed():
-    """旧 measure trigger 行为不变：仍返回预防+探测混合。"""
+    """The old measure trigger is unchanged: still returns prevention + detection mixed."""
     engine = RuleEngine()
-    result = engine.evaluate("measure", {"failure_mode": "采集数据失效", "ap": "H"})
+    result = engine.evaluate("measure", {"failure_mode": "Data acquisition failure", "ap": "H"})
     assert len(result.suggestions) > 0
     explanations = " ".join(s.explanation for s in result.suggestions)
-    assert "预防" in explanations
-    assert "检测" in explanations
+    assert "preventive" in explanations
+    assert "detection" in explanations
 
 
 async def test_extract_neighbors_prevention_control_only_prevented_by():
-    """prevention_control 图谱增强只取 PREVENTED_BY 邻居，不含 DETECTED_BY。"""
+    """prevention_control graph enrichment only takes PREVENTED_BY neighbors, not DETECTED_BY."""
     svc = RecommendationService(db=None, graph_repo=StubGraphRepo())
     match = {
         "node_id": "fm1", "fmea_id": str(uuid.uuid4()),
     }
-    # StubGraphRepo 不提供 graph_data；直接测 _extract_neighbors_from_match 的边逻辑
-    # 需要注入 graph_data。改用最小桩：覆写 _get_graph_data_by_fmea_id。
+    # StubGraphRepo StubGraphRepo provides no graph_data; test the edge logic of _extract_neighbors_from_match directly
+    # graph_data must be injected. Use a minimal stub overriding _get_graph_data_by_fmea_id.
     async def fake_graph_data(_fmea_id):
         return {
             "nodes": [
                 {"id": "fm1", "type": "FailureMode", "name": "m"},
                 {"id": "fc1", "type": "FailureCause", "name": "c"},
-                {"id": "pc1", "type": "PreventionControl", "name": "预防A"},
-                {"id": "dc1", "type": "DetectionControl", "name": "探测B"},
+                {"id": "pc1", "type": "PreventionControl", "name": "PreventionA"},
+                {"id": "dc1", "type": "DetectionControl", "name": "DetectionB"},
             ],
             "edges": [
                 {"source": "fc1", "target": "fm1", "type": "CAUSE_OF"},
@@ -278,12 +278,12 @@ async def test_extract_neighbors_prevention_control_only_prevented_by():
 
     nodes = await svc._extract_neighbors_from_match(match, "prevention_control")
     names = [n["name"] for n in nodes]
-    assert "预防A" in names
-    assert "探测B" not in names
+    assert "PreventionA" in names
+    assert "DetectionB" not in names
 
 
 async def test_extract_neighbors_detection_control_only_detected_by():
-    """detection_control 图谱增强只取 DETECTED_BY 邻居。"""
+    """detection_control graph enrichment only takes DETECTED_BY neighbors."""
     svc = RecommendationService(db=None, graph_repo=StubGraphRepo())
     match = {"node_id": "fm1", "fmea_id": str(uuid.uuid4())}
     async def fake_graph_data(_fmea_id):
@@ -291,8 +291,8 @@ async def test_extract_neighbors_detection_control_only_detected_by():
             "nodes": [
                 {"id": "fm1", "type": "FailureMode", "name": "m"},
                 {"id": "fc1", "type": "FailureCause", "name": "c"},
-                {"id": "pc1", "type": "PreventionControl", "name": "预防A"},
-                {"id": "dc1", "type": "DetectionControl", "name": "探测B"},
+                {"id": "pc1", "type": "PreventionControl", "name": "PreventionA"},
+                {"id": "dc1", "type": "DetectionControl", "name": "DetectionB"},
             ],
             "edges": [
                 {"source": "fc1", "target": "fm1", "type": "CAUSE_OF"},
@@ -304,8 +304,8 @@ async def test_extract_neighbors_detection_control_only_detected_by():
 
     nodes = await svc._extract_neighbors_from_match(match, "detection_control")
     names = [n["name"] for n in nodes]
-    assert "探测B" in names
-    assert "预防A" not in names
+    assert "DetectionB" in names
+    assert "PreventionA" not in names
 
 
 async def test_invalidate_cache_for_fmea_with_null_repo_does_not_raise():
@@ -339,7 +339,7 @@ async def test_recommend_writes_success_audit_on_llm_success(
             pass
         return _PC()
     async def _ok_complete(pc, prompt, schema):
-        return {"suggestions": [{"name": "焊接虚焊", "confidence": 0.9, "explanation": "x"}]}
+        return {"suggestions": [{"name": "Cold weld joint", "confidence": 0.9, "explanation": "x"}]}
     monkeypatch.setattr(provider_adapter, "build_client", _ok_client)
     monkeypatch.setattr(provider_adapter, "complete_json", _ok_complete)
 
@@ -354,7 +354,7 @@ async def test_recommend_writes_success_audit_on_llm_success(
     svc = RecommendationService(db=db, graph_repo=_NullGraphRepo())
     req = RecommendRequest(
         trigger_type="failure_mode",
-        context={"function_description": "电源转换", "failure_mode": "虚焊"},
+        context={"function_description": "Power conversion", "failure_mode": "Cold solder joint"},
         scope="current_product_line", include_graph=False,
     )
     res = await svc.recommend(fmea.fmea_id, req, admin_user, scope, tenant_schema="public")
@@ -412,7 +412,7 @@ async def test_recommend_writes_llm_failed_audit_on_exception(
     svc = RecommendationService(db=db, graph_repo=_NullGraphRepo())
     req = RecommendRequest(
         trigger_type="failure_mode",
-        context={"function_description": "电源转换", "failure_mode": "虚焊"},
+        context={"function_description": "Power conversion", "failure_mode": "Cold solder joint"},
         scope="current_product_line", include_graph=False,
     )
     res = await svc.recommend(fmea.fmea_id, req, admin_user, scope, tenant_schema="public")
@@ -466,7 +466,7 @@ async def test_recommend_no_audit_when_llm_unconfigured(
     svc = RecommendationService(db=db, graph_repo=_NullGraphRepo())
     req = RecommendRequest(
         trigger_type="failure_mode",
-        context={"function_description": "电源转换", "failure_mode": "虚焊"},
+        context={"function_description": "Power conversion", "failure_mode": "Cold solder joint"},
         scope="current_product_line", include_graph=False,
     )
     res = await svc.recommend(fmea.fmea_id, req, admin_user, scope, tenant_schema="public")
@@ -518,7 +518,7 @@ async def test_recommend_cache_gate_falls_through_when_llm_becomes_available(
     svc = RecommendationService(db=db, graph_repo=_NullGraphRepo())
     req = RecommendRequest(
         trigger_type="failure_mode",
-        context={"function_description": "电源转换", "failure_mode": "虚焊"},
+        context={"function_description": "Power conversion", "failure_mode": "Cold solder joint"},
         scope="current_product_line", include_graph=False,
     )
     res1 = await svc.recommend(fmea.fmea_id, req, admin_user, scope, tenant_schema="public")
@@ -532,7 +532,7 @@ async def test_recommend_cache_gate_falls_through_when_llm_becomes_available(
             pass
         return _PC()
     async def _ok_complete(pc, prompt, schema):
-        return {"suggestions": [{"name": "焊接虚焊", "confidence": 0.9, "explanation": "x"}]}
+        return {"suggestions": [{"name": "Cold weld joint", "confidence": 0.9, "explanation": "x"}]}
     monkeypatch.setattr(provider_adapter, "build_client", _ok_client)
     monkeypatch.setattr(provider_adapter, "complete_json", _ok_complete)
     svc2 = RecommendationService(db=db, graph_repo=_NullGraphRepo())

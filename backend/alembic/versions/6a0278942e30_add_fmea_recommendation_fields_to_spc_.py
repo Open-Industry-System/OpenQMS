@@ -23,7 +23,7 @@ def upgrade() -> None:
             postgresql.JSONB(astext_type=sa.Text()),
             nullable=True,
             server_default='[]',
-            comment='缓存的FMEA推荐列表'
+            comment='\u7f13\u5b58\u7684FMEA\u63a8\u8350\u5217\u8868'
         )
     )
     op.add_column(
@@ -33,7 +33,7 @@ def upgrade() -> None:
             postgresql.UUID(as_uuid=True),
             sa.ForeignKey('fmea_documents.fmea_id'),
             nullable=True,
-            comment='用户确认的FMEA文档ID'
+            comment='\u7528\u6237\u786e\u8ba4\u7684FMEA\u6587\u6863ID'
         )
     )
     op.add_column(
@@ -42,7 +42,7 @@ def upgrade() -> None:
             'confirmed_fmea_node_id',
             sa.String(50),
             nullable=True,
-            comment='用户确认的FMEA节点ID（如 fm_1），与 confirmed_fmea_id 成对使用'
+            comment='\u7528\u6237\u786e\u8ba4\u7684FMEA\u8282\u70b9ID\uff08\u5982 fm_1\uff09\uff0c\u4e0e confirmed_fmea_id \u6210\u5bf9\u4f7f\u7528'
         )
     )
 

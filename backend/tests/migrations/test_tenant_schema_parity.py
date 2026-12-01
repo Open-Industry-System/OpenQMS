@@ -150,8 +150,8 @@ async def test_tenant_attachment_delta_matches_current_public_schema(disposable_
                 },
             )
         async with maintenance_connection(engine, attempt) as maintenance:
-            assert await maintenance.run_migration("tv014_r5_responses") == (
-                "tv014_r5_responses"
+            assert await maintenance.run_migration("tv015_neutral_codes") == (
+                "tv015_neutral_codes"
             )
         async with engine.connect() as connection:
             assert await connection.scalar(
@@ -260,7 +260,7 @@ def test_parity_preserves_literal_and_function_body_whitespace():
         "CREATE FUNCTION tenant_example.f() AS $$BEGIN RETURN 'a b'; END$$", "tenant_example")
 
 
-@pytest.mark.parametrize("literal", ["$$public.users$$", "$$O'Reilly$$", "$$客户$$"])
+@pytest.mark.parametrize("literal", ["$$public.users$$", "$$O'Reilly$$", "$$\u5ba2\u6237$$"])
 def test_generator_keeps_dollar_quoted_column_defaults_opaque(literal, tmp_path):
     import ast
     from scripts.generate_tenant_snapshot import TocEntry, write_versioned_ddl

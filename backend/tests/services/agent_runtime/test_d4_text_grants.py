@@ -309,7 +309,7 @@ async def test_task_scope_is_bound_to_matching_parent_and_current_proof(proof_ca
         await c.db.execute(update(RolePermission).where(RolePermission.role_id == c.user.role_id,
             RolePermission.module == 'fmea').values(permission_level=0))
     elif revoke == 'revision':
-        for value in ('changed', '\t原始根因\u00a0'):
+        for value in ('changed', '\t\u539f\u59cb\u6839\u56e0\u00a0'):
             result = await c.client.put(f'/api/capa/{c.report.report_id}', json={'d4_root_cause': value})
             assert result.status_code == 200, result.text
     elif revoke == 'proof_swap':

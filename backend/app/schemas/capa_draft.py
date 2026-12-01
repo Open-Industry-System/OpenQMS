@@ -16,16 +16,16 @@ class DraftResponse(BaseModel):
     content: str
     structured_data: dict | None
     request_id: uuid.UUID
-    step: str  # 生成草稿时的步骤，前端用于写入正确字段
+    step: str  # step the draft was generated for; the frontend writes it into the right field
 
 
-# --- 段落模式输出 ---
+# --- paragraph mode output ---
 class ParagraphLLMOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     content: str
 
 
-# --- D2 结构化输出 ---
+# --- D2 structured output ---
 class D2StructuredData(BaseModel):
     model_config = ConfigDict(extra="forbid")
     problem_statement: str
@@ -40,12 +40,12 @@ class D2StructuredLLMOutput(BaseModel):
     structured_data: D2StructuredData
 
 
-# --- D3 结构化输出 ---
+# --- D3 structured output ---
 class ContainmentAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: str
-    responsible: Literal["[待填写]"] = "[待填写]"
-    deadline: Literal["[待填写]"] = "[待填写]"
+    responsible: Literal["[TBD]"] = "[TBD]"
+    deadline: Literal["[TBD]"] = "[TBD]"
 
 
 class D3StructuredData(BaseModel):
@@ -59,10 +59,10 @@ class D3StructuredLLMOutput(BaseModel):
     structured_data: D3StructuredData
 
 
-# --- D4 结构化输出 ---
+# --- D4 structured output ---
 class CandidateRootCause(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    category: Literal["人", "机", "料", "法", "环", "测"]
+    category: Literal["Man", "Machine", "Material", "Method", "Environment", "Measurement"]
     description: str
     evidence: str
 
@@ -77,13 +77,13 @@ class D4StructuredLLMOutput(BaseModel):
     structured_data: D4StructuredData
 
 
-# --- D5 结构化输出 ---
+# --- D5 structured output ---
 class CorrectiveAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: str
-    target_root_cause: str = Field(default="[待填写]")
-    responsible: Literal["[待填写]"] = "[待填写]"
-    deadline: Literal["[待填写]"] = "[待填写]"
+    target_root_cause: str = Field(default="[TBD]")
+    responsible: Literal["[TBD]"] = "[TBD]"
+    deadline: Literal["[TBD]"] = "[TBD]"
 
 
 class D5StructuredData(BaseModel):
@@ -96,7 +96,7 @@ class D5StructuredLLMOutput(BaseModel):
     structured_data: D5StructuredData
 
 
-# --- D6 结构化输出 ---
+# --- D6 structured output ---
 class D6StructuredData(BaseModel):
     model_config = ConfigDict(extra="forbid")
     verification_plan: str
@@ -108,7 +108,7 @@ class D6StructuredLLMOutput(BaseModel):
     structured_data: D6StructuredData
 
 
-# --- D7 结构化输出 ---
+# --- D7 structured output ---
 class PreventionAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: str
@@ -127,7 +127,7 @@ class D7StructuredLLMOutput(BaseModel):
     structured_data: D7StructuredData
 
 
-# --- D8 结构化输出 ---
+# --- D8 structured output ---
 class D8StructuredData(BaseModel):
     model_config = ConfigDict(extra="forbid")
     summary: str

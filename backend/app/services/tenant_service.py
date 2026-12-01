@@ -67,13 +67,13 @@ for role_key, overrides in _PERMISSION_OVERRIDES.items():
 
 _ROLES = [
     # (role_key, name_zh, name_en, is_system, is_editable, bypass_row_level_security, sort_order)
-    ("admin", "系统管理员", "System Admin", True, False, True, 1),
-    ("manager", "质量经理", "Quality Manager", True, True, False, 2),
-    ("viewer", "只读用户", "Viewer", True, False, False, 3),
-    ("customer_qe", "客户质量工程师", "Customer QE", True, True, False, 4),
-    ("supplier_qe", "供应商质量工程师", "Supplier QE", True, True, False, 5),
-    ("field_qe", "现场质量工程师", "Field QE", True, True, False, 6),
-    ("planning_qe", "前期策划质量工程师", "Planning QE", True, True, False, 7),
+    ("admin", "Systemadministrator", "System Admin", True, False, True, 1),
+    ("manager", "Qualitätsmanager", "Quality Manager", True, True, False, 2),
+    ("viewer", "Nur-Lese-Benutzer", "Viewer", True, False, False, 3),
+    ("customer_qe", "Kundenqualitätsingenieur", "Customer QE", True, True, False, 4),
+    ("supplier_qe", "Lieferantenqualitätsingenieur", "Supplier QE", True, True, False, 5),
+    ("field_qe", "Fertigungsqualitätsingenieur", "Field QE", True, True, False, 6),
+    ("planning_qe", "Qualitätsingenieur Vorausplanung", "Planning QE", True, True, False, 7),
 ]
 
 
@@ -112,8 +112,8 @@ async def _seed_default_factory_and_product_line(tenant_db: AsyncSession):
     default_factory = Factory(
         id=uuid.uuid4(),
         code="DEFAULT",
-        name="默认工厂",
-        location="默认地址",
+        name="Standardwerk",
+        location="Standardadresse",
         is_active=True,
     )
     tenant_db.add(default_factory)
@@ -121,7 +121,7 @@ async def _seed_default_factory_and_product_line(tenant_db: AsyncSession):
 
     product_line = ProductLine(
         code="DC-DC-100",
-        name="DC-DC 转换器",
+        name="DC-DC-Wandler",
         is_active=True,
         factory_id=default_factory.id,
     )

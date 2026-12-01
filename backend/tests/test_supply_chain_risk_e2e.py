@@ -29,7 +29,7 @@ _DEFAULT_RULE_CONFIGS = [
     {"rule_id": "R07", "category": "delivery", "weight": 10.0, "thresholds": {"from_grades": ["A", "B"], "to_grades": ["C", "D"]}},
     {"rule_id": "R08", "category": "compliance", "weight": 8.0, "thresholds": {"warning_days": [90, 60, 30]}},
     {"rule_id": "R09", "category": "compliance", "weight": 8.0, "thresholds": {"score_decline_limit": 15}},
-    {"rule_id": "R10", "category": "compliance", "weight": 15.0, "thresholds": {"keywords": ["安全", "安全特性", "safety"]}},
+    {"rule_id": "R10", "category": "compliance", "weight": 15.0, "thresholds": {"keywords": ["safety", "Sicherheit", "safety"]}},
 ]
 
 
@@ -41,7 +41,7 @@ async def test_user(db, default_factory):
     )
     role = result.scalar_one_or_none()
     if role is None:
-        db.add(RoleDefinition(role_key="admin", name_zh="管理员", name_en="Admin", is_system=True, is_active=True))
+        db.add(RoleDefinition(role_key="admin", name_zh="Administrator", name_en="Admin", is_system=True, is_active=True))
         await db.flush()
         result = await db.execute(select(RoleDefinition).where(RoleDefinition.role_key == "admin"))
         role = result.scalar_one()
@@ -181,4 +181,4 @@ async def test_csv_export_endpoint(client, seed_snapshots):
     assert "text/csv" in response.headers.get("content-type", "")
     lines = response.text.split("\n")
     assert len(lines) >= 2
-    assert any("来源" in line for line in lines[:2])
+    assert any("source" in line for line in lines[:2])

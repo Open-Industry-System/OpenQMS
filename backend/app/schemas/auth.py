@@ -11,15 +11,15 @@ class LoginRequest(BaseModel):
 
 def validate_password_complexity(v: str) -> str:
     if len(v) < 8:
-        raise ValueError("密码长度至少为8位")
+        raise ValueError("Password must be at least 8 characters long")
     if not re.search(r"[A-Z]", v):
-        raise ValueError("密码必须包含至少一个大写字母")
+        raise ValueError("Password must contain at least one uppercase letter")
     if not re.search(r"[a-z]", v):
-        raise ValueError("密码必须包含至少一个小写字母")
+        raise ValueError("Password must contain at least one lowercase letter")
     if not re.search(r"\d", v):
-        raise ValueError("密码必须包含至少一个数字")
+        raise ValueError("Password must contain at least one digit")
     if not re.search(r"[!@#$%^&*(),.?\":{}|<>_\-+=\[\]\\;'/`~]", v):
-        raise ValueError("密码必须包含至少一个特殊字符")
+        raise ValueError("Password must contain at least one special character")
     return v
 
 
@@ -48,7 +48,7 @@ class UserUpdateRequest(BaseModel):
     @field_validator("email", mode="before")
     @classmethod
     def _empty_email_to_none(cls, v):
-        # 空串/纯空白在 EmailStr 校验前转 None，避免 422（与前端 trim→null 一致）
+        # empty/whitespace-only strings become None before EmailStr validation to avoid 422 (matches the frontend trim->null)
         if isinstance(v, str) and v.strip() == "":
             return None
         return v

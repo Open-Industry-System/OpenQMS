@@ -260,7 +260,7 @@ def test_public_table_does_not_hide_tenant_upgrade(migration_db_url, tenant_sche
     engine = _sync_engine(migration_db_url)
     public_oid = _table_oid(engine, "public")
     public_version = _version(engine, "public")
-    assert public_version == PUBLIC_HEAD
+    assert public_version == "20261125_neutral_codes"
     _prepare_base(engine, tenant_schema)
     engine.dispose()
 
@@ -375,7 +375,7 @@ def test_existing_public_table_has_complete_contract(migration_db_url):
     """The existing public table must satisfy the same migration contract."""
     engine = _sync_engine(migration_db_url)
     public_version = _version(engine, "public")
-    assert public_version == PUBLIC_HEAD
+    assert public_version == "20261125_neutral_codes"
     _assert_complete_contract(engine, "public")
     engine.dispose()
 
@@ -393,7 +393,7 @@ def test_downgrade_targets_schema_and_is_safe_when_absent(migration_db_url, tena
     engine = _sync_engine(migration_db_url)
     public_oid = _table_oid(engine, "public")
     public_version = _version(engine, "public")
-    assert public_version == PUBLIC_HEAD
+    assert public_version == "20261125_neutral_codes"
     _prepare_base(engine, tenant_schema, REV)
     engine.dispose()
 
@@ -412,7 +412,7 @@ def test_downgrade_drops_present_tenant_table_only(migration_db_url, tenant_sche
     engine = _sync_engine(migration_db_url)
     public_oid = _table_oid(engine, "public")
     public_version = _version(engine, "public")
-    assert public_version == PUBLIC_HEAD
+    assert public_version == "20261125_neutral_codes"
     _prepare_base(engine, tenant_schema, REV)
     _create_refresh_table(engine, tenant_schema)
     engine.dispose()
@@ -434,7 +434,8 @@ def test_filename_convention_and_single_head():
     assert not (versions_dir / OLD_FILENAME).exists()
 
     script = ScriptDirectory.from_config(_cfg("postgresql+psycopg://unused"))
-    assert script.get_heads() == [PUBLIC_HEAD]
+    assert script.get_heads() == ["20261125_neutral_codes"]
+    assert script.get_revision("20261125_neutral_codes").down_revision == PUBLIC_HEAD
     assert set(script.get_revision("20261114_production_merge").down_revision) == {
         "20261114_r4b_main_merge", REV,
     }

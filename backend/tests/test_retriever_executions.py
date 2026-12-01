@@ -22,7 +22,7 @@ async def test_unavailable_when_no_embedding(db, default_factory, admin_user):
     db.add(fmea)
     await db.commit()
     execs, items = await run_retrievers(
-        db, None, query_text="焊接", user_product_lines=None,
+        db, None, query_text="Schweißen", user_product_lines=None,
         fmea_id=fmea.fmea_id, fmea_type="PFMEA",
         product_line_code="DC-DC-100", user=admin_user,
     )
@@ -43,7 +43,7 @@ async def test_status_is_empty_or_success_never_raises(db, default_factory, admi
     db.add(fmea)
     await db.commit()
     execs, items = await run_retrievers(
-        db, _FakeEmbedding(), query_text="不存在的失效模式xyz", user_product_lines=None,
+        db, _FakeEmbedding(), query_text="Nonexistent failure modexyz", user_product_lines=None,
         fmea_id=fmea.fmea_id, fmea_type="PFMEA",
         product_line_code="DC-DC-100", user=admin_user,
     )

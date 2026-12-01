@@ -4,7 +4,7 @@ from app.services.recommendation_types import RecommendationCandidate
 
 
 class LessonsFusionEngine:
-    """Lessons 专用去重排序引擎。"""
+    """Lessons-specific dedupe and ranking engine."""
 
     SOURCE_PRIORITY = {
         "historical_fmea": 1.0,
@@ -14,7 +14,7 @@ class LessonsFusionEngine:
         "rule_engine": 0.5,
     }
 
-    PL_BOOST = 0.10  # 同产品线加成（lessons 专用）
+    PL_BOOST = 0.10  # same product line boost (lessons only)
 
     def merge(
         self,
@@ -48,5 +48,5 @@ class LessonsFusionEngine:
     def _normalize(self, text: str) -> str:
         """Normalize text for deduplication."""
         text = text.lower().strip()
-        text = re.sub(r"[\s,，;；]+", "", text)
+        text = re.sub(r"[\s,\uff0c;\uff1b]+", "", text)
         return text[:50]

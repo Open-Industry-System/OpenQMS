@@ -29,9 +29,9 @@ async def _make_capa(session, factory_id, user_id, pl_code="DC-DC-100", doc_no="
 
 
 async def _committed_admin_and_factory(sessionmaker):
-    """在真实提交会话中创建工厂、产品线、管理员角色/权限和用户，供并发测试使用。
+    """Create factory, product line, admin role/permissions and user in a really committing session for concurrency tests.
 
-    所有标识均使用随机值，避免与 db fixture 创建但未提交的记录或其他测试冲突。
+    All identifiers are random to avoid clashes with uncommitted db fixture records or other tests.
     """
     factory_id = uuid.uuid4()
     pl_code = f"PL-{factory_id.hex[:8]}"
@@ -42,7 +42,7 @@ async def _committed_admin_and_factory(sessionmaker):
         s.add(pl)
         role = RoleDefinition(
             role_key=f"admin_b3_{factory_id.hex[:8]}",
-            name_zh="系统管理员", name_en="System Admin",
+            name_zh="Systemadministrator", name_en="System Admin",
             is_system=True, is_editable=False, bypass_row_level_security=True,
             sort_order=1, is_active=True,
         )
@@ -111,7 +111,7 @@ async def test_failed_no_transition_no_double_count(db, default_factory, admin_u
     rec = await create_verification(db, capa, VerificationCreate(root_cause_text="rc"), admin_user)
     await update_verification(db, capa, rec.verification_id,
                               VerificationUpdate(conclusion="failed"), admin_user)
-    # 再次 failed（无跃迁）→ 不递增
+    # failed again (no transition) -> no increment
     await update_verification(db, capa, rec.verification_id,
                               VerificationUpdate(result="more"), admin_user)
     await db.refresh(capa)
@@ -120,7 +120,7 @@ async def test_failed_no_transition_no_double_count(db, default_factory, admin_u
 
 @pytest.mark.asyncio
 async def test_same_record_concurrent_failed_increments_once(sessionmaker):
-    # 单条 verification 记录并发 conclusion=failed → 仅 +1（verification 行 FOR UPDATE 去重）
+    # concurrent conclusion=failed on one verification record -> only +1 (verification row FOR UPDATE dedupe)
     factory, admin_user, pl_code = await _committed_admin_and_factory(sessionmaker)
     doc_no = f"8D-B3-SAME-{uuid.uuid4().hex[:8]}"
     async with sessionmaker() as seed:
@@ -149,7 +149,7 @@ async def test_same_record_concurrent_failed_increments_once(sessionmaker):
 
 @pytest.mark.asyncio
 async def test_different_records_concurrent_failed_increments_twice(sessionmaker):
-    # 同一 CAPA 两条不同 verification 记录并发 failed → +2（capa 行 FOR UPDATE 防跨记录丢计数）
+    # two different verification records of the same CAPA concurrently failed -> +2 (capa row FOR UPDATE prevents lost counts)
     factory, admin_user, pl_code = await _committed_admin_and_factory(sessionmaker)
     doc_no = f"8D-B3-DIFF-{uuid.uuid4().hex[:8]}"
     async with sessionmaker() as seed:
@@ -179,7 +179,7 @@ async def test_different_records_concurrent_failed_increments_twice(sessionmaker
 
 @pytest.mark.asyncio
 async def test_create_failed_increments_retry_count(db, default_factory, admin_user):
-    # 创建即 failed（罕见但支持）→ 递增
+    # created as failed (rare but supported) -> increment
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     rec = await create_verification(
         db, capa,
@@ -220,7 +220,7 @@ async def test_audit_rename_for_passed_and_failed(db, default_factory, admin_use
     failed_audit = next(a for a in audits if a.action == "D4_VERIFICATION_FAILED")
     assert "retry_count" in failed_audit.changed_fields
     assert failed_audit.changed_fields["retry_count"] == 1
-    # 旧的 RC_VERIFY 不应再出现
+    # the old RC_VERIFY must not appear anymore
     old_audits = (await db.execute(select(AuditLog).where(
         AuditLog.record_id == capa.report_id,
         AuditLog.action == "RC_VERIFY"))).scalars().all()
@@ -231,7 +231,7 @@ async def test_audit_rename_for_passed_and_failed(db, default_factory, admin_use
 async def test_passed_requires_details(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     rec = await create_verification(db, capa, VerificationCreate(root_cause_text="rc"), admin_user)
-    with pytest.raises(ValueError, match="验证方法|结果|证据"):
+    with pytest.raises(ValueError, match="method|result|evidence"):
         await update_verification(db, capa, rec.verification_id,
                                   VerificationUpdate(conclusion="passed"), admin_user)
 
@@ -239,7 +239,7 @@ async def test_passed_requires_details(db, default_factory, admin_user):
 @pytest.mark.asyncio
 async def test_passed_requires_details_on_create(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
-    with pytest.raises(ValueError, match="验证方法|结果|证据"):
+    with pytest.raises(ValueError, match="method|result|evidence"):
         await create_verification(
             db, capa,
             VerificationCreate(root_cause_text="rc", conclusion="passed"),

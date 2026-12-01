@@ -42,22 +42,22 @@ async def build_client(db: AsyncSession) -> ProviderClient:
     cfg: AIConfigOut = await get_raw_ai_config(db)
     provider = (cfg.llm_provider or "").lower()
     if not provider:
-        raise ProviderNotConfiguredError("LLM_PROVIDER 未配置（纯规则引擎模式）")
+        raise ProviderNotConfiguredError("LLM_PROVIDER not configured (rule-engine-only mode)")
     if provider in ("anthropic", "claude"):
         if not cfg.llm_api_key:
-            raise ProviderNotConfiguredError("anthropic/claude 需要 LLM_API_KEY")
+            raise ProviderNotConfiguredError("anthropic/claude requires LLM_API_KEY")
         from anthropic import AsyncAnthropic
         return ProviderClient(
             provider="anthropic",
             client=AsyncAnthropic(api_key=cfg.llm_api_key),
             model=cfg.llm_model or "claude-sonnet-4-6-20250514",
         )
-    # "ollama" 走与 "local" 相同的原生 /api/generate 路径（OpenAI 兼容端点用 local 即可）
+    # "ollama" uses the same native /api/generate path as "local" (OpenAI-compatible endpoints can simply use local)
     if provider in ("local", "ollama"):
         if not cfg.llm_base_url:
-            raise ProviderNotConfiguredError("local/ollama 需要 LLM_BASE_URL")
+            raise ProviderNotConfiguredError("local/ollama requires LLM_BASE_URL")
         if not cfg.llm_model:
-            raise ProviderNotConfiguredError("local/ollama 需要 LLM_MODEL")
+            raise ProviderNotConfiguredError("local/ollama requires LLM_MODEL")
         return ProviderClient(
             provider="local",
             client=None,
@@ -66,9 +66,9 @@ async def build_client(db: AsyncSession) -> ProviderClient:
         )
     # openai-compatible providers: openai, deepseek, ark (all use AsyncOpenAI with base_url)
     if provider not in ("openai", "deepseek", "ark"):
-        raise ProviderNotConfiguredError(f"未知的 LLM_PROVIDER: {provider!r}")
+        raise ProviderNotConfiguredError(f"Unknown LLM_PROVIDER: {provider!r}")
     if not cfg.llm_api_key:
-        raise ProviderNotConfiguredError(f"{provider} 需要 LLM_API_KEY")
+        raise ProviderNotConfiguredError(f"{provider} requires LLM_API_KEY")
     from openai import AsyncOpenAI
     return ProviderClient(
         provider="openai",

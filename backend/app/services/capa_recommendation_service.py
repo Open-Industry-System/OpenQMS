@@ -143,7 +143,7 @@ def _match_linked_fmea_d4(
                     "fmea_document_no": fmea_doc.get("document_no"),
                     "fmea_id": str(fmea_doc["fmea_id"]),
                     "match_source": "linked",
-                    "match_reason": "关联 FMEA 失效原因",
+                    "match_reason": "Linked FMEA failure cause",
                     "related_d2_keywords": matched_kws,
                     "confidence": min(0.5 + 0.1 * len(matched_kws), 0.9),
                 })
@@ -164,7 +164,7 @@ def _match_linked_fmea_d4(
                     "fmea_document_no": fmea_doc.get("document_no"),
                     "fmea_id": str(fmea_doc["fmea_id"]),
                     "match_source": "linked",
-                    "match_reason": "关联 FMEA 失效模式",
+                    "match_reason": "Linked FMEA failure mode",
                     "related_d2_keywords": matched_kws,
                     "confidence": 0.4,
                 })
@@ -222,7 +222,7 @@ def _match_cross_fmea_d4(
                 "fmea_document_no": doc.get("document_no"),
                 "fmea_id": str(doc["fmea_id"]),
                 "match_source": "keyword",
-                "match_reason": "相似失效原因",
+                "match_reason": "Similar failure cause",
                 "related_d2_keywords": matched_kws,
                 "confidence": min(0.3 + 0.1 * len(matched_kws), 0.8),
             })
@@ -251,7 +251,7 @@ def _rule_engine_d4(capa_data: dict[str, Any]) -> list[dict[str, Any]]:
             "fmea_document_no": None,
             "fmea_id": None,
             "match_source": "rule",
-            "match_reason": "规则引擎推断",
+            "match_reason": "Rule engine inference",
             "related_d2_keywords": [],
             "confidence": s.confidence * 0.5,  # lower confidence for generic
         })
@@ -280,11 +280,6 @@ def get_d5_recommendations(
 
     existing_controls = _match_existing_controls(capa_data, fmea_docs, keywords)
     general_suggestions = _generate_general_suggestions(capa_data, fmea_docs)
-
-    # Map "检测措施" -> "探测措施" for consistency
-    for s in general_suggestions:
-        if s["category"] == "检测措施":
-            s["category"] = "探测措施"
 
     return {
         "existing_controls": existing_controls,
@@ -371,7 +366,7 @@ def _match_existing_controls(
                                 "control_name": ctrl.get("name"),
                                 "control_type": "prevention",
                                 "match_source": match_source,
-                                "match_reason": "FMEA 预防措施",
+                                "match_reason": "FMEA prevention control",
                                 "fmea_id": str(doc["fmea_id"]),
                                 "fmea_document_no": doc.get("document_no"),
                             })
@@ -393,7 +388,7 @@ def _match_existing_controls(
                                 "control_name": ctrl.get("name"),
                                 "control_type": "detection",
                                 "match_source": match_source,
-                                "match_reason": "FMEA 探测措施（原因级）",
+                                "match_reason": "FMEA detection control (cause level)",
                                 "fmea_id": str(doc["fmea_id"]),
                                 "fmea_document_no": doc.get("document_no"),
                             })
@@ -416,7 +411,7 @@ def _match_existing_controls(
                                     "control_name": ctrl.get("name"),
                                     "control_type": "detection",
                                     "match_source": match_source,
-                                    "match_reason": "FMEA 探测措施（失效模式级）",
+                                    "match_reason": "FMEA detection control (failure mode level)",
                                     "fmea_id": str(doc["fmea_id"]),
                                     "fmea_document_no": doc.get("document_no"),
                                 })
@@ -450,7 +445,7 @@ def _match_existing_controls(
                                 "control_name": ctrl.get("name"),
                                 "control_type": "detection",
                                 "match_source": match_source,
-                                "match_reason": "FMEA 探测措施（失效模式级）",
+                                "match_reason": "FMEA detection control (failure mode level)",
                                 "fmea_id": str(doc["fmea_id"]),
                                 "fmea_document_no": doc.get("document_no"),
                             })
@@ -511,7 +506,7 @@ def _generate_general_suggestions(
     for s in result.suggestions:
         suggestions.append({
             "content": s.name,
-            "category": s.explanation or "预防措施",
+            "category": s.explanation or "preventive",
             "basis": f"AP={ap_level or 'M'}",
             "confidence": s.confidence,
         })

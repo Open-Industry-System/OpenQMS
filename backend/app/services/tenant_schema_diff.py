@@ -15,6 +15,17 @@ EXCLUDED = frozenset({"tenants", "tenant_migrations", "tenant_attachment_storage
                       "alembic_version", "tenant_schema_version"})
 
 
+# Constraint definitions before tv015_neutral_codes (legacy stored values).
+LEGACY_CONSTRAINTS = {
+    ("constraint", "customer_complaints.ck_customer_complaints_severity"):
+        "c|CHECK (severity::text = ANY (ARRAY['\u81f4\u547d'::character varying, '\u4e25\u91cd'::character varying, "
+        "'\u4e00\u822c'::character varying, '\u8f7b\u5fae'::character varying]::text[]))|false|false",
+    ("constraint", "audit_plans.chk_customer_type"):
+        "c|CHECK (customer_type IS NULL OR (customer_type::text = ANY (ARRAY['OEM'::character varying, "
+        "'Tier 1'::character varying, 'Tier 2'::character varying, '\u5176\u4ed6'::character varying]::text[])))|false|false",
+}
+
+
 @dataclass(frozen=True)
 class SchemaDifference:
     object_type: str
@@ -151,7 +162,7 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     reference = await _objects(connection, reference_schema)
     # Only historical reference shapes exclude the two reviewed later columns.
     # Current parity and the tenant side remain complete and fail closed.
-    if baseline_only or (predecessor is not None and predecessor not in {"tv007_characteristic_refs", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge"}):
+    if baseline_only or (predecessor is not None and predecessor not in {"tv007_characteristic_refs", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge", "tv014_r5_responses"}):
         later_columns = {("column", "control_plan_items.source_characteristic_ref"),
                          ("column", "special_characteristics.source_characteristic_id")}
         reference = {key: value for key, value in reference.items() if key not in later_columns}
@@ -167,31 +178,31 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
                      or (key[0] == "function" and f"FUNCTION:{key[1]}" in keys)
                      or (key[0] == "text_search_config" and f"TEXT SEARCH CONFIGURATION:{key[1]}" in keys)}
     if predecessor is not None:
-        known = {"tv002_agent_task_core", "tv003_agent_readonly_delivery", "tv004_agent_readonly_controls", "tv005_agent_task_attachments", "tv006_agent_read_tasks", "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge"}
+        known = {"tv002_agent_task_core", "tv003_agent_readonly_delivery", "tv004_agent_readonly_controls", "tv005_agent_task_attachments", "tv006_agent_read_tasks", "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge", "tv014_r5_responses"}
         if predecessor not in known or baseline_only:
             raise ValueError("Unsupported schema predecessor")
         # Filter only the public reference; tenant objects remain fully visible.
         recovery_tables = {"agent_d4_recovery_checkpoints", "agent_d4_recovery_restarts", "agent_d4_task_parent_grants"}
         text_tables = {"capa_d4_root_cause_revisions", "capa_d4_root_cause_source_proofs", "agent_restricted_projection_receipts", "agent_plugin_derived_source_scopes", "agent_task_derived_source_scopes", "agent_task_source_requests"}
-        added_tables = set() if predecessor in {"tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge"} else recovery_tables.copy()
-        if predecessor not in {'tv010_refresh_sessions', 'tv013_r5_main_merge'}:
+        added_tables = set() if predecessor in {"tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge", "tv014_r5_responses"} else recovery_tables.copy()
+        if predecessor not in {'tv010_refresh_sessions', 'tv013_r5_main_merge', 'tv014_r5_responses'}:
             added_tables.add('user_refresh_sessions')
-        if predecessor not in {'tv012_r5_models', 'tv013_r5_main_merge'}:
+        if predecessor not in {'tv012_r5_models', 'tv013_r5_main_merge', 'tv014_r5_responses'}:
             added_tables |= {'agent_model_deployments', 'agent_task_model_bindings'}
-        if predecessor not in {'tv011_r5_d5_basis', 'tv012_r5_models', 'tv013_r5_main_merge'}:
+        if predecessor not in {'tv011_r5_d5_basis', 'tv012_r5_models', 'tv013_r5_main_merge', 'tv014_r5_responses'}:
             added_tables |= {'agent_d5_basis_receipts', 'agent_d5_command_basis'}
-        if predecessor not in {'tv010_r5_d5_proposals', 'tv011_r5_d5_basis', 'tv012_r5_models', 'tv013_r5_main_merge'}:
+        if predecessor not in {'tv010_r5_d5_proposals', 'tv011_r5_d5_basis', 'tv012_r5_models', 'tv013_r5_main_merge', 'tv014_r5_responses'}:
             added_tables |= {'agent_d5_commands', 'capa_d5_withdrawals', 'capa_d5_proposal_sources', 'agent_d5_checkpoint_positions', 'capa_d5_proposals', 'capa_d5_staff_receipts', 'capa_d5_measures'}
-        if predecessor not in {"tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge"}:
+        if predecessor not in {"tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge", "tv014_r5_responses"}:
             added_tables |= text_tables
-        if predecessor not in {"tv006_agent_read_tasks", "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge"}:
+        if predecessor not in {"tv006_agent_read_tasks", "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge", "tv014_r5_responses"}:
             added_tables.add("agent_read_tasks")
-        if predecessor not in {"tv005_agent_task_attachments", "tv006_agent_read_tasks", "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge"}:
+        if predecessor not in {"tv005_agent_task_attachments", "tv006_agent_read_tasks", "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge", "tv014_r5_responses"}:
             added_tables.add("agent_task_attachments")
         if predecessor in {"tv002_agent_task_core", "tv003_agent_readonly_delivery"}:
             added_tables |= {"agent_task_controls", "agent_readonly_checkpoints",
                              "agent_checkpoint_receipts", "agent_task_updates"}
-        added_objects = {
+        added_objects = set() if predecessor == "tv014_r5_responses" else {
             ("column", "agent_model_deployments.api_protocol"),
             ("constraint", "agent_model_deployments.ck_model_deployment_api_protocol"),
         }
@@ -211,9 +222,14 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
                 ("column", "agent_task_messages.delivery_epoch"),
             }
         reference = {key: value for key, value in reference.items()
-                     if key not in added_objects and not (predecessor not in {'tv012_r5_models', 'tv013_r5_main_merge'} and key[0] == 'function' and key[1].split('(', 1)[0] in {'r5_immutable_deployment', 'r5_immutable_task_model'}) and not (
+                     if key not in added_objects and not (predecessor not in {'tv012_r5_models', 'tv013_r5_main_merge', 'tv014_r5_responses'} and key[0] == 'function' and key[1].split('(', 1)[0] in {'r5_immutable_deployment', 'r5_immutable_task_model'}) and not (
                          key[0] in {"table", "column", "constraint", "index", "trigger"}
                          and key[1].split(".", 1)[0] in added_tables)}
+    if baseline_only or predecessor is not None:
+        # Every reviewed predecessor still carries the CHECK constraints that
+        # tv015_neutral_codes rewrites to neutral codes.
+        reference.update({key: _normalize(value, tenant_schema) for key, value in LEGACY_CONSTRAINTS.items()
+                          if key in reference})
     tenant = await _objects(connection, tenant_schema)
     return [SchemaDifference(kind, key, reference.get((kind, key), "<missing>"),
                              tenant.get((kind, key), "<missing>"))

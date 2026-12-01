@@ -6,7 +6,7 @@ pytestmark = pytest.mark.requires_db
 
 async def test_migration_creates_both_tables_and_seeds_skill(db):
     """After upgrade, both tables exist + capa_ppt_review skill seeded with tenant_schema='public'."""
-    # to_regclass 返回表名（存在）或 NULL（不存在）--不依赖 sync_engine/inspect
+    # to_regclass returns the table name (exists) or NULL (missing) -- does not depend on sync_engine/inspect
     capappt = (await db.execute(text("SELECT to_regclass('capa_ppt_export')"))).scalar()
     skill = (await db.execute(text("SELECT to_regclass('agent_review_skill')"))).scalar()
     assert capappt == "capa_ppt_export"

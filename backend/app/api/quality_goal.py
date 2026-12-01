@@ -37,7 +37,7 @@ async def list_quality_goals(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the quality goals module")
     # Product line scope filtering
     if scope.pl_scope.mode == "NONE":
         return schemas.quality_goal.QualityGoalListResponse(
@@ -64,7 +64,7 @@ async def create_quality_goal(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the quality goals module")
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_factory_access(factory_id, scope)
@@ -122,7 +122,7 @@ async def update_quality_goal(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the quality goals module")
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")
@@ -153,7 +153,7 @@ async def delete_quality_goal(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the quality goals module")
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")
@@ -173,7 +173,7 @@ async def submit_for_approval(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the quality goals module")
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")
@@ -193,7 +193,7 @@ async def withdraw_submission(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the quality goals module")
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")
@@ -213,7 +213,7 @@ async def approve_goal(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the quality goals module")
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")
@@ -234,7 +234,7 @@ async def reject_goal(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the quality goals module")
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")
@@ -254,7 +254,7 @@ async def archive_goal(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 APPROVE 权限")
+        raise HTTPException(status_code=403, detail="APPROVE permission required for the quality goals module")
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")
@@ -275,7 +275,7 @@ async def update_actual_value(
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 CREATE 权限")
+        raise HTTPException(status_code=403, detail="CREATE permission required for the quality goals module")
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")

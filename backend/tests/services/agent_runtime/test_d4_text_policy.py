@@ -11,7 +11,7 @@ from tests.services.agent_runtime.trial_support import UNIT_ENTRY
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 HASH = '3a2dfa9712c2ffebc62c26da0c4c03192be4ec905d1ee83e3ae198bfab51fa21'
 ENTRY = {**UNIT_ENTRY, 'plugin_key': 'openqms.local-d4-root-cause-text',
-         'worker_sha256': HASH, 'redaction_terms': ['秘密词']}
+         'worker_sha256': HASH, 'redaction_terms': ['secretword']}
 
 
 def write(path, value=None):
@@ -29,7 +29,7 @@ def load(path, **kw):
 def test_fixed_policy_is_frozen_and_hides_terms(tmp_path):
     policy = load(write(tmp_path / 'p'))
     assert policy.diagnostic == 'TEXT_POLICY_READY'
-    assert '秘密词' not in repr(policy)
+    assert 'secretword' not in repr(policy)
     assert len(policy.entries) == 1
     with pytest.raises(dataclasses.FrozenInstanceError):
         policy.entries[0].credential_epoch = 3
@@ -44,14 +44,14 @@ def test_fixed_policy_is_frozen_and_hides_terms(tmp_path):
 def test_invalid_text_entry_fails_closed(tmp_path, field, value):
     policy = load(write(tmp_path / 'p', {**ENTRY, field: value}))
     assert not policy.entries and policy.diagnostic == 'TEXT_POLICY_INVALID'
-    assert '秘密词' not in repr(policy)
+    assert 'secretword' not in repr(policy)
 
 
 def test_binding_changes_with_terms_and_key_without_leaking(tmp_path):
     first = load(write(tmp_path / 'p')).entries[0]
     second = load(write(tmp_path / 'q', {**ENTRY, 'redaction_terms': ['different']})).entries[0]
     assert first.binding_sha256 != second.binding_sha256
-    assert '秘密词' not in repr(first)
+    assert 'secretword' not in repr(first)
 
 
 def test_text_profile_only_upgrades_own_capability():
@@ -266,7 +266,7 @@ def test_binding_is_keyed_and_normalized(tmp_path):
     policy = load(path)
     changed = load_text_policy(path, enabled=True, runtime_enabled=True, tenant_mode='dev', now=NOW, key=b'another')
     assert policy.entries[0].binding_sha256 != changed.entries[0].binding_sha256
-    assert '秘密词' not in repr(policy) and '秘密词' not in repr(changed)
+    assert 'secretword' not in repr(policy) and 'secretword' not in repr(changed)
 
 
 def test_platform_profiles_bind_distinct_context_and_message_deliveries():
@@ -292,7 +292,7 @@ def test_text_admission_token_is_clipped_and_contains_no_private_terms():
     claims = run_auth._claims(token)
     assert claims['exp'] <= int(trial.expires_at.timestamp())
     assert claims['trial_binding_sha256'] == trial.binding_sha256
-    assert '秘密词' not in repr(claims)
+    assert 'secretword' not in repr(claims)
 
 
 @pytest.mark.asyncio

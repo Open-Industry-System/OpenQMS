@@ -36,7 +36,7 @@ async def test_validate_creates_run_and_occurrences(db, admin_user):
         item_id=uuid.uuid4(),
         cp_id=cp.cp_id,
         step_no="10",
-        process_name="焊接",
+        process_name="Schweißen",
         source_fmea_node_id="pfmea-step-1",
         control_method="",
         reaction_plan="",

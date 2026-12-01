@@ -78,7 +78,7 @@ async def seed_global_configs(db, admin_user, default_factory):
         ("R07", "delivery", 10.0, {"from_grades": ["A", "B"], "to_grades": ["C", "D"]}),
         ("R08", "compliance", 8.0, {"warning_days": [90, 60, 30]}),
         ("R09", "compliance", 8.0, {"score_decline_limit": 15}),
-        ("R10", "compliance", 15.0, {"keywords": ["安全", "安全特性", "safety"]}),
+        ("R10", "compliance", 15.0, {"keywords": ["safety", "Sicherheit", "safety"]}),
     ]
     existing = set()
     result = await db.execute(
@@ -153,7 +153,7 @@ async def seed_alert_with_capa(db, seed_supplier, admin_user, default_factory):
         report_id=uuid.uuid4(),
         document_no=f"8D-{date.today().year}-LINKED-{uuid.uuid4().hex[:8].upper()}",
         title="Linked CAPA",
-        severity="严重",
+        severity="serious",
         due_date=date.today(),
         product_line_code="DC-DC-100",
         factory_id=default_factory.id,
@@ -200,7 +200,7 @@ async def seed_inspections_for_high_risk(db, seed_supplier, admin_user, default_
             status="judged",
             product_line_code="DC-DC-100",
             factory_id=default_factory.id,
-            defect_description="发现安全特性不合格",
+            defect_description="Safety characteristic nonconforming",
         ))
     await db.flush()
 
@@ -579,7 +579,7 @@ async def test_create_capa_without_commit_flushes_only(
         db,
         title="Test CAPA",
         document_no=f"8D-{date.today().year}-FLUSH-{uuid.uuid4().hex[:8]}",
-        severity="一般",
+        severity="general",
         due_date=date.today(),
         user_id=admin_user.user_id,
         factory_id=default_factory.id,

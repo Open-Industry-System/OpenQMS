@@ -28,19 +28,19 @@ async def _make_capa(db, factory_id, user_id, status="D8_APPROVAL_PENDING", **kw
     defaults = dict(
         report_id=uuid.uuid4(),
         document_no=f"8D-KNOW-{uuid.uuid4().hex[:8]}",
-        title="知识沉淀测试",
+        title="Knowledge capture test",
         product_line_code="DC-DC-100",
         factory_id=factory_id,
         created_by=user_id,
         status=status,
         severity="serious",
-        d2_description="问题描述",
-        d3_interim="临时围堵",
-        d4_root_cause="根因文本",
-        d5_correction="纠正措施",
-        d6_verification="已验证",
-        d7_prevention="预防措施兜底",
-        d8_closure="关闭说明",
+        d2_description="Problem description",
+        d3_interim="Sofortige Eindämmung",
+        d4_root_cause="Root cause text",
+        d5_correction="corrective",
+        d6_verification="Verifiziert",
+        d7_prevention="Prevention fallback",
+        d8_closure="Closure note",
     )
     defaults.update(kwargs)
     capa = CAPAEightD(**defaults)
@@ -115,8 +115,8 @@ def _fake_pc() -> ProviderClient:
 
 def _ok_llm_result(**overrides):
     base = {
-        "lesson_summary": "本案例的核心教训是根因验证后必须同步预防控制。",
-        "tags": ["根因", "预防", "关闭"],
+        "lesson_summary": "The core lesson of this case: after root cause verification the prevention controls must be synchronized.",
+        "tags": ["Root cause", "Prevention", "Closure"],
     }
     base.update(overrides)
     return base
@@ -293,7 +293,7 @@ async def test_d7_filters_action_not_status(db, default_factory, admin_user):
             match_source="linked",
             acted_by=admin_user.user_id,
             status="pending",
-            prevention_control_name_after="加强焊接参数管控",
+            prevention_control_name_after="Strengthen welding parameter control",
         )
     )
     db.add(
@@ -307,7 +307,7 @@ async def test_d7_filters_action_not_status(db, default_factory, admin_user):
             match_source="rule",
             acted_by=admin_user.user_id,
             status="pending",
-            reason="不适用",
+            reason="not_applicable",
         )
     )
     await db.flush()
@@ -328,7 +328,7 @@ async def test_d4_summary_binds_current_root_cause(db, default_factory, admin_us
         db,
         default_factory.id,
         admin_user.user_id,
-        d4_root_cause="  当前根因  ",
+        d4_root_cause="  Current root cause  ",
     )
     # Stale passed verification for old root cause — must be ignored
     db.add(
@@ -336,7 +336,7 @@ async def test_d4_summary_binds_current_root_cause(db, default_factory, admin_us
             verification_id=uuid.uuid4(),
             capa_id=capa.report_id,
             factory_id=capa.factory_id,
-            root_cause_text="旧根因",
+            root_cause_text="Old root cause",
             method="measurement",
             result="ok",
             is_verified=True,
@@ -349,8 +349,8 @@ async def test_d4_summary_binds_current_root_cause(db, default_factory, admin_us
 
     fields = await _assemble_deterministic_fields(db, capa)
     d4 = fields["d4_root_cause"]
-    assert "当前根因" in d4
-    assert "旧根因" not in d4
+    assert "Current root cause" in d4
+    assert "Old root cause" not in d4
     assert "measurement" not in d4  # no matching verification summary
 
     # Matching passed verification should append method
@@ -359,9 +359,9 @@ async def test_d4_summary_binds_current_root_cause(db, default_factory, admin_us
             verification_id=uuid.uuid4(),
             capa_id=capa.report_id,
             factory_id=capa.factory_id,
-            root_cause_text="当前根因",
+            root_cause_text="Current root cause",
             method="reproduction",
-            result="复现通过",
+            result="Reproduction passed",
             is_verified=True,
             conclusion="passed",
             verified_by=admin_user.user_id,
@@ -429,7 +429,7 @@ async def test_manual_resink_resets_pending(
     async def ok_json(pc, prompt, schema):
         call_n["n"] += 1
         return _ok_llm_result(
-            lesson_summary=f"摘要第{call_n['n']}次",
+            lesson_summary=f"Summary call {call_n['n']}",
             tags=["a", "b", "c"] if call_n["n"] == 1 else ["x", "y", "z", "w"],
         )
 
@@ -476,7 +476,7 @@ async def test_manual_resink_resets_pending(
     await db.refresh(entry1)
     assert entry1.embedding_status == "pending"
     assert entry1.embedding_id is None
-    assert entry1.fields["lesson_summary"] == "摘要第2次"
+    assert entry1.fields["lesson_summary"] == "Summary call 2"
     assert len(entry1.fields["tags"]) == 4
 
     emb_cnt = await db.scalar(
@@ -533,7 +533,7 @@ async def test_concurrent_first_sink_unique_race(
         role = RoleDefinition(
             id=role_id,
             role_key=f"admin_know_{factory_id.hex[:8]}",
-            name_zh="系统管理员",
+            name_zh="Systemadministrator",
             name_en="System Admin",
             is_system=True,
             is_editable=False,
@@ -563,20 +563,20 @@ async def test_concurrent_first_sink_unique_race(
             CAPAEightD(
                 report_id=capa_id,
                 document_no=doc_no,
-                title="并发沉淀竞态",
+                title="Concurrent capture race",
                 product_line_code=pl_code,
                 factory_id=factory_id,
                 created_by=user_id,
                 status="D8_CLOSURE",
                 severity="serious",
                 d1_team=[],
-                d2_description="问题描述",
-                d3_interim="临时围堵",
-                d4_root_cause="根因文本",
-                d5_correction="纠正措施",
-                d6_verification="已验证",
-                d7_prevention="预防措施兜底",
-                d8_closure="关闭说明",
+                d2_description="Problem description",
+                d3_interim="Sofortige Eindämmung",
+                d4_root_cause="Root cause text",
+                d5_correction="corrective",
+                d6_verification="Verifiziert",
+                d7_prevention="Prevention fallback",
+                d8_closure="Closure note",
             )
         )
         await s.commit()
@@ -596,7 +596,7 @@ async def test_concurrent_first_sink_unique_race(
                 summaries_ready.set()
         await summaries_ready.wait()
         return _ok_llm_result(
-            lesson_summary=f"并发摘要{n}",
+            lesson_summary=f"Concurrent summary{n}",
             tags=["a", "b", f"t{n}"],
         )
 
@@ -672,7 +672,7 @@ async def test_concurrent_first_sink_unique_race(
             assert rows[0].embedding_status == "pending"
             assert rows[0].embedding_id is None
             assert rows[0].status == "active"
-            assert rows[0].fields["lesson_summary"].startswith("并发摘要")
+            assert rows[0].fields["lesson_summary"].startswith("Concurrent summary")
             assert rows[0].content_hash == hashlib.sha256(
                 rows[0].embedding_text.encode()
             ).hexdigest()
@@ -729,10 +729,10 @@ async def test_concurrent_first_sink_unique_race(
 def test_normalize_tags_pads_short_list():
     from app.services.knowledge_sink_service import _normalize_tags
 
-    assert _normalize_tags(["E2E横向扩散", "销磨损"]) == [
-        "E2E横向扩散",
-        "销磨损",
-        "8D经验",
+    assert _normalize_tags(["E2E lateral diffusion", "Pin wear"]) == [
+        "E2E lateral diffusion",
+        "Pin wear",
+        "8D lessons",
     ]
 
 
@@ -748,8 +748,8 @@ def test_normalize_tags_truncates_long_list():
 def test_normalize_tags_strips_and_dedupes():
     from app.services.knowledge_sink_service import _normalize_tags
 
-    out = _normalize_tags([" 根因 ", "根因", "", "预防", None, "关闭"])
-    assert out == ["根因", "预防", "关闭"]
+    out = _normalize_tags(["  Root cause ", "Root cause", "", "Prevention", None, "Closure"])
+    assert out == ["Root cause", "Prevention", "Closure"]
 
 
 def test_normalize_tags_rejects_non_list_or_empty():
@@ -768,21 +768,21 @@ def test_normalize_tags_rejects_non_list_or_empty():
 async def test_sink_marks_closure_in_fields_summary_prompt_and_embedding(db, default_factory, admin_user, monkeypatch):
     from app.services.knowledge_sink_service import sink_capa_on_close
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, status='D8_CLOSURE',
-        d8_closure='补充意见，尚未验证')
+        d8_closure='Supplementary remark, not yet verified')
     prompts = []
     async def client(db_):
         return _fake_pc()
     async def complete(pc, prompt, schema):
         prompts.append(prompt)
-        return _ok_llm_result(lesson_summary='补充可能有效')
+        return _ok_llm_result(lesson_summary='Supplement possibly effective')
     monkeypatch.setattr('app.services.agent.provider_adapter.build_client', client)
     monkeypatch.setattr('app.services.agent.provider_adapter.complete_json', complete)
     entry = await sink_capa_on_close(db, capa, admin_user.user_id)
     assert entry.fields['closure_review_scope'] == 'unreviewed_supplement'
     assert 'unreviewed_supplement' in prompts[0]
-    assert '未审核补充' in prompts[0]
-    assert '已审根因' in prompts[0] and '已验证效果' in prompts[0]
-    assert entry.fields['lesson_summary'] == '补充可能有效'
-    assert '关闭（未审核补充）: 补充意见，尚未验证' in entry.embedding_text
-    assert '摘要: 未审核补充' in entry.embedding_text
+    assert 'unreviewed supplement' in prompts[0]
+    assert 'reviewed root cause' in prompts[0] and 'verified effect' in prompts[0]
+    assert entry.fields['lesson_summary'] == 'Supplement possibly effective'
+    assert 'Closure (unreviewed supplement): Supplementary remark, not yet verified' in entry.embedding_text
+    assert 'Summary: Unreviewed supplement' in entry.embedding_text
     assert len(prompts) == 1

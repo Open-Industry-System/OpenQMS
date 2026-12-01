@@ -24,8 +24,8 @@ class RunResult:
 
 
 _SYSTEM_PROMPT = (
-    "你是 OpenQMS 质量管理助手。只能调用提供的工具。"
-    "严禁泄露 factory_id 或跨工厂访问数据。"
+    "You are the OpenQMS quality management assistant. You may only call the provided tools. "
+    "Never disclose factory_id or access data across factories."
 )
 _MAX_ITER = 6
 
@@ -40,7 +40,7 @@ async def run_message(db, session, user, redis, user_message: str) -> RunResult:
                             factory_id=session.factory_id, role="user", content=user_message))
         db.add(AgentMessage(message_id=uuid.uuid4(), session_id=session.session_id,
                             factory_id=session.factory_id, role="assistant",
-                            content=f"已拒绝：{gr.reason}"))
+                            content=f"Rejected: {gr.reason}"))
         await write_audit(db, ctx, "agent_messages", session.session_id, "guardrail_block", None)
         await db.flush()
         return RunResult(assistant_text=None, blocked=True, reason=gr.reason)
@@ -125,7 +125,7 @@ async def run_message(db, session, user, redis, user_message: str) -> RunResult:
                 )
             messages.append({"role": "user", "content": tool_results})
     else:
-        assistant_text = "（已达到最大工具调用轮数）"
+        assistant_text = "(maximum number of tool-call rounds reached)"
 
     # guardrails: output (sanitize before persisting/returning)
     if isinstance(assistant_text, str):

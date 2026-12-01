@@ -79,7 +79,7 @@ async def seed_tenant(sessions, schema, *, identical_ids=None):
         await db.execute(text(f'SET search_path TO "{schema}", public'))
         db.add_all([Factory(id=factory_id, code='FIRST', name='Same name'),
                     Factory(id=other_factory_id, code='SECOND', name='Same name'),
-                    RoleDefinition(id=role_id, role_key='importer', name_zh='导入', name_en='Importer', bypass_row_level_security=True)])
+                    RoleDefinition(id=role_id, role_key='importer', name_zh='Import', name_en='Importer', bypass_row_level_security=True)])
         await db.flush()
         db.add(User(user_id=user_id, username='importer', password_hash='not-used', role_id=role_id,
                     legacy_role='viewer', factory_id=factory_id, is_active=True))
@@ -166,7 +166,7 @@ async def test_two_tenants_same_ids_cannot_replay_digest_or_read_other_source(is
             scope = await tenant_scope(db, schemas[1], ids[3])
             req = ImportFromFMEARequest(**body, preview_digest=previews[0]['preview_digest'],
                                         selected_candidate_keys=[i['candidate_key'] for i in previews[0]['items']])
-            with pytest.raises(service.CharacteristicImportError, match='预览已过期'):
+            with pytest.raises(service.CharacteristicImportError, match='Preview expired'):
                 await service.import_from_fmea(db, ids[4], req, ids[3], scope=scope)
             assert await rows(db, ids[4]) == []
             async with sessions() as other:
@@ -533,7 +533,7 @@ async def test_import_wins_actual_permission_replacement_waits_then_future_acces
 @pytest.mark.asyncio
 async def test_permission_replacement_fresh_reads_editability_before_deleting(db):
     from app.services.permission_service import update_role_permissions, get_role_permissions
-    role = RoleDefinition(id=uuid.uuid4(), role_key=uuid.uuid4().hex[:20], name_zh='测试', name_en='Test', is_editable=True)
+    role = RoleDefinition(id=uuid.uuid4(), role_key=uuid.uuid4().hex[:20], name_zh='Test', name_en='Test', is_editable=True)
     db.add(role)
     await db.flush()
     db.add(RolePermission(role_id=role.id, module='planning', permission_level=2))
@@ -541,7 +541,7 @@ async def test_permission_replacement_fresh_reads_editability_before_deleting(db
     # Keep a stale editable object in this session's identity map.
     await db.execute(text('UPDATE role_definitions SET is_editable=false WHERE id=:rid'), {'rid': role.id})
     assert role.is_editable is True
-    with pytest.raises(ValueError, match='权限不可修改'):
+    with pytest.raises(ValueError, match='cannot be changed'):
         await update_role_permissions(db, role.role_key, [{'module': 'planning', 'level': 0}])
     assert await get_role_permissions(db, role.id) == {'planning': 2}
 
@@ -550,7 +550,7 @@ async def test_permission_replacement_fresh_reads_editability_before_deleting(db
 @pytest.mark.parametrize('case', ['valid', 'missing_role', 'not_editable', 'invalid_module'])
 async def test_permission_replacement_keeps_validation_and_caller_commit(db, monkeypatch, case):
     from app.services.permission_service import update_role_permissions, get_role_permissions
-    role = RoleDefinition(id=uuid.uuid4(), role_key=uuid.uuid4().hex[:20], name_zh='测试', name_en='Test', is_editable=case != 'not_editable')
+    role = RoleDefinition(id=uuid.uuid4(), role_key=uuid.uuid4().hex[:20], name_zh='Test', name_en='Test', is_editable=case != 'not_editable')
     db.add(role)
     await db.flush()
     db.add(RolePermission(role_id=role.id, module='planning', permission_level=2))
@@ -565,7 +565,7 @@ async def test_permission_replacement_keeps_validation_and_caller_commit(db, mon
         await db.flush()
         assert await get_role_permissions(db, role.id) == {'fmea': 1}
     else:
-        expected = {'missing_role': '不存在', 'not_editable': '权限不可修改', 'invalid_module': '无效模块'}[case]
+        expected = {'missing_role': 'does not exist', 'not_editable': 'cannot be changed', 'invalid_module': 'Invalid module'}[case]
         with pytest.raises(ValueError, match=expected):
             await update_role_permissions(db, role_key, requested)
         assert await get_role_permissions(db, role.id) == {'planning': 2}

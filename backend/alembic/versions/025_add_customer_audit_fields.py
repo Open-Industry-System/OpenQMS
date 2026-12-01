@@ -40,7 +40,7 @@ def upgrade() -> None:
     )
     op.execute(
         "ALTER TABLE audit_plans ADD CONSTRAINT chk_customer_type "
-        "CHECK (customer_type IS NULL OR customer_type IN ('OEM', 'Tier 1', 'Tier 2', '其他'))"
+        "CHECK (customer_type IS NULL OR customer_type IN ('OEM', 'Tier 1', 'Tier 2', '\u5176\u4ed6'))"
     )
 
     op.create_index("idx_audit_plans_category", "audit_plans", ["audit_category"])

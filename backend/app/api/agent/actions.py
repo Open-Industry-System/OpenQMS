@@ -36,9 +36,9 @@ async def _check_approver_auth(action: AgentAction, scope: RequestScope, db: Asy
     req = (spec.required_permission if spec else None) or {}
     module = req.get("module")
     if module is None:
-        raise HTTPException(status_code=403, detail="需要管理员权限审批此动作")
+        raise HTTPException(status_code=403, detail="Administrator approval required for this action")
     if (await get_user_permission(scope.user, Module(module), db)) < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要该模块的审批权限")
+        raise HTTPException(status_code=403, detail="Approval permission for this module required")
 
 
 @router.get("", response_model=list[ActionOut])
@@ -61,7 +61,7 @@ async def approve_action(
 ):
     action = await approval.get(db, action_id)
     if action is None:
-        raise HTTPException(status_code=404, detail="动作不存在")
+        raise HTTPException(status_code=404, detail="Action does not exist")
     check_factory_access(action.factory_id, scope)
     await _check_approver_auth(action, scope, db)
     try:
@@ -80,7 +80,7 @@ async def reject_action(
 ):
     action = await approval.get(db, action_id)
     if action is None:
-        raise HTTPException(status_code=404, detail="动作不存在")
+        raise HTTPException(status_code=404, detail="Action does not exist")
     check_factory_access(action.factory_id, scope)
     await _check_approver_auth(action, scope, db)
     try:
@@ -101,7 +101,7 @@ async def modify_action(
         raise HTTPException(status_code=400, detail="modify requires new_payload")
     action = await approval.get(db, action_id)
     if action is None:
-        raise HTTPException(status_code=404, detail="动作不存在")
+        raise HTTPException(status_code=404, detail="Action does not exist")
     check_factory_access(action.factory_id, scope)
     await _check_approver_auth(action, scope, db)
     try:

@@ -121,7 +121,7 @@ async def get_dashboard(db: AsyncSession, product_line: str | None = None, produ
 
     from app.utils.fmea_graph import build_rpn_rows
 
-    # 获取所有FMEA文档的graph_data，在Python中遍历edges计算RPN
+    # load graph_data of all FMEA documents and iterate edges in Python to computeRPN
     fmea_query = select(FMEADocument.fmea_id, FMEADocument.graph_data)
     if codes:
         fmea_query = fmea_query.where(FMEADocument.product_line_code.in_(codes))
@@ -337,7 +337,7 @@ async def get_summary(db: AsyncSession, product_line: str | None = None, product
         "overdue_tasks": overdue_tasks,
         "high_risk_items": high_risk_items,
         "month_trend": this_count - last_count,
-        # 分项计数：仪表盘「待办事项」卡下钻菜单按分类显示计数
+        # itemized counts: the dashboard "To-dos" card drill-down menu shows counts per category
         "pending_breakdown": {
             "fmea": fmea_pending_count,
             "capa": capa_pending_count,

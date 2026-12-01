@@ -42,7 +42,7 @@ async def capa_d3_with_current_advice(
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -81,7 +81,7 @@ async def capa_d3_with_old_and_current_advice(
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -110,7 +110,7 @@ async def capa_d3_with_old_and_current_advice(
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -149,7 +149,7 @@ async def two_capas_same_factory_with_advice(
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -215,7 +215,7 @@ async def two_capas_same_factory_with_advice(
         "advice": [
             {
                 "advice_type": "strict_inspection",
-                "advice_text": "加强检验",
+                "advice_text": "Strengthen inspection",
                 "target_batch_refs": None,
                 "provenance_sources_hint": ["iqc"],
             }
@@ -237,7 +237,7 @@ async def capa_d3_with_adopted(db: AsyncSession, capa_d3_with_current_advice):
         advice_id=advice.advice_id,
         factory_id=advice.factory_id,
         decision="adopted",
-        adopted_text="已隔离批次 A",
+        adopted_text="Isolated batch A",
         advice_type=advice.advice_type,
         source_provenance=advice.source_provenance,
         decided_by=user.user_id,
@@ -269,7 +269,7 @@ async def mig_db_url(db: AsyncSession):
 async def test_adopt_inserts_only_advice_id(db: AsyncSession, capa_d3_with_current_advice):
     capa, advice, user = capa_d3_with_current_advice
     result = await adopt_advice(
-        db, capa.report_id, advice.advice_id, "adopted", "隔离批次 A", user
+        db, capa.report_id, advice.advice_id, "adopted", "Isolate batch A", user
     )
     await db.commit()
     adoption = (
@@ -279,8 +279,8 @@ async def test_adopt_inserts_only_advice_id(db: AsyncSession, capa_d3_with_curre
             )
         )
     ).scalar_one()
-    assert adoption.decision == "adopted" and adoption.adopted_text == "隔离批次 A"
-    assert adoption.advice_id == advice.advice_id  # 不存 report_id/generation_id
+    assert adoption.decision == "adopted" and adoption.adopted_text == "Isolate batch A"
+    assert adoption.advice_id == advice.advice_id  # no report_id/generation_id
 
 
 async def test_adopt_uq_single_decision_rejects_second(
@@ -364,7 +364,7 @@ async def test_adopt_cross_generation_advice_rejected(
     db: AsyncSession, capa_d3_with_old_and_current_advice
 ):
     capa, old_advice, _current_advice, user = capa_d3_with_old_and_current_advice
-    with pytest.raises(ValueError, match="建议不属于当前 generation"):
+    with pytest.raises(ValueError, match="Advice does not belong to the current generation"):
         await adopt_advice(db, capa.report_id, old_advice.advice_id, "adopted", "t", user)
         await db.commit()
 
@@ -373,7 +373,7 @@ async def test_adopt_cross_capa_same_factory_404(
     db: AsyncSession, two_capas_same_factory_with_advice
 ):
     capa_a, advice_a, capa_b, user = two_capas_same_factory_with_advice
-    with pytest.raises(LookupError, match="建议不属于该 CAPA"):
+    with pytest.raises(LookupError, match="Advice does not belong to this CAPA"):
         await adopt_advice(db, capa_b.report_id, advice_a.advice_id, "adopted", "t", user)
         await db.commit()
 
@@ -417,6 +417,6 @@ async def test_adopt_cross_factory_404(db: AsyncSession, two_capas_same_factory_
     )
 
     # Capa_c doesn't have advice yet, so trying to adopt advice_a on capa_c should fail
-    with pytest.raises(LookupError, match="建议不属于该 CAPA"):
+    with pytest.raises(LookupError, match="Advice does not belong to this CAPA"):
         await adopt_advice(db, capa_c.report_id, advice_a.advice_id, "adopted", "t", user)
         await db.commit()

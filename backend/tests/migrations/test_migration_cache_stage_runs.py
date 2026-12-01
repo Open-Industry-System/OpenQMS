@@ -7,12 +7,12 @@ from sqlalchemy import create_engine
 
 def _cfg(mig_url: str) -> Config:
     cfg = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
-    # env.py:50 优先读 DATABASE_URL env；mig_db_url fixture 已 monkeypatch setenv。
+    # env.py:50 reads DATABASE_URL env first; the mig_db_url fixture already monkeypatches setenv.
     return cfg
 
 
 def test_stage_runs_column_added_and_removed(mig_db_url):
-    """A3：upgrade 到 A3 rev → stage_runs 列存在；downgrade 到 A3 parent → 移除。"""
+    """A3: upgrade to the A3 rev -> stage_runs column exists; downgrade to the A3 parent -> removed."""
     command.upgrade(_cfg(mig_db_url), "20260709_capa_cache_stage_runs")
 
     engine = create_engine(mig_db_url.replace("postgresql+asyncpg://", "postgresql+psycopg://"))

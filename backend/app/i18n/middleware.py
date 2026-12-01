@@ -6,7 +6,7 @@ import json
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.i18n import _CJK, pick_language, request_language, translate_json
+from app.i18n import pick_language, request_language, translate_json
 
 # Do not buffer very large payloads (e.g. exports); they pass through unchanged.
 _MAX_BODY = 5 * 1024 * 1024
@@ -27,7 +27,10 @@ class ResponseTranslationMiddleware:
             return
         token = request_language.set(lang)
         try:
-            await self._call(scope, receive, send, lang)
+            if lang == "en":  # English is the source language
+                await self.app(scope, receive, send)
+            else:
+                await self._call(scope, receive, send, lang)
         finally:
             request_language.reset(token)
 
@@ -74,8 +77,6 @@ def _translate_body(body: bytes, lang: str) -> bytes:
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
-        return body
-    if not _CJK.search(text):
         return body
     try:
         data = json.loads(text)

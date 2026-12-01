@@ -23,8 +23,8 @@ Three files, all pure Python:
   (AIAG-VDA FMEA Handbook 2019 Appendix C1.5).
 - `eightd_state.py` — `EightDState` (D1_TEAM … D8_CLOSURE, ARCHIVED),
   `EIGHTD_TRANSITIONS` table, `can_transition(current, target) -> bool`,
-  and `EIGHTD_STEP_LABELS` (Chinese display labels for each step, e.g.
-  `D1_TEAM → "D1 团队组建"`).
+  and `EIGHTD_STEP_LABELS` (English display labels for each step, e.g.
+  `D1_TEAM → "D1 Team"`).
 - `__init__.py` — re-exports both modules. Note the disambiguated names:
   `fmea_can_transition` and `eightd_can_transition` are exported so
   callers can import both without aliasing.

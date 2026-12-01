@@ -77,11 +77,11 @@ async def db(mig_db_url):
 
 @pytest_asyncio.fixture(scope="function")
 async def user_id(db: AsyncSession):
-    """创建测试角色和用户，返回 user_id。"""
+    """Create a test role and user, return user_id."""
     role = RoleDefinition(
         id=uuid.uuid4(),
         role_key="quality_engineer",
-        name_zh="质量工程师",
+        name_zh="Qualitätsingenieur",
         name_en="Quality Engineer",
     )
     db.add(role)
@@ -103,12 +103,12 @@ async def user_id(db: AsyncSession):
 
 @pytest.fixture
 async def ic_with_cp_binding(db, user_id):
-    """创建绑定控制计划的检验特性。"""
+    """Create an inspection characteristic bound to a control plan."""
     ic = InspectionCharacteristic(
         ic_code="TEST-CP-001",
         product_line="DC-DC-100",
-        process_name="SMT元器件贴装",
-        characteristic_name="贴装偏移度",
+        process_name="SMTcomponent placement",
+        characteristic_name="Placement offset",
         spec_upper=0.05,
         spec_lower=-0.05,
         target_value=0.0,
@@ -124,21 +124,21 @@ async def ic_with_cp_binding(db, user_id):
 
 @pytest.fixture
 async def fmea_document(db):
-    """创建测试 FMEA 文档。"""
+    """Create a test FMEA document."""
     fmea = FMEADocument(
         fmea_id=uuid.uuid4(),
         document_no="PFMEA-2026-TEST-001",
         product_line_code="DC-DC-100",
         factory_id=_DEFAULT_FACTORY_ID,
-        title="测试 PFMEA",
+        title="Test PFMEA",
         status="draft",
         graph_data={
             "nodes": [
-                {"id": "ps_1", "type": "ProcessStep", "name": "SMT元器件贴装"},
-                {"id": "fm_1", "type": "FailureMode", "name": "元器件贴装偏移"},
-                {"id": "fe_1", "type": "FailureEffect", "name": "焊接不良", "severity": 8},
-                {"id": "fc_1", "type": "FailureCause", "name": "吸嘴磨损", "occurrence": 3},
-                {"id": "dc_1", "type": "DetectionControl", "name": "AOI检测", "detection": 6},
+                {"id": "ps_1", "type": "ProcessStep", "name": "SMTcomponent placement"},
+                {"id": "fm_1", "type": "FailureMode", "name": "Component placement offset"},
+                {"id": "fe_1", "type": "FailureEffect", "name": "Weld defect", "severity": 8},
+                {"id": "fc_1", "type": "FailureCause", "name": "Nozzle wear", "occurrence": 3},
+                {"id": "dc_1", "type": "DetectionControl", "name": "AOIinspection", "detection": 6},
             ],
             "edges": [
                 {"source": "ps_1", "target": "fm_1", "type": "HAS_FAILURE_MODE"},
@@ -155,10 +155,10 @@ async def fmea_document(db):
 
 @pytest.fixture
 async def control_plan_with_binding(db, ic_with_cp_binding, fmea_document):
-    """创建绑定 SPC 和 FMEA 的控制计划。"""
+    """Create a control plan binding SPC and FMEA."""
     cp = ControlPlan(
         document_no="CP-2026-TEST-001",
-        title="测试控制计划",
+        title="Test control plan",
         fmea_ref_id=fmea_document.fmea_id,
         product_line_code="DC-DC-100",
         factory_id=_DEFAULT_FACTORY_ID,
@@ -170,8 +170,8 @@ async def control_plan_with_binding(db, ic_with_cp_binding, fmea_document):
         cp_id=cp.cp_id,
         spc_chart_id=ic_with_cp_binding.ic_id,
         source_fmea_node_id="ps_1",
-        process_name="SMT元器件贴装",
-        product_characteristic="贴装偏移度",
+        process_name="SMTcomponent placement",
+        product_characteristic="Placement offset",
         factory_id=_DEFAULT_FACTORY_ID,
     )
     db.add(item)
@@ -181,7 +181,7 @@ async def control_plan_with_binding(db, ic_with_cp_binding, fmea_document):
 
 @pytest.fixture
 async def alarm(db, ic_with_cp_binding):
-    """创建测试告警。"""
+    """Create a test alarm."""
     alarm = SPCAlarm(
         ic_id=ic_with_cp_binding.ic_id,
         rule_no=1,
@@ -198,10 +198,10 @@ async def alarm(db, ic_with_cp_binding):
 
 class TestComputeNameSimilarity:
     def test_exact_match(self):
-        assert _compute_name_similarity("贴装偏移", "贴装偏移") == 0.85
+        assert _compute_name_similarity("Placement offset", "Placement offset") == 0.85
 
     def test_substring_match(self):
-        assert _compute_name_similarity("偏移", "贴装偏移") == 0.85
+        assert _compute_name_similarity("offset", "Placement offset") == 0.85
 
     def test_no_match(self):
         assert _compute_name_similarity("abc", "xyz") < 0.3
@@ -222,13 +222,13 @@ class TestMatchFMEAForAlarm:
     async def test_match_via_control_plan(
         self, db, alarm, control_plan_with_binding
     ):
-        """控制计划绑定时应精确匹配到对应 FailureMode。"""
+        """With a control plan binding the matching FailureMode must be found exactly."""
         recs = await match_fmea_for_alarm(db, alarm)
         assert len(recs) >= 1
         assert any(r["match_source"] == "control_plan" for r in recs)
 
     async def test_caching(self, db, alarm, control_plan_with_binding):
-        """第一次调用计算并写入缓存，第二次调用重复计算但结果一致（API 层负责读缓存）。"""
+        """The first call computes and writes the cache; the second recomputes with the same result (the API layer reads the cache)."""
         recs1 = await match_fmea_for_alarm(db, alarm)
         recs2 = await match_fmea_for_alarm(db, alarm)
         assert recs1 == recs2
@@ -236,14 +236,14 @@ class TestMatchFMEAForAlarm:
         assert alarm.fmea_recommendations is not None
 
     async def test_no_match_returns_empty(self, db, alarm):
-        """无任何匹配时返回空列表。"""
+        """No match returns an empty list."""
         recs = await match_fmea_for_alarm(db, alarm)
         assert recs == []
 
     async def test_enrichment_computes_rpn_ap_and_path(
         self, db, alarm, control_plan_with_binding
     ):
-        """enrichment 应正确计算 RPN/AP、path、cause_preview、control_count。"""
+        """enrichment must compute RPN/AP, path, cause_preview, control_count correctly."""
         recs = await match_fmea_for_alarm(db, alarm)
         assert len(recs) >= 1
         rec = recs[0]
@@ -253,10 +253,10 @@ class TestMatchFMEAForAlarm:
         assert rec["severity"] == 8
         assert rec["occurrence"] == 3
         assert rec["detection"] == 6
-        # path 应包含 ProcessStep
-        assert "SMT元器件贴装" in rec["path"]
-        # cause_preview 应包含 FailureCause
-        assert "吸嘴磨损" in rec["cause_preview"]
+        # path must contain ProcessStep
+        assert "SMTcomponent placement" in rec["path"]
+        # cause_preview must contain FailureCause
+        assert "Nozzle wear" in rec["cause_preview"]
         # control_count: currently the enrichment only finds controls reachable
         # via the cause/impact chains from the matched FailureMode.  The
         # upstream chain stops at FailureCause and doesn't follow outgoing

@@ -139,7 +139,7 @@ async def test_batch_summaries_no_runs_clean_and_history(db, admin_user):
     await db.flush()
 
     occ_c1_run1 = _make_occurrence(run_c1.run_id, finding_c1.finding_id, cp_c.cp_id,
-                                    title="控制方法缺失", factory_id=admin_user.factory_id)
+                                    title="Control method missing", factory_id=admin_user.factory_id)
     db.add(occ_c1_run1)
     await db.flush()
 
@@ -157,7 +157,7 @@ async def test_batch_summaries_no_runs_clean_and_history(db, admin_user):
     # Occurrence for F1 in run 2 (present=True because it was detected —
     # but the finding is now resolved, so it contributes to resolved_count)
     occ_c1_run2 = _make_occurrence(run_c2.run_id, finding_c1.finding_id, cp_c.cp_id,
-                                    title="控制方法缺失", factory_id=admin_user.factory_id)
+                                    title="Control method missing", factory_id=admin_user.factory_id)
     db.add(occ_c1_run2)
 
     # New finding F2 (warning) in run 2
@@ -167,7 +167,7 @@ async def test_batch_summaries_no_runs_clean_and_history(db, admin_user):
     await db.flush()
 
     occ_c2_run2 = _make_occurrence(run_c2.run_id, finding_c2.finding_id, cp_c.cp_id,
-                                    title="反应计划缺失", factory_id=admin_user.factory_id)
+                                    title="Reaction plan missing", factory_id=admin_user.factory_id)
     db.add(occ_c2_run2)
     await db.flush()
 
@@ -226,7 +226,7 @@ async def test_batch_summaries_rejected_finding_not_leaked(db, admin_user):
     await db.flush()
 
     occ1 = _make_occurrence(run1.run_id, f1.finding_id, cp.cp_id,
-                            title="控制方法缺失", factory_id=admin_user.factory_id)
+                            title="Control method missing", factory_id=admin_user.factory_id)
     db.add(occ1)
     await db.flush()
 
@@ -240,7 +240,7 @@ async def test_batch_summaries_rejected_finding_not_leaked(db, admin_user):
     await db.flush()
 
     occ2 = _make_occurrence(run2.run_id, f1.finding_id, cp.cp_id,
-                            title="控制方法缺失", factory_id=admin_user.factory_id)
+                            title="Control method missing", factory_id=admin_user.factory_id)
     db.add(occ2)
     await db.flush()
 

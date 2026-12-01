@@ -197,7 +197,7 @@ async def update_config(
     """Update a rule config."""
     config = await db.get(SupplierRiskConfig, config_id)
     if not config:
-        raise ValueError("配置不存在")
+        raise ValueError("Configuration does not exist")
     for key, value in updates.items():
         if value is not None and hasattr(config, key):
             setattr(config, key, value)

@@ -38,14 +38,14 @@ async def analyze_change_impact(
 ):
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 FMEA 模块的 EDIT 权限")
+        raise HTTPException(status_code=403, detail="EDIT permission required for the FMEA module")
 
     fmea = await get_fmea(db, req.fmea_id)
     if fmea is None:
         raise HTTPException(status_code=404, detail="FMEA not found")
     _check_factory_access(fmea, scope)
 
-    # 从 FMEA 图中提取旧值（如果变更的是属性且有字段名）
+    # extract the old value from the FMEA graph (if an attribute changed and a field name is given)
     old_value = None
     if req.field_name and fmea.graph_data:
         for node in fmea.graph_data.get("nodes", []):
@@ -91,7 +91,7 @@ async def list_change_impact_analyses(
 ):
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 FMEA 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the FMEA module")
 
     # Product line filtering via RequestScope
     if scope.pl_scope.mode == "NONE":
@@ -100,7 +100,7 @@ async def list_change_impact_analyses(
 
     if product_line_code:
         if allowed_pls is not None and product_line_code not in allowed_pls:
-            raise HTTPException(status_code=403, detail=f"无权访问产品线 '{product_line_code}'")
+            raise HTTPException(status_code=403, detail=f"No access to product line '{product_line_code}'")
         filter_codes = [product_line_code]
     else:
         filter_codes = allowed_pls
@@ -130,7 +130,7 @@ async def list_change_impact_by_fmea(
 ):
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 FMEA 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the FMEA module")
 
     fmea = await get_fmea(db, fmea_id)
     if fmea is None:
@@ -155,7 +155,7 @@ async def get_change_impact_analysis(
 ):
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 FMEA 模块的 VIEW 权限")
+        raise HTTPException(status_code=403, detail="VIEW permission required for the FMEA module")
 
     # Fetch ORM model for factory access check
     result = await db.execute(

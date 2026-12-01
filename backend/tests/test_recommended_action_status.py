@@ -17,8 +17,8 @@ def test_normalize_action_status(legacy, expected):
 @pytest.mark.asyncio
 @patch("app.services.fmea_service.enqueue_embedding", new_callable=AsyncMock)
 async def test_update_fmea_normalizes_action_status(_mock_enqueue, db, default_factory, admin_user):
-    """缺陷修复 #2：normalize_action_status 定义了但零 import → 落库仍是 legacy planned。
-    期望：update_fmea 保存时 RecommendedAction.status 归一为 canonical。"""
+    """Bug fix #2: normalize_action_status was defined but never imported -> legacy planned was stored.
+    Expected: update_fmea normalizes RecommendedAction.status to canonical on save."""
     import uuid
     from app.models.fmea import FMEADocument
     from app.services.fmea_service import update_fmea
@@ -34,13 +34,13 @@ async def test_update_fmea_normalizes_action_status(_mock_enqueue, db, default_f
         "nodes": [
             {"id": "ra1", "type": "RecommendedAction", "name": "a", "status": "planned"},
             {"id": "ra2", "type": "RecommendedAction", "name": "b", "status": "done",
-             "action_taken": "已实施", "completion_date": "2026-08-15",
+             "action_taken": "Implemented", "completion_date": "2026-08-15",
              "revised_occurrence": 3, "revised_detection": 2, "revised_ap": "L"},
             {"id": "ra3", "type": "RecommendedAction", "name": "c", "status": "notExecuted"},
             {"id": "ra4", "type": "RecommendedAction", "name": "d", "status": "open"},
             {"id": "fm1", "type": "FailureMode", "name": "x"},
             {"id": "fc3", "type": "FailureCause", "name": "cause3", "occurrence": 5,
-             "risk_acceptance_reason": "现有控制充分，风险可接受"},
+             "risk_acceptance_reason": "Existing controls sufficient, risk acceptable"},
         ],
         "edges": [
             {"source": "fc3", "target": "ra3", "type": "OPTIMIZED_BY"},
@@ -53,7 +53,7 @@ async def test_update_fmea_normalizes_action_status(_mock_enqueue, db, default_f
     assert nodes["ra2"]["status"] == "completed", f"done→? got {nodes['ra2']['status']}"
     assert nodes["ra3"]["status"] == "not_executed", f"notExecuted→? got {nodes['ra3']['status']}"
     assert nodes["ra4"]["status"] == "open", f"open→? got {nodes['ra4']['status']}"
-    # 非 RecommendedAction 节点不受影响
+    # nodes other than RecommendedAction are unaffected
     assert "status" not in nodes["fm1"]
 
 
@@ -76,7 +76,7 @@ async def test_put_with_adoptions_writes_audit(_mock_enqueue, admin_client, db, 
         f"/api/fmea/{fmea.fmea_id}",
         json={"adoptions": [{
             "field_id": "fm1", "recommendation_id": "rec_e2e_1",
-            "source": "graph", "stage_index": 0, "adopted_text": "焊接电流不足",
+            "source": "graph", "stage_index": 0, "adopted_text": "Insufficient welding current",
         }]},
     )
     assert resp.status_code == 200

@@ -18,11 +18,11 @@ def _make_sample_graph():
     func_id = str(uuid.uuid4())
     return {
         "nodes": [
-            {"id": func_id, "type": "ProcessStepFunction", "name": "焊接功能"},
-            {"id": fm_id, "type": "FailureMode", "name": "焊接虚焊", "ap": "H"},
-            {"id": cause_id, "type": "FailureCause", "name": "焊接参数偏移"},
-            {"id": prev_ctrl_id, "type": "PreventionControl", "name": "焊接参数监控"},
-            {"id": det_ctrl_id, "type": "DetectionControl", "name": "AOI光学检测"},
+            {"id": func_id, "type": "ProcessStepFunction", "name": "Welding function"},
+            {"id": fm_id, "type": "FailureMode", "name": "Cold weld joint", "ap": "H"},
+            {"id": cause_id, "type": "FailureCause", "name": "Welding parameter drift"},
+            {"id": prev_ctrl_id, "type": "PreventionControl", "name": "Welding parameter monitoring"},
+            {"id": det_ctrl_id, "type": "DetectionControl", "name": "AOIoptical inspection"},
         ],
         "edges": [
             {"source": func_id, "target": fm_id, "type": "HAS_FAILURE_MODE"},
@@ -59,8 +59,8 @@ async def capa_with_fmea(db, default_factory, admin_user):
         product_line_code="DC-DC-100",
         factory_id=default_factory.id,
         status="D4_ROOT_CAUSE",
-        d2_description="焊接虚焊；焊接参数偏移",
-        d4_root_cause="焊接参数偏移",
+        d2_description="Cold weld joint; welding parameter drift",
+        d4_root_cause="Welding parameter drift",
         fmea_ref_id=fmea_id,
         fmea_node_id=fm_id,
         created_by=admin_user.user_id,

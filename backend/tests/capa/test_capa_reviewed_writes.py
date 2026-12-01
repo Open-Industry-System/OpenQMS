@@ -43,14 +43,14 @@ async def test_core_writer_paths_reject_reviewed_capa_before_side_effects(review
         capa = await review_case.report(db)
         user = await db.get(User, review_case.actor_id)
         writers = (
-            lambda: update_capa(db, capa, {"d4_root_cause": "未审核改写"}, user.user_id),
+            lambda: update_capa(db, capa, {"d4_root_cause": "Unreviewed rewrite"}, user.user_id),
             lambda: link_fmea(db, capa, review_case.report_id, user.user_id),
             lambda: adopt_recommendation(db, capa, AdoptRequest(
-                d_step="d5", adopted_text="未审核追加", source="manual"), user),
+                d_step="d5", adopted_text="Unreviewed append", source="manual"), user),
             lambda: create_verification(db, capa, VerificationCreate(
-                root_cause_text="未审核根因"), user),
+                root_cause_text="Unreviewed root cause"), user),
             lambda: update_verification(db, capa, review_case.verification_id,
-                                        VerificationUpdate(result="未审核证据"), user),
+                                        VerificationUpdate(result="Unreviewed evidence"), user),
             lambda: record_d7_action(db, capa, D7NodeActionCreate(
                 action="confirmed", failure_mode_node_id="missing", match_source="manual"), user),
             lambda: auto_fill_d7(db, capa, D7AutoFillRequest(
@@ -58,9 +58,9 @@ async def test_core_writer_paths_reject_reviewed_capa_before_side_effects(review
                 failure_cause_node_id="missing", match_source="manual"), user),
             lambda: _phase1_create_running(db, capa, user.user_id),
             lambda: run_audit(db, capa, user.user_id),
-            lambda: record_defer(db, capa, "未审核延期", user.user_id, "2026-12-31", user.user_id),
+            lambda: record_defer(db, capa, "Unreviewed deferral", user.user_id, "2026-12-31", user.user_id),
             lambda: confirm_no_affected(db, capa, user.user_id),
-            lambda: record_gate_waiver(db, capa, "未审核豁免", [{"target_key": "missing"}], user.user_id),
+            lambda: record_gate_waiver(db, capa, "Unreviewed waiver", [{"target_key": "missing"}], user.user_id),
         )
         for write in writers:
             with pytest.raises(ReviewedContentLocked, match="^CAPA_REVIEWED_CONTENT_LOCKED$"):
@@ -83,7 +83,7 @@ async def test_adoption_rechecks_current_actor_permission_after_parent_lock(revi
         user = await db.get(User, review_case.actor_id)
         with pytest.raises(PermissionError, match="^Current CAPA permission required$"):
             await adopt_recommendation(db, capa, AdoptRequest(
-                d_step="d5", adopted_text="权限撤销后追加", source="manual"), user)
+                d_step="d5", adopted_text="Append after permission revoked", source="manual"), user)
         await db.rollback()
     assert await review_case.snapshot() == before
 
@@ -120,7 +120,7 @@ async def test_revoked_actor_is_denied_before_reviewed_terminal_disclosure(revie
         user = await db.get(User, review_case.actor_id)
         with pytest.raises(PermissionError, match="^Current CAPA permission required$"):
             await adopt_recommendation(db, capa, AdoptRequest(
-                d_step="d5", adopted_text="不可见追加", source="manual"), user)
+                d_step="d5", adopted_text="Invisible append", source="manual"), user)
         await db.rollback()
 
 
@@ -506,8 +506,8 @@ async def _prepare_d7_permission_case(case, sources, operation):
     async with case.session_factory() as db:
         fmea = await db.get(FMEADocument, sources.fmea_id)
         fmea.graph_data = {"nodes": [
-            {"id": "fm-1", "type": "FailureMode", "name": "虚焊"},
-            {"id": "c-1", "type": "FailureCause", "name": "参数偏移"},
+            {"id": "fm-1", "type": "FailureMode", "name": "Cold solder joint"},
+            {"id": "c-1", "type": "FailureCause", "name": "Parameter drift"},
         ], "edges": [{"source": "c-1", "target": "fm-1", "type": "CAUSE_OF"}]}
         capa = await case.report(db)
         capa.status = "D7_PREVENTION"

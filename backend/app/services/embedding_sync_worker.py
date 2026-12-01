@@ -205,7 +205,7 @@ async def upsert_embeddings(db: AsyncSession, chunks: list[dict], vectors: list[
     Uses DELETE + INSERT because partial unique indexes can't be used in a single ON CONFLICT clause.
     """
     for chunk, vector in zip(chunks, vectors, strict=False):
-        # R9: capa_lesson / knowledge_entry upsert 前重查存在性，已删则丢弃（防 race / stale embedding）
+        # R9: capa_lesson / knowledge_entry upsert re-check existence beforehand; drop if deleted (prevents races / stale embeddings)
         if chunk["entity_type"] == "capa_lesson":
             exists = await db.scalar(
                 text("SELECT 1 FROM capa_lessons_learned WHERE lesson_id = :id"),

@@ -36,7 +36,7 @@ async def source_case(db, default_factory):
     db.add_all([RolePermission(role_id=role.id, module='capa', permission_level=2),
         RolePermission(role_id=role.id, module='fmea', permission_level=1),
         UserProductLine(user_id=actor.user_id, product_line_code=line_code)])
-    node = {'id': 'cause-1', 'type': 'FailureCause', 'data': {'label': 'fixture 原因'}}
+    node = {'id': 'cause-1', 'type': 'FailureCause', 'data': {'label': 'fixture cause'}}
     doc = FMEADocument(document_no='T3-' + uuid4().hex[:12], title='fixture',
         factory_id=default_factory.id, product_line_code=line_code, graph_data={'nodes': [node], 'edges': []})
     db.add(doc)
