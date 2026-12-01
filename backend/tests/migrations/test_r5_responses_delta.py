@@ -148,7 +148,7 @@ async def test_current_tenant_protocol_column_has_full_parity(mig_db_url, monkey
     from app.schemas.platform import TenantCreateRequest
     from app.services import tenant_migrator
     from app.services.tenant_schema_diff import load_snapshot_manifest
-    await asyncio.to_thread(command.upgrade, _migration_config(mig_db_url), PUBLIC)
+    await asyncio.to_thread(command.upgrade, _migration_config(mig_db_url), "head")  # current tenants match the current public head
     engine = create_async_engine(mig_db_url, poolclass=NullPool)
     monkeypatch.setattr(tenant_migrator, 'engine', engine)
     try:
@@ -159,6 +159,6 @@ async def test_current_tenant_protocol_column_has_full_parity(mig_db_url, monkey
             assert await maintenance.schema_state() == 'current'
             assert await maintenance.compare_schema('public', load_snapshot_manifest()) == []
         async with engine.connect() as connection:
-            assert await connection.scalar(sa.text(f'SELECT version_num FROM "{tenant.schema_name}".tenant_schema_version')) == TENANT
+            assert await connection.scalar(sa.text(f'SELECT version_num FROM "{tenant.schema_name}".tenant_schema_version')) == tenant_migrator.REVISION
     finally:
         await engine.dispose()

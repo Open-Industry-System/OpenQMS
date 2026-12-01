@@ -70,6 +70,7 @@ def test_reviewed_heads_and_static_equivalent_deltas(mig_db_url):
         "tv012_r5_models",
         "tv013_r5_main_merge",
         "tv014_r5_responses",
+        "tv015_neutral_codes",
     )
     root = Path(__file__).resolve().parents[2]
     public = (root / "alembic/versions/20261001_agent_readonly_controls.py").read_text()
@@ -145,8 +146,11 @@ def test_public_populated_delta_backfill_and_downgrade_preserve_original_rows(mi
         command.upgrade(config,"head")
         with engine.connect() as conn:
             assert TABLES <= set(sa.inspect(conn).get_table_names())
-            assert conn.scalar(sa.text("SELECT version_num FROM alembic_version")) == HEAD
-            assert _history_rows(conn,"public") == before
+            assert conn.scalar(sa.text("SELECT version_num FROM alembic_version")) == "20261125_neutral_codes"
+            # 20261125_neutral_codes renames the default factory inserted by revision 035.
+            renamed = {**before, "factories": [{**row, "name": "Standardwerk"} if row.get("name") == "\u9ed8\u8ba4\u5de5\u5382" else row
+                                               for row in before["factories"]]}
+            assert _history_rows(conn,"public") == renamed
             _assert_backfill(conn,"public",ids)
             _assert_backfill(conn,"public",second_ids)
         command.downgrade(config,PARENT)

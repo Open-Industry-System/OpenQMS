@@ -207,7 +207,7 @@ def upgrade_statements() -> list[str]:
 
 
 def downgrade_statements() -> list[str]:
-    """Restore the legacy codes and CHECK constraints (display-text rewrites stay)."""
+    """Restore the legacy codes, CHECK constraints and default display texts (safety keywords stay merged)."""
     sql: list[str] = []
     sql += [f"ALTER TABLE {SEVERITY_CHECK[0]} DROP CONSTRAINT IF EXISTS {SEVERITY_CHECK[1]}",
             f"ALTER TABLE {CUSTOMER_TYPE_CHECK[0]} DROP CONSTRAINT IF EXISTS {CUSTOMER_TYPE_CHECK[1]}"]
@@ -226,6 +226,25 @@ def downgrade_statements() -> list[str]:
                 sql.append(_jsonb_key_rewrite(table, column, "category", new, old))
     sql += _check(SEVERITY_CHECK, SEVERITY_LEGACY)[1:]
     sql += _check(CUSTOMER_TYPE_CHECK, ["\u5176\u4ed6"])[1:]
+    # Display texts written by older migrations go back to their original values.
+    for key, (old, new) in ROLE_NAMES.items():
+        sql.append(f"UPDATE role_definitions SET name_zh = {_q(old)} WHERE role_key = {_q(key)} AND name_zh = {_q(new)}")
+    sql.append(f"UPDATE factories SET name = {_q(DEFAULT_FACTORY_NAME[0])} WHERE name = {_q(DEFAULT_FACTORY_NAME[1])}")
+    for key, (old, new) in AQL_CONFIG_DESCRIPTIONS.items():
+        sql.append(f"UPDATE iqc_aql_configs SET description = {_q(old)} WHERE config_key = {_q(key)} AND description = {_q(new)}")
+    sql.append(f"UPDATE agent_review_skill SET content = {_q(LEGACY_REVIEW_SKILL_CONTENT)} "
+               f"WHERE name = 'capa_ppt_review' AND content = {_q(REVIEW_SKILL_CONTENT)}")
+    for table, column in PLM_TEXT_COLUMNS:
+        for old, new in PLM_DEMO_TEXTS.items():
+            sql.append(f"UPDATE {table} SET {column} = {_q(old)} WHERE {column} = {_q(new)}")
+    for old, new in PLM_DEMO_TEXTS.items():
+        sql.append(_jsonb_key_rewrite("plm_change_orders", "proposed_changes", "reason", new, old))
+    for table in MSA_CONCLUSION_TABLES:
+        for old, new in MSA_CONCLUSIONS.items():
+            sql.append(f"UPDATE {table} SET conclusion = {_q(old)} WHERE conclusion = {_q(new)}")
+    for old, new in PPAP_ELEMENT_NAMES.items():
+        sql.append(f"UPDATE supplier_ppap_elements SET element_name = {_q(old)} || substr(element_name, {len(new) + 1}) "
+                   f"WHERE element_name LIKE {_q(new + ' (%')}")
     for column, (comment, _) in SPC_ALARM_COMMENTS.items():
         sql.append(f"COMMENT ON COLUMN spc_alarms.{column} IS {_q(comment)}")
     return sql

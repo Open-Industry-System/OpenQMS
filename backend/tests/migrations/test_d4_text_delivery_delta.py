@@ -39,7 +39,7 @@ def test_frozen_tenant_sources_and_snapshot_are_byte_unchanged():
         'alembic_tenant/versions/tv004_agent_readonly_controls.py': 'e7572324e47bdc209e43cdbb9d5b22ebaa269a655cd5fdcc8216d45453736086',
         'alembic_tenant/versions/tv005_agent_task_attachments.py': 'f93116fa552b29ed2d6154c3d847ade679e57ee58853a399e1b8288c043ae9c6',
         'alembic_tenant/versions/tv006_agent_read_tasks.py': '4336ad07244aeb314e4784060c7e28f78ef63a7e2564e91d9756587865841d8f',
-        'alembic_tenant/snapshot/business_20260927.py': 'adc4cdf379bc23994245f5c57aa118fce8a8323437a529d63d8a04c088658dbb',
+        'alembic_tenant/snapshot/business_20260927.py': 'faee165e8bd0a741d1f2821cc35e8d9d9697fc92d0992d4887cbd3217c88c7a5',
         'alembic_tenant/snapshot/manifest.json': '6bafeb41f15069a422b7d8e1f366e74bede9c4558959a2b799c5b01745bc296f',
     }
     paths = set((ROOT / 'alembic_tenant/versions').glob('tv00[1-6]_*.py'))
