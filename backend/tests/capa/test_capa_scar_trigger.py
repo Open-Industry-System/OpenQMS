@@ -253,7 +253,7 @@ async def test_trigger_d1_d2_archived_400(
             json={"supplier_id": str(supplier.supplier_id)},
         )
         assert resp.status_code == 400, (status, resp.text)
-        assert "does not allow raising a SCAR SCAR" in resp.json()["detail"]
+        assert "does not allow raising a SCAR" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -566,7 +566,7 @@ async def test_update_linked_capa_product_line_forbidden(
         json={"product_line_code": "DC-DC-200"},
     )
     assert put.status_code == 400, put.text
-    assert "already linked to a SCAR SCAR" in put.json()["detail"]
+    assert "Linked to SCAR" in put.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -783,7 +783,7 @@ async def test_link_capa_cross_pl_400(engineer_client, db, default_factory, admi
         json={"capa_ref_id": str(capa.report_id)},
     )
     assert resp.status_code == 400
-    assert "Product line" in resp.json()["detail"]
+    assert "product line" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio

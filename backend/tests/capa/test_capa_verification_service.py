@@ -23,16 +23,16 @@ async def _make_capa(db, factory_id, user_id, doc_no="8D-ADOPT-001", d4=None):
 
 @pytest.mark.asyncio
 async def test_adopt_appends_to_existing_d4(db, default_factory, admin_user):
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d4="Existing root causeA")
-    req = AdoptRequest(d_step="d4", adopted_text="New root causeB", source="fmea_graph",
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, d4="Existing root cause A")
+    req = AdoptRequest(d_step="d4", adopted_text="New root cause B", source="fmea_graph",
                        item_ref={"failure_cause_node_id": "c1"})
     adoption, new_value = await adopt_recommendation(db, capa, req, admin_user)
-    assert new_value == "Existing root cause A\nNew root causeB"
+    assert new_value == "Existing root cause A\nNew root cause B"
     await db.refresh(capa)
-    assert capa.d4_root_cause == "Existing root cause A\nNew root causeB"
+    assert capa.d4_root_cause == "Existing root cause A\nNew root cause B"
     rows = (await db.execute(select(CapaAIAdoption).where(CapaAIAdoption.capa_id == capa.report_id))).scalars().all()
     assert len(rows) == 1
-    assert rows[0].adopted_text == "New root causeB"
+    assert rows[0].adopted_text == "New root cause B"
     assert rows[0].source == "fmea_graph"
     assert rows[0].stage_index is None
     audits = (await db.execute(select(AuditLog).where(
@@ -44,27 +44,27 @@ async def test_adopt_appends_to_existing_d4(db, default_factory, admin_user):
 @pytest.mark.asyncio
 async def test_adopt_writes_to_empty_field(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, d4=None)
-    req = AdoptRequest(d_step="d4", adopted_text="Root causeB", source="rule")
+    req = AdoptRequest(d_step="d4", adopted_text="Root cause B", source="rule")
     _, new_value = await adopt_recommendation(db, capa, req, admin_user)
-    assert new_value == "Root causeB"
+    assert new_value == "Root cause B"
     await db.refresh(capa)
-    assert capa.d4_root_cause == "Root causeB"
+    assert capa.d4_root_cause == "Root cause B"
 
 
 @pytest.mark.asyncio
 async def test_adopt_d5_appends_to_d5_correction(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, d4="rc")
-    capa.d5_correction = "ActionA"; capa.status = "D5_CORRECTION"; await db.flush()
-    req = AdoptRequest(d_step="d5", adopted_text="ActionB", source="historical_capa")
+    capa.d5_correction = "Action A"; capa.status = "D5_CORRECTION"; await db.flush()
+    req = AdoptRequest(d_step="d5", adopted_text="Action B", source="historical_capa")
     _, new_value = await adopt_recommendation(db, capa, req, admin_user)
-    assert new_value == "Action A\nActionB"
+    assert new_value == "Action A\nAction B"
 
 
 @pytest.mark.asyncio
 async def test_adopt_idempotent_same_payload_no_duplicate(db, default_factory, admin_user):
     # double click/retry of the same recommendation: the second returns the existing adoption, no repeated d-step text, no new row, no new audit
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, d4="rc")
-    req = AdoptRequest(d_step="d4", adopted_text="Root causeB", source="fmea_graph",
+    req = AdoptRequest(d_step="d4", adopted_text="Root cause B", source="fmea_graph",
                        item_ref={"failure_cause_node_id": "c1", "fmea_id": "f1"})
     first, v1 = await adopt_recommendation(db, capa, req, admin_user)
     second, v2 = await adopt_recommendation(db, capa, req, admin_user)
@@ -83,7 +83,7 @@ async def test_adopt_idempotent_same_payload_no_duplicate(db, default_factory, a
 async def test_adopt_idempotent_with_omitted_item_ref(db, default_factory, admin_user):
     # item_ref omitted (None): repeated adoption must return the existing one idempotently, no IntegrityError/500
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, d4="rc")
-    req = AdoptRequest(d_step="d4", adopted_text="Root causeB", source="rule")  # item_ref defaults None
+    req = AdoptRequest(d_step="d4", adopted_text="Root cause B", source="rule")  # item_ref defaults None
     first, _ = await adopt_recommendation(db, capa, req, admin_user)
     second, _ = await adopt_recommendation(db, capa, req, admin_user)
     assert second.adoption_id == first.adoption_id
@@ -93,9 +93,9 @@ async def test_adopt_idempotent_with_omitted_item_ref(db, default_factory, admin
 async def test_adopt_different_item_ref_not_deduped(db, default_factory, admin_user):
     # different item_refs (different recommendations) each get a row and are not swallowed by the idempotent dedupe
     capa = await _make_capa(db, default_factory.id, admin_user.user_id, d4=None)
-    req1 = AdoptRequest(d_step="d4", adopted_text="Root causeB", source="fmea_graph",
+    req1 = AdoptRequest(d_step="d4", adopted_text="Root cause B", source="fmea_graph",
                          item_ref={"failure_cause_node_id": "c1", "fmea_id": "f1"})
-    req2 = AdoptRequest(d_step="d4", adopted_text="Root causeB", source="fmea_graph",
+    req2 = AdoptRequest(d_step="d4", adopted_text="Root cause B", source="fmea_graph",
                          item_ref={"failure_cause_node_id": "c2", "fmea_id": "f1"})
     await adopt_recommendation(db, capa, req1, admin_user)
     await adopt_recommendation(db, capa, req2, admin_user)

@@ -287,7 +287,7 @@ async def test_gate_rejects_no_import(db, capa_d3_empty):
 
 async def test_gate_rejects_missing_one_type(db, capa_d3_3types):
     capa, user = capa_d3_3types
-    with pytest.raises(ValueError, match="4 All 4 data categories required"):
+    with pytest.raises(ValueError, match="All 4 data categories required"):
         await advance_capa(db, capa, user.user_id, AdvanceRequest())
 
 

@@ -640,7 +640,7 @@ async def test_gate_waits_for_concurrent_latest_decision_writer(sessionmaker):
             )
             await writer.commit()
 
-        with pytest.raises(ValueError, match="Document gate not passed:blocked"):
+        with pytest.raises(ValueError, match="Document gate not passed: blocked"):
             await asyncio.wait_for(gate_task, timeout=2)
     finally:
         if gate_task is not None and not gate_task.done():
@@ -1337,7 +1337,7 @@ async def test_gate_rejects_persisted_waiver_with_missing_audit_batch(
         await db.delete(audit)
     await db.flush()
 
-    with pytest.raises(ValueError, match="waiver audit incomplete"):
+    with pytest.raises(ValueError, match="Waiver audit incomplete"):
         await capa_service._d8_doc_gate_gate(db, capa)
 
 

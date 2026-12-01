@@ -205,7 +205,7 @@ def test_lateral_prompt_requires_json_object_shape():
     assert '"product_type_code"' in prompt
     assert '"suggestion_direction"' in prompt
     assert "Return JSON only, no Markdown/explanations" in prompt
-    assert "≤120at most 120 characters" in prompt
+    assert "at most 120 characters" in prompt
 
 
 # ─── decide / rerun (Task 5) ────────────────────────────────────────────────

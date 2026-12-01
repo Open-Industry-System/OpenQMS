@@ -729,10 +729,10 @@ async def test_concurrent_first_sink_unique_race(
 def test_normalize_tags_pads_short_list():
     from app.services.knowledge_sink_service import _normalize_tags
 
-    assert _normalize_tags(["E2EE2E lateral diffusion", "Pin wear"]) == [
-        "E2EE2E lateral diffusion",
+    assert _normalize_tags(["E2E lateral diffusion", "Pin wear"]) == [
+        "E2E lateral diffusion",
         "Pin wear",
-        "8D8D lessons",
+        "8D lessons",
     ]
 
 

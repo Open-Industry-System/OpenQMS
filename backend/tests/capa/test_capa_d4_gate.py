@@ -21,7 +21,7 @@ async def _make_capa(db, factory_id, user_id, status="D4_ROOT_CAUSE"):
 @pytest.mark.asyncio
 async def test_advance_d4_to_d5_blocked_without_verified(db, default_factory, admin_user):
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
-    with pytest.raises(ValueError, match="Verifiziert"):
+    with pytest.raises(ValueError, match="verified"):
         await advance_capa(db, capa, admin_user.user_id)
 
 
@@ -47,7 +47,7 @@ async def test_advance_d4_to_d5_blocked_when_root_cause_changed_after_verify(db,
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     await create_verification(db, capa, VerificationCreate(root_cause_text="rc", method="measurement", conclusion="passed"), admin_user)
     capa.d4_root_cause = "rc2"; await db.flush()
-    with pytest.raises(ValueError, match="Verifiziert"):
+    with pytest.raises(ValueError, match="verified"):
         await advance_capa(db, capa, admin_user.user_id)
 
 
@@ -57,5 +57,5 @@ async def test_advance_d4_to_d5_blocked_when_d4_root_cause_empty(db, default_fac
     capa = await _make_capa(db, default_factory.id, admin_user.user_id)
     capa.d4_root_cause = None; await db.flush()
     await create_verification(db, capa, VerificationCreate(root_cause_text="rc", method="measurement", conclusion="passed"), admin_user)
-    with pytest.raises(ValueError, match="Root cause"):
+    with pytest.raises(ValueError, match="root cause"):
         await advance_capa(db, capa, admin_user.user_id)
