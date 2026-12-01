@@ -1,0 +1,331 @@
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+
+type Role = "engineer" | "admin";
+type BrowserLogin = { access_token: string; refresh_token: string };
+type Source = { receipt_id: string; source_capa_id: string; projection_id: string; projection_digest: string };
+type TrialResult = { task_id: string; run_id: string; result_id: string };
+type CheckpointResult = TrialResult & { checkpoint_id: string };
+type WorkerResult<T> = { code: number; output: T | null; safe_failure: boolean };
+
+const backend = process.env.AGENT_BACKEND_URL!;
+const tenant = process.env.AGENT_BROWSER_TENANT!;
+const report = process.env.AGENT_BROWSER_REPORT!;
+const reportB = process.env.AGENT_BROWSER_REPORT_B!;
+const logins: Record<Role, BrowserLogin> = JSON.parse(process.env.AGENT_BROWSER_LOGIN!);
+const origins = new Set([new URL(backend).origin, new URL(process.env.AGENT_BROWSER_URL!).origin]);
+const firstQuestion = "查 L1120 的来料异常";
+const followUp = "按生产当时的图纸核对";
+const taskHeaders = { Authorization: `Bearer ${logins.engineer.access_token}`, "X-Tenant-ID": tenant };
+const taskApi = `${backend}/api/agent/tasks`;
+
+async function enter(page: Page, context: BrowserContext, role: Role, path: string) {
+  await context.route("**/*", route => {
+    const url = route.request().url();
+    return url.startsWith("data:") || origins.has(new URL(url).origin) ? route.continue() : route.abort();
+  });
+  await context.addInitScript(({ login, slug }) => {
+    localStorage.setItem("access_token", login.access_token);
+    localStorage.setItem("refresh_token", login.refresh_token);
+    localStorage.setItem("tenant_slug", slug);
+    localStorage.setItem("openqms_locale", "zh-CN");
+  }, { login: logins[role], slug: tenant });
+  const auth = page.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/me");
+  await page.goto(path);
+  const result = await auth;
+  expect(result.status()).toBe(200);
+  expect((await result.json()).role_key).toBe(role === "engineer" ? "field_qe" : "admin");
+}
+
+function drawer(page: Page) {
+  return page.getByRole("dialog", { name: "Agent 任务" });
+}
+
+function activity(page: Page) {
+  return drawer(page).getByRole("region", { name: "任务活动" });
+}
+
+function sectionButton(sidebar: Locator, label: string) {
+  return sidebar.getByRole("tab", { name: label, exact: true })
+    .or(sidebar.getByRole("button", { name: label, exact: true }));
+}
+
+async function open(page: Page) {
+  await page.getByRole("button", { name: "Agent 任务", exact: true }).click();
+  await expect(drawer(page)).toBeVisible();
+}
+
+async function createFromReport(page: Page, initialText = firstQuestion) {
+  await page.getByRole("button", { name: "以本报告创建任务", exact: true }).click();
+  await drawer(page).getByRole("textbox", { name: "初始指令", exact: true }).fill(initialText);
+  const response = page.waitForResponse(result =>
+    result.request().method() === "POST" && new URL(result.url()).pathname === "/api/agent/tasks");
+  await drawer(page).getByRole("button", { name: "创建任务", exact: true }).click();
+  const result = await response;
+  expect(result.status()).toBe(201);
+  const task = await result.json();
+  expect(task.target_capa_id).toBe(report);
+  await expect(activity(page).getByText(initialText, { exact: true })).toBeVisible();
+  return task.task_id as string;
+}
+
+async function append(page: Page, taskId: string, text: string) {
+  await drawer(page).getByRole("textbox", { name: "追加指令", exact: true }).fill(text);
+  const response = page.waitForResponse(result =>
+    result.request().method() === "POST" && new URL(result.url()).pathname === `/api/agent/tasks/${taskId}/messages`);
+  await drawer(page).getByRole("button", { name: "发送指令", exact: true }).click();
+  expect((await response).status()).toBe(202);
+  await expect(activity(page).getByText(text, { exact: true })).toBeVisible();
+}
+
+async function fixture<T>(page: Page, action: "run" | "checkpoint" | "edit" | "revoke" | "withdraw" | "restore"): Promise<T> {
+  const response = await page.request.post(`${backend}/__quality_agent_browser/${action}`, {
+    headers: { "X-Acceptance-Nonce": process.env.AGENT_HARNESS_NONCE!, "X-Tenant-ID": tenant },
+  });
+  expect(response.status(), "owned test action reaches the local fixture").toBe(200);
+  return await response.json() as T;
+}
+
+async function completeRead(page: Page, taskId: string) {
+  const worker = await fixture<WorkerResult<TrialResult>>(page, "run");
+  expect(worker.code, "fixed D4 worker runs through the owned runtime").toBe(0);
+  const output = worker.output!;
+  expect(output.task_id).toBe(taskId);
+  await expect(activity(page).getByRole("heading", { name: "只读分析结果", exact: true })).toBeVisible();
+  return output;
+}
+
+async function readTaskResult(page: Page, { task_id, result_id }: TrialResult) {
+  const response = await page.request.get(`${taskApi}/${task_id}/results/${result_id}`, { headers: taskHeaders });
+  expect(response.status()).toBe(200);
+  return await response.json() as { sources: Source[] };
+}
+
+test.afterEach(async ({ request }) => {
+  const response = await request.get(taskApi, { headers: taskHeaders });
+  expect(response.status()).toBe(200);
+  const { items } = await response.json() as { items: Array<{ task_id: string; status: string }> };
+  for (const { task_id, status } of items) {
+    if (status !== "ready" && status !== "paused") continue;
+    const snapshot = await request.get(`${taskApi}/${task_id}/activity`, { headers: taskHeaders });
+    expect(snapshot.status()).toBe(200);
+    const { run_id, lease_epoch } = await snapshot.json();
+    const cancelled = await request.post(`${taskApi}/${task_id}/control`, {
+      headers: taskHeaders,
+      data: { action: "cancel", run_id, expected_epoch: lease_epoch, idempotency_key: crypto.randomUUID() },
+    });
+    expect(cancelled.status()).toBe(200);
+  }
+});
+
+test("AG-01 starts a D4 conversation, reopens it and starts a distinct task", async ({ page, context }) => {
+  await enter(page, context, "engineer", `/capa/${report}`);
+  const original = await createFromReport(page);
+  await append(page, original, followUp);
+  await expect(activity(page).getByText("排队中", { exact: true })).toHaveCount(2);
+  await completeRead(page, original);
+  await expect(activity(page).getByText("已确认接收", { exact: true })).toHaveCount(2);
+  await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
+  await expect(drawer(page)).toHaveCount(0);
+  await open(page);
+  await expect(drawer(page).getByRole("combobox", { name: "选择任务" })).toHaveValue(original);
+  await expect(activity(page).getByText(followUp, { exact: true })).toBeVisible();
+  await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
+  const second = await createFromReport(page, "独立追查另一项生产条件");
+  expect(second).not.toBe(original);
+  await expect(activity(page).getByText(followUp, { exact: true })).toHaveCount(0);
+});
+
+test("AG-03 FMEA and another report navigation retain the original task target", async ({ page, context }) => {
+  await enter(page, context, "engineer", `/capa/${report}`);
+  const selected = await createFromReport(page);
+  await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
+  await page.locator('[data-e2e="menu-grp:planning"]').click();
+  await page.locator('[data-e2e="menu-fmea"]').click();
+  await expect(page).toHaveURL(/\/fmea$/);
+  await open(page);
+  await expect(activity(page).getByRole("link", { name: `目标报告 ${report}` })).toBeVisible();
+  await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
+  await page.locator('[data-e2e="menu-capa"]').click();
+  await page.locator('[data-e2e="row-8D-AGENT-GATE-B"]').getByRole("button").click();
+  await expect(page).toHaveURL(new RegExp(`/capa/${reportB}$`));
+  await open(page);
+  await expect(drawer(page).getByRole("combobox", { name: "选择任务" })).toHaveValue(selected);
+  await expect(activity(page).getByRole("link", { name: `目标报告 ${report}` })).toBeVisible();
+  await append(page, selected, followUp);
+  await expect(activity(page).getByRole("link", { name: `目标报告 ${reportB}` })).toHaveCount(0);
+});
+
+test("AG-05 sidebar capability catalog opens and explains the D4 read capability", { tag: "@target" }, async ({ page, context }) => {
+  await enter(page, context, "engineer", `/capa/${report}`);
+  await createFromReport(page);
+  const capabilities = sectionButton(drawer(page), "模块能力");
+  await expect(capabilities, "an actionable capability catalog entry is required").toBeVisible();
+  await capabilities.click();
+  const entry = drawer(page).getByRole("button", { name: /8D.*D4|D4.*摘要/ });
+  await expect(entry).toBeVisible();
+  await entry.click();
+  await expect(drawer(page).getByText(/capa\.d4\.summary\.masked\.v1/)).toBeVisible();
+  await expect(drawer(page).getByText(/读取|只读/, { exact: false }).last()).toBeVisible();
+});
+
+test("AG-06 actual D4 read calls expose request scope and source receipts in the call view", { tag: "@target" }, async ({ page, context }) => {
+  await enter(page, context, "engineer", `/capa/${report}`);
+  const id = await createFromReport(page);
+  await append(page, id, followUp);
+  const result = await readTaskResult(page, await completeRead(page, id));
+  expect(result.sources).toHaveLength(2);
+  const calls = sectionButton(drawer(page), "调用记录");
+  await expect(calls, "tool calls are separately inspectable").toBeVisible();
+  await calls.click();
+  for (const source of result.sources) {
+    await expect(drawer(page).getByText(new RegExp(source.receipt_id))).toBeVisible();
+  }
+  await expect(drawer(page).getByText(new RegExp(report)).first()).toBeVisible();
+});
+
+test("AG-08 Admin integration pages distinguish connected ERP, failed MES and unconfigured PLM", { tag: "@target" }, async ({ page, context }) => {
+  await enter(page, context, "admin", "/dashboard");
+  await page.locator('[data-e2e="menu-grp:admin"]').click();
+  await page.locator('[data-e2e="menu-grp:integration"]').click();
+  for (const [system, caption] of [
+    ["erp", "Gate ERP"], ["mes", "Gate MES"], ["plm", ""],
+  ] as const) {
+    const target = page.locator(`[data-e2e="menu-${system}-connections"]`);
+    if (!await target.isVisible()) {
+      await page.locator(`[data-e2e="menu-grp:${system}"]`).click();
+    }
+    const query = page.waitForResponse(response => new URL(response.url()).pathname === `/api/${system}/connections`);
+    await target.click();
+    await expect(page).toHaveURL(new RegExp(`/${system}/connections$`));
+    const response = await query;
+    expect(response.status()).toBe(200);
+    const data = await response.json();
+    if (caption) {
+      expect(data.items).toEqual([expect.objectContaining({ name: caption })]);
+      const row = page.getByRole("row", { name: new RegExp(caption) });
+      await expect(row).toBeVisible();
+      if (system === "erp") {
+        await expect(row.getByText(/^(连接)?正常$|^已连接$/)).toBeVisible();
+      } else {
+        await expect.soft(row.getByText(/连接异常|异常|同步失败/), "MES last sync failure should be visible").toBeVisible();
+        await expect.soft(page.getByText("同步超时", { exact: true }), "failure reason should be actionable").toBeVisible();
+      }
+    } else {
+      expect(data.items).toEqual([]);
+      await expect.soft(page.getByText("未连接", { exact: true }), "no PLM configuration has an explicit status").toBeVisible();
+    }
+  }
+});
+
+test("AG-16 the current draft approval mode is visible and defaults to human approval", { tag: "@target" }, async ({ page, context }) => {
+  await enter(page, context, "engineer", `/capa/${report}`);
+  await createFromReport(page);
+  const modes = drawer(page).getByRole("combobox", { name: /草稿权限模式|权限模式/ });
+  const selected = drawer(page).getByRole("radio", { name: "人工批准", exact: true });
+  await expect(modes.or(selected), "shows the current task's draft approval mode").toBeVisible();
+  if (await modes.isVisible()) {
+    await expect(modes.locator("option:checked")).toHaveText("人工批准");
+    await expect(modes.locator("option")).toHaveText(["帮我批准", "人工批准", "全部权限"]);
+  } else {
+    await expect(selected).toBeChecked();
+    await expect(drawer(page).getByRole("radio", { name: "帮我批准", exact: true })).toBeVisible();
+    await expect(drawer(page).getByRole("radio", { name: "全部权限", exact: true })).toBeVisible();
+  }
+});
+
+test("AG-24 the D4 timeline links actual source receipts and plugin version to its report", async ({ page, context }) => {
+  await enter(page, context, "engineer", `/capa/${report}`);
+  const taskId = await createFromReport(page);
+  const output = await completeRead(page, taskId);
+  const { sources } = await readTaskResult(page, output);
+  expect(sources).toHaveLength(2);
+  const timeline = activity(page);
+  await expect(timeline.getByText(`任务 ${taskId}`, { exact: true })).toBeVisible();
+  await expect(timeline.getByText(new RegExp(`当前运行 ${output.run_id}`))).toBeVisible();
+  await expect(timeline.getByText("插件版本 1.0.0", { exact: true }).first()).toBeVisible();
+  const resultRow = timeline.locator("li[data-sequence]").filter({
+    has: page.getByRole("heading", { name: "只读分析结果", exact: true }),
+  });
+  for (const source of sources) {
+    expect(source.source_capa_id).toBe(report);
+    expect(source.projection_digest).toMatch(/^[0-9a-f]{64}$/);
+    const receipt = resultRow.getByText(`读取凭据 ${source.receipt_id}`, { exact: true });
+    await expect(receipt).toBeVisible();
+    const digest = receipt.locator("..").getByText(`摘要 ${source.projection_digest}`, { exact: true });
+    await expect(digest).toBeVisible();
+    const geometry = await digest.evaluate(element => ({ client: element.clientWidth, scroll: element.scrollWidth }));
+    expect(geometry.client).toBeGreaterThan(0);
+    expect(geometry.scroll).toBeLessThanOrEqual(geometry.client);
+  }
+  await expect(resultRow.locator("time")).toHaveText(/^\d{4}-\d{2}-\d{2}T/);
+  await expect(timeline.getByRole("link", { name: `目标报告 ${report}` })).toHaveAttribute("href", `/capa/${report}`);
+});
+
+// Run last in the owned browser suite because this scenario permanently revokes its installation.
+test("AG-11 AG-20 AG-22 pause, checkpoint restart, plugin revocation and source withdrawal", async ({ page, context }) => {
+  await enter(page, context, "engineer", `/capa/${report}`);
+  const taskId = await createFromReport(page, "仅检查 D4 验证元数据");
+  const sidebar = drawer(page);
+  const timeline = activity(page);
+  const pause = sidebar.getByRole("button", { name: "暂停", exact: true });
+  const resume = sidebar.getByRole("button", { name: "继续", exact: true });
+  const chooser = sidebar.getByRole("combobox", { name: "选择任务" });
+  const analysis = timeline.getByRole("heading", { name: "只读分析结果", exact: true }).last();
+
+  async function checkpoint() {
+    const worker = await fixture<WorkerResult<CheckpointResult>>(page, "checkpoint");
+    expect(worker.code).toBe(0);
+    expect(worker.output?.task_id).toBe(taskId);
+    return worker.output!;
+  }
+
+  const first = await checkpoint();
+  await expect(analysis).toBeVisible();
+
+  await pause.click();
+  await expect(timeline.getByText("任务状态 paused", { exact: true })).toBeVisible();
+  await append(page, taskId, "暂停期间的元数据输入");
+  await resume.click();
+  await expect(timeline.getByText("任务状态 ready", { exact: true })).toBeVisible();
+  const resumed = await checkpoint();
+  expect(resumed.run_id).toBe(first.run_id);
+  expect(resumed.checkpoint_id).not.toBe(first.checkpoint_id);
+  const checkpointEntry = timeline.locator("li[data-sequence]").filter({ hasText: `只读检查点 ${resumed.checkpoint_id}` });
+  await expect(checkpointEntry).toBeVisible();
+
+  await pause.click();
+  await expect(timeline.getByText("任务状态 paused", { exact: true })).toBeVisible();
+  expect((await fixture<{ changed: boolean }>(page, "edit")).changed).toBe(true);
+  await checkpointEntry.getByRole("button", { name: "从此检查点重启" }).click();
+  await expect(timeline.getByText(/当前运行 .* · pending/)).toBeVisible();
+  expect((await checkpoint()).run_id).not.toBe(first.run_id);
+  await expect(timeline.getByText(/1 failed/)).toBeVisible();
+
+  expect((await fixture<{ outcome: string }>(page, "revoke")).outcome).toBe("revoked");
+  expect(await fixture<WorkerResult<TrialResult>>(page, "run")).toEqual({
+    code: 1, output: null, safe_failure: true,
+  });
+  await expect(analysis).toBeVisible();
+  await pause.click();
+  await expect(timeline.getByText("任务状态 paused", { exact: true })).toBeVisible();
+  const deniedResume = page.waitForResponse(response =>
+    new URL(response.url()).pathname === `/api/agent/tasks/${taskId}/control` && response.status() === 403);
+  await resume.click();
+  await deniedResume;
+  await expect(chooser.locator(`option[value="${taskId}"]`)).toBeAttached();
+  await chooser.selectOption(taskId);
+  await expect(analysis).toBeVisible();
+
+  try {
+    const deniedHistory = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/agent/tasks/${taskId}/activity` &&
+      [401, 403, 404].includes(response.status()));
+    await fixture(page, "withdraw");
+    await deniedHistory;
+    await expect(timeline).toHaveCount(0);
+    await expect(page.getByTestId("agent-activity-window")).toHaveCount(0);
+    await expect(analysis).toHaveCount(0);
+  } finally {
+    await fixture(page, "restore");
+  }
+});

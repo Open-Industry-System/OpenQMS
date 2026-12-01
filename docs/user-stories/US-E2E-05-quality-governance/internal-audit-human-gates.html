@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>内部审核门禁（已确认）</title>
+<style>
+  :root { color-scheme: light dark; --link: #155f58; --border: #8886; }
+  @media (prefers-color-scheme: dark) { :root { --link: #81d8c9; } }
+  body { margin: 0; background: Canvas; color: CanvasText; font: 1rem/1.75 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: auto; padding: 1.2rem clamp(1rem, 5vw, 2.5rem) 3rem; overflow-wrap: anywhere; }
+  h1 { font-size: 1.8rem; line-height: 1.3; }
+  h2 { margin-top: 2rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: 1.35rem; }
+  h3 { font-size: 1.08rem; margin-top: 1.55rem; }
+  li + li { margin-top: .4rem; }
+  ul, ol { padding-left: 1.4rem; }
+  a, summary { color: var(--link); }
+  a { text-underline-offset: .18em; }
+  nav a { display: inline-block; padding: .15rem 0; }
+  :focus-visible { outline: 2px solid var(--link); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: .3rem .45rem; text-align: left; border-bottom: 1px solid var(--border); }
+  pre { overflow-x: auto; padding: .55rem; border: 1px solid var(--border); }
+  [id] { scroll-margin-top: .75rem; }
+</style>
+</head>
+<body>
+<main>
+<details><summary>场景目录</summary><nav aria-label="场景目录">
+<ul>
+<li><a href="#内部审核门禁" id="toc-内部审核门禁">内部审核门禁</a>
+<ul>
+<li><a href="#已确认的业务口径" id="toc-已确认的业务口径">已确认的业务口径</a></li>
+<li><a href="#pv-42-泵体验收样例" id="toc-pv-42-泵体验收样例">PV-42 泵体验收样例</a></li>
+<li><a href="#方案排程与审核员" id="toc-方案排程与审核员">方案、排程与审核员</a>
+<ul>
+<li><a href="#ia-01-年度方案有范围优先级和负责人" id="toc-ia-01-年度方案有范围优先级和负责人">IA-01　年度方案有范围、优先级和负责人</a></li>
+<li><a href="#ia-02-三年审核周期能指出未覆盖的体系过程" id="toc-ia-02-三年审核周期能指出未覆盖的体系过程">IA-02　三年审核周期能指出未覆盖的体系过程</a></li>
+<li><a href="#ia-03-制造过程按实际班次和交接班计覆盖" id="toc-ia-03-制造过程按实际班次和交接班计覆盖">IA-03　制造过程按实际班次和交接班计覆盖</a></li>
+<li><a href="#ia-04-三类审核使用各自的准则和取证方法" id="toc-ia-04-三类审核使用各自的准则和取证方法">IA-04　三类审核使用各自的准则和取证方法</a></li>
+<li><a href="#ia-05-计划改期变更范围和取消留下历史" id="toc-ia-05-计划改期变更范围和取消留下历史">IA-05　计划改期、变更范围和取消留下历史</a></li>
+<li><a href="#ia-06-审核员资格与审核范围匹配" id="toc-ia-06-审核员资格与审核范围匹配">IA-06　审核员资格与审核范围匹配</a></li>
+<li><a href="#ia-07-审核结论和效果验证保持独立" id="toc-ia-07-审核结论和效果验证保持独立">IA-07　审核结论和效果验证保持独立</a></li>
+</ul></li>
+<li><a href="#取证报告与整改" id="toc-取证报告与整改">取证、报告与整改</a>
+<ul>
+<li><a href="#ia-08-检查表绑定本次批准版本" id="toc-ia-08-检查表绑定本次批准版本">IA-08　检查表绑定本次批准版本</a></li>
+<li><a href="#ia-09-实际抽样和未覆盖范围能追溯" id="toc-ia-09-实际抽样和未覆盖范围能追溯">IA-09　实际抽样和未覆盖范围能追溯</a></li>
+<li><a href="#ia-10-发现项可核对要求事实和严重等级" id="toc-ia-10-发现项可核对要求事实和严重等级">IA-10　发现项可核对要求、事实和严重等级</a></li>
+<li><a href="#ia-11-整改责任人能在工作台看到该做什么" id="toc-ia-11-整改责任人能在工作台看到该做什么">IA-11　整改责任人能在工作台看到该做什么</a></li>
+<li><a href="#ia-12-签发报告与整改关闭各有状态" id="toc-ia-12-签发报告与整改关闭各有状态">IA-12　签发报告与整改关闭各有状态</a></li>
+<li><a href="#ia-13-重大不符合关联同源-8d" id="toc-ia-13-重大不符合关联同源-8d">IA-13　重大不符合关联同源 8D</a></li>
+<li><a href="#ia-14-验证既看措施执行也看实际效果" id="toc-ia-14-验证既看措施执行也看实际效果">IA-14　验证既看措施执行，也看实际效果</a></li>
+</ul></li>
+<li><a href="#结案管理评审与读档" id="toc-结案管理评审与读档">结案、管理评审与读档</a>
+<ul>
+<li><a href="#ia-15-结案核对未关闭发现和承诺范围" id="toc-ia-15-结案核对未关闭发现和承诺范围">IA-15　结案核对未关闭发现和承诺范围</a></li>
+<li><a href="#ia-16-复审更正和复发保留原始结论" id="toc-ia-16-复审更正和复发保留原始结论">IA-16　复审、更正和复发保留原始结论</a></li>
+<li><a href="#ia-17-覆盖和整改统计可复算可下钻" id="toc-ia-17-覆盖和整改统计可复算可下钻">IA-17　覆盖和整改统计可复算、可下钻</a></li>
+<li><a href="#ia-18-管理评审可以回查内审输入和改善安排" id="toc-ia-18-管理评审可以回查内审输入和改善安排">IA-18　管理评审可以回查内审输入和改善安排</a></li>
+<li><a href="#ia-19-审核证据文件离开系统仍能核对" id="toc-ia-19-审核证据文件离开系统仍能核对">IA-19　审核证据文件离开系统仍能核对</a></li>
+<li><a href="#ia-20-权限并发和日志贯穿页面和直接操作" id="toc-ia-20-权限并发和日志贯穿页面和直接操作">IA-20　权限、并发和日志贯穿页面和直接操作</a></li>
+</ul></li>
+<li><a href="#可执行测试与实测结果" id="toc-可执行测试与实测结果">可执行测试与实测结果</a></li>
+</ul></li>
+</ul>
+</nav></details>
+<h1 id="内部审核门禁">内部审核门禁</h1>
+<p>内部审核覆盖体系、制造过程和产品三类。年度方案排出要审的范围和频次，每次审核记录实际覆盖和证据，发现的问题由责任部门整改，再由有资格的人员复核。 <a href="../../superpowers/specs/2026-05-21-internal-audit-design.md">内部审核模块设计</a></p>
+<h2 id="已确认的业务口径">已确认的业务口径</h2>
+<ol type="1">
+<li><p><strong>年度方案按风险排，实际覆盖跨年度核对。</strong> 体系过程和制造过程按三年审核周期检查覆盖，制造过程的各实际班次可分次完成，并记录交接班抽查。过程变更、投诉或重复问题可触发加审。产品审核按适用客户要求、风险和产品复杂度排频次。 <a href="https://www.iatfglobaloversight.org/wp/wp-content/uploads/2025/11/IATF-16949-SIs-Nov-2025.pdf#page=15">IATF SI 14 体系审核周期</a> · <a href="https://www.iatfglobaloversight.org/wp/wp-content/uploads/2026/06/IATF-16949-FAQs_June-2026.pdf#page=18">IATF FAQ 19 制造过程班次</a> · <a href="https://www.iatfglobaloversight.org/wp/wp-content/uploads/2026/06/IATF-16949-FAQs_June-2026.pdf#page=19">IATF FAQ 20 产品审核频次</a></p></li>
+<li><p><strong>审核员要有对应资格，也要独立。</strong> 指派和开审时核对审核类型、所审过程或产品、资格状态和授权厂线。直接负责该范围的人可以提供证据，由无直接责任且有资格的人员作审核结论。资格维持按组织批准的规则核对，人员变动留痕。 <a href="https://www.iatfglobaloversight.org/wp/wp-content/uploads/2025/11/IATF-16949-SIs-Nov-2025.pdf#page=6">IATF SI 4 内部审核员能力</a></p></li>
+<li><p><strong>报告可以先发布，整改另行跟进。</strong> 审核组长核对实际范围、准则版本、检查结果和发现项后签发报告，送相关管理者。尚未覆盖的承诺范围保留原因和补审任务。在整改期间，报告和各发现项分别显示状态。必关项通过独立验证、应补审范围处理完毕后，授权质量负责人签核结案。</p></li>
+<li><p><strong>重大不符合走 8D／CAPA，关闭仍需本项证据。</strong> 重大不符合必须发起或关联同源 8D。一般不符合可在内审单上整改，重复或系统性问题按规则升级。观察项或改进机会留评估结论，决定采取行动时进入责任人的任务。整改负责人上传实际执行证据，独立复核人用约定数据确认效果。 <a href="../US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md">CAPA／8D 门禁</a></p></li>
+<li><p><strong>统计和正式结果可以复核。</strong> 按厂线、审核类型和期间核对覆盖、未关闭项和整改效果。管理评审使用有截止时间和来源的汇总。正式结果使用结构化 Excel，包含审核依据、实际覆盖、每项发现及验证、结案签核和历史关键信息。</p></li>
+</ol>
+<h2 id="pv-42-泵体验收样例">PV-42 泵体验收样例</h2>
+<ul>
+<li>原型中的 <code>AUD-2026-011</code> 为苏州工厂泵阀线的过程内审。范围覆盖 PV-42 B 版的 OP20 换模首件、交接班和放行控制。白班与交接班先审，夜班保留补审安排。补审实际完成后，覆盖统计才增加夜班。以 2025 至 2027 年为样例审核周期，另测新开班次和周期切换。 </li>
+<li>夜班抽查 5 次换模，2 次缺首件记录，其中 1 次在首检完成前已放行，登记重大不符合 <code>IA-F01</code>。一般不符合 <code>IA-F02</code> 是现场使用旧版检查表。观察项 <code>IA-O01</code> 记录交接板上的检查责任人标识可进一步改善。</li>
+<li>林艳负责整改，具备过程审核资格且对 OP20 无直接管理责任的唐悦负责审核和复核，周敏负责授权签核。<code>IA-F01</code> 关联同源 8D，验证整改后夜班 3 次独立换模都有首件外径原始记录，并核对首检未完成时系统能阻止放行。三次为本样例的验收条件。</li>
+</ul>
+<h2 id="方案排程与审核员">方案、排程与审核员</h2>
+<h3 id="ia-01-年度方案有范围优先级和负责人">IA-01　年度方案有范围、优先级和负责人</h3>
+<p>登记工厂、产品线、组织过程、审核类型、频次依据和方案负责人。用重大发现复发、工装变更、客户投诉和一次正常运行记录核对加审决策。原方案、调整理由、批准人和新日期可查。软件开发能力评估按组织实际职责纳入适用范围。</p>
+<h3 id="ia-02-三年审核周期能指出未覆盖的体系过程">IA-02　三年审核周期能指出未覆盖的体系过程</h3>
+<p>把采购、制造、检验和放行分配到样例的三个年度，按真正完成的体系审核及适用要求记覆盖。测试同一过程重复审核、已取消计划、其他工厂记录和周期结束时仍漏过程。年度调整后保留原周期、调度依据和未完成项。</p>
+<h3 id="ia-03-制造过程按实际班次和交接班计覆盖">IA-03　制造过程按实际班次和交接班计覆盖</h3>
+<p>先读 <code>AUD-2026-011</code> 的白班检查和交接抽样，再登记独立的夜班补审。夜班未开展时，统计只计白班及已抽到的交接环节。测试把白班凭证挂到夜班、交接抽样缺失、新开班次和跨周期补审。若适用的客户规则要求更严格的频次或班次范围，按已生效版本核对。</p>
+<h3 id="ia-04-三类审核使用各自的准则和取证方法">IA-04　三类审核使用各自的准则和取证方法</h3>
+<p>体系审核抽查过程执行和适用客户要求。制造过程审核核对现场对 PFMEA、控制计划和相关文件的执行。产品审核按适用方法，在规定生产或交付阶段抽查产品特性。测试把产品检验或例行 IQC 记录直接计作整场体系或制造过程审核，系统提示补齐相应审核证据。</p>
+<h3 id="ia-05-计划改期变更范围和取消留下历史">IA-05　计划改期、变更范围和取消留下历史</h3>
+<p>批准单次计划时核对目标、准则、审核班次、被审部门、审核组及计划日期。用改期、夜班临时停产、开始后因设备停机中断和取消未开始计划作反例。计划任务随批准后的日期更新，已完成的部分及原始证据继续可查。</p>
+<h3 id="ia-06-审核员资格与审核范围匹配">IA-06　审核员资格与审核范围匹配</h3>
+<p>使用有效过程审核员、仅有体系审核资格的人、资格过期或停用人员测试指派、改期和开审。临开审换人时重新核对资格、厂线权限和过程能力。资格档案能查看确认依据和历史版本。年度审核次数按实际参与记录去重，组织规定的维持条件可追溯。</p>
+<h3 id="ia-07-审核结论和效果验证保持独立">IA-07　审核结论和效果验证保持独立</h3>
+<p>让 OP20 直接负责人和无直接职责的合格审核员分别尝试签发结果。整改责任人可补材料，独立复核人核对有效性。测试团队成员冲突、审批权限具备但审核人负责被审范围，以及审核中换人。冲突时留在待指派或待复核，并保留纠正记录。</p>
+<h2 id="取证报告与整改">取证、报告与整改</h2>
+<h3 id="ia-08-检查表绑定本次批准版本">IA-08　检查表绑定本次批准版本</h3>
+<p>按类型选择检查表，保存条款、客户要求、受控文件版本和计划范围。模板或控制计划换版后，已开始的审核继续显示当时依据。需改用新版时保留批准的变更记录。测试错套类型、回填草稿版本及无理由标记不适用。</p>
+<h3 id="ia-09-实际抽样和未覆盖范围能追溯">IA-09　实际抽样和未覆盖范围能追溯</h3>
+<p>保存日期、班次、工序、样本标识、检查人、实际结果和原始证据。检查项分别记录符合、不符合、不适用或未覆盖。测试样本重复、错厂线证据、只填符合未留抽查依据，以及计划包含夜班但当天未审。受限报告保留未审范围，形成补审或范围变更事项。</p>
+<h3 id="ia-10-发现项可核对要求事实和严重等级">IA-10　发现项可核对要求、事实和严重等级</h3>
+<p>分别录入 <code>IA-F01</code>、<code>IA-F02</code> 和 <code>IA-O01</code>，核对适用要求、现场事实、证据和等级。测试同一发现重复录入、同批不同缺陷、误挂条款和等级更正。更正记录保留原事实、理由、人员和时间。已发布报告引用当时的发现项版本。</p>
+<h3 id="ia-11-整改责任人能在工作台看到该做什么">IA-11　整改责任人能在工作台看到该做什么</h3>
+<p>对不符合项记录责任人、截止时间及待办动作。验证重大、一般、观察项及需行动的改进机会分别显示。转派、延期和重复催办后，检查当前任务、历史负责人、逾期状态和详情入口。非本人任务仅在有权查看的管理范围内显示。</p>
+<h3 id="ia-12-签发报告与整改关闭各有状态">IA-12　签发报告与整改关闭各有状态</h3>
+<p>审核组长提交实际覆盖、准则版本、结果和发现项，登记签发版本及分发给相关管理者的记录。测试 <code>IA-F01</code> 仍在整改时报告可签发，整场状态显示整改中。测试零发现、受限范围和报告更正。零发现报告同样需要实际覆盖、抽样依据、签发人和日期。</p>
+<h3 id="ia-13-重大不符合关联同源-8d">IA-13　重大不符合关联同源 8D</h3>
+<p>从 <code>IA-F01</code> 起草或关联 8D，核对厂线、发现编号、问题证据和责任人。重复发起共用一张有效单，已有同源单可关联。测试其他产品线 8D、普通单次异常升级和重复问题升级。8D 关闭后，本项进入效果复核，并保留 8D 正式结论的来源。</p>
+<h3 id="ia-14-验证既看措施执行也看实际效果">IA-14　验证既看措施执行，也看实际效果</h3>
+<p>先核对受控文件、生效时间和现场执行，再逐份核对夜班 3 次换模首件实测和防提前放行验证。测试仅提交培训照片、重复一份记录、使用整改前或白班证据、缺少一次换模记录和验证失败。失败时保留原结果，退回责任人继续整改。</p>
+<h2 id="结案管理评审与读档">结案、管理评审与读档</h2>
+<h3 id="ia-15-结案核对未关闭发现和承诺范围">IA-15　结案核对未关闭发现和承诺范围</h3>
+<p>验证授权质量负责人可关闭证据齐全的审核。仍有未通过或未验证的必关项、承诺范围待补审、未签发正式报告时继续保持未结案。单独测试签发且范围完整的零发现报告、观察项已评估无需行动、以及所有必关项独立复核通过。</p>
+<h3 id="ia-16-复审更正和复发保留原始结论">IA-16　复审、更正和复发保留原始结论</h3>
+<p>用 <code>IA-F01</code> 的原验证记录错挂和下个班次复发两种情况验收更正或发起关联复审。原报告、验证结论、签核人和日期可回查。重复录入复发或迟到的原版材料时，核对当前结论仍对应正确版本。</p>
+<h3 id="ia-17-覆盖和整改统计可复算可下钻">IA-17　覆盖和整改统计可复算、可下钻</h3>
+<p>分别核对计划数、实际完成覆盖、已签发待整改、重大未关闭、逾期和已结案。用同一工序分班次重复审核、跨期未完成、已取消计划以及另一工厂数据检查统计。每个计数可打开对应记录。关闭率使用所选范围和截止日的必关项集合，分子、分母和未决项都可追溯。</p>
+<h3 id="ia-18-管理评审可以回查内审输入和改善安排">IA-18　管理评审可以回查内审输入和改善安排</h3>
+<p>生成指定厂线、期间及截止日的审核汇总，包含计划与实际覆盖、未覆盖范围、重复发现、逾期整改和重点行动。用截止后关单、报告后更正和无权数据作为反例。历史评审输入保持当时统计，刷新形成可辨别的新版本。 <a href="../../modules/management-review.md#3-管理评审">管理评审模块手册</a></p>
+<h3 id="ia-19-审核证据文件离开系统仍能核对">IA-19　审核证据文件离开系统仍能核对</h3>
+<p>打开结构化 Excel，核对方案、厂线、类型、日期和班次、准则版本、检查与原始证据、发现编号和等级、整改及验证、关联 8D 和结案签核。测试漏掉夜班未审标记、漏重大项、将旧报告标成当前版和混入其他工厂证据。核对文件标记的审核编号、版本和截止时间。</p>
+<h3 id="ia-20-权限并发和日志贯穿页面和直接操作">IA-20　权限、并发和日志贯穿页面和直接操作</h3>
+<p>以只读、审核员、整改人、质量负责人、同厂其他产线、跨厂与跨租户账号验收计划、证据、签发、整改、结案和导出。测试两人同时签发、结案与新增必关项并发、重复派发及写入失败后重试。应可核对有效版本、任务、统计、权限及审计记录。</p>
+<h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>测试入口</th>
+<th>场景</th>
+<th style="text-align: right;">通过 / 失败</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../../backend/tests/internal_audit_gates/test_program_planning_contract.py">年度方案、排程、资格与检查表版本</a></td>
+<td>IA-01 至 IA-08</td>
+<td style="text-align: right;">4 / 28</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/internal_audit_gates/test_reporting_closeout_contract.py">取证、报告、整改、结案与复审</a></td>
+<td>IA-09 至 IA-16</td>
+<td style="text-align: right;">2 / 41</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/internal_audit_gates/test_scope_statistics_contract.py">统计、管理评审、权限与并发</a></td>
+<td>IA-17、IA-18、IA-20</td>
+<td style="text-align: right;">11 / 12</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/internal_audit_gates/test_evidence_export_contract.py">正式 Excel 导出与导出权限</a></td>
+<td>IA-19、IA-20</td>
+<td style="text-align: right;">0 / 3</td>
+</tr>
+<tr>
+<td><a href="../../../frontend/e2e/specs/m1-core/internal-audit-gates.spec.ts">Chromium 角色与页面操作</a></td>
+<td>IA-03、IA-06、IA-08 至 IA-10、IA-12、IA-15、IA-17、IA-19、IA-20</td>
+<td style="text-align: right;">3 / 7</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/internal_audit_gates/evidence_workbook_gate.py">独立 Excel 校验器</a></td>
+<td>IA-19</td>
+<td style="text-align: right;">16 / 0</td>
+</tr>
+</tbody>
+</table>
+<p>隔离 PostgreSQL 与 Chromium 实跑 111 项产品门禁，20 项通过、91 项失败，0 项跳过。另有 48 项既有审核与管理评审测试、16 项离线 Excel 测试通过。</p>
+<ul>
+<li>现有开审操作接受审核类型不匹配、资格过期或负责被审过程的审核员。页面可回看已有证据，检查表暂缺独立的未覆盖选项。年度方案的三年覆盖、风险加审和资格历史缺少对应接口或字段。</li>
+<li>夜班未补审、重大项未完成验证或正式报告未签发时，现有操作仍可把计划标为完成。直接关闭发现项也可能绕过证据要求。报告签发、整改待办、效果复核与复审的部分操作仍缺接口。</li>
+<li>同厂其他产品线可以通过直接请求读取方案、计划和发现项，还能开审。跨厂和跨租户用例通过。内审统计漏计整改中的重大不符合，范围统计混入客户审核和其他产品线。管理评审按产品线取数返回 500，截止日和历史快照规则仍待实测。</li>
+<li>报告签发与结案并发用例停在报告创建。正式导出用例也需要先完成正式签发，当前报告页缺少下载入口。离线校验使用参考 Excel，覆盖夜班待补审、发现项缺失、证据错挂、复核不独立及报告版本不一致。测试中的暂定 API 路径、字段和 Excel 表头可随实现调整，业务验收条件沿用本门禁。</li>
+</ul>
+<p>将 <code>TEST_DATABASE_URL</code> 指向独立测试库，迁移后运行后端门禁。</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> backend</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="va">DATABASE_URL</span><span class="op">=</span><span class="st">&quot;</span><span class="va">$TEST_DATABASE_URL</span><span class="st">&quot;</span> <span class="ex">alembic</span> upgrade head</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">pytest</span> <span class="at">-q</span> tests/internal_audit_gates</span></code></pre></div>
+<p>浏览器门禁使用独立的单租户 E2E 库。运行项目种子和内审样例，再启动前后端。样例会给测试工程师内审编辑权限。每次重跑前重新加载样例，以恢复开审和结案数据。 <a href="../../e2e.md">E2E 环境指南</a></p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> backend</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="va">TENANT_MODE</span><span class="op">=</span>single <span class="va">E2E_MODE</span><span class="op">=</span>1 <span class="ex">python</span> <span class="at">-m</span> app.seed_e2e</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="va">TENANT_MODE</span><span class="op">=</span>single <span class="va">E2E_MODE</span><span class="op">=</span>1 <span class="ex">python</span> <span class="at">-m</span> tests.internal_audit_gates.seed_browser</span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> ../frontend</span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a><span class="ex">npx</span> playwright test e2e/specs/m1-core/internal-audit-gates.spec.ts <span class="at">--project</span><span class="op">=</span>chromium</span></code></pre></div>
+</main>
+</body>
+</html>

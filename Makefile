@@ -33,7 +33,7 @@ SDK_CHECK := "$(SDK_PYTHON_BIN)" "$(CURDIR)/sdk/python/scripts/check-sdk.py"
 # synthesized here: prepare_database derives every write target from the one
 # verified URL.
 
-.PHONY: help check check-backend check-browser check-live check-test-db check-frontend-tsc check-frontend-build check-frontend \
+.PHONY: help check check-module-gates list-module-gates check-backend check-browser check-live check-test-db check-frontend-tsc check-frontend-build check-frontend \
 	check-sdk-unit check-sdk-loopback check-sdk-wheel check-sdk \
 	doc-gate-preflight deploy-migrate deploy-release
 
@@ -43,6 +43,8 @@ help:
 	@echo "  check-sdk          — offline SDK unit + loopback + wheel developer gates"
 	@echo "  check-sdk-{unit,loopback,wheel} — individual SDK layers (SDK_PYTHON_BIN)"
 	@echo "  check-backend      — deterministic backend acceptance (verified test DB)"
+	@echo "  check-module-gates — approved module acceptance (MODULE and LAYER select cases)"
+	@echo "  list-module-gates  — list approved module and test layers"
 	@echo "  check-browser      — automatic browser acceptance (verified test DB)"
 	@echo "  check-live         — isolated explicit provider acceptance (verified test DB)"
 	@echo "  agent-attachment-e2e — actual pinned-ClamAV process + browser gate"
@@ -97,6 +99,15 @@ check-browser: check-test-db $(R5_NATIVE_BROWSER_TARGET)
 	cd $(BACKEND_DIR) && SECRET_KEY=$${SECRET_KEY:-test-secret-key-for-ci-only} PYTHONPATH=. \
 		$(CI_RUNNER) browser --pytest-target tests $(PYTEST_IGNORES)
 
+LAYER ?= all
+MODULE_GATE_ARGS = --layer $(LAYER) $(if $(MODULE),--module $(MODULE))
+
+check-module-gates:
+	$(PYTHON_BIN) scripts/module_gates.py $(MODULE_GATE_ARGS)
+
+list-module-gates:
+	$(PYTHON_BIN) scripts/module_gates.py --list $(MODULE_GATE_ARGS)
+
 check-live: check-test-db
 	cd $(BACKEND_DIR) && SECRET_KEY=$${SECRET_KEY:-test-secret-key-for-ci-only} PYTHONPATH=. \
 		$(CI_RUNNER) live
@@ -144,7 +155,8 @@ check-frontend-build:
 	cd $(FRONTEND_DIR) && npm run build
 
 # ── E2E (manual; not part of `make check`) ──────────────────────────────────
-DC_E2E := docker compose -f docker-compose.yml -f docker-compose.e2e.yml --profile e2e -p openqms-e2e
+E2E_PROJECT ?= openqms-e2e
+DC_E2E := docker compose -f docker-compose.yml -f docker-compose.e2e.yml --profile e2e -p $(E2E_PROJECT)
 # Only pass --env-file if .env.e2e exists, so `make e2e-up` works without copying the
 # template (LLM creds optional → AI specs skip-with-warning). LLM_* have ${VAR:-}
 # defaults in the override, so absence is fine.
@@ -163,14 +175,26 @@ e2e-up:
 	$(DC_E2E) $(E2E_ENV) up -d backend frontend
 
 e2e-seed:
-	$(DC_E2E) exec backend python -m app.seed_e2e
+	$(DC_E2E) exec -T backend python -m app.seed_e2e
+ifneq ($(strip $(E2E_GATE_SEED)),)
+	$(DC_E2E) exec -T backend python -m $(E2E_GATE_SEED)
+endif
 
+ifneq ($(strip $(TEST_ARGS)),)
 e2e-run:
 	cd $(FRONTEND_DIR) && if [ -f ../.env.e2e ]; then set -a && . ../.env.e2e && set +a; fi; npx playwright test $(TEST_ARGS)
+else
+e2e-run: e2e
+endif
 
+ifeq ($(strip $(TEST_ARGS)),)
+e2e:
+	$(PYTHON_BIN) scripts/module_gates.py --layer browser $(if $(MODULE),--module $(MODULE))
+else
 e2e: e2e-up
 	$(MAKE) e2e-seed
 	$(MAKE) e2e-run
+endif
 
 e2e-down:
 	$(DC_E2E) down -v

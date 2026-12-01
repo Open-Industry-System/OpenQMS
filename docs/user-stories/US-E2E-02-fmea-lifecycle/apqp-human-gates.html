@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>APQP 质量先期策划门禁</title>
+<style>
+  :root { color-scheme: light dark; --link: #155f58; --border: #8886; }
+  @media (prefers-color-scheme: dark) { :root { --link: #81d8c9; } }
+  body { margin: 0; background: Canvas; color: CanvasText; font: 1rem/1.75 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: auto; padding: 1.2rem clamp(1rem, 5vw, 2.5rem) 3rem; overflow-wrap: anywhere; }
+  h1 { font-size: 1.8rem; line-height: 1.3; }
+  h2 { margin-top: 2rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: 1.35rem; }
+  h3 { font-size: 1.08rem; margin-top: 1.55rem; }
+  li + li { margin-top: .4rem; }
+  ul, ol { padding-left: 1.4rem; }
+  a, summary { color: var(--link); }
+  a { text-underline-offset: .18em; }
+  nav a { display: inline-block; padding: .15rem 0; }
+  :focus-visible { outline: 2px solid var(--link); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: .3rem .45rem; text-align: left; border-bottom: 1px solid var(--border); }
+  pre { overflow-x: auto; padding: .55rem; border: 1px solid var(--border); }
+  [id] { scroll-margin-top: .75rem; }
+</style>
+</head>
+<body>
+<main>
+<details><summary>场景目录</summary><nav aria-label="场景目录">
+<ul>
+<li><a href="#apqp-质量先期策划门禁" id="toc-apqp-质量先期策划门禁">APQP 质量先期策划门禁</a>
+<ul>
+<li><a href="#已确认的业务口径" id="toc-已确认的业务口径">已确认的业务口径</a></li>
+<li><a href="#pv-42-泵体验收样例" id="toc-pv-42-泵体验收样例">PV-42 泵体验收样例</a></li>
+<li><a href="#项目范围与策划" id="toc-项目范围与策划">项目范围与策划</a>
+<ul>
+<li><a href="#apqp-01-建档和适用范围可追溯" id="toc-apqp-01-建档和适用范围可追溯">APQP-01　建档和适用范围可追溯</a></li>
+<li><a href="#apqp-02-按项目启用-gate-0-并锁定清单依据" id="toc-apqp-02-按项目启用-gate-0-并锁定清单依据">APQP-02　按项目启用 Gate 0 并锁定清单依据</a></li>
+<li><a href="#apqp-03-阶段-1-核对项目目标和可行性" id="toc-apqp-03-阶段-1-核对项目目标和可行性">APQP-03　阶段 1 核对项目目标和可行性</a></li>
+</ul></li>
+<li><a href="#产品和过程设计" id="toc-产品和过程设计">产品和过程设计</a>
+<ul>
+<li><a href="#apqp-04-阶段-2-按设计责任核对产品设计证据" id="toc-apqp-04-阶段-2-按设计责任核对产品设计证据">APQP-04　阶段 2 按设计责任核对产品设计证据</a></li>
+<li><a href="#apqp-05-适用的样件和设计验证应覆盖实际要求" id="toc-apqp-05-适用的样件和设计验证应覆盖实际要求">APQP-05　适用的样件和设计验证应覆盖实际要求</a></li>
+<li><a href="#apqp-06-阶段-3-串起流程图pfmea-和控制计划" id="toc-apqp-06-阶段-3-串起流程图pfmea-和控制计划">APQP-06　阶段 3 串起流程图、PFMEA 和控制计划</a></li>
+<li><a href="#apqp-07-阶段-3-核对试产准备和关键供应商" id="toc-apqp-07-阶段-3-核对试产准备和关键供应商">APQP-07　阶段 3 核对试产准备和关键供应商</a></li>
+</ul></li>
+<li><a href="#试产和量产确认" id="toc-试产和量产确认">试产和量产确认</a>
+<ul>
+<li><a href="#apqp-08-阶段-4-用代表性试产核对批次和产能" id="toc-apqp-08-阶段-4-用代表性试产核对批次和产能">APQP-08　阶段 4 用代表性试产核对批次和产能</a></li>
+<li><a href="#apqp-09-阶段-4-核对-msaspc-和产品验证结论" id="toc-apqp-09-阶段-4-核对-msaspc-和产品验证结论">APQP-09　阶段 4 核对 MSA、SPC 和产品验证结论</a></li>
+<li><a href="#apqp-10-阶段-4-依据适用的客户批准和量产范围" id="toc-apqp-10-阶段-4-依据适用的客户批准和量产范围">APQP-10　阶段 4 依据适用的客户批准和量产范围</a></li>
+</ul></li>
+<li><a href="#投产反馈与移交" id="toc-投产反馈与移交">投产反馈与移交</a>
+<ul>
+<li><a href="#apqp-11-阶段-5-退出-safe-launch-要核对实绩" id="toc-apqp-11-阶段-5-退出-safe-launch-要核对实绩">APQP-11　阶段 5 退出 Safe Launch 要核对实绩</a></li>
+<li><a href="#apqp-12-阶段-5-关闭前完成量产移交" id="toc-apqp-12-阶段-5-关闭前完成量产移交">APQP-12　阶段 5 关闭前完成量产移交</a></li>
+</ul></li>
+<li><a href="#评审变更和文件" id="toc-评审变更和文件">评审、变更和文件</a>
+<ul>
+<li><a href="#apqp-13-阶段推进退回和取消由授权人员执行" id="toc-apqp-13-阶段推进退回和取消由授权人员执行">APQP-13　阶段推进、退回和取消由授权人员执行</a></li>
+<li><a href="#apqp-14-带条件推进有明确范围和到期处理" id="toc-apqp-14-带条件推进有明确范围和到期处理">APQP-14　带条件推进有明确范围和到期处理</a></li>
+<li><a href="#apqp-15-评审绑定送审版本批准前复核证据仍适用" id="toc-apqp-15-评审绑定送审版本批准前复核证据仍适用">APQP-15　评审绑定送审版本，批准前复核证据仍适用</a></li>
+<li><a href="#apqp-16-变更复评只影响实际范围" id="toc-apqp-16-变更复评只影响实际范围">APQP-16　变更复评只影响实际范围</a></li>
+<li><a href="#apqp-17-项目证据和评审按权限访问" id="toc-apqp-17-项目证据和评审按权限访问">APQP-17　项目、证据和评审按权限访问</a></li>
+<li><a href="#apqp-18-阶段结果文件离开网页后仍可核对" id="toc-apqp-18-阶段结果文件离开网页后仍可核对">APQP-18　阶段结果文件离开网页后仍可核对</a></li>
+</ul></li>
+<li><a href="#可执行测试与实测结果" id="toc-可执行测试与实测结果">可执行测试与实测结果</a></li>
+<li><a href="#依据" id="toc-依据">依据</a></li>
+</ul></li>
+</ul>
+</nav></details>
+<h1 id="apqp-质量先期策划门禁">APQP 质量先期策划门禁</h1>
+<p>APQP 按项目统筹五个阶段。每次评审核对交付物、剩余风险及其责任人，并决定下一阶段可以开始哪些工作。各业务模块提供受控版本和结论，APQP 按项目及阶段核对这些证据。</p>
+<h2 id="已确认的业务口径">已确认的业务口径</h2>
+<ol type="1">
+<li><p><strong>清单按项目确定。</strong> 以客户、零件、制造地点、工厂和产品线确定适用范围，记录手册、客户特殊要求和阶段清单版本。立项前概念评审（Gate 0）按适用手册和项目要求启用。策划、设计、过程、试产和投产反馈五个阶段使用各自的交付物清单。 <a href="https://www.aiag.org/training-and-resources/manuals/details/APQP-3">AIAG APQP 第 3 版</a> · <a href="https://www.aiag.org/docs/default-source/quality-/aiag-plexus-apqp-white-paper-2023.pdf#page=7">AIAG 关于 Gate 0 和阶段评审的说明</a> · <a href="https://www.iatfglobaloversight.org/oem-requirements/customer-specific-requirements/">IATF 客户特殊要求目录</a></p></li>
+<li><p><strong>工程师送审，授权负责人决定。</strong> 后续阶段可以提前准备。正式推进由授权负责人批准，每次推进一个阶段。项目允许带条件推进时，记录获准开展的工作、责任人、完成期限和复核证据。客户必须批准的事项、关键安全或法规要求仍需取得适用证据才可放行。</p></li>
+<li><p><strong>第四阶段核对真实 PPAP 决定。</strong> 客户要求正式批准时，核对已批准的提交版本及产品、地点、范围。仅有待批、内部批准或临时批准时，仍保留正式量产条件待完成。已经取得的书面临时批准只供其覆盖的批次和限额使用，适用的批次检验仍须通过。 <a href="ppap-human-gates.md">PPAP 门禁</a></p></li>
+<li><p><strong>退出 Safe Launch 和关闭项目分别有依据。</strong> Safe Launch 适用时，按批准的退出条件核对实绩。项目关闭还须完成量产移交和风险处置。锁定已评审的证据版本。影响原决定的工艺、测量或客户要求变更，须复评受影响的阶段和范围。 <a href="control-plan-human-gates.md">控制计划门禁</a> · <a href="https://www.aiag.org/training-and-resources/manuals/details/CP-1">AIAG 控制计划手册</a></p></li>
+</ol>
+<h2 id="pv-42-泵体验收样例">PV-42 泵体验收样例</h2>
+<p>苏州工厂泵阀线为客户 A 生产 PV-42 泵体，按图纸 B 版及客户要求 <code>CSR-A-V1</code> 策划。林艳负责编制与送审，周敏组织跨部门评审并作授权决定，陈岚在授权范围内只读。</p>
+<ul>
+<li>OP20 追踪 SC-20「密封圈装配到位」和 PC-20「导向套定位间隙」。PC-20 上规格限 0.10 mm，试产采用已评审的位移量仪方案。OP30 按有效规范做气密检查。流程、风险、控制和验证用同一工序与特性标识串起。 <a href="control-plan-human-gates.md#泵体装配验收样例">控制计划样例</a> · <a href="spc-human-gates.md#泵体装配验收样例">SPC 样例</a></li>
+<li>以 <code>PV42-TR01</code> 为试产批，项目产能样例要求每小时至少 85 件合格件。约定统计窗口 4 小时，360 件合格对应 90 件／小时，320 件对应 80 件／小时。客户 A 要求发运前正式批准。项目的 Safe Launch 样例设定连续 3 批符合已批准的退出标准。数字和条件仅用于该验收样例。</li>
+</ul>
+<h2 id="项目范围与策划">项目范围与策划</h2>
+<h3 id="apqp-01-建档和适用范围可追溯">APQP-01　建档和适用范围可追溯</h3>
+<p>用零件、客户、制造地点、工厂和产品线建项目草稿，能保存缺少图纸版、负责人或目标投产日的草稿。正式送审时，缺适用的范围、要求版本、里程碑或责任人须定位提示。用同料号的客户 B、异厂产品或别的生产线的证据替换时，指出不一致的字段。项目负责人、质量、设计、制造及采购等角色按项目分配，待补事项能找到责任人。</p>
+<h3 id="apqp-02-按项目启用-gate-0-并锁定清单依据">APQP-02　按项目启用 Gate 0 并锁定清单依据</h3>
+<p>分别建立要求与无需 Gate 0 的项目。要求时，进入正式策划前核对产品概念、资源、地点、初步产能、供应风险和领导决定。无需时保留适用性依据。切换模板或客户要求版本时，展示新增、变更和取消的交付物。检查必需项被设为不适用时需要依据和授权，适用性变更进入后续评审记录。已批准的阶段仍可查当时用的清单。</p>
+<h3 id="apqp-03-阶段-1-核对项目目标和可行性">APQP-03　阶段 1 核对项目目标和可行性</h3>
+<p>核对已评审的客户要求和特殊特性来源、质量与交付目标、初步物料及流程、进度与跨职能可行性。核对关键外购密封圈的来源、产能风险和责任措施。分别移除客户要求版本、正式可行性结论、风险责任人，审批应停在本阶段并指出缺项。供应商仍待确认时，按项目设置判断为阻断或可限范围继续准备。</p>
+<h2 id="产品和过程设计">产品和过程设计</h2>
+<h3 id="apqp-04-阶段-2-按设计责任核对产品设计证据">APQP-04　阶段 2 按设计责任核对产品设计证据</h3>
+<p>本方负责设计时，核对图纸 B 版、设计评审、适用的已批准 DFMEA，以及 SC-20 和相关要求的来源。用未评审 DFMEA 或图纸 A 版替换，应拦截。客户负责产品设计时，保存责任边界及客户提供或认可的受控依据，核对项目适用的设计验证和接口评审。将同一豁免用于本方负责的设计范围，应拒绝。</p>
+<h3 id="apqp-05-适用的样件和设计验证应覆盖实际要求">APQP-05　适用的样件和设计验证应覆盖实际要求</h3>
+<p>核对设计验证计划、结果、试样版本、验收准则及未通过项的处置。样件阶段适用时验证对应的样件控制计划。用旧图纸样件的气密验证代替 B 版，或缺失项目规定的气密试验结果，须拦截并指出差项。跨部门计划确认与实际验证结果分别记录。</p>
+<h3 id="apqp-06-阶段-3-串起流程图pfmea-和控制计划">APQP-06　阶段 3 串起流程图、PFMEA 和控制计划</h3>
+<p>从流程图 OP20 查到 PFMEA 风险与控制，再追到投产前控制计划中 SC-20、PC-20 的方法、频率及反应计划。检查流程图版次、已批准 PFMEA 和已评审受控计划之间的对应关系。漏掉特殊特性、用草稿替换正式证据或关联不同产品版本，均拦截并指出工序和特性。客户批准为计划生效条件时，允许阶段按项目使用已评审并锁定的待客户批准版本，记录其生效限制。</p>
+<h3 id="apqp-07-阶段-3-核对试产准备和关键供应商">APQP-07　阶段 3 核对试产准备和关键供应商</h3>
+<p>核对工装、量具、人员培训、作业指导、防错、追溯、产能验证及试产安排。对关键供应商检查其策划进度、风险行动和该阶段应交证据。量测方案和取样计划要能追到 PC-20。把位移量仪方案换成塞规判定却仍计划做计量型能力研究，须提示方法不匹配并阻止该交付物通过。</p>
+<h2 id="试产和量产确认">试产和量产确认</h2>
+<h3 id="apqp-08-阶段-4-用代表性试产核对批次和产能">APQP-08　阶段 4 用代表性试产核对批次和产能</h3>
+<p>核对实际工单、批次、工装、关键生产条件、数量、取样和受控版本。用 PV42-TR01 核对 4 小时内的合格件产出。按本例准则，360 件和恰好达门槛的 340 件均通过，320 件应显示产能缺口。实验室样件、别的工装或不覆盖指定过程的批次，不能直接作为该范围的正式合格证据。客户接受其他验证安排时，记录批准范围和适用条件。</p>
+<h3 id="apqp-09-阶段-4-核对-msaspc-和产品验证结论">APQP-09　阶段 4 核对 MSA、SPC 和产品验证结论</h3>
+<p>按适用要求核对 MSA、初始过程研究、尺寸和性能证据。PC-20 核对量具、方法、批次、单位、规格及控制限版本。用失准量具、其他工序的能力报告、待评估结果或过期证据替换时，指出缺口。对 SC-20 等计数型特性允许引用项目认可的符合性证据，并核对样本与准则。 <a href="msa-human-gates.md">MSA 门禁</a> · <a href="spc-human-gates.md">SPC 门禁</a></p>
+<h3 id="apqp-10-阶段-4-依据适用的客户批准和量产范围">APQP-10　阶段 4 依据适用的客户批准和量产范围</h3>
+<p>分别关联缺失、草稿、内审通过、等待客户、客户拒绝、临时批准及正式批准的 PPAP。样例客户 A 要求正式批准，只有正式决定覆盖 PV-42 图纸 B 版、该地点和拟量产范围时才满足此项门禁。错客户、错版或错地点的正式回执仍应拦截。只覆盖 <code>PV42-TR01</code> 的临时批准单独显示批次、数量和期限，量产条件继续待完成。确实不要求客户正式批准的项目，须有受控要求和相应的内部放行依据。 <a href="ppap-human-gates.md">PPAP 门禁</a></p>
+<h2 id="投产反馈与移交">投产反馈与移交</h2>
+<h3 id="apqp-11-阶段-5-退出-safe-launch-要核对实绩">APQP-11　阶段 5 退出 Safe Launch 要核对实绩</h3>
+<p>适用时核对加强检查计划、记录、异常处理和退出决定。样例要求连续 3 批符合条件。仅做完 2 批，或第 3 批出现需要按计划处理的气密不合格时，保持加强控制。核对处置、恢复证据和重新计算连续批次的规则，再以满足条件的连续 3 批送授权复核。客户要求确认退出时同时核对回执。无需 Safe Launch 的项目按其已评审的适用性依据处理。</p>
+<h3 id="apqp-12-阶段-5-关闭前完成量产移交">APQP-12　阶段 5 关闭前完成量产移交</h3>
+<p>接收团队确认拿到适用的量产控制计划、指导书、异常反应机制、培训与追溯资料，并核对启动质量、交付或客户反馈指标及来源。测试仍有未处置的阻断风险、实施范围不一致或没有接收记录，均须拦住项目关闭。获准移交的非阻断行动须有接收人、期限与任务链接。历史经验和待跟踪事项可随项目记录回查。</p>
+<h2 id="评审变更和文件">评审、变更和文件</h2>
+<h3 id="apqp-13-阶段推进退回和取消由授权人员执行">APQP-13　阶段推进、退回和取消由授权人员执行</h3>
+<p>工程师送审后，授权负责人才能批准或退回。退回填写原因并定位缺项，仍停在原阶段。补证据后可以重新送审。测试直接跳阶段、从草稿直接批准、旧页面批准已退回版本，以及同一版并发批准和退回。一次评审只形成一个有效决定，重试后仍只推进一次。经授权取消时保留原因、已有决定与未完事项的处置记录，已取消项目的普通推进请求应被拒绝。</p>
+<h3 id="apqp-14-带条件推进有明确范围和到期处理">APQP-14　带条件推进有明确范围和到期处理</h3>
+<p>用一项不影响安全和客户批准的资料归档任务作为样例。如果项目许可，由授权负责人注明仅允许准备培训、准备工装等明确活动，记录责任人、期限和复核证据。条件未关闭时保留在本阶段。到期未交证据时标为逾期，拦截依赖该条件的后续动作，并通知责任人。用缺客户必需批准、缺安全或法规证据尝试走同一条件流程，须阻断相应的正式放行。</p>
+<h3 id="apqp-15-评审绑定送审版本批准前复核证据仍适用">APQP-15　评审绑定送审版本，批准前复核证据仍适用</h3>
+<p>送审时记录清单、项目版本及每项所用来源版本。测试送审后上游批准新版、原 MSA 被判失准、客户要求生效范围变化等情形。审批人应看到变化并重新核对适用性。需替换证据时，经退回或重新提交纳入新版。已批准的历史评审可独立查阅当时的版本、结果、决定人和时间。</p>
+<h3 id="apqp-16-变更复评只影响实际范围">APQP-16　变更复评只影响实际范围</h3>
+<p>分别模拟最初批准后更换 T-20 工装、改变位移量仪方法、换供应商或改图纸。记录变更原因、日期及涉及的客户、零件、地点和过程。对受影响范围提示要复核的 PFMEA、控制计划、MSA、SPC 和 PPAP，说明是否局部复评、重提或暂缓放行。检查同项目的其他已批准范围仍可按原决定执行，旧工装批次仍能追到当时的材料和批准。 </p>
+<h3 id="apqp-17-项目证据和评审按权限访问">APQP-17　项目、证据和评审按权限访问</h3>
+<p>测试只读用户查看已授权项目，工程师编制和送审，授权质量负责人处理对应项目的评审。页面和直接请求均验证同工厂未授权产品线、跨厂、跨租户及无权访问的客户项目，范围涵盖列表、统计、详情、附件、评审和导出。测试用户有权访问项目但无权读来源文件的情形，页面仅提示来源受限。拒绝后的阶段状态、完成时间与成功审计保持原值。</p>
+<h3 id="apqp-18-阶段结果文件离开网页后仍可核对">APQP-18　阶段结果文件离开网页后仍可核对</h3>
+<p>打开结构化结果文件，核对项目范围、客户要求版本、五个阶段的交付物和证据版本、批准及退回记录、未关闭条件、Safe Launch 和移交决定。给出变更后的新旧记录，并验证可从历史评审找回原证据。替换 PFMEA 或 PPAP 版本、漏掉逾期条件、把临时批准写成正式批准或未退出写成已退出，均应让校验失败。</p>
+<h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
+<p>在独立 PostgreSQL 和 Chromium 上执行 116 项产品门禁，18 项通过、98 项失败、0 项跳过。既有 APQP 和 PPAP 测试 34 项全部通过。另有 14 项结果文件校验器测试全部通过。</p>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>测试入口</th>
+<th>场景</th>
+<th style="text-align: right;">通过 / 失败</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../../backend/tests/apqp/test_apqp_stage_evidence_contract.py">立项和阶段 1–3 证据</a></td>
+<td>APQP-01–07</td>
+<td style="text-align: right;">4 / 31</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/apqp/test_apqp_launch_contract.py">试产确认与量产移交</a></td>
+<td>APQP-08–12</td>
+<td style="text-align: right;">1 / 37</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/apqp/test_apqp_workflow_contract.py">评审、变更和权限</a></td>
+<td>APQP-13–17</td>
+<td style="text-align: right;">11 / 26</td>
+</tr>
+<tr>
+<td><a href="../../../frontend/e2e/specs/m1-core/apqp-gates.spec.ts">浏览器评审、权限与结果</a></td>
+<td>APQP-02–03、13–14、17–18</td>
+<td style="text-align: right;">2 / 4</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>建档会出现返回 500 但项目已经保存。Gate 0 和阶段清单尚未保存。缺少策划材料，或选用草稿、错版的 FMEA 和控制计划时，阶段 1–3 仍能通过部分审批。</li>
+<li>第四阶段用例复现了 4 小时只产出 320 件合格品仍可放行，低于样例门槛的 85 件／小时。当前会拦截缺 PPAP 关联，已关联但仍待客户、只有临时批准或批准范围不符的情况仍能推进。第五阶段在只有两批合格、批次有不合格或无量产接收记录时仍可能关闭。</li>
+<li>跨厂、跨租户及基本角色拦截用例通过。同厂产品线、审批人项目范围及证据读取权限存在漏拦。过时评审仍可批准重提版本。并发批准和退回均返回成功，产生两条成功审计，最终只保留一条评审历史。</li>
+<li>条件准备与逾期通知、独立的客户批准回执、Safe Launch 退出签核、正式移交、完整的变更复评及下载缺少相应入口。测试通过已有入口核对是否误放行。实际签核、通知、下载及独立文件权限尚未完成端到端验证。</li>
+</ul>
+<p>结果文件校验使用中文 Markdown 样例，核对五阶段证据、冻结版本、产能复算、临时批准、逾期条件和移交决定。浏览器下载用例先检查页面入口。<a href="../../../backend/tests/apqp/fixtures/apqp-pv42-phase-report.md">阶段结果样例</a> · <a href="../../../backend/tests/apqp/apqp_report_gate.py">校验器</a> · <a href="../../../backend/tests/apqp/test_apqp_report_reader.py">校验器测试</a></p>
+<p>从仓库根目录复跑。后端使用已迁移的独立库并设置 <code>TEST_DATABASE_URL</code>。Playwright 使用 <a href="../../e2e.md">APQP 本机浏览器测试环境</a>。常规 pytest 会收集后端门禁，当前产品缺口会使测试返回失败。</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">(</span><span class="bu">cd</span> backend <span class="kw">&amp;&amp;</span> <span class="ex">.venv/bin/python</span> <span class="at">-m</span> pytest tests/apqp <span class="at">-q</span><span class="kw">)</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="kw">(</span><span class="bu">cd</span> frontend <span class="kw">&amp;&amp;</span> <span class="ex">npx</span> playwright test apqp-gates.spec.ts<span class="kw">)</span></span></code></pre></div>
+<h2 id="依据">依据</h2>
+<ul>
+<li>IATF 16949 §8.3.2.1、§8.3.4.1–§8.3.4.4、§8.3.5.2 与 §8.5.1.1 用于核对策划、过程设计、产品批准和现场控制。 </li>
+<li>五阶段验收沿用 OpenQMS 的项目主线。各阶段要求及 Gate 0 的适用性按项目所用手册和客户要求确认。 <a href="../../superpowers/specs/2026-05-27-apqp-module-design.md">OpenQMS APQP 设计</a></li>
+</ul>
+</main>
+</body>
+</html>

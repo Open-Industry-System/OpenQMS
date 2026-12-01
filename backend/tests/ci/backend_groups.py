@@ -24,13 +24,14 @@ GROUPS = {
     'receiver': (
         'tests/cli/test_*.py',
         'tests/e2e/test_agent_*process.py',
-        'tests/e2e/test_agent_local_trial_browser.py',
+        'tests/e2e/test_quality_agent_product_browser.py',
         'tests/e2e/test_agent_task_attachment_browser.py',
         'tests/e2e/test_readonly_agent_process.py',
         'tests/e2e/test_d4_*.py',
         'tests/e2e/test_r5_*.py',
     ),
     'runtime': (
+        'tests/quality_agent_gates/test_runtime_guard_contract.py',
         'tests/api/**/test_*.py',
         'tests/services/agent/**/test_*.py',
         'tests/services/agent_runtime/**/test_*.py',

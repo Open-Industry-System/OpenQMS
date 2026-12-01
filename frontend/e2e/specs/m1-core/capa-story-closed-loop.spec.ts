@@ -11,7 +11,7 @@ import { cleanupByPrefix, completeD3Gate, loginForToken, authedApi } from "../..
  * 必须生成 AI report 并记录手工执行后才能进入 D4；D4 AI 推荐断言另拆分至
  * capa-story-ai-recommend.spec.ts。
  *
- * 与 m1-core/capa.spec.ts（D1→D2 冒烟）、capa-ai-draft.spec.ts（按钮可见性）、
+ * 与 8D 产品门禁、capa-ai-draft.spec.ts（按钮可见性）、
  * capa-story-ai-recommend.spec.ts（AI D4 推荐）并行；用独立单号前缀
  * E2E-STORY-CAPA-，afterAll 清理不互斥。
  *

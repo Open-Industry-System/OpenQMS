@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理评审门禁（已确认）</title>
+<style>
+  :root { color-scheme: light dark; --link: #155f58; --border: #8886; }
+  @media (prefers-color-scheme: dark) { :root { --link: #81d8c9; } }
+  body { margin: 0; background: Canvas; color: CanvasText; font: 1rem/1.75 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: auto; padding: 1.2rem clamp(1rem, 5vw, 2.5rem) 3rem; overflow-wrap: anywhere; }
+  h1 { font-size: 1.8rem; line-height: 1.3; }
+  h2 { margin-top: 2rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: 1.35rem; }
+  h3 { font-size: 1.08rem; margin-top: 1.55rem; }
+  li + li { margin-top: .4rem; }
+  ul, ol { padding-left: 1.4rem; }
+  a, summary { color: var(--link); }
+  a { text-underline-offset: .18em; }
+  nav a { display: inline-block; padding: .15rem 0; }
+  :focus-visible { outline: 2px solid var(--link); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: .3rem .45rem; text-align: left; border-bottom: 1px solid var(--border); }
+  pre { overflow-x: auto; padding: .55rem; border: 1px solid var(--border); }
+  [id] { scroll-margin-top: .75rem; }
+</style>
+</head>
+<body>
+<main>
+<details><summary>场景目录</summary><nav aria-label="场景目录">
+<ul>
+<li><a href="#管理评审门禁" id="toc-管理评审门禁">管理评审门禁</a>
+<ul>
+<li><a href="#已确认的业务口径" id="toc-已确认的业务口径">已确认的业务口径</a></li>
+<li><a href="#mr-2026-q4-验收样例" id="toc-mr-2026-q4-验收样例">MR-2026-Q4 验收样例</a></li>
+<li><a href="#年度计划与评审材料" id="toc-年度计划与评审材料">年度计划与评审材料</a>
+<ul>
+<li><a href="#mr-01-年度覆盖与加审决定可回查" id="toc-mr-01-年度覆盖与加审决定可回查">MR-01　年度覆盖与加审决定可回查</a></li>
+<li><a href="#mr-02-评审范围人员及数据期间明确" id="toc-mr-02-评审范围人员及数据期间明确">MR-02　评审范围、人员及数据期间明确</a></li>
+<li><a href="#mr-03-评审输入按适用范围逐项核对" id="toc-mr-03-评审输入按适用范围逐项核对">MR-03　评审输入按适用范围逐项核对</a></li>
+<li><a href="#mr-04-汇总数字能复算到业务记录" id="toc-mr-04-汇总数字能复算到业务记录">MR-04　汇总数字能复算到业务记录</a></li>
+<li><a href="#mr-05-数据包绑定范围截止时间和版本" id="toc-mr-05-数据包绑定范围截止时间和版本">MR-05　数据包绑定范围、截止时间和版本</a></li>
+<li><a href="#mr-06-已有数据查不到和确认零值分开记录" id="toc-mr-06-已有数据查不到和确认零值分开记录">MR-06　已有数据、查不到和确认零值分开记录</a></li>
+<li><a href="#mr-07-人工补充材料和来源冲突有据可查" id="toc-mr-07-人工补充材料和来源冲突有据可查">MR-07　人工补充材料和来源冲突有据可查</a></li>
+<li><a href="#mr-08-上次未完成的行动继续跟进" id="toc-mr-08-上次未完成的行动继续跟进">MR-08　上次未完成的行动继续跟进</a></li>
+</ul></li>
+<li><a href="#会议决定与行动" id="toc-会议决定与行动">会议、决定与行动</a>
+<ul>
+<li><a href="#mr-09-开始评审使用已准备的材料" id="toc-mr-09-开始评审使用已准备的材料">MR-09　开始评审使用已准备的材料</a></li>
+<li><a href="#mr-10-正式结论有讨论依据和人工确认" id="toc-mr-10-正式结论有讨论依据和人工确认">MR-10　正式结论有讨论依据和人工确认</a></li>
+<li><a href="#mr-11-分别记录改进体系变更及资源决定" id="toc-mr-11-分别记录改进体系变更及资源决定">MR-11　分别记录改进、体系变更及资源决定</a></li>
+<li><a href="#mr-12-顾客绩效未达标要有书面措施计划" id="toc-mr-12-顾客绩效未达标要有书面措施计划">MR-12　顾客绩效未达标要有书面措施计划</a></li>
+<li><a href="#mr-13-会议定稿与行动结案各自推进" id="toc-mr-13-会议定稿与行动结案各自推进">MR-13　会议定稿与行动结案各自推进</a></li>
+<li><a href="#mr-14-行动进入负责人的我的任务" id="toc-mr-14-行动进入负责人的我的任务">MR-14　行动进入负责人的「我的任务」</a></li>
+<li><a href="#mr-15-执行完成效果验证和退回都有记录" id="toc-mr-15-执行完成效果验证和退回都有记录">MR-15　执行完成、效果验证和退回都有记录</a></li>
+</ul></li>
+<li><a href="#定稿读档与权限" id="toc-定稿读档与权限">定稿、读档与权限</a>
+<ul>
+<li><a href="#mr-16-草稿生成和正式报告签核分开" id="toc-mr-16-草稿生成和正式报告签核分开">MR-16　草稿生成和正式报告签核分开</a></li>
+<li><a href="#mr-17-定稿后更正和重开保留原版本" id="toc-mr-17-定稿后更正和重开保留原版本">MR-17　定稿后更正和重开保留原版本</a></li>
+<li><a href="#mr-18-正式报告和-excel-离开系统仍能核对" id="toc-mr-18-正式报告和-excel-离开系统仍能核对">MR-18　正式报告和 Excel 离开系统仍能核对</a></li>
+<li><a href="#mr-19-页面任务源数据和导出共用权限" id="toc-mr-19-页面任务源数据和导出共用权限">MR-19　页面、任务、源数据和导出共用权限</a></li>
+<li><a href="#mr-20-并发和失败重试保持单一正式结果" id="toc-mr-20-并发和失败重试保持单一正式结果">MR-20　并发和失败重试保持单一正式结果</a></li>
+</ul></li>
+<li><a href="#可执行测试与实测结果" id="toc-可执行测试与实测结果">可执行测试与实测结果</a></li>
+</ul></li>
+</ul>
+</nav></details>
+<h1 id="管理评审门禁">管理评审门禁</h1>
+<p>已确认 · 20 个验收场景</p>
+<p>管理评审由最高管理者审视质量管理体系是否适宜、充分、有效，决定要改什么、需要什么资源，并检查上次决定的执行效果。评审材料、正式结论和会后行动都要能回查。  · <a href="../../modules/management-review.md#3-管理评审">管理评审模块手册</a></p>
+<h2 id="已确认的业务口径">已确认的业务口径</h2>
+<ol type="1">
+<li><strong>按计划评审，风险变化时加开。</strong> 适用 IATF 的范围至少每年进行一次。影响客户要求符合性的重大变化或风险进入加审评估，由负责人记录决定。评审开始前明确范围、期间、参加人和输入清单，由最高管理者主持评审并确认正式决定。</li>
+<li><strong>会上用固定的数据包。</strong> 每项输入能回查厂线、统计期间、截止时间、口径和来源。已有数据和查不到的数据分开显示，能确认的零值保留为零。待补材料可以继续准备或讨论，影响关键结论的缺项补齐后才能定稿。确实不适用的输入记录原因。 <a href="internal-audit-human-gates.md#ia-18-管理评审可以回查内审输入和改善安排">内部审核门禁 IA-18</a> · <a href="quality-goal-human-gates.md#qg-16-管理评审引用当期固定快照">质量目标门禁 QG-16</a></li>
+<li><strong>先定稿会议结论，行动继续做。</strong> 人工确认体系结论、会议纪要和三类输出的决定。已有行动明确责任人、期限和验证方法即可随正式结果发布，随后进入责任人的「我的任务」。有顾客绩效目标未达成时，最高管理者确认书面措施计划并跟踪落实。行动执行完毕后，另行验证实际效果。</li>
+<li><strong>定稿后更正有新版本，正式结果可以离线复核。</strong> 同时保存可阅读的正式报告及结构化 Excel 证据包。晚到数据、改结论或重开均保留原报告、原快照、签核、原因和对应行动。经批准的新版本生效后，仍能查阅旧版本。</li>
+<li><strong>按角色和厂线使用评审结果。</strong> Viewer 查看已共享摘要，Engineer 在「我的任务」处理本人行动，Manager 在授权范围内阅览材料、准备评审及按业务授权提交和确认，Admin 管理授权范围。页面、直接请求、附件和导出执行同一权限检查。自动生成的材料作为草稿供人工核对。</li>
+</ol>
+<h2 id="mr-2026-q4-验收样例">MR-2026-Q4 验收样例</h2>
+<ul>
+<li>沿用原型中的 <code>MR-2026-Q4</code>。评审范围为苏州工厂泵阀线、PV-42。本次阶段评审使用 2026 年 10 月至 11 月材料，数据截止为 11 月 30 日 23:59，按工厂本地时间记录。12 月数据在下一次更新时另行列出。 </li>
+<li><code>QG-2026-014</code> 的 11 月结果为首次判定合格 48 批、正式判定 50 批，<strong>96% 低于 98% 目标</strong>。密封圈批次 <code>L1120</code> 后续复检通过，沿用质量目标的首次判定口径。内审 <code>AUD-2026-011</code> 在评审截止时仍有夜班待补审和重大项 <code>IA-F01</code> 待验证。截止之后的完成凭证留给下一版。 <a href="quality-goal-human-gates.md">质量目标门禁</a> · <a href="internal-audit-human-gates.md">内部审核门禁</a></li>
+<li>单独设置一个顾客绩效未达标场景。PV-42 有 5 件已确认的独立不合格、实际发运 1,000 件，得 <strong>5,000 PPM</strong>，未达到本样例的 ≤ 1,000 PPM 顾客目标。最高管理者确认书面措施计划。会议定稿后，林艳从「我的任务」跟踪整改，周敏按约定数据验证实际效果。 <a href="../US-E2E-04-customer-quality/complaint-rma-human-gates.md">客户投诉与退货的统计口径</a></li>
+</ul>
+<h2 id="年度计划与评审材料">年度计划与评审材料</h2>
+<h3 id="mr-01-年度覆盖与加审决定可回查">MR-01　年度覆盖与加审决定可回查</h3>
+<p>录入计划评审日期、范围、负责人和依据。测试当年已完成、只有草稿、计划逾期以及重大工艺变更或重复客诉的情况。系统能找出尚未完成的年度范围，并记录是否加审、判断依据及责任人。多条指向同一风险的提醒可以归到同一次评估。</p>
+<h3 id="mr-02-评审范围人员及数据期间明确">MR-02　评审范围、人员及数据期间明确</h3>
+<p>建档时验证工厂、产品线、评审期间、截止时间、会议时间、主持人和参与人。用开始晚于结束、截止晚于材料确认时间、未授权的厂线或主持人变更作反例。厂级评审涉及多条线时应能回查实际纳入范围，后续调整保留记录。</p>
+<h3 id="mr-03-评审输入按适用范围逐项核对">MR-03　评审输入按适用范围逐项核对</h3>
+<p>输入覆盖上次行动、内外部变化、相关方反馈和客户满意、目标达成、过程表现、产品符合性、纠正措施、监视测量、审核、供方表现、资源、风险措施效果和改进机会。适用 IATF 时再核对不良质量成本、过程有效性与效率、制造可行性、维护目标、保修及顾客计分卡的适用性、潜在现场失效、实际现场失效及安全和环境影响。对两种来源分别验证系统取数和人工补充。不适用时记录判定人和理由，缺少适用输入时显示待补。</p>
+<h3 id="mr-04-汇总数字能复算到业务记录">MR-04　汇总数字能复算到业务记录</h3>
+<p>从 96% 打开分子 48、分母 50、目标版本及首次判定记录。审核材料能区分已审覆盖、夜班待补、未闭重大项和整改状态。测试同厂其他产品线、另一工厂、跨期记录和重复检验。评审可以引用 CAPA、IQC、客诉等来源，不改变源单据状态。</p>
+<h3 id="mr-05-数据包绑定范围截止时间和版本">MR-05　数据包绑定范围、截止时间和版本</h3>
+<p>保存输入包版本、来源版本、期间、截止时间及生成时间，切换到同一版本可复现同一结果。测试月底之后才录入的夜班验证、目标阈值在评审准备期间换版，以及刷新某一来源失败。刷新成功生成新版，失败保留上一个可用版本并标出缺项，已确认版本持续可读。</p>
+<h3 id="mr-06-已有数据查不到和确认零值分开记录">MR-06　已有数据、查不到和确认零值分开记录</h3>
+<p>分别用 0 件已确认保修失效、发运记录查不到、外部来源只返回部分记录和保修不适用作样例。确认零值可追到完整范围，已有部分数据显示其覆盖范围，缺项标明影响、补充责任人和期限。用缺少发运分母或现场安全风险材料的例子，验证相应关键结论保持待确认。</p>
+<h3 id="mr-07-人工补充材料和来源冲突有据可查">MR-07　人工补充材料和来源冲突有据可查</h3>
+<p>对不良质量成本、资源、维护结果或客户计分卡附原始凭证，记录提供人、版本、厂线和期间。对同一指标有自动值与人工值时并列显示差异，由授权人员核对采信理由。测试无凭证覆盖原数据、错期报表和提交后换附件，保留被替换版本及原因。</p>
+<h3 id="mr-08-上次未完成的行动继续跟进">MR-08　上次未完成的行动继续跟进</h3>
+<p>带出上次评审仍执行中、已完成待验证、逾期和已验证的行动，核对各自状态及来源。延期或转派保留原期限和负责人。对仍然有效的旧行动继续引用原任务，当期决定需要改变时留下理由。重复汇总同一来源不得复制任务。</p>
+<h2 id="会议决定与行动">会议、决定与行动</h2>
+<h3 id="mr-09-开始评审使用已准备的材料">MR-09　开始评审使用已准备的材料</h3>
+<p>授权人员准备会议，最高管理者主持。开始后记录实际时间、与会人员和本次引用的数据包版本。测试未汇总就开始、重复开始和会议期间刷新资料。补充材料成为可识别的版本，提交定稿时能指出各结论对应的材料版本。</p>
+<h3 id="mr-10-正式结论有讨论依据和人工确认">MR-10　正式结论有讨论依据和人工确认</h3>
+<p>记录最高管理者对体系适宜性、充分性和有效性的结论，并关联关键议题、依据和会议纪要。测试只有会议签到、只保存自动摘要、缺少关键来源和仅给笼统「同意」的情况。影响正式结论的缺项保留待补状态，已核对的议题和讨论记录可继续保存。</p>
+<h3 id="mr-11-分别记录改进体系变更及资源决定">MR-11　分别记录改进、体系变更及资源决定</h3>
+<p>用供应商整改、修订首件控制和增加测量资源作验收样例，核对决定类别、依据、优先级、负责人、期限和验证方法。某类输出经讨论无新增措施时，记录结论及依据。需执行的措施缺少责任人、期限或验证方法时，保持待补。</p>
+<h3 id="mr-12-顾客绩效未达标要有书面措施计划">MR-12　顾客绩效未达标要有书面措施计划</h3>
+<p>用 5,000 PPM 超过 1,000 PPM 的样例核对顾客、厂线、绩效差距、措施、资源、负责人、期限和效果指标。测试只有普通会议备注、误用其他客户的计划和未经最高管理者确认。已有同源 8D 时可引用对应措施和验证证据，书面计划保留执行进度。 <a href="../US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md#d-09-d6-区分措施已实施与实际有效">8D 措施效果验证</a></p>
+<h3 id="mr-13-会议定稿与行动结案各自推进">MR-13　会议定稿与行动结案各自推进</h3>
+<p>主持人核对纪要、体系结论、材料版本、正式决定和需执行行动后确认定稿。若只是补证中或仍缺关键依据，评审保持待补。测试 <code>L1120</code> 的行动尚执行中时，可以定稿并正常跟踪，会议定稿保留行动的原状态。源 IQC、SCAR、CAPA 仍按各自的门禁处理。</p>
+<h3 id="mr-14-行动进入负责人的我的任务">MR-14　行动进入负责人的「我的任务」</h3>
+<p>用林艳和其他工程师视角核对任务的领取范围，显示来源评审、决定、责任、期限和证据入口。测试评审定稿重试、转派、延期、逾期及同一行动已在质量目标或旧评审中存在。相同措施可关联多个来源，重复派发保留一条有效任务。</p>
+<h3 id="mr-15-执行完成效果验证和退回都有记录">MR-15　执行完成、效果验证和退回都有记录</h3>
+<p>责任人提交实际实施情况及证据，授权复核人员核对约定周期和效果指标。使用只上传照片、只关闭关联 8D、验证周期不符及复核失败作反例。验证通过才关闭行动，验证失败保留原结果并退回。下一期评审能看到验证结论并追到记录。</p>
+<h2 id="定稿读档与权限">定稿、读档与权限</h2>
+<h3 id="mr-16-草稿生成和正式报告签核分开">MR-16　草稿生成和正式报告签核分开</h3>
+<p>用同一数据快照生成可人工核对的报告草稿。自动生成不可用时，经授权人员仍可完成草稿和签核。测试摘要误写 96% 为达标、漏列待补夜班、引用其他厂线和草稿签核前材料换版。核对正式报告锁定的输入、结论、签发人及时间。</p>
+<h3 id="mr-17-定稿后更正和重开保留原版本">MR-17　定稿后更正和重开保留原版本</h3>
+<p>晚到夜班证据或发现原统计有误时，授权人员填写理由、影响范围并生成修订版。测试无理由重开、旧审批请求、未签新版和直接改写旧报告。旧报告、原材料、历史签核和已发布行动可回查，已执行任务不因报告换版丢失历史。</p>
+<h3 id="mr-18-正式报告和-excel-离开系统仍能核对">MR-18　正式报告和 Excel 离开系统仍能核对</h3>
+<p>离线打开选定的正式报告和结构化 Excel，核对厂线、统计区间及截止时间、输入来源、关键数字和计算口径、体系结论、决定、行动状态及签核版本。由 48／50 和 5／1,000 分别复算 96% 与 5,000 PPM。测试导出旧版时错用新数据、把未知写成零、漏未关闭行动、漏签核和混入其他厂线的反例。</p>
+<h3 id="mr-19-页面任务源数据和导出共用权限">MR-19　页面、任务、源数据和导出共用权限</h3>
+<p>用 Viewer 验证已共享摘要，用 Engineer 验证本人行动，用 Manager 验证授权范围的材料及审批，用 Admin 验证范围分配及变更生效。直接访问详情、附件、源记录、历史版、导出和关闭接口，分别测试同厂其他产品线、跨厂、跨租户及授权被撤销。只分配某条行动的账号可以查看该行动授权的上下文。</p>
+<h3 id="mr-20-并发和失败重试保持单一正式结果">MR-20　并发和失败重试保持单一正式结果</h3>
+<p>测试两人同时定稿、签核时材料更新、关闭时同时派发、任务写入失败后重试。核对正式签核关联的版本、共享摘要、行动和审计记录一致。同次批准和派发只产生一份有效结果。关键写入失败时保留可重试状态，用户能查到影响的环节。</p>
+<h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>测试入口</th>
+<th>场景</th>
+<th style="text-align: right;">通过 / 失败</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../../backend/tests/management_review_gates/test_inputs_contract.py">年度计划、评审材料与往期行动</a></td>
+<td>MR-01 至 MR-08</td>
+<td style="text-align: right;">2 / 26</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/management_review_gates/test_meeting_actions_contract.py">会议、措施计划、任务和效果验证</a></td>
+<td>MR-09 至 MR-15</td>
+<td style="text-align: right;">7 / 27</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/management_review_gates/test_report_contract.py">人工定稿、报告版本和并发</a></td>
+<td>MR-16、MR-17、MR-20</td>
+<td style="text-align: right;">3 / 10</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/management_review_gates/test_evidence_export_contract.py">正式 Markdown 与 Excel 导出</a></td>
+<td>MR-18</td>
+<td style="text-align: right;">1 / 3</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/management_review_gates/test_access_contract.py">角色、厂线、撤权和租户</a></td>
+<td>MR-19</td>
+<td style="text-align: right;">8 / 9</td>
+</tr>
+<tr>
+<td><a href="../../../frontend/e2e/specs/m1-core/management-review-gates.spec.ts">Chromium 页面与角色操作</a></td>
+<td>MR-04 至 MR-06、MR-09、MR-10、MR-13、MR-14、MR-16 至 MR-19</td>
+<td style="text-align: right;">1 / 11</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/management_review_gates/evidence_workbook_gate.py">独立 Excel 证据校验器</a></td>
+<td>MR-18</td>
+<td style="text-align: right;">18 / 0</td>
+</tr>
+</tbody>
+</table>
+<p>隔离 PostgreSQL 与 Chromium 实跑 108 项产品门禁，22 项通过、86 项失败、0 项跳过。另有 75 项既有管理评审、工作台和数据范围测试以及 18 项离线 Excel 校验通过。</p>
+<ul>
+<li><strong>取数与页面。</strong> 新建评审因审计缺少对象 ID 返回 400。按产品线取数返回 500。按工厂取数可能先保存、再返回 400，保存结果混入跨厂或截止日后的数据。评审列表及详情返回 500，阻断 8 项浏览器流程。</li>
+<li><strong>关闭、定稿和验证。</strong> 开始、关闭或重开评审可能已写入新状态，接口随后返回 400。缺少关键输入、只有签到记录或行动要素不齐时，仍可能关闭。未确认顾客绩效整改计划也可能签发。仅传照片说明、关联 8D 关闭或明确传验证失败，都可能把行动标为已验证。工作台未显示已分配的评审行动。</li>
+<li><strong>并发与权限。</strong> 同一草稿上的两次并发确认生成两个正式版本，两次并发关闭留下两条关闭审计。审计写入失败后的签核回滚和重试通过。同厂未授权产品线可读取行动、历史报告或执行签发，撤权用例也复现了旧会话仍可读取。跨厂和跨租户用例通过。</li>
+<li><strong>正式文件。</strong> 当前 Markdown 和历史版读取可以复核。导出选定旧版时仍返回当前 Markdown，申请 Excel 也返回 JSON。参考 Excel 在系统外复算 96% 和 5,000 PPM，并覆盖未知写成零、遗漏行动、错厂线和错签核版本。年度计划、材料快照、行动衔接、Excel 等暂定路径、字段和表头可随实现调整，验收行为沿用本文。</li>
+</ul>
+<p>将 <code>TEST_DATABASE_URL</code> 指向独立测试库，迁移后运行后端门禁。</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> backend</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="va">DATABASE_URL</span><span class="op">=</span><span class="st">&quot;</span><span class="va">$TEST_DATABASE_URL</span><span class="st">&quot;</span> <span class="ex">alembic</span> upgrade head</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">pytest</span> <span class="at">-q</span> tests/management_review_gates</span></code></pre></div>
+<p>浏览器门禁使用独立单租户 E2E 库。加载项目种子和管理评审样例后启动前后端，每次重跑前重载样例以恢复待签、待关闭和历史版本。 <a href="../../e2e.md">E2E 环境指南</a></p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> backend</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="va">TENANT_MODE</span><span class="op">=</span>single <span class="va">E2E_MODE</span><span class="op">=</span>1 <span class="ex">python</span> <span class="at">-m</span> app.seed_e2e</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="va">TENANT_MODE</span><span class="op">=</span>single <span class="va">E2E_MODE</span><span class="op">=</span>1 <span class="ex">python</span> <span class="at">-m</span> tests.management_review_gates.seed_browser</span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> ../frontend</span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a><span class="ex">npx</span> playwright test e2e/specs/m1-core/management-review-gates.spec.ts <span class="at">--project</span><span class="op">=</span>chromium</span></code></pre></div>
+</main>
+</body>
+</html>

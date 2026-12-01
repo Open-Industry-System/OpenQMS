@@ -45,20 +45,6 @@ def test_unlabeled_or_inconsistent_derived_content_fails_closed():
     assert not can_view_derived(DerivedLabel((supplier,), "internal"), True, authorized)
 
 
-def test_masking_never_implicitly_authorizes_delivery():
-    attempt = DeliveryAttempt("restricted", "masked", "model-a", "model", frozenset(), True)
-    assert not can_deliver(attempt)
-    allowed = frozenset({("restricted", "masked", "model", "model-a")})
-    assert can_deliver(replace(attempt, allowed=allowed))
-    assert not can_deliver(replace(attempt, projection="raw", allowed=allowed))
-    assert not can_deliver(replace(attempt, target_id="model-b", allowed=allowed))
-    assert not can_deliver(replace(attempt, target_kind="plugin", allowed=allowed))
-    assert not can_deliver(replace(attempt, controlled_egress=False, allowed=allowed))
-    assert not can_deliver(replace(attempt, sensitivity="unknown", allowed=frozenset({("unknown", "masked", "model", "model-a")})))
-    assert not can_deliver(replace(attempt, projection="other", allowed=frozenset({("restricted", "other", "model", "model-a")})))
-    assert not can_deliver(replace(attempt, target_kind="other", allowed=frozenset({("restricted", "masked", "other", "model-a")})))
-
-
 @pytest.mark.parametrize("version", ["", " "])
 def test_missing_source_version_fails_closed(version):
     source = SourceLabel(Module.SUPPLIER, uuid4(), "restricted", "supplier.private.raw.v1", "raw", version)

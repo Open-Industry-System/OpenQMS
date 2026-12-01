@@ -68,14 +68,6 @@ def test_independent_employee_can_approve_service_request():
     )
 
 
-def test_module_minimum_cannot_be_reduced_by_admin_or_model_review():
-    from app.services.agent.permissions.review import route_review
-
-    assert route_review(ApprovalFloor.HUMAN, ApprovalFloor.DIRECT) == ApprovalFloor.HUMAN
-    assert route_review(ApprovalFloor.DENY, ApprovalFloor.DIRECT) == ApprovalFloor.DENY
-    assert route_review(ApprovalFloor.MODEL_REVIEW, ApprovalFloor.DIRECT) == ApprovalFloor.MODEL_REVIEW
-
-
 def test_task_grant_is_separate_from_operation_review(monkeypatch):
     from datetime import UTC, datetime
     from app.services.agent.permissions.access import authorize

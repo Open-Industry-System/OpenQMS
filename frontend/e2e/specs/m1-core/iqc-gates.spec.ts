@@ -1,0 +1,117 @@
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { expect, test as base, type Page } from "@playwright/test";
+import { getSeedState } from "../../fixtures/seed-state";
+import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
+
+const inspectionNo = "IQC-D3-E2E-001";
+const lineCode = "DC-DC-100-E2E";
+
+type IncomingInspection = {
+  inspection_id: string;
+  inspection_no: string;
+  lot_no: string;
+  lot_qty: number;
+  inspection_result: string;
+};
+
+const test = base.extend<{ incomingInspection: IncomingInspection }>({
+  incomingInspection: async ({ page }, use) => {
+    const seed = await getSeedState();
+    const line = seed.product_lines.find(item => item.code === lineCode);
+    if (!line) throw new Error("缺少来料检验 E2E 产品线");
+    const admin = await seededSession("admin");
+    const { data } = await admin.get<{ items: IncomingInspection[] }>("/iqc/inspections", {
+      params: { factory_id: line.factory_id, product_line_code: lineCode, keyword: inspectionNo },
+    });
+    const inspection = data.items.find(item => item.inspection_no === inspectionNo);
+    if (!inspection) throw new Error("缺少来料检验 E2E 种子单");
+    await page.addInitScript(({ factoryId, productLine }) => {
+      localStorage.setItem("openqms_locale", "zh-CN");
+      localStorage.setItem("current_factory_id", factoryId);
+      localStorage.setItem("openqms_product_line", productLine);
+    }, { factoryId: line.factory_id, productLine: line.code });
+    await use(inspection);
+  },
+});
+
+async function openInspection(page: Page, incomingInspection: IncomingInspection) {
+  await page.goto(`/iqc/inspections/${incomingInspection.inspection_id}`);
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "检验单信息", exact: true, level: 1 })).toBeVisible();
+  await expect(main.getByText(incomingInspection.inspection_no, { exact: true })).toBeVisible();
+  return main;
+}
+
+test.describe("来料检验判定与历史", () => {
+  test.use({ storageState: "e2e/.storage-state/admin.json" });
+
+  test("IQC-01 从检验列表追溯收货批及已有判定", async ({ page, incomingInspection }) => {
+    await page.goto("/iqc/inspections");
+    const main = page.getByRole("main");
+    await expect(main.getByRole("heading", { name: "来料检验", exact: true, level: 1 })).toBeVisible();
+    await expect(main.getByRole("button", { name: "新建检验单" })).toBeVisible();
+    await main.getByPlaceholder("检验单号 / 物料号 / 批号").fill(inspectionNo);
+    await main.getByRole("button", { name: /搜\s*索/ }).click();
+    const row = main.getByRole("row").filter({ hasText: incomingInspection.inspection_no });
+    await expect(row).toHaveCount(1);
+    await expect(row.getByText(incomingInspection.lot_no, { exact: true })).toBeVisible();
+    await row.getByRole("button", { name: "查看" }).click();
+    await expect(page).toHaveURL(new RegExp(`/iqc/inspections/${incomingInspection.inspection_id}$`));
+    await expect(main.getByText(incomingInspection.inspection_no, { exact: true })).toBeVisible();
+    await expect(main.getByText(incomingInspection.lot_no, { exact: true })).toBeVisible();
+    expect(incomingInspection.inspection_result).toBe("rejected");
+    await expect(main.getByText("拒收", { exact: true })).toBeVisible();
+  });
+
+  test("IQC-09 拒收记录能看到该批实际库存状态", async ({ page, incomingInspection }) => {
+    const main = await openInspection(page, incomingInspection);
+    await expect(main.getByText("拒收", { exact: true })).toBeVisible();
+    await expect(main.getByText(/库存状态|库存放行|inventory status/i).first()).toBeVisible();
+    await expect(main.getByText(/已隔离|待核对|隔离中|held|quarantine/i).first()).toBeVisible();
+  });
+
+  test("IQC-16 通过正式单据下载可独立打开的 Excel", async ({ page, incomingInspection }, info) => {
+    const main = await openInspection(page, incomingInspection);
+    const name = /(?:下载|导出).*检验报告|download.*inspection report/i;
+    const downloadControl = main.getByRole("button", { name }).or(main.getByRole("link", { name }));
+    await expect(downloadControl.first()).toBeVisible({ timeout: 7_000 });
+    const [download] = await Promise.all([page.waitForEvent("download"), downloadControl.first().click()]);
+    const file = info.outputPath("incoming-inspection-report.xlsx");
+    await download.saveAs(file);
+    await info.attach("检验报告 Excel", { path: file });
+    const venv = "../backend/.venv/bin/python";
+    const python = process.env.E2E_REPORT_PYTHON ?? (existsSync(venv) ? venv : "python3");
+    execFileSync(python, [
+      "../backend/tests/iqc_gates/iqc_workbook_gate.py", file,
+      "--inspection", incomingInspection.inspection_no, "--legacy-lot", incomingInspection.lot_no,
+    ]);
+  });
+
+  test("IQC-17 历史判定能追溯原结果及责任人", async ({ page, incomingInspection }) => {
+    const main = await openInspection(page, incomingInspection);
+    const name = /检验历史|判定历史|历史记录|inspection history/i;
+    const historyEntry = main.getByRole("tab", { name })
+      .or(main.getByRole("link", { name }))
+      .or(main.getByRole("button", { name }));
+    await expect(historyEntry.first()).toBeVisible({ timeout: 7_000 });
+    await historyEntry.first().click();
+    const history = page.getByRole("main");
+    await expect(history.getByText(/原判定|初检判定|original decision/i).first()).toBeVisible();
+    await expect(history.getByText(/判定人|审批人|reviewer/i).first()).toBeVisible();
+  });
+});
+
+test.describe("来料检验只读视角", () => {
+  test.use({ storageState: "e2e/.storage-state/viewer.json" });
+
+  test("IQC-18 只读用户能查看授权单据且没有写入入口", async ({ page, incomingInspection }) => {
+    await page.goto("/iqc/inspections");
+    const list = page.getByRole("main");
+    await expect(list.getByRole("heading", { name: "来料检验", exact: true, level: 1 })).toBeVisible();
+    await expect(list.getByRole("row").filter({ hasText: incomingInspection.inspection_no })).toBeVisible();
+    await expect(list.getByRole("button", { name: "新建检验单" })).toHaveCount(0);
+    const main = await openInspection(page, incomingInspection);
+    await expect(main.getByRole("button", { name: /提交判定|申请复检|让步接收|关闭检验/ })).toHaveCount(0);
+  });
+});
