@@ -229,7 +229,7 @@ async def test_update_rejects_garbage_id_even_when_content_unchanged(db, default
         ControlPlanItemCreate(item_id="typo-not-uuid", step_no="10", product_characteristic="A",
                               control_method="m", source_fmea_node_id="s"),
     ])
-    with pytest.raises(ValueError, match="invalid item_id"):
+    with pytest.raises(ValueError, match="Invalid item_id"):
         await update_control_plan(db, cp, data, admin_user.user_id)
 
 

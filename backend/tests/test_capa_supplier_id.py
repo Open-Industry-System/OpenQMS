@@ -1150,5 +1150,5 @@ async def test_update_capa_product_line_frozen_when_input_exists(
         status="pending",
     ))
     await db.flush()
-    with pytest.raises(ValueError, match="Product line"):
+    with pytest.raises(ValueError, match="product line"):
         await update_capa(db, capa, {"product_line_code": "ALT-PL"}, admin_user.user_id)
