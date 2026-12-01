@@ -125,7 +125,7 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     result = await db.execute(select(User).where(User.username == req.username))
     user = result.scalar_one_or_none()
     verified_password_hash = user.password_hash if user is not None else None
-    if user is None or not verify_password(req.password, verified_password_hash):
+    if not verify_password(req.password, verified_password_hash) or user is None:
         logger.warning("AUTH_LOGIN_FAILED username=%s ip=%s ua=%s", req.username, client_ip, user_agent[:200])
         db.add(LoginAuditLog(
             username=req.username, user_id=None, success=False,

@@ -37,6 +37,8 @@ _OUTPUT_DIRECTIVE = {
 _LETTER = re.compile(r"[^\W\d_]")
 # Patterns with very short fixed text would match arbitrary user data.
 _MIN_PATTERN_LITERAL = 4
+# Backend messages are short; pattern matching long user text costs quadratic time.
+_MAX_PATTERN_TEXT = 1000
 
 
 def _compile(template: str) -> re.Pattern[str]:
@@ -93,6 +95,8 @@ def translate(text: str, lang: str | None) -> str:
     hit = exact.get(text)
     if hit is not None:
         return hit
+    if len(text) > _MAX_PATTERN_TEXT:
+        return text
     for rx, de in (*indexed.get(text[0], ()), *leading):
         m = rx.match(text)
         if m:

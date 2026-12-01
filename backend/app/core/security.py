@@ -13,8 +13,20 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+# bcrypt only uses the first 72 bytes and raises on longer input.
+BCRYPT_MAX_BYTES = 72
+# Compared against when the user does not exist, so both paths take similar time.
+DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"openqms-dummy-password", bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(plain_password: str, hashed_password: str | None) -> bool:
+    """Check a password; a missing hash or an over-long password always fails (in similar time)."""
+    candidate = plain_password.encode("utf-8")
+    valid_input = hashed_password is not None and len(candidate) <= BCRYPT_MAX_BYTES
+    if not valid_input:
+        candidate = b""
+    matches = bcrypt.checkpw(candidate, (hashed_password if valid_input else DUMMY_PASSWORD_HASH).encode("utf-8"))
+    return valid_input and matches
 
 
 def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:

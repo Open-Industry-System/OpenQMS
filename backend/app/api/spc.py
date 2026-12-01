@@ -1,3 +1,4 @@
+import hmac
 from typing import List, Optional
 from uuid import UUID
 
@@ -6,6 +7,7 @@ from sqlalchemy import select as sa_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
+from app.config import settings
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import (
     check_factory_access,
@@ -517,8 +519,9 @@ async def ingest_data(
 ):
     # API key auth — NOT JWT, so no RequestScope here
     api_key = request.headers.get("X-API-Key")
-    # Simple API key validation (in production, use a proper key store)
-    if not api_key or api_key != "spc-ingestion-key":
+    # Key comes from the SPC_INGESTION_API_KEY setting; empty = endpoint disabled.
+    expected = settings.SPC_INGESTION_API_KEY
+    if not expected or not api_key or not hmac.compare_digest(api_key.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="Invalid API key")
 
     try:

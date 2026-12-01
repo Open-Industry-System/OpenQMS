@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     AGENT_LOCAL_TRIAL_POLICY_PATH: str = ""
     AGENT_RUN_TOKEN_TTL_MINUTES: int = Field(default=5, ge=1, le=30)
     ALGORITHM: str = "HS256"
+    # API key for POST /api/spc/spc-data-ingestion (X-API-Key); empty disables the endpoint.
+    SPC_INGESTION_API_KEY: str = ""
 
     # Neo4j
     NEO4J_URI: str = "bolt://localhost:7687"

@@ -23,7 +23,7 @@ async def platform_login(request: PlatformLoginRequest, http_request: Request, d
         select(PlatformAdminUser).where(PlatformAdminUser.email == request.email)
     )
     admin = result.scalar_one_or_none()
-    if not admin or not verify_password(request.password, admin.password_hash):
+    if not verify_password(request.password, admin.password_hash if admin else None) or not admin:
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not admin.is_active:
         raise HTTPException(status_code=403, detail="Account deactivated")
