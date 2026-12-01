@@ -52,7 +52,8 @@ openssl rand -hex 32
 ```
 
 - `POSTGRES_PASSWORD`, `REDIS_PASSWORD`: je ein eigener Zufallswert
-- `SECRET_KEY`: Zufallswert mit mindestens 32 Zeichen (signiert die Anmelde-Tokens)
+- `SECRET_KEY`: Zufallswert mit mindestens 32 Zeichen (signiert die Anmelde-Tokens); der Platzhalter aus der Vorlage wird beim Start abgelehnt
+- `SPC_INGESTION_API_KEY` (optional): Schlüssel für die externe SPC-Datenübernahme; leer = Schnittstelle abgeschaltet
 
 Die Datei `.env` enthält Geheimnisse – nicht ins Git-Repository übernehmen
 (sie ist in `.gitignore` bereits ausgeschlossen) und Rechte einschränken:

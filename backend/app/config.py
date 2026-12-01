@@ -80,7 +80,7 @@ class Settings(BaseSettings):
             "dev-secret-key-change-in-production",
             "change-me-in-production",
             "REQUIRED_GENERATED_ON_SERVER",
-        }:
+        } or normalized.upper().startswith("BITTE_AENDERN"):
             raise ValueError(
                 "SECRET_KEY must be set to a non-placeholder value. "
                 "Set it via the SECRET_KEY environment variable or in your .env file."

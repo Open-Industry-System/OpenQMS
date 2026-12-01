@@ -65,3 +65,12 @@ def test_spc_ingestion_rejects_wrong_key(client, monkeypatch):
     assert r.status_code == 401
     r = client.post("/api/spc/spc-data-ingestion", json=_BODY)
     assert r.status_code == 401
+
+
+def test_secret_key_placeholder_from_pi_env_template_is_rejected():
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(SECRET_KEY="BITTE_AENDERN_openssl_rand_hex_32")

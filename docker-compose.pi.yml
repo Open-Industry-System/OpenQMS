@@ -23,6 +23,9 @@ services:
       timeout: 5s
       retries: 10
     networks: [internal]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 1g
     logging: &logging
       driver: json-file
       options:
@@ -43,6 +46,9 @@ services:
       timeout: 5s
       retries: 5
     networks: [internal]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 256m
     logging: *logging
 
   backend:
@@ -50,8 +56,12 @@ services:
     build:
       context: ./backend
     restart: unless-stopped
-    # Ohne Root-Rechte ausführen.
+    # Ohne Root-Rechte, ohne Linux-Capabilities, Dateisystem schreibgeschützt.
     user: "10001:10001"
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp
     # Datenbank-Migrationen laufen bei jedem Start automatisch (idempotent).
     command:
       - sh
@@ -76,6 +86,8 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
       ERP_ALLOWED_ORIGINS: ${ERP_ALLOWED_ORIGINS:-{}}
+      # Leer = Schnittstelle POST /api/spc/spc-data-ingestion deaktiviert.
+      SPC_INGESTION_API_KEY: ${SPC_INGESTION_API_KEY:-}
     depends_on:
       db:
         condition: service_healthy
@@ -88,6 +100,9 @@ services:
       retries: 10
       start_period: 120s
     networks: [internal]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 1g
     logging: *logging
 
   web:
@@ -109,6 +124,9 @@ services:
       backend:
         condition: service_healthy
     networks: [internal]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 256m
     logging: *logging
 
 networks:
