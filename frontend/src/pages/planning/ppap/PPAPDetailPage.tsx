@@ -9,6 +9,7 @@ import type { PPAPSubmission, PPAPElement } from "../../../types";
 import PageShell from "../../../components/design/PageShell";
 import DataCard from "../../../components/design/DataCard";
 import StatusBadge from "../../../components/design/StatusBadge";
+import { safeHref } from "../../../utils/safeUrl";
 
 const elementStatusVariant = (s: string): string => {
   if (s === "approved") return "success";
@@ -159,7 +160,7 @@ export default function PPAPDetailPage() {
     },
     { title: t("elementColumn.reviewer"), dataIndex: "reviewed_by", key: "reviewed_by", width: 100, render: (v: string | null) => v || "-" },
     { title: t("elementColumn.reviewTime"), dataIndex: "reviewed_at", key: "reviewed_at", width: 160, render: (v: string | null) => v ? v.split(".")[0].replace("T", " ") : "-" },
-    { title: t("elementColumn.file"), dataIndex: "file_url", key: "file_url", render: (v: string | null) => v ? <a href={v} target="_blank" rel="noopener noreferrer">{tc("actions.view")}</a> : "-" },
+    { title: t("elementColumn.file"), dataIndex: "file_url", key: "file_url", render: (v: string | null) => safeHref(v) ? <a href={safeHref(v)} target="_blank" rel="noopener noreferrer">{tc("actions.view")}</a> : "-" },
     { title: t("elementColumn.notes"), dataIndex: "notes", key: "notes", ellipsis: true },
     {
       title: t("elementColumn.action"),

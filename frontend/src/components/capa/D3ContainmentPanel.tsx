@@ -20,6 +20,7 @@ import type {
   CAPAReport, D3ImportRun, D3ContainmentSnapshot, D3ImpactReport,
   D3AiAdvice, D3AdviceAdoption, D3Execution, D3AdviceType,
 } from "../../types";
+import { safeHref } from "../../utils/safeUrl";
 
 const { Text } = Typography;
 const { TextArea } = Input;
@@ -726,8 +727,8 @@ export default function D3ContainmentPanel({ capa, canEdit }: D3ContainmentPanel
                 description={
                   <Space>
                     <Text type="secondary">{item.result_status}</Text>
-                    {item.evidence_refs?.[0] && (
-                      <Button type="link" size="small" href={String(item.evidence_refs[0].url || "")} target="_blank">
+                    {safeHref(String(item.evidence_refs?.[0]?.url || "")) && (
+                      <Button type="link" size="small" href={safeHref(String(item.evidence_refs[0].url || ""))} target="_blank" rel="noopener noreferrer">
                         {t("d3.evidenceLink")}
                       </Button>
                     )}
