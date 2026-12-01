@@ -20,7 +20,7 @@ function renderDropdown(props = {}) {
     <App>
       <SmartSuggestionDropdown
         triggerType="failure_mode"
-        context={{ function_description: "焊接" }}
+        context={{ function_description: "Welding" }}
         fmeaId="fmea-1"
         value=""
         onChange={() => {}}
@@ -55,7 +55,7 @@ describe("SmartSuggestionDropdown", () => {
     renderDropdown();
     const input = screen.getByRole("textbox");
 
-    fireEvent.change(input, { target: { value: "焊接" } });
+    fireEvent.change(input, { target: { value: "Welding" } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
@@ -66,7 +66,7 @@ describe("SmartSuggestionDropdown", () => {
 
   it("closes the dropdown when the close button is clicked", async () => {
     mockedGetRecommendations.mockResolvedValueOnce({
-      suggestions: [{ name: "焊接不良", confidence: 0.8, source: "rule", explanation: "rule hit" }],
+      suggestions: [{ name: "Poor welding", confidence: 0.8, source: "rule", explanation: "rule hit" }],
       source: "rule",
       cached: false,
       llm_available: true,
@@ -77,7 +77,7 @@ describe("SmartSuggestionDropdown", () => {
     renderDropdown();
     const input = screen.getByRole("textbox");
 
-    fireEvent.change(input, { target: { value: "焊接" } });
+    fireEvent.change(input, { target: { value: "Welding" } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
@@ -86,8 +86,8 @@ describe("SmartSuggestionDropdown", () => {
       await vi.runAllTimersAsync();
     });
 
-    // 下拉已打开：建议文本可见，弹层处于 appear/enter（进入）动画状态。
-    expect(screen.getByText("焊接不良")).toBeInTheDocument();
+    // dropdown open: suggestion text visible, popup in appear/enter animation state.
+    expect(screen.getByText("Poor welding")).toBeInTheDocument();
     const popup = document.querySelector(".ant-dropdown") as Element;
     expect(popup.className).toMatch(/-(?:appear|enter)/);
 
@@ -95,9 +95,9 @@ describe("SmartSuggestionDropdown", () => {
     fireEvent.mouseDown(closeBtn);
     fireEvent.click(closeBtn);
 
-    // 点击 × → setOpen(false) → AntD 把弹层从 appear/enter 切到 leave（关闭）动画。
-    // jsdom 不会触发 CSS animationend，无法断言弹层真正卸载；但 leave 状态是
-    // 确定可观测的，足以证明关闭按钮的 onClick 正确把 open 置为 false。
+    // click x -> setOpen(false) -> AntD switches the popup from appear/enter to leave (closing) animation.
+    // jsdom does not fire CSS animationend, so the popup unmount cannot be asserted; but the leave state is
+    // reliably observable, which proves the close button onClick sets open to false.
     await act(async () => {
       await vi.runAllTimersAsync();
     });

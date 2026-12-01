@@ -5,7 +5,7 @@ import { App } from "antd";
 import ProductTypePage from "./ProductTypePage";
 
 vi.mock("../../api/productType", () => ({
-  listProductTypes: vi.fn().mockResolvedValue([{ code: "POWER", name: "电源类", description: null, is_active: true, created_at: "", updated_at: "" }]),
+  listProductTypes: vi.fn().mockResolvedValue([{ code: "POWER", name: "Power supplies", description: null, is_active: true, created_at: "", updated_at: "" }]),
   createProductType: vi.fn().mockResolvedValue({}),
   updateProductType: vi.fn(),
   deleteProductType: vi.fn(),

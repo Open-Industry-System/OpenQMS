@@ -23,10 +23,10 @@ function renderField(overrides: Partial<React.ComponentProps<typeof ScopeTagFiel
     <ScopeTagField
       value=""
       onChange={() => {}}
-      presets={["边界图", "P图", "接口矩阵"]}
+      presets={["Boundary diagram", "P-diagram", "Interface matrix"]}
       triggerType="dfmea_tool"
       fmeaId="fmea-1"
-      context={{ fmea_title: "DC-DC", product_line_code: "DC-DC-100", task: "分析" }}
+      context={{ fmea_title: "DC-DC", product_line_code: "DC-DC-100", task: "analysis" }}
       {...overrides}
     />,
   );
@@ -37,50 +37,50 @@ describe("ScopeTagField", () => {
 
   it("renders unselected preset quick-add chips", () => {
     renderField();
-    expect(screen.getByText("+ 边界图")).toBeInTheDocument();
-    expect(screen.getByText("+ P图")).toBeInTheDocument();
-    expect(screen.getByText("+ 接口矩阵")).toBeInTheDocument();
+    expect(screen.getByText("+ Boundary diagram")).toBeInTheDocument();
+    expect(screen.getByText("+ P-diagram")).toBeInTheDocument();
+    expect(screen.getByText("+ Interface matrix")).toBeInTheDocument();
   });
 
   it("hides a preset chip once selected and calls onChange to add", () => {
     const onChange = vi.fn();
     renderField({ onChange });
-    fireEvent.click(screen.getByText("+ 边界图"));
-    expect(onChange).toHaveBeenCalledWith("边界图");
+    fireEvent.click(screen.getByText("+ Boundary diagram"));
+    expect(onChange).toHaveBeenCalledWith("Boundary diagram");
   });
 
   it("does not show a chip for an already-selected preset", () => {
-    renderField({ value: "边界图" });
-    expect(screen.queryByText("+ 边界图")).not.toBeInTheDocument();
-    expect(screen.getByText("+ P图")).toBeInTheDocument();
+    renderField({ value: "Boundary diagram" });
+    expect(screen.queryByText("+ Boundary diagram")).not.toBeInTheDocument();
+    expect(screen.getByText("+ P-diagram")).toBeInTheDocument();
   });
 
   it("AI button fetches suggestions and renders purple AI chips", async () => {
     mockedGetRecommendations.mockResolvedValueOnce({
       ...AI_RESPONSE,
-      suggestions: [{ name: "故障树分析(FTA)", confidence: 0.8, source: "llm", explanation: "" }],
+      suggestions: [{ name: "Fault tree analysis(FTA)", confidence: 0.8, source: "llm", explanation: "" }],
       source: "hybrid",
       llm_available: true,
     });
     renderField();
     fireEvent.click(screen.getByTestId("scope-ai-btn"));
     await waitFor(() => expect(mockedGetRecommendations).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByText("故障树分析(FTA)")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Fault tree analysis(FTA)")).toBeInTheDocument());
   });
 
   it("clicking an AI chip adds it via onChange", async () => {
     mockedGetRecommendations.mockResolvedValueOnce({
       ...AI_RESPONSE,
-      suggestions: [{ name: "设计评审", confidence: 0.7, source: "llm", explanation: "" }],
+      suggestions: [{ name: "Design review", confidence: 0.7, source: "llm", explanation: "" }],
       source: "hybrid",
       llm_available: true,
     });
     const onChange = vi.fn();
     renderField({ onChange });
     fireEvent.click(screen.getByTestId("scope-ai-btn"));
-    await waitFor(() => expect(screen.getByText("设计评审")).toBeInTheDocument());
-    fireEvent.click(screen.getByText("设计评审"));
-    expect(onChange).toHaveBeenCalledWith("设计评审");
+    await waitFor(() => expect(screen.getByText("Design review")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Design review"));
+    expect(onChange).toHaveBeenCalledWith("Design review");
   });
 
   it("does not render AI chips when AI returns empty", async () => {
@@ -88,7 +88,7 @@ describe("ScopeTagField", () => {
     renderField();
     fireEvent.click(screen.getByTestId("scope-ai-btn"));
     await waitFor(() => expect(mockedGetRecommendations).toHaveBeenCalled());
-    expect(screen.queryByText("故障树分析(FTA)")).not.toBeInTheDocument();
+    expect(screen.queryByText("Fault tree analysis(FTA)")).not.toBeInTheDocument();
   });
 
   it("does not render AI chips when the call rejects", async () => {
@@ -96,7 +96,7 @@ describe("ScopeTagField", () => {
     renderField();
     fireEvent.click(screen.getByTestId("scope-ai-btn"));
     await waitFor(() => expect(mockedGetRecommendations).toHaveBeenCalled());
-    expect(screen.queryByText("故障树分析(FTA)")).not.toBeInTheDocument();
+    expect(screen.queryByText("Fault tree analysis(FTA)")).not.toBeInTheDocument();
   });
 
   it("passes trigger_type, scope and include_graph:true to getRecommendations", async () => {
@@ -107,7 +107,7 @@ describe("ScopeTagField", () => {
     const arg = mockedGetRecommendations.mock.calls[0][1];
     expect(arg.trigger_type).toBe("dfmea_trend");
     expect(arg.scope).toBe("current_product_type");
-    // graph 是 required_retriever：向导范围推荐也必须查图，与 SmartSuggestionDropdown 对齐
+    // graph is required_retriever: wizard scope suggestions must query the graph too, aligned with SmartSuggestionDropdown
     expect(arg.include_graph).toBe(true);
   });
 });

@@ -40,6 +40,6 @@ describe("RelatedCAPAList link_sources", () => {
     vi.mocked(client.get).mockResolvedValueOnce({ data: [] });
     renderIt("f1");
     await waitFor(() => expect(screen.getByTestId("related-capa-list")).toBeInTheDocument());
-    expect(screen.getByText(/无关联 8D|No related/)).toBeInTheDocument();
+    expect(screen.getByText(/No links 8D|No related/)).toBeInTheDocument();
   });
 });

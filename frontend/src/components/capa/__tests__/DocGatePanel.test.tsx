@@ -35,7 +35,7 @@ describe("DocGatePanel", () => {
     wrap(
       <DocGatePanel
         capaId="x"
-        analysis={{ status: "failed", error: "LLM 未配置" }}
+        analysis={{ status: "failed", error: "LLM not configured" }}
         decision={null}
         canEdit
       />,

@@ -137,8 +137,8 @@ function StructureTreeRow(props: StructureTreeRowProps): JSX.Element {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } =
     useDraggable({ id: node.id, disabled: !canDragSortStructure });
   const { setNodeRef: setDropRef } = useDroppable({ id: node.id });
-  // 合并 draggable + droppable 的 ref 到行 div；useCallback 稳定引用，避免每次渲染
-  // 都触发 ref detach/attach + @dnd-kit 重测（拖拽中 dragOver 频繁重渲染）。
+  // merge the draggable + droppable refs onto the row div; useCallback keeps the reference stable so that renders
+  // do not trigger ref detach/attach + @dnd-kit re-measuring (dragOver re-renders often while dragging).
   const setRowRef = useCallback((el: HTMLElement | null) => { setNodeRef(el); setDropRef(el); }, [setNodeRef, setDropRef]);
   return (
     <div
@@ -311,9 +311,9 @@ export default function FMEAEditorPage() {
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState<{ nodeId: string; position: StructureDropPosition; valid: boolean } | null>(null);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  // live-reorder preview：拖拽经过合法同级时，复用 reorderStructureSiblings 计算重排后的
-  // nodes/edges，仅用于左侧树的视觉让位（displayTree），松手才 setNodes/setEdges 提交。
-  // @dnd-kit 用 pointer events + DragOverlay，源 DOM 不动 → 重排兄弟不破坏拖拽状态。
+  // live-reorder preview: while dragging over a valid sibling, reuse reorderStructureSiblings to compute the reordered
+  // nodes/edges, used only for the visual shift in the left tree (displayTree); setNodes/setEdges commit on release.
+  // @dnd-kit uses pointer events + DragOverlay, the source DOM does not move -> reordering siblings does not break the drag state.
   const [preview, setPreview] = useState<{ nodes: GraphNode[]; edges: GraphEdge[] } | null>(null);
   const [selectedGraphNode, setSelectedGraphNode] = useState<APIGraphNode | null>(null);
   const [drawerVisible, setDrawerVisible] = useState(false);
@@ -417,7 +417,7 @@ export default function FMEAEditorPage() {
     new_value: "",
   });
 
-  // 右键菜单状态
+  // context menu state
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const [contextMenuPos, setContextMenuPos] = useState({ x: 0, y: 0 });
   const [contextMenuNode, setContextMenuNode] = useState<APIGraphNode | null>(null);
@@ -448,7 +448,7 @@ export default function FMEAEditorPage() {
           nodes: JSON.parse(JSON.stringify(doc.graph_data?.nodes || [])),
           edges: JSON.parse(JSON.stringify(doc.graph_data?.edges || [])),
         };
-        // Auto-select first function node so "添加行" is immediately usable
+        // Auto-select first function node so "Add row" is immediately usable
         const firstFn = loadedNodes.find((n: GraphNode) =>
           ["ProcessItem", "ProcessStep", "ProcessWorkElement",
            "System", "Subsystem", "Component",
@@ -609,7 +609,7 @@ export default function FMEAEditorPage() {
         nodes: JSON.parse(JSON.stringify(nodes)),
         edges: JSON.parse(JSON.stringify(edges)),
       };
-      graphDataRef.current = null; // 保存后清空缓存，下次切回 graph 时重新加载
+      graphDataRef.current = null; // clear the cache after saving; reload when switching back to graph
       message.success(t("messages.saveSuccess"));
       try {
         if (id) await syncFromFMEA(id);
@@ -809,15 +809,15 @@ export default function FMEAEditorPage() {
   const isDFMEA = fmeaType === "DFMEA";
   const canDragSortStructure = canEdit("fmea");
   const structureTree = useMemo(() => buildStructureTree(nodes, edges), [nodes, edges]);
-  // live-reorder 预览树：拖拽经过合法同级时按 preview 重排兄弟，让用户看到落点、提高成功率。
-  // 松手提交 / {tr("Abbrechen", "Cancel")}回滚（preview 清空 → 回到真实顺序）。
+  // live-reorder Preview tree: while dragging over a valid sibling, reorder siblings by preview so the user sees the drop target.
+  // commit on release / {tr("Abbrechen", "Cancel")}rollback (preview cleared -> back to real order).
   const displayTree = useMemo(
     () => (preview ? buildStructureTree(preview.nodes, preview.edges) : structureTree),
     [preview, structureTree],
   );
-  // 拖拽期间只折叠被拖节点自身的子树（其子节点在它下方，隐藏不位移被拖节点）。
-  // 不折叠同级节点：同级折叠（display:none）会下移被拖节点，而 @dnd-kit 的
-  // DragOverlay 在折叠后才测量被拖节点 rect → overlay 错位（越靠下的节点错位越大）。
+  // While dragging, only collapse the subtree of the dragged node itself (its children are below it, hiding them does not move it).
+  // Do not collapse siblings: collapsing siblings (display:none) moves the dragged node down, and @dnd-kit
+  // DragOverlay measures the dragged node rect after collapsing -> overlay offset (the lower the node, the larger the offset).
   const dragCollapseIds = useMemo(
     () => (draggingNodeId ? new Set([draggingNodeId]) : new Set<string>()),
     [draggingNodeId],
@@ -835,7 +835,7 @@ export default function FMEAEditorPage() {
     }
   }, [outerTab, loadGraphData]);
 
-  // 响应 URL ?tab=graph|related-capa&highlightNode=... 参数
+  // handle URL ?tab=graph|related-capa&highlightNode=... parameters
   useEffect(() => {
     const tabParam = searchParams.get("tab");
     const highlightParam = searchParams.get("highlightNode");
@@ -850,7 +850,7 @@ export default function FMEAEditorPage() {
     }
   }, [searchParams]);
 
-  // 如果图谱数据已缓存，直接应用待高亮节点
+  // if graph data is cached, apply the pending highlight node directly
   useEffect(() => {
     if (pendingHighlightNode && graphDataRef.current) {
       setHighlightNodes([pendingHighlightNode]);
@@ -992,9 +992,9 @@ export default function FMEAEditorPage() {
       prev && prev.nodeId === dropNodeId && prev.position === position && prev.valid === valid
         ? prev : { nodeId: dropNodeId, position, valid }
     );
-    // live preview：合法且确实会重排时，算出重排后的 nodes/edges 让兄弟实时让位；
-    // 非法/无变化清空预览回真实顺序。dragNodeId===dropNodeId（自悬）时 reorderStructureSiblings
-    // 返回 changed:false，天然清空，不会自激振荡（@dnd-kit overlay 不依赖源 DOM 位置）。
+    // live preview: when valid and actually reordering, compute the reordered nodes/edges so siblings shift live;
+    // invalid/no change clears the preview back to the real order. dragNodeId===dropNodeId (hovering itself) reorderStructureSiblings
+    // returns changed:false, which clears naturally without oscillation (@dnd-kit overlay does not depend on the source DOM position).
     if (valid) {
       const result = reorderStructureSiblings({ nodes, edges, dragNodeId, dropNodeId, dropPosition: position });
       setPreview(result.changed ? { nodes: result.nodes, edges: result.edges } : null);

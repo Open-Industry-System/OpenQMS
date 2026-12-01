@@ -9,7 +9,7 @@ function preview() {
     generated_at: new Date(now).toISOString(), expires_at: new Date(now + 30000).toISOString(),
     data_class: 'restricted', projection: 'redaction_candidate', declassification_status: 'not_approved',
     external_delivery_allowed: false, fields: [{ field: 'd4_root_cause', verification_id: null,
-      redacted_text: '受限技术叙述', source_status: 'unverified', source_ref: null, match_counts: {} }] };
+      redacted_text: 'Restricted technical narrative', source_status: 'unverified', source_ref: null, match_counts: {} }] };
 }
 beforeEach(() => vi.clearAllMocks());
 it('parses only the fixed target and restricted candidate contract', () => {

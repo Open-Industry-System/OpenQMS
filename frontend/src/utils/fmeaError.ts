@@ -1,9 +1,9 @@
 import type { TFunction } from "i18next";
 
 /**
- * 把后端已知的英文错误 detail 映射成本地化文案。
- * FMEA 后端有少数错误是英文（编号重复 / 非法状态转换 / 未找到），
- * 其余多数本身就是中文；未命中的原样返回，让中文消息直接透传。
+ * Map known English backend error details to localised text.
+ * FMEA The FMEA backend returns a few errors in English (duplicate number / invalid state transition / not found);
+ * all other messages are passed through unchanged.
  */
 export function formatFMEAError(detail: string | undefined, t: TFunction): string {
   if (!detail) return "";

@@ -1,6 +1,6 @@
 import client from "./client";
 
-// ========== 原始数据类型（后端返回的多种格式）==========
+// ========== raw data types (various formats returned by the backend)==========
 export interface RawGraphNode {
   id?: string;
   node_id?: string;
@@ -21,7 +21,7 @@ export interface RawGraphEdge {
   label?: string;
 }
 
-// ========== 渲染数据类型（GraphCanvas 统一消费）==========
+// ========== render data types (consumed uniformly by GraphCanvas)==========
 export interface RenderGraphNode {
   id: string;
   label: string;
@@ -43,7 +43,7 @@ export interface RenderGraphEdge {
   properties?: Record<string, unknown>;
 }
 
-// ========== 转换层（抹平 JSONB 扁平结构 vs Neo4j 嵌套结构）==========
+// ========== conversion layer (flattens JSONB flat structure vs Neo4j nested structure)==========
 export function normalizeGraphData(
   rawNodes: Array<Record<string, unknown>>,
   rawEdges: Array<Record<string, unknown>>
@@ -80,11 +80,11 @@ export function normalizeGraphData(
   };
 }
 
-// ========== 兼容别名（后续组件统一使用 GraphNode / GraphEdge）==========
+// ========== compatibility aliases (components should use GraphNode / GraphEdge)==========
 export type GraphNode = RenderGraphNode;
 export type GraphEdge = RenderGraphEdge;
 
-// ========== API 返回类型（原始数据，需 normalize 后使用）==========
+// ========== API return type (raw data, normalize before use)==========
 export interface GraphChainResponse {
   nodes: Array<Record<string, unknown>>;
   edges: Array<Record<string, unknown>>;

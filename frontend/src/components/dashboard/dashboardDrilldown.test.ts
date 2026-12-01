@@ -13,7 +13,7 @@ const data: DashboardWidgetsData = {
 } as DashboardWidgetsData;
 
 describe("getKpiDrilldown", () => {
-  it("超期事项 → /capa?overdue=true，有权限可点", () => {
+  it("overdue items -> /capa?overdue=true, clickable with permission", () => {
     expect(getKpiDrilldown("kpi_overdue_tasks", data, allView)).toEqual({
       kind: "link",
       url: "/capa?overdue=true",
@@ -21,7 +21,7 @@ describe("getKpiDrilldown", () => {
     });
   });
 
-  it("无目标模块权限 → disabled=true", () => {
+  it("no permission for target module → disabled=true", () => {
     expect(getKpiDrilldown("kpi_overdue_tasks", data, noView)).toEqual({
       kind: "link",
       url: "/capa?overdue=true",
@@ -29,18 +29,18 @@ describe("getKpiDrilldown", () => {
     });
   });
 
-  it("高风险项 → /fmea?high_rpn=true", () => {
+  it("High-risk items → /fmea?high_rpn=true", () => {
     expect(getKpiDrilldown("kpi_high_risk_items", data, allView)?.kind).toBe("link");
     expect((getKpiDrilldown("kpi_high_risk_items", data, allView) as { url: string }).url).toBe(
       "/fmea?high_rpn=true"
     );
   });
 
-  it("月度趋势 → null（不可点）", () => {
+  it("monthly trend -> null (not clickable)", () => {
     expect(getKpiDrilldown("kpi_month_trend", data, allView)).toBeNull();
   });
 
-  it("待办事项 → 菜单三项，计数来自 pending_breakdown", () => {
+  it("todo items -> menu with three entries, counts from pending_breakdown", () => {
     const d = getKpiDrilldown("kpi_pending_actions", data, allView);
     expect(d?.kind).toBe("menu");
     if (d?.kind === "menu") {
@@ -51,23 +51,23 @@ describe("getKpiDrilldown", () => {
     }
   });
 
-  it("待办菜单：无某分类权限 → 该项 disabled", () => {
+  it("todo menu: no permission for a category -> that entry disabled", () => {
     const d = getKpiDrilldown("kpi_pending_actions", data, (m) => m !== "capa");
     if (d?.kind === "menu") {
       expect(d.items[0].disabled).toBe(false); // fmea
-      expect(d.items[1].disabled).toBe(true); // capa 无权限
+      expect(d.items[1].disabled).toBe(true); // capa no permission
       expect(d.items[2].disabled).toBe(false); // customer_quality
     }
   });
 
-  it("待办菜单：缺 pending_breakdown 时计数回退 0", () => {
+  it("todo menu: counts fall back when pending_breakdown is missing 0", () => {
     const d = getKpiDrilldown("kpi_pending_actions", { ...data, kpi: {} }, allView);
     if (d?.kind === "menu") {
       expect(d.items.every((it) => it.count === 0)).toBe(true);
     }
   });
 
-  it("单模块计数卡各映射正确 URL", () => {
+  it("single-module count cards map correctly URL", () => {
     const cases: Record<string, string> = {
       spc_abnormal_count: "/spc?abnormal=true",
       msa_gauge_expiry: "/msa/gauges?expiring=30d",
@@ -83,33 +83,33 @@ describe("getKpiDrilldown", () => {
 });
 
 describe("getAlertRowDrilldown", () => {
-  it("高 RPN FMEA 行 → /fmea/:id", () => {
+  it("high RPN FMEA row → /fmea/:id", () => {
     expect(getAlertRowDrilldown("alert_high_rpn_fmea", { fmea_id: "f-1" }, allView)).toEqual({
       url: "/fmea/f-1",
     });
   });
 
-  it("超期 CAPA 行 → /capa/:id", () => {
+  it("overdue CAPA row → /capa/:id", () => {
     expect(getAlertRowDrilldown("alert_overdue_capa", { report_id: "r-1" }, allView)).toEqual({
       url: "/capa/r-1",
     });
   });
 
-  it("高 PPM 供应商行 → /suppliers/quality/:id", () => {
+  it("high PPM supplier row → /suppliers/quality/:id", () => {
     expect(getAlertRowDrilldown("alert_high_ppm_suppliers", { supplier_id: "s-1" }, allView)).toEqual({
       url: "/suppliers/quality/s-1",
     });
   });
 
-  it("无权限 → null", () => {
+  it("no permission → null", () => {
     expect(getAlertRowDrilldown("alert_high_rpn_fmea", { fmea_id: "f-1" }, noView)).toBeNull();
   });
 
-  it("缺实体 ID → null", () => {
+  it("missing entity ID → null", () => {
     expect(getAlertRowDrilldown("alert_high_rpn_fmea", {}, allView)).toBeNull();
   });
 
-  it("未知类型 → null", () => {
+  it("unknown type → null", () => {
     expect(getAlertRowDrilldown("unknown", { fmea_id: "x" }, allView)).toBeNull();
   });
 });

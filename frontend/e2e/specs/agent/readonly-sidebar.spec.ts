@@ -16,15 +16,15 @@ async function fixture(page: Page, action: string, body: object = {}) {
   return response.json();
 }
 async function open(page: Page) {
-  await page.getByRole('button', { name: 'Agent 任务', exact: true }).click();
-  await expect(page.getByRole('combobox', { name: '选择任务' })).toBeVisible();
+  await page.getByRole('button', { name: 'Agent Task', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Select task' })).toBeVisible();
 }
 async function selectA(page: Page) {
   await open(page);
-  const chooser = page.getByRole('combobox', { name: '选择任务' });
+  const chooser = page.getByRole('combobox', { name: 'Select task' });
   await expect(chooser.locator(`option[value="${taskId}"]`)).toBeAttached();
   await chooser.selectOption(taskId);
-  await expect(page.getByRole('link', { name: `目标报告 ${report}` })).toBeVisible();
+  await expect(page.getByRole('link', { name: `Target report ${report}` })).toBeVisible();
 }
 async function sequences(page: Page) {
   return page.getByTestId('agent-activity-window').locator(':scope > li').evaluateAll(
@@ -36,8 +36,8 @@ async function sourceGeometry(row: Locator, activity: Locator, sources: { receip
   expect(sources).toHaveLength(2);
   for (const source of sources) {
     expect(source.projection_digest).toMatch(/^[0-9a-f]{64}$/);
-    const sourceRow = row.getByText(`读取凭据 ${source.receipt_id}`, { exact: true }).locator('..');
-    const digest = sourceRow.getByText(`摘要 ${source.projection_digest}`, { exact: true });
+    const sourceRow = row.getByText(`Read credentials ${source.receipt_id}`, { exact: true }).locator('..');
+    const digest = sourceRow.getByText(`Summary ${source.projection_digest}`, { exact: true });
     await expect(digest).toBeVisible();
     const size = await digest.evaluate(element => ({ client: element.clientWidth, scroll: element.scrollWidth }));
     console.log(`${label} digest geometry ${JSON.stringify(size)}`);
@@ -76,25 +76,25 @@ test(`actual readonly sidebar ${scenario}`, async ({ page, context }) => {
   await page.goto(`/capa/${report}`);
   await authMe; // real frontend AuthMe + current permissions after actual login
   await selectA(page);
-  const activity = page.getByRole('region', { name: '任务活动' });
+  const activity = page.getByRole('region', { name: 'Task activity' });
 
   if (scenario.startsWith('race-')) {
     const winner = scenario.slice('race-'.length);
     const outcome = await fixture(page, 'race', { winner });
     expect(outcome.task_status).toBe(winner === 'append' ? 'ready' : 'completed');
-    await expect(activity.getByText(`任务状态 ${outcome.task_status}`, { exact: true })).toBeVisible();
+    await expect(activity.getByText(`Task status ${outcome.task_status}`, { exact: true })).toBeVisible();
     if (winner === 'append') {
       await expect(activity.getByText('real racing new instruction', { exact: true })).toBeVisible();
-      await expect(activity.getByText('排队中', { exact: true })).toBeVisible();
-      await expect(activity.getByText(/当前运行 .* · active/)).toBeVisible();
+      await expect(activity.getByText('Queued', { exact: true })).toBeVisible();
+      await expect(activity.getByText(/Current run .* · active/)).toBeVisible();
     } else {
       await expect(activity.getByText('real racing new instruction', { exact: true })).toHaveCount(0);
-      await expect(activity.getByText(/当前运行 .* · completed/)).toBeVisible();
+      await expect(activity.getByText(/Current run .* · completed/)).toBeVisible();
     }
     return;
   }
   if (scenario.startsWith('authority-')) {
-    await expect(page.getByRole('heading', { name: '只读分析结果' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Read-only analysis result' })).toBeVisible();
     await expect(activity.getByText(/D4 verification metadata/)).toBeVisible();
     const denied = page.waitForResponse(r => r.url().includes(`/api/agent/tasks/${taskId}/activity`)
       && [401,403,404].includes(r.status()));
@@ -102,7 +102,7 @@ test(`actual readonly sidebar ${scenario}`, async ({ page, context }) => {
     await denied;
     await expect(activity).toHaveCount(0);
     await expect(page.getByTestId('agent-activity-window')).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: '只读分析结果' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Read-only analysis result' })).toHaveCount(0);
     await expect(page.getByText(/D4 verification metadata/)).toHaveCount(0);
     return;
   }
@@ -170,7 +170,7 @@ test(`actual readonly sidebar ${scenario}`, async ({ page, context }) => {
       }
     });
     await failed;
-    await expect(page.getByText('连接中断，重试中')).toBeVisible();
+    await expect(page.getByText('Connection lost, retrying')).toBeVisible();
     await expect(page.getByTestId('agent-activity-window')).toHaveCount(0); // old body withdrawn too
     await expect.poll(() => sequences(page), { timeout: 10000 }).toEqual(range(12,111));
     expect(retriedLatestTime - failureTime).toBeGreaterThanOrEqual(4900);
@@ -180,14 +180,14 @@ test(`actual readonly sidebar ${scenario}`, async ({ page, context }) => {
 
   // Closing the UI does not stop the actual independent OS plugin process.
   await fixture(page, 'start', { hold: true, checkpoint: true });
-  await page.getByRole('button', { name: '关闭任务侧栏' }).click();
+  await page.getByRole('button', { name: 'Close task sidebar' }).click();
   await expect(page.getByTestId('agent-activity-window')).toHaveCount(0);
   await fixture(page, 'release');
   const first = await fixture(page, 'join');
   expect(first.code).toBe(0);
   expect(first.contexts).toEqual([200,200]);
   await open(page);
-  await expect(page.getByRole('heading', { name: '只读分析结果' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Read-only analysis result' })).toBeVisible();
   // Lifespan-off recommendation features are outside this acceptance scope.
   // Wait for real background notices to expire; never fabricate/hide responses.
   await expect(page.locator('.ant-message-notice')).toHaveCount(0, { timeout: 10000 });
@@ -197,44 +197,44 @@ test(`actual readonly sidebar ${scenario}`, async ({ page, context }) => {
   const checkpointResponse = await page.request.get(`${backend}/api/agent/tasks/${taskId}/checkpoints/${first.output.checkpoint_id}`, { headers });
   expect(resultResponse.status()).toBe(200);
   expect(checkpointResponse.status()).toBe(200);
-  const resultRow = activity.locator('li[data-sequence]').filter({ has: page.getByRole('heading', { name: '只读分析结果', exact: true }) });
-  const checkpointRow = activity.locator('li[data-sequence]').filter({ has: page.getByRole('heading', { name: `只读检查点 ${first.output.checkpoint_id}`, exact: true }) });
+  const resultRow = activity.locator('li[data-sequence]').filter({ has: page.getByRole('heading', { name: 'Read-only analysis result', exact: true }) });
+  const checkpointRow = activity.locator('li[data-sequence]').filter({ has: page.getByRole('heading', { name: `Read-only checkpoint ${first.output.checkpoint_id}`, exact: true }) });
   await sourceGeometry(resultRow, activity, (await resultResponse.json()).sources, 'result');
   await sourceGeometry(checkpointRow, activity, (await checkpointResponse.json()).sources, 'checkpoint');
-  await page.getByRole('heading', { name: '只读分析结果' }).scrollIntoViewIfNeeded();
+  await page.getByRole('heading', { name: 'Read-only analysis result' }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: '/tmp/openqms_r3_sidebar_verified.png' });
-  await page.getByRole('heading', { name: `只读检查点 ${first.output.checkpoint_id}` }).scrollIntoViewIfNeeded();
+  await page.getByRole('heading', { name: `Read-only checkpoint ${first.output.checkpoint_id}` }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: '/tmp/openqms_r3_sidebar_checkpoint_verified.png' });
-  await page.getByRole('link', { name: `目标报告 ${report}` }).click();
+  await page.getByRole('link', { name: `Target report ${report}` }).click();
   await expect(page).toHaveURL(new RegExp(`/capa/${report}$`));
-  await page.getByRole('button', { name: '关闭任务侧栏' }).click();
+  await page.getByRole('button', { name: 'Close task sidebar' }).click();
   // Real SPA navigation and real factory/product-line selectors retain Task A.
   await page.locator('[data-e2e="factory-switcher"]').click();
-  await page.locator('.ant-select-item-option').filter({ hasText: '浏览器第二工厂' }).click();
+  await page.locator('.ant-select-item-option').filter({ hasText: 'Browser second factory' }).click();
   await page.locator('.ant-layout-header .ant-select').nth(1).click();
-  await page.locator('.ant-select-item-option').filter({ hasText: '浏览器第二产品线' }).click();
+  await page.locator('.ant-select-item-option').filter({ hasText: 'Browser second product line' }).click();
   await page.locator('[data-e2e="menu-capa"]').click();
   await page.locator('[data-e2e="row-8D-BROWSER-B"]').getByRole('button').click();
   await expect(page).toHaveURL(new RegExp(`/capa/${reportB}$`));
   await open(page);
-  await expect(page.getByRole('combobox', { name: '选择任务' })).toHaveValue(taskId);
-  await expect(page.getByRole('link', { name: `目标报告 ${report}` })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Select task' })).toHaveValue(taskId);
+  await expect(page.getByRole('link', { name: `Target report ${report}` })).toBeVisible();
   expect((await fixture(page, 'state')).tasks).toHaveLength(1);
-  await page.getByRole('button', { name: '关闭任务侧栏' }).click();
-  await page.getByRole('button', { name: '以本报告创建任务' }).click();
-  await page.getByRole('textbox', { name: '初始指令' }).fill('显式为报告 B 创建任务');
+  await page.getByRole('button', { name: 'Close task sidebar' }).click();
+  await page.getByRole('button', { name: 'Create task from this report' }).click();
+  await page.getByRole('textbox', { name: 'Initial instruction' }).fill('Explicitly create task for report B');
   const create = page.waitForResponse(r => r.request().method()==='POST' && new URL(r.url()).pathname==='/api/agent/tasks');
-  await page.getByRole('button', { name: '创建任务', exact: true }).click();
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
   const created = await (await create).json();
   expect(created.target_capa_id).toBe(reportB);
   expect(created.task_id).not.toBe(taskId);
   expect((await fixture(page, 'state')).tasks).toHaveLength(2);
-  await expect(activity.getByText('任务状态 ready', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '取消任务' }).click();
-  await expect(activity.getByText('任务状态 cancelled', { exact: true })).toBeVisible();
-  await expect(activity.getByText('排队中：终止时未确认接收（不代表已处理）', { exact: true })).toBeVisible();
-  await page.getByRole('combobox', { name: '选择任务' }).selectOption(taskId);
-  await expect(page.getByRole('button', { name: '暂停', exact: true })).toBeEnabled();
+  await expect(activity.getByText('Task status ready', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel task' }).click();
+  await expect(activity.getByText('Task status cancelled', { exact: true })).toBeVisible();
+  await expect(activity.getByText('Queued: receipt not confirmed at termination (does not mean processed)', { exact: true })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Select task' }).selectOption(taskId);
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeEnabled();
   // Lost response retry uses the exact original body/key and server single op.
   const controlBodies: string[] = [];
   let lose = true;
@@ -244,53 +244,53 @@ test(`actual readonly sidebar ${scenario}`, async ({ page, context }) => {
     if (lose) { lose = false; await route.abort('failed'); }
     else await route.fulfill({ response });
   });
-  await page.getByRole('button', { name: '暂停', exact: true }).evaluate(button => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
-  await expect(page.getByRole('button', { name: '重试原控制操作' })).toBeVisible();
-  await page.getByRole('button', { name: '重试原控制操作' }).click();
-  await expect(activity.getByText('任务状态 paused', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Pause', exact: true }).evaluate(button => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
+  await expect(page.getByRole('button', { name: 'Retry original control action' })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry original control action' }).click();
+  await expect(activity.getByText('Task status paused', { exact: true })).toBeVisible();
   expect(controlBodies).toHaveLength(2);
   expect(controlBodies[1]).toBe(controlBodies[0]);
   expect((await fixture(page, 'state')).controls).toBe(1);
   expect((await fixture(page, 'state')).pause_audits).toBe(1);
   await page.unroute(`**/api/agent/tasks/${taskId}/control`);
-  await page.getByRole('textbox', { name: '追加指令' }).fill('暂停期间追加的新指令');
-  await page.getByRole('button', { name: '发送指令' }).click();
-  await expect(activity.getByText('暂停期间追加的新指令', { exact: true })).toBeVisible();
-  await expect(activity.getByText('排队中', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '继续', exact: true }).click();
-  await expect(activity.getByText('任务状态 ready', { exact: true })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Append instruction' }).fill('New instruction appended while paused');
+  await page.getByRole('button', { name: 'Send instruction' }).click();
+  await expect(activity.getByText('New instruction appended while paused', { exact: true })).toBeVisible();
+  await expect(activity.getByText('Queued', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(activity.getByText('Task status ready', { exact: true })).toBeVisible();
   await fixture(page, 'start', { hold: true });
-  await expect(activity.getByText(`当前运行 ${first.output.run_id} · active`, { exact: true })).toBeVisible();
+  await expect(activity.getByText(`Current run ${first.output.run_id} · active`, { exact: true })).toBeVisible();
   // Pause after real first report receipt, before its dependent metadata query.
-  await page.getByRole('button', { name: '暂停', exact: true }).click();
-  await expect(activity.getByText('任务状态 paused', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(activity.getByText('Task status paused', { exact: true })).toBeVisible();
   await fixture(page, 'release');
   const interrupted = await fixture(page, 'join');
   expect(interrupted.code).toBe(1);
   expect(interrupted.safe_failure).toBeTruthy();
   expect(interrupted.contexts).toEqual([200,401]);
   expect(interrupted.history).toEqual([[1,2]]);
-  await page.getByRole('button', { name: '继续', exact: true }).click();
-  await expect(activity.getByText('任务状态 ready', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(activity.getByText('Task status ready', { exact: true })).toBeVisible();
   await fixture(page, 'start', { checkpoint: true });
   const resumed = await fixture(page, 'join');
   expect(resumed.code).toBe(0);
   expect(resumed.history).toEqual([[1,2,3]]);
   expect(resumed.output.run_id).toBe(first.output.run_id);
-  await expect(activity.getByText(`只读检查点 ${resumed.output.checkpoint_id}`, { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '暂停', exact: true }).click();
-  await expect(activity.getByText('任务状态 paused', { exact: true })).toBeVisible();
+  await expect(activity.getByText(`Read-only checkpoint ${resumed.output.checkpoint_id}`, { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  await expect(activity.getByText('Task status paused', { exact: true })).toBeVisible();
   await fixture(page, 'edit');
-  await page.getByRole('textbox', { name: '追加指令' }).fill('检查点后新增指令');
-  await page.getByRole('button', { name: '发送指令' }).click();
-  const latestCheckpoint = activity.locator('li[data-sequence]').filter({ hasText: `只读检查点 ${resumed.output.checkpoint_id}` });
-  await latestCheckpoint.getByRole('button', { name: '从此检查点重启' }).click();
-  await expect(activity.getByText(/当前运行 .* · pending/)).toBeVisible();
+  await page.getByRole('textbox', { name: 'Append instruction' }).fill('Instruction added after checkpoint');
+  await page.getByRole('button', { name: 'Send instruction' }).click();
+  const latestCheckpoint = activity.locator('li[data-sequence]').filter({ hasText: `Read-only checkpoint ${resumed.output.checkpoint_id}` });
+  await latestCheckpoint.getByRole('button', { name: 'Restart from this checkpoint' }).click();
+  await expect(activity.getByText(/Current run .* · pending/)).toBeVisible();
   await fixture(page, 'start', { finish: true });
   const restarted = await fixture(page, 'join');
   expect(restarted.code).toBe(0);
   expect(restarted.output.run_id).not.toBe(first.output.run_id);
   expect(restarted.history).toEqual([[1,2,3]]);
-  await expect(activity.getByText('任务状态 completed', { exact: true })).toBeVisible();
+  await expect(activity.getByText('Task status completed', { exact: true })).toBeVisible();
   await expect(activity.getByText(/1 failed/)).toBeVisible();
 });

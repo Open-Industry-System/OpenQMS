@@ -1,19 +1,19 @@
 /**
- * US-E2E-01.6 — 8D→供应商风险输入故事级 spec。
+ * US-E2E-01.6 — 8D→Story-level spec for supplier risk input.
  *
- * 依赖 seed_e2e：
+ * Depends on seed_e2e:
  *  - 8D-E2E-RISK-001（D7_PREVENTION + supplier_id + FMEA + D7 confirmed action）
- *  - 8D-E2E-RISK-HIST-001（ARCHIVED，同 supplier + PL + fmea_node → matched repeat）
+ *  - 8D-E2E-RISK-HIST-001(ARCHIVED, same supplier + PL + fmea_node -> matched repeat)
  *  - D3-SUP-E2E-001 + R11 supplier risk configs
  *
- * 无 LLM 凭证也必须全绿。IDs 按 document_no 运行时解析。
+ * Must be fully green without LLM credentials. IDs are resolved from document_no at runtime.
  *
- * 角色：
+ * Roles:
  *  - engineer（field_qe）：CAPA EDIT → advance D7_PREVENTION→D7_COMPLETED
  *  - manager：CAPA EDIT + supplier_risk EDIT → confirm-repeat
- *  - admin：审计日志断言
+ *  - admin: audit log assertion
  *
- * 注意：engineer 的 supplier_risk=VIEW only，不能 confirm-repeat。
+ * Note: engineer has supplier_risk=VIEW only and cannot confirm-repeat.
  */
 import { test, expect } from "@playwright/test";
 import { accountPassword } from "../../fixtures/seed-state";
@@ -77,7 +77,7 @@ async function waitForProcessed(
   );
 }
 
-test.describe("US-E2E-01.6 8D→供应商风险输入", () => {
+test.describe("US-E2E-01.6 8D→Supplier risk input", () => {
   test.describe.configure({ mode: "serial" });
 
   test("advance D7 → worker processes risk input → confirm-repeat", async () => {

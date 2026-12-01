@@ -1,13 +1,13 @@
 /**
- * DFMEA 向导 5T「工具/趋势」字段的 token 序列化工具。
- * 存盘为「、」(顿号) 分隔的 string；内存为 string[] 供 antd Select mode="tags" 使用。
- * 双向都做 trim、去空、去重（保持首次出现顺序），避免「手输 + chip toggle + AI chip」产生重复 tag。
+ * DFMEA DFMEA wizard 5T tools/trends field token serialisation.
+ * Stored as a string separated by 、 (ideographic comma); in memory a string[] for antd Select mode="tags" usage.
+ * Both directions trim, drop empty values and deduplicate (keeping first occurrence order), avoiding duplicate tags from manual input + chip toggle + AI chip.
  */
 
 const SEPARATOR = "、";
 const SPLIT_RE = /[、,;，；]/;
 
-/** 「、,;，；」分隔的 string → 去空去重保序的 string[]。 */
+/** string separated by 、,;，； -> string[] without empties/duplicates, order preserved. */
 export function parseScopeTokens(s: string | null | undefined): string[] {
   if (!s) return [];
   const seen = new Set<string>();
@@ -21,7 +21,7 @@ export function parseScopeTokens(s: string | null | undefined): string[] {
   return out;
 }
 
-/** string[] → 「、」分隔的 string（同样 trim、去空、去重保序）。 */
+/** string[] → string separated by 、 (likewise trimmed, empties dropped, deduplicated in order). */
 export function stringifyScopeTokens(arr: string[] | null | undefined): string {
   if (!arr || arr.length === 0) return "";
   const seen = new Set<string>();

@@ -1,14 +1,14 @@
 import type { GraphNode, GraphEdge } from "../types";
 
 /**
- * DFMEA 向导 Step 1 结构树的渲染顺序。
+ * DFMEA DFMEA wizard step 1 structure tree render order.
  *
- * 以边为源真值，按 DFS（父节点紧跟其 own 子节点）遍历结构节点；
- * 每个父节点的子树保持连续，避免“子系统A 的零件落到子系统B 下面”
- * 的错位（仅按 depth 排序会把所有 Component 汇集到所有 Subsystem 之后）。
+ * Edges are the source of truth; structure nodes are traversed DFS (each parent followed by its own children);
+ * each parent subtree stays contiguous, avoiding components of subsystem A ending up below subsystem B”
+ * misplacement (sorting by depth alone would collect all Components after all Subsystems).
  *
- * 悬边（source/target 不在 structureNodes 内）忽略；游离节点（无父边）
- * 作为根遍历；仍未访问到的节点追加到末尾，确保始终可渲染。
+ * Dangling edges (source/target not in structureNodes) are ignored; detached nodes (no parent edge)
+ * are traversed as roots; nodes still unvisited are appended at the end so they always render.
  */
 export function orderStructureNodes(
   structureNodes: GraphNode[],

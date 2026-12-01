@@ -6,8 +6,8 @@ interface StatusBadgeProps {
 }
 
 /**
- * 工业风 LED 状态徽章。
- * 映射常见业务状态到视觉语义：草稿、进行中、成功/批准、警告/返工、错误/高风险、信息/普通。
+ * LED-style status badge.
+ * Maps common business states to visual semantics: draft, in progress, success/approved, warning/rework, error/high risk, info/neutral.
  */
 export default function StatusBadge({ status, children, className, style }: StatusBadgeProps) {
   const normalized = (status || "").toLowerCase();

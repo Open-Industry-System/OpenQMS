@@ -232,9 +232,9 @@ export default function DocGatePanel({
     } catch (e: unknown) {
       if (!request.current()) return;
       const msg = errMsg(e);
-      if (["文档已变更", "Dokument wurde", "Document changed"].some((m) => msg.includes(m))) {
+      if (["\u6587\u6863\u5df2\u53d8\u66f4", "Dokument wurde", "Document changed"].some((m) => msg.includes(m))) {
         message.error(t("docGate.docChanged"));
-      } else if (["分析输入已变更", "Analyseeingaben haben sich geändert", "Analysis inputs changed"].some((m) => msg.includes(m))) {
+      } else if (["\u5206\u6790\u8f93\u5165\u5df2\u53d8\u66f4", "Analyseeingaben haben sich geändert", "Analysis inputs changed"].some((m) => msg.includes(m))) {
         message.error(t("docGate.inputChanged"));
       } else {
         message.error(msg);

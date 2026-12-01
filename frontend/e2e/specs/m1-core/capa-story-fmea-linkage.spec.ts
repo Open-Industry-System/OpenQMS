@@ -1,12 +1,12 @@
 /**
- * US-E2E-01.4 — 8D ↔ FMEA 双向追溯故事级 spec。
+ * US-E2E-01.4 — 8D ↔ FMEA Story-level spec for bidirectional traceability.
  *
- * 依赖 seed_e2e：
+ * Depends on seed_e2e:
  *  - PFMEA-E2E-FMEA-LINK-001（fm-1 / cause-link / pc-link）
  *  - 8D-E2E-FMEA-LINK-001（header + D4 source_ref + D7 confirmed）
- *  - 8D-E2E-FMEA-LINK-002（D7 skipped 对照，反查不出现）
+ *  - 8D-E2E-FMEA-LINK-002(D7 skipped control, must not show up in reverse lookup)
  *
- * 无 LLM 凭证也必须全绿。IDs 按 document_no 运行时解析，不依赖 process.env。
+ * Must be fully green without LLM credentials. IDs are resolved from document_no at runtime, no process.env.
  */
 import { test, expect } from "@playwright/test";
 import { accountPassword } from "../../fixtures/seed-state";
@@ -52,8 +52,8 @@ async function resolveSeedIds(): Promise<{ capaId: string; fmeaId: string }> {
   return { capaId: capa.report_id, fmeaId: fmea.fmea_id };
 }
 
-test.describe("US-E2E-01.4 FMEA 双向追溯", () => {
-  test("8D→FMEA: Cause 节点深链高亮", async ({ browser }) => {
+test.describe("US-E2E-01.4 FMEA Bidirectional traceability", () => {
+  test("8D→FMEA: Cause node deep link highlight", async ({ browser }) => {
     const { capaId } = await resolveSeedIds();
     const ctx = await browser.newContext({ storageState: "e2e/.storage-state/engineer.json" });
     const page = await ctx.newPage();
@@ -77,7 +77,7 @@ test.describe("US-E2E-01.4 FMEA 双向追溯", () => {
     await ctx.close();
   });
 
-  test("FMEA→8D: related-capa 含该 8D + sources", async ({ browser }) => {
+  test("FMEA→8D: related-capa contains the 8D + sources", async ({ browser }) => {
     const { fmeaId } = await resolveSeedIds();
     const ctx = await browser.newContext({ storageState: "e2e/.storage-state/engineer.json" });
     const page = await ctx.newPage();
@@ -95,7 +95,7 @@ test.describe("US-E2E-01.4 FMEA 双向追溯", () => {
     await ctx.close();
   });
 
-  test("FMEA→8D: skipped 对照不出现", async ({ browser }) => {
+  test("FMEA→8D: skipped control does not appear", async ({ browser }) => {
     const { fmeaId } = await resolveSeedIds();
     const ctx = await browser.newContext({ storageState: "e2e/.storage-state/engineer.json" });
     const page = await ctx.newPage();
@@ -111,7 +111,7 @@ test.describe("US-E2E-01.4 FMEA 双向追溯", () => {
     await ctx.close();
   });
 
-  test("审计: header / d4_cause / d7_prevention 的 FMEA_LINKAGE_CREATED", async () => {
+  test("Audit: header / d4_cause / d7_prevention FMEA_LINKAGE_CREATED", async () => {
     const { capaId } = await resolveSeedIds();
     const adminPw = await accountPassword("admin");
     const token = await loginForToken("admin", adminPw);

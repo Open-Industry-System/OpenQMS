@@ -23,7 +23,7 @@ vi.mock("../../api/agentTasks", async () => ({
   launchTask: vi.fn()
 }));
 vi.mock("./AgentTaskAttachments", () => ({
-  default: ({ taskId }: { taskId: string }) => <div data-testid="task-attachments">附件任务 {taskId}</div>
+  default: ({ taskId }: { taskId: string }) => <div data-testid="task-attachments">Attachment task {taskId}</div>
 }));
 const a = "00000000-0000-4000-8000-000000000001", b = "00000000-0000-4000-8000-000000000002", run = "00000000-0000-4000-8000-000000000003";
 const task = {
@@ -51,11 +51,11 @@ function TestPage({ report = a }: {
   const ctx = useAgentTaskContext();
   const location = useLocation();
   return <>
-    <button onClick={() => ctx?.beginCreate(report)}>创建 {report}</button>
-    <button onClick={() => ctx?.selectTask(task)}>选择 A</button>
-    <span>页面 {report}</span>
-    <span>地址 {location.pathname}</span>
-    <span>选中任务 {ctx?.selectedTask?.task_id ?? "none"}</span>
+    <button onClick={() => ctx?.beginCreate(report)}>Create {report}</button>
+    <button onClick={() => ctx?.selectTask(task)}>Select A</button>
+    <span>Page {report}</span>
+    <span>Address {location.pathname}</span>
+    <span>Selected task {ctx?.selectedTask?.task_id ?? "none"}</span>
   </>;
 }
 function Harness({ report = a }: {
@@ -70,7 +70,7 @@ function Harness({ report = a }: {
 }
 async function select() {
   await waitFor(() => expect(screen.getByRole("button", { name: "Agent tasks" })).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: "选择 A" }));
+  fireEvent.click(screen.getByRole("button", { name: "Select A" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled());
 }
 beforeEach(() => {
@@ -86,13 +86,13 @@ beforeEach(() => {
     page_size: 20
   });
   vi.mocked(api.listTaskInstallations).mockResolvedValue({ items: [{ installation_id: a, plugin_key: "readonly", plugin_version: "1.0" }] });
-  vi.mocked(proposals.listTaskD5Proposals).mockResolvedValue({items:[{proposal_id:b,task_id:a,original_text:"旧建议",state:"pending",basis_current:true,can_adopt:true,can_withdraw:true,created_at:task.created_at}],total:1,page:1,page_size:20});
+  vi.mocked(proposals.listTaskD5Proposals).mockResolvedValue({items:[{proposal_id:b,task_id:a,original_text:"Old suggestion",state:"pending",basis_current:true,can_adopt:true,can_withdraw:true,created_at:task.created_at}],total:1,page:1,page_size:20});
   vi.mocked(api.listTaskD5Checkpoints).mockResolvedValue({items:[],total:0,page:1,page_size:20});
   vi.mocked(proposals.listD5Measures).mockResolvedValue({legacy_text:null,items:[],total:0,page:1,page_size:20});
   vi.mocked(proposals.checkpointProposals).mockResolvedValue([]);
   vi.mocked(api.getTaskActivity).mockResolvedValue(page);
-  vi.mocked(api.listModelDeployments).mockResolvedValue({items:[{deployment_id:a,name:"模型甲",version:"1",kind:"local"},{deployment_id:b,name:"模型乙",version:"2",kind:"cloud"}]});
-  vi.mocked(api.getTaskWorkflow).mockResolvedValue({status:"waiting",question:"请补充",checkpoint_id:null});
+  vi.mocked(api.listModelDeployments).mockResolvedValue({items:[{deployment_id:a,name:"Model A",version:"1",kind:"local"},{deployment_id:b,name:"Model B",version:"2",kind:"cloud"}]});
+  vi.mocked(api.getTaskWorkflow).mockResolvedValue({status:"waiting",question:"Please add details",checkpoint_id:null});
 });
 afterEach(() => {
   cleanup();
@@ -113,7 +113,7 @@ describe("global user task sidebar", () => {
             message_id: b,
             sequence: 1,
             author_id: a,
-            content: "受限目录测试指令",
+            content: "Restricted directory test instruction",
             data_class: "restricted",
             state: "received"
           },
@@ -128,7 +128,7 @@ describe("global user task sidebar", () => {
             run_id: run,
             data_class: "restricted",
             payload: {
-              explanations: ["受限目录测试结果"],
+              explanations: ["Restricted directory test result"],
               support: [],
               opposition: [],
               missing_information: [],
@@ -165,12 +165,12 @@ describe("global user task sidebar", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    fireEvent.click(screen.getByRole("button", { name: "选择 A" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select A" }));
     await act(async () => {
       await Promise.resolve();
     });
-    expect(screen.getByText("受限目录测试指令")).toBeInTheDocument();
-    expect(screen.getByText("受限目录测试结果")).toBeInTheDocument();
+    expect(screen.getByText("Restricted directory test instruction")).toBeInTheDocument();
+    expect(screen.getByText("Restricted directory test result")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000);
@@ -181,9 +181,9 @@ describe("global user task sidebar", () => {
     await act(async () => {
       rejectDirectory({ response: { status } });
     });
-    expect(screen.getByText("选中任务 none")).toBeInTheDocument();
-    expect(screen.queryByText("受限目录测试指令")).toBeNull();
-    expect(screen.queryByText("受限目录测试结果")).toBeNull();
+    expect(screen.getByText("Selected task none")).toBeInTheDocument();
+    expect(screen.queryByText("Restricted directory test instruction")).toBeNull();
+    expect(screen.queryByText("Restricted directory test result")).toBeNull();
     expect(screen.queryByRole("link", { name: `Target report ${a}` })).toBeNull();
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send instruction" })).toBeNull();
@@ -195,8 +195,8 @@ describe("global user task sidebar", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10000);
     });
-    expect(screen.queryByText("受限目录测试指令")).toBeNull();
-    expect(screen.queryByText("受限目录测试结果")).toBeNull();
+    expect(screen.queryByText("Restricted directory test instruction")).toBeNull();
+    expect(screen.queryByText("Restricted directory test result")).toBeNull();
     expect(api.getTaskActivity).toHaveBeenCalledTimes(2);
     expect(api.listTasks).toHaveBeenCalledTimes(3);
     expect(screen.getByRole("button", { name: "Next task page" })).toBeDisabled();
@@ -204,7 +204,7 @@ describe("global user task sidebar", () => {
   it("mounts the selected task attachment panel after activity without changing runtime controls", async () => {
     render(<Harness />);
     await select();
-    expect(screen.getByTestId("task-attachments")).toHaveTextContent(`附件任务 ${a}`);
+    expect(screen.getByTestId("task-attachments")).toHaveTextContent(`Attachment task ${a}`);
     expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Send instruction" })).toBeDisabled();
   });
@@ -212,7 +212,7 @@ describe("global user task sidebar", () => {
     render(<Harness />);
     await select();
     fireEvent.click(screen.getByRole("link", { name: `Target report ${a}` }));
-    await waitFor(() => expect(screen.getByText(`地址 /capa/${a}`)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(`Address /capa/${a}`)).toBeInTheDocument());
     expect(screen.getByRole("link", { name: `Target report ${a}` })).toBeInTheDocument();
   });
   it("A target persists across B navigation and factory/PL selection; JWT refresh preserves selection", async () => {
@@ -252,7 +252,7 @@ describe("global user task sidebar", () => {
     vi.mocked(api.getTaskActivity).mockRejectedValueOnce({ response: { status: 401 } }).mockResolvedValue(page);
     render(<Harness />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Agent tasks" })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "选择 A" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select A" }));
     await waitFor(() => expect(screen.getByText("Task access expired")).toBeInTheDocument());
     expect(screen.queryByRole("link", { name: `Target report ${a}` })).toBeNull();
     act(() => {
@@ -296,25 +296,25 @@ describe("global user task sidebar", () => {
     vi.mocked(api.listTaskInstallations).mockResolvedValue({ items: [] });
     render(<Harness />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Agent tasks" })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: `创建 ${a}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Create ${a}` }));
     await waitFor(() => expect(screen.getByText("No plugin installation available for this report; cannot create a task.")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Create task" })).toBeDisabled();
-    expect(screen.queryByLabelText(/secret|密钥/i)).toBeNull();
+    expect(screen.queryByLabelText(/secret|Secret key/i)).toBeNull();
   });
   it("creates with exact immutable explicit report body", async () => {
     vi.mocked(api.createTask).mockResolvedValue(task);
     render(<Harness />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Agent tasks" })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: `创建 ${a}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Create ${a}` }));
     await waitFor(() => expect(screen.getByLabelText("Initial instruction")).toBeEnabled());
-    fireEvent.change(screen.getByLabelText("Initial instruction"), { target: { value: "读取事实" } });
+    fireEvent.change(screen.getByLabelText("Initial instruction"), { target: { value: "Read facts" } });
     fireEvent.click(screen.getByRole("button", { name: "Create task" }));
     await waitFor(() => expect(api.createTask).toHaveBeenCalled());
     expect(api.createTask).toHaveBeenCalledWith({
       report_id: a,
       installation_id: a,
       request_key: expect.any(String),
-      initial_text: "读取事实"
+      initial_text: "Read facts"
     }, expect.any(AbortSignal));
   });
   it("unconfirmed append retries same original body/key despite input changes; duplicate clicks prevented", async () => {
@@ -324,7 +324,7 @@ describe("global user task sidebar", () => {
     })).mockResolvedValueOnce({ message_id: b, sequence: 1, state: "accepted" });
     render(<Harness />);
     await select();
-    fireEvent.change(screen.getByLabelText("Additional instruction"), { target: { value: "原始指令" } });
+    fireEvent.change(screen.getByLabelText("Additional instruction"), { target: { value: "Original instruction" } });
     fireEvent.click(screen.getByRole("button", { name: "Send instruction" }));
     fireEvent.click(screen.getByRole("button", { name: "Send instruction" }));
     expect(api.appendTaskMessage).toHaveBeenCalledTimes(1);
@@ -360,38 +360,38 @@ describe("global user task sidebar", () => {
 });
 
 it("keeps Enter addressed to bound A after selecting B; only explicit new task uses B", async () => {
-  const bound = {...task, model_deployment:{deployment_id:a,name:"模型甲",version:"1"}};
+  const bound = {...task, model_deployment:{deployment_id:a,name:"Model A",version:"1"}};
   vi.mocked(api.listTasks).mockResolvedValue({items:[bound],total:1,page:1,page_size:20});
   vi.mocked(api.listTaskInstallations).mockResolvedValue({items:[{installation_id:a,plugin_key:"openqms.controlled-d5-model",plugin_version:"1"}]});
   vi.mocked(api.appendTaskMessage).mockResolvedValue({message_id:b,sequence:1,state:"accepted"});
-  vi.mocked(api.createTask).mockResolvedValue({...bound,task_id:b,model_deployment:{deployment_id:b,name:"模型乙",version:"2"}});
+  vi.mocked(api.createTask).mockResolvedValue({...bound,task_id:b,model_deployment:{deployment_id:b,name:"Model B",version:"2"}});
   render(<Harness />);
   await select();
   fireEvent.change(screen.getByLabelText("Select task"),{target:{value:a}});
-  await waitFor(() => expect(screen.getByText("Current recipient: 模型甲 · 1")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button",{name:`创建 ${a}`}));
+  await waitFor(() => expect(screen.getByText("Current recipient: Model A · 1")).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button",{name:`Create ${a}`}));
   await waitFor(() => expect(screen.getByLabelText("New task model")).toBeEnabled());
   fireEvent.change(screen.getByLabelText("New task model"),{target:{value:b}});
-  fireEvent.change(screen.getByLabelText("Additional instruction"),{target:{value:"继续甲"}});
+  fireEvent.change(screen.getByLabelText("Additional instruction"),{target:{value:"Resume A"}});
   fireEvent.keyDown(screen.getByLabelText("Additional instruction"),{key:"Enter",code:"Enter"});
-  await waitFor(() => expect(api.appendTaskMessage).toHaveBeenCalledWith(a,{content:"继续甲",idempotency_key:expect.any(String)},expect.any(AbortSignal)));
-  fireEvent.change(screen.getByLabelText("Initial instruction"),{target:{value:"新任务乙"}});
-  fireEvent.click(screen.getByRole("button",{name:"Start new task with 模型乙 · 2 (free chat)"}));
-  await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({model_deployment_id:b,initial_text:"新任务乙"}),expect.any(AbortSignal)));
+  await waitFor(() => expect(api.appendTaskMessage).toHaveBeenCalledWith(a,{content:"Resume A",idempotency_key:expect.any(String)},expect.any(AbortSignal)));
+  fireEvent.change(screen.getByLabelText("Initial instruction"),{target:{value:"New task B"}});
+  fireEvent.click(screen.getByRole("button",{name:"Start new task with Model B · 2 (free chat)"}));
+  await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({model_deployment_id:b,initial_text:"New task B"}),expect.any(AbortSignal)));
 });
 it("polls model questions and accepts supplement while launch is pending",async()=>{
   vi.mocked(api.getTaskActivity).mockResolvedValue({...page,run_status:"pending"});
-  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:"模型甲",version:"1"}}],total:1,page:1,page_size:20});
+  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:"Model A",version:"1"}}],total:1,page:1,page_size:20});
   vi.mocked(api.launchTask).mockReturnValue(new Promise(()=>{}));
   render(<Harness />); await select();
   fireEvent.change(screen.getByLabelText("Select task"),{target:{value:a}});
   fireEvent.click(await screen.findByRole("button",{name:"Launch model task"}));
   await waitFor(()=>expect(api.launchTask).toHaveBeenCalledTimes(1));
-  expect(await screen.findByText("请补充")).toBeInTheDocument();
+  expect(await screen.findByText("Please add details")).toBeInTheDocument();
   expect(screen.getByLabelText("Additional instruction")).toBeEnabled();
 });
 it('sends correction only as explicit source-free intent for a current-task pending proposal',async()=>{
-  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'模型甲',version:'1'}}],total:1,page:1,page_size:20});
+  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'Model A',version:'1'}}],total:1,page:1,page_size:20});
   render(<Harness />); await select();
   fireEvent.change(screen.getByLabelText('Select task'),{target:{value:a}});
   fireEvent.change(await screen.findByLabelText('Correct current task proposal'),{target:{value:b}});
@@ -404,22 +404,22 @@ it('discards late model options after changing the creation report',async()=>{
   vi.mocked(api.listTaskInstallations).mockResolvedValue({items:[{installation_id:a,plugin_key:'openqms.controlled-d5-model',plugin_version:'1'}]});
   const view=render(<Harness />);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Agent tasks'})).toBeInTheDocument());
-  fireEvent.click(screen.getByRole('button',{name:`创建 ${a}`}));
+  fireEvent.click(screen.getByRole('button',{name:`Create ${a}`}));
   await waitFor(()=>expect(api.listModelDeployments).toHaveBeenCalledTimes(1));
   view.rerender(<Harness report={b}/>);
-  fireEvent.click(screen.getByRole('button',{name:`创建 ${b}`}));
-  await act(async()=>resolve({items:[{deployment_id:a,name:'迟到旧模型',version:'1',kind:'local'}]}));
-  expect(screen.queryByText(/迟到旧模型/)).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:`Create ${b}`}));
+  await act(async()=>resolve({items:[{deployment_id:a,name:'Late old model',version:'1',kind:'local'}]}));
+  expect(screen.queryByText(/Late old model/)).toBeNull();
   expect(screen.getByRole('button',{name:'Start new task with selected model (free chat)'})).toBeDisabled();
 });
 it('clears an old model question on workflow denial without switching recipients',async()=>{
-  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'模型甲',version:'1'}}],total:1,page:1,page_size:20});
-  vi.mocked(api.getTaskWorkflow).mockResolvedValueOnce({status:'waiting',question:'受限旧问题',checkpoint_id:null}).mockRejectedValue({response:{status:403}});
+  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'Model A',version:'1'}}],total:1,page:1,page_size:20});
+  vi.mocked(api.getTaskWorkflow).mockResolvedValueOnce({status:'waiting',question:'Restricted old question',checkpoint_id:null}).mockRejectedValue({response:{status:403}});
   render(<Harness />);await select();
   fireEvent.change(screen.getByLabelText('Select task'),{target:{value:a}});
-  await screen.findByText('受限旧问题');
-  await waitFor(()=>expect(screen.queryByText('受限旧问题')).toBeNull(),{timeout:2500});
-  expect(screen.getByText('Current recipient: 模型甲 · 1')).toBeInTheDocument();
+  await screen.findByText('Restricted old question');
+  await waitFor(()=>expect(screen.queryByText('Restricted old question')).toBeNull(),{timeout:2500});
+  expect(screen.getByText('Current recipient: Model A · 1')).toBeInTheDocument();
   expect(api.launchTask).not.toHaveBeenCalled();
 });
 it('explicit source-free start uses selected approved model without rewriting free initial text',async()=>{
@@ -427,30 +427,30 @@ it('explicit source-free start uses selected approved model without rewriting fr
   vi.mocked(api.createTask).mockReturnValue(new Promise(()=>{}));
   render(<Harness />);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Agent tasks'})).toBeInTheDocument());
-  fireEvent.click(screen.getByRole('button',{name:`创建 ${a}`}));
+  fireEvent.click(screen.getByRole('button',{name:`Create ${a}`}));
   fireEvent.change(await screen.findByLabelText('New task model'),{target:{value:b}});
-  fireEvent.change(screen.getByLabelText('Initial instruction'),{target:{value:'保留自由输入'}});
-  fireEvent.click(screen.getByRole('button',{name:'Start new task with 模型乙 · 2 (current root cause only)'}));
+  fireEvent.change(screen.getByLabelText('Initial instruction'),{target:{value:'Keep free input'}});
+  fireEvent.click(screen.getByRole('button',{name:'Start new task with Model B · 2 (current root cause only)'}));
   await waitFor(()=>expect(api.createTask).toHaveBeenCalledWith({report_id:a,installation_id:a,model_deployment_id:b,request_key:expect.any(String),initial_text:'deliver_d4_root_cause_candidate_v1'},expect.any(AbortSignal)));
-  expect(screen.getByLabelText('Initial instruction')).toHaveValue('保留自由输入');
+  expect(screen.getByLabelText('Initial instruction')).toHaveValue('Keep free input');
 });
 it('does not offer another launch while the current server run is active',async()=>{
-  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'模型甲',version:'1'}}],total:1,page:1,page_size:20});
+  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'Model A',version:'1'}}],total:1,page:1,page_size:20});
   render(<Harness />);await select();
   fireEvent.change(screen.getByLabelText('Select task'),{target:{value:a}});
   expect(await screen.findByRole('button',{name:'Launch model task'})).toBeDisabled();
 });
 
 it('names the bound recipient on the normal send action',async()=>{
-  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'模型甲',version:'1'}}],total:1,page:1,page_size:20});
+  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'Model A',version:'1'}}],total:1,page:1,page_size:20});
   render(<Harness/>);await select();
   fireEvent.change(screen.getByLabelText('Select task'),{target:{value:a}});
-  expect(await screen.findByRole('button',{name:'Add to 模型甲'})).toBeInTheDocument();
+  expect(await screen.findByRole('button',{name:'Add to Model A'})).toBeInTheDocument();
 });
 it('allows explicitly choosing an earlier checkpoint instead of silently using latest workflow checkpoint',async()=>{
-  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'模型甲',version:'1'}}],total:1,page:1,page_size:20});
+  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'Model A',version:'1'}}],total:1,page:1,page_size:20});
   vi.mocked(api.listTaskD5Checkpoints).mockResolvedValue({items:[{checkpoint_id:b,run_id:run,created_at:task.created_at}],total:1,page:1,page_size:20});
-  vi.mocked(api.getTaskWorkflow).mockResolvedValue({status:'waiting',question:'当前问题',checkpoint_id:run});
+  vi.mocked(api.getTaskWorkflow).mockResolvedValue({status:'waiting',question:'Current question',checkpoint_id:run});
   render(<Harness/>);await select();
   fireEvent.change(screen.getByLabelText('Select task'),{target:{value:a}});
   fireEvent.change(await screen.findByLabelText('Select scope checkpoint'),{target:{value:b}});
@@ -459,7 +459,7 @@ it('allows explicitly choosing an earlier checkpoint instead of silently using l
 });
 
 it('pages current-task pending correction choices rather than being trapped by the first report page',async()=>{
-  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'模型甲',version:'1'}}],total:1,page:1,page_size:20});
+  vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'Model A',version:'1'}}],total:1,page:1,page_size:20});
   const current=(id:string)=>({proposal_id:id,task_id:a,original_text:'current',state:'pending' as const,basis_current:true,can_adopt:true,can_withdraw:true,created_at:task.created_at});
   vi.mocked(proposals.listD5Proposals).mockResolvedValue({items:Array.from({length:20},(_,i)=>({...current(`old-${i}`),task_id:'other-task'})),total:41,page:1,page_size:20});
   vi.mocked(proposals.listTaskD5Proposals).mockImplementation(async(_report,_task,page)=>({items:page===2?[current(b)]:Array.from({length:20},(_,i)=>current(`current-${i}`)),total:21,page:page??1,page_size:20}));

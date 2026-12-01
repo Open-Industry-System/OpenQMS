@@ -84,8 +84,8 @@ describe("UserManagementPage", () => {
     mockedUpdateUser.mockResolvedValue(users[0]);
     mockedDeleteUser.mockResolvedValue(undefined);
     mockedListAssignableRoles.mockResolvedValue([
-      { role_key: "admin", name_zh: "管理员", name_en: "Admin" },
-      { role_key: "viewer", name_zh: "只读", name_en: "Viewer" },
+      { role_key: "admin", name_zh: "Administrator", name_en: "Admin" },
+      { role_key: "viewer", name_zh: "Read-only", name_en: "Viewer" },
     ]);
     mockedListFactories.mockResolvedValue([
       { id: "f1", code: "F1", name: "F1", is_active: true },

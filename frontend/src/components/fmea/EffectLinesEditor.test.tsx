@@ -8,10 +8,10 @@ const nodeMap = (nodes: GraphNode[]) => new Map(nodes.map((n) => [n.id, n]));
 
 const baseProps = (overrides: Partial<Parameters<typeof EffectLinesEditor>[0]> = {}) => ({
   effectIds: ["fe1", "fe2"],
-  nodeMap: nodeMap([mkNode("fe1", "烧毁电路"), mkNode("fe2", "机壳变形")]),
+  nodeMap: nodeMap([mkNode("fe1", "Burnt circuit"), mkNode("fe2", "Housing deformation")]),
   fmeaId: "doc1",
-  functionDescription: "供电",
-  failureModeName: "过压",
+  functionDescription: "Power supply",
+  failureModeName: "Overvoltage",
   disabled: false,
   updateNode: vi.fn(),
   onAddEffect: vi.fn(),
@@ -22,8 +22,8 @@ const baseProps = (overrides: Partial<Parameters<typeof EffectLinesEditor>[0]> =
 describe("EffectLinesEditor", () => {
   it("renders one dropdown per effect", () => {
     render(<EffectLinesEditor {...baseProps()} />);
-    expect(screen.getByDisplayValue("烧毁电路")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("机壳变形")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Burnt circuit")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Housing deformation")).toBeInTheDocument();
   });
 
   it("add button calls onAddEffect", () => {

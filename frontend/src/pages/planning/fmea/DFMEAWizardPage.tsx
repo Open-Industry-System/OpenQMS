@@ -169,7 +169,7 @@ export default function DFMEAWizardPage() {
       message.error(e?.response?.data?.detail || t('wizard.page.loadFailed'));
       navigate('/fmea');
     });
-    // t 用于错误提示文案，但不应触发重载（否则切换语言会重拉文档、丢失未保存的 wizard 编辑）
+    // t used for error messages but must not trigger a reload (otherwise switching language reloads the document and loses unsaved wizard edits)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fmeaId, navigate, setLockVersion, lastSavedHashRef]);
 
@@ -346,12 +346,12 @@ export default function DFMEAWizardPage() {
     const TYPE_COLORS: Record<string, string> = { System: 'red', Subsystem: 'orange', Component: 'green', Interface: 'purple', DesignParameter: 'blue' };
 
     const addAttachedParamNode = (nodeType: StructureNodeType, parentId?: string) => {
-      // Interface/DesignParameter 须通过 HAS_PARAMETER 依附结构节点（不复用 handleAddNode：
-      // 后者无 parent 建游离节点、CHILD_EDGE_TYPE 不含 HAS_PARAMETER）。
-      // 挂接逻辑由 wizardToolStructure 的纯函数承担（pickParamParent + buildAttachedParamNode），
-      // 便于单测；此处是薄包装。
-      // parentId 由结构卡片上的「+ 接口 / + 设计参数」按钮传入，让用户显式选择挂接到
-      // 哪个 System/Subsystem/Component；省略时回退到 pickParamParent 自动选取。
+      // Interface/DesignParameter must attach to a structure node via HAS_PARAMETER (handleAddNode is not reused:
+      // it creates detached nodes without a parent, and CHILD_EDGE_TYPE does not contain HAS_PARAMETER).
+      // The attach logic lives in pure functions in wizardToolStructure (pickParamParent + buildAttachedParamNode),
+      // for unit testing; this is a thin wrapper.
+      // parentId passed in by the + Interface / + Design parameter buttons on the structure card, so the user explicitly chooses
+      // which System/Subsystem/Component to attach to; when omitted, pickParamParent chooses automatically.
       const parent = parentId ? nodes.find(n => n.id === parentId) : pickParamParent(nodes);
       if (!parent) {
         message.warning(t('wizard.scope.toolGuideNeedStructure'));
@@ -362,8 +362,8 @@ export default function DFMEAWizardPage() {
       updateGraphData([...nodes, newNode], [...edges, edge]);
     };
 
-    // 工具引导：所选结构类工具、且对应 nodeType 无 HAS_PARAMETER 挂接实例时，提示+一键创建。
-    // 挂接判定与 structureGapsForTools 一致：须 source 存在且为结构节点。
+    // Tool guidance: if a selected structure tool has no HAS_PARAMETER instance for its nodeType, show a hint + one-click create.
+    // The attach check matches structureGapsForTools: source must exist and be a structure node.
     const attachedCount = (nodeType: StructureNodeType) =>
       edges.filter(ed => ed.type === 'HAS_PARAMETER'
         && nodes.find(nd => nd.id === ed.target)?.type === nodeType
@@ -741,7 +741,7 @@ export default function DFMEAWizardPage() {
     );
   };
 
-  // Step 5 — Optimization (第六步「优化」) — per Reference/DFMEA.md step 6:
+  // Step 5 — Optimization (step 6 Optimization) — per Reference/DFMEA.md step 6:
   // for each AP=H row, capture a RecommendedAction (OPTIMIZED_BY) with the
   // measure, responsible person, target/actual dates, status, evidence-based
   // action, and re-evaluated S'/O'/D' → AP'. Mirrors FMEAEditorPage's

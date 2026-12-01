@@ -21,8 +21,8 @@ export default function KpiPendingWidget({ data, loading, error, onRetry }: Widg
       loading={loading}
       error={error}
       onRetry={onRetry}
-      // 卡片点击切换菜单（KPICard 仅在非 loading/error 时触发 onClick）；
-      // Enter/Space 经 KPICard 的 keydown 复用同一路径，键盘可达。
+      // card click toggles the menu (KPICard only fires onClick when not loading/error);
+      // Enter/Space keydown via KPICard reuses the same path, so it is keyboard accessible.
       onClick={() => setOpen((o) => !o)}
     />
   );

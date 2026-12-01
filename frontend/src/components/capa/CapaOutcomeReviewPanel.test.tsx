@@ -19,25 +19,25 @@ const fixture: CapaOutcomeReview = {
   report_id: id, status: 'D8_APPROVAL_PENDING', contract: 'capa.outcome-review.v1',
   review_round_id: '00000000-0000-4000-8000-000000000002', revision: '1'.repeat(64), binding_status: 'pending',
   d5_measures: [],
-  core: { d4_root_cause: '扭矩不足', d5_correction: '更换扭矩控制工具', d6_verification: '实施后复测合格', d7_prevention: '更新点检要求' },
+  core: { d4_root_cause: 'Insufficient torque', d5_correction: 'Replace torque control tool', d6_verification: 'Retest after implementation passed', d7_prevention: 'Update inspection requirement' },
   verifications: [{
     verification_id: '00000000-0000-4000-8000-000000000003', capa_id: id,
-    root_cause_text: '扭矩不足', method: 'observation', result: '复测合格',
+    root_cause_text: 'Insufficient torque', method: 'observation', result: 'Retest passed',
     is_verified: true, conclusion: 'passed', evidence_attachments: [{ name: '<img src=x onerror=alert(1)>', url: 'https://untrusted.invalid/private' }],
     source_ref: { fmea_id: source, cause_node_id: 'cause-1' },
     verified_by: id, verified_at: '2026-10-23T00:00:00Z', created_at: '2026-10-23T00:00:00Z',
   }],
   d7_actions: [{ action_id: id, capa_id: id, action: 'confirmed', status: 'pending', fmea_id: source,
     failure_mode_node_id: 'fm-1', failure_cause_node_id: 'cause-1', match_source: 'linked',
-    prevention_control_node_id: 'pc-1', prevention_control_name_before: '原点检', prevention_control_name_after: '新版点检',
-    reason: '现场确认', acted_by: id, acted_at: '2026-10-23T00:00:00Z' }],
+    prevention_control_node_id: 'pc-1', prevention_control_name_before: 'Original inspection', prevention_control_name_after: 'New inspection version',
+    reason: 'On-site confirmation', acted_by: id, acted_at: '2026-10-23T00:00:00Z' }],
   doc_gate: { decision_id: id, analysis_id: source, audit_run_id: null, factory_id: id, revision: 0,
     decision: 'passed', no_affected_confirmed: false, version_snapshot: [{ doc_type: 'fmea', doc_id: source }],
     defer_reason: null, defer_owner: null, defer_deadline: null, waiver_reason: null, waiver_items: null,
     decided_by: source, decided_at: '2026-10-23T12:34:56Z' },
   documents: [{ module: 'fmea', object_id: source, version_id: id, sha256: 'a'.repeat(64) },
     { module: 'planning', object_id: id, version_id: source, sha256: 'b'.repeat(64) }], decision: null,
-  supplement: { text: '补充说明', review_scope: 'unreviewed_supplement', updated_by: null, updated_at: null },
+  supplement: { text: 'Additional note', review_scope: 'unreviewed_supplement', updated_by: null, updated_at: null },
 };
 it.each(['de-DE', 'en-US'])('shows read-only gate decision and waiver responsibility in %s', async language => {
   await i18n.changeLanguage(language);
@@ -88,12 +88,12 @@ beforeEach(async () => { await i18n.changeLanguage('de-DE'); vi.clearAllMocks();
 
 it('shows actual complete DTO materials, source versions and escaped evidence; supplement is not reviewed core', async () => {
   render(view());
-  expect(await screen.findByText('实施后复测合格')).toBeInTheDocument();
-  expect(screen.getByText('更换扭矩控制工具')).toBeInTheDocument();
+  expect(await screen.findByText('Retest after implementation passed')).toBeInTheDocument();
+  expect(screen.getByText('Replace torque control tool')).toBeInTheDocument();
   expect(screen.getByText('Nachtrag nach Abschluss – nicht Teil dieser Prüfung')).toBeInTheDocument();
-  expect(screen.getByTestId('capa-outcome-core')).not.toHaveTextContent('补充说明');
-  expect(screen.getByTestId('capa-outcome-core')).not.toHaveTextContent('有效');
-  expect(screen.getByText('新版点检')).toBeInTheDocument();
+  expect(screen.getByTestId('capa-outcome-core')).not.toHaveTextContent('Additional note');
+  expect(screen.getByTestId('capa-outcome-core')).not.toHaveTextContent('Effective');
+  expect(screen.getByText('New inspection version')).toBeInTheDocument();
   expect(screen.getByTestId('capa-outcome-d7')).toHaveTextContent('Bestätigung ausstehend');
   expect(screen.getByTestId('capa-outcome-d7')).not.toHaveTextContent('Verifiziert');
   expect(screen.getByText('a'.repeat(64))).toBeInTheDocument();
@@ -107,16 +107,16 @@ it('shows actual complete DTO materials, source versions and escaped evidence; s
 it.each(['D8_CLOSURE', 'ARCHIVED'])('exposes immutable core semantics in %s for employee acceptance', async status => {
   vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({ ...fixture, status, binding_status: 'legacy_unversioned', review_round_id: null });
   render(view('A', status));
-  await screen.findByText('实施后复测合格');
+  await screen.findByText('Retest after implementation passed');
   expect(screen.getByTestId('capa-outcome-core')).toHaveAttribute('data-readonly', 'true');
 });
 
 it.each([401, 403, 404, 409])('withdraws a prior token before reload and on %s, without partial material fallback', async status => {
-  render(view()); await screen.findByText('实施后复测合格');
+  render(view()); await screen.findByText('Retest after implementation passed');
   const read = deferred<CapaOutcomeReview>(); vi.mocked(capaApi.getCapaOutcomeReview).mockReturnValueOnce(read.promise);
   fireEvent.click(screen.getByRole('button', { name: 'Prüfunterlagen neu laden' }));
   expect(changed).toHaveBeenLastCalledWith(null);
-  expect(screen.queryByText('实施后复测合格')).not.toBeInTheDocument();
+  expect(screen.queryByText('Retest after implementation passed')).not.toBeInTheDocument();
   await act(async () => read.reject({ response: { status } }));
   expect(changed).toHaveBeenLastCalledWith(null);
   expect(screen.getByRole('alert')).toBeInTheDocument();
@@ -126,7 +126,7 @@ it.each(['success', 'denial'])('same-document identity change aborts old request
   const old = deferred<CapaOutcomeReview>(); vi.mocked(capaApi.getCapaOutcomeReview).mockReturnValueOnce(old.promise);
   const { rerender, unmount } = render(view('A'));
   const firstSignal = vi.mocked(capaApi.getCapaOutcomeReview).mock.calls[0][1]!;
-  rerender(view('B')); await screen.findByText('实施后复测合格');
+  rerender(view('B')); await screen.findByText('Retest after implementation passed');
   expect(firstSignal.aborted).toBe(true);
   const calls = vi.mocked(capaApi.getCapaOutcomeReview).mock.calls;
   const lastSignal = calls[calls.length - 1][1]!;
@@ -134,14 +134,14 @@ it.each(['success', 'denial'])('same-document identity change aborts old request
   await act(async () => result === 'success' ? old.resolve({ ...fixture, revision: 'c'.repeat(64), core: { ...fixture.core, d5_correction: 'OLD PRIVATE' } }) : old.reject({ response: { status: 403 } }));
   expect(changed).toHaveBeenCalledTimes(publishedCount);
   expect(screen.queryByText('OLD PRIVATE')).not.toBeInTheDocument();
-  expect(screen.getByText('实施后复测合格')).toBeInTheDocument();
+  expect(screen.getByText('Retest after implementation passed')).toBeInTheDocument();
   unmount(); expect(lastSignal).toBeInstanceOf(AbortSignal);
 });
 
 it.each(['legacy_unversioned', 'unverifiable', 'verified'] as const)('labels %s honestly without offering pending expectations', async binding_status => {
   vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({ ...fixture, status: 'D8_CLOSURE', binding_status, review_round_id: null,
     decision: binding_status === 'verified' ? { action: 'approved', actor_id: id, operated_at: '2026-10-23T00:00:00Z', audit_id: source } : null });
-  render(view('A', 'D8_CLOSURE')); await screen.findByText('实施后复测合格');
+  render(view('A', 'D8_CLOSURE')); await screen.findByText('Retest after implementation passed');
   expect(screen.getByTestId('capa-outcome-binding')).toHaveTextContent(binding_status === 'legacy_unversioned' ? 'Altdatensatz – keine gebundene Prüfversion' : binding_status === 'unverifiable' ? 'Bindung der Prüfung nicht verifizierbar' : 'Prüfversion verifiziert');
   expect(screen.queryByRole('button', { name: /Freigegeben|Ablehnen/ })).not.toBeInTheDocument();
 });
@@ -157,19 +157,19 @@ it.each(['missing documents', 'wrong report', 'missing core', 'wrong status', 'm
   vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue(value);
   render(view()); await screen.findByRole('alert');
   expect(changed).toHaveBeenLastCalledWith(null);
-  expect(screen.queryByText('实施后复测合格')).not.toBeInTheDocument();
+  expect(screen.queryByText('Retest after implementation passed')).not.toBeInTheDocument();
 });
 
 
 it('keeps ordinary formal materials visible after 30 seconds without browser persistence', async () => {
   const write = vi.spyOn(localStorage, 'setItem');
-  render(view()); await screen.findByText('实施后复测合格');
+  render(view()); await screen.findByText('Retest after implementation passed');
   expect(write).not.toHaveBeenCalled();
   const writes = write.mock.calls.length;
   vi.useFakeTimers();
   try {
     await act(async () => { vi.advanceTimersByTime(31000); });
-    expect(screen.getByText('实施后复测合格')).toBeInTheDocument();
+    expect(screen.getByText('Retest after implementation passed')).toBeInTheDocument();
     expect(changed).toHaveBeenLastCalledWith(fixture);
     expect(write.mock.calls.length).toBe(writes);
   } finally { vi.useRealTimers(); write.mockRestore(); }
@@ -186,11 +186,11 @@ it('aborts an in-flight read on close and ignores its later denial', async () =>
 });
 
 it.each([true, false])('shows supplement audit responsibility or honest null fallback (available=%s)', async available => {
-  const supplement = { text: '结案补充但未审核', review_scope: 'unreviewed_supplement' as const,
+  const supplement = { text: 'Supplement after closure, not reviewed', review_scope: 'unreviewed_supplement' as const,
     updated_by: available ? source : null, updated_at: available ? '2026-10-24T12:34:56Z' : null };
   vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({ ...fixture, status: 'D8_CLOSURE',
     binding_status: 'legacy_unversioned', supplement });
-  render(view('A', 'D8_CLOSURE')); await screen.findByText('结案补充但未审核');
+  render(view('A', 'D8_CLOSURE')); await screen.findByText('Supplement after closure, not reviewed');
   const section = screen.getByTestId('capa-outcome-supplement');
   expect(section).toHaveTextContent('Nachtrag nach Abschluss – nicht Teil dieser Prüfung');
   expect(section).toHaveTextContent(available ? `${source} · 2026-10-24T12:34:56Z` : '— · —');

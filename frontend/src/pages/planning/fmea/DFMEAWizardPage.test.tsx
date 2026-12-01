@@ -62,7 +62,7 @@ function makeDoc(): FMEADocument {
     status: "draft",
     version: 1,
     graph_data: {
-      nodes: [node("func1", "ProcessStepFunction", "采集电压")],
+      nodes: [node("func1", "ProcessStepFunction", "Acquire voltage")],
       edges: [],
       wizardScope: { wizard_completed: true },
     },
@@ -139,8 +139,8 @@ describe("DFMEAWizardPage Step 2 structured characteristics", () => {
     const doc = makeDoc();
     doc.graph_data = {
       nodes: [
-        node("component-1", "Component", "电源模块"),
-        node("function-1", "ProcessWorkElementFunction", "输出稳定"),
+        node("component-1", "Component", "Power module"),
+        node("function-1", "ProcessWorkElementFunction", "Stable output"),
       ],
       edges: [{ source: "component-1", target: "function-1", type: "HAS_FUNCTION" }],
       wizardScope: { wizard_completed: true },
@@ -156,7 +156,7 @@ describe("DFMEAWizardPage Step 2 structured characteristics", () => {
   });
 });
 
-describe("DFMEAWizardPage Step 3 失效分析 — AI recommend wiring", () => {
+describe("DFMEAWizardPage Step 3 Failure analysis — AI recommend wiring", () => {
   it("wires FM / FE / FC fields to the failure_mode / failure_effect / failure_cause triggers", async () => {
     renderWizard();
     await goToStep3();
@@ -168,11 +168,11 @@ describe("DFMEAWizardPage Step 3 失效分析 — AI recommend wiring", () => {
     expect(inputs.length).toBeGreaterThanOrEqual(3);
 
     mocks.getRecommendations.mockClear();
-    await typeAndWait(inputs[0], "采集失");
+    await typeAndWait(inputs[0], "Acquisition fail");
     {
       const call = mocks.getRecommendations.mock.calls[0][1];
       expect(call.trigger_type).toBe("failure_mode");
-      expect(call.context.function_description).toBe("采集电压");
+      expect(call.context.function_description).toBe("Acquire voltage");
       expect(typeof call.context.process_step).toBe("string");
     }
 
@@ -181,7 +181,7 @@ describe("DFMEAWizardPage Step 3 失效分析 — AI recommend wiring", () => {
     {
       const call = mocks.getRecommendations.mock.calls[0][1];
       expect(call.trigger_type).toBe("failure_effect");
-      expect(call.context.function_description).toBe("采集电压");
+      expect(call.context.function_description).toBe("Acquire voltage");
       expect(typeof call.context.process_step).toBe("string");
     }
 
@@ -190,23 +190,23 @@ describe("DFMEAWizardPage Step 3 失效分析 — AI recommend wiring", () => {
     {
       const call = mocks.getRecommendations.mock.calls[0][1];
       expect(call.trigger_type).toBe("failure_cause");
-      expect(call.context.function_description).toBe("采集电压");
+      expect(call.context.function_description).toBe("Acquire voltage");
       expect(typeof call.context.process_step).toBe("string");
     }
   });
 });
 
-// --- Step 5 (优化, 第六步) — redesigned per Reference/DFMEA.md ---
+// --- Step 5 (Optimization, step 6) — redesigned per Reference/DFMEA.md ---
 
 /** Graph with one AP=H failure chain: S=9 (effect), O=4 (cause), D=7 (DC) → H. */
 function makeHighRiskDoc(): FMEADocument {
   const nodes: GraphNode[] = [
-    node("func1", "ProcessStepFunction", "采集电压"),
+    node("func1", "ProcessStepFunction", "Acquire voltage"),
     { ...node("fm1", "FailureMode", "Acquisition fails") },
-    { ...node("fe1", "FailureEffect", "数据错误"), severity: 9 },
+    { ...node("fe1", "FailureEffect", "Data error"), severity: 9 },
     { ...node("fc1", "FailureCause", "Sensor failure"), occurrence: 4 },
-    { ...node("pc1", "PreventionControl", "现行预防") },
-    { ...node("dc1", "DetectionControl", "现行探测"), detection: 7 },
+    { ...node("pc1", "PreventionControl", "Current prevention") },
+    { ...node("dc1", "DetectionControl", "Current detection"), detection: 7 },
   ];
   const edges: GraphEdge[] = [
     { source: "func1", target: "fm1", type: "HAS_FAILURE_MODE" },
@@ -224,12 +224,12 @@ function makeHighRiskDoc(): FMEADocument {
 /** Graph with one AP=L failure chain (S=2,O=1,D=1) — reachable at step 5 but no H row. */
 function makeLowRiskDoc(): FMEADocument {
   const nodes: GraphNode[] = [
-    node("func1", "ProcessStepFunction", "采集电压"),
+    node("func1", "ProcessStepFunction", "Acquire voltage"),
     node("fm1", "FailureMode", "Acquisition fails"),
-    { ...node("fe1", "FailureEffect", "数据错误"), severity: 2 },
+    { ...node("fe1", "FailureEffect", "Data error"), severity: 2 },
     { ...node("fc1", "FailureCause", "Sensor failure"), occurrence: 1 },
-    node("pc1", "PreventionControl", "现行预防"),
-    { ...node("dc1", "DetectionControl", "现行探测"), detection: 1 },
+    node("pc1", "PreventionControl", "Current prevention"),
+    { ...node("dc1", "DetectionControl", "Current detection"), detection: 1 },
   ];
   const edges: GraphEdge[] = [
     { source: "func1", target: "fm1", type: "HAS_FAILURE_MODE" },
@@ -262,13 +262,13 @@ function fieldContainer(labelText: string): HTMLElement {
   return label.parentElement!;
 }
 
-describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
+describe("DFMEAWizardPage Step 5 Optimization — redesigned per reference", () => {
   it("renders a red AP=H badge and the optimization field set for each H row", async () => {
     mocks.getFMEA.mockResolvedValue(makeHighRiskDoc());
     renderWizard();
     await goToStep5();
 
-    // AP badge + failure mode name visible (addresses "看不到哪个 AP=H")
+    // AP badge + failure mode name visible (addresses "cannot see which AP=H")
     expect(screen.getByText("wizard.optimization.apBadge")).toBeInTheDocument();
     expect(screen.getByText("Acquisition fails")).toBeInTheDocument();
 
@@ -303,13 +303,13 @@ describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
 
     mocks.updateFMEA.mockClear();
     const measure = fieldInput("wizard.optimization.measure");
-    fireEvent.change(measure, { target: { value: "增加冗余传感器" } });
+    fireEvent.change(measure, { target: { value: "Add redundant sensor" } });
     await act(async () => { vi.advanceTimersByTime(600); });
 
     await waitFor(() => expect(mocks.updateFMEA).toHaveBeenCalled());
     const payload = mocks.updateFMEA.mock.calls[mocks.updateFMEA.mock.calls.length - 1][1];
     const gd = payload.graph_data;
-    expect(gd.nodes.some((n: GraphNode) => n.type === "RecommendedAction" && n.name === "增加冗余传感器")).toBe(true);
+    expect(gd.nodes.some((n: GraphNode) => n.type === "RecommendedAction" && n.name === "Add redundant sensor")).toBe(true);
     expect(gd.edges.some((e: GraphEdge) => e.type === "OPTIMIZED_BY")).toBe(true);
   });
 
@@ -319,17 +319,17 @@ describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
     await goToStep5();
 
     // Create the RA node first by typing a measure
-    fireEvent.change(fieldInput("wizard.optimization.measure"), { target: { value: "增加冗余传感器" } });
+    fireEvent.change(fieldInput("wizard.optimization.measure"), { target: { value: "Add redundant sensor" } });
     await act(async () => { vi.advanceTimersByTime(600); });
 
     mocks.updateFMEA.mockClear();
-    fireEvent.change(fieldInput("wizard.optimization.responsible"), { target: { value: "张工" } });
+    fireEvent.change(fieldInput("wizard.optimization.responsible"), { target: { value: "Engineer Zhang" } });
     await act(async () => { vi.advanceTimersByTime(600); });
 
     await waitFor(() => expect(mocks.updateFMEA).toHaveBeenCalled());
     const gd = mocks.updateFMEA.mock.calls[mocks.updateFMEA.mock.calls.length - 1][1].graph_data;
     const ra = gd.nodes.find((n: GraphNode) => n.type === "RecommendedAction");
-    expect(ra?.responsible).toBe("张工");
+    expect(ra?.responsible).toBe("Engineer Zhang");
   });
 
   it("computes AP after action from revised S/O/D ratings", async () => {
@@ -338,7 +338,7 @@ describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
     await goToStep5();
 
     // Create the RA node
-    fireEvent.change(fieldInput("wizard.optimization.measure"), { target: { value: "增加冗余传感器" } });
+    fireEvent.change(fieldInput("wizard.optimization.measure"), { target: { value: "Add redundant sensor" } });
     await act(async () => { vi.advanceTimersByTime(600); });
 
     // Initial AP after action falls back to original S/O/D → H
@@ -361,7 +361,7 @@ describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
     await goToStep5();
 
     // Create the RA node so the status Select renders
-    fireEvent.change(fieldInput("wizard.optimization.measure"), { target: { value: "增加冗余传感器" } });
+    fireEvent.change(fieldInput("wizard.optimization.measure"), { target: { value: "Add redundant sensor" } });
     await act(async () => { vi.advanceTimersByTime(600); });
 
     // Open the status dropdown. Ant Select virtualizes in jsdom, so assert:

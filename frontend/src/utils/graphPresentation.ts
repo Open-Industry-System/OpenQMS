@@ -225,7 +225,7 @@ export const EDGE_PRESENTATION: Record<string, EdgePresentation> = Object.fromEn
 // The FMEA graph data model shares enum names across PFMEA and DFMEA (the wizard
 // and SAMPLE_DFMEA_GRAPH both use HAS_PROCESS_STEP / HAS_WORK_ELEMENT /
 // ProcessWorkElementFunction for DFMEA too). The shared labels are PFMEA
-// terminology ("包含工序", "工作要素功能"), which is misleading on a DFMEA graph.
+// terminology ("contains operation", "Work element function"), which is misleading on a DFMEA graph.
 // These overrides render DFMEA-appropriate labels; types not listed fall back to
 // the shared label (HAS_FUNCTION, FailureMode, etc. are generic either way).
 const DFMEA_NODE_KEY_OVERRIDE: Record<string, string> = {

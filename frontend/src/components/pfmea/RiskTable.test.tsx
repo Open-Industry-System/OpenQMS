@@ -9,11 +9,11 @@ const Z = { severity: 0, occurrence: 0, detection: 0 };
 
 const baseRow = () => {
   const nodes: GraphNode[] = [
-    { id: 'psf', type: 'ProcessStepFunction', name: '准确贴装', classification: 'CC', ...Z },
-    { id: 'fm', type: 'FailureMode', name: '贴装偏移', ...Z },
+    { id: 'psf', type: 'ProcessStepFunction', name: 'Accurate placement', classification: 'CC', ...Z },
+    { id: 'fm', type: 'FailureMode', name: 'Placement offset', ...Z },
     { id: 'fe', type: 'FailureEffect', name: 'Function loss', ...Z, severity_plant: 0, severity_customer: 0, severity_user: 0 },
-    { id: 'fc', type: 'FailureCause', name: '吸嘴磨损', ...Z },
-    { id: 'pc', type: 'PreventionControl', name: '校准', ...Z },
+    { id: 'fc', type: 'FailureCause', name: 'Nozzle wear', ...Z },
+    { id: 'pc', type: 'PreventionControl', name: 'Calibration', ...Z },
     { id: 'dc', type: 'DetectionControl', name: 'AOI', ...Z },
   ];
   const edges: GraphEdge[] = [
@@ -46,7 +46,7 @@ describe('RiskTable', () => {
   it('shows SC list when no CC and WEFs have SC', () => {
     const { nodes, edges } = baseRow();
     nodes[0] = { ...nodes[0], classification: '' }; // step func no CC
-    nodes.push({ id: 'wef', type: 'ProcessWorkElementFunction', name: '贴装压力', classification: 'SC', ...Z } as GraphNode);
+    nodes.push({ id: 'wef', type: 'ProcessWorkElementFunction', name: 'Placement pressure', classification: 'SC', ...Z } as GraphNode);
     edges.push({ source: 'psf', target: 'wef', type: 'FUNCTION_MAPPED_TO' });
     render(<RiskTable nodes={nodes} edges={edges} fmeaId="f1" onChange={() => {}} />, { wrapper: I18nTestWrapper });
     expect(screen.getByText(/SC/)).toBeInTheDocument();
@@ -115,8 +115,8 @@ describe('RiskTable', () => {
     it('lists SC WEF names when <=2 and no CC', () => {
       const stepFunc = { id: 'psf', type: 'ProcessStepFunction', name: 'f', classification: '', ...Z2 } as GraphNode;
       const wefs = [
-        { id: 'wef1', type: 'ProcessWorkElementFunction', name: '压力', classification: 'SC', ...Z2 } as GraphNode,
-        { id: 'wef2', type: 'ProcessWorkElementFunction', name: '温度', classification: 'SC', ...Z2 } as GraphNode,
+        { id: 'wef1', type: 'ProcessWorkElementFunction', name: 'Pressure', classification: 'SC', ...Z2 } as GraphNode,
+        { id: 'wef2', type: 'ProcessWorkElementFunction', name: 'Temperature', classification: 'SC', ...Z2 } as GraphNode,
       ];
       const edges: GraphEdge[] = [
         { source: 'psf', target: 'wef1', type: 'FUNCTION_MAPPED_TO' },
@@ -124,7 +124,7 @@ describe('RiskTable', () => {
       ];
       const r = aggregateSpecialCharacteristic(stepFunc, wefs, edges);
       expect(r.tag).toBe('SC');
-      expect(r.label).toBe('SC(压力/温度)');
+      expect(r.label).toBe('SC(Pressure/Temperature)');
     });
     it('collapses to SC×N when >2', () => {
       const stepFunc = { id: 'psf', type: 'ProcessStepFunction', name: 'f', classification: '', ...Z2 } as GraphNode;
@@ -138,7 +138,7 @@ describe('RiskTable', () => {
     });
     it('only counts WEFs linked to THIS step function (branch-local)', () => {
       const stepFunc = { id: 'psf', type: 'ProcessStepFunction', name: 'f', classification: '', ...Z2 } as GraphNode;
-      const wefs = [{ id: 'wef', type: 'ProcessWorkElementFunction', name: '压力', classification: 'SC', ...Z2 } as GraphNode];
+      const wefs = [{ id: 'wef', type: 'ProcessWorkElementFunction', name: 'Pressure', classification: 'SC', ...Z2 } as GraphNode];
       const edges: GraphEdge[] = [{ source: 'OTHER', target: 'wef', type: 'FUNCTION_MAPPED_TO' }]; // linked to a different step func
       expect(aggregateSpecialCharacteristic(stepFunc, wefs, edges).label).toBe('-');
     });
@@ -146,7 +146,7 @@ describe('RiskTable', () => {
     it('uses structured collections as the authoritative classification source', () => {
       const structuredCC = {
         id: 'psf', type: 'ProcessStepFunction', name: 'f', classification: '',
-        characteristics: [{ id: 'product-cc', kind: 'product', name: '偏移量', specification: null, unit: null, classification: 'CC', reference: null, related_product_characteristic_ids: [] }],
+        characteristics: [{ id: 'product-cc', kind: 'product', name: 'Offset value', specification: null, unit: null, classification: 'CC', reference: null, related_product_characteristic_ids: [] }],
         ...Z2,
       } as GraphNode;
       const explicitEmpty = { ...structuredCC, characteristics: [], classification: 'CC' } as GraphNode;
@@ -166,5 +166,5 @@ it.each(["productSC", "processCC"])("renders independent structured classificati
   nodes.push({ id: "wef", type: "ProcessWorkElementFunction", name: "Force", ...Z, characteristics: [{ id: "q", kind: "process", name: "Force", classification: example === "processCC" ? "CC" : null, specification: null, unit: null, reference: null, related_product_characteristic_ids: [] }] });
   edges.push({ source: "psf", target: "wef", type: "FUNCTION_MAPPED_TO" });
   render(<RiskTable nodes={nodes} edges={edges} fmeaId="f1" onChange={() => {}} />, { wrapper: I18nTestWrapper });
-  expect(screen.getByText(example === "processCC" ? "CC" : "SC(准确贴装)")).toBeInTheDocument();
+  expect(screen.getByText(example === "processCC" ? "CC" : "SC(Accurate placement)")).toBeInTheDocument();
 });

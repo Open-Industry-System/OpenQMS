@@ -30,28 +30,28 @@ describe("useKpiDrilldown", () => {
     mocks.canView.mockReturnValue(true);
   });
 
-  it("链接型：onClick 导航到目标 URL", () => {
+  it("link type: onClick navigates to the target URL", () => {
     const { result } = renderHook(() => useKpiDrilldown("kpi_high_risk_items", data));
     expect(result.current.disabled).toBe(false);
     act(() => result.current.onClick?.());
     expect(mocks.navigate).toHaveBeenCalledWith("/fmea?high_rpn=true");
   });
 
-  it("链接型无权限：disabled 且无 onClick", () => {
+  it("link type without permission: disabled and no onClick", () => {
     mocks.canView.mockImplementation((m) => m !== "fmea");
     const { result } = renderHook(() => useKpiDrilldown("kpi_high_risk_items", data));
     expect(result.current.disabled).toBe(true);
     expect(result.current.onClick).toBeUndefined();
   });
 
-  it("月度趋势：无 onClick、无菜单", () => {
+  it("monthly trend: no onClick, no menu", () => {
     const { result } = renderHook(() => useKpiDrilldown("kpi_month_trend", data));
     expect(result.current.onClick).toBeUndefined();
     expect(result.current.menuItems).toBeUndefined();
     expect(result.current.disabled).toBe(false);
   });
 
-  it("菜单型：三项含计数，onMenuClick 按 URL 导航", () => {
+  it("menu type: three entries with counts, onMenuClick navigates by URL", () => {
     const { result } = renderHook(() => useKpiDrilldown("kpi_pending_actions", data));
     const items = result.current.menuItems as { label?: string; disabled?: boolean }[];
     expect(items).toHaveLength(3);
@@ -62,7 +62,7 @@ describe("useKpiDrilldown", () => {
     expect(mocks.navigate).toHaveBeenCalledWith("/fmea?pending=true");
   });
 
-  it("菜单型：某分类无权限 → 该项 disabled", () => {
+  it("menu type: a category without permission -> that entry disabled", () => {
     mocks.canView.mockImplementation((m) => m !== "capa");
     const { result } = renderHook(() => useKpiDrilldown("kpi_pending_actions", data));
     const items = result.current.menuItems as { label?: string; disabled?: boolean }[];
@@ -78,7 +78,7 @@ describe("useAlertDrilldown", () => {
     mocks.canView.mockReturnValue(true);
   });
 
-  it("有权限：行可点击并导航到详情页", () => {
+  it("with permission: row clickable and navigates to detail page", () => {
     const { result } = renderHook(() => useAlertDrilldown("alert_high_rpn_fmea"));
     const row = result.current({ fmea_id: "f-1" });
     expect(row.clickable).toBe(true);
@@ -86,7 +86,7 @@ describe("useAlertDrilldown", () => {
     expect(mocks.navigate).toHaveBeenCalledWith("/fmea/f-1");
   });
 
-  it("无权限：行不可点击", () => {
+  it("without permission: row not clickable", () => {
     mocks.canView.mockReturnValue(false);
     const { result } = renderHook(() => useAlertDrilldown("alert_overdue_capa"));
     const row = result.current({ report_id: "r-1" });

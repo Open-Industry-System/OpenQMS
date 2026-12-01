@@ -42,9 +42,9 @@ export default async function globalSetup() {
     const page = await ctx.newPage();
     await page.goto("http://localhost:5174/login");
     await page.waitForLoadState("networkidle");
-    await page.getByPlaceholder(/用户名|username/i).fill(username);
-    await page.getByPlaceholder(/密码|password/i).fill(password);
-    await page.getByRole("button", { name: /登\s*录|login/i }).click();
+    await page.getByPlaceholder(/Benutzername|username/i).fill(username);
+    await page.getByPlaceholder(/Passwort|password/i).fill(password);
+    await page.getByRole("button", { name: /Anmelden|login/i }).click();
     await page.waitForURL(/\/dashboard|\/capa|\/fmea/);
     await ctx.storageState({ path: path.join(STORAGE_DIR, `${username}.json`) });
     await ctx.close();

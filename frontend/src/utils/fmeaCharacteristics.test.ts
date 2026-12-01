@@ -13,7 +13,7 @@ const Z = { severity: 0, occurrence: 0, detection: 0 };
 const product: Characteristic = {
   id: "product-char",
   kind: "product",
-  name: "贴装偏移量",
+  name: "Placement offset",
   specification: "≤0.05",
   unit: "mm",
   classification: null,
@@ -24,7 +24,7 @@ const product: Characteristic = {
 const process: Characteristic = {
   id: "process-char",
   kind: "process",
-  name: "贴装压力",
+  name: "Placement pressure",
   specification: "3.0±0.5",
   unit: "N",
   classification: "SC",
@@ -57,23 +57,23 @@ describe("fmeaCharacteristics", () => {
 
   it("updates only the selected function and preserves every other graph field", () => {
     const nodes: GraphNode[] = [
-      { id: "fn", type: "ProcessStepFunction", name: "准确贴装", specification: "legacy", characteristics: [], ...Z },
-      { id: "fm", type: "FailureMode", name: "虚焊", severity: 8, occurrence: 3, detection: 4 },
+      { id: "fn", type: "ProcessStepFunction", name: "Accurate placement", specification: "legacy", characteristics: [], ...Z },
+      { id: "fm", type: "FailureMode", name: "Cold solder joint", severity: 8, occurrence: 3, detection: 4 },
     ];
 
     expect(updateFunctionCharacteristics(nodes, "fn", [product])).toEqual([
-      expect.objectContaining({ id: "fn", name: "准确贴装", specification: "legacy", characteristics: [product] }),
+      expect.objectContaining({ id: "fn", name: "Accurate placement", specification: "legacy", characteristics: [product] }),
       nodes[1],
     ]);
   });
 
   it("offers only product characteristics from the same PFMEA step", () => {
     const nodes: GraphNode[] = [
-      { id: "step-1", type: "ProcessStep", name: "贴装", ...Z },
-      { id: "step-2", type: "ProcessStep", name: "回流焊", ...Z },
-      { id: "product-fn", type: "ProcessStepFunction", name: "准确贴装", characteristics: [product], ...Z },
-      { id: "other-product-fn", type: "ProcessStepFunction", name: "焊点质量", characteristics: [{ ...product, id: "other-char" }], ...Z },
-      { id: "process-fn", type: "ProcessWorkElementFunction", name: "贴装压力", ...Z },
+      { id: "step-1", type: "ProcessStep", name: "Placement", ...Z },
+      { id: "step-2", type: "ProcessStep", name: "Reflow soldering", ...Z },
+      { id: "product-fn", type: "ProcessStepFunction", name: "Accurate placement", characteristics: [product], ...Z },
+      { id: "other-product-fn", type: "ProcessStepFunction", name: "Solder joint quality", characteristics: [{ ...product, id: "other-char" }], ...Z },
+      { id: "process-fn", type: "ProcessWorkElementFunction", name: "Placement pressure", ...Z },
     ];
     const edges: GraphEdge[] = [
       { source: "step-1", target: "product-fn", type: "HAS_FUNCTION" },
@@ -82,18 +82,18 @@ describe("fmeaCharacteristics", () => {
     ];
 
     expect(getSameStepProductCharacteristicOptions(nodes, edges, "process-fn")).toEqual([
-      { id: "product-char", name: "贴装偏移量" },
+      { id: "product-char", name: "Placement offset" },
     ]);
   });
 
   it("reports and removes process references when a product characteristic is confirmed deleted", () => {
     const nodes: GraphNode[] = [
-      { id: "product-fn", type: "ProcessStepFunction", name: "准确贴装", characteristics: [product], ...Z },
-      { id: "process-fn", type: "ProcessWorkElementFunction", name: "贴装压力", characteristics: [process], ...Z },
+      { id: "product-fn", type: "ProcessStepFunction", name: "Accurate placement", characteristics: [product], ...Z },
+      { id: "process-fn", type: "ProcessWorkElementFunction", name: "Placement pressure", characteristics: [process], ...Z },
     ];
 
     expect(findCharacteristicReferenceImpacts(nodes, ["product-char"])).toEqual([
-      { functionId: "process-fn", characteristicId: "process-char", characteristicName: "贴装压力" },
+      { functionId: "process-fn", characteristicId: "process-char", characteristicName: "Placement pressure" },
     ]);
     expect(cleanupCharacteristicReferences(nodes, ["product-char"])[1].characteristics?.[0].related_product_characteristic_ids).toEqual([]);
   });

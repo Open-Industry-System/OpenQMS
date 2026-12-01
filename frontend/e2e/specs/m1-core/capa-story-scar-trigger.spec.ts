@@ -1,16 +1,16 @@
 /**
- * US-E2E-01.5 — 8D→SCAR 触发与状态回写故事级 spec。
+ * US-E2E-01.5 — 8D→SCAR Story-level spec for trigger and status write-back.
  *
- * 依赖 seed_e2e：
+ * Depends on seed_e2e:
  *  - 8D-E2E-SCAR-001（D3_INTERIM + current D3 impact report lot LOT-E2E-SCAR-001）
- *  - D3-SUP-E2E-001（D3 E2E 供应商）
+ *  - D3-SUP-E2E-001(D3 E2E supplier)
  *
- * 无 LLM 凭证也必须全绿。IDs 按 document_no 运行时解析。
+ * Must be fully green without LLM credentials. IDs are resolved from document_no at runtime.
  *
- * 角色：
- *  - engineer（field_qe）：CAPA EDIT → UI 触发 SCAR
- *  - manager：SCAR APPROVE → start/respond/verify/close 推进
- *  - admin：审计日志断言
+ * Roles:
+ *  - engineer(field_qe): CAPA EDIT -> UI trigger SCAR
+ *  - manager: SCAR APPROVE -> start/respond/verify/close advance
+ *  - admin: audit log assertion
  */
 import { test, expect } from "@playwright/test";
 import { accountPassword } from "../../fixtures/seed-state";
@@ -73,7 +73,7 @@ async function closeScarViaApi(scarId: string) {
   });
 }
 
-test.describe("US-E2E-01.5 8D→SCAR 触发", () => {
+test.describe("US-E2E-01.5 8D→SCAR trigger", () => {
   // Audit asserts depend on the trigger+close story above.
   test.describe.configure({ mode: "serial" });
 
@@ -106,7 +106,7 @@ test.describe("US-E2E-01.5 8D→SCAR 触发", () => {
       .first()
       .click();
 
-    await dialog.getByRole("button", { name: /发起 SCAR|Trigger SCAR|OK|确 定|确定/ }).click();
+    await dialog.getByRole("button", { name: /SCAR auslösen|Trigger SCAR|OK/ }).click();
 
     const linked = page.locator('[data-e2e="capa-linked-scar"]');
     await expect(linked).toBeVisible({ timeout: 15000 });
@@ -143,12 +143,12 @@ test.describe("US-E2E-01.5 8D→SCAR 触发", () => {
     expect(capaAfter.data.linked_scar?.status).toBe("closed");
     await page.reload();
     await page.waitForLoadState("networkidle");
-    await expect(page.locator('[data-e2e="capa-linked-scar"]')).toContainText(/closed|CLOSED|已关闭/i);
+    await expect(page.locator('[data-e2e="capa-linked-scar"]')).toContainText(/closed|CLOSED|Closed/i);
 
     await ctx.close();
   });
 
-  test("审计: SCAR_TRIGGERED + SCAR_STATUS_SYNCED", async () => {
+  test("audit: SCAR_TRIGGERED + SCAR_STATUS_SYNCED", async () => {
     const { capaId } = await resolveSeedIds();
     const adminPw = await accountPassword("admin");
     const token = await loginForToken("admin", adminPw);

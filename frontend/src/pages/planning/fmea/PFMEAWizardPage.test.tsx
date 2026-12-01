@@ -54,11 +54,11 @@ const Z = { severity: 0, occurrence: 0, detection: 0 };
 const baseDoc: FMEADocument = {
   fmea_id: "00000000-0000-0000-0000-000000000001",
   document_no: "PFMEA-2026-001",
-  title: "SMT焊接生产线",
+  title: "SMTWelding production line",
   fmea_type: "PFMEA",
   status: "draft",
   lock_version: 1,
-  graph_data: { nodes: [{ id: "pi_1", type: "ProcessItem", name: "SMT焊接生产线", ...Z }], edges: [], wizardScope: {} },
+  graph_data: { nodes: [{ id: "pi_1", type: "ProcessItem", name: "SMTWelding production line", ...Z }], edges: [], wizardScope: {} },
 } as unknown as FMEADocument;
 
 describe("PFMEAWizardPage", () => {
@@ -107,14 +107,14 @@ describe("PFMEAWizardPage", () => {
       ...baseDoc,
       graph_data: {
         nodes: [
-          { id: "pi", type: "ProcessItem", name: "线", ...Z },
-          { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z },
-          { id: "psf", type: "ProcessStepFunction", name: "准确贴装", ...Z },
-          { id: "fm", type: "FailureMode", name: "偏移", ...Z },
-          { id: "fe", type: "FailureEffect", name: "焊接不良", severity: 7, severity_plant: 7, severity_customer: 5, severity_user: 3 },
-          { id: "fc", type: "FailureCause", name: "吸嘴磨损", ...Z, occurrence: 4 },
-          { id: "pc", type: "PreventionControl", name: "定期更换吸嘴", ...Z },
-          { id: "dc", type: "DetectionControl", name: "SPC监控", ...Z, detection: 3 },
+          { id: "pi", type: "ProcessItem", name: "line", ...Z },
+          { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z },
+          { id: "psf", type: "ProcessStepFunction", name: "Accurate placement", ...Z },
+          { id: "fm", type: "FailureMode", name: "Offset", ...Z },
+          { id: "fe", type: "FailureEffect", name: "Poor welding", severity: 7, severity_plant: 7, severity_customer: 5, severity_user: 3 },
+          { id: "fc", type: "FailureCause", name: "Nozzle wear", ...Z, occurrence: 4 },
+          { id: "pc", type: "PreventionControl", name: "Replace nozzle periodically", ...Z },
+          { id: "dc", type: "DetectionControl", name: "SPCMonitoring", ...Z, detection: 3 },
         ],
         edges: [
           { source: "pi", target: "ps", type: "HAS_PROCESS_STEP" },
@@ -150,12 +150,12 @@ describe("PFMEAWizardPage", () => {
       ...baseDoc,
       graph_data: {
         nodes: [
-          { id: "pi", type: "ProcessItem", name: "线", ...Z },
-          { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z },
-          { id: "we1", type: "ProcessWorkElement", name: "贴片机吸嘴", classification: "Machine", ...Z },
-          { id: "psf", type: "ProcessStepFunction", name: "准确贴装", ...Z },
-          { id: "fm", type: "FailureMode", name: "偏移", ...Z },
-          { id: "fe", type: "FailureEffect", name: "焊接不良", severity: 7 },
+          { id: "pi", type: "ProcessItem", name: "line", ...Z },
+          { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z },
+          { id: "we1", type: "ProcessWorkElement", name: "Pick-and-place nozzle", classification: "Machine", ...Z },
+          { id: "psf", type: "ProcessStepFunction", name: "Accurate placement", ...Z },
+          { id: "fm", type: "FailureMode", name: "Offset", ...Z },
+          { id: "fe", type: "FailureEffect", name: "Poor welding", severity: 7 },
           { id: "fc", type: "FailureCause", name: "", ...Z },
           { id: "pc", type: "PreventionControl", name: "", ...Z },
           { id: "dc", type: "DetectionControl", name: "", ...Z },
@@ -199,11 +199,11 @@ describe("PFMEAWizardPage", () => {
       ...baseDoc,
       graph_data: {
         nodes: [
-          { id: "pi", type: "ProcessItem", name: "线", ...Z },
-          { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z },
-          { id: "we1", type: "ProcessWorkElement", name: "贴片机吸嘴", classification: "Machine", ...Z },
-          { id: "we2", type: "ProcessWorkElement", name: "操作员", classification: "Man", ...Z },
-          { id: "psf", type: "ProcessStepFunction", name: "准确贴装", ...Z },
+          { id: "pi", type: "ProcessItem", name: "line", ...Z },
+          { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z },
+          { id: "we1", type: "ProcessWorkElement", name: "Pick-and-place nozzle", classification: "Machine", ...Z },
+          { id: "we2", type: "ProcessWorkElement", name: "Operator", classification: "Man", ...Z },
+          { id: "psf", type: "ProcessStepFunction", name: "Accurate placement", ...Z },
         ],
         edges: [
           { source: "pi", target: "ps", type: "HAS_PROCESS_STEP" },
@@ -223,7 +223,7 @@ describe("PFMEAWizardPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /nextStep|Nächster Schritt/i }));
 
     await waitFor(() => screen.getByRole("button", { name: /Fehlerkette hinzufügen|addFailureChain/i }));
-    expect(screen.getByText("Machine:贴片机吸嘴, Man:操作员")).toBeInTheDocument();
+    expect(screen.getByText("Machine:Pick-and-place nozzle, Man:Operator")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Fehlerkette hinzufügen|addFailureChain/i }));
     await waitFor(() => {
@@ -237,17 +237,17 @@ describe("PFMEAWizardPage", () => {
       ...baseDoc,
       graph_data: {
         nodes: [
-          { id: "pi", type: "ProcessItem", name: "线", ...Z },
-          { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z },
-          { id: "we1", type: "ProcessWorkElement", name: "贴片机吸嘴", classification: "Machine", ...Z },
-          { id: "pif", type: "ProcessItemFunction", name: "输送线路", ...Z },
-          { id: "psf", type: "ProcessStepFunction", name: "准确贴装", ...Z },
-          { id: "wef", type: "ProcessWorkElementFunction", name: "吸嘴保持真空", ...Z },
-          { id: "fm", type: "FailureMode", name: "偏移", ...Z },
-          { id: "fe", type: "FailureEffect", name: "焊接不良", severity: 9, severity_plant: 9, severity_customer: 9, severity_user: 9 },
-          { id: "fc", type: "FailureCause", name: "吸嘴磨损", ...Z, occurrence: 4 },
-          { id: "pc", type: "PreventionControl", name: "定期更换吸嘴", ...Z },
-          { id: "dc", type: "DetectionControl", name: "SPC监控", ...Z, detection: 4 },
+          { id: "pi", type: "ProcessItem", name: "line", ...Z },
+          { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z },
+          { id: "we1", type: "ProcessWorkElement", name: "Pick-and-place nozzle", classification: "Machine", ...Z },
+          { id: "pif", type: "ProcessItemFunction", name: "Conveyor line", ...Z },
+          { id: "psf", type: "ProcessStepFunction", name: "Accurate placement", ...Z },
+          { id: "wef", type: "ProcessWorkElementFunction", name: "Nozzle keeps vacuum", ...Z },
+          { id: "fm", type: "FailureMode", name: "Offset", ...Z },
+          { id: "fe", type: "FailureEffect", name: "Poor welding", severity: 9, severity_plant: 9, severity_customer: 9, severity_user: 9 },
+          { id: "fc", type: "FailureCause", name: "Nozzle wear", ...Z, occurrence: 4 },
+          { id: "pc", type: "PreventionControl", name: "Replace nozzle periodically", ...Z },
+          { id: "dc", type: "DetectionControl", name: "SPCMonitoring", ...Z, detection: 4 },
         ],
         edges: [
           { source: "pi", target: "ps", type: "HAS_PROCESS_STEP" },
@@ -312,18 +312,18 @@ describe("PFMEAWizardPage", () => {
       ...baseDoc,
       graph_data: {
         nodes: [
-          { id: "pi", type: "ProcessItem", name: "线", ...Z },
-          { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z },
-          { id: "we1", type: "ProcessWorkElement", name: "贴片机吸嘴", classification: "Machine", ...Z },
-          { id: "pif", type: "ProcessItemFunction", name: "输送线路", ...Z },
-          { id: "psf", type: "ProcessStepFunction", name: "准确贴装", ...Z },
-          { id: "wef", type: "ProcessWorkElementFunction", name: "吸嘴保持真空", ...Z },
-          { id: "fm", type: "FailureMode", name: "偏移", ...Z },
-          { id: "fe", type: "FailureEffect", name: "焊接不良", severity: 9, severity_plant: 9, severity_customer: 9, severity_user: 9 },
-          { id: "fc", type: "FailureCause", name: "吸嘴磨损", ...Z, occurrence: 4, management_review_evidence: "管理层评审纪要 2026-06-01" },
-          { id: "pc", type: "PreventionControl", name: "定期更换吸嘴", ...Z },
-          { id: "dc", type: "DetectionControl", name: "SPC监控", ...Z, detection: 4 },
-          { id: "ra", type: "RecommendedAction", name: "更换吸嘴规格", responsible: "张三", due_date: "2026-07-01", status: "in_progress" },
+          { id: "pi", type: "ProcessItem", name: "line", ...Z },
+          { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z },
+          { id: "we1", type: "ProcessWorkElement", name: "Pick-and-place nozzle", classification: "Machine", ...Z },
+          { id: "pif", type: "ProcessItemFunction", name: "Conveyor line", ...Z },
+          { id: "psf", type: "ProcessStepFunction", name: "Accurate placement", ...Z },
+          { id: "wef", type: "ProcessWorkElementFunction", name: "Nozzle keeps vacuum", ...Z },
+          { id: "fm", type: "FailureMode", name: "Offset", ...Z },
+          { id: "fe", type: "FailureEffect", name: "Poor welding", severity: 9, severity_plant: 9, severity_customer: 9, severity_user: 9 },
+          { id: "fc", type: "FailureCause", name: "Nozzle wear", ...Z, occurrence: 4, management_review_evidence: "Management review minutes 2026-06-01" },
+          { id: "pc", type: "PreventionControl", name: "Replace nozzle periodically", ...Z },
+          { id: "dc", type: "DetectionControl", name: "SPCMonitoring", ...Z, detection: 4 },
+          { id: "ra", type: "RecommendedAction", name: "Change nozzle specification", responsible: "Max Mustermann", due_date: "2026-07-01", status: "in_progress" },
         ],
         edges: [
           { source: "pi", target: "ps", type: "HAS_PROCESS_STEP" },
@@ -379,18 +379,18 @@ describe("PFMEAWizardPage", () => {
       ...baseDoc,
       graph_data: {
         nodes: [
-          { id: "pi", type: "ProcessItem", name: "线", ...Z },
-          { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z },
-          { id: "we1", type: "ProcessWorkElement", name: "贴片机吸嘴", classification: "Machine", ...Z },
-          { id: "pif", type: "ProcessItemFunction", name: "输送线路", ...Z },
-          { id: "psf", type: "ProcessStepFunction", name: "准确贴装", ...Z },
-          { id: "wef", type: "ProcessWorkElementFunction", name: "吸嘴保持真空", ...Z },
-          { id: "fm", type: "FailureMode", name: "偏移", ...Z },
-          { id: "fe", type: "FailureEffect", name: "焊接不良", severity: 9, severity_plant: 9, severity_customer: 9, severity_user: 9 },
-          { id: "fc", type: "FailureCause", name: "吸嘴磨损", ...Z, occurrence: 4 },
-          { id: "pc", type: "PreventionControl", name: "定期更换吸嘴", ...Z },
-          { id: "dc", type: "DetectionControl", name: "SPC监控", ...Z, detection: 4 },
-          { id: "ra", type: "RecommendedAction", name: "更换吸嘴规格", responsible: "张三", due_date: "2026-07-01", status: "open" },
+          { id: "pi", type: "ProcessItem", name: "line", ...Z },
+          { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z },
+          { id: "we1", type: "ProcessWorkElement", name: "Pick-and-place nozzle", classification: "Machine", ...Z },
+          { id: "pif", type: "ProcessItemFunction", name: "Conveyor line", ...Z },
+          { id: "psf", type: "ProcessStepFunction", name: "Accurate placement", ...Z },
+          { id: "wef", type: "ProcessWorkElementFunction", name: "Nozzle keeps vacuum", ...Z },
+          { id: "fm", type: "FailureMode", name: "Offset", ...Z },
+          { id: "fe", type: "FailureEffect", name: "Poor welding", severity: 9, severity_plant: 9, severity_customer: 9, severity_user: 9 },
+          { id: "fc", type: "FailureCause", name: "Nozzle wear", ...Z, occurrence: 4 },
+          { id: "pc", type: "PreventionControl", name: "Replace nozzle periodically", ...Z },
+          { id: "dc", type: "DetectionControl", name: "SPCMonitoring", ...Z, detection: 4 },
+          { id: "ra", type: "RecommendedAction", name: "Change nozzle specification", responsible: "Max Mustermann", due_date: "2026-07-01", status: "open" },
         ],
         edges: [
           { source: "pi", target: "ps", type: "HAS_PROCESS_STEP" },

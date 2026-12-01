@@ -35,11 +35,11 @@ test.describe("CAPA AI Draft", () => {
       localStorage.setItem("openqms_product_line", "DC-DC-100-E2E");
     });
     await page.goto("/capa");
-    await page.getByRole("button", { name: /Create 8D|新建 8D/ }).click();
-    await page.getByLabel(/报告编号|document no|report no/i).fill("E2E-AI-CAPA-001");
-    await page.getByLabel(/标题|title/i).fill("E2E AI draft visibility");
-    await page.locator('[role="dialog"]').getByRole("button", { name: /^确定|OK$/i }).click();
+    await page.getByRole("button", { name: /Create 8D|New 8D/ }).click();
+    await page.getByLabel(/Report number|document no|report no/i).fill("E2E-AI-CAPA-001");
+    await page.getByLabel(/Title|title/i).fill("E2E AI draft visibility");
+    await page.locator('[role="dialog"]').getByRole("button", { name: /^OK|OK$/i }).click();
     await page.waitForURL(/\/capa\//);
-    await expect(page.getByText(/AI草拟|AI draft/i).first()).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(/AIDraft|AI draft/i).first()).toBeVisible({ timeout: 10000 });
   });
 });

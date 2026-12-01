@@ -31,8 +31,8 @@ vi.mock("../../../components/design/PageShell", () => ({ default: ({ children }:
 vi.mock("../../../components/design/DataCard", () => ({ default: ({ children }: { children: React.ReactNode }) => <section>{children}</section> }));
 
 const item = {
-  item_id: "item-1", step_no: "10", process_name: "装配", equipment: "", characteristic_no: "C1",
-  product_characteristic: "尺寸", process_characteristic: "温度", special_class: "", specification_tolerance: "",
+  item_id: "item-1", step_no: "10", process_name: "Assembly", equipment: "", characteristic_no: "C1",
+  product_characteristic: "Dimension", process_characteristic: "Temperature", special_class: "", specification_tolerance: "",
   evaluation_method: "", sample_size: "", sample_frequency: "", control_method: "", reaction_plan: "",
   source_fmea_node_id: "node-1", source_characteristic_ref: { mapping_version: 2, fmea_id: "fmea-1", step_id: "step-1", function_id: "function-1", work_element_id: null, characteristic_id: "char-1" }, sort_order: 0,
 } as ControlPlanItem;
@@ -53,7 +53,7 @@ describe("Control Plan standard template and write boundary", () => {
     expect(screen.getAllByRole("columnheader", { name: "Produktmerkmal" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Prozessmerkmal" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("columnheader", { name: "Reaktionsplan" }).length).toBeGreaterThan(0);
-    expect(screen.queryByText("内部来源元数据")).not.toBeInTheDocument();
+    expect(screen.queryByText("Internal source metadata")).not.toBeInTheDocument();
   });
 
   it("compares read-only source metadata by content rather than object identity", () => {
@@ -67,7 +67,7 @@ describe("Control Plan standard template and write boundary", () => {
   it("preserves existing item identity but omits server-managed provenance from writes", async () => {
     await updateControlPlan("cp-1", { items: [item] });
     expect(mocks.clientPut).toHaveBeenCalledWith("/control-plans/cp-1", {
-      items: [expect.objectContaining({ item_id: "item-1", source_fmea_node_id: "node-1", product_characteristic: "尺寸" })],
+      items: [expect.objectContaining({ item_id: "item-1", source_fmea_node_id: "node-1", product_characteristic: "Dimension" })],
     });
     expect(mocks.clientPut.mock.calls[0][1].items[0]).not.toHaveProperty("source_characteristic_ref");
   });

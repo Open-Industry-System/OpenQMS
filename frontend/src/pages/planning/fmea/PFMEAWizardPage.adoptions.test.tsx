@@ -60,7 +60,7 @@ vi.mock("../../../components/dfmea/SmartSuggestionDropdown", () => ({
       data-testid={`suggestion-${props.triggerType}`}
       onClick={() =>
         props.onSelect({
-          name: `AI建议-${props.triggerType}`,
+          name: `AISuggestion-${props.triggerType}`,
           source: "graph",
           recommendation_id: `rec-${props.triggerType}`,
         } as Suggestion)
@@ -75,20 +75,20 @@ const Z = { severity: 0, occurrence: 0, detection: 0 };
 const baseDoc: FMEADocument = {
   fmea_id: "00000000-0000-0000-0000-000000000001",
   document_no: "PFMEA-2026-001",
-  title: "SMT焊接生产线",
+  title: "SMTWelding production line",
   fmea_type: "PFMEA",
   status: "draft",
   lock_version: 1,
   graph_data: {
     nodes: [
-      { id: "pi", type: "ProcessItem", name: "线", ...Z },
-      { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z },
-      { id: "psf", type: "ProcessStepFunction", name: "准确贴装", ...Z },
-      { id: "fm", type: "FailureMode", name: "偏移", ...Z },
-      { id: "fe", type: "FailureEffect", name: "焊接不良", severity: 7 },
-      { id: "fc", type: "FailureCause", name: "吸嘴磨损", ...Z, occurrence: 4 },
-      { id: "pc", type: "PreventionControl", name: "定期更换吸嘴", ...Z },
-      { id: "dc", type: "DetectionControl", name: "SPC监控", ...Z, detection: 3 },
+      { id: "pi", type: "ProcessItem", name: "line", ...Z },
+      { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z },
+      { id: "psf", type: "ProcessStepFunction", name: "Accurate placement", ...Z },
+      { id: "fm", type: "FailureMode", name: "Offset", ...Z },
+      { id: "fe", type: "FailureEffect", name: "Poor welding", severity: 7 },
+      { id: "fc", type: "FailureCause", name: "Nozzle wear", ...Z, occurrence: 4 },
+      { id: "pc", type: "PreventionControl", name: "Replace nozzle periodically", ...Z },
+      { id: "dc", type: "DetectionControl", name: "SPCMonitoring", ...Z, detection: 3 },
     ],
     edges: [
       { source: "pi", target: "ps", type: "HAS_PROCESS_STEP" },
@@ -145,7 +145,7 @@ describe("PFMEAWizardPage adoptions", () => {
             expect.objectContaining({
               field_id: "fm",
               recommendation_id: "rec-failure_mode",
-              adopted_text: "AI建议-failure_mode",
+              adopted_text: "AISuggestion-failure_mode",
             }),
           ],
         })

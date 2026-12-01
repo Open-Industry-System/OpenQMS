@@ -1,14 +1,14 @@
 import type { GraphNode, GraphEdge } from "../types";
 
-/** 工具映射的目标结构节点类型（仅结构类工具产生）。 */
+/** target structure node type mapped per tool (only structure tools produce one). */
 export type StructureNodeType = "Interface" | "DesignParameter";
 
-/** HAS_PARAMETER 边的合法 source：结构节点类型。 */
+/** HAS_PARAMETER valid edge source: structure node types. */
 const STRUCTURE_PARENT_TYPES = new Set(["System", "Subsystem", "Component"]);
 
 /**
- * 所选工具中、映射到指定 nodeType 的工具列表（去重、保序）。
- * toolStructureMap: { 工具存盘值: 节点类型 }（i18n 取，含双语 key）。
+ * tools among the selection that map to the given nodeType (deduplicated, order kept).
+ * toolStructureMap: { stored tool value: node type }(from i18n, includes keys in both languages).
  */
 export function toolsRequiringNodeType(
   selectedTools: string[],
@@ -27,10 +27,10 @@ export function toolsRequiringNodeType(
 }
 
 /**
- * 所选工具产生的结构缺口：工具→其要求的 nodeType，且该 nodeType 无任何通过
- * HAS_PARAMETER 挂接到【结构节点】的实例。仅 target 类型匹配不够——还须 source
- * 存在且为结构节点（System/Subsystem/Component），否则坏边（如 FailureCause→Interface
- * 或悬空 source）会让缺口错误消失。游离节点不算满足。
+ * structure gaps from the selected tools: tool -> required nodeType, where that nodeType has no instance attached via
+ * HAS_PARAMETER to a structure node. Matching the target type is not enough - the source
+ * must exist and be a structure node (System/Subsystem/Component), otherwise broken edges (e.g. FailureCause→Interface
+ * or a dangling source) would wrongly hide the gap. Detached nodes do not count.
  */
 export function structureGapsForTools(
   selectedTools: string[],
@@ -44,8 +44,8 @@ export function structureGapsForTools(
     if (ed.type !== "HAS_PARAMETER") continue;
     const target = nodeById.get(ed.target);
     const source = nodeById.get(ed.source);
-    if (!target || !source) continue; // 悬空 source/target 不算
-    if (!STRUCTURE_PARENT_TYPES.has(source.type)) continue; // source 非结构节点不算
+    if (!target || !source) continue; // dangling source/target does not count
+    if (!STRUCTURE_PARENT_TYPES.has(source.type)) continue; // source non-structure node does not count
     attachedCountByType.set(target.type, (attachedCountByType.get(target.type) ?? 0) + 1);
   }
 
@@ -64,8 +64,8 @@ export function structureGapsForTools(
 }
 
 /**
- * 选 Interface/DesignParameter 的挂接 parent：优先 Component，其次 System/Subsystem。
- * 无结构节点时返回 null（调用方应提示用户先建结构，不创建游离节点）。
+ * pick the attach parent for Interface/DesignParameter: Component first, then System/Subsystem.
+ * returns null without structure nodes (caller should ask the user to build the structure first; no detached nodes are created).
  */
 export function pickParamParent(nodes: GraphNode[]): GraphNode | null {
   return (
@@ -77,9 +77,9 @@ export function pickParamParent(nodes: GraphNode[]): GraphNode | null {
 }
 
 /**
- * 纯函数构造一个挂接到 parent 的 Interface/DesignParameter 节点 + HAS_PARAMETER 边。
- * idFactory 注入避免在纯函数里碰 crypto（测试可传固定 id）。
- * 组件的 addAttachedParamNode 是此函数的薄包装（取 parent、调 updateGraphData）。
+ * pure function building an Interface/DesignParameter node attached to parent + HAS_PARAMETER edge.
+ * idFactory injected so the pure function does not touch crypto (tests can pass a fixed id).
+ * The component addAttachedParamNode is a thin wrapper around this function (gets parent, calls updateGraphData).
  */
 export function buildAttachedParamNode(
   parent: GraphNode,
@@ -90,7 +90,7 @@ export function buildAttachedParamNode(
   const node: GraphNode = {
     id,
     type: nodeType,
-    name: "", // 组件层用 i18n typeLabels 填名；纯函数保持无 i18n 依赖
+    name: "", // the component layer fills the name via i18n typeLabels; the pure function stays free of i18n
     severity: 0,
     occurrence: 0,
     detection: 0,

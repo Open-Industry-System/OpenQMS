@@ -5,7 +5,7 @@ import { App } from "antd";
 import FMEAListPage from "./FMEAListPage";
 import i18n from "../../../i18n";
 
-// vi.mock factory 被 hoist，必须用 vi.hoisted 暴露 mock 函数给测试体引用
+// vi.mock factory is hoisted, so vi.hoisted must expose mock functions to the test body
 const mocks = vi.hoisted(() => ({
   listFMEAs: vi.fn(),
   createFMEA: vi.fn(),
@@ -18,7 +18,7 @@ vi.mock("../../../api/fmea", () => ({
   deleteFMEA: mocks.deleteFMEA,
 }));
 
-// store 以 selector 方式调用，mock 必须执行 selector
+// store called as a selector, so the mock must execute it selector
 vi.mock("../../../store/authStore", () => ({
   useAuthStore: (selector: (s: { user: unknown }) => unknown) =>
     selector({ user: { user_id: "u1", role: "admin" } }),
@@ -112,17 +112,17 @@ describe("FMEAListPage filters", () => {
     await vi.waitFor(() => expect(mocks.listFMEAs).toHaveBeenCalled());
 
     const searchInput = screen.getByPlaceholderText(/search|Suchen/i);
-    fireEvent.change(searchInput, { target: { value: "焊接" } });
+    fireEvent.change(searchInput, { target: { value: "Welding" } });
     fireEvent.keyDown(searchInput, { key: "Enter", code: "Enter" });
 
     await vi.waitFor(() => {
       const call = mocks.listFMEAs.mock.calls[mocks.listFMEAs.mock.calls.length - 1][0];
-      expect(call.search).toBe("焊接");
+      expect(call.search).toBe("Welding");
     });
   });
 
   it("reset clears all filters incl. legacy params and requests unfiltered list", async () => {
-    // 初始 URL 同时含新参数与旧兼容参数 risk / pending_approval
+    // initial URL contains both new parameters and legacy compatibility parameters risk / pending_approval
     renderAt("/fmea?status=draft&type=PFMEA&high_rpn=true&search=foo&risk=high&pending_approval=true");
     await vi.waitFor(() => expect(mocks.listFMEAs).toHaveBeenCalled());
 
@@ -161,15 +161,15 @@ describe("FMEAListPage pending drilldown", () => {
 });
 
 describe("FMEAListPage create error", () => {
-  // 复用 list mock 默认值，避免 beforeEach 的 module 级状态污染
+  // reuse list mock defaults to avoid module-level state pollution from beforeEach
   beforeEach(async () => {
     mocks.listFMEAs.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 });
-    // 锁定中文，断言本地化文案（而非英文 detail 透传）
+    // lock the language and assert the localised text (instead of passing through the English detail)
     await i18n.changeLanguage("de-DE");
   });
 
   it("maps duplicate document_no error to a localized German message", async () => {
-    // 后端在文档编号重复时返回 400 + 英文 detail，见 fmea_service.create_fmea
+    // the backend returns 400 + English detail for a duplicate document number, see fmea_service.create_fmea
     const detail = "FMEA document number 'PFMEA-2026-001' already exists.";
     mocks.createFMEA.mockRejectedValueOnce({
       response: { status: 400, data: { detail } },
@@ -178,20 +178,20 @@ describe("FMEAListPage create error", () => {
     renderAt("/fmea");
     await vi.waitFor(() => expect(mocks.listFMEAs).toHaveBeenCalled());
 
-    // 打开新建弹窗
+    // open the create dialog
     fireEvent.click(await screen.findByRole("button", { name: /new fmea|Neu/i }));
 
-    // 占位符在两种语言下都含 "PFMEA-2026-001" / "SMT"，可稳定定位
+    // the placeholder contains in both languages "PFMEA-2026-001" / "SMT", so it can be located reliably
     const docNoInput = await screen.findByPlaceholderText(/PFMEA-2026-001/i);
     fireEvent.change(docNoInput, { target: { value: "PFMEA-2026-001" } });
     const titleInput = await screen.findByPlaceholderText(/SMT/i);
-    fireEvent.change(titleInput, { target: { value: "测试标题" } });
+    fireEvent.change(titleInput, { target: { value: "Test title" } });
 
-    // 提交（antd Modal 默认 OK 按钮）
+    // submit (antd Modal default OK button)
     fireEvent.click(screen.getByRole("button", { name: /^ok$/i }));
 
     await vi.waitFor(() => expect(mocks.createFMEA).toHaveBeenCalled());
-    // 前端映射后：英文 detail → 中文「文档编号「PFMEA-2026-001」已存在…」
+    // after frontend mapping: English detail -> localised text: document number PFMEA-2026-001 already exists...
     await vi.waitFor(() => {
       expect(screen.getByText(/Dokumentnummer „PFMEA-2026-001“ existiert bereits/)).toBeInTheDocument();
     });
@@ -211,7 +211,7 @@ describe("FMEAListPage create navigation", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /new fmea|Neu/i }));
 
-    // 选择 DFMEA：modal 中 type Select 的 option 文案是完整中文全称，匹配开头 "DFMEA -"
+    // select DFMEA: the option text of the type Select in the modal is the full name, match the start "DFMEA -"
     const typeSelectSelector = document.querySelectorAll(".ant-select-selector")[2];
     fireEvent.mouseDown(typeSelectSelector!);
     let option: HTMLElement | undefined;
@@ -226,7 +226,7 @@ describe("FMEAListPage create navigation", () => {
     const docNoInput = await screen.findByPlaceholderText(/PFMEA-2026-001/i);
     fireEvent.change(docNoInput, { target: { value: "DFMEA-2026-002" } });
     const titleInput = await screen.findByPlaceholderText(/SMT/i);
-    fireEvent.change(titleInput, { target: { value: "DFMEA 标题" } });
+    fireEvent.change(titleInput, { target: { value: "DFMEA Title" } });
 
     fireEvent.click(screen.getByRole("button", { name: /^ok$/i }));
 
@@ -245,7 +245,7 @@ describe("FMEAListPage create navigation", () => {
     const docNoInput = await screen.findByPlaceholderText(/PFMEA-2026-001/i);
     fireEvent.change(docNoInput, { target: { value: "PFMEA-2026-002" } });
     const titleInput = await screen.findByPlaceholderText(/SMT/i);
-    fireEvent.change(titleInput, { target: { value: "PFMEA 标题" } });
+    fireEvent.change(titleInput, { target: { value: "PFMEA Title" } });
 
     fireEvent.click(screen.getByRole("button", { name: /^ok$/i }));
 
@@ -338,7 +338,7 @@ describe("FMEAListPage delete", () => {
     });
 
     renderAt("/fmea");
-    // draft + rework 各有一个删除按钮；approved / in_review 无
+    // draft + rework each have one delete button; approved / in_review have none
     const delButtons = await screen.findAllByRole("button", { name: /delete|Löschen/i });
     expect(delButtons).toHaveLength(2);
   });
@@ -352,7 +352,7 @@ describe("FMEAListPage delete", () => {
     const delBtn = await screen.findByRole("button", { name: /delete|Löschen/i });
     fireEvent.click(delBtn);
 
-    // Popconfirm 的确认按钮（避免与触发按钮「删除」重名，按容器类名定位）
+    // Popconfirm confirm button (locate by container class to avoid clashing with the trigger button Delete)
     let okBtn: HTMLElement | null = null;
     await vi.waitFor(() => {
       okBtn = document.querySelector(".ant-popconfirm-buttons .ant-btn-primary");
@@ -361,7 +361,7 @@ describe("FMEAListPage delete", () => {
     fireEvent.click(okBtn!);
 
     await vi.waitFor(() => expect(mocks.deleteFMEA).toHaveBeenCalledWith("fmea-draft-1"));
-    // 删除后应重新拉取列表
+    // the list must be fetched again after delete
     await vi.waitFor(() => expect(mocks.listFMEAs).toHaveBeenCalledTimes(2));
   });
 });

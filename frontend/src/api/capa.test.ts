@@ -40,7 +40,7 @@ describe("capa verification/d7 api", () => {
   });
 
   it("autoFillD7 posts to d7-auto-fill", async () => {
-    (client.post as any).mockResolvedValue({ data: { action_id: "a1", prevention_control_node_id: "ctrl", prevention_control_name_after: "监控", is_new_control: true } });
+    (client.post as any).mockResolvedValue({ data: { action_id: "a1", prevention_control_node_id: "ctrl", prevention_control_name_after: "Monitoring", is_new_control: true } });
     const r = await autoFillD7("c1", { fmea_id: "f1", failure_mode_node_id: "fm", failure_cause_node_id: "c", match_source: "linked" });
     expect(client.post).toHaveBeenCalledWith("/capa/c1/d7-auto-fill",
       { fmea_id: "f1", failure_mode_node_id: "fm", failure_cause_node_id: "c", match_source: "linked" });
@@ -163,7 +163,7 @@ describe("outcome review contract", () => {
   });
   it.each(["D8_CLOSURE", "D7_PREVENTION"])("sends seen revision and round for %s without changing rejection reason", async target_state => {
     const signal = new AbortController().signal;
-    const req = { target_state, expected_outcome_revision: "a".repeat(64), expected_review_round_id: "round", reject_reason: "重新核对实施结果" };
+    const req = { target_state, expected_outcome_revision: "a".repeat(64), expected_review_round_id: "round", reject_reason: "Re-check implementation result" };
     vi.mocked(client.post).mockResolvedValue({ data: { capa: { status: target_state }, warning: null } });
     await advanceCAPA("c1", req, signal);
     expect(client.post).toHaveBeenCalledWith("/capa/c1/advance", req, { signal });

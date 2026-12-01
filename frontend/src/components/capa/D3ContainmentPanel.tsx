@@ -59,7 +59,7 @@ export default function D3ContainmentPanel({ capa, canEdit }: D3ContainmentPanel
   const [report, setReport] = useState<D3ImpactReport | null>(null);
   const [advice, setAdvice] = useState<D3AiAdvice[]>([]);
   const [adviceError, setAdviceError] = useState<string | null>(null);
-  // "最近一次重试失败" — populated only when a newer failed attempt exists alongside
+  // "Most recent retry failed" — populated only when a newer failed attempt exists alongside
   // the still-valid current report/advice (GET latest_attempt_*). Non-blocking banner.
   const [reportAttemptError, setReportAttemptError] = useState<string | null>(null);
   const [adviceAttemptError, setAdviceAttemptError] = useState<string | null>(null);
@@ -278,7 +278,7 @@ export default function D3ContainmentPanel({ capa, canEdit }: D3ContainmentPanel
     if (!currentRun) { request.finish(); return; }
     // Advice generation requires a valid current done report (backend /d3/advice
     // reads the current report). Gate here so the user gets a clear hint instead of
-    // a generic "建议生成失败" from the backend's "需先生成影响报告" check.
+    // a generic "Advice generation failed" from the backend's "Impact report must be generated first" check.
     if (!report || report.status !== "done") {
       message.warning(t("d3.adviceNeedsReport"));
       request.finish(); return;

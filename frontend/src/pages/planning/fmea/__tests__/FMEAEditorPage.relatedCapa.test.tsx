@@ -158,9 +158,9 @@ const Z = { severity: 0, occurrence: 0, detection: 0 };
 
 function makeDoc(): FMEADocument {
   const nodes: GraphNode[] = [
-    { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z } as GraphNode,
-    { id: "fn1", type: "ProcessStepFunction", name: "准确贴装", ...Z } as GraphNode,
-    { id: "fm", type: "FailureMode", name: "贴装偏移", ...Z } as GraphNode,
+    { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z } as GraphNode,
+    { id: "fn1", type: "ProcessStepFunction", name: "Accurate placement", ...Z } as GraphNode,
+    { id: "fm", type: "FailureMode", name: "Placement offset", ...Z } as GraphNode,
     { id: "cause-1", type: "FailureCause", name: "Cause", ...Z } as GraphNode,
   ];
   const edges: GraphEdge[] = [
@@ -239,7 +239,7 @@ it.each(["productSC", "processCC"])("main editor renders independent structured 
   doc.graph_data.edges.push({ source: "fn1", target: "wef", type: "FUNCTION_MAPPED_TO" });
   mocks.getFMEA.mockResolvedValue(doc);
   renderEditor("/fmea/f1");
-  expect(await screen.findByText(example === "processCC" ? "CC" : "SC(准确贴装)")).toBeInTheDocument();
+  expect(await screen.findByText(example === "processCC" ? "CC" : "SC(Accurate placement)")).toBeInTheDocument();
 });
 
 

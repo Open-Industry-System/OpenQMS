@@ -38,28 +38,28 @@ test("actual ClamAV task attachments are scan-gated, downloaded once, and withdr
   const authMe = page.waitForResponse(response => response.url().includes("/api/auth/me") && response.status() === 200);
   await page.goto(`/capa/${config.report_id}`);
   await authMe;
-  await page.getByRole("button", { name: "Agent 任务", exact: true }).click();
-  const chooser = page.getByRole("combobox", { name: "选择任务" });
+  await page.getByRole("button", { name: "Agent Task", exact: true }).click();
+  const chooser = page.getByRole("combobox", { name: "Select task" });
   await expect(chooser.locator(`option[value="${config.task_id}"]`)).toBeAttached();
   await chooser.selectOption(config.task_id);
-  await expect(page.getByText("任务私有附件", { exact: true })).toBeVisible();
+  await expect(page.getByText("Private task attachment", { exact: true })).toBeVisible();
 
   await acceptance(page, "off", config.nonce);
-  await page.getByRole("button", { name: "关闭任务侧栏" }).click();
-  await page.getByRole("button", { name: "Agent 任务", exact: true }).click();
-  await expect(page.getByText("任务私有附件", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Close task sidebar" }).click();
+  await page.getByRole("button", { name: "Agent Task", exact: true }).click();
+  await expect(page.getByText("Private task attachment", { exact: true })).toHaveCount(0);
   expect(attachmentPosts).toEqual([]);
   await acceptance(page, "on", config.nonce);
-  await page.getByRole("button", { name: "关闭任务侧栏" }).click();
-  await page.getByRole("button", { name: "Agent 任务", exact: true }).click();
-  await expect(page.getByText("任务私有附件", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Close task sidebar" }).click();
+  await page.getByRole("button", { name: "Agent Task", exact: true }).click();
+  await expect(page.getByText("Private task attachment", { exact: true })).toBeVisible();
 
   const file = page.locator('input[type="file"]');
   await file.setInputFiles({ name: "clean.txt", mimeType: "text/plain", buffer: Buffer.from(clean) });
   await expect(page.getByText("clean.txt", { exact: true })).toBeVisible();
   const cleanResponse = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith(`/agent/tasks/${config.task_id}/attachments`) && response.status() === 200);
-  await page.getByRole("button", { name: "上传附件" }).click();
+  await page.getByRole("button", { name: "Upload attachment" }).click();
   const cleanJson = await (await cleanResponse).json();
   expect(Object.keys(cleanJson).sort()).toEqual(["attachment_id", "byte_size", "created_at", "display_name", "expires_at", "extension", "status", "updated_at"]);
   expect(cleanJson).toMatchObject({ display_name: "clean.txt", extension: "txt", byte_size: Buffer.byteLength(clean), status: "available" });
@@ -69,7 +69,7 @@ test("actual ClamAV task attachments are scan-gated, downloaded once, and withdr
   const cleanRow = page.getByRole("listitem").filter({ hasText: "clean.txt · available" });
   await expect(cleanRow).toHaveCount(1);
   const [download] = await Promise.all([
-    page.waitForEvent("download"), cleanRow.getByRole("button", { name: "下载", exact: true }).click(),
+    page.waitForEvent("download"), cleanRow.getByRole("button", { name: "Download", exact: true }).click(),
   ]);
   expect(download.suggestedFilename()).toBe("clean.txt");
   const stream = await download.createReadStream();
@@ -81,7 +81,7 @@ test("actual ClamAV task attachments are scan-gated, downloaded once, and withdr
   await file.setInputFiles({ name: "eicar.txt", mimeType: "text/plain", buffer: Buffer.from(eicar) });
   const eicarResponse = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith(`/agent/tasks/${config.task_id}/attachments`) && response.status() === 422);
-  await page.getByRole("button", { name: "上传附件" }).click();
+  await page.getByRole("button", { name: "Upload attachment" }).click();
   expect(await (await eicarResponse).json()).toEqual({ detail: "ATTACHMENT_MALWARE_REJECTED" });
   await expect(page.getByText("eicar.txt · available", { exact: true })).toHaveCount(0);
 
@@ -89,7 +89,7 @@ test("actual ClamAV task attachments are scan-gated, downloaded once, and withdr
   await file.setInputFiles({ name: "scanner.txt", mimeType: "text/plain", buffer: Buffer.from(clean) });
   const scannerResponse = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith(`/agent/tasks/${config.task_id}/attachments`) && response.status() === 503);
-  await page.getByRole("button", { name: "上传附件" }).click();
+  await page.getByRole("button", { name: "Upload attachment" }).click();
   expect(await (await scannerResponse).json()).toEqual({ detail: "ATTACHMENT_SCANNER_UNAVAILABLE" });
   await acceptance(page, "scanner-restore", config.nonce);
 
@@ -103,17 +103,17 @@ test("actual ClamAV task attachments are scan-gated, downloaded once, and withdr
   expect(capaStillVisible.status()).toBe(200);
   const aDenied = page.waitForResponse(response => response.request().method() === "GET"
     && new URL(response.url()).pathname.endsWith("/download") && response.status() === 404);
-  await cleanRow.getByRole("button", { name: "下载", exact: true }).click();
+  await cleanRow.getByRole("button", { name: "Download", exact: true }).click();
   await aDenied;
-  await expect(page.getByText("任务私有附件", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Private task attachment", { exact: true })).toHaveCount(0);
   await expect(page.getByText("clean.txt", { exact: true })).toHaveCount(0);
   await expect(page.getByText("revoked.txt", { exact: true })).toHaveCount(0);
 
   // Restore A only to set up a separately held stale response, then withdraw again.
   await acceptance(page, "task-restore", config.nonce);
-  await page.getByRole("button", { name: "关闭任务侧栏" }).click();
-  await page.getByRole("button", { name: "Agent 任务", exact: true }).click();
-  await expect(page.getByText("任务私有附件", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Close task sidebar" }).click();
+  await page.getByRole("button", { name: "Agent Task", exact: true }).click();
+  await expect(page.getByText("Private task attachment", { exact: true })).toBeVisible();
   await expect(page.getByText("clean.txt · available", { exact: true })).toBeVisible();
   const staleFile = page.locator('input[type="file"]');
   await staleFile.setInputFiles({ name: "stale.txt", mimeType: "text/plain", buffer: Buffer.from(clean) });
@@ -130,7 +130,7 @@ test("actual ClamAV task attachments are scan-gated, downloaded once, and withdr
     await deniedDownloadReleased;
     await route.fulfill({ response });
   });
-  await cleanRow.getByRole("button", { name: "下载", exact: true }).click();
+  await cleanRow.getByRole("button", { name: "Download", exact: true }).click();
   await deniedDownloadStartedPromise;
 
   // This is the production auth-store login action in the same document, backed
@@ -140,14 +140,14 @@ test("actual ClamAV task attachments are scan-gated, downloaded once, and withdr
     const { useAuthStore } = await import(/* @vite-ignore */ modulePath);
     await useAuthStore.getState().login(username, password);
   }, { username: config.second_username, password: config.password });
-  await page.getByRole("button", { name: "Agent 任务", exact: true }).click();
-  const secondChooser = page.getByRole("combobox", { name: "选择任务" });
+  await page.getByRole("button", { name: "Agent Task", exact: true }).click();
+  const secondChooser = page.getByRole("combobox", { name: "Select task" });
   await expect(secondChooser.locator(`option[value="${config.task_id}"]`)).toBeAttached();
   await expect(secondChooser).toHaveValue("");
-  await expect(page.getByText("任务私有附件", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Private task attachment", { exact: true })).toHaveCount(0);
   await expect(page.getByText("stale.txt", { exact: true })).toHaveCount(0);
   await secondChooser.selectOption(config.task_id);
-  await expect(page.getByText("任务私有附件", { exact: true })).toBeVisible();
+  await expect(page.getByText("Private task attachment", { exact: true })).toBeVisible();
   await expect(page.getByText("clean.txt · available", { exact: true })).toBeVisible();
   releaseDeniedDownload();
   await expect(page.getByText("clean.txt · available", { exact: true })).toBeVisible();

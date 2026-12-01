@@ -26,13 +26,13 @@ test.describe("CAPA 8D lifecycle", () => {
     await page.goto("/capa");
     await page.waitForLoadState("networkidle");
     await page.locator('[data-e2e="capa-create"]').click();
-    // Create form fields (CAPAListPage modal): document_no (报告编号, required), title, severity.
-    await page.getByLabel(/报告编号|document no|report no/i).fill(capaFormInputs.document_no);
-    await page.getByLabel(/标题|title/i).fill(capaFormInputs.title);
-    await page.locator('[role="dialog"]').getByRole("button", { name: /创建|确定|Create|OK/i }).click();
+    // Create form fields (CAPAListPage modal): document_no (Report number, required), title, severity.
+    await page.getByLabel(/Report number|document no|report no/i).fill(capaFormInputs.document_no);
+    await page.getByLabel(/Title|title/i).fill(capaFormInputs.title);
+    await page.locator('[role="dialog"]').getByRole("button", { name: /Erstellen|OK|Create|OK/i }).click();
     await page.waitForURL(/\/capa\//, { timeout: 10000 });
     // Creating a CAPA opens the Lessons Learned modal; dismiss it to reach the detail page.
-    await page.getByRole("button", { name: /跳过，直接编辑|Skip, edit directly/i }).click();
+    await page.getByRole("button", { name: /Skip, edit directly|Skip, edit directly/i }).click();
     // Detail page: advance button present (D-state transition)
     await expect(page.locator('[data-e2e="capa-advance"]')).toBeVisible();
     await page.locator('[data-e2e="capa-advance"]').click();

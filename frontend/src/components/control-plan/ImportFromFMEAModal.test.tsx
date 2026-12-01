@@ -25,14 +25,14 @@ vi.mock("../../api/controlPlan", () => ({
 
 const sourceVersion = {
   version_id: "version-approved", fmea_id: "fmea-1", major_no: 1, minor_no: 0,
-  change_type: "approve", change_summary: "批准", created_by: "u1", created_at: "2026-11-01T00:00:00Z",
+  change_type: "approve", change_summary: "Approve", created_by: "u1", created_at: "2026-11-01T00:00:00Z",
 };
 const preview = {
   source_fmea_version_id: "version-approved", expected_lock_version: 7,
-  mapping_version: 2, preview_digest: "digest-1", issues: [{ code: "relationship_warning", node_id: "step-1", blocking: false, message: "关系需要复核" }],
+  mapping_version: 2, preview_digest: "digest-1", issues: [{ code: "relationship_warning", node_id: "step-1", blocking: false, message: "Relationship needs review" }],
   items: [
-    { candidate_key: "add-1", action: "add", item_id: null, source_ref: { mapping_version: 2, fmea_id: "fmea-1", step_id: "step-1", function_id: "function-1", work_element_id: null, characteristic_id: "characteristic-1" }, fields: { step_no: "10", product_characteristic: "尺寸" } },
-    { candidate_key: "existing-1", action: "existing", item_id: "item-1", source_ref: { mapping_version: 2, fmea_id: "fmea-1", step_id: "step-1", function_id: "function-1", work_element_id: null, characteristic_id: "characteristic-2" }, fields: { step_no: "10", process_characteristic: "温度" } },
+    { candidate_key: "add-1", action: "add", item_id: null, source_ref: { mapping_version: 2, fmea_id: "fmea-1", step_id: "step-1", function_id: "function-1", work_element_id: null, characteristic_id: "characteristic-1" }, fields: { step_no: "10", product_characteristic: "Dimension" } },
+    { candidate_key: "existing-1", action: "existing", item_id: "item-1", source_ref: { mapping_version: 2, fmea_id: "fmea-1", step_id: "step-1", function_id: "function-1", work_element_id: null, characteristic_id: "characteristic-2" }, fields: { step_no: "10", process_characteristic: "Temperature" } },
   ],
 };
 
@@ -51,9 +51,9 @@ async function choose(selectIndex: number, option: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.listFMEAs.mockResolvedValue({ items: [{ fmea_id: "fmea-1", document_no: "PFMEA-01", title: "装配", fmea_type: "PFMEA" }] });
+  mocks.listFMEAs.mockResolvedValue({ items: [{ fmea_id: "fmea-1", document_no: "PFMEA-01", title: "Assembly", fmea_type: "PFMEA" }] });
   mocks.listFMEAVersions.mockResolvedValue({ items: [sourceVersion, { ...sourceVersion, version_id: "manual", minor_no: 1, change_type: "manual" }] });
-  mocks.getFMEAVersion.mockResolvedValue({ ...sourceVersion, snapshot: { nodes: [{ id: "step-1", type: "ProcessStep", name: "装配", process_number: "10" }], edges: [] }, sha256_hash: "hash" });
+  mocks.getFMEAVersion.mockResolvedValue({ ...sourceVersion, snapshot: { nodes: [{ id: "step-1", type: "ProcessStep", name: "Assembly", process_number: "10" }], edges: [] }, sha256_hash: "hash" });
   mocks.previewImportFromFMEA.mockResolvedValue(preview);
   mocks.applyImportFromFMEA.mockResolvedValue({ imported_count: 2, items: [] });
 });
@@ -61,18 +61,18 @@ beforeEach(() => {
 describe("ImportFromFMEAModal preview-confirm flow", () => {
   it("uses an approved snapshot's step ids to preview before it writes", async () => {
     renderModal();
-    await choose(0, "PFMEA-01 - 装配");
+    await choose(0, "PFMEA-01 - Assembly");
     await waitFor(() => expect(mocks.listFMEAVersions).toHaveBeenCalledWith("fmea-1", { page_size: 100 }));
     await choose(1, "v1.0");
     await waitFor(() => expect(mocks.getFMEAVersion).toHaveBeenCalledWith("fmea-1", 1, 0));
-    await screen.findByText("装配");
+    await screen.findByText("Assembly");
 
     fireEvent.click(screen.getByRole("button", { name: "Preview changes" }));
     await waitFor(() => expect(mocks.previewImportFromFMEA).toHaveBeenCalledWith("cp-1", {
       fmea_id: "fmea-1", source_fmea_version_id: "version-approved", expected_lock_version: 7, step_ids: ["step-1"],
     }));
     expect(mocks.applyImportFromFMEA).not.toHaveBeenCalled();
-    expect(await screen.findByText("关系需要复核")).toBeInTheDocument();
+    expect(await screen.findByText("Relationship needs review")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Confirm import/ }));
     await waitFor(() => expect(mocks.applyImportFromFMEA).toHaveBeenCalledWith("cp-1", {
@@ -82,25 +82,25 @@ describe("ImportFromFMEAModal preview-confirm flow", () => {
   });
 
   it("keeps a rework PFMEA available when it has a historical approved snapshot", async () => {
-    mocks.listFMEAs.mockResolvedValueOnce({ items: [{ fmea_id: "fmea-1", document_no: "PFMEA-01", title: "返工中的装配", fmea_type: "PFMEA", status: "rework" }] });
+    mocks.listFMEAs.mockResolvedValueOnce({ items: [{ fmea_id: "fmea-1", document_no: "PFMEA-01", title: "Assembly in rework", fmea_type: "PFMEA", status: "rework" }] });
     renderModal();
     await waitFor(() => expect(mocks.listFMEAs).toHaveBeenCalledWith({ page_size: 100 }));
-    await choose(0, "PFMEA-01 - 返工中的装配");
+    await choose(0, "PFMEA-01 - Assembly in rework");
     await choose(1, "v1.0");
-    await screen.findByText("装配");
+    await screen.findByText("Assembly");
   });
 
   it("blocks the entire import preview when any backend issue is blocking", async () => {
     mocks.previewImportFromFMEA.mockResolvedValueOnce({
       ...preview,
-      issues: [{ code: "ambiguous_existing_rows", node_id: "unrelated-step", blocking: true, message: "映射存在歧义，不能确认此预览" }],
+      issues: [{ code: "ambiguous_existing_rows", node_id: "unrelated-step", blocking: true, message: "Mapping is ambiguous, this preview cannot be confirmed" }],
     });
     renderModal();
-    await choose(0, "PFMEA-01 - 装配");
+    await choose(0, "PFMEA-01 - Assembly");
     await choose(1, "v1.0");
-    await screen.findByText("装配");
+    await screen.findByText("Assembly");
     fireEvent.click(screen.getByRole("button", { name: "Preview changes" }));
-    expect(await screen.findByText("映射存在歧义，不能确认此预览")).toBeInTheDocument();
+    expect(await screen.findByText("Mapping is ambiguous, this preview cannot be confirmed")).toBeInTheDocument();
     expect(screen.getByText("This preview is blocked and cannot be confirmed.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Confirm import/ })).toBeDisabled();
     expect(mocks.applyImportFromFMEA).not.toHaveBeenCalled();
@@ -112,11 +112,11 @@ describe("ImportFromFMEAModal preview-confirm flow", () => {
     const onClose = vi.fn();
     const onSuccess = vi.fn();
     render(<App><ImportFromFMEAModal cpId="cp-1" expectedLockVersion={7} open onClose={onClose} onSuccess={onSuccess} /></App>);
-    await choose(0, "PFMEA-01 - 装配");
+    await choose(0, "PFMEA-01 - Assembly");
     await choose(1, "v1.0");
-    await screen.findByText("装配");
+    await screen.findByText("Assembly");
     fireEvent.click(screen.getByRole("button", { name: "Preview changes" }));
-    await screen.findByText("关系需要复核");
+    await screen.findByText("Relationship needs review");
     fireEvent.click(screen.getByRole("button", { name: /Confirm import/ }));
     await waitFor(() => expect(mocks.applyImportFromFMEA).toHaveBeenCalledTimes(1));
     expect(screen.getAllByRole("checkbox").every((checkbox) => (checkbox as HTMLInputElement).disabled)).toBe(true);
@@ -128,11 +128,11 @@ describe("ImportFromFMEAModal preview-confirm flow", () => {
   it("invalidates the preview after 409 and requires a new explicit preview", async () => {
     mocks.applyImportFromFMEA.mockRejectedValueOnce({ response: { status: 409 } });
     renderModal();
-    await choose(0, "PFMEA-01 - 装配");
+    await choose(0, "PFMEA-01 - Assembly");
     await choose(1, "v1.0");
-    await screen.findByText("装配");
+    await screen.findByText("Assembly");
     fireEvent.click(screen.getByRole("button", { name: "Preview changes" }));
-    await screen.findByText("关系需要复核");
+    await screen.findByText("Relationship needs review");
 
     fireEvent.click(screen.getByRole("button", { name: /Confirm import/ }));
     await waitFor(() => expect(mocks.applyImportFromFMEA).toHaveBeenCalledTimes(1));
@@ -149,9 +149,9 @@ describe("unrun characteristic acceptance script contract (static only)", () => 
   it("scopes partial selection to candidate table and explicitly closes the remaining notice", () => {
     const source = script();
     expect(source).toContain("const importRows = candidateTable.locator(\"tbody tr\");");
-    expect(source).toContain("page.getByRole(\"columnheader\", { name: \"产品特性\", exact: true })");
-    expect(source).toContain("await expect(importDialog.getByText(\"已部分导入，仍有 4 项待同步。\")).toBeVisible();");
-    expect(source).toContain("await importDialog.getByRole(\"button\", { name: /取\\s*消/ }).click();");
+    expect(source).toContain("page.getByRole(\"columnheader\", { name: \"Product characteristic\", exact: true })");
+    expect(source).toContain("await expect(importDialog.getByText(\"Partially imported, 4 items still pending sync.\")).toBeVisible();");
+    expect(source).toContain("await importDialog.getByRole(\"button\", { name: /Abbrechen/ }).click();");
   });
   it("waits for reloaded deletion rows to render before capturing successful UI evidence", () => {
     const source = script();
@@ -173,7 +173,7 @@ describe("unrun characteristic acceptance script contract (static only)", () => 
     const deletion = source.slice(source.indexOf("test(\"editor function deletion"));
     expect(deletion.indexOf("await completeDraftWizard(page, doc.fmea_id);")).toBeLessThan(deletion.indexOf("const row ="));
     expect(deletion).toContain("await page.goto(`/fmea/pfmea-wizard/${doc.fmea_id}`);");
-    expect(source).toContain("await page.getByRole(\"button\", { name: /完成/ }).click();");
+    expect(source).toContain("await page.getByRole(\"button\", { name: /Finish/ }).click();");
   });
 });
 
@@ -181,14 +181,14 @@ describe("unrun characteristic acceptance script contract (static only)", () => 
 it("candidate-table-only partial selection retains its notice until explicit dismissal (mock API)", async () => {
   const onClose = vi.fn();
   render(<App><ImportFromFMEAModal cpId="cp-1" expectedLockVersion={7} open onClose={onClose} onSuccess={vi.fn()} /></App>);
-  await choose(0, "PFMEA-01 - 装配");
+  await choose(0, "PFMEA-01 - Assembly");
   await choose(1, "v1.0");
-  await screen.findByText("装配");
+  await screen.findByText("Assembly");
   fireEvent.click(screen.getByRole("button", { name: "Preview changes" }));
-  await screen.findByText("尺寸");
+  await screen.findByText("Dimension");
   const tables = screen.getAllByRole("table");
   expect(tables).toHaveLength(2);
-  const candidates = tables.find((table) => within(table).queryByText("尺寸"))!;
+  const candidates = tables.find((table) => within(table).queryByText("Dimension"))!;
   expect(candidates.querySelectorAll("tbody tr")).toHaveLength(2);
   fireEvent.click(within(candidates.querySelectorAll("tbody tr")[1] as HTMLElement).getByRole("checkbox"));
   fireEvent.click(screen.getByRole("button", { name: /Confirm import/ }));

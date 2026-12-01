@@ -1,17 +1,17 @@
 /**
- * US-E2E-01.8 — 8D 知识库沉淀故事级 spec。
+ * US-E2E-01.8 — 8D Story-level spec for the knowledge base sink.
  *
- * 依赖 seed_e2e：
- *  - 8D-E2E-KNOW-001（D8_APPROVAL_PENDING，D2–D8 字段齐全）
+ * Depends on seed_e2e:
+ *  - 8D-E2E-KNOW-001(D8_APPROVAL_PENDING, D2-D8 fields complete)
  *
- * 无 LLM 凭证：关闭 advance 必须 422 + detail.outcome=blocked（fail-closed）。
- * 有 LLM 凭证：manager 关闭 → knowledge card/list 可见 → embedding_status=ready
- *  + recommend 命中 entry_id + 审计 KNOWLEDGE_SUNK / KNOWLEDGE_RETRIEVED。
+ * Without LLM credentials: closing advance must return 422 + detail.outcome=blocked (fail-closed).
+ * With LLM credentials: manager closes -> knowledge card/list visible → embedding_status=ready
+ *  + recommend hits entry_id + audit KNOWLEDGE_SUNK / KNOWLEDGE_RETRIEVED.
  *
- * 角色：
- *  - manager：APPROVE → D8_APPROVAL_PENDING → D8_CLOSURE（触发 sink）
- *  - engineer：list/recommend 读路径
- *  - admin：审计
+ * Roles:
+ *  - manager: APPROVE -> D8_APPROVAL_PENDING -> D8_CLOSURE (triggers sink)
+ *  - engineer: list/recommend read path
+ *  - admin: audit
  */
 import { test, expect } from "@playwright/test";
 import { accountPassword } from "../../fixtures/seed-state";
@@ -110,7 +110,7 @@ async function waitForEmbeddingReady(
   );
 }
 
-test.describe("US-E2E-01.8 8D 知识库沉淀", () => {
+test.describe("US-E2E-01.8 8D Knowledge base sink", () => {
   test.describe.configure({ mode: "serial" });
 
   test("no-LLM: D8 close is blocked (422 outcome=blocked)", async () => {

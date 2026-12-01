@@ -38,9 +38,9 @@ describe('PFMEAWizardSidebar', () => {
 
   it('renders ProcessItem/ProcessStep/WorkElement in structure tree', () => {
     const nodes: GraphNode[] = [
-      { id: 'pi', type: 'ProcessItem', name: 'SMT线', ...Z },
-      { id: 'ps', type: 'ProcessStep', name: '贴装', process_number: 'OP10', ...Z },
-      { id: 'we', type: 'ProcessWorkElement', name: '贴片机', classification: 'Machine', ...Z },
+      { id: 'pi', type: 'ProcessItem', name: 'SMTline', ...Z },
+      { id: 'ps', type: 'ProcessStep', name: 'Placement', process_number: 'OP10', ...Z },
+      { id: 'we', type: 'ProcessWorkElement', name: 'Pick-and-place machine', classification: 'Machine', ...Z },
     ];
     const edges: GraphEdge[] = [
       { source: 'pi', target: 'ps', type: 'HAS_PROCESS_STEP' },
@@ -51,7 +51,7 @@ describe('PFMEAWizardSidebar', () => {
         maxReachableStep={2} warnings={[]} structureNodes={nodes} edges={edges} />,
       { wrapper: I18nTestWrapper },
     );
-    expect(screen.getByText('SMT线')).toBeInTheDocument();
-    expect(screen.getByText(/贴装/)).toBeInTheDocument();
+    expect(screen.getByText('SMTline')).toBeInTheDocument();
+    expect(screen.getByText(/Placement/)).toBeInTheDocument();
   });
 });

@@ -10,8 +10,8 @@ interface PageShellProps {
 }
 
 /**
- * 统一页面外壳：标题区 + 操作区 + 可滚动内容区。
- * 所有新设计页面应优先使用此组件以获得一致的页头间距与分隔线。
+ * Unified page shell: title area + actions area + scrollable content area.
+ * All new pages should prefer this component for consistent header spacing and dividers.
  */
 export default function PageShell({
   title,

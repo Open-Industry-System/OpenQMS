@@ -3,17 +3,17 @@ import type { ModuleKey } from "../../hooks/usePermission";
 
 type CanView = (module: ModuleKey) => boolean;
 
-/** KPI 数字卡下钻：单链接型 */
+/** KPI number card drill-down: single link */
 export interface KpiLinkDrilldown {
   kind: "link";
   url: string;
-  /** 无目标模块查看权限时为 true（卡片灰显禁用） */
+  /** true when the user lacks view permission for the target module (card greyed out and disabled) */
   disabled: boolean;
 }
 
-/** KPI 数字卡下钻：下拉菜单型（待办事项按分类展开） */
+/** KPI number card drill-down: dropdown menu (todo items expanded per category) */
 export interface KpiMenuDrilldownItem {
-  /** dashboard 命名空间下的 i18n key */
+  /** dashboard under the namespace i18n key */
   labelKey: string;
   url: string;
   count?: number;
@@ -27,16 +27,16 @@ export interface KpiMenuDrilldown {
 
 export type KpiDrilldown = KpiLinkDrilldown | KpiMenuDrilldown | null;
 
-/** 预警行下钻：跳详情页 */
+/** alert row drill-down: go to detail page */
 export interface AlertRowDrilldown {
   url: string;
 }
 
 /**
- * 仪表盘 KPI 卡 → 下钻目标。
- * - 单链接卡：返回 {kind:'link', url, disabled}，无权限时 disabled=true。
- * - 待办事项卡：返回 {kind:'menu', items}，每项独立判权限。
- * - 月度趋势卡 / 未知类型：返回 null（不可点）。
+ * Dashboard KPI card -> drill-down target.
+ * - Single-link card: returns {kind:'link', url, disabled}, disabled=true without permission.
+ * - Todo card: returns {kind:'menu', items}, each entry checks permission separately.
+ * - Monthly trend card / unknown type: returns null (not clickable).
  */
 export function getKpiDrilldown(
   type: string,
@@ -73,8 +73,8 @@ export function getKpiDrilldown(
 }
 
 /**
- * 预警列表行 → 详情页 URL。
- * 无该模块查看权限或缺实体 ID 时返回 null（行灰显不响应）。
+ * Alert list row -> detail page URL.
+ * Returns null without view permission for the module or without entity ID (row greyed out, not interactive).
  */
 export function getAlertRowDrilldown(
   type: string,

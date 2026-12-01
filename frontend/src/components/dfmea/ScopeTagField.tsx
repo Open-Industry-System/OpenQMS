@@ -10,17 +10,17 @@ type RecommendScope = "global" | "current_product_type" | "current_product_line"
 export type ScopeTriggerType = "dfmea_tool" | "dfmea_trend" | "pfmea_tool" | "pfmea_trend";
 
 interface ScopeTagFieldProps {
-  /** 「、」分隔的存盘 string */
+  /** stored value separated by 、 string */
   value: string;
-  /** 回写「、」分隔 string */
+  /** written back separated by 、 string */
   onChange: (v: string) => void;
-  /** 预设清单（从 i18n 取，调用处 `as string[]`） */
+  /** preset list (from i18n, at the call site `as string[]`） */
   presets: string[];
   triggerType: ScopeTriggerType;
   fmeaId: string;
-  /** AI 请求上下文：{ fmea_title, product_line_code, task, team } */
+  /** AI request context:{ fmea_title, product_line_code, task, team } */
   context: Record<string, unknown>;
-  /** 采纳 AI 建议（带推荐元数据）时回调，用于 ADOPT_RECOMMENDATION 审计；手工/预设不触发 */
+  /** callback when an AI suggestion (with recommendation metadata) is adopted, used for the ADOPT_RECOMMENDATION audit; manual/preset entries do not trigger it */
   onAdopt?: (s: Suggestion) => void;
 }
 
@@ -35,13 +35,13 @@ export default function ScopeTagField({
 }: ScopeTagFieldProps) {
   const { t } = useTranslation("dfmea");
   const [aiLoading, setAiLoading] = useState(false);
-  // 保留完整 Suggestion（含 recommendation_id/source），采纳时才能回报审计元数据
+  // keep the full Suggestion (incl. recommendation_id/source) so audit metadata can be reported on adoption
   const [aiSuggestions, setAiSuggestions] = useState<Suggestion[]>([]);
-  // 推荐 scope：与 SmartSuggestionDropdown 一致默认「同类产品」，让向导范围标签也用上同类历史召回。
+  // recommendation scope: same default as SmartSuggestionDropdown (same product type), so wizard scope tags also use same-type history recall.
   const [scope, setScope] = useState<RecommendScope>("current_product_type");
 
-  // 用 ref 持有最新 value：异步 AI 回调过滤「已选」时取最新值，
-  // 避免请求返回前用户改动选择造成的 stale tokenSet。
+  // hold the latest value in a ref: the async AI callback filters already selected values with the latest value,
+  // avoiding a stale tokenSet when the user changes the selection before the request returns.
   const valueRef = useRef(value);
   valueRef.current = value;
 
@@ -70,10 +70,10 @@ export default function ScopeTagField({
         scope,
         include_graph: true,
       });
-      // 用 valueRef 取最新已选集合，避免请求返回前用户改动造成的 stale tokenSet
+      // use valueRef for the latest selected set, avoiding issues when the user changes the selection before the request returns stale tokenSet
       const current = new Set(parseScopeTokens(valueRef.current));
-      // name-based dedupe（first occurrence wins）：同名建议只留一条，
-      // 否则渲染 key={s.name} 会撞 key，且同一可见 tag 只需一条。
+      // name-based dedupe(first occurrence wins): keep only one suggestion per name,
+      // otherwise rendering key={s.name} would collide on key, and one visible tag needs only one entry.
       const seen = new Set<string>();
       const deduped = res.suggestions.filter((s: Suggestion) => {
         if (!s.name || current.has(s.name) || seen.has(s.name)) return false;

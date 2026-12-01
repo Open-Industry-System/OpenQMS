@@ -65,7 +65,7 @@ function outcomeResponse(page: Page, report: string) {
 
 async function reload(page: Page, report: string) {
   const response = outcomeResponse(page, report);
-  await page.getByRole('button', { name: '重新加载审核材料', exact: true }).click();
+  await page.getByRole('button', { name: 'Reload review material', exact: true }).click();
   return (await response).json();
 }
 
@@ -90,28 +90,28 @@ test('terminal protection: actual employee login, same document identity, legacy
   await page.goto(`/capa/${report}`);
   const seen = await (await response).json();
   expect(seen.binding_status).toBe('legacy_unversioned');
-  await expect(page.getByTestId('capa-outcome-core')).toContainText('实施后复测合格');
+  await expect(page.getByTestId('capa-outcome-core')).toContainText('Retest after implementation passed');
   await expect(page.getByTestId('capa-outcome-core')).toHaveAttribute('data-readonly', 'true');
   await expect(page.getByTestId('capa-outcome-approve')).toHaveCount(0);
   await denyTerminalWrites(page, report);
   await command(page, 'arm-read');
-  await page.getByRole('button', { name: '重新加载审核材料', exact: true }).click();
+  await page.getByRole('button', { name: 'Reload review material', exact: true }).click();
   await command(page, 'wait-read');
   const cancelled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === `/api/capa/${report}/outcome-review`);
   try {
-    const supplement = await business(page, report, 'PUT', '', { d8_closure: '换班后的未审补充材料' });
+    const supplement = await business(page, report, 'PUT', '', { d8_closure: 'Unreviewed supplement after shift change' });
     expect(supplement.status).toBe(200);
     const current = outcomeResponse(page, report);
     await sameDocumentLogin(page, editor);
     await current;
     await cancelled;
-    await expect(page.locator('[data-e2e=capa-outcome-supplement]')).toContainText('换班后的未审补充材料');
+    await expect(page.locator('[data-e2e=capa-outcome-supplement]')).toContainText('Unreviewed supplement after shift change');
   } finally {
     await command(page, 'release-read');
   }
   await expect(page.getByTestId('capa-outcome-approve')).toHaveCount(0);
-  await expect(page.getByTestId('capa-outcome-core')).not.toContainText('换班后的未审补充材料');
-  await expect(page.locator('[data-e2e=capa-outcome-supplement]')).toContainText('结案后补充，未纳入本次审核');
+  await expect(page.getByTestId('capa-outcome-core')).not.toContainText('Unreviewed supplement after shift change');
+  await expect(page.locator('[data-e2e=capa-outcome-supplement]')).toContainText('Added after closure, not part of this review');
   // Legacy source binding cannot be reconstructed: 409 is honest, not a fake receipt.
   // Current source withdrawal must still return a complete denial before any source body.
   await sameDocumentLogin(page, approver);
@@ -130,31 +130,31 @@ test('live implemented outcomes: actual displayed revision, real approval, suppl
   await page.goto(`/capa/${reportId}`);
   await first;
   await page.getByTestId('capa-outcome-core').waitFor();
-  await expect(page.getByTestId('capa-outcome-core')).toContainText('实施后复测合格');
+  await expect(page.getByTestId('capa-outcome-core')).toContainText('Retest after implementation passed');
   await expect(page.getByTestId('capa-outcome-approve')).toBeEnabled();
 
   // Hold actual authorized bytes, change actual material, then login as EDIT in
   // the same mounted document. No delayed route.fulfill, synthetic DTO or sleep.
   await command(page, 'arm-read');
-  await page.getByRole('button', { name: '重新加载审核材料', exact: true }).click();
+  await page.getByRole('button', { name: 'Reload review material', exact: true }).click();
   await command(page, 'wait-read');
   const cancelled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === `/api/capa/${reportId}/outcome-review`);
   try {
-    expect((await business(page, reportId, 'PUT', '', { d6_verification: '换班后新增合成复测结果' })).status).toBe(200);
+    expect((await business(page, reportId, 'PUT', '', { d6_verification: 'Synthetic retest result added after shift change' })).status).toBe(200);
     const current = outcomeResponse(page, reportId);
     await sameDocumentLogin(page, editor);
     await current; await cancelled;
-    await expect(page.getByTestId('capa-outcome-core')).toContainText('换班后新增合成复测结果');
+    await expect(page.getByTestId('capa-outcome-core')).toContainText('Synthetic retest result added after shift change');
     await expect(page.getByTestId('capa-outcome-approve')).toHaveCount(0);
   } finally {
     await command(page, 'release-read');
   }
-  expect((await business(page, reportId, 'PUT', '', { d6_verification: '实施后复测合格' })).status).toBe(200);
+  expect((await business(page, reportId, 'PUT', '', { d6_verification: 'Retest after implementation passed' })).status).toBe(200);
   const current = outcomeResponse(page, reportId);
   await sameDocumentLogin(page, approver);
   const displayed = await (await current).json();
-  await expect(page.getByText(`材料版本: ${displayed.revision}`, { exact: false })).toBeVisible();
-  await expect(page.getByText(`审核轮次: ${displayed.review_round_id}`, { exact: false })).toBeVisible();
+  await expect(page.getByText(`Material version: ${displayed.revision}`, { exact: false })).toBeVisible();
+  await expect(page.getByText(`Review round: ${displayed.review_round_id}`, { exact: false })).toBeVisible();
   const closed = page.waitForResponse(r =>
     r.url().endsWith(`/capa/${reportId}/advance`) && r.request().method() === 'POST');
   await page.getByTestId('capa-outcome-approve').click();
@@ -166,13 +166,13 @@ test('live implemented outcomes: actual displayed revision, real approval, suppl
   await expect(page.getByTestId('capa-outcome-core')).toHaveAttribute('data-readonly', 'true');
   await denyTerminalWrites(page, reportId);
   const seen = await reload(page, reportId);
-  expect((await business(page, reportId, 'PUT', '', { d8_closure: '合成结案后未审补充' })).status).toBe(200);
+  expect((await business(page, reportId, 'PUT', '', { d8_closure: 'Synthetic unreviewed supplement after closure' })).status).toBe(200);
   const supplement = await reload(page, reportId);
   expect(supplement.revision).toBe(seen.revision);
   expect(supplement.core).toEqual(seen.core);
   expect(supplement.binding_status).toBe('verified');
-  await expect(page.getByTestId('capa-outcome-core')).not.toContainText('合成结案后未审补充');
-  await expect(page.locator('[data-e2e=capa-outcome-supplement]')).toContainText('合成结案后未审补充');
+  await expect(page.getByTestId('capa-outcome-core')).not.toContainText('Synthetic unreviewed supplement after closure');
+  await expect(page.locator('[data-e2e=capa-outcome-supplement]')).toContainText('Synthetic unreviewed supplement after closure');
   const archived = page.waitForResponse(r => new URL(r.url()).pathname === `/api/capa/${reportId}/advance` && r.request().method() === 'POST');
   await page.locator('[data-e2e=capa-archive]').click();
   expect((await archived).status()).toBe(200);

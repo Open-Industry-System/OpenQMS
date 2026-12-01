@@ -13,7 +13,7 @@ function candidate() {
     generated_at: new Date(Date.now()).toISOString(), expires_at: new Date(Date.now()+30000).toISOString(),
     data_class: 'restricted', projection: 'redaction_candidate', declassification_status: 'not_approved',
     external_delivery_allowed: false, fields: [{ field: 'd4_root_cause', verification_id: null,
-      redacted_text: '受限技术叙述 <img src=x onerror=alert(1)>', source_status: 'unverified', source_ref: null, match_counts: {} }] };
+      redacted_text: 'Restricted technical narrative <img src=x onerror=alert(1)>', source_status: 'unverified', source_ref: null, match_counts: {} }] };
 }
 async function flush() { await act(async () => { for (let i=0;i<8;i++) await Promise.resolve(); }); }
 async function open() {
@@ -52,7 +52,7 @@ it('does no body fetch before explicit generation and renders text without editi
   await open();
   expect(calls).toEqual([`/capa/${id}/d4-text-preview/availability`]);
   await generate();
-  expect(screen.getByText(/受限技术叙述/)).toBeVisible();
+  expect(screen.getByText(/Restricted technical narrative/)).toBeVisible();
   expect(document.querySelector('img[src="x"]')).toBeNull();
   expect(screen.queryByRole('button', { name: /Replace|Adopt|Save/ })).toBeNull();
   expect(writes).not.toHaveBeenCalled();
@@ -62,13 +62,13 @@ it.each(['network','version','denial'])('withdraws content on %s uncertainty at 
   render(<D4TextRedactionPreview reportId={id} />); await open();
   fireEvent.change(screen.getByRole('textbox', { name: 'Explicit replacement terms' }), { target: { value: 'PRIVATE TERM' } });
   await generate();
-  expect(screen.getByText(/受限技术叙述/)).toBeVisible();
+  expect(screen.getByText(/Restricted technical narrative/)).toBeVisible();
   version = async () => {
     if (damage === 'version') return { report_id: id, rule_version: 'capa.d4.redaction.v1', source_version: 'b'.repeat(64) };
     throw { response: damage === 'denial' ? { status: 403 } : undefined };
   };
   await act(() => vi.advanceTimersByTimeAsync(2000)); await flush();
-  expect(screen.queryByText(/受限技术叙述/)).toBeNull();
+  expect(screen.queryByText(/Restricted technical narrative/)).toBeNull();
   expect(screen.getByRole('textbox', { name: 'Explicit replacement terms' })).toHaveValue('');
 });
 it('expires independently of network progress and clears terms on close', async () => {
@@ -77,7 +77,7 @@ it('expires independently of network progress and clears terms on close', async 
   await generate();
   version = () => new Promise(() => {});
   await act(() => vi.advanceTimersByTimeAsync(30001)); await flush();
-  expect(screen.queryByText(/受限技术叙述/)).toBeNull();
+  expect(screen.queryByText(/Restricted technical narrative/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Close preview' })); await flush();
   await open();
   expect(screen.getByRole('textbox', { name: 'Explicit replacement terms' })).toHaveValue('');
@@ -92,24 +92,24 @@ it('client clock skew cannot extend the local 30 second candidate lifetime', asy
   render(<D4TextRedactionPreview reportId={id} />); await open(); await generate();
   version = () => new Promise(() => {});
   await act(() => vi.advanceTimersByTimeAsync(30001)); await flush();
-  expect(screen.queryByText(/受限技术叙述/)).toBeNull();
+  expect(screen.queryByText(/Restricted technical narrative/)).toBeNull();
 });
 it('draft changes clear content and late old responses cannot republish after a target change', async () => {
   const view = render(<D4TextRedactionPreview reportId={id} />); await open(); await generate();
   fireEvent.change(screen.getByRole('textbox', { name: 'Explicit replacement terms' }), { target: { value: 'NEW' } });
-  expect(screen.queryByText(/受限技术叙述/)).toBeNull();
+  expect(screen.queryByText(/Restricted technical narrative/)).toBeNull();
   let release!: (value: unknown) => void;
   create = () => new Promise(resolve => { release = resolve; });
   fireEvent.click(screen.getByRole('button', { name: 'Generate restricted candidate' })); await flush();
   view.rerender(<D4TextRedactionPreview reportId="00000000-0000-4000-8000-000000000002" />);
   await flush(); release(candidate()); await flush();
-  expect(screen.queryByText(/受限技术叙述/)).toBeNull();
+  expect(screen.queryByText(/Restricted technical narrative/)).toBeNull();
 });
 it('hiding withdraws body and stops version polling', async () => {
   render(<D4TextRedactionPreview reportId={id} />); await open(); await generate();
   Object.defineProperty(document, 'hidden', { configurable: true, value: true });
   fireEvent(document, new Event('visibilitychange')); await flush();
-  expect(screen.queryByText(/受限技术叙述/)).toBeNull();
+  expect(screen.queryByText(/Restricted technical narrative/)).toBeNull();
   const count = calls.length;
   await act(() => vi.advanceTimersByTimeAsync(4000));
   expect(calls).toHaveLength(count);

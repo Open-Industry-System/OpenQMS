@@ -3,16 +3,16 @@ import { parseScopeTokens, stringifyScopeTokens } from "./wizardScopeTokens";
 
 describe("parseScopeTokens", () => {
   it("splits on 、", () => {
-    expect(parseScopeTokens("边界图、P图、接口矩阵")).toEqual(["边界图", "P图", "接口矩阵"]);
+    expect(parseScopeTokens("Boundary diagram、P-diagram、Interface matrix")).toEqual(["Boundary diagram", "P-diagram", "Interface matrix"]);
   });
   it("splits on ASCII and fullwidth , ; ，；", () => {
     expect(parseScopeTokens("a,b；c，d;e")).toEqual(["a", "b", "c", "d", "e"]);
   });
   it("trims tokens", () => {
-    expect(parseScopeTokens(" 边界图 、 P图 ")).toEqual(["边界图", "P图"]);
+    expect(parseScopeTokens(" Boundary diagram 、 P-diagram ")).toEqual(["Boundary diagram", "P-diagram"]);
   });
   it("dedupes preserving first-seen order", () => {
-    expect(parseScopeTokens("边界图、P图、边界图")).toEqual(["边界图", "P图"]);
+    expect(parseScopeTokens("Boundary diagram、P-diagram、Boundary diagram")).toEqual(["Boundary diagram", "P-diagram"]);
   });
   it("returns [] for empty/whitespace/null/undefined", () => {
     expect(parseScopeTokens("")).toEqual([]);
@@ -21,13 +21,13 @@ describe("parseScopeTokens", () => {
     expect(parseScopeTokens(undefined)).toEqual([]);
   });
   it("returns a single value as one-element array", () => {
-    expect(parseScopeTokens("FMEA模板")).toEqual(["FMEA模板"]);
+    expect(parseScopeTokens("FMEATemplate")).toEqual(["FMEATemplate"]);
   });
 });
 
 describe("stringifyScopeTokens", () => {
   it("joins with 、", () => {
-    expect(stringifyScopeTokens(["边界图", "P图"])).toBe("边界图、P图");
+    expect(stringifyScopeTokens(["Boundary diagram", "P-diagram"])).toBe("Boundary diagram、P-diagram");
   });
   it("returns '' for empty/null/undefined", () => {
     expect(stringifyScopeTokens([])).toBe("");
@@ -35,13 +35,13 @@ describe("stringifyScopeTokens", () => {
     expect(stringifyScopeTokens(undefined)).toBe("");
   });
   it("trims and drops empty tokens", () => {
-    expect(stringifyScopeTokens([" 边界图 ", "", "P图"])).toBe("边界图、P图");
+    expect(stringifyScopeTokens([" Boundary diagram ", "", "P-diagram"])).toBe("Boundary diagram、P-diagram");
   });
   it("dedupes preserving first-seen order", () => {
-    expect(stringifyScopeTokens(["边界图", "P图", "边界图"])).toBe("边界图、P图");
+    expect(stringifyScopeTokens(["Boundary diagram", "P-diagram", "Boundary diagram"])).toBe("Boundary diagram、P-diagram");
   });
   it("round-trips via parse", () => {
-    const s = "边界图、P图、接口矩阵";
+    const s = "Boundary diagram、P-diagram、Interface matrix";
     expect(stringifyScopeTokens(parseScopeTokens(s))).toBe(s);
   });
 });

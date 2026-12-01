@@ -9,19 +9,19 @@ import { getKpiDrilldown, getAlertRowDrilldown } from "./dashboardDrilldown";
 type MenuItem = NonNullable<MenuProps["items"]>[number];
 
 export interface KpiDrilldownProps {
-  /** 链接型卡片的点击处理；菜单型/不可点时为 undefined */
+  /** click handler of link cards; for menu cards / non-clickable cards undefined */
   onClick?: () => void;
-  /** 无目标模块权限时为 true（KPICard 灰显禁用） */
+  /** true without permission for the target module (KPICard greyed out and disabled) */
   disabled: boolean;
-  /** 菜单型卡片的菜单项；链接型时为 undefined */
+  /** menu items of menu cards; for link cards undefined */
   menuItems?: MenuItem[];
-  /** 菜单项点击：key 即目标 URL */
+  /** menu item click: key is the target URL */
   onMenuClick?: (key: string) => void;
 }
 
 /**
- * 把纯映射 getKpiDrilldown 接到 navigate + 权限 + i18n。
- * 链接型 → 返回 onClick/disabled；菜单型 → 返回 menuItems/onMenuClick。
+ * Connects the pure mapping getKpiDrilldown to navigate + permissions + i18n.
+ * Link type -> returns onClick/disabled; menu type -> returns menuItems/onMenuClick.
  */
 export function useKpiDrilldown(type: string, data: DashboardWidgetsData): KpiDrilldownProps {
   const navigate = useNavigate();
@@ -54,7 +54,7 @@ export interface AlertDrilldownInfo {
   onClick?: () => void;
 }
 
-/** 预警行下钻：返回每行的 clickable + onClick。 */
+/** alert row drill-down: returns clickable + onClick per row */
 export function useAlertDrilldown(type: string) {
   const navigate = useNavigate();
   const { canView } = usePermission();

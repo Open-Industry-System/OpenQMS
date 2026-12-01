@@ -7,7 +7,7 @@ import type { GraphNode, GraphEdge } from '../../types';
 const STRUCTURE_TYPES = ['System', 'Subsystem', 'Component', 'Interface', 'DesignParameter'];
 const VALID_EDGE_TYPES = new Set(['HAS_PROCESS_STEP', 'HAS_WORK_ELEMENT', 'HAS_PARAMETER']);
 
-// 结构节点类型颜色 — 使用设计系统 token，与工业暗色主题一致
+// structure node type colors - use design system tokens, consistent with the app theme
 const TYPE_COLORS: Record<string, string> = {
   System: 'var(--qf-red)',
   Subsystem: 'var(--qf-amber)',
@@ -29,7 +29,7 @@ interface WizardSidebarProps {
   onNodeSelect?: (nodeId: string) => void;
 }
 
-/** 区块标题 — 复用设计系统的青色强调条（.qf-card__title::before 样式） */
+/** section title - reuses the design system accent bar (.qf-card__title::before style) */
 function SectionHeader({ children }: { children: ReactNode }) {
   return (
     <div style={{
@@ -83,7 +83,7 @@ export default function WizardSidebar({
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', borderRight: '1px solid var(--qf-border)' }}>
-      {/* 结构树 */}
+      {/* structure tree */}
       <div style={{ flex: 1, overflow: 'auto', padding: '12px 16px', minHeight: 0 }}>
         {currentStep === 0 ? (
           <Empty
@@ -110,7 +110,7 @@ export default function WizardSidebar({
         )}
       </div>
 
-      {/* 步骤导航 */}
+      {/* step navigation */}
       <div style={{ borderTop: '1px solid var(--qf-divider)', padding: '12px 16px', flexShrink: 0 }}>
         <SectionHeader>{t('wizard.sidebar.steps')}</SectionHeader>
         <Steps

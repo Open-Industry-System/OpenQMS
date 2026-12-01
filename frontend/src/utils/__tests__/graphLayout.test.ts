@@ -12,10 +12,10 @@ import {
 // without depending on locale JSON.
 const t = (key: string) => key;
 
-const fm: GraphNode = { id: "fm_1", label: "FailureMode", properties: { name: "断裂" } } as GraphNode;
-const fc: GraphNode = { id: "fc_1", label: "FailureCause", properties: { name: "疲劳" } } as GraphNode;
-const fe: GraphNode = { id: "fe_1", label: "FailureEffect", properties: { name: "停机" } } as GraphNode;
-const fn: GraphNode = { id: "fn_1", label: "Function", properties: { name: "传输扭矩" } } as GraphNode;
+const fm: GraphNode = { id: "fm_1", label: "FailureMode", properties: { name: "Fracture" } } as GraphNode;
+const fc: GraphNode = { id: "fc_1", label: "FailureCause", properties: { name: "Fatigue" } } as GraphNode;
+const fe: GraphNode = { id: "fe_1", label: "FailureEffect", properties: { name: "Downtime" } } as GraphNode;
+const fn: GraphNode = { id: "fn_1", label: "Function", properties: { name: "Transmit torque" } } as GraphNode;
 
 describe("toG6Data", () => {
   it("reverses CAUSE_OF so FailureMode is the source and FailureCause the target", () => {

@@ -7,7 +7,7 @@ const { Paragraph, Text } = Typography;
 const STORAGE_KEY = 'pfmea_wizard_card_collapsed';
 
 function getInitialCollapsed(): boolean {
-  // 默认展开：仅当用户明确收起过（存储 'true'）才收起；旧版本存过 'false' 的按未设置处理
+  // Expanded by default: collapse only when the user explicitly collapsed it before (stored 'true'); older versions stored 'false' which is treated as unset
   try {
     return localStorage.getItem(STORAGE_KEY) === 'true';
   } catch {
@@ -27,7 +27,7 @@ export default function PFMEAGuidanceCard({ stepIndex }: PFMEAGuidanceCardProps)
     const next = !collapsed;
     setCollapsed(next);
     try {
-      // 仅记录"用户收起过"这一偏好；展开是默认态，不持久化
+      // only record"user collapsed"this preference; expanded is the default and not persisted
       if (next) {
         localStorage.setItem(STORAGE_KEY, 'true');
       } else {

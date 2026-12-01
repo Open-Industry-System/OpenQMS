@@ -148,14 +148,14 @@ test.describe("capa-story-lateral-diffusion", () => {
 
     const d = await managerAc.post(`/capa/${capa.report_id}/lateral-diffusion/decide`, {
       decision: "skip",
-      skip_reason: "E2E 不通知",
+      skip_reason: "E2E Do not notify",
     });
     expect(d.status).toBe(200);
     expect(d.data.decision).toBe("skipped");
 
     const skipped = await queryAudit(adminAc, "LATERAL_NOTIFICATION_SKIPPED", capa.report_id);
     expect(skipped.length, "LATERAL_NOTIFICATION_SKIPPED audit required").toBeGreaterThan(0);
-    expect(skipped[0].changed_fields?.skip_reason).toBe("E2E 不通知");
+    expect(skipped[0].changed_fields?.skip_reason).toBe("E2E Do not notify");
   });
 
   test("EMPTY closes and reports empty lateral status", async () => {

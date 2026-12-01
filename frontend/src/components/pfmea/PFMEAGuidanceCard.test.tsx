@@ -11,7 +11,7 @@ describe('PFMEAGuidanceCard', () => {
     render(<PFMEAGuidanceCard stepIndex={0} />, { wrapper: I18nTestWrapper });
     expect(screen.getAllByText(/5T-Umfang/i).length).toBeGreaterThan(0);
   });
-  it('renders step1 fields mentioning 4M or 工序号', () => {
+  it('renders step1 fields mentioning 4M or Operation no.', () => {
     render(<PFMEAGuidanceCard stepIndex={1} />, { wrapper: I18nTestWrapper });
     expect(screen.getAllByText(/Prozess-Nr\. OPxx|4M-Klassifizierung/i).length).toBeGreaterThan(0);
   });

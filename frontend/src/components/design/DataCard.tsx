@@ -12,8 +12,8 @@ interface DataCardProps {
 }
 
 /**
- * 统一的数据卡片容器。
- * 带左侧青边装饰条标题，可选悬浮层样式。
+ * Unified data card container.
+ * Title with an accent bar on the left, optional elevated style.
  */
 export default function DataCard({
   title,

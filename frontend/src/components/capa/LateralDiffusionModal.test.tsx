@@ -48,10 +48,10 @@ describe("LateralDiffusionModal", () => {
     const skipBtn = screen.getByTestId("lateral-decide-skip");
     expect(skipBtn).toBeDisabled();
     fireEvent.change(screen.getByTestId("lateral-skip-reason"), {
-      target: { value: "无需扩散" },
+      target: { value: "No diffusion needed" },
     });
     expect(skipBtn).not.toBeDisabled();
     fireEvent.click(skipBtn);
-    expect(onDecide).toHaveBeenCalledWith("skip", "无需扩散");
+    expect(onDecide).toHaveBeenCalledWith("skip", "No diffusion needed");
   });
 });

@@ -1,13 +1,13 @@
 /**
- * US-E2E-01.7 — D8 文档更新审核门禁故事级 spec。
+ * US-E2E-01.7 — D8 Story-level spec for the document update review gate.
  *
- * 非 LLM 路径（无凭证也必须绿）：
- *  - seed CAPA `8D-E2E-DOCGATE-001` 位于 D8_GATE_PENDING
- *  - 全局推进按钮隐藏；DocGatePanel 可见
- *  - 无 current analysis 时 advance → 400
+ * Non-LLM path (must be green without credentials):
+ *  - seed CAPA `8D-E2E-DOCGATE-001` located at D8_GATE_PENDING
+ *  - global advance button hidden; DocGatePanel visible
+ *  - without current analysis advance → 400
  *
- * AI 路径（需 LLM）：生成影响分析 → 审核/空清单确认 → 推进到 D8_APPROVAL_PENDING
- *  无凭证时 skip。
+ * AI path (needs LLM): generate impact analysis -> review/confirm empty list -> advance to D8_APPROVAL_PENDING
+ *  skip without credentials.
  */
 import { test, expect } from "@playwright/test";
 import { accountPassword } from "../../fixtures/seed-state";
@@ -48,7 +48,7 @@ test.describe("doc-gate D8 document update gate", () => {
       target_state: "D8_APPROVAL_PENDING",
     }, { validateStatus: () => true });
     expect(adv.status).toBe(400);
-    expect(String(adv.data?.detail || "")).toMatch(/影响分析/);
+    expect(String(adv.data?.detail || "")).toMatch(/Impact analysis/);
 
     // UI: panel visible, global advance hidden
     const ctx = await browser.newContext({ storageState: "e2e/.storage-state/engineer.json" });
@@ -113,11 +113,11 @@ test.describe("doc-gate D8 document update gate", () => {
 
     if (fullImpact.status !== "done") {
       // Distinguish expected skips from real regressions (review test-quality #2):
-      // - "LLM 未配置" / "BLOCKED" = no LLM creds in this env → expected skip.
+      // - "LLM not configured" / "BLOCKED" = no LLM creds in this env → expected skip.
       // - Any other failure (LLM returned garbage, validate error, input_changed)
       //   is a real product defect → surface as a test failure, not a silent skip.
       const err = String(fullImpact.error || "");
-      const noCreds = err.includes("LLM 未配置") || err.includes("BLOCKED");
+      const noCreds = err.includes("LLM not configured") || err.includes("BLOCKED");
       if (noCreds) {
         test.skip(true, `Impact analysis skipped (no LLM credentials): ${err}`);
         return;

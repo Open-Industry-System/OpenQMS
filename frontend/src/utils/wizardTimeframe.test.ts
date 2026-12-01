@@ -26,7 +26,7 @@ describe('timeframeToRange', () => {
     expect(timeframeToRange('')).toBeNull();
   });
   it('returns null for legacy free-text', () => {
-    expect(timeframeToRange('2026年Q1-Q3')).toBeNull();
+    expect(timeframeToRange('2026yearsQ1-Q3')).toBeNull();
   });
   it('returns null for invalid calendar date (Feb 31)', () => {
     expect(timeframeToRange('2026-02-31 ~ 2026-09-30')).toBeNull();

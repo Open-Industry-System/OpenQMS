@@ -40,25 +40,25 @@ export default function FMEAListPage() {
   const productLine = useProductLineStore((s) => s.selected);
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // 本地搜索框值：键入即时显示，仅 onSearch 时写 URL，避免输入滞后
+  // local search box value: shown instantly while typing, written to the URL only on onSearch to avoid input lag
   const [searchInput, setSearchInput] = useState("");
 
-  // 统一筛选读取来源（受控控件初始值 + 请求组装共用），含旧参数回退
+  // unified filter source (initial value of controlled inputs + request assembly), with legacy parameter fallback
   const filterStatus = searchParams.get("status")
     ?? (searchParams.get("pending_approval") === "true" ? "in_review" : null);
-  // 运行时 normalize：只有 PFMEA/DFMEA 才传，避免 ?type=foo 发到后端触发 422
+  // runtime normalize: only pass PFMEA/DFMEA, so ?type=foo is not sent to the backend and does not trigger 422
   const rawType = searchParams.get("type");
   const filterType = rawType === "PFMEA" || rawType === "DFMEA" ? rawType : null;
   const filterHighRpn = searchParams.get("high_rpn") === "true"
     || searchParams.get("risk") === "high";
-  // 仪表盘「待办事项」下钻：草稿 + 评审中（与 status 互斥，用户手动改状态时清除）
+  // Dashboard todo drill-down: draft + in review (mutually exclusive with status, cleared when the user changes status manually)
   const filterPending = searchParams.get("pending") === "true";
   const filterSearch = searchParams.get("search");
 
-  // 外部 URL 变化（初始化/后退/重置）时同步本地搜索框。
-  // 此 effect 只依赖 filterSearch、只更新本地 searchInput，绝不触发请求；
-  // 请求只由下面的 [productLine, searchParams] effect 触发。
-  // 勿把搜索输入变化接入请求——输入只改 searchInput，请求经 onSearch 写 URL 后由 searchParams 变化驱动。
+  // sync the local search box when the external URL changes (init/back/reset).
+  // This effect depends only on filterSearch and updates only the local searchInput; it never triggers a request;
+  // requests are triggered only by the [productLine, searchParams] effect below.
+  // Do not wire search input changes to requests - input only changes searchInput; requests are driven by searchParams after onSearch writes the URL.
   useEffect(() => {
     setSearchInput(filterSearch ?? "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -83,10 +83,10 @@ export default function FMEAListPage() {
       .finally(() => setLoading(false));
   };
 
-  // 写回 URL：空值/关闭态一律剔除参数（含旧参数），保持 URL 简洁
+  // write back to URL: drop empty/off parameters (incl. legacy ones) to keep the URL clean
   const updateFilters = (next: Record<string, string | null>) => {
     const params = new URLSearchParams(searchParams);
-    // 清掉旧兼容参数，统一用新名
+    // remove legacy compatibility parameters, use the new names
     params.delete("risk");
     params.delete("pending_approval");
     for (const [key, val] of Object.entries(next)) {
@@ -206,7 +206,7 @@ export default function FMEAListPage() {
         const targetPath = isIncompleteDraft
           ? (record.fmea_type === "PFMEA" ? `/fmea/pfmea-wizard/${record.fmea_id}` : `/fmea/wizard/${record.fmea_id}`)
           : `/fmea/${record.fmea_id}`;
-        // 后端仅允许删除 draft / rework(返工=被拒) 状态的 FMEA
+        // the backend only allows deleting draft / rework (rework = rejected) FMEA
         const canDelete = canEdit('fmea') && (record.status === "draft" || record.status === "rework");
         return (
           <>

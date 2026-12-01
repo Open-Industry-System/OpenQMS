@@ -5,7 +5,7 @@ import type { RecommendationAdoption } from "../fmea";
 describe("adoption types", () => {
   it("Suggestion supports the 5 sources + recommendation_id", () => {
     const s: Suggestion = {
-      name: "焊接电流不足",
+      name: "Insufficient welding current",
       confidence: 0.8,
       source: "semantic_search",
       explanation: "",
@@ -21,7 +21,7 @@ describe("adoption types", () => {
       recommendation_id: "rec_abc123",
       source: "graph",
       stage_index: 0,
-      adopted_text: "焊接电流不足",
+      adopted_text: "Insufficient welding current",
     };
     expect(a.field_id).toBe("fm_node_1");
   });

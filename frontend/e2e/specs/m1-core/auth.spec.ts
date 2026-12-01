@@ -80,37 +80,37 @@ test.describe("auth + RBAC + factory isolation", () => {
   });
 });
 
-test.describe("系统集成菜单（系统设置下）权限可见性", () => {
-  // seed.py 中 viewer 角色 mes/plm/erp 均为 VIEW=1，故 viewer 应看到系统设置→系统集成
-  // 下的三个集成组，但看不到 adminOnly 的管理项（用户管理等）。
-  test("viewer 有集成 VIEW 权限：看到系统集成组，但看不到 adminOnly 管理项", async ({ browser }) => {
+test.describe("permission visibility of the system integration menu (under system settings)", () => {
+  // seed.py the viewer role has VIEW=1 for mes/plm/erp, so viewer should see system settings -> system integration
+  // with its three integration groups, but not the adminOnly admin entries (user management etc.).
+  test("viewer has integration VIEW permission: sees the system integration group but no adminOnly admin entries", async ({ browser }) => {
     const ctx = await browser.newContext({ storageState: "e2e/.storage-state/viewer.json" });
     const page = await ctx.newPage();
     await page.goto("/dashboard");
     await page.waitForLoadState("networkidle");
-    // 逐级展开，再断言，避免“未展开”造成的假阳性
+    // expand level by level before asserting, to avoid false positives from collapsed menus
     await page.locator('[data-e2e="menu-grp:admin"]').click();
     await page.locator('[data-e2e="menu-grp:integration"]').click();
     await expect(page.locator('[data-e2e="menu-grp:mes"]')).toBeVisible();
     await expect(page.locator('[data-e2e="menu-grp:plm"]')).toBeVisible();
     await expect(page.locator('[data-e2e="menu-grp:erp"]')).toBeVisible();
-    // adminOnly 项对非 admin 隐藏
+    // adminOnly entries are hidden for non-admins
     await expect(page.locator('[data-e2e="menu-admin-users"]')).toBeHidden();
     await ctx.close();
   });
 
-  test("admin：展开系统设置→系统集成后三个集成组均可见", async ({ browser }) => {
+  test("admin: after expanding system settings -> system integration all three integration groups are visible", async ({ browser }) => {
     const ctx = await browser.newContext({ storageState: "e2e/.storage-state/admin.json" });
     const page = await ctx.newPage();
     await page.goto("/dashboard");
     await page.waitForLoadState("networkidle");
-    // 逐级展开，再断言，避免“未展开”造成的假阳性
+    // expand level by level before asserting, to avoid false positives from collapsed menus
     await page.locator('[data-e2e="menu-grp:admin"]').click();
     await page.locator('[data-e2e="menu-grp:integration"]').click();
     await expect(page.locator('[data-e2e="menu-grp:mes"]')).toBeVisible();
     await expect(page.locator('[data-e2e="menu-grp:plm"]')).toBeVisible();
     await expect(page.locator('[data-e2e="menu-grp:erp"]')).toBeVisible();
-    // 展开 MES 组，子页面可见
+    // expand the MES group, sub pages visible
     await page.locator('[data-e2e="menu-grp:mes"]').click();
     await expect(page.locator('[data-e2e="menu-mes-dashboard"]')).toBeVisible();
     await ctx.close();

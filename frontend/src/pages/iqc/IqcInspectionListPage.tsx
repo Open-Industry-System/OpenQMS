@@ -48,7 +48,7 @@ export default function IqcInspectionListPage() {
     rejection_rate: 0,
   });
 
-  // 仪表盘「IQC 待检」下钻：从 ?status= 初始化（用户后续可改）
+  // Dashboard IQC pending drill-down: initialise from ?status= (user can change it later)
   const [filterStatus, setFilterStatus] = useState<string | undefined>(
     searchParams.get("status") ?? undefined
   );

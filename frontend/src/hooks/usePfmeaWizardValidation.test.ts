@@ -8,9 +8,9 @@ const Z = { severity: 0, occurrence: 0, detection: 0 };
 describe('usePfmeaWizardValidation', () => {
   it('step1 incomplete when a ProcessStep lacks process_number', () => {
     const nodes: GraphNode[] = [
-      { id: 'pi', type: 'ProcessItem', name: '线', ...Z },
-      { id: 'ps', type: 'ProcessStep', name: '贴装', ...Z }, // no process_number
-      { id: 'we', type: 'ProcessWorkElement', name: '机', classification: 'Machine', ...Z },
+      { id: 'pi', type: 'ProcessItem', name: 'line', ...Z },
+      { id: 'ps', type: 'ProcessStep', name: 'Placement', ...Z }, // no process_number
+      { id: 'we', type: 'ProcessWorkElement', name: 'machine', classification: 'Machine', ...Z },
     ];
     const edges: GraphEdge[] = [
       { source: 'pi', target: 'ps', type: 'HAS_PROCESS_STEP' },
@@ -23,8 +23,8 @@ describe('usePfmeaWizardValidation', () => {
 
   it('step1 incomplete when a WorkElement lacks classification', () => {
     const nodes: GraphNode[] = [
-      { id: 'ps', type: 'ProcessStep', name: '贴装', process_number: 'OP10', ...Z },
-      { id: 'we', type: 'ProcessWorkElement', name: '机', ...Z }, // no classification
+      { id: 'ps', type: 'ProcessStep', name: 'Placement', process_number: 'OP10', ...Z },
+      { id: 'we', type: 'ProcessWorkElement', name: 'machine', ...Z }, // no classification
     ];
     const edges: GraphEdge[] = [{ source: 'ps', target: 'we', type: 'HAS_WORK_ELEMENT' }];
     const { result } = renderHook(() => usePfmeaWizardValidation(nodes, edges));
@@ -33,9 +33,9 @@ describe('usePfmeaWizardValidation', () => {
 
   it('step1 complete with process_number + 4M classification', () => {
     const nodes: GraphNode[] = [
-      { id: 'pi', type: 'ProcessItem', name: '线', ...Z },
-      { id: 'ps', type: 'ProcessStep', name: '贴装', process_number: 'OP10', ...Z },
-      { id: 'we', type: 'ProcessWorkElement', name: '机', classification: 'Machine', ...Z },
+      { id: 'pi', type: 'ProcessItem', name: 'line', ...Z },
+      { id: 'ps', type: 'ProcessStep', name: 'Placement', process_number: 'OP10', ...Z },
+      { id: 'we', type: 'ProcessWorkElement', name: 'machine', classification: 'Machine', ...Z },
     ];
     const edges: GraphEdge[] = [
       { source: 'pi', target: 'ps', type: 'HAS_PROCESS_STEP' },
@@ -88,12 +88,12 @@ describe('usePfmeaWizardValidation', () => {
 
   it('step2 complete when 3-level branch-local chain is correct', () => {
     const nodes: GraphNode[] = [
-      { id: 'pi', type: 'ProcessItem', name: '线', ...Z },
-      { id: 'pif', type: 'ProcessItemFunction', name: '完成', ...Z },
-      { id: 'ps', type: 'ProcessStep', name: '贴装', process_number: 'OP10', ...Z },
-      { id: 'psf', type: 'ProcessStepFunction', name: '贴装功能', ...Z },
-      { id: 'we', type: 'ProcessWorkElement', name: '机', classification: 'Machine', ...Z },
-      { id: 'wef', type: 'ProcessWorkElementFunction', name: '机功能', ...Z },
+      { id: 'pi', type: 'ProcessItem', name: 'line', ...Z },
+      { id: 'pif', type: 'ProcessItemFunction', name: 'Finish', ...Z },
+      { id: 'ps', type: 'ProcessStep', name: 'Placement', process_number: 'OP10', ...Z },
+      { id: 'psf', type: 'ProcessStepFunction', name: 'Placement function', ...Z },
+      { id: 'we', type: 'ProcessWorkElement', name: 'machine', classification: 'Machine', ...Z },
+      { id: 'wef', type: 'ProcessWorkElementFunction', name: 'machine function', ...Z },
     ];
     const edges: GraphEdge[] = [
       { source: 'pi', target: 'pif', type: 'HAS_FUNCTION' },
@@ -111,14 +111,14 @@ describe('usePfmeaWizardValidation', () => {
   it('step2 fails when a WEF maps to a sibling step\'s StepFunction (wrong branch)', () => {
     // Two steps each with a StepFunction; one WEF under ps1 but mapped from psf2 (wrong branch).
     const nodes: GraphNode[] = [
-      { id: 'pi', type: 'ProcessItem', name: '线', ...Z },
-      { id: 'pif', type: 'ProcessItemFunction', name: '完成', ...Z },
-      { id: 'ps1', type: 'ProcessStep', name: '贴装', process_number: 'OP10', ...Z },
-      { id: 'ps2', type: 'ProcessStep', name: '焊接', process_number: 'OP20', ...Z },
-      { id: 'psf1', type: 'ProcessStepFunction', name: '贴装功能', ...Z },
-      { id: 'psf2', type: 'ProcessStepFunction', name: '焊接功能', ...Z },
-      { id: 'we1', type: 'ProcessWorkElement', name: '机', classification: 'Machine', ...Z },
-      { id: 'wef1', type: 'ProcessWorkElementFunction', name: '机功能', ...Z },
+      { id: 'pi', type: 'ProcessItem', name: 'line', ...Z },
+      { id: 'pif', type: 'ProcessItemFunction', name: 'Finish', ...Z },
+      { id: 'ps1', type: 'ProcessStep', name: 'Placement', process_number: 'OP10', ...Z },
+      { id: 'ps2', type: 'ProcessStep', name: 'Welding', process_number: 'OP20', ...Z },
+      { id: 'psf1', type: 'ProcessStepFunction', name: 'Placement function', ...Z },
+      { id: 'psf2', type: 'ProcessStepFunction', name: 'Welding function', ...Z },
+      { id: 'we1', type: 'ProcessWorkElement', name: 'machine', classification: 'Machine', ...Z },
+      { id: 'wef1', type: 'ProcessWorkElementFunction', name: 'machine function', ...Z },
     ];
     const edges: GraphEdge[] = [
       { source: 'pi', target: 'pif', type: 'HAS_FUNCTION' },

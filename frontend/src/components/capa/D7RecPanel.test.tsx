@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { render, screen, fireEvent, waitFor, configure } from "@testing-library/react";
-configure({ testIdAttribute: "data-e2e" }); // 生产组件用 data-e2e（计划 Global Constraint），切 Testing Library 的 testIdAttribute
-afterAll(() => configure({ testIdAttribute: "data-testid" })); // 复位默认，防止 vitest 非默认隔离配置下泄漏到后续测试文件
+configure({ testIdAttribute: "data-e2e" }); // production components use data-e2e (plan Global Constraint); switch Testing Library testIdAttribute
+afterAll(() => configure({ testIdAttribute: "data-testid" })); // reset to default to avoid leaking into later test files under non-default vitest isolation
 import { App, ConfigProvider } from "antd";
 import { MemoryRouter } from "react-router-dom";
 import D7RecPanel from "./D7RecPanel";
@@ -14,21 +14,21 @@ vi.mock("react-router-dom", async () => {
 
 vi.mock("../../api/capa", () => ({
   getD7Recommendations: vi.fn().mockResolvedValue({ recommendations: [
-    { fmea_id: "f1", fmea_document_no: "PFMEA-1", failure_mode_node_id: "fm1", failure_mode_name: "虚焊",
-      failure_cause_node_id: "c1", failure_cause_name: "参数偏移",
+    { fmea_id: "f1", fmea_document_no: "PFMEA-1", failure_mode_node_id: "fm1", failure_mode_name: "Cold solder joint",
+      failure_cause_node_id: "c1", failure_cause_name: "Parameter drift",
       prevention_control_node_id: null, prevention_control_name: null,
       match_source: "linked", match_reason: "r", related_d4_keywords: [], suggested_prevention: null },
   ] }),
   recordD7Action: vi.fn().mockResolvedValue({ action_id: "a1", action: "confirmed" }),
   listD7Actions: vi.fn().mockResolvedValue([]),
-  autoFillD7: vi.fn().mockResolvedValue({ action_id: "a2", prevention_control_node_id: "ctrl", prevention_control_name_after: "监控", is_new_control: true }),
+  autoFillD7: vi.fn().mockResolvedValue({ action_id: "a2", prevention_control_node_id: "ctrl", prevention_control_name_after: "Monitoring", is_new_control: true }),
 }));
 
 import { getD7Recommendations, recordD7Action, autoFillD7, listD7Actions } from "../../api/capa";
 
 const renderPanel = (props = {}) => render(
   <ConfigProvider><App><MemoryRouter>
-    <D7RecPanel capaId="c1" d5Correction="监控" onConfirmationChange={vi.fn()} {...props} />
+    <D7RecPanel capaId="c1" d5Correction="Monitoring" onConfirmationChange={vi.fn()} {...props} />
   </MemoryRouter></App></ConfigProvider>
 );
 
@@ -75,9 +75,9 @@ describe("D7RecPanel", () => {
     mockNavigate.mockClear();
     vi.mocked(getD7Recommendations).mockResolvedValueOnce({
       recommendations: [{
-        fmea_id: "f1", fmea_document_no: "PFMEA-1", failure_mode_node_id: "fm1", failure_mode_name: "虚焊",
-        failure_cause_node_id: "c1", failure_cause_name: "参数偏移",
-        prevention_control_node_id: "pc1", prevention_control_name: "防错夹具",
+        fmea_id: "f1", fmea_document_no: "PFMEA-1", failure_mode_node_id: "fm1", failure_mode_name: "Cold solder joint",
+        failure_cause_node_id: "c1", failure_cause_name: "Parameter drift",
+        prevention_control_node_id: "pc1", prevention_control_name: "Poka-yoke fixture",
         match_source: "linked", match_reason: "r", related_d4_keywords: [], suggested_prevention: null,
       }],
     });

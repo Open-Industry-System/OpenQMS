@@ -10,7 +10,7 @@ type GraphT = (key: string, options?: { defaultValue?: string }) => string;
 // Build G6-ready data from the FMEA graph model. Presentation-only: the data model
 // is untouched. CAUSE_OF is reversed here (mode -> cause) so the hierarchy renders
 // FailureMode as the parent of FailureCause, matching EFFECT_OF. The reversed edge
-// uses the visual label `edgeTypes.causeBranch` (zh "失效原因" / en "Cause"), NOT
+// uses the visual label `edgeTypes.causeBranch` (zh "Failure cause" / en "Cause"), NOT
 // `edgeTypes.causeOf`, because "Cause Of" reads backwards on a mode->cause arrow.
 export function toG6Data(
   nodes: GraphNode[],

@@ -64,7 +64,7 @@ vi.mock("../../../components/dfmea/SmartSuggestionDropdown", () => ({
 vi.mock("../../../components/dfmea/StructureTree", () => ({ default: () => <div data-testid="dfmea-structure-tree" /> }));
 vi.mock("../../../components/dfmea/ParameterDiagram", () => ({ default: () => <div data-testid="parameter-diagram" /> }));
 vi.mock("../../../components/lessons/LessonsLearnedModal", () => ({ default: () => null }));
-// 不 mock VersionHistoryTab — 用真实组件触发 onViewSnapshot
+// VersionHistoryTab is not mocked - the real component triggers onViewSnapshot
 vi.mock("../../../components/version/CreateVersionModal", () => ({ default: () => null }));
 vi.mock("../../../components/version/RollbackConfirmModal", () => ({ default: () => null }));
 vi.mock("../../../components/version/VersionCompareView", () => ({ default: () => <div data-testid="version-compare" /> }));
@@ -127,7 +127,7 @@ function renderEditor() {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.canEdit.mockReturnValue(true);
-  mocks.getFMEA.mockResolvedValue(makeDoc([node("f1", "ProcessItemFunction", "当前功能")], []));
+  mocks.getFMEA.mockResolvedValue(makeDoc([node("f1", "ProcessItemFunction", "Current function")], []));
   mocks.listFMEAVersions.mockResolvedValue({
     items: [{ version_id: "v1", fmea_id: "fmea-1", major_no: 1, minor_no: 0, change_type: "approve", change_summary: "v1", created_by: "u1", created_at: "2026-06-18T00:00:00Z" }],
     total: 1, page: 1, page_size: 100,
@@ -137,16 +137,16 @@ beforeEach(() => {
     change_summary: "v1", created_by: "u1", created_at: "2026-06-18T00:00:00Z",
     snapshot: {
       nodes: [
-        node("step", "ProcessStep", "贴装工序"),
+        node("step", "ProcessStep", "Placement operation"),
         {
-          ...node("f1", "ProcessStepFunction", "快照功能"),
+          ...node("f1", "ProcessStepFunction", "Snapshot function"),
           characteristics: [{
-            id: "snapshot-product-char", kind: "product", name: "快照产品特性",
+            id: "snapshot-product-char", kind: "product", name: "Snapshot product characteristic",
             specification: "≤0.05", unit: "mm", classification: "CC", reference: null,
             related_product_characteristic_ids: [],
           }],
         },
-        node("fm1", "FailureMode", "失效模式"),
+        node("fm1", "FailureMode", "Failure mode"),
       ],
       edges: [{ source: "step", target: "f1", type: "HAS_FUNCTION" }, { source: "f1", target: "fm1", type: "HAS_FAILURE_MODE" }],
     },
@@ -166,12 +166,12 @@ describe("FMEAEditorPage version snapshot", () => {
 
     await waitFor(() => expect(mocks.getFMEAVersion).toHaveBeenCalledWith("fmea-1", 1, 0));
     await waitFor(() => expect(screen.getByText(/messages.viewingVersion/)).toBeInTheDocument());
-    // 返回编辑器页签查看快照数据渲染的 function 列
+    // go back to the editor tab to view the function column rendered from snapshot data
     fireEvent.click(screen.getByText("tabs.editor"));
-    // 快照功能名在失效分析表的 function 列 <div> 中渲染（非 input），用 getByText
-    await waitFor(() => expect(screen.getByText("快照功能")).toBeInTheDocument());
-    expect(screen.getByDisplayValue("快照产品特性")).toBeDisabled();
-    // 只读态未产生协作事件（注：未主动 focus 控件，此断言验证「无副作用」而非 guard 被触发）
+    // the snapshot function name in the function column of the failure analysis table <div> is rendered (not an input), so use getByText
+    await waitFor(() => expect(screen.getByText("Snapshot function")).toBeInTheDocument());
+    expect(screen.getByDisplayValue("Snapshot product characteristic")).toBeDisabled();
+    // read-only mode produced no collaboration event (note: no control was focused, so this asserts no side effects rather than a triggered guard)
     expect(mocks.startEditing).not.toHaveBeenCalled();
   });
 

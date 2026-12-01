@@ -16,7 +16,7 @@ describe("useWizardSave adoptions", () => {
     const { result } = renderHook(() => useWizardSave({ fmeaId: "f1" }));
     const adoptions = [{
       field_id: "fm1", recommendation_id: "rec_1", source: "graph",
-      stage_index: 0, adopted_text: "焊接电流不足",
+      stage_index: 0, adopted_text: "Insufficient welding current",
     }];
     await act(async () => {
       await result.current.immediateSave(graph, "t", "h", adoptions);

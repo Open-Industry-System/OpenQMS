@@ -57,16 +57,16 @@ function graph(dfmea = false) {
   return {
     nodes: [
       node('item', dfmea ? 'System' : 'ProcessItem', 'SIMULATED DC-DC'),
-      node('step', dfmea ? 'Subsystem' : 'ProcessStep', 'SMT贴装', { process_number: 'OP10' }),
-      node('we', dfmea ? 'Component' : 'ProcessWorkElement', '贴片机', { classification: 'Machine' }),
-      node('if', 'ProcessItemFunction', '提供电源'),
-      node('sf', 'ProcessStepFunction', '精确贴装', { specification: 'legacy reference, not a characteristic' }),
-      node('wf', 'ProcessWorkElementFunction', '稳定贴装动作'),
-      node('fm', 'FailureMode', '位置偏移'),
-      node('fe', 'FailureEffect', '装配不良', { severity: 2, severity_plant: 2, severity_customer: 2, severity_user: 2 }),
-      node('fc', 'FailureCause', '定位磨损', { occurrence: 2 }),
-      node('pc', 'PreventionControl', '定期维护'),
-      node('dc', 'DetectionControl', 'AOI位置检测', { detection: 2 }),
+      node('step', dfmea ? 'Subsystem' : 'ProcessStep', 'SMTPlacement', { process_number: 'OP10' }),
+      node('we', dfmea ? 'Component' : 'ProcessWorkElement', 'Pick-and-place machine', { classification: 'Machine' }),
+      node('if', 'ProcessItemFunction', 'Supply power'),
+      node('sf', 'ProcessStepFunction', 'Accurate placement', { specification: 'legacy reference, not a characteristic' }),
+      node('wf', 'ProcessWorkElementFunction', 'Stable placement motion'),
+      node('fm', 'FailureMode', 'Position offset'),
+      node('fe', 'FailureEffect', 'Assembly defect', { severity: 2, severity_plant: 2, severity_customer: 2, severity_user: 2 }),
+      node('fc', 'FailureCause', 'Locator wear', { occurrence: 2 }),
+      node('pc', 'PreventionControl', 'Periodic maintenance'),
+      node('dc', 'DetectionControl', 'AOIPosition inspection', { detection: 2 }),
     ],
     edges: [edge('item', 'step', 'HAS_PROCESS_STEP'), edge('step', 'we', 'HAS_WORK_ELEMENT'), edge('item', 'if', 'HAS_FUNCTION'), edge('step', 'sf', 'HAS_FUNCTION'), edge('we', 'wf', 'HAS_FUNCTION'), edge('if', 'sf', 'FUNCTION_MAPPED_TO'), edge('sf', 'wf', 'FUNCTION_MAPPED_TO'), edge('sf', 'fm', 'HAS_FAILURE_MODE'), edge('fm', 'fe', 'EFFECT_OF'), edge('fc', 'fm', 'CAUSE_OF'), edge('fc', 'pc', 'PREVENTED_BY'), edge('fc', 'dc', 'DETECTED_BY')],
     wizardScope: { team: 'SIMULATED Task11', task: 'Manual characteristic acceptance', wizard_completed: false },
@@ -91,35 +91,35 @@ async function login(page: Page) {
 }
 async function functionStep(page: Page, id: string, dfmea = false) {
   await page.goto(`/fmea/${dfmea ? 'wizard' : 'pfmea-wizard'}/${id}`);
-  await page.getByText(dfmea ? '功能分析 (第三步)' : '功能分析', { exact: true }).first().click();
-  await expect(page.getByRole('button', { name: '新增产品特性' }).first()).toBeVisible();
+  await page.getByText(dfmea ? 'Function analysis (step 3)' : 'Function analysis', { exact: true }).first().click();
+  await expect(page.getByRole('button', { name: 'Add product characteristic' }).first()).toBeVisible();
 }
-async function add(page: Page, kind: '产品' | '过程', name: string, specification: string, unit: string) {
-  await page.getByRole('button', { name: `新增${kind}特性` }).first().click();
-  await page.getByRole('textbox', { name: '特性名称', exact: true }).last().fill(name);
-  await page.getByRole('textbox', { name: '规范／公差', exact: true }).last().fill(specification);
-  await page.getByRole('textbox', { name: '单位', exact: true }).last().fill(unit);
-  if (kind === '过程') {
-    const related = page.getByRole('combobox', { name: '关联产品特性', exact: true }).last();
+async function add(page: Page, kind: 'Product' | 'Process', name: string, specification: string, unit: string) {
+  await page.getByRole('button', { name: `Add${kind}Characteristic` }).first().click();
+  await page.getByRole('textbox', { name: 'Characteristic name', exact: true }).last().fill(name);
+  await page.getByRole('textbox', { name: 'Specification/tolerance', exact: true }).last().fill(specification);
+  await page.getByRole('textbox', { name: 'Unit', exact: true }).last().fill(unit);
+  if (kind === 'Process') {
+    const related = page.getByRole('combobox', { name: 'Linked product characteristic', exact: true }).last();
     await related.click();
-    await page.getByText('元器件贴装偏移量', { exact: true }).last().click();
-    await page.getByText('焊盘覆盖率', { exact: true }).last().click();
+    await page.getByText('Component placement offset', { exact: true }).last().click();
+    await page.getByText('Pad coverage', { exact: true }).last().click();
     await related.press('Escape');
   }
-  await page.getByRole('button', { name: '确认特性' }).click();
+  await page.getByRole('button', { name: 'Confirm characteristic' }).click();
 }
 async function save(page: Page, id: string) {
   const response = page.waitForResponse(r => r.url().endsWith(`/api/fmea/${id}`) && r.request().method() === 'PUT');
-  await page.getByRole('button', { name: /存草稿/ }).click();
+  await page.getByRole('button', { name: /Save draft/ }).click();
   await json(await response);
 }
 // Actual wizard navigation/completion, never a direct wizard_completed write.
 async function completeDraftWizard(page: Page, id: string) {
   await functionStep(page, id);
   for (let step = 3; step <= 6; step++) {
-    await page.getByRole("button", { name: "下一步", exact: true }).click();
+    await page.getByRole("button", { name: "Next", exact: true }).click();
   }
-  await page.getByRole("button", { name: /完成/ }).click();
+  await page.getByRole("button", { name: /Finish/ }).click();
   await expect(page).toHaveURL(new RegExp(`/fmea/${id}$`));
 }
 async function approve(id: string) {
@@ -170,7 +170,7 @@ test.afterEach(async ({ page }, info) => {
   // Main deliberately hides this default-off capability; prove its actual
   // GET404 and unavailable UI, rather than ignoring arbitrary console404s.
   expect(diagnostic.unavailableAgentProbes.length).toBeGreaterThan(0);
-  await expect(page.getByRole("button", { name: "Agent 任务", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Agent Task", exact: true })).toHaveCount(0);
   const unexpected = diagnostic.consoleErrorDetails.filter(({ message, url }) =>
     !message.startsWith('Warning:')
     && !(info.title.startsWith('real PFMEA') && message.includes('status of 409 (Conflict)'))
@@ -201,21 +201,21 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   const doc = await draft('PFMEA');
   await login(page);
   await functionStep(page, doc.fmea_id);
-  await expect(page.getByText('历史功能字段仅供参考，请确认后录入结构化特性。').first()).toBeVisible();
+  await expect(page.getByText('Legacy function fields are for reference only; please confirm and enter structured characteristics.').first()).toBeVisible();
   const legacy = await json(await editor.get(`/api/fmea/${doc.fmea_id}`));
   expect(legacy.graph_data.nodes.find((n: any) => n.id === 'sf').characteristics).toBeUndefined();
   await shot(page, 'legacy');
-  await add(page, '产品', '元器件贴装偏移量', '≤0.05', 'mm');
-  await page.getByRole('combobox', { name: '特殊分类', exact: true }).first().click();
+  await add(page, 'Product', 'Component placement offset', '≤0.05', 'mm');
+  await page.getByRole('combobox', { name: 'Special classification', exact: true }).first().click();
   await page.getByText('CC', { exact: true }).last().click();
-  await add(page, '产品', '焊盘覆盖率', '≥95', '%');
-  await add(page, '过程', '贴装力', '3.0±0.5', 'N');
-  await add(page, '过程', '贴装速度', '20±2', 'mm/s');
-  await add(page, '过程', '吸嘴真空度', '−60±5', 'kPa');
+  await add(page, 'Product', 'Pad coverage', '≥95', '%');
+  await add(page, 'Process', 'Placement force', '3.0±0.5', 'N');
+  await add(page, 'Process', 'Placement speed', '20±2', 'mm/s');
+  await add(page, 'Process', 'Nozzle vacuum', '−60±5', 'kPa');
   await save(page, doc.fmea_id);
   await page.reload();
-  await page.getByText('功能分析', { exact: true }).first().click();
-  await expect(page.getByRole('textbox', { name: '特性名称', exact: true })).toHaveCount(5);
+  await page.getByText('Function analysis', { exact: true }).first().click();
+  await expect(page.getByRole('textbox', { name: 'Characteristic name', exact: true })).toHaveCount(5);
   let source = await json(await editor.get(`/api/fmea/${doc.fmea_id}`));
   const sf = source.graph_data.nodes.find((n: any) => n.id === 'sf');
   const wf = source.graph_data.nodes.find((n: any) => n.id === 'wf');
@@ -228,14 +228,14 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   const characteristicIDs = [...sf.characteristics, ...wf.characteristics].map((c: any) => c.id);
   expect(new Set(characteristicIDs).size).toBe(5);
   await shot(page, 'five-characteristics');
-  await page.getByRole('textbox', { name: '特性名称', exact: true }).nth(2).evaluate(element => element.scrollIntoView({ block: 'start' }));
+  await page.getByRole('textbox', { name: 'Characteristic name', exact: true }).nth(2).evaluate(element => element.scrollIntoView({ block: 'start' }));
   await shot(page, 'process-three');
   // Prepopulated simulated failure chain satisfies existing validation; finish is real UI.
-  await page.getByRole('button', { name: '下一步', exact: true }).click();
-  await page.getByRole('button', { name: '下一步', exact: true }).click();
-  await page.getByRole('button', { name: '下一步', exact: true }).click();
-  await page.getByRole('button', { name: '下一步', exact: true }).click();
-  await page.getByRole('button', { name: /完成/ }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: /Finish/ }).click();
   await expect(page).toHaveURL(new RegExp(`/fmea/${doc.fmea_id}$`));
   workerSignal('SIGSTOP');
   const v1 = await approve(doc.fmea_id);
@@ -243,21 +243,21 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   const cp = await json(await editor.post('/api/control-plans', { data: { title: `${prefix}-CP`, document_no: `${prefix}-CP`, fmea_ref_id: doc.fmea_id, product_line_code: owned.product_line } }));
   docs.push({ kind: 'cp', id: cp.cp_id });
   await page.goto(`/control-plans/${cp.cp_id}`);
-  await page.getByRole('button', { name: /从 PFMEA 导入/ }).click();
+  await page.getByRole('button', { name: /Import from PFMEA/ }).click();
   const modal = page.getByRole('dialog');
   await modal.getByRole('combobox').nth(0).click();
   await page.getByText(`${doc.document_no} - ${doc.title}`, { exact: true }).click();
   await modal.getByRole('combobox').nth(1).click();
   await page.getByText(`v${v1.major_no}.${v1.minor_no}`, { exact: true }).last().click();
   const previewResponse = page.waitForResponse(r => r.url().includes('/import-from-fmea/preview'));
-  await modal.getByRole('button', { name: '预览变更' }).click();
+  await modal.getByRole('button', { name: 'Preview changes' }).click();
   const preview = await json(await previewResponse);
   expect(preview.items).toHaveLength(5);
-  await expect(page.getByText('元器件贴装偏移量', { exact: true }).first()).toBeVisible();
-  await expect(page.getByText('贴装力', { exact: true }).first()).toBeVisible();
-  await expect(page.getByText('空载转速', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Component placement offset', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Placement force', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Idle speed', { exact: true })).toHaveCount(0);
   await shot(page, 'import-preview');
-  await modal.getByRole('button', { name: '确认导入' }).click();
+  await modal.getByRole('button', { name: 'Confirm import' }).click();
   await expect(modal).not.toBeVisible();
   let current = await json(await editor.get(`/api/control-plans/${cp.cp_id}`));
   expect(current.items).toHaveLength(5);
@@ -277,12 +277,12 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   await page.locator('input[value="≥95 %"]').fill(localCriterion);
   await page.locator(`input[value="${localCriterion}"]`).blur();
   const savedOverride = page.waitForResponse(response => response.url().includes(`/api/control-plans/${cp.cp_id}`) && response.request().method() === 'PUT');
-  await page.getByRole('button', { name: /保\s*存/ }).click();
+  await page.getByRole('button', { name: /Speichern/ }).click();
   await json(await savedOverride);
   const overrideProof = (document: any) => ({
     marker: document.source_fmea_version_id,
     refs: Object.fromEntries(document.items.map((item: any) => [item.item_id, item.source_characteristic_ref])),
-    criterion: document.items.find((item: any) => item.product_characteristic === '焊盘覆盖率').specification_tolerance,
+    criterion: document.items.find((item: any) => item.product_characteristic === 'Pad coverage').specification_tolerance,
   });
   const acknowledgeOverride = async (versionId: string) => {
     const beforeAck = await json(await editor.get(`/api/control-plans/${cp.cp_id}`));
@@ -297,7 +297,7 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
     expect(acknowledged.sync_pending).toBe(false);
     expect(acknowledged.source_fmea_version_id).toBe(versionId);
     expect(overrideProof(acknowledged).refs).toEqual(overrideProof(beforeAck).refs);
-    expect(acknowledged.items.find((item: any) => item.product_characteristic === '焊盘覆盖率').specification_tolerance).toBe(localCriterion);
+    expect(acknowledged.items.find((item: any) => item.product_characteristic === 'Pad coverage').specification_tolerance).toBe(localCriterion);
     return acknowledged;
   };
   current = await acknowledgeOverride(v1.version_id);
@@ -312,17 +312,17 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   // Legal API manual fields are setup for preservation, not source/provenance forging.
   const editable = (item: any) => Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'source_characteristic_ref'));
   const manualMethods = new Map(current.items.map((i: any) => [i.item_id,
-    i.product_characteristic ? 'SIMULATED-AOI-position/coverage' : i.process_characteristic === '贴装力' ? 'SIMULATED-force-sensor' : i.process_characteristic === '贴装速度' ? 'SIMULATED-encoder' : 'SIMULATED-vacuum-sensor']));
-  current = await json(await editor.put(`/api/control-plans/${cp.cp_id}`, { data: { lock_version: current.lock_version, items: current.items.map((i: any) => ({ ...editable(i), evaluation_method: manualMethods.get(i.item_id), sample_size: '5', sample_frequency: '每班', control_method: 'MANUAL-control', reaction_plan: 'MANUAL-stop' })) } }));
+    i.product_characteristic ? 'SIMULATED-AOI-position/coverage' : i.process_characteristic === 'Placement force' ? 'SIMULATED-force-sensor' : i.process_characteristic === 'Placement speed' ? 'SIMULATED-encoder' : 'SIMULATED-vacuum-sensor']));
+  current = await json(await editor.put(`/api/control-plans/${cp.cp_id}`, { data: { lock_version: current.lock_version, items: current.items.map((i: any) => ({ ...editable(i), evaluation_method: manualMethods.get(i.item_id), sample_size: '5', sample_frequency: 'Every shift', control_method: 'MANUAL-control', reaction_plan: 'MANUAL-stop' })) } }));
   await json(await approver.post(`/api/fmea/${doc.fmea_id}/transition`, { data: { target_status: 'rework', reason: 'SIMULATED characteristic revision' } }));
   await functionStep(page, doc.fmea_id);
-  for (const [old, name] of [['元器件贴装偏移量', '元器件贴装位置偏差'], ['贴装力', '贴装作用力']]) {
+  for (const [old, name] of [['Component placement offset', 'Component placement position deviation'], ['Placement force', 'Placement force applied']]) {
     await page.locator(`input[value="${old}"]`).fill(name);
     await page.locator(`input[value="${name}"]`).blur();
   }
-  const speedCard = page.locator('.ant-card').filter({ has: page.locator('input[value="贴装速度"]') }).last();
-  await speedCard.getByRole('textbox', { name: '单位', exact: true }).fill('cm/s');
-  await speedCard.getByRole('textbox', { name: '单位', exact: true }).blur();
+  const speedCard = page.locator('.ant-card').filter({ has: page.locator('input[value="Placement speed"]') }).last();
+  await speedCard.getByRole('textbox', { name: 'Unit', exact: true }).fill('cm/s');
+  await speedCard.getByRole('textbox', { name: 'Unit', exact: true }).blur();
   await save(page, doc.fmea_id);
   const v2 = await approve(doc.fmea_id);
   evidence.v2 = v2;
@@ -332,27 +332,27 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   await delivered(doc.fmea_id, v2.version_id);
   await expect.poll(async () => (await json(await editor.get(`/api/control-plans/${cp.cp_id}`))).sync_pending, { timeout: 15_000 }).toBe(true);
   await page.goto(`/control-plans/${cp.cp_id}`);
-  for (const header of ['零件/过程编号', '过程名称/操作描述', '设备/工装/夹具', '特性编号', '产品特性', '过程特性', '特殊特性分类', '产品/过程/规格/公差', '评价/测量技术', '样本大小', '样本频次', '控制方法', '反应计划']) {
+  for (const header of ['Part/process number', 'Process name/operation description', 'Machine/device/jig/tools', 'Characteristic number', 'Product characteristic', 'Process characteristic', 'Special characteristic class', 'Product/process specification/tolerance', 'Evaluation/measurement technique', 'Sample size', 'Sample frequency', 'Control method', 'Reaction plan']) {
     await expect(page.getByRole('columnheader', { name: header, exact: true })).toHaveCount(1);
   }
-  await page.getByRole('button', { name: '立即同步' }).click();
+  await page.getByRole('button', { name: 'Sync now' }).click();
   const drawer = page.getByRole('dialog');
-  await expect(drawer.getByRole('button', { name: '确认同步' })).toBeEnabled();
+  await expect(drawer.getByRole('button', { name: 'Confirm sync' })).toBeEnabled();
   // Real concurrent legal update, no interception of success or 409.
   current = await json(await editor.get(`/api/control-plans/${cp.cp_id}`));
   await json(await editor.put(`/api/control-plans/${cp.cp_id}`, { data: { lock_version: current.lock_version, title: `${prefix}-CP-concurrent` } }));
   const stale = page.waitForResponse(r => r.url().endsWith('/sync-from-fmea') && r.request().method() === 'POST');
-  await drawer.getByRole('button', { name: '确认同步' }).click();
+  await drawer.getByRole('button', { name: 'Confirm sync' }).click();
   expect((await stale).status()).toBe(409);
-  await expect(drawer.getByText('预览已失效，请重新生成预览后再确认。')).toBeVisible();
+  await expect(drawer.getByText('Preview is outdated, please regenerate the preview before confirming.')).toBeVisible();
   await shot(page, 'real-409');
-  await drawer.getByRole('button', { name: '重新生成预览' }).click();
+  await drawer.getByRole('button', { name: 'Regenerate preview' }).click();
   await expect(drawer.getByRole('row').filter({ has: page.getByRole('checkbox') })).toHaveCount(4);
   // Two renamed objects plus the unit-only change: accept exactly one.
   await drawer.getByRole('checkbox').first().uncheck();
-  await drawer.getByRole('row').filter({ hasText: '元器件贴装位置偏差' }).getByRole('checkbox').check();
-  await drawer.getByRole('button', { name: '确认同步' }).click();
-  await expect(drawer.getByText('仍有 2 项待同步。')).toBeVisible();
+  await drawer.getByRole('row').filter({ hasText: 'Component placement position deviation' }).getByRole('checkbox').check();
+  await drawer.getByRole('button', { name: 'Confirm sync' }).click();
+  await expect(drawer.getByText('2 items still pending sync.')).toBeVisible();
   current = await json(await editor.get(`/api/control-plans/${cp.cp_id}`));
   expect(current.sync_pending).toBe(true);
   expect(current.items.filter((i: any) => i.source_characteristic_ref.accepted_source_version_id === v2.version_id)).toHaveLength(1);
@@ -361,16 +361,16 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   workerSignal('SIGSTOP');
   await json(await approver.post(`/api/fmea/${doc.fmea_id}/transition`, { data: { target_status: 'rework', reason: 'SIMULATED unit-only revision before delayed worker' } }));
   await functionStep(page, doc.fmea_id);
-  const forceCard = page.locator('.ant-card').filter({ has: page.locator('input[value="贴装作用力"]') }).last();
-  await forceCard.getByRole('textbox', { name: '单位', exact: true }).fill('kN');
-  await forceCard.getByRole('textbox', { name: '单位', exact: true }).blur();
+  const forceCard = page.locator('.ant-card').filter({ has: page.locator('input[value="Placement force applied"]') }).last();
+  await forceCard.getByRole('textbox', { name: 'Unit', exact: true }).fill('kN');
+  await forceCard.getByRole('textbox', { name: 'Unit', exact: true }).blur();
   await save(page, doc.fmea_id);
   const v3 = await approve(doc.fmea_id);
   evidence.v3 = v3;
   await page.goto(`/control-plans/${cp.cp_id}`);
-  await page.getByRole('button', { name: '立即同步' }).click();
+  await page.getByRole('button', { name: 'Sync now' }).click();
   await expect(page.getByRole('dialog').getByText('20±2 cm/s', { exact: false }).first()).toBeVisible();
-  await page.getByRole('dialog').getByRole('button', { name: '确认同步' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirm sync' }).click();
   await expect(page.getByRole('dialog')).not.toBeVisible();
   const beforeLate = await acknowledgeOverride(v3.version_id);
   expect(beforeLate.sync_pending).toBe(false);
@@ -390,9 +390,9 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   await expect(page.locator('input[value="20±2 cm/s"]')).toBeVisible();
   await expect(page.locator('input[value="3.0±0.5 kN"]')).toBeVisible();
   evidence.lateSync = { version: v3.version_id, pendingAfterDelivery: current.sync_pending, acknowledgedLocalCriterion: localCriterion };
-  expect(current.items.every((i: any) => i.evaluation_method === manualMethods.get(i.item_id) && i.sample_frequency === '每班' && i.control_method === 'MANUAL-control' && i.reaction_plan === 'MANUAL-stop')).toBe(true);
+  expect(current.items.every((i: any) => i.evaluation_method === manualMethods.get(i.item_id) && i.sample_frequency === 'Every shift' && i.control_method === 'MANUAL-control' && i.reaction_plan === 'MANUAL-stop')).toBe(true);
   expect(current.source_fmea_version_id).toBe(v3.version_id);
-  expect(current.items.find((item: any) => item.product_characteristic === '焊盘覆盖率').specification_tolerance).toBe(localCriterion);
+  expect(current.items.find((item: any) => item.product_characteristic === 'Pad coverage').specification_tolerance).toBe(localCriterion);
   const changedSource = await json(await editor.get(`/api/fmea/${doc.fmea_id}`));
   expect(changedSource.graph_data.nodes.flatMap((n: any) => n.characteristics ?? []).map((c: any) => c.id)).toEqual(characteristicIDs);
   const extracted = await json(await editor.post(`/api/special-characteristics/sync-from-fmea/${doc.fmea_id}`));
@@ -412,11 +412,11 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   await shot(page, 'complete-stable-rows');
   // Actual version history snapshot viewing, not the live graph.
   await page.goto(`/fmea/${doc.fmea_id}`);
-  await page.getByRole('tab', { name: /版本历史/ }).click();
-  await page.getByRole('button', { name: /查看/ }).first().click();
-  await page.getByRole('tab', { name: /编辑器|失效分析/ }).first().click();
-  await expect(page.getByRole('textbox', { name: '特性名称', exact: true }).first()).toBeDisabled();
-  await expect(page.getByRole('button', { name: '新增产品特性' })).toHaveCount(0);
+  await page.getByRole('tab', { name: /Version history/ }).click();
+  await page.getByRole('button', { name: /View/ }).first().click();
+  await page.getByRole('tab', { name: /Editor|Failure analysis/ }).first().click();
+  await expect(page.getByRole('textbox', { name: 'Characteristic name', exact: true }).first()).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Add product characteristic' })).toHaveCount(0);
   await shot(page, 'snapshot-readonly');
 
   // Final-review I1: the event is already consumed before this independent CP exists.
@@ -424,32 +424,32 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   const partialCP = await json(await editor.post("/api/control-plans", { data: { title: `${prefix}-PARTIAL`, document_no: `${prefix}-PARTIAL`, fmea_ref_id: doc.fmea_id, product_line_code: owned.product_line } }));
   docs.push({ kind: "cp", id: partialCP.cp_id });
   await page.goto(`/control-plans/${partialCP.cp_id}`);
-  await page.getByRole("button", { name: /从 PFMEA 导入/ }).click();
+  await page.getByRole("button", { name: /Import from PFMEA/ }).click();
   const importDialog = page.getByRole("dialog");
   await importDialog.getByRole("combobox").nth(0).click();
   await page.getByText(`${doc.document_no} - ${doc.title}`, { exact: true }).click();
   await importDialog.getByRole("combobox").nth(1).click();
   await page.getByText(`v${v3.major_no}.${v3.minor_no}`, { exact: true }).last().click();
-  await importDialog.getByRole("button", { name: "预览变更" }).click();
+  await importDialog.getByRole("button", { name: "Preview changes" }).click();
   const candidateTable = importDialog.getByRole("table").filter({
-    has: page.getByRole("columnheader", { name: "产品特性", exact: true }),
+    has: page.getByRole("columnheader", { name: "Product characteristic", exact: true }),
   });
   const importRows = candidateTable.locator("tbody tr");
   await expect(importRows).toHaveCount(5);
   for (let i = 1; i < 5; i++) await importRows.nth(i).getByRole("checkbox").uncheck();
-  await importDialog.getByRole("button", { name: "确认导入" }).click();
-  await expect(importDialog.getByText("已部分导入，仍有 4 项待同步。")).toBeVisible();
-  await importDialog.getByRole("button", { name: /取\s*消/ }).click();
+  await importDialog.getByRole("button", { name: "Confirm import" }).click();
+  await expect(importDialog.getByText("Partially imported, 4 items still pending sync.")).toBeVisible();
+  await importDialog.getByRole("button", { name: /Abbrechen/ }).click();
   await expect(importDialog).not.toBeVisible();
   await page.reload();
   const partialReload = await json(await editor.get(`/api/control-plans/${partialCP.cp_id}`));
   expect(partialReload.items).toHaveLength(1);
   expect(partialReload.sync_pending).toBe(true);
-  await expect(page.getByRole("button", { name: "立即同步" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sync now" })).toBeVisible();
   await shot(page, "worker-first-partial-reload");
-  await page.getByRole("button", { name: "立即同步" }).click();
+  await page.getByRole("button", { name: "Sync now" }).click();
   await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(4);
-  await page.getByRole("dialog").getByRole("button", { name: "确认同步" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Confirm sync" }).click();
   await expect(page.getByRole("dialog")).not.toBeVisible();
   await page.reload();
   const completedImport = await json(await editor.get(`/api/control-plans/${partialCP.cp_id}`));
@@ -462,25 +462,25 @@ test('real PFMEA 2 product + 3 process -> approved snapshot -> five CP rows -> s
   // Work-element characteristics are editable in the function wizard even
   // when that function has no failure-analysis row in the main editor.
   await functionStep(page, doc.fmea_id);
-  const vacuum = page.locator(".ant-card").filter({ has: page.locator('input[value="吸嘴真空度"]') }).last();
-  await vacuum.getByRole("button", { name: "删除过程特性" }).click();
+  const vacuum = page.locator(".ant-card").filter({ has: page.locator('input[value="Nozzle vacuum"]') }).last();
+  await vacuum.getByRole("button", { name: "Delete process characteristic" }).click();
   await save(page, doc.fmea_id);
   const v4 = await approve(doc.fmea_id);
   await delivered(doc.fmea_id, v4.version_id);
   await page.goto(`/control-plans/${partialCP.cp_id}`);
-  await page.getByRole("button", { name: "立即同步" }).click();
-  const deletion = page.getByRole("dialog").locator("tbody tr").filter({ hasText: "吸嘴真空度" });
+  await page.getByRole("button", { name: "Sync now" }).click();
+  const deletion = page.getByRole("dialog").locator("tbody tr").filter({ hasText: "Nozzle vacuum" });
   await expect(deletion).toHaveCount(1);
   await expect(deletion.getByRole("checkbox")).not.toBeChecked();
   await expect(deletion.getByRole("checkbox")).toBeEnabled();
   await deletion.getByRole("checkbox").check();
   await shot(page, "applicable-deletion-selected");
-  await page.getByRole("dialog").getByRole("button", { name: "确认同步" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Confirm sync" }).click();
   await expect(page.getByRole("dialog")).not.toBeVisible();
   await page.reload();
   const afterDeletion = await json(await editor.get(`/api/control-plans/${partialCP.cp_id}`));
   expect(afterDeletion.items).toHaveLength(4);
-  expect(afterDeletion.items.some((i: any) => i.process_characteristic === "吸嘴真空度")).toBe(false);
+  expect(afterDeletion.items.some((i: any) => i.process_characteristic === "Nozzle vacuum")).toBe(false);
   expect(afterDeletion.sync_pending).toBe(false);
   evidence.applicableDeletion = afterDeletion;
   for (const row of afterDeletion.items) {
@@ -494,12 +494,12 @@ test('DFMEA shared ProcessWorkElementFunction remains product through browser sa
   const doc = await draft('DFMEA');
   await login(page);
   await functionStep(page, doc.fmea_id, true);
-  await expect(page.getByRole('button', { name: '新增过程特性' })).toHaveCount(0);
-  await add(page, '产品', 'DFMEA结构绝缘间隙', '≥2', 'mm');
+  await expect(page.getByRole('button', { name: 'Add process characteristic' })).toHaveCount(0);
+  await add(page, 'Product', 'DFMEAStructural insulation clearance', '≥2', 'mm');
   await save(page, doc.fmea_id);
   await page.reload();
-  await page.getByText('功能分析 (第三步)', { exact: true }).first().click();
-  await expect(page.locator('input[value="DFMEA结构绝缘间隙"]')).toBeVisible();
+  await page.getByText('Function analysis (step 3)', { exact: true }).first().click();
+  await expect(page.locator('input[value="DFMEAStructural insulation clearance"]')).toBeVisible();
   const saved = await json(await editor.get(`/api/fmea/${doc.fmea_id}`));
   const chars = saved.graph_data.nodes.flatMap((n: any) => n.characteristics ?? []);
   expect(chars).toHaveLength(1);
@@ -524,21 +524,21 @@ test("editor function deletion confirms surviving process references and persist
   expect(completed.graph_data.wizardScope.wizard_completed).toBe(true);
   const row = page.getByTestId("fmea-structure-node-sf");
   await row.getByRole("button").filter({ has: page.locator(".anticon-delete") }).click();
-  await page.getByRole("button", { name: /确\s*定/, exact: true }).click();
-  await expect(page.getByText("以下过程特性将失去关联：SIMULATED surviving force。确认继续吗？")).toBeVisible();
+  await page.getByRole("button", { name: /OK/, exact: true }).click();
+  await expect(page.getByText("The following process characteristics will lose their link: SIMULATED surviving force. Continue?")).toBeVisible();
   await expect(row).toBeVisible();
   await shot(page, "tree-deletion-impact-confirmation");
-  await page.getByRole("button", { name: "确认删除", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm delete", exact: true }).click();
   await expect(row).toHaveCount(0);
   const saved = page.waitForResponse(r => r.url().endsWith(`/api/fmea/${doc.fmea_id}`) && r.request().method() === "PUT");
-  await page.getByRole("button", { name: /保\s*存/ }).click();
+  await page.getByRole("button", { name: /Speichern/ }).click();
   await json(await saved);
   await page.reload();
   await expect(page.getByTestId("fmea-structure-node-sf")).toHaveCount(0);
   // Surviving wf has no failure row: inspect its real function-wizard UI,
   // not a nonexistent CharacteristicEditor created by selecting the tree node.
   await page.goto(`/fmea/pfmea-wizard/${doc.fmea_id}`);
-  await page.getByText("功能分析", { exact: true }).first().click();
+  await page.getByText("Function analysis", { exact: true }).first().click();
   await expect(page.locator('input[value="SIMULATED surviving force"]')).toBeVisible();
   source = await json(await editor.get(`/api/fmea/${doc.fmea_id}`));
   const survivor = source.graph_data.nodes.find((n: any) => n.id === "wf").characteristics[0];

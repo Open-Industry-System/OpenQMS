@@ -523,11 +523,11 @@ describe("createStructureChild", () => {
   it("creates a function node + HAS_FUNCTION edge under a ProcessStep", () => {
     const parent = node("ps1", "ProcessStep");
     const action = STRUCTURE_CHILD_MAP["ProcessStep"].find((a) => a.kind === "function")!;
-    const { node: child, edge } = createStructureChild(parent, action, "贴装功能", "偏移≤0.05mm", "节拍≤2s");
+    const { node: child, edge } = createStructureChild(parent, action, "Placement function", "Offset≤0.05mm", "Cycle time≤2s");
     expect(child.type).toBe("ProcessStepFunction");
-    expect(child.name).toBe("贴装功能");
-    expect(child.specification).toBe("偏移≤0.05mm");
-    expect(child.requirement).toBe("节拍≤2s");
+    expect(child.name).toBe("Placement function");
+    expect(child.specification).toBe("Offset≤0.05mm");
+    expect(child.requirement).toBe("Cycle time≤2s");
     expect(child.severity).toBe(0);
     expect(child.id).toMatch(/^n\d+_/);
     expect(edge).toEqual({ source: "ps1", target: child.id, type: "HAS_FUNCTION" });
@@ -548,20 +548,20 @@ describe("createStructureChild", () => {
 describe("deleteSubtree", () => {
   const buildGraph = () => {
     const nodes: GraphNode[] = [
-      node("pi1", "ProcessItem", "过程1"),
+      node("pi1", "ProcessItem", "Process1"),
       node("ps1", "ProcessStep", "OP10"),
-      node("we1", "ProcessWorkElement", "夹具定位"),
-      node("fn1", "ProcessWorkElementFunction", "固定功能"),
-      node("fm1", "FailureMode", "偏移"),
-      node("fe1", "FailureEffect", "尺寸超差"),
-      node("fc1", "FailureCause", "夹具磨损"),
-      node("pc1", "PreventionControl", "定期更换夹具"),
-      node("dc1", "DetectionControl", "首件检验"),
-      node("pi2", "ProcessItem", "过程2"),
+      node("we1", "ProcessWorkElement", "Fixture positioning"),
+      node("fn1", "ProcessWorkElementFunction", "Holding function"),
+      node("fm1", "FailureMode", "Offset"),
+      node("fe1", "FailureEffect", "Dimension out of tolerance"),
+      node("fc1", "FailureCause", "Fixture wear"),
+      node("pc1", "PreventionControl", "Replace fixture periodically"),
+      node("dc1", "DetectionControl", "First article inspection"),
+      node("pi2", "ProcessItem", "Process2"),
       node("ps2", "ProcessStep", "OP20"),
-      node("fn2", "ProcessStepFunction", "贴装功能"),
-      node("fm2", "FailureMode", "错件"),
-      node("fc2", "FailureCause", "上料错误"),
+      node("fn2", "ProcessStepFunction", "Placement function"),
+      node("fm2", "FailureMode", "Wrong part"),
+      node("fc2", "FailureCause", "Loading error"),
     ];
     const edges: GraphEdge[] = [
       { source: "pi1", target: "ps1", type: "HAS_PROCESS_STEP" },

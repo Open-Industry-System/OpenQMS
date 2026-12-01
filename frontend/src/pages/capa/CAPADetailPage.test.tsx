@@ -559,7 +559,7 @@ describe("CAPADetailPage AI draft integration", () => {
   });
 });
 
-describe("CAPADetailPage 生成PPT button visibility", () => {
+describe("CAPADetailPage GeneratePPT button visibility", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -570,7 +570,7 @@ describe("CAPADetailPage 生成PPT button visibility", () => {
     });
   });
 
-  it("engineer (capa=2 CREATE) sees 生成PPT button on D8_CLOSURE", async () => {
+  it("engineer (capa=2 CREATE) sees GeneratePPT button on D8_CLOSURE", async () => {
     useAuthStore.setState({
       user: { user_id: "u1", username: "engineer", role_key: "quality_engineer",
               permissions: { capa: 2 } } as any,  // CREATE level
@@ -584,7 +584,7 @@ describe("CAPADetailPage 生成PPT button visibility", () => {
     expect(screen.getByRole("button", { name: /Generate PPT|Generate PPT/ })).toBeInTheDocument();
   });
 
-  it("viewer (capa=1 VIEW) does NOT see 生成PPT button on D8_CLOSURE", async () => {
+  it("viewer (capa=1 VIEW) does NOT see GeneratePPT button on D8_CLOSURE", async () => {
     useAuthStore.setState({
       user: { user_id: "u1", username: "viewer", role_key: "viewer",
               permissions: { capa: 1 } } as any,  // VIEW only
@@ -598,13 +598,13 @@ describe("CAPADetailPage 生成PPT button visibility", () => {
     expect(screen.queryByRole("button", { name: /Generate PPT|Generate PPT/ })).not.toBeInTheDocument();
   });
 
-  it("engineer (capa=2) does NOT see 生成PPT button on D7_PREVENTION (not closed)", async () => {
+  it("engineer (capa=2) does NOT see GeneratePPT button on D7_PREVENTION (not closed)", async () => {
     useAuthStore.setState({
       user: { user_id: "u1", username: "engineer", role_key: "quality_engineer",
               permissions: { capa: 2 } } as any,
       token: "test-token",
     });
-    // mockCapa.status 默认 "D2_DESCRIPTION"（未关闭）
+    // mockCapa.status Default "D2_DESCRIPTION"(not closed)
     vi.mocked(capaApi.getCAPA).mockResolvedValue(mockCapa as any);
 
     renderPage();
@@ -924,7 +924,7 @@ describe("CAPADetailPage knowledge sink card", () => {
       }, expect.any(AbortSignal));
     });
     // Real formatter should map blocked outcome
-    expect(capaApi.formatCapaAdvanceError(err, "fallback")).toMatch(/blocked|阻断|LLM/i);
+    expect(capaApi.formatCapaAdvanceError(err, "fallback")).toMatch(/blocked|Blocked|LLM/i);
   });
 
   it("resink shows failed outcome error banner", async () => {
@@ -961,7 +961,7 @@ describe("CAPADetailPage knowledge sink card", () => {
       expect(capaApi.sinkKnowledge).toHaveBeenCalledWith("test-report-id", expect.any(AbortSignal));
     });
     await waitFor(() => {
-      expect(screen.getByTestId("capa-knowledge-error")).toHaveTextContent(/沉淀失败|timeout|failed|Retry/i);
+      expect(screen.getByTestId("capa-knowledge-error")).toHaveTextContent(/Sink failed|timeout|failed|Retry/i);
     });
   });
 
@@ -1019,13 +1019,13 @@ describe("Task 5 reviewed outcome integration", () => {
     report_id: "test-report-id", status: "D8_APPROVAL_PENDING", contract: "capa.outcome-review.v1",
     review_round_id: "00000000-0000-4000-8000-000000000002", revision: "a".repeat(64), binding_status: "pending",
     d5_measures: [],
-    core: { d4_root_cause: "Root Cause", d5_correction: "实际纠正措施", d6_verification: "实施后复测合格", d7_prevention: "预防复发" },
+    core: { d4_root_cause: "Root Cause", d5_correction: "Actual corrective action", d6_verification: "Retest after implementation passed", d7_prevention: "Recurrence prevention" },
     verifications: [], d7_actions: [], documents: [], decision: null,
       doc_gate: { decision_id: "00000000-0000-4000-8000-000000000003", analysis_id: "00000000-0000-4000-8000-000000000004",
         audit_run_id: null, factory_id: "00000000-0000-4000-8000-000000000005", revision: 0, decision: "passed", no_affected_confirmed: true,
         version_snapshot: [], defer_reason: null, defer_owner: null, defer_deadline: null, waiver_reason: null, waiver_items: null,
         decided_by: "00000000-0000-4000-8000-000000000006", decided_at: "2026-10-23T00:00:00Z" },
-    supplement: { text: "补充说明", review_scope: "unreviewed_supplement", updated_by: null, updated_at: null },
+    supplement: { text: "Additional note", review_scope: "unreviewed_supplement", updated_by: null, updated_at: null },
   } as const;
   const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (value: unknown) => void;
     const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
@@ -1043,7 +1043,7 @@ describe("Task 5 reviewed outcome integration", () => {
   it("only the visible current panel supplies decision expectations and duplicate approval is disabled", async () => {
     vi.mocked(capaApi.advanceCAPA).mockReturnValue(new Promise(() => {}));
     renderPage();
-    await screen.findByText("实施后复测合格");
+    await screen.findByText("Retest after implementation passed");
     const approve = screen.getByTestId("capa-approve");
     fireEvent.click(approve); fireEvent.click(approve);
     expect(capaApi.advanceCAPA).toHaveBeenCalledTimes(1);
@@ -1055,28 +1055,28 @@ describe("Task 5 reviewed outcome integration", () => {
     vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status: "D8_CLOSURE" } as any);
     vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({ ...review, status: "D8_CLOSURE", binding_status: "legacy_unversioned" } as any);
     renderPage();
-    await screen.findByText("实施后复测合格");
+    await screen.findByText("Retest after implementation passed");
     expect(screen.queryByRole("button", { name: /Link FMEA|Link FMEA|Change FMEA/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Undo Change/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId("capa-approve")).not.toBeInTheDocument();
     const supplement = screen.getByTestId("capa-outcome-supplement-edit");
-    fireEvent.change(supplement, { target: { value: "结案后新增说明" } }); fireEvent.blur(supplement);
-    expect(capaApi.updateCAPA).toHaveBeenCalledWith("test-report-id", { d8_closure: "结案后新增说明" }, expect.any(AbortSignal));
+    fireEvent.change(supplement, { target: { value: "Note added after closure" } }); fireEvent.blur(supplement);
+    expect(capaApi.updateCAPA).toHaveBeenCalledWith("test-report-id", { d8_closure: "Note added after closure" }, expect.any(AbortSignal));
   });
   it("rejection sends exactly the current seen token with the existing reason", async () => {
     vi.mocked(capaApi.advanceCAPA).mockReturnValue(new Promise(() => {}));
-    renderPage(); await screen.findByText("实施后复测合格");
+    renderPage(); await screen.findByText("Retest after implementation passed");
     fireEvent.click(screen.getByTestId("capa-reject"));
-    fireEvent.change(screen.getByTestId("capa-reject-reason"), { target: { value: "  重新验证  " } });
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Reject|驳 回|Reject/ }));
+    fireEvent.change(screen.getByTestId("capa-reject-reason"), { target: { value: "  Re-verify  " } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Reject|Reject|Reject/ }));
     expect(capaApi.advanceCAPA).toHaveBeenCalledWith("test-report-id", {
-      target_state: "D7_PREVENTION", reject_reason: "重新验证", expected_outcome_revision: review.revision,
+      target_state: "D7_PREVENTION", reject_reason: "Re-verify", expected_outcome_revision: review.revision,
       expected_review_round_id: review.review_round_id,
     }, expect.any(AbortSignal));
   });
   it.each([401, 403, 404, 409])("decision %s consumes the old token and reason without automatic material reload/replay", async status => {
     vi.mocked(capaApi.advanceCAPA).mockRejectedValue({ response: { status, data: { detail: "denied" } } });
-    renderPage(); await screen.findByText("实施后复测合格");
+    renderPage(); await screen.findByText("Retest after implementation passed");
     fireEvent.click(screen.getByTestId("capa-approve"));
     await waitFor(() => expect(screen.queryByTestId("capa-approve")).not.toBeInTheDocument());
     expect(capaApi.advanceCAPA).toHaveBeenCalledTimes(1);
@@ -1085,7 +1085,7 @@ describe("Task 5 reviewed outcome integration", () => {
       expect(capaApi.getCAPA).toHaveBeenCalledTimes(2);
       vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({ ...structuredClone(review), revision: "b".repeat(64) } as any);
       fireEvent.click(screen.getByRole("button", { name: /Reload review materials|Reload review materials/ }));
-      await screen.findByText("实施后复测合格");
+      await screen.findByText("Retest after implementation passed");
       expect(capaApi.advanceCAPA).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByTestId("capa-approve"));
       expect(capaApi.advanceCAPA).toHaveBeenLastCalledWith("test-report-id", expect.objectContaining({ expected_outcome_revision: "b".repeat(64) }), expect.any(AbortSignal));
@@ -1095,7 +1095,7 @@ describe("Task 5 reviewed outcome integration", () => {
     vi.mocked(capaApi.advanceCAPA).mockRejectedValue(new Error("network timeout"));
     vi.mocked(capaApi.getCAPA).mockResolvedValueOnce({ ...mockCapa, status: "D8_APPROVAL_PENDING" } as any)
       .mockResolvedValue({ ...mockCapa, status: "D8_CLOSURE" } as any);
-    renderPage(); await screen.findByText("实施后复测合格");
+    renderPage(); await screen.findByText("Retest after implementation passed");
     fireEvent.click(screen.getByTestId("capa-approve"));
     await waitFor(() => expect(screen.getByTestId("capa-status")).toHaveTextContent("D8_CLOSURE"));
     expect(capaApi.advanceCAPA).toHaveBeenCalledTimes(1);
@@ -1104,11 +1104,11 @@ describe("Task 5 reviewed outcome integration", () => {
   });
   it.each(["success", "denial"])("credential change aborts a decision and old %s cannot alter the new same-document view", async result => {
     const old = deferred<any>(); vi.mocked(capaApi.advanceCAPA).mockReturnValueOnce(old.promise);
-    renderPage(); await screen.findByText("实施后复测合格");
+    renderPage(); await screen.findByText("Retest after implementation passed");
     fireEvent.click(screen.getByTestId("capa-approve"));
     const signal = vi.mocked(capaApi.advanceCAPA).mock.calls[0][2]!;
     await act(async () => { useAuthStore.setState({ token: "credential-B" }); });
-    await screen.findByText("实施后复测合格");
+    await screen.findByText("Retest after implementation passed");
     expect(signal.aborted).toBe(true);
     await act(async () => result === "success" ? old.resolve({ ...mockCapa, status: "ARCHIVED" }) : old.reject({ response: { status: 403 } }));
     expect(screen.getByTestId("capa-status")).toHaveTextContent("D8_APPROVAL_PENDING");
@@ -1141,7 +1141,7 @@ describe("Task 5 reviewed outcome integration", () => {
     expect(screen.queryByText("OLD PRIVATE")).not.toBeInTheDocument();
   });
   it("identity change aborts the current panel read and removes a typed rejection reason", async () => {
-    renderPage(); await screen.findByText("实施后复测合格");
+    renderPage(); await screen.findByText("Retest after implementation passed");
     fireEvent.click(screen.getByTestId("capa-reject"));
     fireEvent.change(screen.getByTestId("capa-reject-reason"), { target: { value: "PRIVATE REASON" } });
     const next = deferred<any>(); vi.mocked(capaApi.getCapaOutcomeReview).mockReturnValueOnce(next.promise);
@@ -1150,7 +1150,7 @@ describe("Task 5 reviewed outcome integration", () => {
     const signal = calls[calls.length - 1][1]!;
     await act(async () => { useAuthStore.setState({ token: "credential-B" }); });
     expect(signal.aborted).toBe(true);
-    await screen.findByText("实施后复测合格");
+    await screen.findByText("Retest after implementation passed");
     fireEvent.click(screen.getByTestId("capa-reject"));
     expect(screen.getByTestId("capa-reject-reason")).toHaveValue("");
     await act(async () => next.reject({ response: { status: 403 } }));
@@ -1159,9 +1159,9 @@ describe("Task 5 reviewed outcome integration", () => {
   it("archived admin has no core, supplement, verification or draft writing controls", async () => {
     vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status: "ARCHIVED" } as any);
     vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({ ...structuredClone(review), status: "ARCHIVED", binding_status: "verified" } as any);
-    renderPage(); await screen.findByText("实施后复测合格");
+    renderPage(); await screen.findByText("Retest after implementation passed");
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Link FMEA|Link FMEA|Change FMEA|Undo Change|Undo Change|通过验证|Save verification/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Link FMEA|Link FMEA|Change FMEA|Undo Change|Undo Change|Verification passed|Save verification/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId("capa-ai-draft")).not.toBeInTheDocument();
     expect(screen.queryByTestId("capa-outcome-supplement-edit")).not.toBeInTheDocument();
     expect(verificationCard).not.toHaveBeenCalled();
@@ -1172,9 +1172,9 @@ describe("Task 5 reviewed outcome integration", () => {
     if (status === "D5_CORRECTION") vi.spyOn(capaApi, "getD5Recommendations").mockResolvedValue({ existing_controls: [], general_suggestions: [], stages: [] });
     renderPage();
     const field = await screen.findByRole("textbox");
-    fireEvent.change(field, { target: { value: "现场实施材料" } }); fireEvent.blur(field);
+    fireEvent.change(field, { target: { value: "On-site implementation material" } }); fireEvent.blur(field);
     const key = status === "D4_ROOT_CAUSE" ? "d4_root_cause" : status === "D5_CORRECTION" ? "d5_correction" : "d6_verification";
-    expect(capaApi.updateCAPA).toHaveBeenCalledWith("test-report-id", { [key]: "现场实施材料" }, expect.any(AbortSignal));
+    expect(capaApi.updateCAPA).toHaveBeenCalledWith("test-report-id", { [key]: "On-site implementation material" }, expect.any(AbortSignal));
     expect(screen.queryByTestId("capa-approve")).not.toBeInTheDocument();
     expect(capaApi.getCapaOutcomeReview).not.toHaveBeenCalled();
     if (status === "D4_ROOT_CAUSE") expect(verificationCard).toHaveBeenCalledWith(expect.objectContaining({ canEdit: true }));
@@ -1189,13 +1189,13 @@ describe("Task 5 reviewed outcome integration", () => {
   });
   it.each(["Replace", "Append"])("a %s completing with terminal state withdraws all draft, undo, link and core editing controls", async action => {
     vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status: "D6_VERIFICATION" } as any);
-    vi.mocked(draftApi.generateDraft).mockResolvedValue({ content: "已实施的验证记录", step: "d6", request_id: "draft", structured_data: null });
+    vi.mocked(draftApi.generateDraft).mockResolvedValue({ content: "Implemented verification record", step: "d6", request_id: "draft", structured_data: null });
     vi.mocked(capaApi.updateCAPA).mockResolvedValue({ ...mockCapa, status: "D8_CLOSURE" } as any);
     vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({ ...structuredClone(review), status: "D8_CLOSURE", binding_status: "verified" } as any);
     renderPage(); fireEvent.click(await screen.findByText("AI Draft"));
     await screen.findByText("AI Draft Preview");
     fireEvent.click(screen.getByRole("button", { name: new RegExp(action) }));
-    await screen.findByText("实施后复测合格");
+    await screen.findByText("Retest after implementation passed");
     expect(capaApi.updateCAPA).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: /Undo Change|Replace|Append|Link FMEA|Change FMEA/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId("capa-ai-draft")).not.toBeInTheDocument();
@@ -1204,15 +1204,15 @@ describe("Task 5 reviewed outcome integration", () => {
   it("closed supplement updates do not change the approved core binding or request decision expectations", async () => {
     const closed = { ...mockCapa, status: "D8_CLOSURE" };
     vi.mocked(capaApi.getCAPA).mockResolvedValue(closed as any);
-    vi.mocked(capaApi.updateCAPA).mockResolvedValue({ ...closed, d8_closure: "新补充" } as any);
+    vi.mocked(capaApi.updateCAPA).mockResolvedValue({ ...closed, d8_closure: "New supplement" } as any);
     vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({ ...structuredClone(review), status: "D8_CLOSURE", binding_status: "verified" } as any);
-    renderPage(); await screen.findByText("实施后复测合格");
+    renderPage(); await screen.findByText("Retest after implementation passed");
     const binding = screen.getByTestId("capa-outcome-binding").textContent;
     const field = screen.getByTestId("capa-outcome-supplement-edit");
-    fireEvent.change(field, { target: { value: "新补充" } }); fireEvent.blur(field);
-    await waitFor(() => expect(field).toHaveValue("新补充"));
+    fireEvent.change(field, { target: { value: "New supplement" } }); fireEvent.blur(field);
+    await waitFor(() => expect(field).toHaveValue("New supplement"));
     expect(screen.getByTestId("capa-outcome-binding").textContent).toBe(binding);
-    expect(screen.getByTestId("capa-outcome-core")).not.toHaveTextContent("新补充");
+    expect(screen.getByTestId("capa-outcome-core")).not.toHaveTextContent("New supplement");
     expect(capaApi.advanceCAPA).not.toHaveBeenCalled();
     expect(capaApi.getCapaOutcomeReview).toHaveBeenCalledTimes(1);
   });
@@ -1224,7 +1224,7 @@ describe("Task 5 reviewed outcome integration", () => {
       ...structuredClone(review), status: "D8_CLOSURE", binding_status: "verified",
       decision: { action: "approved", actor_id: "00000000-0000-4000-8000-000000000001", operated_at: "2026-10-23T00:00:00Z", audit_id: "00000000-0000-4000-8000-000000000005" },
     } as any);
-    renderPage(); await screen.findByText("实施后复测合格");
+    renderPage(); await screen.findByText("Retest after implementation passed");
     fireEvent.click(screen.getByTestId("capa-approve"));
     await waitFor(() => expect(screen.getByTestId("capa-outcome-binding")).toHaveTextContent("Review version verified"));
     expect(screen.getByTestId("capa-outcome-core")).toHaveTextContent("approved");
@@ -1244,7 +1244,7 @@ describe("Task 5 reviewed outcome integration", () => {
       vi.mocked(knowledgeApi.findCapaKnowledgeEntry).mockResolvedValueOnce(null).mockResolvedValue(entry as any);
       vi.mocked(capaApi.sinkKnowledge).mockReturnValueOnce(pending.promise);
     }
-    renderPage(); await screen.findByText("实施后复测合格");
+    renderPage(); await screen.findByText("Retest after implementation passed");
     if (operation === "resink") fireEvent.click(await screen.findByTestId("capa-knowledge-resink"));
     const signal = operation === "lookup" ? vi.mocked(knowledgeApi.findCapaKnowledgeEntry).mock.calls[0][2]! : vi.mocked(capaApi.sinkKnowledge).mock.calls[0][1]!;
     fireEvent.click(screen.getByRole("button", { name: /Reload review materials|Reload review materials/ }));

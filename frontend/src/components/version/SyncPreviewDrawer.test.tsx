@@ -8,14 +8,14 @@ vi.mock("../../api/version", () => ({ getSyncPreview: mocks.getSyncPreview, appl
 
 const preview = {
   source_fmea_version_id: "version-approved", fmea_version_id: "version-approved", fmea_version: "v1.0",
-  expected_lock_version: 9, mapping_version: 3, preview_digest: "digest-9", issues: [{ code: "relationship_warning", message: "关系需要复核" }],
+  expected_lock_version: 9, mapping_version: 3, preview_digest: "digest-9", issues: [{ code: "relationship_warning", message: "Relationship needs review" }],
   summary: { add_count: 1, update_count: 2, delete_count: 1 },
   items: [
-    { candidate_key: "add", item_id: null, action: "add", applicable: true, source_ref: {}, source_fmea_node_id: "n1", step_no: "10", base_value: null, current_value: null, fmea_new_value: { product_characteristic: "尺寸" }, merged_value: { product_characteristic: "尺寸" }, diff_fields: [], issues: [], conflicts: [] },
-    { candidate_key: "sync", item_id: "item-2", action: "sync", applicable: true, source_ref: {}, source_fmea_node_id: "n2", step_no: "20", base_value: {}, current_value: { process_characteristic: "温度" }, fmea_new_value: { process_characteristic: "温度" }, merged_value: {}, diff_fields: ["process_characteristic"], issues: [], conflicts: [] },
+    { candidate_key: "add", item_id: null, action: "add", applicable: true, source_ref: {}, source_fmea_node_id: "n1", step_no: "10", base_value: null, current_value: null, fmea_new_value: { product_characteristic: "Dimension" }, merged_value: { product_characteristic: "Dimension" }, diff_fields: [], issues: [], conflicts: [] },
+    { candidate_key: "sync", item_id: "item-2", action: "sync", applicable: true, source_ref: {}, source_fmea_node_id: "n2", step_no: "20", base_value: {}, current_value: { process_characteristic: "Temperature" }, fmea_new_value: { process_characteristic: "Temperature" }, merged_value: {}, diff_fields: ["process_characteristic"], issues: [], conflicts: [] },
     { candidate_key: "delete", item_id: "item-3", action: "delete", applicable: true, source_ref: {}, source_fmea_node_id: "n3", step_no: "30", base_value: {}, current_value: {}, fmea_new_value: null, merged_value: null, diff_fields: [], issues: [], conflicts: [] },
-    { candidate_key: "protected", item_id: "item-4", action: "sync", applicable: true, source_ref: {}, source_fmea_node_id: "n4", step_no: "40", base_value: {}, current_value: {}, fmea_new_value: {}, merged_value: {}, diff_fields: [], issues: [{ code: "protected", message: "受保护，不能同步" }], conflicts: [{ code: "protected", message: "受保护，不能同步" }] },
-    { candidate_key: "not-applicable", item_id: "item-5", action: "sync", applicable: false, source_ref: {}, source_fmea_node_id: "n5", step_no: "50", base_value: {}, current_value: {}, fmea_new_value: {}, merged_value: {}, diff_fields: [], issues: [{ code: "not_applicable", message: "不适用" }], conflicts: [] },
+    { candidate_key: "protected", item_id: "item-4", action: "sync", applicable: true, source_ref: {}, source_fmea_node_id: "n4", step_no: "40", base_value: {}, current_value: {}, fmea_new_value: {}, merged_value: {}, diff_fields: [], issues: [{ code: "protected", message: "Protected, cannot be synced" }], conflicts: [{ code: "protected", message: "Protected, cannot be synced" }] },
+    { candidate_key: "not-applicable", item_id: "item-5", action: "sync", applicable: false, source_ref: {}, source_fmea_node_id: "n5", step_no: "50", base_value: {}, current_value: {}, fmea_new_value: {}, merged_value: {}, diff_fields: [], issues: [{ code: "not_applicable", message: "Not applicable" }], conflicts: [] },
   ],
 };
 
@@ -33,7 +33,7 @@ describe("SyncPreviewDrawer preview-confirm flow", () => {
   it("uses candidate keys, excludes delete defaults, and disables protected candidates", async () => {
     renderDrawer();
     await waitFor(() => expect(mocks.getSyncPreview).toHaveBeenCalledWith("cp-1", "version-approved"));
-    expect(await screen.findByText("关系需要复核")).toBeInTheDocument();
+    expect(await screen.findByText("Relationship needs review")).toBeInTheDocument();
 
     expect(within(screen.getByText("30").closest("tr")!).getByRole("checkbox")).not.toBeChecked();
     expect(within(screen.getByText("40").closest("tr")!).getByRole("checkbox")).toBeDisabled();
@@ -49,7 +49,7 @@ describe("SyncPreviewDrawer preview-confirm flow", () => {
   it("does not retry a stale sync and requires an explicit fresh preview", async () => {
     mocks.applySyncFromFMEA.mockRejectedValueOnce({ response: { status: 409 } });
     renderDrawer();
-    await screen.findByText("关系需要复核");
+    await screen.findByText("Relationship needs review");
     fireEvent.click(screen.getByRole("button", { name: "Confirm sync" }));
     await waitFor(() => expect(mocks.applySyncFromFMEA).toHaveBeenCalledTimes(1));
     expect(await screen.findByText("Preview expired. Generate a new preview before confirming.")).toBeInTheDocument();
@@ -74,11 +74,11 @@ describe("SyncPreviewDrawer preview-confirm flow", () => {
     mocks.getSyncPreview.mockResolvedValueOnce({
       ...preview,
       items: [],
-      issues: [{ code: "review", message: "保留人工复核说明", blocking: false }],
+      issues: [{ code: "review", message: "Keep manual review note", blocking: false }],
       summary: { add_count: 0, update_count: 0, delete_count: 0 },
     });
     renderDrawer();
-    expect(await screen.findByText("保留人工复核说明")).toBeInTheDocument();
+    expect(await screen.findByText("Keep manual review note")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Confirm no changes" })).toBeEnabled();
   });
 
@@ -86,11 +86,11 @@ describe("SyncPreviewDrawer preview-confirm flow", () => {
     mocks.getSyncPreview.mockResolvedValueOnce({
       ...preview,
       items: [],
-      issues: [{ code: "blocked", message: "存在阻塞项", blocking: true }],
+      issues: [{ code: "blocked", message: "Blocking items exist", blocking: true }],
       summary: { add_count: 0, update_count: 0, delete_count: 0 },
     });
     renderDrawer();
-    expect(await screen.findByText("存在阻塞项")).toBeInTheDocument();
+    expect(await screen.findByText("Blocking items exist")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm no changes" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Confirm sync" })).toBeDisabled();
   });
@@ -99,7 +99,7 @@ describe("SyncPreviewDrawer preview-confirm flow", () => {
     const onClose = vi.fn();
     const onSuccess = vi.fn().mockResolvedValue(undefined);
     render(<App><SyncPreviewDrawer open cpId="cp-1" sourceFmeaVersionId="version-approved" onClose={onClose} onSuccess={onSuccess} /></App>);
-    await screen.findByText("关系需要复核");
+    await screen.findByText("Relationship needs review");
     fireEvent.click(within(screen.getByText("20").closest("tr")!).getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm sync" }));
     await waitFor(() => expect(mocks.applySyncFromFMEA).toHaveBeenCalledWith("cp-1", expect.objectContaining({ selected_candidate_keys: ["add"] })));
@@ -113,7 +113,7 @@ describe("SyncPreviewDrawer preview-confirm flow", () => {
     const onClose = vi.fn();
     const onSuccess = vi.fn().mockRejectedValue(new Error("refresh failed"));
     render(<App><SyncPreviewDrawer open cpId="cp-1" sourceFmeaVersionId="version-approved" onClose={onClose} onSuccess={onSuccess} /></App>);
-    await screen.findByText("关系需要复核");
+    await screen.findByText("Relationship needs review");
     fireEvent.click(within(screen.getByText("20").closest("tr")!).getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm sync" }));
     await waitFor(() => expect(mocks.applySyncFromFMEA).toHaveBeenCalledTimes(1));

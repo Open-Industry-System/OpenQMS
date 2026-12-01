@@ -36,7 +36,7 @@ export default function SPCListPage() {
   const [form] = Form.useForm();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  // 仪表盘「SPC 异常」下钻
+  // Dashboard SPC anomaly drill-down
   const filterAbnormal = searchParams.get("abnormal") === "true";
 
   const _user = useAuthStore((s) => s.user);

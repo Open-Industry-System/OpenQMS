@@ -15,9 +15,9 @@ test.describe("FMEA lifecycle", () => {
     await page.waitForLoadState("networkidle");
     await page.locator('[data-e2e="fmea-create"]').click();
     // Fill create form — FMEACreate requires document_no + title.
-    await page.getByLabel(/文档编号|Document No\.|document no/i).fill(pfmeaWizardInputs.document_no);
-    await page.getByLabel(/标题|Title/i).fill(pfmeaWizardInputs.title);
-    await page.locator('[role="dialog"]').getByRole("button", { name: /创建|确定|Create|OK/i }).click();
+    await page.getByLabel(/Document number|Document No\.|document no/i).fill(pfmeaWizardInputs.document_no);
+    await page.getByLabel(/Title|Title/i).fill(pfmeaWizardInputs.title);
+    await page.locator('[role="dialog"]').getByRole("button", { name: /Erstellen|OK|Create|OK/i }).click();
     await page.waitForURL(/\/fmea/);
     // Creating a PFMEA navigates into the wizard; go back to the list to see the row.
     await page.goto("/fmea");

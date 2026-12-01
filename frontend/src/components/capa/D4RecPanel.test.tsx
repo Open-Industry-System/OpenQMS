@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { render, screen, fireEvent, waitFor, configure } from "@testing-library/react";
-configure({ testIdAttribute: "data-e2e" }); // 生产组件用 data-e2e（计划 Global Constraint），切 Testing Library 的 testIdAttribute
-afterAll(() => configure({ testIdAttribute: "data-testid" })); // 复位默认，防止 vitest 非默认隔离配置下泄漏到后续测试文件
+configure({ testIdAttribute: "data-e2e" }); // production components use data-e2e (plan Global Constraint); switch Testing Library testIdAttribute
+afterAll(() => configure({ testIdAttribute: "data-testid" })); // reset to default to avoid leaking into later test files under non-default vitest isolation
 import { App, ConfigProvider } from "antd";
 import D4RecPanel from "./D4RecPanel";
 import type { StageRun } from "../../types";
@@ -30,8 +30,8 @@ vi.mock("../../api/capa", () => ({
     items: [
       {
         failure_cause_node_id: "c1",
-        failure_cause_name: "根因A",
-        failure_mode_name: "虚焊",
+        failure_cause_name: "Root causeA",
+        failure_mode_name: "Cold solder joint",
         fmea_document_no: "PFMEA-1",
         match_source: "fmea_graph",
         match_reason: "r",
@@ -42,7 +42,7 @@ vi.mock("../../api/capa", () => ({
       },
     ],
   }),
-  adoptRecommendation: vi.fn().mockResolvedValue({ adoption_id: "a1", d_step: "d4", field_value: "根因A" }),
+  adoptRecommendation: vi.fn().mockResolvedValue({ adoption_id: "a1", d_step: "d4", field_value: "Root causeA" }),
 }));
 
 import { getD4Recommendations, adoptRecommendation, RecommendationBlockedError } from "../../api/capa";
@@ -73,7 +73,7 @@ describe("D4RecPanel adopt", () => {
     await waitFor(() => expect(beforeAdopt).toHaveBeenCalled());
     await waitFor(() => expect(adoptRecommendation).toHaveBeenCalledWith("c1", expect.objectContaining({
       d_step: "d4",
-      adopted_text: "根因A",
+      adopted_text: "Root causeA",
       source: "fmea_graph",
       stage_index: 2,
       item_ref: expect.objectContaining({ failure_cause_node_id: "c1", fmea_id: "f1" }),
@@ -88,7 +88,7 @@ describe("D4RecPanel adopt", () => {
     await waitFor(() => expect(screen.queryByTestId("d4-adopt")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("d4-adopt"));
     await waitFor(() => expect(beforeAdopt).toHaveBeenCalled());
-    // beforeAdopt 未 resolve：让微任务跑完一轮，采纳端点仍不应被调用
+    // beforeAdopt unresolved: let one microtask round run; the adopt endpoint must still not be called
     await new Promise((r) => setTimeout(r, 0));
     expect(adoptRecommendation).not.toHaveBeenCalled();
     resolveBefore();
@@ -137,7 +137,7 @@ describe("D4RecPanel adopt", () => {
       items: [
         {
           failure_cause_node_id: "c2",
-          failure_cause_name: "同类型产品 KB 根因",
+          failure_cause_name: "Same product type KB root cause",
           failure_cause_desc: null,
           failure_mode_node_id: null,
           failure_mode_name: null,
@@ -154,7 +154,7 @@ describe("D4RecPanel adopt", () => {
         },
         {
           failure_cause_node_id: "c3",
-          failure_cause_name: "经验教训根因",
+          failure_cause_name: "Lessons learned root cause",
           failure_cause_desc: null,
           failure_mode_node_id: null,
           failure_mode_name: null,
@@ -171,7 +171,7 @@ describe("D4RecPanel adopt", () => {
         },
         {
           failure_cause_node_id: "c4",
-          failure_cause_name: "SPC 异常根因",
+          failure_cause_name: "SPC Anomaly root cause",
           failure_cause_desc: null,
           failure_mode_node_id: null,
           failure_mode_name: null,
@@ -188,7 +188,7 @@ describe("D4RecPanel adopt", () => {
         },
         {
           failure_cause_node_id: "c5",
-          failure_cause_name: "MES 根因",
+          failure_cause_name: "MES Root cause",
           failure_cause_desc: null,
           failure_mode_node_id: null,
           failure_mode_name: null,
@@ -205,7 +205,7 @@ describe("D4RecPanel adopt", () => {
         },
         {
           failure_cause_node_id: "c6",
-          failure_cause_name: "IQC 根因",
+          failure_cause_name: "IQC Root cause",
           failure_cause_desc: null,
           failure_mode_node_id: null,
           failure_mode_name: null,
@@ -222,7 +222,7 @@ describe("D4RecPanel adopt", () => {
         },
         {
           failure_cause_node_id: "c7",
-          failure_cause_name: "供货历史根因",
+          failure_cause_name: "Supply history root cause",
           failure_cause_desc: null,
           failure_mode_node_id: null,
           failure_mode_name: null,

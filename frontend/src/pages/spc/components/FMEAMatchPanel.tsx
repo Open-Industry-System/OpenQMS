@@ -19,14 +19,14 @@ interface Props {
   visible: boolean;
   onClose: () => void;
   onCreateCAPA: () => void;
-  onConfirmed?: () => void; // 确认成功后回调，父组件可刷新列表
+  onConfirmed?: () => void; // callback after successful confirmation, the parent can refresh the list
 }
 
 export default function FMEAMatchPanel({ alarmId, visible, onClose, onCreateCAPA, onConfirmed }: Props) {
   const { t } = useTranslation("spc");
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<FMEAMatchResponse | null>(null);
-  // 选中键使用 `${fmea_id}:${node_id}` 组合，避免跨 FMEA 节点 ID 冲突
+  // selection key uses the `${fmea_id}:${node_id}` combination to avoid node ID collisions across FMEAs
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);

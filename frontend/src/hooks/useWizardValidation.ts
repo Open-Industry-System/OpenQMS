@@ -33,7 +33,7 @@ export interface StepValidation {
   /** Step 6 complete: no completed-action missing completion fields. */
   step6Complete: boolean;
   warnings: number[];
-  /** 所选结构类工具对应的节点缺口（仅建议，不进 warnings、不阻塞 finish）。 */
+  /** node gaps of the selected structure tools (advisory only, not in warnings, does not block finish). */
   structureGaps: StructureGap[];
 }
 
@@ -58,7 +58,7 @@ export function useWizardValidation(
       return edges.some(e => e.source === c.id && e.type === 'HAS_FUNCTION');
     });
 
-    // Step 4 (失效分析) is complete only when every function has a NAMED
+    // Step 4 (Failure analysis) is complete only when every function has a NAMED
     // failure chain: a FailureMode, at least one FailureEffect, and at least
     // one FailureCause — each with a non-empty name. Checking the
     // HAS_FAILURE_MODE edge alone is insufficient: the wizard creates FM/FE/FC

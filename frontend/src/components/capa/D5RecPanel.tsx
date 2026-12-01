@@ -191,8 +191,8 @@ export default function D5RecPanel({ capaId, beforeAdopt, onAdopted, canAdopt = 
                   adopted_text: item.content,
                   source: item.match_source || "rule",
                   stage_index: item.stage_index,
-                  // 含 provenance：不同来源（historical_capa 的 source_capa_id / category / basis）
-                  // 的同文本建议各有独立 item_ref，避免被后端 dedupe 误并
+                  // includes provenance: suggestions with the same text from different sources (source_capa_id / category / basis of historical_capa)
+                  // each get their own item_ref so backend dedupe does not merge them
                   item_ref: {
                     source_capa_id: item.source_capa_id,
                     source_capa_document_no: item.source_capa_document_no,

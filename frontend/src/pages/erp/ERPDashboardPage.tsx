@@ -105,7 +105,7 @@ export default function ERPDashboardPage() {
           } else if (kpi.status === "warning") {
             icon = <WarningOutlined />;
             color = "#faad14";
-          } else if (/成本|kosten|cost|COQ/i.test(kpi.label)) {
+          } else if (/\u6210\u672c|kosten|cost|COQ/i.test(kpi.label)) {
             icon = <DollarOutlined />;
           }
 

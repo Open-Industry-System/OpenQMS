@@ -383,17 +383,17 @@ describe("getProcessChain", () => {
 
   it("walks PFMEA function → work element → process step → process item (top › nearest)", () => {
     const nodes: GraphNode[] = [
-      n("pi1", "ProcessItem", { name: "焊接工位" }),
-      n("ps1", "ProcessStep", { name: "完成焊接" }),
-      n("we1", "ProcessWorkElement", { name: "施加焊接电流" }),
-      n("wef1", "ProcessWorkElementFunction", { name: "提供稳定焊接热输入" }),
+      n("pi1", "ProcessItem", { name: "Welding station" }),
+      n("ps1", "ProcessStep", { name: "Complete welding" }),
+      n("we1", "ProcessWorkElement", { name: "Apply welding current" }),
+      n("wef1", "ProcessWorkElementFunction", { name: "Provide stable welding heat input" }),
     ];
     const edges: GraphEdge[] = [
       e("pi1", "ps1", "HAS_PROCESS_STEP"),
       e("ps1", "we1", "HAS_WORK_ELEMENT"),
       e("we1", "wef1", "HAS_FUNCTION"),
     ];
-    expect(getProcessChain("wef1", nm(nodes), edges)).toBe("焊接工位 › 完成焊接 › 施加焊接电流");
+    expect(getProcessChain("wef1", nm(nodes), edges)).toBe("Welding station › Complete welding › Apply welding current");
   });
 
   it("walks DFMEA function → component → subsystem → system", () => {
@@ -401,7 +401,7 @@ describe("getProcessChain", () => {
       n("sys1", "System", { name: "BMS" }),
       n("sub1", "Subsystem", { name: "BMU" }),
       n("cmp1", "Component", { name: "LTC6811" }),
-      n("sf1", "ProcessStepFunction", { name: "采集单体电压" }),
+      n("sf1", "ProcessStepFunction", { name: "Acquire cell voltage" }),
     ];
     const edges: GraphEdge[] = [
       e("sys1", "sub1", "HAS_PROCESS_STEP"),
@@ -421,13 +421,13 @@ describe("getProcessChain", () => {
       e("sys1", "sub1", "HAS_PROCESS_STEP"),
       e("sub1", "cmp1", "HAS_PROCESS_STEP"),
     ];
-    // Component is itself the row's function node (DFMEA允许结构节点作为功能行)
+    // Component is itself the row's function node (DFMEAallow structure nodes as function rows)
     expect(getProcessChain("cmp1", nm(nodes), edges)).toBe("BMS › BMU › LTC6811");
   });
 
   it("returns empty string when no structural ancestor exists", () => {
     const nodes: GraphNode[] = [
-      n("wef1", "ProcessWorkElementFunction", { name: "提供稳定焊接热输入" }),
+      n("wef1", "ProcessWorkElementFunction", { name: "Provide stable welding heat input" }),
     ];
     const edges: GraphEdge[] = [];
     expect(getProcessChain("wef1", nm(nodes), edges)).toBe("");

@@ -95,7 +95,7 @@ describe("CAPAListPage create form supplier select", () => {
     await waitFor(() => expect(screen.getByText("S-001 - Acme")).toBeInTheDocument());
     fireEvent.click(screen.getByText("S-001 - Acme"));
 
-    fireEvent.click(screen.getByRole("button", { name: /OK|确 定|确定/ }));
+    fireEvent.click(screen.getByRole("button", { name: /OK|OK/ }));
 
     await waitFor(() => {
       expect(capaApi.createCAPA).toHaveBeenCalledWith(

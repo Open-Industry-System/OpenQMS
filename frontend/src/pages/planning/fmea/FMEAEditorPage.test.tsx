@@ -6,17 +6,17 @@ import FMEAEditorPage from "./FMEAEditorPage";
 import type { FMEADocument, GraphEdge, GraphNode } from "../../../types";
 
 // ============================================================================
-// 浏览器手动测试清单（jsdom 无法覆盖原生 @dnd-kit pointer/collision 真实行为）：
-//   1. 连续拖两次：第一次 swap 后，立刻再拖另一个节点，应能正常排序。
-//   2. 取消拖拽后再拖：拖出树外或按 ESC 取消，状态复位，再拖正常。
-//   3. 跨父级非法拖：拖到不同父级的节点，显示红色非法框 + 松手弹「仅支持同级节点排序」。
-//   4. viewer 不可拖：无编辑权限时 grip 不渲染。
-//   5. 同级合法拖：拖到同级节点的上/下四分之一，显示青色 before/after 线，松手提交排序。
-//   6. 被拖节点自身子树折叠 + 源行降权：拖拽时被拖节点的子树折叠（无空白）、被拖源行变淡；
-//      overlay 跟随指针不错位（拖第 2/3 个节点也应与指针对齐）。同级子树保持展开
-//      （折叠同级会位移被拖节点 → overlay 错位）。
-// 注：@dnd-kit 拖拽源用 transform/overlay 管，DOM 不按视觉效果实时改；如需调整 live
-// preview 行为，用 @dnd-kit 的 sortable/transform，不要回到原生 HTML5 DnD。
+// Manual browser test checklist (jsdom cannot cover the real @dnd-kit pointer/collision behaviour):
+//   1. Drag twice in a row: after the first swap, immediately drag another node; sorting must work.
+//   2. Drag after cancel: drag out of the tree or press ESC; state resets and the next drag works.
+//   3. Invalid cross-parent drag: dropping on a node with a different parent shows a red invalid frame + on release the message only sibling sorting is supported.
+//   4. viewer Not draggable: without edit permission the grip is not rendered.
+//   5. Valid sibling drag: dragging onto the upper/lower quarter of a sibling shows a teal before/after line; release submits the order.
+//   6. Dragged node subtree collapsed + source row dimmed: while dragging, the subtree of the dragged node collapses (no gap) and the source row fades;
+//      overlay follows the pointer without offset (dragging the 2nd/3rd node also aligns with the pointer). Sibling subtrees stay expanded
+//      (collapsing siblings would move the dragged node -> overlay offset).
+// Note: the @dnd-kit drag source is handled by transform/overlay, the DOM is not updated live; to change live
+// preview behaviour use @dnd-kit sortable/transform, do not go back to native HTML5 DnD.
 // ============================================================================
 
 const mocks = vi.hoisted(() => ({
@@ -27,9 +27,9 @@ const mocks = vi.hoisted(() => ({
   warning: vi.fn(),
 }));
 
-// @dnd-kit/core mock：捕获 DndContext 的 handler 供测试直接驱动（jsdom 无法真实激活
-// PointerSensor + collision），stub useDraggable/useDroppable。这样测试验证的是「我们的
-// 拖拽逻辑（reorder/marker/collapse/warning）」，@dnd-kit 真实连线靠浏览器手测清单。
+// @dnd-kit/core mock: capture the DndContext handlers so tests can drive them directly (jsdom cannot really activate
+// PointerSensor + collision), stub useDraggable/useDroppable. The tests thus verify our
+// drag logic (reorder/marker/collapse/warning); the real @dnd-kit wiring relies on the manual browser checklist.
 const dnd = vi.hoisted(() => ({
   onDragStart: null as ((e: any) => void) | null,
   onDragOver: null as ((e: any) => void) | null,
@@ -180,20 +180,20 @@ function makeDoc(fmeaType: "PFMEA" | "DFMEA", stepFuncClass: string, fmClass: st
   // PFMEA: ProcessStepFunction carries classification (CC/SC); FailureMode.classification empty.
   // DFMEA: FailureMode carries classification (Filter Code); ProcessStepFunction has none.
   const psf: GraphNode = {
-    id: "psf", type: "ProcessStepFunction", name: "准确贴装",
+    id: "psf", type: "ProcessStepFunction", name: "Accurate placement",
     classification: fmeaType === "PFMEA" ? stepFuncClass : "", ...Z,
   } as GraphNode;
   const fm: GraphNode = {
-    id: "fm", type: "FailureMode", name: "贴装偏移",
+    id: "fm", type: "FailureMode", name: "Placement offset",
     classification: fmClass, ...Z,
   } as GraphNode;
   const nodes: GraphNode[] = [
-    { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z } as GraphNode,
+    { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z } as GraphNode,
     psf,
     fm,
     { id: "fe", type: "FailureEffect", name: "Function loss", severity: 8 } as GraphNode,
-    { id: "fc", type: "FailureCause", name: "吸嘴磨损", occurrence: 4 } as GraphNode,
-    { id: "pc", type: "PreventionControl", name: "校准" } as GraphNode,
+    { id: "fc", type: "FailureCause", name: "Nozzle wear", occurrence: 4 } as GraphNode,
+    { id: "pc", type: "PreventionControl", name: "Calibration" } as GraphNode,
     { id: "dc", type: "DetectionControl", name: "AOI", detection: 3 } as GraphNode,
   ];
   const edges: GraphEdge[] = [
@@ -274,7 +274,7 @@ describe("FMEAEditorPage Class column", () => {
     const doc = makeDoc("PFMEA", "", "");
     const stepFunction = doc.graph_data.nodes.find((node) => node.id === "psf")!;
     stepFunction.characteristics = [{
-      id: "product-cc", kind: "product", name: "贴装偏移量", specification: null,
+      id: "product-cc", kind: "product", name: "Placement offset", specification: null,
       unit: null, classification: "CC", reference: null, related_product_characteristic_ids: [],
     }];
     mocks.getFMEA.mockResolvedValue(doc);
@@ -294,7 +294,7 @@ describe("FMEAEditorPage Class column", () => {
         nodes: base.graph_data.nodes.map((node) => node.id === "psf" ? {
           ...node,
           characteristics: [{
-            id: "remote-product", kind: "product", name: "贴装偏移量", specification: "≤0.05",
+            id: "remote-product", kind: "product", name: "Placement offset", specification: "≤0.05",
             unit: "mm", classification: "CC", reference: null, related_product_characteristic_ids: [],
           }],
         } : node),
@@ -306,8 +306,8 @@ describe("FMEAEditorPage Class column", () => {
     }).mockResolvedValueOnce(latest);
     renderEditor();
 
-    await waitFor(() => expect(screen.getByDisplayValue("准确贴装")).toBeInTheDocument());
-    fireEvent.change(screen.getByDisplayValue("准确贴装"), { target: { value: "精确贴装" } });
+    await waitFor(() => expect(screen.getByDisplayValue("Accurate placement")).toBeInTheDocument());
+    fireEvent.change(screen.getByDisplayValue("Accurate placement"), { target: { value: "Accurate placement" } });
     fireEvent.click(screen.getByRole("button", { name: /actions\.save/i }));
 
     await waitFor(() => expect(screen.getByTestId("conflict-resolution")).toHaveTextContent("characteristics"));
@@ -327,7 +327,7 @@ describe("FMEAEditorPage Class column", () => {
         nodes: base.graph_data.nodes.map((node) => node.id === "psf" ? {
           ...node,
           characteristics: [{
-            id: "remote-product", kind: "product", name: "贴装偏移量", specification: "≤0.05",
+            id: "remote-product", kind: "product", name: "Placement offset", specification: "≤0.05",
             unit: "mm", classification: "CC", reference: null, related_product_characteristic_ids: [],
           }],
         } : node),
@@ -341,7 +341,7 @@ describe("FMEAEditorPage Class column", () => {
 
     await screen.findByText("Add Product characteristic");
     fireEvent.click(screen.getByText("Add Product characteristic"));
-    fireEvent.change(screen.getByLabelText("Characteristic name"), { target: { value: "本地偏移量" } });
+    fireEvent.change(screen.getByLabelText("Characteristic name"), { target: { value: "Local offset" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm characteristic" }));
     fireEvent.click(screen.getByRole("button", { name: /actions\.save/i }));
 
@@ -411,10 +411,10 @@ describe("FMEAEditorPage Class column", () => {
     // Doc completed the wizard → its graph_data carries wizardScope with 5T fields.
     const wizardScope = {
       wizard_completed: true,
-      team: "质量小组",
+      team: "Quality team",
       timeframe: "2026-Q3",
-      tool: "SMT 产线",
-      task: "贴装工艺",
+      tool: "SMT Production line",
+      task: "Placement process",
       trend: "none",
     };
     const doc = makeDoc("PFMEA", "CC", "");

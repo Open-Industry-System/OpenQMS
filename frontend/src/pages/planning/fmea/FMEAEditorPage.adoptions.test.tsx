@@ -168,14 +168,14 @@ vi.mock("react-i18next", () => ({
 const Z = { severity: 0, occurrence: 0, detection: 0 };
 
 function makeDoc(): FMEADocument {
-  const psf: GraphNode = { id: "psf", type: "ProcessStepFunction", name: "准确贴装", classification: "CC", ...Z } as GraphNode;
+  const psf: GraphNode = { id: "psf", type: "ProcessStepFunction", name: "Accurate placement", classification: "CC", ...Z } as GraphNode;
   const nodes: GraphNode[] = [
-    { id: "ps", type: "ProcessStep", name: "贴装", process_number: "OP10", ...Z } as GraphNode,
+    { id: "ps", type: "ProcessStep", name: "Placement", process_number: "OP10", ...Z } as GraphNode,
     psf,
-    { id: "fm", type: "FailureMode", name: "贴装偏移", classification: "", ...Z } as GraphNode,
-    { id: "fe", type: "FailureEffect", name: "功能丧失", severity: 8 } as GraphNode,
-    { id: "fc", type: "FailureCause", name: "吸嘴磨损", occurrence: 4 } as GraphNode,
-    { id: "pc", type: "PreventionControl", name: "校准" } as GraphNode,
+    { id: "fm", type: "FailureMode", name: "Placement offset", classification: "", ...Z } as GraphNode,
+    { id: "fe", type: "FailureEffect", name: "Loss of function", severity: 8 } as GraphNode,
+    { id: "fc", type: "FailureCause", name: "Nozzle wear", occurrence: 4 } as GraphNode,
+    { id: "pc", type: "PreventionControl", name: "Calibration" } as GraphNode,
     { id: "dc", type: "DetectionControl", name: "AOI", detection: 3 } as GraphNode,
   ];
   const edges: GraphEdge[] = [
@@ -233,7 +233,7 @@ describe("FMEAEditorPage AI suggestion adoption capture (P2.3)", () => {
 
     // Adopt a failure-mode suggestion (node id "fm").
     dropdown.handlers["failure_mode"]({
-      name: "贴装偏移过大",
+      name: "Excessive placement offset",
       source: "llm",
       recommendation_id: "rec-fm-1",
     });
@@ -249,7 +249,7 @@ describe("FMEAEditorPage AI suggestion adoption capture (P2.3)", () => {
       recommendation_id: "rec-fm-1",
       source: "llm",
       stage_index: 0,
-      adopted_text: "贴装偏移过大",
+      adopted_text: "Excessive placement offset",
     });
   });
 

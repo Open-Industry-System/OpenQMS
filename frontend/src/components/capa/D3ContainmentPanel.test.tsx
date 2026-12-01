@@ -216,7 +216,7 @@ describe("D3ContainmentPanel", () => {
         {
           advice_id: "a1",
           advice_type: "isolate",
-          advice_text: "隔离库存",
+          advice_text: "Quarantine stock",
           source_provenance: [{ source_type: "inventory", snapshot_id: null, record_key: "INV-1", stage: "llm_advice" }],
           target_batch_refs: null,
         },
@@ -270,7 +270,7 @@ describe("D3ContainmentPanel", () => {
   it("surfaces the backend detail when execution validation fails", async () => {
     vi.mocked(getD3Report).mockResolvedValue(mockDoneReport);
     vi.mocked(recordD3Execution).mockRejectedValueOnce({
-      response: { data: { detail: "非法 url scheme" } },
+      response: { data: { detail: "invalid url scheme" } },
     });
     const errorSpy = vi.spyOn(message, "error").mockImplementation(() => undefined as never);
     renderPanel();
@@ -285,7 +285,7 @@ describe("D3ContainmentPanel", () => {
     });
     fireEvent.click(screen.getByTestId("d3-execution-save"));
 
-    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith("非法 url scheme"));
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith("invalid url scheme"));
     errorSpy.mockRestore();
   });
 });

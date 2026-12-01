@@ -8,7 +8,7 @@ const n = (id: string, type: string, props: Partial<GraphNode> = {}): GraphNode 
 });
 const e = (source: string, target: string, type: string): GraphEdge => ({ source, target, type });
 
-const MAP: Record<string, string> = { "接口矩阵": "Interface", "P图/参数图": "DesignParameter" };
+const MAP: Record<string, string> = { "Interface matrix": "Interface", "P-diagram/parameter diagram": "DesignParameter" };
 const NO_TOOLS: string[] = [];
 const NO_MAP: Record<string, string> = {};
 
@@ -112,26 +112,26 @@ describe('useWizardValidation — multi-effect S=max', () => {
 describe('useWizardValidation — structure gaps from selected tools', () => {
   it('reports a structure gap when a mapped tool has no HAS_PARAMETER-attached node', () => {
     const nodes = [n('comp1', 'Component')];
-    const { result } = renderHook(() => useWizardValidation(nodes, [], ['接口矩阵'], MAP));
-    expect(result.current.structureGaps).toEqual([{ tool: '接口矩阵', nodeType: 'Interface' }]);
+    const { result } = renderHook(() => useWizardValidation(nodes, [], ['Interface matrix'], MAP));
+    expect(result.current.structureGaps).toEqual([{ tool: 'Interface matrix', nodeType: 'Interface' }]);
   });
 
   it('reports no gap when the required node is attached via HAS_PARAMETER', () => {
     const nodes = [n('comp1', 'Component'), n('iface1', 'Interface')];
     const edges = [e('comp1', 'iface1', 'HAS_PARAMETER')];
-    const { result } = renderHook(() => useWizardValidation(nodes, edges, ['接口矩阵'], MAP));
+    const { result } = renderHook(() => useWizardValidation(nodes, edges, ['Interface matrix'], MAP));
     expect(result.current.structureGaps).toEqual([]);
   });
 
   it('reports no gap when no structure-class tools are selected', () => {
     const nodes = [n('comp1', 'Component')];
-    const { result } = renderHook(() => useWizardValidation(nodes, [], ['功能分析'], MAP));
+    const { result } = renderHook(() => useWizardValidation(nodes, [], ['Function analysis'], MAP));
     expect(result.current.structureGaps).toEqual([]);
   });
 
   it('does NOT put structure gaps into warnings (gaps stay separate, never block)', () => {
     const nodes = [n('sys1', 'System')];
-    const { result } = renderHook(() => useWizardValidation(nodes, [], ['接口矩阵'], MAP));
+    const { result } = renderHook(() => useWizardValidation(nodes, [], ['Interface matrix'], MAP));
     expect(result.current.structureGaps.length).toBe(1);
     // structureGaps is a separate field; gaps must never leak into warnings.
     // canFinish in DFMEAWizardPage = warnings.length===0 && step3/4/5 complete,
@@ -165,7 +165,7 @@ describe('useWizardValidation — Step 6 optimization completed-action gate', ()
   });
 
   it('blocks finish when a completed action is missing completion fields', () => {
-    const g = rowWithAction({ status: 'completed', responsible: '张工', due_date: '2026-08-31' });
+    const g = rowWithAction({ status: 'completed', responsible: 'Engineer Zhang', due_date: '2026-08-31' });
     const { result } = renderHook(() => useWizardValidation(g.nodes, g.edges, NO_TOOLS, NO_MAP));
     expect(result.current.step6MissingCompletedFields).toBe(true);
     expect(result.current.step6Complete).toBe(false);
@@ -174,8 +174,8 @@ describe('useWizardValidation — Step 6 optimization completed-action gate', ()
 
   it('allows finish when a completed action has all 5 completion fields', () => {
     const g = rowWithAction({
-      status: 'completed', responsible: '张工', due_date: '2026-08-31',
-      action_taken: '已增加 AOI 复检工位', completion_date: '2026-08-15',
+      status: 'completed', responsible: 'Engineer Zhang', due_date: '2026-08-31',
+      action_taken: 'AOI re-inspection station added', completion_date: '2026-08-15',
       revised_occurrence: 3, revised_detection: 2, revised_ap: 'L',
     });
     const { result } = renderHook(() => useWizardValidation(g.nodes, g.edges, NO_TOOLS, NO_MAP));
@@ -185,7 +185,7 @@ describe('useWizardValidation — Step 6 optimization completed-action gate', ()
   });
 
   it('ignores non-completed actions (open needs no completion fields)', () => {
-    const g = rowWithAction({ status: 'open', responsible: '张工', due_date: '2026-08-31' });
+    const g = rowWithAction({ status: 'open', responsible: 'Engineer Zhang', due_date: '2026-08-31' });
     const { result } = renderHook(() => useWizardValidation(g.nodes, g.edges, NO_TOOLS, NO_MAP));
     expect(result.current.step6Complete).toBe(true);
   });
@@ -224,7 +224,7 @@ describe('useWizardValidation — Step 6 optimization not_executed reason gate',
   });
 
   it('allows finish when the cause carries control_sufficiency_reason', () => {
-    const g = rowWithAction({ control_sufficiency_reason: '现有 PC 已覆盖 H 级风险' });
+    const g = rowWithAction({ control_sufficiency_reason: 'Existing PC already covers H-level risk' });
     const { result } = renderHook(() => useWizardValidation(g.nodes, g.edges, NO_TOOLS, NO_MAP));
     expect(result.current.step6MissingNotExecutedReason).toBe(false);
     expect(result.current.step6Complete).toBe(true);
@@ -232,7 +232,7 @@ describe('useWizardValidation — Step 6 optimization not_executed reason gate',
   });
 
   it('allows finish when the cause carries risk_acceptance_reason', () => {
-    const g = rowWithAction({ risk_acceptance_reason: '风险可接受' });
+    const g = rowWithAction({ risk_acceptance_reason: 'Risk acceptable' });
     const { result } = renderHook(() => useWizardValidation(g.nodes, g.edges, NO_TOOLS, NO_MAP));
     expect(result.current.step6Complete).toBe(true);
   });
@@ -267,7 +267,7 @@ describe('useWizardValidation — Step 6 optimization S=9-10 management-review g
   });
 
   it('allows finish when the cause carries management_review_evidence', () => {
-    const g = highRow({ management_review_evidence: '管理层评审纪要 2026-07-27' });
+    const g = highRow({ management_review_evidence: 'Management review minutes 2026-07-27' });
     const { result } = renderHook(() => useWizardValidation(g.nodes, g.edges, NO_TOOLS, NO_MAP));
     expect(result.current.step6MissingMgmtReview).toBe(false);
     expect(result.current.step6Complete).toBe(true);
@@ -292,7 +292,7 @@ describe('useWizardValidation — failure-chain name completeness (Step 4)', () 
       n('fm1', 'FailureMode', { name: fmName }),
       n('fe1', 'FailureEffect', { name: feName, severity: 7 }),
       n('fc1', 'FailureCause', { name: fcName, occurrence: 5 }),
-      n('dc1', 'DetectionControl', { name: '检测', detection: 3 }),
+      n('dc1', 'DetectionControl', { name: 'Detection', detection: 3 }),
     ],
     edges: [
       e('func1', 'fm1', 'HAS_FAILURE_MODE'),
@@ -303,28 +303,28 @@ describe('useWizardValidation — failure-chain name completeness (Step 4)', () 
   });
 
   it('blocks completion when a FailureMode name is empty', () => {
-    const c = chain('', '效应', '原因');
+    const c = chain('', 'Effect', 'Cause');
     const { result } = renderHook(() => useWizardValidation(c.nodes, c.edges, NO_TOOLS, NO_MAP));
     expect(result.current.step4Complete).toBe(false);
     expect(result.current.warnings).toContain(3);
   });
 
   it('blocks completion when a FailureEffect name is empty', () => {
-    const c = chain('模式', '', '原因');
+    const c = chain('Mode', '', 'Cause');
     const { result } = renderHook(() => useWizardValidation(c.nodes, c.edges, NO_TOOLS, NO_MAP));
     expect(result.current.step4Complete).toBe(false);
     expect(result.current.warnings).toContain(3);
   });
 
   it('blocks completion when a FailureCause name is empty', () => {
-    const c = chain('模式', '效应', '');
+    const c = chain('Mode', 'Effect', '');
     const { result } = renderHook(() => useWizardValidation(c.nodes, c.edges, NO_TOOLS, NO_MAP));
     expect(result.current.step4Complete).toBe(false);
     expect(result.current.warnings).toContain(3);
   });
 
   it('completes Step 4 when FM/FE/FC are all named', () => {
-    const c = chain('模式', '效应', '原因');
+    const c = chain('Mode', 'Effect', 'Cause');
     const { result } = renderHook(() => useWizardValidation(c.nodes, c.edges, NO_TOOLS, NO_MAP));
     expect(result.current.step4Complete).toBe(true);
     expect(result.current.warnings).not.toContain(3);

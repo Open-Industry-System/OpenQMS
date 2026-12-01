@@ -118,7 +118,7 @@ it('D3 import cannot toast or start a new read under B after the write finishes'
   const post = deferred<any>(); vi.mocked(api.importD3Containment).mockReturnValueOnce(post.promise);
   vi.mocked(api.getD3Runs).mockResolvedValue([]); vi.mocked(api.getD3Adoptions).mockResolvedValue([]);
   view(<D3ContainmentPanel capa={{ report_id: 'report-A', status: 'D3_INTERIM' } as any} canEdit />);
-  fireEvent.click(await screen.findByRole('button', { name: /Import|导入/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /Import|Import/ }));
   await waitFor(() => expect(api.importD3Containment).toHaveBeenCalled());
   await act(async () => { identity('B'); }); const reads = vi.mocked(api.getD3Runs).mock.calls.length;
   await act(async () => post.resolve({}));

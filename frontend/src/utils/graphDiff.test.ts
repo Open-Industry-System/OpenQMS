@@ -7,7 +7,7 @@ const Z = { severity: 0, occurrence: 0, detection: 0 };
 const characteristic = (classification: string | null): Characteristic => ({
   id: "product-char",
   kind: "product",
-  name: "贴装偏移量",
+  name: "Placement offset",
   specification: "≤0.05",
   unit: "mm",
   classification,
@@ -18,7 +18,7 @@ const characteristic = (classification: string | null): Characteristic => ({
 const node = (patch: Partial<GraphNode> = {}): GraphNode => ({
   id: "function-1",
   type: "ProcessStepFunction",
-  name: "准确贴装",
+  name: "Accurate placement",
   characteristics: [],
   ...Z,
   ...patch,
@@ -29,7 +29,7 @@ describe("diffGraphs structured characteristics", () => {
     const result = diffGraphs(
       [node()], [],
       [node({ characteristics: [characteristic("CC")] })], [],
-      [node({ name: "精确贴装" })], [],
+      [node({ name: "Accurate placement" })], [],
     );
 
     expect(result.nodeChanges).toEqual(expect.arrayContaining([

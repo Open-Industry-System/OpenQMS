@@ -6,16 +6,16 @@ test.describe("i18n language switcher", () => {
     await page.waitForLoadState("networkidle");
   });
 
-  test("login page can switch between Chinese and English", async ({ page }) => {
-    // Switch to Chinese first (browser default might be English)
-    await page.click('.ant-segmented-item:has-text("中文")');
+  test("login page can switch between German and English", async ({ page }) => {
+    // Switch to German first (browser default might be English)
+    await page.click('.ant-segmented-item:has-text("Deutsch")');
     await page.waitForTimeout(500);
 
-    // Chinese labels (Ant Design button text may contain extra spaces)
-    await expect(page.locator('button[type="submit"]')).toContainText(/登\s*录/);
-    await expect(page.locator('input[placeholder="用户名"]')).toBeVisible();
-    await expect(page.locator('input[placeholder="密码"]')).toBeVisible();
-    await expect(page.locator('text=智能质量管理平台')).toBeVisible();
+    // German labels (Ant Design button text may contain extra spaces)
+    await expect(page.locator('button[type="submit"]')).toContainText(/Anmelden/);
+    await expect(page.locator('input[placeholder="Benutzername"]')).toBeVisible();
+    await expect(page.locator('input[placeholder="Passwort"]')).toBeVisible();
+    await expect(page.locator('text=Intelligente Qualitätsmanagement-Plattform')).toBeVisible();
 
     // Switch to English
     await page.click('.ant-segmented-item:has-text("English")');
@@ -30,10 +30,10 @@ test.describe("i18n language switcher", () => {
     const locale = await page.evaluate(() => localStorage.getItem("openqms_locale"));
     expect(locale).toBe("en-US");
 
-    // Switch back to Chinese
-    await page.click('.ant-segmented-item:has-text("中文")');
+    // Switch back to German
+    await page.click('.ant-segmented-item:has-text("Deutsch")');
     await page.waitForTimeout(500);
-    await expect(page.locator('button[type="submit"]')).toContainText(/登\s*录/);
+    await expect(page.locator('button[type="submit"]')).toContainText(/Anmelden/);
   });
 
   test("login page loads English when localStorage already en-US", async ({ page }) => {

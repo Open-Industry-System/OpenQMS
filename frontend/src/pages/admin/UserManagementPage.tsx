@@ -29,7 +29,7 @@ function roleLabel(r: AssignableRoleOption): string {
 }
 
 /**
- * 把后端 422/400 错误转成可渲染字符串（同创建弹窗）。避免 React 因对象子节点崩溃。
+ * Convert backend 422/400 errors to a renderable string (same as the create dialog). Avoids React crashing on object children.
  */
 function formatRegisterError(e: unknown): string {
   const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
@@ -43,7 +43,7 @@ function formatRegisterError(e: unknown): string {
   return "";
 }
 
-const NONE_DEFAULT = "__none__"; // Select 值代表 default_factory_id = null
+const NONE_DEFAULT = "__none__"; // Select value means default_factory_id = null
 
 export default function UserManagementPage() {
   const { t } = useTranslation("users");

@@ -21,7 +21,7 @@ const data = {
   kpi: {},
   alerts: {
     high_rpn_fmeas: [
-      { fmea_id: "f-1", document_no: "PFMEA-2026-001", node_name: "焊接", rpn: 200 },
+      { fmea_id: "f-1", document_no: "PFMEA-2026-001", node_name: "Welding", rpn: 200 },
     ],
   },
   recent_actions: [], spc: {}, msa: {}, iqc: {}, mes: {}, supplier: {}, quality_trend: {}, errors: {},
@@ -34,13 +34,13 @@ describe("AlertHighRpnWidget", () => {
     mocks.canView.mockReturnValue(true);
   });
 
-  it("有 fmea 权限时点击行跳转详情页 /fmea/:id", () => {
+  it("with fmea permission clicking a row opens the detail page /fmea/:id", () => {
     render(<AlertHighRpnWidget data={data} loading={false} error={false} onRetry={() => {}} />);
     fireEvent.click(screen.getByRole("button"));
     expect(mocks.navigate).toHaveBeenCalledWith("/fmea/f-1");
   });
 
-  it("无 fmea 权限时行不可点击（无 role=button）", () => {
+  it("without fmea permission rows are not clickable (no role=button)", () => {
     mocks.canView.mockReturnValue(false);
     render(<AlertHighRpnWidget data={data} loading={false} error={false} onRetry={() => {}} />);
     expect(screen.queryByRole("button")).toBeNull();

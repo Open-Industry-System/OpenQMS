@@ -74,8 +74,8 @@ vi.mock("react-i18next", () => ({
 
 function makeCP(): ControlPlan {
   return {
-    cp_id: "cp-1", document_no: "CP-1", title: "当前CP", status: "draft",
-    phase: "sample", part_no: "P1", part_name: "件名", product_line_code: "DC-DC-100",
+    cp_id: "cp-1", document_no: "CP-1", title: "CurrentCP", status: "draft",
+    phase: "sample", part_no: "P1", part_name: "part name", product_line_code: "DC-DC-100",
     fmea_ref_id: null, contact_info: "", core_group: "", org_factory: "", drawing_rev: "",
     sync_pending: false, items: [], version: 1, lock_version: 1,
     created_by: "u1", created_at: "2026-06-18T00:00:00Z", updated_at: "2026-06-18T00:00:00Z",
@@ -104,8 +104,8 @@ beforeEach(() => {
     version_id: "v1", cp_id: "cp-1", major_no: 1, minor_no: 0, source_fmea_version_id: null,
     change_type: "approve", change_summary: "v1", created_by: "u1", created_at: "2026-06-18T00:00:00Z",
     header_snapshot: {
-      document_no: "CP-1", title: "快照CP", fmea_ref_id: null, product_line_code: "DC-DC-100",
-      status: "approved", phase: "sample", part_no: "P1", part_name: "快照件名",
+      document_no: "CP-1", title: "SnapshotCP", fmea_ref_id: null, product_line_code: "DC-DC-100",
+      status: "approved", phase: "sample", part_no: "P1", part_name: "Snapshot part name",
       contact_info: "", drawing_rev: "", org_factory: "", core_group: "",
     },
     items_snapshot: [],
@@ -126,11 +126,11 @@ describe("ControlPlanEditorPage version snapshot", () => {
 
     await waitFor(() => expect(mocks.getCPVersion).toHaveBeenCalledWith("cp-1", 1, 0));
     await waitFor(() => expect(screen.getByText(/message.viewingVersion/)).toBeInTheDocument());
-    // 快照标题是 title <Input value={title}>（:773），且测试的 PageShell mock 不渲染 title prop → 用 getByDisplayValue
-    await waitFor(() => expect(screen.getByDisplayValue("快照CP")).toBeInTheDocument());
-    // 快照态隐藏 ValidationPanel
+    // snapshot title is title <Input value={title}>(:773), and the test PageShell mock does not render the title prop -> use getByDisplayValue
+    await waitFor(() => expect(screen.getByDisplayValue("SnapshotCP")).toBeInTheDocument());
+    // hidden in snapshot mode ValidationPanel
     await waitFor(() => expect(screen.queryByTestId("validation-panel")).not.toBeInTheDocument());
-    // 只读态未产生协作事件（注：未主动 focus 控件，此断言验证「无副作用」而非 guard 被触发）
+    // read-only mode produced no collaboration event (note: no control was focused, so this asserts no side effects rather than a triggered guard)
     expect(mocks.startEditing).not.toHaveBeenCalled();
   });
 

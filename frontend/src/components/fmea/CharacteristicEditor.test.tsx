@@ -7,7 +7,7 @@ import type { Characteristic } from "../../types";
 const productCharacteristic: Characteristic = {
   id: "char-1",
   kind: "product",
-  name: "贴装偏移量",
+  name: "Placement offset",
   specification: "≤ 0.05",
   unit: "mm",
   classification: "CC",
@@ -34,7 +34,7 @@ describe("CharacteristicEditor", () => {
     render(<StatefulEditor onChange={onChange} />);
 
     fireEvent.click(screen.getByText("Add Product characteristic"));
-    fireEvent.change(screen.getByLabelText("Characteristic name"), { target: { value: "贴装偏移量" } });
+    fireEvent.change(screen.getByLabelText("Characteristic name"), { target: { value: "Placement offset" } });
     fireEvent.change(screen.getByLabelText("Specification / tolerance"), { target: { value: "≤ 0.05" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm characteristic" }));
 
@@ -42,15 +42,15 @@ describe("CharacteristicEditor", () => {
     const nameInputs = screen.getAllByLabelText("Characteristic name");
     const specificationInputs = screen.getAllByLabelText("Specification / tolerance");
     const classificationInputs = screen.getAllByLabelText("Special classification");
-    fireEvent.change(nameInputs[nameInputs.length - 1], { target: { value: "表面状态" } });
-    fireEvent.change(specificationInputs[specificationInputs.length - 1], { target: { value: "无划伤" } });
+    fireEvent.change(nameInputs[nameInputs.length - 1], { target: { value: "Surface condition" } });
+    fireEvent.change(specificationInputs[specificationInputs.length - 1], { target: { value: "No scratches" } });
     fireEvent.mouseDown(classificationInputs[classificationInputs.length - 1]);
     fireEvent.click(screen.getByText("SC", { selector: ".ant-select-item-option-content" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm characteristic" }));
 
     expect(onChange).toHaveBeenLastCalledWith([
-      expect.objectContaining({ name: "贴装偏移量", specification: "≤ 0.05", classification: null }),
-      expect.objectContaining({ name: "表面状态", specification: "无划伤", classification: "SC" }),
+      expect.objectContaining({ name: "Placement offset", specification: "≤ 0.05", classification: null }),
+      expect.objectContaining({ name: "Surface condition", specification: "No scratches", classification: "SC" }),
     ]);
   });
 
@@ -66,12 +66,12 @@ describe("CharacteristicEditor", () => {
       />,
     );
 
-    const nameInput = screen.getByDisplayValue("贴装偏移量");
-    fireEvent.change(nameInput, { target: { value: "贴装位置偏差" } });
+    const nameInput = screen.getByDisplayValue("Placement offset");
+    fireEvent.change(nameInput, { target: { value: "Placement position deviation" } });
     fireEvent.blur(nameInput);
 
     expect(onChange).toHaveBeenLastCalledWith([
-      expect.objectContaining({ id: "char-1", name: "贴装位置偏差" }),
+      expect.objectContaining({ id: "char-1", name: "Placement position deviation" }),
     ]);
   });
 
@@ -84,10 +84,10 @@ describe("CharacteristicEditor", () => {
     expect(screen.getByText("Please enter a characteristic name")).toBeInTheDocument();
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(onChange).not.toHaveBeenCalled();
-    fireEvent.change(input, { target: { value: "恢复名称" } });
+    fireEvent.change(input, { target: { value: "Restored name" } });
     fireEvent.blur(input);
     expect(screen.queryByText("Please enter a characteristic name")).not.toBeInTheDocument();
-    expect(onChange).toHaveBeenLastCalledWith([expect.objectContaining({ id: "char-1", name: "恢复名称" })]);
+    expect(onChange).toHaveBeenLastCalledWith([expect.objectContaining({ id: "char-1", name: "Restored name" })]);
   });
 
   it("shows a legacy reminder without converting or autosaving a missing collection", () => {

@@ -8,8 +8,8 @@ interface AlertRowProps {
 }
 
 /**
- * 预警列表行：有下钻目标时可点击（hover 高亮、键盘可达）；
- * 无权限/无目标时灰显且不响应。
+ * Alert list row: clickable when a drill-down target exists (hover highlight, keyboard accessible);
+ * greyed out and not interactive without permission/target.
  */
 export default function AlertRow({ onClick, clickable, children }: AlertRowProps) {
   const { token } = theme.useToken();

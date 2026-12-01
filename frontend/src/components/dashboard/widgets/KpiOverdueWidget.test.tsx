@@ -29,13 +29,13 @@ describe("KpiOverdueWidget", () => {
     mocks.canView.mockReturnValue(true);
   });
 
-  it("有 capa 权限时点击卡片下钻到 /capa?overdue=true", () => {
+  it("with capa permission clicking the card drills down to /capa?overdue=true", () => {
     render(<KpiOverdueWidget data={data} loading={false} error={false} onRetry={() => {}} />);
     fireEvent.click(screen.getByRole("button"));
     expect(mocks.navigate).toHaveBeenCalledWith("/capa?overdue=true");
   });
 
-  it("无 capa 权限时卡片禁用，点击不下钻", () => {
+  it("without capa permission the card is disabled and does not drill down", () => {
     mocks.canView.mockImplementation((m) => m !== "capa");
     render(<KpiOverdueWidget data={data} loading={false} error={false} onRetry={() => {}} />);
     fireEvent.click(screen.getByRole("button"));
