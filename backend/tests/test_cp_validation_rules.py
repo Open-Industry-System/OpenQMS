@@ -75,7 +75,7 @@ def test_r001_ignores_valid_control_method():
 
 
 def test_r001_detects_placeholder_sop():
-    items = [FakeItem(source_fmea_node_id="n1", control_method="sieheSOP")]
+    items = [FakeItem(source_fmea_node_id="n1", control_method="siehe SOP")]
     findings, _ = rule_r001_control_method(items)
     assert len(findings) == 1
 

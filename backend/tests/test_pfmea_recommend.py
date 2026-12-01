@@ -13,8 +13,8 @@ def test_pfmea_tool_trigger_accepted_by_schema():
 def test_pfmea_tool_anchor_returns_task():
     """_recommend_anchor must resolve pfmea_tool via task fallback like dfmea_tool."""
     from app.api.fmea import _recommend_anchor
-    assert _recommend_anchor("pfmea_tool", {"task": "Process FMEA", "fmea_title": "SMT line"}) == "ProcessFMEA"
-    assert _recommend_anchor("pfmea_trend", {"fmea_title": "SMTline"}) == "SMT line"
+    assert _recommend_anchor("pfmea_tool", {"task": "Process FMEA", "fmea_title": "SMT line"}) == "Process FMEA"
+    assert _recommend_anchor("pfmea_trend", {"fmea_title": "SMT line"}) == "SMT line"
     assert _recommend_anchor("pfmea_tool", {}) == ""
 
 
@@ -40,7 +40,7 @@ def test_pfmea_prompt_builds_via_real_build_prompt_path():
         # the product-line line must be filled (not empty), proving {product_line} resolved
         assert "Product line: DC-DC-100" in rendered, f"{trig} did not resolve {{product_line}} — check prompt placeholder"
         assert "SMTsoldering line" in rendered          # {fmea_title} resolved from request.context
-        assert "PFMEAanalysis" in rendered              # {task}
+        assert "PFMEA analysis" in rendered              # {task}
         assert "suggestions" in rendered
         assert "confidence" in rendered             # schema key, not "reason"
         # no leftover unresolved placeholders for the keys we expect to provide

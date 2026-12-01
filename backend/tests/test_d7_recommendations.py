@@ -29,9 +29,9 @@ def sample_graph():
 
 def test_extract_keywords_basic():
     from app.utils.text import extract_keywords
-    result = extract_keywords("Cold weld joint; parameter drift")
-    assert "Cold weld joint" in result
-    assert "parameter drift" in result
+    result = extract_keywords("Kaltlötstelle; Parameterdrift")
+    assert "Kaltlötstelle" in result
+    assert "Parameterdrift" in result
 
 
 def test_linked_match_returns_failure_cause_and_control(sample_graph):
@@ -109,7 +109,7 @@ def test_keyword_match_finds_similar_fmea(sample_graph):
 
     assert len(results) >= 1
     assert results[0]["match_source"] == "keyword"
-    assert "Cold weld joint" in results[0]["failure_mode_name"] or len(results[0]["related_d4_keywords"]) > 0
+    assert "Kaltlötstelle" in results[0]["failure_mode_name"] or len(results[0]["related_d4_keywords"]) > 0
 
 
 def test_linked_match_from_failure_cause_node(sample_graph):

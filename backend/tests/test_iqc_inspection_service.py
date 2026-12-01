@@ -240,7 +240,7 @@ async def test_approve_concession_no_existing_description():
         )
 
     assert result.inspection_result == "concession"
-    assert result.defect_description.startswith("Concession reason::")
+    assert result.defect_description.startswith("Concession reason:")
 
 
 @pytest.mark.asyncio

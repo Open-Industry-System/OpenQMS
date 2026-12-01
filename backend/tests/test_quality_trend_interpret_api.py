@@ -154,7 +154,7 @@ async def test_interpret_returns_success_with_fake_llm_and_writes_audit():
     assert provider.last_prompt is not None
     assert "id=spc_alarm_count" in provider.last_prompt
     assert "id=capa_overdue_count" in provider.last_prompt
-    assert "evidence_refs must use only the evidence ids listed above evidence id" in provider.last_prompt
+    assert "evidence_refs must use only the evidence ids listed above" in provider.last_prompt
     audit = next(obj for obj in db.add.call_args_list if isinstance(obj.args[0], AuditLog)).args[0]
     assert audit.table_name == "quality_trends"
     assert audit.action == "AI_TREND_INTERPRET"

@@ -71,7 +71,7 @@ async def test_search_by_title(db, default_factory, admin_user):
     await db.flush()
 
     items, total = await list_fmeas(
-        db, 1, 20, product_line=pl, factory_id=default_factory.id, search="Schweißen"
+        db, 1, 20, product_line=pl, factory_id=default_factory.id, search="Welding"
     )
     assert total == 1
     assert items[0].title == "Welding process failure analysis"
@@ -155,7 +155,7 @@ async def test_high_rpn_with_search_filters_first(db, default_factory, admin_use
     await db.flush()
 
     items, total = await list_fmeas(
-        db, 1, 20, product_line=pl, factory_id=default_factory.id, high_rpn=True, search="Schweißen"
+        db, 1, 20, product_line=pl, factory_id=default_factory.id, high_rpn=True, search="Welding"
     )
     assert total == 1
     assert items[0].title == "Welding failure"

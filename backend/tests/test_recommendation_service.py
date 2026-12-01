@@ -222,7 +222,7 @@ def test_rule_engine_prevention_control_returns_only_prevention():
     assert len(result.suggestions) > 0
     # prevention items carry the "preventive" explanation; detection-only terms must not appear
     for s in result.suggestions:
-        assert "Prevention" in s.explanation
+        assert "preventive" in s.explanation
     detection_only_keywords = ["Online real-time monitoring", "Self-diagnosis function", "100% functional test before shipment", "Sensor signal plausibility check", "Leak tightness test", "Contact resistance test"]
     names = [s.name for s in result.suggestions]
     for kw in detection_only_keywords:
@@ -248,7 +248,7 @@ def test_rule_engine_measure_still_returns_mixed():
     result = engine.evaluate("measure", {"failure_mode": "Data acquisition failure", "ap": "H"})
     assert len(result.suggestions) > 0
     explanations = " ".join(s.explanation for s in result.suggestions)
-    assert "Prevention" in explanations
+    assert "preventive" in explanations
     assert "detection" in explanations
 
 

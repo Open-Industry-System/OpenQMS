@@ -1366,7 +1366,7 @@ async def test_confirm_sc_rejects_invalid_fmea_type(monkeypatch):
         )
 
     assert exc.value.status_code == 400
-    assert "FMEA FMEA type" in exc.value.detail
+    assert "FMEA type" in exc.value.detail
     db.assert_consumed()
 
 
@@ -1413,7 +1413,7 @@ async def test_confirm_sc_rejects_missing_product_line(monkeypatch):
         )
 
     assert exc.value.status_code == 400
-    assert "Product line" in exc.value.detail
+    assert "product line" in exc.value.detail
     db.assert_consumed()
 
 
