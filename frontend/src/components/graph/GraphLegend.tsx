@@ -8,7 +8,7 @@ import {
   getEdgeStyle,
 } from "../../utils/graphPresentation";
 
-const LEGEND_TEXT_COLOR = "#f0f2f5";
+const LEGEND_TEXT_COLOR = "var(--qf-text-primary)";
 
 interface GraphLegendProps {
   fmeaType?: string;

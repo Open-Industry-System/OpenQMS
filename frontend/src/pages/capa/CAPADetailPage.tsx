@@ -946,7 +946,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const subtitle = (
     <Space size="middle">
       <span style={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-text-secondary)" }}>{capa.document_no}</span>
-      <StatusBadge status={severityMap[capa.severity] || "warning"}>{capa.severity}</StatusBadge>
+      <StatusBadge status={severityMap[capa.severity] || "warning"}>{t(`severity.${capa.severity}`, { defaultValue: capa.severity })}</StatusBadge>
     </Space>
   );
 
@@ -956,7 +956,9 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       subtitle={subtitle}
       actions={actions}
     >
-      <Steps current={currentStep} items={stepItems} style={{ marginBottom: 24 }} />
+      <div className="qf-steps-scroll" style={{ marginBottom: 24 }}>
+        <Steps current={currentStep} items={stepItems} size="small" labelPlacement="vertical" className="qf-steps-wrap" />
+      </div>
 
       <Row gutter={16}>
         <Col xs={24} lg={16}>
@@ -1204,7 +1206,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
           <DataCard title={t("detail.reportInfo")}>
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.documentNo")}:</Text> <span style={{ fontFamily: "var(--qf-font-mono)" }}>{capa.document_no}</span></p>
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.status")}:</Text> <span data-e2e="capa-status" data-testid="capa-status">{capa.status}</span></p>
-            <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.severity")}:</Text> <StatusBadge status={severityMap[capa.severity] || "warning"}>{capa.severity}</StatusBadge></p>
+            <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.severity")}:</Text> <StatusBadge status={severityMap[capa.severity] || "warning"}>{t(`severity.${capa.severity}`, { defaultValue: capa.severity })}</StatusBadge></p>
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.dueDate")}:</Text> {capa.due_date || t("detail.notSet")}</p>
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.relatedFMEA")}:</Text> {capa.fmea_ref_id || t("detail.notLinked")}</p>
             <p data-e2e="capa-supplier-row">

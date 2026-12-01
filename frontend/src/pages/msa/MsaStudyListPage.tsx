@@ -208,7 +208,7 @@ export default function MsaStudyListPage() {
           <DataCard title={t("study.counts.grr")} noPadding>
             <Statistic
               value={counts.grr}
-              valueStyle={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-cyan)" }}
+              valueStyle={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-primary)" }}
             />
           </DataCard>
         </Col>

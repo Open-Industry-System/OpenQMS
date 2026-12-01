@@ -1,10 +1,10 @@
 .public-home {
-  --public-home-bg: #071520;
-  --public-home-elevated: #0b222d;
-  --public-home-text: #e7f7f5;
-  --public-home-text-secondary: #9ab4b7;
-  --public-home-accent: #38d4b8;
-  --public-home-border: #1e4650;
+  --public-home-bg: var(--qf-bg-base);
+  --public-home-elevated: var(--qf-bg-panel);
+  --public-home-text: var(--qf-text-primary);
+  --public-home-text-secondary: var(--qf-text-secondary);
+  --public-home-accent: var(--qf-primary);
+  --public-home-border: var(--qf-border);
   min-height: 100vh;
   overflow-x: clip;
   background: var(--public-home-bg);
@@ -29,7 +29,7 @@
   z-index: 20;
   top: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--public-home-border) 74%, transparent);
-  background: rgb(7 21 32 / 82%);
+  background: color-mix(in srgb, var(--qf-bg-panel) 82%, transparent);
   backdrop-filter: blur(18px);
 }
 
@@ -96,7 +96,7 @@
 
 .public-home__nav-entry:hover {
   border-color: var(--public-home-accent);
-  background: rgb(56 212 184 / 8%);
+  background: color-mix(in srgb, var(--qf-primary) 8%, transparent);
 }
 
 .public-home__hero {
@@ -104,8 +104,8 @@
   isolation: isolate;
   border-bottom: 1px solid var(--public-home-border);
   background-image:
-    linear-gradient(rgb(56 212 184 / 5%) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(56 212 184 / 5%) 1px, transparent 1px);
+    linear-gradient(color-mix(in srgb, var(--qf-primary) 5%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--qf-primary) 5%, transparent) 1px, transparent 1px);
   background-size: 42px 42px;
 }
 
@@ -114,8 +114,8 @@
   z-index: -1;
   inset: 0;
   background:
-    radial-gradient(circle at 78% 39%, rgb(56 212 184 / 18%), transparent 30%),
-    linear-gradient(180deg, rgb(7 21 32 / 22%), var(--public-home-bg) 92%);
+    radial-gradient(circle at 78% 39%, color-mix(in srgb, var(--qf-primary) 18%, transparent), transparent 30%),
+    linear-gradient(180deg, color-mix(in srgb, var(--qf-bg-panel) 22%, transparent), var(--public-home-bg) 92%);
   content: "";
 }
 
@@ -191,12 +191,12 @@
 .public-home__button--primary {
   border: 1px solid var(--public-home-accent);
   background: var(--public-home-accent);
-  color: var(--public-home-bg);
+  color: var(--qf-text-on-primary);
 }
 
 .public-home__button--secondary {
   border: 1px solid var(--public-home-border);
-  background: rgb(11 34 45 / 68%);
+  background: color-mix(in srgb, var(--qf-bg-panel) 68%, transparent);
   color: var(--public-home-text);
 }
 
@@ -246,7 +246,7 @@
   position: absolute;
   top: 50%;
   left: 50%;
-  border: 1px solid rgb(56 212 184 / 24%);
+  border: 1px solid color-mix(in srgb, var(--qf-primary) 24%, transparent);
   border-radius: 50%;
   transform: translate(-50%, -50%);
 }
@@ -267,7 +267,7 @@
   position: absolute;
   z-index: 2;
   border: 1px solid var(--public-home-border);
-  box-shadow: 0 20px 50px rgb(0 0 0 / 24%);
+  box-shadow: var(--qf-shadow-md);
   color: var(--public-home-text);
   text-align: center;
 }
@@ -281,7 +281,7 @@
   place-items: center;
   border-color: var(--public-home-accent);
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #12443f, var(--public-home-elevated) 70%);
+  background: radial-gradient(circle at 35% 30%, var(--qf-primary-dim), var(--public-home-elevated) 70%);
   font-size: 0.83rem;
   font-weight: 760;
   letter-spacing: 0.04em;
@@ -291,7 +291,7 @@
 
 .public-home__graph-node {
   border-radius: 999px;
-  background: rgb(11 34 45 / 94%);
+  background: color-mix(in srgb, var(--qf-bg-panel) 94%, transparent);
   padding: 10px 16px;
   font-size: 0.77rem;
   font-weight: 650;
@@ -438,7 +438,7 @@
   min-height: 230px;
   border: 1px solid var(--public-home-border);
   border-radius: 18px;
-  background: linear-gradient(150deg, rgb(11 34 45 / 96%), rgb(7 21 32 / 96%));
+  background: linear-gradient(150deg, color-mix(in srgb, var(--qf-bg-panel) 96%, transparent), color-mix(in srgb, var(--qf-bg-panel) 96%, transparent));
   padding: 25px;
 }
 
@@ -488,13 +488,13 @@
 .public-home__card {
   border: 1px solid var(--public-home-border);
   border-radius: 14px;
-  background: rgb(11 34 45 / 54%);
+  background: color-mix(in srgb, var(--qf-bg-panel) 54%, transparent);
   padding: 24px;
   transition: transform 180ms ease, border-color 180ms ease;
 }
 
 .public-home__card:hover {
-  border-color: rgb(56 212 184 / 58%);
+  border-color: color-mix(in srgb, var(--qf-primary) 58%, transparent);
   transform: translateY(-3px);
 }
 
@@ -567,7 +567,7 @@
   display: grid;
   border: 1px solid var(--public-home-border);
   border-radius: 22px;
-  background: linear-gradient(145deg, var(--public-home-elevated), rgb(7 21 32 / 82%));
+  background: linear-gradient(145deg, var(--public-home-elevated), color-mix(in srgb, var(--qf-bg-panel) 82%, transparent));
   padding: 28px;
   gap: 26px;
 }
@@ -595,7 +595,7 @@
   place-items: center;
   border: 1px solid var(--public-home-border);
   border-radius: 10px;
-  background: rgb(7 21 32 / 78%);
+  background: color-mix(in srgb, var(--qf-bg-panel) 78%, transparent);
   padding: 8px 10px;
   color: var(--public-home-text-secondary);
   font-size: 0.76rem;
@@ -614,7 +614,7 @@
 
 .public-home__architecture-tier--frontend span,
 .public-home__architecture-tier--api span:first-child {
-  border-color: rgb(56 212 184 / 58%);
+  border-color: color-mix(in srgb, var(--qf-primary) 58%, transparent);
   color: var(--public-home-text);
 }
 
@@ -624,7 +624,7 @@
   border: 1px solid var(--public-home-accent);
   border-radius: 26px;
   background:
-    radial-gradient(circle at 50% 0, rgb(56 212 184 / 15%), transparent 43%),
+    radial-gradient(circle at 50% 0, color-mix(in srgb, var(--qf-primary) 15%, transparent), transparent 43%),
     var(--public-home-elevated);
   padding: clamp(50px, 8vw, 92px) clamp(24px, 7vw, 84px);
   text-align: center;

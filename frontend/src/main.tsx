@@ -12,7 +12,10 @@ import "dayjs/locale/de";
 import "dayjs/locale/en";
 import i18n from "./i18n";
 import App from "./App";
-import { darkTheme } from "./utils/darkTheme";
+import { appTheme } from "./theme/theme";
+import { applyCssVariables } from "./theme/brand";
+
+applyCssVariables();
 
 function updateHtmlLang(lang: string) {
   document.documentElement.lang = lang === "en-US" ? "en" : "de";
@@ -42,7 +45,7 @@ function I18nConfigProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <ConfigProvider locale={antdLocale} theme={darkTheme}>
+    <ConfigProvider locale={antdLocale} theme={appTheme}>
       {children}
     </ConfigProvider>
   );

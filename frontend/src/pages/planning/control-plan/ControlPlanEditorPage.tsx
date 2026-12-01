@@ -736,7 +736,7 @@ export default function ControlPlanEditorPage() {
   return (
     <PageShell
       title={isNew ? t("pageTitle.newControlPlan") : title || t("pageTitle.controlPlanDetail")}
-      subtitle={`${t("column.status")}：${statusLabels[displayStatus] || displayStatus}`}
+      subtitle={`${t("column.status")}: ${statusLabels[displayStatus] || displayStatus}`}
       actions={
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/control-plans")}>
           {tc("actions.back")}

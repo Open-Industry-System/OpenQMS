@@ -1,3 +1,5 @@
+import { palette } from "../theme/brand";
+
 export interface GraphNodeStyle {
   fill: string;
   stroke: string;
@@ -20,17 +22,17 @@ export interface EdgePresentation {
   translationKey: string;
 }
 
-// Dark-theme palette (moved from GraphCanvas.tsx so pure helpers can use it).
-// Keep these values in sync with GraphCanvas.tsx usage.
-export const GRAPH_BG = "#14161d";
-export const GRAPH_BORDER = "rgba(255, 255, 255, 0.08)";
-export const EDGE_STROKE = "rgba(255, 255, 255, 0.28)";
-export const EDGE_LABEL_FILL = "#8b93a7";
-export const EDGE_LABEL_BG = "#1c1f29";
-export const NODE_LABEL_FILL = "#f0f2f5";
+// Graph canvas palette (concrete values for the canvas renderer), derived
+// from the brand tokens in theme/brand.ts.
+export const GRAPH_BG = palette.bgPanel;
+export const GRAPH_BORDER = palette.border;
+export const EDGE_STROKE = palette.borderStrong;
+export const EDGE_LABEL_FILL = palette.textSecondary;
+export const EDGE_LABEL_BG = palette.bgPanel;
+export const NODE_LABEL_FILL = palette.text;
 
 export const DEFAULT_NODE_STYLE: GraphNodeStyle = {
-  fill: "rgba(255, 255, 255, 0.06)",
+  fill: palette.bgElevated,
   stroke: "#9ca3af",
   lineWidth: 1,
   size: [128, 52],

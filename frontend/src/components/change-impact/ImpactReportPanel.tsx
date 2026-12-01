@@ -24,28 +24,28 @@ export default function ImpactReportPanel({
       <Card title={t("report.changeInfo")} size="small">
         <Row gutter={16}>
           <Col span={6}>
-            <Text type="secondary">{t("report.nodeName")}：</Text>
+            <Text type="secondary">{t("report.nodeName")}: </Text>
             <Text strong>{analysis.node_name}</Text>
           </Col>
           <Col span={6}>
-            <Text type="secondary">{t("report.type")}：</Text>
+            <Text type="secondary">{t("report.type")}: </Text>
             <Text>{analysis.node_type}</Text>
           </Col>
           <Col span={6}>
-            <Text type="secondary">{t("report.changeType")}：</Text>
+            <Text type="secondary">{t("report.changeType")}: </Text>
             <Tag color={analysis.change_type === "attribute" ? "blue" : "purple"}>
               {analysis.change_type === "attribute" ? t("report.changeTypeAttribute") : t("report.changeTypeStructure")}
             </Tag>
           </Col>
           <Col span={6}>
-            <Text type="secondary">{t("report.field")}：</Text>
+            <Text type="secondary">{t("report.field")}: </Text>
             <Text>{analysis.field_name ?? "—"}</Text>
           </Col>
         </Row>
         {analysis.new_value !== null && (
           <Row style={{ marginTop: 8 }}>
             <Col span={24}>
-              <Text type="secondary">{t("report.newValue")}：</Text>
+              <Text type="secondary">{t("report.newValue")}: </Text>
               <Text>{analysis.new_value}</Text>
             </Col>
           </Row>

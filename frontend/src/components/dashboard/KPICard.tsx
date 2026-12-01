@@ -80,10 +80,10 @@ export default function KPICard({
   const focusOutlineColor = token.colorPrimary;
 
   const ariaLabel = loading
-    ? `${title}，${t("kpi.loading")}`
+    ? `${title}, ${t("kpi.loading")}`
     : error
-      ? `${title}，${t("kpi.loadFailed")}`
-      : `${title}，${t("kpi.currentValue", { value: value ?? 0 })}，${statusLabel}${subtitle ? `，${subtitle}` : ""}`;
+      ? `${title}, ${t("kpi.loadFailed")}`
+      : `${title}, ${t("kpi.currentValue", { value: value ?? 0 })}, ${statusLabel}${subtitle ? `, ${subtitle}` : ""}`;
 
   return (
     <div

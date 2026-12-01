@@ -185,7 +185,7 @@ export default function SCDetailPage() {
           </Space>
         )
       }
-      subtitle={isNew ? undefined : `${t("productLine")}：${sc!.product_line_code}`}
+      subtitle={isNew ? undefined : `${t("productLine")}: ${sc!.product_line_code}`}
       actions={
         <Button
           icon={<ArrowLeftOutlined />}
@@ -442,16 +442,16 @@ export default function SCDetailPage() {
                             },
                             {
                               dot: <SafetyCertificateOutlined style={{ color: "#1677ff" }} />,
-                              children: `${t("timeline.submitted")}：${sc.safety_submitted_at ? new Date(sc.safety_submitted_at).toLocaleString() : "-"}`,
+                              children: `${t("timeline.submitted")}: ${sc.safety_submitted_at ? new Date(sc.safety_submitted_at).toLocaleString() : "-"}`,
                               color: sc.safety_approval_status === "submitted" ? "blue" : "gray",
                             },
                             sc.safety_approval_status === "approved" ? {
                               dot: <CheckCircleOutlined style={{ color: "#52c41a" }} />,
-                              children: `${t("timeline.approved")}：${sc.safety_approved_at ? new Date(sc.safety_approved_at).toLocaleString() : "-"}`,
+                              children: `${t("timeline.approved")}: ${sc.safety_approved_at ? new Date(sc.safety_approved_at).toLocaleString() : "-"}`,
                               color: "green",
                             } : sc.safety_approval_status === "rejected" ? {
                               dot: <CloseCircleOutlined style={{ color: "#ff4d4f" }} />,
-                              children: `${t("timeline.rejected")}：${sc.safety_approved_at ? new Date(sc.safety_approved_at).toLocaleString() : "-"}${sc.safety_approval_comment ? `（${sc.safety_approval_comment}）` : ""}`,
+                              children: `${t("timeline.rejected")}: ${sc.safety_approved_at ? new Date(sc.safety_approved_at).toLocaleString() : "-"}${sc.safety_approval_comment ? ` (${sc.safety_approval_comment})` : ""}`,
                               color: "red",
                             } : {
                               dot: <SafetyCertificateOutlined />,

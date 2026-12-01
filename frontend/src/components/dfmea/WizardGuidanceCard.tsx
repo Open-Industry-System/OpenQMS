@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Card, Typography } from 'antd';
-
-const { Paragraph, Text } = Typography;
+import GuidancePanel from '../design/GuidancePanel';
 
 const STORAGE_KEY = 'dfmea_wizard_card_collapsed';
 
@@ -40,59 +38,19 @@ export default function WizardGuidanceCard({ stepIndex }: WizardGuidanceCardProp
   const fields: { name: string; desc: string }[] = Array.isArray(fieldsRaw) ? fieldsRaw : [];
 
   return (
-    <Card
-      size="small"
+    <GuidancePanel
       title={title}
-      aria-expanded={!collapsed}
-      extra={
-        <a
-          onClick={toggle}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              toggle();
-            }
-          }}
-        >
-          {collapsed ? t('wizard.guidance.expand') : t('wizard.guidance.collapse')}
-        </a>
-      }
-    >
-      {!collapsed && (
-        <>
-          <Paragraph>
-            <Text strong>{t('wizard.guidance.labelPurpose')}：</Text>
-            {t(`${prefix}.purpose`)}
-          </Paragraph>
-          <Paragraph>
-            <Text strong>{t('wizard.guidance.labelPoints')}：</Text>
-            {t(`${prefix}.points`)}
-          </Paragraph>
-
-          {fields.length > 0 && (
-            <div style={{ marginBottom: 12 }}>
-              <Paragraph style={{ marginBottom: 8 }}>
-                <Text strong>{t('wizard.guidance.labelFields')}：</Text>
-              </Paragraph>
-              <ul style={{ margin: 0, paddingLeft: 20 }}>
-                {fields.map((f, i) => (
-                  <li key={i} style={{ marginBottom: 6, lineHeight: 1.6 }}>
-                    <Text strong style={{ color: 'var(--qf-cyan)' }}>{f.name}</Text>
-                    <span style={{ color: 'var(--qf-text-secondary)' }}>：{f.desc}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <Paragraph type="secondary">
-            <Text strong>{t('wizard.guidance.labelExample')}：</Text>
-            {t(`${prefix}.example`)}
-          </Paragraph>
-        </>
-      )}
-    </Card>
+      collapsed={collapsed}
+      onToggle={toggle}
+      toggleLabel={collapsed ? t('wizard.guidance.expand') : t('wizard.guidance.collapse')}
+      purposeLabel={t('wizard.guidance.labelPurpose')}
+      purpose={t(`${prefix}.purpose`)}
+      pointsLabel={t('wizard.guidance.labelPoints')}
+      points={t(`${prefix}.points`)}
+      fieldsLabel={t('wizard.guidance.labelFields')}
+      fields={fields}
+      exampleLabel={t('wizard.guidance.labelExample')}
+      example={t(`${prefix}.example`)}
+    />
   );
 }

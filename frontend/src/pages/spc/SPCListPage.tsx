@@ -195,7 +195,7 @@ export default function SPCListPage() {
           <DataCard title={t("list.totalCharacteristics")} noPadding>
             <Statistic
               value={totalCount}
-              prefix={<AreaChartOutlined style={{ color: "var(--qf-cyan)" }} />}
+              prefix={<AreaChartOutlined style={{ color: "var(--qf-primary)" }} />}
               valueStyle={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-text-primary)" }}
             />
           </DataCard>

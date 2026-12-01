@@ -58,45 +58,14 @@ export default function LoginPage() {
         padding: "24px 16px",
       }}
     >
-      {/* 背景网格 */}
+      {/* top brand band */}
       <div
+        aria-hidden
         style={{
           position: "absolute",
-          inset: 0,
-          backgroundImage:
-            "linear-gradient(rgba(0, 229, 255, 0.04) 1px, transparent 1px), linear-gradient(90deg, rgba(0, 229, 255, 0.04) 1px, transparent 1px)",
-          backgroundSize: "40px 40px",
-          maskImage: "radial-gradient(circle at 50% 40%, black 0%, transparent 70%)",
-          WebkitMaskImage: "radial-gradient(circle at 50% 40%, black 0%, transparent 70%)",
-          pointerEvents: "none",
-        }}
-      />
-
-      {/* 浮动光晕 */}
-      <div
-        style={{
-          position: "absolute",
-          width: 600,
-          height: 600,
-          borderRadius: "50%",
-          background: "radial-gradient(circle, rgba(0, 229, 255, 0.12) 0%, transparent 65%)",
-          top: "-120px",
-          right: "-120px",
-          filter: "blur(40px)",
-          pointerEvents: "none",
-        }}
-      />
-      <div
-        style={{
-          position: "absolute",
-          width: 500,
-          height: 500,
-          borderRadius: "50%",
-          background: "radial-gradient(circle, rgba(0, 214, 143, 0.08) 0%, transparent 65%)",
-          bottom: "-100px",
-          left: "-100px",
-          filter: "blur(50px)",
-          pointerEvents: "none",
+          inset: "0 0 auto 0",
+          height: 4,
+          background: "linear-gradient(90deg, var(--qf-primary), var(--qf-accent))",
         }}
       />
 
@@ -113,7 +82,7 @@ export default function LoginPage() {
             background: "var(--qf-bg-panel)",
             border: "1px solid var(--qf-border)",
             borderRadius: "var(--qf-radius-lg)",
-            boxShadow: "var(--qf-shadow-glow), var(--qf-shadow-md)",
+            boxShadow: "var(--qf-shadow-md)",
             padding: "32px clamp(16px, 8vw, 36px)",
           }}
         >
@@ -123,12 +92,11 @@ export default function LoginPage() {
                 width: 56,
                 height: 56,
                 borderRadius: 12,
-                background: "linear-gradient(135deg, var(--qf-cyan), #00b8d4)",
+                background: "var(--qf-primary)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 margin: "0 auto 16px",
-                boxShadow: "0 0 24px rgba(0, 229, 255, 0.35)",
               }}
             >
               <span
@@ -136,7 +104,7 @@ export default function LoginPage() {
                   fontFamily: "var(--qf-font-mono)",
                   fontSize: 28,
                   fontWeight: 700,
-                  color: "#0b0d12",
+                  color: "var(--qf-text-on-primary)",
                 }}
               >
                 Q
@@ -147,8 +115,7 @@ export default function LoginPage() {
               style={{
                 margin: 0,
                 fontFamily: "var(--qf-font-display)",
-                fontSize: 28,
-                letterSpacing: "0.04em",
+                fontSize: 26,
                 color: "var(--qf-text-primary)",
               }}
             >
@@ -204,7 +171,7 @@ export default function LoginPage() {
               style={{ marginBottom: 20 }}
             >
               <Input
-                prefix={<UserOutlined style={{ color: "var(--qf-cyan)", marginRight: 8 }} />}
+                prefix={<UserOutlined style={{ color: "var(--qf-primary)", marginRight: 8 }} />}
                 placeholder={t("username")}
                 style={{
                   background: "var(--qf-bg-input)",
@@ -220,7 +187,7 @@ export default function LoginPage() {
               style={{ marginBottom: 28 }}
             >
               <Input.Password
-                prefix={<LockOutlined style={{ color: "var(--qf-cyan)", marginRight: 8 }} />}
+                prefix={<LockOutlined style={{ color: "var(--qf-primary)", marginRight: 8 }} />}
                 placeholder={t("password")}
                 style={{
                   background: "var(--qf-bg-input)",

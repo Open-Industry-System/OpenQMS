@@ -18,16 +18,14 @@ export function computeSeverity(plant: number, customer: number, user: number): 
 }
 
 /**
- * Dark-theme badge style for a CC/SC special-characteristic tag.
- * Uses the palette accent colors (#ff4757 / #ffb800) at low alpha so the badge
- * reads as a glow on the dark table instead of the light-theme pale tints.
+ * Badge style for a CC/SC special-characteristic tag (error / warning tokens).
  */
 export function specialCharBadgeStyle(tag: 'CC' | 'SC' | string): CSSProperties {
   if (tag === 'CC') {
-    return { background: 'rgba(255, 71, 87, 0.15)', color: '#ff4757', border: '1px solid rgba(255, 71, 87, 0.4)' };
+    return { background: 'var(--qf-red-dim)', color: 'var(--qf-red)', border: '1px solid var(--qf-red)' };
   }
   if (tag === 'SC') {
-    return { background: 'rgba(255, 184, 0, 0.15)', color: '#ffb800', border: '1px solid rgba(255, 184, 0, 0.4)' };
+    return { background: 'var(--qf-amber-dim)', color: 'var(--qf-amber)', border: '1px solid var(--qf-amber)' };
   }
   return {};
 }

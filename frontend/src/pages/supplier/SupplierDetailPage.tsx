@@ -534,7 +534,7 @@ export default function SupplierDetailPage() {
                 color: "red",
               }}
             >
-              <strong>{t("messages.rejectReason")}：</strong>
+              <strong>{t("messages.rejectReason")}: </strong>
               {supplier.reject_reason}
             </div>
           )}

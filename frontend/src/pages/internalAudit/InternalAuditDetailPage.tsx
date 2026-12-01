@@ -1,4 +1,5 @@
 import * as echarts from "echarts";
+import { palette } from "../../theme/brand";
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Card,
@@ -663,22 +664,22 @@ export default function InternalAuditDetailPage() {
                   </Col>
                   <Col span={5}>
                     <Card>
-                      <Statistic title={t("stats.majorNc")} value={majorCount} valueStyle={{ color: "#ff4d4f" }} />
+                      <Statistic title={t("stats.majorNc")} value={majorCount} valueStyle={{ color: palette.error }} />
                     </Card>
                   </Col>
                   <Col span={5}>
                     <Card>
-                      <Statistic title={t("stats.minorNc")} value={minorCount} valueStyle={{ color: "#faad14" }} />
+                      <Statistic title={t("stats.minorNc")} value={minorCount} valueStyle={{ color: palette.warning }} />
                     </Card>
                   </Col>
                   <Col span={5}>
                     <Card>
-                      <Statistic title={t("stats.ofi")} value={ofiCount} valueStyle={{ color: "#1890ff" }} />
+                      <Statistic title={t("stats.ofi")} value={ofiCount} valueStyle={{ color: palette.primary }} />
                     </Card>
                   </Col>
                   <Col span={5}>
                     <Card>
-                      <Statistic title={t("stats.unclosed")} value={openCount} valueStyle={{ color: openCount > 0 ? "#ff4d4f" : "#52c41a" }} />
+                      <Statistic title={t("stats.unclosed")} value={openCount} valueStyle={{ color: openCount > 0 ? palette.error : palette.success }} />
                     </Card>
                   </Col>
                 </Row>

@@ -229,7 +229,7 @@ export default function IqcInspectionListPage() {
               value={stats.acceptance_rate}
               suffix="%"
               precision={1}
-              valueStyle={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-cyan)" }}
+              valueStyle={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-primary)" }}
             />
           </DataCard>
         </Col>

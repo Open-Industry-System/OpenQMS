@@ -14,7 +14,7 @@ interface ScopeTagFieldProps {
   value: string;
   /** written back separated by 、 string */
   onChange: (v: string) => void;
-  /** preset list (from i18n, at the call site `as string[]`） */
+  /** preset list (from i18n, at the call site `as string[]`) */
   presets: string[];
   triggerType: ScopeTriggerType;
   fmeaId: string;

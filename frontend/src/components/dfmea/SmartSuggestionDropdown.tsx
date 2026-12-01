@@ -30,7 +30,7 @@ const SourceTag = ({ item, t }: { item: Suggestion; t: TFunc }) => {
         {t("smartSuggestion.from")}{" "}
         <a href={href} target="_blank" rel="noopener" style={{ color: "#52c41a", textDecoration: "underline" }}>{item.source_document_no}</a>
         {item.source_product_line_code && ` · ${item.source_product_line_code}`}
-        {item.source_product_line_name && `（${item.source_product_line_name}）`}
+        {item.source_product_line_name && ` (${item.source_product_line_name})`}
         {item.similarity_score !== undefined && ` · ${t("smartSuggestion.similarity", { score: (item.similarity_score * 100).toFixed(0) })}`}
       </span>
     );

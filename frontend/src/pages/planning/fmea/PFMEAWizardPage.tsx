@@ -456,7 +456,7 @@ export default function PFMEAWizardPage() {
             <Card key={func.id} size="small" title={func.name} style={{ marginBottom: 12 }}>
               {workElements.length > 0 && (
                 <div style={{ fontSize: 12, marginBottom: 8, color: 'var(--qf-text-secondary)' }}>
-                  <span style={{ fontWeight: 600 }}>{t('wizard.failure.workElementHint')}：</span>
+                  <span style={{ fontWeight: 600 }}>{t('wizard.failure.workElementHint')}: </span>
                   {workElementNames}
                 </div>
               )}
@@ -523,7 +523,7 @@ export default function PFMEAWizardPage() {
                               onSelect={(s) => { recordAdoption(causeNode.id, s); handleUpdateNodeField(causeNode.id, 'name', s.name); }}
                             />
                             <div style={{ fontSize: 12, marginBottom: 2, marginTop: 4 }}>
-                              <span style={{ color: 'var(--qf-text-secondary)' }}>{t('wizard.failure.cause4MHint')}：</span>
+                              <span style={{ color: 'var(--qf-text-secondary)' }}>{t('wizard.failure.cause4MHint')}: </span>
                               <Space size={[4, 4]} wrap>
                                 {Object.entries(cause4MHints).flatMap(([category, hints]) =>
                                   hints.slice(0, 2).map((hint, idx) => (

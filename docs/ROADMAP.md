@@ -89,6 +89,8 @@ module                    qualität                                            I
 
 **Dunkles Industrie-Dashboard (abgeschlossen 2026-06-01)**: ConfigProvider mit darkAlgorithm und eigenen Tokens (eine Quelle), neu geschriebenes Dashboard (KPI-Statusmatrix, offene Punkte, letzte Aktionen mit relativer Zeit, Schnellzugriffe – für viewer ausgeblendet), responsives Einklappen auf kleinen Bildschirmen, ARIA-Landmarken, Tastaturnavigation, prefers-reduced-motion, Kontrast nach WCAG AA; AppLayout ohne hartcodierte Farben.
 
+**Helles Design-System (2026-12-01)**: Umstellung vom dunklen Theme auf ein helles Labor-/Qualitätssoftware-Design (Primärblau, Akzent Petrol). Alle Design-Tokens zentral in `frontend/src/theme/brand.ts`, siehe `docs/design-system.md`.
+
 **Abnahmekriterium**: Release GA v1.0 – Lieferanten-/Kundenmodule live
 
 ---

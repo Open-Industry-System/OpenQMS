@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { palette } from "../../theme/brand";
 import { useParams, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../utils/dateTime";
@@ -143,10 +144,10 @@ export default function SPCDetailPage() {
     const mainSeries = points.map((p, _idx) => ({
       value: p.x_value ?? 0,
       itemStyle: {
-        color: p.alarm_flags.length > 0 ? "#ff4d4f" : "#1890ff",
+        color: p.alarm_flags.length > 0 ? palette.error : palette.primary,
       },
       emphasis: {
-        itemStyle: { borderWidth: 2, borderColor: "#ff4d4f" },
+        itemStyle: { borderWidth: 2, borderColor: palette.error },
       },
     }));
 
@@ -173,19 +174,19 @@ export default function SPCDetailPage() {
           data: mainSeries,
           symbol: "circle",
           symbolSize: 8,
-          lineStyle: { color: "#1890ff" },
+          lineStyle: { color: palette.primary },
           ...(isVariableLimit ? {} : {
             markLine: {
               silent: true,
               data: [
                 ...(chartData.limits.ucl !== undefined
-                  ? [{ yAxis: chartData.limits.ucl, name: t("detail.chart.ucl"), lineStyle: { color: "#ff4d4f" } }]
+                  ? [{ yAxis: chartData.limits.ucl, name: t("detail.chart.ucl"), lineStyle: { color: palette.error } }]
                   : []),
                 ...(chartData.limits.lcl !== undefined
-                  ? [{ yAxis: chartData.limits.lcl, name: t("detail.chart.lcl"), lineStyle: { color: "#ff4d4f" } }]
+                  ? [{ yAxis: chartData.limits.lcl, name: t("detail.chart.lcl"), lineStyle: { color: palette.error } }]
                   : []),
                 ...(chartData.limits.cl !== undefined
-                  ? [{ yAxis: chartData.limits.cl, name: t("detail.chart.cl"), lineStyle: { color: "#52c41a", type: "dashed" as const } }]
+                  ? [{ yAxis: chartData.limits.cl, name: t("detail.chart.cl"), lineStyle: { color: palette.success, type: "dashed" as const } }]
                   : []),
               ],
               label: { formatter: "{b}: {c}" },
@@ -196,21 +197,21 @@ export default function SPCDetailPage() {
           name: t("detail.chart.ucl"),
           type: "line" as const,
           data: chartData.limits.ucl_list,
-          lineStyle: { color: "#ff4d4f", type: "dashed" as const },
+          lineStyle: { color: palette.error, type: "dashed" as const },
           symbol: "none",
         }] : []),
         ...(isVariableLimit && chartData.limits.lcl_list ? [{
           name: t("detail.chart.lcl"),
           type: "line" as const,
           data: chartData.limits.lcl_list,
-          lineStyle: { color: "#ff4d4f", type: "dashed" as const },
+          lineStyle: { color: palette.error, type: "dashed" as const },
           symbol: "none",
         }] : []),
         ...(isVariableLimit && chartData.limits.cl !== undefined ? [{
           name: t("detail.chart.cl"),
           type: "line" as const,
           data: chartData.data_points.map(() => chartData.limits.cl),
-          lineStyle: { color: "#52c41a", type: "dashed" as const },
+          lineStyle: { color: palette.success, type: "dashed" as const },
           symbol: "none",
         }] : []),
       ],
@@ -220,7 +221,7 @@ export default function SPCDetailPage() {
     const subSeries = points.map((p) => ({
       value: p.r_value ?? 0,
       itemStyle: {
-        color: p.alarm_flags.length > 0 ? "#ff4d4f" : "#faad14",
+        color: p.alarm_flags.length > 0 ? palette.error : palette.warning,
       },
     }));
 
@@ -244,18 +245,18 @@ export default function SPCDetailPage() {
           data: subSeries,
           symbol: "circle",
           symbolSize: 6,
-          lineStyle: { color: "#faad14" },
+          lineStyle: { color: palette.warning },
           markLine: {
             silent: true,
             data: [
               ...(chartData.limits.r_ucl !== undefined
-                ? [{ yAxis: chartData.limits.r_ucl, name: `R_${t("detail.chart.ucl")}`, lineStyle: { color: "#ff4d4f" } }]
+                ? [{ yAxis: chartData.limits.r_ucl, name: `R_${t("detail.chart.ucl")}`, lineStyle: { color: palette.error } }]
                 : []),
               ...(chartData.limits.r_lcl !== undefined
-                ? [{ yAxis: chartData.limits.r_lcl, name: `R_${t("detail.chart.lcl")}`, lineStyle: { color: "#ff4d4f" } }]
+                ? [{ yAxis: chartData.limits.r_lcl, name: `R_${t("detail.chart.lcl")}`, lineStyle: { color: palette.error } }]
                 : []),
               ...(chartData.limits.r_cl !== undefined
-                ? [{ yAxis: chartData.limits.r_cl, name: `R_${t("detail.chart.cl")}`, lineStyle: { color: "#52c41a", type: "dashed" as const } }]
+                ? [{ yAxis: chartData.limits.r_cl, name: `R_${t("detail.chart.cl")}`, lineStyle: { color: palette.success, type: "dashed" as const } }]
                 : []),
             ],
             label: { formatter: "{b}: {c}" },
@@ -455,7 +456,7 @@ export default function SPCDetailPage() {
       width: 120,
       render: (_: unknown, record: SPCAlarm) =>
         record.confirmed_fmea_id ? (
-          <Tag style={{ background: "var(--qf-cyan-dim)", color: "var(--qf-cyan)", borderColor: "var(--qf-cyan)" }}>
+          <Tag style={{ background: "var(--qf-primary-dim)", color: "var(--qf-primary)", borderColor: "var(--qf-primary)" }}>
             {t("detail.alarm.linked")}
           </Tag>
         ) : (
@@ -523,7 +524,7 @@ export default function SPCDetailPage() {
 
   const headerTags = (
     <Space>
-      <Tag style={{ background: "var(--qf-cyan-dim)", color: "var(--qf-cyan)", borderColor: "var(--qf-cyan)" }}>{ic.ic_code}</Tag>
+      <Tag style={{ background: "var(--qf-primary-dim)", color: "var(--qf-primary)", borderColor: "var(--qf-primary)" }}>{ic.ic_code}</Tag>
       <Tag style={{ background: "var(--qf-bg-hover)", color: "var(--qf-text-secondary)", borderColor: "var(--qf-border)" }}>{chartTypeLabel(ic.chart_type)}</Tag>
       {chartData?.active_snapshot && (
         <Tag style={{ background: "var(--qf-blue-dim)", color: "var(--qf-blue)", borderColor: "var(--qf-blue)" }}>

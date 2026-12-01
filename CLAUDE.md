@@ -150,6 +150,7 @@ types/           → All TS interfaces in single index.ts, PaginatedResponse<T> 
 - Axios interceptor injects Bearer token; 401 clears token → `/login`
 - FMEA editor is a custom 20+ column spreadsheet on Ant `Input`+`Select` (no third-party grid)
 - No form library beyond raw Ant Form.
+- Theme: light design system; all colours/fonts/radii/spacing live in `frontend/src/theme/brand.ts` (CSS variables `--qf-*` + AntD theme in `theme/theme.ts`). No hex colours in components. See `docs/design-system.md`.
 
 ### Database
 

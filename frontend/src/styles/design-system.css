@@ -1,75 +1,21 @@
 /* =====================================================
-   OpenQMS — Precision Forge 设计系统
-   工业暗色主题 / 中文质量管理系统
+   OpenQMS design system - light theme
+   All colour / font / radius / spacing values are --qf-* CSS
+   variables written by src/theme/brand.ts (applyCssVariables).
+   This file only references them.
    ===================================================== */
 
-/* ---- 字体 ---- */
-
 :root {
-  /* 背景层级 */
-  --qf-bg-base: #0b0d12;
-  --qf-bg-panel: #14161d;
-  --qf-bg-elevated: #1c1f29;
-  --qf-bg-input: #11141a;
-  --qf-bg-hover: #222633;
-  --qf-bg-active: #2a2e3b;
-
-  /* 边框 */
-  --qf-border: rgba(255, 255, 255, 0.08);
-  --qf-border-strong: rgba(255, 255, 255, 0.14);
-  --qf-divider: rgba(255, 255, 255, 0.06);
-
-  /* 强调色 */
-  --qf-cyan: #00e5ff;
-  --qf-cyan-dim: rgba(0, 229, 255, 0.14);
-  --qf-cyan-glow: rgba(0, 229, 255, 0.45);
-  --qf-amber: #ffb800;
-  --qf-amber-dim: rgba(255, 184, 0, 0.14);
-  --qf-red: #ff4757;
-  --qf-red-dim: rgba(255, 71, 87, 0.14);
-  --qf-green: #00d68f;
-  --qf-green-dim: rgba(0, 214, 143, 0.14);
-  --qf-blue: #3b82f6;
-  --qf-blue-dim: rgba(59, 130, 246, 0.14);
-  --qf-purple: #8b5cf6;
-
-  /* 文本 */
-  --qf-text-primary: #f0f2f5;
-  --qf-text-secondary: #8b93a7;
-  --qf-text-tertiary: #5c6477;
-  --qf-text-disabled: #4b5163;
-
-  /* 字体 */
-  --qf-font-display: "Chakra Petch", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --qf-font-body: "Chakra Petch", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --qf-font-mono: "JetBrains Mono", "SF Mono", "Consolas", monospace;
-
-  /* 间距 */
-  --qf-space-xs: 4px;
-  --qf-space-sm: 8px;
-  --qf-space-md: 16px;
-  --qf-space-lg: 24px;
-  --qf-space-xl: 32px;
-
-  /* 尺寸 */
-  --qf-header-height: 64px;
-  --qf-sider-width: 240px;
+  /* Layout dimensions (not brand-specific) */
+  --qf-header-height: 56px;
+  --qf-sider-width: 264px;
   --qf-sider-collapsed: 72px;
-  --qf-radius-sm: 4px;
-  --qf-radius-md: 8px;
-  --qf-radius-lg: 12px;
 
-  /* 阴影 */
-  --qf-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --qf-shadow-md: 0 4px 16px rgba(0, 0, 0, 0.45);
-  --qf-shadow-glow: 0 0 20px rgba(0, 229, 255, 0.12);
-
-  /* 动画 */
+  /* Motion */
   --qf-transition-fast: 120ms ease;
   --qf-transition-base: 200ms ease;
 }
 
-/* 全局噪点纹理 */
 html,
 body,
 #root {
@@ -85,39 +31,29 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-#root::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 9999;
-  opacity: 0.035;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-}
-
-/* 标题字体 */
+/* Headings */
 .qf-display {
   font-family: var(--qf-font-display);
-  letter-spacing: 0.04em;
-  line-height: 1.2;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
 }
 
 .qf-title-1 {
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 600;
 }
 
 .qf-title-2 {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 600;
 }
 
 .qf-title-3 {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
 }
 
-/* 等宽数据 */
+/* Monospace data */
 .qf-mono {
   font-family: var(--qf-font-mono);
 }
@@ -130,7 +66,7 @@ body {
   color: var(--qf-text-tertiary);
 }
 
-/* 通用面板 */
+/* Generic panel */
 .qf-panel {
   background: var(--qf-bg-panel);
   border: 1px solid var(--qf-border);
@@ -139,21 +75,21 @@ body {
 }
 
 .qf-panel-elevated {
-  background: var(--qf-bg-elevated);
+  background: var(--qf-bg-panel);
   border-color: var(--qf-border-strong);
   box-shadow: var(--qf-shadow-md);
 }
 
-/* 状态 LED 徽章 */
+/* Status badge */
 .qf-status {
   display: inline-flex;
   align-items: center;
-  gap: var(--qf-space-sm);
-  padding: 2px 10px;
+  gap: 6px;
+  padding: 1px 10px;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.6;
+  line-height: 1.7;
   border: 1px solid transparent;
   font-family: var(--qf-font-body);
 }
@@ -164,17 +100,16 @@ body {
   height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
-  box-shadow: 0 0 6px currentColor;
 }
 
 .qf-status--draft {
   color: var(--qf-text-secondary);
-  background: rgba(139, 147, 167, 0.1);
-  border-color: rgba(139, 147, 167, 0.2);
+  background: var(--qf-bg-elevated);
+  border-color: var(--qf-border);
 }
 
 .qf-status--draft::before {
-  background: var(--qf-text-secondary);
+  background: var(--qf-text-tertiary);
 }
 
 .qf-status--success,
@@ -182,7 +117,6 @@ body {
 .qf-status--closed {
   color: var(--qf-green);
   background: var(--qf-green-dim);
-  border-color: rgba(0, 214, 143, 0.3);
 }
 
 .qf-status--success::before,
@@ -196,7 +130,6 @@ body {
 .qf-status--in_review {
   color: var(--qf-amber);
   background: var(--qf-amber-dim);
-  border-color: rgba(255, 184, 0, 0.3);
 }
 
 .qf-status--warning::before,
@@ -210,7 +143,6 @@ body {
 .qf-status--fatal {
   color: var(--qf-red);
   background: var(--qf-red-dim);
-  border-color: rgba(255, 71, 87, 0.3);
 }
 
 .qf-status--error::before,
@@ -222,18 +154,17 @@ body {
 .qf-status--info,
 .qf-status--normal,
 .qf-status--medium {
-  color: var(--qf-cyan);
-  background: var(--qf-cyan-dim);
-  border-color: rgba(0, 229, 255, 0.3);
+  color: var(--qf-primary);
+  background: var(--qf-primary-dim);
 }
 
 .qf-status--info::before,
 .qf-status--normal::before,
 .qf-status--medium::before {
-  background: var(--qf-cyan);
+  background: var(--qf-primary);
 }
 
-/* 页面外壳 */
+/* Page shell */
 .qf-page {
   display: flex;
   flex-direction: column;
@@ -245,10 +176,11 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--qf-space-md);
   margin-bottom: var(--qf-space-lg);
   padding-bottom: var(--qf-space-md);
-  border-bottom: 1px solid var(--qf-divider);
+  border-bottom: 1px solid var(--qf-border);
 }
 
 .qf-page__title {
@@ -271,7 +203,7 @@ body {
   overflow: auto;
 }
 
-/* 数据卡片 */
+/* Data card */
 .qf-card {
   background: var(--qf-bg-panel);
   border: 1px solid var(--qf-border);
@@ -288,7 +220,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--qf-space-md) var(--qf-space-lg);
+  gap: var(--qf-space-sm);
+  padding: 14px var(--qf-space-lg);
   border-bottom: 1px solid var(--qf-divider);
 }
 
@@ -308,15 +241,14 @@ body {
   width: 3px;
   height: 16px;
   border-radius: 2px;
-  background: var(--qf-cyan);
-  box-shadow: 0 0 8px var(--qf-cyan-glow);
+  background: var(--qf-primary);
 }
 
 .qf-card__body {
   padding: var(--qf-space-lg);
 }
 
-/* 表格强化 */
+/* Table enhancements */
 .qf-table .ant-table {
   background: transparent;
 }
@@ -326,8 +258,7 @@ body {
   color: var(--qf-text-secondary) !important;
   font-weight: 600;
   font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
   border-bottom: 1px solid var(--qf-border) !important;
 }
 
@@ -341,44 +272,44 @@ body {
 }
 
 .qf-table .ant-table-tbody > tr.ant-table-row-selected > td {
-  background: var(--qf-cyan-dim) !important;
+  background: var(--qf-primary-dim) !important;
 }
 
-/* 滚动条 */
+/* Scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--qf-bg-base);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--qf-border-strong);
-  border-radius: 4px;
+  background-color: var(--qf-border-strong);
+  border-radius: 6px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--qf-text-tertiary);
+  background-color: var(--qf-text-tertiary);
 }
 
-/* 按钮细节 */
+/* Primary button variant */
 .qf-btn-primary {
-  background: linear-gradient(135deg, var(--qf-cyan), #00b8d4);
+  background: var(--qf-primary);
   border: none;
-  color: #000;
+  color: var(--qf-text-on-primary);
   font-weight: 600;
-  box-shadow: 0 0 14px rgba(0, 229, 255, 0.25);
 }
 
 .qf-btn-primary:hover {
-  background: linear-gradient(135deg, #33ebff, #00c7e6);
-  color: #000 !important;
-  box-shadow: 0 0 20px rgba(0, 229, 255, 0.35);
+  background: var(--qf-primary-hover);
+  color: var(--qf-text-on-primary) !important;
 }
 
-/* 表单输入 */
+/* Form inputs */
 .qf-input .ant-input,
 .qf-input .ant-input-affix-wrapper,
 .qf-input .ant-select-selector,
@@ -393,51 +324,113 @@ body {
 .qf-input .ant-input-affix-wrapper:hover,
 .qf-input .ant-select-selector:hover,
 .qf-input .ant-picker:hover {
-  border-color: var(--qf-cyan) !important;
+  border-color: var(--qf-primary) !important;
 }
 
-/* 分割线 */
+/* Divider */
 .qf-divider {
   border-color: var(--qf-divider) !important;
 }
 
-/* 标签 */
+/* Tags */
 .qf-tag {
   font-family: var(--qf-font-body);
   font-weight: 500;
 }
 
-/* KPI 数字 */
+/* KPI numbers */
 .qf-kpi {
-  font-family: var(--qf-font-mono);
+  font-family: var(--qf-font-display);
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .qf-kpi--lg {
-  font-size: 36px;
+  font-size: 34px;
 }
 
 .qf-kpi--md {
-  font-size: 28px;
+  font-size: 26px;
 }
 
-/* 菜单激活发光 */
+/* Active menu item */
 .qf-menu .ant-menu-item-selected,
 .qf-menu .ant-menu-submenu-selected > .ant-menu-submenu-title {
-  color: var(--qf-cyan) !important;
+  color: var(--qf-primary) !important;
+  font-weight: 500;
 }
 
 .qf-menu .ant-menu-item-selected::after {
-  border-right: 3px solid var(--qf-cyan) !important;
-  box-shadow: -4px 0 12px var(--qf-cyan-glow) !important;
+  border-right: 3px solid var(--qf-primary) !important;
 }
 
-/* 仪表盘网格：让卡片填满其网格单元，避免"占用格大小 ≠ 卡片显示区域"。
-   .react-grid-item 由 RGL 设定固定高度，但其直接子 <div>（DashboardGrid 里的
-   <div key>）默认 height:auto，导致 WidgetWrapper 的 height:100% 退化为内容高。
-   这里打通高度链，并让 antd Card 撑满单元、body 区域可滚动。 */
+/* ---- Readability of nested sections (Collapse / Steps / Cards) ---- */
+
+.ant-collapse > .ant-collapse-item > .ant-collapse-header {
+  align-items: center;
+  font-weight: 600;
+  color: var(--qf-text-primary);
+}
+
+.ant-collapse .ant-collapse-content > .ant-collapse-content-box {
+  padding: var(--qf-space-md);
+}
+
+.ant-card .ant-card-head {
+  min-height: 48px;
+}
+
+.ant-card .ant-card-head-title {
+  font-weight: 600;
+}
+
+.ant-steps .ant-steps-item-title {
+  line-height: 1.4;
+}
+
+/* Long German compounds must not overflow narrow panels */
+.ant-card-body,
+.ant-collapse-content-box,
+.ant-alert-description,
+.ant-descriptions-item-content {
+  overflow-wrap: break-word;
+}
+
+/* Long horizontal step bars (e.g. 8D D1-D8): labels wrap under the icon,
+   the bar scrolls horizontally instead of overflowing the page. */
+.qf-steps-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.qf-steps-wrap {
+  min-width: 880px;
+}
+
+.qf-steps-wrap .ant-steps-item-content {
+  width: 128px !important;
+}
+
+.qf-steps-wrap .ant-steps-item-title {
+  font-size: 12px !important;
+  line-height: 1.35 !important;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+/* Visible keyboard focus */
+:where(a, button, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--qf-primary);
+  outline-offset: 2px;
+}
+
+/* Dashboard grid: cards fill their grid cell so the occupied cell size
+   matches the visible card. .react-grid-item gets a fixed height from
+   RGL, but its direct child <div key> in DashboardGrid defaults to
+   height:auto, so WidgetWrapper height:100% collapsed to the content
+   height. This connects the height chain; the card body scrolls. */
 .dashboard-grid .react-grid-item > div {
   height: 100%;
 }

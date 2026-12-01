@@ -45,8 +45,7 @@ function SectionHeader({ children }: { children: ReactNode }) {
         width: 3,
         height: 14,
         borderRadius: 2,
-        background: 'var(--qf-cyan)',
-        boxShadow: '0 0 8px var(--qf-cyan-glow)',
+        background: 'var(--qf-primary)',
         flexShrink: 0,
       }} />
       {children}
@@ -80,9 +79,34 @@ export default function PFMEAWizardSidebar({
   const treeData = buildTreeData(structureNodes, edges, t);
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', borderRight: '1px solid var(--qf-border)' }}>
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', borderRight: '1px solid var(--qf-border)', background: 'var(--qf-bg-panel)' }}>
+      {/* step navigation */}
+      <nav aria-label={t('wizard.sidebar.steps')} style={{ borderBottom: '1px solid var(--qf-divider)', padding: '16px 16px 8px', flexShrink: 0 }}>
+        <SectionHeader>{t('wizard.sidebar.steps')}</SectionHeader>
+        <Steps
+          direction="vertical"
+          size="small"
+          current={currentStep}
+          items={stepTitles.map((title, i) => ({
+            title,
+            status: warnings.includes(i)
+              ? 'error'
+              : completedSteps.has(i)
+                ? 'finish'
+                : i === currentStep
+                  ? 'process'
+                  : 'wait',
+            icon: warnings.includes(i) ? <WarningOutlined style={{ color: 'var(--qf-amber)' }} /> : undefined,
+          }))}
+          onChange={(step) => {
+            if (step < currentStep || step <= maxReachableStep) {
+              onStepClick(step);
+            }
+          }}
+        />
+      </nav>
       {/* structure tree */}
-      <div style={{ flex: 1, overflow: 'auto', padding: '12px 16px', minHeight: 0 }}>
+      <div style={{ flex: 1, overflow: 'auto', padding: '16px', minHeight: 0 }}>
         {currentStep === 0 ? (
           <Empty
             description={t('wizard.sidebar.structureHint')}
@@ -108,31 +132,6 @@ export default function PFMEAWizardSidebar({
         )}
       </div>
 
-      {/* step navigation */}
-      <div style={{ borderTop: '1px solid var(--qf-divider)', padding: '12px 16px', flexShrink: 0 }}>
-        <SectionHeader>{t('wizard.sidebar.steps')}</SectionHeader>
-        <Steps
-          direction="vertical"
-          size="small"
-          current={currentStep}
-          items={stepTitles.map((title, i) => ({
-            title,
-            status: warnings.includes(i)
-              ? 'error'
-              : completedSteps.has(i)
-                ? 'finish'
-                : i === currentStep
-                  ? 'process'
-                  : 'wait',
-            icon: warnings.includes(i) ? <WarningOutlined style={{ color: 'var(--qf-amber)' }} /> : undefined,
-          }))}
-          onChange={(step) => {
-            if (step < currentStep || step <= maxReachableStep) {
-              onStepClick(step);
-            }
-          }}
-        />
-      </div>
     </div>
   );
 }

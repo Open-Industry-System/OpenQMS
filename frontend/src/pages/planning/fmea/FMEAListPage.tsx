@@ -167,7 +167,7 @@ export default function FMEAListPage() {
       key: "fmea_type",
       width: 90,
       render: (t: string) => (
-        <Tag style={{ background: "var(--qf-cyan-dim)", color: "var(--qf-cyan)", borderColor: "var(--qf-cyan)" }}>
+        <Tag style={{ background: "var(--qf-primary-dim)", color: "var(--qf-primary)", borderColor: "var(--qf-primary)" }}>
           {typeLabels[t] || t}
         </Tag>
       ),

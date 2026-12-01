@@ -198,7 +198,7 @@ export default function SyncPreviewDrawer({
             { title: t("syncPreview.columns.currentValue"), dataIndex: "current_value", key: "current_value", width: 180, render: formatDictValue },
             { title: t("syncPreview.columns.fmeaNewValue"), dataIndex: "fmea_new_value", key: "fmea_new_value", width: 180, render: formatDictValue },
             { title: t("syncPreview.columns.mergedValue"), dataIndex: "merged_value", key: "merged_value", width: 180, render: formatDictValue },
-            { title: t("syncPreview.columns.issues"), key: "issues", width: 180, render: (_, item: SyncPreviewItem) => [...item.issues, ...item.conflicts].map((issue) => issue.message).join("；") || "-" },
+            { title: t("syncPreview.columns.issues"), key: "issues", width: 180, render: (_, item: SyncPreviewItem) => [...item.issues, ...item.conflicts].map((issue) => issue.message).join("; ") || "-" },
           ]}
           rowKey="candidate_key"
           size="small"

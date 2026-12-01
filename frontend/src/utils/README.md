@@ -44,9 +44,6 @@ Grouped by what each helper does, not alphabetical:
 - **Excel I/O** — `excel.ts` shared download / import helpers used by
   every module with an Excel import button. The only file in `utils/`
   that imports `api/client` — historical, not load-bearing.
-- **Theme** — `darkTheme.ts` exports the Ant Design `ThemeConfig`
-  (Precision Forge industrial dark theme) kept in sync with
-  `styles/design-system.css` CSS variables.
 - **`__tests__/`** plus `*.test.ts` siblings — vitest specs that
   exercise the helpers directly.
 
@@ -56,9 +53,8 @@ Grouped by what each helper does, not alphabetical:
   `import { buildRows, rowsToGraph } from "../../utils/fmeaTable"`,
   etc. There is no barrel; consumers import from the specific file.
 - **Function-only API** — every export is a plain function or a
-  small data table. The only exceptions are `relativeTime.ts`
-  (`useRelativeTime` hook, depends on `react-i18next`) and
-  `darkTheme.ts` (a config object).
+  small data table. The only exception is `relativeTime.ts`
+  (`useRelativeTime` hook, depends on `react-i18next`).
 - **Type contracts come from `../types`.** `fmeaTable.ts`,
   `structureTree.ts`, `graphDiff.ts`, etc. accept `GraphNode[]` /
   `GraphEdge[]` directly — they do not redefine those shapes.
@@ -86,15 +82,13 @@ Grouped by what each helper does, not alphabetical:
   type alone.
 - **Tests live next to the source.** Each non-trivial helper has a
   `*.test.ts` sibling; new helpers are expected to follow suit.
-- **`darkTheme.ts` and `styles/design-system.css` must stay in sync.**
-  The Ant Design tokens here mirror the `--qf-*` CSS variables; if
-  one moves, move the other.
+- **Theme lives in `src/theme/`** (`brand.ts` tokens + `theme.ts` AntD config), not here.
 
 ## Dependencies
 
 - **Depends on:** `../types` (graph and FMEA shapes), `../i18n`
   (date/error helpers), `react-i18next` (hook variants only),
-  `antd` (theme types in `darkTheme.ts`), `../api/client` (only
+  `../api/client` (only
   `excel.ts`).
 - **Depended on by:** `pages/` (especially the FMEA editor and
   wizard), `components/` (the FMEA table, structure tree, graph

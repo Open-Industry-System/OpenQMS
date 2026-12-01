@@ -340,7 +340,7 @@ export function SharedD4AcceptanceLink({ username, roleKey, hostname }: {
       href="https://d4.preview.openqms.smartindustry.world/"
       target="_blank"
       rel="noopener noreferrer"
-      style={{ color: "var(--qf-cyan)" }}
+      style={{ color: "var(--qf-primary)" }}
     >
       {t("header.d4Acceptance")}
     </a>
@@ -391,12 +391,13 @@ export default function AppLayout() {
         trigger={null}
         collapsible
         collapsed={collapsed}
-        width={240}
+        width={264}
         collapsedWidth={72}
+        breakpoint="xl"
+        onBreakpoint={(broken) => setCollapsed(broken)}
         style={{
-          background: "var(--qf-bg-panel)",
+          background: "var(--qf-bg-sider)",
           borderRight: "1px solid var(--qf-border)",
-          boxShadow: "var(--qf-shadow-md)",
           zIndex: 10,
         }}
       >
@@ -415,15 +416,14 @@ export default function AppLayout() {
               width: 28,
               height: 28,
               borderRadius: 6,
-              background: "linear-gradient(135deg, var(--qf-cyan), #00b8d4)",
+              background: "var(--qf-primary)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               fontWeight: 700,
               fontSize: 14,
-              color: "#0b0d12",
-              boxShadow: "0 0 12px rgba(0, 229, 255, 0.35)",
-              fontFamily: "var(--qf-font-mono)",
+              color: "var(--qf-text-on-primary)",
+                            fontFamily: "var(--qf-font-mono)",
               flexShrink: 0,
             }}
           >
@@ -460,7 +460,7 @@ export default function AppLayout() {
             borderRight: 0,
             padding: "8px 0",
           }}
-          theme="dark"
+          theme="light"
         />
       </Sider>
       <Layout style={{ background: "var(--qf-bg-base)" }}>
@@ -471,8 +471,9 @@ export default function AppLayout() {
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            background: "var(--qf-bg-panel)",
+            background: "var(--qf-bg-header)",
             borderBottom: "1px solid var(--qf-border)",
+            boxShadow: "var(--qf-shadow-sm)",
             position: "sticky",
             top: 0,
             zIndex: 9,
@@ -504,7 +505,7 @@ export default function AppLayout() {
               >
                 {factories.map((f) => (
                   <Select.Option key={f.id} value={f.id}>
-                    <span style={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-cyan)", marginRight: 8 }}>
+                    <span style={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-primary)", marginRight: 8 }}>
                       {f.code}
                     </span>
                     {f.name}
@@ -521,7 +522,7 @@ export default function AppLayout() {
             >
                 {productLines.map((pl) => (
                   <Select.Option key={pl.code} value={pl.code}>
-                    <span style={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-cyan)", marginRight: 8 }}>
+                    <span style={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-primary)", marginRight: 8 }}>
                       {pl.code}
                     </span>
                     {pl.name}
@@ -552,7 +553,7 @@ export default function AppLayout() {
                     icon={<UserOutlined />}
                     style={{
                       background: "var(--qf-bg-elevated)",
-                      color: "var(--qf-cyan)",
+                      color: "var(--qf-primary)",
                       border: "1px solid var(--qf-border)",
                     }}
                   />

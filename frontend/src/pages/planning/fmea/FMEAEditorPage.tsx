@@ -154,27 +154,27 @@ function StructureTreeRow(props: StructureTreeRowProps): JSX.Element {
         borderRadius: 6,
         cursor: "pointer",
         opacity: isDragging ? 0.3 : undefined,
-        background: isSelected ? "rgba(0, 229, 255, 0.12)" : isStructure ? "var(--qf-bg-elevated)" : "var(--qf-bg-input)",
+        background: isSelected ? "var(--qf-primary-soft)" : isStructure ? "var(--qf-bg-elevated)" : "var(--qf-bg-input)",
         border: isSelected
-          ? "1px solid var(--qf-cyan)"
+          ? "1px solid var(--qf-primary)"
           : dragState === "invalid"
             ? "1px solid rgba(255, 77, 79, 0.7)"
             : "1px solid var(--qf-border)",
         boxShadow:
           dragState === "before"
-            ? "0 -2px 0 0 var(--qf-cyan)"
+            ? "0 -2px 0 0 var(--qf-primary)"
             : dragState === "after"
-              ? "0 2px 0 0 var(--qf-cyan)"
+              ? "0 2px 0 0 var(--qf-primary)"
               : undefined,
         fontSize: 13,
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
         transition: "background 0.2s, border-color 0.2s",
-        color: isSelected ? "var(--qf-cyan)" : "var(--qf-text-primary)",
+        color: isSelected ? "var(--qf-primary)" : "var(--qf-text-primary)",
       }}
       onMouseEnter={(e) => { if (!isSelected && !dragState) e.currentTarget.style.background = "var(--qf-bg-hover)"; }}
-      onMouseLeave={(e) => { e.currentTarget.style.background = isSelected ? "rgba(0, 229, 255, 0.12)" : isStructure ? "var(--qf-bg-elevated)" : "var(--qf-bg-input)"; }}
+      onMouseLeave={(e) => { e.currentTarget.style.background = isSelected ? "var(--qf-primary-soft)" : isStructure ? "var(--qf-bg-elevated)" : "var(--qf-bg-input)"; }}
     >
       {canDragSortStructure && (
         <span
@@ -218,7 +218,7 @@ function StructureTreeRow(props: StructureTreeRowProps): JSX.Element {
       </div>
       <Space size={4} style={{ flexShrink: 0, marginLeft: 8 }}>
         {hasRows && (
-          <Tag style={{ fontSize: 10, lineHeight: "16px", background: "var(--qf-cyan-dim)", color: "var(--qf-cyan)", borderColor: "var(--qf-cyan)" }}>
+          <Tag style={{ fontSize: 10, lineHeight: "16px", background: "var(--qf-primary-dim)", color: "var(--qf-primary)", borderColor: "var(--qf-primary)" }}>
             {rowsByFunction[node.id].length}
           </Tag>
         )}
@@ -1693,7 +1693,7 @@ export default function FMEAEditorPage() {
               gap: 8,
             }}
           >
-            <span style={{ color: "var(--qf-cyan)" }}>{fmea.document_no}</span>
+            <span style={{ color: "var(--qf-primary)" }}>{fmea.document_no}</span>
             <span style={{ color: "var(--qf-border-strong)" }}>·</span>
             <span>v{fmea.version}</span>
           </span>
@@ -1708,7 +1708,7 @@ export default function FMEAEditorPage() {
               return true;
             })
             ?.map((trans) => (
-              <Popconfirm key={trans.target} title={`${t("actions.confirm")}${trans.label}？`} onConfirm={() => handleTransition(trans.target)}>
+              <Popconfirm key={trans.target} title={`${t("actions.confirm")}${trans.label}?`} onConfirm={() => handleTransition(trans.target)}>
                 <Button icon={trans.icon}>{trans.label}</Button>
               </Popconfirm>
             ))}
@@ -1819,7 +1819,7 @@ export default function FMEAEditorPage() {
                             display: "flex",
                             alignItems: "center",
                             background: "var(--qf-bg-elevated)",
-                            border: "1px solid var(--qf-cyan)",
+                            border: "1px solid var(--qf-primary)",
                             boxShadow: "0 4px 12px rgba(0,0,0,0.3)",
                             color: "var(--qf-text-primary)",
                           }}
@@ -1930,11 +1930,11 @@ export default function FMEAEditorPage() {
           font-size: 12px;
         }
         .fmea-row-highlight td {
-          background-color: rgba(0, 229, 255, 0.08) !important;
+          background-color: var(--qf-primary-dim) !important;
           transition: background-color 0.2s;
         }
         .fmea-row-highlight td:first-child {
-          border-left: 3px solid var(--qf-cyan) !important;
+          border-left: 3px solid var(--qf-primary) !important;
         }
         .severity-warning-row td {
           background-color: rgba(255, 184, 0, 0.08) !important;

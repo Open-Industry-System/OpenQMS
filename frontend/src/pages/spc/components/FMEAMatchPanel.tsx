@@ -155,7 +155,7 @@ export default function FMEAMatchPanel({ alarmId, visible, onClose, onCreateCAPA
 
                   {rec.cause_preview.length > 0 && (
                     <Text type="secondary">
-                      {t("fmeaMatch.failureCauses", { causes: rec.cause_preview.join("、") })}
+                      {t("fmeaMatch.failureCauses", { causes: rec.cause_preview.join(", ") })}
                     </Text>
                   )}
 

@@ -108,7 +108,7 @@ export default function D5ProposalPanel({capaId,checkpoint,onChanged}:Props) {
       <p>{tr("Zieht nur die ausgewählten Vorschläge nach dem aktuellen Checkpoint zurück und meldet das Ergebnis einzeln.", "Withdraws only the selected proposals after the current checkpoint and reports each result.")}</p>
       <label>{tr("Grund für Sammelrückzug", "Batch withdrawal reason")}<textarea aria-label={tr("Grund für Sammelrückzug", "Batch withdrawal reason")} value={snapshot?.owner===requests?reason:''} disabled={busy || !!retry} onChange={e=>setReason(e.target.value)}/></label>
       <Button disabled={snapshot?.owner!==requests || busy || !!retry || !selected.length || !bounded(reason)} onClick={()=>void execute({kind:'batch',ids:[...selected],key:crypto.randomUUID(),value:reason})}>{tr("Ausgewählte Vorschläge zurückziehen", "Withdraw selected proposals")}</Button>
-      {(snapshot?.owner===requests?results:[]).map(result=><p key={result.proposal_id}>{result.proposal_id}：{result.outcome}</p>)}
+      {(snapshot?.owner===requests?results:[]).map(result=><p key={result.proposal_id}>{result.proposal_id}: {result.outcome}</p>)}
     </section>}
     <p>{tr(`Vorschläge Seite ${page}`, `Proposals page ${page}`)}</p>
     <Button disabled={page<=1 || busy || !!retry} onClick={()=>setPage(p=>p-1)}>{tr("Vorherige Vorschlagsseite", "Previous proposal page")}</Button>

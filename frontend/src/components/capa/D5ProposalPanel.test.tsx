@@ -52,7 +52,7 @@ it('selects checkpoint items individually and shows every batch outcome',async()
   fireEvent.change(screen.getByLabelText('Batch withdrawal reason'),{target:{value:'Correction direction'}});
   fireEvent.click(screen.getByRole('button',{name:'Withdraw selected proposals'}));
   await waitFor(()=>expect(api.withdrawCheckpointProposals).toHaveBeenCalledWith('ended-task','cp',expect.objectContaining({proposal_ids:['p1'],reason:'Correction direction'}),expect.any(AbortSignal)));
-  expect(await screen.findByText('p1：withdrawn')).toBeInTheDocument();
+  expect(await screen.findByText('p1: withdrawn')).toBeInTheDocument();
 });
 it('clears original and unsaved final draft when current reader loses access',async()=>{
   render(<D5ProposalPanel capaId="report"/>);

@@ -677,7 +677,7 @@ export default function DFMEAWizardPage() {
             const names = r.failureEffectNodeIds
               .map(id => nodeMap.get(id)?.name || '')
               .filter(Boolean)
-              .join('；');
+              .join('; ');
             return <Typography.Text style={{ fontSize: 12 }} ellipsis={{ tooltip: names }}>{names}</Typography.Text>;
           }},
           { title: t('wizard.failure.failureCause'), width: 140, render: (_: unknown, r: FMEARow) => {

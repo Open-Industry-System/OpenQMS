@@ -98,7 +98,7 @@ export default function TraceabilityPage() {
     <PageShell title={t('pageTitle.scTraceability')}>
       <DataCard title={null} style={{ marginBottom: 24 }}>
         <Space>
-          <Text strong>{t('traceability.selectSC')}：</Text>
+          <Text strong>{t('traceability.selectSC')}: </Text>
           <Select
             style={{ width: 360 }}
             placeholder={t('traceability.placeholder')}
@@ -134,7 +134,7 @@ export default function TraceabilityPage() {
             {chain.sc_category && <div>{t(`category.${chain.sc_category}`)}</div>}
             {chain.source_characteristic_id && <Text code>{chain.source_characteristic_id}</Text>}
             <div style={{ marginTop: 8 }}>
-              <Text type="secondary">{t('traceability.specRequirement')}：</Text> {chain.spec_requirement || '—'}
+              <Text type="secondary">{t('traceability.specRequirement')}: </Text> {chain.spec_requirement || '—'}
             </div>
           </DataCard>
 
@@ -158,7 +158,7 @@ export default function TraceabilityPage() {
                         </div>
                         {chain.fmea_source.connected_failure_modes.length > 0 && (
                           <div style={{ marginTop: 8 }}>
-                            <Text type="secondary">{t('traceability.relatedFailureModes')}：</Text>
+                            <Text type="secondary">{t('traceability.relatedFailureModes')}: </Text>
                             {chain.fmea_source.connected_failure_modes.map((fm) => (
                               <StatusBadge key={fm.id} status="info" style={{ marginTop: 4 }}>
                                 {fm.name}
@@ -190,7 +190,7 @@ export default function TraceabilityPage() {
                               <Text> {item.process_name} / {item.characteristic_no}</Text>
                             </div>
                             <div style={{ marginTop: 4 }}>
-                              <Text type="secondary">{t('traceability.specification')}：</Text> {item.specification_tolerance}
+                              <Text type="secondary">{t('traceability.specification')}: </Text> {item.specification_tolerance}
                             </div>
                           </div>
                         ))}
