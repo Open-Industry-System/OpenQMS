@@ -281,10 +281,19 @@ def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_fi
     print(f'PR #{slot["pr"]} occupies the shared test slot')
 
 
+def retry_pr_number(value):
+    # Actions can serialize a whole workflow input as a zero-fraction decimal.
+    # Keep exact integer semantics so a fraction cannot select a different PR.
+    match = re.fullmatch(r'(0|[1-9][0-9]{0,8})(?:\.0+)?', value)
+    if match is None:
+        raise argparse.ArgumentTypeError('expected 0 or a positive PR number of at most nine digits')
+    return int(match.group(1))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--list', action='store_true', help='read-only eligibility check')
-    parser.add_argument('--retry-pr', type=int, default=0)
+    parser.add_argument('--retry-pr', type=retry_pr_number, default=0)
     parser.add_argument('--receipt', type=Path)
     parser.add_argument('--d4-evidence', type=Path)
     args = parser.parse_args()
