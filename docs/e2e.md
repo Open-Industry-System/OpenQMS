@@ -14,6 +14,8 @@ python3 scripts/module_gates.py --collect
 
 `make check-module-gates` 按已登记模块运行后端、适用的前端单测和 Chromium。选中的门禁失败时命令返回非零，其余模块继续执行。用 `MODULE` 选一个模块或直接调用脚本，重复传入 `--module` 选多个。
 
+后端模块门禁使用主线 CI 的一次性数据库登记。先提供匹配的 `OPENQMS_TEST_RESOURCE_FILE` 和 `TEST_DATABASE_URL`，并执行 `make check-test-db`。收集用例和列出模块无需数据库。Agent 独立验收使用 `AGENT_TEST_RESOURCE_FILE` 和 `AGENT_TEST_DATABASE_URL`。
+
 此前通用的账号、FMEA 和 CAPA 浏览器冒烟由对应模块门禁接管。账号导航和 PFMEA 建草稿、列表重开、推荐入口已纳入门禁。CAPA 真实阶段推进、AI 草稿和外部联动的独立验证沿用专项用例。
 
 根工作区后端门禁使用已经迁移的独立库 `TEST_DATABASE_URL`，可用 `make check-test-db` 准备。Chromium 自动启动模块专用容器并加载对应种子，使用本地 E2E 端口 `5433`、`8001`、`5174`，运行后清除本次创建的容器和数据卷。
@@ -37,7 +39,7 @@ make e2e-down
 
 ## Credentials
 
-Copy `.env.e2e.example` → `.env.e2e` (gitignored) and fill `LLM_PROVIDER`/`LLM_API_KEY`/`LLM_MODEL`/`LLM_BASE_URL`. Missing → AI specs skip with a warning; the rest stays green.
+The seeded Compose suite has no committed credential template. Supply an authorized local profile only when an explicitly live test requires it; missing provider configuration means that AI-only specs skip with a warning while the non-AI suite remains runnable. Do not put a provider key in shell history, receipts, uploaded artifacts, or a copied source tree.
 
 ## Conventions
 
@@ -53,3 +55,248 @@ Copy `.env.e2e.example` → `.env.e2e` (gitignored) and fill `LLM_PROVIDER`/`LLM
 2. Write `frontend/e2e/specs/<module>/<name>.spec.ts`; `loginAs(page, role)`; use `data-e2e` testids; `afterAll` → `cleanupByPrefix("E2E-<module>")`.
 3. Add `data-e2e` attributes to the production component if missing (testability only).
 4. Run `make e2e TEST_ARGS="--grep <name>"` to verify in isolation.
+
+## CI 分层验收（Task 7）
+
+此分层 CI 与上面的手工 Compose E2E 独立。它使用经过归属核验的单一
+PostgreSQL 测试目标，普通层不设置 `E2E_MODE`，并显式清空 provider 与 embedding
+凭据。不要借用 `make e2e-*` 的 reset/seed，或把其历史收据作为 CI 的通过证据。
+
+### 本地受控入口
+
+在新鲜 source export 中先提供 `OPENQMS_TEST_RESOURCE_FILE` 和唯一的
+`TEST_DATABASE_URL`，再按层运行以下 Make 入口：
+
+```bash
+make check             # check-backend + check-frontend；不包含 browser/live/scanner
+make check-backend     # 核验、建库/迁移同一测试目标，再运行 deterministic pytest
+make check-browser     # 同一已核验目标上的 deterministic Chromium 保护层
+make check-live        # 仅显式授权的 live provider 层
+make agent-attachment-e2e  # 独立实际 ClamAV 过程＋host browser gate
+```
+
+`make check-test-db` 是 check/check-backend/check-browser/check-live 的前置步骤：它先核验 container 归属，再仅创建
+`*_test` 数据库并执行迁移。`make check-browser` 只解析项目已安装的 Chromium；
+不会下载浏览器。前端依赖必须在 export 内由 lockfile 执行 `npm ci` 安装，不能复制
+`node_modules` 或以 `npm install` 替代。`agent-attachment-e2e` 是独立 scanner gate，
+不属于 `make check`。
+
+本地 resource registration 是禁止 group/world 写入的 secret-free JSON（允许 0644；建议 0600），至少含
+`container`、完整 `container_id`、`owner_nonce`、`image`、`host`、`port`、
+`test_database`、`application_database` 与可选 `volume`。容器必须带
+`openqms.owner=<owner_nonce>` 标签，端口必须精确匹配 loopback URL；注册文件不含
+URL、密码或 provider 配置。若本地同时设置 `PG15_CONTAINER` 供快照工具使用，
+它必须等于登记的容器名称或完整 ID，且不得混入 CI run/job metadata。迁移 fixture
+只在实际创建自己的临时库后登记 `OPENQMS_MIGRATION_TEST_DATABASE_URL`；快照工具
+仅允许该登记的 `*_test` URL 或基础测试库，且实例端点、用户和凭据必须一致。
+CI service 改用 `PG15_CONTAINER` 与
+`openqms.ci.run` / `openqms.ci.attempt` / `openqms.ci.job` 三个标签，不能伪造
+GitHub metadata 走本地路径。
+
+### 环境、收据与状态
+
+普通 api/browser/scanner 子进程只接收白名单的系统/运行变量；`LLM_*`、
+`OPENAI_*`、`ANTHROPIC_*` 和 `EMBEDDING_*` 凭据清空；SDK 的
+`OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` 从子进程环境移除，而非设为空字符串，
+避免 SDK 把空值当成实际端点。应用 `LLM_BASE_URL` 等字段仍显式清空；
+`LLM_TIMEOUT` 不以空字符串注入。live 仅接受显式 `--test-profile` 或 live job 的 Environment 配置，且 profile
+只进入 live 子进程；不能隐式读取 `.env` 或继承代理/ambient provider 值。
+可选 `LLM_TIMEOUT` 未设置或为空时为 30 秒；显式提供时必须是 1–120 的整数。
+显式 `OPENQMS_AGENT_BROWSER_EXECUTABLE` 在 controller 解析为绝对、已验证的可执行路径，
+仅该已允许的键传入 browser/live/scanner pytest 子进程，不因缓存缺失改用其他浏览器。
+
+runner 将 raw JUnit 与 hook 文件保存在私有临时目录，只发布过滤后的 log 与 JSON
+receipt。receipt 记录 selected/passed/failed/errors/skipped/xfail/xpass/deselected/
+warnings、命令、退出码和耗时。browser/live/scanner 显式 gate 不接受 skip、xfail
+或 xpass；普通 backend 层如实记录既有环境依赖 skip，不将被跳过用例称为通过。
+所有层均要求非零实际选中数、完整 receipt 且退出码为零。
+GitHub 每个执行层显式设置专用 `OPENQMS_TEST_ARTIFACTS` 目录，`always()` 上传实际
+`*-receipt.json` 和过滤后的 `*.log`，包括失败结果；frontend 类型/构建分别保留实际命令、
+日志与退出码（不是 pytest 计数）。runner 在控制台显示目录、计数与退出码，失败时显示
+过滤后的诊断。不要上传 raw XML/hooks、profile/env、resource registration 或整个临时根目录。
+本地可设置一个新的专用绝对目录；未设置时由 runner 分配并打印目录，不复用既有收据。
+
+scanner 在 owned Compose teardown 前从已停止的 process 容器导出实际收据/日志至
+`<artifacts>/process/`，host browser 写入 `<artifacts>/browser/`；导出只复制受控普通文件，
+以 host 用户重新创建可读文件，不继承容器 root 的 0600 所有权。process receipt 仅提取
+测试的安全 observations：daemon/definitions 的 VERSIONCOMMANDS、EICAR FOUND、解析阶段、
+恶意/加密/展开限制拒绝与 clean 下载；不复制原始 XML。`cleanup.json` 记录 export/down/
+资源检查退出码及实际剩余容器/卷/网络数，失败也保留。清理只限本次随机 project，保留
+controller 已登记的 PG container、volume 与其他项目资源。
+
+### GitHub 边界
+
+自动 workflow 在所有分支 push 与指向 `main` 的 PR 运行；fork PR 无密钥。真实 live
+和 scanner 仅为 `workflow_dispatch`，只允许 main：preflight 先冻结 main SHA，
+后续 job checkout 该 SHA。summary 验证实际 receipt 的 SHA、完整计数、命令、
+退出码和非空 log；scanner 还必须有两个 stage、实际 observations 与成功 cleanup；
+单独写出的 PASSED wrapper 不能代替实际结果。workflow_dispatch 文件必须先正式进入
+默认分支 main，才能执行远端手动事件。仅 live job 使用固定 `ci-acceptance` Environment
+及其审批、测试模型配置；scanner job 不读取模型凭据，也不依赖该 Environment。管理员只需配置 main/Environment 的审批人与允许的测试配置，不在
+文档或 workflow 中代为配置 secrets、Environment 或分支保护。未获 push/dispatch
+授权、未触发的远端自动或手动 gate 分别记录 `BLOCKED` / `NOT_REQUESTED`，绝不能用
+本地或静态收据替代。
+
+## Owned CAPA outcome-review acceptance (Task 7)
+
+This gate is separate from the seeded Compose suite above. Do **not** use its
+reset/seed commands or six synthetic passed-gate reports as positive evidence.
+Use an explicitly registered owned target and a dependency-complete Python
+interpreter. Database preparation is a separate verified Make step; do not reset
+shared data, enable plugins, install a local browser, or copy production config.
+
+From the repository root with `OPENQMS_TEST_RESOURCE_FILE` and the matching
+`TEST_DATABASE_URL` set:
+
+```bash
+python backend/tests/e2e/capa_outcome_runner.py api
+python backend/tests/e2e/capa_outcome_runner.py acceptance --test-profile "$TEST_PROVIDER_PROFILE"
+```
+
+`api` runs the outcome API/concurrency and runner tests plus the unmarked,
+provider-free HTTP source-denial protection. `acceptance` orchestrates separate
+api/browser/live pytest processes: only live gets the validated provider config.
+The browser-only diagnostic covers CAPA protection; `make check-browser` selects
+all deterministic browser protections. Missing configuration/provider/browser or
+an unexecuted required gate is failure, never a skip/pass.
+
+There is no implicit private `run-owned.py`, historical resource registry or
+`.env.e2e` discovery. Live config comes only from explicit `--test-profile PATH`
+or the explicit live job Environment mapping. The allowed provider fields are
+`LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, `LLM_TIMEOUT`; profile
+loading performs no shell evaluation or dotenv interpolation. Ordinary children
+cannot inherit provider credentials, vendor SDK endpoint overrides or proxies.
+Node/Vite/Chromium receive only the separate runtime allowlist and disposable
+fixture logins, never provider/database credentials. Invalid live configuration
+fails in preflight rather than silently exercising a fallback.
+
+`owned_outcome_server` provisions two nonce-owned business tenants with real
+migrations and TenantSession, normal auth/permissions/get_db/commit, allocated
+loopback sockets, and narrow production review-error handlers. Identical report
+UUIDs in separate schemas contain distinguishable material. Legacy terminal
+protection records are explicitly synthetic, contain no fabricated approval or
+gate, and cannot count as a successful lifecycle. An unbound legacy source
+correctly returns conflict rather than reconstructing an approval version.
+
+The live report starts at D1 through the real business POST. D3 import/provider,
+root-cause verification, implemented D5/D6 material, current D7 dispositions and
+real D8 document services precede pending. Empty-source and new-controlled-document
+paths are distinct. The latter publishes actual FMEA/CP versions and requires the
+provider's actual affected documents and real audit to pass; no invented decision
+or skipped source is substituted. Knowledge/lateral services run unmodified on
+browser approval. A legitimate empty lateral result is not evidence of a lateral
+LLM call. Pending/stale-round assertions remain unverified when the provider blocks.
+
+Chromium logs in normally and captures the actual outgoing displayed revision/
+round on approval. Same-document identity switching calls the production login
+action with real credentials while a nonce-controlled window holds actual server
+response bytes; no forged store authority, synthetic DTO or browser sleep.
+Post-close direct HTTP rejection compares material/audit/embedding/outbox snapshots.
+Supplement is visibly unreviewed; archive-only supplement keeps existing 400,
+while reviewed-core or mixed PUT remains 409. Transaction proofs use actual
+PostgreSQL blocking witnesses, including rejection source-row waits.
+
+Timestamped redacted logs/exit JSON and secret-free teardown journals use
+`OPENQMS_TEST_ARTIFACTS`, a unique `RUNNER_TEMP` child, or a private temporary
+directory, never a fixed historical `.superpowers` path. Fixtures clean only
+their recorded tenants, sockets and child processes. Registered PostgreSQL
+resources are not stopped by these fixtures; the scanner gate separately cleans
+only its own random Compose project. Normal backend hashing explicitly
+uses `public.digest`, matching the existing tenant trigger without adding public
+to strict search_path. CP creation returns the existing eager-loaded service view
+so async serialization does not lazy-load `items` after commit.
+
+### Characteristic integration dedicated endpoint
+
+The opt-in characteristic bootstrap/config keep the original explicitly owned
+`127.0.0.1:55432/qms_test` contract. The PR29 integration additionally authorizes
+only `127.0.0.1:55433/qms_test`, with identical explicit `DATABASE_URL` and
+`TEST_DATABASE_URL` and a genuine `OPENQMS_TEST_RESOURCE_FILE` verified against
+Docker's immutable container ID, image, ownership label and port binding via
+`tests.ci.owned_resources.verify_owned_instance`. A URL or handwritten registration
+alone is insufficient. The Playwright config and read-only outbox check invoke
+the same Python guard. This is not permission to launch arbitrary endpoints,
+reset retained evidence, or skip normal approvals/version guards. Use a fresh
+tag/manifest and identity-verified task-owned worker/backend/UI; shared global
+setup/seed/reset remain disabled. Retain both integration and prior containers
+and volumes unless their owner explicitly authorizes cleanup.
+
+
+PR29 separates retained browser evidence on registered55433 from a separately
+approved, genuinely registered full-suite-only55434 (`qms_test` in each instance,
+independent volumes). Never run the actor bootstrap/browser against55434 or run
+whole destructive fixture suites over retained55433 approvals. The browser's
+Agent runtime remains OFF: only an actual same-origin exact GET
+`/api/agent/tasks/availability`404, attributed to its response URL and accompanied
+by an absent Agent-task entry, is an expected capability probe. Raw console,
+page-error and HTTP failure records remain intact; CP collaboration404 and all
+other unexpected404/500 still fail. Existing intentional PFMEA409 handling is
+unchanged. The diagnostic helper lives only in `frontend/e2e/helpers/` and is
+shared with focused unit tests, not shipped as application behavior.
+
+
+### R5 D5 必选验收
+
+2026-11-15 Responses增量：固定目录新增配对协议迁移/兼容性8节点及原生Responses链路10节点，
+当前为portable migration37、native API68、native browser2，共107必选节点。普通CI仍使用
+确定性模型；真实OpenAI专用凭据只注入经批准的独立CLOUD试用后端，不能进入CI、Vite或插件环境。
+
+R5 过程/模型/迁移节点列在 `backend/tests/ci/r5_required.py`，portable api 必须执行迁移，r5-api 必须执行原生过程/模型；
+`test_r5_d5_ui.py` 与 `test_r5_d5_browser.py` 在 r5-browser 层执行各自真实 Chromium spec。
+runner 按 JUnit classname/name 核对固定节点集合、重复、失败及跳过，不能用收集成功或
+普通层其他通过项替代。选择整个 tests 或相应文件时合同生效；单独节点调试应直接用
+pytest_bootstrap，不以部分调试收据作为整层通过。修改参数化节点时同步更新固定目录和
+`test_layer_selection.py` 的实际收集/分层校验。
+
+普通 API/browser child 使用现有环境白名单，清空 provider/embedding 配置，丢弃 R5 平台
+凭据和私有 pilot 路径；R5 fixture 仅创建合成回环模型和专用短期沙箱批准，不读取真实
+部署配置。受控沙箱实际执行依赖 Darwin 的 sandbox-exec；不支持的主机继续拒绝，不能
+以 skip 代替 R5 通过。当前 Ubuntu CI 不构成 Darwin 试点执行证据；完整 R5 门禁须在
+已登记专用 PostgreSQL、已安装 Chromium 和 Darwin 执行器的授权主机运行。
+
+新层复跑仍用同一验证资源、串行数据库验收。原始 HTTP/浏览器日志、临时证书、数据库
+连接和策略文件保留在私有目录；交付记录只含命令、节点、计数、版本和安全控制引用。
+真实 LOCAL/CLOUD 模型试用均待登记端点和专用凭据，不因确定性回环通过而勾选。
+
+
+`ci_r5_native` 明确分离原生测试。portable api/browser 都排除此标记；专门
+`r5-api`/`r5-browser` 用固定目录逐项要求真实执行。Darwin 上 `make check` 自动加
+`check-r5-api`，`make check-browser` 自动加 `check-r5-browser`，也可用
+`make check-r5-native` 串行运行两层。unsupported host 的显式 native 入口直接失败，
+不访问数据库或做环境跳过；其行为有离线测试。
+
+R5 macOS试点使用独立手动工作流 `.github/workflows/r5-native.yml`（`R5 macOS pilot acceptance`），
+只接受main上的 `workflow_dispatch`；普通PR及main push的 `Test OpenQMS` 不再派发此job。
+普通Linux后端、浏览器、迁移、权限及SDK检查继续运行，既有8项PR必需检查保持不变。
+这项调整针对部署目标为Linux的常规CI，不改变R5受控执行器仍限Darwin/dev、默认关闭的边界。
+
+工作流进入main后，需要验收macOS试点时手动运行：
+
+```bash
+gh workflow run r5-native.yml --ref main --repo Open-Industry-System/OpenQMS
+```
+
+Ubuntu preflight校验事件、main ref和SHA格式，冻结本次dispatch的main提交；通过后才可分配
+`[self-hosted, macOS, openqms-r5-sandbox]`，checkout精确冻结SHA。feature分支dispatch会失败，
+不会将其代码送入native runner。手动工作流保留 `r5-native` job名、45分钟超时、原生API＋Chromium
+完整固定目录、job绑定独占PG15及失败／缺失／skip拒绝语义；没有匹配runner会等待，缺少bundle会失败。
+手动试点验收是独立结果，普通Linux CI成功不代表macOS原生验收成功，也不代表Linux沙箱已实现。
+
+runner/hook 配置与远端原生执行仍为 **PENDING / NOT RUN**：需要维护者配置此专用 runner，
+预装项目依赖、setuptools79.0.1、Node、Chromium、sandbox-exec、Docker 与缓存 PG15；
+每个 job 的 hook 必须新建独占 PG15 实例，并在 `$RUNNER_TEMP/openqms-r5-native-job.json`
+写 owner-only（0600）JSON：`GITHUB_RUN_ID`、`GITHUB_RUN_ATTEMPT`、`GITHUB_JOB`、
+`created_unix`、`owner_nonce`、`OPENQMS_TEST_RESOURCE_FILE`、`TEST_DATABASE_URL`。
+登记文件仍按现有 owned_resources 合同核容器完整 ID、owner 标签、镜像、回环端口与
+专用测试库。bundle 必须匹配实际 job，15分钟内创建，owner 与登记一致；不接受共享或
+历史资源回退。入口不读取 dotenv/真实 provider，不搜索资源、不创建或删除资源；
+每轮 hook 按自身生命周期保留或精确处置所登记资源。未配置 runner 不等于已通过。
+仅上传现有过滤日志和控制收据，bundle/登记/凭据/原始截图不上传。
+
+
+本轮专属库允许按已登记 owner 使用随机 `*_test` 名称；embedding/独立事务测试 helper
+保留原显式 `qms_test` 配置，并只对其他名称走现有容器归属及实际数据库身份双重核验。
+这不改变 characteristic 浏览器 bootstrap 的专用端点限制。`mig_db_url` 在创建自己的
+`qms_migtest_<32hex>_test` 后暂设 DATABASE_URL 时，helper 仅对与已登记父库同
+连接身份、无 query、相同 driver 且精确匹配 recorded URL 的情况，用验证副本恢复父库
+配置；不重写实际环境、不允许任意 sibling DB，不删除任何连接/名称或 libpq 保护。

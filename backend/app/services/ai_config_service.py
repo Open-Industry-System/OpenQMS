@@ -7,6 +7,7 @@ the global LLM and embedding provider instances so changes take effect immediate
 
 import asyncio
 import logging
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.services.connector_security import canonical_origin
+from app.core.tenant_transaction import require_single_tenant_global_feature
 from app.models.audit import AuditLog
 from app.models.system_setting import SystemSetting
 from app.schemas.ai_config import AIConfigOut, AIConfigUpdate
@@ -119,6 +122,7 @@ async def update_ai_config(
     app_state: Any,
 ) -> AIConfigOut:
     """Persist updated AI config and recreate providers."""
+    require_single_tenant_global_feature("global AI configuration")
     # Read current DB values so we can keep the existing API key if masked.
     result = await db.execute(select(SystemSetting).where(SystemSetting.key.in_(AI_CONFIG_KEYS)))
     existing = {row.key: row for row in result.scalars().all()}
@@ -129,6 +133,85 @@ async def update_ai_config(
     changed_fields: dict[str, Any] = {}
 
     payload = update.model_dump()
+    # Match the provider factories' URL/provider/key fallback rules before any
+    # write. An empty DB value falls back to env; masked keys retain DB/env.
+    current = {key: _coerce(key, existing[key].value) if key in existing else None
+               for key in AI_CONFIG_KEYS}
+    current = {key: value if value not in (None, "") else _env_default(key)
+               for key, value in current.items()}
+    proposed = {}
+    for key, value in payload.items():
+        if key in _KEYS_NEVER_LOGGED and value == MASKED_VALUE:
+            proposed[key] = current[key]
+        else:
+            proposed[key] = value if value not in (None, "") else _env_default(key)
+
+    def destinations(values):
+        raw_llm_provider = values["llm_provider"]
+        # The agent adapter lowercases provider names and also supports SDK
+        # aliases. Both it and the global factories delegate missing URLs to
+        # the SDK, whose environment override precedes its hardcoded default.
+        llm_provider = raw_llm_provider.lower()
+        if llm_provider in ("claude", "anthropic"):
+            llm_provider = "anthropic"
+            llm_url = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+        else:
+            if llm_provider in ("openai", "deepseek", "ark"):
+                llm_provider = "openai"
+            llm_url = values["llm_base_url"] or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        # Embedding factory strips both explicit and fallback provider names;
+        # unlike the agent adapter, it does not lowercase them. E2E's implicit
+        # hash provider never consumes a key, even if LLM_PROVIDER is OpenAI.
+        explicit_emb_provider = values["embedding_provider"].strip()
+        emb_provider = explicit_emb_provider or raw_llm_provider.strip()
+        if explicit_emb_provider in ("hash", "e2e", "deterministic") or (
+            settings.E2E_MODE and not explicit_emb_provider
+        ):
+            emb_provider = "hash"
+        emb_url = values["embedding_base_url"] or values["llm_base_url"] or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        return {
+            "llm": (llm_provider, canonical_origin(llm_url)
+                    if llm_provider in ("openai", "anthropic") else None),
+            "embedding": (emb_provider, canonical_origin(emb_url)
+                          if emb_provider == "openai" else None),
+        }
+
+    old_destinations, new_destinations = destinations(current), destinations(proposed)
+    current_key_sources = {
+        key: (key, "db" if key in existing and existing[key].value else "env")
+        for key in _KEYS_NEVER_LOGGED
+    }
+    proposed_key_sources = {
+        key: current_key_sources[key] if payload[key] == MASKED_VALUE
+        else (key, "env" if payload[key] in (None, "") else "request")
+        for key in _KEYS_NEVER_LOGGED
+    }
+
+    def effective_key(values, prefix):
+        key = prefix + "_api_key"
+        if prefix == "embedding" and not values[key]:
+            return "llm_api_key"
+        return key
+
+    key_consumers = {"llm": ("openai", "anthropic"), "embedding": ("openai",)}
+    old_bindings = {
+        (current_key_sources[effective_key(current, prefix)], old_destinations[prefix])
+        for prefix in ("llm", "embedding")
+        if current[effective_key(current, prefix)]
+        and old_destinations[prefix][0] in key_consumers[prefix]
+    }
+    for prefix in ("llm", "embedding"):
+        old_destination, new_destination = old_destinations[prefix], new_destinations[prefix]
+        secret_key = effective_key(proposed, prefix)
+        # A stable URL can still select a different hidden credential: clearing
+        # an embedding key may enable LLM-key or environment-key fallback.
+        # Only reuse a hidden credential at a destination it already served.
+        hidden_binding = (proposed_key_sources[secret_key], new_destination)
+        if (proposed[secret_key] and new_destination[0] in key_consumers[prefix]
+                and payload[secret_key] in (None, "", MASKED_VALUE)
+                and ((old_destination != new_destination and old_destination[0] in key_consumers[prefix])
+                     or hidden_binding not in old_bindings)):
+            raise ValueError("Changing an AI provider origin or credential source requires explicit API key re-entry")
     for key in AI_CONFIG_KEYS:
         value = payload.get(key)
 
@@ -194,6 +277,7 @@ def _build_snapshot(values: dict[str, Any]) -> Any:
 
 async def _rebuild_providers(db: AsyncSession, app_state: Any) -> None:
     """Recreate LLM and embedding providers from the latest settings."""
+    require_single_tenant_global_feature("global AI provider")
     config = await get_ai_config(db)
     snapshot = _build_snapshot(config.model_dump())
 
@@ -277,7 +361,7 @@ class AIConfigTestResult:
 async def _build_effective_snapshot(
     db: AsyncSession, update: AIConfigUpdate
 ) -> Any:
-    """Merge submitted values with stored/env values, resolving the masked API key."""
+    """Resolve non-secret settings; tests use only explicitly entered API keys."""
     result = await db.execute(select(SystemSetting).where(SystemSetting.key.in_(AI_CONFIG_KEYS)))
     rows = {row.key: row.value for row in result.scalars().all()}
 
@@ -285,10 +369,8 @@ async def _build_effective_snapshot(
     payload = update.model_dump()
     for key in AI_CONFIG_KEYS:
         submitted = payload.get(key)
-        if key in ("llm_api_key", "embedding_api_key") and submitted == MASKED_VALUE:
-            # Keep the stored key (or env default).
-            stored = _coerce(key, rows.get(key))
-            effective[key] = stored if stored not in (None, "") else _env_default(key)
+        if key in ("llm_api_key", "embedding_api_key"):
+            effective[key] = "" if submitted in (None, "", MASKED_VALUE) else submitted
             continue
         if submitted in (None, ""):
             stored = _coerce(key, rows.get(key))
@@ -306,6 +388,7 @@ async def test_ai_config(
 
     Nothing is persisted. Returns per-provider ok/latency/error.
     """
+    require_single_tenant_global_feature("global AI provider test")
     from app.services.llm_provider import create_llm_provider
     from app.services.embedding_provider import create_embedding_provider
 
@@ -319,7 +402,9 @@ async def test_ai_config(
         if provider is None:
             llm_result = ProviderTestResult(
                 ok=False,
-                detail="未配置 LLM Provider（纯规则引擎模式，无需测试）",
+                detail=("测试需要重新输入 API Key，不会使用已保存的密钥"
+                        if snapshot.LLM_PROVIDER in ("openai", "claude") and not snapshot.LLM_API_KEY
+                        else "未配置 LLM Provider（纯规则引擎模式，无需测试）"),
             )
         else:
             start = time.perf_counter()
@@ -353,7 +438,10 @@ async def test_ai_config(
         if provider is None:
             emb_result = ProviderTestResult(
                 ok=False,
-                detail="未配置 Embedding Provider",
+                detail=("测试需要重新输入 API Key，不会使用已保存的密钥"
+                        if (snapshot.EMBEDDING_PROVIDER or snapshot.LLM_PROVIDER) == "openai"
+                        and not (snapshot.EMBEDDING_API_KEY or snapshot.LLM_API_KEY)
+                        else "未配置 Embedding Provider"),
             )
         else:
             start = time.perf_counter()

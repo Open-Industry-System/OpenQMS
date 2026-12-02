@@ -6,14 +6,18 @@ export async function login(data: LoginRequest): Promise<TokenResponse> {
   return resp.data;
 }
 
-export async function refreshToken(refresh_token: string): Promise<{ access_token: string; refresh_token: string }> {
-  const resp = await client.post("/auth/refresh", { refresh_token });
+export async function refreshToken(refresh_token: string, signal?: AbortSignal): Promise<{ access_token: string; refresh_token: string }> {
+  const resp = await client.post("/auth/refresh", { refresh_token }, ...(signal ? [{ signal }] as const : [] as const));
   return resp.data;
 }
 
-export async function getMe(): Promise<User> {
+export async function getMe(): Promise<{ user: User; requestAccessToken: string | null }> {
   const resp = await client.get("/auth/me");
-  return resp.data;
+  const authorization = resp.config.headers.Authorization;
+  const requestAccessToken = typeof authorization === "string" && authorization.startsWith("Bearer ")
+    ? authorization.slice("Bearer ".length)
+    : null;
+  return { user: resp.data, requestAccessToken };
 }
 
 export async function listUsers(): Promise<User[]> {

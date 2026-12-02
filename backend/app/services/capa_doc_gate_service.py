@@ -18,11 +18,49 @@ from app.models.fmea import FMEADocument
 from app.services.agent import provider_adapter
 from app.services.agent.provider_adapter import ProviderClient, ProviderNotConfiguredError
 from app.services.version_service import get_latest_cp_version, get_latest_fmea_version
+from app.services.cp_sync_protection import cp_input_state, lock_analysis_inputs
+from app.services.capa_review_guard import lock_current_material_write
+from app.services.capa_current_access import current_capa_actor_target, require_business_namespace
+from app.core.permissions import PermissionLevel
 
 logger = logging.getLogger(__name__)
 STALE_THRESHOLD_SECONDS = 300  # 5 min; running older than 2x = stale
 RETRY_AFTER_SECONDS = 2
 _ALLOWED_NODE_TYPES = {"FailureMode", "FailureEffect", "FailureCause", "ProcessStep", "Function", "WorkElement"}
+
+
+async def _fresh_capa_phase(db, capa):
+    # Re-admit each transaction through the captured tenant binding; never
+    # restore a public-fallback path or trust expired scalar attributes.
+    from sqlalchemy import inspect
+    from app.services.control_plan_service import _import_tenant_boundary
+    identity = inspect(capa).identity
+    if identity is None:
+        raise ValueError("CAPA input is not persisted")
+    await require_business_namespace(db)
+    await _import_tenant_boundary(db, extra_tables=(
+        "capa_eightd", "capa_docg_analysis", "capa_docg_audit", "capa_docg_decision"))
+    fresh = await db.get(CAPAEightD, identity[0], populate_existing=True)
+    if fresh is None:
+        raise ValueError("CAPA input no longer exists")
+    return fresh
+
+
+async def _lock_doc_gate_write(
+    db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID,
+    required_level: PermissionLevel = PermissionLevel.EDIT,
+) -> CAPAEightD:
+    """Authorize, lock, and validate CAPA material before D8 gate mutation."""
+    capa = await lock_current_material_write(
+        db, capa, user_id, required_level
+    )
+    if capa.status != "D8_GATE_PENDING":
+        raise ValueError("当前状态不可写入文档门禁")
+    from types import SimpleNamespace
+    from app.services.capa_d5_measures import full_d5_material
+    capa._d5_material = await full_d5_material(db, capa,
+        scope=SimpleNamespace(user=SimpleNamespace(user_id=user_id)))
+    return capa
 
 
 async def generate_impact_analysis(db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID) -> dict:
@@ -51,11 +89,11 @@ async def get_latest_analysis(db: AsyncSession, capa: CAPAEightD) -> dict | None
 # ---------------------------------------------------------------------------
 
 async def _phase1_create_running(db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID) -> dict:
-    # Lock capa row
-    await db.execute(
-        text("SELECT 1 FROM capa_eightd WHERE report_id=:cid FOR UPDATE"),
-        {"cid": capa.report_id},
-    )
+    capa = await _fresh_capa_phase(db, capa)
+    capa = await _lock_doc_gate_write(db, capa, user_id)
+    from app.services.capa_d5_measures import require_legacy_d5_only
+    await require_legacy_d5_only(db, capa.report_id)
+    # The parent lock is retained through phase 1's small transaction.
     # Demote old current (fail-closed: before credential check)
     await db.execute(
         update(CapaDocgAnalysis)
@@ -109,9 +147,10 @@ async def _phase1_create_running(db: AsyncSession, capa: CAPAEightD, user_id: uu
     )
     db.add(analysis)
     await db.flush()
+    response = {"status": "phase1_done", "analysis_id": str(analysis.analysis_id),
+                "attempt_token": attempt_token, "client": client}
     await db.commit()
-    return {"status": "phase1_done", "analysis_id": str(analysis.analysis_id),
-            "attempt_token": attempt_token, "client": client}
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -119,8 +158,10 @@ async def _phase1_create_running(db: AsyncSession, capa: CAPAEightD, user_id: uu
 # ---------------------------------------------------------------------------
 
 async def _phase2_llm(db: AsyncSession, capa: CAPAEightD, p1: dict) -> dict:
+    capa = await _fresh_capa_phase(db, capa)
     candidates = await _build_allowlist(db, capa)
     input_hash = _compute_input_hash(capa, candidates)
+    cp_inputs = await cp_input_state(db, capa.factory_id, capa.product_line_code)
     prompt = _build_prompt(capa, candidates)
     # Commit any autobegun read txn before calling LLM
     await db.commit()
@@ -135,6 +176,7 @@ async def _phase2_llm(db: AsyncSession, capa: CAPAEightD, p1: dict) -> dict:
         return {"llm_error": f"LLM 输出非对象: {type(raw).__name__}"}
     raw["model"] = getattr(pc, "model", "unknown")
     raw["_input_hash"] = input_hash
+    raw["_cp_input_hash"] = cp_inputs
     raw["_candidates"] = candidates
     return raw
 
@@ -144,6 +186,8 @@ async def _phase2_llm(db: AsyncSession, capa: CAPAEightD, p1: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 async def _phase3_cas(db: AsyncSession, capa: CAPAEightD, p1: dict, phase2: dict, user_id: uuid.UUID) -> dict:
+    capa = await _fresh_capa_phase(db, capa)
+    capa = await _lock_doc_gate_write(db, capa, user_id)
     analysis_id = uuid.UUID(p1["analysis_id"])
     attempt_token = p1["attempt_token"]
     now = datetime.now(timezone.utc)
@@ -173,9 +217,13 @@ async def _phase3_cas(db: AsyncSession, capa: CAPAEightD, p1: dict, phase2: dict
     # made during the LLM window.)
     await db.execute(text("SELECT 1 FROM capa_eightd WHERE report_id=:cid FOR UPDATE"), {"cid": capa.report_id})
     await db.refresh(capa)
+    # Root -> analysis -> CP parents; never CP -> analysis (waiver/audit order).
+    await db.execute(select(CapaDocgAnalysis.analysis_id).where(
+        CapaDocgAnalysis.analysis_id == analysis_id).with_for_update())
+    cp_inputs = await cp_input_state(db, capa.factory_id, capa.product_line_code, lock=True)
     candidates = await _build_allowlist(db, capa)
     cur_hash = _compute_input_hash(capa, candidates)
-    if cur_hash != phase2["_input_hash"]:
+    if cur_hash != phase2["_input_hash"] or cp_inputs != phase2.get("_cp_input_hash"):
         res = await db.execute(
             update(CapaDocgAnalysis)
             .where(CapaDocgAnalysis.analysis_id == analysis_id,
@@ -398,6 +446,8 @@ def _compute_input_hash(capa: CAPAEightD, candidates: list[dict]) -> str:
             for c in candidates
         ),
     }
+    if getattr(capa, '_d5_material', None):
+        payload['d5_measures'] = capa._d5_material
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -726,6 +776,7 @@ from app.services.diff_engine import diff_fmea_graphs, diff_cp_headers
 
 async def run_audit(db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID) -> dict:
     """Audit each affected doc's version bump + key-point coverage. Insert audit + decision rows."""
+    capa = await _lock_doc_gate_write(db, capa, user_id)
     analysis = await db.scalar(
         select(CapaDocgAnalysis).where(
             CapaDocgAnalysis.capa_id == capa.report_id, CapaDocgAnalysis.is_current == True
@@ -733,6 +784,36 @@ async def run_audit(db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID) -> d
     )
     if analysis is None or analysis.status != "done":
         raise ValueError("未生成有效影响分析")
+    if not analysis.affected_docs:
+        raise ValueError("空影响清单须人工确认，不可运行自动审核")
+    # JSON references have no FK to their source.  Serialize their creation
+    # with source deletion in CAPA -> ProductLine -> document order.
+    from app.services.product_line_service import lock_candidate_scopes
+    from app.services.version_service import lock_version_parents_in_order
+    identities = []
+    for doc in analysis.affected_docs:
+        if not isinstance(doc, dict) or doc.get("doc_type") not in {"fmea", "control_plan"}:
+            raise ValueError("影响清单文档非法")
+        try:
+            identities.append((doc["doc_type"], uuid.UUID(str(doc["doc_id"]))))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("影响清单文档非法") from exc
+    await lock_candidate_scopes(db, [(capa.factory_id, capa.product_line_code)])
+    # Lock the complete CP input set before a referenced subset: otherwise
+    # another CAPA publisher can take the same CPs in the reverse UUID order.
+    await lock_analysis_inputs(db, analysis)
+    await lock_version_parents_in_order(db, identities)
+    # Refresh actor activity, namespace and target authority after source waits.
+    capa = await current_capa_actor_target(db, user_id, capa.report_id, PermissionLevel.EDIT)
+    analysis = await db.scalar(
+        select(CapaDocgAnalysis).where(
+            CapaDocgAnalysis.analysis_id == analysis.analysis_id,
+            CapaDocgAnalysis.capa_id == capa.report_id,
+            CapaDocgAnalysis.is_current == True,
+        ).execution_options(populate_existing=True)
+    )
+    if analysis is None or analysis.status != "done":
+        raise ValueError("影响分析已失效，请重新生成影响分析")
     # C9 precheck
     candidates = await _build_allowlist(db, capa)
     cur_hash = _compute_input_hash(capa, candidates)
@@ -818,6 +899,21 @@ async def _insert_decision(db, analysis_id, factory_id, decision, user_id, now, 
         select(CapaDocgDecision.revision).where(CapaDocgDecision.analysis_id == analysis_id)
         .order_by(CapaDocgDecision.revision.desc()).limit(1)
     )
+    # Every decision path (audit, no-affected, defer and waiver) converges here
+    # after its last analysis/document lock wait. Cached pre-wait D5 material is
+    # not authority for committing a complete-material decision.
+    from types import SimpleNamespace
+    from app.services.capa_d5_measures import _formal_ids, full_d5_material
+    identity = (await db.execute(select(CapaDocgAnalysis.capa_id,
+        CapaDocgAnalysis.analysis_input_hash).where(CapaDocgAnalysis.analysis_id == analysis_id))).one()
+    if await _formal_ids(db, identity.capa_id):
+        level = PermissionLevel.APPROVE if waiver_items is not None else PermissionLevel.EDIT
+        current = await current_capa_actor_target(db, user_id, identity.capa_id, level)
+        candidates = await _build_allowlist(db, current)
+        current._d5_material = await full_d5_material(db, current,
+            scope=SimpleNamespace(user=SimpleNamespace(user_id=user_id)))
+        if _compute_input_hash(current, candidates) != identity.analysis_input_hash:
+            raise ValueError("分析输入已变更，请重新生成影响分析")
     db.add(CapaDocgDecision(
         analysis_id=analysis_id, audit_run_id=audit_run_id,
         revision=(max_rev if max_rev is not None else -1) + 1,
@@ -1025,6 +1121,7 @@ async def record_defer(db: AsyncSession, capa: CAPAEightD, reason: str, owner_id
     product-line filtering, NOT factory scope (factory_scope.py docstring) — do
     not treat it as group-admin cross-factory access.
     """
+    capa = await _lock_doc_gate_write(db, capa, user_id)
     if not reason or not str(reason).strip():
         raise ValueError("defer reason 必填")
     from app.models.user import User
@@ -1043,6 +1140,7 @@ async def record_defer(db: AsyncSession, capa: CAPAEightD, reason: str, owner_id
     )
     if analysis is None:
         raise ValueError("未生成影响分析")
+    await lock_analysis_inputs(db, analysis)
     # C9 precheck
     candidates = await _build_allowlist(db, capa)
     if _compute_input_hash(capa, candidates) != analysis.analysis_input_hash:
@@ -1065,6 +1163,7 @@ async def confirm_no_affected(
     db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID, reason: str | None = None,
 ) -> dict:
     """Engineer confirms an empty affected_docs list is correct -> decision=passed (no_affected_confirmed)."""
+    capa = await _lock_doc_gate_write(db, capa, user_id)
     analysis = await db.scalar(
         select(CapaDocgAnalysis).where(
             CapaDocgAnalysis.capa_id == capa.report_id, CapaDocgAnalysis.is_current == True
@@ -1072,6 +1171,7 @@ async def confirm_no_affected(
     )
     if analysis is None or analysis.status != "done":
         raise ValueError("未生成有效影响分析")
+    await lock_analysis_inputs(db, analysis)
     candidates = await _build_allowlist(db, capa)
     if _compute_input_hash(capa, candidates) != analysis.analysis_input_hash:
         raise ValueError("分析输入已变更，请重新生成影响分析")
@@ -1115,6 +1215,7 @@ async def record_gate_waiver(
 
     Caller must require APPROVE permission on the capa module (enforced in API).
     """
+    capa = await _lock_doc_gate_write(db, capa, user_id, PermissionLevel.APPROVE)
     if not reason or not str(reason).strip():
         raise ValueError("waiver reason 必填")
     if not items:
@@ -1134,6 +1235,7 @@ async def record_gate_waiver(
         text("SELECT 1 FROM capa_docg_analysis WHERE analysis_id=:aid FOR UPDATE"),
         {"aid": analysis.analysis_id},
     )
+    await lock_analysis_inputs(db, analysis)
     latest_decision = await db.scalar(
         select(CapaDocgDecision).where(CapaDocgDecision.analysis_id == analysis.analysis_id)
         .order_by(CapaDocgDecision.revision.desc()).limit(1)

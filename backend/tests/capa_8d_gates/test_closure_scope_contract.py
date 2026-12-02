@@ -50,6 +50,11 @@ async def advance(case, report, target, headers=None, **kwargs):
     } | kwargs)
 
 
+async def approve(case, report):
+    review = await case.outcome_expectation(report)
+    return await advance(case, report, "D8_CLOSURE", **review)
+
+
 async def saved(case, report):
     return checked(await case.api.get(path(report), headers=case.viewer))
 
@@ -77,6 +82,7 @@ async def prepared_report(case, status="D8_GATE_PENDING", **overrides):
 async def ready_for_approval(case, **overrides):
     """Arrange a checked no-affected result for tests of the subsequent business decision."""
     report = await prepared_report(case, **overrides)
+    await case.add_verified_cause(report)
     engineer = await case.db.get(User, case.engineer_id)
     await _make_done_analysis(case.db, report, engineer, [])
     await case.db.commit()
@@ -162,7 +168,7 @@ async def test_8d16_closure_preserves_open_related_decisions(eightd_case, eviden
     case.db.add_all([finding, alert, inspection])
     await case.db.flush()
 
-    assert checked(await advance(case, report, "D8_CLOSURE"))["capa"]["status"] == "D8_CLOSURE"
+    assert checked(await approve(case, report))["capa"]["status"] == "D8_CLOSURE"
     fresh = await saved(case, report)
     assert fresh["linked_scar"]["status"] == scar["status"]
     for record in (complaint, finding, alert, inspection):
@@ -175,7 +181,7 @@ async def test_8d16_closure_preserves_open_related_decisions(eightd_case, eviden
 async def test_8d17_no_similar_product_records_empty_assessment(eightd_case, evidence_provider):
     case = eightd_case
     report = await ready_for_approval(case)
-    result = checked(await advance(case, report, "D8_CLOSURE"))["capa"]
+    result = checked(await approve(case, report))["capa"]
     assert result["status"] == "D8_CLOSURE"
     check = result["lateral_diffusion"]
     assert check["status"] == "empty" and check["similar_products"] == []
@@ -211,7 +217,7 @@ async def test_8d17_manual_assessment_allows_closure_when_automated_advice_is_un
         "assessments": [proposal],
     }))
     assert reviewed["assessments"][0]["evidence_refs"] == proposal["evidence_refs"]
-    completed = checked(await advance(case, report, "D8_CLOSURE"))["capa"]
+    completed = checked(await approve(case, report))["capa"]
     assert completed["status"] == "D8_CLOSURE"
     assert (await saved(case, report))["lateral_diffusion"]["assessments"][0]["decision"] == "notify"
 
@@ -225,7 +231,7 @@ async def test_8d17_critical_similar_scope_stays_open_until_human_decision(eight
         "assessments": [proposal],
     }))
     assert pending["assessments"][0]["status"] == "pending_scope"
-    refused = await advance(case, report, "D8_CLOSURE")
+    refused = await approve(case, report)
     assert refused.status_code in REJECTED, refused.text
     assert (await saved(case, report))["status"] == "D8_APPROVAL_PENDING"
 
@@ -234,7 +240,7 @@ async def test_8d17_unreviewed_similar_scope_keeps_approval_pending(eightd_case,
     case = eightd_case
     await add_similar_line(case)
     report = await ready_for_approval(case)
-    rejected = await advance(case, report, "D8_CLOSURE")
+    rejected = await approve(case, report)
     assert rejected.status_code in REJECTED, rejected.text
     assert (await saved(case, report))["status"] == "D8_APPROVAL_PENDING"
     assert not await audit_records(case, report, "D8_APPROVED")
@@ -274,7 +280,7 @@ async def test_8d18_reopen_preserves_previous_approval_and_requires_fresh_eviden
 async def test_8d19_knowledge_replays_keep_one_source_and_respect_scope(eightd_case, evidence_provider):
     case = eightd_case
     report = await ready_for_approval(case)
-    assert checked(await advance(case, report, "D8_CLOSURE"))["capa"]["status"] == "D8_CLOSURE"
+    assert checked(await approve(case, report))["capa"]["status"] == "D8_CLOSURE"
     first = checked(await case.api.post(f"{path(report)}/sink-knowledge", headers=case.engineer))
     repeat = checked(await case.api.post(f"{path(report)}/sink-knowledge", headers=case.engineer))
     assert first["entry_id"] == repeat["entry_id"] and first["source_id"] == str(report.report_id)
@@ -363,9 +369,12 @@ async def test_8d22_competing_approval_decisions_have_one_effect(eightd_committe
     case = eightd_committed_case
     report = await ready_for_approval(case)
     second_args = {"reject_reason": "验证记录需重新核对"} if second_target == "D7_PREVENTION" else {}
+    first_review = await case.outcome_expectation(report, case.manager)
+    second_review = await case.outcome_expectation(report, case.second_manager)
+    assert first_review == second_review
     outcomes = await asyncio.gather(
-        advance(case, report, "D8_CLOSURE"),
-        advance(case, report, second_target, case.second_manager, **second_args),
+        advance(case, report, "D8_CLOSURE", **first_review),
+        advance(case, report, second_target, case.second_manager, **second_review, **second_args),
     )
     assert sum(response.is_success for response in outcomes) == 1, [(r.status_code, r.text) for r in outcomes]
     assert all(response.is_success or response.status_code in REJECTED for response in outcomes)
@@ -380,12 +389,12 @@ async def test_8d22_failed_signoff_rolls_back_knowledge_and_retry_is_single(eigh
     report = await ready_for_approval(case)
     await case.db.execute(text("ALTER TABLE audit_logs ADD CONSTRAINT block_8d_approval CHECK (action <> 'D8_APPROVED')"))
     await case.db.commit()
-    outcome = await advance(case, report, "D8_CLOSURE")
+    outcome = await approve(case, report)
     assert not outcome.is_success, outcome.text
     assert (await saved(case, report))["status"] == "D8_APPROVAL_PENDING"
     assert not await audit_records(case, report, "D8_APPROVED")
     assert not list(await case.db.scalars(select(KnowledgeEntry).where(KnowledgeEntry.source_id == report.report_id)))
     await case.db.execute(text("ALTER TABLE audit_logs DROP CONSTRAINT block_8d_approval"))
     await case.db.commit()
-    assert checked(await advance(case, report, "D8_CLOSURE"))["capa"]["status"] == "D8_CLOSURE"
+    assert checked(await approve(case, report))["capa"]["status"] == "D8_CLOSURE"
     assert len(await audit_records(case, report, "D8_APPROVED")) == 1

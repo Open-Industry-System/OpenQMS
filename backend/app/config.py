@@ -11,6 +11,25 @@ class Settings(BaseSettings):
     SECRET_KEY: str = "dev-secret-key-change-in-production"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    CAPA_D4_TEXT_PREVIEW_ENABLED: bool = False
+    AGENT_TASK_RUNTIME_ENABLED: bool = False
+    AGENT_TASK_ATTACHMENTS_ENABLED: bool = False
+    AGENT_TASK_ATTACHMENT_STORAGE_ROOT: str = ""
+    AGENT_TASK_ATTACHMENT_MAX_BYTES: int = Field(
+        default=20 * 1024 * 1024, ge=1, le=20 * 1024 * 1024
+    )
+    AGENT_TASK_ATTACHMENT_MAX_PER_TASK: int = Field(default=5, ge=1, le=5)
+    AGENT_TASK_ATTACHMENT_RETENTION_HOURS: int = Field(default=168, ge=1, le=168)
+    AGENT_TASK_ATTACHMENT_CLAMAV_HOST: str = ""
+    AGENT_TASK_ATTACHMENT_CLAMAV_PORT: int = Field(default=3310, ge=1, le=65535)
+    AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS: int = Field(default=60, ge=1, le=60)
+    AGENT_R5_CONTROLLED_ENABLED: bool = False
+    AGENT_R5_CONTROLLED_POLICY_FILE: str | None = None
+    AGENT_D4_TEXT_LOCAL_TRIAL_ENABLED: bool = False
+    AGENT_D4_TEXT_LOCAL_TRIAL_POLICY_FILE: str | None = None
+    AGENT_LOCAL_TRIAL_MODE: str = "disabled"
+    AGENT_LOCAL_TRIAL_POLICY_PATH: str = ""
+    AGENT_RUN_TOKEN_TTL_MINUTES: int = Field(default=5, ge=1, le=30)
     ALGORITHM: str = "HS256"
 
     # Neo4j
@@ -38,6 +57,9 @@ class Settings(BaseSettings):
     SEARCH_VECTOR_WEIGHT: float = 0.7   # weight for vector search in RRF
     SEARCH_FULLTEXT_WEIGHT: float = 0.3 # weight for fulltext search in RRF
 
+    # Exact ERP origins -> deployment-approved resolved CIDRs (JSON env value).
+    ERP_ALLOWED_ORIGINS: dict[str, list[str]] = Field(default_factory=dict)
+
     # E2E test mode: enables /api/e2e/* endpoints. NEVER true in production.
     E2E_MODE: bool = False
 
@@ -51,9 +73,14 @@ class Settings(BaseSettings):
     @field_validator("SECRET_KEY")
     @classmethod
     def reject_default_secret(cls, v: str) -> str:
-        if v == "dev-secret-key-change-in-production":
+        normalized = v.strip()
+        if not normalized or normalized in {
+            "dev-secret-key-change-in-production",
+            "change-me-in-production",
+            "REQUIRED_GENERATED_ON_SERVER",
+        }:
             raise ValueError(
-                "SECRET_KEY must be changed from the default value. "
+                "SECRET_KEY must be set to a non-placeholder value. "
                 "Set it via the SECRET_KEY environment variable or in your .env file."
             )
         return v

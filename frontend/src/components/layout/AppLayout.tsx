@@ -1,6 +1,8 @@
 import { useState, useEffect, ReactNode, useMemo } from "react";
 import { Outlet, useNavigate, useLocation } from "react-router-dom";
 import { Layout, Menu, Button, Avatar, Dropdown, Space, Select, Tooltip, Badge } from "antd";
+import { AgentTaskProvider } from "../agent/AgentTaskContext";
+import AgentSidebar from "../agent/AgentSidebar";
 import LanguageSwitcher from "../LanguageSwitcher";
 import type { MenuProps } from "antd";
 import {
@@ -322,6 +324,31 @@ export function filterMenuByPermission(
 }
 
 
+export function SharedD4AcceptanceLink({ username, roleKey, hostname }: {
+  username?: string;
+  roleKey?: string;
+  hostname: string;
+}) {
+  const { t } = useTranslation("layout");
+  const isAcceptanceAccount = (username === "engineer" && roleKey === "field_qe")
+    || (username === "manager" && roleKey === "manager");
+  if (hostname !== "test.preview.openqms.smartindustry.world" || !isAcceptanceAccount) {
+    return null;
+  }
+
+  return (
+    <a
+      href="https://d4.preview.openqms.smartindustry.world/"
+      target="_blank"
+      rel="noopener noreferrer"
+      style={{ color: "var(--qf-cyan)" }}
+    >
+      {t("header.d4Acceptance")}
+    </a>
+  );
+}
+
+
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const [showAccount, setShowAccount] = useState(false);
@@ -503,7 +530,12 @@ export default function AppLayout() {
                     {pl.name}
                   </Select.Option>
                 ))}
-            </Select> : <span>{t("header.noProductLines")}</span>}
+              </Select> : <span>{t("header.noProductLines")}</span>}
+            <SharedD4AcceptanceLink
+              username={user?.username}
+              roleKey={user?.is_active ? user.role_key : undefined}
+              hostname={window.location.hostname}
+            />
             <LanguageSwitcher />
             <Dropdown
               trigger={["hover", "click"]}
@@ -546,7 +578,10 @@ export default function AppLayout() {
           </Space>
         </Header>
         <Content style={{ padding: 24, background: "var(--qf-bg-base)", minWidth: 0 }}>
-          <Outlet />
+          <AgentTaskProvider>
+            <AgentSidebar />
+            <Outlet />
+          </AgentTaskProvider>
         </Content>
       </Layout>
     </Layout>

@@ -12,8 +12,22 @@ from app.models.agent import (
     AgentSession,
     AgentToolCall,
 )
+from app.models.agent_plugin import AgentPluginGrant, AgentPluginInstallation
+from app.models.agent_runtime_event import (
+    AgentEventReceipt, AgentProjectionReceipt, AgentResult, AgentResultReceipt, AgentRunEvent,
+)
+from app.models.agent_readonly_control import (
+    AgentCheckpointReceipt, AgentReadonlyCheckpoint, AgentTaskControl, AgentTaskUpdate,
+)
+from app.models.agent_task import AgentTask, AgentRun, AgentTaskGrant, AgentTaskMessage
+from app.models.agent_task_attachment import AgentTaskAttachment
 from app.models.agent_review_skill import AgentReviewSkill
 from app.models.agent_read_task import AgentReadTask
+from app.models.capa_d4_delivery import (
+    CapaD4RootCauseRevision, CapaD4RootCauseSourceProof, AgentRestrictedProjectionReceipt,
+)
+from app.models.agent_derived_source import AgentPluginDerivedSourceScope, AgentTaskDerivedSourceScope
+from app.models.agent_task_request import AgentTaskSourceRequest
 from app.models.audit import AuditLog
 from app.models.login_audit_log import LoginAuditLog
 from app.models.system_log import SystemLog
@@ -123,9 +137,11 @@ from app.models.supply_chain_risk_map import SupplyChainRiskSnapshot
 
 # Platform-level models (public schema)
 from app.models.tenant import Tenant  # noqa: F401
+from app.models.tenant_attachment_disposal import TenantAttachmentStorageDisposal
 from app.models.tenant_migration import TenantMigration  # noqa: F401
 from app.models.user import User
 from app.models.user_dashboard_layout import UserDashboardLayout
+from app.models.user_refresh_session import UserRefreshSession
 
 from .plm import (
     PLMBOM,
@@ -140,12 +156,18 @@ from .plm import (
 )
 
 __all__ = [
-    "User", "FMEADocument", "CAPAEightD", "CapaLessonLearned", "AuditLog",
+    "User", "UserRefreshSession", "FMEADocument", "CAPAEightD", "CapaLessonLearned", "AuditLog",
     "CapaD3ImportRun", "CapaD3ContainmentSnapshot", "CapaD3ImpactReport",
     "CapaD3AdviceGeneration", "CapaD3AiAdvice", "CapaD3AdviceAdoption",
     "CapaD3Execution", "CapaDocgAnalysis", "CapaDocgAudit", "CapaDocgDecision",
     "CapaLateralDiffusionCheck", "CapaLateralNotification",
-    "AgentAction", "AgentCommitWhitelist", "AgentMemory", "AgentMessage", "AgentSession", "AgentToolCall", "AgentReadTask",
+    "AgentTask", "AgentRun", "AgentTaskGrant", "AgentTaskMessage", "AgentTaskAttachment",
+    "AgentCheckpointReceipt", "AgentReadonlyCheckpoint", "AgentTaskControl", "AgentTaskUpdate",
+    "AgentEventReceipt", "AgentProjectionReceipt", "AgentResult", "AgentResultReceipt", "AgentRunEvent",
+    "AgentAction", "AgentCommitWhitelist", "AgentMemory", "AgentMessage", "AgentPluginGrant", "AgentPluginInstallation", "AgentSession", "AgentToolCall",
+    "AgentReadTask", "CapaD4RootCauseRevision", "CapaD4RootCauseSourceProof",
+    "AgentRestrictedProjectionReceipt", "AgentPluginDerivedSourceScope",
+    "AgentTaskDerivedSourceScope", "AgentTaskSourceRequest",
     "ControlPlan", "ControlPlanItem", "QualityGoal",
     "AuditProgram", "AuditPlan", "AuditFinding", "AuditChecklistTemplate", "AuditProgramTargetFactory",
     "InspectionCharacteristic", "SampleBatch", "SampleValue", "SPCAlarm", "ControlLimitSnapshot",
@@ -224,4 +246,14 @@ __all__ = [
     "PlatformAdminUser",
     "ReferenceTemplate",
     "TenantMigration",
+    "TenantAttachmentStorageDisposal",
 ]
+from app.models.agent_d4_recovery import D4RecoveryCheckpoint, D4RecoveryRestart, D4TaskParentGrant
+
+from app.models.platform_login_attempt import PlatformLoginAttempt
+from app.models.agent_d5_command import AgentD5Command, AgentD5CheckpointPosition
+from app.models.capa_d5_proposal import CapaD5Proposal, CapaD5ProposalSource, CapaD5Measure, CapaD5Withdrawal, CapaD5StaffReceipt
+
+from app.models.agent_d5_basis import AgentD5BasisReceipt, AgentD5CommandBasis
+
+from app.models.agent_model_deployment import AgentModelDeployment, AgentTaskModelBinding

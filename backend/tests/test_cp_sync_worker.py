@@ -1,4 +1,10 @@
 import uuid
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app.config import settings
+from app.services import cp_sync_worker
 
 import pytest
 from sqlalchemy import select
@@ -42,12 +48,35 @@ async def test_applier_flips_only_pending_and_audits_each(db, default_factory, a
     await db.commit()
     assert n == 2
     audits = (await db.execute(select(AuditLog).where(
-        AuditLog.table_name == "control_plans", AuditLog.action == "UPDATE"))).scalars().all()
+        AuditLog.table_name == "control_plans", AuditLog.action == "UPDATE",
+        AuditLog.record_id.in_([cp.cp_id for cp in cps])))).scalars().all()
     assert len(audits) == 2  # 2 + N rule: one per flipped CP
+    assert {a.record_id for a in audits} == {cp.cp_id for cp in cps}
     for a in audits:
         assert a.changed_fields["sync_pending"] == "false->true"
         assert "source_fmea_version_id" not in a.changed_fields
         assert a.changed_fields["trigger_fmea_version_id"] == str(version_id)
+
+
+@pytest.mark.asyncio
+async def test_standalone_loop_uses_tenant_iterator_not_public_session(monkeypatch):
+    monkeypatch.setattr(settings, "TENANT_MODE", "dev")
+    tenant_session = object()
+    seen = []
+
+    async def tenant_iterator():
+        yield SimpleNamespace(slug="a"), tenant_session
+
+    async def process(db):
+        seen.append(db)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(cp_sync_worker, "run_for_each_tenant", tenant_iterator, raising=False)
+    monkeypatch.setattr(cp_sync_worker, "process_cp_sync_outbox_batch", process)
+    with patch.object(cp_sync_worker, "async_session", side_effect=AssertionError("public outbox"), create=True):
+        with pytest.raises(asyncio.CancelledError):
+            await cp_sync_worker._loop()
+    assert seen == [tenant_session]
 
 
 @pytest.mark.asyncio
@@ -59,5 +88,7 @@ async def test_worker_idempotent_no_duplicate_audit(db, default_factory, admin_u
     await process_cp_sync_outbox_batch(db)
     await process_cp_sync_outbox_batch(db)  # second run: row already completed
     audits = (await db.execute(select(AuditLog).where(
-        AuditLog.table_name == "control_plans", AuditLog.action == "UPDATE"))).scalars().all()
+        AuditLog.table_name == "control_plans", AuditLog.action == "UPDATE",
+        AuditLog.record_id.in_([cp.cp_id for cp in cps])))).scalars().all()
     assert len(audits) == 2  # still exactly one per CP
+    assert {a.record_id for a in audits} == {cp.cp_id for cp in cps}

@@ -9,6 +9,16 @@ Provides:
 """
 import os
 
+from tests.ci.python_isolation import bootstrap, is_pure
+
+bootstrap()
+
+
+def _require_database_lane():
+    if is_pure():
+        raise RuntimeError("pure_test_database_forbidden: select a real database lane")
+
+
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-pytest-only")
 
 import uuid
@@ -29,6 +39,7 @@ from app.models.plm import PLMConnection
 from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition
 from app.models.user import User
+from tests.services.agent_runtime.d4_fixture_support import runtime_tenant_template
 
 
 # ── Shared migration-test helpers ───────────────────────────────────────────
@@ -48,13 +59,52 @@ def _parse_pg(url: str) -> dict:
     }
 
 
+def _use_historical_migration_seed(monkeypatch):
+    """Keep the bootstrap fixture compatible with schemas before factory grant tracking."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import text
+
+    from app.services import tenant_service
+
+    seed_current_admin = tenant_service._seed_first_admin
+
+    async def seed_admin(session, request, factory_id, product_line_code):
+        if await session.scalar(text("""
+            SELECT EXISTS (SELECT 1 FROM pg_attribute
+            WHERE attrelid = 'users'::regclass AND attname = 'factory_grants_registered'
+              AND NOT attisdropped)
+        """)):
+            return await seed_current_admin(session, request, factory_id, product_line_code)
+
+        user_id = uuid.uuid4()
+        await session.execute(text("""
+            INSERT INTO users
+                (user_id, username, display_name, email, password_hash, role_id, legacy_role, factory_id, is_active)
+            SELECT :id, :email, :display_name, :email, :password_hash, role.id, 'admin', :factory, true
+            FROM role_definitions AS role WHERE role.role_key = 'admin'
+        """), {"id": user_id, "email": request.admin_email,
+               "display_name": request.admin_display_name or request.admin_email,
+               "password_hash": tenant_service.hash_password(request.admin_password), "factory": factory_id})
+        await session.execute(text("""
+            INSERT INTO user_factories (user_id, factory_id) VALUES (:id, :factory)
+        """), {"id": user_id, "factory": factory_id})
+        await session.execute(text("""
+            INSERT INTO user_product_lines (user_id, product_line_code) VALUES (:id, :line)
+        """), {"id": user_id, "line": product_line_code})
+        return SimpleNamespace(user_id=user_id)
+
+    monkeypatch.setattr(tenant_service, "_seed_first_admin", seed_admin)
+
+
 @pytest.fixture
 def mig_db_url(monkeypatch):
     """Create one-shot PG db (no migrations applied), return async URL. Teardown drops it."""
     from sqlalchemy import create_engine, text
 
+    _require_database_lane()
     pg = _parse_pg(_test_db_url)
-    mig_dbname = f"qms_migtest_{uuid.uuid4().hex}"
+    mig_dbname = f"qms_migtest_{uuid.uuid4().hex}_test"
     admin = create_engine(
         f"postgresql+psycopg://{pg['user']}:{pg['password'] or ''}@{pg['host']}:{pg['port']}/postgres",
         isolation_level="AUTOCOMMIT",
@@ -65,6 +115,8 @@ def mig_db_url(monkeypatch):
 
     mig_url = f"postgresql+asyncpg://{pg['user']}:{pg['password'] or ''}@{pg['host']}:{pg['port']}/{mig_dbname}"
     monkeypatch.setenv("DATABASE_URL", mig_url)
+    monkeypatch.setenv("OPENQMS_MIGRATION_TEST_DATABASE_URL", mig_url)
+    _use_historical_migration_seed(monkeypatch)
     try:
         yield mig_url
     finally:
@@ -91,6 +143,7 @@ _db_available: bool | None = None
 
 async def _check_db_available() -> bool:
     """Return True if the database is reachable, False otherwise."""
+    _require_database_lane()
     global _db_available
     if _db_available is not None:
         return _db_available
@@ -160,6 +213,7 @@ def sessionmaker():
     常规 ``db`` fixture 把 commit() 替换为 flush 并在外层事务内回滚，无法验证
     FOR UPDATE 行锁的并发语义。此 fixture 提供独立的、真实提交的 AsyncSession。
     """
+    _require_database_lane()
     return _test_session_factory
 
 
@@ -176,6 +230,8 @@ def pytest_collection_modifyitems(config, items):
     would error instead of skip in a no-DB lane — this marker makes them skip
     gracefully. DB availability is checked once (cached by _check_db_available).
     """
+    if is_pure():
+        return
     import asyncio
 
     db_available = asyncio.new_event_loop().run_until_complete(_check_db_available())
@@ -198,6 +254,7 @@ async def db():
 
     Skips the test if the database is not reachable.
     """
+    _require_database_lane()
     if not await _check_db_available():
         pytest.skip("Database not available")
     async with _test_session_factory() as session:

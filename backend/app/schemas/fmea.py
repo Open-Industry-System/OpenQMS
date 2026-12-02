@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.schemas.characteristic import Characteristic
+
 # DFMEA 专用节点类型（语义标识，字段与现有 Function 节点相同）
 # SystemFunction = "SystemFunction"
 # SubsystemFunction = "SubsystemFunction"
@@ -18,16 +20,6 @@ class RecommendationAdoption(BaseModel):
     source: str
     stage_index: int
     adopted_text: str
-
-
-class GraphCharacteristicSchema(BaseModel):
-    id: str
-    kind: Literal["product", "process"]
-    name: str
-    classification: str | None = None
-    specification: str | None = None
-    unit: str | None = None
-    related_product_characteristic_ids: list[str] | None = None
 
 
 class GraphNodeSchema(BaseModel):
@@ -45,8 +37,9 @@ class GraphNodeSchema(BaseModel):
     design_input: dict[str, str] | None = None
     work_element_id: str | None = None
     process_step_id: str | None = None
-    characteristics: list[GraphCharacteristicSchema] | None = None
-    
+    # An explicit empty collection is a confirmed characteristic assessment.
+    characteristics: list[Characteristic] | None = None
+
     # 风险分析属性 (Step 4 & 5)
     severity: int = Field(default=0, ge=0, le=10)            # 综合严重度 (1-10)
     severity_plant: int | None = Field(default=None, ge=0, le=10)     # 本厂影响严重度 (1-10)

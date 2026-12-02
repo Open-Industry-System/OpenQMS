@@ -159,12 +159,15 @@ def test_upgrade_normalizes_empty_rule_results(mig_db_url):
     engine.dispose()
 
 
-def test_single_alembic_head(mig_db_url):
+def test_single_alembic_head():
     """Alembic reports a single head (all branches merged)."""
     from alembic.script import ScriptDirectory
 
-    cfg = _cfg(mig_db_url)
+    cfg = _cfg("postgresql+asyncpg://unused/metadata_only")
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
     assert len(heads) == 1, f"expected a single migration head, got {heads}"
-    assert "20260929_agent_read_task" in {migration.revision for migration in script.walk_revisions(head=heads[0])}
+
+    ancestry = {revision.revision for revision in script.walk_revisions()}
+    assert {"20261101_char_refs", "20261103_merge_agent_foundations",
+            "20260929_agent_read_task", "20261009_agent_task_attachments"} <= ancestry

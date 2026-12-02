@@ -1,0 +1,153 @@
+name: Oracle deployment
+
+on:
+  workflow_run:
+    workflows: [Test OpenQMS]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+# Never interrupt an active migration. Host flock additionally serializes cleanup
+# and previews with releases. Eligibility is re-evaluated after queueing.
+concurrency:
+  group: oracle-deployment
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: github.event.workflow_run.conclusion == 'success' && vars.ORACLE_AUTODEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      kind: ${{ steps.plan.outputs.kind }}
+      pr: ${{ steps.plan.outputs.pr }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          persist-credentials: false
+      - id: plan
+        name: Verify current CI, permissions and safe receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          python3 trusted/scripts/oracle-ci-gate.py --run-id "$RUN_ID" > plan.json
+          python3 - <<'PY'
+          import json, os
+          plan = json.load(open('plan.json'))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for key in ('sha', 'kind', 'pr'):
+                  print(f'{key}={plan[key]}', file=output)
+          PY
+
+  deploy:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      issues: read
+    if: >-
+      needs.authorize.outputs.kind == 'production' ||
+      (vars.ORACLE_PREVIEW_ENABLED == 'true' && vars.ORACLE_SHARED_TEST_ENABLED != 'true')
+    needs: authorize
+    runs-on: ubuntu-24.04
+    environment: oracle-${{ needs.authorize.outputs.kind }}
+    env:
+      RELEASE_SHA: ${{ needs.authorize.outputs.sha }}
+      RELEASE_KIND: ${{ needs.authorize.outputs.kind }}
+      PREVIEW_PR: ${{ needs.authorize.outputs.pr }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - id: trusted-source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+      - name: Set up optional private transport
+        if: vars.ORACLE_USE_TAILSCALE == 'true'
+        uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:openqms-deploy
+      - name: Restore trusted source before introducing deployment secrets
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.trusted-source.outputs.commit }}
+          path: trusted
+          clean: true
+          fetch-depth: 0
+          persist-credentials: false
+      - id: preview-start
+        name: Notify PR that preview deployment is starting
+        if: env.RELEASE_KIND == 'preview'
+        working-directory: trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/pr-preview-acceptance.py --deployment-pr "$PREVIEW_PR" --deployment-sha "$RELEASE_SHA" --deployment-result started
+      - name: Prepare pinned SSH identity
+        env:
+          DEPLOY_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          test -n "$DEPLOY_KEY" && test -n "$KNOWN_HOSTS"
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/oracle-key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/oracle-known-hosts"
+      - name: Deploy exact tested source through trusted controller
+        working-directory: trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORACLE_SSH_TARGET: ${{ vars.ORACLE_SSH_TARGET }}
+          ORACLE_WAIT_FOR_DEPLOY_LEASE: ${{ vars.ORACLE_SHARED_TEST_ENABLED }}
+        run: |
+          set -euo pipefail
+          export ORACLE_SSH_KEY="$RUNNER_TEMP/oracle-key"
+          export ORACLE_KNOWN_HOSTS="$RUNNER_TEMP/oracle-known-hosts"
+          export ORACLE_REVALIDATE_CMD="python3 '$GITHUB_WORKSPACE/trusted/scripts/oracle-ci-gate.py' --run-id '$RUN_ID' --expected-sha '$RELEASE_SHA' --expected-kind '$RELEASE_KIND' --expected-pr '$PREVIEW_PR' --check-only"
+          bash -euo pipefail -c "$ORACLE_REVALIDATE_CMD"
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags origin "$RELEASE_SHA"
+          bash scripts/deploy-oracle-release.sh
+      - name: Record successful preview publication
+        if: env.RELEASE_KIND == 'preview'
+        working-directory: trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, subprocess
+          pr = json.loads(subprocess.check_output(['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/pulls/{os.environ["PREVIEW_PR"]}']))
+          assert pr['state'] == 'open' and pr['merge_commit_sha'] == os.environ['RELEASE_SHA'], 'PR changed after publication'
+          receipt = dict(repository=os.environ['GITHUB_REPOSITORY'], pr=pr['number'], head=pr['head']['sha'], sha=os.environ['RELEASE_SHA'])
+          with open(os.environ['RUNNER_TEMP'] + '/preview-publication.json', 'w') as output:
+              json.dump(receipt, output)
+          PYTHON
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: env.RELEASE_KIND == 'preview'
+        with:
+          name: preview-publication
+          path: ${{ runner.temp }}/preview-publication.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove runner credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/oracle-key" "$RUNNER_TEMP/oracle-known-hosts"
+      - name: Notify PR that preview deployment failed or was cancelled
+        if: (failure() || cancelled()) && steps.preview-start.outcome == 'success'
+        working-directory: trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/pr-preview-acceptance.py --deployment-pr "$PREVIEW_PR" --deployment-sha "$RELEASE_SHA" --deployment-result failure

@@ -5,11 +5,12 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.control_plan import check_control_plan_access
 from app.api.fmea import get_scoped_fmea
 from app.core.deps import RequestScope, get_request_scope
-from app.core.permissions import Module, PermissionLevel, get_user_permission, require_permission
+from app.core.factory_scope import authorize_object
+from app.core.permissions import Module, PermissionLevel, require_permission
 from app.database import get_db
+from app.models.control_plan import ControlPlan
 from app.models.user import User
 from app.schemas.version import (
     ControlPlanVersionDetail,
@@ -27,9 +28,7 @@ from app.schemas.version import (
     RollbackRequest,
     RollbackResponse,
     SyncFromFMEARequest,
-    SyncPreviewItem,
     SyncPreviewResponse,
-    SyncSummary,
     VerifyResponse,
     VersionListResponse,
 )
@@ -103,7 +102,7 @@ async def manual_create_fmea_version(
 ):
     fmea = await get_scoped_fmea(db, fmea_id, scope)
     try:
-        version = await create_fmea_version(db, fmea, "manual", req.change_summary, user.user_id)
+        version = await create_fmea_version(db, fmea, "manual", req.change_summary, user.user_id, scope=scope)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     return FMEAVersionDetail.model_validate(version)
@@ -122,7 +121,7 @@ async def rollback_fmea_version(
     fmea = await get_scoped_fmea(db, fmea_id, scope)
     try:
         version = await rollback_fmea(
-            db, fmea, target_major, target_minor, req.reason, user.user_id,
+            db, fmea, target_major, target_minor, req.reason, user.user_id, scope=scope,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -186,16 +185,7 @@ async def verify_fmea_version_integrity(
 # ---------------------------------------------------------------------------
 
 async def _get_scoped_control_plan(db, cp_id, scope, *, for_update=False):
-    for module in (Module.PLANNING, Module.FMEA):
-        if await get_user_permission(scope.user, module, db) >= PermissionLevel.VIEW:
-            break
-    else:
-        raise HTTPException(status_code=403, detail="需要控制计划查看权限")
-    plan = await control_plan_service.get_control_plan(db, cp_id, for_update=for_update)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
-    check_control_plan_access(plan, scope)
-    return plan
+    return await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING, lock=for_update)
 
 
 @router.get("/control-plans/{cp_id}/versions", response_model=VersionListResponse)
@@ -237,12 +227,12 @@ async def manual_create_cp_version(
     cp_id: uuid.UUID,
     req: ManualVersionCreate,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(require_permission(Module.FMEA, PermissionLevel.CREATE)),
+    user: User = Depends(require_permission(Module.PLANNING, PermissionLevel.CREATE)),
     scope: RequestScope = Depends(get_request_scope),
 ):
     cp = await _get_scoped_control_plan(db, cp_id, scope, for_update=True)
     version = await create_cp_version(
-        db, cp, "manual", req.change_summary, user.user_id,
+        db, cp, "manual", req.change_summary, user.user_id, scope=scope,
     )
     return ControlPlanVersionDetail.model_validate(version)
 
@@ -254,13 +244,13 @@ async def rollback_cp_version(
     target_minor: int,
     req: RollbackRequest,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(require_permission(Module.FMEA, PermissionLevel.APPROVE)),
+    user: User = Depends(require_permission(Module.PLANNING, PermissionLevel.APPROVE)),
     scope: RequestScope = Depends(get_request_scope),
 ):
     cp = await _get_scoped_control_plan(db, cp_id, scope, for_update=True)
     try:
         version = await rollback_control_plan(
-            db, cp, target_major, target_minor, req.reason, user.user_id,
+            db, cp, target_major, target_minor, req.reason, user.user_id, scope=scope,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -328,59 +318,26 @@ async def verify_cp_version_integrity(
 @router.get("/control-plans/{cp_id}/sync-preview", response_model=SyncPreviewResponse)
 async def get_sync_preview(
     cp_id: uuid.UUID,
+    source_fmea_version_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    cp = await _get_scoped_control_plan(db, cp_id, scope)
-    if not cp.fmea_ref_id:
-        raise HTTPException(status_code=400, detail="该控制计划未关联FMEA")
-
-    fmea_version = await control_plan_service.get_approved_pfmea_version(db, cp, cp.fmea_ref_id)
-    if fmea_version is None:
-        raise HTTPException(status_code=404, detail="未找到适用的已批准 PFMEA 版本")
-
-    preview = await build_sync_preview(db, cp, fmea_version)
-    items = [SyncPreviewItem(**p) for p in preview]
-    add_count = sum(1 for i in items if i.action == "add")
-    update_count = sum(1 for i in items if i.action == "sync")
-    delete_count = sum(1 for i in items if i.action == "delete")
-    return SyncPreviewResponse(
-        fmea_version_id=fmea_version.version_id,
-        fmea_version=f"v{fmea_version.major_no}.{fmea_version.minor_no}",
-        lock_version=cp.lock_version,
-        items=items,
-        summary=SyncSummary(add_count=add_count, update_count=update_count, delete_count=delete_count),
-    )
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
+    try:
+        return await build_sync_preview(db, cp_id, source_fmea_version_id, scope=scope)
+    except control_plan_service.CharacteristicImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
-@router.post("/control-plans/{cp_id}/sync-from-fmea")
+@router.post("/control-plans/{cp_id}/sync-from-fmea", response_model=ControlPlanVersionListItem)
 async def sync_from_fmea(
     cp_id: uuid.UUID,
     req: SyncFromFMEARequest,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(require_permission(Module.FMEA, PermissionLevel.CREATE)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    cp = await _get_scoped_control_plan(db, cp_id, scope, for_update=True)
-    if cp.status != "draft":
-        raise HTTPException(status_code=400, detail="仅草稿控制计划可以同步")
-    if not cp.fmea_ref_id:
-        raise HTTPException(status_code=400, detail="该控制计划未关联FMEA")
-
-    fmea_version = await control_plan_service.get_approved_pfmea_version(db, cp, cp.fmea_ref_id)
-    if fmea_version is None:
-        raise HTTPException(status_code=404, detail="未找到适用的已批准 PFMEA 版本")
-    if req.source_fmea_version_id is not None and req.source_fmea_version_id != fmea_version.version_id:
-        raise HTTPException(status_code=409, detail="PFMEA 已批准版本已变化，请重新获取预览")
-    if req.expected_lock_version is not None and req.expected_lock_version != cp.lock_version:
-        raise HTTPException(status_code=409, detail="控制计划已变化，请重新获取预览")
-    if not req.selected_item_ids:
-        raise HTTPException(status_code=400, detail="请选择至少一项同步内容")
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     try:
-        version = await apply_sync_preview(
-            db, cp, fmea_version, req.selected_item_ids, user.user_id,
-            keep_partial=req.source_fmea_version_id is not None,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return ControlPlanVersionListItem.model_validate(version)
+        return await apply_sync_preview(db, cp_id, req, scope.user.user_id, scope=scope)
+    except control_plan_service.CharacteristicImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

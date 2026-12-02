@@ -1,9 +1,12 @@
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,11 +65,14 @@ from app.schemas.capa_d3 import (
     ProvenanceEntry,
 )
 from app.schemas.capa_draft import DraftRequest, DraftResponse
+from app.schemas.capa_d5_measure import D5MeasureItem, D5MeasureList, D5ProposalItem, D5ProposalList
+from app.schemas.capa_d5_staff import D5Adopt, D5Withdraw
+from app.schemas.capa_outcome_review import CapaOutcomeReview
 from app.schemas.capa_ppt import PptExportDetailResponse
 from app.schemas.capa_verification import (
     AdoptRequest, AdoptResponse, D7AutoFillRequest, D7AutoFillResponse,
     D7NodeActionCreate, D7NodeActionResponse,
-    VerificationCreate, VerificationResponse, VerificationUpdate,
+    VerificationCreate, VerificationCreatedResponse, VerificationResponse, VerificationUpdate,
 )
 from app.schemas.lessons_learned import LessonsLearnedRequest, LessonsLearnedResponse
 from app.schemas.recommendation_stage import StageRunSchema
@@ -82,8 +88,10 @@ from app.schemas.capa_gate_evidence import (
 from app.services import capa_ppt_review_service, capa_ppt_service, capa_service
 from app.services import capa_scar_service
 from app.services import capa_verification_service
+from app.services.agent.permissions.derived_sources import SourceRevisionConflict, SourceUnavailable
 from app.models.supplier import SupplierSCAR
 from app.services.capa_d7_action_service import ConflictError
+from app.services.capa_current_access import current_capa_actor_target
 from app.services.capa_draft_service import generate_draft
 from app.services.hybrid_recommendation_pipeline import HybridRecommendationPipeline, RecommendationContext
 from app.services.lessons_learned.service import LessonsLearnedService
@@ -91,9 +99,117 @@ from app.services.agent import provider_adapter
 from app.state_machines.eightd_state import EightDState, _linear_next_safe
 from app.utils.pptx import pptx_response
 
-router = APIRouter(prefix="/api/capa", tags=["capa"])
+
+class VerificationDeclarationRoute(APIRoute):
+    """Only the new declaration branch suppresses validation input echoes."""
+    def get_route_handler(self):
+        original = super().get_route_handler()
+        if self.endpoint.__name__ != 'create_verification_ep':
+            return original
+
+        async def handle(request):
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                if isinstance(exc.body, dict) and 'source_declaration' in exc.body:
+                    # Pydantic still owns declaration/request structure (422).
+                    # Only a well-formed, present declaration with source_ref's
+                    # object shape as the sole error follows the new 400 table.
+                    errors = exc.errors()
+                    if (exc.body['source_declaration'] is not None and errors
+                            and all(error['loc'] == ('body', 'source_ref') for error in errors)):
+                        raise HTTPException(status_code=400, detail='Invalid source_ref') from None
+                    raise HTTPException(status_code=422, detail='Invalid verification declaration request') from None
+                raise
+        return handle
+
+
+router = APIRouter(prefix="/api/capa", tags=["capa"], route_class=VerificationDeclarationRoute)
 
 D4_RETRY_THRESHOLD = 3
+
+
+@router.get('/{report_id}/outcome-review', response_model=CapaOutcomeReview)
+async def get_outcome_review(
+    report_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    from app.core.tenant_transaction import TenantUnavailable
+    from app.services.capa_outcome_review import read_outcome_review
+    from app.services.capa_review_guard import OutcomeReviewConflict, OutcomeReviewLimit
+
+    headers = {'Cache-Control': 'no-store'}
+    try:
+        result = await read_outcome_review(db, scope, report_id)
+    except (PermissionError, TenantUnavailable):
+        return JSONResponse(status_code=403, content={'detail': 'CAPA_OUTCOME_REVIEW_ACCESS_DENIED'}, headers=headers)
+    except LookupError:
+        return JSONResponse(status_code=404, content={'detail': 'CAPA_OUTCOME_REVIEW_UNAVAILABLE'}, headers=headers)
+    except (OutcomeReviewConflict, OutcomeReviewLimit) as exc:
+        return JSONResponse(status_code=409, content={'detail': str(exc)}, headers=headers)
+    return JSONResponse(content=result.model_dump(mode='json'), headers=headers)
+
+
+async def _d5_read_response(db, scope, report_id, *, kind, page=1, page_size=20, item_id=None, task_id=None, state=None):
+    from app.core.tenant_transaction import TenantUnavailable
+    from app.services import capa_d5_measures
+
+    headers = {'Cache-Control': 'no-store'}
+    read = getattr(capa_d5_measures, 'read_d5_' + kind)
+    try:
+        result = (await read(db, scope, report_id, item_id) if item_id is not None
+                  else await read(db, scope, report_id, page=page, page_size=page_size,
+                      **({'task_id': task_id, 'state': state} if kind == 'proposals' else {})))
+    except (PermissionError, TenantUnavailable):
+        return JSONResponse(status_code=403, content={'detail': 'D5 access denied'}, headers=headers)
+    except LookupError:
+        return JSONResponse(status_code=404, content={'detail': 'D5 item unavailable'}, headers=headers)
+    return JSONResponse(content=result.model_dump(mode='json'), headers=headers)
+
+
+@router.get('/{report_id}/d5-proposals', response_model=D5ProposalList)
+async def list_d5_proposals(
+    report_id: uuid.UUID,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    task_id: uuid.UUID | None = Query(None),
+    state: Literal['pending'] | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    return await _d5_read_response(db, scope, report_id, kind='proposals', page=page, page_size=page_size, task_id=task_id, state=state)
+
+
+@router.get('/{report_id}/d5-proposals/{proposal_id}', response_model=D5ProposalItem)
+async def get_d5_proposal(
+    report_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    return await _d5_read_response(db, scope, report_id, kind='proposal', item_id=proposal_id)
+
+
+@router.get('/{report_id}/d5-measures', response_model=D5MeasureList)
+async def list_d5_measures(
+    report_id: uuid.UUID,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    return await _d5_read_response(db, scope, report_id, kind='measures', page=page, page_size=page_size)
+
+
+@router.get('/{report_id}/d5-measures/{measure_id}', response_model=D5MeasureItem)
+async def get_d5_measure(
+    report_id: uuid.UUID,
+    measure_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    return await _d5_read_response(db, scope, report_id, kind='measure', item_id=measure_id)
 
 
 @router.get("", response_model=CAPAListResponse)
@@ -554,29 +670,20 @@ async def update_capa(
         raise HTTPException(status_code=404, detail="8D report not found")
     check_product_line_access(capa.product_line_code, scope)
     update_data = req.model_dump(exclude_unset=True)
-    # Always lock + refresh before mutating: a concurrent PL move or link can
-    # change the row's scope/invariants between the pre-check above and commit.
-    await db.execute(
-        select(CAPAEightD)
-        .where(CAPAEightD.report_id == report_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    if not is_factory_visible(capa.factory_id, scope):
+    # Fresh admission precedes any parent lock. The service then locks,
+    # refreshes authority/target, and checks a destination against live scope.
+    try:
+        capa = await current_capa_actor_target(db, scope.user.user_id, report_id, PermissionLevel.EDIT)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
-    check_product_line_access(capa.product_line_code, scope)
-    # Target PL must be within caller's scope too (locked state)
-    new_pl = update_data.get("product_line_code")
-    if new_pl is not None and new_pl != capa.product_line_code:
-        check_product_line_access(new_pl, scope)
-    if update_data.get("fmea_ref_id"):
-        source = await db.get(FMEADocument, update_data["fmea_ref_id"])
-        if (not source or not is_factory_visible(source.factory_id, scope)
-                or source.factory_id != capa.factory_id or source.product_line_code != (new_pl or capa.product_line_code)
-                or await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW):
-            raise HTTPException(403, "无法关联当前厂线范围的 FMEA 来源")
     try:
         capa = await capa_service.update_capa(db, capa, update_data, scope.user.user_id)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return await _capa_response_with_projections(db, capa)
@@ -588,21 +695,17 @@ async def require_advance_permission(
     scope: RequestScope = Depends(get_request_scope),
     db: AsyncSession = Depends(get_db),
 ) -> tuple[RequestScope, Any]:
-    capa = await capa_service.get_capa(db, report_id)
-    if capa is None or not is_factory_visible(capa.factory_id, scope):
+    actor_id = uuid.UUID(str(scope.user.user_id))
+    try:
+        capa = await current_capa_actor_target(db, actor_id, report_id, PermissionLevel.EDIT)
+        if not is_factory_visible(capa.factory_id, scope):
+            raise LookupError("8D report not found")
+        from app.services.capa_review_guard import lock_capa_parent
+        capa = await lock_capa_parent(db, report_id)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="编辑权限不足")
+    except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
-    check_product_line_access(capa.product_line_code, scope)
-    # P1 TOCTOU：锁 capa 行 FOR UPDATE + 刷新状态，再做边权限校验，确保授权与状态迁移基于
-    # 同一份锁定状态。否则「锁前按 D8_GATE_PENDING 判 EDIT 放行 → 并发推进到 D8_APPROVAL_PENDING
-    # → 锁后 (D8_APPROVAL_PENDING→D8_CLOSURE) 变合法 APPROVE 边」会让 EDIT 用户越权完成审批。
-    # 锁在同一请求 session 上持有至 advance_capa（后者再锁为 no-op，并保护绕过依赖的直接调用方）。
-    await db.execute(
-        select(CAPAEightD).where(CAPAEightD.report_id == report_id)
-        .with_for_update().execution_options(populate_existing=True)
-    )
-    if not is_factory_visible(capa.factory_id, scope):
-        raise HTTPException(status_code=404, detail="8D report not found")
-    check_product_line_access(capa.product_line_code, scope)
     target = body.target_state if body else None
     # target_state=None（线性 advance）时算出实际 target，否则归档边 (D8_CLOSURE→ARCHIVED)
     # 因 target=None 不命中 approve_edges，会误落 EDIT 分支放行 field_qe 归档。
@@ -613,27 +716,41 @@ async def require_advance_permission(
         (EightDState.D8_APPROVAL_PENDING.value, EightDState.D7_PREVENTION.value),
         (EightDState.D8_CLOSURE.value, EightDState.ARCHIVED.value),
     )
-    if (capa.status, target.value if target else None) in approve_edges:
-        level = await get_user_permission(scope.user, Module.CAPA, db)
-        if level < PermissionLevel.APPROVE:
-            raise HTTPException(status_code=403, detail="审批权限不足")
-    else:
-        level = await get_user_permission(scope.user, Module.CAPA, db)
-        if level < PermissionLevel.EDIT:
-            raise HTTPException(status_code=403, detail="编辑权限不足")
+    required = PermissionLevel.APPROVE if (
+        capa.status, target.value if target else None
+    ) in approve_edges else PermissionLevel.EDIT
+    try:
+        capa = await current_capa_actor_target(db, actor_id, report_id, required)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="审批权限不足" if required == PermissionLevel.APPROVE else "编辑权限不足")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
+    if not is_factory_visible(capa.factory_id, scope):
+        raise HTTPException(status_code=404, detail="8D report not found")
+    check_product_line_access(capa.product_line_code, scope)
     return scope, capa
 
 
 async def _evidence_capa(
     db: AsyncSession, report_id: uuid.UUID, scope: RequestScope, permission: PermissionLevel,
 ) -> CAPAEightD:
-    if await get_user_permission(scope.user, Module.CAPA, db) < permission:
-        raise HTTPException(403, "当前权限无法处理 8D 证据")
-    update = permission > PermissionLevel.VIEW
-    report = await db.get(CAPAEightD, report_id, with_for_update=update, populate_existing=update)
-    if not report or not is_factory_visible(report.factory_id, scope):
-        raise HTTPException(404, "8D report not found")
-    check_product_line_access(report.product_line_code, scope)
+    actor_id = scope.user.user_id
+    try:
+        report = await current_capa_actor_target(db, actor_id, report_id, permission)
+        if not is_factory_visible(report.factory_id, scope):
+            raise LookupError("8D report not found")
+        check_product_line_access(report.product_line_code, scope)
+        if permission > PermissionLevel.VIEW:
+            from app.services.capa_review_guard import lock_capa_parent
+            await lock_capa_parent(db, report_id)
+            report = await current_capa_actor_target(db, actor_id, report_id, permission)
+            if not is_factory_visible(report.factory_id, scope):
+                raise LookupError("8D report not found")
+            check_product_line_access(report.product_line_code, scope)
+    except PermissionError as exc:
+        raise HTTPException(403, "当前权限无法处理 8D 证据") from exc
+    except LookupError as exc:
+        raise HTTPException(404, "8D report not found") from exc
     return report
 
 
@@ -789,12 +906,20 @@ async def advance_capa(
         LateralFailedError,
     )
 
+    from app.services.capa_review_guard import OutcomeReviewRequired, OutcomeReviewConflict, OutcomeReviewLimit
     scope, capa = result
+    actor_id = uuid.UUID(str(scope.user.user_id))
     from_status = capa.status
     try:
         capa = await capa_service.advance_capa(
-            db, capa, scope.user.user_id, body or AdvanceRequest()
+            db, capa, actor_id, body or AdvanceRequest()
         )
+    except (OutcomeReviewRequired, OutcomeReviewConflict, OutcomeReviewLimit) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="CAPA_OUTCOME_REVIEW_ACCESS_DENIED")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
     except KnowledgeSinkBlockedError as e:
         raise HTTPException(
             status_code=422,
@@ -860,6 +985,12 @@ async def link_fmea(
         raise HTTPException(status_code=404, detail="8D report not found")
     check_factory_access(capa.factory_id, scope)
     check_product_line_access(capa.product_line_code, scope)
+    try:
+        capa = await current_capa_actor_target(db, scope.user.user_id, report_id, PermissionLevel.EDIT)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
     try:
         capa = await capa_service.link_fmea(db, capa, fmea_id, scope.user.user_id, fmea_node_id)
     except LookupError:
@@ -1226,7 +1357,7 @@ async def draft_capa_step(
         raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
     if step not in {"d2", "d3", "d4", "d5", "d6", "d7", "d8"}:
         raise HTTPException(status_code=400, detail="无效的步骤")
-    result = await generate_draft(db, report_id, step, req, scope.user, request)
+    result = await generate_draft(db, report_id, step, req, scope.user, request, scope=scope)
     return DraftResponse(**result)
 
 
@@ -1274,13 +1405,18 @@ async def adopt_recommendation_ep(
         raise HTTPException(status_code=404, detail="8D report not found")
     check_factory_access(capa.factory_id, scope)
     check_product_line_access(capa.product_line_code, scope)
-    adoption, field_value = await capa_verification_service.adopt_recommendation(db, capa, req, scope.user)
+    try:
+        adoption, field_value = await capa_verification_service.adopt_recommendation(db, capa, req, scope.user)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
     return AdoptResponse(adoption_id=adoption.adoption_id, d_step=req.d_step, field_value=field_value)
 
 
-@router.post("/{report_id}/root-cause-verifications", response_model=VerificationResponse)
+@router.post("/{report_id}/root-cause-verifications", response_model=VerificationCreatedResponse)
 async def create_verification_ep(
-    report_id: uuid.UUID, req: VerificationCreate,
+    report_id: uuid.UUID, req: VerificationCreate, request: Request,
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CAPA, db)
@@ -1294,14 +1430,18 @@ async def create_verification_ep(
     if capa.status in ("D8_CLOSURE", "ARCHIVED"):
         raise HTTPException(409, "已结案的根因凭据不可修改")
     try:
-        rec = await capa_verification_service.create_verification(db, capa, req, scope.user)
+        rec = await capa_verification_service.create_verification(db, capa, req, scope.user, request=request)
+    except SourceRevisionConflict:
+        raise HTTPException(status_code=409, detail="Source revision conflict") from None
+    except SourceUnavailable:
+        raise HTTPException(status_code=403, detail="Source unavailable") from None
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except LookupError:
         raise HTTPException(status_code=404, detail="目标 FMEA 不存在")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return VerificationResponse.model_validate(rec)
+    return VerificationCreatedResponse.model_validate(rec)
 
 
 @router.get("/{report_id}/root-cause-verifications", response_model=list[VerificationResponse])
@@ -1511,8 +1651,10 @@ async def export_ppt(
 
     # 审查闭环 + 渲染：审查闭环异常（非 LLM 缺失）/ 渲染失败均属故事 §92 FAILED 条件 → 500，不落 export
     try:
+        from app.services.capa_d5_measures import _formal_ids
+        kwargs = {'scope': scope} if await _formal_ids(db, report_id) else {}
         content, review = await capa_ppt_review_service.review_and_correct(
-            db, report_id, pc, tenant,
+            db, report_id, pc, tenant, **kwargs,
         )
         # 最终渲染一次（审查后 review_status 已知）
         meta = capa_ppt_service.ExportMeta(
@@ -1520,6 +1662,8 @@ async def export_ppt(
             generated_at=generated_at, generated_by=scope.user.user_id,
         )
         pptx_bytes = capa_ppt_service.render_pptx(content, meta, review.status, review.rounds)
+    except PermissionError:
+        raise HTTPException(403, "D5_FULL_MATERIAL_UNAVAILABLE")
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception:
@@ -1580,6 +1724,11 @@ async def get_ppt_export(
 def _d3_check_scope(entity, scope: RequestScope):
     """Wrap factory/product-line checks to raise 404 (information hiding)."""
     try:
+        if (
+            scope.effective_factory_id is not None
+            and entity.factory_id != scope.effective_factory_id
+        ):
+            raise HTTPException(status_code=404, detail="8D report not found")
         check_factory_access(entity.factory_id, scope)
         check_product_line_access(getattr(entity, "product_line_code", None), scope)
     except HTTPException:
@@ -2236,6 +2385,9 @@ async def d3_list_executions_ep(
 
 
 def _assert_d8_gate_stage(capa: CAPAEightD):
+    if capa.status in (EightDState.D8_CLOSURE.value, EightDState.ARCHIVED.value):
+        from app.services.capa_review_guard import ReviewedContentLocked
+        raise ReviewedContentLocked()
     if capa.status != EightDState.D8_GATE_PENDING.value:
         raise HTTPException(status_code=400, detail="仅 D8_GATE_PENDING 阶段可操作")
 
@@ -2252,7 +2404,12 @@ async def _load_capa_for_doc_gate(
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
-    return capa
+    try:
+        return await current_capa_actor_target(db, scope.user.user_id, report_id, min_level)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail=f"需要 capa 模块的 {min_level.name} 权限")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
 
 
 @router.post("/{report_id}/doc-gate/impact")
@@ -2268,6 +2425,10 @@ async def doc_gate_impact_ep(
         result = await capa_doc_gate_service.generate_impact_analysis(
             db, capa, scope.user.user_id
         )
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
         if "BLOCKED" in str(e):
             raise HTTPException(
@@ -2302,6 +2463,10 @@ async def doc_gate_audit_ep(
     _assert_d8_gate_stage(capa)
     try:
         result = await capa_doc_gate_service.run_audit(db, capa, scope.user.user_id)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     # Serialize UUID fields for JSON
@@ -2384,6 +2549,10 @@ async def doc_gate_defer_ep(
         result = await capa_doc_gate_service.record_defer(
             db, capa, body.reason, owner_id, body.deadline, scope.user.user_id
         )
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return result
@@ -2403,6 +2572,10 @@ async def doc_gate_confirm_no_affected_ep(
         result = await capa_doc_gate_service.confirm_no_affected(
             db, capa, scope.user.user_id, reason
         )
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return result
@@ -2471,6 +2644,10 @@ async def doc_gate_waiver_ep(
             [item.model_dump() for item in body.items],
             scope.user.user_id,
         )
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="需要 capa 模块的 APPROVE 权限")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="8D report not found")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return result
@@ -2558,3 +2735,44 @@ async def rerun_lateral_route(
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+
+
+async def _d5_staff_response(db, scope, report_id, proposal_id, operation, request):
+    from app.core.tenant_transaction import TenantUnavailable
+    from app.services.capa_d5_proposals import staff_action
+    from app.services.agent_runtime.control_authority_fence import ControlFenceBusy
+    from app.services.capa_review_guard import ReviewedContentLocked
+    from sqlalchemy.exc import DBAPIError
+    headers = {'Cache-Control': 'no-store'}
+    try:
+        result = await staff_action(db, scope, report_id, proposal_id, operation=operation,
+            operation_key=request.operation_key,
+            value=request.final_text if operation == 'adopt' else request.reason)
+    except (PermissionError, LookupError, TenantUnavailable):
+        await db.rollback()
+        return JSONResponse(status_code=404, content={'detail':'D5 item unavailable'}, headers=headers)
+    except ValueError:
+        await db.rollback()
+        return JSONResponse(status_code=409, content={'detail':'D5 operation conflict'}, headers=headers)
+    except (ControlFenceBusy, ReviewedContentLocked):
+        await db.rollback()
+        return JSONResponse(status_code=409, content={'detail':'D5 operation conflict'}, headers=headers)
+    except DBAPIError as exc:
+        await db.rollback()
+        if getattr(exc.orig, 'sqlstate', None) != '55P03': raise
+        return JSONResponse(status_code=409, content={'detail':'D5 operation conflict'}, headers=headers)
+    return JSONResponse(content=jsonable_encoder(result), headers=headers)
+
+
+@router.post('/{report_id}/d5-proposals/{proposal_id}/adopt')
+async def adopt_d5_proposal(report_id: uuid.UUID, proposal_id: uuid.UUID, request: D5Adopt,
+        db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    return await _d5_staff_response(db, scope, report_id, proposal_id, 'adopt', request)
+
+
+@router.post('/{report_id}/d5-proposals/{proposal_id}/withdraw')
+async def withdraw_d5_proposal(report_id: uuid.UUID, proposal_id: uuid.UUID, request: D5Withdraw,
+        db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    return await _d5_staff_response(db, scope, report_id, proposal_id, 'withdraw', request)

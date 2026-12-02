@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import (
+    authorize_object,
     check_product_line_access,
     is_factory_visible,
     resolve_create_factory_id,
@@ -70,8 +71,8 @@ async def list_fmeas(
         pending=pending,
         allowed_product_line_codes=allowed_pls,
         factory_id=scope.effective_factory_id,
+        accessible_factory_ids=scope.factory_scope.accessible_factory_ids,
         fmea_type=fmea_type,
-        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
         search=search,
     )
     return FMEAListResponse(
@@ -92,8 +93,8 @@ async def create_fmea(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 CREATE 权限")
     try:
-        factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_product_line_access(req.product_line_code, scope)
+        factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         if not is_factory_visible(factory_id, scope):
             raise HTTPException(status_code=403, detail="无权在目标工厂创建 FMEA")
         fmea = await fmea_service.create_fmea(
@@ -112,6 +113,8 @@ async def get_fmea(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.fmea import FMEADocument
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
@@ -126,6 +129,8 @@ async def update_fmea(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.fmea import FMEADocument
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 EDIT 权限")
@@ -137,13 +142,16 @@ async def update_fmea(
         destination = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         if destination != fmea.factory_id:
             raise HTTPException(status_code=400, detail="FMEA 的产品线必须属于原工厂")
-    graph_dict = req.graph_data.model_dump(exclude_unset=True) if req.graph_data else None
+    graph_dict = req.graph_data.model_dump(mode="json", exclude_unset=True) if req.graph_data else None
+    if graph_dict is not None:
+        graph_dict.setdefault("nodes", [])
+        graph_dict.setdefault("edges", [])
     try:
         fmea = await fmea_service.update_fmea(
             db, fmea, req.title, graph_dict, scope.user.user_id, req.product_line_code,
             lock_version=req.lock_version,
             confirmed_latest_lock_version=req.confirmed_latest_lock_version,
-            adoptions=req.adoptions,
+            adoptions=req.adoptions, scope=scope,
         )
     except ValueError as e:
         error_msg = str(e)
@@ -202,6 +210,8 @@ async def delete_fmea(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.fmea import FMEADocument
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 EDIT 权限")
@@ -211,7 +221,8 @@ async def delete_fmea(
         raise HTTPException(status_code=400, detail="只能删除草稿或返工状态的FMEA")
     try:
         await fmea_service.delete_fmea(
-            db, fmea_id, scope.user.user_id, expected_scope=(fmea.factory_id, fmea.product_line_code),
+            db, fmea_id, scope.user.user_id, scope=scope,
+            expected_scope=(fmea.factory_id, fmea.product_line_code),
         )
     except ValueError as e:
         if str(e) == "FMEA not found":
@@ -239,7 +250,7 @@ async def transition_fmea(
     if req.target_status == "rework" and not (req.reason and req.reason.strip()):
         raise HTTPException(status_code=422, detail="退回或开启修订必须填写原因")
     try:
-        fmea = await fmea_service.transition_fmea(db, fmea, req.target_status, scope.user.user_id, req.reason)
+        fmea = await fmea_service.transition_fmea(db, fmea, req.target_status, scope.user.user_id, req.reason, scope=scope)
     except ValueError as e:
         if str(e) == "wizard_not_completed":
             raise HTTPException(status_code=422, detail="向导未完成，不能提交评审") from e
@@ -308,6 +319,8 @@ async def recommend(
     graph_repo: FMEAGraphRepository = Depends(get_graph_repository),
 ):
     # Permission check
+    from app.models.fmea import FMEADocument
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 EDIT 权限")
@@ -362,6 +375,8 @@ async def get_fmea_graph(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.fmea import FMEADocument
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
@@ -375,6 +390,8 @@ async def severity_warnings(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.fmea import FMEADocument
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
@@ -392,6 +409,8 @@ async def get_fmea_lessons(
     scope: RequestScope = Depends(get_request_scope),
 ):
     """Get lessons learned recommendations for a newly created FMEA."""
+    from app.models.fmea import FMEADocument
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")

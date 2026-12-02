@@ -22,6 +22,8 @@ import { parseScopeTokens } from '../../../utils/wizardScopeTokens';
 import { toolsRequiringNodeType, pickParamParent, buildAttachedParamNode, type StructureNodeType } from '../../../utils/wizardToolStructure';
 import { orderStructureNodes } from '../../../utils/wizardStructureOrder';
 import { createWizardFailureChain, ensureCauseControls } from '../../../utils/wizardGraphNormalize';
+import CharacteristicEditor from '../../../components/fmea/CharacteristicEditor';
+import { updateFunctionCharacteristics } from '../../../utils/fmeaCharacteristics';
 
 const { Title } = Typography;
 const designFunctionTypes = new Map([
@@ -493,6 +495,9 @@ export default function DFMEAWizardPage() {
     const handleUpdateFunction = (funcId: string, field: 'name' | 'requirement' | 'specification', value: string) => {
       updateGraphData(nodes.map(n => n.id === funcId ? { ...n, [field]: value } : n), edges);
     };
+    const handleCharacteristicsChange = (funcId: string, characteristics: NonNullable<GraphNode['characteristics']>) => {
+      updateGraphData(updateFunctionCharacteristics(nodes, funcId, characteristics), edges);
+    };
 
     return (
       <div>
@@ -523,6 +528,13 @@ export default function DFMEAWizardPage() {
                       onChange={e => handleUpdateFunction(fn.id, 'requirement', e.target.value)} style={{ marginBottom: 4 }} />
                     <Input placeholder={t('wizard.function.specification')} value={fn.specification || ''}
                       onChange={e => handleUpdateFunction(fn.id, 'specification', e.target.value)} />
+                    <CharacteristicEditor
+                      value={fn.characteristics}
+                      allowedKind="product"
+                      productOptions={[]}
+                      readOnly={false}
+                      onChange={characteristics => handleCharacteristicsChange(fn.id, characteristics)}
+                    />
                     {parent && (
                       <Select<string> aria-label={t('wizard.function.parentFunction')} placeholder={t('wizard.function.parentFunction')}
                         value={parentFunctions.some(candidate => candidate.id === parentLink?.source) ? parentLink?.source : undefined}

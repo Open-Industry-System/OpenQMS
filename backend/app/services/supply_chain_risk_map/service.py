@@ -6,10 +6,14 @@ from io import BytesIO
 from typing import Optional
 from uuid import UUID
 
+from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope
+from app.core.factory_scope import check_product_line_access
+from app.models.product_line import ProductLine
 from app.models.supplier import Supplier
 from app.models.supplier_risk import SupplierRiskAlert
 from app.models.supply_chain_risk_map import SupplyChainRiskSnapshot
@@ -32,6 +36,7 @@ from app.services.supply_chain_risk_map.aggregator import (
     normalize_to_risk_index,
     ppm_to_risk_index,
 )
+from app.utils.excel import csv_safe_value
 
 
 def current_period() -> str:
@@ -67,18 +72,29 @@ class RiskMapScope:
     factory_ids: list[UUID] | None = None
     lines: list[str] | None = None
 
+    @classmethod
+    def from_request(cls, scope: RequestScope) -> "RiskMapScope":
+        factory_ids = (
+            [scope.effective_factory_id] if scope.effective_factory_id is not None
+            else scope.factory_scope.accessible_factory_ids
+        )
+        lines = None if scope.pl_scope.mode == "ALL" else scope.pl_scope.codes or []
+        return cls(factory_ids, lines)
+
     def snapshot_filters(self, product_line_code: str | None) -> list:
         line = SupplyChainRiskSnapshot.product_line_code
         suppliers = select(Supplier.supplier_id).where(
-            *supplier_scope_filters(allowed_factory_ids=self.factory_ids, allowed_product_line_codes=self.lines),
+            *supplier_scope_filters(allowed_factory_ids=self.factory_ids),
         )
-        if self.lines is not None:
-            suppliers = select(Supplier.supplier_id).where(
-                *supplier_scope_filters(allowed_factory_ids=self.factory_ids),
+        if product_line_code is not None or self.lines is not None:
+            suppliers = suppliers.join(ProductLine, ProductLine.factory_id == Supplier.factory_id).where(
+                ProductLine.code == line,
                 or_(Supplier.product_scope == line, Supplier.product_scope.is_(None)),
             ).correlate(SupplyChainRiskSnapshot)
-        if product_line_code:
+        if product_line_code is not None:
             selected_line = line == product_line_code
+            if self.lines is not None:
+                selected_line = selected_line & line.in_(self.lines)
         elif self.lines is not None:
             selected_line = line.in_(self.lines)
         else:
@@ -86,25 +102,56 @@ class RiskMapScope:
         return [selected_line, SupplyChainRiskSnapshot.supplier_id.in_(suppliers)]
 
 
+def _snapshot_query(
+    query, scope: RiskMapScope | RequestScope | None, product_line_code: str | None = None,
+):
+    if scope is None:
+        scope = RiskMapScope()
+    elif not isinstance(scope, RiskMapScope):
+        if product_line_code is not None:
+            check_product_line_access(product_line_code, scope)
+        scope = RiskMapScope.from_request(scope)
+    return query.where(*scope.snapshot_filters(product_line_code))
+
+
 async def generate_snapshot(
     db: AsyncSession,
     product_line_code: Optional[str],
     period: str,
     *,
-    scope: RiskMapScope | None = None,
+    scope: RiskMapScope | RequestScope | None = None,
+    commit: bool = True,
 ) -> int:
     """Calculate scores, aggregate metrics, normalize, and UPSERT snapshots.
 
     Returns number of snapshots created/updated.
-    Only allowed for the current period.
+    Only allowed for the current period. Use commit=False inside a seed transaction.
     """
     if period != current_period():
         raise ValueError(f"Cannot generate snapshot for {period}: only current period {current_period()} is allowed")
 
-    # 1. Calculate risk scores for all suppliers
-    scores = await calculate_all_supplier_scores(
-        db, product_line_code, allowed_factory_ids=scope.factory_ids, allowed_product_line_codes=scope.lines,
-    ) if scope else await calculate_all_supplier_scores(db, product_line_code)
+    # 1. Calculate risk scores for suppliers in the selected factory and line.
+    if scope is not None and not isinstance(scope, RiskMapScope):
+        check_product_line_access(product_line_code, scope)
+        scope = RiskMapScope.from_request(scope)
+    if scope is not None and scope.lines is not None and product_line_code not in scope.lines:
+        raise HTTPException(403, "目标对象不在可访问产品线内")
+
+    if scope is None:
+        scores = await calculate_all_supplier_scores(db, product_line_code)
+    else:
+        scores = await calculate_all_supplier_scores(db, product_line_code, allowed_factory_ids=scope.factory_ids)
+        if product_line_code is not None and scores:
+            supplier_ids_in_line = set(await db.scalars(
+                select(Supplier.supplier_id)
+                .join(ProductLine, ProductLine.factory_id == Supplier.factory_id)
+                .where(
+                    ProductLine.code == product_line_code,
+                    or_(Supplier.product_scope == product_line_code, Supplier.product_scope.is_(None)),
+                    Supplier.supplier_id.in_([score["supplier_id"] for score in scores]),
+                )
+            ))
+            scores = [score for score in scores if score["supplier_id"] in supplier_ids_in_line]
 
     # 2. Aggregate ERP/IQC/SCAR metrics
     supplier_ids = [s["supplier_id"] for s in scores]
@@ -206,7 +253,8 @@ async def generate_snapshot(
         )
         count += 1
 
-    await db.commit()
+    if commit:
+        await db.commit()
     return count
 
 
@@ -215,7 +263,7 @@ async def get_heatmap_data(
     product_line_code: Optional[str],
     period: Optional[str],
     *,
-    scope: RiskMapScope = RiskMapScope(),
+    scope: RiskMapScope | RequestScope | None = None,
 ) -> HeatmapResponse:
     """Build heatmap from snapshot + previous month for diff calculation."""
     period = period or current_period()
@@ -223,9 +271,8 @@ async def get_heatmap_data(
 
     # Current period snapshots
     current_rows = (await db.execute(
-        select(SupplyChainRiskSnapshot)
+        _snapshot_query(select(SupplyChainRiskSnapshot), scope, product_line_code)
         .where(SupplyChainRiskSnapshot.snapshot_period == period)
-        .where(*scope.snapshot_filters(product_line_code))
     )).scalars().all()
 
     # Fetch supplier names for all snapshot supplier_ids
@@ -241,16 +288,15 @@ async def get_heatmap_data(
     # Previous period snapshots for diff
     prev_map = {}
     prev_rows = (await db.execute(
-        select(SupplyChainRiskSnapshot)
+        _snapshot_query(select(SupplyChainRiskSnapshot), scope, product_line_code)
         .where(SupplyChainRiskSnapshot.snapshot_period == prev)
-        .where(*scope.snapshot_filters(product_line_code))
     )).scalars().all()
     for row in prev_rows:
-        prev_map[row.supplier_id] = row
+        prev_map[row.supplier_id, row.product_line_code] = row
 
     rows = []
     for snap in current_rows:
-        prev_snap = prev_map.get(snap.supplier_id)
+        prev_snap = prev_map.get((snap.supplier_id, snap.product_line_code))
         cells = []
         for col in HEATMAP_COLUMNS:
             dims = snap.dimensions or {}
@@ -291,17 +337,17 @@ async def get_timeline(
     db: AsyncSession,
     product_line_code: Optional[str],
     *,
-    scope: RiskMapScope = RiskMapScope(),
+    scope: RiskMapScope | RequestScope | None = None,
 ) -> TimelineResponse:
     """Return list of periods that have snapshots, filtered by product line."""
-    query = select(SupplyChainRiskSnapshot.snapshot_period).distinct()
-    query = query.where(*scope.snapshot_filters(product_line_code))
+    query = _snapshot_query(select(SupplyChainRiskSnapshot.snapshot_period).distinct(), scope, product_line_code)
     result = await db.execute(query.order_by(SupplyChainRiskSnapshot.snapshot_period))
     periods = [r for (r,) in result.all()]
 
     # Count distinct suppliers in current period
-    count_query = select(func.count(SupplyChainRiskSnapshot.supplier_id.distinct()))
-    count_query = count_query.where(*scope.snapshot_filters(product_line_code))
+    count_query = _snapshot_query(
+        select(func.count(SupplyChainRiskSnapshot.supplier_id.distinct())), scope, product_line_code,
+    )
     supplier_count = (await db.execute(
         count_query.where(SupplyChainRiskSnapshot.snapshot_period == current_period())
     )).scalar() or 0
@@ -331,20 +377,18 @@ async def get_supplier_detail(
     product_line_code: Optional[str],
     period: Optional[str],
     *,
-    scope: RiskMapScope = RiskMapScope(),
+    scope: RiskMapScope | RequestScope | None = None,
 ) -> SupplierDetailResponse:
     """Return single supplier detail with dimensions + 6-month trend."""
     period = period or current_period()
 
     snap = (await db.execute(
-        select(SupplyChainRiskSnapshot)
+        _snapshot_query(select(SupplyChainRiskSnapshot), scope, product_line_code)
         .where(SupplyChainRiskSnapshot.supplier_id == supplier_id)
         .where(SupplyChainRiskSnapshot.snapshot_period == period)
-        .where(*scope.snapshot_filters(product_line_code))
     )).scalar_one_or_none()
 
     if not snap:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Snapshot not found")
 
     # Fetch supplier name
@@ -366,9 +410,8 @@ async def get_supplier_detail(
 
     # 6-month trend (filtered by product_line_code and up to the selected period)
     trend_query = (
-        select(SupplyChainRiskSnapshot)
+        _snapshot_query(select(SupplyChainRiskSnapshot), scope, product_line_code)
         .where(SupplyChainRiskSnapshot.supplier_id == supplier_id)
-        .where(*scope.snapshot_filters(product_line_code))
         .where(SupplyChainRiskSnapshot.snapshot_period <= period)
         .order_by(SupplyChainRiskSnapshot.snapshot_period.desc())
         .limit(6)
@@ -414,16 +457,15 @@ async def get_comparison(
     product_line_code: Optional[str],
     period: Optional[str],
     *,
-    scope: RiskMapScope = RiskMapScope(),
+    scope: RiskMapScope | RequestScope | None = None,
 ) -> ComparisonResponse:
     """Return side-by-side comparison of multiple suppliers."""
     period = period or current_period()
 
     snaps = (await db.execute(
-        select(SupplyChainRiskSnapshot)
+        _snapshot_query(select(SupplyChainRiskSnapshot), scope, product_line_code)
         .where(SupplyChainRiskSnapshot.supplier_id.in_(supplier_ids))
         .where(SupplyChainRiskSnapshot.snapshot_period == period)
-        .where(*scope.snapshot_filters(product_line_code))
     )).scalars().all()
 
     # Fetch supplier names
@@ -462,7 +504,7 @@ async def export_heatmap(
     period: Optional[str],
     format: str,
     *,
-    scope: RiskMapScope = RiskMapScope(),
+    scope: RiskMapScope | RequestScope | None = None,
 ) -> StreamingResponse:
     """Export heatmap as CSV or Excel with conditional formatting."""
     heatmap = await get_heatmap_data(db, product_line_code, period, scope=scope)
@@ -470,9 +512,11 @@ async def export_heatmap(
     if format == "excel":
         from app.services.supply_chain_risk_map.report import build_workbook
 
-        snapshots = await db.scalars(select(SupplyChainRiskSnapshot).where(
-            SupplyChainRiskSnapshot.snapshot_period == heatmap.period, *scope.snapshot_filters(product_line_code),
-        ).order_by(SupplyChainRiskSnapshot.supplier_id))
+        snapshots = await db.scalars(
+            _snapshot_query(select(SupplyChainRiskSnapshot), scope, product_line_code)
+            .where(SupplyChainRiskSnapshot.snapshot_period == heatmap.period)
+            .order_by(SupplyChainRiskSnapshot.supplier_id)
+        )
         records = []
         for snapshot in snapshots:
             supplier = await db.get(Supplier, snapshot.supplier_id)
@@ -492,20 +536,20 @@ async def export_heatmap(
     output = StringIO()
     writer = csv.writer(output)
     headers = ["供应商"] + [c.label for c in heatmap.columns] + [c.label + "(来源)" for c in heatmap.columns]
-    writer.writerow(headers)
+    writer.writerow([csv_safe_value(value) for value in headers])
     for row in heatmap.rows:
         values = [row.supplier_name]
         sources = [""]
         for cell in row.cells:
             values.append(cell.value if cell.value is not None else "")
             sources.append(cell.source)
-        writer.writerow(values + sources)
+        writer.writerow([csv_safe_value(value) for value in values + sources])
 
     output.seek(0)
     return StreamingResponse(
         output,
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=risk_map_{period}.csv"},
+        headers={"Content-Disposition": f"attachment; filename=risk_map_{heatmap.period}.csv"},
     )
 
 

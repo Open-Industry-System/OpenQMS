@@ -1,9 +1,11 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { readFileSync } from "fs";
+import path from "path";
 import { accountPassword } from "../../fixtures/seed-state";
-import { cleanupByPrefix, loginForToken, authedApi, E2E_API_BASE_URL } from "../../helpers/api-client";
+import { cleanupByPrefix, loginForToken, authedApi } from "../../helpers/api-client";
 
 /**
- * US-E2E-01 — 8D 非 AI 闭环故事级 spec（Spec C / P2-11）。
+ * US-E2E-01 — 8D credentialed closed-loop story spec（Spec C / P2-11）。
  *
  * 覆盖故事主流程、正式状态推进的审计和 Viewer 只读。
  * 原混合 spec 中的 AI 推荐断言（D4 12 阶段 DAG / AI 采纳 provenance）已拆分至
@@ -15,7 +17,7 @@ import { cleanupByPrefix, loginForToken, authedApi, E2E_API_BASE_URL } from "../
  *
  * 设计取舍：
  * - 审计断言走 GET /api/admin/logs/audit?table_name=capa_eightd（admin token），按 record_id 客户端过滤。
- *   工程师推进到 D7，经理完成预防、文档和关闭审批，由审计逐笔核对两种角色。
+ *   工程师完成 D1 到 D7，经理核对文档和关闭证据，由审计逐笔核对两种角色。
  *   （PROGRESS 初稿写「/api/audit-logs?target_id」，但该端点不存在；实际 admin/logs/audit 无 record_id 过滤，
  *   客户端过滤等价且无需新增后端端点——Surgical Changes。）
  * - D4 验证子流程断言（method / conclusion / retry_count）在独立 test 中覆盖，使用与主故事相同的
@@ -26,6 +28,15 @@ const STORY_DOC_NO = "E2E-STORY-CAPA-001";
 const D4_SUBFLOW_DOC_NO = "E2E-STORY-CAPA-D4-001";
 const D4_BASE_DOC_NO = "E2E-STORY-CAPA-D4-BASE-001";
 const PRODUCT_LINE = "DC-DC-100-E2E";
+
+function noLlmCreds(): boolean {
+  const envPath = path.resolve(process.cwd(), "e2e/.storage-state/e2e-env.json");
+  try {
+    return JSON.parse(readFileSync(envPath, "utf-8")).hasLLM !== true;
+  } catch {
+    return true;
+  }
+}
 
 async function setProductLine(page: import("@playwright/test").Page, code: string) {
   await page.addInitScript((c) => {
@@ -99,9 +110,8 @@ async function createCapaAndAdvanceToD4(
   await page.getByRole("button", { name: /跳过，直接编辑|Skip, edit directly/i }).click();
 
   // Step 2: D1 团队组建
-  const token = await page.evaluate(() => localStorage.getItem("access_token"));
-  expect(token).toBeTruthy();
-  const session = await authedApi(token!);
+  const engineerToken = await loginForToken("engineer", await accountPassword("engineer"));
+  const session = await authedApi(engineerToken);
   const { data: actor } = await session.get<{ user_id: string; display_name: string | null; username: string }>("/auth/me");
   const ownerName = actor.display_name || actor.username;
   await pickOption(page, page.getByRole("combobox", { name: "选择获授权成员" }), ownerName);
@@ -151,8 +161,9 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
     await cleanupByPrefix("E2E-STORY-CAPA");
   });
 
-  test("10-step closed loop: create → D1..D7 (engineer) → D8 (manager) → viewer read-only + audit trail", async ({ browser }) => {
-    test.setTimeout(240000); // 全故事驱动 7 次推进 + D7 处置 + 三角色，远超默认 30s。
+  test("core chain: create → D1..D8 closure + viewer read-only + audit trail", async ({ browser }) => {
+    test.setTimeout(240000); // 十次推进、文档门禁与三种角色。
+    test.skip(noLlmCreds(), "requires LLM credentials");
     // 审计窗口起点（留 5s 抵消时钟漂移）。
     const auditStart = new Date(Date.now() - 5000).toISOString();
 
@@ -160,8 +171,9 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
     const { page, context: engCtx, capId, ownerId, ownerName } = await createCapaAndAdvanceToD4(browser, STORY_DOC_NO);
 
     // D4 根因由工程师手动填写（AI 推荐断言已拆分至 capa-story-ai-recommend.spec.ts）。
+    const aggregateRootCause = "现场根因：螺栓孔径定位销磨损导致孔径偏大";
     const d4Textarea = page.locator("textarea").first();
-    await d4Textarea.fill("现场根因：螺栓孔径定位销磨损导致孔径偏大");
+    await d4Textarea.fill(aggregateRootCause);
     await d4Textarea.evaluate((el: any) => el.blur());
 
     // D4 现场验证：method 选 measurement，填写 result，提交 passed，满足 D4→D5 闸口。
@@ -172,7 +184,10 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
     await page.locator('[data-e2e="verification-result"] textarea')
       .fill("孔径实测 8.12mm 超差，定位销磨损 0.07mm，根因验证通过");
     await page.locator('[data-e2e="verify-pass"]').click();
-    await expect(page.locator('[data-e2e="verification-conclusion-0"]'))
+    const aggregateVerification = page
+      .locator('[data-e2e^="verification-item-"]')
+      .filter({ hasText: aggregateRootCause });
+    await expect(aggregateVerification.locator('[data-e2e^="verification-conclusion-"]'))
       .toContainText(/通过|Passed/i, { timeout: 10000 });
 
     // D4→D5 闸口要求当前根因已验证，推进。
@@ -218,45 +233,58 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
       () => d6.getByRole("button", { name: "登记效果验证" }).click());
     expect(await effectiveness.json()).toMatchObject({ result: "passed", lots: lotIds.map(lot_no => ({ lot_no })) });
     await expect(d6.getByText("验证通过", { exact: true })).toBeVisible();
+    const d7RecommendationsResponsePromise = page.waitForResponse(
+      response => new URL(response.url()).pathname === `/api/capa/${capId}/d7-fmea-recommendations`
+        && response.request().method() === "GET",
+    );
     await capaWrite(page, capId, "/advance", () => page.locator('[data-e2e="capa-advance"]').click());
     await waitForStep(page, /^预防复发措施$|^Prevent Recurrence$/);
+    const d7RecommendationsResponse = await d7RecommendationsResponsePromise;
+    expect(d7RecommendationsResponse.ok()).toBeTruthy();
 
-    // Step 8: D7 预防复发 — 工程师填写后无法推进（D7→D8 需审批权限）。
+    // Step 8: D7 预防复发 — engineer 完成 D7，进入 manager 审批边。
     const d7 = page.locator("textarea").first();
     await d7.fill("将定位销磨损检测纳入首件检验 + 周保养点检表。");
     await d7.evaluate((el: any) => el.blur());
-    await expect(page.locator('[data-e2e="capa-advance"]')).toBeHidden();
+    // D7 推荐（FMEA 节点）须由 engineer 在 D7_PREVENTION 逐一处置后才可完成 D7。全部标记「无需更新」(skip)。
+    const d7Items = page.locator('[data-e2e^="d7-node-action-"]');
+    await expect(d7Items.first()).toBeVisible({ timeout: 10000 });
+    const d7Count = await d7Items.count();
+    expect(d7Count).toBeGreaterThan(0);
+    for (let i = 0; i < d7Count; i++) {
+      await d7Items.nth(i).locator('[data-e2e="d7-skip"]').click();
+      await expect(d7Items.nth(i).locator('[data-e2e="d7-action-status"]')).toBeVisible({ timeout: 10000 });
+    }
+    await expect(page.locator('[data-e2e="capa-advance"]')).toBeVisible();
+    await page.locator('[data-e2e="capa-advance"]').click();
+    await expect(page.locator('[data-e2e="capa-status"]')).toHaveText("D7_COMPLETED");
     await engCtx.close();
 
-    // ── Manager: D7→D8 关闭审批 ──────────────────────────────────────────
+    // ── Manager: D7_COMPLETED→D8_GATE_PENDING 文档门禁交接 ───────────────
     const mgrCtx = await browser.newContext({ storageState: "e2e/.storage-state/manager.json" });
     const mPage = await mgrCtx.newPage();
     await setProductLine(mPage, PRODUCT_LINE);
     await mPage.goto(`/capa/${capId}`);
     await mPage.waitForLoadState("networkidle");
-    await expect(mPage.getByText(/^预防复发措施$|^Prevent Recurrence$/)).toBeVisible({ timeout: 10000 });
+    await expect(mPage.locator('[data-e2e="capa-status"]')).toHaveText("D7_COMPLETED");
 
-    // D7 推荐（FMEA 节点）需逐一处置后方可推进 D7→D8。全部标记「无需更新」(skip)。
-    const d7Items = mPage.locator('[data-e2e^="d7-node-action-"]');
-    const d7Count = await d7Items.count();
-    for (let i = 0; i < d7Count; i++) {
-      await d7Items.nth(i).locator('[data-e2e="d7-skip"]').click();
-      await expect(d7Items.nth(i).locator('[data-e2e="d7-action-status"]')).toBeVisible({ timeout: 10000 });
-    }
     const managerAdvance = mPage.locator('[data-e2e="capa-advance"]');
     const status = mPage.locator('[data-e2e="capa-status"]');
-    await capaWrite(mPage, capId, "/advance", () => managerAdvance.click());
-    await expect(status).toHaveText("D7_COMPLETED");
     await capaWrite(mPage, capId, "/advance", () => managerAdvance.click());
     await expect(status).toHaveText("D8_GATE_PENDING");
     await mPage.locator('[data-e2e="doc-gate-generate"]').click();
     await expect(mPage.locator('[data-e2e="doc-gate-status"]')).toHaveText("done", { timeout: 60_000 });
     await expect(mPage.locator('[data-e2e="doc-gate-empty-list"]')).toBeVisible();
     await mPage.getByLabel("未影响文档的核对依据").fill("核对本单涉及的换销与夹具校准范围，当前批准工艺与检验限值仍适用。");
-    await mPage.locator('[data-e2e="doc-gate-confirm-empty"]').click();
+    await capaWrite(mPage, capId, "/doc-gate/confirm-no-affected",
+      () => mPage.locator('[data-e2e="doc-gate-confirm-empty"]').click());
     await expect(mPage.locator('[data-e2e="doc-gate-decision"]')).toHaveText("passed");
     await capaWrite(mPage, capId, "/advance", () => mPage.locator('[data-e2e="doc-gate-advance"]').click());
     await expect(status).toHaveText("D8_APPROVAL_PENDING");
+    await expect(mPage.locator('[data-e2e="capa-outcome-corrective-actions"]')).toContainText("更换定位销并校准孔径加工夹具");
+    for (const lotNo of lotIds) {
+      await expect(mPage.locator('[data-e2e="capa-outcome-effectiveness"]')).toContainText(lotNo);
+    }
 
     await mPage.getByRole("button", { name: /人工评估相似风险/ }).click();
     const assessment = mPage.getByRole("dialog", { name: "人工相似风险评估" });
@@ -264,15 +292,19 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
     if (await assessment.getByLabel("评估理由").isVisible()) {
       await assessment.getByLabel("评估理由").fill("已核对同类工装的磨损情况及更换后首件记录。");
       await assessment.getByLabel("跟进事项").fill("在下一次换模时复核定位销尺寸并归档记录。");
-      await assessment.getByRole("button", { name: "保存评估" }).click();
+      await capaWrite(mPage, capId, "/lateral-diffusion/manual-assessment",
+        () => assessment.getByRole("button", { name: "保存评估" }).click());
     } else {
       await assessment.getByRole("button", { name: /取消|Cancel/ }).click();
     }
     await expect(assessment).toBeHidden();
     await mPage.getByLabel("正式关闭结论").fill("三批换销后验证合格，经理核对证据后批准关闭。");
-    await capaWrite(mPage, capId, "/advance", () => mPage.locator('[data-e2e="capa-approve"]').click());
+    const approved = await capaWrite(mPage, capId, "/advance", () => mPage.locator('[data-e2e="capa-approve"]').click());
+    expect(approved.request().postDataJSON()).toMatchObject({
+      expected_outcome_revision: expect.stringMatching(/^[0-9a-f]{64}$/),
+      expected_review_round_id: expect.any(String),
+    });
     await expect(status).toHaveText("D8_CLOSURE");
-    // D8_CLOSURE 后无推进按钮。
     await expect(mPage.locator('[data-e2e="capa-advance"]')).toBeHidden();
     await mgrCtx.close();
 
@@ -282,13 +314,16 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
     await setProductLine(vPage, PRODUCT_LINE);
     await vPage.goto("/capa");
     await vPage.waitForLoadState("networkidle");
-    // 列表看到已关闭的故事 8D。
+    // 列表看到已结案的故事 8D。
     await expect(vPage.locator(`[data-e2e="row-${STORY_DOC_NO}"]`)).toBeVisible({ timeout: 10000 });
     // 只读用户无创建入口。
     await expect(vPage.locator('[data-e2e="capa-create"]')).toBeHidden();
-    // 打开详情，无推进按钮。
+    // 打开详情并核对已绑定的审批材料与只读权限。
     await vPage.locator(`[data-e2e="row-${STORY_DOC_NO}"]`).getByRole("button", { name: /处理|Process/i }).click();
     await vPage.waitForURL(/\/capa\//);
+    await expect(vPage.locator('[data-e2e="capa-status"]')).toHaveText("D8_CLOSURE");
+    await expect(vPage.locator('[data-e2e="capa-outcome-core"]')).toHaveAttribute("data-readonly", "true");
+    await expect(vPage.locator('[data-e2e="capa-approve"]')).toBeHidden();
     await expect(vPage.locator('[data-e2e="capa-advance"]')).toBeHidden();
     await viewCtx.close();
 
@@ -307,7 +342,7 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
       ["D4_ROOT_CAUSE", "D5_CORRECTION", "engineer"],
       ["D5_CORRECTION", "D6_VERIFICATION", "engineer"],
       ["D6_VERIFICATION", "D7_PREVENTION", "engineer"],
-      ["D7_PREVENTION", "D7_COMPLETED", "manager"],
+      ["D7_PREVENTION", "D7_COMPLETED", "engineer"],
       ["D7_COMPLETED", "D8_GATE_PENDING", "manager"],
       ["D8_GATE_PENDING", "D8_APPROVAL_PENDING", "manager"],
       ["D8_APPROVAL_PENDING", "D8_CLOSURE", "manager"],
@@ -320,24 +355,20 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
     }
   });
 
-  test("D4 verification subflow: passed does not increment retry_count (base case)", async ({ browser, request }) => {
+  test("D4 verification subflow: passed does not increment retry_count (base case)", async ({ browser }) => {
     test.setTimeout(180000);
+    test.skip(noLlmCreds(), "requires LLM credentials");
 
     const { page, context, capId } = await createCapaAndAdvanceToD4(browser, D4_BASE_DOC_NO);
 
-    // 用 request 登录 engineer，取得独立 token 用于 GET /api/capa/{id} 断言。
     const engineerPw = await accountPassword("engineer");
-    const loginResp = await request.post(`${E2E_API_BASE_URL}/auth/login`, {
-      data: { username: "engineer", password: engineerPw },
-    });
-    expect(loginResp.ok()).toBeTruthy();
-    const token = ((await loginResp.json()) as any).access_token as string;
-    const apiHeaders = { Authorization: `Bearer ${token}` };
+    const token = await loginForToken("engineer", engineerPw);
+    const api = await authedApi(token);
 
     async function fetchCapa(id: string) {
-      const r = await request.get(`${E2E_API_BASE_URL}/capa/${id}`, { headers: apiHeaders });
-      expect(r.ok()).toBeTruthy();
-      return r.json() as Promise<any>;
+      const r = await api.get(`/capa/${id}`);
+      expect(r.status).toBe(200);
+      return r.data as any;
     }
 
     async function setCurrentRootCause(text: string) {
@@ -358,39 +389,54 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
         .fill("实测孔径 8.12mm 超差，定位销磨损 0.07mm");
     }
 
-    async function saveDraft() {
+    function verificationItems(rootCause: string) {
+      return page.locator('[data-e2e^="verification-item-"]').filter({ hasText: rootCause });
+    }
+
+    async function saveDraft(rootCause: string) {
       await page.locator('[data-e2e="verify-save-draft"]').click();
-      await expect(page.locator('[data-e2e="verification-conclusion-0"]'))
+      const item = verificationItems(rootCause);
+      await expect(item).toHaveCount(1);
+      await expect(item.locator('[data-e2e^="verification-conclusion-"]'))
         .toContainText(/草稿|Draft|Pending/i, { timeout: 10000 });
     }
 
-    async function submitFail() {
-      await page.locator('[data-e2e="verify-fail-0"]').click();
-      await expect(page.locator('[data-e2e="verification-conclusion-0"]'))
-        .toContainText(/不通过|Failed|未通过/i, { timeout: 10000 });
+    async function submitFail(rootCause: string) {
+      const pendingItem = verificationItems(rootCause).filter({ has: page.locator('[data-e2e^="verify-fail-"]') });
+      await expect(pendingItem).toHaveCount(1);
+      await pendingItem.locator('[data-e2e^="verify-fail-"]').click();
+      const failedItem = verificationItems(rootCause).filter({ hasText: /不通过|Failed|未通过/i });
+      await expect(failedItem).toHaveCount(1);
+      await expect(failedItem.locator('[data-e2e^="verify-pass-"]')).toHaveCount(0);
     }
 
-    async function submitPass() {
-      await page.locator('[data-e2e="verify-pass-0"]').click();
-      await expect(page.locator('[data-e2e="verification-conclusion-0"]'))
-        .toContainText(/通过|Passed/i, { timeout: 10000 });
+    async function submitPass(rootCause: string) {
+      await page.locator('[data-e2e="verify-pass"]').click();
+      const passedItem = verificationItems(rootCause)
+        .filter({ hasText: /通过|Passed/i })
+        .filter({ hasNotText: /不通过|Failed|未通过/i });
+      await expect(passedItem).toHaveCount(1);
     }
 
     // 根因 A：保存草稿 → retry_count 不递增。
-    await setCurrentRootCause("根因 A：定位销磨损导致孔径偏大");
+    const rootCauseA = "根因 A：定位销磨损导致孔径偏大";
+    await setCurrentRootCause(rootCauseA);
     await openVerificationForm();
     await fillVerificationDetail();
-    await saveDraft();
+    await saveDraft(rootCauseA);
     let capa = await fetchCapa(capId);
     expect(capa.d4_retry_count).toBe(0);
 
-    // 根因 A：提交 failed → retry_count = 1。
-    await submitFail();
+    // 根因 A：提交 failed → retry_count = 1；failed 记录不可再改为 passed。
+    await submitFail(rootCauseA);
     capa = await fetchCapa(capId);
     expect(capa.d4_retry_count).toBe(1);
 
-    // 根因 A：提交 passed → retry_count 仍为 1（passed 不递增）。
-    await submitPass();
+    // 根因 A：追加一条 passed 验证 → retry_count 仍为 1（passed 不递增）。
+    await openVerificationForm();
+    await fillVerificationDetail();
+    await submitPass(rootCauseA);
+    await expect(verificationItems(rootCauseA)).toHaveCount(2);
     capa = await fetchCapa(capId);
     expect(capa.d4_retry_count).toBe(1);
 
@@ -409,24 +455,20 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
     await context.close();
   });
 
-  test("D4 verification subflow: threshold warning at retry_count >= 3", async ({ browser, request }) => {
+  test("D4 verification subflow: threshold warning at retry_count >= 3", async ({ browser }) => {
     test.setTimeout(180000);
+    test.skip(noLlmCreds(), "requires LLM credentials");
 
     const { page, context, capId } = await createCapaAndAdvanceToD4(browser, D4_SUBFLOW_DOC_NO);
 
-    // 用 request 登录 engineer，取得独立 token 用于 GET /api/capa/{id} 断言。
     const engineerPw = await accountPassword("engineer");
-    const loginResp = await request.post(`${E2E_API_BASE_URL}/auth/login`, {
-      data: { username: "engineer", password: engineerPw },
-    });
-    expect(loginResp.ok()).toBeTruthy();
-    const token = ((await loginResp.json()) as any).access_token as string;
-    const apiHeaders = { Authorization: `Bearer ${token}` };
+    const token = await loginForToken("engineer", engineerPw);
+    const api = await authedApi(token);
 
     async function fetchCapa(id: string) {
-      const r = await request.get(`${E2E_API_BASE_URL}/capa/${id}`, { headers: apiHeaders });
-      expect(r.ok()).toBeTruthy();
-      return r.json() as Promise<any>;
+      const r = await api.get(`/capa/${id}`);
+      expect(r.status).toBe(200);
+      return r.data as any;
     }
 
     async function setCurrentRootCause(text: string) {
@@ -447,61 +489,74 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
         .fill("实测孔径 8.12mm 超差，定位销磨损 0.07mm");
     }
 
-    async function saveDraft() {
+    function verificationItems(rootCause: string) {
+      return page.locator('[data-e2e^="verification-item-"]').filter({ hasText: rootCause });
+    }
+
+    async function saveDraft(rootCause: string) {
       await page.locator('[data-e2e="verify-save-draft"]').click();
-      await expect(page.locator('[data-e2e="verification-conclusion-0"]'))
+      const item = verificationItems(rootCause);
+      await expect(item).toHaveCount(1);
+      await expect(item.locator('[data-e2e^="verification-conclusion-"]'))
         .toContainText(/草稿|Draft|Pending/i, { timeout: 10000 });
     }
 
-    async function submitFail() {
-      await page.locator('[data-e2e="verify-fail-0"]').click();
-      await expect(page.locator('[data-e2e="verification-conclusion-0"]'))
-        .toContainText(/不通过|Failed|未通过/i, { timeout: 10000 });
+    async function submitFail(rootCause: string) {
+      const pendingItem = verificationItems(rootCause).filter({ has: page.locator('[data-e2e^="verify-fail-"]') });
+      await expect(pendingItem).toHaveCount(1);
+      await pendingItem.locator('[data-e2e^="verify-fail-"]').click();
+      const failedItem = verificationItems(rootCause).filter({ hasText: /不通过|Failed|未通过/i });
+      await expect(failedItem).toHaveCount(1);
+      await expect(failedItem.locator('[data-e2e^="verify-pass-"]')).toHaveCount(0);
     }
 
-    async function submitPass() {
-      await page.locator('[data-e2e="verify-pass-0"]').click();
-      await expect(page.locator('[data-e2e="verification-conclusion-0"]'))
-        .toContainText(/通过|Passed/i, { timeout: 10000 });
+    async function submitPass(rootCause: string) {
+      await page.locator('[data-e2e="verify-pass"]').click();
+      const passedItem = verificationItems(rootCause)
+        .filter({ hasText: /通过|Passed/i })
+        .filter({ hasNotText: /不通过|Failed|未通过/i });
+      await expect(passedItem).toHaveCount(1);
     }
 
-    // 根因 A：保存草稿 → retry_count 不递增。
-    await setCurrentRootCause("根因 A：定位销磨损导致孔径偏大");
+    // 阈值根因 A：提交 failed → retry_count = 1。
+    const rootCauseA = "阈值根因 A：定位销磨损导致孔径偏大";
+    await setCurrentRootCause(rootCauseA);
     await openVerificationForm();
     await fillVerificationDetail();
-    await saveDraft();
+    await saveDraft(rootCauseA);
     let capa = await fetchCapa(capId);
     expect(capa.d4_retry_count).toBe(0);
 
-    // 根因 A：提交 failed → retry_count = 1。
-    await submitFail();
+    await submitFail(rootCauseA);
     capa = await fetchCapa(capId);
     expect(capa.d4_retry_count).toBe(1);
 
-    // 根因 B：failed → retry_count = 2。
-    await setCurrentRootCause("根因 B：夹具重复定位误差");
+    // 阈值根因 B：failed 行 → retry_count = 2。
+    const rootCauseB = "阈值根因 B：夹具重复定位误差";
+    await setCurrentRootCause(rootCauseB);
     await openVerificationForm();
     await fillVerificationDetail();
-    await saveDraft();
-    await submitFail();
+    await saveDraft(rootCauseB);
+    await submitFail(rootCauseB);
     capa = await fetchCapa(capId);
     expect(capa.d4_retry_count).toBe(2);
 
-    // 根因 C：failed → retry_count = 3（达到阈值）。
-    await setCurrentRootCause("根因 C：切削液温度波动");
+    // 阈值根因 C：failed 行 → retry_count = 3（达到阈值）。
+    const rootCauseC = "阈值根因 C：切削液温度波动";
+    await setCurrentRootCause(rootCauseC);
     await openVerificationForm();
     await fillVerificationDetail();
-    await saveDraft();
-    await submitFail();
+    await saveDraft(rootCauseC);
+    await submitFail(rootCauseC);
     capa = await fetchCapa(capId);
     expect(capa.d4_retry_count).toBe(3);
 
-    // 根因 D：passed → 不递增；随后 advance 触发 threshold 警告。
-    await setCurrentRootCause("根因 D：刀具磨损补偿未生效");
+    // 阈值根因 D：直接 passed → 不递增；随后 advance 触发 threshold 警告。
+    const rootCauseD = "阈值根因 D：刀具磨损补偿未生效";
+    await setCurrentRootCause(rootCauseD);
     await openVerificationForm();
     await fillVerificationDetail();
-    await saveDraft();
-    await submitPass();
+    await submitPass(rootCauseD);
 
     const advanceResponsePromise = page.waitForResponse(
       (res) => res.url().includes(`/api/capa/${capId}/advance`) && res.request().method() === "POST"

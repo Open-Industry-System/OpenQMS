@@ -319,9 +319,12 @@ async def analyze(case, report, monkeypatch, affected_docs):
 
 
 async def d8_case(case):
-    return await case.add_report(status="D8_GATE_PENDING", d4_root_cause=OCCURRENCE,
-                                 d5_correction=CORRECTION, d6_verification="三个后续批各检验 80 件",
-                                 d7_prevention="核对控制计划和 PFMEA")
+    report = await case.add_report(
+        status="D8_GATE_PENDING", d4_root_cause=OCCURRENCE, d5_correction=CORRECTION,
+        d6_verification="三个后续批各检验 80 件", d7_prevention="核对控制计划和 PFMEA",
+    )
+    await case.add_verified_cause(report)
+    return report
 
 
 async def test_8d12_impact_analysis_keeps_the_in_scope_document_baseline_and_requested_change(eightd_case, monkeypatch):
@@ -467,15 +470,20 @@ async def approve_ready(case, monkeypatch):
 async def test_8d15_only_approver_closes_the_reviewed_record_and_leaves_an_audit(eightd_case, monkeypatch):
     case = eightd_case
     report, _ = await approve_ready(case, monkeypatch)
-    denied = await advance(case, report, "D8_CLOSURE")
+    review = await case.outcome_expectation(report)
+    denied = await advance(case, report, "D8_CLOSURE", **review)
     assert denied.status_code == 403, denied.text
     assert await state(case, report) == "D8_APPROVAL_PENDING"
     conclusion = "确认后续 3 批、控制计划和 PFMEA 审核全部通过"
-    approved = checked(await advance(case, report, "D8_CLOSURE", actor="manager", closure_conclusion=conclusion))["capa"]
+    approved = checked(await advance(
+        case, report, "D8_CLOSURE", actor="manager", closure_conclusion=conclusion, **review,
+    ))["capa"]
     assert approved["status"] == "D8_CLOSURE"
     decision, = await events(case, report, "D8_APPROVED")
     assert decision.operated_by == case.manager_id and decision.operated_at is not None
     assert decision.changed_fields["new_status"] == "D8_CLOSURE"
+    assert decision.changed_fields["outcome_review"]["revision"] == review["expected_outcome_revision"]
+    assert decision.changed_fields["outcome_review"]["round_id"] == review["expected_review_round_id"]
     stored = checked(await case.api.get(path(report), headers=case.viewer))
     assert stored["d8_closure"] == conclusion
     assert stored.get("closure_version"), "正式关闭必须有可回读的版本"
@@ -493,8 +501,12 @@ async def test_8d15_manager_cannot_jump_the_document_gate(eightd_case):
 async def test_8d15_reject_requires_reason_and_invalidates_approval_until_resubmission(eightd_case, monkeypatch):
     case = eightd_case
     report, _ = await approve_ready(case, monkeypatch)
-    assert (await advance(case, report, "D7_PREVENTION", actor="manager")).status_code in REJECTED
-    rejected = checked(await advance(case, report, "D7_PREVENTION", actor="manager", reject_reason="补审首件检查反应计划"))
+    review = await case.outcome_expectation(report)
+    no_reason = await advance(case, report, "D7_PREVENTION", actor="manager", **review)
+    assert no_reason.status_code in REJECTED, no_reason.text
+    rejected = checked(await advance(
+        case, report, "D7_PREVENTION", actor="manager", reject_reason="补审首件检查反应计划", **review,
+    ))
     assert rejected["capa"]["status"] == "D7_PREVENTION"
     action, = await events(case, report, "D8_REJECTED")
     assert action.operated_by == case.manager_id and action.changed_fields["reject_reason"] == "补审首件检查反应计划"
@@ -505,8 +517,9 @@ async def test_8d15_reject_requires_reason_and_invalidates_approval_until_resubm
 async def test_8d15_approval_rechecks_version_when_document_changes_after_review(eightd_case, monkeypatch):
     case = eightd_case
     report, doc = await approve_ready(case, monkeypatch)
+    review = await case.outcome_expectation(report)
     await add_fmea_version(case, report, doc, number=3, snapshot=fmea_graph("首件要求已被移除"))
-    response = await advance(case, report, "D8_CLOSURE", actor="manager")
+    response = await advance(case, report, "D8_CLOSURE", actor="manager", **review)
     assert response.status_code in REJECTED, response.text
     assert await state(case, report) in {"D8_APPROVAL_PENDING", "D8_GATE_PENDING"}
     assert not await events(case, report, "D8_APPROVED")

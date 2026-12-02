@@ -19,6 +19,7 @@ from app.models.role import RolePermission
 from app.models.user import User
 from app.services.agent.provider_adapter import ProviderClient
 from tests.conftest import _scope_for
+from tests.capa.outcome_review_support import review_expectation, prepare_decision_material
 
 pytestmark = pytest.mark.requires_db
 
@@ -122,79 +123,46 @@ def _ok_llm_result(**overrides):
 
 
 @pytest.mark.asyncio
-async def test_advance_blocked_without_llm(
-    approve_client, db, default_factory, admin_user, monkeypatch
-):
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id)
-    await db.commit()
-
+async def test_advance_blocked_without_llm(review_http_client, review_case, monkeypatch):
     async def no_client(db_):
         return None
-
-    monkeypatch.setattr(
-        "app.services.agent.provider_adapter.build_client", no_client
-    )
-
-    r = await approve_client.post(
-        f"/api/capa/{capa.report_id}/advance",
-        json={"target_state": "D8_CLOSURE"},
-    )
+    monkeypatch.setattr("app.services.agent.provider_adapter.build_client", no_client)
+    from tests.capa.test_capa_outcome_decision import expectation
+    seen = await expectation(review_case)
+    before = await review_case.snapshot()
+    r = await review_http_client.post(f"/api/capa/{review_case.report_id}/advance",
+        json={"target_state": "D8_CLOSURE", **seen})
     assert r.status_code == 422
-    body = r.json()["detail"]
-    assert body["outcome"] == "blocked"
-    assert body["reason"] == "llm_unavailable"
-    assert "blocked" not in body or body.get("blocked") is not True
-
-    await db.refresh(capa)
-    assert capa.status == "D8_APPROVAL_PENDING"
-    entry = await db.scalar(
-        select(KnowledgeEntry).where(
-            KnowledgeEntry.source_type == "capa",
-            KnowledgeEntry.source_id == capa.report_id,
-        )
-    )
-    assert entry is None
+    assert r.json()["detail"]["outcome"] == "blocked"
+    assert r.json()["detail"]["reason"] == "llm_unavailable"
+    assert r.json()["detail"].get("blocked") is not True
+    assert await review_case.snapshot() == before
+    async with review_case.session_factory() as db:
+        assert await db.scalar(select(KnowledgeEntry.entry_id).where(
+            KnowledgeEntry.source_id == review_case.report_id)) is None
 
 
 @pytest.mark.asyncio
-async def test_advance_failed_on_llm_error(
-    approve_client, db, default_factory, admin_user, monkeypatch
-):
-    capa = await _make_capa(db, default_factory.id, admin_user.user_id)
-    await db.commit()
-
+async def test_advance_failed_on_llm_error(review_http_client, review_case, monkeypatch):
     async def ok_client(db_):
         return _fake_pc()
-
     async def boom(pc, prompt, schema):
         raise RuntimeError("llm timeout")
-
-    monkeypatch.setattr(
-        "app.services.agent.provider_adapter.build_client", ok_client
-    )
-    monkeypatch.setattr(
-        "app.services.agent.provider_adapter.complete_json", boom
-    )
-
-    r = await approve_client.post(
-        f"/api/capa/{capa.report_id}/advance",
-        json={"target_state": "D8_CLOSURE"},
-    )
+    monkeypatch.setattr("app.services.agent.provider_adapter.build_client", ok_client)
+    monkeypatch.setattr("app.services.agent.provider_adapter.complete_json", boom)
+    from tests.capa.test_capa_outcome_decision import expectation
+    seen = await expectation(review_case)
+    before = await review_case.snapshot()
+    r = await review_http_client.post(f"/api/capa/{review_case.report_id}/advance",
+        json={"target_state": "D8_CLOSURE", **seen})
     assert r.status_code == 422
-    body = r.json()["detail"]
-    assert body["outcome"] == "failed"
-    assert body["reason"] == "llm_failed"
-    assert body.get("blocked") is not True
-
-    await db.refresh(capa)
-    assert capa.status == "D8_APPROVAL_PENDING"
-    entry = await db.scalar(
-        select(KnowledgeEntry).where(
-            KnowledgeEntry.source_type == "capa",
-            KnowledgeEntry.source_id == capa.report_id,
-        )
-    )
-    assert entry is None
+    assert r.json()["detail"]["outcome"] == "failed"
+    assert r.json()["detail"]["reason"] == "llm_failed"
+    assert r.json()["detail"].get("blocked") is not True
+    assert await review_case.snapshot() == before
+    async with review_case.session_factory() as db:
+        assert await db.scalar(select(KnowledgeEntry.entry_id).where(
+            KnowledgeEntry.source_id == review_case.report_id)) is None
 
 
 @pytest.mark.asyncio
@@ -217,9 +185,10 @@ async def test_sink_success_fields_and_outbox(
         "app.services.agent.provider_adapter.complete_json", ok_json
     )
 
+    await prepare_decision_material(db, capa, admin_user.user_id)
     r = await approve_client.post(
         f"/api/capa/{capa.report_id}/advance",
-        json={"target_state": "D8_CLOSURE"},
+        json={"target_state": "D8_CLOSURE", **await review_expectation(db, capa)},
     )
     assert r.status_code == 200, r.text
     await db.refresh(capa)
@@ -427,9 +396,10 @@ async def test_document_no_len_50(
         "app.services.agent.provider_adapter.complete_json", ok_json
     )
 
+    await prepare_decision_material(db, capa, admin_user.user_id)
     r = await approve_client.post(
         f"/api/capa/{capa.report_id}/advance",
-        json={"target_state": "D8_CLOSURE"},
+        json={"target_state": "D8_CLOSURE", **await review_expectation(db, capa)},
     )
     assert r.status_code == 200, r.text
     entry = await db.scalar(
@@ -529,8 +499,12 @@ async def test_manual_resink_resets_pending(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_first_sink_unique_race(sessionmaker, monkeypatch):
-    """Two concurrent first-sinks on separate sessions resolve to one row.
+@pytest.mark.parametrize("worker_count", [2, 4])
+@pytest.mark.parametrize("rollback_first", [False, True])
+async def test_concurrent_first_sink_unique_race(
+    sessionmaker, monkeypatch, worker_count, rollback_first
+):
+    """Concurrent first-sinks on separate sessions resolve to one row.
 
     Uses true asyncio.gather + two AsyncSessions (not sequential double-sink)
     so the unique race is real; ON CONFLICT must absorb the loser without
@@ -609,6 +583,7 @@ async def test_concurrent_first_sink_unique_race(sessionmaker, monkeypatch):
 
     call_n = {"n": 0}
     call_lock = asyncio.Lock()
+    summaries_ready = asyncio.Event()
 
     async def ok_client(db_):
         return _fake_pc()
@@ -617,6 +592,9 @@ async def test_concurrent_first_sink_unique_race(sessionmaker, monkeypatch):
         async with call_lock:
             call_n["n"] += 1
             n = call_n["n"]
+            if n == worker_count:
+                summaries_ready.set()
+        await summaries_ready.wait()
         return _ok_llm_result(
             lesson_summary=f"并发摘要{n}",
             tags=["a", "b", f"t{n}"],
@@ -633,20 +611,27 @@ async def test_concurrent_first_sink_unique_race(sessionmaker, monkeypatch):
     errors: list = []
     ready_count = 0
     both_ready = asyncio.Event()
+    rolled_back = False
 
     async def worker():
-        nonlocal ready_count
+        nonlocal ready_count, rolled_back
         async with sessionmaker() as s:
             capa = await s.get(CAPAEightD, capa_id)
             assert capa is not None
             ready_count += 1
-            if ready_count == 2:
+            if ready_count == worker_count:
                 both_ready.set()
             await both_ready.wait()
             try:
                 entry = await sink_capa_on_close(s, capa, user_id, manual=True)
-                await s.commit()
-                results.append(("ok", entry.entry_id))
+                entry_id = entry.entry_id
+                if rollback_first and not rolled_back:
+                    rolled_back = True
+                    await s.rollback()
+                    results.append(("rolled_back", entry_id))
+                else:
+                    await s.commit()
+                    results.append(("ok", entry_id))
             except IntegrityError as e:
                 await s.rollback()
                 errors.append(e)
@@ -657,7 +642,9 @@ async def test_concurrent_first_sink_unique_race(sessionmaker, monkeypatch):
                 results.append(("error", type(e).__name__))
 
     try:
-        await asyncio.wait_for(asyncio.gather(worker(), worker()), timeout=30.0)
+        await asyncio.wait_for(
+            asyncio.gather(*(worker() for _ in range(worker_count))), timeout=30.0
+        )
 
         assert not any(r[0] == "integrity" for r in results), (
             f"unhandled IntegrityError in concurrent sink: {errors}"
@@ -665,9 +652,12 @@ async def test_concurrent_first_sink_unique_race(sessionmaker, monkeypatch):
         assert not any(r[0] == "error" for r in results), (
             f"unexpected sink errors: {results} / {errors}"
         )
-        assert len(results) == 2
-        assert all(r[0] == "ok" for r in results)
-        assert results[0][1] == results[1][1]
+        assert len(results) == worker_count
+        committed_count = worker_count - int(rollback_first)
+        assert sum(r[0] == "ok" for r in results) == committed_count
+        assert sum(r[0] == "rolled_back" for r in results) == int(rollback_first)
+        assert len({r[1] for r in results}) == 1
+        assert call_n["n"] == worker_count
 
         async with sessionmaker() as s:
             rows = (
@@ -683,6 +673,22 @@ async def test_concurrent_first_sink_unique_race(sessionmaker, monkeypatch):
             assert rows[0].embedding_id is None
             assert rows[0].status == "active"
             assert rows[0].fields["lesson_summary"].startswith("并发摘要")
+            assert rows[0].content_hash == hashlib.sha256(
+                rows[0].embedding_text.encode()
+            ).hexdigest()
+            outbox = (await s.execute(text(
+                "SELECT status, content_hash FROM embedding_sync_outbox "
+                "WHERE entity_type = 'knowledge_entry' AND entity_id = :id"
+            ), {"id": rows[0].entry_id})).mappings().all()
+            assert len(outbox) == committed_count
+            assert sum(row["status"] == "cancelled" for row in outbox) == committed_count - 1
+            assert [row["content_hash"] for row in outbox if row["status"] == "pending"] == [
+                rows[0].content_hash
+            ]
+            audits = (await s.scalars(select(AuditLog).where(
+                AuditLog.record_id == capa_id, AuditLog.action == "KNOWLEDGE_SUNK"
+            ))).all()
+            assert len(audits) == committed_count
     finally:
         async with sessionmaker() as s:
             entry_ids = (
@@ -756,3 +762,27 @@ def test_normalize_tags_rejects_non_list_or_empty():
         _normalize_tags([])
     with pytest.raises(KnowledgeSinkFailedError):
         _normalize_tags([None, "", "  "])
+
+
+@pytest.mark.asyncio
+async def test_sink_marks_closure_in_fields_summary_prompt_and_embedding(db, default_factory, admin_user, monkeypatch):
+    from app.services.knowledge_sink_service import sink_capa_on_close
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id, status='D8_CLOSURE',
+        d8_closure='补充意见，尚未验证')
+    prompts = []
+    async def client(db_):
+        return _fake_pc()
+    async def complete(pc, prompt, schema):
+        prompts.append(prompt)
+        return _ok_llm_result(lesson_summary='补充可能有效')
+    monkeypatch.setattr('app.services.agent.provider_adapter.build_client', client)
+    monkeypatch.setattr('app.services.agent.provider_adapter.complete_json', complete)
+    entry = await sink_capa_on_close(db, capa, admin_user.user_id)
+    assert entry.fields['closure_review_scope'] == 'unreviewed_supplement'
+    assert 'unreviewed_supplement' in prompts[0]
+    assert '未审核补充' in prompts[0]
+    assert '已审根因' in prompts[0] and '已验证效果' in prompts[0]
+    assert entry.fields['lesson_summary'] == '补充可能有效'
+    assert '关闭（未审核补充）: 补充意见，尚未验证' in entry.embedding_text
+    assert '摘要: 未审核补充' in entry.embedding_text
+    assert len(prompts) == 1

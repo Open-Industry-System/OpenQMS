@@ -55,6 +55,14 @@ CORRECTION_SCHEMA = {
 }
 
 
+PPT_REVIEW_RUNTIME_CONTEXT = (
+    "generation-info 的 version/status/rounds 由审查完成后的渲染层填充，"
+    "当前审查阶段不得评估、质疑或校正它们。\n"
+    "缺少关联 FMEA、SCAR 或风险预警时，附录中的“无”是忠实反映数据库的有效值，"
+    "不得要求补充或编造链接事实。"
+)
+
+
 @dataclass
 class ReviewOutcome:
     passed: bool
@@ -74,18 +82,21 @@ class ReviewResult:
 
 
 async def review_and_correct(
-    db: AsyncSession, capa_id: uuid.UUID, pc, tenant_schema: str,
+    db: AsyncSession, capa_id: uuid.UUID, pc, tenant_schema: str, *, scope=None,
 ) -> tuple[PptContent, ReviewResult]:
     """生成 → 审查 → 校正闭环，3 轮上限。pc=None 表示 LLM 未配置。返回 (content, review)。"""
     capa = await capa_service.get_capa(db, capa_id)
     if capa is None:
         raise ValueError("CAPA 不存在")
-    content = await capa_ppt_service.generate_content(db, capa_id)
+    from app.services.capa_d5_measures import require_legacy_d5_only
+    if pc is not None:
+        await require_legacy_d5_only(db, capa_id)
+    content = await capa_ppt_service.generate_content(db, capa_id, scope=scope)
 
     # 1. 内置规则校验（不耗 LLM 轮次）
     rule_issues = capa_ppt_service._validate_ppt_content(content, capa)
     if rule_issues:
-        content = await _correct_by_issues(db, capa_id, rule_issues)
+        content = await _correct_by_issues(db, capa_id, rule_issues, scope=scope)
         # 校正后重新校验；若仍存在（数据缺失无法自动补全，§101 不编造数据），保留以暴露
         rule_issues = capa_ppt_service._validate_ppt_content(content, capa)
 
@@ -135,8 +146,11 @@ async def review_and_correct(
 
 
 async def _subagent_review(pc, skill, content) -> ReviewOutcome:
-    """构造审查 prompt = skill.content + PptContent 序列化 → LLM → 解析。"""
-    prompt = f"{skill.content}\n\n--- 待审查 PPT 内容 ---\n{_serialize_content(content)}"
+    """构造审查 prompt = skill.content + 运行上下文 + PptContent 序列化 → LLM → 解析。"""
+    prompt = (
+        f"{skill.content}\n\n--- 审查运行上下文 ---\n{PPT_REVIEW_RUNTIME_CONTEXT}"
+        f"\n\n--- 待审查 PPT 内容 ---\n{_serialize_content(content)}"
+    )
     result = await provider_adapter.complete_json(pc, prompt, REVIEW_SCHEMA)
     return ReviewOutcome(
         passed=result["passed"], issues=result["issues"], suggestions=result["suggestions"],
@@ -152,7 +166,8 @@ async def _subagent_correct(pc, skill, content, suggestions) -> PptContent:
     """
     sug_text = "\n".join(f"- {s}" for s in suggestions) or "- (无具体建议)"
     prompt = (
-        f"{skill.content}\n\n--- 待校正 PPT 内容 ---\n{_serialize_content(content)}"
+        f"{skill.content}\n\n--- 审查运行上下文 ---\n{PPT_REVIEW_RUNTIME_CONTEXT}"
+        f"\n\n--- 待校正 PPT 内容 ---\n{_serialize_content(content)}"
         f"\n\n--- 审查建议 ---\n{sug_text}"
         "\n\n请据此修订各页 section 的 value 以回应建议。约束：仅改写已存在内容的呈现，"
         "不得添加输入中不存在的事实（不编造数据）；保持页数与各页 title/label 不变。"
@@ -213,14 +228,14 @@ def _serialize_content(content) -> str:
     return "\n".join(lines)
 
 
-async def _correct_by_issues(db, capa_id, issues) -> PptContent:
+async def _correct_by_issues(db, capa_id, issues, *, scope=None) -> PptContent:
     """按规则 issues 重组 PptContent：重新查最新落库数据（§46「重新查数据」）。
 
     规则 issues（页数/必填非空/FMEA 一致性）属结构或数据缺口：结构由 generate_content 固定
     产出 11 页（页数 issue 不会触发）；「D 页内容为空」属数据缺失，按 §101「不编造数据」
     不可自动补全 → 残留时由 review_and_correct 短路为 needs_review（不耗 LLM 轮次）。
     """
-    return await capa_ppt_service.generate_content(db, capa_id)
+    return await capa_ppt_service.generate_content(db, capa_id, scope=scope)
 
 
 async def _correct_by_suggestions(pc, skill, content, suggestions) -> PptContent:

@@ -14,12 +14,11 @@ pytest + asyncio tests covering:
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from datetime import datetime, timezone, timedelta
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -41,7 +40,7 @@ from app.core.tenant_utils import set_search_path_sql
 from app.models.user import User
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.product_line import ProductLine
-from app.models.spc import InspectionCharacteristic, SampleBatch
+from app.models.spc import InspectionCharacteristic, SampleBatch, SampleValue
 from app.models.mes import (
     MESConnection,
     MESSyncJob,
@@ -53,6 +52,7 @@ from app.models.mes import (
 )
 from app.models.audit import AuditLog
 from app.services import mes_service
+from app.services.mes_connector import RESTMESConnector
 from app.services.mes_service import (
     MESIngestionService,
     MESSyncService,
@@ -217,7 +217,7 @@ async def admin_user(db: AsyncSession):
             await db.flush()
         user = User(
             username="test_mes_admin",
-            password_hash=hash_password("Admin@2026"),
+            password_hash=hash_password("MesFixtureOnly@2026!"),
             display_name="Test MES Admin",
             role_id=admin_role.id,
             legacy_role="admin",
@@ -226,6 +226,10 @@ async def admin_user(db: AsyncSession):
         )
         db.add(user)
         await db.flush()
+    else:
+        # This module intentionally reuses a committed fixture across runs.
+        # Keep a prior run's published demo password out of real auth tests.
+        user.password_hash = hash_password("MesFixtureOnly@2026!")
 
     # Ensure product line exists
     result = await db.execute(select(ProductLine).where(ProductLine.code == "DC-DC-100"))
@@ -282,6 +286,7 @@ async def test_connection(db: AsyncSession, admin_user: User, mes_session_factor
     await db.commit()
     connection_id = conn.connection_id
 
+    connection_id = conn.connection_id
     yield conn
 
     # Cleanup: delete by PK
@@ -331,7 +336,6 @@ async def test_ic(db: AsyncSession, admin_user: User, mes_session_factory):
     await db.flush()
     await db.commit()
     ic_id = ic.ic_id
-
     yield ic
 
     # Cleanup
@@ -340,6 +344,29 @@ async def test_ic(db: AsyncSession, admin_user: User, mes_session_factory):
             delete(InspectionCharacteristic).where(InspectionCharacteristic.ic_id == ic_id)
         )
         await cleanup_db.commit()
+@pytest_asyncio.fixture
+async def mes_rest_transport(monkeypatch):
+    """Keep real MES/REST logic; replace only external HTTP in single-tenant mode."""
+    original_factory = mes_service.get_mes_connector_by_config
+    clients = []
+
+    def install(handler):
+        def build(connector_type, config, db=None):
+            connector = original_factory(connector_type, config, db)
+            assert isinstance(connector, RESTMESConnector)
+            clients.append(connector._client)
+            connector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            clients.append(connector._client)
+            return connector
+        monkeypatch.setattr(mes_service, "get_mes_connector_by_config", build)
+
+    monkeypatch.setattr(settings, "TENANT_MODE", "single")
+    try:
+        yield install
+    finally:
+        for client in clients:
+            await client.aclose()
+
 @pytest_asyncio.fixture(scope="function")
 async def auth_client(admin_user: User):
     """Return an httpx.AsyncClient with JWT auth header."""
@@ -585,43 +612,54 @@ class TestMeasurementAtomicity:
 
     @pytest.mark.asyncio
     async def test_ingestion_atomic_rollback(
-        self, test_connection: MESConnection, test_ic: InspectionCharacteristic, mes_session_factory, monkeypatch,
+        self, db: AsyncSession, test_connection: MESConnection,
+        test_ic: InspectionCharacteristic, monkeypatch, mes_session_factory
     ):
-        """An SPC failure after both inserts rolls back the ingestion and the sample batch."""
-        connection_id = test_connection.connection_id
-        ic_id = test_ic.ic_id
+        """A downstream SPC failure must not persist partial ingestion or samples."""
+        connection_id, ic_id, ic_code = test_connection.connection_id, test_ic.ic_id, test_ic.ic_code
         external_id = f"TEST-MEAS-{uuid.uuid4().hex[:8]}"
-        ingestion = select(MESMeasurementIngestion.ingestion_id).where(
-            MESMeasurementIngestion.external_id == external_id,
-            MESMeasurementIngestion.connection_id == connection_id,
-        )
-        sample = select(SampleBatch.batch_id).where(
-            SampleBatch.ic_id == ic_id, SampleBatch.batch_no == external_id,
-        )
+        data = {
+            "data_type": "measurement", "connection_id": str(connection_id),
+            "external_id": external_id, "ic_code": ic_code,
+            "values": [5.0, 5.1, 5.2, 5.0, 5.1],
+            "sampled_at": datetime.now(timezone.utc), "product_line_code": "DC-DC-100",
+        }
+        reevaluate = mes_service._reevaluate_alarms_no_commit
+        batch_ids = []
 
-        async def fail_after_inserts(write_db, ic):
-            assert ic.ic_id == ic_id
-            assert await write_db.scalar(ingestion) is not None
-            assert await write_db.scalar(sample) is not None
-            raise RuntimeError("SPC evaluation failed")
+        async def fail_after_spc(session, characteristic):
+            await reevaluate(session, characteristic)
+            batch_ids.extend((await session.scalars(select(SampleBatch.batch_id).where(
+                SampleBatch.ic_id == ic_id, SampleBatch.batch_no == external_id,
+            ))).all())
+            assert len(batch_ids) == 1
+            assert await session.scalar(select(func.count()).select_from(SampleValue).where(
+                SampleValue.batch_id.in_(batch_ids))) == 5
+            assert await session.scalar(select(func.count()).select_from(AuditLog).where(
+                AuditLog.table_name == "sample_batches", AuditLog.record_id.in_(batch_ids))) == 1
+            raise RuntimeError("forced failure after SPC reevaluation")
 
-        monkeypatch.setattr(mes_service, "_reevaluate_alarms_no_commit", fail_after_inserts)
-        async with mes_session_factory() as ingest_db:
-            with pytest.raises(RuntimeError, match="SPC evaluation failed"):
-                async with ingest_db.begin():
-                    await MESIngestionService.ingest(ingest_db, {
-                        "data_type": "measurement",
-                        "connection_id": str(connection_id),
-                        "external_id": external_id,
-                        "ic_code": test_ic.ic_code,
-                        "values": [5.0, 5.1, 5.2, 5.0, 5.1],
-                        "sampled_at": datetime.now(timezone.utc),
-                        "product_line_code": "DC-DC-100",
-                    })
+        with monkeypatch.context() as fault:
+            fault.setattr(mes_service, "_reevaluate_alarms_no_commit", fail_after_spc)
+            with pytest.raises(RuntimeError, match="forced failure after SPC reevaluation"):
+                await MESIngestionService.ingest(db, data)
+            await db.rollback()
 
         async with mes_session_factory() as fresh_db:
-            assert await fresh_db.scalar(ingestion) is None
-            assert await fresh_db.scalar(sample) is None
+            assert await fresh_db.scalar(select(func.count()).select_from(MESMeasurementIngestion).where(
+                MESMeasurementIngestion.connection_id == connection_id,
+                MESMeasurementIngestion.external_id == external_id)) == 0
+            assert await fresh_db.scalar(select(func.count()).select_from(SampleBatch).where(
+                SampleBatch.ic_id == ic_id, SampleBatch.batch_no == external_id)) == 0
+            assert await fresh_db.scalar(select(func.count()).select_from(SampleValue).where(
+                SampleValue.batch_id.in_(batch_ids))) == 0
+            assert await fresh_db.scalar(select(func.count()).select_from(AuditLog).where(
+                AuditLog.table_name == "sample_batches", AuditLog.record_id.in_(batch_ids))) == 0
+
+        # Rollback must also release the external_id for a genuine retry.
+        retry = await MESIngestionService.ingest(db, data)
+        assert retry["status"] == "success"
+        await db.rollback()
 
     @pytest.mark.asyncio
     async def test_duplicate_external_id_skipped(
@@ -657,73 +695,106 @@ class TestIdempotentRedelivery:
     """Tests for outbox idempotent redelivery."""
 
     @pytest.mark.asyncio
-    async def test_crash_redelivery_idempotent(self, isolated_outbox_queue, monkeypatch):
-        """A worker interrupted after delivery retries with the same receiver idempotency key."""
+    async def test_crash_redelivery_idempotent(
+        self, isolated_outbox_queue, mes_rest_transport
+    ):
+        """Redelivery uses the same event_id after a remote receipt and worker crash."""
         db, test_connection, mes_session_factory = isolated_outbox_queue
-        outbox = await MESPushService.push_event(
-            db, "spc_alarm", test_connection.connection_id, {"ic_code": "TEST-001", "alarm_count": 1},
+        connection_id = test_connection.connection_id
+        test_connection.connector_type = "rest"
+        test_connection.config = _make_rest_config(auth_type="none", auth_config={})
+        outbox = MESPushOutbox(
+            event_type="spc_alarm", connection_id=connection_id,
+            payload={"ic_code": "TEST-001", "alarm_count": 1}, status="pending",
+            next_retry_at=datetime.now(timezone.utc), retry_count=0,
             factory_id=test_connection.factory_id,
         )
+        db.add(outbox)
         await db.commit()
         outbox_id = outbox.outbox_id
-        received = {}
-        attempts = []
+        requests, claim_tokens, remote_effects = [], [], {}
 
-        async def push(event_type, payload, *, event_id):
-            attempts.append((event_type, payload, event_id))
-            received.setdefault(event_id, (event_type, payload))
-            if len(attempts) == 1:
-                raise asyncio.CancelledError
+        async def receive(request):
+            assert request.method == "POST" and request.url.path == "/api/push"
+            payload = json.loads(request.content)
+            requests.append(payload)
+            remote_effects.setdefault(payload["event_id"], payload)
+            async with mes_session_factory() as observer:
+                claimed = await observer.get(MESPushOutbox, outbox_id)
+                assert claimed.status == "processing"
+                claim_tokens.append(claimed.claim_token)
+            if len(requests) == 1:
+                raise asyncio.CancelledError("worker crashed after remote receipt")
+            return httpx.Response(200, json={"accepted": True})
 
-        monkeypatch.setattr(mes_service, "get_mes_connector_by_config",
-                            lambda *_: SimpleNamespace(push_quality_event=push))
-        with pytest.raises(asyncio.CancelledError):
+        mes_rest_transport(receive)
+        with pytest.raises(asyncio.CancelledError, match="worker crashed after remote receipt"):
             await MESPushService.process_outbox(db)
-
         async with mes_session_factory() as recovery_db:
-            stuck = await recovery_db.get(MESPushOutbox, outbox_id)
-            assert stuck.status == "processing"
-            assert stuck.claim_token is not None and stuck.sent_at is None
-            stuck.started_at = datetime.now(timezone.utc) - timedelta(minutes=15)
+            crashed = await recovery_db.get(MESPushOutbox, outbox_id)
+            assert crashed.status == "processing" and crashed.sent_at is None
+            assert crashed.claim_token is not None
+            crashed.started_at = datetime.now(timezone.utc) - timedelta(minutes=15)
             await recovery_db.commit()
 
-        await MESPushService.process_outbox(db)
+        assert await MESPushService.recover_stuck_outbox(db, connection_id) == 1
+        await db.commit()
+        async with mes_session_factory() as observer:
+            recovered = await observer.get(MESPushOutbox, outbox_id)
+            assert recovered.status == "pending"
+            assert recovered.started_at is None and recovered.claim_token is None
 
-        async with mes_session_factory() as verify_db:
-            delivered = await verify_db.get(MESPushOutbox, outbox_id)
-            assert delivered.status == "sent"
-            assert delivered.claim_token is None and delivered.sent_at is not None
-        assert attempts == [("spc_alarm", outbox.payload, str(outbox_id))] * 2
-        assert received == {str(outbox_id): ("spc_alarm", outbox.payload)}
+        await MESPushService.process_outbox(db)
+        async with mes_session_factory() as observer:
+            delivered = await observer.get(MESPushOutbox, outbox_id)
+            assert delivered.status == "sent" and delivered.sent_at is not None
+            assert delivered.claim_token is None and delivered.retry_count == 0
+        assert [request["event_id"] for request in requests] == [str(outbox_id), str(outbox_id)]
+        assert all(claim_tokens) and claim_tokens[0] != claim_tokens[1]
+        # A receiver honoring event_id observes only one logical side effect.
+        assert len(remote_effects) == 1
+        await MESPushService.process_outbox(db)
+        assert len(requests) == 2
 
     @pytest.mark.asyncio
-    async def test_process_outbox_full_flow(self, isolated_outbox_queue, monkeypatch):
-        """The worker claims, sends, and records completion from its actual entry point."""
+    async def test_process_outbox_full_flow(
+        self, isolated_outbox_queue, mes_rest_transport
+    ):
+        """The actual processor commits its claim, sends HTTP, and persists sent."""
         db, test_connection, mes_session_factory = isolated_outbox_queue
-        outbox = await MESPushService.push_event(
-            db, "spc_alarm", test_connection.connection_id, {"ic_code": "TEST-002", "alarm_count": 1},
+        connection_id = test_connection.connection_id
+        test_connection.connector_type = "rest"
+        test_connection.config = _make_rest_config(auth_type="none", auth_config={})
+        outbox = MESPushOutbox(
+            event_type="spc_alarm", connection_id=connection_id,
+            payload={"ic_code": "TEST-002", "alarm_count": 1}, status="pending",
+            next_retry_at=datetime.now(timezone.utc), retry_count=0,
             factory_id=test_connection.factory_id,
         )
+        db.add(outbox)
         await db.commit()
+        outbox_id = outbox.outbox_id
+        requests = []
 
-        async def verify_claim(*args, **kwargs):
-            async with mes_session_factory() as read_db:
-                claimed = await read_db.get(MESPushOutbox, outbox.outbox_id)
-                assert claimed.status == "processing"
-                assert claimed.claim_token is not None and claimed.started_at is not None
+        async def receive(request):
+            assert request.method == "POST" and request.url.path == "/api/push"
+            async with mes_session_factory() as observer:
+                claimed = await observer.get(MESPushOutbox, outbox_id)
+                assert claimed.status == "processing" and claimed.claim_token
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={"accepted": True})
 
-        push = AsyncMock(side_effect=verify_claim)
-        monkeypatch.setattr(mes_service, "get_mes_connector_by_config",
-                            lambda *_: SimpleNamespace(push_quality_event=push))
+        mes_rest_transport(receive)
         await MESPushService.process_outbox(db)
+        async with mes_session_factory() as observer:
+            delivered = await observer.get(MESPushOutbox, outbox_id)
+            assert delivered.status == "sent" and delivered.sent_at is not None
+            assert delivered.claim_token is None and delivered.last_error is None
+            assert delivered.retry_count == 0
+        assert requests == [{"ic_code": "TEST-002", "alarm_count": 1,
+                             "event_id": str(outbox_id), "event_type": "spc_alarm"}]
         await MESPushService.process_outbox(db)
-
-        push.assert_awaited_once_with("spc_alarm", outbox.payload, event_id=str(outbox.outbox_id))
-        async with mes_session_factory() as verify_db:
-            final = await verify_db.get(MESPushOutbox, outbox.outbox_id)
-            assert final.status == "sent"
-            assert final.sent_at is not None
-            assert final.claim_token is None
+        assert len(requests) == 1
 # ---------------------------------------------------------------------------
 # TestIngestValidation
 # ---------------------------------------------------------------------------
@@ -1033,40 +1104,41 @@ class TestSyncRoundValidationFailure:
 
     @pytest.mark.asyncio
     async def test_sync_round_bad_data_fails_job_preserves_checkpoint(
-        self, db: AsyncSession, test_connection: MESConnection, mes_session_factory, monkeypatch,
+        self, db: AsyncSession, test_connection: MESConnection, mes_rest_transport, mes_session_factory
     ):
-        """The real sync round rolls back a partial batch and retains its previous checkpoint."""
-        existing_checkpoint = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        """Real REST validation failure is handled without advancing the checkpoint."""
         connection_id = test_connection.connection_id
-        order_no = f"TEST-SYNC-{uuid.uuid4().hex[:8]}"
+        test_connection.connector_type = "rest"
+        test_connection.config = _make_rest_config(auth_type="none", auth_config={})
+        existing_checkpoint = datetime(2026, 1, 1, tzinfo=timezone.utc)
         job = MESSyncJob(
             connection_id=connection_id, data_type="production_orders", status="pending",
-            checkpoint=existing_checkpoint, factory_id=test_connection.factory_id,
+            checkpoint=existing_checkpoint, next_run_at=datetime.now(timezone.utc),
+            consecutive_failures=0, factory_id=test_connection.factory_id,
         )
         db.add(job)
         await db.commit()
         job_id = job.job_id
+        requests = []
 
-        next_checkpoint = existing_checkpoint + timedelta(days=1)
-        fetch = AsyncMock(return_value=[
-            {"order_no": order_no, "status": "planned", "source_updated_at": next_checkpoint},
-            {"status": "planned", "source_updated_at": next_checkpoint},
-        ])
-        monkeypatch.setattr(mes_service, "get_mes_connector_by_config",
-                            lambda *_: SimpleNamespace(fetch_production_orders=fetch))
+        def invalid_mes_response(request):
+            assert request.method == "GET" and request.url.path == "/api/orders"
+            requests.append(request)
+            # The existing REST validator rejects the missing source_updated_at.
+            return httpx.Response(200, json=[{"order_number": "INVALID-SYNC-ORDER"}])
+
+        mes_rest_transport(invalid_mes_response)
         await MESSyncService.run_sync_round(db, connection_id)
-        fetch.assert_awaited_once_with(existing_checkpoint)
-
-        async with mes_session_factory() as verify_db:
-            refreshed = await verify_db.get(MESSyncJob, job_id)
-            assert refreshed.status == "failed"
-            assert refreshed.checkpoint == existing_checkpoint
-            assert refreshed.consecutive_failures == 1
-            assert refreshed.claim_token is None
-            assert "order_no" in refreshed.error_message
-            assert await verify_db.scalar(select(MESProductionOrder.order_id).where(
-                MESProductionOrder.connection_id == connection_id, MESProductionOrder.order_no == order_no,
-            )) is None
+        async with mes_session_factory() as observer:
+            failed = await observer.get(MESSyncJob, job_id)
+            assert failed.status == "failed"
+            assert failed.checkpoint == existing_checkpoint
+            assert failed.claim_token is None and failed.consecutive_failures == 1
+            assert failed.completed_at is None
+            assert "source_updated_at" in failed.error_message
+            assert await observer.scalar(select(func.count()).select_from(MESProductionOrder).where(
+                MESProductionOrder.connection_id == connection_id)) == 0
+        assert len(requests) == 1
 # ---------------------------------------------------------------------------
 # TestRESTConfigValidation
 # ---------------------------------------------------------------------------

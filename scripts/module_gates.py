@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from functools import lru_cache
 from http.client import HTTPException
 import os
 from dataclasses import dataclass
@@ -91,35 +90,33 @@ def test_environment() -> dict[str, str]:
     return env
 
 
-def database_environment(key: str, collect: bool) -> dict[str, str]:
+def database_environment(key: str, collect: bool, *, agent: bool = False) -> dict[str, str]:
     env = test_environment()
     url = COLLECTION_DB if collect else env.get(key, "")
     if not url:
         raise ValueError(f"{key} is required for the migrated test database")
     if not urlsplit(url).path.rsplit("/", 1)[-1].endswith("_test"):
         raise ValueError(f"{key} must identify a dedicated database ending in _test")
+    if agent and (resource := env.get("AGENT_TEST_RESOURCE_FILE")):
+        env["OPENQMS_TEST_RESOURCE_FILE"] = str(Path(resource).expanduser().resolve())
     env.update(DATABASE_URL=url, TEST_DATABASE_URL=url, TENANT_MODE="single")
     if not collect:
-        verify_database(url)
+        verify_database(env)
     return env
 
 
-@lru_cache(maxsize=2)
-def verify_database(url: str) -> None:
-    from sqlalchemy import create_engine
-    from sqlalchemy.engine import make_url
-
-    engine = create_engine(
-        make_url(url).set(drivername="postgresql+psycopg"),
-        connect_args={"connect_timeout": 5},
+def verify_database(env: dict[str, str]) -> None:
+    verify = (
+        "import os\n"
+        "from tests.ci.owned_resources import verify_owned_instance\n"
+        "verify_owned_instance(os.environ)\n"
     )
-    try:
-        with engine.connect() as connection:
-            connection.exec_driver_sql("SELECT 1")
-    except Exception:
-        raise ValueError("The dedicated test database is unreachable") from None
-    finally:
-        engine.dispose()
+    result = subprocess.run([sys.executable, "-c", verify], cwd=ROOT / "backend", env=env, capture_output=True)
+    if result.returncode:
+        raise ValueError(
+            "The module gate requires a verified disposable PostgreSQL registration "
+            "matching TEST_DATABASE_URL."
+        )
 
 
 def backend_paths(gate: ModuleGate) -> list[str]:
@@ -180,12 +177,11 @@ def run_browser(gate: ModuleGate, collect: bool, project: str) -> int:
 
 def run_agent(layer: str, collect: bool) -> int:
     root = Path(os.environ.get("AGENT_GATE_ROOT", str(AGENT_ROOT))).expanduser().resolve()
-    env = database_environment("AGENT_TEST_DATABASE_URL", collect)
+    env = database_environment("AGENT_TEST_DATABASE_URL", collect, agent=True)
     if layer == "browser" and not collect:
-        resource = env.get("AGENT_TEST_RESOURCE_FILE")
+        resource = env.get("OPENQMS_TEST_RESOURCE_FILE")
         if not resource:
             raise ValueError("AGENT_TEST_RESOURCE_FILE is required for the owned Agent browser environment")
-        env["OPENQMS_TEST_RESOURCE_FILE"] = str(Path(resource).expanduser().resolve())
         env["OPENQMS_AGENT_PRODUCT_FULL"] = "1"
     files = AGENT_BACKEND if layer == "backend" else (AGENT_BROWSER,)
     return run([sys.executable, "-m", "pytest", "-q", *(["--collect-only"] if collect else []), *files],

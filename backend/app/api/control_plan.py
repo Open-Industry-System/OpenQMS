@@ -5,9 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.fmea import get_scoped_fmea
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import (
+    authorize_object,
     check_product_line_access,
     is_factory_visible,
     resolve_create_factory_id,
@@ -15,6 +15,7 @@ from app.core.factory_scope import (
 )
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
+from app.models.control_plan import ControlPlan
 from app.schemas.control_plan import (
     ControlPlanCreate,
     ControlPlanListResponse,
@@ -22,6 +23,8 @@ from app.schemas.control_plan import (
     ControlPlanTransitionReason,
     ControlPlanUpdate,
     ImportFromFMEARequest,
+    CharacteristicImportPreview,
+    ControlPlanItemResponse,
 )
 from app.services import control_plan_report_service, control_plan_service
 
@@ -61,7 +64,7 @@ async def list_control_plans(
     result = await control_plan_service.list_control_plans(
         db, page, page_size, product_line,
         factory_id=scope.effective_factory_id, allowed_product_lines=allowed_pls,
-        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        accessible_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
     return ControlPlanListResponse(
         items=[ControlPlanResponse.model_validate(cp) for cp in result["items"]],
@@ -81,8 +84,8 @@ async def create_control_plan(
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
     try:
-        factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_product_line_access(req.product_line_code, scope)
+        factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         if not is_factory_visible(factory_id, scope):
             raise HTTPException(status_code=403, detail="无权在目标工厂创建控制计划")
         cp = await control_plan_service.create_control_plan(db, req, scope.user.user_id, factory_id=factory_id)
@@ -98,6 +101,7 @@ async def get_control_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
         raise HTTPException(status_code=404, detail="控制计划不存在")
@@ -139,22 +143,19 @@ async def update_control_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
-    if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
-    cp = await control_plan_service.get_control_plan(db, cp_id, for_update=True)
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING, PermissionLevel.CREATE)
+    cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
         raise HTTPException(status_code=404, detail="控制计划不存在")
     check_control_plan_access(cp, scope)
     try:
-        if req.product_line_code is not None and req.product_line_code != cp.product_line_code:
-            check_product_line_access(req.product_line_code, scope)
-            destination = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
-            if destination != cp.factory_id:
-                raise ValueError("控制计划的产品线必须属于原工厂")
-        cp = await control_plan_service.update_control_plan(db, cp, req, scope.user.user_id)
+        cp = await control_plan_service.update_control_plan(db, cp, req, scope.user.user_id, scope=scope)
     except ValueError as e:
         error_msg = str(e)
+        if error_msg == "Control plan not found":
+            raise HTTPException(status_code=404, detail="控制计划不存在") from e
+        if error_msg == "product_line_changed_again":
+            raise HTTPException(status_code=409, detail="控制计划的范围已变化，请刷新后重试") from e
         if error_msg == "lock_version_mismatch":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -189,6 +190,7 @@ async def delete_control_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
@@ -197,10 +199,25 @@ async def delete_control_plan(
         raise HTTPException(status_code=404, detail="控制计划不存在")
     check_control_plan_access(cp, scope)
     try:
-        await control_plan_service.delete_control_plan(db, cp, scope.user.user_id)
+        await control_plan_service.delete_control_plan(db, cp, scope.user.user_id, scope=scope)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"message": "已删除"}
+
+
+@router.post("/{cp_id}/import-from-fmea/preview", response_model=CharacteristicImportPreview)
+async def preview_import_from_fmea(
+    cp_id: uuid.UUID,
+    req: ImportFromFMEARequest,
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    """Read-only approved-snapshot import preview; digest does not confer authority."""
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
+    try:
+        return await control_plan_service.preview_import_from_fmea(db, cp_id, req, scope)
+    except control_plan_service.CharacteristicImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.post("/{cp_id}/import-from-fmea")
@@ -210,36 +227,39 @@ async def import_from_fmea(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
-    if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
-    cp = await control_plan_service.get_control_plan(db, cp_id, for_update=True)
-    if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
-    check_control_plan_access(cp, scope)
-    check_product_line_access(cp.product_line_code, scope)
-    source = await get_scoped_fmea(db, req.fmea_id, scope)
-    if source.factory_id != cp.factory_id or source.product_line_code != cp.product_line_code:
-        raise HTTPException(status_code=404, detail="未找到适用的 PFMEA")
+    """Apply an authorized fresh preview; old clients missing preview context get 409.
+
+    Send the exact source_fmea_version_id, expected_lock_version, explicit step_ids
+    (or uniquely resolving legacy step_nos), preview_digest and nonempty
+    selected_candidate_keys. Refresh preview on 409; no latest-source fallback.
+    Existing rows are returned unchanged; editing/synchronizing is a separate flow.
+    """
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     try:
-        items = await control_plan_service.import_from_fmea(db, cp_id, req, scope.user.user_id)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return {"imported_count": len(items)}
+        items = await control_plan_service.import_from_fmea(
+            db, cp_id, req, scope.user.user_id, scope=scope,
+        )
+    except control_plan_service.CharacteristicImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"imported_count": len(items), "items": [ControlPlanItemResponse.model_validate(i) for i in items]}
 
 
 @router.get("/{cp_id}/stale-check")
 async def stale_check(
     cp_id: uuid.UUID,
+    source_fmea_version_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
         raise HTTPException(status_code=404, detail="控制计划不存在")
     check_control_plan_access(cp, scope)
     try:
-        stale = await control_plan_service.check_stale_items(db, cp_id)
+        stale = await control_plan_service.check_stale_items(db, cp_id, scope=scope, source_fmea_version_id=source_fmea_version_id)
+    except control_plan_service.CharacteristicImportError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"stale_items": stale}
@@ -253,7 +273,9 @@ async def approve_control_plan(
 ):
     cp = await _load_plan_for_transition(db, cp_id, scope, PermissionLevel.APPROVE)
     try:
-        cp = await control_plan_service.approve_control_plan(db, cp, scope.user.user_id)
+        cp = await control_plan_service.approve_control_plan(db, cp, scope.user.user_id, scope=scope)
+    except control_plan_service.CharacteristicImportError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return ControlPlanResponse.model_validate(cp)
@@ -311,12 +333,13 @@ async def sync_csr_endpoint(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    await authorize_object(db, scope, ControlPlan, plan_id, Module.PLANNING)
     level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
     try:
         plan = await control_plan_service.sync_csr_to_control_plan(
-            db, plan_id, req.customer_ids, scope.user.user_id
+            db, plan_id, req.customer_ids, scope.user.user_id, scope=scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

@@ -56,11 +56,15 @@ def _format_team_member(m) -> str:
     return str(m)
 
 
-async def generate_content(db: AsyncSession, capa_id: uuid.UUID) -> PptContent:
+async def generate_content(db: AsyncSession, capa_id: uuid.UUID, *, scope=None) -> PptContent:
     """从落库数据组装 PptContent（不渲染 pptx）。"""
     capa = await db.get(CAPAEightD, capa_id)
     if capa is None:
         raise ValueError("CAPA 不存在")
+
+    from app.services.capa_d5_measures import full_d5_material, complete_d5_text
+    material = await full_d5_material(db, capa, scope=scope)
+    d5_text = complete_d5_text(capa.d5_correction, material)
 
     # D4 验证记录（含 evidence_attachments）
     verifs = (await db.execute(select(CapaRootCauseVerification).where(
@@ -120,7 +124,7 @@ async def generate_content(db: AsyncSession, capa_id: uuid.UUID) -> PptContent:
             {"label": "根因", "value": capa.d4_root_cause or ""},
             *verification_blocks,
         ]),
-        PptPage("D5 永久措施", [{"label": "措施", "value": capa.d5_correction or ""}]),
+        PptPage("D5 永久措施", [{"label": "措施", "value": d5_text}]),
         PptPage("D6 实施验证", [{"label": "验证", "value": capa.d6_verification or ""}]),
         PptPage("D7 预防复发", [
             {"label": "预防", "value": capa.d7_prevention or ""},
@@ -129,11 +133,16 @@ async def generate_content(db: AsyncSession, capa_id: uuid.UUID) -> PptContent:
         PptPage("D8 关闭结论", [{"label": "结论", "value": capa.d8_closure or ""}]),
         PptPage("联动附录", [
             {"label": "关联 FMEA 节点", "value": str(linked_fmea_node) if linked_fmea_node else "无"},
-            *[{"label": f"SCAR{i+1}", "value": str(s)} for i, s in enumerate(linked_scars)],
-            *[{"label": f"风险预警{i+1}", "value": str(r)} for i, r in enumerate(linked_risk_alerts)],
+            *([{"label": "SCAR", "value": "无"}] if not linked_scars else
+              [{"label": f"SCAR{i+1}", "value": str(s)} for i, s in enumerate(linked_scars)]),
+            *([{"label": "风险预警", "value": "无"}] if not linked_risk_alerts else
+              [{"label": f"风险预警{i+1}", "value": str(r)} for i, r in enumerate(linked_risk_alerts)]),
         ]),
         PptPage("生成信息", []),  # 占位，render_pptx 时用 meta + review 填充
     ]
+    # Later material queries may wait after the initial D5 projection.
+    if material != await full_d5_material(db, capa, scope=scope):
+        raise PermissionError('D5_FULL_MATERIAL_UNAVAILABLE')
     return PptContent(
         capa_id=capa_id, pages=pages,
         linked_fmea_node=linked_fmea_node, linked_scars=linked_scars,

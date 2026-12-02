@@ -262,7 +262,6 @@ async def test_cp08_sync_cannot_open_another_product_lines_plan(
 ):
     source, version = await approved_pfmea("other_line")
     plan = await make_plan("other_line", fmea_ref_id=source.fmea_id, source_fmea_version_id=version.version_id)
-    selected = [str(item.item_id) for item in plan.items]
     before = await saved_state(db, plan)
     if suffix == "/sync-preview":
         response = await request_as("engineer", "GET", route(plan) + suffix)
@@ -272,7 +271,10 @@ async def test_cp08_sync_cannot_open_another_product_lines_plan(
             "POST",
             route(plan) + suffix,
             json={
-                "selected_item_ids": selected,
+                "source_fmea_version_id": str(version.version_id),
+                "expected_lock_version": plan.lock_version,
+                "preview_digest": "digest-from-another-scope",
+                "selected_candidate_keys": ["candidate-from-another-scope"],
             },
         )
     after = await saved_state(db, plan)
@@ -284,7 +286,7 @@ async def test_cp08_sync_cannot_open_another_product_lines_plan(
 async def test_cp08_foreign_tenant_token_cannot_read_approval_snapshot(db, request_as, make_plan, monkeypatch):
     plan = await make_plan(status="approved")
     before = await saved_state(db, plan)
-    tenant = SimpleNamespace(id=uuid4(), slug="plant-b", status="active", schema_name="tenant_plant_b")
+    tenant = SimpleNamespace(id=uuid4(), slug="plant-b", status="active", schema_name="tenant_plant_b", generation=1)
 
     async def resolve_slug(_middleware, slug):
         assert slug == "plant-b"

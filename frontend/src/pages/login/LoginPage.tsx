@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Form, Input, Button, Typography, App } from "antd";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { Form, Input, Button, Typography, App, Alert, Space } from "antd";
 import { UserOutlined, LockOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { useAuthStore } from "../../store/authStore";
 import LanguageSwitcher from "../../components/LanguageSwitcher";
+import { getAdditionalDemoRole, getPublicDemoConfig } from "../../config/publicDemo";
 
 const { Title, Text } = Typography;
 
@@ -14,6 +15,20 @@ export default function LoginPage() {
   const login = useAuthStore((s) => s.login);
   const navigate = useNavigate();
   const { message } = App.useApp();
+  const [form] = Form.useForm<{ username: string; password: string }>();
+  const [searchParams] = useSearchParams();
+  const configuredDemo = getPublicDemoConfig();
+  const demoAccounts = configuredDemo
+    ? [
+      { username: configuredDemo.username, password: configuredDemo.password, role: "viewer" as const },
+      ...(configuredDemo.additionalAccounts ?? []).map((account) => ({
+        ...account,
+        role: getAdditionalDemoRole(account.username),
+      })),
+    ]
+    : [];
+  const isMultiRoleDemo = demoAccounts.length === 3;
+  const showDemo = Boolean(configuredDemo && (isMultiRoleDemo || searchParams.get("demo") === "viewer"));
 
   const onFinish = async (values: { username: string; password: string }) => {
     setLoading(true);
@@ -32,13 +47,15 @@ export default function LoginPage() {
     <div
       style={{
         minHeight: "100vh",
+        maxHeight: "100vh",
         display: "flex",
-        alignItems: "center",
+        alignItems: "safe center",
         justifyContent: "center",
         background: "var(--qf-bg-base)",
         position: "relative",
-        overflow: "hidden",
-        padding: 24,
+        overflowX: "hidden",
+        overflowY: "auto",
+        padding: "24px 16px",
       }}
     >
       {/* 背景网格 */}
@@ -97,7 +114,7 @@ export default function LoginPage() {
             border: "1px solid var(--qf-border)",
             borderRadius: "var(--qf-radius-lg)",
             boxShadow: "var(--qf-shadow-glow), var(--qf-shadow-md)",
-            padding: "40px 36px",
+            padding: "32px clamp(16px, 8vw, 36px)",
           }}
         >
           <div style={{ textAlign: "center", marginBottom: 36 }}>
@@ -142,7 +159,45 @@ export default function LoginPage() {
             </Text>
           </div>
 
-          <Form onFinish={onFinish} size="large" layout="vertical">
+          {showDemo && (
+            <Alert
+              type="info"
+              showIcon
+              message={t(isMultiRoleDemo ? "demo.multiRoleTitle" : "demo.title")}
+              description={(
+                <Space direction="vertical" size={isMultiRoleDemo ? 6 : 8} style={{ width: "100%" }}>
+                  <Text>{t(isMultiRoleDemo ? "demo.sharedWarning" : "demo.description")}</Text>
+                  {demoAccounts.map((account) => {
+                    const role = t(`demo.roles.${account.role}`);
+                    return (
+                      <Space direction="vertical" size={2} key={account.role} style={{ width: "100%" }}>
+                        <Text strong>{role}</Text>
+                        <Text>
+                          {t("demo.username")}: <Text code style={{ wordBreak: "break-all" }}>{account.username}</Text>
+                        </Text>
+                        <Text>
+                          {t("demo.password")}: <Text code style={{ wordBreak: "break-all" }}>{account.password}</Text>
+                        </Text>
+                        <Button
+                          type="link"
+                          onClick={() => form.setFieldsValue({
+                            username: account.username,
+                            password: account.password,
+                          })}
+                          style={{ padding: 0, alignSelf: "flex-start" }}
+                        >
+                          {t("demo.fill", { role })}
+                        </Button>
+                      </Space>
+                    );
+                  })}
+                </Space>
+              )}
+              style={{ marginBottom: 24 }}
+            />
+          )}
+
+          <Form form={form} onFinish={onFinish} size="large" layout="vertical">
             <Form.Item
               name="username"
               rules={[{ required: true, message: t("usernameRequired") }]}
@@ -194,19 +249,6 @@ export default function LoginPage() {
               </Button>
             </Form.Item>
           </Form>
-
-          <Text
-            style={{
-              display: "block",
-              textAlign: "center",
-              fontSize: 12,
-              color: "var(--qf-text-tertiary)",
-              marginTop: 24,
-              fontFamily: "var(--qf-font-mono)",
-            }}
-          >
-            {t("defaultAccount")}
-          </Text>
         </div>
 
         <div style={{ textAlign: "center", marginTop: 16 }}>

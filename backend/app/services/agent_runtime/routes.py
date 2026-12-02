@@ -1,0 +1,18 @@
+"""Exact dedicated runtime routes; additions must explicitly register admission."""
+RUNTIME_ROUTES = frozenset({
+    ("POST", "/api/agent/runtime/model/infer"),
+    ("POST", "/api/agent/runtime/claim"),
+    ("POST", "/api/agent/runtime/capa/d5/proposals"),
+    ("GET", "/api/agent/runtime/capabilities"),
+    ("GET", "/api/agent/runtime/capa/context"),
+    ("GET", "/api/agent/runtime/capa/d4/root-cause-text"),
+    ("POST", "/api/agent/runtime/messages/claim"),
+    ("POST", "/api/agent/runtime/messages/ack"),
+    ("POST", "/api/agent/runtime/events"),
+    ("POST", "/api/agent/runtime/results"),
+    ("POST", "/api/agent/runtime/finish"),
+    ("POST", "/api/agent/runtime/checkpoints"),
+    ("GET", "/api/agent/runtime/messages/history"),
+})
+RUNTIME_PATHS = frozenset(path for _, path in RUNTIME_ROUTES)
+RUNTIME_JWT_ROUTES = RUNTIME_ROUTES - {("POST", "/api/agent/runtime/claim")}

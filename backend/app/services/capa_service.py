@@ -1,5 +1,6 @@
 import uuid
 from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -8,9 +9,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD, CapaRootCauseVerification
 from app.services.embedding_outbox import enqueue_embedding
+from app.services.capa_current_access import current_capa_actor_product_line
+from app.services.capa_review_guard import lock_current_material_write
+from app.core.permissions import PermissionLevel
 from app.services.product_line_service import validate_product_line
 from app.services.capa_d3_containment_service import _d3_to_d4_gate
 from app.state_machines.eightd_state import EightDState, _linear_next, can_transition, capa_open_clause
+
+if TYPE_CHECKING:
+    from app.schemas.capa import AdvanceRequest
 
 EMBEDDING_FIELDS = {"d2_description", "d4_root_cause", "d5_correction", "d7_prevention"}
 
@@ -237,16 +244,15 @@ async def update_capa(
     update_data: dict,
     user_id: uuid.UUID,
 ) -> CAPAEightD:
-    # US-E2E-01.5: lock + refresh the row so the linked-SCAR invariant and PL
-    # checks below observe committed concurrent links/moves. Safety must not
-    # depend on a single API caller having locked first.
-    await db.execute(
-        select(CAPAEightD)
-        .where(CAPAEightD.report_id == capa.report_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
+    # Lock and refresh before every validation or side effect.  The reviewed
+    # material guard also preserves the existing concurrent-link invariant.
+    capa = await lock_current_material_write(
+        db, capa, user_id, PermissionLevel.EDIT, set(update_data)
     )
     if "product_line_code" in update_data and update_data["product_line_code"] is not None:
+        await current_capa_actor_product_line(
+            db, user_id, capa.factory_id, update_data["product_line_code"], PermissionLevel.EDIT
+        )
         from app.models.product_line import ProductLine
         from app.models.supplier_risk_capa_input import SupplierRiskCapaInput
         new_pl = update_data["product_line_code"]
@@ -283,6 +289,28 @@ async def update_capa(
                 raise ValueError("已生成供应商风险输入，不可修改产品线")
             if capa.status in locked_states:
                 raise ValueError("8D 已推进至 D7+，不可修改产品线")
+
+    if update_data.get("fmea_ref_id"):
+        from types import SimpleNamespace
+
+        from app.core.permissions import Module
+        from app.models.fmea import FMEADocument
+        from app.services.capa_current_access import current_module_access, require_capa_source_access
+        from app.services.product_line_service import lock_candidate_scopes
+
+        destination = update_data.get("product_line_code") or capa.product_line_code
+        await lock_candidate_scopes(db, [(capa.factory_id, destination)])
+        source = await db.get(
+            FMEADocument, update_data["fmea_ref_id"],
+            with_for_update=True, populate_existing=True,
+        )
+        actor_scope = SimpleNamespace(user=SimpleNamespace(user_id=user_id))
+        levels, factories, lines = await current_module_access(db, actor_scope, Module.FMEA, PermissionLevel.VIEW)
+        await current_capa_actor_product_line(db, user_id, capa.factory_id, destination, PermissionLevel.EDIT)
+        require_capa_source_access(
+            levels, factories, lines, Module.FMEA, source,
+            SimpleNamespace(factory_id=capa.factory_id, product_line_code=destination),
+        )
 
     # US-E2E-01.6: supplier_id same-factory + freeze once risk input / D7+
     # Handle both set and clear (null). Generic setattr loop skips None, so clear
@@ -390,6 +418,9 @@ async def update_capa(
 
     if embedding_changed:
         await enqueue_embedding(db, "capa", capa.report_id, capa.product_line_code, capa.factory_id)
+    if "d4_root_cause" in changed_fields:
+        from app.services.capa_d4_provenance import record_root_revision
+        await record_root_revision(db, report_id=capa.report_id, actor_id=user_id, write_path="capa.update")
     await db.commit()
     await db.refresh(capa)
     return capa
@@ -506,7 +537,9 @@ async def _d7_completion_gate(db: AsyncSession, capa) -> None:
         )
 
 
-async def _d8_doc_gate_gate(db: AsyncSession, capa: CAPAEightD) -> list[dict]:
+async def _d8_doc_gate_gate(
+    db: AsyncSession, capa: CAPAEightD, *, additional_parents=(),
+) -> list[dict]:
     """D8_GATE_PENDING→D8_APPROVAL_PENDING: require latest decision=passed + C8/C9 freshness.
 
     Structured waiver: version_snapshot still lists every audited doc (including
@@ -586,7 +619,7 @@ async def _d8_doc_gate_gate(db: AsyncSession, capa: CAPAEightD) -> list[dict]:
 
     # Version writers lock the same parent rows before reading/inserting latest.
     # Sorted acquisition prevents CP/FMEA multi-document lock-order deadlocks.
-    await lock_version_parents_in_order(db, parent_identities)
+    await lock_version_parents_in_order(db, [*parent_identities, *additional_parents])
 
     # Reconfirm every mutable gate input only after all document locks are held.
     current_analysis_id = await db.scalar(
@@ -633,6 +666,41 @@ async def _d8_doc_gate_gate(db: AsyncSession, capa: CAPAEightD) -> list[dict]:
     return decision.version_snapshot or []
 
 
+async def require_formal_correction(db: AsyncSession, capa: CAPAEightD) -> None:
+    from app.services.capa_d5_measures import has_formal_d5
+    from app.services.capa_gate_evidence import records, require_actions
+
+    if not capa.sources and not capa.d2_fact and not records(capa, "corrective_actions"):
+        if await has_formal_d5(db, capa, allow_legacy=False):
+            return
+    await require_actions(db, capa)
+
+
+async def _approved_document_snapshot(db: AsyncSession, receipt: dict) -> list[dict]:
+    from app.models.capa_doc_gate import CapaDocgDecision
+
+    # The receipt's decision and version parents are already locked and checked.
+    snapshot = await db.scalar(select(CapaDocgDecision.version_snapshot).where(
+        CapaDocgDecision.decision_id == uuid.UUID(receipt["doc_decision_id"]),
+    ))
+    return snapshot or []
+
+
+async def _publish_closure(db, capa, user_id, revalidate_decision):
+    from app.services.capa_lateral_diffusion_service import run_lateral_diffusion_check
+    from app.services.knowledge_sink_service import sink_capa_on_close
+
+    if (capa.gate_evidence or {}).get("lateral_assessments") is not None:
+        await run_lateral_diffusion_check(db, capa, user_id)
+        await revalidate_decision()
+        await sink_capa_on_close(db, capa, user_id, use_approved_record=True)
+    else:
+        await sink_capa_on_close(db, capa, user_id, manual=False)
+        await revalidate_decision()
+        await run_lateral_diffusion_check(db, capa, user_id)
+    await revalidate_decision()
+
+
 async def advance_capa(
     db: AsyncSession,
     capa: CAPAEightD,
@@ -649,20 +717,55 @@ async def advance_capa(
     # 若不锁，两并发请求都从同一状态推进 → 重复 TRANSITION/D8_APPROVED 审计/MES 事件。
     # populate_existing 强制把 identity-mapped 对象属性刷新为最新 DB 值，防 dep 加载的
     # capa.status 陈旧（另一事务已推进）→ can_transition 误判放行重复推进。
-    await db.execute(
-        select(CAPAEightD).where(CAPAEightD.report_id == capa.report_id)
-        .with_for_update().execution_options(populate_existing=True)
-    )
+    # Admission before locking must not reveal invisible targets. Recompute the
+    # required edge authority after the wait, never from a cached ORM role.
+    from app.services.capa_current_access import current_capa_actor_target
+    from app.services.capa_review_guard import lock_capa_parent
+    report_id = capa.report_id
+    await current_capa_actor_target(db, user_id, report_id, PermissionLevel.EDIT)
+    capa = await lock_capa_parent(db, report_id)
 
     current = EightDState(capa.status)
     target = req.target_state
     if target is None:
         target = _linear_next(current)  # 壳/分支状态 raise；D1→D6→D7_PREVENTION、D8→ARCHIVED 线性
 
+    required_level = PermissionLevel.APPROVE if (
+        current == EightDState.D8_APPROVAL_PENDING
+        or (current == EightDState.D8_CLOSURE and target == EightDState.ARCHIVED)
+    ) else PermissionLevel.EDIT
+    capa = await current_capa_actor_target(db, user_id, report_id, required_level)
     if not can_transition(current, target):
         raise ValueError(f"Cannot transition from {capa.status} to {target.value}")
 
-    approved_documents = []
+    receipt = None
+    if current == EightDState.D8_APPROVAL_PENDING:
+        from app.services.capa_outcome_review import apply_outcome_expectation
+        receipt = await apply_outcome_expectation(db, capa, req, user_id)
+
+    # Capture trusted UUIDs before any closure rollback can expire ORM users.
+    actor_id = uuid.UUID(str(user_id))
+    try:
+        return await _apply_capa_transition(db, capa, actor_id, req, current, target, receipt)
+    except Exception:
+        if receipt is not None:
+            await db.rollback()
+        raise
+
+
+async def _apply_capa_transition(db, capa, user_id, req, current, target, receipt):
+    report_id = capa.report_id
+
+    async def revalidate_decision():
+        from types import SimpleNamespace
+        from app.services.capa_outcome_review import require_outcome_expectation
+        from app.services.capa_review_guard import OutcomeReviewConflict
+        pending = SimpleNamespace(report_id=report_id, factory_id=capa.factory_id,
+            product_line_code=capa.product_line_code, status=EightDState.D8_APPROVAL_PENDING.value)
+        scope = SimpleNamespace(user=SimpleNamespace(user_id=user_id))
+        if await require_outcome_expectation(db, scope, pending, req) != receipt:
+            raise OutcomeReviewConflict()
+
     # per-edge 闸口分发
     if current == EightDState.D7_PREVENTION and target == EightDState.D7_COMPLETED:
         await _d7_completion_gate(db, capa)
@@ -685,11 +788,13 @@ async def advance_capa(
         except Exception as e:
             raise ValueError("D7 lessons 抽取失败，不可推进，请重试") from e
     elif current == EightDState.D8_GATE_PENDING and target == EightDState.D8_APPROVAL_PENDING:
+        from types import SimpleNamespace
+        from app.services.capa_d5_measures import full_d5_material
+        capa._d5_material = await full_d5_material(db, capa, scope=SimpleNamespace(user=SimpleNamespace(user_id=user_id)))
         await _d8_doc_gate_gate(db, capa)
         capa.gate_evidence = {**(capa.gate_evidence or {}), "document_gate_submitted": True}
     elif current == EightDState.D8_APPROVAL_PENDING and target == EightDState.D8_CLOSURE:
-        if (capa.gate_evidence or {}).get("document_gate_submitted"):
-            approved_documents = await _d8_doc_gate_gate(db, capa)
+        approved_documents = await _approved_document_snapshot(db, receipt)
         if req.closure_conclusion is not None:
             if not req.closure_conclusion.strip():
                 raise ValueError("正式关闭须填写结论")
@@ -698,14 +803,7 @@ async def advance_capa(
             **(capa.gate_evidence or {}),
             "closure_version": (capa.closure_version or 0) + 1,
         }
-        from app.services.capa_lateral_diffusion_service import run_lateral_diffusion_check
-        from app.services.knowledge_sink_service import sink_capa_on_close
-        if (capa.gate_evidence or {}).get("lateral_assessments") is not None:
-            await run_lateral_diffusion_check(db, capa, user_id)
-            await sink_capa_on_close(db, capa, user_id, use_approved_record=True)
-        else:
-            await sink_capa_on_close(db, capa, user_id, manual=False)
-            await run_lateral_diffusion_check(db, capa, user_id)
+        await _publish_closure(db, capa, user_id, revalidate_decision)
     elif current == EightDState.D8_APPROVAL_PENDING and target == EightDState.D7_PREVENTION:
         if not req.reject_reason or not req.reject_reason.strip():
             raise ValueError("驳回需填写理由")
@@ -733,8 +831,7 @@ async def advance_capa(
         if "pending" in latest_conclusions.values():
             raise ValueError("D4→D5 需先完成待验证原因的调查")
     elif current == EightDState.D5_CORRECTION and target == EightDState.D6_VERIFICATION:
-        from app.services.capa_gate_evidence import require_actions
-        await require_actions(db, capa)
+        await require_formal_correction(db, capa)
     elif current == EightDState.D6_VERIFICATION and target == EightDState.D7_PREVENTION:
         from app.services.capa_gate_evidence import require_effectiveness
         require_effectiveness(capa)
@@ -776,7 +873,7 @@ async def advance_capa(
             action="D8_APPROVED", changed_fields={
                 "old_status": old_status, "new_status": target.value,
                 "closure_version": capa.closure_version, "conclusion": capa.d8_closure,
-                "documents": approved_documents,
+                "documents": approved_documents, "outcome_review": receipt,
             },
             operated_by=user_id, factory_id=capa.factory_id,
         ))
@@ -784,8 +881,8 @@ async def advance_capa(
         db.add(AuditLog(
             table_name="capa_eightd", record_id=capa.report_id,
             action="D8_REJECTED",
-            changed_fields={"reject_reason": req.reject_reason, "old_status": old_status, "new_status": target.value},
-            operated_by=user_id,
+            changed_fields={"reject_reason": req.reject_reason, "old_status": old_status, "new_status": target.value, "outcome_review": receipt},
+            operated_by=user_id, factory_id=capa.factory_id,
         ))
 
     # Write to MES outbox before commit
@@ -866,6 +963,11 @@ async def advance_capa(
                 },
             ))
 
+    if receipt is not None:
+        # Include our own writes without letting status/decision metadata enter
+        # the core HMAC. Retained locks still fence every material/source writer.
+        await db.flush()
+        await revalidate_decision()
     await db.commit()  # existing commit includes outbox
     await db.refresh(capa)
     return capa
@@ -880,9 +982,11 @@ async def link_fmea(
 ) -> CAPAEightD:
     from app.models.fmea import FMEADocument
 
-    # Lock the CAPA row so concurrent identical links don't both read old and both write LINKAGE.
-    await db.execute(select(CAPAEightD).where(CAPAEightD.report_id == capa.report_id).with_for_update())
-    await db.refresh(capa)
+    # Parent lock and reviewed-material check must precede lookup of the target
+    # document so a closed CAPA cannot leak or mutate linkage state.
+    capa = await lock_current_material_write(
+        db, capa, user_id, PermissionLevel.EDIT, {"fmea_ref_id", "fmea_node_id"}
+    )
     old_fmea_ref_id = capa.fmea_ref_id
     old_fmea_node_id = capa.fmea_node_id
     fmea = await db.get(FMEADocument, fmea_ref_id)

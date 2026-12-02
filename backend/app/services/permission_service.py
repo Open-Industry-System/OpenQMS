@@ -25,7 +25,7 @@ async def get_role_by_key(
 ) -> RoleDefinition | None:
     query = select(RoleDefinition).where(RoleDefinition.role_key == role_key)
     if for_update:
-        query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
+        query = query.with_for_update().execution_options(populate_existing=True)
     return await db.scalar(query)
 
 
@@ -44,9 +44,10 @@ async def update_role_permissions(
     role_key: str,
     permissions: list[dict],
     *,
-    acting_role_id: uuid.UUID,
-    scoped_manager: bool,
+    acting_role_id: uuid.UUID | None = None,
+    scoped_manager: bool = False,
 ) -> None:
+    # Lock the parent before replacing permission rows, matching import authority.
     role = await get_role_by_key(db, role_key, for_update=True)
     if not role:
         raise ValueError(f"角色 '{role_key}' 不存在")
@@ -61,7 +62,7 @@ async def update_role_permissions(
         raise ValueError(f"无效模块 '{min(unknown_modules)}'")
 
     if scoped_manager:
-        if role.id == acting_role_id or role.bypass_row_level_security:
+        if acting_role_id is None or role.id == acting_role_id or role.bypass_row_level_security:
             raise PermissionError("委派管理员不能修改自身角色或全域角色")
         current = await get_role_permissions(db, role.id)
         admin_modules = (Module.GROUP, Module.USER_MGMT, Module.PERMISSION_MGMT)

@@ -1,11 +1,10 @@
-"""Value types for the module Agent permission kernel."""
-
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum
 from uuid import UUID
 
 from app.core.permissions import Module, PermissionLevel
+from .derived_sources import DerivedSourceScope
 
 
 class ApprovalFloor(IntEnum):
@@ -24,6 +23,8 @@ class CapabilitySpec:
     approval_floor: ApprovalFloor
     projection: str
     approver_level: PermissionLevel = PermissionLevel.APPROVE
+    self_approval_allowed: bool = False
+    target_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,11 @@ class AccessAttempt:
     object_id: UUID
     product_line_code: str
     now: datetime
+    catalog_profile: str = "baseline"
     identity_bypass_row_level_security: bool = False
+    current_source: DerivedSourceScope | None = field(default=None, kw_only=True)
+    plugin_source_scope: DerivedSourceScope | None = field(default=None, kw_only=True)
+    task_source_scope: DerivedSourceScope | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)

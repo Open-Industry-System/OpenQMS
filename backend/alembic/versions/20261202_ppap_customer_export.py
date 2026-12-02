@@ -5,7 +5,7 @@ from alembic import op
 
 
 revision = "20261202_ppap_customer_export"
-down_revision = "20260929_agent_read_task"
+down_revision = "20261116_security_main_merge"
 branch_labels = None
 depends_on = None
 

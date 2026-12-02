@@ -49,7 +49,7 @@ async def admin_user(db, default_factory):
     user = User(
         user_id=uuid4(), username="test_admin_riskmap",
         display_name="Admin RiskMap",
-        password_hash=hash_password("Admin@2026"),
+        password_hash=hash_password("RiskFixtureOnly@2026!"),
         role_id=role.id, legacy_role="admin", is_active=True,
         factory_id=default_factory.id,
     )
@@ -83,7 +83,7 @@ async def viewer_user(db, default_factory):
     user = User(
         user_id=uuid4(), username="test_viewer_riskmap",
         display_name="Viewer RiskMap",
-        password_hash=hash_password("Viewer@2026"),
+        password_hash=hash_password("ViewerFixtureOnly@2026!"),
         role_id=role.id, legacy_role="viewer", is_active=True,
         factory_id=default_factory.id,
     )
@@ -227,13 +227,15 @@ async def test_nulls_not_distinct_prevents_duplicate_snapshot(db, admin_user):
                          short_name="DT", status="approved", created_by=admin_user.user_id,
                          factory_id=admin_user.factory_id)
     db.add(supplier)
-    line = ProductLine(code=f"SCR-{uuid4().hex[:10]}", name="快照唯一性验证线", factory_id=supplier.factory_id)
-    db.add(line)
+    line_code = f"DUP-{uuid4().hex[:12]}"
+    db.add(ProductLine(
+        code=line_code, name="Snapshot uniqueness fixture", factory_id=admin_user.factory_id,
+    ))
     await db.commit()
 
     s1 = SupplyChainRiskSnapshot(
         snapshot_id=uuid4(), supplier_id=supplier.supplier_id,
-        product_line_code=line.code, snapshot_period=current_period(),
+        product_line_code=line_code, snapshot_period=current_period(),
         risk_score=10, risk_level="low",
         quality_score=5, delivery_score=3, compliance_score=2,
     )
@@ -242,7 +244,7 @@ async def test_nulls_not_distinct_prevents_duplicate_snapshot(db, admin_user):
 
     s2 = SupplyChainRiskSnapshot(
         snapshot_id=uuid4(), supplier_id=supplier.supplier_id,
-        product_line_code=line.code, snapshot_period=current_period(),
+        product_line_code=line_code, snapshot_period=current_period(),
         risk_score=15, risk_level="low",
         quality_score=8, delivery_score=4, compliance_score=3,
     )

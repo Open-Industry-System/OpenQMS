@@ -32,10 +32,9 @@ async def list_fmeas(
     pending: bool = False,
     allowed_product_line_codes: list[str] | None = None,
     factory_id: uuid.UUID | None = None,
+    accessible_factory_ids: list[uuid.UUID] | None = None,
     fmea_type: str | None = None,
     search: str | None = None,
-    *,
-    allowed_factory_ids: list[uuid.UUID] | None = None,
 ) -> tuple[list[FMEADocument], int]:
     query = select(FMEADocument)
     count_query = select(func.count(FMEADocument.fmea_id))
@@ -57,13 +56,12 @@ async def list_fmeas(
         query = query.where(FMEADocument.product_line_code.in_(allowed_product_line_codes))
         count_query = count_query.where(FMEADocument.product_line_code.in_(allowed_product_line_codes))
 
+    if accessible_factory_ids is not None:
+        query = query.where(FMEADocument.factory_id.in_(accessible_factory_ids))
+        count_query = count_query.where(FMEADocument.factory_id.in_(accessible_factory_ids))
     if factory_id is not None:
         query = query.where(FMEADocument.factory_id == factory_id)
         count_query = count_query.where(FMEADocument.factory_id == factory_id)
-
-    if allowed_factory_ids is not None:
-        query = query.where(FMEADocument.factory_id.in_(allowed_factory_ids))
-        count_query = count_query.where(FMEADocument.factory_id.in_(allowed_factory_ids))
 
     if fmea_type:
         query = query.where(FMEADocument.fmea_type == fmea_type)
@@ -298,6 +296,7 @@ async def _apply_fmea_update(
     product_line_code: str | None = None,
     lock_version: int | None = None,
     confirmed_latest_lock_version: int | None = None,
+    scope=None,
 ) -> FMEADocument:
     """无提交核心：执行 update_fmea 的全部副作用但不 commit/refresh，供 auto_fill_d7 单事务复用。"""
     observed_factory_id = fmea.factory_id
@@ -318,6 +317,16 @@ async def _apply_fmea_update(
         raise ValueError("fmea_edit_state_changed")
     if fresh.factory_id != observed_factory_id or fresh.product_line_code != observed_product_line:
         raise ValueError("product_line_changed_again")
+    if scope is not None:
+        from app.core.factory_scope import check_product_line_access, is_factory_visible, resolve_create_factory_id
+        if not is_factory_visible(fresh.factory_id, scope):
+            raise ValueError("FMEA not found")
+        check_product_line_access(fresh.product_line_code, scope)
+        if product_line_code is not None and product_line_code != fresh.product_line_code:
+            check_product_line_access(product_line_code, scope)
+            destination_factory = await resolve_create_factory_id(db, scope, product_line_code)
+            if destination_factory != fresh.factory_id:
+                raise ValueError("产品线必须属于当前工厂")
 
     if confirmed_latest_lock_version is not None:
         if fresh.lock_version != confirmed_latest_lock_version:
@@ -334,6 +343,8 @@ async def _apply_fmea_update(
         existing_scope = (fmea.graph_data or {}).get("wizardScope")
         if existing_scope is not None and graph_data.get("wizardScope") is None:
             raise ValueError("wizard_scope_required")
+        from app.services.fmea_characteristics import validate_characteristics
+        validate_characteristics(fmea.fmea_type, graph_data)
         # 归一 RecommendedAction.status：legacy（planned/done/undecided/notExecuted/closed）
         # → canonical 4-state（open/in_progress/completed/not_executed）。
         # 在 diff 比较前做，确保归一后的值随 graph_data 落库并计入 changed_fields。
@@ -394,10 +405,11 @@ async def update_fmea(
     lock_version: int | None = None,
     confirmed_latest_lock_version: int | None = None,
     adoptions: list | None = None,
+    scope=None,
 ) -> FMEADocument:
     fmea = await _apply_fmea_update(
         db, fmea, title, graph_data, user_id, product_line_code,
-        lock_version, confirmed_latest_lock_version,
+        lock_version, confirmed_latest_lock_version, scope=scope,
     )
     if adoptions:
         from app.services.adoption_audit import write_adoption_audits
@@ -411,13 +423,20 @@ async def delete_fmea(
     db: AsyncSession,
     fmea_id: uuid.UUID,
     user_id: uuid.UUID,
+    scope=None,
     *,
     expected_scope: tuple[uuid.UUID, str] | None = None,
 ) -> None:
+    from app.services.capa_review_source_guard import (
+        assert_source_references_unchanged,
+        lock_source_capa_references,
+    )
+
     fmea = await get_fmea(db, fmea_id)
     if fmea is None:
         raise ValueError("FMEA not found")
     observed_scope = expected_scope or (fmea.factory_id, fmea.product_line_code)
+    locked_capa_ids = await lock_source_capa_references(db, "fmea", fmea_id)
     await lock_candidate_scopes(
         db, [observed_scope]
     )
@@ -433,7 +452,12 @@ async def delete_fmea(
         raise ValueError("product_line_changed_again")
     if expected_scope is not None and fresh.status not in ("draft", "rework"):
         raise ValueError("fmea_edit_state_changed")
+    if scope is not None:
+        from app.core.factory_scope import check_factory_access, check_product_line_access
+        check_factory_access(fresh.factory_id, scope)
+        check_product_line_access(fresh.product_line_code, scope)
     fmea = fresh
+    await assert_source_references_unchanged(db, "fmea", fmea_id, locked_capa_ids)
     # Audit log for deletion
     audit_log = AuditLog(
         table_name="fmea_documents",
@@ -493,6 +517,7 @@ async def transition_fmea(
     target_status: str,
     user_id: uuid.UUID,
     reason: str | None = None,
+    scope=None,
 ) -> FMEADocument:
     original_scope = (fmea.factory_id, fmea.product_line_code)
     original_status = fmea.status
@@ -508,6 +533,13 @@ async def transition_fmea(
         raise ValueError("FMEA 的数据范围已变化，请刷新后重试")
     if fmea.status != original_status:
         raise ValueError("FMEA 的状态已变化，请刷新后重试")
+    if scope is not None:
+        from app.core.factory_scope import authorize_object
+        from app.core.permissions import Module, PermissionLevel
+        minimum = PermissionLevel.APPROVE if target_status == "approved" or (
+            target_status == "rework" and original_status != "approved"
+        ) else PermissionLevel.EDIT
+        fmea = await authorize_object(db, scope, FMEADocument, fmea.fmea_id, Module.FMEA, minimum, lock=True)
     current = FMEAState(fmea.status)
     target = FMEAState(target_status)
 

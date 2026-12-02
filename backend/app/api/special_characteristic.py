@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, check_product_line_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import authorize_object, check_product_line_access, check_factory_access, resolve_create_factory_id, validate_factory_invariant
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.api.control_plan import check_control_plan_access
 from app.database import get_db
@@ -51,6 +51,8 @@ async def list_scs(
     scope: RequestScope = Depends(get_request_scope),
 ):
     # Product line scope filtering
+    if await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db) < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail="需要特殊特性模块的 VIEW 权限")
     if scope.pl_scope.mode == "NONE":
         return SCListResponse(items=[], total=0, page=page, page_size=page_size)
     allowed_pls = scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else None
@@ -58,6 +60,7 @@ async def list_scs(
         db, sc_type, product_line, source_type, page, page_size,
         safety_related_only, approval_status, suggested_only,
         factory_id=scope.effective_factory_id, allowed_product_lines=allowed_pls,
+        accessible_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
 
 
@@ -67,7 +70,9 @@ async def get_matrix(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    return await sc_svc.get_matrix(db, product_line, factory_id=scope.effective_factory_id)
+    if await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db) < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail="需要特殊特性模块的 VIEW 权限")
+    return await sc_svc.get_matrix(db, product_line, factory_id=scope.effective_factory_id, scope=scope)
 
 
 @router.get("/traceability/{sc_id}")
@@ -76,13 +81,10 @@ async def get_traceability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     try:
-        result = await sc_svc.get_traceability_chain(db, sc_id)
-        # Traceability returns a dict; check factory access on the SC itself
-        sc = await sc_svc.get_special_characteristic(db, sc_id)
-        if sc and hasattr(sc, "factory_id"):
-            _check_factory_access(sc, scope)
-        return result
+        return await sc_svc.get_traceability_chain(db, sc_id, scope=scope)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -93,7 +95,10 @@ async def cp_sync_status(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    return await sc_svc.check_cp_sync_status(db, cp_id)
+    try:
+        return await sc_svc.check_cp_sync_status(db, cp_id, scope=scope)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @router.get("/{sc_id}/references")
@@ -102,7 +107,9 @@ async def get_sc_references(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    return await sc_svc.get_sc_references(db, sc_id)
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
+    return await sc_svc.get_sc_references(db, sc_id, scope=scope)
 
 
 @router.get("/{sc_id}", response_model=SCResponse)
@@ -111,7 +118,9 @@ async def get_sc(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    result = await sc_svc.get_special_characteristic(db, sc_id)
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
+    result = await sc_svc.get_special_characteristic(db, sc_id, scope=scope)
     if not result:
         raise HTTPException(404, "Special characteristic not found")
     _check_factory_access(result, scope)
@@ -127,6 +136,7 @@ async def create_sc(
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
+    check_product_line_access(data.product_line_code, scope)
     factory_id = await resolve_create_factory_id(db, scope, product_line_code=data.product_line_code)
     check_factory_access(factory_id, scope)
     result = await sc_svc.create_special_characteristic(db, data, scope.user.user_id, factory_id=factory_id)
@@ -147,10 +157,12 @@ async def update_sc(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
-    result = await sc_svc.update_special_characteristic(db, sc_id, data, scope.user.user_id)
+    result = await sc_svc.update_special_characteristic(db, sc_id, data, scope.user.user_id, scope=scope)
     if not result:
         raise HTTPException(404, "Special characteristic not found")
     _check_factory_access(result, scope)
@@ -163,15 +175,17 @@ async def delete_sc(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
     # Fetch first to check factory access
-    existing = await sc_svc.get_special_characteristic(db, sc_id)
+    existing = await sc_svc.get_special_characteristic(db, sc_id, scope=scope)
     if not existing:
         raise HTTPException(404, "Special characteristic not found")
     _check_factory_access(existing, scope)
-    ok = await sc_svc.delete_special_characteristic(db, sc_id, scope.user.user_id)
+    ok = await sc_svc.delete_special_characteristic(db, sc_id, scope.user.user_id, scope=scope)
     if not ok:
         raise HTTPException(404, "Special characteristic not found")
     return {"detail": "deleted"}
@@ -187,8 +201,10 @@ async def sync_from_fmea(
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
     try:
-        result = await sc_svc.sync_from_fmea(db, fmea_id, scope.user.user_id)
-        return {"detail": "synced", "count": len(result)}
+        result = await sc_svc.sync_from_fmea(db, fmea_id, scope.user.user_id, scope=scope)
+        return {"detail": "synced", "count": len(result),
+                "warnings": [{"sc_id": str(sc.sc_id), "message": sc.review_message}
+                             for sc in result if sc.review_required]}
     except ValueError as e:
         raise HTTPException(404, str(e))
 
@@ -207,8 +223,10 @@ async def sync_to_cp(
         raise HTTPException(status_code=404, detail="控制计划不存在")
     check_control_plan_access(plan, scope)
     try:
-        result = await sc_svc.sync_to_cp(db, cp_id, scope.user.user_id)
-        return {"detail": "synced", "updated_count": len(result)}
+        result = await sc_svc.sync_to_cp(db, cp_id, scope.user.user_id, scope=scope)
+        return {"detail": "synced", "updated_count": sum(i.get("updated", False) for i in result),
+                "requires_version_sync_count": sum(i.get("requires_version_sync", False) for i in result),
+                "items": result}
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
 
@@ -220,6 +238,8 @@ async def msa_callback(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
@@ -228,7 +248,7 @@ async def msa_callback(
         raise HTTPException(404, "Special characteristic not found")
     _check_factory_access(existing, scope)
     check_product_line_access(existing.product_line_code, scope)
-    result = await sc_svc.refresh_msa_status(db, sc_id, scope.user.user_id)
+    result = await sc_svc.refresh_msa_status(db, sc_id, scope.user.user_id, scope=scope)
     if not result:
         raise HTTPException(404, "Special characteristic not found")
     return result
@@ -241,11 +261,13 @@ async def safety_submit(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
     try:
-        result = await sc_svc.safety_submit(db, sc_id, data, scope.user.user_id)
+        result = await sc_svc.safety_submit(db, sc_id, data, scope.user.user_id, scope=scope)
         _check_factory_access(result, scope)
         return result
     except ValueError as e:
@@ -259,11 +281,13 @@ async def safety_approve(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 APPROVE 权限")
     try:
-        result = await sc_svc.safety_approve(db, sc_id, data, scope.user.user_id)
+        result = await sc_svc.safety_approve(db, sc_id, data, scope.user.user_id, scope=scope)
         _check_factory_access(result, scope)
         return result
     except ValueError as e:
@@ -277,11 +301,13 @@ async def safety_reject(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 APPROVE 权限")
     try:
-        result = await sc_svc.safety_reject(db, sc_id, data, scope.user.user_id)
+        result = await sc_svc.safety_reject(db, sc_id, data, scope.user.user_id, scope=scope)
         _check_factory_access(result, scope)
         return result
     except ValueError as e:
@@ -294,11 +320,13 @@ async def safety_confirm(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
     try:
-        result = await sc_svc.safety_confirm(db, sc_id, scope.user.user_id)
+        result = await sc_svc.safety_confirm(db, sc_id, scope.user.user_id, scope=scope)
         _check_factory_access(result, scope)
         return result
     except ValueError as e:
@@ -311,11 +339,13 @@ async def safety_dismiss(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
     try:
-        result = await sc_svc.safety_dismiss(db, sc_id, scope.user.user_id)
+        result = await sc_svc.safety_dismiss(db, sc_id, scope.user.user_id, scope=scope)
         _check_factory_access(result, scope)
         return result
     except ValueError as e:
@@ -328,11 +358,13 @@ async def safety_cancel(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    from app.models.special_characteristic import SpecialCharacteristic
+    await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 APPROVE 权限")
     try:
-        result = await sc_svc.safety_cancel(db, sc_id, scope.user.user_id)
+        result = await sc_svc.safety_cancel(db, sc_id, scope.user.user_id, scope=scope)
         _check_factory_access(result, scope)
         return result
     except ValueError as e:

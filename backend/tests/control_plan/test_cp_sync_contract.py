@@ -15,7 +15,13 @@ from app.schemas.control_plan import ControlPlanUpdate
 from app.services import control_plan_service, cp_sync_worker
 from app.services.version_service import create_fmea_version
 from tests.control_plan.cp_contract_data import body, plan_items, saved_state
-from tests.fmea.pfmea_contract_data import node, pump_graph
+from tests.fmea.pfmea_contract_data import (
+    accepted_control,
+    node,
+    remove_node,
+    structured_pump_graph,
+    sync_payload,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 VALIDATION_ERRORS = {400, 409, 422}
@@ -33,7 +39,7 @@ async def make_fmea(db, lines, actors):
             fmea_type=fmea_type,
             product_line_code=line.code,
             factory_id=line.factory_id,
-            graph_data=pump_graph() if graph is None else graph,
+            graph_data=structured_pump_graph(include_op30=True) if graph is None else graph,
             created_by=actors["engineer"].user_id,
         )
         if status == "approved":
@@ -91,8 +97,15 @@ async def test_cp03_import_persists_only_selected_steps_and_the_approved_source(
     doc, approved = await make_fmea()
     plan = await make_plan(items=[])
     path = plan_path(plan)
-    payload = {"fmea_id": str(doc.fmea_id), "step_nos": ["OP20"]}
-
+    payload = {
+        "fmea_id": str(doc.fmea_id), "source_fmea_version_id": str(approved.version_id),
+        "expected_lock_version": plan.lock_version, "step_nos": ["OP20"],
+    }
+    preview = body(await request_as("engineer", "POST", f"{path}/import-from-fmea/preview", json=payload))
+    payload.update(
+        preview_digest=preview["preview_digest"],
+        selected_candidate_keys=[item["candidate_key"] for item in preview["items"]],
+    )
     response = await write_request(db, request_as, "engineer", "POST", f"{path}/import-from-fmea", payload)
 
     assert response.status_code == 200, f"已批准 PFMEA 的 OP20 应可导入：{response.text}"
@@ -126,10 +139,7 @@ async def test_cp03_import_rejects_ineligible_inputs_without_writes(
     step,
     expected,
 ):
-    graph = pump_graph()
-    graph["nodes"].append({"id": "op99", "type": "ProcessStep", "process_number": "OP99", "name": "待定义工序"})
-    graph["edges"].append({"source": "pump", "target": "op99", "type": "HAS_PROCESS_STEP"})
-    doc, _ = await make_fmea(scope=source_scope, status=status, fmea_type=kind, graph=graph)
+    doc, version = await make_fmea(scope=source_scope, status=status, fmea_type=kind)
     plan = await make_plan()
     before = await saved_state(db, plan)
 
@@ -139,50 +149,22 @@ async def test_cp03_import_rejects_ineligible_inputs_without_writes(
         "engineer",
         "POST",
         f"{plan_path(plan)}/import-from-fmea",
-        {"fmea_id": str(doc.fmea_id), "step_nos": [step]},
+        {
+            "fmea_id": str(doc.fmea_id),
+            "source_fmea_version_id": str(version.version_id if version else uuid4()),
+            "expected_lock_version": plan.lock_version,
+            "step_nos": [step],
+            "preview_digest": "unalignable-with-an-ineligible-source",
+            "selected_candidate_keys": ["invalid-candidate"],
+        },
     )
 
     assert await saved_state(db, plan) == before
     assert response.status_code in expected, f"该来源应被拦截且草稿不变，响应 {response.status_code}：{response.text}"
 
 
-def structured_graph():
-    graph = pump_graph()
-    product_id = str(uuid4())
-    node(graph, "op20-function").update(
-        name="保证装配工序正确完成",
-        characteristics=[
-            {
-                "id": product_id,
-                "kind": "product",
-                "name": "密封圈装配到位",
-                "classification": "SC",
-                "specification": "整圈正确入槽",
-            }
-        ],
-    )
-    node(graph, "machine-function").update(
-        name="用导向工装保证对中",
-        characteristics=[
-            {
-                "id": str(uuid4()),
-                "kind": "process",
-                "name": "导向套定位间隙",
-                "specification": "≤ 0.10 mm",
-                "unit": "mm",
-                "related_product_characteristic_ids": [product_id],
-            }
-        ],
-    )
-    node(graph, "op30-function").update(
-        name="OP30 下线气密试验",
-        characteristics=[{"id": str(uuid4()), "kind": "product", "name": "泵体泄漏量"}],
-    )
-    return graph
-
-
 async def test_cp04_two_characteristics_keep_their_type_specification_and_source(make_fmea, make_plan, request_as):
-    doc, _ = await make_fmea(graph=structured_graph())
+    doc, _ = await make_fmea(graph=structured_pump_graph(include_process=True, include_op30=True))
     plan = await make_plan(items=[], fmea_ref_id=doc.fmea_id)
 
     preview = body(await request_as("engineer", "GET", f"{plan_path(plan)}/sync-preview"))
@@ -207,7 +189,7 @@ async def test_cp04_preview_does_not_use_a_test_method_as_a_product_characterist
     make_plan,
     request_as,
 ):
-    doc, _ = await make_fmea(graph=structured_graph())
+    doc, _ = await make_fmea(graph=structured_pump_graph(include_process=True, include_op30=True))
     plan = await make_plan(items=[], fmea_ref_id=doc.fmea_id)
 
     preview = body(await request_as("engineer", "GET", f"{plan_path(plan)}/sync-preview"))
@@ -300,14 +282,14 @@ async def test_cp12_approval_marks_only_linked_plans_and_retry_leaves_one_audit(
 
 async def make_sync_draft(make_fmea, make_plan):
     doc, original = await make_fmea()
-    fixture = plan_items()[0]
+    fixture = accepted_control(original, "op20", "op20-function", plan_items()[0])
     plan = await make_plan(fmea_ref_id=doc.fmea_id, source_fmea_version_id=original.version_id, items=[fixture])
     return doc, original, plan
 
 
 async def change_source(db, doc, actors, *, change_type="approve", specification="整圈入槽并通过联锁检查"):
     graph = deepcopy(doc.graph_data)
-    node(graph, "op20-function")["specification"] = specification
+    node(graph, "op20-function")["characteristics"][0]["specification"] = specification
     doc.graph_data = graph
     doc.status = "approved" if change_type == "approve" else "in_review"
     owner = actors["manager" if change_type == "approve" else "engineer"]
@@ -349,16 +331,13 @@ async def test_cp12_apply_rejects_unapproved_source_independently_of_preview(
     doc, original, plan = await make_sync_draft(make_fmea, make_plan)
     proposed = await change_source(db, doc, actors, change_type="submit")
     previous = await saved_state(db, plan)
-    [row] = body(await request_as("engineer", "GET", plan_path(plan)))["items"]
+    preview = body(await request_as("engineer", "GET", f"{plan_path(plan)}/sync-preview"))
 
     response = await request_as(
         "engineer",
         "POST",
         f"{plan_path(plan)}/sync-from-fmea",
-        json={
-            "selected_item_ids": [row["item_id"]],
-            "source_fmea_version_id": str(proposed.version_id),
-        },
+        json=sync_payload(preview, *preview["items"], source_version_id=str(proposed.version_id)),
     )
 
     await db.refresh(plan)
@@ -410,11 +389,11 @@ async def test_cp13_application_after_another_edit_requires_a_fresh_preview(
     new_source,
     request_as,
 ):
-    _, _, plan, target = new_source
+    _, _, plan, _ = new_source
     path = plan_path(plan)
     old_lock = plan.lock_version
     preview = body(await request_as("engineer", "GET", f"{path}/sync-preview"))
-    selection = changed_step(preview)["item_id"]
+    selection = sync_payload(preview, changed_step(preview))
     await control_plan_service.update_control_plan(
         db,
         plan,
@@ -428,11 +407,7 @@ async def test_cp13_application_after_another_edit_requires_a_fresh_preview(
         "engineer",
         "POST",
         f"{path}/sync-from-fmea",
-        json={
-            "selected_item_ids": [selection],
-            "source_fmea_version_id": str(target.version_id),
-            "expected_lock_version": old_lock,
-        },
+        json=selection,
     )
 
     assert response.status_code == 409, f"过期预览应提示重新预览，响应 {response.status_code}：{response.text}"
@@ -444,27 +419,23 @@ async def test_cp13_partial_selection_preserves_unresolved_notice_and_manual_con
     new_source,
     request_as,
 ):
-    _, original, plan, target = new_source
+    _, original, plan, _ = new_source
     path = plan_path(plan)
     preview = body(await request_as("engineer", "GET", f"{path}/sync-preview"))
     assert any(row["action"] == "add" for row in preview["items"])
-    selected = changed_step(preview)["item_id"]
+    selected = changed_step(preview)
     response = await request_as(
         "engineer",
         "POST",
         f"{path}/sync-from-fmea",
-        json={
-            "selected_item_ids": [selected],
-            "source_fmea_version_id": str(target.version_id),
-            "expected_lock_version": plan.lock_version,
-        },
+        json=sync_payload(preview, selected),
     )
     body(response)
 
     current = body(await request_as("engineer", "GET", path))
     (row,) = current["items"]
     assert current["status"] == "draft"
-    assert row["item_id"] == selected
+    assert row["item_id"] == selected["item_id"]
     assert row["specification_tolerance"] == "整圈入槽并通过联锁检查"
     for field in ("evaluation_method", "sample_frequency", "control_method", "reaction_plan"):
         assert row[field] == plan_items()[0][field]
@@ -477,15 +448,11 @@ async def test_cp13_selected_added_candidate_is_stable_and_only_added_once(
     new_source,
     request_as,
 ):
-    _, _, plan, target = new_source
+    _, _, plan, _ = new_source
     path = plan_path(plan)
     preview = body(await request_as("engineer", "GET", f"{path}/sync-preview"))
     chosen = next(change for change in preview["items"] if change["action"] == "add")
-    selection = {
-        "selected_item_ids": [chosen["item_id"]],
-        "source_fmea_version_id": str(target.version_id),
-        "expected_lock_version": plan.lock_version,
-    }
+    selection = sync_payload(preview, chosen)
     result = await write_request(db, request_as, "engineer", "POST", f"{path}/sync-from-fmea", selection)
     body(result)
     first = body(await request_as("engineer", "GET", path))["items"]
@@ -493,7 +460,8 @@ async def test_cp13_selected_added_candidate_is_stable_and_only_added_once(
         "预览里选中的候选控制行未被加入修订稿"
     )
 
-    await write_request(db, request_as, "engineer", "POST", f"{path}/sync-from-fmea", selection)
+    replay = await write_request(db, request_as, "engineer", "POST", f"{path}/sync-from-fmea", selection)
+    assert replay.status_code == 409, replay.text
     second = body(await request_as("engineer", "GET", path))["items"]
     assert {row["item_id"] for row in second} == {row["item_id"] for row in first}
 
@@ -506,21 +474,18 @@ async def test_cp13_removed_operation_is_previewed_and_preserved_until_applicati
     request_as,
 ):
     doc, original = await make_fmea()
-    op30 = {
-        "step_no": "OP30",
-        "process_name": "气密检查",
-        "source_fmea_node_id": "op30",
-        "product_characteristic": "泵体泄漏量",
-        "reaction_plan": "超限时隔离并复核",
-    }
+    op20 = accepted_control(original, "op20", "op20-function", plan_items()[0])
+    op30 = accepted_control(
+        original, "op30", "op30-function", {"reaction_plan": "超限时隔离并复核"},
+    )
     plan = await make_plan(
-        fmea_ref_id=doc.fmea_id,
-        source_fmea_version_id=original.version_id,
-        items=[plan_items()[0], op30],
+        fmea_ref_id=doc.fmea_id, source_fmea_version_id=original.version_id, items=[op20, op30],
     )
     graph = deepcopy(doc.graph_data)
-    graph["nodes"] = [n for n in graph["nodes"] if n["id"] != "op30"]
-    graph["edges"] = [e for e in graph["edges"] if "op30" not in (e["source"], e["target"])]
+    remove_node(graph, "op30")
+    remove_node(graph, "op30-function")
+    remove_node(graph, "tester")
+    remove_node(graph, "tester-function")
     doc.graph_data = graph
     target = await create_fmea_version(
         db,
@@ -548,9 +513,13 @@ async def test_cp13_v2_process_limit_updates_the_process_row_not_the_product_row
     make_plan,
     request_as,
 ):
-    graph = structured_graph()
+    graph = structured_pump_graph(include_process=True, include_op30=True)
     doc, original = await make_fmea(graph=graph)
-    plan = await make_plan(fmea_ref_id=doc.fmea_id, source_fmea_version_id=original.version_id)
+    controls = [
+        accepted_control(original, "op20", "op20-function", plan_items()[0]),
+        accepted_control(original, "op20", "machine-function", plan_items()[1]),
+    ]
+    plan = await make_plan(fmea_ref_id=doc.fmea_id, source_fmea_version_id=original.version_id, items=controls)
     revised = deepcopy(graph)
     node(revised, "machine-function")["characteristics"][0]["specification"] = "≤ 0.08 mm"
     doc.graph_data = revised
@@ -578,19 +547,15 @@ async def test_cp13_v2_process_limit_updates_the_process_row_not_the_product_row
 
 
 async def test_cp13_sync_cannot_overwrite_the_approved_plan(db, new_source, make_plan, request_as):
-    doc, original, _, target = new_source
+    doc, original, draft, _ = new_source
+    preview = body(await request_as("engineer", "GET", f"{plan_path(draft)}/sync-preview"))
     plan = await make_plan(status="approved", fmea_ref_id=doc.fmea_id, source_fmea_version_id=original.version_id)
     before = await saved_state(db, plan)
-    rows = body(await request_as("engineer", "GET", plan_path(plan)))["items"]
     response = await request_as(
         "engineer",
         "POST",
         f"{plan_path(plan)}/sync-from-fmea",
-        json={
-            "selected_item_ids": [rows[0]["item_id"]],
-            "source_fmea_version_id": str(target.version_id),
-            "expected_lock_version": plan.lock_version,
-        },
+        json=sync_payload({**preview, "expected_lock_version": plan.lock_version}, changed_step(preview)),
     )
 
     assert response.status_code in VALIDATION_ERRORS, response.text

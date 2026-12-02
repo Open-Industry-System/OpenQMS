@@ -472,7 +472,8 @@ async def test_8d07_changed_root_cause_requires_new_verification_preserving_old_
     read(await case.api.put(url, headers=case.engineer, json={"d4_root_cause": updated_root}))
     await rejected_transition(case, url, current="D4_ROOT_CAUSE", target="D5_CORRECTION")
     saved = await detail(case, f"{url}/root-cause-verifications")
-    assert saved == [first]
+    assert first["source_proof_issued"] is False
+    assert saved == [{key: value for key, value in first.items() if key != "source_proof_issued"}]
     audit = await case.db.scalar(select(AuditLog).where(
         AuditLog.record_id == report.report_id, AuditLog.action == "D4_VERIFICATION_PASSED",
     ))
