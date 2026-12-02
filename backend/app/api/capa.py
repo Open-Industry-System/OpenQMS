@@ -1422,13 +1422,11 @@ async def create_verification_ep(
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
-    capa = await db.get(CAPAEightD, report_id, with_for_update=True, populate_existing=True)
+    capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     check_factory_access(capa.factory_id, scope)
     check_product_line_access(capa.product_line_code, scope)
-    if capa.status in ("D8_CLOSURE", "ARCHIVED"):
-        raise HTTPException(409, "已结案的根因凭据不可修改")
     try:
         rec = await capa_verification_service.create_verification(db, capa, req, scope.user, request=request)
     except SourceRevisionConflict:
@@ -1469,13 +1467,11 @@ async def update_verification_ep(
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
-    capa = await db.get(CAPAEightD, report_id, with_for_update=True, populate_existing=True)
+    capa = await capa_service.get_capa(db, report_id)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     check_factory_access(capa.factory_id, scope)
     check_product_line_access(capa.product_line_code, scope)
-    if capa.status in ("D8_CLOSURE", "ARCHIVED"):
-        raise HTTPException(409, "已结案的根因凭据不可修改")
     try:
         rec = await capa_verification_service.update_verification(db, capa, vid, req, scope.user)
     except LookupError:
