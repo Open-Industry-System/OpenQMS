@@ -11,12 +11,15 @@
   "button": {
     "newControlPlan": "新建控制计划",
     "importFromPFMEA": "从 PFMEA 导入",
+    "submit": "提交评审",
     "checkPFMEAChange": "检查 PFMEA 变更",
     "syncSpecialCharacteristics": "同步特殊特性",
     "syncCSR": "同步 CSR",
     "addRow": "新增行",
     "openFMEAEditor": "打开 FMEA 编辑器",
     "viewSnapshot": "查看快照",
+    "downloadPublished": "下载生效文件",
+    "downloadUnpublished": "下载未发布控制计划",
     "exitVersion": "返回当前版本"
   },
   "phase": {
@@ -26,6 +29,7 @@
   },
   "status": {
     "draft": "草稿",
+    "review": "待评审",
     "approved": "已批准"
   },
   "column": {
@@ -77,6 +81,40 @@
     "orgFactory": "组织/工厂",
     "drawingRev": "图纸版本",
     "selectPhase": "选择阶段"
+  },
+  "measurement": {
+    "title": "量测关联",
+    "viewLinks": "查看量测关联",
+    "addLinks": "关联量测",
+    "gauge": "量具",
+    "spc": "SPC 控制图",
+    "spcSpecifications": "SPC 特性规格限",
+    "msaStudy": "快照中的 Gage R&R 研究",
+    "msaResult": "快照中的 Gage R&R 结果",
+    "selectGauge": "按量具编号或名称搜索",
+    "selectSpc": "按特性名称或控制图编号搜索",
+    "msaValidation": "保存后，在智能校验中核对量具、特性和单位对应的 Gage R&R 证据。",
+    "apply": "应用到控制行",
+    "permissionDenied": "当前账号没有权限读取此列表。",
+    "loadFailed": "列表加载失败，请关闭后重试。",
+    "methodChanged": "测量方法已修改",
+    "reviewLinks": "保存前请核对量具、SPC 控制图和测量能力证据。已保存的历史证据可在原版本快照中查看。",
+    "removeTitle": "删除已有关联的控制行？",
+    "removeDescription": "保存后会移除此控制行及其当前的量具和 SPC 控制图关联。已保存的历史证据可在原版本快照中查看。"
+  },
+  "workflow": {
+    "revision": {
+      "title": "创建修订草稿",
+      "reason": "修订原因",
+      "success": "已创建修订草稿",
+      "failed": "创建修订草稿失败"
+    },
+    "return": {
+      "title": "退回控制计划",
+      "reason": "退回原因",
+      "success": "控制计划已退回草稿",
+      "failed": "退回控制计划失败"
+    }
   },
   "validation": {
     "title": "智能校验",
@@ -153,6 +191,10 @@
     "saveSuccess": "保存成功",
     "saveFailed": "保存失败",
     "loadFailed": "加载控制计划失败",
+    "exportFailed": "控制计划文件下载失败",
+    "saveBeforeSubmit": "请先保存修改，再送审。",
+    "submitSuccess": "控制计划已送审",
+    "submitFailed": "送审失败",
     "approveSuccess": "批准成功",
     "approveFailed": "批准失败",
     "checkFailed": "检查失败",

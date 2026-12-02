@@ -1,8 +1,10 @@
 import uuid
 from datetime import date, datetime
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+AlertEvidenceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 # ─── Alerts ────────────────────────────────────────────────────────────────────
 
@@ -37,8 +39,25 @@ class AlertResponse(BaseModel):
     product_line_code: Optional[str]
     created_at: datetime
     updated_at: datetime
+    supply_scope: dict | None = None
+    sources: list[dict] = Field(default_factory=list)
+    closure_evidence: dict | None = None
+    previous_assessments: list[dict] = Field(default_factory=list)
+    notification_deliveries: list[dict] = Field(default_factory=list)
+    prior_alert_id: uuid.UUID | None = None
+    rule_version: str | None = None
+    review_required: bool = False
 
     model_config = ConfigDict(from_attributes=True)
+
+    @classmethod
+    def from_alert(cls, alert):
+        projected = cls.model_validate(alert)
+        return cls.model_validate(projected.model_dump() | {
+            key: value for key, value in (alert.workflow_data or {}).items()
+            if key in {"supply_scope", "sources", "closure_evidence", "previous_assessments",
+                       "notification_deliveries", "prior_alert_id", "rule_version", "review_required"}
+        })
 
 
 class AlertListResponse(BaseModel):
@@ -48,9 +67,30 @@ class AlertListResponse(BaseModel):
     page_size: int
 
 
+class AlertClosureEvidence(BaseModel):
+    containment: AlertEvidenceText
+    affected_lots: list[AlertEvidenceText] = Field(min_length=1, max_length=50)
+    verification: AlertEvidenceText
+    follow_up: AlertEvidenceText
+
+
 class HandleAlertRequest(BaseModel):
-    action: str  # acknowledge | ignore | close
-    note: Optional[str] = None
+    action: Literal["acknowledge", "ignore", "submit_review", "close"]
+    note: Optional[AlertEvidenceText] = None
+    closure_evidence: AlertClosureEvidence | None = None
+    containment: AlertEvidenceText | None = None
+    affected_lots: list[AlertEvidenceText] | None = None
+    verification: AlertEvidenceText | None = None
+    follow_up: AlertEvidenceText | None = None
+    exclusion_sources: list[AlertEvidenceText] | None = Field(default=None, max_length=50)
+
+    @model_validator(mode="after")
+    def collect_review_fields(self):
+        if not self.closure_evidence and self.action == "submit_review":
+            self.closure_evidence = AlertClosureEvidence.model_validate({
+                key: getattr(self, key) for key in AlertClosureEvidence.model_fields
+            })
+        return self
 
 
 # ─── Dashboard ─────────────────────────────────────────────────────────────────
@@ -85,6 +125,8 @@ class RuleConfigUpdateRequest(BaseModel):
     enabled: Optional[bool] = None
     thresholds: Optional[dict] = None
     weight: Optional[float] = None
+    effective_from: date | None = None
+    reason: str | None = Field(default=None, max_length=500)
 
 
 # ─── Notification Channels ─────────────────────────────────────────────────────
@@ -129,3 +171,9 @@ class EvaluationResponse(BaseModel):
     compliance_score: float
     rule_results: list[dict]
     alert_id: Optional[uuid.UUID] = None
+    supply_scope: dict | None = None
+    evaluation_status: str = "available"
+    assessment_status: str = "complete"
+    unassigned_receipt_count: int = 0
+    disruption_events: list[dict] = Field(default_factory=list)
+    rule_version: str | None = None

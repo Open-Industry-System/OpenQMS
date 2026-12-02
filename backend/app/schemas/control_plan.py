@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
+from typing import Annotated
 
 
 class ControlPlanItemBase(BaseModel):
@@ -77,6 +78,10 @@ class ControlPlanUpdate(BaseModel):
     confirmed_latest_lock_version: int | None = None
 
 
+class ControlPlanTransitionReason(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
 # ─── CSR Sync ───
 
 class CSRSyncRequest(BaseModel):
@@ -96,6 +101,7 @@ class ControlPlanResponse(ControlPlanBase):
     product_line_code: str
     status: str
     version: int
+    lock_version: int
     items: list[ControlPlanItemResponse] = []
     factory_id: uuid.UUID | None = None
     created_by: uuid.UUID | None = None

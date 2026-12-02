@@ -40,6 +40,7 @@
       "action": "操作",
       "stepNo": "工序号",
       "currentValue": "当前值",
+      "fmeaPreviousValue": "上次接受的 FMEA 值",
       "fmeaNewValue": "FMEA新值",
       "mergedValue": "合并值"
     },
@@ -72,6 +73,8 @@
     "changeTypes": {
       "submit": "提交审批",
       "approve": "审批通过",
+      "revision": "创建修订草稿",
+      "return": "退回修改",
       "manual": "手动创建",
       "rollback": "版本回退",
       "fmea_sync": "FMEA同步"

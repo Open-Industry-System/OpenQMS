@@ -810,4 +810,9 @@ async def query_traceability(
     level = await get_user_permission(scope.user, Module.ERP, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="权限不足")
-    return await ERPTraceabilityService.query(db, lot_no, direction)
+    factories = [scope.effective_factory_id] if scope.effective_factory_id else scope.factory_scope.accessible_factory_ids
+    lines = None if scope.pl_scope.mode == "ALL" else scope.pl_scope.codes or []
+    return await ERPTraceabilityService.query(
+        db, lot_no, direction, factory_ids=factories, product_line_codes=lines,
+        include_mes=await get_user_permission(scope.user, Module.MES, db) >= PermissionLevel.VIEW,
+    )

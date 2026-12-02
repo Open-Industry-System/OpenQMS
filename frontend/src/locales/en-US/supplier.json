@@ -80,6 +80,65 @@
     "edit": "Edit",
     "delete": "Delete"
   },
+  "identity": {
+    "creditCode": "Unified credit code",
+    "externalCode": "External supplier code",
+    "manufacturingSite": "Manufacturing site"
+  },
+  "admission": {
+    "approvedScope": "Approved supply scope",
+    "pendingChanges": "Pending supply changes",
+    "loadPpapFailed": "Could not load approved PPAP records",
+    "missingIdentity": "Save the manufacturing site and product line first",
+    "actions": {
+      "screen": "Review source and supply feasibility",
+      "approve": "Approve supplier admission",
+      "suspend": "Suspend supply",
+      "restore": "Restore supply"
+    },
+    "fields": {
+      "part_no": "Part number",
+      "part_revision": "Part revision",
+      "customer_name": "Applicable customer",
+      "effective_from": "Effective from",
+      "effective_to": "Effective through",
+      "procurement_review": "Procurement conclusion",
+      "quality_review": "Quality conclusion",
+      "delivery_review": "Delivery conclusion",
+      "capacity_review": "Capacity conclusion",
+      "supply_continuity_review": "Supply continuity conclusion",
+      "certificates": "Required certificates",
+      "effective_at": "Suspension effective at",
+      "in_transit_disposition": "In-transit lot disposition",
+      "closed_scar": "Verified and closed SCAR",
+      "monitoring_plan": "Monitoring plan after restoration",
+      "change_reason": "Reason for scope change",
+      "activity_scope": "Certificate activity scope",
+      "verification_status": "Certificate verification status",
+      "verification_ref": "Verification reference",
+      "file_url": "Certificate attachment URL"
+    },
+    "certificateStatus": {
+      "pending": "Pending verification",
+      "verified": "Verified",
+      "revoked": "Revoked"
+    }
+  },
+  "review": {
+    "legacy": "Historical evaluation",
+    "draft": "Draft",
+    "pending_review": "Pending review",
+    "approved": "Approved",
+    "returned": "Returned",
+    "approve": "Approve evaluation",
+    "return": "Return evaluation",
+    "reason": "Reason for return",
+    "actions": {
+      "submit": "Submitted for review",
+      "approve": "Evaluation approved",
+      "return": "Evaluation returned"
+    }
+  },
   "form": {
     "supplierName": "Supplier Name",
     "shortName": "Short Name",
@@ -105,6 +164,8 @@
     "evalType": "Evaluation Type",
     "selectEvalType": "Please select evaluation type",
     "quarterly": "Quarterly",
+    "monthly": "Monthly",
+    "event": "Event evaluation",
     "annual": "Annual",
     "qualityScore": "Quality Score ({{score}})",
     "deliveryScore": "Delivery Score ({{score}})",
@@ -141,7 +202,7 @@
     "remarks": "Remarks",
     "evalHistory": "Evaluation History",
     "newEvaluation": "New Evaluation",
-    "submitEvaluation": "Submit Evaluation"
+    "submitEvaluation": "Submit for review"
   },
   "modal": {
     "addCert": "Add Certificate",
@@ -177,6 +238,36 @@
     }
   },
   "quality": {
+    "deliveryLines": {
+      "title": "Delivery evidence",
+      "order": "ERP order / line",
+      "dueDate": "Due date",
+      "actualDate": "Latest receipt date",
+      "ordered": "Quantity due",
+      "received": "Quantity received",
+      "status": "Delivery result",
+      "on_time": "Complete on time",
+      "late": "Not complete on time",
+      "pending_evidence": "Evidence pending",
+      "cancelled_approved": "Cancellation approved"
+    },
+    "missingEvidence": "Evidence pending",
+    "partFilter": "Filter by part number",
+    "receipts": {
+      "title": "Incoming lot evidence",
+      "inspection": "Incoming inspection",
+      "lot": "Receipt lot",
+      "quantity": "Received quantity",
+      "sample": "Sample quantity",
+      "defects": "Confirmed lot defects",
+      "sampleRate": "Sample defect rate",
+      "judgment": "Original decision and status",
+      "amended": "Inspection amended, review pending",
+      "accepted": "Accepted",
+      "rejected": "Rejected",
+      "concession": "Concession",
+      "pending": "Awaiting decision"
+    },
     "tabs": {
       "dashboard": "Dashboard",
       "detail": "Supplier Detail",

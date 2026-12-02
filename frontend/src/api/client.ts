@@ -38,7 +38,7 @@ client.interceptors.request.use((config) => {
     }
   }
 
-  // Auto-inject factory_id on GET requests for business APIs
+  // Use the selected factory as the default for business GET requests.
   const currentFactoryId = localStorage.getItem("current_factory_id");
   const isGetRequest = config.method === "get";
   const isExcluded = FACTORY_ID_EXCLUDE_PREFIXES.some(
@@ -46,7 +46,7 @@ client.interceptors.request.use((config) => {
   );
   if (currentFactoryId && isGetRequest && !isExcluded) {
     config.params = config.params || {};
-    config.params.factory_id = currentFactoryId;
+    config.params.factory_id ??= currentFactoryId;
   }
 
   return config;

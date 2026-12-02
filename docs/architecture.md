@@ -1,6 +1,10 @@
 # 架构概览
 
+> **2026-11-02 开发入口**：Agent 最新实现与后续开发以独立运行时工作树为准，参见[开发基线与集成边界](../.claude/worktrees/agent-module-permission-kernel/docs/development/agent-development-baseline.md)。开发入口统一不代表已合入 main 或已部署；旧架构说明与目标设计不能替代该基线的当前交付范围。
+
 本文档描述 OpenQMS 的系统架构、权限模型、数据流和开发约定。
+
+> 架构演进目标见 [模块化质量业务与 AI 插件设计](superpowers/specs/2026-09-22-modular-qms-agent-architecture-design.md)，其中明确区分已确认决策、工程建议和待定事项。该设计尚未整体实现，不代表本文所述功能已完成迁移。开发与文档维护方式见 [架构与决策维护约定](development/architecture-maintenance.md)。
 
 ---
 
@@ -253,6 +257,12 @@ ERP/MES/PLM ──→ 看板数据同步
 知识图谱 ← FMEA/CP 关联数据
 集团管理 ← 多工厂聚合
 ```
+
+FMEA 草稿保存与正式送审各自独立。DFMEA 和 PFMEA 首次送审、退回重提都在数据库锁内读取本次分析，检查结构与功能链、失效影响和起因、风险分值、处置及适用的验证依据。通过后才进入待评审并写入版本快照和审计。具备编辑权的工程师可登记原因开启修订，既有批准快照仍可查询。控制计划同步只采用同工厂同产品线的已批准 PFMEA 快照。
+
+控制计划行保存量具与 SPC 控制图关联，校验和批准复用同一套量测证据匹配。发布快照保留量具、控制图、所用 GR&R 研究和计算结果标识。GR&R 正式确认需要 MSA 批准权限和有效校准记录，完成后冻结研究输入、读数及结果。 [量具与 MSA 使用说明](modules/spc-msa.md)
+
+控制计划修订沿用文档标识，并从最后的批准快照恢复稿件。修订、退回、送审和批准各自保存版本与审计，批准前现场下载和下游查询继续使用上次批准快照。 [控制计划修订门禁](user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md)
 
 ---
 

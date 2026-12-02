@@ -134,6 +134,41 @@ describe("DFMEAWizardPage sidebar step navigation on reopened draft", () => {
   });
 });
 
+it("records functions and the parent relationship for all three design levels", async () => {
+  const doc = makeDoc();
+  doc.graph_data.nodes = [
+    node("pump", "System", "泵体总成"),
+    node("seal", "Subsystem", "静密封组件"),
+    node("ring", "Component", "密封圈"),
+  ];
+  doc.graph_data.edges = [
+    { source: "pump", target: "seal", type: "HAS_PROCESS_STEP" },
+    { source: "seal", target: "ring", type: "HAS_WORK_ELEMENT" },
+  ];
+  mocks.getFMEA.mockResolvedValue(doc);
+  renderWizard();
+  fireEvent.click(await screen.findByText("wizard.page.nextStep"));
+  fireEvent.click(screen.getByText("wizard.page.nextStep"));
+  for (const [part, name] of [["泵体总成", "保持工作压力"], ["静密封组件", "限制接口泄漏"], ["密封圈", "保持足够压缩量"]]) {
+    const card = within(screen.getByText(part, { selector: ".ant-card-head-title" }).closest(".ant-card")!);
+    fireEvent.click(card.getByText("wizard.failure.addFunction"));
+    fireEvent.change(card.getByPlaceholderText("wizard.function.functionDesc"), { target: { value: name } });
+  }
+  await act(async () => { vi.advanceTimersByTime(600); });
+  await waitFor(() => expect(mocks.updateFMEA).toHaveBeenCalled());
+  const graph = mocks.updateFMEA.mock.lastCall![1].graph_data;
+  const root = graph.nodes.find((item: GraphNode) => item.type === "ProcessItemFunction");
+  const focus = graph.nodes.find((item: GraphNode) => item.type === "ProcessStepFunction");
+  const child = graph.nodes.find((item: GraphNode) => item.type === "ProcessWorkElementFunction");
+  expect(graph.edges).toEqual(expect.arrayContaining([
+    { source: "pump", target: root.id, type: "HAS_FUNCTION" },
+    { source: "seal", target: focus.id, type: "HAS_FUNCTION" },
+    { source: "ring", target: child.id, type: "HAS_FUNCTION" },
+    { source: root.id, target: focus.id, type: "FUNCTION_MAPPED_TO" },
+    { source: focus.id, target: child.id, type: "FUNCTION_MAPPED_TO" },
+  ]));
+});
+
 describe("DFMEAWizardPage Step 3 失效分析 — AI recommend wiring", () => {
   it("wires FM / FE / FC fields to the failure_mode / failure_effect / failure_cause triggers", async () => {
     renderWizard();
@@ -247,7 +282,7 @@ describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
     await goToStep5();
 
     // AP badge + failure mode name visible (addresses "看不到哪个 AP=H")
-    expect(screen.getByText("wizard.optimization.apBadge")).toBeInTheDocument();
+    expect(screen.getByText("AP H")).toBeInTheDocument();
     expect(screen.getByText("采集失效")).toBeInTheDocument();
 
     // Reference optimization columns all present as Field labels
@@ -265,8 +300,7 @@ describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
     }
   });
 
-  it("shows the no-optimization result when no row is AP=H", async () => {
-    // Low-risk chain (AP=L) — step 5 is reachable but no H rows
+  it("shows the no-optimization result when all rows are AP=L without actions", async () => {
     mocks.getFMEA.mockResolvedValue(makeLowRiskDoc());
     renderWizard();
     await goToStep5();
@@ -319,9 +353,8 @@ describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
     fireEvent.change(fieldInput("wizard.optimization.measure"), { target: { value: "增加冗余传感器" } });
     await act(async () => { vi.advanceTimersByTime(600); });
 
-    // Initial AP after action falls back to original S/O/D → H
     const revisedField = fieldContainer("wizard.optimization.revisedRatings");
-    expect(within(revisedField).getByText("H")).toBeInTheDocument();
+    expect(within(revisedField).getByText("-")).toBeInTheDocument();
 
     // Set revised S'=5, O'=1, D'=1 → calculateAP(5,1,1) = L
     const numbers = within(revisedField).getAllByRole("spinbutton");
@@ -331,6 +364,7 @@ describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
     await act(async () => { vi.advanceTimersByTime(600); });
 
     await waitFor(() => expect(within(revisedField).getByText("L")).toBeInTheDocument());
+    expect(within(revisedField).getByText("wizard.optimization.pendingVerification")).toBeInTheDocument();
   });
 
   it("status select shows canonical 4-state options", async () => {

@@ -30,6 +30,7 @@ class APQPProject(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     target_sop_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     team_members: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    plan_data: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
 
     # Phase management
     current_phase: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

@@ -9,8 +9,10 @@ import ipaddress
 import json
 import logging
 import os
+from datetime import UTC, datetime
 from typing import Optional
 from urllib.parse import urlparse
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -186,13 +188,12 @@ def _alert_to_dict(alert: SupplierRiskAlert) -> dict:
 
 async def _send_email(channel: SupplierRiskNotificationChannel, alert: SupplierRiskAlert) -> None:
     if aiosmtplib is None:
-        logger.warning("aiosmtplib not installed; skipping email notification")
-        return
+        raise RuntimeError("邮件发送组件不可用")
 
     config = channel.config or {}
     addresses = config.get("addresses") or []
     if not addresses:
-        return
+        raise ValueError("缺少邮件接收地址")
 
     smtp_host = os.environ.get("SMTP_HOST", "localhost")
     smtp_port = int(os.environ.get("SMTP_PORT", "587"))
@@ -223,18 +224,17 @@ async def _send_email(channel: SupplierRiskNotificationChannel, alert: SupplierR
         )
         logger.info("Sent email notification for alert %s", alert.alert_id)
     except Exception as e:
-        logger.error("Email notification failed for alert %s: %s", alert.alert_id, e)
+        raise RuntimeError("邮件传输失败") from e
 
 
 async def _send_webhook(channel: SupplierRiskNotificationChannel, alert: SupplierRiskAlert) -> None:
     if httpx is None:
-        logger.warning("httpx not installed; skipping webhook notification")
-        return
+        raise RuntimeError("Webhook 发送组件不可用")
 
     config = channel.config or {}
     url = config.get("url", "")
     if not url:
-        return
+        raise ValueError("缺少 Webhook 地址")
 
     # Resolve once → connect to validated IP (Host header keeps original name).
     # Closes DNS-rebinding window between check and HTTPX's own lookup.
@@ -265,7 +265,7 @@ async def _send_webhook(channel: SupplierRiskNotificationChannel, alert: Supplie
             logger.warning("Webhook attempt %d failed for alert %s: %s", attempt + 1, alert.alert_id, e)
 
     if last_error:
-        logger.error("Webhook notification failed for alert %s after retries: %s", alert.alert_id, last_error)
+        raise RuntimeError("Webhook 传输失败") from last_error
 
 
 def sanitize_channel_config(config: dict) -> dict:
@@ -387,10 +387,66 @@ async def send_notifications(
         if channel.product_line_code and channel.product_line_code != product_line_code:
             continue
 
-        try:
-            if channel.channel_type == "email":
-                await _send_email(channel, alert)
-            elif channel.channel_type == "webhook":
-                await _send_webhook(channel, alert)
-        except Exception as e:
-            logger.error("Notification dispatch failed for channel %s: %s", channel.channel_id, e)
+        await _deliver(db, alert.alert_id, channel)
+
+
+async def _locked_alert(db: AsyncSession, alert_id: UUID) -> SupplierRiskAlert:
+    alert = await db.scalar(select(SupplierRiskAlert).where(
+        SupplierRiskAlert.alert_id == alert_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if alert is None:
+        raise ValueError("预警不存在")
+    return alert
+
+
+async def _deliver(db: AsyncSession, alert_id: UUID, channel: SupplierRiskNotificationChannel, retry_of=None) -> None:
+    alert = await _locked_alert(db, alert_id)
+    if not channel.enabled or channel.factory_id != alert.factory_id or (
+        channel.product_line_code and channel.product_line_code != alert.product_line_code
+    ) or (channel.supplier_id and channel.supplier_id != alert.supplier_id):
+        raise ValueError("通知渠道已经停用或超出预警范围")
+    workflow = dict(alert.workflow_data or {})
+    deliveries = list(workflow.get("notification_deliveries", []))
+    channel_id = str(channel.channel_id)
+    if retry_of:
+        failed = next((row for row in deliveries if row["id"] == retry_of and row["status"] == "failed"
+                       and row["channel_id"] == channel_id), None)
+        if not failed or any(row.get("retry_of") == retry_of and row["status"] != "failed" for row in deliveries):
+            raise ValueError("通知尚未失败或已有重试记录")
+    elif any(row["channel_id"] == channel_id and row["risk_level"] == alert.risk_level for row in deliveries):
+        return
+    attempt = {
+        "id": str(uuid4()), "channel_id": channel_id, "channel_type": channel.channel_type,
+        "risk_level": alert.risk_level, "status": "sending", "started_at": datetime.now(UTC).isoformat(),
+        "retry_of": retry_of,
+    }
+    alert.workflow_data = workflow | {"notification_deliveries": [*deliveries, attempt]}
+    await db.commit()
+    status, failure = "sent", None
+    try:
+        sender = {"email": _send_email, "webhook": _send_webhook}.get(channel.channel_type)
+        if sender is None:
+            raise ValueError("不支持的通知渠道类型")
+        await sender(channel, alert)
+    except Exception as error:
+        status, failure = "failed", str(error) if isinstance(error, RuntimeError) else type(error).__name__
+        logger.warning("Risk notification %s failed for channel %s", attempt["id"], channel_id)
+    alert = await _locked_alert(db, alert_id)
+    workflow = alert.workflow_data or {}
+    completed = attempt | {"status": status, "error": failure, "completed_at": datetime.now(UTC).isoformat()}
+    alert.workflow_data = workflow | {
+        "notification_deliveries": [completed if row["id"] == attempt["id"] else row
+                                     for row in workflow.get("notification_deliveries", [])],
+    }
+    await db.commit()
+
+
+async def retry_notification(db: AsyncSession, alert: SupplierRiskAlert, delivery_id: UUID) -> None:
+    failed = next((item for item in (alert.workflow_data or {}).get("notification_deliveries", [])
+                   if item["id"] == str(delivery_id) and item["status"] == "failed"), None)
+    if failed is None:
+        raise ValueError("找不到可重试的失败通知")
+    channel = await db.get(SupplierRiskNotificationChannel, UUID(failed["channel_id"]))
+    if channel is None:
+        raise ValueError("通知渠道已不存在")
+    await _deliver(db, alert.alert_id, channel, retry_of=failed["id"])

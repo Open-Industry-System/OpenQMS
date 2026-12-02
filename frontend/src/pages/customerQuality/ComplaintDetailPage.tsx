@@ -1,25 +1,30 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { App, Button, DatePicker, Form, Input, InputNumber, Select, Space, Spin, Switch } from "antd";
+import { App, Button, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Spin, Switch } from "antd";
 import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import {
   cancelComplaint,
-  closeComplaint,
   createCAPAFromComplaint,
   getComplaint,
   linkComplaintCAPA,
   linkComplaintFMEA,
   markComplaintResponded,
+  reopenComplaint,
   startComplaintInvestigation,
   updateComplaint,
+  type ComplaintWithdrawal,
 } from "../../api/customerQuality";
-import type { CustomerComplaint } from "../../types";
+import type { CustomerComplaint, CustomerComplaintDetail } from "../../types";
 import { useAuthStore } from "../../store/authStore";
 import { usePermission } from "../../hooks/usePermission";
 import SupplierBadge from "../../components/cross-links/SupplierBadge";
 import RelatedFMEALink from "../../components/cross-links/RelatedFMEALink";
 import { DataCard, PageShell, StatusBadge } from "../../components/design";
+import ComplaintEvidencePanel from "./ComplaintEvidencePanel";
+import CloseoutDownloadButton from "./CloseoutDownloadButton";
+import ComplaintImpactPanel from "./ComplaintImpactPanel";
+import ComplaintSchedulePanel from "./ComplaintSchedulePanel";
 
 const severityVariant = (severity: string) => {
   switch (severity) {
@@ -57,47 +62,49 @@ export default function ComplaintDetailPage() {
   const _user = useAuthStore((s) => s.user);
   const [form] = Form.useForm();
   const [linkForm] = Form.useForm();
-  const [data, setData] = useState<CustomerComplaint | null>(null);
+  const [decisionForm] = Form.useForm<ComplaintWithdrawal & { new_serial_numbers: string[] }>();
+  const [data, setData] = useState<CustomerComplaintDetail | null>(null);
   const [loading, setLoading] = useState(false);
+  const [decision, setDecision] = useState<"cancel" | "reopen">();
+  const [deciding, setDeciding] = useState(false);
 
   const { canEdit, canApprove } = usePermission();
 
-  const load = async () => {
+  const load = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     try {
-      const complaint = await getComplaint(id);
-      setData(complaint);
-      form.setFieldsValue({
-        ...complaint,
-        occurred_date: complaint.occurred_date ? dayjs(complaint.occurred_date) : null,
-        received_date: complaint.received_date ? dayjs(complaint.received_date) : null,
-        due_date: complaint.due_date ? dayjs(complaint.due_date) : null,
-      });
-      linkForm.setFieldsValue({
-        capa_ref_id: complaint.capa_ref_id,
-        fmea_ref_id: complaint.fmea_ref_id,
-      });
+      setData(await getComplaint(id));
     } catch {
       message.error(t("messages.loadComplaintFailed", "客诉加载失败"));
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, message, t]);
 
-  useEffect(() => { load(); // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!data) return;
+    form.setFieldsValue({
+      ...data,
+      occurred_date: data.occurred_date ? dayjs(data.occurred_date) : null,
+      received_date: data.received_date ? dayjs(data.received_date) : null,
+      due_date: data.due_date ? dayjs(data.due_date) : null,
+    });
+    linkForm.setFieldsValue({ capa_ref_id: data.capa_ref_id, fmea_ref_id: data.fmea_ref_id });
+  }, [data, form, linkForm]);
 
   const save = async (values: Record<string, unknown>) => {
     if (!id) return;
     try {
-      const updated = await updateComplaint(id, {
+      await updateComplaint(id, {
         ...values,
         occurred_date: values.occurred_date ? (values.occurred_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
         received_date: values.received_date ? (values.received_date as dayjs.Dayjs).format("YYYY-MM-DD") : undefined,
         due_date: values.due_date ? (values.due_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
       });
-      setData(updated);
+      await load();
       message.success(tc("messages.saveSuccess", "已保存"));
     } catch {
       message.error(tc("messages.saveFailed", "保存失败"));
@@ -106,12 +113,12 @@ export default function ComplaintDetailPage() {
 
   const runAction = async (action: () => Promise<CustomerComplaint>, success: string) => {
     try {
-      const updated = await action();
-      setData(updated);
+      await action();
       message.success(success);
       await load();
-    } catch {
-      message.error(tc("messages.operationFailed", "操作失败"));
+    } catch (failure) {
+      const detail: unknown = (failure as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
+      message.error(typeof detail === "string" ? detail : tc("messages.operationFailed", "操作失败"));
     }
   };
 
@@ -128,6 +135,23 @@ export default function ComplaintDetailPage() {
     }
   };
 
+  async function submitDecision(values: ComplaintWithdrawal & { new_serial_numbers: string[] }) {
+    if (!data || !decision || deciding) return;
+    setDeciding(true);
+    try {
+      if (decision === "reopen") await reopenComplaint(data.complaint_id, values);
+      else await cancelComplaint(data.complaint_id, values);
+      setDecision(undefined);
+      await load();
+      message.success(tc("messages.saveSuccess"));
+    } catch (failure) {
+      const detail: unknown = (failure as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
+      message.error(typeof detail === "string" ? detail : tc("messages.operationFailed"));
+    } finally {
+      setDeciding(false);
+    }
+  }
+
   return (
     <PageShell
       title={
@@ -141,16 +165,37 @@ export default function ComplaintDetailPage() {
         </Space>
       }
       actions={
-        canEdit('customer_quality') && data ? (
+        data?.status === "closed" ? (
+          <Space>
+            {canApprove("customer_quality") && <Button onClick={() => setDecision("reopen")}>{t("evidence.reopenComplaint")}</Button>}
+            <CloseoutDownloadButton collection="customer-complaints" id={data.complaint_id} number={data.complaint_no} />
+          </Space>
+        ) : canEdit('customer_quality') && data ? (
           <Space>
             <Button onClick={() => runAction(() => startComplaintInvestigation(data.complaint_id), t("messages.investigationStarted", "已进入调查"))}>{t("actions.investigate", "调查")}</Button>
-            <Button onClick={() => runAction(() => markComplaintResponded(data.complaint_id), t("messages.markedResponded", "已标记回复"))}>{t("actions.markResponded", "已回复")}</Button>
-            <Button onClick={() => runAction(() => cancelComplaint(data.complaint_id), t("messages.cancelled", "已取消"))}>{tc("actions.cancel", "取消")}</Button>
-            {canApprove('customer_quality') && <Button type="primary" onClick={() => runAction(() => closeComplaint(data.complaint_id), t("messages.closed", "已关闭"))}>{tc("actions.close", "关闭")}</Button>}
+            {canApprove('customer_quality') && data.status === "investigating" && <Button
+              onClick={() => runAction(() => markComplaintResponded(data.complaint_id), t("messages.markedResponded", "已标记回复"))}>{t("actions.markResponded", "已回复")}</Button>}
+            {canApprove("customer_quality") && ["open", "investigating"].includes(data.status) &&
+              <Button onClick={() => setDecision("cancel")}>{tc("actions.cancel", "取消")}</Button>}
           </Space>
         ) : null
       }
     >
+      {data && <ComplaintEvidencePanel complaint={data} canEdit={canEdit('customer_quality')}
+        canApprove={canApprove('customer_quality')} reload={load} />}
+      {data && <ComplaintImpactPanel complaint={data} canApprove={canApprove("customer_quality")} reload={load} />}
+      {data && <ComplaintSchedulePanel complaint={data} canApprove={canApprove("customer_quality")} reload={load} />}
+      {data && (data.prior_complaint_id || data.reopenings.length > 0) && (
+        <DataCard title={t("evidence.complaintHistory")}>
+          {data.prior_complaint_id && <Button onClick={() => navigate(`/customer-quality/complaints/${data.prior_complaint_id}`)}>
+            {t("evidence.priorComplaint")}
+          </Button>}
+          {data.reopenings.map((row) => <p key={row.customer_evidence_ref}>
+            {row.customer_evidence_ref} · {row.new_serial_numbers.join("、")} · {row.reason}
+          </p>)}
+          {data.previous_closures.map((row) => <p key={row.closed_at}>{t("evidence.previousClosure")} · {new Date(row.closed_at).toLocaleString()}</p>)}
+        </DataCard>
+      )}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 360px", gap: 16 }}>
         <DataCard title={t("form.complaint.complaintNo", "投诉信息")}>
           <Spin spinning={loading}>
@@ -163,10 +208,10 @@ export default function ComplaintDetailPage() {
                   { value: "delivery", label: t("category.delivery", "交付") },
                 ]} /></Form.Item>
                 <Form.Item name="severity" label={t("form.complaint.severity", "严重等级")}><Select options={[
-                  { value: "fatal", label: t("severity.fatal", "致命") },
-                  { value: "serious", label: t("severity.serious", "严重") },
-                  { value: "general", label: t("severity.general", "一般") },
-                  { value: "minor", label: t("severity.minor", "轻微") },
+                  { value: "致命", label: t("severity.fatal", "致命") },
+                  { value: "严重", label: t("severity.serious", "严重") },
+                  { value: "一般", label: t("severity.general", "一般") },
+                  { value: "轻微", label: t("severity.minor", "轻微") },
                 ]} /></Form.Item>
                 <Form.Item name="impact_qty" label={t("form.complaint.impactQty", "影响数量")}><InputNumber style={{ width: "100%" }} min={0} /></Form.Item>
                 <Form.Item name="product_id" label={t("form.complaint.productId", "产品号")}><Input /></Form.Item>
@@ -198,6 +243,21 @@ export default function ComplaintDetailPage() {
           </pre>
         </DataCard>
       </div>
+      <Modal open={!!decision} title={decision === "reopen" ? t("evidence.reopenComplaint") : t("evidence.cancelComplaint")}
+        onOk={() => decisionForm.submit()} onCancel={() => setDecision(undefined)} confirmLoading={deciding} destroyOnHidden>
+        <Form form={decisionForm} preserve={false} layout="vertical" onFinish={submitDecision}>
+          <Form.Item name="reason" label={t("evidence.evidenceReason")} rules={[{ required: true, whitespace: true }]}>
+            <Input.TextArea maxLength={2000} />
+          </Form.Item>
+          <Form.Item name="customer_evidence_ref" label={t("evidence.customerEvidenceReference")} rules={[{ required: true, whitespace: true }]}>
+            <Input maxLength={200} />
+          </Form.Item>
+          {decision === "reopen" && <Form.Item name="new_serial_numbers" label={t("evidence.newReportedSerials")}
+            rules={[{ required: true, type: "array", min: 1 }]}>
+            <Select mode="tags" tokenSeparators={[",", "，"]} />
+          </Form.Item>}
+        </Form>
+      </Modal>
     </PageShell>
   );
 }

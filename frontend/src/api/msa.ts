@@ -130,6 +130,7 @@ export async function listBiasStudies(params?: Record<string, unknown>): Promise
 
 export async function createBiasStudy(
   data: Omit<BiasStudy, "study_id" | "study_no" | "status" | "accepted_by" | "created_by" | "created_at" | "updated_at">
+    & { product_line_code?: string }
 ): Promise<BiasStudy> {
   const resp = await client.post("/msa/bias", data);
   return resp.data;
@@ -169,9 +170,24 @@ export async function getBiasResult(id: string): Promise<BiasResult> {
   return resp.data;
 }
 
-export async function completeBiasStudy(id: string, accepted = true): Promise<BiasStudy> {
-  const resp = await client.post(`/msa/bias/${id}/complete`, null, { params: { accepted } });
+export async function submitBiasStudy(id: string): Promise<BiasStudy> {
+  const resp = await client.post(`/msa/bias/${id}/submit`);
   return resp.data;
+}
+
+export async function completeBiasStudy(id: string, accepted = true, referenceRecord?: string): Promise<BiasStudy> {
+  const resp = await client.post(`/msa/bias/${id}/complete`, { reference_record: referenceRecord }, { params: { accepted } });
+  return resp.data;
+}
+
+export async function downloadBiasStudy(study: BiasStudy): Promise<void> {
+  const { data } = await client.get<Blob>(`/msa/bias/${study.study_id}/report`, { responseType: "blob" });
+  const url = URL.createObjectURL(data);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${study.study_no}-V1.md`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 // ─── Linearity ───

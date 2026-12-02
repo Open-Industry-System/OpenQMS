@@ -6,7 +6,7 @@ import pytest_asyncio
 import uuid
 import os
 import math
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 
@@ -18,13 +18,14 @@ from app.database import Base
 from app.config import settings
 from app.models.user import User
 from app.models.gauge import Gauge
-from app.models.grr import GrrStudy, GrrMeasurement, GrrResult
+from app.models.grr import GrrStudy, GrrMeasurement
 from app.models.bias import BiasStudy, BiasMeasurement, BiasResult
 from app.models.linearity import LinearityStudy, LinearityMeasurement, LinearityResult
 from app.models.stability import StabilityStudy, StabilityMeasurement, StabilityResult
 from app.models.attribute import AttributeStudy, AttributeMeasurement, AttributeResult
 
 from app.services import (
+    gauge_service,
     grr_engine,
     grr_service,
     bias_engine,
@@ -285,6 +286,10 @@ async def test_msa_service_integration(db_session: AsyncSession):
     await db_session.commit()
 
     try:
+        await gauge_service.create_calibration(
+            db_session, gauge.gauge_id, date.today(), "pass", f"CAL-{gauge_no}",
+            "Test lab", None, date.today() + timedelta(days=90), user_id,
+        )
         # 2. Test GRR Study Lifecycle via Service
         grr_study = await grr_service.create_study(
             db=db_session,
@@ -337,13 +342,7 @@ async def test_msa_service_integration(db_session: AsyncSession):
         assert completed_study.status == "completed"
         assert completed_study.accepted_by == user_id
 
-        # Cleanup study & results
-        await db_session.execute(delete(GrrResult).where(GrrResult.study_id == grr_study.study_id))
-        await db_session.execute(delete(GrrMeasurement).where(GrrMeasurement.study_id == grr_study.study_id))
-        await db_session.execute(delete(GrrStudy).where(GrrStudy.study_id == grr_study.study_id))
-        await db_session.commit()
-
     finally:
-        # Cleanup gauge
+        await db_session.execute(delete(GrrStudy).where(GrrStudy.gauge_id == gauge.gauge_id))
         await db_session.execute(delete(Gauge).where(Gauge.gauge_id == gauge.gauge_id))
         await db_session.commit()

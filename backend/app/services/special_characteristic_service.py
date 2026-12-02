@@ -9,6 +9,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.models.audit import AuditLog
 from app.models.control_plan import ControlPlan, ControlPlanItem
 from app.models.fmea import FMEADocument
+from app.models.grr import GrrStudy
 from app.models.spc import InspectionCharacteristic
 from app.models.special_characteristic import SpecialCharacteristic
 from app.schemas.special_characteristic import (
@@ -24,6 +25,7 @@ from app.schemas.special_characteristic import (
     SCUpdate,
     SeverityWarning,
 )
+from app.services.control_plan_measurement_service import measure_plan_evidence
 
 
 class SafetyApprovalStatus(str, Enum):
@@ -289,10 +291,12 @@ async def sync_to_cp(db: AsyncSession, cp_id: uuid.UUID, user_id: uuid.UUID) -> 
     but special_characteristics store source_node_id = FailureMode node ID.
     Must traverse FMEA graph edges: ProcessStep -> ... -> FailureMode
     """
-    cp_result = await db.execute(select(ControlPlan).where(ControlPlan.cp_id == cp_id))
+    cp_result = await db.execute(select(ControlPlan).where(ControlPlan.cp_id == cp_id).with_for_update())
     cp = cp_result.scalar_one_or_none()
     if not cp:
         raise ValueError("Control plan not found")
+    if cp.status != "draft":
+        raise ValueError("仅草稿控制计划可以同步特殊特性。")
     if not cp.fmea_ref_id:
         return []
 
@@ -428,17 +432,32 @@ async def check_severity_compliance(db: AsyncSession, fmea_id: uuid.UUID) -> lis
     return warnings
 
 
-async def update_msa_status(db: AsyncSession, sc_id: uuid.UUID, grr_percent: float) -> SCResponse | None:
-    result = await db.execute(select(SpecialCharacteristic).where(SpecialCharacteristic.sc_id == sc_id))
-    sc = result.scalar_one_or_none()
+async def refresh_msa_status(db: AsyncSession, sc_id: uuid.UUID, user_id: uuid.UUID) -> SCResponse | None:
+    sc = await db.get(SpecialCharacteristic, sc_id, with_for_update=True)
     if not sc:
         return None
-    if grr_percent < 10 or grr_percent < 30:
-        sc.msa_status = "PASS"
-    else:
-        sc.msa_status = "FAIL"
-    await db.commit()
-    await db.refresh(sc)
+    status = "PENDING"
+    if sc.cp_item_id and sc.msa_study_id:
+        item = await db.get(ControlPlanItem, sc.cp_item_id)
+        plan = await db.get(ControlPlan, item.cp_id) if item else None
+        if plan and (plan.factory_id, plan.product_line_code) == (sc.factory_id, sc.product_line_code):
+            evidence, _, _ = await measure_plan_evidence(db, plan, [item])
+            if evidence.get(item.item_id, (None, None))[0] == sc.msa_study_id:
+                status = "PASS"
+            else:
+                study = await db.get(GrrStudy, sc.msa_study_id)
+                if study and (study.factory_id, study.product_line_code) == (sc.factory_id, sc.product_line_code):
+                    if study.status == "completed" and study.accepted_by is None:
+                        status = "FAIL"
+    if status != sc.msa_status:
+        db.add(AuditLog(
+            table_name="special_characteristics", record_id=sc_id, action="UPDATE",
+            changed_fields={"msa_status": {"before": sc.msa_status, "after": status}},
+            operated_by=user_id,
+        ))
+        sc.msa_status = status
+        await db.commit()
+        await db.refresh(sc)
     return _to_response(sc)
 
 

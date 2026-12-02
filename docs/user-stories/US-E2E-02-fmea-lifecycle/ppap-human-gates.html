@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PPAP 生产件批准门禁</title>
+<style>
+  :root { color-scheme: light dark; --link: #155f58; --border: #8886; }
+  @media (prefers-color-scheme: dark) { :root { --link: #81d8c9; } }
+  body { margin: 0; background: Canvas; color: CanvasText; font: 1rem/1.75 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: auto; padding: 1.2rem clamp(1rem, 5vw, 2.5rem) 3rem; overflow-wrap: anywhere; }
+  h1 { font-size: 1.8rem; line-height: 1.3; }
+  h2 { margin-top: 2rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: 1.35rem; }
+  h3 { font-size: 1.08rem; margin-top: 1.55rem; }
+  li + li { margin-top: .4rem; }
+  ul, ol { padding-left: 1.4rem; }
+  a, summary { color: var(--link); }
+  a { text-underline-offset: .18em; }
+  nav a { display: inline-block; padding: .15rem 0; }
+  :focus-visible { outline: 2px solid var(--link); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: .3rem .45rem; text-align: left; border-bottom: 1px solid var(--border); }
+  pre { overflow-x: auto; padding: .55rem; border: 1px solid var(--border); }
+  [id] { scroll-margin-top: .75rem; }
+</style>
+</head>
+<body>
+<main>
+<details><summary>场景目录</summary><nav aria-label="场景目录">
+<ul>
+<li><a href="#ppap-生产件批准门禁" id="toc-ppap-生产件批准门禁">PPAP 生产件批准门禁</a>
+<ul>
+<li><a href="#已确认的业务口径" id="toc-已确认的业务口径">已确认的业务口径</a></li>
+<li><a href="#泵体装配验收样例" id="toc-泵体装配验收样例">泵体装配验收样例</a></li>
+<li><a href="#建档与材料清单" id="toc-建档与材料清单">建档与材料清单</a>
+<ul>
+<li><a href="#ppap-01-建档时锁定批准对象的身份" id="toc-ppap-01-建档时锁定批准对象的身份">PPAP-01　建档时锁定批准对象的身份</a></li>
+<li><a href="#ppap-02-按手册提交等级和客户要求生成清单" id="toc-ppap-02-按手册提交等级和客户要求生成清单">PPAP-02　按手册、提交等级和客户要求生成清单</a></li>
+<li><a href="#ppap-03-豁免有理由和授权依据" id="toc-ppap-03-豁免有理由和授权依据">PPAP-03　豁免有理由和授权依据</a></li>
+</ul></li>
+<li><a href="#生产和验证证据" id="toc-生产和验证证据">生产和验证证据</a>
+<ul>
+<li><a href="#ppap-04-试生产和样件可追到生产条件" id="toc-ppap-04-试生产和样件可追到生产条件">PPAP-04　试生产和样件可追到生产条件</a></li>
+<li><a href="#ppap-05-流程图pfmea-和控制计划版本一致" id="toc-ppap-05-流程图pfmea-和控制计划版本一致">PPAP-05　流程图、PFMEA 和控制计划版本一致</a></li>
+<li><a href="#ppap-06-msa-和初始过程研究能按证据判定" id="toc-ppap-06-msa-和初始过程研究能按证据判定">PPAP-06　MSA 和初始过程研究能按证据判定</a></li>
+<li><a href="#ppap-07-尺寸材料与性能结果可追到要求和样件" id="toc-ppap-07-尺寸材料与性能结果可追到要求和样件">PPAP-07　尺寸、材料与性能结果可追到要求和样件</a></li>
+<li><a href="#ppap-08-外购件批准绑定到实际外购来源" id="toc-ppap-08-外购件批准绑定到实际外购来源">PPAP-08　外购件批准绑定到实际外购来源</a></li>
+</ul></li>
+<li><a href="#评审提交与放行" id="toc-评审提交与放行">评审、提交与放行</a>
+<ul>
+<li><a href="#ppap-09-送内审和对客提交各有校验" id="toc-ppap-09-送内审和对客提交各有校验">PPAP-09　送内审和对客提交各有校验</a></li>
+<li><a href="#ppap-10-正式送出时锁定资料和留存索引" id="toc-ppap-10-正式送出时锁定资料和留存索引">PPAP-10　正式送出时锁定资料和留存索引</a></li>
+<li><a href="#ppap-11-批准临时批准和拒绝须对应实际提交版本" id="toc-ppap-11-批准临时批准和拒绝须对应实际提交版本">PPAP-11　批准、临时批准和拒绝须对应实际提交版本</a></li>
+<li><a href="#ppap-12-临时批准的期限范围和剩余数量可核对" id="toc-ppap-12-临时批准的期限范围和剩余数量可核对">PPAP-12　临时批准的期限、范围和剩余数量可核对</a></li>
+<li><a href="#ppap-13-客户退回后开修订历史可以重现" id="toc-ppap-13-客户退回后开修订历史可以重现">PPAP-13　客户退回后开修订，历史可以重现</a></li>
+<li><a href="#ppap-14-产品或过程变更应复评批准范围" id="toc-ppap-14-产品或过程变更应复评批准范围">PPAP-14　产品或过程变更应复评批准范围</a></li>
+</ul></li>
+<li><a href="#文件与权限" id="toc-文件与权限">文件与权限</a>
+<ul>
+<li><a href="#ppap-15-资料包关闭网页后仍可阅读和追溯" id="toc-ppap-15-资料包关闭网页后仍可阅读和追溯">PPAP-15　资料包关闭网页后仍可阅读和追溯</a></li>
+<li><a href="#ppap-16-按授权范围访问审批操作可追溯" id="toc-ppap-16-按授权范围访问审批操作可追溯">PPAP-16　按授权范围访问，审批操作可追溯</a></li>
+</ul></li>
+<li><a href="#可执行测试与实测结果" id="toc-可执行测试与实测结果">可执行测试与实测结果</a></li>
+</ul></li>
+</ul>
+</nav></details>
+<h1 id="ppap-生产件批准门禁">PPAP 生产件批准门禁</h1>
+<p>PPAP 把零件要求、试生产记录和验证结果汇成一份可追溯的批准资料包。一份批准只对应特定的零件、版本和生产范围。验收沿用 <a href="control-plan-human-gates.md">控制计划</a>、<a href="msa-human-gates.md">MSA</a> 和 <a href="spc-human-gates.md">SPC</a> 的 PV-42 泵体案例。</p>
+<h2 id="已确认的业务口径">已确认的业务口径</h2>
+<ol type="1">
+<li><strong>提交和留存分开核对。</strong> 按适用的 PPAP 手册、客户要求和提交等级生成清单。每项区分「提交」「留存备查」「不适用」。客户指定的额外材料、有效期和豁免都保留依据。 <a href="https://www.aiag.org/training-and-resources/manuals/details/PPAP-4">AIAG PPAP 手册</a> · <a href="https://www.iatfglobaloversight.org/oem-requirements/customer-specific-requirements/">IATF 客户特殊要求目录</a></li>
+<li><strong>内部评审和客户批准分别记录。</strong> 工程师编制并送内审，授权质量负责人确认内部评审，授权人员按客户要求提交。客户批准须有可核对的书面回执或门户记录。供应商来件由本方作为接收方作决定，结果限于该供应商来件。批准的外购件证据可以进入本方向客户提交的资料包。</li>
+<li><strong>临时批准按范围放行。</strong> 客户要求发运前批准时，正式批准按覆盖范围提供 PPAP 放行依据。临时批准只覆盖书面授权规定的日期、数量、批次或其他条件。到期、额度耗尽或换到未覆盖的范围时，当次发运须拦截。PPAP 状态与批次检验放行分别核对。 <a href="../../../reference/IATF16949.md">IATF 16949 §8.3.4.4</a> · <a href="https://www.iatfglobaloversight.org/wp/wp-content/uploads/2026/11/Ford-Specifics-for-PPAP_Nov-2026-SCCAF.pdf#page=27">Ford 临时批准规则示例</a></li>
+<li><strong>已提交版本锁定，变更先复评。</strong> 客户回执绑定实际提交版本。退回时开新修订。图纸、工装、量测方法、生产地点或外购来源变更时，根据项目要求决定补证据、通知客户、重新提交或保留原批准范围，并记录决定依据。</li>
+</ol>
+<h2 id="泵体装配验收样例">泵体装配验收样例</h2>
+<p>苏州工厂泵阀线，PV-42 泵体，图纸 B 版，试生产批次 <code>PV42-TR01</code>。样例客户 A 采用项目指定的 Level 3 和 <code>CSR-A-V1</code>，按项目约定发运前取得批准。工程师林艳整理资料，质量负责人周敏评审，陈岚只读。客户 B、异厂同料号、供应商密封圈均作为范围反例。</p>
+<ul>
+<li>OP20 的 SC-20（密封圈装配到位）用到位检具记录通过／不通过。PC-20（导向套定位间隙）按批准的位移量仪方案取数，上规格限 0.10 mm。关联同一方案的 MSA 和适用的 SPC 初始过程研究。</li>
+<li>台架样件、旧图纸版本的尺寸报告，以及塞规通过／不通过记录均作为错配证据。试产数据、临时批准条件和提交等级均为本验收样例设定。</li>
+</ul>
+<h2 id="建档与材料清单">建档与材料清单</h2>
+<h3 id="ppap-01-建档时锁定批准对象的身份">PPAP-01　建档时锁定批准对象的身份</h3>
+<p>用工厂、产品线、零件号、图纸或工程变更版本、制造地点和生产范围建档，区分本方对客户提交与供应商对本方提交。记录初次提交或变更重提等原因。缺部分资料可存草稿，送审时逐项提示缺什么。相同料号的另一个客户、工厂或供应商分开建档。用客户 B 或异厂同料号的批准申请放行，须拦截并显示对应的差项。</p>
+<h3 id="ppap-02-按手册提交等级和客户要求生成清单">PPAP-02　按手册、提交等级和客户要求生成清单</h3>
+<p>用项目的 Level 1、Level 3、客户指定的 Level 4 各生成一份清单，核对适用项目分别标为「提交」「留存备查」或「不适用」。用只向客户提交 PSW 的样例移除留存证据，内部评审仍须指出缺项。Level 4 核对实际客户清单。标准模板应覆盖适用的标准样件、检具及 PSW 等材料，散装材料按适用要求处理。客户新准则生效或草稿切换等级时，展示新增、改为留存和移除的项目，原提交版仍使用当时的清单。</p>
+<h3 id="ppap-03-豁免有理由和授权依据">PPAP-03　豁免有理由和授权依据</h3>
+<p>对确实不适用的外观批准报告填写原因并由授权人员确认。测试将客户明确要求的材料标记「不适用」或「豁免」，缺客户授权时须阻止送出。补入真实授权后，核对对应的材料、零件版本、有效范围和时限。新版本或过期后重新判断。</p>
+<h2 id="生产和验证证据">生产和验证证据</h2>
+<h3 id="ppap-04-试生产和样件可追到生产条件">PPAP-04　试生产和样件可追到生产条件</h3>
+<p>提交包关联试生产批次、工装或型腔、地点、过程版本、运行条件、产量及取样清单。按项目要求验证生产条件和样本量。用实验室样件、不同工装或未覆盖型腔替换受控证据，须指出缺失的覆盖范围。客户接受其他生产验证安排时，保留书面依据和所覆盖范围。 <a href="https://www.aiag.org/training-and-resources/manuals/details/PPAP-4">AIAG PPAP 手册</a></p>
+<h3 id="ppap-05-流程图pfmea-和控制计划版本一致">PPAP-05　流程图、PFMEA 和控制计划版本一致</h3>
+<p>核对提交版本所用流程图、适用的 DFMEA、PFMEA 和控制计划。用工序号和特性 ID 跟踪 OP20 的 SC-20、PC-20 到适用的验证。测试图纸版不符、引用未评审草稿、控制计划引用不同的 PFMEA 版时不能通过。项目规定控制计划在客户批准后生效时，允许评审通过且已锁定的对应版本进入提交包，记录等待批准状态。客户批准后也须核对同一个版本才能据此切换。</p>
+<h3 id="ppap-06-msa-和初始过程研究能按证据判定">PPAP-06　MSA 和初始过程研究能按证据判定</h3>
+<p>PC-20 的 MSA 核对量具、方法、单位、研究版本和正式结论。SPC 核对试产批次、特性、采样窗口、规格、控制限及项目能力准则。换入旧塞规数据、失准量具、错批次或「待评估」能力结果，应标明缺口。项目仅有上规格限时，保留适用的单侧指数及准则。计数型特性采用项目认可的符合性证据。客户接受偏差路径时按 PPAP-09 处理。</p>
+<h3 id="ppap-07-尺寸材料与性能结果可追到要求和样件">PPAP-07　尺寸、材料与性能结果可追到要求和样件</h3>
+<p>逐项核对图纸尺寸序号、公差、单位、样件编号和测量结果。适用的材料或性能试验关联规范版本、样件、实验室资质范围和报告编号。分别测试漏掉尺寸、错图纸版、部分样件超限、报告超出实验室资质范围，逐项显示问题。样件、标准样件及检具适用时，保留受控记录或实物存放位置。</p>
+<h3 id="ppap-08-外购件批准绑定到实际外购来源">PPAP-08　外购件批准绑定到实际外购来源</h3>
+<p>先核对本方已按适用要求批准用在试产件里的外购密封圈，记录供应商、制造地点、外购件版本和批准依据。换入另一供应商同款密封圈的批准记录，或用来料检验合格记录代替缺失的外购件批准，均拦截本方对客送出。补齐正确批准记录后恢复。 <a href="../../../reference/IATF16949.md">IATF 16949 §8.3.4.4</a></p>
+<h2 id="评审提交与放行">评审、提交与放行</h2>
+<h3 id="ppap-09-送内审和对客提交各有校验">PPAP-09　送内审和对客提交各有校验</h3>
+<p>工程师提交内审后，授权质量负责人逐项确认、退回或通过，退回必填原因。提交给客户时，核对内部评审、提交清单、留存材料和 PSW。PSW 的零件、提交原因、等级、版本、声明及授权签署人须对应本次资料。已知不符合项在 PSW 和附件如实披露。只有适用客户规则允许且有书面依据时，才走偏差申请提交路径，状态显示等待客户决定。</p>
+<h3 id="ppap-10-正式送出时锁定资料和留存索引">PPAP-10　正式送出时锁定资料和留存索引</h3>
+<p>由授权人员确认实际提交内容和接收方，保存回执编号或提交证明，并锁定 PSW、对客材料及其版本、留存材料索引、提交时间。未成功送出或未能确认是否送达时，保留待核对状态。重试同一次提交前先核对提交记录。重复点击或重复登记同一回执只形成一条有效提交。修改来源文件时，已提交的版本证据仍可下载或按受控版本回查。</p>
+<h3 id="ppap-11-批准临时批准和拒绝须对应实际提交版本">PPAP-11　批准、临时批准和拒绝须对应实际提交版本</h3>
+<p>先在系统完成内审，核对客户状态仍是待提交或待决定。登记客户书面批准时，核对决定人、日期、零件版本、地点、生产范围和回执编号。分别测试正式批准、临时批准和拒绝。将 V1 回执用于 V2、录入别的客户的回执、使用内部审批代替客户回执，均拦截并保留原状态。同一回执重复录入不产生第二条决定。</p>
+<h3 id="ppap-12-临时批准的期限范围和剩余数量可核对">PPAP-12　临时批准的期限、范围和剩余数量可核对</h3>
+<p>样例书面授权只覆盖批次 <code>PV42-TR01</code>，上限 120 件，有效至 2026-12-20 18:00（北京时间，样例约定该时刻起失效）。已用 100 件时，分别独立试发 20 件和 21 件，符合其他放行条件的 20 件可用授权，21 件应被拦截。再测时间边界、其他批次和其他客户。重复登记同一笔发运不重复扣减，两笔并发发运合计不得超额。耗尽或失效后，保留历史授权和已用数量。正式批准仍按它自己的范围核对，批次检验放行条件继续适用。</p>
+<h3 id="ppap-13-客户退回后开修订历史可以重现">PPAP-13　客户退回后开修订，历史可以重现</h3>
+<p>客户拒绝 V1 的尺寸报告，记录拒绝时间、理由、问题项和处理人。林艳能开 V2 草稿并补齐新报告，未变更证据可重新确认后引用。V2 走对应内审和提交，清楚展示修改项和旧版回执。核对 V1 的原始提交包可独立查阅，V2 在获得对应批准前继续等待决定。</p>
+<h3 id="ppap-14-产品或过程变更应复评批准范围">PPAP-14　产品或过程变更应复评批准范围</h3>
+<p>用工装从 T-20 换成 T-21、量测方法变更、制造地点迁移分别验收。记录变更时间、影响范围、证据和决定人，按适用要求判断是否需重新验证、通知客户或重提。若新工装超出原授权，拦截受影响范围的发运。旧工装和原范围仍按其有效决定核对。APQP 读取 PPAP 的实际决定和批准范围，门禁测试核对它能区分待批准、临时批准和正式批准。 <a href="../../../reference/IATF16949.md">IATF 16949 §8.3.6.1、§8.5.6.1</a></p>
+<h2 id="文件与权限">文件与权限</h2>
+<h3 id="ppap-15-资料包关闭网页后仍可阅读和追溯">PPAP-15　资料包关闭网页后仍可阅读和追溯</h3>
+<p>关闭页面后从结构化清单找出零件和图纸版、工厂、生产批次、PSW、提交等级、客户准则、每项材料状态及来源版本。对客提交包能复现送出时的清单和附件。内部归档另可查留存证据、退回或批准决定和限制。换错控制计划版本、漏掉必须随包提交的附件、把内部留存文件加入对客包、把临时批准写成正式批准，均应让校验失败。</p>
+<h3 id="ppap-16-按授权范围访问审批操作可追溯">PPAP-16　按授权范围访问，审批操作可追溯</h3>
+<p>测试只读用户查阅获授权范围、工程师编制并送审、授权质量负责人内部审批和指定人员登记外部决定。通过页面与直接请求检查同厂其他产品线、跨厂、跨租户、不同客户及供应商的非授权资料包和附件。测试越权删除、直接改状态、越权下载、提交已过时的版本及同一版本并发批准和退回。被拒的请求不改变资料、批准状态及成功操作记录。有效决定保留操作人、时间和对应版本。</p>
+<h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
+<p>首次执行在独立 PostgreSQL 和 Chromium 上发现 76 项失败。2026-12-02 复测后，PPAP 后端门禁、旧服务与资料包校验器共 144 项通过，Chromium 6 项全部通过。下表保留首次执行结果。</p>
+<table>
+<thead>
+<tr>
+<th>测试入口</th>
+<th>场景</th>
+<th style="text-align: right;">通过 / 失败</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../../backend/tests/ppap/test_ppap_evidence_contract.py">清单和验证证据</a></td>
+<td>PPAP-01–08</td>
+<td style="text-align: right;">3 / 43</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/ppap/test_ppap_lifecycle_contract.py">评审、修订和 APQP 衔接</a></td>
+<td>PPAP-09–14</td>
+<td style="text-align: right;">8 / 13</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/ppap/test_ppap_scope_contract.py">权限、范围和并发决定</a></td>
+<td>PPAP-16</td>
+<td style="text-align: right;">23 / 16</td>
+</tr>
+<tr>
+<td><a href="../../../frontend/e2e/specs/m1-core/ppap-gates.spec.ts">浏览器评审、角色和下载</a></td>
+<td>PPAP-02、09、11、15–16</td>
+<td style="text-align: right;">2 / 4</td>
+</tr>
+</tbody>
+</table>
+<p><a href="../../../backend/tests/ppap/test_ppap_customer_package.py">对客资料包产品门禁</a>通过真实接口生成 ZIP，再使用原离线校验器核对提交范围。</p>
+<ul>
+<li>送审核对当前制造范围及试产、控制计划、量测、外购件和 PSW 证据。审核读取已冻结版本，退回后保留前版附件。</li>
+<li>内审、对客提交回执、客户决定各自登记。客户回执须指向已提交版本，APQP 第四阶段根据当前制造范围核对放行。</li>
+<li>下载的 ZIP 包含向客户提交的清单和附件。Chromium 将产品生成文件交给独立校验器，验证提交范围、文件及版本。</li>
+</ul>
+<p>资料包校验器核对提交版本、来源、附件范围和临时批准，覆盖错版、缺附件和包内误混内部留存文件等反例。<a href="../../../backend/tests/ppap/fixtures/ppap-pv42-archive.md">清单样例</a> · <a href="../../../backend/tests/ppap/ppap_package_gate.py">校验器</a> · <a href="../../../backend/tests/ppap/test_ppap_package_reader.py">校验器测试</a></p>
+<p>从仓库根目录复跑。后端使用已迁移的独立库并设置 <code>TEST_DATABASE_URL</code>。Playwright 使用本机 E2E 测试栈。 <a href="../../e2e.md">E2E 指南</a></p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">(</span><span class="bu">cd</span> backend <span class="kw">&amp;&amp;</span> <span class="ex">.venv/bin/python</span> <span class="at">-m</span> pytest tests/ppap <span class="at">-q</span><span class="kw">)</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="kw">(</span><span class="bu">cd</span> frontend <span class="kw">&amp;&amp;</span> <span class="ex">npx</span> playwright test ppap-gates.spec.ts<span class="kw">)</span></span></code></pre></div>
+</main>
+</body>
+</html>

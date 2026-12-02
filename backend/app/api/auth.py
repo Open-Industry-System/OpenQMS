@@ -9,20 +9,18 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import get_current_user
+from app.core.deps import RequestScope, get_current_user, get_request_scope
+from app.core.factory_scope import get_user_product_line_codes
 from app.core.permissions import Module, PermissionLevel, require_permission
-from app.core.product_line_filter import get_user_product_line_codes
 from app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_refresh_token,
-    hash_password,
     verify_password,
 )
 from app.database import get_db
 from app.models.login_audit_log import LoginAuditLog
 from app.models.product_line import ProductLine
-from app.models.role import RoleDefinition
 from app.models.user import User
 from app.schemas.auth import (
     LoginRequest,
@@ -33,7 +31,7 @@ from app.schemas.auth import (
     UserResponse,
     UserUpdateRequest,
 )
-from app.services import factory_service, permission_service, user_service
+from app.services import factory_service, user_service
 from app.services.permission_service import get_role_permissions
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -63,12 +61,6 @@ def _check_login_rate_limit(client_ip: str) -> None:
 
 async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
     permissions = await get_role_permissions(db, user.role_id)
-    if user.role_definition.bypass_row_level_security:
-        result = await db.execute(select(ProductLine.code, ProductLine.name).where(ProductLine.is_active == True))
-        product_lines = [{"product_line_code": code, "name": name} for code, name in result.all()]
-    else:
-        codes = await get_user_product_line_codes(user, db)
-        product_lines = [{"product_line_code": code} for code in codes]
 
     # Factory scope
     from app.core.factory_scope import get_user_factory_ids, resolve_factory_scope
@@ -78,6 +70,22 @@ async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
     user_factory_ids = await get_user_factory_ids(user, db)
     group_level = await get_user_permission(user, Module.GROUP, db)
     factory_scope = resolve_factory_scope(user, user_factory_ids, group_level >= PermissionLevel.ADMIN)
+
+    query = (
+        select(ProductLine.code, ProductLine.name, ProductLine.factory_id)
+        .join(Factory, Factory.id == ProductLine.factory_id)
+        .where(ProductLine.is_active.is_(True), Factory.is_active.is_(True))
+        .order_by(ProductLine.code)
+    )
+    if factory_scope.accessible_factory_ids is not None:
+        query = query.where(ProductLine.factory_id.in_(factory_scope.accessible_factory_ids))
+    if not user.role_definition.bypass_row_level_security:
+        codes = await get_user_product_line_codes(user, db, factory_scope.accessible_factory_ids)
+        query = query.where(ProductLine.code.in_(codes))
+    product_lines = [
+        {"product_line_code": code, "name": name, "factory_id": str(factory_id)}
+        for code, name, factory_id in (await db.execute(query)).all()
+    ]
 
     # Fetch accessible factories
     if factory_scope.accessible_factory_ids is None:
@@ -105,7 +113,7 @@ async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
         role_key=user.role_definition.role_key, legacy_role=user.legacy_role,
         permissions=permissions, product_lines=product_lines,
         bypass_row_level_security=user.role_definition.bypass_row_level_security,
-        is_active=user.is_active, auditor_info=user.auditor_info,
+        is_active=user.is_active, auditor_info=user.auditor_info, updated_at=user.updated_at,
         factory_scope=factory_scope_dict, factories=factories_list,
     )
 
@@ -154,6 +162,7 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         failure_reason=None, ip_address=client_ip, user_agent=user_agent,
     ))
     await db.commit()
+    await db.refresh(user, ["updated_at"])
     logger.info("AUTH_LOGIN_SUCCESS user_id=%s username=%s role=%s ip=%s", user.user_id, user.username, user.role_definition.role_key, client_ip)
     user_resp = await build_user_response(user, db)
     return TokenResponse(access_token=token, refresh_token=refresh_token, user=user_resp)
@@ -164,33 +173,38 @@ async def register(
     req: RegisterRequest,
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(require_permission(Module.USER_MGMT, PermissionLevel.ADMIN)),
+    scope: RequestScope = Depends(get_request_scope),
 ):
-    existing = await db.execute(select(User).where(User.username == req.username))
-    if existing.scalar_one_or_none():
+    if await db.scalar(select(User.user_id).where(User.username == req.username)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username exists")
-    role_def = await db.execute(select(RoleDefinition).where(RoleDefinition.role_key == req.role_key))
-    role_def = role_def.scalar_one_or_none()
-    if role_def is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid role_key")
-    user = User(
-        username=req.username,
-        password_hash=hash_password(req.password),
-        display_name=req.display_name or req.username,
-        email=req.email,
-        role_id=role_def.id,
-        legacy_role=req.role_key,
-    )
-    db.add(user)
-    await db.commit()
+    try:
+        user = await user_service.register_user(
+            db, req, _admin.user_id,
+            managed_factory_ids=scope.factory_scope.accessible_factory_ids,
+            preferred_factory_id=scope.effective_factory_id or scope.factory_scope.default_factory_id,
+        )
+        await db.commit()
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except IntegrityError as error:
+        await db.rollback()
+        if await db.scalar(select(User.user_id).where(User.username == req.username)):
+            raise HTTPException(status_code=409, detail="Username exists") from error
+        raise
     await db.refresh(user)
     logger.info("AUTH_REGISTER new_user_id=%s username=%s role=%s by=%s", user.user_id, user.username, req.role_key, _admin.user_id)
     return await build_user_response(user, db)
 
 
 @router.get("/users", response_model=list[UserResponse])
-async def list_users(db: AsyncSession = Depends(get_db), _user: User = Depends(require_permission(Module.USER_MGMT, PermissionLevel.ADMIN))):
-    result = await db.execute(select(User))
-    users = result.scalars().all()
+async def list_users(
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(require_permission(Module.USER_MGMT, PermissionLevel.ADMIN)),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    users = await db.scalars(user_service.managed_accounts_query(scope.factory_scope.accessible_factory_ids))
     return [await build_user_response(u, db) for u in users]
 
 
@@ -200,18 +214,31 @@ async def update_user_endpoint(
     req: UserUpdateRequest,
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(require_permission(Module.USER_MGMT, PermissionLevel.ADMIN)),
+    scope: RequestScope = Depends(get_request_scope),
 ):
     updates = req.model_dump(exclude_unset=True)
     try:
-        user = await user_service.update_user(db, user_id, updates, _admin.user_id)
+        user = await user_service.update_user(
+            db, user_id, updates, _admin.user_id,
+            managed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        )
+        await db.flush()
+        await db.refresh(user, ["role_definition", "updated_at"])
+        response = await build_user_response(user, db)
         await db.commit()
-        await db.refresh(user)
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except user_service.StaleUserUpdate as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
+        if req.reason and req.reason.strip() and {"factory_ids", "product_line_codes", "default_factory_id"} & updates.keys():
+            await user_service.record_rejected_grant(db, user_id, _admin.user_id, req.reason)
+            await db.commit()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     logger.info("AUTH_USER_UPDATE user_id=%s by=%s fields=%s", user_id, _admin.user_id, list(updates.keys()))
-    return await build_user_response(user, db)
+    return response
 
 
 @router.delete("/users/{user_id}")
@@ -219,12 +246,17 @@ async def delete_user_endpoint(
     user_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(require_permission(Module.USER_MGMT, PermissionLevel.ADMIN)),
+    scope: RequestScope = Depends(get_request_scope),
 ):
     try:
-        await user_service.delete_user(db, user_id, _admin.user_id)
+        await user_service.delete_user(
+            db, user_id, _admin.user_id, managed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        )
         await db.commit()
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except IntegrityError:
@@ -241,8 +273,9 @@ async def delete_user_endpoint(
 async def list_assignable_roles(
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(require_permission(Module.USER_MGMT, PermissionLevel.ADMIN)),
+    scope: RequestScope = Depends(get_request_scope),
 ):
-    roles = await permission_service.list_roles(db)
+    roles = await db.scalars(user_service.account_roles_query(scope.factory_scope.accessible_factory_ids))
     return [{"role_key": r.role_key, "name_zh": r.name_zh, "name_en": r.name_en} for r in roles]
 
 
@@ -250,11 +283,14 @@ async def list_assignable_roles(
 async def list_factories_for_admin(
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(require_permission(Module.USER_MGMT, PermissionLevel.ADMIN)),
+    scope: RequestScope = Depends(get_request_scope),
 ):
     factories = await factory_service.list_factories(db, is_active=True)
+    managed_factory_ids = scope.factory_scope.accessible_factory_ids
     return [
         {"id": str(f.id), "code": f.code, "name": f.name, "location": f.location, "is_active": f.is_active}
         for f in factories
+        if managed_factory_ids is None or f.id in managed_factory_ids
     ]
 
 

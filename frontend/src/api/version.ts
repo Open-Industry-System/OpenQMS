@@ -171,11 +171,16 @@ export async function getSyncPreview(
 
 export async function applySyncFromFMEA(
   cpId: string,
-  selectedItemIds: string[]
+  selectedItemIds: string[],
+  preview: Pick<SyncPreviewResponse, "fmea_version_id" | "lock_version">,
 ): Promise<CPVersion> {
   const resp = await client.post(
     `/control-plans/${cpId}/sync-from-fmea`,
-    { selected_item_ids: selectedItemIds }
+    {
+      selected_item_ids: selectedItemIds,
+      source_fmea_version_id: preview.fmea_version_id,
+      expected_lock_version: preview.lock_version,
+    },
   );
   return resp.data;
 }

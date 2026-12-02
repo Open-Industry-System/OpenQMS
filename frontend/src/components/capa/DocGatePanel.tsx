@@ -65,6 +65,7 @@ export default function DocGatePanel({
   const [auditing, setAuditing] = useState(false);
   const [advancing, setAdvancing] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [emptyReason, setEmptyReason] = useState("");
   const [deferOpen, setDeferOpen] = useState(false);
   const [deferForm] = Form.useForm();
 
@@ -151,12 +152,14 @@ export default function DocGatePanel({
   };
 
   const handleConfirmEmpty = async () => {
+    if (!emptyReason.trim()) return;
     try {
-      const result = await confirmNoAffected(capaId);
+      const result = await confirmNoAffected(capaId, emptyReason.trim());
       setDecision({
         decision: result.decision as DocGateDecision["decision"],
         no_affected_confirmed: result.no_affected_confirmed,
       });
+      setEmptyReason("");
       message.success(t("docGate.confirmEmptyDone", "已确认无受影响文档"));
       await load();
     } catch (e: unknown) {
@@ -279,10 +282,17 @@ export default function DocGatePanel({
                 data-e2e="doc-gate-empty-list"
                 message={t("docGate.emptyList", "影响清单为空，请确认确实无受影响文档")}
                 action={
-                  canEdit ? (
-                    <Button size="small" onClick={handleConfirmEmpty} data-e2e="doc-gate-confirm-empty">
-                      {t("docGate.confirmEmpty", "确认无受影响文档")}
-                    </Button>
+                  canEdit && !decision?.no_affected_confirmed ? (
+                    <Space wrap>
+                      <Input
+                        aria-label={t("docGate.confirmEmptyReason", "未影响文档的核对依据")}
+                        placeholder={t("docGate.confirmEmptyReason", "未影响文档的核对依据")}
+                        value={emptyReason} onChange={(event) => setEmptyReason(event.target.value)} maxLength={2000}
+                      />
+                      <Button size="small" onClick={handleConfirmEmpty} data-e2e="doc-gate-confirm-empty" disabled={!emptyReason.trim()}>
+                        {t("docGate.confirmEmpty", "确认无受影响文档")}
+                      </Button>
+                    </Space>
                   ) : undefined
                 }
               />

@@ -119,4 +119,24 @@ describe('FunctionTreeEditor', () => {
     // must map from psf2 (焊接B's step function), NOT psf1
     expect(mapped[0].source).toBe('psf2');
   });
+
+  it('maps an existing work element function after its step function becomes available', async () => {
+    const nodes: GraphNode[] = [
+      { id: 'ps', type: 'ProcessStep', name: '贴装', ...Z },
+      { id: 'we', type: 'ProcessWorkElement', name: '贴装机', ...Z },
+      { id: 'psf', type: 'ProcessStepFunction', name: '精确贴装', ...Z },
+      { id: 'wef', type: 'ProcessWorkElementFunction', name: '控制定位', ...Z },
+    ];
+    const edges: GraphEdge[] = [
+      { source: 'ps', target: 'we', type: 'HAS_WORK_ELEMENT' },
+      { source: 'ps', target: 'psf', type: 'HAS_FUNCTION' },
+      { source: 'we', target: 'wef', type: 'HAS_FUNCTION' },
+    ];
+    const onChange = vi.fn();
+    render(<FunctionTreeEditor nodes={nodes} edges={edges} fmeaId="f1" onChange={onChange} />, { wrapper: I18nTestWrapper });
+    const [, selector] = screen.getAllByRole('combobox', { name: '上级功能' });
+    fireEvent.mouseDown(selector.closest('.ant-select')!.querySelector('.ant-select-selector')!);
+    fireEvent.click(await screen.findByText('精确贴装'));
+    expect(onChange).toHaveBeenCalledWith(nodes, [...edges, { source: 'psf', target: 'wef', type: 'FUNCTION_MAPPED_TO' }]);
+  });
 });

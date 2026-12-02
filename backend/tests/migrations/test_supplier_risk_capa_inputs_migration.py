@@ -166,7 +166,5 @@ def test_single_alembic_head(mig_db_url):
     cfg = _cfg(mig_db_url)
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    # Agent read-task migration extends the former warranty factory head.
-    assert heads == ["20260929_agent_read_task"], (
-        f"expected single head 20260929_agent_read_task, got {heads}"
-    )
+    assert len(heads) == 1, f"expected a single migration head, got {heads}"
+    assert "20260929_agent_read_task" in {migration.revision for migration in script.walk_revisions(head=heads[0])}

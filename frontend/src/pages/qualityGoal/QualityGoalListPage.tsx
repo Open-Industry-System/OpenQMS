@@ -44,10 +44,12 @@ import {
   archiveQualityGoal,
   updateActualValue,
   getQualityGoalStats,
+  downloadQualityGoalEvidence,
 } from "../../api/qualityGoal";
 import { listUsers } from "../../api/auth";
 import type { User } from "../../types";
 import { useLevelMap, useStatusMap, useStatusColor, useAchievementMap, usePeriodOptions } from "./useOptions";
+import QualityGoalPeriodDialog from "./QualityGoalPeriodDialog";
 
 const { Option } = Select;
 
@@ -94,6 +96,7 @@ export default function QualityGoalListPage() {
   const PERIOD_OPTIONS = usePeriodOptions();
 
   const [goals, setGoals] = useState<QualityGoal[]>([]);
+  const [evidenceGoal, setEvidenceGoal] = useState<QualityGoal>();
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -250,9 +253,9 @@ export default function QualityGoalListPage() {
     }
   };
 
-  const handleApprove = async (id: string) => {
+  const handleApprove = async (id: string, version?: number) => {
     try {
-      await approveQualityGoal(id);
+      await approveQualityGoal(id, version);
       message.success(t("messages.approveSuccess", "审批通过"));
       fetchGoals();
     } catch (e: unknown) {
@@ -418,7 +421,7 @@ export default function QualityGoalListPage() {
                 )}
                 {canApprove('quality_goal') && (
                   <>
-                    <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => handleApprove(record.goal_id)}>
+                    <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => handleApprove(record.goal_id, record.version)}>
                       {tc("actions.approve", "通过")}
                     </Button>
                     <Button
@@ -438,7 +441,7 @@ export default function QualityGoalListPage() {
             )}
             {record.status === "active" && (
               <>
-                {canEdit('quality_goal') && (
+                {canEdit("quality_goal") && (isOwner || canApprove("quality_goal")) && !record.data_source_formula && (
                   <Tooltip title={t("actions.updateValue", "更新实际值")}>
                     <Button
                       size="small"
@@ -460,6 +463,17 @@ export default function QualityGoalListPage() {
                   </Popconfirm>
                 )}
               </>
+            )}
+            {(record.status === "active" || record.status === "archived") && (record.data_source_formula || record.latest_result_period) && (
+              <Button size="small" onClick={() => setEvidenceGoal(record)}>{t("evidence.open", "查看来源")}</Button>
+            )}
+            {canApprove("quality_goal") && record.latest_result_period && (
+              <Button size="small" onClick={() => {
+                const period = record.latest_result_period;
+                if (period) downloadQualityGoalEvidence(record, period).catch(() => {
+                  message.error(t("evidence.downloadFailed", "无法下载本期证据"));
+                });
+              }}>{t("evidence.download", "下载 Excel 证据")}</Button>
             )}
           </Space>
         );
@@ -545,6 +559,8 @@ export default function QualityGoalListPage() {
           }}
         />
       </DataCard>
+
+      {evidenceGoal && <QualityGoalPeriodDialog goal={evidenceGoal} onChanged={fetchGoals} onClose={() => setEvidenceGoal(undefined)} />}
 
       <Modal
         title={editingGoal ? t("modal.editGoal", "编辑质量目标") : t("modal.newGoal", "新建质量目标")}

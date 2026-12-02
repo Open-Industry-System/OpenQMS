@@ -35,15 +35,20 @@ def compute_ap(s: int, o: int, d: int) -> str:
     """
     Calculates Action Priority (AP) based on Severity (S), Occurrence (O), Detection (D).
     Ref: AIAG-VDA FMEA Handbook (2019) Appendix C1.5
-    Returns "H" | "M" | "L" | ""
+    Returns "H", "M", "L", or "" if any score is invalid.
     """
-    if s < 1 or s > 10 or o < 1 or o > 10 or d < 1 or d > 10:
+    if any(
+        not isinstance(score, int) or isinstance(score, bool) or not 1 <= score <= 10
+        for score in (s, o, d)
+    ):
         return ""
 
     # Severity 9-10
     if s >= 9:
-        if o >= 4:
+        if o >= 6:
             return "H"
+        if o >= 4:
+            return "H" if d >= 2 else "M"
         if o in (3, 2):
             return "H" if d >= 7 else "M" if d >= 5 else "L"
         return "L"  # o == 1
@@ -70,7 +75,7 @@ def compute_ap(s: int, o: int, d: int) -> str:
             return "M" if d >= 7 else "L"
         return "L"  # o <= 3
 
-    # Severity 1-3
-    if o >= 8:
+    # Severity 2-3
+    if s >= 2 and o >= 8:
         return "M" if d >= 5 else "L"
     return "L"

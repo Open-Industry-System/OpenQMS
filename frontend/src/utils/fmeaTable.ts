@@ -4,6 +4,7 @@
  */
 
 import type { GraphNode, GraphEdge } from "../types";
+import { isFmeaRating } from "./fmea";
 
 export interface FMEARow {
   key: string;
@@ -31,6 +32,7 @@ export function buildRows(nodes: GraphNode[], edges: GraphEdge[], orderedFunctio
   const rows: FMEARow[] = [];
 
   const functionTypes = [
+    "Function",
     "ProcessItemFunction",
     "ProcessStepFunction",
     "ProcessWorkElementFunction",
@@ -121,6 +123,42 @@ export function getRowSeverity(row: FMEARow, nodeMap: Map<string, GraphNode>): n
     const node = nodeMap.get(id);
     return node && node.severity > max ? node.severity : max;
   }, 0);
+}
+
+export const pfmeaEffectAudiences = ["plant", "customer", "user"] as const;
+
+/** A missing rating or an unresolved decision blocks the combined PFMEA severity. */
+export function getPfmeaEffectSeverity(effect: GraphNode): number | undefined {
+  const ratings = [];
+  for (const audience of pfmeaEffectAudiences) {
+    const assessment = effect.effect_assessments?.[audience];
+    switch (assessment?.status ?? "assessed") {
+      case "assessed": {
+        const score = effect[`severity_${audience}`] ?? 0;
+        if (!isFmeaRating(score)) return undefined;
+        ratings.push(score);
+        break;
+      }
+      case "no_impact":
+      case "not_applicable":
+        if (!assessment?.evidence?.trim()) return undefined;
+        break;
+      default:
+        return undefined;
+    }
+  }
+  return ratings.length ? Math.max(...ratings) : undefined;
+}
+
+export function getPfmeaRowSeverity(row: FMEARow, nodeMap: Map<string, GraphNode>): number {
+  let severity = 0;
+  for (const effectId of row.failureEffectNodeIds) {
+    const effect = nodeMap.get(effectId);
+    const score = effect && getPfmeaEffectSeverity(effect);
+    if (score === undefined) return 0;
+    severity = Math.max(severity, score);
+  }
+  return severity;
 }
 
 export type MergeColumnKey = "function" | "mode";

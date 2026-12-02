@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>质量工作台门禁（已确认）</title>
+<style>
+  :root { color-scheme: light dark; --link: #155f58; --border: #8886; }
+  @media (prefers-color-scheme: dark) { :root { --link: #81d8c9; } }
+  body { margin: 0; background: Canvas; color: CanvasText; font: 1rem/1.75 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: auto; padding: 1.2rem clamp(1rem, 5vw, 2.5rem) 3rem; overflow-wrap: anywhere; }
+  h1 { font-size: 1.8rem; line-height: 1.3; }
+  h2 { margin-top: 2rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: 1.35rem; }
+  h3 { font-size: 1.08rem; margin-top: 1.55rem; }
+  li + li { margin-top: .4rem; }
+  ul, ol { padding-left: 1.4rem; }
+  a, summary { color: var(--link); }
+  a { text-underline-offset: .18em; }
+  nav a { display: inline-block; padding: .15rem 0; }
+  :focus-visible { outline: 2px solid var(--link); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: .3rem .45rem; text-align: left; border-bottom: 1px solid var(--border); }
+  pre { overflow-x: auto; padding: .55rem; border: 1px solid var(--border); }
+  [id] { scroll-margin-top: .75rem; }
+</style>
+</head>
+<body>
+<main>
+<details><summary>场景目录</summary><nav aria-label="场景目录">
+<ul>
+<li><a href="#质量工作台门禁" id="toc-质量工作台门禁">质量工作台门禁</a>
+<ul>
+<li><a href="#已确认的业务口径" id="toc-已确认的业务口径">已确认的业务口径</a></li>
+<li><a href="#pv-42-与厂线授权验收样例" id="toc-pv-42-与厂线授权验收样例">PV-42 与厂线授权验收样例</a></li>
+<li><a href="#首页与质量数据" id="toc-首页与质量数据">首页与质量数据</a>
+<ul>
+<li><a href="#wb-01-首页区块按已确认的顺序展示" id="toc-wb-01-首页区块按已确认的顺序展示">WB-01　首页区块按已确认的顺序展示</a></li>
+<li><a href="#wb-02-筛选同时应用于指标任务和分厂明细" id="toc-wb-02-筛选同时应用于指标任务和分厂明细">WB-02　筛选同时应用于指标、任务和分厂明细</a></li>
+<li><a href="#wb-03-指标按源单据状态和去重口径计算" id="toc-wb-03-指标按源单据状态和去重口径计算">WB-03　指标按源单据状态和去重口径计算</a></li>
+<li><a href="#wb-04-真实零值部分数据和查不到分别显示" id="toc-wb-04-真实零值部分数据和查不到分别显示">WB-04　真实零值、部分数据和查不到分别显示</a></li>
+<li><a href="#wb-05-指标能下钻到完全相符的单据" id="toc-wb-05-指标能下钻到完全相符的单据">WB-05　指标能下钻到完全相符的单据</a></li>
+<li><a href="#wb-06-指标与原记录使用一致的时点和口径" id="toc-wb-06-指标与原记录使用一致的时点和口径">WB-06　指标与原记录使用一致的时点和口径</a></li>
+</ul></li>
+<li><a href="#我的任务" id="toc-我的任务">我的任务</a>
+<ul>
+<li><a href="#wb-07-任务来自当前用户的业务关系" id="toc-wb-07-任务来自当前用户的业务关系">WB-07　任务来自当前用户的业务关系</a></li>
+<li><a href="#wb-08-任务事项能直接说明下一步" id="toc-wb-08-任务事项能直接说明下一步">WB-08　任务事项能直接说明下一步</a></li>
+<li><a href="#wb-09-待本人处理排在前面逾期边界可复现" id="toc-wb-09-待本人处理排在前面逾期边界可复现">WB-09　待本人处理排在前面，逾期边界可复现</a></li>
+<li><a href="#wb-10-同一行动多来源只进一次同单不同动作分别保留" id="toc-wb-10-同一行动多来源只进一次同单不同动作分别保留">WB-10　同一行动多来源只进一次，同单不同动作分别保留</a></li>
+<li><a href="#wb-11-任务与业务单据的正式状态同步" id="toc-wb-11-任务与业务单据的正式状态同步">WB-11　任务与业务单据的正式状态同步</a></li>
+<li><a href="#wb-12-变更负责人期限和状态后可追溯" id="toc-wb-12-变更负责人期限和状态后可追溯">WB-12　变更负责人、期限和状态后可追溯</a></li>
+<li><a href="#wb-13-共享任务仅返回获准共享的内容" id="toc-wb-13-共享任务仅返回获准共享的内容">WB-13　共享任务仅返回获准共享的内容</a></li>
+</ul></li>
+<li><a href="#集团质量权限与恢复" id="toc-集团质量权限与恢复">集团质量、权限与恢复</a>
+<ul>
+<li><a href="#wb-14-集团质量只在-manager-和-admin-视图出现" id="toc-wb-14-集团质量只在-manager-和-admin-视图出现">WB-14　集团质量只在 Manager 和 Admin 视图出现</a></li>
+<li><a href="#wb-15-集团对比按工厂与产品线授权核算" id="toc-wb-15-集团对比按工厂与产品线授权核算">WB-15　集团对比按工厂与产品线授权核算</a></li>
+<li><a href="#wb-16-集团统计合并同口径数据" id="toc-wb-16-集团统计合并同口径数据">WB-16　集团统计合并同口径数据</a></li>
+<li><a href="#wb-17-集团可下钻到授权工厂产线和原单据" id="toc-wb-17-集团可下钻到授权工厂产线和原单据">WB-17　集团可下钻到授权工厂、产线和原单据</a></li>
+<li><a href="#wb-18-换账号切范围和撤权后按当前授权重新取数" id="toc-wb-18-换账号切范围和撤权后按当前授权重新取数">WB-18　换账号、切范围和撤权后按当前授权重新取数</a></li>
+<li><a href="#wb-19-慢请求与分区失败不会混用数据" id="toc-wb-19-慢请求与分区失败不会混用数据">WB-19　慢请求与分区失败不会混用数据</a></li>
+<li><a href="#wb-20-任务计数下钻结果和操作记录可核对" id="toc-wb-20-任务计数下钻结果和操作记录可核对">WB-20　任务计数、下钻结果和操作记录可核对</a></li>
+</ul></li>
+<li><a href="#可执行测试与实测结果" id="toc-可执行测试与实测结果">可执行测试与实测结果</a></li>
+</ul></li>
+</ul>
+</nav></details>
+<h1 id="质量工作台门禁">质量工作台门禁</h1>
+<p>已确认 · 20 个验收场景</p>
+<p>质量工作台先显示当前范围的质量情况，再显示与用户有关的具体行动。获准查看集团质量的管理者在任务下方比较各工厂，并可打开有关单据。 <a href="../../prototypes/openqms-architecture-prototype.html">质量工作台原型</a> · <a href="../../superpowers/specs/2026-06-26-dashboard-drilldown-navigation-design.md">指标下钻设计</a></p>
+<h2 id="已确认的业务口径">已确认的业务口径</h2>
+<ol type="1">
+<li><strong>质量数据在前，任务紧随其后。</strong> 工作台上方显示质量数据，下面是「我的任务」，按角色提供共享、团队或管理范围视图。Manager 和 Admin 在任务下方看到集团质量看板。首页内容围绕指标和行动，模块列表沿用左侧导航。</li>
+<li><strong>数字按业务来源算，点开能对账。</strong> 首批验收开放 8D、异常来料检验和在办 SCAR。开放和在办数按截止时的正式业务状态计算，异常 IQC 按所选期间的正式判定归集。数据齐全且没有符合条件的记录时显示 <code>0</code>，查不到或只查到部分时显示数据缺口。下钻带上原来的范围、期间和统计条件。</li>
+<li><strong>「我的任务」告诉用户为什么要做、接下来做什么。</strong> 区分本人负责、待本人审批、共享结果和授权范围内的团队任务。只将当前用户能处理的项目计入个人待办。优先显示本人待处理事项，再按逾期、到期时间排序。已关闭记录可在历史中查阅。</li>
+<li><strong>同一行动只显示一次，正式操作按源单据处理。</strong> 跨模块推来的同一行动可有多个来源。调查、审批和效果验证等不同动作分别保留。任务可打开对应单据、当前步骤和证据，正式提交、审批和结案继续使用该模块的角色、状态和版本规则。</li>
+<li><strong>集团质量只汇总当前获准查看的厂线。</strong> Manager 和 Admin 可查看集团质量看板，展开授权工厂及产品线的指标明细。工厂和产品线授权需同时满足。比率按同口径的分子、分母汇总，覆盖不全时标明范围。换账号、切换厂线或撤权后，列表、统计、历史链接和任务都重新核对权限。</li>
+</ol>
+<h2 id="pv-42-与厂线授权验收样例">PV-42 与厂线授权验收样例</h2>
+<p>沿用 <code>QAT-0042</code> 调查 <code>L1120</code> 来料异常的案例，关联 IQC <code>IQC-2026-0118</code>、8D <code>8D-2026-0042</code> 和 SCAR <code>SCAR-2026-0025</code>。林艳负责核对取证及提交整改材料，周敏处理正式审批。加一条质量目标未达标行动和一条管理评审行动，验证它们也能到责任人的工作台。 <a href="../US-E2E-05-quality-governance/quality-goal-human-gates.md#qg-13-未达标有一个明确的行动入口">质量目标行动 QG-13</a> · <a href="../US-E2E-05-quality-governance/management-review-human-gates.md#mr-14-行动进入负责人的我的任务">评审行动 MR-14</a></p>
+<p>本样例使用 2026 年 11 月的来料判定和同一统计截止时间。测试账号具备表中对应指标的来源查看权。当前 SCAR 的待审批状态计入在办，另用草稿和已关闭记录验证排除条件。</p>
+<table>
+<thead>
+<tr>
+<th>授权范围中的数据</th>
+<th style="text-align: right;">开放 8D</th>
+<th style="text-align: right;">异常来料检验</th>
+<th style="text-align: right;">在办 SCAR</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>苏州 · 泵阀产品线</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>苏州 · 控制组件产品线</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>宁波 · 密封件产品线</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Viewer 仅获苏州控制组件线授权，看到 <strong>1／1／0</strong>、该线可读数据和已共享结果。把泵阀任务也标记共享时，仍需厂线授权。</li>
+<li>Engineer 林艳仅获苏州泵阀线授权，看到 <strong>1／1／1</strong> 和本人行动。其他负责人在同线的记录可按业务查看权限阅览，个人待办只包含分配给林艳的动作。</li>
+<li>Manager 周敏获苏州泵阀线、宁波密封件线授权，集团看板显示两个工厂，总计 <strong>2／2／2</strong>。苏州一行只计泵阀线。Admin 获三条线授权，总计 <strong>3／3／2</strong>，苏州一行合计 <strong>2／2／1</strong>。</li>
+</ul>
+<h2 id="首页与质量数据">首页与质量数据</h2>
+<h3 id="wb-01-首页区块按已确认的顺序展示">WB-01　首页区块按已确认的顺序展示</h3>
+<p>以四种角色进入工作台，在桌面和窄屏核对「质量数据」在前、任务接在下面。Manager、Admin 的集团质量看板在任务之后。工作台不渲染一套与左侧重复的业务模块列表，「我的任务」随登录用户显示相应视图。</p>
+<h3 id="wb-02-筛选同时应用于指标任务和分厂明细">WB-02　筛选同时应用于指标、任务和分厂明细</h3>
+<p>从全部授权范围切到苏州、泵阀线，再切到宁波，核对各区块、计数和下钻使用同一范围。测试手动输入不相配的工厂与产品线、停用产线和无授权账号。无授权范围与已授权但没有记录各有明确提示。</p>
+<h3 id="wb-03-指标按源单据状态和去重口径计算">WB-03　指标按源单据状态和去重口径计算</h3>
+<p>用进行中、已结案及经授权重开的 8D，用待审批、待回复、退回草稿及已关闭的 SCAR，核对开放数和在办数。异常 IQC 使用正式判定，原拒收的同批关联复检或让步仍可查原因，重复收货回执与复检不重复计数。草稿和待判不进入正式异常数。 <a href="../US-E2E-03-supplier-quality/iqc-human-gates.md#iqc-14-对供应商绩效和风险提供可追溯事实">IQC 跨模块统计口径</a></p>
+<h3 id="wb-04-真实零值部分数据和查不到分别显示">WB-04　真实零值、部分数据和查不到分别显示</h3>
+<p>控制组件线确实没有在办 SCAR 时显示 <code>0</code>。模拟来源超时、只返回苏州部分产品线、整项无响应，检查可用数据、覆盖范围和缺项均清楚。缺少宁波数据时，集团已知小计可核对，完整合计保持待确认。刷新成功后按当前统计范围更新。</p>
+<h3 id="wb-05-指标能下钻到完全相符的单据">WB-05　指标能下钻到完全相符的单据</h3>
+<p>从泵阀线的异常来料检验 <code>1</code> 打开来源列表，传递原工厂、产品线、期间和筛选口径，列表仅包含规定口径下的 <code>L1120</code> 原记录。跨多个业务模块的汇总先展开分项再打开对应列表。返回工作台时保留筛选，跨期且同名的单据不计入。</p>
+<h3 id="wb-06-指标与原记录使用一致的时点和口径">WB-06　指标与原记录使用一致的时点和口径</h3>
+<p>测试期初和期末边界、截止后关单、历史更正和开关状态来回变化。每个指标可查统计期间或截止时点和所用业务来源。源数据确认更新后，质量卡片和下钻结果同步变化；同一查询条件下源列表与卡片可复算。变动趋势应标明所比的期间和可比范围。</p>
+<h2 id="我的任务">我的任务</h2>
+<h3 id="wb-07-任务来自当前用户的业务关系">WB-07　任务来自当前用户的业务关系</h3>
+<p>准备本人负责、待本人审批、同产品线但非本人、团队被授权查看及已共享结果等记录。林艳的个人待办包含本人动作。周敏能分别查看待本人处理和团队进度。Viewer 在授权范围查看共享结果，任务列表能说明每条记录与账号的关系。</p>
+<h3 id="wb-08-任务事项能直接说明下一步">WB-08　任务事项能直接说明下一步</h3>
+<p>对 <code>QAT-0042</code>、质量目标跟进、内审整改和管理评审行动，核对任务名称、所属模块、关联单号、责任人、厂线、期限、当前步骤及可执行动作。缺截止日期时显示未设期限。需要查看证据或补充材料时，入口能打开对应内容和版本。</p>
+<h3 id="wb-09-待本人处理排在前面逾期边界可复现">WB-09　待本人处理排在前面，逾期边界可复现</h3>
+<p>在固定时点准备已逾期、今天到期、未来到期、未设期限和仅共享的任务。先核对本人待处理，再核对按逾期和到期时间排序。日期期限按工厂本地时间判断。已完成待验证进入有权复核人的待办，历史完成任务和仅共享结果不增加本人待办数。</p>
+<h3 id="wb-10-同一行动多来源只进一次同单不同动作分别保留">WB-10　同一行动多来源只进一次，同单不同动作分别保留</h3>
+<p>让质量目标和管理评审分别引用同一「跟进 L1120」行动，重复同步和重试后仍只有一条任务，能查到两个来源。从同一源单另派独立审批和验证动作时，两项分别有责任人和状态。用相同标题但不同厂线、不同周期作为反例。 <a href="../US-E2E-05-quality-governance/internal-audit-human-gates.md#ia-11-整改责任人能在工作台看到该做什么">内部审核整改任务 IA-11</a></p>
+<h3 id="wb-11-任务与业务单据的正式状态同步">WB-11　任务与业务单据的正式状态同步</h3>
+<p>SCAR 草稿由林艳补齐后提交，她的待提交结束，周敏得到待审批；退回后按原单回到林艳，批准后进入有权人员的下一步。只读人从共享结果看已获准的信息。验收直接链接、过期页面和同一动作重试，源单的权限或版本变化应拦住旧操作。</p>
+<h3 id="wb-12-变更负责人期限和状态后可追溯">WB-12　变更负责人、期限和状态后可追溯</h3>
+<p>将整改行动从林艳转派给获授权的新负责人，延期并保留原期限。旧任务从林艳的当前待办移出，新责任人能打开同一任务历史。撤回、完结、退回或复发时核对当前状态、历史和任务数。更新失败保留上一个有效状态，可安全重试。</p>
+<h3 id="wb-13-共享任务仅返回获准共享的内容">WB-13　共享任务仅返回获准共享的内容</h3>
+<p>先共享控制组件线任务摘要，再复制其链接到没有对应厂线授权的账号。核对合法 Viewer 可读摘要与允许的关联来源。未共享附件、工程师草稿和他人操作入口不会随摘要返回。撤回共享后，再次访问原链接按最新权限处理。</p>
+<h2 id="集团质量权限与恢复">集团质量、权限与恢复</h2>
+<h3 id="wb-14-集团质量只在-manager-和-admin-视图出现">WB-14　集团质量只在 Manager 和 Admin 视图出现</h3>
+<p>用四种账号检查区域、接口和直接链接。Manager、Admin 在工作台任务下面查看集团质量。Viewer、Engineer 的直接请求被拒绝，普通质量数据仍按各自范围返回。仅有一个工厂的管理者只获得该工厂的授权数据。</p>
+<h3 id="wb-15-集团对比按工厂与产品线授权核算">WB-15　集团对比按工厂与产品线授权核算</h3>
+<p>周敏看到苏州泵阀线和宁波密封件线，合计 2／2／2；沈宁按原型授权能看到苏州控制组件线，合计 3／3／2。测试只有工厂授权、只有产品线授权、停用范围和显式筛选同厂未授权线。工厂名、产品线、数量和总计只对应可访问范围。</p>
+<h3 id="wb-16-集团统计合并同口径数据">WB-16　集团统计合并同口径数据</h3>
+<p>数量按业务记录计数；对比支持比率时，用泵阀 48／50 和另一授权线 950／950 复算 998／1,000 = 99.8%。检测范围重叠、不同业务定义、缺分母及缺来源。可比范围用一致期间和规则，无法比较或覆盖不全时标明状态及范围。</p>
+<h3 id="wb-17-集团可下钻到授权工厂产线和原单据">WB-17　集团可下钻到授权工厂、产线和原单据</h3>
+<p>周敏点击苏州行，只能看到泵阀线组成该统计的单据。点击宁波行时，明细随之切换，打开记录继续校验源模块读权限。用工厂内其他产品线、无源模块读权限、直接拼接旧详情地址和无法读取关联记录作反例。</p>
+<h3 id="wb-18-换账号切范围和撤权后按当前授权重新取数">WB-18　换账号、切范围和撤权后按当前授权重新取数</h3>
+<p>先从 Admin 打开集团明细，再切到 Viewer。验证原明细、旧下钻侧栏和不适用的筛选已清理，新请求只返回当前范围。撤回产品线授权后测试已打开页、旧链接、历史与浏览器后退。模块读权和厂线授权均由服务端复核。</p>
+<h3 id="wb-19-慢请求与分区失败不会混用数据">WB-19　慢请求与分区失败不会混用数据</h3>
+<p>快速切换苏州、宁波，让苏州的响应较晚返回。三个区块最终均使用宁波视图，质量卡片不能配到苏州任务。如果集团统计失败，可用的质量数据和任务继续显示。重试只更新当前范围，重复事件不产生重复计数或任务。</p>
+<h3 id="wb-20-任务计数下钻结果和操作记录可核对">WB-20　任务计数、下钻结果和操作记录可核对</h3>
+<p>在任务列表超过一页、任务撤回或更正、多个模块重推和两人同时处理时，核对待办数与对应过滤列表、来源记录及正式状态。授权用户可查任务分派、转派、共享和状态变化的人员、时间及前后状态。测试失败操作不留下虚假的完成记录或重复行动。</p>
+<h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>测试入口</th>
+<th>场景</th>
+<th style="text-align: right;">通过 / 失败</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../../backend/tests/quality_workbench_gates/test_metrics_contract.py">指标、范围、数据缺口和下钻</a></td>
+<td>WB-02 至 WB-06</td>
+<td style="text-align: right;">24 / 0</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/quality_workbench_gates/test_tasks_contract.py">个人待办、共享、状态和重复操作</a></td>
+<td>WB-07 至 WB-13、WB-20</td>
+<td style="text-align: right;">20 / 0</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/quality_workbench_gates/test_group_scope_contract.py">集团对比、厂线权限及租户隔离</a></td>
+<td>WB-14 至 WB-18</td>
+<td style="text-align: right;">21 / 0</td>
+</tr>
+<tr>
+<td><a href="../../../frontend/e2e/specs/m1-core/quality-workbench-gates.spec.ts">Chromium 页面、角色及切换</a></td>
+<td>WB-01、WB-02、WB-05、WB-07、WB-13 至 WB-15、WB-17 至 WB-19</td>
+<td style="text-align: right;">15 / 0</td>
+</tr>
+</tbody>
+</table>
+<p>截至 2026-12-02，独立 PostgreSQL 后端门禁 65 项和真实 Chromium 门禁 15 项全部通过。联合运行的账号访问后端门禁 108 项通过。</p>
+<ul>
+<li>开放 8D 和在办 SCAR 使用截止时的正式状态。异常来料依据判定时间和原批记录归集，可以按同一厂线和期间回查。零值、数据缺口与无授权范围有各自的提示。</li>
+<li>正式评审行动、质量目标跟进、内审整改和 SCAR 在工作台按关系、期限和状态展示。已获共享的摘要只包含明确共享的内容。SCAR 提交、审批退回及验证在源单据上保留操作者，重复提交和失败重试有后端回归覆盖。</li>
+<li>集团数值按有效授权厂线计算。经理样例合计 2／2／2，管理员样例合计 3／3／2。集团首次判定率使用原始分子和分母，集团下钻继续核对来源模块、工厂及产线授权。</li>
+<li>浏览器复验覆盖窄屏首页、来源回查、集团和共享视图、苏州切换宁波、迟到响应，以及换账号后清理原产品线和集团入口。集团请求失败时，普通质量数据及任务继续呈现。</li>
+</ul>
+<p>工作台的分厂页面目前可直接打开开放 8D 明细。异常来料和在办 SCAR 的分厂明细可经集团接口按相同口径读取。集团对比接口可复算首次判定率，工作台首页集团表显示计数。</p>
+<p>任务汇总、来源下钻、分厂明细及比率状态中尚未接入的路径和返回字段为暂定测试契约，可按开发中的接口调整，验收行为沿用本文。</p>
+<p>将 <code>TEST_DATABASE_URL</code> 指向独立测试库，迁移后运行后端门禁。</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> backend</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="va">DATABASE_URL</span><span class="op">=</span><span class="st">&quot;</span><span class="va">$TEST_DATABASE_URL</span><span class="st">&quot;</span> <span class="ex">alembic</span> upgrade head</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">pytest</span> <span class="at">-q</span> tests/quality_workbench_gates</span></code></pre></div>
+<p>在独立单租户 E2E 库中加载项目种子和工作台验收数据，再启动前后端。工作台样例会配置测试账号的工厂、产品线和模块权限。 <a href="../../e2e.md">E2E 环境指南</a></p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> backend</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="va">TENANT_MODE</span><span class="op">=</span>single <span class="va">E2E_MODE</span><span class="op">=</span>1 <span class="ex">python</span> <span class="at">-m</span> app.seed_e2e</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="va">TENANT_MODE</span><span class="op">=</span>single <span class="va">E2E_MODE</span><span class="op">=</span>1 <span class="ex">python</span> <span class="at">-m</span> tests.quality_workbench_gates.seed_browser</span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> ../frontend</span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a><span class="ex">npx</span> playwright test e2e/specs/m1-core/quality-workbench-gates.spec.ts <span class="at">--project</span><span class="op">=</span>chromium</span></code></pre></div>
+</main>
+</body>
+</html>

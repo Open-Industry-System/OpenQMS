@@ -5,10 +5,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import (
+    check_product_line_access,
+    is_factory_visible,
+    resolve_create_factory_id,
+    validate_factory_invariant,
+)
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.core.tenant import tenant_schema
 from app.database import get_db
+from app.models.fmea import FMEADocument
 from app.schemas.fmea import (
     FMEACreate,
     FMEAListResponse,
@@ -21,6 +27,16 @@ from app.services import fmea_service
 from app.services.lessons_learned.service import LessonsLearnedService
 
 router = APIRouter(prefix="/api/fmea", tags=["fmea"])
+
+
+async def get_scoped_fmea(
+    db: AsyncSession, fmea_id: uuid.UUID, scope: RequestScope,
+) -> FMEADocument:
+    fmea = await fmea_service.get_fmea(db, fmea_id)
+    if fmea is None or not is_factory_visible(fmea.factory_id, scope):
+        raise HTTPException(status_code=404, detail="FMEA not found")
+    check_product_line_access(fmea.product_line_code, scope)
+    return fmea
 
 
 @router.get("", response_model=FMEAListResponse)
@@ -55,6 +71,7 @@ async def list_fmeas(
         allowed_product_line_codes=allowed_pls,
         factory_id=scope.effective_factory_id,
         fmea_type=fmea_type,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
         search=search,
     )
     return FMEAListResponse(
@@ -76,7 +93,9 @@ async def create_fmea(
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 CREATE 权限")
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
-        check_factory_access(factory_id, scope)
+        check_product_line_access(req.product_line_code, scope)
+        if not is_factory_visible(factory_id, scope):
+            raise HTTPException(status_code=403, detail="无权在目标工厂创建 FMEA")
         fmea = await fmea_service.create_fmea(
             db, req.title, req.document_no, req.fmea_type,
             scope.user.user_id, req.product_line_code, factory_id=factory_id,
@@ -96,15 +115,7 @@ async def get_fmea(
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    # Factory access check
-    if scope.effective_factory_id and fmea.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if fmea.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="FMEA not found")
+    fmea = await get_scoped_fmea(db, fmea_id, scope)
     return FMEAResponse.model_validate(fmea)
 
 
@@ -118,18 +129,15 @@ async def update_fmea(
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 EDIT 权限")
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    # Factory access check
-    if scope.effective_factory_id and fmea.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if fmea.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="FMEA not found")
+    fmea = await get_scoped_fmea(db, fmea_id, scope)
     if fmea.status not in ("draft", "rework"):
         raise HTTPException(status_code=409, detail="当前状态不可编辑（仅草稿/返工可编辑）")
-    graph_dict = req.graph_data.model_dump() if req.graph_data else None
+    if req.product_line_code is not None and req.product_line_code != fmea.product_line_code:
+        check_product_line_access(req.product_line_code, scope)
+        destination = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
+        if destination != fmea.factory_id:
+            raise HTTPException(status_code=400, detail="FMEA 的产品线必须属于原工厂")
+    graph_dict = req.graph_data.model_dump(exclude_unset=True) if req.graph_data else None
     try:
         fmea = await fmea_service.update_fmea(
             db, fmea, req.title, graph_dict, scope.user.user_id, req.product_line_code,
@@ -163,6 +171,10 @@ async def update_fmea(
                     },
                 },
             ) from e
+        if error_msg == "fmea_edit_state_changed":
+            raise HTTPException(status_code=409, detail="当前状态不可编辑（仅草稿/返工可编辑）") from e
+        if error_msg == "product_line_changed_again":
+            raise HTTPException(status_code=409, detail="FMEA 的范围已变化，请刷新后重试") from e
         if error_msg == "step6_completed_fields_required":
             raise HTTPException(
                 status_code=422,
@@ -173,6 +185,8 @@ async def update_fmea(
                 status_code=422,
                 detail="not_executed 状态的优化措施必须在关联失效原因上填写 control_sufficiency_reason 或 risk_acceptance_reason",
             ) from e
+        if error_msg == "step6_verification_evidence_required":
+            raise HTTPException(status_code=422, detail="已完成措施必须填写验证证据") from e
         if error_msg == "step6_management_review_required":
             raise HTTPException(
                 status_code=422,
@@ -191,33 +205,20 @@ async def delete_fmea(
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 EDIT 权限")
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    if scope.effective_factory_id and fmea.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if fmea.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="FMEA not found")
+    fmea = await get_scoped_fmea(db, fmea_id, scope)
     # Only allow deleting draft or rework (rejected) FMEAs
     if fmea.status not in ("draft", "rework"):
         raise HTTPException(status_code=400, detail="只能删除草稿或返工状态的FMEA")
-    await fmea_service.delete_fmea(db, fmea_id, scope.user.user_id)
-
-
-async def require_transition_permission(
-    req: TransitionRequest,
-    scope: RequestScope = Depends(get_request_scope),
-    db: AsyncSession = Depends(get_db),
-) -> RequestScope:
-    level = await get_user_permission(scope.user, Module.FMEA, db)
-    if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 fmea 模块的 EDIT 权限")
-    if req.target_status in ("approved", "rework") and level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="审批权限不足")
-    if req.target_status == "rework" and not (req.reason and req.reason.strip()):
-        raise HTTPException(status_code=422, detail="驳回必须携带非空 reason")
-    return scope
+    try:
+        await fmea_service.delete_fmea(
+            db, fmea_id, scope.user.user_id, expected_scope=(fmea.factory_id, fmea.product_line_code),
+        )
+    except ValueError as e:
+        if str(e) == "FMEA not found":
+            raise HTTPException(status_code=404, detail="FMEA not found") from e
+        if str(e) in ("product_line_changed_again", "fmea_edit_state_changed"):
+            raise HTTPException(status_code=409, detail="FMEA 的范围或状态已变化，请刷新后重试") from e
+        raise
 
 
 @router.post("/{fmea_id}/transition", response_model=FMEAResponse)
@@ -225,19 +226,23 @@ async def transition_fmea(
     fmea_id: uuid.UUID,
     req: TransitionRequest,
     db: AsyncSession = Depends(get_db),
-    scope: RequestScope = Depends(require_transition_permission),
+    scope: RequestScope = Depends(get_request_scope),
 ):
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    check_factory_access(fmea.factory_id, scope)
-    if req.target_status == "in_review":
-        wizard_scope = (fmea.graph_data or {}).get("wizardScope") or {}
-        if wizard_scope.get("wizard_completed") is not True:
-            raise HTTPException(status_code=422, detail="向导未完成，不能提交评审")
+    level = await get_user_permission(scope.user, Module.FMEA, db)
+    if level < PermissionLevel.EDIT:
+        raise HTTPException(status_code=403, detail="需要 fmea 模块的 EDIT 权限")
+    fmea = await get_scoped_fmea(db, fmea_id, scope)
+    if level < PermissionLevel.APPROVE and (
+        req.target_status == "approved" or (req.target_status == "rework" and fmea.status != "approved")
+    ):
+        raise HTTPException(status_code=403, detail="审批权限不足")
+    if req.target_status == "rework" and not (req.reason and req.reason.strip()):
+        raise HTTPException(status_code=422, detail="退回或开启修订必须填写原因")
     try:
         fmea = await fmea_service.transition_fmea(db, fmea, req.target_status, scope.user.user_id, req.reason)
     except ValueError as e:
+        if str(e) == "wizard_not_completed":
+            raise HTTPException(status_code=422, detail="向导未完成，不能提交评审") from e
         raise HTTPException(status_code=400, detail=str(e)) from e
     return FMEAResponse.model_validate(fmea)
 
@@ -315,15 +320,7 @@ async def recommend(
     if not _check_rate_limit(fmea_key, _RATE_LIMITS["per_fmea"]):
         raise HTTPException(status_code=429, detail="该文档请求过于频繁，请稍后重试")
 
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    # Factory access check
-    if scope.effective_factory_id and fmea.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if fmea.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="FMEA not found")
+    fmea = await get_scoped_fmea(db, fmea_id, scope)
     # 仅可编辑状态（draft/rework）允许触发 AI 推荐——与 PUT 门禁一致，
     # 避免向已锁定（in_review/approved/archived）的 FMEA 喂内容。
     if fmea.status not in ("draft", "rework"):
@@ -368,15 +365,7 @@ async def get_fmea_graph(
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    # Factory access check
-    if scope.effective_factory_id and fmea.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if fmea.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="FMEA not found")
+    fmea = await get_scoped_fmea(db, fmea_id, scope)
     return fmea.graph_data
 
 
@@ -389,15 +378,7 @@ async def severity_warnings(
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    # Factory access check
-    if scope.effective_factory_id and fmea.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if fmea.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="FMEA not found")
+    fmea = await get_scoped_fmea(db, fmea_id, scope)
     from app.services.special_characteristic_service import check_severity_compliance
     return await check_severity_compliance(db, fmea_id)
 
@@ -414,16 +395,7 @@ async def get_fmea_lessons(
     level = await get_user_permission(scope.user, Module.FMEA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
-    from app.services.fmea_service import get_fmea
-    fmea_doc = await get_fmea(db, fmea_id)
-    if fmea_doc is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    # Factory access check
-    if scope.effective_factory_id and fmea_doc.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if fmea_doc.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="FMEA not found")
+    await get_scoped_fmea(db, fmea_id, scope)
 
     embedding = getattr(request.app.state, "embedding_provider", None)
     service = LessonsLearnedService(db, embedding)

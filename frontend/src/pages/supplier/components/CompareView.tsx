@@ -37,7 +37,7 @@ export default function CompareView() {
           { item: t("quality.column.quality"), user: s.name, value: s.quality_score },
           { item: t("quality.column.delivery"), user: s.name, value: s.delivery_score },
           { item: t("quality.column.service"), user: s.name, value: s.service_score },
-          { item: "PPM", user: s.name, value: 100 - Math.min(s.ppm / 200, 100) },
+          ...(s.ppm === null ? [] : [{ item: "PPM", user: s.name, value: 100 - Math.min(s.ppm / 200, 100) }]),
           { item: "SCAR", user: s.name, value: 100 - s.open_scar_count * 10 },
         ]),
         xField: "item",
@@ -70,20 +70,22 @@ export default function CompareView() {
         {
           key: "ppm",
           metric: "PPM",
-          ...Object.fromEntries(compareData.suppliers.map((s) => [s.supplier_id, s.ppm.toFixed(0)])),
+          ...Object.fromEntries(compareData.suppliers.map((s) => [s.supplier_id, s.ppm?.toFixed(0) ?? t("quality.missingEvidence")])),
         },
         {
           key: "acceptance",
           metric: t("quality.column.batchAcceptanceRate"),
           ...Object.fromEntries(
-            compareData.suppliers.map((s) => [s.supplier_id, `${(s.batch_acceptance_rate * 100).toFixed(1)}%`])
+            compareData.suppliers.map((s) => [s.supplier_id, s.batch_acceptance_rate === null
+              ? t("quality.missingEvidence") : `${(s.batch_acceptance_rate * 100).toFixed(1)}%`])
           ),
         },
         {
           key: "delivery",
           metric: t("quality.column.deliveryRate"),
           ...Object.fromEntries(
-            compareData.suppliers.map((s) => [s.supplier_id, `${(s.delivery_rate * 100).toFixed(1)}%`])
+            compareData.suppliers.map((s) => [s.supplier_id, s.delivery_rate === null
+              ? t("quality.missingEvidence") : `${(s.delivery_rate * 100).toFixed(1)}%`])
           ),
         },
         {

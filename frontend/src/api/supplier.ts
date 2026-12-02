@@ -2,6 +2,7 @@ import client from "./client";
 import { downloadExcel, uploadExcel, type ImportResult } from "../utils/excel";
 import type {
   Supplier,
+  SupplierSupplyScope,
   SupplierListResponse,
   SupplierCertification,
   SupplierEvaluation,
@@ -28,7 +29,7 @@ export async function listSuppliers(params?: Record<string, unknown>): Promise<S
 }
 
 export async function createSupplier(
-  data: Omit<Supplier, "supplier_id" | "supplier_no" | "created_at" | "updated_at" | "status" | "created_by" | "reject_reason">
+  data: Pick<Supplier, "name" | "short_name"> & Partial<Supplier>
 ): Promise<Supplier> {
   const resp = await client.post("/suppliers", data);
   return resp.data;
@@ -48,28 +49,45 @@ export async function deleteSupplier(id: string): Promise<void> {
   await client.delete(`/suppliers/${id}`);
 }
 
-export async function approveSupplier(id: string): Promise<Supplier> {
-  const resp = await client.post(`/suppliers/${id}/approve`);
+function decisionHeaders(updatedAt?: string) {
+  return updatedAt ? { "If-Match": `"${updatedAt}"` } : undefined;
+}
+
+export async function approveSupplier(id: string, data: {
+  approval_scope: SupplierSupplyScope;
+  supplier_selection: Record<string, string>;
+}, updatedAt?: string): Promise<Supplier> {
+  const resp = await client.post(`/suppliers/${id}/approve`, data, { headers: decisionHeaders(updatedAt) });
   return resp.data;
 }
 
-export async function rejectSupplier(id: string, reason: string): Promise<Supplier> {
-  const resp = await client.post(`/suppliers/${id}/reject`, null, { params: { reason } });
+export async function rejectSupplier(id: string, reason: string, updatedAt?: string): Promise<Supplier> {
+  const resp = await client.post(`/suppliers/${id}/reject`, null, { params: { reason }, headers: decisionHeaders(updatedAt) });
   return resp.data;
 }
 
-export async function confirmApproved(id: string): Promise<Supplier> {
-  const resp = await client.post(`/suppliers/${id}/confirm-approved`);
+export async function confirmApproved(id: string, data: {
+  approval_scope: SupplierSupplyScope;
+  audit_plan_id: string;
+  ppap_submission_id: string;
+  supplier_selection?: Record<string, string>;
+  required_certifications?: Array<{ cert_id: string; manufacturing_site: string; activity_scope?: string }>;
+}, updatedAt?: string): Promise<Supplier> {
+  const resp = await client.post(`/suppliers/${id}/confirm-approved`, data, { headers: decisionHeaders(updatedAt) });
   return resp.data;
 }
 
-export async function suspendSupplier(id: string, reason: string): Promise<Supplier> {
-  const resp = await client.post(`/suppliers/${id}/suspend`, null, { params: { reason } });
+export async function suspendSupplier(id: string, reason: string, data?: {
+  supply_scope: SupplierSupplyScope;
+  effective_at: string;
+  in_transit_disposition: string;
+}, updatedAt?: string): Promise<Supplier> {
+  const resp = await client.post(`/suppliers/${id}/suspend`, data, { params: { reason }, headers: decisionHeaders(updatedAt) });
   return resp.data;
 }
 
-export async function reinstateSupplier(id: string): Promise<Supplier> {
-  const resp = await client.post(`/suppliers/${id}/reinstate`);
+export async function reinstateSupplier(id: string, data: { scar_id: string; monitoring_plan: string }, updatedAt?: string): Promise<Supplier> {
+  const resp = await client.post(`/suppliers/${id}/reinstate`, data, { headers: decisionHeaders(updatedAt) });
   return resp.data;
 }
 
@@ -106,9 +124,18 @@ export async function listEvaluations(supplierId: string): Promise<SupplierEvalu
 
 export async function createEvaluation(
   supplierId: string,
-  data: Omit<SupplierEvaluation, "eval_id" | "supplier_id" | "created_at" | "capa_penalty" | "finding_penalty" | "premium_freight_penalty" | "customer_disruption_penalty" | "total_score" | "grade" | "evaluated_by">
+  data: Pick<SupplierEvaluation, "eval_period" | "eval_type" | "quality_score" | "delivery_score" | "service_score"
+    | "capa_count" | "finding_count" | "premium_freight_count" | "customer_disruption_count" | "notes" | "source_type" | "source_id">
+    & { status: "draft" | "pending_review"; idempotency_key?: string }
 ): Promise<SupplierEvaluation> {
   const resp = await client.post(`/suppliers/${supplierId}/evaluations`, data);
+  return resp.data;
+}
+
+export async function decideSupplierEvaluation(supplierId: string, evaluationId: string, data: {
+  action: "submit" | "approve" | "return"; version: number; reason?: string;
+}): Promise<SupplierEvaluation> {
+  const resp = await client.post(`/suppliers/${supplierId}/evaluations/${evaluationId}/decision`, data);
   return resp.data;
 }
 
@@ -118,6 +145,7 @@ export async function getQualityDashboard(params?: {
   start_date?: string;
   end_date?: string;
   product_line_code?: string;
+  part_no?: string;
 }): Promise<QualityDashboardResponse> {
   const resp = await client.get("/suppliers/quality/dashboard", { params });
   return resp.data;

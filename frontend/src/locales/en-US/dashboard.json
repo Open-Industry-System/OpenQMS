@@ -1,4 +1,29 @@
 {
+  "workbench": {
+    "quality": "Quality data",
+    "group": "Group quality",
+    "unavailable": "Data unverified",
+    "groupFailed": "Group quality data could not load",
+    "retry": "Retry",
+    "noScope": "No authorized product lines",
+    "knownSubtotal": "Verified subtotal {{count}}",
+    "factory": "Factory",
+    "factoryDetails": "View {{factory}} records",
+    "currentScope": "Show current scope",
+    "allAuthorized": "Show all authorized scope",
+    "noRecords": "No source records in this scope",
+    "mine": "Assigned to me",
+    "shared": "Shared results",
+    "team": "Team",
+    "history": "History",
+    "noTasks": "No tasks in this view",
+    "metrics": {
+      "open_capa": "Open 8D",
+      "abnormal_iqc": "Abnormal incoming inspections",
+      "active_scar": "Active SCAR"
+    }
+  },
+  "tasks": { "iqcImpactReview": "Incoming inspection correction impact review" },
   "page": {
     "title": "Quality Dashboard",
     "subtitle": "Global Quality Status · KPI · Alerts · Recent Activity"

@@ -1,5 +1,5 @@
-import { useEffect, useState, useCallback } from "react";
-import { Button, Space, App } from "antd";
+import { useEffect, useState, useCallback, useRef } from "react";
+import { Button, Descriptions, Empty, List, Modal, Segmented, Space, Tag, App } from "antd";
 import {
   EditOutlined,
   CheckOutlined,
@@ -8,26 +8,34 @@ import {
   RollbackOutlined,
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import DashboardGrid from "../../components/dashboard/DashboardGrid";
 import WidgetLibraryPanel from "../../components/dashboard/WidgetLibraryPanel";
 import {
   getDashboardLayout,
   saveDashboardLayout,
   getDashboardWidgets,
+  getWorkbenchTaskView,
+  type WorkbenchTaskSummary,
+  type WorkbenchTaskView,
 } from "../../api/dashboard";
+import { useAuthStore } from "../../store/authStore";
 import { useProductLineStore } from "../../store/productLineStore";
 import { usePermission } from "../../hooks/usePermission";
-import { PageShell } from "../../components/design";
+import { DataCard, PageShell } from "../../components/design";
 import type {
   WidgetLayoutItem,
   DashboardLayoutConfig,
   DashboardWidgetsData,
+  QualityGoalWorkbenchTask,
 } from "../../components/dashboard/widgets/types";
 import {
   createWidgetLayoutItem,
   filterLayoutByPermission,
   clampWidgetSize,
 } from "../../components/dashboard/dashboardLayoutUtils";
+import WorkbenchGroupData from "./WorkbenchGroupData";
+import WorkbenchQualityData from "./WorkbenchQualityData";
 
 const DEFAULT_LAYOUT: DashboardLayoutConfig = {
   lg: [
@@ -78,10 +86,14 @@ function createEmptyData(): DashboardWidgetsData {
 export default function DashboardPage() {
   const { t } = useTranslation("dashboard");
   const { t: tc } = useTranslation("common");
+  const { t: tScar } = useTranslation("scar");
   const { message } = App.useApp();
   const productLine = useProductLineStore((s) => s.selected);
-  const { canEdit, canView } = usePermission();
+  const factoryId = useAuthStore((s) => s.currentFactoryId);
+  const userId = useAuthStore((s) => s.user?.user_id);
+  const { canEdit, canView, canApprove } = usePermission();
   const canEditDashboard = canEdit("dashboard");
+  const canSeeGroup = canView("group") && (canApprove("group") || canApprove("dashboard"));
 
   const [layout, setLayout] = useState<WidgetLayoutItem[]>(() =>
     DEFAULT_LAYOUT.lg.map((item) => ({ ...item }))
@@ -89,9 +101,18 @@ export default function DashboardPage() {
   const [editLayout, setEditLayout] = useState<WidgetLayoutItem[] | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [data, setData] = useState<DashboardWidgetsData>(createEmptyData);
+  const [showQualityGoals, setShowQualityGoals] = useState(false);
+  const [qualityTask, setQualityTask] = useState<QualityGoalWorkbenchTask>();
   const [loading, setLoading] = useState(true);
+  const [refreshRevision, setRefreshRevision] = useState(0);
+  const [taskView, setTaskView] = useState<"mine" | WorkbenchTaskView>();
+  const activeTaskView = taskView ?? (data.my_tasks?.length === 0 ? "shared" : "mine");
+  const [otherTasks, setOtherTasks] = useState<WorkbenchTaskSummary[]>();
+  const [otherTaskError, setOtherTaskError] = useState(false);
+  const requestNumber = useRef(0);
 
   const fetchData = useCallback(async () => {
+    const request = ++requestNumber.current;
     setLoading(true);
     try {
       const layoutResp = await getDashboardLayout();
@@ -102,19 +123,20 @@ export default function DashboardPage() {
         console.warn("Dashboard layout corrupted; resetting to default", loadedLayout);
         loadedLayout = DEFAULT_LAYOUT.lg.map((item) => ({ ...item }));
       }
+      if (requestNumber.current !== request) return null;
       setLayout(loadedLayout);
 
       const widgetTypes = [...new Set(loadedLayout.map((w) => w.type))];
       const widgetsResp = await getDashboardWidgets(widgetTypes, productLine || undefined);
-      return widgetsResp;
+      return requestNumber.current === request ? widgetsResp : null;
     } catch (e) {
       console.error("Dashboard fetch error:", e);
-      message.error(t("messages.loadFailed", "仪表盘加载失败"));
+      if (requestNumber.current === request) message.error(t("messages.loadFailed", "仪表盘加载失败"));
       return null;
     } finally {
-      setLoading(false);
+      if (requestNumber.current === request) setLoading(false);
     }
-  }, [productLine, t, message]);
+  }, [productLine, factoryId, userId, t, message]);
 
   useEffect(() => {
     let cancelled = false;
@@ -124,7 +146,18 @@ export default function DashboardPage() {
       if (!cancelled && widgetsResp) setData(widgetsResp);
     });
     return () => { cancelled = true; };
-  }, [fetchData]);
+  }, [fetchData, refreshRevision]);
+
+  useEffect(() => {
+    setOtherTasks(undefined);
+    setOtherTaskError(false);
+    if (activeTaskView === "mine") return;
+    let cancelled = false;
+    getWorkbenchTaskView(activeTaskView, productLine || undefined).then((records) => {
+      if (!cancelled) setOtherTasks(records);
+    }).catch(() => { if (!cancelled) setOtherTaskError(true); });
+    return () => { cancelled = true; };
+  }, [activeTaskView, factoryId, productLine, userId, refreshRevision]);
 
   const handleEdit = () => {
     setEditLayout([...layout]);
@@ -199,7 +232,7 @@ export default function DashboardPage() {
     </Space>
   ) : (
     <Space>
-      <Button icon={<ReloadOutlined />} onClick={fetchData} loading={loading}>
+      <Button icon={<ReloadOutlined />} onClick={() => setRefreshRevision((revision) => revision + 1)} loading={loading}>
         {tc("actions.refresh", "刷新")}
       </Button>
       {canEditDashboard && (
@@ -220,6 +253,84 @@ export default function DashboardPage() {
       <div style={{ flex: 1, display: "flex", minWidth: 0 }}>
         {isEditing && <WidgetLibraryPanel onAddWidget={handleAddWidget} />}
         <div style={{ flex: 1, minWidth: isEditing ? 1200 : 0, paddingBottom: 24 }}>
+          {!isEditing && <WorkbenchQualityData factoryId={factoryId} productLine={productLine} revision={refreshRevision} />}
+          {!isEditing && Boolean(data.quality_goals?.length) && (
+            <DataCard title={t("tasks.goalResults", "目标实绩")}>
+              <Button onClick={() => setShowQualityGoals((visible) => !visible)} aria-expanded={showQualityGoals}>
+                {t("tasks.qualityGoals", "质量目标")}
+              </Button>
+              {showQualityGoals && data.quality_goals?.map((goal) => (
+                <section key={goal.goal_id} aria-label={goal.name} style={{ marginTop: 12 }}>
+                  <strong>{goal.name}</strong> · {goal.period}
+                  <Descriptions size="small" column={3}>
+                    <Descriptions.Item label={t("tasks.target", "目标")}>{goal.target_value}</Descriptions.Item>
+                    <Descriptions.Item label={t("tasks.actual", "实际")}>
+                      {goal.actual_value == null ? "—" : `${goal.actual_value}${goal.unit}`}
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t("tasks.gap", "差距")}>
+                      {goal.gap == null ? "—" : goal.unit === "%" ? t("tasks.percentagePoints", "{{value}} 个百分点", {
+                        value: Math.abs(Number(goal.gap)).toLocaleString(),
+                      }) : `${Math.abs(Number(goal.gap)).toLocaleString()} ${goal.unit}`}
+                    </Descriptions.Item>
+                  </Descriptions>
+                </section>
+              ))}
+            </DataCard>
+          )}
+          {!isEditing && (
+            <section className="qf-card" aria-labelledby="workbench-personal-tasks">
+              <div className="qf-card__header">
+                <h3 className="qf-card__title" id="workbench-personal-tasks">{t("tasks.personal", "我的任务")}</h3>
+              </div>
+              <div className="qf-card__body">
+              <Segmented<"mine" | WorkbenchTaskView> value={activeTaskView} onChange={(selected) => setTaskView(selected)}
+                style={{ maxWidth: "100%", marginBottom: 10 }}
+                options={[
+                  { label: t("workbench.mine"), value: "mine" },
+                  { label: t("workbench.shared"), value: "shared" },
+                  ...(canApprove("dashboard") ? [{ label: t("workbench.team"), value: "team" as const }] : []),
+                  { label: t("workbench.history"), value: "history" },
+                ]} />
+              {activeTaskView === "mine" ? <List dataSource={data.my_tasks ?? []}
+                locale={{ emptyText: t("workbench.noTasks") }} rowKey={task => task.task_kind ? task.task_id : task.scar_id} renderItem={task => (
+                <List.Item>
+                  <Space wrap>
+                    {task.task_kind === "quality_goal_follow_up" ? <>
+                      <Button type="link" onClick={() => setQualityTask(task)}>{task.title}</Button>
+                      {task.due_date}
+                    </> : task.task_kind === "iqc_impact_review" ? <>
+                      <Link to={task.record_url}>{task.inspection_no}</Link>
+                      {t("tasks.iqcImpactReview")}
+                    </> : !("scar_id" in task) ? <>
+                      <Link to={task.record_url}>{task.title}</Link>
+                      {task.due_date}
+                      {task.reason}
+                      {task.status === "overdue" && <Tag color="red">{tScar("issuance.overdue")}</Tag>}
+                    </> : <>
+                      <Link to={task.record_url}>{task.scar_no}</Link>
+                      {tScar(`issuance.deadline_${task.stage}`)} {new Date(task.due_at).toLocaleString()}
+                      {task.overdue && <Tag color="red">{tScar("issuance.overdue")}</Tag>}
+                    </>}
+                  </Space>
+                </List.Item>
+              )} /> : otherTaskError ? <Empty description={t("workbench.unavailable")} /> : (
+                <List dataSource={otherTasks ?? []} loading={!otherTasks} rowKey="task_id"
+                  locale={{ emptyText: t("workbench.noTasks") }} renderItem={(task) => (
+                  <List.Item>
+                    <Space wrap>
+                      {task.record_url ? <Link to={task.record_url}>{task.title}</Link> : <span>{task.title}</span>}
+                      {task.source_record_no}
+                      {task.due_date}
+                      {task.next_action}
+                      {task.due_state === "overdue" && <Tag color="red">{tScar("issuance.overdue")}</Tag>}
+                    </Space>
+                  </List.Item>
+                )} />
+              )}
+              </div>
+            </section>
+          )}
+          {!isEditing && canSeeGroup && <WorkbenchGroupData factoryId={factoryId} productLine={productLine} revision={refreshRevision} />}
           <DashboardGrid
             layout={currentLayout}
             data={data}
@@ -229,10 +340,25 @@ export default function DashboardPage() {
               if (isEditing) setEditLayout(newLayout);
             }}
             onRemoveWidget={handleRemoveWidget}
-            onRetry={fetchData}
+            onRetry={() => setRefreshRevision((revision) => revision + 1)}
           />
         </div>
       </div>
+      <Modal title={t("tasks.goalFollowUp", "目标跟进")} open={Boolean(qualityTask)} onCancel={() => setQualityTask(undefined)} footer={null}>
+        {qualityTask && (
+          <>
+            <Descriptions column={1} size="small" bordered>
+              <Descriptions.Item label={t("tasks.qualityGoals", "质量目标")}>{qualityTask.title}</Descriptions.Item>
+              <Descriptions.Item label={t("tasks.period", "统计周期")}>{qualityTask.period}</Descriptions.Item>
+              <Descriptions.Item label={t("tasks.deadline", "截止期限")}>{qualityTask.due_date}</Descriptions.Item>
+              <Descriptions.Item label={t("tasks.result", "结果")}>
+                {qualityTask.kind === "complete_data" ? t("tasks.waitingForEvidence", "数据待确认") : t("tasks.notAchieved", "未达标")}
+              </Descriptions.Item>
+            </Descriptions>
+            <Link to={qualityTask.detail_url}>{t("tasks.openGoal", "打开质量目标")}</Link>
+          </>
+        )}
+      </Modal>
     </PageShell>
   );
 }

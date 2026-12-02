@@ -7,6 +7,7 @@ import RiskMatrixChart from "./components/RiskMatrixChart";
 import AlertTable from "./components/AlertTable";
 import { riskAlertApi } from "../../api/supplierRisk";
 import { useProductLineStore } from "../../store/productLineStore";
+import { usePermission } from "../../hooks/usePermission";
 import { PageShell, DataCard } from "../../components/design";
 import type { RiskDashboard } from "../../types";
 
@@ -16,6 +17,7 @@ const SupplierRiskPage: React.FC = () => {
   const [dashboard, setDashboard] = useState<RiskDashboard | null>(null);
   const [evaluating, setEvaluating] = useState(false);
   const selected = useProductLineStore((s) => s.selected);
+  const { canApprove } = usePermission();
 
   const fetchDashboard = async () => {
     try {
@@ -34,7 +36,7 @@ const SupplierRiskPage: React.FC = () => {
   const evaluateAll = async () => {
     setEvaluating(true);
     try {
-      await riskAlertApi.evaluateAll();
+      await riskAlertApi.evaluateAll(selected ? { product_line_code: selected } : undefined);
       message.success(t("page.evaluateSuccess"));
       fetchDashboard();
     } catch {
@@ -47,11 +49,11 @@ const SupplierRiskPage: React.FC = () => {
   return (
     <PageShell
       title={t("page.title")}
-      actions={
+      actions={canApprove("supplier_risk") && (
         <Button type="primary" icon={<ReloadOutlined />} loading={evaluating} onClick={evaluateAll}>
           {t("page.evaluateAll")}
         </Button>
-      }
+      )}
     >
       <Row gutter={16} style={{ marginBottom: 24 }}>
         <Col span={6}>

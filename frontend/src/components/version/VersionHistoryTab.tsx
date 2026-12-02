@@ -45,6 +45,10 @@ export default function VersionHistoryTab({
         return { label: t("history.changeTypes.submit"), color: "blue" };
       case "approve":
         return { label: t("history.changeTypes.approve"), color: "green" };
+      case "revision":
+        return { label: t("history.changeTypes.revision"), color: "cyan" };
+      case "return":
+        return { label: t("history.changeTypes.return"), color: "orange" };
       case "manual":
         return { label: t("history.changeTypes.manual"), color: "default" };
       case "rollback":

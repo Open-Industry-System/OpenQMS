@@ -12,6 +12,7 @@ from sqlalchemy import select, func
 
 from app.models.supplier import Supplier
 from app.models.supplier_risk import SupplierRiskAlert, SupplierRiskConfig
+from app.schemas.supplier_risk import AlertClosureEvidence
 from app.services.supplier_risk.service import (
     handle_alert,
     create_scar_from_alert,
@@ -182,9 +183,13 @@ async def test_handle_alert_ignore_requires_note(db, seed_open_alert, admin_user
 
 @pytest.mark.asyncio
 async def test_close_alert_after_acknowledged(db, seed_acknowledged_alert, admin_user):
-    """Close action transitions acknowledged -> closed."""
+    """The recorded quality decision closes the acknowledged alert."""
     alert = await handle_alert(
-        db, seed_acknowledged_alert.alert_id, "close", None, admin_user.user_id
+        db, seed_acknowledged_alert.alert_id, "close", "完成质量复核", admin_user.user_id,
+        evidence=AlertClosureEvidence(
+            containment="隔离受影响库存", affected_lots=["PV42-B01"],
+            verification="核对现场三批跟踪记录", follow_up="下月复核同物料来料",
+        ),
     )
     assert alert.status == "closed"
     assert alert.handled_by == admin_user.user_id

@@ -2,6 +2,20 @@ import { create } from "zustand";
 import type { User, FactoryScope, Factory } from "../types";
 import { login as apiLogin, getMe, refreshToken as apiRefreshToken } from "../api/auth";
 
+const FACTORY_STORAGE_KEY = "current_factory_id";
+let sessionRevision = 0;
+
+function userScope(user: User, savedFactory: string | null = null) {
+  const factories = user.factories ?? [];
+  const factoryScope = user.factory_scope ?? null;
+  const defaultFactory = factoryScope?.default_factory_id ?? null;
+  const currentFactoryId = [savedFactory, defaultFactory].find((id) => id && factories.some((factory) => factory.id === id))
+    ?? (factories.length === 1 ? factories[0].id : null);
+  if (currentFactoryId) localStorage.setItem(FACTORY_STORAGE_KEY, currentFactoryId);
+  else localStorage.removeItem(FACTORY_STORAGE_KEY);
+  return { factoryScope, factories, currentFactoryId };
+}
+
 interface AuthState {
   user: User | null;
   token: string | null;
@@ -26,74 +40,67 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   currentFactoryId: null,
 
   login: async (username, password) => {
+    const revision = ++sessionRevision;
     const resp = await apiLogin({ username, password });
+    if (revision !== sessionRevision) return;
     localStorage.setItem("access_token", resp.access_token);
     localStorage.setItem("refresh_token", resp.refresh_token);
-    const factoryId = resp.user.factory_scope?.default_factory_id || null;
-    if (factoryId) localStorage.setItem("current_factory_id", factoryId);
-    else localStorage.removeItem("current_factory_id");
     set({
       user: resp.user,
       token: resp.access_token,
-      factoryScope: resp.user.factory_scope ?? null,
-      factories: resp.user.factories ?? [],
-      currentFactoryId: factoryId,
+      loading: false,
+      ...userScope(resp.user),
     });
   },
 
   logout: () => {
+    ++sessionRevision;
     localStorage.removeItem("access_token");
     localStorage.removeItem("refresh_token");
-    localStorage.removeItem("current_factory_id");
-    set({ user: null, token: null, factoryScope: null, factories: [], currentFactoryId: null });
+    localStorage.removeItem(FACTORY_STORAGE_KEY);
+    set({ user: null, token: null, loading: false, factoryScope: null, factories: [], currentFactoryId: null });
   },
 
   fetchUser: async () => {
-    const token = localStorage.getItem("access_token");
-    if (!token) return;
+    if (!localStorage.getItem("access_token")) return;
+    const revision = sessionRevision;
     try {
       set({ loading: true });
       const user = await getMe();
-      const factoryId = user.factory_scope?.default_factory_id || null;
-      if (factoryId) localStorage.setItem("current_factory_id", factoryId);
-      else localStorage.removeItem("current_factory_id");
-      set({
-        user,
-        loading: false,
-        factoryScope: user.factory_scope ?? null,
-        factories: user.factories ?? [],
-        currentFactoryId: factoryId,
-      });
+      if (revision !== sessionRevision) return;
+      set({ user, loading: false, ...userScope(user, localStorage.getItem(FACTORY_STORAGE_KEY)) });
     } catch {
-      localStorage.removeItem("access_token");
-      localStorage.removeItem("refresh_token");
-      localStorage.removeItem("current_factory_id");
-      set({ user: null, token: null, loading: false, factoryScope: null, factories: [], currentFactoryId: null });
+      if (revision === sessionRevision) get().logout();
     }
   },
 
   setUser: (user) => {
-    set({ user });
+    const current = get();
+    if (user && current.user?.user_id === user.user_id) {
+      set({ user, ...userScope(user, current.currentFactoryId) });
+    }
   },
 
   setCurrentFactoryId: (factoryId) => {
-    if (factoryId) localStorage.setItem("current_factory_id", factoryId);
-    else localStorage.removeItem("current_factory_id");
+    if (factoryId) localStorage.setItem(FACTORY_STORAGE_KEY, factoryId);
+    else localStorage.removeItem(FACTORY_STORAGE_KEY);
     set({ currentFactoryId: factoryId });
   },
 
   tryRefreshToken: async () => {
     const refresh_token = localStorage.getItem("refresh_token");
     if (!refresh_token) return null;
+    const revision = sessionRevision;
     try {
       const resp = await apiRefreshToken(refresh_token);
+      if (revision !== sessionRevision) return null;
       localStorage.setItem("access_token", resp.access_token);
       localStorage.setItem("refresh_token", resp.refresh_token);
       set({ token: resp.access_token });
       return resp.access_token;
     } catch {
       // Refresh failed — clear tokens and let caller handle redirect
-      get().logout();
+      if (revision === sessionRevision) get().logout();
       return null;
     }
   },

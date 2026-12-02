@@ -42,9 +42,24 @@ vi.mock("../../api/capa", async () => {
     getD3Report: vi.fn(),
     getD3Advice: vi.fn(),
     getD4Recommendations: vi.fn(),
+    getD7Recommendations: vi.fn(),
+    getDocGateAudit: vi.fn(),
+    getDocGateDecision: vi.fn(),
+    getDocGateImpact: vi.fn(),
+    confirmRepeat: vi.fn(),
     importD3Containment: vi.fn(),
+    listCapaSupplierOptions: vi.fn(),
+    listCapaParticipants: vi.fn().mockResolvedValue([
+      { user_id: "case-assignee", username: "engineer", display_name: "现场质量工程师" },
+    ]),
   };
 });
+vi.mock("../../api/capaStageEvidence", () => ({
+  listCorrectiveActions: vi.fn().mockResolvedValue([]),
+  listEffectivenessVerifications: vi.fn().mockResolvedValue([]),
+  recordCorrectiveAction: vi.fn(),
+  recordEffectivenessVerification: vi.fn(),
+}));
 vi.mock("../../api/capaDraft");
 vi.mock("../../api/knowledge", () => ({
   findCapaKnowledgeEntry: vi.fn().mockResolvedValue(null),

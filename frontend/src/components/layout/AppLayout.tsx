@@ -40,6 +40,7 @@ import { useAuthStore } from "../../store/authStore";
 import { useProductLineStore } from "../../store/productLineStore";
 import { usePermission } from "../../hooks/usePermission";
 import type { ModuleKey } from "../../hooks/usePermission";
+import AccountAccessDialog from "./AccountAccessDialog";
 
 const { Header, Sider, Content } = Layout;
 
@@ -323,6 +324,7 @@ export function filterMenuByPermission(
 
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
   const user = useAuthStore((s) => s.user);
@@ -334,7 +336,7 @@ export default function AppLayout() {
   const { productLines, selected, setSelected, load } = useProductLineStore();
   const { canView, isAdmin } = usePermission();
   const { t } = useTranslation("layout");
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { void load(); }, [load, user, currentFactoryId]);
 
   const menuItems = useMenuItems();
   const selectedKey = getSelectedMenuKey(location.pathname);
@@ -357,6 +359,7 @@ export default function AppLayout() {
 
   const showFactorySwitcher = factoryScope?.accessible_factory_ids === null
     || (factoryScope?.accessible_factory_ids?.length ?? 0) > 1;
+  const scopedLines = user?.product_lines.filter((line) => !currentFactoryId || !line.factory_id || line.factory_id === currentFactoryId) ?? [];
 
   return (
     <Layout style={{ minHeight: "100vh", background: "var(--qf-bg-base)" }}>
@@ -485,14 +488,14 @@ export default function AppLayout() {
                 ))}
               </Select>
             )}
-            <Select
+            {scopedLines.length ? <Select
               allowClear
               placeholder={t("header.allProductLines")}
               style={{ width: 200 }}
               value={selected || undefined}
               onChange={(v) => setSelected(v || null)}
             >
-                {productLines.map((pl) => (
+                {productLines.filter((line) => scopedLines.some((grant) => grant.product_line_code === line.code)).map((pl) => (
                   <Select.Option key={pl.code} value={pl.code}>
                     <span style={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-cyan)", marginRight: 8 }}>
                       {pl.code}
@@ -500,36 +503,46 @@ export default function AppLayout() {
                     {pl.name}
                   </Select.Option>
                 ))}
-              </Select>
+            </Select> : <span>{t("header.noProductLines")}</span>}
             <LanguageSwitcher />
             <Dropdown
+              trigger={["hover", "click"]}
               menu={{
                 items: [
+                  {
+                    key: "my-access",
+                    icon: <UserOutlined />,
+                    label: t("header.myAccess"),
+                    onClick: () => setShowAccount(true),
+                  },
                   {
                     key: "logout",
                     icon: <LogoutOutlined style={{ color: "var(--qf-red)" }} />,
                     label: t("header.logout"),
-                    onClick: () => { logout(); navigate("/login"); },
+                    onClick: () => { setSelected(null); logout(); navigate("/login", { replace: true }); },
                   },
                 ],
               }}
             >
-              <Space style={{ cursor: "pointer", padding: "4px 8px", borderRadius: 8 }}>
-                <Badge dot color="var(--qf-green)" offset={[-2, 24]}>
-                  <Avatar
-                    icon={<UserOutlined />}
-                    style={{
-                      background: "var(--qf-bg-elevated)",
-                      color: "var(--qf-cyan)",
-                      border: "1px solid var(--qf-border)",
-                    }}
-                  />
-                </Badge>
-                <span style={{ color: "var(--qf-text-primary)", fontWeight: 500 }}>
-                  {user?.display_name || user?.username}
-                </span>
-              </Space>
+              <Button type="text" aria-haspopup="menu" style={{ height: "auto", padding: "4px 8px" }}>
+                <Space>
+                  <Badge dot color="var(--qf-green)" offset={[-2, 24]}>
+                    <Avatar
+                      icon={<UserOutlined />}
+                      style={{
+                        background: "var(--qf-bg-elevated)",
+                        color: "var(--qf-cyan)",
+                        border: "1px solid var(--qf-border)",
+                      }}
+                    />
+                  </Badge>
+                  <span style={{ color: "var(--qf-text-primary)", fontWeight: 500 }}>
+                    {user?.display_name || user?.username}
+                  </span>
+                </Space>
+              </Button>
             </Dropdown>
+            {user && <AccountAccessDialog user={user} open={showAccount} onClose={() => setShowAccount(false)} />}
           </Space>
         </Header>
         <Content style={{ padding: 24, background: "var(--qf-bg-base)", minWidth: 0 }}>

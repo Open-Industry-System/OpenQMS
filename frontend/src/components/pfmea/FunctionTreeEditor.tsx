@@ -43,6 +43,31 @@ export default function FunctionTreeEditor({ nodes, edges, fmeaId, onChange }: F
     nodes.find((n) => n.type === 'ProcessItem' &&
       edges.some((e) => e.source === n.id && e.target === stepId && e.type === 'HAS_PROCESS_STEP'));
 
+  const parentFunctionsOf = (fn: GraphNode) => {
+    if (fn.type === 'ProcessItemFunction') return [];
+    const owner = edges.find(e => e.type === 'HAS_FUNCTION' && e.target === fn.id);
+    const relation = fn.type === 'ProcessStepFunction' ? 'HAS_PROCESS_STEP' : 'HAS_WORK_ELEMENT';
+    const parent = owner && edges.find(e => e.type === relation && e.target === owner.source);
+    const parentType = fn.type === 'ProcessStepFunction' ? 'ProcessItemFunction' : 'ProcessStepFunction';
+    return nodes.filter(node => node.type === parentType && edges.some(e =>
+      e.type === 'HAS_FUNCTION' && e.source === parent?.source && e.target === node.id,
+    ));
+  };
+
+  const renderParentFunction = (fn: GraphNode) => {
+    const parents = parentFunctionsOf(fn);
+    const active = parents.find(node =>
+      edges.some(e => e.type === 'FUNCTION_MAPPED_TO' && e.source === node.id && e.target === fn.id),
+    );
+    return <Select<string> size="small" style={{ width: '100%' }} allowClear disabled={!parents.length}
+      aria-label={t('wizard.function.parentFunction')} placeholder={t('wizard.function.parentFunction')}
+      value={active?.id} options={parents.map(node => ({ value: node.id, label: node.name || node.id }))}
+      onChange={value => {
+        const remaining = edges.filter(e => !(e.type === 'FUNCTION_MAPPED_TO' && e.target === fn.id));
+        onChange(nodes, value ? [...remaining, { source: value, target: fn.id, type: 'FUNCTION_MAPPED_TO' }] : remaining);
+      }} />;
+  };
+
   const addFunction = (
     structureParentId: string,
     fnType: 'ProcessItemFunction' | 'ProcessStepFunction' | 'ProcessWorkElementFunction',
@@ -95,6 +120,7 @@ export default function FunctionTreeEditor({ nodes, edges, fmeaId, onChange }: F
       title={<Input size="small" value={fn.name} placeholder={t('wizard.function.functionDesc')}
         onChange={(e) => updateNode(fn.id, { name: e.target.value })} />}>
       <Space direction="vertical" style={{ width: '100%' }}>
+        {fn.type !== 'ProcessItemFunction' && renderParentFunction(fn)}
         {fn.type === 'ProcessStepFunction' && (
           <Input size="small" addonBefore={t('wizard.function.specification')} value={fn.specification ?? ''}
             onChange={(e) => updateNode(fn.id, { specification: e.target.value })} placeholder="偏移度 <= 0.05mm" />

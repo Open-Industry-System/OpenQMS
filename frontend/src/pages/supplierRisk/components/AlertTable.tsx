@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Table, Button, Space, Select } from "antd";
+import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { SupplierRiskAlert } from "../../../types";
 import { riskAlertApi } from "../../../api/supplierRisk";
@@ -22,11 +23,14 @@ const AlertTable: React.FC<Props> = ({ productLineCode, onRefresh }) => {
   const [statusFilter, setStatusFilter] = useState<string | undefined>(undefined);
   const [selectedAlert, setSelectedAlert] = useState<SupplierRiskAlert | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [search, setSearch] = useSearchParams();
+  const alertId = search.get("alert_id");
 
   const STATUS_LABELS: Record<string, string> = {
     open: t("alert.statuses.open"),
     acknowledged: t("alert.statuses.acknowledged"),
     action_taken: t("alert.statuses.action_taken"),
+    review_pending: t("alert.statuses.review_pending"),
     ignored: t("alert.statuses.ignored"),
     closed: t("alert.statuses.closed"),
   };
@@ -61,6 +65,15 @@ const AlertTable: React.FC<Props> = ({ productLineCode, onRefresh }) => {
     fetchData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, productLineCode, riskFilter, statusFilter]);
+
+  useEffect(() => {
+    if (!alertId) return;
+    let active = true;
+    riskAlertApi.get(alertId).then(({ data: record }) => {
+      if (active) { setSelectedAlert(record); setDrawerOpen(true); }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [alertId]);
 
   const columns = [
     { title: t("alert.columns.supplierNo"), dataIndex: "supplier_no" },
@@ -123,6 +136,7 @@ const AlertTable: React.FC<Props> = ({ productLineCode, onRefresh }) => {
             { value: "open", label: STATUS_LABELS.open },
             { value: "acknowledged", label: STATUS_LABELS.acknowledged },
             { value: "action_taken", label: STATUS_LABELS.action_taken },
+            { value: "review_pending", label: STATUS_LABELS.review_pending },
             { value: "ignored", label: STATUS_LABELS.ignored },
             { value: "closed", label: STATUS_LABELS.closed },
           ]}
@@ -143,10 +157,16 @@ const AlertTable: React.FC<Props> = ({ productLineCode, onRefresh }) => {
         className="qf-table"
       />
       <HandleAlertDrawer
+        key={selectedAlert?.alert_id}
         alert={selectedAlert}
         open={drawerOpen}
         onClose={() => {
           setDrawerOpen(false);
+          if (alertId) {
+            const next = new URLSearchParams(search);
+            next.delete("alert_id");
+            setSearch(next);
+          }
           fetchData();
           onRefresh?.();
         }}

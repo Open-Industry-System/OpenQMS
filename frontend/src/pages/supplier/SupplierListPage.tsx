@@ -11,7 +11,6 @@ import {
   Col,
   Statistic,
   Drawer,
-  Popconfirm,
   Modal,
 } from "antd";
 import {
@@ -34,11 +33,7 @@ import {
   listSuppliers,
   getSupplierStats,
   getExpiryAlerts,
-  approveSupplier,
   rejectSupplier,
-  confirmApproved,
-  suspendSupplier,
-  reinstateSupplier,
   exportSuppliers,
   importSuppliers,
   downloadSupplierImportTemplate,
@@ -109,6 +104,7 @@ export default function SupplierListPage() {
       const params: Record<string, unknown> = { page, page_size: pageSize };
       if (filterName) params.search = filterName;
       if (filterStatus) params.status = filterStatus;
+      if (filterStatus === "approved") params.usage = "mass_production";
       const resp = await listSuppliers(params);
       setSuppliers(resp.items);
       setTotal(resp.total);
@@ -147,18 +143,6 @@ export default function SupplierListPage() {
     }
   };
 
-  const handleApprove = async (id: string) => {
-    try {
-      await approveSupplier(id);
-      message.success(t("list.approveSuccess"));
-      fetchSuppliers();
-      fetchStats();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed"));
-    }
-  };
-
   const handleReject = (id: string) => {
     reasonInputRef.current = "";
     Modal.confirm({
@@ -188,61 +172,6 @@ export default function SupplierListPage() {
         }
       },
     });
-  };
-
-  const handleConfirmApproved = async (id: string) => {
-    try {
-      await confirmApproved(id);
-      message.success(t("messages.confirmApproveSuccess"));
-      fetchSuppliers();
-      fetchStats();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed"));
-    }
-  };
-
-  const handleSuspend = (id: string) => {
-    reasonInputRef.current = "";
-    Modal.confirm({
-      title: t("list.suspendSupplierTitle"),
-      content: (
-        <Input.TextArea
-          rows={3}
-          placeholder={t("messages.enterSuspendReason")}
-          onChange={(e) => {
-            reasonInputRef.current = e.target.value;
-          }}
-        />
-      ),
-      okText: t("messages.confirmSuspend"),
-      cancelText: tc("actions.cancel"),
-      okButtonProps: { danger: true },
-      onOk: async () => {
-        const reason = reasonInputRef.current || t("list.defaultSuspendReason");
-        try {
-          await suspendSupplier(id, reason);
-          message.success(t("list.suspendSuccess"));
-          fetchSuppliers();
-          fetchStats();
-        } catch (e: unknown) {
-          const err = e as { response?: { data?: { detail?: string } } };
-          message.error(err.response?.data?.detail || tc("messages.operationFailed"));
-        }
-      },
-    });
-  };
-
-  const handleReinstate = async (id: string) => {
-    try {
-      await reinstateSupplier(id);
-      message.success(t("list.resumeSuccess"));
-      fetchSuppliers();
-      fetchStats();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed"));
-    }
   };
 
   const columns = [
@@ -285,11 +214,9 @@ export default function SupplierListPage() {
             {tc("actions.view")}
           </Button>
           {canApprove('supplier') && record.status === "pending_review" && (
-            <Popconfirm title={t("messages.confirmApproveSupplier")} onConfirm={() => handleApprove(record.supplier_id)}>
-              <Button size="small" type="primary" icon={<CheckCircleOutlined />}>
-                {t("messages.approve")}
-              </Button>
-            </Popconfirm>
+            <Button size="small" type="primary" icon={<CheckCircleOutlined />} onClick={() => navigate(`/suppliers/${record.supplier_id}`)}>
+              {t("admission.actions.screen")}
+            </Button>
           )}
           {canApprove('supplier') && record.status === "pending_review" && (
             <Button
@@ -302,28 +229,24 @@ export default function SupplierListPage() {
             </Button>
           )}
           {canApprove('supplier') && record.status === "audit_required" && (
-            <Popconfirm title={t("messages.confirmAuditApprove")} onConfirm={() => handleConfirmApproved(record.supplier_id)}>
-              <Button size="small" type="primary" icon={<CheckCircleOutlined />}>
-                {t("messages.confirmApprove")}
-              </Button>
-            </Popconfirm>
+            <Button size="small" type="primary" icon={<CheckCircleOutlined />} onClick={() => navigate(`/suppliers/${record.supplier_id}`)}>
+              {t("admission.actions.approve")}
+            </Button>
           )}
           {canApprove('supplier') && record.status === "approved" && (
             <Button
               size="small"
               danger
               icon={<StopOutlined />}
-              onClick={() => handleSuspend(record.supplier_id)}
+              onClick={() => navigate(`/suppliers/${record.supplier_id}`)}
             >
               {t("messages.suspend")}
             </Button>
           )}
           {canApprove('supplier') && record.status === "suspended" && (
-            <Popconfirm title={t("messages.confirmResumeSupplier")} onConfirm={() => handleReinstate(record.supplier_id)}>
-              <Button size="small" icon={<RollbackOutlined />}>
-                {t("messages.resume")}
-              </Button>
-            </Popconfirm>
+            <Button size="small" icon={<RollbackOutlined />} onClick={() => navigate(`/suppliers/${record.supplier_id}`)}>
+              {t("messages.resume")}
+            </Button>
           )}
         </Space>
       ),
@@ -344,6 +267,7 @@ export default function SupplierListPage() {
           <Button icon={<DownloadOutlined />} onClick={() => exportSuppliers({
             search: filterName || undefined,
             status: filterStatus,
+            usage: filterStatus === "approved" ? "mass_production" : undefined,
           })}>
             {tc("actions.export")}
           </Button>

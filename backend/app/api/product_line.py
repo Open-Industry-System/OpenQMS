@@ -20,6 +20,8 @@ async def list_product_lines(
 ):
     # Filter product lines by accessible factories; GROUP ADMIN sees all
     accessible = scope.factory_scope.accessible_factory_ids
+    if scope.effective_factory_id is not None:
+        accessible = [scope.effective_factory_id]
     items = await product_line_service.list_product_lines(db, is_active, accessible_factory_ids=accessible)
     return schemas.ProductLineListResponse(
         items=[schemas.ProductLineResponse.model_validate(i) for i in items]

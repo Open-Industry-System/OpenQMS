@@ -67,6 +67,42 @@
   "placeholder": {
     "searchSupplier": "搜索供应商"
   },
+  "package": {
+    "direction": "提交方向",
+    "inbound": "供应商提交",
+    "outbound": "对客提交",
+    "drawingRevision": "图纸版本",
+    "trialBatch": "试生产批次",
+    "customerRequirements": "客户要求版本",
+    "disposition": "材料处理",
+    "submit": "提交",
+    "retain": "留存备查",
+    "not_applicable": "不适用",
+    "sourceVersion": "证据来源版本",
+    "evidenceFile": "上传证据文件（最多 10 MiB）",
+    "internallyApproved": "内审通过",
+    "awaitingCustomer": "待对客提交",
+    "download": "下载对客资料包",
+    "downloadError": "资料下载失败"
+  },
+  "customer": {
+    "registerSubmission": "登记对客提交",
+    "registerDecision": "登记客户决定",
+    "receipt": "回执编号",
+    "reference": "受控凭证位置",
+    "occurredAt": "实际发生时间",
+    "decision": "客户决定",
+    "productionScope": "适用生产范围",
+    "site": "制造地点",
+    "process": "工序",
+    "tool": "生产工装",
+    "cavities": "生产型腔（逗号分隔）",
+    "submissionReason": "提交原因",
+    "quantity": "临时批准件数",
+    "expires": "临时批准到期时间",
+    "reviewHistory": "历史评审与附件",
+    "status": { "approved": "客户正式批准", "pending": "待客户决定", "interim_approved": "客户临时批准", "rejected": "客户拒绝" }
+  },
   "label": {
     "required": "是",
     "notRequired": "—",

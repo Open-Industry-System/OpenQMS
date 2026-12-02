@@ -93,6 +93,7 @@ async def create_capa(
     product_line_code: str = "DC-DC-100",
     factory_id: uuid.UUID | None = None,
     supplier_id: uuid.UUID | None = None,
+    *, gate_evidence: dict | None = None,
 ) -> CAPAEightD:
     await validate_product_line(db, product_line_code)
     # Check if duplicate document_no exists
@@ -121,6 +122,7 @@ async def create_capa(
         created_by=user_id,
         factory_id=factory_id,
         supplier_id=supplier_id,
+        gate_evidence=gate_evidence,
     )
     db.add(capa)
 
@@ -135,12 +137,15 @@ async def create_capa(
     }
     if supplier_id is not None:
         changed_fields["supplier_id"] = str(supplier_id)
+    if gate_evidence:
+        changed_fields["sources"] = gate_evidence["sources"]
     audit_log = AuditLog(
         table_name="capa_eightd",
         record_id=report_id,
         action="CREATE",
         changed_fields=changed_fields,
         operated_by=user_id,
+        factory_id=factory_id,
     )
     db.add(audit_log)
 
@@ -260,6 +265,8 @@ async def update_capa(
         # US-E2E-01.6: freeze product_line once risk input exists or D7+
         # (mirror supplier_id freeze — input.product_line_code must stay aligned).
         if new_pl != capa.product_line_code:
+            if capa.sources:
+                raise ValueError("已登记来源的 8D 不可单独变更产品线")
             existing_input = await db.scalar(
                 select(SupplierRiskCapaInput.input_id).where(
                     SupplierRiskCapaInput.capa_id == capa.report_id
@@ -345,6 +352,15 @@ async def update_capa(
         await _extract_d8_with_cleanup(db, capa, update_data["d8_closure"])
 
     changed_fields = {}
+    if "d2_fact" in update_data:
+        from app.services.capa_gate_evidence import record_problem_fact
+        update_data = dict(update_data)
+        fact = update_data.pop("d2_fact")
+        reason = update_data.pop("revision_reason", None)
+        before = capa.d2_fact
+        record_problem_fact(capa, fact, reason, user_id)
+        if before != capa.d2_fact:
+            changed_fields["d2_fact"] = {"before": before, "after": capa.d2_fact, "reason": reason}
     for key, value in update_data.items():
         if value is not None and hasattr(capa, key):
             old_value = getattr(capa, key)
@@ -368,20 +384,9 @@ async def update_capa(
             action="UPDATE",
             changed_fields=changed_fields,
             operated_by=user_id,
+            factory_id=capa.factory_id,
         )
         db.add(audit_log)
-
-    # Close linked risk alerts if CAPA reached D8_CLOSURE
-    if capa.status == "D8_CLOSURE":
-        from sqlalchemy import update
-
-        from app.models.supplier_risk import SupplierRiskAlert
-        await db.execute(
-            update(SupplierRiskAlert)
-            .where(SupplierRiskAlert.linked_capa_id == capa.report_id)
-            .where(SupplierRiskAlert.status != "closed")
-            .values(status="closed", handled_at=func.now())
-        )
 
     if embedding_changed:
         await enqueue_embedding(db, "capa", capa.report_id, capa.product_line_code, capa.factory_id)
@@ -501,7 +506,7 @@ async def _d7_completion_gate(db: AsyncSession, capa) -> None:
         )
 
 
-async def _d8_doc_gate_gate(db: AsyncSession, capa: CAPAEightD) -> None:
+async def _d8_doc_gate_gate(db: AsyncSession, capa: CAPAEightD) -> list[dict]:
     """D8_GATE_PENDING→D8_APPROVAL_PENDING: require latest decision=passed + C8/C9 freshness.
 
     Structured waiver: version_snapshot still lists every audited doc (including
@@ -625,6 +630,7 @@ async def _d8_doc_gate_gate(db: AsyncSession, capa: CAPAEightD) -> None:
             or latest.sha256_hash != snap.get("sha256")
         ):
             raise ValueError("文档已变更，请重新审核")
+    return decision.version_snapshot or []
 
 
 async def advance_capa(
@@ -656,6 +662,7 @@ async def advance_capa(
     if not can_transition(current, target):
         raise ValueError(f"Cannot transition from {capa.status} to {target.value}")
 
+    approved_documents = []
     # per-edge 闸口分发
     if current == EightDState.D7_PREVENTION and target == EightDState.D7_COMPLETED:
         await _d7_completion_gate(db, capa)
@@ -679,12 +686,26 @@ async def advance_capa(
             raise ValueError("D7 lessons 抽取失败，不可推进，请重试") from e
     elif current == EightDState.D8_GATE_PENDING and target == EightDState.D8_APPROVAL_PENDING:
         await _d8_doc_gate_gate(db, capa)
+        capa.gate_evidence = {**(capa.gate_evidence or {}), "document_gate_submitted": True}
     elif current == EightDState.D8_APPROVAL_PENDING and target == EightDState.D8_CLOSURE:
-        # 权限由 require_advance_permission 强制；关闭前 fail-closed 知识沉淀 → 横向扩散
-        from app.services.knowledge_sink_service import sink_capa_on_close
-        await sink_capa_on_close(db, capa, user_id, manual=False)
+        if (capa.gate_evidence or {}).get("document_gate_submitted"):
+            approved_documents = await _d8_doc_gate_gate(db, capa)
+        if req.closure_conclusion is not None:
+            if not req.closure_conclusion.strip():
+                raise ValueError("正式关闭须填写结论")
+            capa.d8_closure = req.closure_conclusion.strip()
+        capa.gate_evidence = {
+            **(capa.gate_evidence or {}),
+            "closure_version": (capa.closure_version or 0) + 1,
+        }
         from app.services.capa_lateral_diffusion_service import run_lateral_diffusion_check
-        await run_lateral_diffusion_check(db, capa, user_id)
+        from app.services.knowledge_sink_service import sink_capa_on_close
+        if (capa.gate_evidence or {}).get("lateral_assessments") is not None:
+            await run_lateral_diffusion_check(db, capa, user_id)
+            await sink_capa_on_close(db, capa, user_id, use_approved_record=True)
+        else:
+            await sink_capa_on_close(db, capa, user_id, manual=False)
+            await run_lateral_diffusion_check(db, capa, user_id)
     elif current == EightDState.D8_APPROVAL_PENDING and target == EightDState.D7_PREVENTION:
         if not req.reject_reason or not req.reject_reason.strip():
             raise ValueError("驳回需填写理由")
@@ -696,15 +717,33 @@ async def advance_capa(
         current_rc = (capa.d4_root_cause or "").strip()
         if not current_rc:
             raise ValueError("D4→D5 需先填写根因并验证")
-        cnt = await db.scalar(select(func.count()).select_from(CapaRootCauseVerification).where(
-            CapaRootCauseVerification.capa_id == capa.report_id,
-            CapaRootCauseVerification.factory_id == capa.factory_id,
-            CapaRootCauseVerification.conclusion == "passed",
-            CapaRootCauseVerification.root_cause_text == current_rc,
-        ))
-        if cnt < 1:
+        verifications = await db.scalars(
+            select(CapaRootCauseVerification)
+            .where(
+                CapaRootCauseVerification.capa_id == capa.report_id,
+                CapaRootCauseVerification.factory_id == capa.factory_id,
+            )
+            .order_by(CapaRootCauseVerification.created_at, CapaRootCauseVerification.verification_id)
+        )
+        latest_conclusions = {
+            verification.root_cause_text.strip(): verification.conclusion for verification in verifications
+        }
+        if latest_conclusions.get(current_rc) != "passed":
             raise ValueError("D4→D5 需当前根因已验证")
-    # D1→D2、D2→D3、D3→D4、D5→D6、D6→D7_PREVENTION、D8→ARCHIVED：无闸口
+        if "pending" in latest_conclusions.values():
+            raise ValueError("D4→D5 需先完成待验证原因的调查")
+    elif current == EightDState.D5_CORRECTION and target == EightDState.D6_VERIFICATION:
+        from app.services.capa_gate_evidence import require_actions
+        await require_actions(db, capa)
+    elif current == EightDState.D6_VERIFICATION and target == EightDState.D7_PREVENTION:
+        from app.services.capa_gate_evidence import require_effectiveness
+        require_effectiveness(capa)
+    elif current == EightDState.D1_TEAM and target == EightDState.D2_DESCRIPTION:
+        from app.services.capa_gate_evidence import require_team_owner
+        await require_team_owner(db, capa)
+    elif current == EightDState.D2_DESCRIPTION and target == EightDState.D3_INTERIM:
+        if capa.sources and not capa.d2_fact:
+            raise ValueError("D2 必须保留批次实测和原始量测记录")
 
     old_status = capa.status
     capa.status = target.value
@@ -715,6 +754,7 @@ async def advance_capa(
         action="TRANSITION",
         changed_fields={"old_status": old_status, "new_status": target.value},
         operated_by=user_id,
+        factory_id=capa.factory_id,
     )
     db.add(audit_log)
 
@@ -733,8 +773,12 @@ async def advance_capa(
     if current == EightDState.D8_APPROVAL_PENDING and target == EightDState.D8_CLOSURE:
         db.add(AuditLog(
             table_name="capa_eightd", record_id=capa.report_id,
-            action="D8_APPROVED", changed_fields={"old_status": old_status, "new_status": target.value},
-            operated_by=user_id,
+            action="D8_APPROVED", changed_fields={
+                "old_status": old_status, "new_status": target.value,
+                "closure_version": capa.closure_version, "conclusion": capa.d8_closure,
+                "documents": approved_documents,
+            },
+            operated_by=user_id, factory_id=capa.factory_id,
         ))
     elif current == EightDState.D8_APPROVAL_PENDING and target == EightDState.D7_PREVENTION:
         db.add(AuditLog(

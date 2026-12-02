@@ -26,6 +26,10 @@
     "submitReview": "提交审核",
     "archive": "归档",
     "approve": "批准",
+    "createRevisionDraft": "创建草稿",
+    "revisionDraft": "修订草稿",
+    "startRevision": "开启修订",
+    "reason": "填写退回或修订原因",
     "rework": "打回修改",
     "resubmit": "重新提交"
   },

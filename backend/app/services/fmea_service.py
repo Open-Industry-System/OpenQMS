@@ -1,5 +1,6 @@
 import re
 import uuid
+from copy import deepcopy
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, or_, select, update
@@ -15,6 +16,7 @@ from app.models.graph_sync_outbox import GraphSyncOutbox
 from app.models.spc import SPCAlarm
 from app.models.special_characteristic import SpecialCharacteristic
 from app.services.embedding_outbox import delete_embeddings_for_entity, enqueue_embedding
+from app.services.fmea_submission import validate_fmea_submission
 from app.services.product_line_service import lock_candidate_scopes, validate_product_line
 from app.services.version_service import _create_fmea_version_no_commit
 from app.state_machines.fmea_state import FMEAState, can_transition
@@ -32,6 +34,8 @@ async def list_fmeas(
     factory_id: uuid.UUID | None = None,
     fmea_type: str | None = None,
     search: str | None = None,
+    *,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
 ) -> tuple[list[FMEADocument], int]:
     query = select(FMEADocument)
     count_query = select(func.count(FMEADocument.fmea_id))
@@ -56,6 +60,10 @@ async def list_fmeas(
     if factory_id is not None:
         query = query.where(FMEADocument.factory_id == factory_id)
         count_query = count_query.where(FMEADocument.factory_id == factory_id)
+
+    if allowed_factory_ids is not None:
+        query = query.where(FMEADocument.factory_id.in_(allowed_factory_ids))
+        count_query = count_query.where(FMEADocument.factory_id.in_(allowed_factory_ids))
 
     if fmea_type:
         query = query.where(FMEADocument.fmea_type == fmea_type)
@@ -210,6 +218,8 @@ def _validate_step6_optimization(graph_data: dict) -> None:
     nodes = graph_data.get("nodes") or []
     edges = graph_data.get("edges") or []
     node_map = {n.get("id"): n for n in nodes}
+    wizard_scope = graph_data.get("wizardScope") or {}
+    requires_verification = bool(wizard_scope.get("scope") or wizard_scope.get("purpose"))
 
     def _source_of(ra_id):
         """反向 OPTIMIZED_BY 找 RA 的源节点（FC，或 placeholder 行的 FM）。"""
@@ -236,6 +246,8 @@ def _validate_step6_optimization(graph_data: dict) -> None:
                 missing.append("revised_ap")
             if missing:
                 raise ValueError("step6_completed_fields_required")
+            if requires_verification and not (node.get("verification_evidence") or "").strip():
+                raise ValueError("step6_verification_evidence_required")
         source = _source_of(node.get("id"))
         if status == "not_executed":
             reason_ok = bool(source) and (
@@ -267,8 +279,9 @@ def _validate_step6_optimization(graph_data: dict) -> None:
                     for e in edges:
                         if e.get("source") == src_id and e.get("type") == "DETECTED_BY":
                             dc = node_map.get(e.get("target"))
-                            if dc and (dc.get("detection") or 0) > d:
+                            if dc:
                                 d = dc.get("detection") or 0
+                                break
                     if d:
                         break
                 if s >= 9 and calculate_ap(s, o, d) in ("H", "M"):
@@ -287,6 +300,7 @@ async def _apply_fmea_update(
     confirmed_latest_lock_version: int | None = None,
 ) -> FMEADocument:
     """无提交核心：执行 update_fmea 的全部副作用但不 commit/refresh，供 auto_fill_d7 单事务复用。"""
+    observed_factory_id = fmea.factory_id
     observed_product_line = fmea.product_line_code
     if product_line_code is not None:
         await lock_candidate_scopes(db, [
@@ -300,10 +314,9 @@ async def _apply_fmea_update(
         .execution_options(populate_existing=True)
     )
     fresh = result.scalar_one()
-    if (
-        product_line_code is not None
-        and fresh.product_line_code != observed_product_line
-    ):
+    if fresh.status not in ("draft", "rework"):
+        raise ValueError("fmea_edit_state_changed")
+    if fresh.factory_id != observed_factory_id or fresh.product_line_code != observed_product_line:
         raise ValueError("product_line_changed_again")
 
     if confirmed_latest_lock_version is not None:
@@ -394,13 +407,19 @@ async def update_fmea(
     return fmea
 
 
-async def delete_fmea(db: AsyncSession, fmea_id: uuid.UUID, user_id: uuid.UUID) -> None:
+async def delete_fmea(
+    db: AsyncSession,
+    fmea_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    expected_scope: tuple[uuid.UUID, str] | None = None,
+) -> None:
     fmea = await get_fmea(db, fmea_id)
     if fmea is None:
         raise ValueError("FMEA not found")
-    observed_product_line = fmea.product_line_code
+    observed_scope = expected_scope or (fmea.factory_id, fmea.product_line_code)
     await lock_candidate_scopes(
-        db, [(fmea.factory_id, observed_product_line)]
+        db, [observed_scope]
     )
     fresh = await db.scalar(
         select(FMEADocument)
@@ -410,11 +429,10 @@ async def delete_fmea(db: AsyncSession, fmea_id: uuid.UUID, user_id: uuid.UUID) 
     )
     if fresh is None:
         raise ValueError("FMEA not found")
-    if (
-        fresh.factory_id != fmea.factory_id
-        or fresh.product_line_code != observed_product_line
-    ):
+    if (fresh.factory_id, fresh.product_line_code) != observed_scope:
         raise ValueError("product_line_changed_again")
+    if expected_scope is not None and fresh.status not in ("draft", "rework"):
+        raise ValueError("fmea_edit_state_changed")
     fmea = fresh
     # Audit log for deletion
     audit_log = AuditLog(
@@ -476,12 +494,32 @@ async def transition_fmea(
     user_id: uuid.UUID,
     reason: str | None = None,
 ) -> FMEADocument:
+    original_scope = (fmea.factory_id, fmea.product_line_code)
+    original_status = fmea.status
+    fmea = (
+        await db.execute(
+            select(FMEADocument)
+            .where(FMEADocument.fmea_id == fmea.fmea_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if fmea is None or (fmea.factory_id, fmea.product_line_code) != original_scope:
+        raise ValueError("FMEA 的数据范围已变化，请刷新后重试")
+    if fmea.status != original_status:
+        raise ValueError("FMEA 的状态已变化，请刷新后重试")
     current = FMEAState(fmea.status)
     target = FMEAState(target_status)
 
     if not can_transition(current, target):
         allowed = [s.value for s in FMEAState if can_transition(current, s)]
         raise ValueError(f"Cannot transition from {fmea.status} to {target_status}. Allowed: {allowed}")
+
+    if target == FMEAState.IN_REVIEW:
+        current_graph = deepcopy(fmea.graph_data or {})
+        validate_fmea_submission(current_graph, process_fmea=fmea.fmea_type == "PFMEA")
+        if current_graph != fmea.graph_data:
+            fmea.graph_data = current_graph
 
     old_status = fmea.status
     fmea.status = target_status

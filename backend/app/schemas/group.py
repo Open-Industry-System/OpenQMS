@@ -11,13 +11,16 @@ class FactoryKPI(BaseModel):
     factory_code: str
     factory_name: str
     open_fmea_count: int = 0
-    open_capa_count: int = 0
+    open_capa_count: int | None = 0
     overdue_capa_count: int = 0
     active_spc_alarms: int = 0
     pending_iqc_inspections: int = 0
-    open_scars: int = 0
+    open_scars: int | None = 0
     open_supplier_risk_alerts: int = 0
     recent_audit_findings: int = 0
+    abnormal_iqc_count: int | None = 0
+    product_line_codes: list[str] = Field(default_factory=list)
+    quality_data: dict = Field(default_factory=dict)
 
 
 class GroupDashboardResponse(BaseModel):

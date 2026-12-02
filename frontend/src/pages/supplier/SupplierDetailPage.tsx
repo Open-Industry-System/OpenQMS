@@ -44,16 +44,14 @@ import {
   deleteCertification,
   listEvaluations,
   createEvaluation,
-  approveSupplier,
+  decideSupplierEvaluation,
   rejectSupplier,
-  confirmApproved,
-  suspendSupplier,
-  reinstateSupplier,
 } from "../../api/supplier";
 import { listAuditPlans } from "../../api/audit";
 import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
+import SupplierDecisionModal, { type SupplierDecision } from "./components/SupplierDecisionModal";
 import dayjs from "dayjs";
 
 const { Option } = Select;
@@ -107,7 +105,7 @@ export default function SupplierDetailPage() {
   const { message } = App.useApp();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { user: _user } = useAuthStore();
+  const { user } = useAuthStore();
   const { t } = useTranslation("supplier");
   const { t: tc } = useTranslation("common");
   const STATUS_MAP = useStatusMap();
@@ -133,13 +131,14 @@ export default function SupplierDetailPage() {
   const [evalForm] = Form.useForm();
   const [evalSaving, setEvalSaving] = useState(false);
   const [evalPreview, setEvalPreview] = useState<number | null>(null);
+  const [evaluationToReturn, setEvaluationToReturn] = useState<SupplierEvaluation>();
+  const [evaluationReturnReason, setEvaluationReturnReason] = useState("");
 
   const [auditPlans, setAuditPlans] = useState<AuditPlan[]>([]);
 
   const [rejectModalVisible, setRejectModalVisible] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
-  const [suspendModalVisible, setSuspendModalVisible] = useState(false);
-  const [suspendReason, setSuspendReason] = useState("");
+  const [decision, setDecision] = useState<SupplierDecision>();
   const [transitioning, setTransitioning] = useState(false);
 
   const [relatedData, setRelatedData] = useState<{
@@ -223,6 +222,7 @@ export default function SupplierDetailPage() {
         contact_phone: supplier.contact_phone,
         contact_email: supplier.contact_email,
         address: supplier.address,
+        manufacturing_site: supplier.manufacturing_site,
         product_scope: supplier.product_scope,
         audit_plan_id: supplier.audit_plan_id,
       });
@@ -272,6 +272,11 @@ export default function SupplierDetailPage() {
         issued_by: cert.issued_by,
         issue_date: cert.issue_date ? dayjs(cert.issue_date) : null,
         expiry_date: cert.expiry_date ? dayjs(cert.expiry_date) : null,
+        file_url: cert.file_url,
+        manufacturing_site: cert.manufacturing_site,
+        activity_scope: cert.activity_scope,
+        verification_status: cert.verification_status,
+        verification_ref: cert.verification_ref,
       });
     } else {
       certForm.resetFields();
@@ -286,8 +291,8 @@ export default function SupplierDetailPage() {
       setCertSaving(true);
       const payload = {
         ...values,
-        issue_date: values.issue_date ? values.issue_date.toISOString() : null,
-        expiry_date: values.expiry_date ? values.expiry_date.toISOString() : null,
+        issue_date: values.issue_date ? values.issue_date.format("YYYY-MM-DD") : null,
+        expiry_date: values.expiry_date ? values.expiry_date.format("YYYY-MM-DD") : null,
       };
       if (certEditing) {
         await updateCertification(id, certEditing.cert_id, payload);
@@ -333,7 +338,7 @@ export default function SupplierDetailPage() {
     try {
       const values = await evalForm.validateFields();
       setEvalSaving(true);
-      const payload = { ...values };
+      const payload = { ...values, status: "pending_review" as const };
       await createEvaluation(id, payload);
       message.success(t("messages.evalSubmitSuccess"));
       evalForm.resetFields();
@@ -349,17 +354,18 @@ export default function SupplierDetailPage() {
     }
   };
 
-  const handleApprove = async () => {
-    if (!id) return;
-    setTransitioning(true);
+  const reviewEvaluation = async (evaluation: SupplierEvaluation, action: "submit" | "approve" | "return", reason?: string) => {
+    if (!id || !evaluation.version) return;
+    setEvalSaving(true);
     try {
-      await approveSupplier(id);
-      message.success(t("messages.approveSuccess"));
-      loadSupplier();
+      await decideSupplierEvaluation(id, evaluation.eval_id, { action, version: evaluation.version, reason });
+      setEvaluationToReturn(undefined);
+      setEvaluationReturnReason("");
+      await loadEvals();
     } catch {
       message.error(t("messages.operationFailed"));
     } finally {
-      setTransitioning(false);
+      setEvalSaving(false);
     }
   };
 
@@ -367,54 +373,10 @@ export default function SupplierDetailPage() {
     if (!id) return;
     setTransitioning(true);
     try {
-      await rejectSupplier(id, rejectReason);
+      await rejectSupplier(id, rejectReason, supplier?.updated_at);
       message.success(t("messages.rejectSuccess"));
       setRejectModalVisible(false);
       setRejectReason("");
-      loadSupplier();
-    } catch {
-      message.error(t("messages.operationFailed"));
-    } finally {
-      setTransitioning(false);
-    }
-  };
-
-  const handleConfirmApproved = async () => {
-    if (!id) return;
-    setTransitioning(true);
-    try {
-      await confirmApproved(id);
-      message.success(t("messages.confirmApproveSuccess"));
-      loadSupplier();
-    } catch {
-      message.error(t("messages.operationFailed"));
-    } finally {
-      setTransitioning(false);
-    }
-  };
-
-  const handleSuspend = async () => {
-    if (!id) return;
-    setTransitioning(true);
-    try {
-      await suspendSupplier(id, suspendReason);
-      message.success(t("messages.suspendSuccess"));
-      setSuspendModalVisible(false);
-      setSuspendReason("");
-      loadSupplier();
-    } catch {
-      message.error(t("messages.operationFailed"));
-    } finally {
-      setTransitioning(false);
-    }
-  };
-
-  const handleReinstate = async () => {
-    if (!id) return;
-    setTransitioning(true);
-    try {
-      await reinstateSupplier(id);
-      message.success(t("messages.resumeSuccess"));
       loadSupplier();
     } catch {
       message.error(t("messages.operationFailed"));
@@ -444,6 +406,10 @@ export default function SupplierDetailPage() {
     { title: t("table.certType"), dataIndex: "cert_type", key: "cert_type" },
     { title: t("table.certNo"), dataIndex: "cert_no", key: "cert_no" },
     { title: t("table.issuedBy"), dataIndex: "issued_by", key: "issued_by" },
+    { title: t("identity.manufacturingSite"), dataIndex: "manufacturing_site", key: "manufacturing_site" },
+    { title: t("admission.fields.activity_scope"), dataIndex: "activity_scope", key: "activity_scope" },
+    { title: t("admission.fields.verification_status"), dataIndex: "verification_status", key: "verification_status",
+      render: (value?: string) => value ? t(`admission.certificateStatus.${value}`) : "—" },
     {
       title: t("table.issueDate"),
       dataIndex: "issue_date",
@@ -572,9 +538,19 @@ export default function SupplierDetailPage() {
               <Form.Item label={t("form.address")} name="address">
                 <Input />
               </Form.Item>
+              {isNew && (
+                <Row gutter={16}>
+                  <Col span={8}><Form.Item label={t("identity.creditCode")} name="unified_credit_code"><Input maxLength={30} /></Form.Item></Col>
+                  <Col span={8}><Form.Item label={t("identity.externalCode")} name="external_supplier_code"><Input maxLength={100} /></Form.Item></Col>
+                </Row>
+              )}
+              <Form.Item label={t("identity.manufacturingSite")} name="manufacturing_site"><Input maxLength={255} /></Form.Item>
               <Form.Item label={t("form.productScope")} name="product_scope">
                 <TextArea rows={3} />
               </Form.Item>
+              {supplier && ["approved", "suspended"].includes(supplier.status) && (
+                <Form.Item label={t("admission.fields.change_reason")} name="change_reason"><Input maxLength={500} /></Form.Item>
+              )}
               {supplier?.status === "audit_required" && (
                 <Form.Item label={t("form.auditPlan")} name="audit_plan_id">
                   <Select allowClear placeholder={t("form.selectAuditPlan")}>
@@ -602,6 +578,18 @@ export default function SupplierDetailPage() {
                 <div>{supplier.short_name}</div>
               </Col>
               <Col span={12}>
+                <Text type="secondary">{t("identity.manufacturingSite")}</Text>
+                <div>{supplier.manufacturing_site ?? "—"}</div>
+              </Col>
+              {supplier.unified_credit_code && <Col span={12}>
+                <Text type="secondary">{t("identity.creditCode")}</Text>
+                <div>{supplier.unified_credit_code}</div>
+              </Col>}
+              {supplier.external_supplier_code && <Col span={12}>
+                <Text type="secondary">{t("identity.externalCode")}</Text>
+                <div>{supplier.external_supplier_code}</div>
+              </Col>}
+              <Col span={12}>
                 <Text type="secondary">{t("detail.contactName")}</Text>
                 <div>{supplier.contact_name ?? "-"}</div>
               </Col>
@@ -621,6 +609,39 @@ export default function SupplierDetailPage() {
                 <Text type="secondary">{t("detail.productScope")}</Text>
                 <div style={{ whiteSpace: "pre-wrap" }}>{supplier.product_scope ?? "-"}</div>
               </Col>
+              {supplier.approval_scope && supplier.approval && (
+                <Col span={24}>
+                  <DataCard title={t("admission.approvedScope")}>
+                    <Space direction="vertical" size="small">
+                      <Text>{supplier.approval.approval_no} · {supplier.approval.approver}</Text>
+                      <Text>{supplier.approval_scope.manufacturing_site} · {supplier.approval_scope.product_line_code}</Text>
+                      <Text>{supplier.approval_scope.part_no} · {supplier.approval_scope.part_revision} · {supplier.approval_scope.customer_name}</Text>
+                      <Text>{supplier.approval_scope.effective_from} ~ {supplier.approval_scope.effective_to}</Text>
+                      {supplier.approval.audit && <Text>{t("form.auditPlan")} · {supplier.approval.audit.number}</Text>}
+                      {supplier.approval.ppap && <Text>PPAP · {supplier.approval.ppap.number}</Text>}
+                    </Space>
+                  </DataCard>
+                </Col>
+              )}
+              {!!supplier.pending_changes?.length && (
+                <Col span={24}>
+                  <DataCard title={t("admission.pendingChanges")}>
+                    <List dataSource={supplier.pending_changes} renderItem={item => (
+                      <List.Item>{dayjs(item.requested_at).format("YYYY-MM-DD HH:mm")} · {item.reason} ·{" "}
+                        {Object.values(item.fields).map(field => `${field.before ?? "—"} → ${field.after}`).join(" / ")}
+                      </List.Item>
+                    )} />
+                  </DataCard>
+                </Col>
+              )}
+              {supplier.suspension && supplier.status === "suspended" && (
+                <Col span={24}>
+                  <Text type="secondary">{t("admission.fields.effective_at")}</Text>
+                  <div>{dayjs(supplier.suspension.effective_at).format("YYYY-MM-DD HH:mm")}</div>
+                  <Text type="secondary">{t("admission.fields.in_transit_disposition")}</Text>
+                  <div>{supplier.suspension.in_transit_disposition}</div>
+                </Col>
+              )}
               {supplier?.status === "audit_required" && (
                 <Col span={24}>
                   <Text type="secondary">{t("detail.auditPlan")}</Text>
@@ -707,9 +728,19 @@ export default function SupplierDetailPage() {
                           <span style={{ fontWeight: 400, color: "#666" }}>
                             {t("detail.totalScore", { score: ev.total_score })}
                           </span>
-                          <Tag>{ev.eval_type === "quarterly" ? t("form.quarterly") : t("form.annual")}</Tag>
+                          <Tag>{t(`form.${ev.eval_type}`)}</Tag>
+                          <Tag>{t(`review.${ev.status}`)}</Tag>
+                          {ev.rule_version && <Tag>{ev.rule_version}</Tag>}
                         </Space>
                       }
+                      extra={ev.status === "pending_review" && canApprove("supplier") ? (
+                        <Space>
+                          <Button loading={evalSaving} onClick={() => reviewEvaluation(ev, "approve")}>{t("review.approve")}</Button>
+                          <Button onClick={() => setEvaluationToReturn(ev)}>{t("review.return")}</Button>
+                        </Space>
+                      ) : ev.status === "draft" && (ev.evaluated_by === user?.user_id || canApprove("supplier")) ? (
+                        <Button loading={evalSaving} onClick={() => reviewEvaluation(ev, "submit")}>{t("detail.submitEvaluation")}</Button>
+                      ) : undefined}
                     >
                       <Row gutter={16}>
                         <Col span={8}>
@@ -758,6 +789,14 @@ export default function SupplierDetailPage() {
                             <div>{ev.notes}</div>
                           </Col>
                         )}
+                        {ev.review_history?.map(entry => (
+                          <Col span={24} key={entry.decided_at}>
+                            <Text type="secondary">
+                              {t(`review.actions.${entry.action}`)} · {dayjs(entry.decided_at).format("YYYY-MM-DD HH:mm")}
+                              {entry.reason ? ` · ${entry.reason}` : ""}
+                            </Text>
+                          </Col>
+                        ))}
                       </Row>
                     </Card>
                   ))}
@@ -953,25 +992,21 @@ export default function SupplierDetailPage() {
             <>
               {supplier.status === "pending_review" && (
                 <>
-                  <Button type="primary" loading={transitioning} onClick={handleApprove}>{t("messages.approve")}</Button>
+                  <Button type="primary" loading={transitioning} onClick={() => setDecision("screen")}>{t("admission.actions.screen")}</Button>
                   <Button danger loading={transitioning} onClick={() => { setRejectReason(""); setRejectModalVisible(true); }}>{t("messages.reject")}</Button>
                 </>
               )}
               {supplier.status === "audit_required" && (
                 <>
-                  <Popconfirm title={t("messages.confirmApproveSupplier")} onConfirm={handleConfirmApproved} okText={tc("actions.confirm")} cancelText={tc("actions.cancel")}>
-                    <Button type="primary" loading={transitioning}>{t("messages.confirmApprove")}</Button>
-                  </Popconfirm>
+                  <Button type="primary" loading={transitioning} onClick={() => setDecision("approve")}>{t("admission.actions.approve")}</Button>
                   <Button danger loading={transitioning} onClick={() => { setRejectReason(""); setRejectModalVisible(true); }}>{t("messages.reject")}</Button>
                 </>
               )}
               {supplier.status === "approved" && (
-                <Button danger loading={transitioning} onClick={() => { setSuspendReason(""); setSuspendModalVisible(true); }}>{t("messages.suspend")}</Button>
+                <Button danger loading={transitioning} onClick={() => setDecision("suspend")}>{t("messages.suspend")}</Button>
               )}
               {supplier.status === "suspended" && (
-                <Popconfirm title={t("messages.confirmResumeSupplier")} onConfirm={handleReinstate} okText={tc("actions.confirm")} cancelText={tc("actions.cancel")}>
-                  <Button type="primary" loading={transitioning}>{t("messages.resume")}</Button>
-                </Popconfirm>
+                <Button type="primary" loading={transitioning} onClick={() => setDecision("restore")}>{t("messages.resume")}</Button>
               )}
             </>
           )}
@@ -1008,6 +1043,14 @@ export default function SupplierDetailPage() {
         <Tabs items={isNew ? tabItems.filter(t => t.key === "info") : tabItems} />
       </DataCard>
 
+      {evaluationToReturn && <Modal title={t("review.return")} open
+        onCancel={() => { setEvaluationToReturn(undefined); setEvaluationReturnReason(""); }}
+        onOk={() => reviewEvaluation(evaluationToReturn, "return", evaluationReturnReason)}
+        okButtonProps={{ disabled: !evaluationReturnReason.trim() }} confirmLoading={evalSaving}>
+        <Input.TextArea rows={3} maxLength={500} aria-label={t("review.reason")} placeholder={t("review.reason")}
+          value={evaluationReturnReason} onChange={event => setEvaluationReturnReason(event.target.value)} />
+      </Modal>}
+
       {/* Certification Modal */}
       {!certModalOpen && (
         <div style={{ display: "none" }}>
@@ -1042,6 +1085,13 @@ export default function SupplierDetailPage() {
           <Form.Item label={t("form.issuedBy")} name="issued_by">
             <Input />
           </Form.Item>
+          <Form.Item label={t("identity.manufacturingSite")} name="manufacturing_site"><Input maxLength={255} /></Form.Item>
+          <Form.Item label={t("admission.fields.activity_scope")} name="activity_scope"><Input maxLength={500} /></Form.Item>
+          <Form.Item label={t("admission.fields.file_url")} name="file_url"><Input maxLength={500} /></Form.Item>
+          <Form.Item label={t("admission.fields.verification_status")} name="verification_status">
+            <Select options={["pending", "verified", "revoked"].map(value => ({ value, label: t(`admission.certificateStatus.${value}`) }))} />
+          </Form.Item>
+          <Form.Item label={t("admission.fields.verification_ref")} name="verification_ref"><Input maxLength={500} /></Form.Item>
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item label={t("form.issueDate")} name="issue_date">
@@ -1076,24 +1126,11 @@ export default function SupplierDetailPage() {
         />
       </Modal>
 
-      {/* Suspend Modal */}
-      <Modal
-        title={t("messages.suspendReason")}
-        open={suspendModalVisible}
-        onCancel={() => setSuspendModalVisible(false)}
-        onOk={handleSuspend}
-        confirmLoading={transitioning}
-        okText={t("messages.confirmSuspend")}
-        cancelText={tc("actions.cancel")}
-        okButtonProps={{ danger: true }}
-      >
-        <TextArea
-          rows={4}
-          placeholder={t("messages.enterSuspendReason")}
-          value={suspendReason}
-          onChange={(e) => setSuspendReason(e.target.value)}
-        />
-      </Modal>
+      {supplier && decision && (
+        <SupplierDecisionModal supplier={supplier} action={decision} audits={auditPlans} certificates={certs}
+          scars={relatedData.scars} onClose={() => setDecision(undefined)}
+          onSaved={record => { setSupplier(record); setDecision(undefined); }} />
+      )}
     </PageShell>
   );
 }

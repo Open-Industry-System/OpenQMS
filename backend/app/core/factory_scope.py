@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.role import UserProductLine
+from app.models.product_line import ProductLine
 from app.models.user import User
 
 if TYPE_CHECKING:
@@ -49,13 +50,16 @@ def resolve_factory_scope(
 
     # 2. Has user_factories records → limited to those factories
     if user_factory_ids:
+        preferred = user.factory_id
+        if user.factory_grants_registered is True and preferred not in user_factory_ids:
+            preferred = None
         return FactoryScope(
             accessible_factory_ids=user_factory_ids,
-            default_factory_id=user.factory_id or user_factory_ids[0],
+            default_factory_id=preferred or user_factory_ids[0],
         )
 
     # 3. Factory user (no user_factories but has factory_id) → fallback to own factory
-    if user.factory_id:
+    if user.factory_id and user.factory_grants_registered is not True:
         return FactoryScope(
             accessible_factory_ids=[user.factory_id],
             default_factory_id=user.factory_id,
@@ -186,12 +190,19 @@ async def get_user_factory_ids(user: User, db: AsyncSession) -> list[UUID]:
     return [row[0] for row in result.all()]
 
 
-async def get_user_product_line_codes(user: User, db: AsyncSession) -> list[str]:
+async def get_user_product_line_codes(
+    user: User, db: AsyncSession, allowed_factory_ids: list[UUID] | None = None,
+) -> list[str]:
     """Fetch the list of product line codes the user has access to."""
-    result = await db.execute(
-        select(UserProductLine.product_line_code).where(UserProductLine.user_id == user.user_id)
+    query = (
+        select(UserProductLine.product_line_code)
+        .join(ProductLine, ProductLine.code == UserProductLine.product_line_code)
+        .where(UserProductLine.user_id == user.user_id, ProductLine.is_active.is_(True))
+        .order_by(UserProductLine.product_line_code)
     )
-    return [row[0] for row in result.all()]
+    if allowed_factory_ids is not None:
+        query = query.where(ProductLine.factory_id.in_(allowed_factory_ids))
+    return list(await db.scalars(query))
 
 
 async def populate_factory_id(

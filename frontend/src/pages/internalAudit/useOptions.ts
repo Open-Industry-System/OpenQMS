@@ -13,6 +13,7 @@ export function useAuditStatusColor(): Record<string, string> {
   return {
     planned: "info",
     in_progress: "warning",
+    suspended: "warning",
     completed: "success",
     cancelled: "info",
   };
@@ -23,6 +24,7 @@ export function useAuditStatusMap(): Record<string, string> {
   return {
     planned: t("status.audit.planned"),
     in_progress: t("status.audit.in_progress"),
+    suspended: t("status.audit.suspended", "已暂停"),
     completed: t("status.audit.completed"),
     cancelled: t("status.audit.cancelled"),
   };
@@ -54,6 +56,7 @@ export function useResultOptions(): { value: string; label: string }[] {
   return [
     { value: "符合", label: t("resultOptions.conform.label") },
     { value: "不符合", label: t("resultOptions.nonConform.label") },
-    { value: "不适用", label: t("resultOptions.notApplicable.label") },
+    { value: "not_applicable", label: t("resultOptions.notApplicable.label") },
+    { value: "not_covered", label: t("resultOptions.notCovered.label", "未覆盖") },
   ];
 }

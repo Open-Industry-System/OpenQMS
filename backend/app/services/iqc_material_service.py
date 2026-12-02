@@ -62,6 +62,8 @@ async def _create_material_inner(
     unit: str | None = None,
     product_line_code: str = "DC-DC-100",
     user_id: uuid.UUID | None = None,
+    *,
+    factory_id: uuid.UUID,
 ) -> IqcMaterial:
     """创建 IqcMaterial + AuditLog，flush 但不 commit。"""
     material = IqcMaterial(
@@ -73,6 +75,7 @@ async def _create_material_inner(
         default_inspection_level=default_inspection_level,
         unit=unit,
         product_line_code=product_line_code,
+        factory_id=factory_id,
         created_by=user_id,
     )
     db.add(material)
@@ -85,6 +88,7 @@ async def _create_material_inner(
             action="CREATE",
             changed_fields={"part_no": part_no, "part_name": part_name},
             operated_by=user_id,
+            factory_id=factory_id,
         ))
 
     return material
@@ -95,6 +99,8 @@ async def bulk_import_materials(
     rows: list[dict],
     product_line_code: str,
     user_id: uuid.UUID,
+    *,
+    factory_id: uuid.UUID,
 ) -> "ImportResult":  # noqa: F821
     from app.utils.excel import MAX_IMPORT_ROWS, ImportResult
     from app.utils.excel import ImportError as ExcelImportError
@@ -157,8 +163,9 @@ async def bulk_import_materials(
                 default_aql=float(row["default_aql"]) if row.get("default_aql") is not None else None,
                 default_inspection_level=row.get("default_inspection_level"),
                 unit=row.get("unit"),
-                product_line_code=row.get("product_line_code", product_line_code),
+                product_line_code=product_line_code,
                 user_id=user_id,
+                factory_id=factory_id,
             )
             created.append(material)
         await db.commit()
@@ -179,12 +186,14 @@ async def create_material(
     unit: str | None = None,
     product_line_code: str = "DC-DC-100",
     user_id: uuid.UUID | None = None,
+    *,
+    factory_id: uuid.UUID,
 ) -> IqcMaterial:
-    material = await _create_material_inner(
-        db, part_no, part_name, part_spec, material_type,
-        default_aql, default_inspection_level, unit, product_line_code, user_id,
-    )
     try:
+        material = await _create_material_inner(
+            db, part_no, part_name, part_spec, material_type,
+            default_aql, default_inspection_level, unit, product_line_code, user_id, factory_id=factory_id,
+        )
         await db.commit()
     except IntegrityError:
         await db.rollback()

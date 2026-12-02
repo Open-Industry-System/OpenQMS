@@ -41,3 +41,5 @@ class DashboardWidgetsResponse(BaseModel):
     supplier: dict = Field(default_factory=dict)
     quality_trend: dict = Field(default_factory=dict)
     errors: dict[str, str] = Field(default_factory=dict)
+    my_tasks: list[dict] = Field(default_factory=list)
+    quality_goals: list[dict] = Field(default_factory=list)

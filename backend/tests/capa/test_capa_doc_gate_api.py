@@ -64,7 +64,7 @@ async def test_d8_gate_blocks_when_deferred(db, capa_with_done_analysis_no_bump)
 async def test_d8_gate_passes_when_decision_passed(db, capa_with_empty_done_analysis):
     """confirm_no_affected → passed → advance to D8_APPROVAL_PENDING."""
     capa, user = capa_with_empty_done_analysis
-    result = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id)
+    result = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id, "经核对适用计划已经覆盖")
     assert result["decision"] == "passed"
     advanced = await capa_service.advance_capa(
         db, capa, user.user_id,
@@ -96,6 +96,7 @@ async def test_api_advance_blocks_without_analysis(admin_client, capa_d8_gate):
     capa, _ = capa_d8_gate
     resp = await admin_client.post(
         f"/api/capa/{capa.report_id}/advance",
+        params={"factory_id": str(capa.factory_id)},
         json={"target_state": "D8_APPROVAL_PENDING"},
     )
     assert resp.status_code == 400
@@ -106,12 +107,14 @@ async def test_api_advance_blocks_without_analysis(admin_client, capa_d8_gate):
 async def test_api_advance_passes_after_confirm(admin_client, capa_with_empty_done_analysis):
     capa, _ = capa_with_empty_done_analysis
     conf = await admin_client.post(
-        f"/api/capa/{capa.report_id}/doc-gate/confirm-no-affected"
+        f"/api/capa/{capa.report_id}/doc-gate/confirm-no-affected",
+        json={"reason": "核对现行产品线文件后确认无需修改"},
     )
     assert conf.status_code == 200
     assert conf.json()["decision"] == "passed"
     resp = await admin_client.post(
         f"/api/capa/{capa.report_id}/advance",
+        params={"factory_id": str(capa.factory_id)},
         json={"target_state": "D8_APPROVAL_PENDING"},
     )
     assert resp.status_code == 200
@@ -227,6 +230,7 @@ async def test_api_waiver_rejects_plain_no_bump(admin_client, capa_with_done_ana
     # advance must still be blocked
     adv = await admin_client.post(
         f"/api/capa/{capa.report_id}/advance",
+        params={"factory_id": str(capa.factory_id)},
         json={"target_state": "D8_APPROVAL_PENDING"},
     )
     assert adv.status_code == 400
@@ -256,6 +260,7 @@ async def test_api_waiver_passes_for_blocked_modify(admin_client, capa_with_cp_b
     assert body["waiver_items"][0]["target_key"] == tk
     adv = await admin_client.post(
         f"/api/capa/{capa.report_id}/advance",
+        params={"factory_id": str(capa.factory_id)},
         json={"target_state": "D8_APPROVAL_PENDING"},
     )
     assert adv.status_code == 200, adv.text

@@ -390,7 +390,7 @@ async def test_get_capa_linked_scar_and_d3_lots(
     assert body["linked_scar"] is not None
     assert body["linked_scar"]["scar_id"] == scar_id
     assert body["linked_scar"]["scar_no"] == scar_no
-    assert body["linked_scar"]["status"] == "open"
+    assert body["linked_scar"]["status"] == "draft"
     assert body["linked_scar"]["supplier_id"] == str(supplier.supplier_id)
     assert body["d3_affected_lots"] == ["LOT-E2E-SCAR-001"]
 
@@ -460,7 +460,7 @@ async def test_update_capa_keeps_linked_scar_projection(
     body = put.json()
     assert body["linked_scar"] is not None
     assert body["linked_scar"]["scar_id"] == scar_id
-    assert body["linked_scar"]["status"] == "open"
+    assert body["linked_scar"]["status"] == "draft"
     assert body["d3_affected_lots"] == ["LOT-E2E-SCAR-001"]
     assert body["d3_interim"] == "updated interim after scar link"
 

@@ -20,6 +20,16 @@ class RecommendationAdoption(BaseModel):
     adopted_text: str
 
 
+class GraphCharacteristicSchema(BaseModel):
+    id: str
+    kind: Literal["product", "process"]
+    name: str
+    classification: str | None = None
+    specification: str | None = None
+    unit: str | None = None
+    related_product_characteristic_ids: list[str] | None = None
+
+
 class GraphNodeSchema(BaseModel):
     id: str
     type: str
@@ -32,6 +42,10 @@ class GraphNodeSchema(BaseModel):
     # 功能分析与要求属性 (Step 3)
     requirement: str | None = None     # 期望功能描述/技术要求
     specification: str | None = None   # 产品特性参数公差规格
+    design_input: dict[str, str] | None = None
+    work_element_id: str | None = None
+    process_step_id: str | None = None
+    characteristics: list[GraphCharacteristicSchema] | None = None
     
     # 风险分析属性 (Step 4 & 5)
     severity: int = Field(default=0, ge=0, le=10)            # 综合严重度 (1-10)
@@ -41,6 +55,7 @@ class GraphNodeSchema(BaseModel):
     
     occurrence: int = Field(default=0, ge=0, le=10)          # 频度 (1-10)
     detection: int = Field(default=0, ge=0, le=10)           # 探测度 (1-10)
+    effect_assessments: dict[str, dict[str, str]] | None = None
     
     # 优化措施跟进属性 (Step 6)
     responsible: str | None = None      # 措施责任人
@@ -48,6 +63,7 @@ class GraphNodeSchema(BaseModel):
     status: str | None = None           # 措施状态 (如 open / closed / in_progress)
     action_taken: str | None = None     # 实际采取的措施描述
     completion_date: str | None = None  # 实际完成日期
+    verification_evidence: str | None = None
     
     revised_severity: int = Field(default=0, ge=0, le=10)    # 改进后严重度 (1-10)
     revised_occurrence: int = Field(default=0, ge=0, le=10)  # 改进后频度 (1-10)
@@ -88,6 +104,8 @@ class GraphEdgeSchema(BaseModel):
 
 
 class WizardScopeSchema(BaseModel):
+    scope: str | None = None
+    purpose: str | None = None
     team: str | None = None
     timeframe: str | None = None
     tool: str | None = None
@@ -100,6 +118,7 @@ class GraphDataSchema(BaseModel):
     nodes: list[GraphNodeSchema] = []
     edges: list[GraphEdgeSchema] = []
     wizardScope: WizardScopeSchema | None = None
+    result: str | None = None
 
 
 class FMEACreate(BaseModel):
@@ -124,6 +143,7 @@ class FMEAResponse(BaseModel):
     title: str
     fmea_type: str
     product_line_code: str
+    factory_id: uuid.UUID | None = None
     status: str
     version: int
     lock_version: int = 0

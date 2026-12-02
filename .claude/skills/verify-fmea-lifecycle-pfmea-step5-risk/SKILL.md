@@ -4,7 +4,7 @@ description: Use when asked to verify / walk through / 验收 / 走查 OpenQMS �
 ---
 
 > 依据：docs/user-stories/US-E2E-02-fmea-lifecycle/US-E2E-02.5-pfmea-step5-risk.md
-> 故事版本：定稿 v3（2026-07-25）
+> 故事版本：定稿 v4（2026-12-01）
 > 同步规则：当用户故事版本号或日期变更，本剧本必须重新核对并同步（见「维护」）。
 
 # verify-fmea-lifecycle-pfmea-step5-risk
@@ -15,7 +15,7 @@ description: Use when asked to verify / walk through / 验收 / 走查 OpenQMS �
 
 核心验收点：
 
-1. **三段式 S**（PFMEA 专有）：`severity_plant` / `severity_customer` / `severity_user` 三字段均 >0（门禁要求三字段非 0，避免退化为单 S）；`severity = max(三者)`。
+1. **三段式 S**（PFMEA 专有）：`severity_plant` / `severity_customer` / `severity_user` 分别记录影响，综合严重度取适用评分最大值。送审检查待核实项和判定依据。
 2. **AP 查表**：AP 是 S/O/D 组合的**查表结果**（`utils/fmea.ts calculateAP` 查 AIAG-VDA AP 表），**非 S×O×D 乘积**（乘积是 RPN）。
 3. **CC/SC** 写入 `ProcessStepFunction`/`ProcessWorkElementFunction.classification`（PFMEA 专有列，DFMEA 无）。
 4. **AI 触发器**：`prevention_control` / `detection_control`，3 required_retrievers 可观测。
@@ -67,11 +67,10 @@ description: Use when asked to verify / walk through / 验收 / 走查 OpenQMS �
    - **断言**：UI read-back 严重度 = 9。
    - **落库**：尚未保存。
 
-3. **做**：另起一行，把 severity_customer 留 0（其他两段非 0）。
-   - **期望**：向导门禁拦截——step5Complete=false，或该行高亮提示「三段式 S 三字段必须均 >0」。
-   - **断言**：UI 警告可见；保存后 `validation.step5Complete == false`。
-   - **清理**：删除该行，或补齐三段。
-   - **若系统允许单段 >0 即通过（退化为单 S）** → FAIL。
+3. **做**：复制完整 PFMEA，令一条失效链的发运至工厂影响待核实，其他两类影响评分为 7 和 9。另一次将适用评分输入为 0。
+   - **期望**：待核实可以保存并重开，送审时拦截并定位该影响。0 不形成有效评分。
+   - **做**：查明该影响不适用，保存判定和依据，再用其余资料齐全的草稿送审。
+   - **断言**：通过该项检查，综合 S 仍是 9。另测「无影响」有依据时放行，以及缺理由时拦截。
 
 ### C. O + D 录入
 
@@ -124,8 +123,8 @@ description: Use when asked to verify / walk through / 验收 / 走查 OpenQMS �
 
 | 检查点 | 通过条件 | 当前预期 |
 |---|---|---|
-| 三段式 S 三字段均 >0 | 任一 0 → step5Complete=false | PASS |
-| severity = max(三者) | 9 | PASS |
+| 三类影响的评分及适用性 | 待核实可存草稿，送审时拦截。无影响或不适用有依据时放行 | 待验证 |
+| 综合 S 取适用评分的最大值 | 9 | PASS |
 | AP 查表非乘积 | 与 calculateAP 一致；抽 3 组验证非线性 | PASS |
 | CC/SC 写 Function.classification | 字段正确 | PASS |
 | AI 3 required_retrievers | source_executions 可观测 | **FAIL/MISSING** |
@@ -136,7 +135,7 @@ description: Use when asked to verify / walk through / 验收 / 走查 OpenQMS �
 | 标签 | 含义 |
 |---|---|
 | **PASS** | 三段式 + AP 查表 + CC/SC + AI 契约全满足 |
-| **FAIL** | 三段式任一 0；AP 写成乘积；CC/SC 写错字段；AI 未查 #2/#3；未审计 |
+| **FAIL** | 有效评分为 0、待核实仍能送审、无影响或不适用缺理由仍能送审、AP 查值错误、CC/SC 写错字段、AI 未查 #2/#3 或未审计 |
 | **MISSING** | RiskTable 不渲染；三段式 S 输入不存在 |
 | **BLOCKED** | LLM 凭证缺 |
 
@@ -153,7 +152,7 @@ description: Use when asked to verify / walk through / 验收 / 走查 OpenQMS �
 ```markdown
 ### 02.5 PFMEA Step5 风险分析 — <PASS|PASS-NOTE|FAIL|MISSING>
 
-- 三段式 S 均 >0 且 severity=max：<OK|FAIL>
+- 三类影响适用性和综合 S <OK|FAIL>
 - AP 查表非乘积：<OK|FAIL>
 - CC/SC 写 Function.classification：<OK|FAIL>
 - AI 3 required_retrievers：<OK|FAIL|MISSING>
@@ -162,7 +161,7 @@ description: Use when asked to verify / walk through / 验收 / 走查 OpenQMS �
 
 ## 维护（同步）
 
-1. 读 skill 顶部「故事版本」（定稿 v3（2026-07-25））。
+1. 读 skill 顶部「故事版本」（定稿 v4（2026-12-01））。
 2. 读 `docs/user-stories/US-E2E-02-fmea-lifecycle/US-E2E-02.5-pfmea-step5-risk.md` 顶部。
 3. 一致 → 跑；不一致 → 停下同步。
 

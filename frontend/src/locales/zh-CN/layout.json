@@ -66,8 +66,19 @@
   "header": {
     "selectFactory": "选择工厂",
     "allProductLines": "全部产品线",
+    "noProductLines": "未分配产品线",
+    "myAccess": "我的权限",
     "logout": "退出登录",
     "collapseMenu": "收起菜单",
     "expandMenu": "展开菜单"
+  },
+  "account": {
+    "role": "角色",
+    "factories": "有效工厂",
+    "productLines": "有效产品线",
+    "actions": "模块权限",
+    "noFactories": "未分配工厂",
+    "noActions": "未分配模块权限",
+    "level": { "1": "查看", "2": "创建", "3": "编辑", "4": "审批", "5": "管理" }
   }
 }

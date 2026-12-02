@@ -39,6 +39,7 @@
       "critical": "极高"
     },
     "statuses": {
+      "review_pending": "待复核",
       "open": "开放",
       "acknowledged": "已确认",
       "action_taken": "已处置",
@@ -83,6 +84,18 @@
     }
   },
   "handleDrawer": {
+    "evidence": {
+      "deliveries": "通知记录",
+      "retry": "重试",
+      "deliveryStatus": {"failed": "发送失败", "sent": "已发送", "sending": "发送中"},
+      "ruleVersion": "规则版本",
+      "containment": "临时处置",
+      "affectedLots": "影响批次（逗号分隔）",
+      "verification": "效果验证",
+      "followUp": "后续监视",
+      "submit": "提交复核",
+      "exclusionSources": "排除依据编号"
+    },
     "title": "预警处置 — {{supplier_name}}",
     "labels": {
       "riskLevel": "风险等级",

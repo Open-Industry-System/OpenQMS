@@ -1,4 +1,5 @@
 import asyncio
+import re
 import uuid
 from datetime import UTC, datetime
 
@@ -10,10 +11,17 @@ from app.database import get_tenant_aware_session
 from app.models.audit import AuditLog
 from app.models.control_plan import ControlPlan, ControlPlanItem
 from app.models.fmea import FMEADocument
-from app.schemas.control_plan import ControlPlanCreate, ControlPlanUpdate, ImportFromFMEARequest
+from app.models.fmea_version import FMEAVersion
+from app.schemas.control_plan import ControlPlanCreate, ControlPlanItemCreate, ControlPlanUpdate, ImportFromFMEARequest
+from app.services.control_plan_measurement_service import (
+    MEASUREMENT_LINK_FIELDS,
+    check_measurement_links,
+    measure_plan_evidence,
+)
 from app.services.cp_validation.engine import CPValidationEngine
+from app.services.cp_validation.rule_engine import rule_r001_control_method, rule_r002_reaction_plan
 from app.services.product_line_service import lock_candidate_scopes, validate_product_line
-from app.services.version_service import create_cp_version
+from app.services.version_service import create_cp_version, get_latest_approved_cp_version, restore_control_plan_snapshot
 
 
 async def _run_validation_background(cp_id: uuid.UUID, user_id: uuid.UUID, trigger: str) -> None:
@@ -80,6 +88,7 @@ async def create_control_plan(
         created_by=user_id,
         updated_by=user_id,
         factory_id=factory_id,
+        items=[],
     )
     db.add(cp)
 
@@ -98,22 +107,30 @@ async def create_control_plan(
 
     await db.commit()
     await db.refresh(cp)
+    await db.refresh(cp, ["items"])
     return cp
 
 
-async def get_control_plan(db: AsyncSession, cp_id: uuid.UUID) -> ControlPlan | None:
+async def get_control_plan(
+    db: AsyncSession, cp_id: uuid.UUID, *, for_update: bool = False
+) -> ControlPlan | None:
     """Get a ControlPlan by UUID with items eagerly loaded."""
-    result = await db.execute(
+    query = (
         select(ControlPlan)
         .options(selectinload(ControlPlan.items))
         .where(ControlPlan.cp_id == cp_id)
+        .execution_options(populate_existing=True)
     )
-    return result.scalar_one_or_none()
+    if for_update:
+        query = query.with_for_update()
+    return await db.scalar(query)
 
 
 async def list_control_plans(
     db: AsyncSession, page: int = 1, page_size: int = 20, product_line: str | None = None,
     factory_id: uuid.UUID | None = None, allowed_product_lines: list[str] | None = None,
+    *,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
 ) -> dict:
     """Return paginated list of control plans."""
     query = (
@@ -129,6 +146,9 @@ async def list_control_plans(
     if factory_id:
         query = query.where(ControlPlan.factory_id == factory_id)
         count_query = count_query.where(ControlPlan.factory_id == factory_id)
+    if allowed_factory_ids is not None:
+        query = query.where(ControlPlan.factory_id.in_(allowed_factory_ids))
+        count_query = count_query.where(ControlPlan.factory_id.in_(allowed_factory_ids))
     if allowed_product_lines is not None:
         query = query.where(ControlPlan.product_line_code.in_(allowed_product_lines))
         count_query = count_query.where(ControlPlan.product_line_code.in_(allowed_product_lines))
@@ -155,10 +175,7 @@ async def update_control_plan(
     data: ControlPlanUpdate,
     user_id: uuid.UUID,
 ) -> ControlPlan:
-    """Update control plan fields. Blocks update if status is approved."""
-    if cp.status == "approved":
-        raise ValueError("Cannot update an approved control plan.")
-
+    """Update control plan fields while the plan is a draft."""
     lock_version = data.lock_version
     confirmed_latest_lock_version = data.confirmed_latest_lock_version
 
@@ -178,6 +195,8 @@ async def update_control_plan(
         .execution_options(populate_existing=True)
     )
     fresh = result.scalar_one()
+    if fresh.status != "draft":
+        raise ValueError("仅草稿控制计划可以编辑。")
     if (
         requested_product_line is not None
         and fresh.product_line_code != observed_product_line
@@ -193,36 +212,24 @@ async def update_control_plan(
 
     if data.product_line_code is not None:
         await validate_product_line(db, data.product_line_code)
+    if requested_product_line and requested_product_line != observed_product_line:
+        if await get_latest_approved_cp_version(db, cp):
+            raise ValueError("已发布的控制计划不能迁移产品线，请为目标产品线新建计划。")
+    if data.items is None and requested_product_line and requested_product_line != observed_product_line:
+        existing_items = await db.scalars(select(ControlPlanItem).where(ControlPlanItem.cp_id == cp.cp_id))
+        await check_measurement_links(db, cp, requested_product_line, [
+            {field: getattr(item, field) for field in MEASUREMENT_LINK_FIELDS}
+            for item in existing_items
+        ])
 
     changed_fields = {}
-
-    for field in [
-        "title",
-        "document_no",
-        "fmea_ref_id",
-        "phase",
-        "part_no",
-        "part_name",
-        "contact_info",
-        "drawing_rev",
-        "org_factory",
-        "core_group",
-        "product_line_code",
-    ]:
-        value = getattr(data, field, None)
-        if value is not None and value != getattr(cp, field, None):
-            # AuditLog.changed_fields is JSONB: UUID 须先序列化成 str，否则
-            # json.dumps 抛 TypeError（fmea_ref_id 是 UUID 类型）。
-            changed_fields[field] = str(value) if isinstance(value, uuid.UUID) else value
-            setattr(cp, field, value)
-
-    cp.updated_by = user_id
 
     # Handle items replacement if provided
     if data.items is not None:
         import json
         items_result = await db.execute(
             select(ControlPlanItem).where(ControlPlanItem.cp_id == cp.cp_id)
+            .order_by(ControlPlanItem.sort_order)
         )
         existing_items = list(items_result.scalars().all())
         existing_by_id = {str(i.item_id): i for i in existing_items}
@@ -230,7 +237,7 @@ async def update_control_plan(
         # Always validate IDs first (even when content looks unchanged) so
         # duplicate / foreign / garbage IDs cannot bypass checks via
         # items_changed == false. Only empty or temp-* may mean "new".
-        resolved: list[tuple[object, str | None]] = []  # (item_data, reuse_key|None)
+        resolved: list[tuple[ControlPlanItemCreate, str | None]] = []
         seen_uuid_ids: set[str] = set()  # canonical UUID form (catches case/brace/hex variants)
         seen_temp_ids: set[str] = set()  # raw temp-* string form
         for item_data in data.items:
@@ -259,10 +266,22 @@ async def update_control_plan(
                 raise ValueError(f"item_id 不属于当前控制计划: {sid}")
             resolved.append((item_data, sid))
 
+        measurement_links = [
+            {
+                field: (getattr(existing_by_id[reuse_key], field)
+                        if reuse_key and field not in row.model_fields_set else getattr(row, field))
+                for field in MEASUREMENT_LINK_FIELDS
+            }
+            for row, reuse_key in resolved
+        ]
+        await check_measurement_links(
+            db, cp, requested_product_line or cp.product_line_code, measurement_links,
+        )
+
         # Detect content + identity change (include item_id so temp→new is not skipped)
         items_changed = len(existing_items) != len(data.items)
         if not items_changed:
-            for old, (new, reuse_key) in zip(existing_items, resolved, strict=False):
+            for old, (new, reuse_key), links in zip(existing_items, resolved, measurement_links, strict=True):
                 if reuse_key != str(old.item_id):
                     items_changed = True
                     break
@@ -284,14 +303,17 @@ async def update_control_plan(
                         "source_fmea_node_id", "sort_order",
                     ]
                 }
-                if json.dumps(old_dict, sort_keys=True, default=str) != json.dumps(new_dict, sort_keys=True, default=str):
+                if (
+                    json.dumps(old_dict, sort_keys=True, default=str) != json.dumps(new_dict, sort_keys=True, default=str)
+                    or any(getattr(old, field) != value for field, value in links.items())
+                ):
                     items_changed = True
                     break
 
         if items_changed:
             keep_ids: set[str] = set()
             created = 0
-            for idx, (item_data, reuse_key) in enumerate(resolved):
+            for idx, ((item_data, reuse_key), links) in enumerate(zip(resolved, measurement_links, strict=True)):
                 if reuse_key is not None:
                     keep_ids.add(reuse_key)
                     old = existing_by_id[reuse_key]
@@ -309,6 +331,8 @@ async def update_control_plan(
                     old.control_method = item_data.control_method
                     old.reaction_plan = item_data.reaction_plan
                     old.source_fmea_node_id = item_data.source_fmea_node_id
+                    old.gauge_id = links["gauge_id"]
+                    old.spc_chart_id = links["spc_chart_id"]
                     old.sort_order = idx
                     continue
                 db.add(ControlPlanItem(
@@ -330,6 +354,7 @@ async def update_control_plan(
                     reaction_plan=item_data.reaction_plan,
                     source_fmea_node_id=item_data.source_fmea_node_id,
                     sort_order=idx,
+                    **links,
                 ))
                 created += 1
             deleted = 0
@@ -342,6 +367,18 @@ async def update_control_plan(
             changed_fields["items_updated"] = len(keep_ids)
             changed_fields["items_created"] = created
             changed_fields["items_deleted"] = deleted
+
+    for field in (
+        "title", "document_no", "fmea_ref_id", "phase", "part_no", "part_name",
+        "contact_info", "drawing_rev", "org_factory", "core_group", "product_line_code",
+    ):
+        value = getattr(data, field)
+        if value is not None and value != getattr(cp, field):
+            changed_fields[field] = str(value) if isinstance(value, uuid.UUID) else value
+            setattr(cp, field, value)
+            if field == "fmea_ref_id":
+                cp.source_fmea_version_id = None
+    cp.updated_by = user_id
 
     if changed_fields:
         cp.lock_version += 1  # 只在有实际变更时递增乐观锁版本
@@ -366,7 +403,7 @@ async def update_control_plan(
             )
 
     await db.commit()
-    await db.refresh(cp)
+    await db.refresh(cp, ["updated_at", "items"])
 
     # Trigger background validation only when fields actually changed
     if changed_fields:
@@ -398,6 +435,8 @@ async def delete_control_plan(
         or fresh.product_line_code != observed_product_line
     ):
         raise ValueError("product_line_changed_again")
+    if await get_latest_approved_cp_version(db, fresh):
+        raise ValueError("已发布的控制计划保留历史，不可删除。")
 
     cp_id = fresh.cp_id
     await db.delete(fresh)
@@ -414,25 +453,216 @@ async def delete_control_plan(
     await db.commit()
 
 
-async def approve_control_plan(
-    db: AsyncSession, cp: ControlPlan, user_id: uuid.UUID
-) -> ControlPlan:
-    """Approve a control plan. Validates all referenced gauges are active and calibrated."""
-    if cp.status == "approved":
-        raise ValueError("Control plan is already approved.")
-
+async def _validate_control_plan_release(
+    db: AsyncSession, cp: ControlPlan, *, approving: bool = False,
+) -> FMEAVersion | None:
     from app.services.gauge_service import validate_gauge_for_use
+
+    await check_measurement_links(db, cp, cp.product_line_code, [
+        {field: getattr(item, field) for field in MEASUREMENT_LINK_FIELDS}
+        for item in cp.items
+    ])
     for item in cp.items:
         if item.gauge_id:
             await validate_gauge_for_use(db, item.gauge_id)
+
+    if approving:
+        _, _, measurement_blockers = await measure_plan_evidence(db, cp, cp.items)
+        if measurement_blockers:
+            raise ValueError(measurement_blockers[0])
+
+    missing_headers = [
+        label
+        for value, label in [
+            (cp.part_no, "零件编号"), (cp.drawing_rev, "图纸版本"), (cp.core_group, "核心小组"),
+        ]
+        if not (value or "").strip()
+    ]
+    if missing_headers:
+        raise ValueError(f"请补齐控制计划表头：{'、'.join(missing_headers)}。")
+    if not cp.items:
+        raise ValueError("请填写至少一条控制明细。")
+
+    for item in cp.items:
+        characteristic = (item.product_characteristic or "").strip() or (item.process_characteristic or "").strip()
+        row_label = item.characteristic_no or characteristic or str(item.item_id)
+        missing = [
+            label
+            for value, label in [
+                (item.step_no, "工序号"),
+                (characteristic, "特性"),
+                (item.specification_tolerance, "规范或公差"),
+                (item.evaluation_method, "测量或检查方法"),
+                (item.sample_size, "样本量"),
+                (item.sample_frequency, "检验频次"),
+                (item.control_method, "控制方法"),
+            ]
+            if not (value or "").strip()
+        ]
+        if missing:
+            raise ValueError(f"控制明细 {row_label} 缺少：{'、'.join(missing)}。")
+
+        method_findings, _ = rule_r001_control_method([item])
+        if method_findings:
+            raise ValueError(f"控制明细 {row_label} 需要填写具体控制方法。")
+        reaction_findings, _ = rule_r002_reaction_plan([item])
+        reaction = (item.reaction_plan or "").strip()
+        notification_only = re.fullmatch(r"(?:仅|只)?(?:通知|告知|报告)[^，。；、,;且并]+", reaction.rstrip("。！!"))
+        if reaction_findings or notification_only:
+            raise ValueError(f"控制明细 {row_label} 的反应计划需要填写异常处置和恢复条件。")
+
+    if cp.fmea_ref_id is None:
+        return None
+
+    source = await get_approved_pfmea_version(
+        db, cp, cp.fmea_ref_id, cp.source_fmea_version_id,
+    )
+    if source is None:
+        raise ValueError("请选择本工厂及产品线适用的已批准 PFMEA 版本。")
+
+    graph = source.snapshot
+    nodes = {node["id"]: node for node in graph.get("nodes", []) if "id" in node}
+    for edge in graph.get("edges", []):
+        step = nodes.get(edge.get("source"), {})
+        function = nodes.get(edge.get("target"), {})
+        if step.get("type") != "ProcessStep" or function.get("type") != "ProcessStepFunction":
+            continue
+        for feature in function.get("characteristics") or [function]:
+            classification = (feature.get("classification") or "").upper()
+            if classification not in {"SC", "CC"}:
+                continue
+            if not any(
+                item.step_no == step.get("process_number")
+                and item.source_fmea_node_id == step["id"]
+                and item.product_characteristic == feature.get("name")
+                and (item.special_class or "").upper() == classification
+                for item in cp.items
+            ):
+                raise ValueError(
+                    f"缺少工序 {step.get('process_number')} 的特殊特性 {feature.get('name')} ({classification})。"
+                )
+    return source
+
+
+async def get_approved_pfmea_version(
+    db: AsyncSession,
+    cp: ControlPlan,
+    fmea_id: uuid.UUID,
+    version_id: uuid.UUID | None = None,
+) -> FMEAVersion | None:
+    query = (
+        select(FMEAVersion)
+        .join(FMEADocument, FMEADocument.fmea_id == FMEAVersion.fmea_id)
+        .where(
+            FMEAVersion.fmea_id == fmea_id,
+            FMEAVersion.factory_id == cp.factory_id,
+            FMEAVersion.change_type == "approve",
+            FMEADocument.fmea_type == "PFMEA",
+            FMEADocument.factory_id == cp.factory_id,
+            FMEADocument.product_line_code == cp.product_line_code,
+        )
+    )
+    if version_id is not None:
+        query = query.where(FMEAVersion.version_id == version_id)
+    return await db.scalar(query.order_by(FMEAVersion.major_no.desc(), FMEAVersion.minor_no.desc()).limit(1))
+
+
+async def submit_control_plan(
+    db: AsyncSession, cp: ControlPlan, user_id: uuid.UUID
+) -> ControlPlan:
+    """Submit a complete draft to review and keep its submitted snapshot."""
+    if cp.status != "draft":
+        raise ValueError("仅草稿控制计划可以送审。")
+    source = await _validate_control_plan_release(db, cp)
+    if source:
+        cp.source_fmea_version_id = source.version_id
+    cp.status = "review"
+    cp.lock_version += 1
+    cp.updated_by = user_id
+    await create_cp_version(
+        db, cp, "submit", "提交评审", user_id,
+        source_fmea_version_id=cp.source_fmea_version_id, commit=False,
+    )
+    await create_audit_log(
+        db, user_id, "SUBMIT", "control_plans", cp.cp_id,
+        {"old_status": "draft", "new_status": "review"},
+    )
+    await db.commit()
+    await db.refresh(cp, ["updated_at", "items"])
+    return cp
+
+
+async def revise_control_plan(db: AsyncSession, cp: ControlPlan, reason: str, user_id: uuid.UUID) -> ControlPlan:
+    if cp.status != "approved":
+        raise ValueError("仅已批准的控制计划可以开启修订。")
+    base = await get_latest_approved_cp_version(db, cp)
+    if base is None:
+        raise ValueError("控制计划缺少批准快照，无法从正式版本开启修订。")
+    if base.header_snapshot.get("product_line_code") not in (None, cp.product_line_code):
+        raise ValueError("当前产品线与已批准版本不一致，无法开启修订。")
+    await restore_control_plan_snapshot(db, cp, base, revising=True)
+    cp.status = "draft"
+    cp.version = base.major_no + 1
+    # Keep the last approval and its PFMEA source available during the revision.
+    cp.approved_by = cp.approved_by or base.created_by
+    cp.approved_at = cp.approved_at or base.created_at
+    cp.source_fmea_version_id = base.source_fmea_version_id
+    cp.lock_version += 1
+    cp.updated_by = user_id
+    await create_cp_version(
+        db, cp, "revision", reason, user_id,
+        source_fmea_version_id=cp.source_fmea_version_id,
+        revision_base_version_id=base.version_id, commit=False,
+    )
+    await create_audit_log(db, user_id, "REVISE", "control_plans", cp.cp_id, {
+        "old_status": "approved", "new_status": "draft", "reason": reason,
+        "base_version_id": str(base.version_id),
+    })
+    await db.commit()
+    await db.refresh(cp, ["updated_at", "items"])
+    return cp
+
+
+async def return_control_plan(db: AsyncSession, cp: ControlPlan, reason: str, user_id: uuid.UUID) -> ControlPlan:
+    if cp.status != "review":
+        raise ValueError("仅待评审的控制计划可以退回。")
+    cp.status = "draft"
+    cp.lock_version += 1
+    cp.updated_by = user_id
+    await create_cp_version(
+        db, cp, "return", reason, user_id,
+        source_fmea_version_id=cp.source_fmea_version_id, commit=False,
+    )
+    await create_audit_log(db, user_id, "RETURN", "control_plans", cp.cp_id, {
+        "old_status": "review", "new_status": "draft", "reason": reason,
+    })
+    await db.commit()
+    await db.refresh(cp, ["updated_at", "items"])
+    return cp
+
+
+async def approve_control_plan(
+    db: AsyncSession, cp: ControlPlan, user_id: uuid.UUID
+) -> ControlPlan:
+    """Approve a reviewed and complete control plan."""
+    if cp.status != "review":
+        raise ValueError("仅待评审的控制计划可以批准，请先送审。")
+    source = await _validate_control_plan_release(db, cp, approving=True)
+    if source:
+        cp.source_fmea_version_id = source.version_id
 
     cp.status = "approved"
     cp.approved_by = user_id
     cp.approved_at = datetime.now(UTC)
     cp.updated_by = user_id
+    cp.lock_version += 1
 
     # Create version snapshot on approve
-    await create_cp_version(db, cp, "approve", "审批通过，版本发布", user_id)
+    version = await create_cp_version(
+        db, cp, "approve", "审批通过，版本发布", user_id,
+        source_fmea_version_id=cp.source_fmea_version_id, commit=False,
+    )
+    cp.version = version.major_no
 
     await create_audit_log(
         db,
@@ -440,11 +670,11 @@ async def approve_control_plan(
         action="APPROVE",
         target_type="control_plans",
         target_id=cp.cp_id,
-        detail={"old_status": "draft", "new_status": "approved"},
+        detail={"old_status": "review", "new_status": "approved"},
     )
 
     await db.commit()
-    await db.refresh(cp)
+    await db.refresh(cp, ["updated_at", "items"])
     return cp
 
 
@@ -460,24 +690,21 @@ async def import_from_fmea(
       ProcessWorkElementFunction   → process_characteristic
     """
     # Validate control plan exists and is editable
-    cp_result = await db.execute(select(ControlPlan).where(ControlPlan.cp_id == cp_id))
-    cp = cp_result.scalar_one_or_none()
+    cp = await get_control_plan(db, cp_id, for_update=True)
     if cp is None:
         raise ValueError("Control plan not found.")
-    if cp.status == "approved":
-        raise ValueError("Cannot import into an approved control plan.")
+    if cp.status != "draft":
+        raise ValueError("仅草稿控制计划可以导入。")
 
     # Validate FMEA exists and is PFMEA
-    fmea_result = await db.execute(
-        select(FMEADocument).where(FMEADocument.fmea_id == req.fmea_id)
-    )
-    fmea = fmea_result.scalar_one_or_none()
+    fmea = await db.get(FMEADocument, req.fmea_id)
     if fmea is None:
         raise ValueError("FMEA document not found.")
-    if fmea.fmea_type != "PFMEA":
-        raise ValueError("Only PFMEA documents can be imported into a control plan.")
+    source = await get_approved_pfmea_version(db, cp, req.fmea_id)
+    if source is None:
+        raise ValueError("请选择本工厂及产品线适用的已批准 PFMEA 版本。")
 
-    graph = fmea.graph_data or {"nodes": [], "edges": []}
+    graph = source.snapshot
     nodes = graph.get("nodes", [])
     edges = graph.get("edges", [])
 
@@ -511,6 +738,8 @@ async def import_from_fmea(
     created_items: list[ControlPlanItem] = []
     sort_idx = 0
 
+    if not step_nodes:
+        raise ValueError("未找到指定的 PFMEA 工序。")
     for step in step_nodes:
         step_id = step.get("id")
         step_no = step.get("process_number") or ""
@@ -521,6 +750,8 @@ async def import_from_fmea(
 
         # Functional: product characteristic functions
         step_functions = _children(step_id, "ProcessStepFunction")
+        if not (step_functions or work_elements):
+            raise ValueError(f"PFMEA 工序 {step_no} 没有可导入的特性。")
 
         # For each work element, find its process characteristic functions
         we_func_map: dict[str, list[dict]] = {}
@@ -552,6 +783,7 @@ async def import_from_fmea(
                 item = ControlPlanItem(
                     item_id=uuid.uuid4(),
                     cp_id=cp_id,
+                    factory_id=cp.factory_id,
                     step_no=step_no,
                     process_name=process_name,
                     equipment=matched_we.get("name") if matched_we else None,
@@ -565,7 +797,7 @@ async def import_from_fmea(
                 db.add(item)
                 created_items.append(item)
                 sort_idx += 1
-        elif work_elements:
+        else:
             # No step functions — create items from work element functions
             for we in work_elements:
                 we_funcs = we_func_map.get(we.get("id"), [])
@@ -574,6 +806,7 @@ async def import_from_fmea(
                         item = ControlPlanItem(
                             item_id=uuid.uuid4(),
                             cp_id=cp_id,
+                            factory_id=cp.factory_id,
                             step_no=step_no,
                             process_name=process_name,
                             equipment=we.get("name") or "",
@@ -588,6 +821,7 @@ async def import_from_fmea(
                     item = ControlPlanItem(
                         item_id=uuid.uuid4(),
                         cp_id=cp_id,
+                        factory_id=cp.factory_id,
                         step_no=step_no,
                         process_name=process_name,
                         equipment=we.get("name") or "",
@@ -597,22 +831,9 @@ async def import_from_fmea(
                     db.add(item)
                     created_items.append(item)
                     sort_idx += 1
-        else:
-            # Minimal item with just process step info
-            item = ControlPlanItem(
-                item_id=uuid.uuid4(),
-                cp_id=cp_id,
-                step_no=step_no,
-                process_name=process_name,
-                source_fmea_node_id=step_id,
-                sort_order=sort_idx,
-            )
-            db.add(item)
-            created_items.append(item)
-            sort_idx += 1
-
     # Link control plan to FMEA
     cp.fmea_ref_id = req.fmea_id
+    cp.source_fmea_version_id = source.version_id
     cp.updated_by = user_id
 
     await create_audit_log(
@@ -623,6 +844,7 @@ async def import_from_fmea(
         target_id=cp_id,
         detail={
             "fmea_id": str(req.fmea_id),
+            "source_fmea_version_id": str(source.version_id),
             "fmea_document_no": fmea.document_no,
             "items_created": len(created_items),
         },
@@ -786,10 +1008,11 @@ async def sync_csr_to_control_plan(
     from app.models.customer_quality import Customer
 
     # 1. Query control plan
-    result = await db.execute(select(ControlPlan).where(ControlPlan.cp_id == plan_id))
-    plan = result.scalar_one_or_none()
+    plan = await get_control_plan(db, plan_id, for_update=True)
     if not plan:
         raise ValueError("控制计划不存在")
+    if plan.status != "draft":
+        raise ValueError("仅草稿控制计划可以同步客户要求。")
 
     # 2. Query customer CSR
     result = await db.execute(select(Customer).where(Customer.customer_id.in_(customer_ids)))

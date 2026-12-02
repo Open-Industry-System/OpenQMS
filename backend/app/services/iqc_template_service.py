@@ -58,10 +58,13 @@ async def create_template(
     material_id: uuid.UUID,
     items: list[dict],
     user_id: uuid.UUID,
+    *,
+    factory_id: uuid.UUID,
 ) -> IqcInspectionTemplate:
     template = IqcInspectionTemplate(
         template_name=template_name,
         material_id=material_id,
+        factory_id=factory_id,
         version=1,
         is_active=True,
         created_by=user_id,
@@ -72,6 +75,7 @@ async def create_template(
     for i, item_data in enumerate(items):
         db.add(IqcTemplateItem(
             template_id=template.template_id,
+            factory_id=factory_id,
             sort_order=item_data.get("sort_order", i),
             category=item_data["category"],
             item_name=item_data["item_name"],
@@ -96,6 +100,7 @@ async def create_template(
             "items_count": len(items),
         },
         operated_by=user_id,
+        factory_id=factory_id,
     )
     db.add(audit_log)
 
@@ -104,8 +109,7 @@ async def create_template(
     except IntegrityError as e:
         await db.rollback()
         raise ValueError(f"创建检验模板失败: {e}")
-    await db.refresh(template)
-    return template
+    return await get_template(db, template.template_id)
 
 
 async def update_template(
@@ -126,6 +130,7 @@ async def update_template(
     new_template = IqcInspectionTemplate(
         template_name=template_name,
         material_id=old.material_id,
+        factory_id=old.factory_id,
         version=new_version,
         is_active=True,
         created_by=user_id,
@@ -136,6 +141,7 @@ async def update_template(
     for i, item_data in enumerate(items):
         db.add(IqcTemplateItem(
             template_id=new_template.template_id,
+            factory_id=old.factory_id,
             sort_order=item_data.get("sort_order", i),
             category=item_data["category"],
             item_name=item_data["item_name"],
@@ -167,8 +173,7 @@ async def update_template(
     except IntegrityError as e:
         await db.rollback()
         raise ValueError(f"更新检验模板失败: {e}")
-    await db.refresh(new_template)
-    return new_template
+    return await get_template(db, new_template.template_id)
 
 
 async def delete_template(

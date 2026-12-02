@@ -67,6 +67,42 @@
   "placeholder": {
     "searchSupplier": "Search supplier"
   },
+  "package": {
+    "direction": "Submission Direction",
+    "inbound": "Supplier Submission",
+    "outbound": "Customer Submission",
+    "drawingRevision": "Drawing Revision",
+    "trialBatch": "Trial Production Batch",
+    "customerRequirements": "Customer Requirements Version",
+    "disposition": "Material Disposition",
+    "submit": "Submit",
+    "retain": "Retain",
+    "not_applicable": "Not applicable",
+    "sourceVersion": "Evidence Source Version",
+    "evidenceFile": "Upload Evidence File (up to 10 MiB)",
+    "internallyApproved": "Internally Approved",
+    "awaitingCustomer": "Awaiting Customer Submission",
+    "download": "Download Customer Submission Package",
+    "downloadError": "Unable to download the file"
+  },
+  "customer": {
+    "registerSubmission": "Record customer submission",
+    "registerDecision": "Record customer decision",
+    "receipt": "Receipt number",
+    "reference": "Controlled evidence reference",
+    "occurredAt": "Actual date and time",
+    "decision": "Customer decision",
+    "productionScope": "Applicable production scope",
+    "site": "Manufacturing site",
+    "process": "Production operation",
+    "tool": "Production tool",
+    "cavities": "Production cavities (comma-separated)",
+    "submissionReason": "Submission reason",
+    "quantity": "Interim approved quantity",
+    "expires": "Interim approval expiration",
+    "reviewHistory": "Review history and attachments",
+    "status": { "approved": "Formal customer approval", "pending": "Awaiting customer decision", "interim_approved": "Customer interim approval", "rejected": "Customer rejected" }
+  },
   "label": {
     "required": "Yes",
     "notRequired": "—",

@@ -1,7 +1,18 @@
 import uuid
 from datetime import date, datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, field_validator
+
+from app.schemas.complaint_evidence import (
+    ApprovedFMEAReference, ComplaintClosure, ComplaintDuplicateReview, ComplaintEvidence, ComplaintPreviousClosure,
+    ComplaintReopening, ComplaintReply, ComplaintReplySchedule, ComplaintShipmentNotice, ComplaintSource,
+    ComplaintSourceRequest, Explanation, Reference,
+)
+from app.schemas.rma_evidence import (
+    RMAAnalysis, RMAAuthorization, RMAAuthorizationRequest, RMACompensation, RMADisposition, RMADispositionApproval,
+    RMAFormalClosure, RMAInventoryState, RMALabTransfer, RMAQuarantine, RMAReceipt, RMAResponsibility, RMAUnit,
+)
 
 VALID_CATEGORIES = {"safety", "function", "appearance", "delivery"}
 VALID_SEVERITIES = {"致命", "严重", "一般", "轻微"}
@@ -75,6 +86,7 @@ class CustomerSummaryResponse(BaseModel):
     independent_rma_qty: int
     impact_qty: int
     ppm: float | None
+    ppm_unavailable_reason: str | None = None
     ppm_target: float | None
     risk_light: str
 
@@ -92,6 +104,12 @@ class ComplaintCreate(BaseModel):
     impact_qty: int = 0
     occurred_date: date | None = None
     received_date: date
+    received_at: AwareDatetime | None = None
+    customer_site: Reference | None = None
+    customer_case_no: Reference | None = None
+    product_revision: Reference | None = None
+    prior_complaint_id: uuid.UUID | None = None
+    source: ComplaintSourceRequest | None = None
     due_date: date | None = None
     status: str = "open"
     fmea_ref_id: uuid.UUID | None = None
@@ -139,6 +157,11 @@ class ComplaintUpdate(BaseModel):
     severity: str | None = None
     defect_desc: str | None = None
     impact_qty: int | None = None
+    confirmed_serial_numbers: list[Reference] | None = Field(default=None, max_length=2000)
+    confirmation_evidence_ref: Reference | None = None
+    confirmed_shipment_ids: dict[Reference, uuid.UUID] | None = Field(default=None, max_length=2000)
+    confirmation_origin: Literal["incoming", "field"] | None = None
+    change_reason: Explanation | None = None
     occurred_date: date | None = None
     received_date: date | None = None
     due_date: date | None = None
@@ -213,6 +236,34 @@ class ComplaintResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ComplaintDetailResponse(ComplaintResponse):
+    received_at: datetime | None = None
+    customer_site: str | None = None
+    customer_case_no: str | None = None
+    product_revision: str | None = None
+    sources: list[ComplaintSource] = Field(default_factory=list)
+    duplicate_review: ComplaintDuplicateReview | None = None
+    reply_history: list[ComplaintReply] = Field(default_factory=list)
+    closure_evidence: list[ComplaintEvidence] = Field(default_factory=list)
+    closure_history: list[ComplaintClosure] = Field(default_factory=list)
+    customer_confirmation_required: bool = False
+    customer_confirmation_policy: str | None = None
+    reported_quantity: int | None = None
+    confirmed_quantity: int | None = None
+    confirmed_serial_numbers: list[str] = Field(default_factory=list)
+    confirmation_evidence_ref: str | None = None
+    confirmed_shipment_ids: dict[str, uuid.UUID] = Field(default_factory=dict)
+    confirmation_origin: Literal["incoming", "field"] | None = None
+    affected_scope: dict = Field(default_factory=dict)
+    fmea_reference: ApprovedFMEAReference | None = None
+    prior_complaint_id: uuid.UUID | None = None
+    previous_closures: list[ComplaintPreviousClosure] = Field(default_factory=list)
+    reopenings: list[ComplaintReopening] = Field(default_factory=list)
+    additional_reported_serial_numbers: list[str] = Field(default_factory=list)
+    shipment_notices: list[ComplaintShipmentNotice] = Field(default_factory=list)
+    reply_schedule: ComplaintReplySchedule | None = None
+
+
 class ComplaintListResponse(BaseModel):
     items: list[ComplaintResponse]
     total: int
@@ -236,6 +287,10 @@ class RMARecordCreate(BaseModel):
     batch_no: str | None = None
     serial_number: str | None = None
     return_qty: int
+    requested_qty: int | None = Field(None, ge=1)
+    product_revision: Reference | None = None
+    customer_site: Reference | None = None
+    authorization: RMAAuthorizationRequest | None = None
     defect_type: str
     responsibility: str | None = None
     analysis_result: str | None = None
@@ -302,6 +357,20 @@ class RMARecordUpdate(BaseModel):
         return value
 
 
+class RMAClosureRequest(BaseModel):
+    received_qty: int = Field(gt=0, strict=True)
+    receipt_reference: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    disposed_qty: int = Field(gt=0, strict=True)
+    disposition_reference: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    conclusion: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class RMACancellationRequest(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    customer_evidence_ref: Reference
+    logistics_evidence_ref: Reference
+
+
 class RMARecordResponse(BaseModel):
     rma_id: uuid.UUID
     rma_no: str
@@ -330,6 +399,30 @@ class RMARecordResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class RMADetailResponse(RMARecordResponse):
+    requested_qty: int
+    product_revision: str | None = None
+    customer_site: str | None = None
+    fmea_reference: ApprovedFMEAReference | None = None
+    authorization: RMAAuthorization | None = None
+    authorization_state: str
+    received_qty: int | None
+    accepted_received_qty: int | None
+    receipts: list[RMAReceipt] = Field(default_factory=list)
+    units: list[RMAUnit] = Field(default_factory=list)
+    inventory: RMAInventoryState
+    quarantine_requests: list[RMAQuarantine] = Field(default_factory=list)
+    lab_transfers: list[RMALabTransfer] = Field(default_factory=list)
+    analysis_records: list[RMAAnalysis] = Field(default_factory=list)
+    responsibility_decisions: list[RMAResponsibility] = Field(default_factory=list)
+    disposition_approvals: list[RMADispositionApproval] = Field(default_factory=list)
+    dispositions: list[RMADisposition] = Field(default_factory=list)
+    disposed_qty: int
+    compensations: list[RMACompensation] = Field(default_factory=list)
+    compensated_qty: int
+    closure: RMAFormalClosure | None = None
 
 
 class RMARecordListResponse(BaseModel):

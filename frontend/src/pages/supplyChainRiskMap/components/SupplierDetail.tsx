@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Descriptions, Spin, Empty } from "antd";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { riskMapApi } from "../../../api/supplyChainRiskMap";
 import type { SupplierDetailResponse } from "../../../types";
 import { DataCard } from "../../../components/design";
@@ -47,6 +48,13 @@ const SupplierDetail: React.FC<SupplierDetailProps> = ({ supplierId, productLine
     <DataCard title={detail.supplier_name} style={{ marginBottom: 16 }}>
       <Descriptions column={1} size="small">
         <Descriptions.Item label={t("detail.period")}>{detail.period}</Descriptions.Item>
+        {detail.rule_version && <Descriptions.Item label={t("detail.ruleVersion")}>{detail.rule_version}</Descriptions.Item>}
+        {!!detail.rule_results?.length && <Descriptions.Item label={t("detail.triggerReasons")}>
+          {detail.rule_results.map(rule => <div key={rule.rule_id}>{rule.rule_id} · {rule.detail}</div>)}
+        </Descriptions.Item>}
+        {detail.task_url && <Descriptions.Item label={t("detail.openTask")}>
+          <Link to={detail.task_url}>{t("detail.openTask")}</Link>
+        </Descriptions.Item>}
         {Object.entries(detail.dimensions).map(([key, dim]) => (
           <Descriptions.Item key={key} label={DIMENSION_LABELS[key] ?? key}>
             <span style={{ fontWeight: 500 }}>

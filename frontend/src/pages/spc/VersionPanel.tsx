@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Drawer, List, Button, message, Badge } from "antd";
+import { Drawer, List, Button, message, Badge, Input, Modal } from "antd";
 import { HistoryOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import StatusBadge from "../../components/design/StatusBadge";
 import type { ControlLimitSnapshot } from "../../types/spc";
 import { getSnapshots, activateSnapshot } from "../../api/spc";
+import { usePermission } from "../../hooks/usePermission";
 
 interface VersionPanelProps {
   icId: string;
@@ -17,6 +18,10 @@ const VersionPanel: React.FC<VersionPanelProps> = ({ icId, onActivated }) => {
   const [open, setOpen] = useState(false);
   const [snapshots, setSnapshots] = useState<ControlLimitSnapshot[]>([]);
   const [loading, setLoading] = useState(false);
+  const [snapshotToActivate, setSnapshotToActivate] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [activating, setActivating] = useState(false);
+  const { canApprove } = usePermission();
 
   const fetchSnapshots = async () => {
     setLoading(true);
@@ -35,14 +40,19 @@ const VersionPanel: React.FC<VersionPanelProps> = ({ icId, onActivated }) => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, icId]);
 
-  const handleActivate = async (snapshotId: string) => {
+  const handleActivate = async () => {
+    if (!snapshotToActivate || !reason.trim()) return;
+    setActivating(true);
     try {
-      await activateSnapshot(icId, snapshotId);
+      await activateSnapshot(icId, snapshotToActivate, reason.trim());
       message.success(t("versionPanel.activateSuccess"));
+      setSnapshotToActivate(null);
       fetchSnapshots();
       onActivated();
     } catch {
       message.error(t("versionPanel.activateFailed"));
+    } finally {
+      setActivating(false);
     }
   };
 
@@ -66,11 +76,14 @@ const VersionPanel: React.FC<VersionPanelProps> = ({ icId, onActivated }) => {
               actions={[
                 snap.is_active ? (
                   <StatusBadge status="info">{t("versionPanel.current")}</StatusBadge>
-                ) : (
-                  <Button size="small" onClick={() => handleActivate(snap.snapshot_id)}>
+                ) : canApprove("spc") ? (
+                  <Button size="small" onClick={() => {
+                    setReason("");
+                    setSnapshotToActivate(snap.snapshot_id);
+                  }}>
                     {t("versionPanel.activate")}
                   </Button>
-                ),
+                ) : null,
               ]}
             >
               <List.Item.Meta
@@ -92,6 +105,12 @@ const VersionPanel: React.FC<VersionPanelProps> = ({ icId, onActivated }) => {
           locale={{ emptyText: t("versionPanel.empty") }}
         />
       </Drawer>
+      <Modal title={t("versionPanel.changeReason")} open={snapshotToActivate != null}
+        onOk={handleActivate} onCancel={() => setSnapshotToActivate(null)}
+        okButtonProps={{ disabled: !reason.trim() }} confirmLoading={activating}>
+        <Input.TextArea aria-label={t("versionPanel.changeReason")} value={reason}
+          maxLength={500} onChange={(event) => setReason(event.target.value)} />
+      </Modal>
     </>
   );
 };

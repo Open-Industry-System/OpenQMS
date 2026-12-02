@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.capa_doc_gate import CapaDocgAnalysis, CapaDocgAudit, CapaDocgDecision
 from app.models.capa import CAPAEightD
 from app.models.audit import AuditLog
+from app.models.control_plan import ControlPlan
+from app.models.fmea import FMEADocument
 from app.services.agent import provider_adapter
 from app.services.agent.provider_adapter import ProviderClient, ProviderNotConfiguredError
 from app.services.version_service import get_latest_cp_version, get_latest_fmea_version
@@ -853,13 +855,18 @@ async def _audit_one_doc(db, capa, doc, audit_run_id, user_id, now):
     # Latest version (factory filter applied inside get_latest_* by doc_id; doc_id trusted via allowlist)
     if doc_type == "control_plan":
         latest = await get_latest_cp_version(db, doc_id)
+        parent = await db.get(ControlPlan, doc_id, populate_existing=True)
     else:
         latest = await get_latest_fmea_version(db, doc_id)
+        parent = await db.get(FMEADocument, doc_id, populate_existing=True)
     version_after = None
     version_bump = False
     if latest and latest.created_at > capa.created_at:
         version_after = {"version_id": str(latest.version_id), "major": latest.major_no, "minor": latest.minor_no, "sha256": latest.sha256_hash, "updated_at": latest.created_at.isoformat()}
-        if baseline_meta is None or baseline_meta.get("sha256") != latest.sha256_hash:
+        if (
+            parent and parent.status in {"approved", "released"}
+            and (baseline_meta is None or baseline_meta.get("sha256") != latest.sha256_hash)
+        ):
             version_bump = True
     version_before = None
     if baseline_meta:
@@ -1054,7 +1061,9 @@ async def record_defer(db: AsyncSession, capa: CAPAEightD, reason: str, owner_id
     return {"decision": "deferred"}
 
 
-async def confirm_no_affected(db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID) -> dict:
+async def confirm_no_affected(
+    db: AsyncSession, capa: CAPAEightD, user_id: uuid.UUID, reason: str | None = None,
+) -> dict:
     """Engineer confirms an empty affected_docs list is correct -> decision=passed (no_affected_confirmed)."""
     analysis = await db.scalar(
         select(CapaDocgAnalysis).where(
@@ -1068,12 +1077,14 @@ async def confirm_no_affected(db: AsyncSession, capa: CAPAEightD, user_id: uuid.
         raise ValueError("分析输入已变更，请重新生成影响分析")
     if analysis.affected_docs:
         raise ValueError("仅空清单可确认")
+    if not reason or not reason.strip():
+        raise ValueError("请填写确认无受影响文档的依据")
     now = datetime.now(timezone.utc)
     await _insert_decision(db, analysis.analysis_id, capa.factory_id, "passed", user_id, now, None, [],
                           no_affected_confirmed=True)
     db.add(AuditLog(
         table_name="capa_eightd", record_id=capa.report_id, action="DOC_GATE_PASSED",
-        changed_fields={"reason": "空清单人工确认", "no_affected_confirmed": True, "doc_count": 0},
+        changed_fields={"reason": reason.strip(), "no_affected_confirmed": True, "doc_count": 0},
         operated_by=user_id, factory_id=capa.factory_id, operated_at=now,
     ))
     await db.commit()

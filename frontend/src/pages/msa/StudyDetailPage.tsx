@@ -13,6 +13,7 @@ import {
   Spin,
   InputNumber,
   Descriptions,
+  Modal,
 } from "antd";
 import {
   ArrowLeftOutlined,
@@ -21,10 +22,12 @@ import {
   CheckCircleOutlined,
   CloseCircleOutlined,
   CalculatorOutlined,
+  DownloadOutlined,
 } from "@ant-design/icons";
 import { useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useAuthStore } from "../../store/authStore";
+import { useProductLineStore } from "../../store/productLineStore";
 import { usePermission } from "../../hooks/usePermission";
 import { PageShell, DataCard, StatusBadge } from "../../components/design";
 import type {
@@ -58,6 +61,8 @@ import {
   computeBias,
   getBiasResult,
   completeBiasStudy,
+  submitBiasStudy,
+  downloadBiasStudy,
   getLinearityStudy,
   createLinearityStudy,
   updateLinearityStudy,
@@ -94,6 +99,7 @@ const statusToVariant = (status: string): string => {
     case "completed":
       return "success";
     case "ongoing":
+    case "review":
       return "warning";
     case "draft":
       return "info";
@@ -106,15 +112,21 @@ type StudyType = "grr" | "bias" | "linearity" | "stability" | "attribute";
 type Study = GrrStudy | BiasStudy | LinearityStudy | StabilityStudy | AttributeStudy;
 type Result = GrrResult | BiasResult | LinearityResult | StabilityResult | AttributeResult;
 
+function formatPercentage(value: number | null, denominator?: number | null) {
+  if (value == null) return "—";
+  return `${value.toFixed(2)}%${denominator == null ? "" : ` (n=${denominator})`}`;
+}
+
 export default function StudyDetailPage() {
   const { type, id } = useParams<{ type: StudyType; id: string }>();
   const navigate = useNavigate();
   const { t } = useTranslation("msa");
   const { t: tc } = useTranslation("common");
   const { user: _user } = useAuthStore();
+  const selectedLine = useProductLineStore((state) => state.selected);
 
   const isNew = id === "new";
-  const { canEdit } = usePermission();
+  const { canEdit, canApprove } = usePermission();
 
   const [study, setStudy] = useState<Study | null>(null);
   const [loading, setLoading] = useState(!isNew);
@@ -132,8 +144,15 @@ export default function StudyDetailPage() {
   const [result, setResult] = useState<Result | null>(null);
   const [resultLoading, setResultLoading] = useState(false);
   const [completing, setCompleting] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [showBiasReference, setShowBiasReference] = useState(false);
+  const [biasReference, setBiasReference] = useState("");
 
   const studyType = type as StudyType;
+  const isBias = studyType === "bias";
+  const canEditStudy = canEdit("msa") && study?.status !== "completed" && (!isBias || study?.status !== "review");
+  const canCompleteStudy = isBias ? canApprove("msa") && study?.status === "review"
+    : canEditStudy && (studyType !== "grr" || canApprove("msa"));
 
   const loadGauges = useCallback(async () => {
     try {
@@ -331,7 +350,10 @@ export default function StudyDetailPage() {
             updated = await createGrrStudy(payload as Omit<GrrStudy, "study_id" | "study_no" | "status" | "accepted_by" | "created_by" | "created_at" | "updated_at">);
             break;
           case "bias":
-            updated = await createBiasStudy(payload as Omit<BiasStudy, "study_id" | "study_no" | "status" | "accepted_by" | "created_by" | "created_at" | "updated_at">);
+            updated = await createBiasStudy({
+              ...payload as Omit<BiasStudy, "study_id" | "study_no" | "status" | "accepted_by" | "created_by" | "created_at" | "updated_at">,
+              product_line_code: selectedLine ?? undefined,
+            });
             break;
           case "linearity":
             updated = await createLinearityStudy(payload as Omit<LinearityStudy, "study_id" | "study_no" | "status" | "accepted_by" | "created_by" | "created_at" | "updated_at">);
@@ -417,6 +439,7 @@ export default function StudyDetailPage() {
           break;
       }
       message.success(t("study.detail.measurementsSaved"));
+      if (isBias) setResult(null);
       loadStudy();
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } };
@@ -460,7 +483,7 @@ export default function StudyDetailPage() {
     }
   };
 
-  const handleComplete = async (accepted: boolean) => {
+  const handleComplete = async (accepted: boolean, reference?: string) => {
     if (!id || isNew) return;
     setCompleting(true);
     try {
@@ -470,7 +493,8 @@ export default function StudyDetailPage() {
           updated = await completeGrrStudy(id, accepted);
           break;
         case "bias":
-          updated = await completeBiasStudy(id, accepted);
+          updated = await completeBiasStudy(id, accepted, reference);
+          setShowBiasReference(false);
           break;
         case "linearity":
           updated = await completeLinearityStudy(id, accepted);
@@ -491,6 +515,32 @@ export default function StudyDetailPage() {
       message.error(err.response?.data?.detail || t("study.detail.operationFailed"));
     } finally {
       setCompleting(false);
+    }
+  };
+
+  const handleSubmitBias = async () => {
+    if (!id) return;
+    setCompleting(true);
+    try {
+      setStudy(await submitBiasStudy(id));
+      message.success(t("study.detail.submitted"));
+    } catch (e: unknown) {
+      const error = e as { response?: { data?: { detail?: string } } };
+      message.error(error.response?.data?.detail || t("study.detail.operationFailed"));
+    } finally {
+      setCompleting(false);
+    }
+  };
+
+  const handleDownloadBias = async () => {
+    if (!study) return;
+    setDownloading(true);
+    try {
+      await downloadBiasStudy(study as BiasStudy);
+    } catch {
+      message.error(t("study.detail.operationFailed"));
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -932,9 +982,9 @@ export default function StudyDetailPage() {
           <Descriptions.Item label={t("study.resultLabels.grr")}>{r.grr.toFixed(4)}</Descriptions.Item>
           <Descriptions.Item label={t("study.resultLabels.pv")}>{r.pv.toFixed(4)}</Descriptions.Item>
           <Descriptions.Item label={t("study.resultLabels.tv")}>{r.tv.toFixed(4)}</Descriptions.Item>
-          <Descriptions.Item label={t("study.resultLabels.ndc")}>{r.ndc.toFixed(1)}</Descriptions.Item>
-          <Descriptions.Item label={t("study.resultLabels.grr_percent_tol")}>{r.grr_percent_tol.toFixed(2)}%</Descriptions.Item>
-          <Descriptions.Item label={t("study.resultLabels.grr_percent_tv")}>{r.grr_percent_tv.toFixed(2)}%</Descriptions.Item>
+          <Descriptions.Item label={t("study.resultLabels.ndc")}>{r.ndc?.toFixed(1) ?? "—"}</Descriptions.Item>
+          <Descriptions.Item label={t("study.resultLabels.grr_percent_tol")}>{formatPercentage(r.grr_percent_tol)}</Descriptions.Item>
+          <Descriptions.Item label={t("study.resultLabels.grr_percent_tv")}>{formatPercentage(r.grr_percent_tv)}</Descriptions.Item>
           <Descriptions.Item label={t("study.resultLabels.ev_percent")}>{r.ev_percent.toFixed(2)}%</Descriptions.Item>
           <Descriptions.Item label={t("study.resultLabels.av_percent")}>{r.av_percent.toFixed(2)}%</Descriptions.Item>
           <Descriptions.Item label={t("study.resultLabels.pv_percent")}>{r.pv_percent.toFixed(2)}%</Descriptions.Item>
@@ -995,9 +1045,9 @@ export default function StudyDetailPage() {
       const r = result as AttributeResult;
       return (
         <Descriptions bordered column={2}>
-          <Descriptions.Item label={t("study.resultLabels.effectiveness")}>{r.effectiveness.toFixed(2)}%</Descriptions.Item>
-          <Descriptions.Item label={t("study.resultLabels.miss_rate")}>{r.miss_rate.toFixed(2)}%</Descriptions.Item>
-          <Descriptions.Item label={t("study.resultLabels.false_alarm_rate")}>{r.false_alarm_rate.toFixed(2)}%</Descriptions.Item>
+          <Descriptions.Item label={t("study.resultLabels.effectiveness")}>{formatPercentage(r.effectiveness)}</Descriptions.Item>
+          <Descriptions.Item label={t("study.resultLabels.miss_rate")}>{formatPercentage(r.miss_rate, r.reference_reject_count)}</Descriptions.Item>
+          <Descriptions.Item label={t("study.resultLabels.false_alarm_rate")}>{formatPercentage(r.false_alarm_rate, r.reference_accept_count)}</Descriptions.Item>
           <Descriptions.Item label={t("study.resultLabels.kappa_within")}>{r.kappa_within?.toFixed(4) ?? "—"}</Descriptions.Item>
           <Descriptions.Item label={t("study.resultLabels.kappa_vs_standard")}>{r.kappa_vs_standard?.toFixed(4) ?? "—"}</Descriptions.Item>
           <Descriptions.Item label={t("study.resultLabels.kappa_between")}>{r.kappa_between?.toFixed(4) ?? "—"}</Descriptions.Item>
@@ -1017,7 +1067,7 @@ export default function StudyDetailPage() {
         <DataCard
           title={null}
           extra={
-            canEdit('msa') && (
+            canEditStudy && (
               <div style={{ display: "flex", gap: 8 }}>
                 {editing ? (
                   <>
@@ -1130,7 +1180,7 @@ export default function StudyDetailPage() {
         <DataCard
           title={null}
           extra={
-            canEdit('msa') && study.status !== "completed" && (
+            canEditStudy && (
               <div style={{ display: "flex", gap: 8 }}>
                 <Button loading={measSaving} onClick={handleSaveMeasurements} icon={<SaveOutlined />}>
                   {t("study.actions.saveMeasurements")}
@@ -1150,26 +1200,50 @@ export default function StudyDetailPage() {
         <DataCard
           title={null}
           extra={
-            canEdit('msa') && study.status !== "completed" && (
-              <div style={{ display: "flex", gap: 8 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              {canEditStudy && (
                 <Button loading={resultLoading} onClick={handleCompute} icon={<CalculatorOutlined />} type="primary">
                   {t("study.actions.compute")}
                 </Button>
-                {result && (
+              )}
+              {isBias && result && canEditStudy && (
+                <Button loading={completing} onClick={handleSubmitBias}>{t("study.actions.submitReview")}</Button>
+              )}
+              {isBias && result && (
+                <Button loading={downloading} onClick={handleDownloadBias} icon={<DownloadOutlined />}>
+                  {t("study.actions.downloadReport")}
+                </Button>
+              )}
+              {result && canCompleteStudy && (
                   <>
-                    <Button loading={completing} onClick={() => handleComplete(true)} icon={<CheckCircleOutlined />}>
+                    <Button loading={completing} disabled={isBias && result.conclusion !== "可接受"}
+                      onClick={() => {
+                        if (isBias) {
+                          setBiasReference("");
+                          setShowBiasReference(true);
+                        } else {
+                          void handleComplete(true);
+                        }
+                      }} icon={<CheckCircleOutlined />}>
                       {t("study.actions.accept")}
                     </Button>
                     <Button loading={completing} onClick={() => handleComplete(false)} icon={<CloseCircleOutlined />} danger>
                       {t("study.actions.reject")}
                     </Button>
                   </>
-                )}
-              </div>
-            )
+              )}
+            </div>
           }
         >
           {renderResults()}
+          {isBias && (
+            <Modal title={t("study.actions.referenceRecord")} open={showBiasReference}
+              onCancel={() => setShowBiasReference(false)} onOk={() => handleComplete(true, biasReference.trim())}
+              okButtonProps={{ disabled: !biasReference.trim() }} confirmLoading={completing}>
+              <Input aria-label={t("study.actions.referenceRecord")} value={biasReference} maxLength={500}
+                onChange={(event) => setBiasReference(event.target.value)} />
+            </Modal>
+          )}
         </DataCard>
       ),
     },

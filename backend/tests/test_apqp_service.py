@@ -3,6 +3,7 @@ import pytest_asyncio
 import uuid
 from datetime import date, datetime, timezone
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 
 from app.models.apqp import APQPProject
@@ -15,6 +16,7 @@ from app.models.product_line import ProductLine
 from app.models.factory import Factory
 from app.database import Base
 from app.services import apqp_service
+from app.services.version_service import create_fmea_version
 
 import app.models  # noqa: F401 — ensure all FK-referenced tables are registered in Base.metadata
 import os
@@ -86,6 +88,7 @@ async def db():
     engine = create_async_engine(url)
     try:
         async with engine.begin() as conn:
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(
                 Factory.__table__.insert().values(id=_DEFAULT_FACTORY_ID, code="TEST", name="Test Factory")
@@ -202,7 +205,7 @@ class TestGateTransitions:
             db, proj, "submit_gate", manager.user_id, manager.display_name,
         )
         proj = await apqp_service.transition_project(
-            db, proj, "reject_gate", manager.user_id, manager.display_name,
+            db, proj, "reject_gate", manager.user_id, manager.display_name, "补齐证据后重新送审",
         )
         assert proj.phase_status == "in_progress"
         assert proj.gate_history[-1]["action"] == "reject"
@@ -248,6 +251,10 @@ class TestDeliverableChecks:
     async def test_phase_2_with_dfmea_passes(self, db: AsyncSession):
         manager = await _make_user(db, "mgr_p2_ok", "manager")
         fmea = await self._make_fmea(db, "DFMEA")
+        fmea.status = "approved"
+        fmea.approved_by = manager.user_id
+        fmea.approved_at = datetime.now(timezone.utc)
+        await create_fmea_version(db, fmea, "approve", "复核设计风险记录", manager.user_id)
         proj = await _make_project(db, manager, current_phase=2, dfmea_id=fmea.fmea_id)
         proj = await apqp_service.transition_project(
             db, proj, "submit_gate", manager.user_id, manager.display_name,

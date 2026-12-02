@@ -122,7 +122,7 @@ async def test_confirm_no_affected_passes_empty_list(db, capa_with_empty_done_an
     from app.models.capa_doc_gate import CapaDocgDecision
     from sqlalchemy import select
     capa, user = capa_with_empty_done_analysis
-    result = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id)
+    result = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id, "核对现行文件已覆盖")
     assert result["decision"] == "passed"
     assert result["no_affected_confirmed"] is True
     dec = (await db.execute(select(CapaDocgDecision))).scalar_one()

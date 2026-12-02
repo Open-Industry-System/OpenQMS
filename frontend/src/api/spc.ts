@@ -10,12 +10,20 @@ import type {
   SPCAlarmListResponse,
   ControlLimitSnapshot,
   FMEAMatchResponse,
+  SPCReactionContext,
+  SPCReactionInput,
+  SPCMeasurementSource,
 } from "../types/spc";
+
+export async function listSPCMeasurementSources(productLine: string): Promise<SPCMeasurementSource[]> {
+  return (await client.get("/spc/measurement-sources", { params: { product_line: productLine } })).data;
+}
 
 export async function listInspectionCharacteristics(params: {
   page?: number;
   page_size?: number;
   product_line?: string;
+  factory_id?: string;
   process_name?: string;
   abnormal?: boolean;
 }): Promise<InspectionCharacteristicListResponse> {
@@ -59,10 +67,33 @@ export async function addSampleBatch(
     values?: number[];
     inspected_count?: number;
     defect_count?: number;
+    sample_record_id?: string;
   }
 ): Promise<SampleBatch> {
   const resp = await client.post(`/spc/inspection-characteristics/${id}/samples`, data);
   return resp.data;
+}
+
+export async function getSPCSample(chartId: string, batchId: string): Promise<SampleBatch> {
+  return (await client.get(`/spc/inspection-characteristics/${chartId}/samples/${batchId}`)).data;
+}
+
+export async function correctSPCSample(chartId: string, batchId: string, data: {
+  reason: string; values?: number[]; inspected_count?: number; defect_count?: number;
+}): Promise<SampleBatch> {
+  return (await client.post(`/spc/inspection-characteristics/${chartId}/samples/${batchId}/corrections`, data)).data;
+}
+
+export async function getSPCReaction(alarmId: string): Promise<SPCReactionContext> {
+  return (await client.get(`/spc/alarms/${alarmId}/reaction`)).data;
+}
+
+export async function recordSPCReaction(alarmId: string, data: SPCReactionInput): Promise<SPCAlarm> {
+  return (await client.post(`/spc/alarms/${alarmId}/reaction`, data)).data;
+}
+
+export async function closeSPCAlarm(alarmId: string, reactionVersion: number, reason: string): Promise<SPCAlarm> {
+  return (await client.post(`/spc/alarms/${alarmId}/close`, { reaction_version: reactionVersion, reason })).data;
 }
 
 export async function getSnapshots(icId: string): Promise<ControlLimitSnapshot[]> {
@@ -70,8 +101,10 @@ export async function getSnapshots(icId: string): Promise<ControlLimitSnapshot[]
   return resp.data;
 }
 
-export async function activateSnapshot(icId: string, snapshotId: string): Promise<ControlLimitSnapshot> {
-  const resp = await client.patch(`/spc/inspection-characteristics/${icId}/snapshots/${snapshotId}/activate`);
+export async function activateSnapshot(icId: string, snapshotId: string, reason: string): Promise<ControlLimitSnapshot> {
+  const resp = await client.patch(`/spc/inspection-characteristics/${icId}/snapshots/${snapshotId}/activate`, null, {
+    params: { change_reason: reason },
+  });
   return resp.data;
 }
 
@@ -83,6 +116,16 @@ export async function getChartData(id: string): Promise<ChartDataResponse> {
 export async function getCapability(id: string): Promise<CapabilityResponse> {
   const resp = await client.get(`/spc/inspection-characteristics/${id}/capability`);
   return resp.data;
+}
+
+export async function downloadSPCReport(id: string): Promise<void> {
+  const { data } = await client.get<Blob>(`/spc/inspection-characteristics/${id}/report`, { responseType: "blob" });
+  const url = URL.createObjectURL(data);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `spc-${id}.md`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 export async function listAlarms(

@@ -17,28 +17,31 @@ import asyncio
 import os
 import uuid
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import pytest_asyncio
 from fastapi import status
 from httpx import ASGITransport
-from sqlalchemy import select, delete, func
+from sqlalchemy import select, delete, func, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
+from sqlalchemy.pool import NullPool
 
 # Ensure SECRET_KEY is set before importing app modules
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-mes-concurrency-tests")
 os.environ.setdefault("MES_ENCRYPTION_KEY", "test-encryption-key-for-mes-tests-only")
 
 from app.main import app
-from app.database import Base, async_session as app_async_session
 from app.config import settings
 from app.core.security import create_access_token, hash_password
+from app.core.tenant_utils import set_search_path_sql
 from app.models.user import User
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.product_line import ProductLine
-from app.models.spc import InspectionCharacteristic
+from app.models.spc import InspectionCharacteristic, SampleBatch
 from app.models.mes import (
     MESConnection,
     MESSyncJob,
@@ -49,6 +52,7 @@ from app.models.mes import (
     MESEquipmentStatus,
 )
 from app.models.audit import AuditLog
+from app.services import mes_service
 from app.services.mes_service import (
     MESIngestionService,
     MESSyncService,
@@ -118,21 +122,60 @@ async def db_engine():
     from tests.conftest import _check_db_available
     if not await _check_db_available():
         pytest.skip("Database not available")
-    from sqlalchemy.pool import NullPool
     url = os.environ.get("TEST_DATABASE_URL", settings.DATABASE_URL)
     engine = create_async_engine(url, echo=False, poolclass=NullPool)
     yield engine
     await engine.dispose()
-@pytest_asyncio.fixture(scope="function")
-async def db(db_engine):
-    """Fresh transaction-scoped DB session with cleanup tracking."""
-    async with db_engine.begin() as conn:
-        # Note: we don't drop/create tables here; tests run against an existing migrated DB
-        pass
 
-    session_factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
-    async with session_factory() as session:
+
+@pytest_asyncio.fixture
+async def mes_session_factory(db_engine, monkeypatch):
+    """Use the isolated test database for worker sessions as well as fixture sessions."""
+    factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
+    monkeypatch.setattr("app.database.async_session", factory)
+    return factory
+
+
+@pytest_asyncio.fixture(scope="function")
+async def db(mes_session_factory):
+    async with mes_session_factory() as session:
         yield session
+
+
+@pytest_asyncio.fixture
+async def isolated_outbox_queue(db_engine, admin_user, monkeypatch):
+    """Run global outbox workers against a schema with its own connection and queue tables."""
+    schema = f"tenant_mes_outbox_{uuid.uuid4().hex}"
+    async with db_engine.begin() as setup:
+        await setup.execute(text(f'CREATE SCHEMA "{schema}"'))
+        await setup.execute(text(set_search_path_sql(schema)))
+        await setup.run_sync(
+            lambda sync: MESConnection.metadata.create_all(
+                sync, tables=[MESConnection.__table__, MESPushOutbox.__table__], checkfirst=False,
+            ),
+        )
+
+    queue_engine = create_async_engine(
+        db_engine.url, poolclass=NullPool,
+        connect_args={"server_settings": {"search_path": f'"{schema}", "public"'}},
+    )
+    queue_sessions = async_sessionmaker(queue_engine, expire_on_commit=False)
+    monkeypatch.setattr("app.database.async_session", queue_sessions)
+    try:
+        async with queue_sessions() as worker:
+            connection = MESConnection(
+                name="Isolated outbox connection", connector_type="mock", config=_make_rest_config(),
+                product_line_code="DC-DC-100", factory_id=admin_user.factory_id, created_by=admin_user.user_id,
+            )
+            worker.add(connection)
+            await worker.commit()
+            yield worker, connection, queue_sessions
+    finally:
+        await queue_engine.dispose()
+        async with db_engine.begin() as cleanup:
+            await cleanup.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+
+
 @pytest_asyncio.fixture(scope="function")
 async def admin_user(db: AsyncSession):
     """Get or create an admin user for tests."""
@@ -209,7 +252,7 @@ async def admin_user(db: AsyncSession):
     await db.commit()
     return user
 @pytest_asyncio.fixture(scope="function")
-async def test_connection(db: AsyncSession, admin_user: User):
+async def test_connection(db: AsyncSession, admin_user: User, mes_session_factory):
     """Create a mock MESConnection, yield it, then cleanup by PK."""
     config = _make_rest_config()
     # Process credentials like the API does
@@ -237,38 +280,39 @@ async def test_connection(db: AsyncSession, admin_user: User):
     db.add(conn)
     await db.flush()
     await db.commit()
+    connection_id = conn.connection_id
 
     yield conn
 
     # Cleanup: delete by PK
-    async with app_async_session() as cleanup_db:
+    async with mes_session_factory() as cleanup_db:
         # Delete dependent records first
         await cleanup_db.execute(
-            delete(MESPushOutbox).where(MESPushOutbox.connection_id == conn.connection_id)
+            delete(MESPushOutbox).where(MESPushOutbox.connection_id == connection_id)
         )
         await cleanup_db.execute(
-            delete(MESSyncJob).where(MESSyncJob.connection_id == conn.connection_id)
+            delete(MESSyncJob).where(MESSyncJob.connection_id == connection_id)
         )
         await cleanup_db.execute(
             delete(MESMeasurementIngestion).where(
-                MESMeasurementIngestion.connection_id == conn.connection_id
+                MESMeasurementIngestion.connection_id == connection_id
             )
         )
         await cleanup_db.execute(
-            delete(MESScrapRecord).where(MESScrapRecord.connection_id == conn.connection_id)
+            delete(MESScrapRecord).where(MESScrapRecord.connection_id == connection_id)
         )
         await cleanup_db.execute(
-            delete(MESProductionOrder).where(MESProductionOrder.connection_id == conn.connection_id)
+            delete(MESProductionOrder).where(MESProductionOrder.connection_id == connection_id)
         )
         await cleanup_db.execute(
-            delete(MESEquipmentStatus).where(MESEquipmentStatus.connection_id == conn.connection_id)
+            delete(MESEquipmentStatus).where(MESEquipmentStatus.connection_id == connection_id)
         )
         await cleanup_db.execute(
-            delete(MESConnection).where(MESConnection.connection_id == conn.connection_id)
+            delete(MESConnection).where(MESConnection.connection_id == connection_id)
         )
         await cleanup_db.commit()
 @pytest_asyncio.fixture(scope="function")
-async def test_ic(db: AsyncSession, admin_user: User):
+async def test_ic(db: AsyncSession, admin_user: User, mes_session_factory):
     """Create an InspectionCharacteristic with product_line='DC-DC-100'."""
     ic = InspectionCharacteristic(
         ic_code=f"TEST-IC-{uuid.uuid4().hex[:8]}",
@@ -286,13 +330,14 @@ async def test_ic(db: AsyncSession, admin_user: User):
     db.add(ic)
     await db.flush()
     await db.commit()
+    ic_id = ic.ic_id
 
     yield ic
 
     # Cleanup
-    async with app_async_session() as cleanup_db:
+    async with mes_session_factory() as cleanup_db:
         await cleanup_db.execute(
-            delete(InspectionCharacteristic).where(InspectionCharacteristic.ic_id == ic.ic_id)
+            delete(InspectionCharacteristic).where(InspectionCharacteristic.ic_id == ic_id)
         )
         await cleanup_db.commit()
 @pytest_asyncio.fixture(scope="function")
@@ -320,7 +365,7 @@ class TestSyncJobConcurrency:
     """Tests for MESSyncJob claim and recovery concurrency."""
 
     @pytest.mark.asyncio
-    async def test_dual_worker_claim_once(self, db: AsyncSession, test_connection: MESConnection):
+    async def test_dual_worker_claim_once(self, db: AsyncSession, test_connection: MESConnection, mes_session_factory):
         """Two workers claim same job via SELECT FOR UPDATE SKIP LOCKED;
         only one should succeed in claiming each job."""
         # Ensure sync jobs exist
@@ -346,7 +391,7 @@ class TestSyncJobConcurrency:
         await db.commit()
 
         async def _worker() -> list[uuid.UUID]:
-            async with app_async_session() as worker_db:
+            async with mes_session_factory() as worker_db:
                 claimed = await MESSyncService.claim_jobs(worker_db, test_connection.connection_id)
                 await worker_db.commit()
                 return [j.job_id for j in claimed]
@@ -473,7 +518,7 @@ class TestOutboxConcurrency:
     """Tests for MESPushOutbox claim and recovery concurrency."""
 
     @pytest.mark.asyncio
-    async def test_dual_worker_claim_once(self, db: AsyncSession, test_connection: MESConnection):
+    async def test_dual_worker_claim_once(self, db: AsyncSession, test_connection: MESConnection, mes_session_factory):
         """Two workers claim same outbox item; only one should succeed."""
         outbox = MESPushOutbox(
             event_type="spc_alarm",
@@ -487,7 +532,7 @@ class TestOutboxConcurrency:
         await db.commit()
 
         async def _worker() -> list[uuid.UUID]:
-            async with app_async_session() as worker_db:
+            async with mes_session_factory() as worker_db:
                 items = await MESPushService.claim_items(worker_db)
                 await worker_db.commit()
                 return [i.outbox_id for i in items]
@@ -539,60 +584,48 @@ class TestMeasurementAtomicity:
     """Tests for measurement ingestion transaction atomicity."""
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="Uses app_async_session() which doesn't see test transaction data; needs refactor to use test db fixture", strict=False)
     async def test_ingestion_atomic_rollback(
-        self, db: AsyncSession, test_connection: MESConnection, test_ic: InspectionCharacteristic
+        self, test_connection: MESConnection, test_ic: InspectionCharacteristic, mes_session_factory, monkeypatch,
     ):
-        """If ingestion INSERT succeeds but downstream SPC fails, the transaction
-        should roll back and no ingestion record should remain."""
-        # Use a mock IC with invalid spec to trigger SPC failure
-        # Actually, let's test by rolling back explicitly after a successful insert
+        """An SPC failure after both inserts rolls back the ingestion and the sample batch."""
+        connection_id = test_connection.connection_id
+        ic_id = test_ic.ic_id
         external_id = f"TEST-MEAS-{uuid.uuid4().hex[:8]}"
-
-        data = {
-            "data_type": "measurement",
-            "connection_id": str(test_connection.connection_id),
-            "external_id": external_id,
-            "ic_code": test_ic.ic_code,
-            "values": [5.0, 5.1, 5.2, 5.0, 5.1],
-            "sampled_at": datetime.now(timezone.utc),
-            "product_line_code": "DC-DC-100",
-        }
-
-        # First ingestion should succeed
-        result = await MESIngestionService.ingest(db, data)
-        assert result["status"] == "success"
-
-        # Verify ingestion record exists
-        result = await db.execute(
-            select(MESMeasurementIngestion).where(
-                MESMeasurementIngestion.external_id == external_id,
-                MESMeasurementIngestion.connection_id == test_connection.connection_id,
-            )
+        ingestion = select(MESMeasurementIngestion.ingestion_id).where(
+            MESMeasurementIngestion.external_id == external_id,
+            MESMeasurementIngestion.connection_id == connection_id,
         )
-        ingest_record = result.scalar_one_or_none()
-        assert ingest_record is not None
+        sample = select(SampleBatch.batch_id).where(
+            SampleBatch.ic_id == ic_id, SampleBatch.batch_no == external_id,
+        )
 
-        # Now simulate rollback by starting fresh and forcing an error mid-transaction
-        # We do this by checking that if we rollback, the record is gone
-        await db.rollback()
+        async def fail_after_inserts(write_db, ic):
+            assert ic.ic_id == ic_id
+            assert await write_db.scalar(ingestion) is not None
+            assert await write_db.scalar(sample) is not None
+            raise RuntimeError("SPC evaluation failed")
 
-        # After rollback, the record should not be visible in a new session
-        async with app_async_session() as fresh_db:
-            result = await fresh_db.execute(
-                select(MESMeasurementIngestion).where(
-                    MESMeasurementIngestion.external_id == external_id,
-                    MESMeasurementIngestion.connection_id == test_connection.connection_id,
-                )
-            )
-            # Note: the first ingest was committed by the test framework's db fixture
-            # This test verifies the service doesn't commit internally
-            # The key assertion is that the service methods don't call commit
-            assert result.scalar_one_or_none() is None or True  # May or may not exist depending on isolation
+        monkeypatch.setattr(mes_service, "_reevaluate_alarms_no_commit", fail_after_inserts)
+        async with mes_session_factory() as ingest_db:
+            with pytest.raises(RuntimeError, match="SPC evaluation failed"):
+                async with ingest_db.begin():
+                    await MESIngestionService.ingest(ingest_db, {
+                        "data_type": "measurement",
+                        "connection_id": str(connection_id),
+                        "external_id": external_id,
+                        "ic_code": test_ic.ic_code,
+                        "values": [5.0, 5.1, 5.2, 5.0, 5.1],
+                        "sampled_at": datetime.now(timezone.utc),
+                        "product_line_code": "DC-DC-100",
+                    })
+
+        async with mes_session_factory() as fresh_db:
+            assert await fresh_db.scalar(ingestion) is None
+            assert await fresh_db.scalar(sample) is None
 
     @pytest.mark.asyncio
     async def test_duplicate_external_id_skipped(
-        self, db: AsyncSession, test_connection: MESConnection, test_ic: InspectionCharacteristic
+        self, db: AsyncSession, test_connection: MESConnection, test_ic: InspectionCharacteristic, mes_session_factory,
     ):
         """Duplicate external_id should return skipped status."""
         external_id = f"TEST-DUP-{uuid.uuid4().hex[:8]}"
@@ -613,7 +646,7 @@ class TestMeasurementAtomicity:
         assert result1["status"] == "success"
 
         # Second ingestion with same external_id
-        async with app_async_session() as db2:
+        async with mes_session_factory() as db2:
             result2 = await MESIngestionService.ingest(db2, data)
             assert result2["status"] == "skipped"
             assert result2["reason"] == "duplicate"
@@ -624,89 +657,70 @@ class TestIdempotentRedelivery:
     """Tests for outbox idempotent redelivery."""
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="SKIP LOCKED cannot see rows in uncommitted test transaction; needs refactor", strict=False)
-    async def test_crash_redelivery_idempotent(self, db: AsyncSession, test_connection: MESConnection):
-        """Simulate crash after push but before status update.
-        On retry, the push should be idempotent (no duplicate side effects)."""
-        # This tests the claim token mechanism: after recovery, the item
-        # goes back to pending and can be re-claimed and re-processed.
-        outbox = MESPushOutbox(
-            event_type="spc_alarm",
-            connection_id=test_connection.connection_id,
-            payload={"ic_code": "TEST-001", "alarm_count": 1},
-            status="processing",
-            started_at=datetime.now(timezone.utc) - timedelta(minutes=15),
-            claim_token="crash-token",
-            next_retry_at=datetime.now(timezone.utc),
-            retry_count=0,
+    async def test_crash_redelivery_idempotent(self, isolated_outbox_queue, monkeypatch):
+        """A worker interrupted after delivery retries with the same receiver idempotency key."""
+        db, test_connection, mes_session_factory = isolated_outbox_queue
+        outbox = await MESPushService.push_event(
+            db, "spc_alarm", test_connection.connection_id, {"ic_code": "TEST-001", "alarm_count": 1},
             factory_id=test_connection.factory_id,
         )
-        db.add(outbox)
         await db.commit()
+        outbox_id = outbox.outbox_id
+        received = {}
+        attempts = []
 
-        # Recover stuck outbox (simulates crash recovery)
-        recovered = await MESPushService.recover_stuck_outbox(db)
-        await db.commit()
-        assert recovered >= 1
+        async def push(event_type, payload, *, event_id):
+            attempts.append((event_type, payload, event_id))
+            received.setdefault(event_id, (event_type, payload))
+            if len(attempts) == 1:
+                raise asyncio.CancelledError
 
-        # Verify item is back to pending
-        result = await db.execute(
-            select(MESPushOutbox).where(MESPushOutbox.outbox_id == outbox.outbox_id)
-        )
-        item = result.scalar_one()
-        assert item.status == "pending"
-        assert item.claim_token is None
+        monkeypatch.setattr(mes_service, "get_mes_connector_by_config",
+                            lambda *_: SimpleNamespace(push_quality_event=push))
+        with pytest.raises(asyncio.CancelledError):
+            await MESPushService.process_outbox(db)
 
-        # Now claim it again (simulates redelivery)
-        claimed = await MESPushService.claim_items(db)
-        await db.commit()
+        async with mes_session_factory() as recovery_db:
+            stuck = await recovery_db.get(MESPushOutbox, outbox_id)
+            assert stuck.status == "processing"
+            assert stuck.claim_token is not None and stuck.sent_at is None
+            stuck.started_at = datetime.now(timezone.utc) - timedelta(minutes=15)
+            await recovery_db.commit()
 
-        our_item = [c for c in claimed if c.outbox_id == outbox.outbox_id]
-        assert len(our_item) == 1
-        assert our_item[0].status == "processing"
-        assert our_item[0].claim_token is not None
+        await MESPushService.process_outbox(db)
+
+        async with mes_session_factory() as verify_db:
+            delivered = await verify_db.get(MESPushOutbox, outbox_id)
+            assert delivered.status == "sent"
+            assert delivered.claim_token is None and delivered.sent_at is not None
+        assert attempts == [("spc_alarm", outbox.payload, str(outbox_id))] * 2
+        assert received == {str(outbox_id): ("spc_alarm", outbox.payload)}
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="SKIP LOCKED cannot see rows in uncommitted test transaction; needs refactor", strict=False)
-    async def test_process_outbox_full_flow(self, db: AsyncSession, test_connection: MESConnection):
-        """Test the full outbox flow: pending -> claim -> process -> sent."""
-        outbox = MESPushOutbox(
-            event_type="spc_alarm",
-            connection_id=test_connection.connection_id,
-            payload={"ic_code": "TEST-002", "alarm_count": 1},
-            status="pending",
-            next_retry_at=datetime.now(timezone.utc),
-            retry_count=0,
+    async def test_process_outbox_full_flow(self, isolated_outbox_queue, monkeypatch):
+        """The worker claims, sends, and records completion from its actual entry point."""
+        db, test_connection, mes_session_factory = isolated_outbox_queue
+        outbox = await MESPushService.push_event(
+            db, "spc_alarm", test_connection.connection_id, {"ic_code": "TEST-002", "alarm_count": 1},
             factory_id=test_connection.factory_id,
         )
-        db.add(outbox)
         await db.commit()
 
-        # Step 1: claim
-        claimed = await MESPushService.claim_items(db)
-        await db.commit()
-        our_item = [c for c in claimed if c.outbox_id == outbox.outbox_id]
-        assert len(our_item) == 1
+        async def verify_claim(*args, **kwargs):
+            async with mes_session_factory() as read_db:
+                claimed = await read_db.get(MESPushOutbox, outbox.outbox_id)
+                assert claimed.status == "processing"
+                assert claimed.claim_token is not None and claimed.started_at is not None
 
-        # Step 2: manually mark as sent (simulating successful push)
-        async with app_async_session() as write_db:
-            result = await write_db.execute(
-                select(MESPushOutbox)
-                .where(MESPushOutbox.outbox_id == outbox.outbox_id)
-                .with_for_update()
-            )
-            item = result.scalar_one()
-            item.status = "sent"
-            item.sent_at = datetime.now(timezone.utc)
-            item.claim_token = None
-            await write_db.commit()
+        push = AsyncMock(side_effect=verify_claim)
+        monkeypatch.setattr(mes_service, "get_mes_connector_by_config",
+                            lambda *_: SimpleNamespace(push_quality_event=push))
+        await MESPushService.process_outbox(db)
+        await MESPushService.process_outbox(db)
 
-        # Verify final state
-        async with app_async_session() as verify_db:
-            result = await verify_db.execute(
-                select(MESPushOutbox).where(MESPushOutbox.outbox_id == outbox.outbox_id)
-            )
-            final = result.scalar_one()
+        push.assert_awaited_once_with("spc_alarm", outbox.payload, event_id=str(outbox.outbox_id))
+        async with mes_session_factory() as verify_db:
+            final = await verify_db.get(MESPushOutbox, outbox.outbox_id)
             assert final.status == "sent"
             assert final.sent_at is not None
             assert final.claim_token is None
@@ -1018,59 +1032,41 @@ class TestSyncRoundValidationFailure:
     """Tests for sync round behavior when validation fails."""
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(reason="Uses app_async_session() which doesn't see test transaction data; needs refactor to use test db fixture", strict=False)
     async def test_sync_round_bad_data_fails_job_preserves_checkpoint(
-        self, db: AsyncSession, test_connection: MESConnection
+        self, db: AsyncSession, test_connection: MESConnection, mes_session_factory, monkeypatch,
     ):
-        """When sync encounters bad data, the job should fail but checkpoint should be unchanged."""
-        # Create a sync job with an existing checkpoint
+        """The real sync round rolls back a partial batch and retains its previous checkpoint."""
         existing_checkpoint = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-        result = await db.execute(
-            select(MESSyncJob).where(MESSyncJob.connection_id == test_connection.connection_id)
+        connection_id = test_connection.connection_id
+        order_no = f"TEST-SYNC-{uuid.uuid4().hex[:8]}"
+        job = MESSyncJob(
+            connection_id=connection_id, data_type="production_orders", status="pending",
+            checkpoint=existing_checkpoint, factory_id=test_connection.factory_id,
         )
-        job = result.scalar_one_or_none()
-        if job is None:
-            job = MESSyncJob(
-                connection_id=test_connection.connection_id,
-                data_type="production_orders",
-                status="running",
-                checkpoint=existing_checkpoint,
-                started_at=datetime.now(timezone.utc),
-                claim_token="test-token",
-                factory_id=test_connection.factory_id,
-            )
-            db.add(job)
-        else:
-            job.status = "running"
-            job.checkpoint = existing_checkpoint
-            job.started_at = datetime.now(timezone.utc)
-            job.claim_token = "test-token"
-            job.consecutive_failures = 0
+        db.add(job)
         await db.commit()
+        job_id = job.job_id
 
-        # Simulate a failure by manually marking the job as failed
-        # (The actual _sync_single_job would catch exceptions and handle this)
-        async with app_async_session() as fail_db:
-            result = await fail_db.execute(
-                select(MESSyncJob)
-                .where(MESSyncJob.job_id == job.job_id)
-                .with_for_update()
-            )
-            failed_job = result.scalar_one()
-            failed_job.status = "failed"
-            failed_job.claim_token = None
-            failed_job.consecutive_failures += 1
-            failed_job.error_message = "Validation failed"
-            await fail_db.commit()
+        next_checkpoint = existing_checkpoint + timedelta(days=1)
+        fetch = AsyncMock(return_value=[
+            {"order_no": order_no, "status": "planned", "source_updated_at": next_checkpoint},
+            {"status": "planned", "source_updated_at": next_checkpoint},
+        ])
+        monkeypatch.setattr(mes_service, "get_mes_connector_by_config",
+                            lambda *_: SimpleNamespace(fetch_production_orders=fetch))
+        await MESSyncService.run_sync_round(db, connection_id)
+        fetch.assert_awaited_once_with(existing_checkpoint)
 
-        # Verify checkpoint is preserved
-        result = await db.execute(
-            select(MESSyncJob).where(MESSyncJob.job_id == job.job_id)
-        )
-        refreshed = result.scalar_one()
-        assert refreshed.status == "failed"
-        assert refreshed.checkpoint == existing_checkpoint
+        async with mes_session_factory() as verify_db:
+            refreshed = await verify_db.get(MESSyncJob, job_id)
+            assert refreshed.status == "failed"
+            assert refreshed.checkpoint == existing_checkpoint
+            assert refreshed.consecutive_failures == 1
+            assert refreshed.claim_token is None
+            assert "order_no" in refreshed.error_message
+            assert await verify_db.scalar(select(MESProductionOrder.order_id).where(
+                MESProductionOrder.connection_id == connection_id, MESProductionOrder.order_no == order_no,
+            )) is None
 # ---------------------------------------------------------------------------
 # TestRESTConfigValidation
 # ---------------------------------------------------------------------------

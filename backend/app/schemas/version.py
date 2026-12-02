@@ -168,6 +168,7 @@ class SyncPreviewItem(BaseModel):
     action: str
     current_value: dict | None = None
     fmea_new_value: dict | None = None
+    fmea_previous_value: dict | None = None
     merged_value: dict | None = None
 
 
@@ -180,9 +181,12 @@ class SyncSummary(BaseModel):
 class SyncPreviewResponse(BaseModel):
     fmea_version_id: uuid.UUID
     fmea_version: str
+    lock_version: int
     items: list[SyncPreviewItem]
     summary: SyncSummary
 
 
 class SyncFromFMEARequest(BaseModel):
     selected_item_ids: list[str]
+    source_fmea_version_id: uuid.UUID | None = None
+    expected_lock_version: int | None = None

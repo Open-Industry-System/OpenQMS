@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { GraphNode, GraphEdge } from '../types';
 import { buildRows, getRowSeverity } from '../utils/fmeaTable';
-import { calculateAP } from '../utils/fmea';
+import { calculateAP, hasFmeaActionVerification, isFmeaRating } from '../utils/fmea';
 import { structureGapsForTools, type StructureNodeType } from '../utils/wizardToolStructure';
 
 export interface StructureGap {
@@ -19,9 +19,7 @@ export interface StepValidation {
   step5Unrated: boolean;
   /** Some row's cause has an empty Prevention or Detection control name. */
   step5MissingControl: boolean;
-  /** Step 6 (optimization): a completed RecommendedAction is missing one of the
-   *  5 completion fields (action_taken / completion_date / revised_occurrence /
-   *  revised_detection / revised_ap). */
+  /** Step 6 (optimization): a completed action is missing actual results or valid revised scores. */
   step6MissingCompletedFields: boolean;
   /** Step 6 (optimization): a not_executed RecommendedAction whose row carries no
    *  risk-disposition reason (control_sufficiency_reason / risk_acceptance_reason)
@@ -44,41 +42,37 @@ export function useWizardValidation(
   toolStructureMap: Record<string, string> = {},
 ): StepValidation {
   return useMemo(() => {
-    const components = nodes.filter(n => n.type === 'Component');
-    const functions = nodes.filter(n =>
-      n.type === 'ProcessWorkElementFunction' ||
-      n.type === 'ProcessItemFunction' ||
-      n.type === 'ProcessStepFunction'
-    );
+    const structure = nodes.filter(n => ['System', 'Subsystem', 'Component'].includes(n.type));
+    const functions = nodes.filter(n => n.type.endsWith('Function'));
 
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const rows = buildRows(nodes, edges);
 
-    const step3Complete = components.length > 0 && components.every(c => {
-      return edges.some(e => e.source === c.id && e.type === 'HAS_FUNCTION');
+    const functionsOf = (partId: string) => functions.filter(fn =>
+      edges.some(e => e.source === partId && e.target === fn.id && e.type === 'HAS_FUNCTION'),
+    );
+    const step3Complete = structure.some(part => part.type === 'Component') && structure.every(part => {
+      const owned = functionsOf(part.id);
+      if (!owned.length || owned.some(fn => !fn.name.trim())) return false;
+      if (part.type === 'System') return true;
+      const relation = part.type === 'Subsystem' ? 'HAS_PROCESS_STEP' : 'HAS_WORK_ELEMENT';
+      const parentType = part.type === 'Subsystem' ? 'System' : 'Subsystem';
+      const parentIds = edges.filter(e => e.target === part.id && e.type === relation && nodeMap.get(e.source)?.type === parentType)
+        .map(e => e.source);
+      const parentFunctionIds = new Set(parentIds.flatMap(id => functionsOf(id).map(fn => fn.id)));
+      return owned.every(fn => edges.some(e =>
+        e.target === fn.id && e.type === 'FUNCTION_MAPPED_TO' && parentFunctionIds.has(e.source),
+      ));
     });
 
-    // Step 4 (失效分析) is complete only when every function has a NAMED
-    // failure chain: a FailureMode, at least one FailureEffect, and at least
-    // one FailureCause — each with a non-empty name. Checking the
-    // HAS_FAILURE_MODE edge alone is insufficient: the wizard creates FM/FE/FC
-    // with empty names by default (so the AI dropdown doesn't auto-fire on a
-    // placeholder), so without name checks a user could finish a DFMEA with
-    // blank failure fields.
-    const step4Complete = functions.length > 0 && functions.every(f => {
-      const fmEdges = edges.filter(ed => ed.source === f.id && ed.type === 'HAS_FAILURE_MODE');
-      if (fmEdges.length === 0) return false;
-      return fmEdges.every(fe => {
-        const fm = nodeMap.get(fe.target);
-        if (!fm || !fm.name?.trim()) return false;
-        const effectNamed = edges.some(ed =>
-          ed.source === fm.id && ed.type === 'EFFECT_OF' && nodeMap.get(ed.target)?.name?.trim()
-        );
-        if (!effectNamed) return false;
-        const causeEdges = edges.filter(ed => ed.target === fm.id && ed.type === 'CAUSE_OF');
-        if (causeEdges.length === 0) return false;
-        return causeEdges.every(ce => nodeMap.get(ce.source)?.name?.trim());
-      });
+    const functionIds = new Set(functions.map(fn => fn.id));
+    const failureModeIds = new Set(edges.filter(e => e.type === 'HAS_FAILURE_MODE' && functionIds.has(e.source)).map(e => e.target));
+    const step4Complete = failureModeIds.size > 0 && [...failureModeIds].every(modeId => {
+      if (!nodeMap.get(modeId)?.name?.trim()) return false;
+      const effects = edges.filter(e => e.source === modeId && e.type === 'EFFECT_OF');
+      const causes = edges.filter(e => e.target === modeId && e.type === 'CAUSE_OF');
+      return effects.length > 0 && effects.every(e => nodeMap.get(e.target)?.name?.trim())
+        && causes.length > 0 && causes.every(e => nodeMap.get(e.source)?.name?.trim());
     });
 
     const step5MissingCause = rows.some(r => r.failureCauseNodeId == null);
@@ -88,10 +82,9 @@ export function useWizardValidation(
       const detectionNode = r.detectionControlIds.length > 0
         ? nodeMap.get(r.detectionControlIds[0])
         : null;
-      // S = max severity across the mode's effects (0 if none).
-      return getRowSeverity(r, nodeMap) === 0
-          || (cause.occurrence ?? 0) === 0
-          || (detectionNode?.detection ?? 0) === 0;
+      return !isFmeaRating(getRowSeverity(r, nodeMap))
+          || !isFmeaRating(cause.occurrence ?? 0)
+          || !isFmeaRating(detectionNode?.detection ?? 0);
     });
     const step5MissingControl = rows.some(r => {
       const cause = r.failureCauseNodeId ? nodeMap.get(r.failureCauseNodeId) : null;
@@ -103,18 +96,10 @@ export function useWizardValidation(
     });
     const step5Complete = rows.length > 0 && !step5MissingCause && !step5Unrated && !step5MissingControl;
 
-    // Step 6 (optimization): a completed RecommendedAction must carry the
-    // 5 completion fields (action_taken / completion_date / revised_occurrence /
-    // revised_detection / revised_ap). Mirrors PFMEA step5MissingCompletedFields.
     const step6MissingCompletedFields = rows.some((r) =>
       r.recommendedActionIds.some((raId) => {
         const ra = nodeMap.get(raId);
-        if (!ra || ra.status !== 'completed') return false;
-        return !(ra.action_taken ?? '').trim()
-          || !(ra.completion_date ?? '').trim()
-          || !((ra.revised_occurrence ?? 0) > 0)
-          || !((ra.revised_detection ?? 0) > 0)
-          || !(ra.revised_ap ?? '').trim();
+        return ra?.status === 'completed' && !hasFmeaActionVerification(getRowSeverity(r, nodeMap), ra);
       }));
     // A not_executed RecommendedAction requires a risk-disposition reason on the
     // row's FailureCause (control_sufficiency_reason / risk_acceptance_reason);
@@ -147,7 +132,7 @@ export function useWizardValidation(
       && !step6MissingMgmtReview;
 
     const warnings: number[] = [];
-    if (components.length > 0 && !step3Complete) warnings.push(2);
+    if (structure.some(part => part.type === 'Component') && !step3Complete) warnings.push(2);
     if (functions.length > 0 && !step4Complete) warnings.push(3);
     if (rows.length > 0 && !step5Complete) warnings.push(4);
     if (rows.length > 0 && !step6Complete) warnings.push(5);

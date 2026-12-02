@@ -11,12 +11,15 @@
   "button": {
     "newControlPlan": "New Control Plan",
     "importFromPFMEA": "Import from PFMEA",
+    "submit": "Submit for review",
     "checkPFMEAChange": "Check PFMEA Changes",
     "syncSpecialCharacteristics": "Sync Special Characteristics",
     "syncCSR": "Sync CSR",
     "addRow": "Add Row",
     "openFMEAEditor": "Open FMEA Editor",
     "viewSnapshot": "View Snapshot",
+    "downloadPublished": "Download effective file",
+    "downloadUnpublished": "Download unpublished control plan",
     "exitVersion": "Return to current version"
   },
   "phase": {
@@ -26,6 +29,7 @@
   },
   "status": {
     "draft": "Draft",
+    "review": "In review",
     "approved": "Approved"
   },
   "column": {
@@ -77,6 +81,40 @@
     "orgFactory": "Organization / plant",
     "drawingRev": "Drawing revision",
     "selectPhase": "Select phase"
+  },
+  "measurement": {
+    "title": "Measurement links",
+    "viewLinks": "View measurement links",
+    "addLinks": "Link measurement records",
+    "gauge": "Gauge",
+    "spc": "SPC control chart",
+    "spcSpecifications": "SPC characteristic specification limits",
+    "msaStudy": "Gage R&R study in snapshot",
+    "msaResult": "Gage R&R result in snapshot",
+    "selectGauge": "Search by gauge number or name",
+    "selectSpc": "Search by characteristic name or chart number",
+    "msaValidation": "Save and run validation to check Gage R&R evidence for the gauge, characteristic, and unit.",
+    "apply": "Apply to control row",
+    "permissionDenied": "Your account cannot view this list.",
+    "loadFailed": "Could not load the list. Close the dialog and try again.",
+    "methodChanged": "The measurement method has changed",
+    "reviewLinks": "Review the gauge, SPC control chart, and measurement capability evidence before saving. Saved historical evidence remains available in its original version snapshot.",
+    "removeTitle": "Delete this linked control row?",
+    "removeDescription": "Saving will remove this control row and its current gauge and SPC links. Saved historical evidence remains available in its original version snapshot."
+  },
+  "workflow": {
+    "revision": {
+      "title": "Create revision draft",
+      "reason": "Reason for revision",
+      "success": "Revision draft created",
+      "failed": "Could not create the revision draft"
+    },
+    "return": {
+      "title": "Return control plan",
+      "reason": "Reason for return",
+      "success": "Control plan returned to draft",
+      "failed": "Could not return the control plan"
+    }
   },
   "validation": {
     "title": "Smart Validation",
@@ -153,6 +191,10 @@
     "saveSuccess": "Saved successfully",
     "saveFailed": "Save failed",
     "loadFailed": "Failed to load control plan",
+    "exportFailed": "Could not download the control plan file",
+    "saveBeforeSubmit": "Save your changes before submitting for review.",
+    "submitSuccess": "Control plan submitted for review",
+    "submitFailed": "Failed to submit control plan",
     "approveSuccess": "Approved successfully",
     "approveFailed": "Approve failed",
     "checkFailed": "Check failed",

@@ -69,6 +69,7 @@ const RiskHeatmap: React.FC<RiskHeatmapProps> = ({ data, onSupplierClick }) => {
       grid: { top: 40, right: 20, bottom: 60, left: 120 },
       xAxis: { type: "category", data: xData, axisLabel: { fontSize: 11 } },
       yAxis: { type: "category", data: yData, axisLabel: { fontSize: 11 } },
+      visualMap: { type: "continuous", min: 0, max: 100, dimension: 2, show: false },
       series: [{
         type: "heatmap",
         data: seriesData,

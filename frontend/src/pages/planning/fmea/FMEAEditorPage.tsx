@@ -90,7 +90,7 @@ function useNextTransitions(): Record<string, { label: string; target: string; i
       { label: t("transition.rework"), target: "rework", icon: <UndoOutlined /> },
     ],
     approved: [
-      { label: t("transition.rework"), target: "rework", icon: <UndoOutlined /> },
+      { label: t("transition.startRevision"), target: "rework", icon: <UndoOutlined /> },
       { label: t("transition.archive"), target: "archived", icon: <CheckOutlined /> },
     ],
     rework: [
@@ -266,6 +266,8 @@ export default function FMEAEditorPage() {
   const [fmea, setFmea] = useState<FMEADocument | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [reworkReason, setReworkReason] = useState<string | null>(null);
+  const [submittingReason, setSubmittingReason] = useState(false);
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [selectedFunctionId, setSelectedFunctionId] = useState<string | null>(null);
@@ -589,7 +591,7 @@ export default function FMEAEditorPage() {
     try {
       const updated = await updateFMEA(id, {
         title: fmea.title,
-        graph_data: { nodes, edges, wizardScope: fmea.graph_data?.wizardScope },
+        graph_data: { ...fmea.graph_data, nodes, edges },
         lock_version: fmea.lock_version,
         ...(adoptionsRef.current.length ? { adoptions: adoptionsRef.current } : {}),
       });
@@ -653,7 +655,7 @@ export default function FMEAEditorPage() {
     try {
       const updated = await updateFMEA(id, {
         title: fmea.title,
-        graph_data: { nodes, edges, wizardScope: fmea.graph_data?.wizardScope },
+        graph_data: { ...fmea.graph_data, nodes, edges },
         lock_version: fmea.lock_version,
         confirmed_latest_lock_version: conflictInfo.latest_lock_version,
         ...(adoptionsRef.current.length ? { adoptions: adoptionsRef.current } : {}),
@@ -678,15 +680,17 @@ export default function FMEAEditorPage() {
     }
   };
 
-  const handleTransition = async (target: string) => {
-    if (!id) return;
+  const handleTransition = async (target: string, reason?: string) => {
+    if (!id) return false;
     try {
-      const updated = await transitionFMEA(id, target);
+      const updated = await transitionFMEA(id, target, reason);
       setFmea(updated);
       message.success(t("messages.statusChanged", { status: statusLabels[target] || target }));
+      return true;
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } };
       message.error(formatFMEAError(err?.response?.data?.detail, t) || t("messages.operationFailed"));
+      return false;
     }
   };
 
@@ -1615,7 +1619,11 @@ export default function FMEAEditorPage() {
           }}
         >
           <StatusBadge status={isDFMEA ? "normal" : "info"}>{isDFMEA ? "DFMEA" : "PFMEA"}</StatusBadge>
-          <StatusBadge status={fmea.status}>{statusLabels[fmea.status] || fmea.status}</StatusBadge>
+          <StatusBadge status={fmea.status}>
+            {fmea.status === "rework" && fmea.approved_by
+              ? t("transition.revisionDraft")
+              : statusLabels[fmea.status] || fmea.status}
+          </StatusBadge>
           <span
             style={{
               color: "var(--qf-text-secondary)",
@@ -1638,9 +1646,12 @@ export default function FMEAEditorPage() {
             ?.filter((trans) => {
               if (!canEdit('fmea')) return false;
               if (trans.target === "approved" && !canApprove('fmea')) return false;
+              if (trans.target === "rework" && fmea.status === "in_review" && !canApprove('fmea')) return false;
               return true;
             })
-            ?.map((trans) => (
+            ?.map((trans) => trans.target === "rework" ? (
+              <Button key={trans.target} icon={trans.icon} onClick={() => setReworkReason("")}>{trans.label}</Button>
+            ) : (
               <Popconfirm key={trans.target} title={`${t("actions.confirm")}${trans.label}？`} onConfirm={() => handleTransition(trans.target)}>
                 <Button icon={trans.icon}>{trans.label}</Button>
               </Popconfirm>
@@ -1651,6 +1662,30 @@ export default function FMEAEditorPage() {
         </>
       }
     >
+      <Modal
+        title={t(fmea.status === "approved" ? "transition.startRevision" : "transition.rework")}
+        open={reworkReason !== null}
+        okText={t(fmea.status === "approved" ? "transition.createRevisionDraft" : "actions.confirm")}
+        confirmLoading={submittingReason}
+        okButtonProps={{ disabled: !reworkReason?.trim() }}
+        onCancel={() => setReworkReason(null)}
+        onOk={async () => {
+          const reason = reworkReason?.trim();
+          if (!reason) return;
+          setSubmittingReason(true);
+          const updated = await handleTransition("rework", reason);
+          setSubmittingReason(false);
+          if (updated) setReworkReason(null);
+        }}
+      >
+        <Input.TextArea
+          aria-label={t("transition.reason")}
+          placeholder={t("transition.reason")}
+          value={reworkReason ?? ""}
+          onChange={(event) => setReworkReason(event.target.value)}
+          rows={3}
+        />
+      </Modal>
       <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
         <CollaborationBar activeUsers={activeUsers} isSyncing={isSyncing} compact />
       </div>

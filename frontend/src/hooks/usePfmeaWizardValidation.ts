@@ -1,14 +1,14 @@
 import { useMemo } from 'react';
 import type { GraphNode, GraphEdge } from '../types';
-import { buildRows, getRowSeverity } from '../utils/fmeaTable';
-import { calculateAP } from '../utils/fmea';
+import { buildRows, getPfmeaRowSeverity } from '../utils/fmeaTable';
+import { calculateAP, hasFmeaActionVerification, isFmeaRating } from '../utils/fmea';
 
 export interface PfmeaStepValidation {
   step1Complete: boolean; // structure: tree + process_number + 4M classification
   step2Complete: boolean; // function: every WorkElement has function + 3-level FUNCTION_MAPPED_TO chain
   step3Complete: boolean; // failure: every ProcessStepFunction has named FM->FE->FC + PC/DC
-  step4Complete: boolean; // risk: all rows severity_plant/customer/user>0, O/D>0, PC/DC non-empty
-  step5Complete: boolean; // optimization: every AP=H row has RecommendedAction with responsible+due_date
+  step4Complete: boolean; // risk: valid severity, O/D and named PC/DC
+  step5Complete: boolean; // optimization: H risks have controls evidence or an action plan
   warnings: number[]; // 1-based wizard step indices that are incomplete
   step4MissingCause: boolean;
   step4Unrated: boolean;
@@ -122,39 +122,24 @@ export function usePfmeaWizardValidation(
     const step4Unrated = rows.some((r) => {
       const cause = r.failureCauseNodeId ? nodeMap.get(r.failureCauseNodeId) : null;
       const dc = r.detectionControlIds[0] ? nodeMap.get(r.detectionControlIds[0]) : null;
-      return (cause?.occurrence ?? 0) === 0 || (dc?.detection ?? 0) === 0;
+      return !isFmeaRating(cause?.occurrence ?? 0) || !isFmeaRating(dc?.detection ?? 0);
     });
-    const step4MissingSeverity = rows.some((r) => {
-      // any FailureEffect of this row missing one of the three severity fields >0
-      return r.failureEffectNodeIds.some((feId) => {
-        const fe = nodeMap.get(feId);
-        if (!fe) return true;
-        return !((fe.severity_plant ?? 0) > 0 && (fe.severity_customer ?? 0) > 0 && (fe.severity_user ?? 0) > 0);
-      });
-    });
+    const step4MissingSeverity = rows.some(r => !isFmeaRating(getPfmeaRowSeverity(r, nodeMap)));
     const step4Complete = rows.length > 0 && !step4MissingCause && !step4Unrated && !step4MissingControl && !step4MissingSeverity;
 
-    // Step 5: every AP=H row has RecommendedAction with responsible + due_date
+    // Step 5: H risks with no sufficient-controls evidence need an action plan.
     const rowsWithAP_H = rows.filter((r) => {
-      const s = getRowSeverity(r, nodeMap);
+      const s = getPfmeaRowSeverity(r, nodeMap);
       const cause = r.failureCauseNodeId ? nodeMap.get(r.failureCauseNodeId) : null;
       const dc = r.detectionControlIds[0] ? nodeMap.get(r.detectionControlIds[0]) : null;
       const o = cause?.occurrence ?? 0;
       const d = dc?.detection ?? 0;
-      return calculateAP(s, o, d) === 'H';
+      return calculateAP(s, o, d) === 'H' && !cause?.control_sufficiency_reason?.trim();
     });
-    // Step 5 (optimization) gate: a completed RecommendedAction must carry the
-    // 5 completion fields (action_taken / completion_date / revised_occurrence /
-    // revised_detection / revised_ap). revised_severity may stay 0 if S is unchanged.
     const step5MissingCompletedFields = rows.some((r) =>
       r.recommendedActionIds.some((raId) => {
         const ra = nodeMap.get(raId);
-        if (!ra || ra.status !== 'completed') return false;
-        return !(ra.action_taken ?? '').trim()
-          || !(ra.completion_date ?? '').trim()
-          || !((ra.revised_occurrence ?? 0) > 0)
-          || !((ra.revised_detection ?? 0) > 0)
-          || !(ra.revised_ap ?? '').trim();
+        return ra?.status === 'completed' && !hasFmeaActionVerification(getPfmeaRowSeverity(r, nodeMap), ra);
       }));
     // A not_executed RecommendedAction requires a risk-disposition reason on the
     // row's FailureCause (control_sufficiency_reason / risk_acceptance_reason);
@@ -173,7 +158,7 @@ export function usePfmeaWizardValidation(
     // S=9-10 + AP=H/M rows require management_review_evidence on the row's
     // FailureCause (or FailureMode fallback for placeholder rows).
     const step5MissingMgmtReview = rows.some((r) => {
-      const s = getRowSeverity(r, nodeMap);
+      const s = getPfmeaRowSeverity(r, nodeMap);
       const cause = r.failureCauseNodeId ? nodeMap.get(r.failureCauseNodeId) : null;
       const dc = r.detectionControlIds[0] ? nodeMap.get(r.detectionControlIds[0]) : null;
       const ap = calculateAP(s, cause?.occurrence ?? 0, dc?.detection ?? 0);

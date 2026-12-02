@@ -2,8 +2,9 @@
 # Ports use !override to REPLACE (not append) base ports so the dev stack can run simultaneously.
 services:
   db:
+    image: openqms-e2e-db:latest
     ports: !override
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata_e2e:/var/lib/postgresql/data
     environment:
@@ -13,8 +14,9 @@ services:
     ports: !reset []
 
   backend:
+    image: openqms-e2e-backend:latest
     ports: !override
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     environment:
       DATABASE_URL: postgresql+asyncpg://qms:qms_dev_2026@db:5432/qms_e2e
       REDIS_URL: redis://redis:6379/0
@@ -27,8 +29,9 @@ services:
       LLM_TIMEOUT: ${LLM_TIMEOUT:-30}
 
   frontend:
+    image: openqms-e2e-frontend:latest
     ports: !override
-      - "5174:5173"
+      - "127.0.0.1:5174:5173"
     environment:
       BACKEND_URL: http://backend:8000
 

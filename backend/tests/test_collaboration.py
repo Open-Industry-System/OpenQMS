@@ -134,19 +134,21 @@ async def test_delete_expired_sessions():
 # ─── FMEA optimistic locking tests ───
 
 FMEA_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
+FMEA_FACTORY_ID = uuid.UUID("0fa6209c-d716-4f72-bc97-9ba5fb60bc93")
+
+
+def _fmea_draft(lock_version: int):
+    return FMEADocument(
+        fmea_id=FMEA_ID, factory_id=FMEA_FACTORY_ID, status="draft",
+        title="Original Title", graph_data={"nodes": [], "edges": []},
+        product_line_code="DC-DC-100", version=1, lock_version=lock_version,
+    )
 
 
 def _mock_for_update_result(lock_version: int):
     """构造 SELECT ... FOR UPDATE 查询的 mock 结果。"""
-    fresh = MagicMock()
-    fresh.lock_version = lock_version
-    fresh.title = "Original Title"
-    fresh.graph_data = {"nodes": [], "edges": []}
-    fresh.product_line_code = "DC-DC-100"
-    fresh.version = 1
-    fresh.fmea_id = FMEA_ID
     mock_result = MagicMock()
-    mock_result.scalar_one.return_value = fresh
+    mock_result.scalar_one.return_value = _fmea_draft(lock_version)
     return mock_result
 
 
@@ -160,12 +162,7 @@ async def test_fmea_lock_version_mismatch(mock_embed, mock_validate):
     db = _create_mock_db()
     db.execute.return_value = _mock_for_update_result(lock_version=6)
 
-    fmea = MagicMock()
-    fmea.fmea_id = FMEA_ID
-    fmea.lock_version = 5
-    fmea.title = "Original Title"
-    fmea.graph_data = {"nodes": [], "edges": []}
-    fmea.product_line_code = "DC-DC-100"
+    fmea = _fmea_draft(lock_version=5)
 
     with pytest.raises(ValueError, match="lock_version_mismatch"):
         await update_fmea(
@@ -184,12 +181,7 @@ async def test_fmea_force_save_changed_again(mock_embed, mock_validate):
     db = _create_mock_db()
     db.execute.return_value = _mock_for_update_result(lock_version=7)
 
-    fmea = MagicMock()
-    fmea.fmea_id = FMEA_ID
-    fmea.lock_version = 5
-    fmea.title = "Original Title"
-    fmea.graph_data = {"nodes": [], "edges": []}
-    fmea.product_line_code = "DC-DC-100"
+    fmea = _fmea_draft(lock_version=5)
 
     with pytest.raises(ValueError, match="lock_version_changed_again"):
         await update_fmea(
@@ -208,12 +200,7 @@ async def test_fmea_no_version_bump_when_no_actual_change(mock_embed, mock_valid
     db = _create_mock_db()
     db.execute.return_value = _mock_for_update_result(lock_version=5)
 
-    fmea = MagicMock()
-    fmea.fmea_id = FMEA_ID
-    fmea.lock_version = 5
-    fmea.title = "Original Title"
-    fmea.graph_data = {"nodes": [], "edges": []}
-    fmea.product_line_code = "DC-DC-100"
+    fmea = _fmea_draft(lock_version=5)
 
     await update_fmea(
         db, fmea, title="Original Title", graph_data=None,
@@ -234,12 +221,7 @@ async def test_fmea_version_bumps_on_actual_change(mock_embed, mock_validate):
     db = _create_mock_db()
     db.execute.return_value = _mock_for_update_result(lock_version=5)
 
-    fmea = MagicMock()
-    fmea.fmea_id = FMEA_ID
-    fmea.lock_version = 5
-    fmea.title = "Original Title"
-    fmea.graph_data = {"nodes": [], "edges": []}
-    fmea.product_line_code = "DC-DC-100"
+    fmea = _fmea_draft(lock_version=5)
 
     await update_fmea(
         db, fmea, title="Changed Title", graph_data=None,

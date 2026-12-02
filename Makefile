@@ -1,6 +1,6 @@
 # OpenQMS — top-level Makefile
 #
-# Used by the rule-6 session workflow (clock-in / clock-out, see CLAUDE.md).
+# Development workflow: see AGENTS.md and docs/development.md.
 # The `check` target mirrors what CI runs in .github/workflows/test.yml so
 # that "make check is green" ⇔ "CI will be green".
 #
@@ -38,13 +38,15 @@ TEST_DATABASE_URL ?= postgresql+asyncpg://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PG
 # Sync (psql/createdb) form of the admin + test URLs.
 PGADMIN_URL := postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/postgres
 
-.PHONY: help check check-backend check-frontend-tsc check-frontend-build check-frontend \
+.PHONY: help check check-backend check-module-gates list-module-gates check-frontend-tsc check-frontend-build check-frontend \
 	doc-gate-preflight deploy-migrate deploy-release
 
 help:
 	@echo "Targets:"
 	@echo "  check              — code consistency (pytest + tsc + build); no deploy-DB preflight"
 	@echo "  check-backend      — backend pytest suite (needs Postgres)"
+	@echo "  check-module-gates — approved module acceptance (MODULE and LAYER select cases)"
+	@echo "  list-module-gates  — show approved module and test layer inventory"
 	@echo "  check-frontend     — frontend tsc --noEmit + vite build"
 	@echo "  doc-gate-preflight — D8 doc-gate CP lineage scan (exit 1 = blocked_modify/stale_analysis/invalid_waiver)"
 	@echo "  deploy-migrate     — alembic upgrade head on DATABASE_URL (infra only; no app traffic)"
@@ -60,6 +62,15 @@ check: check-backend check-frontend
 check-backend: check-test-db
 	cd $(BACKEND_DIR) && SECRET_KEY=$(PYTEST_SECRET_KEY) PYTHONPATH=. \
 		TEST_DATABASE_URL=$(TEST_DATABASE_URL) $(PYTEST) tests/ -v $(PYTEST_IGNORES)
+
+LAYER ?= all
+MODULE_GATE_ARGS = --layer $(LAYER) $(if $(MODULE),--module $(MODULE))
+
+check-module-gates:
+	@TEST_DATABASE_URL='$(TEST_DATABASE_URL)' $(PYTHON_BIN) scripts/module_gates.py $(MODULE_GATE_ARGS)
+
+list-module-gates:
+	$(PYTHON_BIN) scripts/module_gates.py --list $(MODULE_GATE_ARGS)
 
 # Ensure the isolated test DB exists and is migrated to head (idempotent).
 # Mirrors the CI "Run database migrations" step so a fresh clone can run
@@ -113,7 +124,8 @@ check-frontend-build:
 	cd $(FRONTEND_DIR) && npm run build
 
 # ── E2E (manual; not part of `make check`) ──────────────────────────────────
-DC_E2E := docker compose -f docker-compose.yml -f docker-compose.e2e.yml --profile e2e -p openqms-e2e
+E2E_PROJECT ?= openqms-e2e
+DC_E2E := docker compose -f docker-compose.yml -f docker-compose.e2e.yml --profile e2e -p $(E2E_PROJECT)
 # Only pass --env-file if .env.e2e exists, so `make e2e-up` works without copying the
 # template (LLM creds optional → AI specs skip-with-warning). LLM_* have ${VAR:-}
 # defaults in the override, so absence is fine.
@@ -132,14 +144,26 @@ e2e-up:
 	$(DC_E2E) $(E2E_ENV) up -d backend frontend
 
 e2e-seed:
-	$(DC_E2E) exec backend python -m app.seed_e2e
+	$(DC_E2E) exec -T backend python -m app.seed_e2e
+ifneq ($(strip $(E2E_GATE_SEED)),)
+	$(DC_E2E) exec -T backend python -m $(E2E_GATE_SEED)
+endif
 
+ifneq ($(strip $(TEST_ARGS)),)
 e2e-run:
 	cd $(FRONTEND_DIR) && if [ -f ../.env.e2e ]; then set -a && . ../.env.e2e && set +a; fi; npx playwright test $(TEST_ARGS)
+else
+e2e-run: e2e
+endif
 
+ifeq ($(strip $(TEST_ARGS)),)
+e2e:
+	$(PYTHON_BIN) scripts/module_gates.py --layer browser $(if $(MODULE),--module $(MODULE))
+else
 e2e: e2e-up
 	$(MAKE) e2e-seed
 	$(MAKE) e2e-run
+endif
 
 e2e-down:
 	$(DC_E2E) down -v

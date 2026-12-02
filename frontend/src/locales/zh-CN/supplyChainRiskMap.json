@@ -17,6 +17,9 @@
     "failed": "导出失败"
   },
   "detail": {
+    "ruleVersion": "规则版本",
+    "triggerReasons": "触发原因",
+    "openTask": "开放任务",
     "selectSupplier": "选择供应商查看详情",
     "period": "周期",
     "trendHeader": "趋势（最近6期）",

@@ -77,6 +77,17 @@ async def capa_at_d5(db, default_factory, admin_user):
     )
     db.add(capa)
     await db.flush()
+    verification_id = uuid.uuid4()
+    db.add(CapaRootCauseVerification(
+        verification_id=verification_id, capa_id=capa.report_id, factory_id=default_factory.id,
+        root_cause_text="参数偏移", method="measurement", result="已复现",
+        conclusion="passed", is_verified=True, verified_by=admin_user.user_id,
+    ))
+    capa.gate_evidence = {"corrective_actions": [{
+        "action_id": str(uuid.uuid4()), "verification_id": str(verification_id),
+        "description": "调整参数", "owner_id": str(admin_user.user_id), "verification_method": "复测",
+    }]}
+    await db.flush()
     return capa
 
 

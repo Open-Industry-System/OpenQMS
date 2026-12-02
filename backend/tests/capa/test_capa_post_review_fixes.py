@@ -233,7 +233,7 @@ async def test_toctou_edit_user_cannot_approve_after_concurrent_advance():
                 capa_b = await get_capa(db_b, capa_id)
                 # US-E2E-01.7 doc gate: need a passed decision before D8_GATE_PENDING→D8_APPROVAL_PENDING.
                 await _make_done_analysis(db_b, capa_b, edit_user, [])
-                await confirm_no_affected(db_b, capa_b, edit_user.user_id)
+                await confirm_no_affected(db_b, capa_b, edit_user.user_id, "人工复核当前文件")
                 await advance_capa(db_b, capa_b, edit_user.user_id,
                                    AdvanceRequest(target_state="D8_APPROVAL_PENDING"))
                 await db_b.commit()

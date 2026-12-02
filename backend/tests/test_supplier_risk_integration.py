@@ -194,6 +194,7 @@ async def seed_inspections_for_high_risk(db, seed_supplier, admin_user, default_
             inspection_no=f"IQC-HIGH-{suffix}-{i:03d}",
             supplier_id=seed_supplier.supplier_id,
             lot_qty=100,
+            sample_qty=100,
             defect_qty=100,
             inspection_result="rejected",
             inspection_date=date.today() - timedelta(days=i),
@@ -201,6 +202,7 @@ async def seed_inspections_for_high_risk(db, seed_supplier, admin_user, default_
             product_line_code="DC-DC-100",
             factory_id=default_factory.id,
             defect_description="发现安全特性不合格",
+            has_safety_defect=True,
         ))
     await db.flush()
 
@@ -621,14 +623,14 @@ async def test_scar_creation_failure_rolls_back_alert(
     assert alert.linked_scar_id is None
 
 
-# ─── 10. CAPA close closes linked alert ───────────────────────────────────────
+# ─── 10. CAPA closure preserves the active risk review ─────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_capa_close_closes_linked_alert(
+async def test_capa_close_leaves_linked_alert_for_quality_review(
     db, seed_alert_with_capa, admin_user
 ):
-    """Updating a CAPA to D8_CLOSURE closes the linked risk alert."""
+    """The linked risk remains acknowledged until quality verifies its scope."""
     alert, capa = seed_alert_with_capa
     capa.status = "D8_CLOSURE"
 
@@ -640,7 +642,7 @@ async def test_capa_close_closes_linked_alert(
         )
     )
     updated_alert = result.scalar_one()
-    assert updated_alert.status == "closed"
+    assert updated_alert.status == "acknowledged"
 
 
 # ─── 11. Webhook SSRF blocked ─────────────────────────────────────────────────

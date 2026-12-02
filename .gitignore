@@ -34,7 +34,6 @@ pgdata/
 .superpowers/
 .playwright-mcp/
 .worktrees/
-AGENTS.md
 skills-lock.json
 
 # ── Prototype & reference material (not part of the project) ──────────────────

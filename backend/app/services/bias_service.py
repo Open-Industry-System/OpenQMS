@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit import AuditLog
 from app.models.bias import BiasMeasurement, BiasResult, BiasStudy
+from app.models.gauge import Gauge, GaugeCalibration
+from app.models.spc import InspectionCharacteristic
 from app.services.gauge_service import validate_gauge_for_use
 from app.services.spc_service import get_spc_measurements_for_msa
 
@@ -52,8 +54,29 @@ async def list_studies(
     return list(items), total
 
 
-async def get_study(db: AsyncSession, study_id: uuid.UUID) -> BiasStudy | None:
-    return await db.get(BiasStudy, study_id)
+async def get_study(db: AsyncSession, study_id: uuid.UUID, *, for_update: bool = False) -> BiasStudy | None:
+    return await db.get(BiasStudy, study_id, with_for_update=for_update, populate_existing=for_update)
+
+
+def require_editable(study: BiasStudy) -> None:
+    if study.status not in {"draft", "ongoing"}:
+        raise ValueError("待复核或已完成的偏倚研究保留原始数据和计算结果。")
+
+
+async def require_scoped_sources(
+    db: AsyncSession, factory_id: uuid.UUID, product_line: str | None,
+    gauge_id: uuid.UUID | None, chart_id: uuid.UUID | None,
+) -> None:
+    if gauge_id:
+        gauge = await db.get(Gauge, gauge_id)
+        if gauge is None or gauge.factory_id != factory_id or (
+            gauge.product_line_code is not None and gauge.product_line_code != product_line
+        ):
+            raise ValueError("量具不在偏倚研究的工厂和产品线范围内。")
+    if chart_id:
+        chart = await db.get(InspectionCharacteristic, chart_id)
+        if chart is None or chart.factory_id != factory_id or chart.product_line != product_line:
+            raise ValueError("SPC 控制图不在偏倚研究的工厂和产品线范围内。")
 
 
 async def create_study(
@@ -64,6 +87,7 @@ async def create_study(
     user_id: uuid.UUID,
     **kwargs,
 ) -> BiasStudy:
+    await require_scoped_sources(db, kwargs["factory_id"], kwargs.get("product_line_code"), gauge_id, kwargs.get("spc_characteristic_id"))
     if gauge_id:
         await validate_gauge_for_use(db, gauge_id)
     study_no = await _generate_study_no(db)
@@ -99,6 +123,12 @@ async def create_study(
 async def update_study(
     db: AsyncSession, study: BiasStudy, user_id: uuid.UUID, **kwargs
 ) -> BiasStudy:
+    require_editable(study)
+    await require_scoped_sources(
+        db, study.factory_id, study.product_line_code,
+        kwargs.get("gauge_id") or study.gauge_id,
+        kwargs.get("spc_characteristic_id") or study.spc_characteristic_id,
+    )
     changed = {}
     for key, new_val in kwargs.items():
         if key in ("user_id",):
@@ -112,6 +142,8 @@ async def update_study(
             setattr(study, key, new_val)
     if not changed:
         return study
+    if changed.keys() - {"title"}:
+        await _clear_result(db, study.study_id)
     db.add(
         AuditLog(
             table_name="bias_studies",
@@ -133,6 +165,7 @@ async def update_study(
 async def delete_study(
     db: AsyncSession, study: BiasStudy, user_id: uuid.UUID
 ) -> None:
+    require_editable(study)
     db.add(
         AuditLog(
             table_name="bias_studies",
@@ -153,12 +186,15 @@ async def delete_study(
 async def upsert_measurements(
     db: AsyncSession, study_id: uuid.UUID, measurements: list[dict]
 ) -> list[BiasMeasurement]:
-    study = await db.get(BiasStudy, study_id)
+    study = await get_study(db, study_id, for_update=True)
     if not study:
         raise ValueError("bias study not found")
-    if study.status == "completed":
-        raise ValueError("study is completed, cannot modify measurements")
+    require_editable(study)
+    sequences = {item["sequence_no"] for item in measurements}
+    if len(sequences) != len(measurements) or any(number < 1 for number in sequences):
+        raise ValueError("偏倚研究的读数序号须为唯一正整数。")
     study.status = "ongoing"
+    await _clear_result(db, study_id)
     existing = (
         await db.execute(
             select(BiasMeasurement).where(BiasMeasurement.study_id == study_id)
@@ -200,31 +236,87 @@ async def get_result(db: AsyncSession, study_id: uuid.UUID) -> BiasResult | None
     return result.scalar_one_or_none()
 
 
-async def save_result(db: AsyncSession, result: BiasResult) -> BiasResult:
+async def _clear_result(db: AsyncSession, study_id: uuid.UUID) -> None:
+    existing = await get_result(db, study_id)
+    if existing:
+        await db.delete(existing)
+
+
+async def save_result(db: AsyncSession, result: BiasResult, user_id: uuid.UUID) -> BiasResult:
     existing = await get_result(db, result.study_id)
     if existing:
         await db.delete(existing)
         await db.flush()
     db.add(result)
+    await db.flush()
+    db.add(AuditLog(
+        table_name="bias_results", record_id=result.result_id, action="COMPUTE",
+        changed_fields={"rule": "BIAS-R1", "method": "Student t, two-sided 95%"},
+        operated_by=user_id, factory_id=result.factory_id,
+    ))
     await db.commit()
     await db.refresh(result)
     return result
 
 
+async def submit_for_review(db: AsyncSession, study: BiasStudy, user_id: uuid.UUID) -> BiasStudy:
+    require_editable(study)
+    result = await get_result(db, study.study_id)
+    if result is None:
+        raise ValueError("完成偏倚计算后才能提交复核。")
+    study.status = "review"
+    db.add(AuditLog(
+        table_name="bias_studies", record_id=study.study_id, action="SUBMIT_REVIEW",
+        changed_fields={"status": "review", "result_id": str(result.result_id)},
+        operated_by=user_id, factory_id=study.factory_id,
+    ))
+    await db.commit()
+    await db.refresh(study)
+    return study
+
+
 async def complete_study(
-    db: AsyncSession, study: BiasStudy, user_id: uuid.UUID, accepted: bool
+    db: AsyncSession, study: BiasStudy, user_id: uuid.UUID, accepted: bool, reference_record: str | None = None,
 ) -> BiasStudy:
-    if not await get_result(db, study.study_id):
-        raise ValueError("Please compute results before completing the study.")
+    if study.status != "review":
+        raise ValueError("只有已提交复核的偏倚研究可以确认结论。")
+    result = await get_result(db, study.study_id)
+    if result is None:
+        raise ValueError("研究缺少提交复核时的计算结果。")
+    evidence = {"status": "completed", "accepted": accepted, "result_id": str(result.result_id)}
+    if accepted:
+        if result.conclusion != "可接受":
+            raise ValueError("该计算结果尚未达到偏倚研究的可接受条件。")
+        if not reference_record or not (study.unit or "").strip() or not study.gauge_id:
+            raise ValueError("确认通过须有参考值溯源记录、单位及量具。")
+        gauge = await db.get(Gauge, study.gauge_id, with_for_update=True)
+        if gauge is None:
+            raise ValueError("用于确认的量具不存在。")
+        await require_scoped_sources(db, study.factory_id, study.product_line_code, study.gauge_id, study.spc_characteristic_id)
+        await validate_gauge_for_use(db, study.gauge_id)
+        calibration = await db.scalar(select(GaugeCalibration).where(
+            GaugeCalibration.gauge_id == gauge.gauge_id,
+            GaugeCalibration.factory_id == study.factory_id,
+            GaugeCalibration.calibration_date <= date.today(),
+        ).order_by(GaugeCalibration.calibration_date.desc(), GaugeCalibration.created_at.desc()).limit(1))
+        if calibration is None or calibration.result != "pass" or not (calibration.certificate_no or "").strip() or (
+            calibration.next_calibration_date is not None and calibration.next_calibration_date < date.today()
+        ):
+            raise ValueError("确认通过须有量具的有效校准证书。")
+        evidence.update({
+            "reference_record": reference_record, "gauge_no": gauge.gauge_no,
+            "calibration_id": str(calibration.calibration_id), "certificate_no": calibration.certificate_no,
+        })
     study.status = "completed"
     study.accepted_by = user_id if accepted else None
     db.add(
         AuditLog(
             table_name="bias_studies",
             record_id=study.study_id,
-            action="TRANSITION",
-            changed_fields={"status": "completed"},
+            action="REVIEW_BIAS",
+            changed_fields={**evidence, "reviewed_at": datetime.now(UTC).isoformat()},
             operated_by=user_id,
+            factory_id=study.factory_id,
         )
     )
     await db.commit()
@@ -243,13 +335,13 @@ async def populate_measurements_from_spc(
     Uses the study's spc_characteristic_id to extract SampleValue data
     and create BiasMeasurement records. Existing measurements are replaced.
     """
-    study = await db.get(BiasStudy, study_id)
+    study = await get_study(db, study_id, for_update=True)
     if not study:
         raise ValueError("bias study not found")
     if not study.spc_characteristic_id:
         raise ValueError("study has no linked SPC characteristic")
-    if study.status == "completed":
-        raise ValueError("study is completed, cannot modify measurements")
+    require_editable(study)
+    await require_scoped_sources(db, study.factory_id, study.product_line_code, study.gauge_id, study.spc_characteristic_id)
 
     # Extract SPC sample measurements
     spc_data = await get_spc_measurements_for_msa(
@@ -266,6 +358,7 @@ async def populate_measurements_from_spc(
     ).scalars().all()
     for m in existing:
         await db.delete(m)
+    await _clear_result(db, study_id)
 
     # Create new measurements from SPC data
     new_items = []
@@ -275,6 +368,7 @@ async def populate_measurements_from_spc(
                 study_id=study_id,
                 value=spc_measurement["value"],
                 sequence_no=i + 1,
+                factory_id=study.factory_id,
             )
         )
     for item in new_items:

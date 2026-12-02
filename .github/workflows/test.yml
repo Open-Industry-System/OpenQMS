@@ -150,11 +150,11 @@ jobs:
           echo "---"
 
           CODE=$(echo "$CHANGED" | grep -E '^(backend/app/|frontend/src/|docker-compose\.ya?ml$|(^|.*/)Dockerfile($|\..*))' || true)
-          DOCS=$(echo "$CHANGED" | grep -E '^(docs/|CLAUDE\.md$|README\.md$|.*/README\.md$)' || true)
+          DOCS=$(echo "$CHANGED" | grep -E '^(docs/|AGENTS\.md$|README\.md$|.*/README\.md$)' || true)
 
           if [ -n "$CODE" ] && [ -z "$DOCS" ]; then
             echo "::error::Code changed under backend/app/, frontend/src/, docker-compose.yml, or Dockerfile, but no documentation was updated."
-            echo "::error::Update one of: docs/**, CLAUDE.md, README.md, or any module README.md."
+            echo "::error::Update one of: docs/**, AGENTS.md, README.md, or any module README.md."
             echo "::error::If documentation truly does not need an update, add the 'docs-not-needed' label to this PR."
             echo ""
             echo "Code changes detected:"

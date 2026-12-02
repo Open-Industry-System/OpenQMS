@@ -77,7 +77,7 @@ export default function SyncPreviewDrawer({
   }, [open, cpId, t]);
 
   const handleSync = async () => {
-    if (!selectedRowKeys.length) {
+    if (!preview || !selectedRowKeys.length) {
       message.warning(t("syncPreview.selectAtLeastOne"));
       return;
     }
@@ -85,7 +85,7 @@ export default function SyncPreviewDrawer({
     setSyncing(true);
     try {
       const { applySyncFromFMEA } = await import("../../api/version");
-      await applySyncFromFMEA(cpId, selectedRowKeys as string[]);
+      await applySyncFromFMEA(cpId, selectedRowKeys as string[], preview);
       message.success(t("syncPreview.syncSuccess"));
       onSuccess();
       onClose();
@@ -131,6 +131,13 @@ export default function SyncPreviewDrawer({
       title: t("syncPreview.columns.currentValue"),
       dataIndex: "current_value",
       key: "current_value",
+      width: 180,
+      render: formatDictValue,
+    },
+    {
+      title: t("syncPreview.columns.fmeaPreviousValue"),
+      dataIndex: "fmea_previous_value",
+      key: "fmea_previous_value",
       width: 180,
       render: formatDictValue,
     },

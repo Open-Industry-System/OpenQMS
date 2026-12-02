@@ -21,6 +21,7 @@ from app.models.cp_validation import (
     compute_finding_hash,
 )
 from app.models.fmea import FMEADocument
+from app.services.control_plan_measurement_service import measure_plan_evidence
 from app.services.cp_validation.rule_engine import run_all_rules
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,8 @@ class CPValidationEngine:
                 fmea_graph = fmea.graph_data
 
         findings, failed_rules = run_all_rules(cp, items, fmea_graph)
+        _, measurement_findings, _ = await measure_plan_evidence(db, cp, items)
+        findings.extend(measurement_findings)
 
         # Load existing findings for this CP
         existing_result = await db.execute(

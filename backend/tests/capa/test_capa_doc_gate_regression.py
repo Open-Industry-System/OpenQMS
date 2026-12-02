@@ -1842,7 +1842,7 @@ async def test_empty_llm_output_produces_done_analysis(db, capa_d8_gate_with_doc
     assert analysis.status == "done"
     assert analysis.affected_docs == []
     # confirm_no_affected now reachable
-    conf = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id)
+    conf = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id, "核对现行文件已覆盖")
     assert conf["decision"] == "passed"
     assert conf["no_affected_confirmed"] is True
 
