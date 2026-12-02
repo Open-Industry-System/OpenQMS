@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import database
 from app.api import auth as auth_routes
@@ -19,7 +19,7 @@ from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
 from app.core.security import create_access_token, create_tenant_user_token, hash_password
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
-from app.database import get_db
+from app.database import TenantSession, get_db
 from app.main import app
 from app.models.audit import AuditLog
 from app.models.factory import Factory, UserFactory
@@ -246,6 +246,11 @@ async def auth_tenants(sessionmaker, auth_schema, monkeypatch):
     monkeypatch.setattr(settings, "TENANT_MODE", "dev")
     monkeypatch.setattr(tenant_context, "async_session", sessionmaker)
     monkeypatch.setattr(database, "async_session", sessionmaker)
+    tenant_sessions = async_sessionmaker(
+        sessionmaker.kw["bind"], class_=AsyncSession,
+        sync_session_class=TenantSession, expire_on_commit=False,
+    )
+    monkeypatch.setattr(database, "tenant_async_session", tenant_sessions)
     tenant_ids = []
     try:
         async with AsyncExitStack() as sessions, AsyncClient(

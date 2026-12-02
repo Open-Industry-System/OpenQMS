@@ -75,7 +75,10 @@ async def test_confirm_no_affected_passes_empty_list(db, capa_with_empty_done_an
     result = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id, "核对现行文件已覆盖")
     assert result["decision"] == "passed"
     assert result["no_affected_confirmed"] is True
-    dec = (await db.execute(select(CapaDocgDecision))).scalar_one()
+    dec = (await db.execute(
+        select(CapaDocgDecision).join(CapaDocgAnalysis, CapaDocgAnalysis.analysis_id == CapaDocgDecision.analysis_id)
+        .where(CapaDocgAnalysis.capa_id == capa.report_id)
+    )).scalar_one()
     assert dec.no_affected_confirmed is True
 
 
