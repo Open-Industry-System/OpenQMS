@@ -44,7 +44,8 @@ function openMeasurementPlan() {
       sample_size: "1 件", sample_frequency: "换班及换工装后",
       control_method: "记录量测值，合格后放行",
       reaction_plan: "超限时停用工装并隔离在制品，由质量复核后恢复",
-      source_fmea_node_id: null, sort_order: 0, gauge_id: "gauge-pc20", spc_chart_id: "chart-pc20",
+      source_fmea_node_id: null, source_characteristic_ref: null,
+      sort_order: 0, gauge_id: "gauge-pc20", spc_chart_id: "chart-pc20",
     }],
   };
   vi.mocked(getControlPlan).mockResolvedValue(plan);
