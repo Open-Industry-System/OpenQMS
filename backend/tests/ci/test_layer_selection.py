@@ -13,6 +13,7 @@ LIVE = 'live_provider'
 SCANNER = 'real_scanner and not live_provider'
 
 TARGETS = (
+    'tests/quality_agent_gates',
     'tests/e2e/test_agent_readonly_resume_process.py',
     'tests/e2e/test_quality_agent_product_browser.py',
     'tests/e2e/test_agent_local_trial_process.py',
@@ -45,6 +46,10 @@ LIVE_NODES = (
     'tests/e2e/test_capa_outcome_review_browser.py::test_live_employee_http_provider_chromium_outcome_review',
 )
 BACKEND_NODES = (
+    'tests/quality_agent_gates/test_draft_contract.py::',
+    'tests/quality_agent_gates/test_evidence_contract.py::',
+    'tests/quality_agent_gates/test_runtime_guard_contract.py::',
+    'tests/quality_agent_gates/test_task_lifecycle_contract.py::',
     'tests/e2e/test_capa_outcome_review_browser.py::test_employee_controlled_source_modules_fail_closed',
     'tests/e2e/test_agent_task_attachment_process.py::test_actual_attachment_stack_requires_compose_opt_in',
 )

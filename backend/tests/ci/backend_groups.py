@@ -23,6 +23,7 @@ BASIC = (
 GROUPS = {
     'receiver': (
         'tests/cli/test_*.py',
+        'tests/quality_agent_gates/test_*.py',
         'tests/e2e/test_agent_*process.py',
         'tests/e2e/test_quality_agent_product_browser.py',
         'tests/e2e/test_agent_task_attachment_browser.py',
@@ -31,7 +32,7 @@ GROUPS = {
         'tests/e2e/test_r5_*.py',
     ),
     'runtime': (
-        'tests/quality_agent_gates/test_runtime_guard_contract.py',
+        'tests/quality_agent_gates/test_*.py',
         'tests/api/**/test_*.py',
         'tests/services/agent/**/test_*.py',
         'tests/services/agent_runtime/**/test_*.py',
@@ -40,6 +41,7 @@ GROUPS = {
         'tests/test_llm_provider.py',
     ),
     'capa': (
+        'tests/capa_8d_gates/test_*.py',
         'tests/capa/test_*.py',
         'tests/services/test_capa_*.py',
         'tests/services/test_knowledge_entry_source.py',
@@ -57,6 +59,7 @@ GROUPS = {
     ),
     'tenant': ('tests/migrations/test_*.py', 'tests/test_multitenancy/test_*.py', 'tests/test_migration*.py'),
     'iqc': (
+        'tests/iqc_gates/test_*.py', 'tests/scar_gates/test_*.py', 'tests/supplier_risk/test_*.py',
         'tests/test_iqc*.py', 'tests/capa/test_capa_scar_trigger.py',
         'tests/test_supplier_risk_integration.py', 'tests/test_supply_chain_risk_e2e.py',
     ),
@@ -76,11 +79,12 @@ GROUPS = {
         'tests/test_collaboration.py',
         'tests/test_collaboration_api_scope.py',
     ),
-    'msa': ('tests/test_msa_service.py',),
-    'spc': ('tests/test_spc*.py', 'tests/test_customer_quality.py', 'tests/test_quality_trend*.py'),
-    'apqp': ('tests/test_apqp_service.py',),
-    'ppap': ('tests/test_ppap_service.py',),
+    'msa': ('tests/msa/test_*.py', 'tests/test_msa_service.py'),
+    'spc': ('tests/spc/test_*.py', 'tests/test_spc*.py', 'tests/test_customer_quality.py', 'tests/test_quality_trend*.py'),
+    'apqp': ('tests/apqp/test_*.py', 'tests/test_apqp_service.py'),
+    'ppap': ('tests/ppap/test_*.py', 'tests/test_ppap_service.py'),
     'control_plan': (
+        'tests/control_plan/test_*.py',
         'tests/test_control_plan*.py', 'tests/test_cp_*.py', 'tests/test_characteristic_consumers.py',
         'tests/test_transition_cp_outbox.py', 'tests/capa/test_capa_doc_gate*.py',
         'tests/test_candidate_scope_stale_updates.py', 'tests/test_security_scope.py',

@@ -150,10 +150,10 @@ Engineer 林艳在苏州泵阀线打开任务 `QAT-0042`，调查 `L1120` 装配
 
 | 测试文件 | 验收范围 |
 |---|---|
-| `backend/tests/quality_agent_gates/evidence_contract.py` | 8D 证据链、模块取数入口、脱敏证据、结果与审计对账 |
+| `backend/tests/quality_agent_gates/test_evidence_contract.py` | 8D 证据链、模块取数入口、脱敏证据、结果与审计对账 |
 | `backend/tests/quality_agent_gates/test_runtime_guard_contract.py` | AG-10、AG-12、AG-13 的当前授权交集、外发许可与审批下限，常规后端回归也执行 |
-| `backend/tests/quality_agent_gates/task_lifecycle_contract.py` | 角色发起与分享、目标绑定、消息顺序与重连、撤权、暂停恢复、检查点和插件版本 |
-| `backend/tests/quality_agent_gates/draft_contract.py` | 草稿模式、人工批准、跨模块能力、版本冲突、业务人工交接及幂等 |
+| `backend/tests/quality_agent_gates/test_task_lifecycle_contract.py` | 角色发起与分享、目标绑定、消息顺序与重连、撤权、暂停恢复、检查点和插件版本 |
+| `backend/tests/quality_agent_gates/test_draft_contract.py` | 草稿模式、人工批准、跨模块能力、版本冲突、业务人工交接及幂等 |
 | `backend/tests/e2e/test_quality_agent_product_browser.py` | Chromium 中使用真实任务和侧栏，检查会话、生命周期、能力入口、调用记录和集成状态 |
 
 已支持的行为通过服务或真实页面验证。尚缺的运行时能力使用现有目录、任务或请求入口检查。门禁中的部分能力标识及模式字段暂用原型名称，后续接线时与各模块正式契约对齐。

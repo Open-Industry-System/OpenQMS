@@ -21,12 +21,7 @@ AGENT_ROOT = ROOT
 COLLECTION_DB = "postgresql+asyncpg://qms:collection@127.0.0.1:1/openqms_collection_test"
 LAYERS = ("backend", "frontend", "browser")
 AGENT_BROWSER = "tests/e2e/test_quality_agent_product_browser.py"
-AGENT_BACKEND = (
-    "tests/quality_agent_gates/evidence_contract.py",
-    "tests/quality_agent_gates/draft_contract.py",
-    "tests/quality_agent_gates/task_lifecycle_contract.py",
-    "tests/quality_agent_gates/test_runtime_guard_contract.py",
-)
+AGENT_BACKEND = "tests/quality_agent_gates"
 
 
 @dataclass(frozen=True)
@@ -135,7 +130,7 @@ def backend_paths(gate: ModuleGate) -> list[str]:
 
 def browser_args(gate: ModuleGate, collect: bool) -> list[str]:
     return [
-        "npx", "--no-install", "playwright", "test", "--project=chromium",
+        "npx", "--no-install", "playwright", "test", "--project=chromium", "--retries=0",
         *(["--list"] if collect else []),
         *(f"e2e/specs/m1-core/{spec}" for spec in gate.browser),
     ]
@@ -188,8 +183,8 @@ def run_agent(layer: str, collect: bool) -> int:
             raise ValueError("AGENT_TEST_RESOURCE_FILE is required for the owned Agent browser environment")
         env["OPENQMS_TEST_RESOURCE_FILE"] = str(Path(resource).expanduser().resolve())
         env["OPENQMS_AGENT_PRODUCT_FULL"] = "1"
-    files = AGENT_BACKEND if layer == "backend" else (AGENT_BROWSER,)
-    return run([sys.executable, "-m", "pytest", "-q", *(["--collect-only"] if collect else []), *files],
+    target = AGENT_BACKEND if layer == "backend" else AGENT_BROWSER
+    return run([sys.executable, "-m", "pytest", "-q", *(["--collect-only"] if collect else []), target],
                root / "backend", env)
 
 
@@ -211,12 +206,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--module", action="append", choices=(*MODULES, "agent"), help="repeat to select modules")
     parser.add_argument("--layer", choices=(*LAYERS, "all"), default="all")
+    parser.add_argument("--compose-browser", action="store_true", help="run the modules that use the Compose browser environment")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--collect", action="store_true", help="collect cases only")
     mode.add_argument("--list", action="store_true", help="show the module and layer inventory")
     args = parser.parse_args()
-    names = tuple(dict.fromkeys(args.module or (*MODULES, "agent")))
-    layers = LAYERS if args.layer == "all" else (args.layer,)
+    if args.compose_browser:
+        if args.module or args.layer != "all":
+            parser.error("--compose-browser selects its own modules and layer")
+        names, layers = tuple(MODULES), ("browser",)
+    else:
+        names = tuple(dict.fromkeys(args.module or (*MODULES, "agent")))
+        layers = LAYERS if args.layer == "all" else (args.layer,)
     selected = [
         (name, layer)
         for name in names

@@ -16,6 +16,10 @@ python3 scripts/module_gates.py --collect
 
 此前通用的账号、FMEA 和 CAPA 浏览器冒烟由对应模块门禁接管。账号导航和 PFMEA 建草稿、列表重开、推荐入口已纳入门禁。CAPA 真实阶段推进、AI 草稿和外部联动的独立验证沿用专项用例。
 
+GitHub Actions 使用同一批业务门禁。全量后端自动收集业务门禁，包括 Agent 的取数、草稿和任务生命周期用例。按模块路由的后端检查同时选择相关业务门禁和技术回归。前端检查在类型检查和构建后执行登记的 Vitest 门禁。浏览器保护在已核验的数据库中运行完整 Agent 门禁。其余模块由 `module-browser` 调用 `python3 scripts/module_gates.py --compose-browser`，每个模块使用独立的 Compose 测试数据。门禁失败会使对应检查失败。
+
+Compose 模块门禁可以在未配置 Agent 附件测试的情况下运行。附件测试由其专项入口生成并传入专用随机值。
+
 根工作区后端门禁使用已经迁移的独立库 `TEST_DATABASE_URL`，可用 `make check-test-db` 准备。Chromium 自动启动模块专用容器并加载对应种子，使用本地 E2E 端口 `5433`、`8001`、`5174`，运行后清除本次创建的容器和数据卷。
 
 Agent 门禁默认从当前检出运行。Chromium 依赖经过归属核验的独立库，使用 `TEST_DATABASE_URL` 和 `OPENQMS_TEST_RESOURCE_FILE`。按需用 `AGENT_GATE_ROOT`、`AGENT_TEST_DATABASE_URL` 和 `AGENT_TEST_RESOURCE_FILE` 指定独立的运行时环境。 [Agent 门禁与验收结果](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)
