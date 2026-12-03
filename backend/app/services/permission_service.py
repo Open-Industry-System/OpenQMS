@@ -51,7 +51,8 @@ async def update_role_permissions(
     role = await get_role_by_key(db, role_key, for_update=True)
     if not role:
         raise ValueError(f"角色 '{role_key}' 不存在")
-    if not role.is_editable:
+    task_start_only = len(permissions) == 1 and permissions[0]["module"] == Module.AGENT_TASK
+    if not role.is_editable and not (task_start_only and role.role_key == "admin"):
         raise ValueError(f"角色 '{role_key}' 权限不可修改")
 
     proposed = {entry["module"]: entry["level"] for entry in permissions}
@@ -70,6 +71,17 @@ async def update_role_permissions(
             raise PermissionError("委派管理员不能修改受保护的管理角色")
         if any(proposed.get(module, 0) >= PermissionLevel.ADMIN for module in admin_modules):
             raise PermissionError("委派管理员不能授予租户管理权限")
+
+    if task_start_only:
+        start_level = proposed[Module.AGENT_TASK]
+        agent_permission = await db.scalar(select(RolePermission).where(
+            RolePermission.role_id == role.id, RolePermission.module == Module.AGENT_TASK,
+        ))
+        if agent_permission is None:
+            db.add(RolePermission(role_id=role.id, module=Module.AGENT_TASK, permission_level=start_level))
+        else:
+            agent_permission.permission_level = start_level
+        return
 
     await db.execute(
         delete(RolePermission).where(RolePermission.role_id == role.id)

@@ -36,7 +36,10 @@ def service():
 
 @pytest_asyncio.fixture
 async def scope(db, admin_user, default_factory, monkeypatch):
+    from tests.services.agent_runtime.conftest import grant_task_start
+
     monkeypatch.setattr(settings, 'TENANT_MODE', 'single')
+    await grant_task_start(db, admin_user.role_id)
     return RequestScope(FactoryScope([default_factory.id], default_factory.id),
         default_factory.id, ProductLineScope('ALL', None), admin_user)
 
@@ -285,7 +288,10 @@ async def test_real_committed_concurrent_create_is_durable_and_unique(
 ):
     fixture = committed_runtime
     async with fixture.factory(binding=fixture.binding) as db:
+        from tests.services.agent_runtime.conftest import grant_task_start
+
         user = await db.get(User, fixture.user_id)
+        await grant_task_start(db, user.role_id)
         existing = await db.get(AgentTask, fixture.task_id)
         from app.models.agent_plugin import AgentPluginInstallation
         plugin = await db.get(AgentPluginInstallation, fixture.plugin_id)

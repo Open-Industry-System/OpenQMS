@@ -104,7 +104,7 @@ async def get_scar(db: AsyncSession, scar_id: uuid.UUID, *, for_update: bool = F
     return result.scalar_one_or_none()
 
 
-async def create_scar(
+async def stage_scar_draft(
     db: AsyncSession,
     *,
     supplier_id: uuid.UUID,
@@ -203,6 +203,31 @@ async def create_scar(
             changed_fields=issuance.recurrence.model_dump(mode="json"), operated_by=user_id,
         ))
     await enqueue_embedding(db, "scar", scar.scar_id, scar.product_line_code, scar.factory_id)
+    return scar
+
+
+async def create_scar(
+    db: AsyncSession,
+    *,
+    supplier_id: uuid.UUID,
+    source_type: str,
+    description: str,
+    user_id: uuid.UUID,
+    source_id: uuid.UUID | None = None,
+    product_line_code: str | None = None,
+    requested_action: str | None = None,
+    due_date: date | None = None,
+    factory_id: uuid.UUID | None = None,
+    draft_facts: SCARDraftFacts | None = None,
+    prior_scar_id: uuid.UUID | None = None,
+    recurrence_at: datetime | None = None,
+) -> SupplierSCAR:
+    scar = await stage_scar_draft(
+        db, supplier_id=supplier_id, source_type=source_type, description=description, user_id=user_id,
+        source_id=source_id, product_line_code=product_line_code, requested_action=requested_action,
+        due_date=due_date, factory_id=factory_id, draft_facts=draft_facts, prior_scar_id=prior_scar_id,
+        recurrence_at=recurrence_at,
+    )
     await db.commit()
     await db.refresh(scar)
     # Re-load with supplier relationship

@@ -17,6 +17,7 @@ from sqlalchemy import delete, select, update
 
 from app import database
 from app.config import settings
+from app.core.permissions import Module, PermissionLevel
 from app.core.security import create_access_token
 from app.main import app
 from app.models.agent_plugin import AgentPluginInstallation
@@ -25,6 +26,7 @@ from app.models.capa import CAPAEightD
 from app.models.factory import UserFactory
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.user import User
+from app.services import permission_service
 from app.services.agent_runtime.run_dispatch import claim_run
 from tests.services.agent_runtime.conftest import committed_runtime  # noqa: F401
 from tests.services.agent_runtime.test_readonly_delivery import context_delivery  # noqa: F401
@@ -156,13 +158,84 @@ async def test_ag_02_management_role_requires_separate_task_start_permission(age
     assert response.status_code in {403, 404}, f"{role} 的管理或审批职责不包含发起 Agent 任务"
 
 
+@pytest.mark.parametrize("role", ["manager", "admin"])
+async def test_ag_02_admin_can_grant_only_task_start_and_revoke_new_requests(agent_task_case, role):
+    case = agent_task_case
+    actor = await add_employee(case, role) if role == "manager" else case.owned.user_id
+    role_url = f"/api/admin/roles/{role}/permissions"
+    fields = create_fields(case.owned, request_key="explicit-task-start")
+    async with case.owned.factory(binding=case.owned.binding) as db:
+        employee = await db.get(User, actor)
+        with pytest.raises(PermissionError, match="委派管理员不能修改"):
+            await permission_service.update_role_permissions(
+                db, role, [{"module": Module.AGENT_TASK, "level": PermissionLevel.CREATE}],
+                acting_role_id=employee.role_id, scoped_manager=True,
+            )
+    if role == "admin":
+        assert (await case.api.put(role_url, headers=case.employee(), json={
+            "permissions": [{"module": "capa", "level": 0}],
+        })).status_code == 400
+    response_data(await case.api.put(role_url, headers=case.employee(), json={
+        "permissions": [{"module": "agent_task", "level": 2}],
+    }))
+    new_task = response_data(await case.api.post(TASKS, headers=case.employee(actor), json=fields), 201)
+    assert new_task["target_capa_id"] == fields["report_id"]
+
+    response_data(await case.api.put(role_url, headers=case.employee(), json={
+        "permissions": [{"module": "agent_task", "level": 0}],
+    }))
+    assert (await case.api.post(TASKS, headers=case.employee(actor), json=fields)).status_code == 403
+    current = response_data(await case.api.get(f"{TASKS}/{new_task['task_id']}", headers=case.employee(actor)))
+    assert current == new_task
+
+
 async def test_ag_02_task_activity_exposes_an_explicit_share_scope_to_owner(agent_task_case):
     case = agent_task_case
     activity = response_data(await case.api.get(case.path + "/activity", headers=case.employee()))
     assert activity["task_id"] == str(case.owned.task_id)
-    # The sharing DTO is provisional. Explicit visibility lets a caller check
-    # whether this task has an approved shared result before producing a link.
-    assert activity.get("visibility") == "private", "任务活动尚无可核对的共享状态"
+    assert activity["visibility"] == "private"
+    receipt = response_data(await case.run("GET", "/capa/context"))
+    saved = response_data(await case.run("POST", "/results", json={
+        "idempotency_key": "visible-result", "receipt_ids": [receipt["receipt_id"]],
+        "payload": {"support": ["授权来源可见"]},
+    }))
+    viewer = await add_employee(case, "viewer")
+    other = await add_employee(case, "field_qe")
+    endpoint = case.path + f"/results/{saved['result_id']}/shares"
+    grant = response_data(await case.api.post(endpoint, headers=case.employee(),
+        json={"recipient_id": str(viewer)}), 201)
+    link = f"{TASKS}/shared-results/{grant['share_id']}"
+    assert response_data(await case.api.get(link, headers=case.employee(viewer))) == saved
+    assert (await case.api.get(case.path + "/activity", headers=case.employee(viewer))).status_code == 404
+    assert (await case.api.get(link, headers=case.employee(other))).status_code == 404
+    assert response_data(await case.api.get(case.path + "/activity", headers=case.employee()))["visibility"] == "shared"
+    async with case.owned.factory(binding=case.owned.binding) as db:
+        await db.execute(delete(UserProductLine).where(UserProductLine.user_id == viewer))
+        await db.commit()
+    assert (await case.api.get(link, headers=case.employee(viewer))).status_code == 404
+    assert (await case.api.delete(f"{endpoint}/{grant['share_id']}", headers=case.employee())).status_code == 204
+    assert response_data(await case.api.get(case.path + "/activity", headers=case.employee()))["visibility"] == "private"
+
+
+async def test_ag_05_catalog_requires_current_task_authority_and_delivery(agent_task_case):
+    case = agent_task_case
+    owned = case.owned
+    endpoint = case.path + "/capabilities"
+    other = await add_employee(case, "field_qe")
+    assert (await case.api.get(endpoint, headers=case.employee(other))).status_code in {403, 404}
+    async with owned.factory(binding=owned.binding) as db:
+        source = await db.get(CAPAEightD, owned.report_id)
+        expected = [{
+            "id": SUMMARY, "module": "capa", "kind": "context", "required_permission": "VIEW",
+            "projection": "masked", "approval_floor": "DIRECT", "report_id": str(source.report_id),
+            "factory_id": str(source.factory_id), "product_line_code": source.product_line_code,
+        }]
+    assert response_data(await case.api.get(endpoint, headers=case.employee())) == {"items": expected}
+    async with owned.factory(binding=owned.binding) as db:
+        installation = await db.get(AgentPluginInstallation, owned.plugin_id)
+        installation.enabled = False
+        await db.commit()
+    assert response_data(await case.api.get(endpoint, headers=case.employee())) == {"items": []}
 
 
 async def test_ag_03_opening_a_different_report_does_not_change_task_or_followups(agent_task_case):
@@ -324,9 +397,7 @@ async def test_ag_22_checkpoint_includes_business_compensation_preview(agent_tas
         f"{case.path}/checkpoints/{checkpoint['checkpoint_id']}", headers=case.employee(),
     ))
     assert result["checkpoint_id"] == checkpoint["checkpoint_id"]
-    # A read-only run should return a valid but empty business rollback plan.
-    # The representation is provisional until the module exposes compensation.
-    assert result.get("business_compensation") == [], "检查点尚未提供业务撤销清单预览"
+    assert result["business_compensation"] == []
 
 
 async def test_ag_23_old_version_stays_bound_and_disable_stops_its_future_calls(agent_task_case):

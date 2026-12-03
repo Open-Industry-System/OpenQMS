@@ -22,6 +22,7 @@ from app.models.mes import (
     MESSyncJob,
 )
 from app.schemas import mes as schemas
+from app.services.integration_health import read_connection_health
 from app.services.mes_connector import get_mes_connector_by_config, test_mes_connection
 from app.services.mes_crypto import encrypt_credential, encrypt_bound_credential, hash_api_key, sanitize_config
 from app.services.connector_security import credential_context
@@ -176,12 +177,14 @@ async def list_connections(
     query = query.offset((page - 1) * page_size).limit(page_size)
     result = await db.execute(query)
     items = result.scalars().all()
+    health = await read_connection_health(db, items, MESSyncJob)
 
     return schemas.MESConnectionListResponse(
         items=[
-            schemas.MESConnectionResponse.model_validate({
+            schemas.MESConnectionListItem.model_validate({
                 **{k: getattr(c, k) for k in c.__mapper__.columns.keys()},
                 "config": sanitize_config(c.config),
+                "health": health[c.connection_id],
             })
             for c in items
         ],

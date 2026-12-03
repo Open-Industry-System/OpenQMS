@@ -29,6 +29,7 @@ from app.schemas import erp as schemas
 from app.services.erp_connector import test_erp_connection
 from app.services.erp_crypto import encrypt_credential, hash_api_key, sanitize_config
 from app.services.erp_service import ERPIngestionService, ERPTraceabilityService
+from app.services.integration_health import read_connection_health
 
 router = APIRouter(prefix="/api/erp", tags=["erp"])
 
@@ -198,12 +199,16 @@ async def list_connections(
 
     result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
     items = result.scalars().all()
+    health = await read_connection_health(db, items, ERPSyncJob)
 
     # Explicitly sanitize config for each item (defense-in-depth: schema
     # validator also runs, but explicit sanitize_config is belt-and-suspenders).
     sanitized_items = []
     for i in items:
-        out = schemas.ERPConnectionOut.model_validate(i)
+        out = schemas.ERPConnectionListItem.model_validate({
+            **schemas.ERPConnectionOut.model_validate(i).model_dump(),
+            "health": health[i.connection_id],
+        })
         out.config = sanitize_config(out.config)
         sanitized_items.append(out)
 

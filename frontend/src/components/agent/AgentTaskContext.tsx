@@ -1,10 +1,12 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getTaskAvailability } from "../../api/agentTasks";
+import { usePermission } from "../../hooks/usePermission";
 import { useAuthStore } from "../../store/authStore";
 import type { AgentTask } from "../../types/agentTask";
 import { readAgentCredential, readAgentIdentity } from "./useAgentTaskActivity";
 interface AgentTaskContextValue {
   available: boolean;
+  canStart: boolean;
   identity: string;
   credential: string;
   selectedTask: AgentTask | null;
@@ -51,6 +53,11 @@ function IdentitySession({ children, identity, credential }: {
   const [creationReportId, setReport] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [requestEpoch, setEpoch] = useState(0);
+  const { canCreate } = usePermission();
+  const canStart = canCreate("agent_task");
+  useEffect(() => {
+    if (!canStart) setReport(null);
+  }, [canStart]);
   useEffect(() => {
     const controller = new AbortController();
     if (identity)
@@ -69,15 +76,16 @@ function IdentitySession({ children, identity, credential }: {
   }, [identity]);
   const value: AgentTaskContextValue = {
     available,
+    canStart,
     identity,
     credential,
     selectedTask,
-    creationReportId,
+    creationReportId: canStart ? creationReportId : null,
     open,
     requestEpoch,
     setOpen,
     beginCreate: reportId => {
-      if (available && identity === readAgentIdentity()) {
+      if (canStart && available && identity === readAgentIdentity()) {
         setReport(reportId);
         setOpen(true);
       }

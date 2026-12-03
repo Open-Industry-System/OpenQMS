@@ -13,6 +13,7 @@ const task = {
   factory_id: id,
   preferred_installation_id: id,
   status: "ready" as const,
+  approval_mode: "manual" as const,
   created_at: "2026-10-01T00:00:00Z",
   updated_at: "2026-10-01T00:00:00Z"
 };

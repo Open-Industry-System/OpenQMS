@@ -7,8 +7,8 @@ from alembic.script import ScriptDirectory
 
 from app.services import tenant_migrator, tenant_schema_diff
 
-PUBLIC_HEAD = "20261202_iqc_workflow"
-TENANT_HEAD = "tv015_module_gate_evidence"
+PUBLIC_HEAD = "20261202_agent_scar_drafts"
+TENANT_HEAD = "tv016_agent_product_gates"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -34,7 +34,7 @@ def test_integrated_tenant_head_is_reviewed_and_preserves_frozen_chain():
     assert REVIEWED_REVISIONS == (
         "tv001_business_snapshot", "tv002_agent_task_core", "tv003_agent_readonly_delivery",
         "tv004_agent_readonly_controls", "tv005_agent_task_attachments", "tv006_agent_read_tasks",
-        "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_refresh_sessions", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv013_r5_main_merge", "tv014_r5_responses", TENANT_HEAD,
+        "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_refresh_sessions", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv013_r5_main_merge", "tv014_r5_responses", "tv015_module_gate_evidence", TENANT_HEAD,
     )
     assert tenant_migrator.REVISION == TENANT_HEAD
 
@@ -195,6 +195,13 @@ async def test_owned_upgrade_parity_and_roundtrip_preserve_existing_history(mig_
             assert await maintenance.compare_schema("public", tenant_schema_diff.load_snapshot_manifest()) == []
         async with engine.connect() as connection:
             assert await connection.scalar(sa.text(f'SELECT version_num FROM "{tenant.schema_name}".tenant_schema_version')) == TENANT_HEAD
+            modes = (await connection.execute(sa.text(
+                f'SELECT initial_approval_mode, approval_mode FROM "{tenant.schema_name}".agent_tasks'
+            ))).one()
+            assert modes == ("manual", "manual")
+            assert await connection.scalar(sa.text(
+                f'SELECT source_object_id FROM "{tenant.schema_name}".agent_projection_receipts'
+            )) is None
             assert await connection.run_sync(lambda sync: _history_rows(sync, tenant.schema_name, True, True)) == before
     finally:
         await engine.dispose()

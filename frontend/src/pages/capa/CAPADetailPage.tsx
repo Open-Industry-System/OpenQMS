@@ -937,7 +937,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const actions = (
     <Space>
-      {agentTasks?.available && (
+      {agentTasks?.available && agentTasks.canStart && (
         <Button onClick={() => agentTasks.beginCreate(capa.report_id)}>以本报告创建任务</Button>
       )}
       {capa.fmea_ref_id && (

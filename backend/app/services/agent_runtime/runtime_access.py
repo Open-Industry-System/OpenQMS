@@ -18,12 +18,12 @@ from app.models.user import User
 from app.schemas.agent_plugin import PluginManifest
 from app.schemas.agent_runtime import RuntimeCapabilities, RuntimeCapability
 from app.services.agent.permissions.access import authorize
-from app.services.agent.permissions.catalog import get_capability
+from app.services.agent.permissions.catalog import EVIDENCE_MODULES, get_capability
 from app.services.agent.permissions.delivery import DeliveryAttempt, can_deliver
 from app.services.agent.permissions.types import AccessAttempt, ApprovalFloor, Grant
-from app.services.agent_runtime import run_auth, task_service
+from app.services.agent_runtime import evidence_readers, run_auth, task_service
 from app.services.agent_runtime.trial_policy import TrialAdmission
-from app.services.agent_runtime.deployment_profiles import PROFILES, TEXT_CAPABILITY
+from app.services.agent_runtime.deployment_profiles import METADATA_PROFILE, PROFILES, TEXT_CAPABILITY
 from app.services.agent_runtime.derived_source_grants import current_source_for_target, scope_from_row
 
 # Only deployment-owned policy can permit egress. Neither headers nor plugin
@@ -40,6 +40,7 @@ class TaskAuthority:
     current_source: object | None = None
     source_grant_pairs: tuple = ()
     basis_available: bool = True
+    evidence_objects: dict[str, frozenset[UUID]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class RuntimeIdentity:
     target_product_line_code: str
     _token: str = field(repr=False)
     trial: TrialAdmission | None = None
+    evidence_objects: dict[str, frozenset[UUID]] = field(default_factory=dict)
 
 
 def _grant(row) -> Grant | None:
@@ -138,6 +140,8 @@ async def authorize_task(db: AsyncSession, task: AgentTask,
                 current_source = candidate
     decisions = []
     source_grant_pairs = []
+    evidence_objects = {}
+    scopes = await evidence_readers.grant_scopes(db, tasks) if profile == METADATA_PROFILE else {}
     required = set(manifest.required_capabilities)
     for capability in sorted(required | set(manifest.optional_capabilities)):
         spec = get_capability(capability, profile=profile)
@@ -145,8 +149,9 @@ async def authorize_task(db: AsyncSession, task: AgentTask,
             if capability in required:
                 raise PermissionError(run_auth.INVALID_TOKEN)
             continue  # only server-owned canonical specs belong in the response
-        allowed = False
-        if (spec.kind == "context" or profile == "model_d5_proposal_v1" and spec.kind == "command") and spec.approval_floor == ApprovalFloor.DIRECT:
+        admitted = set()
+        runtime_kind = spec.kind == "context" or (profile == "model_d5_proposal_v1" and spec.kind == "command")
+        if runtime_kind and spec.approval_floor == ApprovalFloor.DIRECT:
             for plugin in plugins:
                 if plugin.capability_id != capability:
                     continue
@@ -155,19 +160,33 @@ async def authorize_task(db: AsyncSession, task: AgentTask,
                         continue
                     if capability == TEXT_CAPABILITY and parents.get(grant.grant_id) != plugin.grant_id:
                         continue
-                    decision = authorize(AccessAttempt(spec, levels,
-                        None if factories.accessible_factory_ids is None else frozenset(factories.accessible_factory_ids),
-                        None if lines.mode == "ALL" else frozenset(lines.codes or []),
-                        _grant(plugin), _grant(grant), target.factory_id, target.report_id,
-                        target.product_line_code, datetime.now(UTC),
-                        identity_bypass_row_level_security=lines.mode == "ALL", catalog_profile=profile,
-                        current_source=current_source, plugin_source_scope=p_scopes.get(plugin.grant_id),
-                        task_source_scope=t_scopes.get(grant.grant_id)))
-                    accepted = decision.allowed and decision.approval_floor == ApprovalFloor.DIRECT
-                    allowed = allowed or accepted
-                    if accepted and capability == TEXT_CAPABILITY:
-                        source_grant_pairs.append((plugin.grant_id, grant.grant_id))
-        decisions.append(RuntimeCapability(id=capability, allowed=allowed,
+                    plugin_grant, task_grant = _grant(plugin), _grant(grant)
+                    objects = {target.report_id}
+                    if capability in EVIDENCE_MODULES:
+                        if not plugin_grant or not plugin_grant.object_ids or not task_grant or not task_grant.object_ids:
+                            continue
+                        objects = {
+                            object_id for object_id in plugin_grant.object_ids & task_grant.object_ids
+                            if scopes.get(capability, {}).get(object_id) == (target.factory_id, target.product_line_code)
+                        }
+                    for object_id in objects:
+                        decision = authorize(AccessAttempt(
+                            spec, levels,
+                            None if factories.accessible_factory_ids is None else frozenset(factories.accessible_factory_ids),
+                            None if lines.mode == "ALL" else frozenset(lines.codes or []),
+                            plugin_grant, task_grant, target.factory_id, object_id,
+                            target.product_line_code, datetime.now(UTC),
+                            identity_bypass_row_level_security=lines.mode == "ALL", catalog_profile=profile,
+                            current_source=current_source, plugin_source_scope=p_scopes.get(plugin.grant_id),
+                            task_source_scope=t_scopes.get(grant.grant_id),
+                        ))
+                        if decision.allowed and decision.approval_floor == ApprovalFloor.DIRECT:
+                            admitted.add(object_id)
+                            if capability == TEXT_CAPABILITY:
+                                source_grant_pairs.append((plugin.grant_id, grant.grant_id))
+        if admitted and capability in EVIDENCE_MODULES:
+            evidence_objects[capability] = frozenset(admitted)
+        decisions.append(RuntimeCapability(id=capability, allowed=bool(admitted),
             required=capability in required, projection=spec.projection if spec.projection in {"masked", "raw"} else None))
     minimum = PROFILES[profile].required if profile in PROFILES else frozenset({task_service.TARGET_SUMMARY})
     if (not minimum <= required
@@ -177,7 +196,7 @@ async def authorize_task(db: AsyncSession, task: AgentTask,
     # target reread may see a different product line without reauthorizing it.
     return TaskAuthority(RequestScope(factories, target.factory_id, lines, user),
         tuple(decisions), target.product_line_code, trial, current_source,
-        tuple(sorted(source_grant_pairs, key=lambda pair: (str(pair[0]), str(pair[1])))), basis_available)
+        tuple(sorted(source_grant_pairs, key=lambda pair: (str(pair[0]), str(pair[1])))), basis_available, evidence_objects)
 
 
 async def verify_runtime_identity(db: AsyncSession, token: str,
@@ -197,7 +216,7 @@ async def verify_runtime_identity(db: AsyncSession, token: str,
     if claims.get("trial_binding_sha256") != (None if authority.trial is None else authority.trial.binding_sha256):
         raise PermissionError(run_auth.INVALID_TOKEN)
     return RuntimeIdentity(task, run, installation, binding, authority.scope, authority.capabilities,
-        authority.target_product_line_code, token, authority.trial)
+        authority.target_product_line_code, token, authority.trial, authority.evidence_objects)
 
 
 async def refresh_runtime_identity(db: AsyncSession, identity: RuntimeIdentity) -> RuntimeIdentity:

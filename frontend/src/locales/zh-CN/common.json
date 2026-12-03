@@ -64,6 +64,19 @@
     "search": "未找到匹配结果",
     "select": "请从左侧选择"
   },
+  "connectionHealth": {
+    "healthy": "连接正常",
+    "failed": "连接异常",
+    "unverified": "待验证",
+    "inactive": "停用",
+    "unconfigured": "未连接",
+    "reasons": {
+      "timeout": "同步超时",
+      "credentials": "请检查连接凭据和访问权限",
+      "unreachable": "请检查网络和连接地址",
+      "check_sync": "请使用测试连接检查配置后重试同步"
+    }
+  },
   "table": {
     "noData": "暂无数据",
     "operations": "操作",

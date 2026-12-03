@@ -37,6 +37,7 @@ OpenQMS 使用**角色 + 模块权限等级 + 工厂/产品线范围**三级权�
 |-----------|------|
 | fmea | FMEA 管理 |
 | capa | 8D/CAPA |
+| agent_task | 发起 Agent 调查 |
 | planning | 控制计划/APQP |
 | ppap | PPAP |
 | iqc | 来料检验 |
@@ -83,8 +84,10 @@ OpenQMS 使用**角色 + 模块权限等级 + 工厂/产品线范围**三级权�
 
 | 接口 | 当前权限与范围要求 |
 |---|---|
-| `/api/agent/tasks` 创建、列表、详情 | 当前用户及角色启用、CAPA VIEW、目标报告在当前可访问工厂及产品线范围内；仅返回本人发起并执行的任务。列表与数量同样过滤。 |
+| `/api/agent/tasks` 创建、列表、详情 | 当前用户及角色启用，具备 CAPA VIEW，目标报告在授权厂线内。发起另需 `agent_task` CREATE。列表和详情仅返回本人发起并执行的任务。 |
 | `/api/agent/tasks/{task_id}/messages` | 同上，且任务未终止；任务锁等待后再次检查。消息默认 restricted；重复请求不新增消息或审计。 |
+| `/api/agent/tasks/{task_id}/approval-mode` 和草稿申请 | 仅任务本人可切换模式。员工确认草稿时重查对应业务模块及对象权限，已发起申请保留原模式。正式流程由业务模块授权。 |
+| `/api/agent/tasks/shared-results/{share_id}` | 仅授权接收人可读取。每次访问重查当前报告与证据范围，授权撤回后停止返回内容。 |
 | `/api/admin/agent-plugins` 及启停、轮换、grants | 当前角色键为 admin 且 PERMISSION_MGMT 达到 ADMIN；写操作等待行锁后再次检查。注册和轮换只返回一次 secret，列表与详情不含凭据 hash。 |
 | `/api/admin/agent-plugins/{installation_id}/revoke-local-trial` | 当前 admin + PERMISSION_MGMT ADMIN，安装锁等待后再次检查；严格 expected epoch 的 CAS 关闭/换 hash/提升 epoch/一次审计。无需有效试用策略；不取消任务、不返回新密钥。 |
 | `/api/agent/runtime/claim`、`capabilities`（R2 已验收） | 安装密钥仅领取运行；后续使用专用 JWT。每次检查当前租户/generation、租约、安装、任务、执行用户/角色、CAPA VIEW、工厂/产品线及全部必需能力的插件/任务 grant。 |
@@ -97,7 +100,7 @@ R3 用户运行控制已验收：暂停/取消需要本人任务和当前 CAPA�
 
 ### R4a 仅限本地元数据策略
 
-`AGENT_LOCAL_TRIAL_MODE=local_metadata` 仅在 dev、可信本地主机、回环单 worker 运维前提下使用；入口拒绝真实非回环 peer 和全部 forwarded headers。严格启动声明精确绑定租户/generation、安装/epoch、执行人、报告/factory/product line、固定 worker hash 和到期；缺失、非法或过期策略不能放行。只有服务器匹配当前事实才选择 `local_metadata_v1`，仅 `capa.d4.summary.masked.v1` 为 DIRECT，客户端不能选择 profile，命令和默认 baseline 仍 DENY。
+`AGENT_LOCAL_TRIAL_MODE=local_metadata` 仅在 dev、可信本地主机、回环单 worker 运维前提下使用；入口拒绝真实非回环 peer 和全部 forwarded headers。严格启动声明精确绑定租户/generation、安装/epoch、执行人、报告/factory/product line、固定 worker hash 和到期；缺失、非法或过期策略不能放行。服务器选择 `local_metadata_v1` 后，仍按具体报告和来源校验已登记的 DIRECT 读取能力。 [Agent 模块能力盘点](development/agent-module-capability-inventory.md)
 
 管理员启用长期 grant 要求显式真实对象/factory/产品线和有限到期，不晚于覆盖声明；管理员无需列为执行人。运行用户始终要求 CAPA VIEW 和当前范围，两层 grant 仍必须有效；新 JWT/租约受声明截止时间约束，策略延期不续期旧任务 grant。允许的精确交付仅为业务元数据 internal/masked→plugin 和受控任务文本 restricted/raw→plugin，没有 model 许可。撤销递增 epoch 并更换不返回密钥，旧策略或再 enabled 不能恢复旧凭据；当前有权用户仍可历史读取、暂停/取消，来源撤权则不返回内容/摘要/数量。事实与证据见[本地试用指南](development/agent-local-trial.md)和[R4a 台账](superpowers/plans/2026-10-02-agent-metadata-local-trial.md)；不代表正文、附件、业务写入或生产部署授权。
 

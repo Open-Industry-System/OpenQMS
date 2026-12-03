@@ -5,7 +5,7 @@ from app.schemas.agent_task import TaskCreate
 
 import pytest
 from sqlalchemy import func, select
-from tests.services.agent_runtime.conftest import committed_runtime
+from tests.services.agent_runtime.conftest import committed_runtime, grant_task_start
 
 
 def test_request_fingerprint_is_stable_and_binds_source_and_identity():
@@ -50,6 +50,7 @@ async def test_blocked_request_replay_records_identity_without_grant(committed_r
     async with c.factory(binding=c.binding) as db:
         report = await db.scalar(select(CAPAEightD))
         actor = await db.get(User, c.user_id)
+        await grant_task_start(db, actor.role_id)
         plugin = await db.get(AgentPluginInstallation, c.plugin_id)
         plugin.plugin_key = TEXT_PLUGIN_KEY
         plugin.manifest = {'protocol_versions': ['1'], 'required_capabilities': ['capa.d4.root_cause_candidate.masked.v1']}
@@ -102,6 +103,8 @@ async def test_concurrent_blocked_source_requests_never_regrant(committed_runtim
     c = committed_runtime
     async with c.factory(binding=c.binding) as db:
         report = await db.scalar(select(CAPAEightD))
+        actor = await db.get(User, c.user_id)
+        await grant_task_start(db, actor.role_id)
         plugin = await db.get(AgentPluginInstallation, c.plugin_id)
         plugin.plugin_key = TEXT_PLUGIN_KEY
         plugin.manifest = {'protocol_versions': ['1'], 'required_capabilities': ['capa.d4.root_cause_candidate.masked.v1']}

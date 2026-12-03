@@ -12,7 +12,8 @@ import {
   testConnection, manualSync,
 } from "../../api/mes";
 import type { MESConnection, MESConnectionCreate } from "../../types/mes";
-import { PageShell, StatusBadge } from "../../components/design";
+import { PageShell } from "../../components/design";
+import ConnectionHealthBadge from "../../components/integration/ConnectionHealthBadge";
 
 export default function MESConnectionsPage() {
   const { t } = useTranslation("mes");
@@ -21,6 +22,7 @@ export default function MESConnectionsPage() {
   const [data, setData] = useState<MESConnection[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -36,17 +38,14 @@ export default function MESConnectionsPage() {
     { value: "rest", label: t("connections.connector.rest", "REST API") },
   ], [t]);
 
-  const statusLabels = useMemo(() => ({
-    active: t("connections.status.active", "正常"),
-    inactive: t("connections.status.inactive", "停用"),
-  }), [t]);
-
   const fetchData = (p: number = page) => {
     setLoading(true);
+    setHasLoaded(false);
     listConnections(p, 20)
       .then((res) => {
         setData(res.items);
         setTotal(res.total);
+        setHasLoaded(true);
       })
       .catch(() => message.error(t("connections.messages.loadFailed", "加载连接列表失败")))
       .finally(() => setLoading(false));
@@ -150,11 +149,9 @@ export default function MESConnectionsPage() {
       title: t("connections.columns.status", "状态"),
       dataIndex: "is_active",
       key: "is_active",
-      width: 80,
-      render: (active: boolean) => (
-        <StatusBadge status={active ? "completed" : "failed"}>
-          {active ? statusLabels.active : statusLabels.inactive}
-        </StatusBadge>
+      width: 180,
+      render: (active: boolean, connection: MESConnection) => (
+        <ConnectionHealthBadge active={active} health={connection.health} />
       ),
     },
     {
@@ -207,7 +204,7 @@ export default function MESConnectionsPage() {
       ),
     },
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [t, tc, typeLabels, statusLabels]);
+  ], [t, tc, typeLabels]);
 
   return (
     <PageShell
@@ -224,6 +221,7 @@ export default function MESConnectionsPage() {
         dataSource={data}
         rowKey="connection_id"
         loading={loading}
+        locale={!loading && hasLoaded && total === 0 ? { emptyText: tc("connectionHealth.unconfigured") } : undefined}
         pagination={{
           current: page,
           total,

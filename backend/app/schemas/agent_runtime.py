@@ -67,6 +67,17 @@ class CapaContextQuery(BaseModel):
     view: Literal["report", "verifications"] = "report"
 
 
+EvidenceCapabilityID = Literal["iqc.read_inspection", "supplier.read_quality", "fmea.read_failure_chain",
+                               "cp.read_characteristics", "erp.read_receipt", "mes.read_production", "plm.read_revision"]
+
+
+class EvidenceQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    object_id: UUID
+    lookup: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)] | None = None
+
+
 class CapaVerificationMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     verification_id: str
@@ -133,13 +144,24 @@ class RuntimeResultCreate(BaseModel):
     payload: RuntimeResultPayload
 
 
-class RuntimeSourceOut(BaseModel):
+class _RuntimeSourceBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
     receipt_id: UUID
     source_capa_id: UUID
-    projection_id: Literal["capa.d4.summary.masked.v1"]
     projection_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     data_class: Literal["internal"]
+
+
+class RuntimeCapaSource(_RuntimeSourceBase):
+    projection_id: Literal["capa.d4.summary.masked.v1"]
+
+
+class RuntimeEvidenceSource(_RuntimeSourceBase):
+    projection_id: EvidenceCapabilityID
+    source_object_id: UUID
+
+
+RuntimeSourceOut = RuntimeCapaSource | RuntimeEvidenceSource
 
 
 class RuntimeEventOut(BaseModel):
@@ -184,6 +206,13 @@ class ReadonlyCheckpointOut(BaseModel):
 class ReadonlyCheckpointView(ReadonlyCheckpointOut):
     is_latest: bool
     prefix_eligible: bool
+    business_compensation: list["BusinessCompensationItem"] = Field(max_length=50)
+
+
+class BusinessCompensationItem(BaseModel):
+    request_id: UUID
+    verification_id: UUID
+    state: Literal["employee_review"]
 
 
 class MessageHistoryQuery(BaseModel):

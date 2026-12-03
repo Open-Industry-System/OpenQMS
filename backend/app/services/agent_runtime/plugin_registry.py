@@ -13,10 +13,13 @@ from app.models.agent_plugin import AgentPluginGrant, AgentPluginInstallation
 from app.models.audit import AuditLog
 from app.models.role import RoleDefinition, RolePermission
 from app.models.user import User
-from app.schemas.agent_plugin import PluginGrantCreate, PluginRegister
-from app.services.agent.permissions.catalog import get_capability
+from app.schemas.agent_plugin import PluginGrantCreate, PluginManifest, PluginRegister
+from app.services.agent.permissions.catalog import EVIDENCE_MODULES, get_capability
 from app.services.agent.permissions.types import ApprovalFloor
-from app.services.agent_runtime.task_service import _require_namespace
+from app.services.agent_runtime.evidence_readers import source_scopes
+from app.services.agent_runtime.task_service import TARGET_SUMMARY, _require_namespace
+from app.services.fmea_agent_capabilities import PFMEA_REVISION_DRAFT
+from app.services.scar_agent_capabilities import SCAR_DRAFT
 
 
 async def _require_current_admin(db: AsyncSession, actor: User) -> None:
@@ -199,6 +202,20 @@ async def _require_grant_enableable(db, plugin, grant, actor=None) -> None:
     baseline = get_capability(grant.capability_id)
     if baseline is not None and baseline.kind == "context" and baseline.approval_floor == ApprovalFloor.DIRECT:
         return
+    if baseline in (PFMEA_REVISION_DRAFT, SCAR_DRAFT):
+        manifest = PluginManifest.model_validate(plugin.manifest)
+        if baseline.id not in manifest.optional_capabilities or not grant.object_ids or not grant.product_line_codes:
+            raise ValueError("Capability cannot be enabled")
+        if grant.expires_at is not None and grant.expires_at <= datetime.now(UTC):
+            raise ValueError("Capability cannot be enabled")
+        ids = {UUID(str(value)) for value in grant.object_ids}
+        source = "supplier.read_quality" if baseline == SCAR_DRAFT else "fmea.read_failure_chain"
+        coordinates = await source_scopes(db, source, ids)
+        if (len(coordinates) != len(ids) or {str(factory) for factory, _ in coordinates.values()}
+                != {str(value) for value in grant.factory_ids}
+                or {line for _, line in coordinates.values()} != set(grant.product_line_codes)):
+            raise ValueError("Capability cannot be enabled")
+        return
     from app.models.capa import CAPAEightD
     from app.services.agent_runtime.deployment_profiles import TEXT_CAPABILITY, select_runtime_admission
     if grant.capability_id == TEXT_CAPABILITY:
@@ -240,12 +257,26 @@ async def _require_grant_enableable(db, plugin, grant, actor=None) -> None:
         return
     from app.services.agent_runtime.trial_policy import EMPTY_POLICY, TrialPolicy, select_admission
     policy = db.info.get("agent_local_trial_policy", EMPTY_POLICY)
-    if (grant.capability_id != "capa.d4.summary.masked.v1" or not isinstance(policy, TrialPolicy)
+    if (grant.capability_id not in {TARGET_SUMMARY, *EVIDENCE_MODULES} or not isinstance(policy, TrialPolicy)
             or not grant.object_ids or not grant.product_line_codes or not grant.factory_ids
             or grant.expires_at is None or grant.expires_at.tzinfo is None
             or grant.expires_at <= datetime.now(UTC)):
         raise ValueError("Capability cannot be enabled")
     ids = {UUID(str(value)) for value in grant.object_ids}
+    if grant.capability_id in EVIDENCE_MODULES:
+        coordinates = await source_scopes(db, grant.capability_id, ids)
+        if (len(coordinates) != len(ids) or {str(factory) for factory, _ in coordinates.values()}
+                != {str(value) for value in grant.factory_ids}
+                or {line for _, line in coordinates.values()} != set(grant.product_line_codes)):
+            raise ValueError("Capability cannot be enabled")
+        now = datetime.now(UTC)
+        for factory, line in set(coordinates.values()):
+            admission = [select_admission(policy, binding=db.info.get("tenant_binding"), installation=plugin,
+                executor_user_id=row.executor_user_id, report_id=row.report_id, factory_id=factory,
+                product_line_code=line, now=now) for row in policy.entries]
+            if not any(item is not None and grant.expires_at <= item.expires_at for item in admission):
+                raise ValueError("Capability cannot be enabled")
+        return
     with db.no_autoflush:
         targets = list((await db.execute(select(CAPAEightD.report_id, CAPAEightD.factory_id,
             CAPAEightD.product_line_code).where(CAPAEightD.report_id.in_(ids)))).all())

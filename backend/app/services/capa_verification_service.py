@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import PermissionLevel
 from app.models.audit import AuditLog
-from app.models.capa import CAPAEightD, CapaAIAdoption, CapaRootCauseVerification
+from app.models.capa import CapaAIAdoption, CapaRootCauseVerification
 from app.models.fmea import FMEADocument
 from app.schemas.capa_verification import AdoptRequest, VerificationCreate, VerificationUpdate
 from app.services import capa_service
@@ -170,11 +170,11 @@ async def adopt_recommendation(db: AsyncSession, capa, req: AdoptRequest, user):
     return adoption, new_value
 
 
-async def create_verification(db: AsyncSession, capa, req: VerificationCreate, user, *, request=None):
+async def stage_verification(db: AsyncSession, capa, req: VerificationCreate, actor_id, *, request=None):
+    """Stage a real verification record so callers can commit related evidence atomically."""
     from app.services import capa_d4_provenance as provenance
     if req.source_declaration is not None:
         provenance.require_declaration_context(request)
-    actor_id = user.user_id
     capa = await lock_current_material_write(
         db, capa, actor_id, PermissionLevel.EDIT
     )
@@ -246,6 +246,13 @@ async def create_verification(db: AsyncSession, capa, req: VerificationCreate, u
     if source_changed:
         db.add(_linkage_audit(capa, capa.fmea_ref_id, normalized_ref["cause_node_id"],
                               _LINKAGE_SOURCE_D4, actor_id))
+    return rec
+
+
+async def create_verification(db: AsyncSession, capa, req: VerificationCreate, user, *, request=None):
+    actor_id = user.user_id
+    rec = await stage_verification(db, capa, req, actor_id, request=request)
+    from app.services import capa_d4_provenance as provenance
     issued = False
     if req.source_declaration is not None:
         try:

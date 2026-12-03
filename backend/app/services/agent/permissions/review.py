@@ -17,8 +17,12 @@ def can_employee_approve(spec: CapabilitySpec, executor_id: UUID | None,
                          has_capability_approval: bool, in_object_scope: bool,
                          is_active: bool, is_employee: bool,
                          requester_id: UUID | None = None) -> bool:
+    independent = (executor_id is None or executor_id != approver_id) and approver_id != requester_id
+    # A module may explicitly let an employee confirm their own ordinary draft.
+    # This applies only to the named requester and never confers a business transition.
+    author_confirmation = (spec.kind == "command" and spec.self_approval_allowed
+                           and spec.approver_level == PermissionLevel.EDIT and approver_id == requester_id)
     return (spec.approval_floor != ApprovalFloor.DENY
             and is_active and is_employee and has_capability_approval and in_object_scope
             and approver_levels.get(spec.owner, PermissionLevel.NONE) >= spec.approver_level
-            and (executor_id is None or executor_id != approver_id)
-            and approver_id != requester_id)
+            and (independent or author_confirmation))

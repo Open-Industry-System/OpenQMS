@@ -78,6 +78,9 @@ async def process_tenant(monkeypatch):
         tenant, binding = await provision()
         async with factory(binding=binding) as db:
             user = await db.scalar(select(User).where(User.email == 'process@example.test'))
+            from tests.services.agent_runtime.conftest import grant_task_start
+
+            await grant_task_start(db, user.role_id)
             line = await db.scalar(select(ProductLine))
             capa = CAPAEightD(document_no='8D-PROCESS', status='D4_ANALYSIS', title=MARKER,
                 d1_team=[{'name': MARKER}], d2_description=MARKER, d4_root_cause=MARKER,

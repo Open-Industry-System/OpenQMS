@@ -101,15 +101,6 @@ check-backend: check-test-db
 	cd $(BACKEND_DIR) && OPENQMS_SDK_WHEEL="$$wheel" SECRET_KEY=$${SECRET_KEY:-test-secret-key-for-ci-only} PYTHONPATH=. \
 		$(CI_RUNNER) api "$${selection[@]}" $(if $(BACKEND_SHARD),--backend-shard $(BACKEND_SHARD),) $(PYTEST_IGNORES)
 
-LAYER ?= all
-MODULE_GATE_ARGS = --layer $(LAYER) $(if $(MODULE),--module $(MODULE))
-
-check-module-gates:
-	@TEST_DATABASE_URL='$(TEST_DATABASE_URL)' $(PYTHON_BIN) scripts/module_gates.py $(MODULE_GATE_ARGS)
-
-list-module-gates:
-	$(PYTHON_BIN) scripts/module_gates.py --list $(MODULE_GATE_ARGS)
-
 check-browser: check-test-db $(R5_NATIVE_BROWSER_TARGET)
 	cd $(BACKEND_DIR) && SECRET_KEY=$${SECRET_KEY:-test-secret-key-for-ci-only} PYTHONPATH=. \
 		$(CI_RUNNER) browser --pytest-target tests $(PYTEST_IGNORES)

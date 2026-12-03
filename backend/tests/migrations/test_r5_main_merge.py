@@ -24,7 +24,7 @@ def test_single_head_preserves_both_published_parents(directory, head, parents):
     config = Config()
     config.set_main_option("script_location", str(ROOT / directory))
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_heads() == ["20261202_iqc_workflow" if directory == "alembic" else "tv015_module_gate_evidence"]
+    assert graph.get_heads() == ["20261202_agent_scar_drafts" if directory == "alembic" else "tv016_agent_product_gates"]
     assert set(graph.get_revision(head).down_revision) == parents
     assert parents <= {revision.revision for revision in graph.walk_revisions()}
 

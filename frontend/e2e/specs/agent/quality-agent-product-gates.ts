@@ -177,10 +177,16 @@ test("AG-06 actual D4 read calls expose request scope and source receipts in the
   const calls = sectionButton(drawer(page), "调用记录");
   await expect(calls, "tool calls are separately inspectable").toBeVisible();
   await calls.click();
+  const records = drawer(page).getByRole("region", { name: "调用记录", exact: true });
+  await expect(records.getByRole("listitem")).toHaveCount(2);
   for (const source of result.sources) {
-    await expect(drawer(page).getByText(new RegExp(source.receipt_id))).toBeVisible();
+    const record = records.getByRole("listitem").filter({ hasText: source.receipt_id });
+    await expect(record.getByText(`读取凭据 ${source.receipt_id}`, { exact: true })).toBeVisible();
+    await expect(record.getByText(`证据投影 ${source.projection_id}`, { exact: true })).toBeVisible();
+    await expect(record.getByText(`摘要 ${source.projection_digest}`, { exact: true })).toBeVisible();
+    await expect(record.getByText("结果 已交付", { exact: true })).toBeVisible();
+    await expect(record.getByRole("link", { name: `请求报告 ${report}` })).toHaveAttribute("href", `/capa/${report}`);
   }
-  await expect(drawer(page).getByText(new RegExp(report)).first()).toBeVisible();
 });
 
 test("AG-08 Admin integration pages distinguish connected ERP, failed MES and unconfigured PLM", { tag: "@target" }, async ({ page, context }) => {
@@ -205,8 +211,10 @@ test("AG-08 Admin integration pages distinguish connected ERP, failed MES and un
       const row = page.getByRole("row", { name: new RegExp(caption) });
       await expect(row).toBeVisible();
       if (system === "erp") {
+        expect(data.items[0].health).toEqual({ status: "healthy", failure_reason: null });
         await expect(row.getByText(/^(连接)?正常$|^已连接$/)).toBeVisible();
       } else {
+        expect(data.items[0].health).toEqual({ status: "failed", failure_reason: "timeout" });
         await expect.soft(row.getByText(/连接异常|异常|同步失败/), "MES last sync failure should be visible").toBeVisible();
         await expect.soft(page.getByText("同步超时", { exact: true }), "failure reason should be actionable").toBeVisible();
       }
@@ -217,20 +225,32 @@ test("AG-08 Admin integration pages distinguish connected ERP, failed MES and un
   }
 });
 
-test("AG-16 the current draft approval mode is visible and defaults to human approval", { tag: "@target" }, async ({ page, context }) => {
+test("AG-16 changing task mode preserves a pending employee draft request", { tag: "@target" }, async ({ page, context }) => {
   await enter(page, context, "engineer", `/capa/${report}`);
-  await createFromReport(page);
-  const modes = drawer(page).getByRole("combobox", { name: /草稿权限模式|权限模式/ });
-  const selected = drawer(page).getByRole("radio", { name: "人工批准", exact: true });
-  await expect(modes.or(selected), "shows the current task's draft approval mode").toBeVisible();
-  if (await modes.isVisible()) {
-    await expect(modes.locator("option:checked")).toHaveText("人工批准");
-    await expect(modes.locator("option")).toHaveText(["帮我批准", "人工批准", "全部权限"]);
-  } else {
-    await expect(selected).toBeChecked();
-    await expect(drawer(page).getByRole("radio", { name: "帮我批准", exact: true })).toBeVisible();
-    await expect(drawer(page).getByRole("radio", { name: "全部权限", exact: true })).toBeVisible();
-  }
+  const taskId = await createFromReport(page);
+  const drafts = drawer(page).getByRole("region", { name: "草稿申请", exact: true });
+  const modes = drafts.getByRole("combobox", { name: "草稿权限模式", exact: true });
+  await expect(modes).toHaveValue("manual");
+  await expect(modes.locator("option")).toHaveText(["帮我批准", "人工批准", "全部权限"]);
+
+  await completeRead(page, taskId);
+  const request = drafts.getByRole("button", { name: "申请保存待验证草稿", exact: true });
+  await request.click();
+  const old = drafts.getByText("待人工批准 · 提出时的模式 人工批准", { exact: true });
+  await expect(old).toBeVisible();
+  await modes.selectOption("full");
+  await expect(modes).toHaveValue("full");
+  await expect(old).toBeVisible();
+  await expect(drafts.getByRole("button", { name: "批准保存草稿", exact: true })).toBeEnabled();
+
+  await drafts.getByRole("button", { name: "取消申请", exact: true }).click();
+  await expect(drafts.getByText("已取消 · 提出时的模式 人工批准", { exact: true })).toBeVisible();
+  await request.click();
+  const current = drafts.getByText("待人工批准 · 提出时的模式 全部权限", { exact: true });
+  await expect(current).toBeVisible();
+  await modes.selectOption("manual");
+  await expect(modes).toHaveValue("manual");
+  await expect(current).toBeVisible();
 });
 
 test("AG-24 the D4 timeline links actual source receipts and plugin version to its report", async ({ page, context }) => {

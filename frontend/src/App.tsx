@@ -16,6 +16,7 @@ const DFMEAWizardPage = lazy(() => import("./pages/planning/fmea/DFMEAWizardPage
 const PFMEAWizardPage = lazy(() => import("./pages/planning/fmea/PFMEAWizardPage"));
 const CAPAListPage = lazy(() => import("./pages/capa/CAPAListPage"));
 const CAPADetailPage = lazy(() => import("./pages/capa/CAPADetailPage"));
+const AgentSharedResultPage = lazy(() => import("./components/agent/AgentSharedResultPage"));
 const ControlPlanListPage = lazy(() => import("./pages/planning/control-plan/ControlPlanListPage"));
 const ControlPlanEditorPage = lazy(() => import("./pages/planning/control-plan/ControlPlanEditorPage"));
 const QualityGoalListPage = lazy(() => import("./pages/qualityGoal/QualityGoalListPage"));
@@ -168,6 +169,7 @@ export default function App() {
         <Route path="/fmea/:id" element={<ProtectedRoute requiredModule="fmea"><FMEAEditorPage /></ProtectedRoute>} />
         <Route path="/capa" element={<ProtectedRoute requiredModule="capa"><CAPAListPage /></ProtectedRoute>} />
         <Route path="/capa/:id" element={<ProtectedRoute requiredModule="capa"><CAPADetailPage /></ProtectedRoute>} />
+        <Route path="/agent/shared-results/:shareId" element={<AgentSharedResultPage />} />
         <Route path="/control-plans" element={<ProtectedRoute requiredModule="planning"><ControlPlanListPage /></ProtectedRoute>} />
         <Route path="/control-plans/:id" element={<ProtectedRoute requiredModule="planning"><ControlPlanEditorPage /></ProtectedRoute>} />
         <Route path="/quality-goals" element={<ProtectedRoute requiredModule="quality_goal"><QualityGoalListPage /></ProtectedRoute>} />

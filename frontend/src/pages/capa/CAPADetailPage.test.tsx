@@ -1014,7 +1014,7 @@ describe("CAPADetailPage explicit Agent task target", () => {
     vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({ ai_draft_enabled: false, llm_provider: null });
     const reportId = "00000000-0000-4000-8000-000000000001";
     const beginCreate = vi.fn();
-    agentContext.value = { available: true, beginCreate };
+    agentContext.value = { available: true, canStart: true, beginCreate };
     useAuthStore.setState({ user: { user_id: "u1", permissions: { capa: 1 } } as any, token: "test-token" });
     vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, report_id: reportId } as any);
     renderPage();

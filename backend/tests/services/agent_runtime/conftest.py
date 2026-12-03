@@ -10,9 +10,22 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.core.permissions import Module, PermissionLevel
 from app.models.agent_plugin import AgentPluginInstallation
 from app.models.capa import CAPAEightD
 from app.models.product_line import ProductLine
+from app.models.role import RolePermission
+
+
+async def grant_task_start(db, role_id):
+    entry = await db.scalar(select(RolePermission).where(
+        RolePermission.role_id == role_id, RolePermission.module == Module.AGENT_TASK,
+    ))
+    if entry is None:
+        db.add(RolePermission(role_id=role_id, module=Module.AGENT_TASK, permission_level=PermissionLevel.CREATE))
+    else:
+        entry.permission_level = PermissionLevel.CREATE
+    await db.flush()
 
 
 @pytest_asyncio.fixture

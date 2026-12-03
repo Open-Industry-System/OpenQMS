@@ -1,6 +1,6 @@
 import { Button } from "antd";
 import { Link } from "react-router-dom";
-import type { ActivityItem, ActivityPage, AgentTask, RuntimeSource, TaskAction } from "../../types/agentTask";
+import type { ActivityItem, ActivityPage, AgentTask, RuntimeResult, RuntimeSource, TaskAction } from "../../types/agentTask";
 interface Props {
   task: AgentTask;
   page: ActivityPage;
@@ -13,10 +13,25 @@ function Sources({ sources }: {
   return <ul>{sources.map(source => <li key={source.receipt_id}>
     <div>读取凭据 {source.receipt_id}</div>
     <div>来源报告 {source.source_capa_id}</div>
+    {"source_object_id" in source && <div>来源对象 {source.source_object_id}</div>}
     <div>来源版本 {source.projection_id}</div>
     <div>摘要 {source.projection_digest}</div>
     <div>数据级别 {source.data_class}</div>
   </li>)}</ul>;
+}
+export function AgentResultBody({ result }: { result: RuntimeResult }) {
+  return <>
+    <h4>只读分析结果</h4>{Object.entries(result.payload).map(([key, values]) => <div key={key}>
+      <strong>{({
+        explanations: "解释",
+        support: "支持证据",
+        opposition: "反对证据",
+        missing_information: "缺失信息",
+        conditional_recommendations: "条件建议"
+      } as Record<string, string>)[key]}</strong>
+      <ul>{values.map((value: string, index: number) => <li key={index}>{value}</li>)}</ul>
+    </div>)}<Sources sources={result.sources} />
+  </>;
 }
 function Row({ item, task, page, pending, onControl }: Pick<Props, "task" | "page" | "pending" | "onControl"> & {
   item: ActivityItem;
@@ -48,18 +63,7 @@ function Row({ item, task, page, pending, onControl }: Pick<Props, "task" | "pag
       <p>{item.data.payload.stage}</p>
       <p>{item.data.payload.message}</p>{item.data.payload.completed !== null && <p>进度 {item.data.payload.completed} / {item.data.payload.total ?? "未知"}</p>}<Sources sources={item.data.sources} />
     </>;
-    case "result": return <>
-      <h4>只读分析结果</h4>{Object.entries(item.data.payload).map(([key, values]) => <div key={key}>
-        <strong>{({
-          explanations: "解释",
-          support: "支持证据",
-          opposition: "反对证据",
-          missing_information: "缺失信息",
-          conditional_recommendations: "条件建议"
-        } as Record<string, string>)[key]}</strong>
-        <ul>{values.map((text: string, i: number) => <li key={i}>{text}</li>)}</ul>
-      </div>)}<Sources sources={item.data.sources} />
-    </>;
+    case "result": return <AgentResultBody result={item.data} />;
     case "checkpoint": {
       const cp = item.data;
       if ('checkpoint_type' in cp) return <>
@@ -74,6 +78,9 @@ function Row({ item, task, page, pending, onControl }: Pick<Props, "task" | "pag
         <div>检查点运行 {cp.run_id} · 轮次 {cp.lease_epoch}</div>
         <div>已确认指令序号 {cp.accepted_message_seq} · 更新序号 {cp.update_sequence}</div>
         <Sources sources={cp.sources} />
+        {cp.business_compensation?.map(change => <p key={change.request_id}>
+          根因验证记录 {change.verification_id} 由员工保存，需要在业务页面复核。
+        </p>)}
         <Button disabled={!eligible || pending} onClick={() => onControl("restart", cp.checkpoint_id)}>从此检查点重启</Button>{!sameRun && <p>当前任务与运行须已暂停，且检查点须属于当前运行。</p>}{(!cp.is_latest || !cp.prefix_eligible) && <p>仅最新且消息前缀有效的检查点可用于重启。</p>}<p>重启将重新读取当前事实；不恢复插件内部记忆，也不回滚业务数据。</p>
       </>;
     }
