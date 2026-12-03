@@ -207,20 +207,20 @@ async def update_control_plan(
     fresh = result.scalar_one_or_none()
     if fresh is None:
         raise ValueError("Control plan not found")
-    if (fresh.factory_id, fresh.product_line_code) != (observed_factory, observed_product_line):
-        raise ValueError("product_line_changed_again")
-    if fresh.status != "draft":
-        raise ValueError("仅草稿控制计划可以编辑。")
     if scope is not None:
         from app.core.factory_scope import check_factory_access, check_product_line_access
         check_factory_access(fresh.factory_id, scope)
         check_product_line_access(fresh.product_line_code, scope)
-        if requested_product_line is not None and requested_product_line != observed_product_line:
-            check_product_line_access(requested_product_line, scope)
-            from app.core.factory_scope import resolve_create_factory_id
-            destination_factory = await resolve_create_factory_id(db, scope, requested_product_line)
-            if destination_factory != fresh.factory_id:
-                raise ValueError("产品线必须属于当前工厂")
+    if (fresh.factory_id, fresh.product_line_code) != (observed_factory, observed_product_line):
+        raise ValueError("product_line_changed_again")
+    if fresh.status != "draft":
+        raise ValueError("仅草稿控制计划可以编辑。")
+    if scope is not None and requested_product_line is not None and requested_product_line != observed_product_line:
+        check_product_line_access(requested_product_line, scope)
+        from app.core.factory_scope import resolve_create_factory_id
+        destination_factory = await resolve_create_factory_id(db, scope, requested_product_line)
+        if destination_factory != fresh.factory_id:
+            raise ValueError("产品线必须属于当前工厂")
     if confirmed_latest_lock_version is not None:
         if fresh.lock_version != confirmed_latest_lock_version:
             raise ValueError("lock_version_changed_again")

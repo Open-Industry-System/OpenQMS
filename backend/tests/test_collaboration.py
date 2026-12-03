@@ -235,6 +235,7 @@ async def test_fmea_version_bumps_on_actual_change(mock_embed, mock_validate):
 # ─── Control Plan optimistic locking tests ───
 
 CP_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
+CP_FACTORY_ID = uuid.UUID("33333333-3333-3333-3333-333333333333")
 
 
 def _mock_cp_for_update_result(lock_version: int):
@@ -243,10 +244,11 @@ def _mock_cp_for_update_result(lock_version: int):
     fresh.lock_version = lock_version
     fresh.title = "Original Title"
     fresh.cp_id = CP_ID
+    fresh.factory_id = CP_FACTORY_ID
     fresh.status = "draft"
     fresh.product_line_code = "DC-DC-100"
     mock_result = MagicMock()
-    mock_result.scalar_one.return_value = fresh
+    mock_result.scalar_one_or_none.return_value = fresh
     return mock_result
 
 
@@ -272,6 +274,7 @@ async def test_cp_lock_version_mismatch(mock_audit, mock_validate):
 
     cp = MagicMock()
     cp.cp_id = CP_ID
+    cp.factory_id = CP_FACTORY_ID
     cp.status = "draft"
     cp.lock_version = 5
     cp.title = "Original Title"
@@ -296,6 +299,7 @@ async def test_cp_force_save_changed_again(mock_audit, mock_validate):
 
     cp = MagicMock()
     cp.cp_id = CP_ID
+    cp.factory_id = CP_FACTORY_ID
     cp.status = "draft"
     cp.lock_version = 5
     cp.title = "Original Title"
@@ -324,6 +328,7 @@ async def test_cp_no_version_bump_when_no_actual_change(mock_audit, mock_validat
 
     cp = MagicMock()
     cp.cp_id = CP_ID
+    cp.factory_id = CP_FACTORY_ID
     cp.status = "draft"
     cp.lock_version = 5
     cp.title = "Original Title"
@@ -352,6 +357,7 @@ async def test_cp_version_bumps_on_actual_change(mock_audit, mock_validate):
 
     cp = MagicMock()
     cp.cp_id = CP_ID
+    cp.factory_id = CP_FACTORY_ID
     cp.status = "draft"
     cp.lock_version = 5
     cp.title = "Original Title"

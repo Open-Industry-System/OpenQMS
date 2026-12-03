@@ -4,7 +4,7 @@ from app.models.capa import CAPAEightD
 from app.models.factory import Factory
 from app.models.product_line import ProductLine
 from app.models.supplier import SupplierSCAR
-from app.utils.excel import auto_width, create_workbook, workbook_to_bytes
+from app.utils.excel import append_row, auto_width, create_workbook, workbook_to_bytes
 
 IDENTIFIER = "风险记录编号"
 REPORT = ["供应商编号", "制造地点", "收货工厂", "产品线", "物料版本", "统计开始", "统计结束",
@@ -88,7 +88,7 @@ async def build_workbook(db, heatmap, records) -> bytes:
             ])
 
     heat = workbook.create_sheet("风险热力图")
-    heat.append(["供应商", *[col.label for col in heatmap.columns], *[col.label + "(来源)" for col in heatmap.columns]])
+    append_row(heat, ["供应商", *[col.label for col in heatmap.columns], *[col.label + "(来源)" for col in heatmap.columns]])
     for row in heatmap.rows:
         heat.append([row.supplier_name, *[cell.value for cell in row.cells], *[cell.source for cell in row.cells]])
     for sheet in workbook:

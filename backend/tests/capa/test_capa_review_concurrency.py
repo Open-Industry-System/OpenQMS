@@ -429,7 +429,7 @@ async def test_source_wait_material_writer_rechecks_current_actor(
     case = review_case
     if writer_kind.startswith('audit-'):
         doc_type = writer_kind.removeprefix('audit-')
-        await review_sources.prepare_audit(doc_type)
+        await review_sources.prepare_audit(doc_type, published=True)
     else:
         doc_type = 'fmea'
         async with case.session_factory() as db:
@@ -504,7 +504,7 @@ async def test_source_wait_material_writer_rechecks_current_actor(
                     assert denied is None
                     assert persisted != before
                     if writer_kind.startswith('audit-'):
-                        assert result['decision'] == 'passed'
+                        assert result['decision'] == 'passed', result
                         assert 'DOC_UPDATE_AUDITED' in persisted['successful_audits']
                     else:
                         assert 'D4_VERIFICATION_FAILED' in persisted['successful_audits']

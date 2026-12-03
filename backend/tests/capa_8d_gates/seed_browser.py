@@ -14,6 +14,7 @@ from app.models.capa_d3 import CapaD3ContainmentSnapshot, CapaD3Execution, CapaD
 from app.models.product_line import ProductLine
 from app.models.role import UserProductLine
 from app.models.user import User
+from app.seed_e2e import _seed_pending_outcome_prerequisites
 from app.seed_e2e_constants import E2E_PRODUCT_LINE, LATERAL_PL_SRC
 
 
@@ -202,6 +203,8 @@ async def seed():
                 await seed_containment_without_execution(db, report, engineer)
             if suffix in {"D5", "D6"}:
                 await seed_stage_prerequisites(db, report, engineer, actions_saved=suffix == "D6")
+            if suffix == "PENDING":
+                await _seed_pending_outcome_prerequisites(db, report, engineer.user_id)
             if suffix == "CLOSED":
                 await seed_formal_evidence(db, report, engineer, manager)
         await db.commit()

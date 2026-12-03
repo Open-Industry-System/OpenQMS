@@ -20,6 +20,8 @@ GitHub Actions 使用同一批业务门禁。全量后端自动收集业务门�
 
 Compose 模块门禁可以在未配置 Agent 附件测试的情况下运行。附件测试由其专项入口生成并传入专用随机值。
 
+涉及 Excel 的浏览器用例会在运行 Playwright 的主机上独立读取下载文件。CI 在运行门禁前，为主机 Python 安装 `backend/requirements.txt` 固定的 `openpyxl` 版本。
+
 根工作区后端门禁使用已经迁移的独立库。先提供匹配的 `TEST_DATABASE_URL` 和 `OPENQMS_TEST_RESOURCE_FILE`，可用 `make check-test-db` 准备数据库。列出和收集用例无需数据库。Chromium 自动启动模块专用容器并加载对应种子，使用本地 E2E 端口 `5433`、`8001`、`5174`，运行后清除本次创建的容器和数据卷。
 
 Agent 门禁默认从当前检出运行。Chromium 依赖经过归属核验的独立库，使用 `TEST_DATABASE_URL` 和 `OPENQMS_TEST_RESOURCE_FILE`。按需用 `AGENT_GATE_ROOT`、`AGENT_TEST_DATABASE_URL` 和 `AGENT_TEST_RESOURCE_FILE` 指定独立的运行时环境。 [Agent 门禁与验收结果](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)

@@ -313,20 +313,20 @@ async def _apply_fmea_update(
         .execution_options(populate_existing=True)
     )
     fresh = result.scalar_one()
-    if fresh.status not in ("draft", "rework"):
-        raise ValueError("fmea_edit_state_changed")
-    if fresh.factory_id != observed_factory_id or fresh.product_line_code != observed_product_line:
-        raise ValueError("product_line_changed_again")
     if scope is not None:
         from app.core.factory_scope import check_product_line_access, is_factory_visible, resolve_create_factory_id
         if not is_factory_visible(fresh.factory_id, scope):
             raise ValueError("FMEA not found")
         check_product_line_access(fresh.product_line_code, scope)
-        if product_line_code is not None and product_line_code != fresh.product_line_code:
-            check_product_line_access(product_line_code, scope)
-            destination_factory = await resolve_create_factory_id(db, scope, product_line_code)
-            if destination_factory != fresh.factory_id:
-                raise ValueError("产品线必须属于当前工厂")
+    if fresh.status not in ("draft", "rework"):
+        raise ValueError("fmea_edit_state_changed")
+    if fresh.factory_id != observed_factory_id or fresh.product_line_code != observed_product_line:
+        raise ValueError("product_line_changed_again")
+    if scope is not None and product_line_code is not None and product_line_code != fresh.product_line_code:
+        check_product_line_access(product_line_code, scope)
+        destination_factory = await resolve_create_factory_id(db, scope, product_line_code)
+        if destination_factory != fresh.factory_id:
+            raise ValueError("产品线必须属于当前工厂")
 
     if confirmed_latest_lock_version is not None:
         if fresh.lock_version != confirmed_latest_lock_version:

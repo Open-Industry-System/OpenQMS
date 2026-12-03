@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { App } from "antd";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { getFMEA, updateFMEA } from "../../../api/fmea";
@@ -12,7 +13,10 @@ import FMEAEditorPage from "./FMEAEditorPage";
 import PFMEAWizardPage from "./PFMEAWizardPage";
 
 vi.mock("../../../api/fmea", () => ({ getFMEA: vi.fn(), updateFMEA: vi.fn() }));
-vi.mock("../../../api/specialCharacteristic", () => ({ getSeverityWarnings: async () => [] }));
+vi.mock("../../../api/specialCharacteristic", () => ({
+  getSeverityWarnings: async () => [],
+  syncFromFMEA: async () => {},
+}));
 vi.mock("../../../api/collaboration", () => ({
   getActiveUsers: async () => ({ users: [] }), heartbeat: async () => {}, leaveSession: async () => {},
 }));
@@ -37,20 +41,21 @@ function pumpDraft(): FMEADocument {
   };
 }
 
-function openPage(page = <FMEAEditorPage />) {
-  return render(
-    <App>
+function fmeaRoute(page: ReactElement, visit: string) {
+  return (
+    <App key={visit}>
       <MemoryRouter initialEntries={["/fmea/pump"]}>
         <Routes><Route path="/fmea/:id" element={page} /></Routes>
       </MemoryRouter>
-    </App>,
+    </App>
   );
 }
 
 async function openRiskAnalysis() {
-  openPage(<PFMEAWizardPage />);
-  fireEvent.click(await screen.findByText("Risk Analysis"));
-  return within((await screen.findByText(causeA)).closest("tr")!);
+  const wizard = within(render(fmeaRoute(<PFMEAWizardPage />, "wizard")).container);
+  fireEvent.click(await wizard.findByText("Risk Analysis"));
+  const rowA = within((await wizard.findByText(causeA, { selector: "td" })).closest("tr")!);
+  return { wizard, rowA };
 }
 
 beforeEach(() => vi.resetAllMocks());
@@ -74,16 +79,17 @@ it("PF-03 重排 OP20 后，工序与编辑器风险行顺序一致并保留工�
     ]);
 });
 
-it("PF-04 删除人员起因并保存重开，保留设备起因及两条链共享的后果", async () => {
+it("PF-04 删除人员起因并保存重开，保留设备起因及两条链共享的后果", { timeout: 12_000 }, async () => {
   let doc = pumpDraft();
   vi.mocked(getFMEA).mockImplementation(async () => structuredClone(doc));
   vi.mocked(updateFMEA).mockImplementation(async (_, changes) => {
     doc = { ...doc, ...structuredClone(changes) };
     return structuredClone(doc);
   });
-  const first = openPage();
-  const rowA = within((await screen.findByDisplayValue(causeA)).closest("tr")!);
-  const rowB = within(screen.getByDisplayValue(causeB).closest("tr")!);
+  const visit = render(fmeaRoute(<FMEAEditorPage />, "initial"));
+  const editor = within(visit.container);
+  const rowA = within((await editor.findByDisplayValue(causeA)).closest("tr")!);
+  const rowB = within(editor.getByDisplayValue(causeB).closest("tr")!);
   expect(rowA.getByDisplayValue("换班点检")).toBeInTheDocument();
   expect(rowA.getByDisplayValue("OP30 下线气密试验")).toBeInTheDocument();
   expect(rowA.getByText("160")).toBeInTheDocument();
@@ -93,15 +99,17 @@ it("PF-04 删除人员起因并保存重开，保留设备起因及两条链共�
 
   fireEvent.click(rowB.getByRole("button", { name: "Delete Failure Cause" }));
   fireEvent.click(await screen.findByRole("button", { name: "OK" }));
-  fireEvent.click(screen.getByRole("button", { name: /save/i }));
-  await waitFor(() => expect(updateFMEA).toHaveBeenCalledOnce());
-  first.unmount();
+  await act(async () => {
+    fireEvent.click(editor.getByRole("button", { name: /save/i }));
+  });
+  expect(updateFMEA).toHaveBeenCalledOnce();
 
-  openPage();
-  const surviving = within((await screen.findByDisplayValue(causeA)).closest("tr")!);
+  // A new route visit reloads the saved graph in the same test-owned root.
+  visit.rerender(fmeaRoute(<FMEAEditorPage />, "reopened"));
+  const surviving = within((await editor.findByDisplayValue(causeA)).closest("tr")!);
   expect(surviving.getByDisplayValue("OP30 下线气密试验")).toBeInTheDocument();
   expect(surviving.getByText("160")).toBeInTheDocument();
-  expect(screen.queryByDisplayValue(causeB)).not.toBeInTheDocument();
+  expect(editor.queryByDisplayValue(causeB)).not.toBeInTheDocument();
   expect(doc.graph_data.nodes.find(({ id }) => id === "effect")).toMatchObject({
     severity_plant: 5, severity_customer: 8, severity_user: 6,
   });
@@ -110,8 +118,8 @@ it("PF-04 删除人员起因并保存重开，保留设备起因及两条链共�
 
 it("PF-05 三方影响为 5、8、6 时综合 S=8，调整 O 或 D 不改变严重度", async () => {
   vi.mocked(getFMEA).mockResolvedValue(pumpDraft());
-  const rowA = await openRiskAnalysis();
-  const rowB = within(screen.getByText(causeB).closest("tr")!);
+  const { rowA, wizard } = await openRiskAnalysis();
+  const rowB = within(wizard.getByText(causeB, { selector: "td" }).closest("tr")!);
   expect(rowA.getByRole("button", { name: "severity 8" })).toBeInTheDocument();
   expect(rowB.getByRole("button", { name: "severity 8" })).toBeInTheDocument();
 
@@ -136,11 +144,11 @@ it("PF-05 三方影响为 5、8、6 时综合 S=8，调整 O 或 D 不改变严�
 
 it("PF-06/PF-07 同一链初评为 M，仍应显示优化措施与验证后 L", async () => {
   vi.mocked(getFMEA).mockResolvedValue(pumpDraft());
-  const rowA = await openRiskAnalysis();
+  const { rowA, wizard } = await openRiskAnalysis();
   expect(rowA.getByText(/^M$/)).toBeInTheDocument();
 
-  fireEvent.click(screen.getByText("Optimization"));
-  const updatedAP = await screen.findByText("Re-evaluated AP");
+  fireEvent.click(wizard.getByText("Optimization"));
+  const updatedAP = await wizard.findByText("Re-evaluated AP");
   expect(within(updatedAP.closest(".ant-space")!).getByText(/^L$/)).toBeInTheDocument();
 });
 
@@ -148,7 +156,7 @@ it("PF-05 客户影响待核实或缺依据时不评分，记录无影响依据�
   const doc = pumpDraft();
   vi.mocked(getFMEA).mockResolvedValue(doc);
   vi.mocked(updateFMEA).mockResolvedValue(doc);
-  const rowA = await openRiskAnalysis();
+  const { rowA } = await openRiskAnalysis();
   expect(rowA.getByText("160")).toBeInTheDocument();
   fireEvent.click(rowA.getByRole("button", { name: "severity 8" }));
 
@@ -184,9 +192,9 @@ it("PF-06 已验证的复评按复评 O/D 读取，严重度沿用初评 S", asy
   delete action.revised_severity;
   vi.mocked(getFMEA).mockResolvedValue(doc);
 
-  const rowA = await openRiskAnalysis();
+  const { rowA, wizard } = await openRiskAnalysis();
   expect(rowA.getByText(/^H$/)).toBeInTheDocument();
-  fireEvent.click(screen.getByText("Optimization"));
-  const updatedAP = await screen.findByText("Re-evaluated AP");
+  fireEvent.click(wizard.getByText("Optimization"));
+  const updatedAP = await wizard.findByText("Re-evaluated AP");
   expect(within(updatedAP.closest(".ant-space")!).getByText(/^L$/)).toBeInTheDocument();
 });

@@ -137,8 +137,8 @@ async def test_document_update_rechecks_locked_line_when_move_omitted(kind):
     from app.services import control_plan_service, fmea_service
     db = AsyncMock()
     sc = scope()
-    fresh = SimpleNamespace(factory_id=sc.effective_factory_id, product_line_code="sibling")
-    db.execute.return_value = SimpleNamespace(scalar_one=lambda: fresh)
+    fresh = SimpleNamespace(factory_id=sc.effective_factory_id, product_line_code="sibling", status="draft")
+    db.execute.return_value = SimpleNamespace(scalar_one=lambda: fresh, scalar_one_or_none=lambda: fresh)
     observed = SimpleNamespace(fmea_id=uuid.uuid4(), cp_id=uuid.uuid4(), factory_id=sc.effective_factory_id,
                                product_line_code="allowed", status="draft")
     with pytest.raises(HTTPException):

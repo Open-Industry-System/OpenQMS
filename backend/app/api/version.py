@@ -5,12 +5,12 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.fmea import get_scoped_fmea
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import authorize_object
 from app.core.permissions import Module, PermissionLevel, require_permission
 from app.database import get_db
 from app.models.control_plan import ControlPlan
+from app.models.fmea import FMEADocument
 from app.models.user import User
 from app.schemas.version import (
     ControlPlanVersionDetail,
@@ -66,7 +66,7 @@ async def list_fmea_version_list(
     _user: User = Depends(require_permission(Module.FMEA, PermissionLevel.VIEW)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await get_scoped_fmea(db, fmea_id, scope)
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     items, total = await list_fmea_versions(db, fmea_id, page, page_size, major_only)
     return VersionListResponse(
         items=[FMEAVersionListItem.model_validate(v) for v in items],
@@ -85,7 +85,7 @@ async def get_fmea_version_detail(
     _user: User = Depends(require_permission(Module.FMEA, PermissionLevel.VIEW)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await get_scoped_fmea(db, fmea_id, scope)
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     version = await get_fmea_version(db, fmea_id, major, minor)
     if version is None:
         raise HTTPException(status_code=404, detail="Version not found")
@@ -100,7 +100,7 @@ async def manual_create_fmea_version(
     user: User = Depends(require_permission(Module.FMEA, PermissionLevel.CREATE)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    fmea = await get_scoped_fmea(db, fmea_id, scope)
+    fmea = await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA, PermissionLevel.CREATE)
     try:
         version = await create_fmea_version(db, fmea, "manual", req.change_summary, user.user_id, scope=scope)
     except ValueError as e:
@@ -118,7 +118,7 @@ async def rollback_fmea_version(
     user: User = Depends(require_permission(Module.FMEA, PermissionLevel.APPROVE)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    fmea = await get_scoped_fmea(db, fmea_id, scope)
+    fmea = await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA, PermissionLevel.APPROVE)
     try:
         version = await rollback_fmea(
             db, fmea, target_major, target_minor, req.reason, user.user_id, scope=scope,
@@ -139,7 +139,7 @@ async def compare_fmea_versions(
     _user: User = Depends(require_permission(Module.FMEA, PermissionLevel.VIEW)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await get_scoped_fmea(db, fmea_id, scope)
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     v1 = await get_fmea_version(db, fmea_id, major1, minor1)
     v2 = await get_fmea_version(db, fmea_id, major2, minor2)
     if v1 is None or v2 is None:
@@ -169,7 +169,7 @@ async def verify_fmea_version_integrity(
     _user: User = Depends(require_permission(Module.FMEA, PermissionLevel.VIEW)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await get_scoped_fmea(db, fmea_id, scope)
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     version = await get_fmea_version(db, fmea_id, major, minor)
     if version is None:
         raise HTTPException(status_code=404, detail="Version not found")

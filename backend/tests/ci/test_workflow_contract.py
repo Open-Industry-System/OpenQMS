@@ -225,6 +225,10 @@ def test_compose_browser_runs_registered_module_gates_without_attachment_profile
     assert run['run'] == 'python3 scripts/module_gates.py --compose-browser'
     assert 'continue-on-error' not in job and 'continue-on-error' not in run
     assert '--profile e2e' in steps['Build module test images']['run']
+    workbook_setup = steps['Install workbook verifier dependency']
+    assert 'python3 -m pip install' in workbook_setup['run']
+    assert 'openpyxl==' in workbook_setup['run']
+    assert _steps(job).index(workbook_setup) < _steps(job).index(run)
     assert 'AGENT_ATTACHMENT_BROWSER_NONCE: ${AGENT_ATTACHMENT_BROWSER_NONCE:-}' in (
         ROOT / 'docker-compose.yml'
     ).read_text()

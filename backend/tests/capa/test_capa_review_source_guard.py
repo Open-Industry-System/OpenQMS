@@ -227,7 +227,7 @@ async def test_committed_new_json_reference_before_document_lock_conflicts(revie
     from app.services import capa_review_source_guard as guard
     from app.services.capa_doc_gate_service import run_audit
     from app.services.capa_review_guard import OutcomeReviewConflict
-    await review_sources.prepare_audit(doc_type)
+    await review_sources.prepare_audit(doc_type, published=True)
     collected, release = asyncio.Event(), asyncio.Event()
     original = guard.lock_source_capa_references
     async def observed_collection(db, kind, doc_id):
@@ -249,7 +249,7 @@ async def test_committed_new_json_reference_before_document_lock_conflicts(revie
         await asyncio.wait_for(collected.wait(), 5)
         async with review_case.session_factory() as db:
             result = await asyncio.wait_for(run_audit(db, await review_case.report(db), review_case.actor_id), 5)
-            assert result["decision"] == "passed"
+            assert result["decision"] == "passed", result
         release.set()
         with pytest.raises(OutcomeReviewConflict, match="^CAPA_OUTCOME_REVIEW_CHANGED$"):
             await asyncio.wait_for(deletion, 10)

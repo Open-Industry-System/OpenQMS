@@ -83,6 +83,7 @@ def test_directory_and_execution_use_same_identity_scope(change):
 
 
 from tests.capa.test_d4_source_proofs import proof_case, committed_runtime
+from tests.services.agent_runtime.conftest import grant_task_start
 
 
 @pytest.mark.requires_db
@@ -216,6 +217,8 @@ async def test_task_scope_is_bound_to_matching_parent_and_current_proof(proof_ca
     from app.services.agent_runtime.task_service import create_task
     from tests.conftest import _scope_for
     c = proof_case
+    await grant_task_start(c.db, c.user.role_id)
+    await c.db.commit()
     assert (await c.client.post(c.url, json=c.body)).json()['source_proof_issued'] is True
     plugin = await c.db.get(AgentPluginInstallation, committed_runtime.plugin_id)
     plugin.plugin_key = TEXT_PLUGIN_KEY
@@ -390,6 +393,7 @@ async def test_distinct_plugin_task_scopes_intersect_current_proof(proof_case, c
     from app.services.agent_runtime.task_service import create_task
     from tests.conftest import _scope_for
     c = proof_case
+    await grant_task_start(c.db, c.user.role_id)
     c.fmea.graph_data = {'nodes': [{'id': 'cause-1', 'type': 'FailureCause'},
                                    {'id': 'cause-B', 'type': 'FailureCause'}], 'edges': []}
     await c.db.commit()

@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import authorize_object, check_product_line_access, check_factory_access, resolve_create_factory_id, validate_factory_invariant
 from app.core.permissions import Module, PermissionLevel, get_user_permission
-from app.api.control_plan import check_control_plan_access
 from app.database import get_db
 from app.models.special_characteristic import SpecialCharacteristic as SCModel
 from app.schemas.special_characteristic import (
@@ -21,7 +20,6 @@ from app.schemas.special_characteristic import (
     SCUpdate,
 )
 from app.services import special_characteristic_service as sc_svc
-from app.services.control_plan_service import get_control_plan
 
 router = APIRouter(prefix="/api/special-characteristics", tags=["special-characteristics"])
 
@@ -215,13 +213,9 @@ async def sync_to_cp(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
-    if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
-    plan = await get_control_plan(db, cp_id, for_update=True)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
-    check_control_plan_access(plan, scope)
+    from app.models.control_plan import ControlPlan
+
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.CREATE, lock=True)
     try:
         result = await sc_svc.sync_to_cp(db, cp_id, scope.user.user_id, scope=scope)
         return {"detail": "synced", "updated_count": sum(i.get("updated", False) for i in result),

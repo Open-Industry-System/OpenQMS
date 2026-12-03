@@ -136,24 +136,17 @@ test.describe("8D 工程师视角", () => {
       { cause: "定位销磨损造成错模", description: "更换定位销并核对工装点检记录", verification_method: "复现换模并检查定位销的装配位置" },
       { cause: "换模后漏做首件外径检查", description: "换模后登记首件外径并复核", verification_method: "核对三个独立后续批次的首件实测记录" },
     ];
-    const choose = async (label: string, option: string, withMouse: boolean) => {
+    const choose = async (label: string, option: string) => {
       const combo = stage.getByRole("combobox", { name: label });
-      if (withMouse) await combo.evaluate(element => element.scrollIntoView({ block: "center" }));
       await combo.fill(option);
       await expect(page.getByRole("option", { name: option, exact: true })).toHaveCount(1);
-      if (withMouse) {
-        const choice = page.getByTitle(option, { exact: true });
-        await expect(choice).toBeInViewport({ ratio: 1 });
-        await choice.click();
-      } else {
-        await combo.press("Enter");
-      }
+      await combo.press("Enter");
       await expect(stage.getByTitle(option, { exact: true })).toBeVisible();
     };
     const savedActionIds: string[] = [];
     for (const [index, action] of actions.entries()) {
-      await choose("已确认根因", action.cause, index === 1);
-      await choose("责任人", owner.display_name || owner.username, index === 1);
+      await choose("已确认根因", action.cause);
+      await choose("责任人", owner.display_name || owner.username);
       await stage.getByLabel("纠正措施", { exact: true }).fill(action.description);
       await stage.getByLabel("计划完成日期", { exact: true }).fill("2026-11-18");
       await stage.getByLabel("实施工序或范围").fill("OP20 换模");

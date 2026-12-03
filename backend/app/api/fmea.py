@@ -146,6 +146,9 @@ async def update_fmea(
     if graph_dict is not None:
         graph_dict.setdefault("nodes", [])
         graph_dict.setdefault("edges", [])
+        for node_model, node in zip(req.graph_data.nodes, graph_dict["nodes"]):
+            if node_model.characteristics is not None:
+                node["characteristics"] = [item.model_dump(mode="json") for item in node_model.characteristics]
     try:
         fmea = await fmea_service.update_fmea(
             db, fmea, req.title, graph_dict, scope.user.user_id, req.product_line_code,
