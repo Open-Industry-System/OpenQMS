@@ -172,9 +172,7 @@ test.describe("管理评审行动负责人", () => {
     await page.goto("/dashboard");
     const main = page.getByRole("main");
     await expect(main.getByRole("heading", { level: 1, name: /质量工作台|质量仪表盘/ })).toBeVisible();
-    const tasks = main.getByRole("region", { name: "我的任务" }).or(main.locator(".qf-card").filter({
-      has: page.getByRole("heading", { name: "我的任务", exact: true }),
-    }));
+    const tasks = main.getByRole("region", { name: "我的任务" });
     await expect(tasks).toBeVisible();
     await expect(control(tasks, openAction)).toHaveCount(1);
     await expect(control(tasks, otherAction)).toHaveCount(0);

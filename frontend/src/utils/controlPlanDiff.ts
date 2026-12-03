@@ -50,6 +50,8 @@ const ITEM_FIELDS: (keyof ControlPlanItem)[] = [
   "special_class",
   "specification_tolerance",
   "evaluation_method",
+  "gauge_id",
+  "spc_chart_id",
   "sample_size",
   "sample_frequency",
   "control_method",
@@ -94,10 +96,11 @@ export function diffControlPlanItems(
       });
     } else {
       for (const field of ITEM_FIELDS) {
-        const baseVal = (baseItem as unknown as Record<string, unknown>)[field] ?? "";
-        const latestVal = (latestItem as unknown as Record<string, unknown>)[field] ?? "";
+        const baseVal = baseItem[field] ?? "";
+        const latestVal = latestItem[field] ?? "";
         const localItem = localMap.get(id);
-        const localVal = localItem ? (localItem as unknown as Record<string, unknown>)[field] ?? "" : "";
+        const localValue = localItem?.[field];
+        const localVal = localValue ?? "";
 
         if (!valuesEqual(baseVal, latestVal)) {
           itemChanges.push({
@@ -110,7 +113,7 @@ export function diffControlPlanItems(
           });
 
           // Conflict if local also modified this field
-          if (localItem && !valuesEqual(baseVal, localVal)) {
+          if (localItem && localValue !== undefined && localValue !== "" && !valuesEqual(baseVal, localVal)) {
             conflictingFields.push({
               type: "modified",
               item_id: id,

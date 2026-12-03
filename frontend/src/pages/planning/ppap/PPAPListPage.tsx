@@ -5,7 +5,9 @@ import { PlusOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { listPPAPs, createPPAP } from "../../../api/ppap";
 import { listSuppliers } from "../../../api/supplier";
-import type { PPAPSubmission, PPAPListResponse, Supplier } from "../../../types";
+import type { PPAPCreate, PPAPSubmission, PPAPListResponse, Supplier } from "../../../types";
+import { usePermission } from "../../../hooks/usePermission";
+import { useProductLineStore } from "../../../store/productLineStore";
 import PageShell from "../../../components/design/PageShell";
 import DataCard from "../../../components/design/DataCard";
 import StatusBadge from "../../../components/design/StatusBadge";
@@ -72,6 +74,11 @@ export default function PPAPListPage() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [form] = Form.useForm();
   const [kpis, setKpis] = useState({ total: 0, pending: 0, approved: 0, rejected: 0 });
+  const { canCreate } = usePermission();
+  const productLines = useProductLineStore((state) => state.productLines);
+  const activeProductLine = useProductLineStore((state) => state.selected);
+  const direction = Form.useWatch("submission_direction", form);
+  const outbound = direction === "outbound";
 
   const { statusTabs, statusColors, statusLabels, levelLabels } = usePPAPLabels(t);
 
@@ -97,13 +104,13 @@ export default function PPAPListPage() {
   useEffect(() => { loadData(); // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, supplierId, page]);
 
-  const handleCreate = async (values: Record<string, unknown>) => {
+  const handleCreate = async (values: PPAPCreate & { process?: string; tool?: string; cavities?: string }) => {
+    const { process, tool, cavities, ...packageData } = values;
     await createPPAP({
-      supplier_id: values.supplier_id as string,
-      part_no: values.part_no as string,
-      part_name: values.part_name as string,
-      submission_level: (values.submission_level as number) || 3,
-      customer_name: values.customer_name as string | undefined,
+      ...packageData,
+      manufacturing_scope: packageData.submission_direction && process && tool && cavities
+        ? { process: process.trim(), tool: tool.trim(), cavities: cavities.split(/[,，]/).map((value) => value.trim()).filter(Boolean) }
+        : undefined,
     });
     message.success(t("message.createSuccess"));
     setCreateOpen(false);
@@ -146,7 +153,7 @@ export default function PPAPListPage() {
       title={t("pageTitle.ppapManagement")}
       subtitle={t("pageTitle.ppapManagementSubtitle")}
       actions={
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+        canCreate("ppap") && <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
           {t("pageTitle.newPPAP")}
         </Button>
       }
@@ -200,7 +207,7 @@ export default function PPAPListPage() {
         onOk={() => form.submit()}
         destroyOnHidden
       >
-        <Form form={form} layout="vertical" onFinish={handleCreate} initialValues={{ submission_level: 3 }}>
+        <Form form={form} layout="vertical" onFinish={handleCreate} initialValues={{ submission_level: 3, product_line_code: activeProductLine }}>
           <Form.Item name="supplier_id" label={t("form.supplier")} rules={[{ required: true, message: t("message.selectSupplier") }]}>
             <Select
               showSearch
@@ -222,9 +229,43 @@ export default function PPAPListPage() {
           <Form.Item name="submission_level" label={t("form.submissionLevel")} rules={[{ required: true }]}>
             <InputNumber min={1} max={5} style={{ width: "100%" }} />
           </Form.Item>
-          <Form.Item name="customer_name" label={t("form.customerName")}>
+          <Form.Item name="product_line_code" label={t("form.productLine")} rules={[{ required: outbound }]}>
+            <Select allowClear options={productLines.map((line) => ({ value: line.code, label: line.name }))} />
+          </Form.Item>
+          <Form.Item name="submission_direction" label={t("package.direction")}>
+            <Select allowClear options={[
+              { value: "inbound", label: t("package.inbound") }, { value: "outbound", label: t("package.outbound") },
+            ]} />
+          </Form.Item>
+          <Form.Item name="customer_name" label={t("form.customerName")} rules={[{ required: outbound, whitespace: true }]}>
             <Input />
           </Form.Item>
+          {direction && <>
+            <Form.Item name="drawing_revision" label={t("package.drawingRevision")} rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={80} />
+            </Form.Item>
+            <Form.Item name="manufacturing_site" label={t("customer.site")} rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={200} />
+            </Form.Item>
+            <Form.Item name="process" label={t("customer.process")} rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={100} />
+            </Form.Item>
+            <Form.Item name="tool" label={t("customer.tool")} rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={100} />
+            </Form.Item>
+            <Form.Item name="cavities" label={t("customer.cavities")} rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={200} />
+            </Form.Item>
+            <Form.Item name="submission_reason" label={t("customer.submissionReason")} rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={300} />
+            </Form.Item>
+            <Form.Item name="trial_batch_no" label={t("package.trialBatch")} rules={[{ required: outbound, whitespace: true }]}>
+              <Input maxLength={100} />
+            </Form.Item>
+            <Form.Item name="customer_requirement_version" label={t("package.customerRequirements")} rules={[{ required: outbound, whitespace: true }]}>
+              <Input maxLength={100} />
+            </Form.Item>
+          </>}
         </Form>
       </Modal>
     </PageShell>

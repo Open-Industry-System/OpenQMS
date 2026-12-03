@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class D3ImportRequest(BaseModel):
@@ -93,6 +93,8 @@ class D3ReportResponse(BaseModel):
     # Populated by the GET endpoint; None when there is no newer failed attempt.
     latest_attempt_status: Literal["done", "failed", "superseded"] | None = None
     latest_attempt_error: str | None = None
+    source_availability: dict[str, str] = Field(default_factory=dict)
+    unresolved_sources: list[str] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
 

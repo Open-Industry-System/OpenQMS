@@ -4,6 +4,11 @@ import type {
   IqcMaterial,
   IqcInspectionTemplate,
   IqcInspection,
+  IqcInspectionDetail,
+  IqcInspectionHistory,
+  IqcAmendmentRequest,
+  IqcConcessionRequest,
+  IqcReinspectionRequest,
   AqlPlan,
   IqcStats,
 } from "../types";
@@ -91,6 +96,10 @@ export async function deleteTemplate(id: string): Promise<void> {
 
 // ─── Inspections ───
 
+export function downloadInspectionReport(id: string, inspectionNo: string): Promise<void> {
+  return downloadExcel(`/iqc/inspections/${id}/report`, { format: "xlsx" }, `${inspectionNo}.xlsx`);
+}
+
 export async function listInspections(params?: Record<string, unknown>): Promise<{
   items: IqcInspection[];
   total: number;
@@ -106,14 +115,32 @@ export async function createInspection(data: Record<string, unknown>): Promise<I
   return resp.data;
 }
 
-export async function getInspection(id: string): Promise<IqcInspection> {
+export async function getInspection(id: string): Promise<IqcInspectionDetail> {
   const resp = await client.get(`/iqc/inspections/${id}`);
   return resp.data;
 }
 
+export async function getInspectionHistory(id: string): Promise<IqcInspectionHistory> {
+  const resp = await client.get(`/iqc/inspections/${id}/history`);
+  return resp.data;
+}
+
+export async function amendInspection(id: string, request: IqcAmendmentRequest, key: string): Promise<void> {
+  await client.post(`/iqc/inspections/${id}/amendments`, request, { headers: { "Idempotency-Key": key } });
+}
+
+export async function recordInspectionInventory(
+  id: string,
+  operation: "release" | "hold" | "dispositions" | `release/${string}/receipts` | `dispositions/${string}/receipts`,
+  data: Record<string, unknown>,
+  idempotencyKey: string,
+): Promise<void> {
+  await client.post(`/iqc/inspections/${id}/${operation}`, data, { headers: { "Idempotency-Key": idempotencyKey } });
+}
+
 export async function updateInspection(
   id: string,
-  data: Partial<IqcInspection>
+  data: Partial<IqcInspection> & { supplier_site?: string; receipt_verification_evidence?: string; reason?: string }
 ): Promise<IqcInspection> {
   const resp = await client.put(`/iqc/inspections/${id}`, data);
   return resp.data;
@@ -136,6 +163,13 @@ export async function updateInspectionItems(
   return resp.data;
 }
 
+export async function listMeasurementGauges(id: string, search?: string): Promise<{
+  gauge_id: string; gauge_no: string; name: string;
+}[]> {
+  const resp = await client.get(`/iqc/inspections/${id}/measurement-gauges`, { params: { search } });
+  return resp.data;
+}
+
 export async function judgeInspection(
   id: string,
   data: {
@@ -143,22 +177,25 @@ export async function judgeInspection(
     defect_qty: number;
     defect_description?: string | null;
     sample_qty?: number | null;
+    part_revision?: string;
+    has_safety_defect?: boolean;
+    confirmed_repeat?: boolean;
   }
 ): Promise<IqcInspection> {
   const resp = await client.post(`/iqc/inspections/${id}/judge`, data);
   return resp.data;
 }
 
-export async function requestReinspect(id: string): Promise<IqcInspection> {
-  const resp = await client.post(`/iqc/inspections/${id}/request-reinspect`);
+export async function requestReinspect(id: string, request: IqcReinspectionRequest): Promise<IqcInspection> {
+  const resp = await client.post(`/iqc/inspections/${id}/request-reinspect`, request);
   return resp.data;
 }
 
 export async function approveConcession(
   id: string,
-  reason: string
+  evidence: IqcConcessionRequest,
 ): Promise<IqcInspection> {
-  const resp = await client.post(`/iqc/inspections/${id}/concession`, { reason });
+  const resp = await client.post(`/iqc/inspections/${id}/concession`, evidence);
   return resp.data;
 }
 
@@ -169,6 +206,11 @@ export async function closeInspection(id: string): Promise<IqcInspection> {
 
 export async function triggerScar(id: string): Promise<IqcInspection> {
   const resp = await client.post(`/iqc/inspections/${id}/trigger-scar`);
+  return resp.data;
+}
+
+export async function triggerIqcCapa(id: string, request: { reason: string; lot_no: string }): Promise<IqcInspection> {
+  const resp = await client.post(`/iqc/inspections/${id}/trigger-capa`, request);
   return resp.data;
 }
 

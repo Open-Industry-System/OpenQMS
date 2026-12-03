@@ -153,6 +153,7 @@ def seed_ppap(db, launch_scope):
             supplier_id=supplier.supplier_id, factory_id=line.factory_id, product_line_code=line.code,
             part_no=part, part_name="泵体", submission_level=3, status=status,
             revision=1, customer_name=customer, submission_date=START.date(),
+            drawing_revision=DRAWING, trial_batch_no=TRIAL, customer_requirement_version="CSR-A-V1",
             approved_by=launch_scope.manager.user_id if status == "approved" else None,
             approved_at=END if status == "approved" else None,
             rejection_reason="验证未覆盖量产范围" if status == "rejected" else None,
@@ -295,7 +296,7 @@ async def seed_attribute_batch(db, chart, batch_no, when, defects, inspected):
     batch = SampleBatch(
         ic_id=chart.ic_id, factory_id=chart.factory_id, batch_no=batch_no,
         sampled_at=when, subgroup_size=inspected, inspected_count=inspected,
-        defect_count=defects, is_locked=True,
+        defect_count=defects, is_locked=False,
     )
     db.add(batch)
     await db.flush()
@@ -303,23 +304,29 @@ async def seed_attribute_batch(db, chart, batch_no, when, defects, inspected):
 
 
 @pytest.fixture
-async def measurement_sources(db, launch_scope):
+async def measurement_sources(db, launch_scope, control_plans):
     line = launch_scope.line
     manager_id = launch_scope.manager.user_id
     chart = await seed_chart(db, launch_scope, "OP20 密封圈装配", "PC-20 导向套定位间隙")
+    chart.unit = "mm"
+    chart.spec_lower = None
+    chart.capability_criterion = {"version": "PC20-CAP-V1", "index": "cpu", "threshold": 1.33, "minimum_sample_count": 6}
     limit = ControlLimitSnapshot(
         ic_id=chart.ic_id, factory_id=line.factory_id, ucl=0.0623, lcl=0.0377, cl=0.0500,
         r_ucl=0.0309, r_lcl=0.0, r_cl=0.012, version_no=1, is_active=True, is_locked=True,
+        baseline_evidence={"control_plan_version_ids": [str(control_plans[1].version_id)]},
     )
-    batch = SampleBatch(
-        ic_id=chart.ic_id, factory_id=line.factory_id, batch_no=TRIAL,
-        sampled_at=START, subgroup_size=3, is_locked=True,
-    )
-    db.add_all((limit, batch))
+    batches = [
+        SampleBatch(ic_id=chart.ic_id, factory_id=line.factory_id, batch_no=TRIAL,
+                    sampled_at=START + timedelta(minutes=minute), subgroup_size=3, is_locked=False)
+        for minute in (0, 15)
+    ]
+    batch = batches[0]
+    db.add_all((limit, *batches))
     await db.flush()
     db.add_all(
-        SampleValue(batch_id=batch.batch_id, factory_id=line.factory_id, sequence_no=i, value=value)
-        for i, value in enumerate((0.044, 0.050, 0.056), 1)
+        SampleValue(batch_id=source.batch_id, factory_id=line.factory_id, sequence_no=i, value=value)
+        for source in batches for i, value in enumerate((0.044, 0.050, 0.056), 1)
     )
     gauges = []
     studies = []
@@ -367,6 +374,8 @@ async def measurement_sources(db, launch_scope):
     db.add_all((wrong_limit, wrong_batch))
     await db.flush()
     attr_chart = await seed_chart(db, launch_scope, "OP20 密封圈装配", "SC-20 密封圈装配到位", chart_type="p")
+    attr_chart.capability_criterion = {"version": "SC20-ATTR-V1", "method": "batch_conformance",
+                                      "customer_authorization": "CUSTOMER-A-ATTR-42", "minimum_sample_count": 1}
     conformance = await seed_attribute_batch(db, attr_chart, TRIAL, START, 0, 300)
     return {
         "msa": {
@@ -382,7 +391,7 @@ async def measurement_sources(db, launch_scope):
             "spc_characteristic_id": str(chart.ic_id), "control_limit_version_id": str(limit.snapshot_id),
             "batch_id": str(batch.batch_id), "batch_no": TRIAL, "operation": "OP20", "characteristic_id": "PC-20",
             "unit": "mm", "spec_upper": 0.1, "status": "accepted",
-            "criterion_version": "PC20-CAP-V1", "capability_index": "CPU", "value": 1.467,
+            "criterion_version": "PC20-CAP-V1",
         },
         "other_process": {
             "spc_characteristic_id": str(wrong_chart.ic_id), "control_limit_version_id": str(wrong_limit.snapshot_id),
@@ -403,9 +412,10 @@ def seed_customer_decision(db, launch_scope):
         receipt = None
         if receipt_no:
             receipt = SupplierPPAPElement(
-                submission_id=ppap.submission_id, element_no=99, element_name="客户批准回执",
-                sort_order=99, status="approved", reviewed_by=launch_scope.manager.user_id,
+                submission_id=ppap.submission_id, element_no=3, element_name="客户批准回执",
+                sort_order=3, status="approved", reviewed_by=launch_scope.manager.user_id,
                 reviewed_at=END, file_url=f"https://controlled.example.test/pv42/{receipt_no}.pdf",
+                source_version=receipt_no, evidence_revision=ppap.revision,
             )
             db.add(receipt)
             await db.flush()
@@ -437,6 +447,7 @@ def trial_ready(db, seed_trial, seed_ppap, seed_customer_decision, measurement_s
             report = SupplierPPAPElement(
                 submission_id=ppap.submission_id, element_no=number, element_name=name,
                 sort_order=number, status="approved", file_url=f"https://controlled.example.test/{filename}.pdf",
+                source_version=filename, evidence_revision=ppap.revision,
             )
             db.add(report)
             reports.append(report)

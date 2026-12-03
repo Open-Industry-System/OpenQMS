@@ -45,12 +45,12 @@ def calculate_xbar_r_limits(values_2d: List[List[float]]) -> Dict[str, Optional[
     D4 = const["D4"]
 
     return {
-        "ucl": round(xbar_bar + A2 * r_bar, 4),
-        "lcl": round(xbar_bar - A2 * r_bar, 4),
-        "cl": round(xbar_bar, 4),
-        "r_ucl": round(D4 * r_bar, 4),
-        "r_lcl": round(D3 * r_bar, 4),
-        "r_cl": round(r_bar, 4),
+        "ucl": round(xbar_bar + A2 * r_bar, 8),
+        "lcl": round(xbar_bar - A2 * r_bar, 8),
+        "cl": round(xbar_bar, 8),
+        "r_ucl": round(D4 * r_bar, 8),
+        "r_lcl": round(D3 * r_bar, 8),
+        "r_cl": round(r_bar, 8),
     }
 
 
@@ -64,12 +64,12 @@ def calculate_imr_limits(values_1d: List[float]) -> Dict[str, Optional[float]]:
     mr_bar = sum(mr_values) / len(mr_values)
 
     return {
-        "ucl": round(x_bar + 2.66 * mr_bar, 4),
-        "lcl": round(x_bar - 2.66 * mr_bar, 4),
-        "cl": round(x_bar, 4),
-        "r_ucl": round(3.267 * mr_bar, 4),
+        "ucl": round(x_bar + 2.66 * mr_bar, 8),
+        "lcl": round(x_bar - 2.66 * mr_bar, 8),
+        "cl": round(x_bar, 8),
+        "r_ucl": round(3.267 * mr_bar, 8),
         "r_lcl": 0.0,
-        "r_cl": round(mr_bar, 4),
+        "r_cl": round(mr_bar, 8),
     }
 
 
@@ -161,7 +161,10 @@ def evaluate_western_electric(subgroup_stats: List[float], limits: Dict[str, Any
     # Rule 4: 14 points alternating up and down
     for i in range(13, len(subgroup_stats)):
         window = subgroup_stats[i - 13:i + 1]
-        if all((window[j] < window[j + 1]) != (window[j + 1] < window[j + 2]) for j in range(12)):
+        if all(
+            (first < middle > last) or (first > middle < last)
+            for first, middle, last in zip(window, window[1:], window[2:])
+        ):
             add_alarm(i, 4)
 
     # Rule 5: 2 of 3 points beyond 2 sigma (same side)
@@ -189,8 +192,9 @@ def evaluate_western_electric(subgroup_stats: List[float], limits: Dict[str, Any
     # Rule 8: 8 points beyond 1 sigma (both sides)
     for i in range(7, len(subgroup_stats)):
         window = subgroup_stats[i - 7:i + 1]
-        outside = sum(1 for v in window if v > zone_1u or v < zone_1l)
-        if outside >= 8:
+        above = sum(v > zone_1u for v in window)
+        below = sum(v < zone_1l for v in window)
+        if above and below and above + below == 8:
             add_alarm(i, 8)
 
     return alarms
@@ -341,7 +345,7 @@ def calculate_p_limits(batches: List[Dict[str, Any]]) -> Dict[str, Any]:
             lcl_list.append(0.0)
             continue
         spread = 3 * math.sqrt(p_bar * (1 - p_bar) / n)
-        ucl_list.append(round(p_bar + spread, 4))
+        ucl_list.append(min(1.0, round(p_bar + spread, 4)))
         lcl_list.append(max(0.0, round(p_bar - spread, 4)))
     return {"cl": round(p_bar, 4), "ucl_list": ucl_list, "lcl_list": lcl_list}
 

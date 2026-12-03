@@ -231,7 +231,8 @@ def test_msa07_total_variation_and_tolerance_percentages_support_different_decis
 
 def test_msa07_low_tolerance_percentage_cannot_override_insufficient_process_discrimination():
     study = engine_study(0.20)
-    readings = crossed_readings(separation=0.002)
+    # K3/K1 and the ranges give 1.41 × (0.0117 × 1.62) / (0.002 × 3.05) ≈ 4.38.
+    readings = crossed_readings(separation=0.0013)
     result = compute_grr(study, [GrrMeasurement(**r) for r in readings])
     assert result.grr_percent_tol < 10
     assert 4 <= result.ndc < 5
@@ -310,6 +311,22 @@ async def test_msa09_midrange_only_results_cannot_claim_whole_range_acceptance(a
         assert response.json()["conclusion"] != "可接受", response.text
     else:
         assert response.status_code in REJECTION, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.requires_db
+async def test_msa09_small_slope_does_not_hide_large_bias_at_each_reference(admin_client):
+    url = await create_study(
+        admin_client, "linearity", unit="mm", tolerance_lower=0.02, tolerance_upper=0.08,
+        sample_size_per_reference=3,
+    )
+    await save_readings(admin_client, url, [
+        {"reference_value": ref, "measured_value": ref + 0.004, "sequence_no": index * 3 + run}
+        for index, ref in enumerate([0.02, 0.05, 0.08]) for run in (1, 2, 3)
+    ])
+    result = await compute_result(admin_client, url)
+    assert result["slope"] == pytest.approx(0)
+    assert result["conclusion"] == "不可接受"
 
 
 async def stability_result(client, means, ranges):

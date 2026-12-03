@@ -1,16 +1,28 @@
 import uuid
+from datetime import date
+from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
+from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import (
+    check_factory_access,
+    check_product_line_access,
+    is_factory_visible,
+    resolve_create_factory_id,
+    validate_factory_invariant,
+)
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.models.iqc_aql_profile import IqcAqlProfile
 from app.models.iqc_aql_quality_snapshot import IqcAqlQualitySnapshot
 from app.models.iqc_aql_recommendation import IqcAqlRecommendation
+from app.models.iqc_inspection import IqcInspection
+from app.models.iqc_material import IqcMaterial
+from app.models.supplier import Supplier
 from app.schemas.iqc_aql import (
     AqlConfigResponse,
     AqlConfigUpdate,
@@ -28,7 +40,10 @@ from app.schemas.iqc_aql import (
     AqlRecommendationResponse,
     AqlTriggerRequest,
 )
-from app.services import iqc_inspection_service, iqc_material_service, iqc_template_service
+from app.services import (
+    iqc_amendment_service, iqc_history_service, iqc_inspection_service, iqc_inventory_service, iqc_material_service,
+    iqc_measurement_service, iqc_report_service, iqc_template_service,
+)
 from app.services.aql_engine import calculate_aql_plan
 from app.services.iqc_aql_service import (
     AqlConfigManager,
@@ -38,19 +53,16 @@ from app.services.iqc_aql_service import (
     RecommendationManager,
     RuleEngine,
 )
+from app.utils.excel import excel_response
 
 router = APIRouter(prefix="/api/iqc", tags=["iqc"])
 
 
 def _check_factory_access(entity, scope: RequestScope):
-    """Raise 404 if entity's factory_id is not in the user's accessible factories."""
-    if not hasattr(entity, "factory_id") or entity.factory_id is None:
-        return
-    if scope.effective_factory_id and entity.factory_id != scope.effective_factory_id:
+    if not is_factory_visible(getattr(entity, "factory_id", None), scope):
         raise HTTPException(status_code=404, detail="记录不存在")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="记录不存在")
+    if hasattr(entity, "product_line_code"):
+        check_product_line_access(entity.product_line_code, scope)
 
 
 # ─── Material routes ───
@@ -107,6 +119,7 @@ async def create_material(
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_factory_access(factory_id, scope)
+        check_product_line_access(req.product_line_code, scope)
         material = await iqc_material_service.create_material(
             db,
             part_no=req.part_no,
@@ -155,7 +168,12 @@ async def import_materials(
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 
-    result = await iqc_material_service.bulk_import_materials(db, rows, product_line_code, scope.user.user_id)
+    factory_id = await resolve_create_factory_id(db, scope, product_line_code=product_line_code)
+    check_factory_access(factory_id, scope)
+    check_product_line_access(product_line_code, scope)
+    result = await iqc_material_service.bulk_import_materials(
+        db, rows, product_line_code, scope.user.user_id, factory_id=factory_id,
+    )
     if result.errors:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [asdict(e) for e in result.errors]})
     return {"imported_count": result.imported_count, "errors": []}
@@ -163,7 +181,7 @@ async def import_materials(
 
 @router.get("/materials/import-template")
 async def download_material_import_template():
-    from app.utils.excel import create_template, excel_response
+    from app.utils.excel import create_template
     headers = ["物料号*", "名称*", "规格", "类型", "默认AQL", "检验水平", "单位", "产品线"]
     example = ["PN-001", "示例物料", "10x20mm", "raw", "0.65", "II", "pcs", "DC-DC-100"]
     template_bytes = create_template(headers, "物料导入模板", example)
@@ -268,6 +286,10 @@ async def create_template(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
 
+    material = await iqc_material_service.get_material(db, req.material_id)
+    if material is None:
+        raise HTTPException(404, "物料不存在")
+    _check_factory_access(material, scope)
     try:
         template = await iqc_template_service.create_template(
             db,
@@ -275,6 +297,7 @@ async def create_template(
             material_id=req.material_id,
             items=[i.model_dump() for i in req.items],
             user_id=scope.user.user_id,
+            factory_id=material.factory_id,
         )
         return schemas.iqc.IqcTemplateResponse.model_validate(template)
     except ValueError as e:
@@ -360,8 +383,11 @@ async def list_inspections(
     supplier_id: uuid.UUID | None = Query(None),
     material_id: uuid.UUID | None = Query(None),
     keyword: str | None = Query(None),
-    date_from: str | None = Query(None),
-    date_to: str | None = Query(None),
+    date_from: date | None = Query(None),
+    date_to: date | None = Query(None),
+    date_basis: Literal["inspection_date", "judged_at"] = "inspection_date",
+    workbench_metric: Literal["abnormal_iqc"] | None = None,
+    as_of: AwareDatetime | None = None,
     product_line_code: str | None = Query(None),
     db=Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
@@ -385,15 +411,13 @@ async def list_inspections(
     else:
         filter_codes = allowed_pls
 
-    from datetime import date as date_type
-    d_from = date_type.fromisoformat(date_from) if date_from else None
-    d_to = date_type.fromisoformat(date_to) if date_to else None
-
     items, total = await iqc_inspection_service.list_inspections(
         db, page, page_size, status, inspection_result,
-        supplier_id, material_id, keyword, d_from, d_to, product_line_code,
+        supplier_id, material_id, keyword, date_from, date_to, product_line_code,
         factory_id=scope.effective_factory_id,
         allowed_product_line_codes=filter_codes,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        date_basis=date_basis, metric=workbench_metric, as_of=as_of,
     )
     return schemas.iqc.IqcInspectionListResponse(
         items=[schemas.iqc.IqcInspectionResponse.model_validate(i) for i in items],
@@ -404,6 +428,7 @@ async def list_inspections(
 @router.post("/inspections", response_model=schemas.iqc.IqcInspectionResponse)
 async def create_inspection(
     req: schemas.iqc.IqcInspectionCreate,
+    idempotency_key: str | None = Header(None, max_length=150),
     db=Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
@@ -413,7 +438,9 @@ async def create_inspection(
 
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
-        check_factory_access(factory_id, scope)
+        check_product_line_access(req.product_line_code, scope)
+        if not is_factory_visible(factory_id, scope):
+            raise HTTPException(status_code=403, detail="无权在目标工厂创建检验单")
         inspection = await iqc_inspection_service.create_inspection(
             db,
             supplier_id=req.supplier_id,
@@ -422,6 +449,7 @@ async def create_inspection(
             template_id=req.template_id,
             part_no=req.part_no,
             part_name=req.part_name,
+            part_revision=req.part_revision,
             lot_no=req.lot_no,
             lot_qty=req.lot_qty,
             aql_level=req.aql_level,
@@ -430,6 +458,13 @@ async def create_inspection(
             product_line_code=req.product_line_code,
             user_id=scope.user.user_id,
             factory_id=factory_id,
+            erp_purchase_order_id=req.erp_purchase_order_id,
+            purchase_order_no=req.purchase_order_no,
+            purchase_order_line=req.purchase_order_line,
+            receipt_no=req.receipt_no,
+            receipt_line=req.receipt_line,
+            supplier_site=req.supplier_site,
+            idempotency_key=idempotency_key,
         )
         await validate_factory_invariant(inspection, db)
         return schemas.iqc.IqcInspectionResponse.model_validate(inspection)
@@ -446,7 +481,11 @@ async def calculate_aql(
 ):
     # Stateless calculation — basic auth check only
     try:
-        plan = calculate_aql_plan(req.lot_qty, req.aql_level, req.inspection_level)
+        plan = calculate_aql_plan(
+            req.lot_qty, req.aql_level, req.inspection_level,
+            sampling_standard=req.sampling_standard,
+            inspection_regime=req.inspection_regime,
+        )
         return schemas.iqc.AqlCalculateResponse(**plan)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -483,13 +522,14 @@ async def get_stats(
         db, product_line_code,
         factory_id=scope.effective_factory_id,
         allowed_product_line_codes=filter_codes,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
     return schemas.iqc.IqcStatsResponse(**stats)
 
 
 # ─── Inspection detail routes ───
 
-@router.get("/inspections/{inspection_id}", response_model=schemas.iqc.IqcInspectionResponse)
+@router.get("/inspections/{inspection_id}", response_model=schemas.iqc.IqcInspectionDetailResponse, response_model_exclude_unset=True)
 async def get_inspection(
     inspection_id: uuid.UUID,
     db=Depends(get_db),
@@ -503,7 +543,145 @@ async def get_inspection(
     if not inspection:
         raise HTTPException(404, "检验单不存在")
     _check_factory_access(inspection, scope)
-    return schemas.iqc.IqcInspectionResponse.model_validate(inspection)
+    ledger = iqc_inventory_service.LotLedger(inspection, await iqc_inventory_service.inventory_events(db, inspection))
+    containment = await iqc_inventory_service.containment_state(
+        db, inspection, ledger=ledger,
+        include_erp=await get_user_permission(scope.user, Module.ERP, db) >= PermissionLevel.VIEW,
+        include_mes=await get_user_permission(scope.user, Module.MES, db) >= PermissionLevel.VIEW,
+    )
+    values = schemas.iqc.IqcInspectionResponse.model_validate(inspection).model_dump()
+    if inspection.inspection_result == "rejected" and not inspection.part_revision:
+        values["part_revision"] = await iqc_inventory_service.received_part_revision(db, inspection)
+    return schemas.iqc.IqcInspectionDetailResponse(
+        **values,
+        inventory_disposition={"available_qty": ledger.available},
+        release=ledger.release_state(ledger.releases[-1]) if ledger.releases else None,
+        containment=containment, dispositions=[ledger.disposition_state(event) for event in ledger.dispositions],
+        concession=ledger.concession_state(),
+        release_review_required=bool(ledger.amendments),
+    )
+
+
+@router.get("/inspections/{inspection_id}/history", response_model=schemas.iqc.IqcInspectionHistory)
+async def get_inspection_history(inspection_id: uuid.UUID, db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    level = await get_user_permission(scope.user, Module.IQC, db)
+    if level < PermissionLevel.VIEW:
+        raise HTTPException(403, "需要 IQC 模块的 VIEW 权限")
+    inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
+    if inspection is None:
+        raise HTTPException(404, "检验单不存在")
+    _check_factory_access(inspection, scope)
+    history = await iqc_history_service.inspection_history(db, inspection)
+    history.can_amend = history.can_amend and level >= PermissionLevel.APPROVE
+    for event in history.events:
+        if event.impact_review is not None:
+            event.impact_review = await _visible_impact_review(db, scope, event.impact_review)
+    return history
+
+
+async def _visible_impact_review(db, scope, review: schemas.iqc.IqcImpactReview) -> schemas.iqc.IqcImpactReview:
+    if await get_user_permission(scope.user, Module.ERP, db) < PermissionLevel.VIEW:
+        review.shipment_numbers = []
+    if await get_user_permission(scope.user, Module.MES, db) < PermissionLevel.VIEW:
+        review.work_order_numbers = []
+    if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.VIEW:
+        review.scar_ids = []
+    return review
+
+
+async def _inventory_inspection(db, scope, inspection_id, module, permission):
+    if (await get_user_permission(scope.user, Module.IQC, db) < PermissionLevel.VIEW
+            or await get_user_permission(scope.user, module, db) < permission):
+        raise HTTPException(403, "当前账号无权执行本项库存操作")
+    inspection = await iqc_inspection_service.get_inspection(db, inspection_id, for_update=True)
+    if inspection is None:
+        raise HTTPException(404, "检验单不存在")
+    _check_factory_access(inspection, scope)
+    return inspection
+
+
+@router.post("/inspections/{inspection_id}/release", response_model=schemas.iqc.IqcReleaseState)
+async def release_stock(inspection_id: uuid.UUID, req: schemas.iqc.IqcInventoryRelease,
+                        idempotency_key: str | None = Header(None, min_length=1, max_length=150),
+                        db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    inspection = await _inventory_inspection(db, scope, inspection_id, Module.ERP, PermissionLevel.EDIT)
+    try:
+        return await iqc_inventory_service.release_inventory(db, inspection, req, scope.user.user_id, idempotency_key or str(uuid.uuid4()))
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.post("/inspections/{inspection_id}/release/{release_id}/receipts", response_model=schemas.iqc.IqcReleaseState)
+async def record_release_receipt(inspection_id: uuid.UUID, release_id: uuid.UUID, req: schemas.iqc.IqcReleaseReceipt,
+                                 db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    inspection = await _inventory_inspection(db, scope, inspection_id, Module.IQC, PermissionLevel.APPROVE)
+    try:
+        return await iqc_inventory_service.receive_release(db, inspection, release_id, req, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.post("/inspections/{inspection_id}/hold", response_model=schemas.iqc.IqcContainmentState)
+async def hold_stock(inspection_id: uuid.UUID, req: schemas.iqc.IqcInventoryHold,
+                     idempotency_key: str | None = Header(None, min_length=1, max_length=150),
+                     db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    inspection = await _inventory_inspection(db, scope, inspection_id, Module.IQC, PermissionLevel.APPROVE)
+    try:
+        return await iqc_inventory_service.hold_inventory(db, inspection, req, scope.user.user_id, idempotency_key or str(uuid.uuid4()))
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.post("/inspections/{inspection_id}/dispositions", response_model=schemas.iqc.IqcDispositionState)
+async def disposition_stock(inspection_id: uuid.UUID, req: schemas.iqc.IqcDispositionCreate,
+                            idempotency_key: str | None = Header(None, min_length=1, max_length=150),
+                            db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    inspection = await _inventory_inspection(db, scope, inspection_id, Module.IQC, PermissionLevel.APPROVE)
+    try:
+        return await iqc_inventory_service.request_disposition(db, inspection, req, scope.user.user_id, idempotency_key or str(uuid.uuid4()))
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.post("/inspections/{inspection_id}/dispositions/{disposition_id}/receipts", response_model=schemas.iqc.IqcDispositionState)
+async def record_disposition_receipt(inspection_id: uuid.UUID, disposition_id: uuid.UUID, req: schemas.iqc.IqcDispositionReceipt,
+                                     db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    inspection = await _inventory_inspection(db, scope, inspection_id, Module.ERP, PermissionLevel.EDIT)
+    try:
+        return await iqc_inventory_service.receive_disposition(db, inspection, disposition_id, req, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.post("/inspections/{inspection_id}/containment/customer-notices", response_model=schemas.iqc.IqcCustomerNotice)
+async def record_customer_notice(inspection_id: uuid.UUID, req: schemas.iqc.IqcCustomerNotice,
+                                 db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    inspection = await _inventory_inspection(db, scope, inspection_id, Module.IQC, PermissionLevel.APPROVE)
+    try:
+        return await iqc_inventory_service.record_customer_notice(db, inspection, req, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.get("/inspections/{inspection_id}/report")
+async def download_inspection_report(
+    inspection_id: uuid.UUID,
+    format: Literal["xlsx"] = "xlsx",
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    level = await get_user_permission(scope.user, Module.IQC, db)
+    if level < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
+    inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
+    if not inspection:
+        raise HTTPException(status_code=404, detail="检验单不存在")
+    _check_factory_access(inspection, scope)
+    try:
+        report = await iqc_report_service.build_inspection_report(db, inspection)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return excel_response(report, f"{inspection.inspection_no}.{format}")
 
 
 @router.put("/inspections/{inspection_id}", response_model=schemas.iqc.IqcInspectionResponse)
@@ -579,6 +757,22 @@ async def start_inspection(
         raise HTTPException(400, str(e))
 
 
+@router.get("/inspections/{inspection_id}/measurement-gauges", response_model=list[schemas.iqc.IqcMeasurementGaugeOption])
+async def list_measurement_gauges(
+    inspection_id: uuid.UUID, search: str | None = Query(default=None, max_length=100),
+    db=Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    if await get_user_permission(scope.user, Module.IQC, db) < PermissionLevel.EDIT:
+        raise HTTPException(403, "量具选择需要 IQC 模块的 EDIT 权限")
+    inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
+    if inspection is None:
+        raise HTTPException(404, "检验单不存在")
+    _check_factory_access(inspection, scope)
+    if inspection.status != "inspecting":
+        raise HTTPException(409, "量具选择仅供检验中录入实测使用")
+    return await iqc_measurement_service.measurement_gauges(db, inspection, search)
+
+
 @router.put("/inspections/{inspection_id}/items", response_model=schemas.iqc.IqcInspectionResponse)
 async def update_items(
     inspection_id: uuid.UUID,
@@ -607,7 +801,7 @@ async def update_items(
         raise HTTPException(400, str(e))
 
 
-@router.post("/inspections/{inspection_id}/judge", response_model=schemas.iqc.IqcInspectionResponse)
+@router.post("/inspections/{inspection_id}/judge", response_model=schemas.iqc.IqcInspectionJudgeResponse)
 async def judge_inspection(
     inspection_id: uuid.UUID,
     req: schemas.iqc.IqcInspectionJudge,
@@ -615,8 +809,8 @@ async def judge_inspection(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+    if level < PermissionLevel.APPROVE:
+        raise HTTPException(status_code=403, detail="正式来料判定需要 IQC 模块的 APPROVE 权限")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
@@ -630,8 +824,15 @@ async def judge_inspection(
             req.defect_description, req.sample_qty, scope.user.user_id,
             has_safety_defect=req.has_safety_defect,
             linked_customer_complaint_id=req.linked_customer_complaint_id,
+            required_documents=req.required_documents,
+            decision_reason=req.decision_reason,
+            part_revision=req.part_revision,
+            measurement_evidence=req.measurement_evidence,
+            confirmed_repeat=req.confirmed_repeat,
         )
-        return schemas.iqc.IqcInspectionResponse.model_validate(inspection)
+        return schemas.iqc.IqcInspectionJudgeResponse.model_validate(inspection).model_copy(
+            update={"decision_reason": req.decision_reason}
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -639,6 +840,8 @@ async def judge_inspection(
 @router.post("/inspections/{inspection_id}/request-reinspect", response_model=schemas.iqc.IqcInspectionResponse)
 async def request_reinspect(
     inspection_id: uuid.UUID,
+    req: schemas.iqc.IqcReinspectionRequest | None = None,
+    idempotency_key: str | None = Header(None, max_length=150),
     db=Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
@@ -653,36 +856,54 @@ async def request_reinspect(
     _check_factory_access(inspection, scope)
 
     try:
-        inspection = await iqc_inspection_service.request_reinspect(db, inspection_id, scope.user.user_id)
-        return schemas.iqc.IqcInspectionResponse.model_validate(inspection)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@router.post("/inspections/{inspection_id}/concession", response_model=schemas.iqc.IqcInspectionResponse)
-async def approve_concession(
-    inspection_id: uuid.UUID,
-    req: schemas.iqc.IqcInspectionConcession,
-    db=Depends(get_db),
-    scope: RequestScope = Depends(get_request_scope),
-):
-    level = await get_user_permission(scope.user, Module.IQC, db)
-    if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 APPROVE 权限")
-
-    # Fetch to check factory access
-    inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
-    if not inspection:
-        raise HTTPException(404, "检验单不存在")
-    _check_factory_access(inspection, scope)
-
-    try:
-        inspection = await iqc_inspection_service.approve_concession(
-            db, inspection_id, req.reason, scope.user.user_id,
+        inspection = await iqc_inspection_service.request_reinspect(
+            db, inspection_id, scope.user.user_id, req, idempotency_key=idempotency_key,
         )
         return schemas.iqc.IqcInspectionResponse.model_validate(inspection)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+async def _approval_inspection(
+    inspection_id: uuid.UUID,
+    db=Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    return await _inventory_inspection(db, scope, inspection_id, Module.IQC, PermissionLevel.APPROVE)
+
+
+@router.post("/inspections/{inspection_id}/concession", response_model=schemas.iqc.IqcConcessionResponse)
+async def approve_concession(
+    req: schemas.iqc.IqcInspectionConcession,
+    inspection: IqcInspection = Depends(_approval_inspection),
+    db=Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    try:
+        concession = await iqc_inventory_service.approve_concession(db, inspection, req, scope.user.user_id)
+        values = schemas.iqc.IqcInspectionResponse.model_validate(inspection).model_dump()
+        return schemas.iqc.IqcConcessionResponse(
+            **(values | {"part_revision": concession.part_revision}), concession=concession,
+        )
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/inspections/{inspection_id}/amendments", response_model=schemas.iqc.IqcAmendmentResponse)
+async def amend_inspection(
+    req: schemas.iqc.IqcAmendmentRequest,
+    inspection: IqcInspection = Depends(_approval_inspection),
+    idempotency_key: str | None = Header(None, min_length=1, max_length=150),
+    db=Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    try:
+        result = await iqc_amendment_service.amend_inspection(db, inspection, req, scope.user.user_id, idempotency_key)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    if result.impact_review is not None:
+        result.impact_review = await _visible_impact_review(db, scope, result.impact_review)
+    return result
 
 
 @router.post("/inspections/{inspection_id}/close", response_model=schemas.iqc.IqcInspectionResponse)
@@ -711,12 +932,15 @@ async def close_inspection(
 @router.post("/inspections/{inspection_id}/trigger-scar", response_model=schemas.iqc.IqcInspectionResponse)
 async def trigger_scar(
     inspection_id: uuid.UUID,
+    req: schemas.iqc.IqcScarLinkRequest | None = None,
     db=Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+    if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.CREATE:
+        raise HTTPException(status_code=403, detail="需要 SCAR 创建权限")
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
@@ -725,13 +949,55 @@ async def trigger_scar(
     _check_factory_access(inspection, scope)
 
     try:
-        inspection = await iqc_inspection_service.trigger_scar(db, inspection_id, scope.user.user_id)
+        inspection = await iqc_inspection_service.trigger_scar(
+            db, inspection_id, scope.user.user_id, req.scar_id if req else None,
+        )
         return schemas.iqc.IqcInspectionResponse.model_validate(inspection)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
+@router.post("/inspections/{inspection_id}/trigger-capa", response_model=schemas.iqc.IqcInspectionResponse)
+async def trigger_capa(
+    inspection_id: uuid.UUID,
+    req: schemas.iqc.IqcCapaLinkRequest,
+    db=Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    inspection = await _inventory_inspection(db, scope, inspection_id, Module.IQC, PermissionLevel.EDIT)
+    if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.CREATE:
+        raise HTTPException(403, "需要 CAPA 创建权限")
+    try:
+        result = await iqc_inspection_service.trigger_capa(
+            db, inspection.inspection_id, scope.user.user_id, req.reason, req.lot_no,
+        )
+        return schemas.iqc.IqcInspectionResponse.model_validate(result)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
 # ─── AQL Profile routes ───
+
+async def _check_aql_supply(db, scope, supplier_id, material_id, product_line_code=None):
+    material = await db.get(IqcMaterial, material_id)
+    supplier = await db.get(Supplier, supplier_id)
+    if not material or not supplier or material.factory_id != supplier.factory_id:
+        raise HTTPException(404, "供货范围不存在")
+    _check_factory_access(material, scope)
+    if product_line_code is not None and product_line_code != material.product_line_code:
+        raise HTTPException(404, "产品线与当前供货范围不符")
+    return material
+
+
+async def _check_recommendation_access(db, scope, recommendation):
+    _check_factory_access(recommendation, scope)
+    profile = await db.get(IqcAqlProfile, recommendation.profile_id)
+    if not profile or (
+        profile.factory_id, profile.supplier_id, profile.material_id
+    ) != (recommendation.factory_id, recommendation.supplier_id, recommendation.material_id):
+        raise HTTPException(404, "建议档案不存在")
+    _check_factory_access(profile, scope)
+
 
 @router.get("/aql-profiles", response_model=AqlProfileListResponse)
 async def list_aql_profiles(
@@ -812,13 +1078,15 @@ async def create_aql_profile(
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
 
     try:
-        factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
-        check_factory_access(factory_id, scope)
+        material = await _check_aql_supply(db, scope, req.supplier_id, req.material_id, req.product_line_code)
         profile = await ProfileManager.get_or_create_profile(
             db, req.supplier_id, req.material_id, req.product_line_code, scope.user.user_id,
         )
-        profile.factory_id = factory_id
+        _check_factory_access(profile, scope)
+        if profile.factory_id != material.factory_id or profile.product_line_code != req.product_line_code:
+            raise HTTPException(404, "抽样档案与当前供货范围不符")
         await validate_factory_invariant(profile, db)
+        await db.commit()
         return AqlProfileResponse.model_validate(profile)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -932,8 +1200,14 @@ async def list_aql_recommendations(
     allowed_pls = scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else None
 
     from sqlalchemy import func, select
-    q = select(IqcAqlRecommendation)
-    count_q = select(func.count(IqcAqlRecommendation.recommendation_id))
+    profile_join = (
+        (IqcAqlRecommendation.profile_id == IqcAqlProfile.profile_id)
+        & (IqcAqlRecommendation.factory_id == IqcAqlProfile.factory_id)
+        & (IqcAqlRecommendation.supplier_id == IqcAqlProfile.supplier_id)
+        & (IqcAqlRecommendation.material_id == IqcAqlProfile.material_id)
+    )
+    q = select(IqcAqlRecommendation).join(IqcAqlProfile, profile_join)
+    count_q = select(func.count(IqcAqlRecommendation.recommendation_id)).join(IqcAqlProfile, profile_join)
 
     # Factory filter
     if scope.effective_factory_id:
@@ -948,8 +1222,8 @@ async def list_aql_recommendations(
 
     # Product line filter from scope
     if allowed_pls is not None:
-        q = q.where(IqcAqlRecommendation.product_line_code.in_(allowed_pls))
-        count_q = count_q.where(IqcAqlRecommendation.product_line_code.in_(allowed_pls))
+        q = q.where(IqcAqlProfile.product_line_code.in_(allowed_pls))
+        count_q = count_q.where(IqcAqlProfile.product_line_code.in_(allowed_pls))
 
     if status_filter := status:
         q = q.where(IqcAqlRecommendation.status == status_filter)
@@ -991,7 +1265,7 @@ async def get_aql_recommendation(
     rec = result.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "建议记录不存在")
-    _check_factory_access(rec, scope)
+    await _check_recommendation_access(db, scope, rec)
     return AqlRecommendationResponse.model_validate(rec)
 
 
@@ -1014,10 +1288,12 @@ async def engineer_approve_recommendation(
     rec = result.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "建议记录不存在")
-    _check_factory_access(rec, scope)
+    await _check_recommendation_access(db, scope, rec)
 
     try:
-        rec = await RecommendationManager.approve(db, recommendation_id, scope.user.user_id, is_engineer=True)
+        rec = await RecommendationManager.approve(
+            db, recommendation_id, scope.user.user_id, is_engineer=True, reason=req.reason,
+        )
         await db.commit()
         return AqlRecommendationResponse.model_validate(rec)
     except ValueError as e:
@@ -1043,7 +1319,7 @@ async def engineer_reject_recommendation(
     rec = result.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "建议记录不存在")
-    _check_factory_access(rec, scope)
+    await _check_recommendation_access(db, scope, rec)
 
     try:
         rec = await RecommendationManager.reject(db, recommendation_id, scope.user.user_id, reason=req.reason, is_engineer=True)
@@ -1071,7 +1347,7 @@ async def forward_recommendation(
     rec = result.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "建议记录不存在")
-    _check_factory_access(rec, scope)
+    await _check_recommendation_access(db, scope, rec)
 
     try:
         rec = await RecommendationManager.forward(db, recommendation_id, scope.user.user_id)
@@ -1100,10 +1376,12 @@ async def manager_approve_recommendation(
     rec = result.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "建议记录不存在")
-    _check_factory_access(rec, scope)
+    await _check_recommendation_access(db, scope, rec)
 
     try:
-        rec = await RecommendationManager.approve(db, recommendation_id, scope.user.user_id, is_engineer=False)
+        rec = await RecommendationManager.approve(
+            db, recommendation_id, scope.user.user_id, is_engineer=False, reason=req.reason,
+        )
         await db.commit()
         return AqlRecommendationResponse.model_validate(rec)
     except ValueError as e:
@@ -1129,7 +1407,7 @@ async def manager_reject_recommendation(
     rec = result.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "建议记录不存在")
-    _check_factory_access(rec, scope)
+    await _check_recommendation_access(db, scope, rec)
 
     try:
         rec = await RecommendationManager.reject(db, recommendation_id, scope.user.user_id, reason=req.reason, is_engineer=False)
@@ -1157,7 +1435,7 @@ async def mark_recommendation_expired(
     rec = result.scalar_one_or_none()
     if not rec:
         raise HTTPException(404, "建议记录不存在")
-    _check_factory_access(rec, scope)
+    await _check_recommendation_access(db, scope, rec)
 
     try:
         rec = await RecommendationManager.mark_expired(db, recommendation_id)
@@ -1178,6 +1456,7 @@ async def trigger_aql_evaluation(
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
 
     try:
+        await _check_aql_supply(db, scope, req.supplier_id, req.material_id)
         recommendation = await AqlService.on_inspection_judged(
             db, req.supplier_id, req.material_id,
         )
@@ -1200,7 +1479,8 @@ async def preview_aql_recommendation(
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
 
     try:
-        ctx = await QualitySnapshotCalculator.calculate(db, req.supplier_id, req.material_id)
+        material = await _check_aql_supply(db, scope, req.supplier_id, req.material_id, req.product_line_code)
+        ctx = await QualitySnapshotCalculator.calculate(db, req.supplier_id, req.material_id, material.product_line_code)
         engine = RuleEngine()
         rule_result = engine.evaluate(ctx)
         profile = await ProfileManager.get_profile(db, req.supplier_id, req.material_id)
@@ -1237,12 +1517,14 @@ async def get_quality_snapshot(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
 
+    material = await _check_aql_supply(db, scope, supplier_id, material_id)
     from sqlalchemy import select
     result = await db.execute(
         select(IqcAqlQualitySnapshot)
         .where(
             IqcAqlQualitySnapshot.supplier_id == supplier_id,
             IqcAqlQualitySnapshot.material_id == material_id,
+            IqcAqlQualitySnapshot.factory_id == material.factory_id,
         )
         .order_by(IqcAqlQualitySnapshot.snapshot_at.desc())
         .limit(1)
@@ -1265,12 +1547,14 @@ async def get_quality_snapshot_trend(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
 
+    material = await _check_aql_supply(db, scope, supplier_id, material_id)
     from sqlalchemy import select
     snapshots = (await db.execute(
         select(IqcAqlQualitySnapshot)
         .where(
             IqcAqlQualitySnapshot.supplier_id == supplier_id,
             IqcAqlQualitySnapshot.material_id == material_id,
+            IqcAqlQualitySnapshot.factory_id == material.factory_id,
         )
         .order_by(IqcAqlQualitySnapshot.snapshot_at.desc())
     )).scalars().all()

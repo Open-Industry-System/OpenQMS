@@ -310,10 +310,14 @@ async def test_mr14_reassign_and_extend_keeps_original_action_history(mr):
 async def test_mr15_owner_can_submit_completion_without_automatically_verifying(mr):
     review = await mr.add_review(status="closed", report_status="final")
     output = await mr.add_output(review, status="in_progress", due_date=VERIFY_DUE)
-    completed = checked(await mr.api.put(path(review, f"/outputs/{output.output_id}"), headers=mr.engineer, json={
+    completion = {
         "status": "completed", "completion_notes": "核对夜班首件并确认供方改进已执行",
         "implementation_evidence": ["L1120-EXECUTION-RECORD"],
-    }))
+    }
+    endpoint = path(review, f"/outputs/{output.output_id}")
+    denied = await mr.api.put(endpoint, headers=mr.editor, json=completion)
+    assert denied.status_code == 403 and (await saved_output(mr, output)).status == "in_progress"
+    completed = checked(await mr.api.put(endpoint, headers=mr.engineer, json=completion))
     assert completed["status"] == "completed" and not completed["verified_by"]
     assert (await saved_output(mr, output)).status == "completed"
 

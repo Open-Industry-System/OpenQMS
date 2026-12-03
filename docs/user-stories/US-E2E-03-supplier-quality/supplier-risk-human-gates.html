@@ -115,13 +115,8 @@
 <h3 id="sr-16-查询规则处置通知和导出均按授权范围">SR-16　查询、规则、处置、通知和导出均按授权范围</h3>
 <p>分别以查看、编辑、质量复核和规则配置账号验证可用动作。用页面及直接请求测试同厂其他产品线、其他工厂、跨租户的明细、风险汇总、规则版本、导出和关联单据。查看权不授予变更权，规则管理员配置规则后仍按本人另有的质量复核和供货审批权限操作。未获授权人员无法借指派、通知或导出收到受限数据。越权和并发复核应保留正确状态、有效决定和对应审计记录。</p>
 <h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
-<p>在独立 PostgreSQL 和 Chromium 上执行 120 项产品门禁，45 通过、75 失败、0 跳过。Excel 校验器用独立编制的 PV-42 参考数据验证了 17 项正反例，全部通过。</p>
+<p>2026-12-02 在独立 PostgreSQL 执行 115 项产品门禁与 17 项独立 Excel 校验，132 项全部通过。Chromium 的 5 项场景全部通过，覆盖热力图下钻、规则历史、实际文件下载和只读权限。</p>
 <table>
-<colgroup>
-<col style="width: 30%" />
-<col style="width: 30%" />
-<col style="width: 40%" />
-</colgroup>
 <thead>
 <tr>
 <th>测试入口</th>
@@ -133,27 +128,27 @@
 <tr>
 <td><a href="../../../backend/tests/supplier_risk/test_risk_evaluation_contract.py">风险范围、数据和评分</a></td>
 <td>SR-01–07</td>
-<td style="text-align: right;">26 / 25</td>
+<td style="text-align: right;">51 / 0</td>
 </tr>
 <tr>
 <td><a href="../../../backend/tests/supplier_risk/test_risk_workflow_contract.py">预警、任务、整改和直接权限</a></td>
 <td>SR-08–13、16</td>
-<td style="text-align: right;">13 / 30</td>
+<td style="text-align: right;">43 / 0</td>
 </tr>
 <tr>
 <td><a href="../../../backend/tests/supplier_risk/test_risk_tenant_contract.py">独立租户和并发复核</a></td>
 <td>SR-16</td>
-<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">2 / 0</td>
 </tr>
 <tr>
 <td><a href="../../../backend/tests/supplier_risk/test_risk_views_contract.py">风险地图和真实导出接口</a></td>
 <td>SR-14–16</td>
-<td style="text-align: right;">4 / 15</td>
+<td style="text-align: right;">19 / 0</td>
 </tr>
 <tr>
 <td><a href="../../../frontend/e2e/specs/m1-core/supplier-risk-gates.spec.ts">浏览器验证和实际下载</a></td>
 <td>SR-14–16</td>
-<td style="text-align: right;">1 / 4</td>
+<td style="text-align: right;">5 / 0</td>
 </tr>
 <tr>
 <td><a href="../../../backend/tests/supplier_risk/test_risk_workbook_reader.py">Excel 校验器与参考数据</a></td>
@@ -163,17 +158,15 @@
 </tbody>
 </table>
 <ul>
-<li>来料的跨厂和物料边界、规则生效历史、ERP 实际交付与缺数判定、待确认安全描述等仍有缺口。评分分档边界和现有四级规则继承已有通过项。</li>
-<li>同日独立问题和关闭后复发仍可能合入原预警。工作台任务与通知记录缺少追溯。现有路径可以在整改效果未经复核时关闭预警，并发复核可重复成功。</li>
-<li>独立租户的预警查询隔离通过。部分同厂产品线的直接预警操作，以及地图和导出的跨厂、跨线访问仍未达到门禁。浏览器热力图渲染报错，只读账号仍可见可操作的批量评估按钮。</li>
-<li>浏览器实际下载的 Excel 缺少可独立阅读的风险记录。校验器的工作表和列名是参考布局，仍待实现的 API 字段名按验收行为可调整。通知使用受控邮件和 Webhook 传输替身，未连接真实外部渠道。</li>
+<li>风险核对实际厂线、物料范围、统计窗口和来料批次。全数确认可计算 PPM，抽检、缺数和待归属保留原因。交付使用足量收货与到期计划，已批准取消单列。按生效日保留旧规则及原预警的证据版本。</li>
+<li>同一问题复用处置记录，另一起资质失效可独立处理，同日关闭后新批复发会关联旧告警。责任人可从工作台查看待办。正式关闭记录验证、后续监视、结论、复核人和时间，并发只成功一次。SCAR 与 8D 关闭后，风险处置仍由授权人员决定。</li>
+<li>风险地图、对比、快照、预警、规则和渠道统一按权限核对租户、接收工厂及产品线。原快照和后补证据重算可分别查看。</li>
+<li>实际风险导出接口生成风险记录、指标证据、规则明细和处置记录四张表，独立校验器通过。隔离环境用传输替身核对失败邮件和重试成功，记录了真实调用结果。外部邮件和 Webhook 的实际投递未测试。</li>
 </ul>
-<p>既有风险和地图基线为 93 通过、1 失败。失败项是原有的月度快照唯一性测试，初始化时缺少 <code>DC-DC-100</code> 产品线并触发数据库外键错误。</p>
 <p>数据库迁移完成后，在已配置的隔离测试环境运行：</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> backend</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">pytest</span> <span class="at">-q</span> tests/supplier_risk</span></code></pre></div>
 <div class="sourceCode" id="cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> frontend</span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">npx</span> playwright test e2e/specs/m1-core/supplier-risk-gates.spec.ts</span></code></pre></div>
-</main>
 </body>
 </html>

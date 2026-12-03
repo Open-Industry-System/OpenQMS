@@ -108,6 +108,23 @@ def closure_packet(**changes):
     } | changes
 
 
+async def record_closure_packet(case, complaint, packet, *, record_disposition=True):
+    ok(await post_action(
+        case, complaint, "replies", stage="final", text="试验、纠正与处置结果已复核后告知客户",
+        channel="manual_record", recipient_customer_id=case.customer_id, **packet["final_reply"],
+    ))
+    if record_disposition:
+        for reference in packet["disposition"]["references"]:
+            ok(await post_action(case, complaint, "closure-evidence", kind="disposition", status="completed",
+                                 reference=reference, reason="核对仓库正式执行凭证"))
+    ok(await post_action(case, complaint, "closure-evidence", kind="corrective_evidence",
+                         reason="核对通过的纠正效果报告", **packet["corrective_evidence"]))
+    confirmation = packet["customer_confirmation"]
+    if confirmation and confirmation["status"] == "accepted":
+        ok(await post_action(case, complaint, "closure-evidence", kind="customer_confirmation",
+                             reason="收到客户对该终稿的书面接受", **confirmation))
+
+
 async def test_cq01_receipt_preserves_customer_original_and_actual_source(cq_case):
     record = ok(await create(cq_case))
     assert (record["customer_id"], record["product_id"], record["batch_no"], record["status"]) == (
@@ -231,6 +248,11 @@ async def test_cq03_start_investigation_preserves_assignee_and_records_actor(cq_
 ])
 async def test_cq03_stage_cutoff_and_repeated_scheduling_project_one_current_task(cq_case, checked_at, stage_status):
     complaint = await cq_case.add_complaint(status="investigating", assignee_id=cq_case.engineer_id)
+    ok(await post_action(
+        cq_case, complaint, "replies", stage="acknowledgement", text="已收到客户反馈并登记调查",
+        recipient_customer_id=cq_case.customer_id, delivery_status="delivered",
+        delivery_reference="REAL-ACK-STAGE-01", delivered_at=RECEIVED_AT,
+    ))
     request = {
         "factory_timezone": "Asia/Shanghai",
         "checked_at": checked_at,
@@ -240,7 +262,7 @@ async def test_cq03_stage_cutoff_and_repeated_scheduling_project_one_current_tas
     first = ok(await post_action(cq_case, complaint, "schedule-replies", **request))
     replay = ok(await post_action(cq_case, complaint, "schedule-replies", **request))
     assert first["task_id"] == replay["task_id"]
-    response = ok(await cq_case.api.get(WORKBENCH, headers=cq_case.engineer))
+    response = ok(await cq_case.api.get(WORKBENCH, headers=cq_case.engineer, params={"as_of": checked_at}))
     tasks = [task for task in response["my_tasks"] if task["source_id"] == str(complaint.complaint_id)]
     task, = tasks
     assert (task["id"], task["owner_id"], task["stage"], task["status"]) == (
@@ -344,6 +366,7 @@ async def test_cq05_preliminary_final_and_late_receipt_stay_with_their_versions(
 async def test_cq06_missing_required_closure_evidence_preserves_investigation(cq_case, failure):
     complaint = await cq_case.add_complaint(status="responded")
     await customer_confirmation_policy(cq_case, required=True)
+    await record_closure_packet(cq_case, complaint, closure_packet())
     changes = {
         "reply-draft": {"final_reply": {"version": 2, "delivery_status": "draft"}},
         "unsettled-disposition": {"disposition": {"status": "pending"}},
@@ -365,6 +388,7 @@ async def test_cq06_authorized_closure_keeps_basis_and_actual_reply_version(cq_c
     packet = closure_packet()
     if not customer_confirmation_required:
         packet["customer_confirmation"] = {"status": "not_required", "reference": "A-CONTRACT-2026-09"}
+    await record_closure_packet(cq_case, complaint, packet)
     result = ok(await post_action(cq_case, complaint, "close", **packet))
     assert result["status"] == "closed" and result["closed_at"]
     recorded = [entry for entry in await audit_entries(cq_case, complaint) if entry.action == "TRANSITION"]
@@ -374,6 +398,33 @@ async def test_cq06_authorized_closure_keeps_basis_and_actual_reply_version(cq_c
     assert closure.changed_fields.get("closure_basis") == packet["closure_basis"]
     assert closure.changed_fields["final_reply_version"] == 2
     assert closure.changed_fields["customer_confirmation"] == packet["customer_confirmation"]
+
+
+async def test_cq06_closure_payload_cannot_stand_in_for_saved_evidence(cq_case):
+    complaint = await cq_case.add_complaint(status="responded")
+    await customer_confirmation_policy(cq_case, required=True)
+    response = await post_action(cq_case, complaint, "close", **closure_packet())
+    assert response.status_code in REJECTED, response.text
+    persisted = await detail(cq_case, complaint)
+    assert persisted["status"] == "responded" and not persisted["closure_history"] and not persisted["reply_history"]
+
+
+async def test_cq06_linked_rma_must_reconcile_before_complaint_can_close(cq_case):
+    case = cq_case
+    complaint = await case.add_complaint(status="responded")
+    rma = await case.add_rma(complaint_id=complaint.complaint_id, status="action_pending", received_date=date(2026, 11, 12),
+                             responsibility="internal", analysis_result="在同样工况复现密封泄漏")
+    packet = closure_packet(disposition={"status": "completed", "references": ["EXEC-SCRAP-3"]})
+    await record_closure_packet(case, complaint, packet)
+    blocked = await post_action(case, complaint, "close", **packet)
+    assert blocked.status_code in REJECTED, blocked.text
+    closed_rma = await case.api.post(f"/api/rma-records/{rma.rma_id}/close", headers=case.manager, json={
+        "received_qty": 3, "receipt_reference": "RECEIVED-3", "disposed_qty": 3,
+        "disposition_reference": "EXEC-SCRAP-3", "conclusion": "实际三件已报废并核对执行单",
+    })
+    assert closed_rma.is_success, closed_rma.text
+    closed = ok(await post_action(case, complaint, "close", **packet))
+    assert closed["status"] == "closed" and closed["closure_history"][0]["disposition"] == packet["disposition"]
 
 
 async def test_cq07_closed_case_reopens_for_new_serial_without_erasing_prior_closure(cq_case):
@@ -400,6 +451,7 @@ async def test_cq07_new_lot_recurrence_links_to_closed_case_once(cq_case):
     provenance = {
         "prior_complaint_id": str(original.complaint_id), "batch_no": "PV42-P1129",
         "serial_number": "PV42-088", "customer_case_no": "A-NCR-1129",
+        "received_date": "2026-11-29", "received_at": "2026-11-29T09:00:00+08:00",
         "source": {"channel": "email", "reference": "A-RECURRENCE-01"},
     }
     first = ok(await create(cq_case, **provenance))

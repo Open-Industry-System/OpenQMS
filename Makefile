@@ -1,5 +1,6 @@
 # OpenQMS — top-level Makefile
 #
+# Development workflow: see AGENTS.md and docs/development.md.
 # The `check` target runs SDK, deterministic backend and frontend checks; browser,
 # live-provider, and real scanner acceptance each require their explicit targets.
 #
@@ -49,6 +50,8 @@ help:
 	@echo "  check-browser      — automatic browser acceptance (verified test DB)"
 	@echo "  check-live         — isolated explicit provider acceptance (verified test DB)"
 	@echo "  agent-attachment-e2e — actual pinned-ClamAV process + browser gate"
+	@echo "  check-module-gates — approved module acceptance (MODULE and LAYER select cases)"
+	@echo "  list-module-gates  — show approved module and test layer inventory"
 	@echo "  check-frontend     — frontend tsc --noEmit + vite build"
 	@echo "  check-agent-isolation-pure  — D4 isolation pure layer (no resources)"
 	@echo "  check-agent-isolation-linux — D4 isolation Linux layer (needs OPENQMS_ISOLATION_*)"
@@ -97,6 +100,15 @@ check-backend: check-test-db
 	if [[ -n "$${BACKEND_GROUPS:-}" ]]; then selection=(--backend-groups "$$BACKEND_GROUPS"); else selection=(--pytest-target tests); fi; \
 	cd $(BACKEND_DIR) && OPENQMS_SDK_WHEEL="$$wheel" SECRET_KEY=$${SECRET_KEY:-test-secret-key-for-ci-only} PYTHONPATH=. \
 		$(CI_RUNNER) api "$${selection[@]}" $(if $(BACKEND_SHARD),--backend-shard $(BACKEND_SHARD),) $(PYTEST_IGNORES)
+
+LAYER ?= all
+MODULE_GATE_ARGS = --layer $(LAYER) $(if $(MODULE),--module $(MODULE))
+
+check-module-gates:
+	@TEST_DATABASE_URL='$(TEST_DATABASE_URL)' $(PYTHON_BIN) scripts/module_gates.py $(MODULE_GATE_ARGS)
+
+list-module-gates:
+	$(PYTHON_BIN) scripts/module_gates.py --list $(MODULE_GATE_ARGS)
 
 check-browser: check-test-db $(R5_NATIVE_BROWSER_TARGET)
 	cd $(BACKEND_DIR) && SECRET_KEY=$${SECRET_KEY:-test-secret-key-for-ci-only} PYTHONPATH=. \

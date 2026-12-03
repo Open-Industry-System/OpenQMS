@@ -20,7 +20,9 @@ async def test_dashboard_widgets_passes_quality_trend_module_permissions(monkeyp
     service_call = {}
 
     async def mock_get_db():
-        return MagicMock()
+        db = MagicMock()
+        db.scalars = AsyncMock(return_value=[])
+        return db
 
     async def mock_get_current_user():
         user = MagicMock(spec=User)

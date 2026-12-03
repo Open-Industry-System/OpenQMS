@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import check_factory_access, check_product_line_access, resolve_create_factory_id, validate_factory_invariant
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.services import gauge_service
@@ -22,6 +22,8 @@ def _check_factory_access(entity, scope: RequestScope):
     if scope.factory_scope.accessible_factory_ids is not None:
         if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
             raise HTTPException(status_code=404, detail="Gauge not found")
+    if entity.product_line_code is not None or scope.pl_scope.mode == "NONE":
+        check_product_line_access(entity.product_line_code, scope)
 
 
 @router.get("/expiring", response_model=schemas.gauge.GaugeListResponse)
@@ -34,10 +36,13 @@ async def get_expiring_gauges(
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+    if scope.pl_scope.mode == "NONE":
+        return schemas.gauge.GaugeListResponse(items=[], total=0, page=1, page_size=100)
 
     items, total = await gauge_service.list_gauges(
         db, page=1, page_size=100, expiring_days=days,
         factory_id=scope.effective_factory_id,
+        allowed_product_line_codes=scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else None,
     )
     return schemas.gauge.GaugeListResponse(
         items=[schemas.gauge.GaugeResponse.model_validate(g) for g in items],
@@ -54,6 +59,7 @@ async def list_gauges(
     status: str | None = Query(None),
     department: str | None = Query(None),
     search: str | None = Query(None),
+    product_line: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
@@ -61,10 +67,17 @@ async def list_gauges(
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
     if perm_level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
+    if scope.pl_scope.mode == "NONE":
+        return schemas.gauge.GaugeListResponse(items=[], total=0, page=page, page_size=page_size)
+    allowed_lines = scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else None
+    if product_line:
+        check_product_line_access(product_line, scope)
+        allowed_lines = [product_line]
 
     items, total = await gauge_service.list_gauges(
         db, page, page_size, status, department, search,
         factory_id=scope.effective_factory_id,
+        allowed_product_line_codes=allowed_lines,
     )
     return schemas.gauge.GaugeListResponse(
         items=[schemas.gauge.GaugeResponse.model_validate(g) for g in items],

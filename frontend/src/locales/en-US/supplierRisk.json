@@ -39,6 +39,7 @@
       "critical": "Critical"
     },
     "statuses": {
+      "review_pending": "Pending review",
       "open": "Open",
       "acknowledged": "Acknowledged",
       "action_taken": "Action Taken",
@@ -83,6 +84,18 @@
     }
   },
   "handleDrawer": {
+    "evidence": {
+      "deliveries": "Notification history",
+      "retry": "Retry",
+      "deliveryStatus": {"failed": "Failed", "sent": "Sent", "sending": "Sending"},
+      "ruleVersion": "Rule version",
+      "containment": "Containment",
+      "affectedLots": "Affected lots (comma-separated)",
+      "verification": "Effectiveness verification",
+      "followUp": "Monitoring plan",
+      "submit": "Submit for review",
+      "exclusionSources": "Exclusion evidence references"
+    },
     "title": "Handle Alert — {{supplier_name}}",
     "labels": {
       "riskLevel": "Risk Level",

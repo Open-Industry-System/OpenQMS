@@ -15,6 +15,8 @@ from app.models.role import RolePermission
 from app.models.supplier import Supplier
 from app.models.user import User
 from app.seed_e2e_constants import E2E_PRODUCT_LINE
+from app.services import quality_goal_results
+from app.services.quality_goal_service import IQC_METRIC
 
 OTHER_LINE = "QG-E2E-OTHER-LINE"
 JUDGED_AT = datetime(2026, 11, 28, 10, 30, tzinfo=UTC)
@@ -102,20 +104,24 @@ async def seed():
             ("OTHER", "PV-42 同厂未授权目标", "active", "99%", OTHER_LINE, manager),
             ("EXPORT", "PV-42 正式导出目标", "active", "96%", line.code, engineer),
         )
+        tracked = []
         for suffix, name, status, actual, line_code, owner in fixtures:
             number = f"QG-E2E-PV42-{suffix}"
-            await upsert(
+            goal = await upsert(
                 db, QualityGoal, QualityGoal.doc_no == number,
                 shared | {"doc_no": number, "name": name, "level": 2, "product_line_code": line_code,
                           "parent_id": parent.goal_id, "status": status, "actual_value": actual,
                           "owner_id": owner.user_id, "approved_by": manager.user_id if status == "active" else None,
                           "approved_at": APPROVED_AT if status == "active" else None,
-                          "data_source_formula": "IQC 首次合格批次／首次正式判定批次"
-                          if suffix in {"ACTIVE", "EXPORT"} else None},
+                          "data_source_formula": IQC_METRIC if suffix in {"ACTIVE", "EXPORT"} else None},
             )
+            if suffix == "ACTIVE":
+                tracked.append(goal)
 
         await seed_inspections(db, line, engineer, manager)
         await db.commit()
+        for goal in tracked:
+            await quality_goal_results.calculate(db, goal, "2026-11", datetime(2026, 11, 30, 16, tzinfo=UTC), manager.user_id, [line.code])
 
 
 if __name__ == "__main__":

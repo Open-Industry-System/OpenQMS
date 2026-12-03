@@ -1,6 +1,6 @@
 # 内部审核门禁
 
-内部审核覆盖体系、制造过程和产品三类。年度方案排出要审的范围和频次，每次审核记录实际覆盖和证据，发现的问题由责任部门整改，再由有资格的人员复核。 [内部审核模块设计](../../superpowers/specs/2026-05-21-internal-audit-design.md)
+内部审核覆盖体系、制造过程和产品三类。年度方案排出要审的范围和频次，每次审核记录实际覆盖和证据，发现的问题由责任部门整改，再由有资格的人员复核。 [内部审核模块设计](../../superpowers/specs/2026-05-21-internal-audit-design.md) · [仓库 IATF 16949 参考](../../../reference/IATF16949.md)
 
 ## 已确认的业务口径
 
@@ -16,7 +16,7 @@
 
 ## PV-42 泵体验收样例
 
-- 原型中的 `AUD-2026-011` 为苏州工厂泵阀线的过程内审。范围覆盖 PV-42 B 版的 OP20 换模首件、交接班和放行控制。白班与交接班先审，夜班保留补审安排。补审实际完成后，覆盖统计才增加夜班。以 2025 至 2027 年为样例审核周期，另测新开班次和周期切换。
+- 原型中的 `AUD-2026-011` 为苏州工厂泵阀线的过程内审。范围覆盖 PV-42 B 版的 OP20 换模首件、交接班和放行控制。白班与交接班先审，夜班保留补审安排。补审实际完成后，覆盖统计才增加夜班。以 2025 至 2027 年为样例审核周期，另测新开班次和周期切换。 [原型中的质量治理](../../prototypes/openqms-architecture-prototype.html)
 - 夜班抽查 5 次换模，2 次缺首件记录，其中 1 次在首检完成前已放行，登记重大不符合 `IA-F01`。一般不符合 `IA-F02` 是现场使用旧版检查表。观察项 `IA-O01` 记录交接板上的检查责任人标识可进一步改善。
 - 林艳负责整改，具备过程审核资格且对 OP20 无直接管理责任的唐悦负责审核和复核，周敏负责授权签核。`IA-F01` 关联同源 8D，验证整改后夜班 3 次独立换模都有首件外径原始记录，并核对首检未完成时系统能阻止放行。三次为本样例的验收条件。
 
@@ -110,34 +110,28 @@
 
 | 测试入口 | 场景 | 通过 / 失败 |
 |---|---|---:|
-| [年度方案、排程、资格与检查表版本](../../../backend/tests/internal_audit_gates/test_program_planning_contract.py) | IA-01 至 IA-08 | 4 / 28 |
-| [取证、报告、整改、结案与复审](../../../backend/tests/internal_audit_gates/test_reporting_closeout_contract.py) | IA-09 至 IA-16 | 2 / 41 |
-| [统计、管理评审、权限与并发](../../../backend/tests/internal_audit_gates/test_scope_statistics_contract.py) | IA-17、IA-18、IA-20 | 11 / 12 |
-| [正式 Excel 导出与导出权限](../../../backend/tests/internal_audit_gates/test_evidence_export_contract.py) | IA-19、IA-20 | 0 / 3 |
-| [Chromium 角色与页面操作](../../../frontend/e2e/specs/m1-core/internal-audit-gates.spec.ts) | IA-03、IA-06、IA-08 至 IA-10、IA-12、IA-15、IA-17、IA-19、IA-20 | 3 / 7 |
+| [年度方案、排程、资格与检查表版本](../../../backend/tests/internal_audit_gates/test_program_planning_contract.py) | IA-01 至 IA-08 | 32 / 0 |
+| [取证、报告、整改、结案与复审](../../../backend/tests/internal_audit_gates/test_reporting_closeout_contract.py) | IA-09 至 IA-16 | 43 / 0 |
+| [统计、管理评审、权限与并发](../../../backend/tests/internal_audit_gates/test_scope_statistics_contract.py) | IA-17、IA-18、IA-20 | 23 / 0 |
+| [正式 Excel 导出与导出权限](../../../backend/tests/internal_audit_gates/test_evidence_export_contract.py) | IA-19、IA-20 | 3 / 0 |
+| [Chromium 角色与页面操作](../../../frontend/e2e/specs/m1-core/internal-audit-gates.spec.ts) | IA-03、IA-06、IA-08 至 IA-10、IA-12、IA-15、IA-17、IA-19、IA-20 | 10 / 0 |
 | [独立 Excel 校验器](../../../backend/tests/internal_audit_gates/evidence_workbook_gate.py) | IA-19 | 16 / 0 |
 
-隔离 PostgreSQL 与 Chromium 实跑 111 项产品门禁，20 项通过、91 项失败，0 项跳过。另有 48 项既有审核与管理评审测试、16 项离线 Excel 测试通过。
+2026-12-02 使用隔离 PostgreSQL 与真实 Chromium 验证，后端门禁 117 项通过，含 16 项离线 Excel 校验。Chromium 10 项通过，含录入夜班未覆盖原因和补审期限、签发报告、结案拦截及下载后离线核对正式 Excel。变更前相同后端集合为 40 项通过、77 项失败。客户审核后端 125 项及既有审核与管理评审报告 48 项同时通过回归。
 
-- 现有开审操作接受审核类型不匹配、资格过期或负责被审过程的审核员。页面可回看已有证据，检查表暂缺独立的未覆盖选项。年度方案的三年覆盖、风险加审和资格历史缺少对应接口或字段。
-- 夜班未补审、重大项未完成验证或正式报告未签发时，现有操作仍可把计划标为完成。直接关闭发现项也可能绕过证据要求。报告签发、整改待办、效果复核与复审的部分操作仍缺接口。
-- 同厂其他产品线可以通过直接请求读取方案、计划和发现项，还能开审。跨厂和跨租户用例通过。内审统计漏计整改中的重大不符合，范围统计混入客户审核和其他产品线。管理评审按产品线取数返回 500，截止日和历史快照规则仍待实测。
-- 报告签发与结案并发用例停在报告创建。正式导出用例也需要先完成正式签发，当前报告页缺少下载入口。离线校验使用参考 Excel，覆盖夜班待补审、发现项缺失、证据错挂、复核不独立及报告版本不一致。测试中的暂定 API 路径、字段和 Excel 表头可随实现调整，业务验收条件沿用本门禁。
+- 内审方案保存负责人、组织职责、风险调整与班次频次版本。覆盖统计按实际工厂、产品线、周期及生效日期核对。指派、开审和暂停后恢复沿用审核员资格与独立性校验。暂停保留原实际日期和检查证据。
+- 检查表登记实际样本或未覆盖的原因与补审日期。签发报告保存检查表和发现项当时的文本及证据，整改和验证各有记录。结案核对签发版本、覆盖范围、必关项与评估结果。并发签发和并发结案沿用同一审核锁。
+- 工作台按实际责任人显示整改任务。管理评审按评审厂线和截止日保存内审数据快照。已签发 Excel 从审核、覆盖、发现项、独立实测、验证尝试和报告历史读取证据。
+- 签发记录保存接收管理者名单。催办接口保存任务的催办记录。相关验收使用本地登记记录。
 
 将 `TEST_DATABASE_URL` 指向独立测试库，迁移后运行后端门禁。
 
 ```bash
-cd backend
-DATABASE_URL="$TEST_DATABASE_URL" alembic upgrade head
-pytest -q tests/internal_audit_gates
+make check-module-gates MODULE=internal-audit LAYER=backend
 ```
 
-浏览器门禁使用独立的单租户 E2E 库。运行项目种子和内审样例，再启动前后端。样例会给测试工程师内审编辑权限。每次重跑前重新加载样例，以恢复开审和结案数据。 [E2E 环境指南](../../e2e.md)
+浏览器门禁使用独立的单租户 E2E 库。命令自动加载项目种子与内审样例。样例给测试工程师内审编辑权限，并通过签发与结案服务建立可离线验证的 Excel 来源。 [E2E 环境指南](../../e2e.md)
 
 ```bash
-cd backend
-TENANT_MODE=single E2E_MODE=1 python -m app.seed_e2e
-TENANT_MODE=single E2E_MODE=1 python -m tests.internal_audit_gates.seed_browser
-cd ../frontend
-npx playwright test e2e/specs/m1-core/internal-audit-gates.spec.ts --project=chromium
+make check-module-gates MODULE=internal-audit LAYER=browser
 ```

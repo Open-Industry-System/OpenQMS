@@ -53,7 +53,7 @@ async def get_request_scope(
     effective_factory_id = resolve_effective_factory_id(factory_scope, factory_id)
 
     # 2. Product line scope
-    user_pl_codes = await get_user_product_line_codes(user, db)
+    user_pl_codes = await get_user_product_line_codes(user, db, factory_scope.accessible_factory_ids)
     pl_scope = resolve_product_line_scope(user, user_pl_codes, factory_scope)
 
     return RequestScope(

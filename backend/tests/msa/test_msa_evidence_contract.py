@@ -301,6 +301,44 @@ async def test_msa12_nonaccepted_study_can_be_closed_with_its_result(request_as,
     assert ok(await request_as("viewer", "GET", path + "/result")) == before
 
 
+async def test_msa12_bias_review_preserves_signed_result_and_calibration_on_export(db, request_as, lines, make_gauge, actors):
+    gauge = await make_gauge()
+    study = ok(await request_as("engineer", "POST", "/msa/bias", json={
+        "title": "OP20 定位间隙偏倚研究", "characteristic_name": "PC-20 定位间隙",
+        "reference_value": 0.05, "unit": "mm", "gauge_id": str(gauge.gauge_id),
+        "sample_size": 5, "product_line_code": lines[0].code,
+    }))
+    path = f"/msa/bias/{study['study_id']}"
+    measurements = {"measurements": [
+        {"sequence_no": order, "value": value}
+        for order, value in enumerate([0.049, 0.0495, 0.05, 0.0505, 0.051], 1)
+    ]}
+    ok(await request_as("engineer", "POST", path + "/measurements", json=measurements))
+    result = ok(await request_as("engineer", "POST", path + "/compute"))
+    assert result["conclusion"] == "可接受"
+    assert (await request_as("manager", "POST", path + "/complete", params={"accepted": False})).status_code in REJECTION
+    assert ok(await request_as("engineer", "POST", path + "/submit"))["status"] == "review"
+    assert (await request_as("engineer", "POST", path + "/complete")).status_code == 403
+    assert (await request_as("engineer", "POST", path + "/measurements", json=measurements)).status_code in REJECTION
+    assert (await request_as("manager", "POST", path + "/complete")).status_code in REJECTION
+    reviewed = ok(await request_as("manager", "POST", path + "/complete", json={"reference_record": "PV42-REF-5"}))
+    assert (reviewed["status"], reviewed["accepted_by"]) == ("completed", str(actors["manager"].user_id))
+    assert (await request_as("manager", "POST", path + "/compute")).status_code in REJECTION
+    assert ok(await request_as("viewer", "GET", path + "/result")) == result
+
+    db.add(GaugeCalibration(
+        gauge_id=gauge.gauge_id, factory_id=gauge.factory_id, result="pass",
+        calibration_date=date.today(), certificate_no="PV42-CAL-LATER",
+    ))
+    await db.flush()
+    downloaded = await request_as("viewer", "GET", path + "/report")
+    assert downloaded.status_code == 200 and "attachment" in downloaded.headers["content-disposition"]
+    assert all(value in downloaded.text for value in (
+        study["study_no"], "已确认", "PV42-REF-5", "PV42-CAL-01", "BIAS-R1", actors["manager"].username,
+    ))
+    assert "PV42-CAL-LATER" not in downloaded.text
+
+
 @pytest.mark.parametrize(
     ("method", "suffix", "kwargs"),
     [
@@ -483,6 +521,46 @@ async def test_msa14_plan_cannot_adopt_study_after_its_gauge_expires(db, request
     await db.refresh(plan)
     assert plan.status == "review" and plan.approved_by is None
     assert not await audit_records(db, plan_id)
+    assert (await study_state(request_as, study))["status"] == "completed"
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared-study", "matching-study"])
+async def test_msa14_approval_saves_the_accepted_study_and_result_in_the_published_version(
+    db, request_as, required_plan, make_study, declared,
+):
+    plan, item, gauge, chart = await required_plan()
+    correct = await make_study(gauge=gauge, chart=chart, accepted=True)
+    await make_study(gauge=gauge, chart=chart, accepted=True, unit="cm")
+    await add_trace(db, plan, item, correct if declared else None)
+    result_id = await db.scalar(select(GrrResult.result_id).where(GrrResult.study_id == correct.study_id))
+    path = f"/control-plans/{plan.cp_id}"
+
+    assert ok(await request_as("manager", "POST", path + "/approve"))["status"] == "approved"
+
+    version = ok(await request_as("viewer", "GET", path + "/versions/1/0"))
+    snapshot = version["items_snapshot"][0]
+    assert (snapshot["msa_study_id"], snapshot["msa_result_id"]) == (str(correct.study_id), str(result_id))
+
+
+async def test_msa14_recalibration_does_not_restore_an_accepted_study_after_a_calibration_failure(
+    db, request_as, required_plan, make_study,
+):
+    plan, item, gauge, chart = await required_plan()
+    study = await make_study(gauge=gauge, chart=chart, accepted=True)
+    study.study_date = date.today() - timedelta(days=6)
+    await add_trace(db, plan, item, study)
+    for days_ago, result in ((4, "fail"), (2, "pass")):
+        db.add(GaugeCalibration(
+            gauge_id=gauge.gauge_id, factory_id=gauge.factory_id,
+            calibration_date=date.today() - timedelta(days=days_ago), result=result,
+            certificate_no=f"PV42-RECAL-{days_ago}",
+        ))
+    await db.flush()
+
+    response = await request_as("manager", "POST", f"/control-plans/{plan.cp_id}/approve")
+    assert response.status_code in REJECTION and "PC-20" in response.text, response.text
+    await db.refresh(plan)
+    assert plan.status == "review"
     assert (await study_state(request_as, study))["status"] == "completed"
 
 

@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.models.audit import AuditLog
 from app.models.gauge import Gauge, GaugeCalibration
+from app.models.grr import GrrResult, GrrStudy
 from app.models.iqc_aql_profile import IqcAqlProfile
 from app.models.iqc_aql_recommendation import IqcAqlRecommendation
 from app.models.iqc_inspection_item import IqcInspectionItem, IqcItemMeasurement
@@ -103,6 +104,7 @@ async def seed_item(
         inspect_type="variable" if variable else "attribute",
         spec_lower=19.90 if variable else None,
         spec_upper=20.10 if variable else None,
+        spec_unit="mm" if variable else None,
         sample_size=sample_size,
         accept_no=0,
         reject_no=1,
@@ -411,6 +413,26 @@ async def test_iqc04_authorized_change_affects_new_batch_only(iqc_case):
     assert float(json_ok(after)["aql_level"]) == 1.5
 
 
+async def test_iqc04_automated_assessment_persists_recommendation_with_supply_scope(iqc_case):
+    case = iqc_case
+    await seed_prior_iqc(case, ["accepted"] * 5)
+    supply = {"supplier_id": case.supplier_id, "material_id": case.material_id}
+    recommendation = json_ok(await case.api.post(f"{RECOMMENDATIONS}/trigger", headers=case.engineer, json=supply))
+    assert recommendation["direction"] == "reduce"
+    rec_id = recommendation["recommendation_id"]
+    visible = json_ok(await case.api.get(RECOMMENDATIONS, headers=case.engineer, params=supply))
+    assert [row["recommendation_id"] for row in visible["items"]] == [rec_id]
+    outside = json_ok(await case.api.get(RECOMMENDATIONS, headers=case.other_line, params=supply))
+    assert outside["items"] == []
+    denied = await case.api.post(
+        f"{RECOMMENDATIONS}/{rec_id}/manager-approve", headers=case.other_line, json={"reason": REVIEW_REASON},
+    )
+    assert denied.status_code in BLOCKED, denied.text
+    snapshot_path = f"{IQC}/aql-quality-snapshot/{case.supplier_id}/{case.material_id}"
+    snapshot = json_ok(await case.api.get(snapshot_path, headers=case.viewer))
+    assert snapshot["consecutive_accepted"] == 5
+
+
 async def test_iqc05_two_defects_on_one_sample_count_as_one_defective_item(iqc_case):
     case = iqc_case
     row = await case.add_inspection(inspection_mode="detailed")
@@ -512,6 +534,89 @@ async def test_iqc06_unsuitable_gauge_cannot_support_formal_acceptance(iqc_case,
         "msa_certificate_id": None,
     }])
     await assert_judgment_blocked(case, row, reply)
+
+
+@pytest.mark.parametrize("condition", ["expired", "range", "required-msa-missing"])
+async def test_iqc06_measurement_recording_verifies_real_gauge_and_msa_evidence(iqc_case, condition):
+    case = iqc_case
+    row = await case.add_inspection(inspection_mode="detailed")
+    item = await seed_item(case, row, category="尺寸", sample_size=1)
+    gauge = await seed_gauge(case, condition)
+    reply = await item_result(case, row, item, [sample_entry(
+        1, measured_value=20.0, unit="mm", gauge_id=str(gauge.gauge_id),
+        requires_msa=condition == "required-msa-missing",
+    )])
+    assert reply.status_code in BLOCKED, reply.text
+    assert (await detail(case, row))["items"][0]["measurements"] == []
+
+
+async def test_iqc06_accepted_converted_sample_reopens_with_evidence_and_exports_original_reading(iqc_case):
+    case = iqc_case
+    row = await case.add_inspection(inspection_mode="detailed")
+    item = await seed_item(case, row, category="尺寸", sample_size=1)
+    gauge = await seed_gauge(case, "valid")
+    study = GrrStudy(
+        factory_id=row.factory_id, product_line_code=row.product_line_code, gauge_id=gauge.gauge_id,
+        study_no=f"GRR-{uuid4().hex[:10]}", title="来料验收量具重复性与再现性",
+        characteristic_name=item.item_name, unit="mm", tolerance_lower=item.spec_lower, tolerance_upper=item.spec_upper,
+        status="completed", created_by=case.manager_id, accepted_by=case.manager_id, study_date=date.today() - timedelta(days=1),
+    )
+    case.db.add(study)
+    await case.db.flush()
+    case.db.add(GrrResult(
+        study_id=study.study_id, factory_id=row.factory_id, conclusion="acceptable", ev=0.0005, av=0.0005,
+        grr=0.0007, pv=0.02, tv=0.02001, ndc=40, grr_percent_tol=2.1, grr_percent_tv=3.5,
+        ev_percent=2.5, av_percent=2.5, pv_percent=99.9,
+    ))
+    await case.db.flush()
+    chosen = await case.api.get(f"{INSPECTIONS}/{id_of(row)}/measurement-gauges", headers=case.inspector)
+    assert [option["gauge_id"] for option in json_ok(chosen)] == [str(gauge.gauge_id)]
+    outside = await case.api.get(f"{INSPECTIONS}/{id_of(row)}/measurement-gauges", headers=case.other_line)
+    assert outside.status_code in {403, 404}, outside.text
+    response = json_ok(await item_result(case, row, item, [sample_entry(
+        1, measured_value=2.005, unit="cm", gauge_id=str(gauge.gauge_id),
+        requires_msa=True, msa_certificate_id=str(study.study_id),
+    )], append_measurements=True))
+    first, = response["items"][0]["measurements"]
+    assert first["recorded_by"] == str(case.inspector_id)
+    replay = await item_result(case, row, item, [sample_entry(
+        2, sample_id="PV42-S01", measured_value=2.0, unit="cm", gauge_id=str(gauge.gauge_id),
+    )], append_measurements=True)
+    assert replay.status_code in BLOCKED, replay.text
+    passed = await judge(case, row, "accepted", 0, measurement_evidence=[{
+        "item_id": str(item.item_id), "gauge_id": str(gauge.gauge_id),
+        "requires_msa": True, "msa_certificate_id": str(study.study_id),
+    }])
+    assert passed.is_success, passed.text
+    saved, = (await detail(case, row))["items"][0]["measurements"]
+    assert saved["measurement_id"] == first["measurement_id"]
+    assert (saved["measured_value"], saved["normalized_value"], saved["unit"], saved["calibration_reference"]) == (
+        2.005, 20.05, "cm", f"CAL-{gauge.gauge_no}",
+    )
+    from io import BytesIO
+    from tests.iqc_gates.iqc_workbook_gate import MEASUREMENTS, read_evidence
+
+    report = await case.api.get(f"{INSPECTIONS}/{id_of(row)}/report", headers=case.viewer)
+    assert report.is_success, report.text[:300]
+    evidence, = read_evidence(BytesIO(report.content))[MEASUREMENTS]
+    assert (evidence["实测值"], evidence["原始读数"], evidence["原始单位"], evidence["样件编号"]) == (20.05, 2.005, "cm", "PV42-S01")
+
+
+async def test_iqc06_scoped_material_and_template_setup_snapshots_measurement_unit(iqc_case):
+    case = iqc_case
+    material = json_ok(await case.api.post("/api/iqc/materials", headers=case.engineer, json={
+        "part_no": f"MEASURE-{uuid4().hex[:8]}", "part_name": "量测实样", "product_line_code": case.product_line_code,
+    }))
+    payload = {"material_id": material["material_id"], "template_name": "内径计量",
+               "items": [{"category": "尺寸", "item_name": "内径", "inspect_type": "variable", "unit": "mm",
+                          "spec_lower": 19.9, "spec_upper": 20.1, "sample_size": 1}]}
+    denied = await case.api.post("/api/iqc/templates", headers=case.other_line, json=payload)
+    assert denied.status_code in {403, 404}, denied.text
+    template = json_ok(await case.api.post("/api/iqc/templates", headers=case.engineer, json=payload))
+    row = json_ok(await create(case, inspection_mode="detailed", template_id=template["template_id"],
+                               material_id=material["material_id"], part_no=material["part_no"]))
+    item, = row["items"]
+    assert item["spec_unit"] == "mm" and item["spec_lower"] == 19.9
 
 
 @pytest.mark.parametrize("reason", ["missing-item", "short-sample", "wrong-lot-certificate", "quick-bypass"])

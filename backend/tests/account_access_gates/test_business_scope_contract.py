@@ -15,6 +15,7 @@ from app.models.fmea import FMEADocument
 from app.models.fmea_version import FMEAVersion
 from app.models.iqc_inspection import IqcInspection
 from app.models.management_review import ManagementReview, ReviewOutput
+from app.models.management_review_report import ReviewReport
 from app.models.product_line import ProductLine
 from app.models.role import RolePermission
 from app.models.supplier import Supplier, SupplierEvaluation
@@ -65,7 +66,7 @@ async def add_inspection(case, name, *, status="judged"):
     judged = status == "judged"
     record = IqcInspection(
         inspection_no=f"AUTH-IQC-{uuid4().hex[:12]}", supplier_id=supplier.supplier_id,
-        factory_id=factory, product_line_code=line, part_no=f"AUTH-{lot}", part_name=f"{lot} 来料",
+        factory_id=factory, product_line_code=line, part_no=f"AUTH-{lot}", part_name=f"{lot} 来料", part_revision="B",
         lot_no=lot, lot_qty=500, sample_qty=32, status=status, inspection_result="rejected" if judged else "pending",
         defect_qty=3 if judged else 0, inspection_date=date(2026, 11, 25),
         judged_by=case.engineer_id if judged else None,
@@ -92,13 +93,19 @@ async def add_report(case, name, *, status="D4_ROOT_CAUSE"):
 
 async def add_review_task(case, name, description="质量改善跟进"):
     factory, line = region(case, name)
+    signed_at = datetime(2026, 11, 26, 8, tzinfo=UTC)
     review = ManagementReview(
         factory_id=factory, product_line_code=line, doc_no=f"AUTH-MR-{uuid4().hex[:12]}",
-        title="来料异常评审", review_date=date(2026, 11, 26), status="closed",
+        title="来料异常评审", review_date=signed_at.date(), actual_date=signed_at.date(),
+        status="closed", report_status="final",
         chair_person_id=case.manager_id, created_by=case.manager_id,
     )
     case.db.add(review)
     await case.db.flush()
+    case.db.add(ReviewReport(
+        review_id=review.review_id, version_no=1, content={"executive_summary": "来料异常评审与改善跟进"},
+        created_by=case.manager_id, finalized_by=case.manager_id, finalized_at=signed_at,
+    ))
     output = ReviewOutput(
         review_id=review.review_id, factory_id=factory, category="improvement_opportunity",
         description=description, responsible_id=case.viewer_id, status="in_progress",
@@ -202,34 +209,46 @@ async def test_auth12_capa_draft_creation_checks_role_and_scope(auth_case, actor
 
 @pytest.mark.parametrize("action", ["concession", "close"])
 @pytest.mark.parametrize("actor,name", [("engineer", "pump"), ("manager", "controls"), ("engineer", "seals")])
-async def test_auth12_ordered_approvals_and_closure_check_role_and_line(auth_case, action, actor, name):
+async def test_auth12_ordered_approvals_and_closure_check_role_and_line(auth_case, action, actor, name, iqc_concession_payload):
     case = auth_case
     target, _ = await add_inspection(case, name)
     url = f"{IQC}/{target.inspection_id}"
-    request = {"json": {"reason": "复核装配验证和数量后批准"}} if action == "concession" else {}
+    request = {"json": iqc_concession_payload | {"lot_no": target.lot_no}} if action == "concession" else {}
     before = checked(await case.api.get(url, headers=case.admin))
     assert (before["status"], before["inspection_result"]) == ("judged", "rejected")
     response = await case.api.post(f"{url}/{action}", headers=getattr(case, actor), **request)
     current = checked(await case.api.get(url, headers=case.admin))
     assert (current["status"], current["inspection_result"]) == ("judged", "rejected")
+    assert current["concession"] is None
     assert await audit_entries(case, target.inspection_id) == []
     assert_denied(response, target.inspection_no)
 
 
 @pytest.mark.parametrize("action", ["edit", "concession", "close"])
-async def test_auth12_authorized_inspection_action_persists_reports_and_audits(auth_case, action):
+async def test_auth12_authorized_inspection_action_persists_reports_and_audits(auth_case, action, iqc_concession_payload):
     case = auth_case
     target, _ = await add_inspection(case, "pump", status="pending" if action == "edit" else "judged")
     url = f"{IQC}/{target.inspection_id}"
+    if action == "close":
+        target.inspection_result = "accepted"
+        await case.db.flush()
     if action == "edit":
         changed_key, changed_value = "part_name", "有厂线授权的检验草稿"
         response = await case.api.put(url, headers=case.engineer, json={changed_key: changed_value})
         expected_actor = case.engineer_id
-    else:
-        changed_key, changed_value = ("inspection_result", "concession") if action == "concession" else ("status", "closed")
-        request = {"json": {"reason": "复核装配验证和数量后批准"}} if action == "concession" else {}
-        response = await case.api.post(f"{url}/{action}", headers=case.manager, **request)
+    elif action == "close":
+        changed_key, changed_value = "status", "closed"
+        response = await case.api.post(f"{url}/close", headers=case.manager)
         expected_actor = case.manager_id
+    else:
+        response = checked(await case.api.post(f"{url}/concession", headers=case.manager, json=iqc_concession_payload))
+        persisted = checked(await case.api.get(url, headers=case.admin))
+        assert persisted["inspection_result"] == response["original_inspection_result"] == "rejected"
+        assert persisted["concession"] == response["concession"]
+        event, = await audit_entries(case, target.inspection_id)
+        assert event.operated_by == case.manager_id
+        assert event.changed_fields["inventory_event_id"] == persisted["concession"]["authorization_id"]
+        return
     persisted = checked(await case.api.get(url, headers=case.admin))
     assert persisted[changed_key] == changed_value
     event, = await audit_entries(case, target.inspection_id)
@@ -416,7 +435,7 @@ async def set_line(case, actor_id, *, grant):
 
 
 @pytest.mark.parametrize("operation", ["detail", "draft", "summary", "export", "approval"])
-async def test_auth15_current_scope_applies_to_open_sessions_after_revoke_and_restore(auth_case, operation):
+async def test_auth15_current_scope_applies_to_open_sessions_after_revoke_and_restore(auth_case, operation, iqc_concession_payload):
     case = auth_case
     inspection, _ = await add_inspection(case, "pump", status="judged" if operation == "approval" else "pending")
     report = await add_report(case, "pump", status="D8_CLOSURE" if operation == "export" else "D4_ROOT_CAUSE")
@@ -429,7 +448,7 @@ async def test_auth15_current_scope_applies_to_open_sessions_after_revoke_and_re
         "draft": ("PUT", url, {"json": {"part_name": "撤权后禁止写入"}}),
         "summary": ("GET", SUMMARY, {"params": {"product_line": case.line}}),
         "export": ("POST", f"{CAPA}/{report.report_id}/ppt-export", {}),
-        "approval": ("POST", f"{url}/concession", {"json": {"reason": "复核证据及影响范围"}}),
+        "approval": ("POST", f"{url}/concession", {"json": iqc_concession_payload}),
     }[operation]
     if operation == "summary":
         assert checked(await case.api.get(endpoint, headers=old_session, **args))["pending_breakdown"]["capa"] == 1
@@ -456,7 +475,8 @@ async def test_auth15_current_scope_applies_to_open_sessions_after_revoke_and_re
         assert result["part_name"] == "恢复授权后保存草稿" and result["status"] == "pending"
     elif operation == "approval":
         result = checked(await case.api.request(method, endpoint, headers=old_session, **args))
-        assert result["inspection_result"] == "concession"
+        assert result["inspection_result"] == "rejected"
+        assert result["concession"]["approved_by"] == str(actor_id)
     elif operation == "export":
         result = await case.api.request(method, endpoint, headers=old_session, **args)
         assert result.is_success, result.text

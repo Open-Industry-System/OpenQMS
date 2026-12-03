@@ -24,7 +24,7 @@ from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.spc import ControlLimitSnapshot, SPCAlarm
 from app.models.user import User
-from app.services import spc_service
+from app.services import gauge_service, spc_service
 from app.services.version_service import create_cp_version, create_fmea_version
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
@@ -69,7 +69,7 @@ async def lifecycle_actors(db, default_factory):
         db.add_all(
             [
                 RolePermission(role_id=role.id, module=module, permission_level=permission)
-                for module in (Module.SPC, Module.CAPA, Module.FMEA, Module.PLANNING)
+                for module in (Module.SPC, Module.CAPA, Module.FMEA, Module.PLANNING, Module.MSA)
             ]
         )
         await db.flush()
@@ -424,6 +424,7 @@ async def test_spc07_alarm_keeps_triggering_limit_version_after_switch(
     line, _ = lifecycle_actors
     v1 = await lock_as_manager(lifecycle_request, path)
     batch, alarm = await add_alarm(lifecycle_request, path, 4)
+    assert alarm["control_limit_snapshot_id"] == v1["snapshot_id"]
     v2 = await candidate_snapshot(db, ic_id, line.factory_id, version=2, center=0.065)
     ok(await lifecycle_request(
         "manager", "PATCH", f"{path}/snapshots/{v2.snapshot_id}/activate",
@@ -434,6 +435,11 @@ async def test_spc07_alarm_keeps_triggering_limit_version_after_switch(
     assert reopened["batch_id"] == batch["batch_id"]
     assert reopened["rule_no"] == 1
     assert reopened.get("control_limit_snapshot_id") == v1["snapshot_id"], reopened
+
+    next_batch = await add_sample(lifecycle_request, path, 5, values=(0.084, 0.085, 0.086))
+    alarms = ok(await lifecycle_request("viewer", "GET", f"{path}/alarms"))["items"]
+    next_alarm, = [item for item in alarms if item["batch_id"] == next_batch["batch_id"] and item["rule_no"] == 1]
+    assert next_alarm["control_limit_snapshot_id"] == str(v2.snapshot_id)
 
 
 @pytest.fixture
@@ -469,12 +475,31 @@ async def test_spc12_recurring_outlier_keeps_link_to_previous_reaction(
     db, trial_chart, open_alarm, lifecycle_request,
 ):
     path, _ = trial_chart
-    _, prior = open_alarm
-    closed = await db.get(SPCAlarm, UUID(prior["alarm_id"]))
-    # A completed incident from historical data is the precondition. SPC currently
-    # has an acknowledgment operation, but no public operation to close an alarm.
-    closed.status = "closed"
-    await db.flush()
+    batch, prior = open_alarm
+    alarm_path = f"{ALARMS}/{prior['alarm_id']}"
+    ok(await lifecycle_request("engineer", "POST", f"{alarm_path}/acknowledge"))
+    record = {
+        "containment": "停用工装并隔离该批", "affected_batches": [batch["batch_no"]],
+        "cause": "导向件表面有残留", "owner": "当班质量工程师", "due_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        "recheck_reference": "RETEST-PV42-04", "recovery_evidence": "复测原单 RE-QC-04，确认重新放行",
+    }
+    review = {"reaction_version": 1, "reason": "批准复测结果及恢复生产"}
+    assert (await lifecycle_request("manager", "POST", f"{alarm_path}/close", json=review)).status_code == 409
+    assert (await lifecycle_request("viewer", "POST", f"{alarm_path}/reaction", json=record)).status_code == 403
+    assert (await lifecycle_request("engineer", "POST", f"{alarm_path}/reaction", json=record | {
+        "affected_batches": ["另一批"],
+    })).status_code == 409
+    pending = ok(await lifecycle_request("engineer", "POST", f"{alarm_path}/reaction", json=record))
+    assert pending["status"] == "pending_review" and pending["reaction"]["version"] == 1
+    assert pending == ok(await lifecycle_request("engineer", "POST", f"{alarm_path}/reaction", json=record))
+    assert (await lifecycle_request("engineer", "POST", f"{alarm_path}/close", json=review)).status_code == 403
+    assert (await lifecycle_request("manager", "POST", f"{alarm_path}/close", json=review | {"reaction_version": 2})).status_code == 409
+    closed = ok(await lifecycle_request("manager", "POST", f"{alarm_path}/close", json=review))
+    assert closed["status"] == "closed" and closed["closed_by_id"] and closed["closed_at"]
+    assert closed["reaction"]["review_reason"] == review["reason"]
+    assert (await lifecycle_request("engineer", "POST", f"{alarm_path}/acknowledge")).status_code == 400
+    action_rows = await audit_rows(db, prior["alarm_id"], "RECORD_REACTION")
+    assert len(action_rows) == 1 and action_rows[0].changed_fields["after"]["recheck_reference"] == record["recheck_reference"]
     sample, recurring = await add_alarm(lifecycle_request, path, 5)
     assert recurring["status"] == "open"
     assert recurring["alarm_id"] != prior["alarm_id"]
@@ -482,6 +507,26 @@ async def test_spc12_recurring_outlier_keeps_link_to_previous_reaction(
     alarms = ok(await lifecycle_request("viewer", "GET", f"{path}/alarms"))["items"]
     assert next(item for item in alarms if item["alarm_id"] == prior["alarm_id"])["status"] == "closed"
     assert recurring.get("previous_alarm_id") == prior["alarm_id"], recurring
+
+
+async def test_spc04_correction_preserves_original_readings_and_alarm(db, trial_chart, open_alarm, lifecycle_request):
+    path, _ = trial_chart
+    sample, historical_alarm = open_alarm
+    sample_path = f"{path}/samples/{sample['batch_id']}"
+    changed = {"values": [0.049, 0.050, 0.051], "reason": "核对现场量测原单，转录时错用了后一批数字"}
+    assert (await lifecycle_request("viewer", "POST", sample_path + "/corrections", json=changed)).status_code == 403
+    assert (await lifecycle_request("engineer", "POST", sample_path + "/corrections", json=changed | {"reason": "  "})).status_code == 422
+    replacement = ok(await lifecycle_request("engineer", "POST", sample_path + "/corrections", json=changed))
+    assert replacement["replaces_batch_id"] == sample["batch_id"]
+    assert ok(await lifecycle_request("engineer", "POST", sample_path + "/corrections", json=changed)) == replacement
+    assert (await lifecycle_request("engineer", "POST", sample_path + "/corrections", json=changed | {"reason": "另一次更正"})).status_code == 409
+    assert ok(await lifecycle_request("viewer", "GET", sample_path)) == sample
+    points = ok(await lifecycle_request("viewer", "GET", path + "/chart-data"))["data_points"]
+    assert [point["batch_id"] for point in points if point["batch_no"] == sample["batch_no"]] == [replacement["batch_id"]]
+    alarms = ok(await lifecycle_request("viewer", "GET", path + "/alarms"))["items"]
+    assert historical_alarm in alarms
+    audit, = await audit_rows(db, sample["batch_id"], "CORRECT")
+    assert audit.changed_fields["reason"] == changed["reason"]
 
 
 async def test_spc13_control_plan_match_needs_human_confirmation_and_records_signer(
@@ -577,12 +622,39 @@ async def test_spc13_escalation_carries_sample_rule_and_limit_context(
 
 
 async def test_spc14_published_equipment_change_retains_prior_baseline_and_source_version(
-    db, open_alarm, trial_chart, upstream_sources, lifecycle_actors, lifecycle_request,
+    db, trial_chart, upstream_sources, lifecycle_actors, lifecycle_request,
 ):
-    path, _ = trial_chart
-    batch, _ = open_alarm
-    plan, item, v1_plan, fmea_version = upstream_sources
+    path, chart_id = trial_chart
+    plan, item, _, fmea_version = upstream_sources
     _, actors = lifecycle_actors
+    manager = actors["manager"].user_id
+    await gauge_service.create_calibration(
+        db, item.gauge_id, date.today() - timedelta(days=1), "pass", "PV42-CAL-REFERENCE",
+        "校准负责人", None, date.today() + timedelta(days=30), manager,
+    )
+    study = ok(await lifecycle_request("engineer", "POST", "/api/msa/grr", json={
+        "title": "导向套位移量仪交叉量测", "gauge_id": str(item.gauge_id), "unit": "mm",
+        "characteristic_name": CHARACTERISTIC, "spc_characteristic_id": str(chart_id),
+        "tolerance_lower": 0, "tolerance_upper": 0.1, "appraiser_count": 2, "part_count": 5, "trial_count": 2,
+    }))
+    grr = f"/api/msa/grr/{study['study_id']}"
+    ok(await lifecycle_request("engineer", "POST", f"{grr}/measurements", json={"measurements": [
+        {"appraiser_name": operator, "part_no": str(part), "trial_no": trial,
+         "value": 0.015 + part * 0.012 + offset + trial * 0.0001, "unit": "mm"}
+        for operator, offset in [("甲", 0.0), ("乙", 0.0001)] for part in range(1, 6) for trial in (1, 2)
+    ]}))
+    result = ok(await lifecycle_request("engineer", "POST", f"{grr}/compute"))
+    assert result["conclusion"] == "可接受"
+    ok(await lifecycle_request("manager", "POST", f"{grr}/complete", params={"accepted": "true"}))
+    v1_plan = await create_cp_version(db, plan, "approve", "量测证据生效后发布原方案", manager, fmea_version.version_id)
+    assert v1_plan.items_snapshot[0]["msa_result_id"] == result["result_id"]
+    sources = ok(await lifecycle_request("viewer", "GET", "/api/spc/measurement-sources", params={
+        "product_line": plan.product_line_code,
+    }))
+    assert any(source["control_plan_version_id"] == str(v1_plan.version_id)
+               and source["control_plan_item_id"] == str(item.item_id) for source in sources)
+    await lock_as_manager(lifecycle_request, path)
+    batch, _ = await add_alarm(lifecycle_request, path, 4)
     v1_limit, = await get_snapshots(lifecycle_request, path)
     reason = "定位工装 T-20 换成 T-21，评估换装后的装配过程"
     item.equipment = "装配工装 T-21"

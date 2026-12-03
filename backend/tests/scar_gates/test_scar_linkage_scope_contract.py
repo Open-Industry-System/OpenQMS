@@ -318,9 +318,36 @@ async def test_scar18_concurrent_close_and_return_create_one_effective_decision(
     assert (scar.closed_date is not None) == (scar.status == "closed")
 
 
+async def test_scar18_concurrent_reply_intake_keeps_one_version_and_one_decision(scar_committed_case):
+    case = scar_committed_case
+    scar = await case.add_scar(status="in_progress")
+    await case.db.commit()
+    replies = await asyncio.gather(*[
+        transition(
+            case, scar, "respond", headers=actor, supplier_response="来料全数分选后确认 2 件报废",
+            supplier_responder="王婧", manufacturing_site="苏州制造点", channel="mail_record",
+            received_at="2026-11-03T16:40:00+08:00", source_message_id="PV42-L1120.eml",
+            evidence_refs=["PV42-L1120.eml"],
+        )
+        for actor in (case.engineer, case.manager)
+    ])
+    assert sum(reply.is_success for reply in replies) == 1
+    assert all(reply.is_success or reply.status_code in CONFLICT for reply in replies)
+    detail = body(await case.api.get(scar_url(scar), headers=case.viewer))
+    assert len(detail["reply_versions"]) == 1
+    audit, = await audit_for(case, scar.scar_id, "TRANSITION")
+    revision, = detail["reply_versions"]
+    assert revision["version"] == audit.changed_fields["reply_version"] == 1
+    assert revision["recorded_by"] == str(audit.operated_by)
+
+
 async def test_scar18_concurrent_issue_retries_reuse_the_same_formal_version(scar_committed_case):
     case = scar_committed_case
-    draft = await case.add_scar(status="draft")
+    incoming = await case.add_inspection()
+    draft = await case.add_scar(
+        status="draft", source_type="iqc", source_id=incoming.inspection_id,
+        issuance_history={"draft": {"manufacturing_site": "苏州制造点", "part_revision": "B"}},
+    )
     await case.db.commit()
     replies = await asyncio.gather(*[
         transition(
@@ -328,6 +355,7 @@ async def test_scar18_concurrent_issue_retries_reuse_the_same_formal_version(sca
             headers=actor | {"Idempotency-Key": f"issue-{draft.scar_id}"},
             channel="manual", recipient={"supplier_id": case.supplier_id, "email": "pv42-quality@example.test", "active": True},
             delivery_reference="HANDOFF-PV42-01", owner_id=str(case.engineer_id),
+            handed_over_at="2026-11-02T15:00:00+08:00",
             deadlines={
                 "containment": "2026-11-03T17:00:00+08:00", "corrective_plan": "2026-11-09T17:00:00+08:00",
                 "effectiveness": "2026-11-23T17:00:00+08:00",

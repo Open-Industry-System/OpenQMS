@@ -3,7 +3,7 @@
 Denominator uses ALL active rule weights (not just triggered) to reflect risk accumulation.
 Critical bypass: if any critical rule triggered, risk_score = max(calculated, 61).
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 CATEGORY_WEIGHTS = {"quality": 0.50, "delivery": 0.30, "compliance": 0.20}
 
@@ -15,6 +15,7 @@ class RiskScore:
     quality_score: float
     delivery_score: float
     compliance_score: float
+    context: dict = field(default_factory=dict)
 
 
 def calculate_risk_score(results: list, configs: list) -> RiskScore:

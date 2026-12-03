@@ -22,6 +22,7 @@ import { usePermission } from "../../hooks/usePermission";
 import type { IqcInspection, IqcStats } from "../../types";
 import { listInspections, getIqcStats } from "../../api/iqc";
 import { PageShell, DataCard, StatusBadge } from "../../components/design";
+import IqcInspectionCreateModal from "./IqcInspectionCreateModal";
 
 const { Option } = Select;
 
@@ -34,6 +35,7 @@ export default function IqcInspectionListPage() {
   const { canEdit } = usePermission();
 
   const [inspections, setInspections] = useState<IqcInspection[]>([]);
+  const [createOpen, setCreateOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -88,6 +90,10 @@ export default function IqcInspectionListPage() {
     setLoading(true);
     try {
       const params: Record<string, unknown> = { page, page_size: pageSize };
+      for (const name of ["factory_id", "product_line_code", "date_from", "date_to", "date_basis", "as_of", "workbench_metric"]) {
+        const given = searchParams.get(name);
+        if (given) params[name] = given;
+      }
       if (filterStatus) params.status = filterStatus;
       if (filterResult) params.inspection_result = filterResult;
       if (keyword) params.keyword = keyword;
@@ -100,7 +106,7 @@ export default function IqcInspectionListPage() {
       setLoading(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize, filterStatus, filterResult, keyword]);
+  }, [page, pageSize, filterStatus, filterResult, keyword, searchParams]);
 
   useEffect(() => {
     Promise.all([fetchInspections(), fetchStats()]);
@@ -243,7 +249,7 @@ export default function IqcInspectionListPage() {
               <Button
                 type="primary"
                 icon={<PlusOutlined />}
-                onClick={() => navigate("/iqc/inspections/new")}
+                onClick={() => setCreateOpen(true)}
               >
                 {t("actions.newInspection")}
               </Button>
@@ -309,6 +315,10 @@ export default function IqcInspectionListPage() {
           }}
         />
       </DataCard>
+      {createOpen && <IqcInspectionCreateModal close={() => setCreateOpen(false)} onCreated={id => {
+        setCreateOpen(false);
+        navigate(`/iqc/inspections/${id}`);
+      }} />}
     </PageShell>
   );
 }

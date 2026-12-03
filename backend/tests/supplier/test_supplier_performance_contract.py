@@ -63,7 +63,7 @@ async def performance_scope(db, default_factory):
 
     supplier = Supplier(
         supplier_no=f"PV42-{tag}", name="PV-42 密封圈供应商 A", short_name=f"密封圈 A {tag}",
-        factory_id=default_factory.id, created_by=actors["manager"].user_id, status="approved",
+        factory_id=default_factory.id, product_scope=main.code, created_by=actors["manager"].user_id, status="approved",
     )
     db.add(supplier)
     await db.flush()
@@ -382,6 +382,27 @@ async def test_sup12_a_periodic_evaluation_from_engineer_does_not_replace_a_revi
     assert draft.get("status") in {"draft", "pending_review"}
     assert detail["stats"]["grade"] == approved_evaluation.grade
     assert detail["stats"].get("evaluation_id") == str(approved_evaluation.eval_id)
+
+
+@API_TEST
+async def test_sup12_submitted_score_needs_an_authorized_versioned_approval(request_as, performance_scope, approved_evaluation):
+    scope = performance_scope
+    url = evaluation_url(scope)
+    draft = payload(await request_as(
+        "POST", url, actor="engineer", json=evaluation_request(status="pending_review", idempotency_key="submit-2026-10"),
+    ))
+    assert draft["status"] == "pending_review" and draft["rule_version"] == RULE
+    assert draft["review_history"][0]["actor_id"] == str(scope.actors["engineer"].user_id)
+    detail = f"{PATH}/quality/supplier/{scope.supplier.supplier_id}"
+    assert payload(await request_as("GET", detail))["stats"]["evaluation_id"] == str(approved_evaluation.eval_id)
+    decision = f"{url}/{draft['eval_id']}/decision"
+    request = {"action": "approve", "version": draft["version"]}
+    assert (await request_as("POST", decision, actor="engineer", json=request)).status_code == 403
+    approved = payload(await request_as("POST", decision, actor="manager", json=request))
+    assert approved["status"] == "approved"
+    assert approved["review_history"][-1]["actor_id"] == str(scope.actors["manager"].user_id)
+    assert (await request_as("POST", decision, actor="manager", json=request)).status_code == 409
+    assert payload(await request_as("GET", detail))["stats"]["evaluation_id"] == draft["eval_id"]
 
 
 @API_TEST

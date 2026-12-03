@@ -181,7 +181,7 @@ def finding_evidence(case, plan, number, kind, clause, fact):
 @pytest.mark.parametrize("number,kind,clause,fact", FINDING_CASES, ids=[case[0] for case in FINDING_CASES])
 async def test_ia10_finding_persists_requirement_fact_evidence_and_grade(ia_case, number, kind, clause, fact):
     case = ia_case
-    plan = await case.add_plan(status="in_progress")
+    plan = await case.add_plan(status="in_progress", audit_criteria="CP-PV42 B.2 / WI-PV42 B.2")
     payload = finding_evidence(case, plan, number, kind, clause, fact)
     created = checked(await case.api.post(FINDINGS, headers=case.engineer, json=payload))
     current, = await plan_findings(case, plan)
@@ -193,7 +193,7 @@ async def test_ia10_finding_persists_requirement_fact_evidence_and_grade(ia_case
 
 async def test_ia10_reimport_keeps_one_finding_but_a_distinct_defect_stays_separate(ia_case):
     case = ia_case
-    plan = await case.add_plan(status="in_progress")
+    plan = await case.add_plan(status="in_progress", audit_criteria="CP-PV42 B.2 / WI-PV42 B.2")
     first_payload = finding_evidence(case, plan, *FINDING_CASES[0])
     first = checked(await case.api.post(FINDINGS, headers=case.engineer, json=first_payload))
     repeat = await case.api.post(FINDINGS, headers=case.engineer, json=first_payload)

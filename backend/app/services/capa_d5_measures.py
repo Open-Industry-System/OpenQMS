@@ -309,9 +309,9 @@ async def full_d5_material(db, capa, *, scope=None, access=None):
     return material
 
 
-async def has_formal_d5(db, capa):
+async def has_formal_d5(db, capa, *, allow_legacy: bool = True):
     """Business completeness is independent of an employee's filtered view."""
-    if (capa.d5_correction or '').strip():
+    if allow_legacy and (capa.d5_correction or '').strip():
         return True
     from types import SimpleNamespace
     from app.core.permissions import Module, PermissionLevel

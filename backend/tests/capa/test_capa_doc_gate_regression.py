@@ -1857,16 +1857,20 @@ async def test_empty_llm_output_produces_done_analysis(db, capa_d8_gate_with_doc
     result = await capa_doc_gate_service.generate_impact_analysis(db, capa, user.user_id)
     assert result["status"] == "done"
     analysis = await db.scalar(
-        select(CapaDocgAnalysis).where(CapaDocgAnalysis.is_current == True)
+        select(CapaDocgAnalysis).where(
+            CapaDocgAnalysis.capa_id == capa.report_id, CapaDocgAnalysis.is_current.is_(True)
+        )
     )
     assert analysis is not None
     assert analysis.status == "done"
     assert analysis.affected_docs == []
     # confirm_no_affected now reachable
-    conf = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id)
+    conf = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id, "核对现行文件已覆盖")
     assert conf["decision"] == "passed"
     assert conf["no_affected_confirmed"] is True
-    decision = (await db.execute(select(CapaDocgDecision))).scalar_one()
+    decision = (await db.execute(
+        select(CapaDocgDecision).where(CapaDocgDecision.analysis_id == analysis.analysis_id)
+    )).scalar_one()
     assert decision.decision == "passed"
     assert decision.no_affected_confirmed is True
 

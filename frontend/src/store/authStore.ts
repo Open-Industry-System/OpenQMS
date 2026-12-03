@@ -4,6 +4,19 @@ import { classifyToken, getTokenSubject } from "../utils/jwt";
 import type { User, FactoryScope, Factory } from "../types";
 import { login as apiLogin, getMe, refreshToken as apiRefreshToken } from "../api/auth";
 
+const FACTORY_STORAGE_KEY = "current_factory_id";
+
+function userScope(user: User, savedFactory: string | null = null) {
+  const factories = user.factories ?? [];
+  const factoryScope = user.factory_scope ?? null;
+  const defaultFactory = factoryScope?.default_factory_id ?? null;
+  const currentFactoryId = [savedFactory, defaultFactory].find((id) => id && factories.some((factory) => factory.id === id))
+    ?? (factories.length === 1 ? factories[0].id : null);
+  if (currentFactoryId) localStorage.setItem(FACTORY_STORAGE_KEY, currentFactoryId);
+  else localStorage.removeItem(FACTORY_STORAGE_KEY);
+  return { factoryScope, factories, currentFactoryId };
+}
+
 interface AuthState {
   user: User | null;
   token: string | null;
@@ -22,6 +35,7 @@ interface AuthState {
 
 export const useAuthStore = create<AuthState>((set, get) => {
   let activeFetchOperation: symbol | null = null;
+  let sessionRevision = 0;
 
   const syncStoredAccessToken = () => {
     const accessToken = localStorage.getItem("access_token");
@@ -40,16 +54,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
   };
 
   const applyUser = (user: User) => {
-    const factoryId = user.factory_scope?.default_factory_id || null;
-    if (factoryId) localStorage.setItem("current_factory_id", factoryId);
-    else localStorage.removeItem("current_factory_id");
-    set({
-      user,
-      loading: false,
-      factoryScope: user.factory_scope ?? null,
-      factories: user.factories ?? [],
-      currentFactoryId: factoryId,
-    });
+    set({ user, loading: false, ...userScope(user, localStorage.getItem(FACTORY_STORAGE_KEY)) });
   };
 
   return ({
@@ -61,29 +66,27 @@ export const useAuthStore = create<AuthState>((set, get) => {
   currentFactoryId: null,
 
   login: async (username, password) => {
+    const revision = ++sessionRevision;
     const resp = await apiLogin({ username, password });
+    if (revision !== sessionRevision) return;
     localStorage.setItem("access_token", resp.access_token);
     localStorage.setItem("refresh_token", resp.refresh_token);
-    const factoryId = resp.user.factory_scope?.default_factory_id || null;
-    if (factoryId) localStorage.setItem("current_factory_id", factoryId);
-    else localStorage.removeItem("current_factory_id");
     activeFetchOperation = null;
     set({
       user: resp.user,
       token: resp.access_token,
       loading: false,
-      factoryScope: resp.user.factory_scope ?? null,
-      factories: resp.user.factories ?? [],
-      currentFactoryId: factoryId,
+      ...userScope(resp.user),
     });
   },
 
   logout: () => {
+    ++sessionRevision;
     const refreshToken = localStorage.getItem("refresh_token");
     activeFetchOperation = null;
     localStorage.removeItem("access_token");
     localStorage.removeItem("refresh_token");
-    localStorage.removeItem("current_factory_id");
+    localStorage.removeItem(FACTORY_STORAGE_KEY);
     set({ user: null, token: null, loading: false, factoryScope: null, factories: [], currentFactoryId: null });
     if (refreshToken) {
       // Use the captured refresh credential to resolve its tenant even if the
@@ -166,11 +169,16 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
   syncStoredAccessToken,
 
-  setUser: (user) => { set({ user }); },
+  setUser: (user) => {
+    const current = get();
+    if (user && current.user?.user_id === user.user_id) {
+      set({ user, ...userScope(user, current.currentFactoryId) });
+    }
+  },
 
   setCurrentFactoryId: (factoryId) => {
-    if (factoryId) localStorage.setItem("current_factory_id", factoryId);
-    else localStorage.removeItem("current_factory_id");
+    if (factoryId) localStorage.setItem(FACTORY_STORAGE_KEY, factoryId);
+    else localStorage.removeItem(FACTORY_STORAGE_KEY);
     set({ currentFactoryId: factoryId });
   },
 

@@ -302,6 +302,24 @@ async def test_cq09_tracking_number_does_not_create_a_receipt(cq_case):
     assert saved["received_qty"] == 0 and saved["receipts"] == []
 
 
+async def test_cq09_only_scoped_warehouse_receipt_can_create_physical_inventory(cq_case):
+    unverified = await create(cq_case, received_date=RECEIVED_DATE.isoformat(), serial_number=SERIALS[0])
+    assert unverified.status_code in REJECTED, unverified.text
+    rma = await cq_case.add_rma(received_date=None)
+    edited = await cq_case.api.put(
+        path_for(rma), headers=cq_case.manager,
+        json={"received_date": RECEIVED_DATE.isoformat(), "serial_number": SERIALS[0]},
+    )
+    assert edited.status_code in REJECTED, edited.text
+    denied = await cq_case.api.post(f"{path_for(rma)}/receipts", headers=cq_case.engineer, json={
+        "receipt_reference": "R-UNAUTHORIZED", "tracking_number": "T-UNAUTHORIZED", "received_at": RECEIVED_AT,
+        "quantity": 1, "serial_numbers": [SERIALS[0]], "warehouse_location": QUARANTINE_LOCATION,
+    })
+    assert denied.status_code == 403, denied.text
+    detail = await read_rma(cq_case, rma)
+    assert detail["received_qty"] == 0 and detail["receipts"] == []
+
+
 async def test_cq10_manual_quarantine_and_lab_handover_preserve_same_serial(cq_case):
     rma = await legacy_received_rma(cq_case)
     isolation = await cq_case.api.post(

@@ -3,7 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../utils/dateTime";
 import {
-  Button, Space, Tag, Typography, Tabs, Card, Input,
+  Alert, Button, Space, Tag, Typography, Tabs, Card, Input,
   DatePicker, Table, App, Spin, Row, Col,
   Switch, Divider, Statistic, Empty,
 } from "antd";
@@ -11,9 +11,11 @@ import {
   ArrowLeftOutlined, LockOutlined, UnlockOutlined,
   DeleteOutlined, PlusOutlined, CheckCircleOutlined,
   ExclamationCircleOutlined, UploadOutlined, SearchOutlined,
+  DownloadOutlined,
 } from "@ant-design/icons";
 import VersionPanel from "./VersionPanel";
 import FMEAMatchPanel from "./components/FMEAMatchPanel";
+import { AlarmReactionDialog, SampleCorrectionDialog } from "./SPCWorkflowDialogs";
 import ImportExcelDialog from "../../components/shared/ImportExcelDialog";
 import { importSamples, downloadSampleImportTemplate } from "../../api/spc";
 import dayjs from "dayjs";
@@ -22,6 +24,8 @@ import {
   getInspectionCharacteristic,
   getChartData,
   getCapability,
+  getSnapshots,
+  downloadSPCReport,
   listAlarms,
   addSampleBatch,
   lockControlLimits,
@@ -47,13 +51,6 @@ const severityStatus: Record<string, string> = {
   minor: "info",
 };
 
-function getGradeStatus(grade: string): string {
-  if (grade.startsWith("A")) return "success";
-  if (grade.startsWith("B")) return "info";
-  if (grade.startsWith("C")) return "warning";
-  return "error";
-}
-
 export default function SPCDetailPage() {
   const { t } = useTranslation("spc");
   const { t: tc } = useTranslation("common");
@@ -65,6 +62,7 @@ export default function SPCDetailPage() {
   const [chartData, setChartData] = useState<ChartDataResponse | null>(null);
   const [capability, setCapability] = useState<CapabilityResponse | null>(null);
   const [alarms, setAlarms] = useState<SPCAlarm[]>([]);
+  const [limitVersions, setLimitVersions] = useState<Record<string, number>>({});
   const [alarmTotal, setAlarmTotal] = useState(0);
   const [alarmPage, setAlarmPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -73,6 +71,9 @@ export default function SPCDetailPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [fmeaMatchPanelOpen, setFmeaMatchPanelOpen] = useState(false);
   const [selectedAlarmId, setSelectedAlarmId] = useState<string | null>(null);
+  const [reactionAlarmId, setReactionAlarmId] = useState<string | null>(null);
+  const [downloadingReport, setDownloadingReport] = useState(false);
+  const [sampleDialog, setSampleDialog] = useState<{ batchId: string; edit: boolean } | null>(null);
 
   // Data entry form
   const [batchNo, setBatchNo] = useState("");
@@ -80,6 +81,7 @@ export default function SPCDetailPage() {
   const [sampleValues, setSampleValues] = useState<string[]>([""]);
   const [inspectedCount, setInspectedCount] = useState<string>("");
   const [defectCount, setDefectCount] = useState<string>("");
+  const sampleRecordId = useRef<string>();
 
   // Chart refs
   const mainChartRef = useRef<HTMLDivElement>(null);
@@ -88,7 +90,7 @@ export default function SPCDetailPage() {
   const subChartInstance = useRef<echarts.ECharts | null>(null);
 
   const _user = useAuthStore((s) => s.user);
-  const { canEdit } = usePermission();
+  const { canEdit, canApprove } = usePermission();
 
   const chartTypeLabel = (type: string) => t(`chartType.${type}`, { defaultValue: type });
 
@@ -99,17 +101,18 @@ export default function SPCDetailPage() {
       const icData = await getInspectionCharacteristic(id);
       setIc(icData);
 
-      const isAttribute = ["p", "np", "c", "u"].includes(icData.chart_type);
-      const [chart, cap, alarmRes] = await Promise.all([
+      const [chart, cap, alarmRes, snapshots] = await Promise.all([
         getChartData(id),
-        isAttribute ? Promise.resolve(null) : getCapability(id).catch(() => null),
+        getCapability(id).catch(() => null),
         listAlarms(id, { page: alarmPage, page_size: 20 }),
+        getSnapshots(id).catch(() => []),
       ]);
 
       setChartData(chart);
       setCapability(cap);
       setAlarms(alarmRes.items);
       setAlarmTotal(alarmRes.total);
+      setLimitVersions(Object.fromEntries(snapshots.map((snapshot) => [snapshot.snapshot_id, snapshot.version_no])));
     } catch {
       message.error(t("detail.loadFailed"));
     } finally {
@@ -220,7 +223,7 @@ export default function SPCDetailPage() {
     const subSeries = points.map((p) => ({
       value: p.r_value ?? 0,
       itemStyle: {
-        color: p.alarm_flags.length > 0 ? "#ff4d4f" : "#faad14",
+        color: p.range_alarm_flags?.length ? "#ff4d4f" : "#faad14",
       },
     }));
 
@@ -319,24 +322,25 @@ export default function SPCDetailPage() {
     }
     const isAttribute = ["p", "np", "c", "u"].includes(ic?.chart_type || "");
     if (isAttribute) {
-      const n = parseInt(inspectedCount, 10);
-      const d = parseInt(defectCount, 10);
-      if (isNaN(n) || n <= 0) {
+      const n = Number(inspectedCount);
+      const d = Number(defectCount);
+      if (!Number.isSafeInteger(n) || n <= 0) {
         message.warning(t("detail.inspectedCountRequired"));
         return;
       }
-      if (isNaN(d) || d < 0) {
+      if (!defectCount.trim() || !Number.isSafeInteger(d) || d < 0) {
         message.warning(t("detail.defectCountNonNegative"));
         return;
       }
-      if (d > n) {
+      if (["p", "np"].includes(ic?.chart_type || "") && d > n) {
         message.warning(t("detail.defectCountExceeds"));
         return;
       }
       try {
         await addSampleBatch(id, {
           batch_no: batchNo.trim(),
-          sampled_at: sampledAt ? sampledAt.format("YYYY-MM-DDTHH:mm:ss") : dayjs().format("YYYY-MM-DDTHH:mm:ss"),
+          sampled_at: (sampledAt ?? dayjs()).toISOString(),
+          sample_record_id: sampleRecordId.current ??= crypto.randomUUID(),
           inspected_count: n,
           defect_count: d,
         });
@@ -344,28 +348,29 @@ export default function SPCDetailPage() {
         setBatchNo("");
         setInspectedCount("");
         setDefectCount("");
+        sampleRecordId.current = undefined;
         fetchAll();
       } catch {
         message.error(t("detail.sampleEntryFailed"));
       }
       return;
     }
-    const values = sampleValues
-      .map((v) => parseFloat(v))
-      .filter((v) => !isNaN(v));
-    if (values.length === 0) {
+    const values = sampleValues.map(Number);
+    if (sampleValues.length === 0 || sampleValues.some((value, index) => !value.trim() || !Number.isFinite(values[index]))) {
       message.warning(t("detail.sampleValueRequired"));
       return;
     }
     try {
       await addSampleBatch(id, {
         batch_no: batchNo.trim(),
-        sampled_at: sampledAt ? sampledAt.format("YYYY-MM-DDTHH:mm:ss") : dayjs().format("YYYY-MM-DDTHH:mm:ss"),
+        sampled_at: (sampledAt ?? dayjs()).toISOString(),
+        sample_record_id: sampleRecordId.current ??= crypto.randomUUID(),
         values,
       });
       message.success(t("detail.sampleEntrySuccess"));
       setBatchNo("");
       setSampleValues([""]);
+      sampleRecordId.current = undefined;
       fetchAll();
     } catch {
       message.error(t("detail.sampleEntryFailed"));
@@ -379,6 +384,18 @@ export default function SPCDetailPage() {
       fetchAll();
     } catch {
       message.error(t("detail.alarmAckFailed"));
+    }
+  };
+
+  const handleReport = async () => {
+    if (!id) return;
+    setDownloadingReport(true);
+    try {
+      await downloadSPCReport(id);
+    } catch {
+      message.error(t("workflow.reportFailed"));
+    } finally {
+      setDownloadingReport(false);
     }
   };
 
@@ -412,6 +429,19 @@ export default function SPCDetailPage() {
 
   const alarmColumns = [
     { title: t("detail.alarm.ruleNo"), dataIndex: "rule_no", key: "rule_no", width: 90 },
+    { title: t("workflow.series"), dataIndex: "series", key: "series", width: 90,
+      render: (series: string | null) => series ? t(`workflow.series_${series}`) : "—" },
+    {
+      title: t("detail.alarm.controlLimitVersion"),
+      dataIndex: "control_limit_snapshot_id",
+      key: "control_limit_snapshot_id",
+      width: 130,
+      render: (snapshotId: string | null | undefined) => {
+        if (!snapshotId) return "—";
+        const version = limitVersions[snapshotId];
+        return <Text code copyable={version === undefined} title={snapshotId}>{version === undefined ? snapshotId : `V${version}`}</Text>;
+      },
+    },
     {
       title: t("detail.alarm.triggeredAt"),
       dataIndex: "triggered_at",
@@ -436,7 +466,7 @@ export default function SPCDetailPage() {
       key: "status",
       width: 100,
       render: (s: string) => (
-        <StatusBadge status={s === "open" ? "error" : s === "acknowledged" ? "warning" : "success"}>
+        <StatusBadge status={s === "open" ? "error" : s === "closed" ? "success" : "warning"}>
           {t(`detail.alarm.statuses.${s}`, { defaultValue: s })}
         </StatusBadge>
       ),
@@ -469,7 +499,7 @@ export default function SPCDetailPage() {
       key: "actions",
       width: 240,
       render: (_: unknown, record: SPCAlarm) => (
-        <Space>
+        <Space wrap>
           {record.status === "open" && canEdit('spc') && (
             <Button
               size="small"
@@ -478,6 +508,10 @@ export default function SPCDetailPage() {
             >
               {t("detail.alarm.confirm")}
             </Button>
+          )}
+          <Button size="small" onClick={() => setReactionAlarmId(record.alarm_id)}>{t("workflow.reaction")}</Button>
+          {record.previous_alarm_id && (
+            <Button size="small" onClick={() => setReactionAlarmId(record.previous_alarm_id!)}>{t("workflow.previousAlarm")}</Button>
           )}
           <Button
             size="small"
@@ -533,6 +567,11 @@ export default function SPCDetailPage() {
       <StatusBadge status={ic.control_limits_locked ? "success" : "warning"}>
         {ic.control_limits_locked ? t("detail.limitManagement.locked") : t("detail.limitManagement.auto")}
       </StatusBadge>
+      {ic.control_limits_locked && (
+        <Button icon={<DownloadOutlined />} onClick={handleReport} loading={downloadingReport}>
+          {t("workflow.downloadReport")}
+        </Button>
+      )}
     </Space>
   );
 
@@ -547,6 +586,9 @@ export default function SPCDetailPage() {
       subtitle={headerTags}
       fullHeight
     >
+      {chartData?.limits.status && (
+        <Alert showIcon type="warning" message={t(`detail.limitManagement.${chartData.limits.status}`)} />
+      )}
 
       <Tabs
         activeKey={activeTab}
@@ -592,7 +634,7 @@ export default function SPCDetailPage() {
                       type={ic.control_limits_locked ? "default" : "primary"}
                       icon={ic.control_limits_locked ? <UnlockOutlined /> : <LockOutlined />}
                       onClick={handleLockToggle}
-                      disabled={!canEdit('spc')}
+                      disabled={!canApprove('spc')}
                       block
                     >
                       {ic.control_limits_locked ? t("detail.limitManagement.unlock") : t("detail.limitManagement.lock")}
@@ -637,7 +679,7 @@ export default function SPCDetailPage() {
                 <div>
                   <Row gutter={16} style={{ marginBottom: 24 }}>
                     <Col>
-                      <StatusBadge status={getGradeStatus(capability.grade)} style={{ fontSize: 14, padding: "6px 12px" }}>
+                      <StatusBadge status={capability.status === "达标" ? "success" : capability.status === "未达标" ? "error" : "warning"} style={{ fontSize: 14, padding: "6px 12px" }}>
                         {t("detail.capability.grade", { grade: capability.grade })}
                       </StatusBadge>
                     </Col>
@@ -645,47 +687,53 @@ export default function SPCDetailPage() {
                   <Row gutter={[16, 16]}>
                     <Col span={6}>
                       <Card>
-                        <Statistic title={t("detail.capability.cp")} value={capability.cp} precision={3} />
+                        <Statistic title={t("detail.capability.cp")} value={capability.cp ?? "—"} precision={3} />
                       </Card>
                     </Col>
                     <Col span={6}>
                       <Card>
-                        <Statistic title={t("detail.capability.cpk")} value={capability.cpk} precision={3} />
+                        <Statistic title={t("detail.capability.cpk")} value={capability.cpk ?? "—"} precision={3} />
                       </Card>
                     </Col>
                     <Col span={6}>
                       <Card>
-                        <Statistic title={t("detail.capability.pp")} value={capability.pp} precision={3} />
+                        <Statistic title={t("detail.capability.pp")} value={capability.pp ?? "—"} precision={3} />
                       </Card>
                     </Col>
                     <Col span={6}>
                       <Card>
-                        <Statistic title={t("detail.capability.ppk")} value={capability.ppk} precision={3} />
+                        <Statistic title={t("detail.capability.ppk")} value={capability.ppk ?? "—"} precision={3} />
                       </Card>
                     </Col>
                     <Col span={6}>
                       <Card>
-                        <Statistic title={t("detail.capability.cm")} value={capability.cm} precision={3} />
+                        <Statistic title="CPU" value={capability.cpu ?? "—"} precision={3} />
                       </Card>
                     </Col>
                     <Col span={6}>
                       <Card>
-                        <Statistic title={t("detail.capability.cmk")} value={capability.cmk} precision={3} />
+                        <Statistic title="CPL" value={capability.cpl ?? "—"} precision={3} />
                       </Card>
                     </Col>
                     <Col span={6}>
                       <Card>
-                        <Statistic title={t("detail.capability.theoretical_ppm")} value={capability.theoretical_ppm} precision={2} />
+                        <Statistic title={t("detail.capability.theoretical_ppm")} value={capability.theoretical_ppm ?? "—"} precision={2} />
                       </Card>
                     </Col>
                     <Col span={6}>
                       <Card>
-                        <Statistic title={t("detail.capability.actual_ppm")} value={capability.actual_ppm} precision={2} />
+                        <Statistic title={t("detail.capability.actual_ppm")} value={capability.actual_ppm ?? "—"} precision={2} />
                       </Card>
                     </Col>
                   </Row>
                   <Card title={t("detail.capability.advice")} style={{ marginTop: 16 }}>
                     <Text>{capability.advice}</Text>
+                    {capability.observed_sample_count != null && capability.observed_nonconforming_count != null && (
+                      <Typography.Paragraph>
+                        {t("workflow.observedSpecification", { failures: capability.observed_nonconforming_count, total: capability.observed_sample_count })}
+                      </Typography.Paragraph>
+                    )}
+                    {capability.criterion && <Typography.Paragraph>{t("workflow.criterion")}{capability.criterion.version}</Typography.Paragraph>}
                   </Card>
                 </div>
               ) : loading ? (
@@ -737,6 +785,7 @@ export default function SPCDetailPage() {
                                 <Input
                                   type="number"
                                   min={1}
+                                  aria-label={t("detail.dataEntry.inspectedCount")}
                                   value={inspectedCount}
                                   onChange={(e) => setInspectedCount(e.target.value)}
                                   addonBefore={t("detail.dataEntry.inspectedCount")}
@@ -746,6 +795,7 @@ export default function SPCDetailPage() {
                                 <Input
                                   type="number"
                                   min={0}
+                                  aria-label={t("detail.dataEntry.defectCount")}
                                   value={defectCount}
                                   onChange={(e) => setDefectCount(e.target.value)}
                                   addonBefore={t("detail.dataEntry.defectCount")}
@@ -856,6 +906,22 @@ export default function SPCDetailPage() {
                                   <Tag color="green">{t("detail.history.normal")}</Tag>
                                 ),
                             },
+                            {
+                              title: tc("table.operations"),
+                              key: "sample-actions",
+                              render: (_, point) => point.batch_id && (
+                                <Space>
+                                  <Button size="small" onClick={() => setSampleDialog({ batchId: point.batch_id!, edit: false })}>
+                                    {t("workflow.viewSample")}
+                                  </Button>
+                                  {canEdit("spc") && (
+                                    <Button size="small" onClick={() => setSampleDialog({ batchId: point.batch_id!, edit: true })}>
+                                      {t("workflow.correctSample")}
+                                    </Button>
+                                  )}
+                                </Space>
+                              ),
+                            },
                           ]}
                         />
                       </Card>
@@ -898,6 +964,14 @@ export default function SPCDetailPage() {
         }}
         onConfirmed={fetchAll}
       />
+      {sampleDialog && id && (
+        <SampleCorrectionDialog chartId={id} batchId={sampleDialog.batchId} canEdit={sampleDialog.edit}
+          onClose={() => setSampleDialog(null)} onSaved={() => { setSampleDialog(null); void fetchAll(); }} />
+      )}
+      {reactionAlarmId && (
+        <AlarmReactionDialog key={reactionAlarmId} alarmId={reactionAlarmId} canEdit={canEdit("spc")} canApprove={canApprove("spc")}
+          onClose={() => setReactionAlarmId(null)} onSaved={() => { setReactionAlarmId(null); void fetchAll(); }} />
+      )}
     </PageShell>
   );
 }

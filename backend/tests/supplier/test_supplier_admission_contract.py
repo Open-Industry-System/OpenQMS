@@ -193,7 +193,9 @@ def ppap_for(db, supplier_scope):
         ppap = SupplierPPAPSubmission(
             ppap_no=f"SUP-PPAP-{uuid4().hex[:8]}", supplier_id=supplier.supplier_id, factory_id=line.factory_id,
             part_no=part, part_name="PV-42 密封圈", submission_level=3, revision=2, customer_name=CUSTOMER,
-            product_line_code=line.code, status=status, created_by=actors["engineer"].user_id,
+            product_line_code=line.code, drawing_revision="B", submission_direction="inbound",
+            status=status, created_by=actors["engineer"].user_id,
+            review_data={"manufacturing_site": supplier.manufacturing_site or supplier.address},
             approved_by=approver if status == "approved" else None,
             approved_at=datetime(2026, 10, 2, tzinfo=UTC) if status == "approved" else None,
         )
@@ -559,6 +561,42 @@ async def test_sup04_renewal_retains_certificate_used_for_the_historical_approva
         assert "PV42-QMS-OLD" in {row["cert_no"] for row in rows}, rows
     else:
         assert reply.status_code in REFUSED, reply.text
+
+
+async def test_sup04_revocation_cancels_eligibility_without_rewriting_the_approval_snapshot(
+    supplier_request, supplier_scope, existing_supplier, audit_for, ppap_for,
+):
+    _, line, _ = supplier_scope
+    supplier = await existing_supplier(state="audit_required")
+    audit = await audit_for(supplier)
+    ppap = await ppap_for(supplier)
+    path = supplier_path(supplier)
+    scope = approval_scope(line)
+    today = date.today()
+    scope.update(effective_from=today.isoformat(), effective_to=(today + timedelta(days=20)).isoformat())
+    certificate = outcome(await supplier_request("engineer", "POST", path + "/certifications", json={
+        "cert_type": "ISO 9001", "cert_no": "PV42-QMS-ACTIVE", "issued_by": "认证机构",
+        "issue_date": (today - timedelta(days=30)).isoformat(), "expiry_date": (today + timedelta(days=10)).isoformat(),
+        "manufacturing_site": SITE, "activity_scope": "B 版密封圈成型", "verification_status": "verified",
+        "file_url": "/controlled/pv42-certificate.pdf",
+    }))
+    approved = outcome(await supplier_request("manager", "POST", path + "/confirm-approved", json={
+        "approval_scope": scope, "audit_plan_id": str(audit.audit_id), "ppap_submission_id": str(ppap.submission_id),
+        "required_certifications": [{"cert_id": certificate["cert_id"], "manufacturing_site": SITE}],
+    }))
+    params = scope | {"status": "approved", "usage": "mass_production", "as_of": today.isoformat()}
+    assert approved["supplier_id"] in {
+        row["supplier_id"] for row in outcome(await supplier_request("viewer", "GET", PATH, params=params))["items"]
+    }
+    outcome(await supplier_request("engineer", "PUT", f'{path}/certifications/{certificate["cert_id"]}', json={
+        "verification_status": "revoked", "verification_ref": "认证机构撤销通知 REV-PV42",
+    }))
+    assert approved["supplier_id"] not in {
+        row["supplier_id"] for row in outcome(await supplier_request("viewer", "GET", PATH, params=params))["items"]
+    }
+    current = outcome(await supplier_request("viewer", "GET", path))
+    assert current["approval"] == approved["approval"]
+    assert current["approval"]["certifications"][0]["verification"]["verification_status"] == "verified"
 
 
 async def test_sup05_contact_revision_carries_previous_value_actor_and_time(

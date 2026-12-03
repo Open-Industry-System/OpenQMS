@@ -10,6 +10,7 @@ const lineCode = "DC-DC-100-E2E";
 type IncomingInspection = {
   inspection_id: string;
   inspection_no: string;
+  supplier_id: string;
   lot_no: string;
   lot_qty: number;
   inspection_result: string;
@@ -71,6 +72,55 @@ test.describe("来料检验判定与历史", () => {
     await expect(main.getByText(/已隔离|待核对|隔离中|held|quarantine/i).first()).toBeVisible();
   });
 
+  test("IQC-06 页面录入真实量具及原始单位，按未舍入实测值判定", async ({ page, incomingInspection }) => {
+    const seed = await getSeedState();
+    const line = seed.product_lines.find(item => item.code === lineCode)!;
+    const admin = await seededSession("admin");
+    const scope = { params: { factory_id: line.factory_id } };
+    const tag = crypto.randomUUID().slice(0, 8);
+    const part = `IQC-MEASURE-${tag}`;
+    const itemName = "密封圈内径实测";
+    const { data: material } = await admin.post<{ material_id: string }>("/iqc/materials", {
+      part_no: part, part_name: "实测门禁样品", product_line_code: lineCode,
+    }, scope);
+    const { data: template } = await admin.post<{ template_id: string }>("/iqc/templates", {
+      material_id: material.material_id, template_name: `实测门禁 ${tag}`,
+      items: [{ item_name: itemName, category: "尺寸", inspect_type: "variable", unit: "mm", sample_size: 1,
+        spec_lower: 19.9, spec_upper: 20.1 }],
+    }, scope);
+    const gaugeNo = `GAUGE-IQC-${tag}`;
+    const { data: gauge } = await admin.post<{ gauge_id: string }>("/gauges", {
+      gauge_no: gaugeNo, name: "实测门禁卡尺", measuring_range: "0–30 mm", resolution: 0.001,
+    }, scope);
+    const certificate = `CAL-${gaugeNo}`;
+    await admin.post(`/gauges/${gauge.gauge_id}/calibrations`, {
+      calibration_date: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10), result: "pass",
+      certificate_no: certificate, next_calibration_date: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+    }, scope);
+    const { data: created } = await admin.post<IncomingInspection>("/iqc/inspections", {
+      supplier_id: incomingInspection.supplier_id, product_line_code: lineCode,
+      part_no: part, lot_no: `LOT-${tag}`, lot_qty: 1, inspection_mode: "detailed",
+      material_id: material.material_id, template_id: template.template_id,
+    }, scope);
+    const path = `/iqc/inspections/${created.inspection_id}`;
+    await admin.post(`${path}/start`, {}, scope);
+    const main = await openInspection(page, created);
+    await main.getByRole("combobox", { name: "项目名称" }).click();
+    await page.getByRole("option", { name: itemName }).click();
+    await main.getByLabel("样件编号", { exact: true }).fill("S-PV-001");
+    await main.getByLabel("原始读数", { exact: true }).fill("2.0104");
+    await main.getByLabel("读数单位", { exact: true }).fill("cm");
+    await main.getByRole("combobox", { name: "实测量具" }).fill(gaugeNo);
+    await page.getByRole("option", { name: `${gaugeNo} 实测门禁卡尺` }).click();
+    const saved = page.waitForResponse(response => response.url().includes(`${path}/items`) && response.request().method() === "PUT");
+    await main.getByRole("button", { name: "提交结果", exact: true }).click();
+    expect((await saved).ok()).toBe(true);
+    const { data } = await admin.get<{ items: { result: string; measurements: Record<string, unknown>[] }[] }>(path, scope);
+    expect(data.items[0]).toMatchObject({ result: "fail", measurements: [{ sample_id: "S-PV-001",
+      measured_value: 2.0104, unit: "cm", normalized_value: 20.104, normalized_unit: "mm",
+      calibration_reference: certificate, gauge_id: gauge.gauge_id }] });
+  });
+
   test("IQC-16 通过正式单据下载可独立打开的 Excel", async ({ page, incomingInspection }, info) => {
     const main = await openInspection(page, incomingInspection);
     const name = /(?:下载|导出).*检验报告|download.*inspection report/i;
@@ -99,6 +149,36 @@ test.describe("来料检验判定与历史", () => {
     const history = page.getByRole("main");
     await expect(history.getByText(/原判定|初检判定|original decision/i).first()).toBeVisible();
     await expect(history.getByText(/判定人|审批人|reviewer/i).first()).toBeVisible();
+  });
+
+  test("IQC-17 正式更正保留拒收及关联 SCAR，并生成影响复核", async ({ page, incomingInspection }) => {
+    const seed = await getSeedState();
+    const line = seed.product_lines.find(item => item.code === lineCode)!;
+    const admin = await seededSession("admin");
+    const scope = { params: { factory_id: line.factory_id } };
+    const lot = `AMEND-${crypto.randomUUID()}`;
+    const { data: created } = await admin.post<IncomingInspection>("/iqc/inspections", {
+      supplier_id: incomingInspection.supplier_id, product_line_code: lineCode,
+      part_no: "IQC-AMEND-PART", part_revision: "B", lot_no: lot, lot_qty: 500,
+    }, scope);
+    const path = `/iqc/inspections/${created.inspection_id}`;
+    await admin.post(`${path}/start`, {}, scope);
+    await admin.post(`${path}/judge`, { inspection_result: "rejected", defect_qty: 2, sample_qty: 80 }, scope);
+    const { data: link } = await admin.post<{ linked_scar_id: string }>(`${path}/trigger-scar`, {}, scope);
+
+    const main = await openInspection(page, created);
+    await main.getByRole("button", { name: "检验历史", exact: true }).click();
+    await main.getByRole("button", { name: "授权更正", exact: true }).click();
+    await main.getByLabel("更正后的样本不合格件数").fill("3");
+    await main.getByLabel("更正理由").fill("复核原始样件记录后确认漏记一件");
+    await main.getByLabel("更正证据编号").fill("RECOUNT-IQC-E2E");
+    await main.getByRole("button", { name: "提交正式更正", exact: true }).click();
+    await expect(main.getByText("样本不合格件数由 2 件更正为 3 件")).toBeVisible();
+    await expect(main.getByText("影响待复核", { exact: true })).toBeVisible();
+    await expect(main.getByText("原判定", { exact: true })).toBeVisible();
+    await expect(main.getByText("RECOUNT-IQC-E2E", { exact: true })).toBeVisible();
+    const { data: persisted } = await admin.get<{ inspection_result: string; defect_qty: number; linked_scar_id: string }>(path, scope);
+    expect(persisted).toMatchObject({ inspection_result: "rejected", defect_qty: 2, linked_scar_id: link.linked_scar_id });
   });
 });
 

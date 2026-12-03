@@ -18,6 +18,7 @@ from app.models.iqc_inspection import IqcInspection
 from app.models.mes import MESConnection, MESProductionOrder
 from app.models.supplier import SupplierSCAR
 from app.models.supplier_risk import SupplierRiskConfig
+from app.services import iqc_inspection_service
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -44,13 +45,13 @@ def request_headers(actor, key):
 
 async def rejected(case, **overrides):
     return await case.add_inspection(**({
-        "lot_no": LOT, "lot_qty": 500, "sample_qty": 80, "status": "judged",
+        "lot_no": LOT, "lot_qty": 500, "part_revision": "B", "sample_qty": 80, "status": "judged",
         "inspection_result": "rejected", "defect_qty": 2, "defect_description": "密封圈外观不合格",
         "judged_by": case.manager_id, "judged_at": datetime.now(UTC),
     } | overrides))
 
 
-async def erp_receipt(case, *, inventory_status="quarantine", lot=LOT):
+async def erp_receipt(case, *, inventory_status="quarantine", lot=LOT, inspection_id=None):
     factory_id = UUID(case.factory_id)
     connection = ERPConnection(
         name="IQC gate ERP", connector_type="rest", factory_id=factory_id,
@@ -71,7 +72,9 @@ async def erp_receipt(case, *, inventory_status="quarantine", lot=LOT):
             location_code="SZ-IQC-HOLD", lot_no=lot, supplier_lot_no=LOT,
             quantity=500, inventory_status=inventory_status, unit="pcs",
             factory_id=factory_id, product_line_code=case.product_line_code,
-            erp_raw_data={"container_ids": ["PV42-BOX-01", "PV42-BOX-02"]},
+            erp_raw_data={"container_ids": ["PV42-BOX-01", "PV42-BOX-02"]} | (
+                {"inspection_id": str(inspection_id)} if inspection_id else {}
+            ),
         ),
     ])
     await case.db.flush()
@@ -167,6 +170,66 @@ async def test_iqc09_late_old_success_cannot_override_new_hold(iqc_case):
     assert (await erp_balance(case))["inventory_status"] == "quarantine"
 
 
+async def test_iqc09_erp_release_cannot_exceed_recorded_warehouse_quantity(iqc_case):
+    case = iqc_case
+    inspected = await rejected(case, inspection_result="accepted", defect_qty=0)
+    connection = await erp_receipt(case)
+    balance = await case.db.scalar(select(ERPInventoryBalance).where(
+        ERPInventoryBalance.connection_id == connection.connection_id,
+    ))
+    balance.quantity = 50
+    await case.db.flush()
+    too_many = await release(case, inspected, execution_mode="erp", quantity=51)
+    assert too_many.status_code in DENIED, too_many.text
+    matching = body(await release(case, inspected, key="physical-count", execution_mode="erp", quantity=50))
+    assert matching["requested_quantity"] == 50 and matching["available_quantity"] == 0
+
+
+async def test_iqc17_correction_blocks_pending_release_and_preserves_warehouse_evidence(iqc_case):
+    case = iqc_case
+    inspected = await rejected(case, inspection_result="accepted", defect_qty=0)
+    connection = await erp_receipt(case)
+    path = inspection_path(inspected)
+    requested = body(await release(case, inspected, execution_mode="erp"))
+    corrected = body(await case.api.post(f"{path}/amendments", headers=case.manager, json={
+        "affected_lot": LOT, "reason": "复核计数错误", "evidence_ref": "COUNT-REVIEW",
+        "change": {"sample_defect_qty": {"before": 0, "after": 1}},
+    }))
+    assert corrected["impact_review"]["pending_release_ids"] == [requested["release_id"]]
+    late = await case.api.post(f"{path}/release/{requested['release_id']}/receipts", headers=case.manager, json={
+        "connection_id": str(connection.connection_id), "event_id": "STALE-01", "status": "succeeded",
+        "lot_no": LOT, "release_quantity": 500,
+    })
+    assert late.status_code == 409, late.text
+    fresh = await release(case, inspected, key="new-with-old-decision", execution_mode="erp")
+    assert fresh.status_code == 409, fresh.text
+    detail = body(await case.api.get(path, headers=case.viewer))
+    assert detail["release_review_required"] and detail["inspection_result"] == "accepted"
+    assert detail["release"]["available_quantity"] == 0
+    assert (await erp_balance(case))["inventory_status"] == "quarantine"
+
+
+async def test_iqc10_pending_hold_preserves_original_lot(iqc_case):
+    case = iqc_case
+    inspected = await rejected(case, status="pending", inspection_result="pending")
+    path = inspection_path(inspected)
+    headers = request_headers(case.manager, "equipment-hold")
+    payload = {"lot_no": LOT, "reason": "量具待核对", "quantity": 500}
+    for _ in range(2):
+        hold = body(await case.api.post(f"{path}/hold", headers=headers, json=payload))
+        assert hold["state"] == "pending_confirmation"
+    evidence = (await case.db.scalars(select(AuditLog).where(
+        AuditLog.record_id == inspected.inspection_id, AuditLog.action == "INVENTORY_HOLD",
+    ))).all()
+    assert len(evidence) == 1
+    changed = await case.api.put(path, headers=case.manager, json={"lot_no": "OTHER-LOT", "lot_qty": 100})
+    assert changed.status_code in DENIED, changed.text
+    with pytest.raises(ValueError, match="已有库存记录"):
+        await iqc_inspection_service.delete_inspection(case.db, inspected.inspection_id, case.manager_id)
+    current = body(await case.api.get(path, headers=case.manager))
+    assert (current["lot_no"], current["lot_qty"]) == (LOT, 500)
+
+
 @pytest.mark.parametrize(("reason", "lot_no", "result"), [
     ("不合格", LOT, "rejected"), ("标识缺失", None, "pending"), ("来料凭证无法核对", LOT, "pending"),
 ])
@@ -174,7 +237,7 @@ async def test_iqc10_holds_identify_scope_and_containers(iqc_case, reason, lot_n
     case = iqc_case
     inspected = await rejected(case, lot_no=lot_no, inspection_result=result,
                                status="judged" if result == "rejected" else "pending")
-    await erp_receipt(case)
+    await erp_receipt(case, inspection_id=inspected.inspection_id if lot_no is None else None)
     current = body(await case.api.get(inspection_path(inspected), headers=case.warehouse))
     assert current["inspection_result"] == result
     held = current.get("containment")
@@ -297,12 +360,33 @@ async def test_iqc11_cannot_close_a_rejected_lot_before_disposition(iqc_case):
     assert response.status_code in DENIED, response.text
 
 
+async def test_iqc11_full_confirmed_disposition_permits_closing_rejected_lot(iqc_case):
+    case = iqc_case
+    inspected = await rejected(case)
+    path = inspection_path(inspected)
+    disposition = body(await case.api.post(
+        f"{path}/dispositions", headers=case.manager,
+        json={"type": "return", "quantity": 500, "lot_no": LOT, "reason": "整批退货", "reference": "RET-CLOSE"},
+    ))
+    pending_close = await case.api.post(f"{path}/close", headers=case.manager)
+    assert pending_close.status_code in DENIED, pending_close.text
+    confirmed = body(await case.api.post(
+        f"{path}/dispositions/{disposition['disposition_id']}/receipts", headers=case.warehouse,
+        json={"event_id": "RET-CLOSED", "status": "succeeded", "quantity": 500, "lot_no": LOT,
+              "reference": "RET-CLOSE"},
+    ))
+    assert confirmed["held_quantity"] == confirmed["available_quantity"] == 0
+    closed = body(await case.api.post(f"{path}/close", headers=case.manager))
+    assert closed["status"] == "closed" and closed["inspection_result"] == "rejected"
+
+
 def concession_values(**overrides):
     return {
         "reason": "外观局部偏差，经批准用于指定装配",
         "risk_assessment": "不影响密封面，仅限指定用途",
         "customer_approval_required": True, "customer_approval_status": "approved",
         "customer_approval_reference": "CUST-PV42-CONCESSION-01",
+        "customer_reference": "CUSTOMER-PV42",
         "purpose": "PV-42 指定客户订单", "part_revision": "B",
         "lot_no": LOT, "approved_quantity": 100,
         "valid_until": (date.today() + timedelta(days=1)).isoformat(),
@@ -325,6 +409,18 @@ async def test_iqc12_invalid_concession_preserves_original_rejection(iqc_case, i
     assert detail["inspection_result"] == "rejected", detail
     assert not detail.get("concession")
     assert response.status_code in DENIED, response.text
+
+
+async def test_iqc12_legacy_lot_needs_received_revision_evidence(iqc_case):
+    case = iqc_case
+    inspected = await rejected(case, part_revision=None)
+    path = f"{inspection_path(inspected)}/concession"
+    unverified = await case.api.post(path, headers=case.manager, json=concession_values())
+    assert unverified.status_code in DENIED, unverified.text
+    await erp_receipt(case)
+    with_receipt = body(await case.api.post(path, headers=case.manager, json=concession_values()))
+    assert with_receipt["inspection_result"] == "rejected"
+    assert with_receipt["concession"]["part_revision"] == "B"
 
 
 @pytest.mark.parametrize("second_quantity", [25, 26])
@@ -368,6 +464,19 @@ async def test_iqc12_independent_warehouse_requests_cannot_double_claim_remainin
     assert sorted([first.status_code // 100, second.status_code // 100]) == [2, 4], (first.text, second.text)
     report = body(await case.api.get(inspection_path(inspected), headers=case.warehouse))
     assert report["concession"]["released_quantity"] == 100
+
+
+async def test_iqc15_manual_rejection_still_creates_a_scar_draft(iqc_case):
+    case = iqc_case
+    created = body(await case.api.post(INSPECTIONS, headers=case.manager, json=case.create_payload(material_id=None)))
+    path = f"{INSPECTIONS}/{created['inspection_id']}"
+    body(await case.api.post(f"{path}/start", headers=case.manager))
+    judged = body(await case.api.post(f"{path}/judge", headers=case.manager, json={
+        "inspection_result": "rejected", "sample_qty": 80, "defect_qty": 1, "part_revision": "B",
+    }))
+    assert judged["part_revision"] == "B"
+    link = body(await case.api.post(f"{path}/trigger-scar", headers=case.manager))
+    assert link["linked_scar_id"] and link["inspection_result"] == "rejected"
 
 
 @pytest.mark.parametrize("original_result", ["accepted", "pending"])
@@ -429,6 +538,50 @@ async def test_iqc13_saved_reinspection_result_does_not_replace_initial_record(i
     assert (first["inspection_result"], first["lot_qty"], first["defect_qty"]) == ("rejected", 500, 2)
     assert (second["inspection_result"], second["lot_qty"], second["defect_qty"]) == ("accepted", 498, 0)
     assert second["parent_inspection_id"] == str(original.inspection_id)
+
+
+async def test_iqc13_child_release_uses_confirmed_sorting_and_transfers_original_inventory_once(iqc_case):
+    case = iqc_case
+    parent = await rejected(case)
+    parent_path = inspection_path(parent)
+    child_lot = f"{LOT}-SORTED"
+    source = "PV42-SORT-CONFIRMED"
+    child = body(await case.api.post(
+        f"{parent_path}/request-reinspect", headers=case.engineer, json={
+            "reason": "分选后验证剩余物料", "source_lot_no": LOT, "lot_no": child_lot,
+            "quantity": 498, "scrapped_quantity": 2, "evidence_reference": source,
+        },
+    ))
+    child_path = f"{INSPECTIONS}/{child['inspection_id']}"
+    body(await case.api.post(f"{child_path}/start", headers=case.inspector))
+    body(await case.api.post(f"{child_path}/judge", headers=case.manager, json={
+        "inspection_result": "accepted", "defect_qty": 0, "sample_qty": 498,
+    }))
+    args = {"execution_mode": "local", "lot_no": child_lot, "release_quantity": 498}
+    no_evidence = await case.api.post(f"{child_path}/release", headers=request_headers(case.warehouse, "child"), json=args)
+    assert no_evidence.status_code in DENIED, no_evidence.text
+
+    for kind, count, reference in (("sort", 498, source), ("scrap", 2, "PV42-SCRAP-CONFIRMED")):
+        disposition = body(await case.api.post(
+            f"{parent_path}/dispositions", headers=request_headers(case.manager, kind), json={
+                "type": kind, "quantity": count, "lot_no": LOT, "reason": "分选处理", "reference": reference,
+            },
+        ))
+        body(await case.api.post(f"{parent_path}/dispositions/{disposition['disposition_id']}/receipts",
+                                 headers=case.warehouse, json={
+            "event_id": f"confirmed-{kind}", "status": "succeeded", "quantity": count,
+            "lot_no": LOT, "reference": reference,
+        }))
+    for _ in range(2):
+        executed = body(await case.api.post(
+            f"{child_path}/release", headers=request_headers(case.warehouse, "child"), json=args,
+        ))
+        assert executed["available_quantity"] == 498
+    parent_detail = body(await case.api.get(parent_path, headers=case.viewer))
+    assert parent_detail["inspection_result"] == "rejected"
+    assert parent_detail["containment"]["state"] == "disposed"
+    assert parent_detail["containment"]["quantity"] == 0
+    assert parent_detail["inventory_disposition"]["available_qty"] == 0
 
 
 @pytest.mark.parametrize("confirmed", [False, True])

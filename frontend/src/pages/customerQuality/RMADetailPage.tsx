@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { App, Button, DatePicker, Form, Input, InputNumber, Select, Space } from "antd";
-import dayjs from "dayjs";
+import { App, Button, Form, Input, InputNumber, Modal, Space } from "antd";
+import { isAxiosError } from "axios";
 import { useTranslation } from "react-i18next";
 import {
   cancelRMA,
@@ -13,10 +13,15 @@ import {
   markRMAActionPending,
   startRMAAnalysis,
   updateRMARecord,
+  type RMAClosurePayload,
+  type RMACancellationPayload,
 } from "../../api/customerQuality";
-import type { RMARecord } from "../../types";
+import type { RMADetail, RMARecord } from "../../types";
 import { usePermission } from "../../hooks/usePermission";
 import { DataCard, PageShell, StatusBadge } from "../../components/design";
+import RMAReceiptPanel from "./RMAReceiptPanel";
+import RMAWorkflowPanel from "./RMAWorkflowPanel";
+import CloseoutDownloadButton from "./CloseoutDownloadButton";
 
 const rmaStatusVariant = (status: string) => {
   switch (status) {
@@ -40,9 +45,17 @@ export default function RMADetailPage() {
   const navigate = useNavigate();
   const [form] = Form.useForm();
   const [linkForm] = Form.useForm();
-  const [data, setData] = useState<RMARecord | null>(null);
+  const [closeForm] = Form.useForm<RMAClosurePayload>();
+  const [cancelForm] = Form.useForm<RMACancellationPayload>();
+  const [data, setData] = useState<RMADetail | null>(null);
   const [_loading, setLoading] = useState(false);
+  const [showCloseForm, setShowCloseForm] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [showCancellation, setShowCancellation] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const { canEdit, canApprove } = usePermission();
+  const formalClosure = !!data && (data.receipts.length > 0 || !!data.authorization || data.analysis_records.length > 0
+    || data.responsibility_decisions.length > 0 || data.dispositions.length > 0);
 
   const load = async () => {
     if (!id) return;
@@ -52,7 +65,6 @@ export default function RMADetailPage() {
       setData(rma);
       form.setFieldsValue({
         ...rma,
-        received_date: rma.received_date ? dayjs(rma.received_date) : null,
       });
       linkForm.setFieldsValue({
         complaint_id: rma.complaint_id,
@@ -72,11 +84,8 @@ export default function RMADetailPage() {
   const save = async (values: Record<string, unknown>) => {
     if (!id) return;
     try {
-      const updated = await updateRMARecord(id, {
-        ...values,
-        received_date: values.received_date ? (values.received_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
-      });
-      setData(updated);
+      await updateRMARecord(id, values);
+      await load();
       message.success(tc("messages.saveSuccess", "已保存"));
     } catch {
       message.error(tc("messages.saveFailed", "保存失败"));
@@ -85,12 +94,45 @@ export default function RMADetailPage() {
 
   const runAction = async (action: () => Promise<RMARecord>, success: string) => {
     try {
-      const updated = await action();
-      setData(updated);
+      await action();
       message.success(success);
       await load();
     } catch {
       message.error(tc("messages.operationFailed", "操作失败"));
+    }
+  };
+
+  const handleClose = async (values: RMAClosurePayload) => {
+    if (!data || closing) return;
+    setClosing(true);
+    try {
+      await closeRMA(data.rma_id, formalClosure ? { conclusion: values.conclusion } : values);
+      await load();
+      setShowCloseForm(false);
+      closeForm.resetFields();
+      message.success(t("messages.closed", "已关闭"));
+    } catch (error) {
+      const detail: unknown = isAxiosError(error) ? error.response?.data?.detail : undefined;
+      message.error(typeof detail === "string" ? detail : tc("messages.operationFailed", "操作失败"));
+    } finally {
+      setClosing(false);
+    }
+  };
+
+  const handleCancellation = async (values: RMACancellationPayload) => {
+    if (!data || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelRMA(data.rma_id, values);
+      await load();
+      setShowCancellation(false);
+      cancelForm.resetFields();
+      message.success(t("messages.cancelled", "已取消"));
+    } catch (error) {
+      const detail: unknown = isAxiosError(error) ? error.response?.data?.detail : undefined;
+      message.error(typeof detail === "string" ? detail : tc("messages.operationFailed", "操作失败"));
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -117,12 +159,18 @@ export default function RMADetailPage() {
         </Space>
       }
       actions={
-        canEdit('customer_quality') && data ? (
+        data?.status === "closed" ? (
+          <CloseoutDownloadButton collection="rma-records" id={data.rma_id} number={data.rma_no} />
+        ) : canEdit('customer_quality') && data ? (
           <Space>
             <Button onClick={() => runAction(() => startRMAAnalysis(data.rma_id), t("messages.analysisStarted", "已进入分析"))}>{t("actions.analyze", "分析")}</Button>
             <Button onClick={() => runAction(() => markRMAActionPending(data.rma_id), t("messages.markedActionPending", "已标记等待措施"))}>{t("actions.markActionPending", "等待措施")}</Button>
-            <Button onClick={() => runAction(() => cancelRMA(data.rma_id), t("messages.cancelled", "已取消"))}>{tc("actions.cancel", "取消")}</Button>
-            {canApprove('customer_quality') && <Button type="primary" onClick={() => runAction(() => closeRMA(data.rma_id), t("messages.closed", "已关闭"))}>{tc("actions.close", "关闭")}</Button>}
+            {canApprove('customer_quality') && !data.received_date && ["open", "analysis"].includes(data.status) && (
+              <Button onClick={() => setShowCancellation(true)}>{tc("actions.cancel", "取消")}</Button>
+            )}
+            {canApprove('customer_quality') && data.status === "action_pending" && (
+              <Button type="primary" onClick={() => setShowCloseForm(true)}>{tc("actions.close", "关闭")}</Button>
+            )}
           </Space>
         ) : null
       }
@@ -131,20 +179,16 @@ export default function RMADetailPage() {
         <DataCard title={t("form.rma.rmaNo", "RMA 信息")}>
           <Form form={form} layout="vertical" onFinish={save} disabled={!canEdit('customer_quality')}>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
-              <Form.Item name="product_id" label={t("form.rma.productId", "产品号")}><Input /></Form.Item>
-              <Form.Item name="batch_no" label={t("form.rma.batchNo", "批次号")}><Input /></Form.Item>
-              <Form.Item name="serial_number" label={t("form.rma.serialNumber", "序列号")}><Input /></Form.Item>
-              <Form.Item name="return_qty" label={t("form.rma.returnQty", "退货数量")}><InputNumber style={{ width: "100%" }} min={1} /></Form.Item>
+              <Form.Item name="product_id" label={t("form.rma.productId", "产品号")}><Input disabled={!!(data?.authorization || data?.received_date)} /></Form.Item>
+              <Form.Item name="batch_no" label={t("form.rma.batchNo", "批次号")}><Input disabled={!!(data?.authorization || data?.received_date)} /></Form.Item>
+              <Form.Item name="serial_number" label={t("form.rma.serialNumber", "序列号")}><Input disabled={!!(data?.authorization || data?.received_date)} /></Form.Item>
+              <Form.Item name="return_qty" label={t("form.rma.returnQty", "退货数量")}><InputNumber disabled={!!(data?.authorization || data?.received_date)} style={{ width: "100%" }} min={1} /></Form.Item>
               <Form.Item name="defect_type" label={t("form.rma.defectType", "不良类型")}><Input /></Form.Item>
-              <Form.Item name="responsibility" label={t("form.rma.responsibility", "责任判定")}><Select allowClear options={[
-                { value: "supplier", label: t("responsibility.supplier", "供应商") },
-                { value: "internal", label: t("responsibility.internal", "自制") },
-                { value: "transport", label: t("responsibility.transport", "运输") },
-                { value: "customer_misuse", label: t("responsibility.customer_misuse", "客户误用") },
-                { value: "unknown", label: t("responsibility.unknown", "未知") },
-              ]} /></Form.Item>
+              <Form.Item label={t("form.rma.responsibility", "责任判定")}>
+                <span>{data?.responsibility ? t(`responsibility.${data.responsibility}`) : "—"}</span>
+              </Form.Item>
               <Form.Item name="tracking_number" label={t("form.rma.trackingNumber", "物流单号")}><Input /></Form.Item>
-              <Form.Item name="received_date" label={t("form.rma.receivedDate", "接收日期")}><DatePicker style={{ width: "100%" }} /></Form.Item>
+              <Form.Item label={t("form.rma.receivedDate", "接收日期")}><span>{data?.received_date ?? "—"}</span></Form.Item>
             </div>
             <Form.Item name="analysis_result" label={t("form.rma.analysisResult", "分析结果")}><Input.TextArea rows={4} /></Form.Item>
             <Form.Item name="corrective_action" label={t("form.rma.correctiveAction", "纠正措施")}><Input.TextArea rows={4} /></Form.Item>
@@ -163,6 +207,53 @@ export default function RMADetailPage() {
           </pre>
         </DataCard>
       </div>
+      {data && <RMAReceiptPanel record={data} reload={load} />}
+      {data && <RMAWorkflowPanel record={data} reload={load} />}
+      <Modal
+        title={t("form.rma.closure.title")}
+        open={showCloseForm}
+        onOk={() => closeForm.submit()}
+        onCancel={() => {
+          setShowCloseForm(false);
+          closeForm.resetFields();
+        }}
+        okText={t("form.rma.closure.confirm")}
+        confirmLoading={closing}
+      >
+        <Form form={closeForm} layout="vertical" onFinish={handleClose}>
+          {!formalClosure && <>
+          <Form.Item name="received_qty" label={t("form.rma.closure.receivedQty")} rules={[{ required: true }]}>
+            <InputNumber min={1} precision={0} />
+          </Form.Item>
+          <Form.Item name="receipt_reference" label={t("form.rma.closure.receiptReference")} rules={[{ required: true, whitespace: true }]}>
+            <Input maxLength={200} />
+          </Form.Item>
+          <Form.Item name="disposed_qty" label={t("form.rma.closure.disposedQty")} rules={[{ required: true }]}>
+            <InputNumber min={1} precision={0} />
+          </Form.Item>
+          <Form.Item name="disposition_reference" label={t("form.rma.closure.dispositionReference")} rules={[{ required: true, whitespace: true }]}>
+            <Input maxLength={200} />
+          </Form.Item>
+          </>}
+          <Form.Item name="conclusion" label={t("form.rma.closure.conclusion")} rules={[{ required: true, whitespace: true }]}>
+            <Input.TextArea rows={3} maxLength={2000} />
+          </Form.Item>
+        </Form>
+      </Modal>
+      <Modal open={showCancellation} title={t("evidence.rmaCancellation")} onOk={() => cancelForm.submit()}
+        onCancel={() => { setShowCancellation(false); cancelForm.resetFields(); }} confirmLoading={cancelling}>
+        <Form form={cancelForm} layout="vertical" onFinish={handleCancellation}>
+          <Form.Item name="reason" label={t("evidence.reason")} rules={[{ required: true, whitespace: true }]}>
+            <Input.TextArea maxLength={2000} />
+          </Form.Item>
+          <Form.Item name="customer_evidence_ref" label={t("evidence.customerCancellationRef")} rules={[{ required: true, whitespace: true }]}>
+            <Input maxLength={200} />
+          </Form.Item>
+          <Form.Item name="logistics_evidence_ref" label={t("evidence.logisticsCancellationRef")} rules={[{ required: true, whitespace: true }]}>
+            <Input maxLength={200} />
+          </Form.Item>
+        </Form>
+      </Modal>
     </PageShell>
   );
 }

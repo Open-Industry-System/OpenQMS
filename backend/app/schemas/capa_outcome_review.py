@@ -89,6 +89,8 @@ class CapaOutcomeReview(OutcomeModel):
     binding_status: Literal["pending", "verified", "legacy_unversioned", "unverifiable"]
     core: OutcomeCore = Field(repr=False)
     d5_measures: list[OutcomeD5Measure] = Field(default_factory=list, repr=False)
+    corrective_actions: list[dict] = Field(default_factory=list, repr=False)
+    effectiveness_verifications: list[dict] = Field(default_factory=list, repr=False)
     verifications: list[VerificationResponse] = Field(repr=False)
     d7_actions: list[D7NodeActionResponse] = Field(repr=False)
     doc_gate: OutcomeDocGate | None = Field(repr=False)

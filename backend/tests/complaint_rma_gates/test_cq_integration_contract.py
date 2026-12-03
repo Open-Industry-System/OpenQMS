@@ -417,6 +417,8 @@ async def test_cq19_tenant_boundary_covers_both_records_and_formal_decisions(cq_
 
 @pytest.mark.parametrize("second_action", ["close", "start-investigation"])
 async def test_cq20_concurrent_closure_and_return_to_investigation_persist_one_decision(cq_committed_case, second_action):
+    from tests.complaint_rma_gates.test_complaint_contract import closure_packet, record_closure_packet
+
     case = cq_committed_case
     row = await case.add_complaint(
         status="responded", preliminary_response="终稿已交付",
@@ -424,12 +426,8 @@ async def test_cq20_concurrent_closure_and_return_to_investigation_persist_one_d
     )
     await case.db.commit()
     path = complaint_path(row)
-    evidence = {
-        "final_reply": {"version": 2, "delivery_status": "delivered", "delivery_reference": "FINAL-PV42-V2"},
-        "customer_confirmation": {"required": False},
-        "disposition": {"status": "complete"},
-        "correction": {"status": "verified"},
-    }
+    evidence = closure_packet(customer_confirmation={"status": "not_required"})
+    await record_closure_packet(case, row, evidence)
     responses = await asyncio.gather(
         case.api.post(f"{path}/close", headers=case.manager, json=evidence),
         case.api.post(f"{path}/{second_action}", headers=case.second_manager, json=evidence),
@@ -460,6 +458,7 @@ async def test_cq20_concurrent_warehouse_receipts_count_the_same_serial_once(cq_
             "receipt_reference": f"GR-PV42-{index}", "tracking_number": "TRACK-PV42",
             "received_at": "2026-11-12T10:00:00+08:00", "quantity": 1,
             "serial_numbers": [SERIALS[0]], "warehouse_location": "隔离区 A",
+            "receiving_address": "苏州工厂退货隔离区",
         })
         for index in (1, 2)
     ))

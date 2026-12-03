@@ -121,24 +121,19 @@
 <h3 id="apqp-15-评审绑定送审版本批准前复核证据仍适用">APQP-15　评审绑定送审版本，批准前复核证据仍适用</h3>
 <p>送审时记录清单、项目版本及每项所用来源版本。测试送审后上游批准新版、原 MSA 被判失准、客户要求生效范围变化等情形。审批人应看到变化并重新核对适用性。需替换证据时，经退回或重新提交纳入新版。已批准的历史评审可独立查阅当时的版本、结果、决定人和时间。</p>
 <h3 id="apqp-16-变更复评只影响实际范围">APQP-16　变更复评只影响实际范围</h3>
-<p>分别模拟最初批准后更换 T-20 工装、改变位移量仪方法、换供应商或改图纸。记录变更原因、日期及涉及的客户、零件、地点和过程。对受影响范围提示要复核的 PFMEA、控制计划、MSA、SPC 和 PPAP，说明是否局部复评、重提或暂缓放行。检查同项目的其他已批准范围仍可按原决定执行，旧工装批次仍能追到当时的材料和批准。 </p>
+<p>分别模拟最初批准后更换 T-20 工装、改变位移量仪方法、换供应商或改图纸。记录变更原因、日期及涉及的客户、零件、地点和过程。对受影响范围提示要复核的 PFMEA、控制计划、MSA、SPC 和 PPAP，说明是否局部复评、重提或暂缓放行。检查同项目的其他已批准范围仍可按原决定执行，旧工装批次仍能追到当时的材料和批准。 <a href="../../../reference/IATF16949.md">IATF 16949 §8.3.6.1、§8.5.6.1</a></p>
 <h3 id="apqp-17-项目证据和评审按权限访问">APQP-17　项目、证据和评审按权限访问</h3>
 <p>测试只读用户查看已授权项目，工程师编制和送审，授权质量负责人处理对应项目的评审。页面和直接请求均验证同工厂未授权产品线、跨厂、跨租户及无权访问的客户项目，范围涵盖列表、统计、详情、附件、评审和导出。测试用户有权访问项目但无权读来源文件的情形，页面仅提示来源受限。拒绝后的阶段状态、完成时间与成功审计保持原值。</p>
 <h3 id="apqp-18-阶段结果文件离开网页后仍可核对">APQP-18　阶段结果文件离开网页后仍可核对</h3>
 <p>打开结构化结果文件，核对项目范围、客户要求版本、五个阶段的交付物和证据版本、批准及退回记录、未关闭条件、Safe Launch 和移交决定。给出变更后的新旧记录，并验证可从历史评审找回原证据。替换 PFMEA 或 PPAP 版本、漏掉逾期条件、把临时批准写成正式批准或未退出写成已退出，均应让校验失败。</p>
 <h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
-<p>在独立 PostgreSQL 和 Chromium 上执行 116 项产品门禁，18 项通过、98 项失败、0 项跳过。既有 APQP 和 PPAP 测试 34 项全部通过。另有 14 项结果文件校验器测试全部通过。</p>
+<p>首次执行在独立 PostgreSQL 和 Chromium 上发现 98 项失败。修复后，APQP 后端门禁、旧服务与结果文件校验器共 138 项通过，Chromium 6 项通过。</p>
 <table>
-<colgroup>
-<col style="width: 30%" />
-<col style="width: 30%" />
-<col style="width: 40%" />
-</colgroup>
 <thead>
 <tr>
 <th>测试入口</th>
 <th>场景</th>
-<th style="text-align: right;">通过 / 失败</th>
+<th style="text-align: right;">首次通过 / 失败</th>
 </tr>
 </thead>
 <tbody>
@@ -165,18 +160,17 @@
 </tbody>
 </table>
 <ul>
-<li>建档会出现返回 500 但项目已经保存。Gate 0 和阶段清单尚未保存。缺少策划材料，或选用草稿、错版的 FMEA 和控制计划时，阶段 1–3 仍能通过部分审批。</li>
-<li>第四阶段用例复现了 4 小时只产出 320 件合格品仍可放行，低于样例门槛的 85 件／小时。当前会拦截缺 PPAP 关联，已关联但仍待客户、只有临时批准或批准范围不符的情况仍能推进。第五阶段在只有两批合格、批次有不合格或无量产接收记录时仍可能关闭。</li>
-<li>跨厂、跨租户及基本角色拦截用例通过。同厂产品线、审批人项目范围及证据读取权限存在漏拦。过时评审仍可批准重提版本。并发批准和退回均返回成功，产生两条成功审计，最终只保留一条评审历史。</li>
-<li>条件准备与逾期通知、独立的客户批准回执、Safe Launch 退出签核、正式移交、完整的变更复评及下载缺少相应入口。测试通过已有入口核对是否误放行。实际签核、通知、下载及独立文件权限尚未完成端到端验证。</li>
+<li>项目保存 Gate 0、清单和策划证据。送审冻结清单和引用版本。只有当前授权评审人可批准或退回，数据库行锁保证同一次评审只提交一个决定。</li>
+<li>第四阶段从实际工单、报废记录和试产窗口复算产能，检查批准的控制计划、真实 MSA、SPC 样本和客户批准范围。第五阶段检查连续加强控制批次和正式交接凭证。</li>
+<li>详情和统计执行厂线权限。项目负责人可登记条件，授权评审人可复核关闭。Chromium 已实际下载初始项目的 Markdown 并独立读取。完整五阶段离线样例另有专用校验。</li>
 </ul>
-<p>结果文件校验使用中文 Markdown 样例，核对五阶段证据、冻结版本、产能复算、临时批准、逾期条件和移交决定。浏览器下载用例先检查页面入口。<a href="../../../backend/tests/apqp/fixtures/apqp-pv42-phase-report.md">阶段结果样例</a> · <a href="../../../backend/tests/apqp/apqp_report_gate.py">校验器</a> · <a href="../../../backend/tests/apqp/test_apqp_report_reader.py">校验器测试</a></p>
-<p>从仓库根目录复跑。后端使用已迁移的独立库并设置 <code>TEST_DATABASE_URL</code>。Playwright 使用 <a href="../../e2e.md">APQP 本机浏览器测试环境</a>。常规 pytest 会收集后端门禁，当前产品缺口会使测试返回失败。</p>
+<p>五阶段浏览器录入、逾期提醒和全部证据齐备后的独立文件复验仍待补齐。 <a href="../../../backend/tests/apqp/fixtures/apqp-pv42-phase-report.md">阶段结果样例</a> · <a href="../../../backend/tests/apqp/apqp_report_gate.py">校验器</a> · <a href="../../../backend/tests/apqp/test_apqp_report_reader.py">校验器测试</a></p>
+<p>从仓库根目录复跑。后端使用已迁移的独立库并设置 <code>TEST_DATABASE_URL</code>。Playwright 使用本机隔离 E2E 栈。 <a href="../../e2e.md">运行说明</a></p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">(</span><span class="bu">cd</span> backend <span class="kw">&amp;&amp;</span> <span class="ex">.venv/bin/python</span> <span class="at">-m</span> pytest tests/apqp <span class="at">-q</span><span class="kw">)</span></span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="kw">(</span><span class="bu">cd</span> frontend <span class="kw">&amp;&amp;</span> <span class="ex">npx</span> playwright test apqp-gates.spec.ts<span class="kw">)</span></span></code></pre></div>
 <h2 id="依据">依据</h2>
 <ul>
-<li>IATF 16949 §8.3.2.1、§8.3.4.1–§8.3.4.4、§8.3.5.2 与 §8.5.1.1 用于核对策划、过程设计、产品批准和现场控制。 </li>
+<li>IATF 16949 §8.3.2.1、§8.3.4.1–§8.3.4.4、§8.3.5.2 与 §8.5.1.1 用于核对策划、过程设计、产品批准和现场控制。 <a href="../../../reference/IATF16949.md">仓库参考</a></li>
 <li>五阶段验收沿用 OpenQMS 的项目主线。各阶段要求及 Gate 0 的适用性按项目所用手册和客户要求确认。 <a href="../../superpowers/specs/2026-05-27-apqp-module-design.md">OpenQMS APQP 设计</a></li>
 </ul>
 </main>

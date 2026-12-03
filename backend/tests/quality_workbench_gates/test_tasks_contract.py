@@ -6,6 +6,7 @@ routes and field names. The source review and SCAR endpoints remain native.
 
 import asyncio
 from datetime import UTC, date, datetime
+from unittest.mock import patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from app.models.management_review_report import ReviewReport
 from app.models.quality_goal import QualityGoal
 from app.models.supplier import Supplier, SupplierSCAR
 from tests.quality_goal_gates.test_measurement_contract import seed_iqc_result
+from tests.quality_workbench_gates.test_metrics_contract import add_inspection
 
 pytestmark = pytest.mark.requires_db
 
@@ -282,14 +284,45 @@ async def add_scar(case, *, status="responded"):
     )
     case.db.add(supplier)
     await case.db.flush()
+    original = None
+    if status == "responded":
+        original = await add_inspection(
+            case, supplier, product_line_code=case.line, lot_no="WB-ROOT-LOT",
+            inspection_date=date(2026, 11, 1), judged_at=datetime(2026, 11, 1, 10, tzinfo=UTC),
+        )
     scar = SupplierSCAR(
-        scar_no=f"SCAR-WB-{tag}", supplier_id=supplier.supplier_id, source_type="manual",
+        scar_no=f"SCAR-WB-{tag}", supplier_id=supplier.supplier_id,
+        source_type="iqc" if original else "manual", source_id=original.inspection_id if original else None,
         factory_id=case.factory_id, product_line_code=case.line, description="L1120 密封圈来料整改",
-        status=status, requested_action="提交隔离与再发防止证据", due_date=date(2026, 12, 1),
+        status="in_progress" if original else status, requested_action="提交隔离与再发防止证据", due_date=date(2026, 12, 1),
         issued_by=case.engineer_id, issued_date=date(2026, 11, 27), created_at=SIGNED_AT,
     )
     case.db.add(scar)
     await case.db.flush()
+    if original is not None:
+        verified_batch = await add_inspection(
+            case, supplier, product_line_code=case.line, lot_no="WB-VERIFICATION-LOT", inspection_result="accepted",
+            inspection_date=date(2026, 11, 20), judged_at=datetime(2026, 11, 20, 10, tzinfo=UTC),
+        )
+        await case.db.commit()
+        checked(await scar_action(
+            case, scar, "engineer", "respond", supplier_response="已提供纠正措施与验证计划所需回复",
+            reply_version=1, manufacturing_site="Workbench 测试工厂", supplier_responder="测试质量联系人",
+            received_at="2026-11-07T09:00:00Z", source_message_id=f"WB-REPLY-{tag}", channel="manual",
+            evidence_refs=[{"source_inspection_id": str(original.inspection_id), "lot_no": original.lot_no,
+                            "file": f"WB-REPLY-{tag}.pdf"}],
+        ))
+        with patch("app.services.scar_effectiveness_service._now", return_value=datetime(2026, 11, 8, tzinfo=UTC)):
+            checked(await scar_action(case, scar, "manager", "approve_verification_plan", reply_version=1, verification_plan={
+                "start_on": "2026-11-12", "end_on": "2026-11-25", "manufacturing_site": "Workbench 测试工厂",
+                "part_no": original.part_no, "part_revision": "B", "distinct_lot_count": 1, "samples_per_lot": 32,
+                "max_out_of_spec_per_lot": 0, "requires_first_article": False,
+            }))
+        scar.wb_verify_evidence = {
+            "reply_version": 1, "verification_plan_version": 1,
+            "verification_batches": [{"inspection_id": str(verified_batch.inspection_id), "manufacturing_site": "Workbench 测试工厂",
+                                     "part_revision": "B", "traceability_reference": f"WB-LOT-TRACE-{tag}"}],
+        }
     return scar
 
 
@@ -298,8 +331,9 @@ def scar_path(scar):
 
 
 async def scar_action(case, scar, actor, action, **inputs):
+    evidence = getattr(scar, "wb_verify_evidence", {}) if action == "verify" else {}
     return await case.api.post(f"{scar_path(scar)}/transition", headers=getattr(case, actor),
-                               json={"action": action, **inputs})
+                               json={"action": action, **evidence, **inputs})
 
 
 async def stored_scar(case, scar):
@@ -317,12 +351,13 @@ async def test_wb11_native_action_checks_current_permission_and_source_state(wb)
     scar = await add_scar(wb)
     denied = await scar_action(wb, scar, "engineer", "verify")
     assert denied.status_code == 403, denied.text
-    assert (await stored_scar(wb, scar))["status"] == "responded" and not await transitions(wb, scar)
+    origin = await transitions(wb, scar)
+    assert (await stored_scar(wb, scar))["status"] == "responded" and len(origin) == 1
     checked(await scar_action(wb, scar, "manager", "verify"))
     replay = await scar_action(wb, scar, "manager", "verify")
     assert replay.status_code in INVALID, replay.text
     assert (await stored_scar(wb, scar))["status"] == "verified"
-    event, = await transitions(wb, scar)
+    event, = [row for row in await transitions(wb, scar) if row not in origin]
     assert (event.old_values["status"], event.new_values["status"], event.operated_by) == ("responded", "verified", wb.manager_id)
 
 
@@ -450,19 +485,23 @@ async def test_wb20_concurrent_source_transition_logs_only_one_completion(wb_com
     assert any(response.is_success for response in responses), [response.text for response in responses]
     assert all(response.is_success or response.status_code in INVALID for response in responses)
     assert (await stored_scar(case, scar))["status"] == "verified"
-    events = await transitions(case, scar)
+    events = [row for row in await transitions(case, scar) if (row.new_values or {}).get("status") == "verified"]
     assert len(events) == 1, [(event.old_values, event.new_values) for event in events]
 
 
 async def test_wb20_failed_source_commit_leaves_no_completion_then_retry_succeeds_once(wb_committed):
     case = wb_committed
     scar = await add_scar(case)
-    await case.db.execute(text("ALTER TABLE audit_logs ADD CONSTRAINT wb_verify_failure CHECK (action <> 'TRANSITION')"))
+    await case.db.execute(text(
+        "ALTER TABLE audit_logs ADD CONSTRAINT wb_verify_failure "
+        "CHECK (action <> 'TRANSITION' OR new_values->>'status' IS DISTINCT FROM 'verified')"
+    ))
     await case.db.commit()
     failed = await scar_action(case, scar, "manager", "verify")
     assert not failed.is_success, failed.text
-    assert (await stored_scar(case, scar))["status"] == "responded" and not await transitions(case, scar)
+    assert (await stored_scar(case, scar))["status"] == "responded"
+    assert not [row for row in await transitions(case, scar) if (row.new_values or {}).get("status") == "verified"]
     await case.db.execute(text("ALTER TABLE audit_logs DROP CONSTRAINT wb_verify_failure"))
     await case.db.commit()
     assert checked(await scar_action(case, scar, "manager", "verify"))["status"] == "verified"
-    assert len(await transitions(case, scar)) == 1
+    assert len([row for row in await transitions(case, scar) if (row.new_values or {}).get("status") == "verified"]) == 1

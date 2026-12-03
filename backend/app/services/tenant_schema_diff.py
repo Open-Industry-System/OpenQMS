@@ -11,6 +11,7 @@ from app.core.tenant_utils import strict_tenant_search_path_sql
 from app.core.tenant_sql_tokens import rewrite_qualifiers, scan_sql
 
 MANIFEST_PATH = Path(__file__).resolve().parents[2] / "alembic_tenant/snapshot/manifest.json"
+MODULE_GATE_PREDECESSOR_PATH = MANIFEST_PATH.parents[1] / "module_gate_predecessor.json"
 EXCLUDED = frozenset({"tenants", "tenant_migrations", "tenant_attachment_storage_disposals", "platform_login_attempts", "platform_admin_users", "reference_templates",
                       "alembic_version", "tenant_schema_version"})
 
@@ -149,6 +150,14 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     strict_tenant_search_path_sql(tenant_schema)
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
+    if (baseline_only or predecessor is not None) and ("column", "capa_eightd.gate_evidence") in reference:
+        delta = json.loads(MODULE_GATE_PREDECESSOR_PATH.read_text())
+        for kind, key in delta["added"]:
+            reference.pop((kind, key), None)
+        for kind, key, definition in delta["replaced"]:
+            reference[(kind, key)] = definition
+    if predecessor == "tv014_r5_responses" and not baseline_only:
+        predecessor = None
     # Only historical reference shapes exclude the two reviewed later columns.
     # Current parity and the tenant side remain complete and fail closed.
     if baseline_only or (predecessor is not None and predecessor not in {"tv007_characteristic_refs", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge"}):

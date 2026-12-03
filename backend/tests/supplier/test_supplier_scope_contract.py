@@ -20,11 +20,13 @@ from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
 from app.models.audit import AuditLog
+from app.models.audit_plan import AuditPlan
+from app.models.audit_program import AuditProgram
 from app.models.factory import Factory, UserFactory
 from app.models.iqc_inspection import IqcInspection
 from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
-from app.models.supplier import Supplier, SupplierCertification, SupplierEvaluation, SupplierSCAR
+from app.models.supplier import Supplier, SupplierCertification, SupplierEvaluation, SupplierPPAPSubmission, SupplierSCAR
 from app.models.supplier_risk import SupplierRiskAlert
 from app.models.tenant import Tenant
 from app.models.user import User
@@ -515,7 +517,8 @@ async def wait_for_overlap(sessions, tag, requests):
             await asyncio.sleep(0.02)
 
 
-async def test_sup16_concurrent_approve_and_reject_commit_exactly_one_decision(mig_db_url, monkeypatch):
+@pytest.mark.parametrize("formal", [False, True], ids=["screening", "formal-admission"])
+async def test_sup16_concurrent_approve_and_reject_commit_exactly_one_decision(mig_db_url, monkeypatch, formal):
     monkeypatch.setattr(settings, "TENANT_MODE", "single")
     engine = create_async_engine(mig_db_url)
     try:
@@ -531,7 +534,42 @@ async def test_sup16_concurrent_approve_and_reject_commit_exactly_one_decision(m
             await setup.flush()
             manager = await add_actor(setup, "approve", PermissionLevel.APPROVE, line)
             reviewer = await add_actor(setup, "reject", PermissionLevel.APPROVE, line)
-            supplier = await add_supplier(setup, line, manager, status="pending_review")
+            supplier = await add_supplier(setup, line, manager, status="audit_required" if formal else "pending_review")
+            action, evidence = "approve", None
+            if formal:
+                day = date.today()
+                site, part, revision, customer = "苏州制造点", "OR-PV42", "B", "客户 A"
+                supplier.manufacturing_site = site
+                program = AuditProgram(
+                    program_no="SRACE-PROG", program_year=day.year, audit_type="process", scope=supplier.name,
+                    criteria="供方准入", status="completed", factory_id=factory.id, product_line_code=line.code,
+                    created_by=manager.user_id,
+                )
+                setup.add(program)
+                await setup.flush()
+                audit = AuditPlan(
+                    plan_no="SRACE-AUD", program_id=program.program_id, audit_scope=f"{supplier.name} {site} {part} {revision}",
+                    audit_criteria="制造地点现场审核", planned_date=day, actual_date=day, status="completed",
+                    audit_category="supplier", factory_id=factory.id, product_line_code=line.code, created_by=manager.user_id,
+                )
+                ppap = SupplierPPAPSubmission(
+                    ppap_no="SRACE-PPAP", supplier_id=supplier.supplier_id, factory_id=factory.id, product_line_code=line.code,
+                    submission_level=1, submission_direction="inbound", part_no=part, part_name="密封圈",
+                    drawing_revision=revision, customer_name=customer, review_data={"manufacturing_site": site},
+                    status="approved", approved_by=manager.user_id, approved_at=datetime.now(UTC), created_by=manager.user_id,
+                )
+                setup.add_all([audit, ppap])
+                await setup.flush()
+                supplier.audit_plan_id = audit.audit_id
+                action = "confirm-approved"
+                evidence = {
+                    "approval_scope": {
+                        "manufacturing_site": site, "receiving_factory_id": str(factory.id), "product_line_code": line.code,
+                        "part_no": part, "part_revision": revision, "customer_name": customer,
+                        "effective_from": day.isoformat(), "effective_to": (day + timedelta(days=30)).isoformat(),
+                    },
+                    "audit_plan_id": str(audit.audit_id), "ppap_submission_id": str(ppap.submission_id),
+                }
             await setup.commit()
 
         tag = f"sup-race-{uuid4().hex[:7]}"
@@ -550,7 +588,7 @@ async def test_sup16_concurrent_approve_and_reject_commit_exactly_one_decision(m
             ).with_for_update())
             request = path_for(supplier)
             requests = [
-                asyncio.create_task(client.post(f"{request}/approve", headers=auth(manager))),
+                asyncio.create_task(client.post(f"{request}/{action}", headers=auth(manager), json=evidence)),
                 asyncio.create_task(client.post(
                     f"{request}/reject", headers=auth(reviewer), params={"reason": "审核范围不符"},
                 )),
@@ -572,6 +610,12 @@ async def test_sup16_concurrent_approve_and_reject_commit_exactly_one_decision(m
             [reply.status_code for reply in replies], len(logs),
         )
         assert current.status == success[0].json()["status"] == logs[0].changed_fields["status"]["after"]
+        if formal and current.status == "approved":
+            assert current.approval_scope == evidence["approval_scope"]
+            assert current.approval["approved_by"] == str(manager.user_id)
+            assert current.approval == logs[0].changed_fields["approval"]
+        elif formal:
+            assert current.approval is None
     finally:
         await engine.dispose()
 

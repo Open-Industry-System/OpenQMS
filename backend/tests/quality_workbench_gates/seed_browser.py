@@ -13,6 +13,7 @@ from app.models.capa import CAPAEightD
 from app.models.factory import Factory, UserFactory
 from app.models.iqc_inspection import IqcInspection
 from app.models.management_review import ManagementReview, ReviewOutput
+from app.models.management_review_report import ReviewReport
 from app.models.product_line import ProductLine
 from app.models.role import RolePermission, UserProductLine
 from app.models.supplier import Supplier, SupplierSCAR
@@ -114,10 +115,19 @@ async def seed_review_actions(db, lines, accounts):
                                         chair_person_id=manager.user_id, created_by=manager.user_id,
                                         meeting_minutes=description))
         await db.flush()
+        signed_at = datetime(2026, 11, 26, 9, tzinfo=UTC)
+        await db.merge(ReviewReport(
+            report_id=fixture_id(f"{source}-signed-report"), review_id=review_id, version_no=1,
+            content={"executive_summary": description}, created_by=manager.user_id, finalized_by=manager.user_id,
+            finalized_at=signed_at, created_at=signed_at, updated_at=signed_at,
+        ))
+        workflow = {
+            "workbench": {"shares": {str(accounts["viewer"].user_id): {"summary": description}}},
+        } if key == "CTRL" else None
         await db.merge(ReviewOutput(output_id=fixture_id(f"{source}-action"), review_id=review_id,
                                     factory_id=line.factory_id, category="improvement_opportunity",
                                     status="in_progress" if key == "PV" else "verified", description=description,
-                                    responsible_id=assigned_to.user_id, due_date=date(2026, 12, 8)))
+                                    responsible_id=assigned_to.user_id, due_date=date(2026, 12, 8), workflow_data=workflow))
 
 
 async def seed():

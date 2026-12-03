@@ -27,6 +27,14 @@ async def test_mr19_list_includes_authorized_records_and_rejects_a_foreign_line_
         assert str(foreign.review_id) not in {item["review_id"] for item in forced.json()["items"]}
     else:
         assert forced.status_code in DENIED, forced.text
+    factory_review = await mr.add_review(
+        status="closed", product_line_code=None,
+        workflow_data={"product_line_codes": [mr.line, mr.other_line_code]},
+    )
+    manager_page = checked(await mr.api.get(REVIEWS, headers=mr.manager, params={"product_line_code": mr.line}))
+    assert str(factory_review.review_id) in {item["review_id"] for item in manager_page["items"]}
+    chair_page = checked(await mr.api.get(REVIEWS, headers=mr.chair, params={"product_line_code": mr.line}))
+    assert str(factory_review.review_id) not in {item["review_id"] for item in chair_page["items"]}
 
 
 @pytest.mark.parametrize("endpoint", ["outputs", "report/versions", "report/export"])

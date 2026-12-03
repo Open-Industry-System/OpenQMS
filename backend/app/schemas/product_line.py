@@ -1,4 +1,5 @@
 from datetime import datetime
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -18,6 +19,7 @@ class ProductLineUpdate(BaseModel):
 class ProductLineResponse(BaseModel):
     code: str
     name: str
+    factory_id: UUID
     is_active: bool
     product_type_code: str | None = None
     created_at: datetime

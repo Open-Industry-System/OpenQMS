@@ -126,6 +126,7 @@ class MESIngestionService:
             "batch_no": data.get("batch_no") or external_id,
             "sampled_at": data["sampled_at"],
             "values": data.get("values", []),
+            "source": "mes",
             "inspected_count": data.get("inspected_count"),
             "defect_count": data.get("defect_count"),
         }

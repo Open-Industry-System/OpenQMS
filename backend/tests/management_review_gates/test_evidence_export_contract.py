@@ -6,8 +6,9 @@ from io import BytesIO
 import pytest
 from openpyxl import Workbook
 
+from app.schemas.management_review import ReviewOutputResponse
 from tests.management_review_gates.evidence_workbook_gate import HEADERS, check_workbook
-from tests.management_review_gates.test_report_contract import checked, report_content, review_path
+from tests.management_review_gates.test_report_contract import checked, input_snapshot, report_content, review_path
 
 NUMBER = "MR-2026-Q4"
 FACTORY = "苏州工厂"
@@ -115,17 +116,37 @@ async def seed_formal_report(case):
     original = report_content(case.line, label="十一月已签发历史版")
     latest = report_content(case.line, label="十二月当前版", snapshot_id="MR-INPUT-02")
     for report, version in ((original, SNAPSHOT), (latest, "MR-INPUT-02")):
+        report["sections"][0]["data_snapshot"].update(unit="%", metric_basis="首次正式判定")
+        report["sections"][1]["data_snapshot"].update(unit="项", metric_basis="实际审核与夜班覆盖", state="partial",
+                                                      reason="夜班待补审")
         report["sections"].append({
             "key": "customer_satisfaction", "title": "顾客绩效", "source": "manual_input",
             "base_text": "本期已确认 5 件不合格，发运 1,000 件，实际 5,000 PPM。", "manual_text": "",
             "ai_analysis": "", "findings": ["顾客目标未达成"], "recommendations": ["执行书面措施计划"],
             "data_snapshot": {"source_id": "CUSTOMER-PPM", "snapshot_id": version, "numerator": 5,
-                              "denominator": 1000, "actual_value": 5000},
+                              "denominator": 1000, "actual_value": 5000, "unit": "PPM",
+                              "metric_basis": "已确认独立不合格件／实际发运"},
         })
-    review = await case.add_review(doc_no=NUMBER, status="closed", report_status="final", generated_report=latest)
-    await case.add_report(review, original)
-    await case.add_report(review, latest, version_no=2)
-    output = await case.add_output(review, status="in_progress")
+        report["meeting_minutes"] = "确认供应商整改、夜班补审与测量资源。"
+        report["conclusions"] = [
+            {"topic": "suitability", "finding": "当前体系适宜，继续核对夜班覆盖", "source_ids": ["AUD-2026-011"]},
+            {"topic": "adequacy", "finding": "现有测量资源可用于验证", "source_ids": ["AUD-2026-011"]},
+            {"topic": "effectiveness", "finding": "48／50，来料绩效待改善", "source_ids": ["QG-2026-014"]},
+        ]
+        report["decisions"] = [
+            {"category": "improvement_opportunity", "reason": "跟进 L1120", "source_ids": ["QG-2026-014"], "action_required": True},
+            {"category": "system_change", "reason": "以现有规则补审夜班", "source_ids": ["AUD-2026-011"], "action_required": False},
+            {"category": "resource_need", "reason": "使用既有测量资源", "source_ids": ["AUD-2026-011"], "action_required": False},
+        ]
+    review = await case.add_review(doc_no=NUMBER, status="in_review", report_status="final", generated_report=latest)
+    output = await case.add_output(review, status="in_progress", workflow_data={"verification_method": "核对后续首次判定批次"})
+    for number, content, snapshot_id in ((1, original, SNAPSHOT), (2, latest, "MR-INPUT-02")):
+        frozen = {
+            "review_number": review.doc_no, "scope": {"factory_id": str(case.factory_id), "product_line_codes": [case.line]},
+            "data_package": input_snapshot(case.line, snapshot_id=snapshot_id),
+            "outputs": [ReviewOutputResponse.model_validate(output).model_dump(mode="json")],
+        }
+        await case.add_report(review, content, version_no=number, snapshot=frozen)
     return review, output
 
 

@@ -19,7 +19,7 @@ from app.models.iqc_aql_quality_snapshot import IqcAqlQualitySnapshot
 from app.models.iqc_aql_recommendation import IqcAqlRecommendation
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_material import IqcMaterial
-from app.models.supplier import SupplierEvaluation, SupplierSCAR
+from app.models.supplier import Supplier, SupplierEvaluation, SupplierSCAR
 from app.services.aql_engine import AQL_VALUES
 
 logger = logging.getLogger(__name__)
@@ -414,24 +414,36 @@ class QualitySnapshotCalculator:
 
         # 1. Load profile or use defaults
         profile = await ProfileManager.get_profile(db, supplier_id, material_id)
+        material = await db.get(IqcMaterial, material_id) if not profile else None
+        scope_owner = profile or material
+        factory_id = scope_owner.factory_id if scope_owner else None
+        product_line_code = product_line_code or (scope_owner.product_line_code if scope_owner else None)
+        inspection_scope = (
+            IqcInspection.supplier_id == supplier_id, IqcInspection.material_id == material_id,
+            IqcInspection.factory_id == factory_id, IqcInspection.product_line_code == product_line_code,
+            IqcInspection.status.in_(("judged", "closed")), IqcInspection.parent_inspection_id.is_(None),
+            IqcInspection.judged_at.is_not(None),
+        )
         profile_state = profile.state if profile else "normal"
         current_aql = profile.current_aql if profile else 1.0
         base_aql = profile.base_aql if profile else 1.0
 
         # 2. Count consecutive accepted/rejected since state_changed_at / baseline_inspection_id
         consecutive_accepted, consecutive_rejected = await QualitySnapshotCalculator._count_consecutive(
-            db, supplier_id, material_id, profile
+            db, inspection_scope, profile
         )
 
         # 3. Calculate 30d/90d PPM from inspections
         last_30d_batch_count, last_30d_ppm, last_90d_ppm = await QualitySnapshotCalculator._calculate_ppm(
-            db, supplier_id, material_id, now
+            db, inspection_scope, now
         )
 
         # 4. Count open SCARs for this supplier
         scar_result = await db.execute(
             select(func.count()).where(
                 SupplierSCAR.supplier_id == supplier_id,
+                SupplierSCAR.factory_id == factory_id,
+                SupplierSCAR.product_line_code == product_line_code,
                 SupplierSCAR.status.in_(["open", "in_progress"]),
             )
         )
@@ -450,9 +462,7 @@ class QualitySnapshotCalculator:
         latest_insp = await db.execute(
             select(IqcInspection)
             .where(
-                IqcInspection.supplier_id == supplier_id,
-                IqcInspection.material_id == material_id,
-                IqcInspection.status == "judged",
+                *inspection_scope,
             )
             .order_by(IqcInspection.judged_at.desc())
             .limit(1)
@@ -488,17 +498,14 @@ class QualitySnapshotCalculator:
     @staticmethod
     async def _count_consecutive(
         db: AsyncSession,
-        supplier_id: uuid.UUID,
-        material_id: uuid.UUID,
+        inspection_scope: tuple,
         profile: IqcAqlProfile | None,
     ) -> tuple[int, int]:
         """Count consecutive accepted/rejected since state change baseline."""
         q = (
             select(IqcInspection.inspection_result, IqcInspection.inspection_id)
             .where(
-                IqcInspection.supplier_id == supplier_id,
-                IqcInspection.material_id == material_id,
-                IqcInspection.status == "judged",
+                *inspection_scope,
                 IqcInspection.inspection_result.in_(["accepted", "rejected"]),
             )
             .order_by(IqcInspection.judged_at.desc())
@@ -538,8 +545,7 @@ class QualitySnapshotCalculator:
     @staticmethod
     async def _calculate_ppm(
         db: AsyncSession,
-        supplier_id: uuid.UUID,
-        material_id: uuid.UUID,
+        inspection_scope: tuple,
         now: datetime,
     ) -> tuple[int, float | None, float | None]:
         """Calculate batch count and PPM for 30d/90d windows."""
@@ -547,11 +553,7 @@ class QualitySnapshotCalculator:
         d30 = now - timedelta(days=30)
         d90 = now - timedelta(days=90)
 
-        base_filter = and_(
-            IqcInspection.supplier_id == supplier_id,
-            IqcInspection.material_id == material_id,
-            IqcInspection.status == "judged",
-        )
+        base_filter = and_(*inspection_scope)
 
         # 30d batch count
         count_30_result = await db.execute(
@@ -601,14 +603,15 @@ class ProfileManager:
 
     @staticmethod
     async def get_profile(
-        db: AsyncSession, supplier_id: uuid.UUID, material_id: uuid.UUID
+        db: AsyncSession, supplier_id: uuid.UUID, material_id: uuid.UUID, *, for_update: bool = False,
     ) -> IqcAqlProfile | None:
-        result = await db.execute(
-            select(IqcAqlProfile).where(
-                IqcAqlProfile.supplier_id == supplier_id,
-                IqcAqlProfile.material_id == material_id,
-            )
+        query = select(IqcAqlProfile).where(
+            IqcAqlProfile.supplier_id == supplier_id,
+            IqcAqlProfile.material_id == material_id,
         )
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        result = await db.execute(query)
         return result.scalar_one_or_none()
 
     @staticmethod
@@ -623,14 +626,19 @@ class ProfileManager:
         profile = await ProfileManager.get_profile(db, supplier_id, material_id)
         if profile:
             return profile
+        await db.execute(select(func.pg_advisory_xact_lock(
+            func.hashtext(str(supplier_id)), func.hashtext(str(material_id)),
+        )))
+        profile = await ProfileManager.get_profile(db, supplier_id, material_id)
+        if profile:
+            return profile
 
-        # Determine base_aql
-        material_result = await db.execute(
-            select(IqcMaterial).where(IqcMaterial.material_id == material_id)
-        )
-        material = material_result.scalar_one_or_none()
+        material = await db.get(IqcMaterial, material_id)
+        supplier = await db.get(Supplier, supplier_id)
+        if not material or not supplier or material.product_line_code != product_line_code or supplier.factory_id != material.factory_id:
+            raise ValueError("供应商和物料必须属于抽样档案的同一供货范围")
 
-        if material and material.default_aql is not None:
+        if material.default_aql is not None:
             base_aql = material.default_aql
         else:
             base_aql = await AqlConfigManager.get_float(db, "default_aql_fallback", product_line_code)
@@ -639,7 +647,7 @@ class ProfileManager:
         min_aql, max_aql = ProfileManager._calculate_default_bounds(base_aql)
 
         inspection_level = "II"
-        if material and material.default_inspection_level:
+        if material.default_inspection_level:
             inspection_level = material.default_inspection_level
 
         profile = IqcAqlProfile(
@@ -653,6 +661,7 @@ class ProfileManager:
             state="normal",
             effective_from=date.today(),
             product_line_code=product_line_code,
+            factory_id=material.factory_id,
         )
         db.add(profile)
         await db.flush()
@@ -669,6 +678,7 @@ class ProfileManager:
                 "state": "normal",
             },
             operated_by=user_id,
+            factory_id=material.factory_id,
         ))
         await db.flush()
         return profile
@@ -695,10 +705,22 @@ class ProfileManager:
         # 1. Load profile
         result = await db.execute(
             select(IqcAqlProfile).where(IqcAqlProfile.profile_id == recommendation.profile_id)
+            .with_for_update().execution_options(populate_existing=True)
         )
         profile = result.scalar_one_or_none()
         if not profile:
             raise ValueError("AQL档案不存在")
+        if recommendation.direction == "reduce":
+            freeze_days = await AqlConfigManager.get_int(db, "safety_defect_freeze_days", profile.product_line_code)
+            safety_block = await db.scalar(select(IqcInspection.inspection_id).where(
+                IqcInspection.factory_id == profile.factory_id,
+                IqcInspection.product_line_code == profile.product_line_code,
+                IqcInspection.supplier_id == profile.supplier_id, IqcInspection.material_id == profile.material_id,
+                IqcInspection.status.in_(("judged", "closed")), IqcInspection.has_safety_defect.is_(True),
+                IqcInspection.judged_at >= datetime.now(UTC) - timedelta(days=freeze_days),
+            ).limit(1))
+            if safety_block or profile.state == "frozen":
+                raise ValueError("当前供货范围的安全缺陷仍处于冻结期，不能放宽抽样")
 
         # 2. Record old_state
         old_state = profile.state
@@ -853,6 +875,7 @@ class RecommendationManager:
             status="pending",
             approval_level=rule_result.get("approval_level", "engineer"),
             expires_at=now + timedelta(days=expiry_days),
+            factory_id=profile.factory_id,
         )
         db.add(recommendation)
         await db.flush()  # Ensure recommendation_id is assigned before writing AuditLog
@@ -878,6 +901,7 @@ class RecommendationManager:
         recommendation_id: uuid.UUID,
         user_id: uuid.UUID,
         is_engineer: bool = True,
+        reason: str | None = None,
     ) -> IqcAqlRecommendation:
         """Approve recommendation.
 
@@ -912,6 +936,7 @@ class RecommendationManager:
             changed_fields={
                 "status": "approved",
                 "approver_role": "engineer" if is_engineer else "manager",
+                "reason": reason,
             },
             operated_by=user_id,
         ))
@@ -1026,7 +1051,7 @@ class RecommendationManager:
         result = await db.execute(
             select(IqcAqlRecommendation).where(
                 IqcAqlRecommendation.recommendation_id == recommendation_id
-            )
+            ).with_for_update().execution_options(populate_existing=True)
         )
         rec = result.scalar_one_or_none()
         if not rec:
@@ -1103,6 +1128,7 @@ class AqlService:
             supplier_rating=ctx.supplier_rating,
             has_safety_defect=ctx.has_safety_defect,
             linked_customer_complaint=ctx.linked_customer_complaint,
+            factory_id=profile.factory_id,
         )
         db.add(snapshot)
 

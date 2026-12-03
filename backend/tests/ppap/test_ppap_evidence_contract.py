@@ -128,6 +128,7 @@ def package_payload(pump, **overrides):
         "submission_direction": "outbound",
         "submission_reason": "initial",
         "customer_requirement_version": "CSR-A-V1",
+        "trial_batch_no": TRIAL,
         **overrides,
     }
 

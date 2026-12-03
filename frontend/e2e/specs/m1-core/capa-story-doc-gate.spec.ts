@@ -130,7 +130,7 @@ test.describe("doc-gate D8 document update gate", () => {
     expect(Array.isArray(fullImpact.affected_docs)).toBe(true);
     const affected = fullImpact.affected_docs;
     if (affected.length === 0) {
-      const conf = await ac.post(`/capa/${capaId}/doc-gate/confirm-no-affected`, {}, ok);
+      const conf = await ac.post(`/capa/${capaId}/doc-gate/confirm-no-affected`, { reason: "核对现行文件已覆盖" }, ok);
       expect(conf.status).toBe(200);
       expect(conf.data.decision).toBe("passed");
     } else {

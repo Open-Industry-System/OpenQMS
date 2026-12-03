@@ -42,6 +42,7 @@ class ManagementReview(Base):
     data_package: Mapped[dict | None] = mapped_column(JSONB, nullable=True, deferred=True)
     manual_inputs: Mapped[dict | None] = mapped_column(JSONB, nullable=True, deferred=True)
     attachments: Mapped[dict | None] = mapped_column(JSONB, nullable=True, deferred=True)
+    workflow_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=False
     )
@@ -98,6 +99,7 @@ class ReviewOutput(Base):
     )
     verified_at: Mapped[datetime | None] = mapped_column(Date, nullable=True)
     verification_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    workflow_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

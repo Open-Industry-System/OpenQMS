@@ -141,9 +141,6 @@ describe('useWizardValidation — structure gaps from selected tools', () => {
 });
 
 describe('useWizardValidation — Step 6 optimization completed-action gate', () => {
-  // Defect B (02.6/02.13): a RecommendedAction with status=completed must carry
-  // the 5 completion fields (action_taken / completion_date / revised_occurrence /
-  // revised_detection / revised_ap). step6Complete blocks finish otherwise.
   const rowWithAction = (raProps: Partial<GraphNode>) => ({
     nodes: [
       n('func1', 'ProcessWorkElementFunction'),
@@ -172,10 +169,11 @@ describe('useWizardValidation — Step 6 optimization completed-action gate', ()
     expect(result.current.warnings).toContain(5);
   });
 
-  it('allows finish when a completed action has all 5 completion fields', () => {
+  it('allows finish when a completed action has evidence and valid revised ratings', () => {
     const g = rowWithAction({
       status: 'completed', responsible: '张工', due_date: '2026-08-31',
       action_taken: '已增加 AOI 复检工位', completion_date: '2026-08-15',
+      verification_evidence: 'AOI-2026-08-15',
       revised_occurrence: 3, revised_detection: 2, revised_ap: 'L',
     });
     const { result } = renderHook(() => useWizardValidation(g.nodes, g.edges, NO_TOOLS, NO_MAP));

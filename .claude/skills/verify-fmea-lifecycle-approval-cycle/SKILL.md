@@ -4,7 +4,7 @@ description: Use when asked to verify / walk through / 验收 / 走查 OpenQMS �
 ---
 
 > 依据：docs/user-stories/US-E2E-02-fmea-lifecycle/US-E2E-02.19-approval-cycle.md
-> 故事版本：定稿 v3（2026-07-25）
+> 故事版本：定稿 v4（2026-12-01）
 > 同步规则：当用户故事版本号或日期变更，本剧本必须重新核对并同步（见「维护」）。
 
 # verify-fmea-lifecycle-approval-cycle
@@ -22,6 +22,7 @@ description: Use when asked to verify / walk through / 验收 / 走查 OpenQMS �
 | IN_REVIEW → REWORK | APPROVE | **必须携带非空 reason**，否则 **422** | **权限未检查 APPROVE；reason 未校验 → FAIL** |
 | REWORK → IN_REVIEW | EDIT | 重提；后端强制校验 wizard_completed → **422** | **EDIT 未校验；wizard_completed 未校验 → FAIL** |
 | APPROVED → REWORK | APPROVE | 已批准返工；**approved_by/approved_at 保留历史** | **APPROVE 未校验 → FAIL**；保留语义需验证 |
+| 从已批准版本开启 PFMEA 修订草稿 | EDIT + 工厂及产品线授权 | 工程师自行开启草稿，正式批准由主管操作 | 待验证 |
 | 不可跳步 | — | DRAFT 不可直接 APPROVED | **PASS**（状态机 `fmea_state.py:18` 已阻止） |
 | 可编辑图 | EDIT | 仅 DRAFT、REWORK；IN_REVIEW/APPROVED 的 PUT 必须 **409** | **未实现 → FAIL** |
 
@@ -128,6 +129,10 @@ E2E 必须**直接调用** `POST /api/fmea/{id}/transition`（绕过前端）验
    - **再做**：engineer 试图 `POST .../transition` `{"target_status": "rework", "reason": "x"}` → 期望 **403**（engineer 无 APPROVE）。
    - **当前预期 FAIL**：APPROVE 权限未对 REWORK 检查。
 
+### G.1 PF-17 工程师开启修订草稿
+
+使用另一份已批准的 PFMEA。工程师从 V1 自行开启并保存修订草稿，重开后核对草稿内容，以及 V1 的批准记录和原控制计划引用。另用只读账号及无该范围授权的工程师尝试开启，预期两者均被拒绝。由工程师送审、主管批准 V2，再确认 V1 可查询。
+
 ### H. 可编辑状态门禁（409，FAIL 预期）
 
 8. **做**：把文档推到 IN_REVIEW；engineer token 直调 `PUT /api/fmea/{id}` body 含新 `graph_data`。
@@ -166,6 +171,7 @@ E2E 必须**直接调用** `POST /api/fmea/{id}/transition`（绕过前端）验
 | E. 驳回无 reason → 422 | 422（空/空白也 422） | **FAIL** |
 | F. engineer 驳回 → 403 | 403 | **FAIL** |
 | G. APPROVED→REWORK 保留 approved_by/at | 字段不清空 | **FAIL**（保留语义）+ **FAIL**（权限） |
+| PF-17 工程师开启修订草稿 | 授权工程师开启，主管批准新版本，旧版可查 | 待验证 |
 | H. IN_REVIEW/APPROVED PUT → 409 | 409 | **FAIL** |
 | I. DRAFT→APPROVED 跳步 | 400 | PASS |
 | J. REWORK→IN_REVIEW wizard_completed=false → 422 | 422 | **FAIL** |
@@ -211,7 +217,7 @@ E2E 必须**直接调用** `POST /api/fmea/{id}/transition`（绕过前端）验
 
 ## 维护（同步）
 
-1. 读 skill 顶部「故事版本」（定稿 v3（2026-07-25））。
+1. 读 skill 顶部「故事版本」（定稿 v4（2026-12-01））。
 2. 读 `docs/user-stories/US-E2E-02-fmea-lifecycle/US-E2E-02.19-approval-cycle.md` 顶部「状态: 定稿 vX（日期）」。
 3. 一致 → 跑；不一致 → 停下同步。
 

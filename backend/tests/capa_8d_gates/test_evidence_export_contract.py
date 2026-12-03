@@ -1,15 +1,16 @@
 """8D-20 tests real PPT, proposed XLSX download, and independent evidence review."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from io import BytesIO
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from openpyxl import Workbook
 from pptx import Presentation
 
 from app.models.audit import AuditLog
-from app.models.capa import CapaPptExport
+from app.models.capa import CapaPptExport, CapaRootCauseVerification
+from app.models.capa_d3 import CapaD3Execution, CapaD3ImpactReport, CapaD3ImportRun
 from tests.capa_8d_gates.evidence_workbook_gate import HEADERS, check_workbook
 
 NUMBER = "8D-PV42-L1120"
@@ -119,9 +120,10 @@ async def formal_report(eightd_case, reference_rows):
 
 
 @pytest.mark.requires_db
-async def test_8d20_actual_ppt_contains_eight_steps_and_saved_facts(eightd_case, formal_report):
+async def test_8d20_actual_ppt_contains_eight_steps_and_saved_facts(eightd_case, formal_workbook_evidence):
     case = eightd_case
-    response = await case.api.post(f"/api/capa/{formal_report.report_id}/ppt-export", headers=case.engineer)
+    report = formal_workbook_evidence
+    response = await case.api.post(f"/api/capa/{report.report_id}/ppt-export", headers=case.engineer)
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].split(";")[0] == PPTX_MIME
     deck = Presentation(BytesIO(response.content))
@@ -129,16 +131,73 @@ async def test_8d20_actual_ppt_contains_eight_steps_and_saved_facts(eightd_case,
     assert len(pages) >= 11 and NUMBER in pages[0]
     for number in range(1, 9):
         assert any(page.startswith(f"D{number} ") for page in pages), f"PPT 缺少 D{number}"
-    for phrase in (LOT, "500 件", CAUSE, "3 个独立后续批次", "周敏批准结案"):
+    for phrase in (LOT, "500 件", CAUSE, "3 个独立后续批次", "周敏批准结案", "复现实验 PV42-RC1"):
         assert any(phrase in page for page in pages), f"PPT 缺少 {phrase}"
     metadata = await case.db.get(CapaPptExport, UUID(response.headers["x-ppt-export-id"]))
-    assert metadata.capa_id == formal_report.report_id and metadata.generated_by == case.engineer_id
+    assert metadata.capa_id == report.report_id and metadata.generated_by == case.engineer_id
+
+
+@pytest.fixture
+async def formal_workbook_evidence(eightd_case, formal_report, reference_rows):
+    case, report = eightd_case, formal_report
+    now = datetime(2026, 11, 17, tzinfo=UTC)
+    run = CapaD3ImportRun(
+        capa_id=report.report_id, factory_id=report.factory_id, imported_by=case.engineer_id,
+        status="completed", is_current=True, completed_at=now, analysis_context={},
+    )
+    case.db.add(run)
+    await case.db.flush()
+    impact = CapaD3ImpactReport(
+        run_id=run.run_id, factory_id=report.factory_id, generated_by=case.engineer_id,
+        status="done", is_current=True, completed_at=now, llm_available=True,
+        batches=[], impact_qty={"inventory": [{"qty": 500, "unit": "pcs"}]}, customer_impact=[],
+        time_window={}, risk_level="high", risk_floor="high", risk_explanation="围堵后复核",
+    )
+    case.db.add(impact)
+    await case.db.flush()
+    case.db.add(CapaD3Execution(
+        report_id=impact.report_id, factory_id=report.factory_id, executed_by=case.engineer_id,
+        source="manual", measure_text="隔离、分选和报废复核", result_status="completed",
+        evidence_refs=[{"lot_no": LOT, "isolated_qty": 500, "sorted_conforming": 498, "scrapped": 2,
+                        "url": "/evidence/PV42-D3"}],
+    ))
+    cause_ids = {}
+    for identifier, kind, cause, result, receipt in reference_rows["根因"]:
+        cause_ids[identifier] = uuid4()
+        passed = result == "通过"
+        case.db.add(CapaRootCauseVerification(
+            verification_id=cause_ids[identifier], capa_id=report.report_id, factory_id=report.factory_id,
+            root_cause_text=cause, method="measurement", is_verified=passed, verified_by=case.engineer_id,
+            conclusion="passed" if passed else "failed",
+            evidence_attachments=[{"cause_type": "occurrence" if kind == "发生" else "escape", "reference": receipt}],
+        ))
+    report.gate_evidence = {
+        "lot_no": LOT, "part_no": "OR-PV42", "part_revision": "B",
+        "corrective_actions": [
+            {"action_id": str(uuid4()), "verification_id": str(cause_ids[cause]), "description": action,
+             "owner_id": str(case.engineer_id)}
+            for _, cause, action, _, _, _ in reference_rows["措施"]
+        ],
+        "effectiveness_verifications": [{
+            "result": "passed", "implemented_at": IMPLEMENTED.isoformat(),
+            "implementation_references": [row[-1] for row in reference_rows["措施"]],
+            "criteria": {"minimum_lots": 3, "minimum_sample_per_lot": 80, "max_nonconforming_per_lot": 0,
+                         "diameter_lower_mm": 41.95, "diameter_upper_mm": 42.05},
+            "lots": [
+                {"lot_no": lot, "spec_revision": revision, "measured_at": measured.isoformat(), "sample_qty": samples,
+                 "nonconforming_qty": defects, "first_article_diameter_mm": diameter, "reference": receipt}
+                for lot, _, _, revision, measured, samples, defects, diameter, _, _, receipt in reference_rows["验证"]
+            ],
+        }],
+    }
+    await case.db.flush()
+    return report
 
 
 @pytest.mark.requires_db
-async def test_8d20_product_excel_export_matches_formal_closure(eightd_case, formal_report):
+async def test_8d20_product_excel_export_matches_formal_closure(eightd_case, formal_workbook_evidence):
     case = eightd_case
-    response = await case.api.get(f"/api/capa/{formal_report.report_id}/evidence-export", headers=case.engineer)
+    response = await case.api.get(f"/api/capa/{formal_workbook_evidence.report_id}/evidence-export", headers=case.engineer)
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].split(";")[0] == XLSX_MIME
     assert ".xlsx" in response.headers.get("content-disposition", "")

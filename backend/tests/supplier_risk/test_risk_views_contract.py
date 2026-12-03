@@ -1,5 +1,6 @@
 """SR-14 to SR-16 through the public risk-map APIs."""
 
+from calendar import monthrange
 from datetime import date
 from io import BytesIO
 from uuid import UUID
@@ -23,6 +24,14 @@ def dimension(value, source, **evidence):
 
 
 async def snapshot(risk_case, *, line, period, ppm, delivery, score, version, supplier_id=None):
+    first_day = date.fromisoformat(f"{period}-01")
+    last_day = first_day.replace(day=monthrange(first_day.year, first_day.month)[1])
+    definite_ppm = ppm in {0, 3333.33}
+    ppm_evidence = ({"defect_qty": 5 if ppm else 0, "receipt_qty": 1500,
+                     "status": "available", "threshold": 1000} if definite_ppm else {"status": "unavailable"})
+    delivery_basis = {"due_lines": 4, "on_time_lines": delivery * 4 / 100, "status": "available"} if delivery is not None else {
+        "status": "unavailable",
+    }
     risk_case.db.add(SupplyChainRiskSnapshot(
         supplier_id=supplier_id or UUID(risk_case.supplier_id), product_line_code=line, snapshot_period=period,
         risk_score=score, risk_level="high" if score > 60 else "medium", quality_score=100,
@@ -30,8 +39,19 @@ async def snapshot(risk_case, *, line, period, ppm, delivery, score, version, su
         ppm_value=ppm, erp_on_time_rate=delivery,
         dimensions={
             "risk_score": dimension(score, "risk_evaluation", rule_version=version),
-            "ppm_value": dimension(ppm, "iqc_inspection", source_record_numbers=["IQC-OR-01"]),
-            "erp_on_time_rate": dimension(delivery, "erp_po" if delivery is not None else "missing"),
+            "ppm_value": dimension(ppm, "iqc_inspection", source_record_numbers=["IQC-OR-01"], evidence=ppm_evidence),
+            "erp_on_time_rate": dimension(delivery, "erp_po" if delivery is not None else "missing",
+                                         source_record_numbers=["DL-01", "DL-02", "DL-03", "DL-04"] if delivery else [],
+                                         evidence=delivery_basis),
+            "_assessment": {
+                "rule_version": version, "start_date": first_day.isoformat(), "end_date": last_day.isoformat(),
+                "supply_scope": {"manufacturing_site": "苏州制造点", "part_no": "OR-PV42", "part_revision": "B"},
+                "rule_results": [
+                    {"rule_id": "R01", "triggered": ppm > 1000, "evidence": {"threshold": 1000}, "detail": "PV-42 PPM 规则结果"},
+                    {"rule_id": "R06", "triggered": delivery is not None and delivery < 90, "evidence": {"threshold": .9},
+                     "detail": "PV-42 交付准时率规则结果"},
+                ],
+            },
         },
     ))
     await risk_case.db.flush()

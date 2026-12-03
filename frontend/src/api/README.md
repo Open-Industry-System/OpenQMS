@@ -87,9 +87,9 @@ config's Bearer token so the store can verify the exact auth generation.
 - **Token injection is automatic.** The request interceptor reads
   `localStorage["access_token"]` and sets `Authorization: Bearer ...`.
   Never set it manually inside a per-domain function.
-- **factory_id is auto-injected on GET.** For business APIs the request
-  interceptor appends `factory_id=<localStorage.current_factory_id>` to
-  the query string. The prefix exclusion list is
+- **factory_id defaults to the selected factory on GET.** For business APIs
+  the request interceptor fills a missing `factory_id` query parameter from
+  `localStorage.current_factory_id`. The prefix exclusion list is
   `["/auth/", "/group/", "/product-lines", "/factories"]` — keep it in
   sync if a new tenant-management endpoint is added. Non-GET requests
   must pass `factory_id` explicitly in the body when the backend

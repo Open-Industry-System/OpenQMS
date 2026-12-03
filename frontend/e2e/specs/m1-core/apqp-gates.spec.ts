@@ -49,16 +49,10 @@ const test = base.extend<{ project: Project; conceptReview: boolean }>({
       target_sop_date: sopDate,
       project_owner_id: reviewer.user_id,
       team_members: [{ user_id: reviewer.user_id, name: reviewer.display_name, role: "质量负责人" }],
-    }, { ...scope, validateStatus: status => status === 200 || status === 201 || status === 500 });
+    }, { ...scope, validateStatus: () => true });
 
-    let record = response.data;
-    if (response.status === 500) {
-      // The create route can commit before response serialization fails.
-      // APQP-01 tests that response; recover only this exact test project here.
-      const { data } = await admin.get(apqpPath, { params: { ...scope.params, page_size: 100 } });
-      record = (data.items as { project_name: string }[]).find(item => item.project_name === name);
-    }
-    if (!record?.project_id) throw new Error("APQP 夹具未持久化，HTTP " + response.status);
+    const record = response.data;
+    if (!record?.project_id) throw new Error(`APQP 夹具未持久化，HTTP ${response.status} ${JSON.stringify(record)}`);
 
     const id: string = record.project_id;
     await page.addInitScript(({ factoryId, productLine }) => {

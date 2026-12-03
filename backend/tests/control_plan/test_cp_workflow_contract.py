@@ -262,7 +262,6 @@ async def test_cp08_sync_cannot_open_another_product_lines_plan(
 ):
     source, version = await approved_pfmea("other_line")
     plan = await make_plan("other_line", fmea_ref_id=source.fmea_id, source_fmea_version_id=version.version_id)
-    selected = [str(item.item_id) for item in plan.items]
     before = await saved_state(db, plan)
     if suffix == "/sync-preview":
         response = await request_as("engineer", "GET", route(plan) + suffix)
@@ -272,7 +271,10 @@ async def test_cp08_sync_cannot_open_another_product_lines_plan(
             "POST",
             route(plan) + suffix,
             json={
-                "selected_item_ids": selected,
+                "source_fmea_version_id": str(version.version_id),
+                "expected_lock_version": plan.lock_version,
+                "preview_digest": "digest-from-another-scope",
+                "selected_candidate_keys": ["candidate-from-another-scope"],
             },
         )
     after = await saved_state(db, plan)
@@ -284,7 +286,7 @@ async def test_cp08_sync_cannot_open_another_product_lines_plan(
 async def test_cp08_foreign_tenant_token_cannot_read_approval_snapshot(db, request_as, make_plan, monkeypatch):
     plan = await make_plan(status="approved")
     before = await saved_state(db, plan)
-    tenant = SimpleNamespace(id=uuid4(), slug="plant-b", status="active", schema_name="tenant_plant_b")
+    tenant = SimpleNamespace(id=uuid4(), slug="plant-b", status="active", schema_name="tenant_plant_b", generation=1)
 
     async def resolve_slug(_middleware, slug):
         assert slug == "plant-b"
@@ -418,3 +420,65 @@ async def test_cp10_stale_draft_save_is_rejected(db, request_as, make_plan, acto
     assert response.status_code == 409, response.text
     reopened = body(await request_as("colleague", "GET", route(plan)))
     assert reopened["title"] == "第一人修改"
+
+
+async def test_cp10_revision_and_return_keep_the_prior_release_until_reapproval(db, request_as, make_plan):
+    plan = await make_plan(status="review")
+    path = route(plan)
+    v1_plan = body(await request_as("manager", "POST", path + "/approve"))
+    old_version = body(await request_as("viewer", "GET", path + "/versions/1/0"))
+    original_file = await request_as("viewer", "GET", path + "/export?published=true")
+    assert original_file.status_code == 200
+
+    await db.refresh(plan, ["items"])
+    plan.drawing_rev = "旧流程曾直接修改"
+    plan.items[0].control_method = "旧流程曾直接修改"
+    await db.flush()
+
+    assert (await request_as("viewer", "POST", path + "/revise", json={"reason": "图纸更新"})).status_code == 403
+    assert (await request_as("outsider", "POST", path + "/revise", json={"reason": "跨线修订"})).status_code in SCOPE_REJECTED
+    assert (await request_as("engineer", "POST", path + "/revise", json={"reason": "  "})).status_code == 422
+    draft = body(await request_as("engineer", "POST", path + "/revise", json={"reason": "图纸更新"}))
+    assert (draft["cp_id"], draft["status"], draft["version"], draft["approved_at"]) == (
+        v1_plan["cp_id"], "draft", 2, v1_plan["approved_at"],
+    )
+    assert draft["drawing_rev"] == old_version["header_snapshot"]["drawing_rev"]
+    assert {row["item_id"]: row["control_method"] for row in draft["items"]} == {
+        row["item_id"]: row["control_method"] for row in old_version["items_snapshot"]
+    }
+    revision = body(await request_as("viewer", "GET", path + "/versions/1/1"))
+    assert revision["change_type"] == "revision" and revision["change_summary"] == "图纸更新"
+    assert revision["header_snapshot"]["revision_base_version_id"] == old_version["version_id"]
+    assert (await request_as("colleague", "POST", path + "/revise", json={"reason": "重复修订"})).status_code == 409
+
+    saved = body(await request_as("engineer", "PUT", path, json={"drawing_rev": "C", "lock_version": draft["lock_version"]}))
+    assert saved["drawing_rev"] == "C"
+    assert (await request_as("viewer", "GET", path + "/export?published=true")).content == original_file.content
+    assert (await request_as("manager", "DELETE", path)).status_code == 409
+    body(await request_as("engineer", "POST", path + "/submit"))
+    assert (await request_as("viewer", "GET", path + "/export?published=true")).content == original_file.content
+    assert (await request_as("engineer", "POST", path + "/return", json={"reason": "确认图纸"})).status_code == 403
+    returned = body(await request_as("manager", "POST", path + "/return", json={"reason": "确认图纸"}))
+    assert returned["status"] == "draft"
+    event = await db.scalar(select(AuditLog).where(AuditLog.record_id == plan.cp_id, AuditLog.action == "RETURN"))
+    assert event.changed_fields["reason"] == "确认图纸"
+
+    body(await request_as("engineer", "POST", path + "/submit"))
+    latest = body(await request_as("manager", "POST", path + "/approve"))
+    assert (latest["status"], latest["version"]) == ("approved", 2)
+    release = body(await request_as("viewer", "GET", path + "/versions/2/0"))
+    assert release["header_snapshot"]["approved_by"] == latest["approved_by"]
+    assert release["header_snapshot"]["drawing_rev"] == "C"
+    assert (await request_as("viewer", "GET", path + "/export?published=true")).content != original_file.content
+    assert body(await request_as("viewer", "GET", path + "/versions/1/0")) == old_version
+
+
+async def test_cp10_approved_status_without_a_release_cannot_start_revision(db, request_as, make_plan):
+    plan = await make_plan()
+    plan.status = "approved"
+    await db.flush()
+    response = await request_as("engineer", "POST", route(plan) + "/revise", json={"reason": "修订旧数据"})
+    assert response.status_code == 409
+    assert "快照" in response.text
+    await db.refresh(plan)
+    assert plan.status == "approved"

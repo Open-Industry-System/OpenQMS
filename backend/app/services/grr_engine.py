@@ -113,8 +113,7 @@ def compute_grr(study: GrrStudy, measurements: list[GrrMeasurement]) -> GrrResul
     # TV (Total Variation)
     TV = math.sqrt(GRR ** 2 + PV ** 2)
 
-    # ndc (Number of Distinct Categories)
-    ndc = 1.41 * (PV / GRR) if GRR > 0 else 999
+    ndc = 1.41 * (PV / GRR) if GRR > 0 else None
 
     # Percentages
     tolerance = None
@@ -122,26 +121,20 @@ def compute_grr(study: GrrStudy, measurements: list[GrrMeasurement]) -> GrrResul
         tolerance = study.tolerance_upper - study.tolerance_lower
 
     grr_percent_tol = (GRR / tolerance * 100) if tolerance and tolerance > 0 else None
-    grr_percent_tv = (GRR / TV * 100) if TV > 0 else 100
+    grr_percent_tv = (GRR / TV * 100) if TV > 0 else None
     ev_percent = (EV / TV * 100) if TV > 0 else 0
     av_percent = (AV / TV * 100) if TV > 0 else 0
     pv_percent = (PV / TV * 100) if TV > 0 else 0
 
-    # Conclusion (Chinese labels per project convention)
-    if grr_percent_tol is not None:
-        if grr_percent_tol < 10 and ndc >= 5:
-            conclusion = "可接受"
-        elif grr_percent_tol <= 30 and ndc >= 2:
-            conclusion = "条件接受"
-        else:
-            conclusion = "不可接受"
+    decision_percent = grr_percent_tol if grr_percent_tol is not None else grr_percent_tv
+    if decision_percent is None or ndc is None:
+        conclusion = "数据不足"
+    elif ndc < 5 or decision_percent > 30:
+        conclusion = "不可接受"
+    elif decision_percent < 10:
+        conclusion = "可接受"
     else:
-        if grr_percent_tv < 10 and ndc >= 5:
-            conclusion = "可接受"
-        elif grr_percent_tv <= 30 and ndc >= 2:
-            conclusion = "条件接受"
-        else:
-            conclusion = "不可接受"
+        conclusion = "条件接受"
 
     return GrrResult(
         study_id=study.study_id,
@@ -152,7 +145,7 @@ def compute_grr(study: GrrStudy, measurements: list[GrrMeasurement]) -> GrrResul
         pv=PV,
         tv=TV,
         ndc=ndc,
-        grr_percent_tol=grr_percent_tol if grr_percent_tol is not None else 0,
+        grr_percent_tol=grr_percent_tol,
         grr_percent_tv=grr_percent_tv,
         ev_percent=ev_percent,
         av_percent=av_percent,

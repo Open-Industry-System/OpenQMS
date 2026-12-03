@@ -22,7 +22,7 @@ from tests.migrations.test_agent_task_core import _migration_config, _sync_engin
 PUBLIC = "20261001_agent_readonly_controls"
 CONTROLS_TENANT = "tv004_agent_readonly_controls"
 LATEST = "tv009_r4b_main_merge"
-HEAD = "20261116_security_main_merge"
+HEAD = "20261202_iqc_workflow"
 PARENT = "20260930_agent_readonly_delivery"
 TABLES = {"agent_task_controls", "agent_readonly_checkpoints", "agent_checkpoint_receipts", "agent_task_updates"}
 COLUMNS = {
@@ -70,6 +70,7 @@ def test_reviewed_heads_and_static_equivalent_deltas(mig_db_url):
         "tv012_r5_models",
         "tv013_r5_main_merge",
         "tv014_r5_responses",
+        "tv015_module_gate_evidence",
     )
     root = Path(__file__).resolve().parents[2]
     public = (root / "alembic/versions/20261001_agent_readonly_controls.py").read_text()
@@ -115,7 +116,17 @@ def _history_rows(conn, schema, runtime=True, outputs=True):
     projection = "to_jsonb(t) - 'resume_checkpoint_id'"
     if not outputs:
         projection += " - 'claim_key' - 'lease_expires_at' - 'delivery_batch_id' - 'delivery_epoch'"
-    return {table: conn.execute(sa.text(f'SELECT {projection} FROM "{schema}"."{table}" t ORDER BY to_jsonb(t)::text')).scalars().all() for table in tables}
+    # The module delta adds these fields without replacing the original evidence.
+    new_fields = {"users": "factory_grants_registered", "capa_eightd": "gate_evidence"}
+    history = {}
+    for table in tables:
+        fields = projection
+        if table in new_fields:
+            fields += f" - '{new_fields[table]}'"
+        history[table] = conn.execute(sa.text(
+            f'SELECT {fields} FROM "{schema}"."{table}" t ORDER BY 1'
+        )).scalars().all()
+    return history
 
 
 def _assert_backfill(conn, schema, ids, runtime=True, outputs=True):

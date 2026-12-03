@@ -33,7 +33,9 @@ from app.models.iqc_aql_recommendation import IqcAqlRecommendation
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inspection_item import IqcInspectionItem, IqcItemMeasurement
 from app.models.iqc_inspection_template import IqcInspectionTemplate, IqcTemplateItem
+from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.iqc_material import IqcMaterial
+from app.models.mes import MESConnection, MESProductionOrder
 from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier, SupplierSCAR
@@ -203,6 +205,7 @@ async def create_iqc_schema(sessionmaker):
         Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine, AuditLog,
         Supplier, SupplierSCAR, SupplierRiskAlert, SupplierRiskConfig,
         IqcMaterial, IqcInspection, IqcInspectionItem, IqcItemMeasurement, IqcInspectionTemplate, IqcTemplateItem,
+        IqcInventoryEvent, MESConnection, MESProductionOrder,
         IqcAqlProfile, IqcAqlConfig, IqcAqlRecommendation, IqcAqlQualitySnapshot,
         ERPConnection, ERPSupplier, ERPPurchaseOrder, ERPInventoryBalance, ERPShipment, ERPPushOutbox, ERPSyncJob,
     )

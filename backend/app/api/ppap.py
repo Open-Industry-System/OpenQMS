@@ -1,15 +1,16 @@
+import re
 import uuid
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import check_product_line_access, is_factory_visible, resolve_create_factory_id
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
-from app.models.supplier import SupplierPPAPElement
 from app.schemas import ppap as ppap_schemas
-from app.services import ppap_service
+from app.services import ppap_package_service, ppap_service
 
 router = APIRouter(prefix="/api/ppap", tags=["ppap"])
 
@@ -25,12 +26,22 @@ def _check_factory_access(entity, scope: RequestScope):
             raise HTTPException(status_code=404, detail="PPAP not found")
 
 
+async def _get_scoped_ppap(db: AsyncSession, ppap_id: uuid.UUID, scope: RequestScope):
+    ppap = await ppap_service.get_ppap(db, ppap_id)
+    if ppap is None:
+        raise HTTPException(404, "PPAP not found")
+    _check_factory_access(ppap, scope)
+    check_product_line_access(ppap.product_line_code, scope)
+    return ppap
+
+
 def _to_response(ppap) -> ppap_schemas.PPAPResponse:
     """Convert SupplierPPAPSubmission ORM object with loaded supplier and elements to PPAPResponse."""
     return ppap_schemas.PPAPResponse(
         submission_id=ppap.submission_id,
         ppap_no=ppap.ppap_no,
         supplier_id=ppap.supplier_id,
+        factory_id=ppap.factory_id,
         supplier_name=ppap.supplier.name if ppap.supplier else None,
         supplier_no=ppap.supplier.supplier_no if ppap.supplier else None,
         part_no=ppap.part_no,
@@ -38,6 +49,10 @@ def _to_response(ppap) -> ppap_schemas.PPAPResponse:
         submission_level=ppap.submission_level,
         submission_date=ppap.submission_date,
         customer_name=ppap.customer_name,
+        submission_direction=ppap.submission_direction,
+        drawing_revision=ppap.drawing_revision,
+        trial_batch_no=ppap.trial_batch_no,
+        customer_requirement_version=ppap.customer_requirement_version,
         product_line_code=ppap.product_line_code,
         status=ppap.status,
         revision=ppap.revision,
@@ -48,21 +63,14 @@ def _to_response(ppap) -> ppap_schemas.PPAPResponse:
         created_by=ppap.created_by,
         created_at=ppap.created_at,
         updated_at=ppap.updated_at,
-        elements=[
-            ppap_schemas.PPAPElementResponse(
-                element_id=el.element_id,
-                submission_id=el.submission_id,
-                element_no=el.element_no,
-                element_name=el.element_name,
-                required=el.required,
-                status=el.status,
-                reviewed_by=el.reviewed_by,
-                reviewed_at=el.reviewed_at,
-                file_url=el.file_url,
-                notes=el.notes,
-                sort_order=el.sort_order,
-            )
-            for el in (ppap.elements or [])
+        elements=[ppap_schemas.PPAPElementResponse.model_validate(element) for element in ppap.current_elements],
+        **{key: (ppap.review_data or {}).get(key) for key in ppap_service.MANUFACTURING_FIELDS},
+        customer_decision=(ppap.review_data or {}).get("customer_decision") or {"status": "not_submitted"},
+        customer_submission=(ppap.review_data or {}).get("customer_submission"),
+        revision_history=[
+            version | {"elements": [ppap_schemas.PPAPElementResponse.model_validate(element).model_dump(mode="json")
+                                    for element in ppap.elements if element.document_revision == version["revision"]]}
+            for version in (ppap.review_data or {}).get("revision_history", [])
         ],
     )
 
@@ -89,6 +97,7 @@ async def list_ppaps(
     items, total = await ppap_service.list_ppaps(
         db, page, page_size, statuses, supplier_id,
         factory_id=scope.effective_factory_id,
+        accessible_factory_ids=scope.factory_scope.accessible_factory_ids,
         allowed_product_line_codes=allowed_pls,
     )
     return ppap_schemas.PPAPListResponse(
@@ -107,11 +116,30 @@ async def get_ppap(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 PPAP 模块的 VIEW 权限")
 
-    ppap = await ppap_service.get_ppap(db, ppap_id)
-    if not ppap:
-        raise HTTPException(404, "PPAP not found")
-    _check_factory_access(ppap, scope)
+    ppap = await _get_scoped_ppap(db, ppap_id, scope)
     return _to_response(ppap)
+
+
+@router.get("/{ppap_id}/customer-package", response_class=Response)
+async def download_customer_package(
+    ppap_id: uuid.UUID,
+    revision: int = Query(..., ge=1),
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    level = await get_user_permission(scope.user, Module.PPAP, db)
+    if level < PermissionLevel.APPROVE:
+        raise HTTPException(403, "下载对客资料包需要 PPAP APPROVE 权限")
+    ppap = await _get_scoped_ppap(db, ppap_id, scope)
+    try:
+        content = await ppap_package_service.build_customer_package(db, ppap, revision)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    filename = re.sub(r"[^A-Za-z0-9._-]", "_", ppap.ppap_no)
+    return Response(content, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{filename}-V{revision}-customer.zip"',
+        "Cache-Control": "private, no-store",
+    })
 
 
 @router.post("", response_model=ppap_schemas.PPAPResponse)
@@ -124,23 +152,17 @@ async def create_ppap(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
 
+    check_product_line_access(req.product_line_code, scope)
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
-        check_factory_access(factory_id, scope)
+        if not is_factory_visible(factory_id, scope):
+            raise HTTPException(403, "提交工厂不在请求作用域")
         ppap = await ppap_service.create_ppap(
             db,
-            supplier_id=req.supplier_id,
-            part_no=req.part_no,
-            part_name=req.part_name,
-            submission_level=req.submission_level,
-            submission_date=req.submission_date,
-            customer_name=req.customer_name,
-            product_line_code=req.product_line_code,
-            notes=req.notes,
+            **req.model_dump(exclude_unset=True),
             user_id=scope.user.user_id,
             factory_id=factory_id,
         )
-        await validate_factory_invariant(ppap, db)
         return _to_response(ppap)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -157,10 +179,9 @@ async def update_ppap(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
 
-    ppap = await ppap_service.get_ppap(db, ppap_id)
-    if not ppap:
-        raise HTTPException(404, "PPAP not found")
-    _check_factory_access(ppap, scope)
+    ppap = await _get_scoped_ppap(db, ppap_id, scope)
+    if "product_line_code" in req.model_fields_set:
+        check_product_line_access(req.product_line_code, scope)
     try:
         ppap = await ppap_service.update_ppap(
             db, ppap,
@@ -183,22 +204,12 @@ async def update_ppap_element(
     level = await get_user_permission(scope.user, Module.PPAP, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
+    if (req.status in {"approved", "not_applicable"} or req.customer_waiver is not None) and level < PermissionLevel.APPROVE:
+        raise HTTPException(403, "材料批准和不适用确认需要 PPAP APPROVE 权限")
 
-    # Check parent PPAP factory access
-    ppap = await ppap_service.get_ppap(db, ppap_id)
-    if not ppap:
-        raise HTTPException(404, "PPAP not found")
-    _check_factory_access(ppap, scope)
-
-    from sqlalchemy import select as sa_select
-    result = await db.execute(
-        sa_select(SupplierPPAPElement).where(
-            SupplierPPAPElement.element_id == element_id,
-            SupplierPPAPElement.submission_id == ppap_id,
-        )
-    )
-    element = result.scalar_one_or_none()
-    if not element:
+    ppap = await _get_scoped_ppap(db, ppap_id, scope)
+    element = next((item for item in ppap.current_elements if item.element_id == element_id), None)
+    if element is None:
         raise HTTPException(404, "PPAP element not found")
     try:
         element = await ppap_service.update_element(
@@ -206,46 +217,83 @@ async def update_ppap_element(
             user_id=scope.user.user_id,
             **req.model_dump(exclude_unset=True),
         )
-        return ppap_schemas.PPAPElementResponse(
-            element_id=element.element_id,
-            submission_id=element.submission_id,
-            element_no=element.element_no,
-            element_name=element.element_name,
-            required=element.required,
-            status=element.status,
-            reviewed_by=element.reviewed_by,
-            reviewed_at=element.reviewed_at,
-            file_url=element.file_url,
-            notes=element.notes,
-            sort_order=element.sort_order,
-        )
+        return ppap_schemas.PPAPElementResponse.model_validate(element)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@router.put("/{ppap_id}/elements/{element_id}/evidence", response_model=ppap_schemas.PPAPElementResponse)
+async def upload_ppap_evidence(
+    ppap_id: uuid.UUID,
+    element_id: uuid.UUID,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    level = await get_user_permission(scope.user, Module.PPAP, db)
+    if level < PermissionLevel.CREATE:
+        raise HTTPException(403, "上传证据需要 PPAP CREATE 权限")
+    ppap = await _get_scoped_ppap(db, ppap_id, scope)
+    element = next((item for item in ppap.current_elements if item.element_id == element_id), None)
+    if element is None:
+        raise HTTPException(404, "PPAP element not found")
+    data = await file.read(ppap_package_service.MAX_EVIDENCE_BYTES + 1)
+    try:
+        element = await ppap_package_service.store_evidence(db, element, file.filename or "", data, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    return ppap_schemas.PPAPElementResponse.model_validate(element)
+
+
+@router.get("/{ppap_id}/elements/{element_id}/evidence", response_class=Response)
+async def download_ppap_evidence(
+    ppap_id: uuid.UUID,
+    element_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    level = await get_user_permission(scope.user, Module.PPAP, db)
+    if level < PermissionLevel.VIEW:
+        raise HTTPException(403, "需要 PPAP 模块的 VIEW 权限")
+    ppap = await _get_scoped_ppap(db, ppap_id, scope)
+    element = next((item for item in ppap.elements if item.element_id == element_id), None)
+    if element is None:
+        raise HTTPException(404, "PPAP evidence not found")
+    evidence = await ppap_package_service.read_evidence(db, element)
+    if evidence is None:
+        raise HTTPException(404, "PPAP evidence not found")
+    filename, content = evidence
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+        "Cache-Control": "private, no-store",
+    })
 
 
 @router.post("/{ppap_id}/transition", response_model=ppap_schemas.PPAPResponse)
 async def transition_ppap(
     ppap_id: uuid.UUID,
     req: ppap_schemas.PPAPTransitionRequest,
+    if_match: str | None = Header(None),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
     perm_level = await get_user_permission(scope.user, Module.PPAP, db)
-    if req.action in ("approve", "reject"):
+    if req.action in ("approve", "reject", "register_customer_submission", "register_customer_decision"):
         if perm_level < PermissionLevel.APPROVE:
             raise HTTPException(403, "需要 manager 或 admin 权限")
     elif req.action in ("submit", "resubmit"):
         if perm_level < PermissionLevel.CREATE:
             raise HTTPException(403, "需要 engineer 或更高权限")
 
-    ppap = await ppap_service.get_ppap(db, ppap_id)
-    if not ppap:
-        raise HTTPException(404, "PPAP not found")
-    _check_factory_access(ppap, scope)
+    ppap = await _get_scoped_ppap(db, ppap_id, scope)
+    if if_match is not None and re.fullmatch(r'"[1-9][0-9]{0,9}"', if_match) is None:
+        raise HTTPException(400, "If-Match 应为带引号的提交版本号")
     try:
         ppap = await ppap_service.transition_ppap(
             db, ppap, req.action, user_id=scope.user.user_id,
             rejection_reason=req.rejection_reason,
+            expected_revision=int(if_match[1:-1]) if if_match else None,
+            customer_decision=req.customer_decision,
         )
         return _to_response(ppap)
     except ValueError as e:
@@ -262,10 +310,7 @@ async def delete_ppap(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
 
-    ppap = await ppap_service.get_ppap(db, ppap_id)
-    if not ppap:
-        raise HTTPException(404, "PPAP not found")
-    _check_factory_access(ppap, scope)
+    ppap = await _get_scoped_ppap(db, ppap_id, scope)
     try:
         await ppap_service.delete_ppap(db, ppap, scope.user.user_id)
         return {"message": "PPAP 已删除"}

@@ -34,7 +34,8 @@
 
 | 操作 | 所需 PermissionLevel | 说明 |
 |------|----------------------|------|
-| 查看集团看板/对比/供应商/审核 | VIEW (1) | admin、manager 可见 |
+| 查看集团质量看板及对比 | GROUP VIEW (1) | 同时需要 GROUP 或 DASHBOARD 的审批权限 |
+| 查看集团供应商及审核 | GROUP VIEW (1) | 按可访问工厂返回 |
 | 创建/编辑/停用工厂 | ADMIN (5) | 仅 admin |
 | 合并供应商 | ADMIN (5) | 仅 admin |
 | 添加/移除审核计划中的工厂 | ADMIN (5) | 仅 admin |
@@ -49,18 +50,19 @@
 
 ### 3.1 功能说明
 
-集团看板汇总所有可见工厂的质量 KPI，以卡片形式呈现集团整体和各工厂的运营状态。
+集团看板汇总账号拥有有效授权的工厂和产品线。集团管理者还可在工作台「我的任务」下方查看分厂开放 8D、异常来料以及在办 SCAR。按分厂查看原单时，系统再次核对来源模块与厂线权限。
 
 ### 3.2 看板指标
 
 | 指标 | 数据来源 | 说明 |
 |------|----------|------|
 | 开放 FMEA (`open_fmea_count`) | `fmea_documents` | 状态为 `draft` 或 `in_review` 的 FMEA 数量 |
-| 开放 CAPA (`open_capa_count`) | `capa_eightd` | 状态未到 `D8_CLOSURE` 或 `ARCHIVED` 的 8D 报告数量 |
+| 开放 CAPA (`open_capa_count`) | `capa_eightd` | 按统计截止时点核算仍开放的 8D 报告 |
 | 逾期 CAPA (`overdue_capa_count`) | `capa_eightd` | 开放且 `due_date < 今天` 的 8D 报告数量，逾期值以红色高亮 |
 | SPC 告警 (`active_spc_alarms`) | `spc_alarms` | 状态为 `open` 的 SPC 告警数量 |
 | 待检 IQC (`pending_iqc_inspections`) | `iqc_inspections` | 状态为 `pending` 的来料检验数量 |
-| 开放 SCAR (`open_scars`) | `supplier_scars` | 状态非 `closed`/`cancelled` 的 SCAR 数量 |
+| 异常来料 (`abnormal_iqc_count`) | `iqc_inspections` | 使用期间内正式判定，同批复检保留原记录并去重 |
+| 在办 SCAR (`open_scars`) | `supplier_scars` | 按统计截止时点核算正式在办单据，草稿与已结束单据不计入 |
 | 供应商风险告警 (`open_supplier_risk_alerts`) | `supplier_risk_alerts` | 状态为 `open` 的风险告警数量 |
 | 近期审核发现项 (`recent_audit_findings`) | `audit_findings` | 最近 90 天内创建的审核发现项数量 |
 
@@ -76,7 +78,7 @@
 GET /api/group/dashboard
 ```
 
-**权限：** `group` 模块 VIEW 及以上
+账号需要 GROUP 查看权限，以及 GROUP 或 DASHBOARD 审批权限。工作台统计支持按工厂、有效产品线、期间与截止时点查询。某项统计缺少来源时，计数返回 `null`。`quality_data` 记录统计条件和可用数据范围。
 
 **响应：**
 

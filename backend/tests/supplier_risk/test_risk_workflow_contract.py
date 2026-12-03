@@ -175,7 +175,7 @@ async def test_sr08_iqc_adjudication_manual_and_scoped_batch_share_results(safet
     monkeypatch.setattr(database, "get_tenant_aware_session", background_database)
     judge_response = await case.api.post(
         f"/api/iqc/inspections/{inspection.inspection_id}/judge",
-        headers=case.engineer,
+        headers=case.manager,
         json={
             "inspection_result": "rejected", "defect_qty": 5, "sample_qty": 1500,
             "defect_description": "已确认安全特性异常", "has_safety_defect": True,

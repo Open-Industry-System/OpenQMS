@@ -5,10 +5,12 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.fmea import get_scoped_fmea
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import authorize_object, check_factory_access
+from app.core.factory_scope import authorize_object
 from app.core.permissions import Module, PermissionLevel, require_permission
 from app.database import get_db
+from app.models.control_plan import ControlPlan
 from app.models.user import User
 from app.schemas.version import (
     ControlPlanVersionDetail,
@@ -30,7 +32,7 @@ from app.schemas.version import (
     VerifyResponse,
     VersionListResponse,
 )
-from app.services import control_plan_service, fmea_service
+from app.services import control_plan_service
 from app.services.diff_engine import diff_cp_headers, diff_cp_items, diff_fmea_graphs
 from app.services.version_service import (
     apply_sync_preview,
@@ -61,14 +63,10 @@ async def list_fmea_version_list(
     page_size: int = Query(20, ge=1, le=1000),
     major_only: bool = Query(False),
     db: AsyncSession = Depends(get_db),
+    _user: User = Depends(require_permission(Module.FMEA, PermissionLevel.VIEW)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.fmea import FMEADocument
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    check_factory_access(fmea.factory_id, scope)
+    await get_scoped_fmea(db, fmea_id, scope)
     items, total = await list_fmea_versions(db, fmea_id, page, page_size, major_only)
     return VersionListResponse(
         items=[FMEAVersionListItem.model_validate(v) for v in items],
@@ -84,10 +82,10 @@ async def get_fmea_version_detail(
     major: int,
     minor: int,
     db: AsyncSession = Depends(get_db),
+    _user: User = Depends(require_permission(Module.FMEA, PermissionLevel.VIEW)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.fmea import FMEADocument
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
+    await get_scoped_fmea(db, fmea_id, scope)
     version = await get_fmea_version(db, fmea_id, major, minor)
     if version is None:
         raise HTTPException(status_code=404, detail="Version not found")
@@ -102,15 +100,11 @@ async def manual_create_fmea_version(
     user: User = Depends(require_permission(Module.FMEA, PermissionLevel.CREATE)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.fmea import FMEADocument
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    check_factory_access(fmea.factory_id, scope)
-    version = await create_fmea_version(
-        db, fmea, "manual", req.change_summary, user.user_id, scope=scope,
-    )
+    fmea = await get_scoped_fmea(db, fmea_id, scope)
+    try:
+        version = await create_fmea_version(db, fmea, "manual", req.change_summary, user.user_id, scope=scope)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     return FMEAVersionDetail.model_validate(version)
 
 
@@ -124,12 +118,7 @@ async def rollback_fmea_version(
     user: User = Depends(require_permission(Module.FMEA, PermissionLevel.APPROVE)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.fmea import FMEADocument
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    check_factory_access(fmea.factory_id, scope)
+    fmea = await get_scoped_fmea(db, fmea_id, scope)
     try:
         version = await rollback_fmea(
             db, fmea, target_major, target_minor, req.reason, user.user_id, scope=scope,
@@ -147,10 +136,10 @@ async def compare_fmea_versions(
     major2: int = Query(..., description="Target version major"),
     minor2: int = Query(..., description="Target version minor"),
     db: AsyncSession = Depends(get_db),
+    _user: User = Depends(require_permission(Module.FMEA, PermissionLevel.VIEW)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.fmea import FMEADocument
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
+    await get_scoped_fmea(db, fmea_id, scope)
     v1 = await get_fmea_version(db, fmea_id, major1, minor1)
     v2 = await get_fmea_version(db, fmea_id, major2, minor2)
     if v1 is None or v2 is None:
@@ -177,10 +166,10 @@ async def verify_fmea_version_integrity(
     major: int,
     minor: int,
     db: AsyncSession = Depends(get_db),
+    _user: User = Depends(require_permission(Module.FMEA, PermissionLevel.VIEW)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.fmea import FMEADocument
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
+    await get_scoped_fmea(db, fmea_id, scope)
     version = await get_fmea_version(db, fmea_id, major, minor)
     if version is None:
         raise HTTPException(status_code=404, detail="Version not found")
@@ -195,6 +184,10 @@ async def verify_fmea_version_integrity(
 # Control Plan version endpoints
 # ---------------------------------------------------------------------------
 
+async def _get_scoped_control_plan(db, cp_id, scope, *, for_update=False):
+    return await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING, lock=for_update)
+
+
 @router.get("/control-plans/{cp_id}/versions", response_model=VersionListResponse)
 async def list_cp_version_list(
     cp_id: uuid.UUID,
@@ -204,12 +197,7 @@ async def list_cp_version_list(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.control_plan import ControlPlan
-    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
-    cp = await control_plan_service.get_control_plan(db, cp_id)
-    if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
-    check_factory_access(cp.factory_id, scope)
+    await _get_scoped_control_plan(db, cp_id, scope)
     items, total = await list_cp_versions(db, cp_id, page, page_size, major_only)
     return VersionListResponse(
         items=[ControlPlanVersionListItem.model_validate(v) for v in items],
@@ -227,8 +215,7 @@ async def get_cp_version_detail(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.control_plan import ControlPlan
-    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
+    await _get_scoped_control_plan(db, cp_id, scope)
     version = await get_cp_version(db, cp_id, major, minor)
     if version is None:
         raise HTTPException(status_code=404, detail="Version not found")
@@ -243,12 +230,7 @@ async def manual_create_cp_version(
     user: User = Depends(require_permission(Module.PLANNING, PermissionLevel.CREATE)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.control_plan import ControlPlan
-    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
-    cp = await control_plan_service.get_control_plan(db, cp_id)
-    if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
-    check_factory_access(cp.factory_id, scope)
+    cp = await _get_scoped_control_plan(db, cp_id, scope, for_update=True)
     version = await create_cp_version(
         db, cp, "manual", req.change_summary, user.user_id, scope=scope,
     )
@@ -265,12 +247,7 @@ async def rollback_cp_version(
     user: User = Depends(require_permission(Module.PLANNING, PermissionLevel.APPROVE)),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.control_plan import ControlPlan
-    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
-    cp = await control_plan_service.get_control_plan(db, cp_id)
-    if cp is None:
-        raise HTTPException(status_code=404, detail="控制计划不存在")
-    check_factory_access(cp.factory_id, scope)
+    cp = await _get_scoped_control_plan(db, cp_id, scope, for_update=True)
     try:
         version = await rollback_control_plan(
             db, cp, target_major, target_minor, req.reason, user.user_id, scope=scope,
@@ -290,8 +267,7 @@ async def compare_cp_versions(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.control_plan import ControlPlan
-    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
+    await _get_scoped_control_plan(db, cp_id, scope)
     v1 = await get_cp_version(db, cp_id, major1, minor1)
     v2 = await get_cp_version(db, cp_id, major2, minor2)
     if v1 is None or v2 is None:
@@ -324,8 +300,7 @@ async def verify_cp_version_integrity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.control_plan import ControlPlan
-    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
+    await _get_scoped_control_plan(db, cp_id, scope)
     version = await get_cp_version(db, cp_id, major, minor)
     if version is None:
         raise HTTPException(status_code=404, detail="Version not found")
@@ -347,7 +322,6 @@ async def get_sync_preview(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.control_plan import ControlPlan
     await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     try:
         return await build_sync_preview(db, cp_id, source_fmea_version_id, scope=scope)
@@ -362,7 +336,6 @@ async def sync_from_fmea(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    from app.models.control_plan import ControlPlan
     await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     try:
         return await apply_sync_preview(db, cp_id, req, scope.user.user_id, scope=scope)

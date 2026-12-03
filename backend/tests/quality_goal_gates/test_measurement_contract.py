@@ -168,6 +168,25 @@ async def test_qg06_first_judgment_excludes_pending_cancelled_reinspection_and_d
     assert (await read_result(qg, goal))["result_id"] == result["result_id"]
 
 
+async def test_qg06_counts_original_signed_result_after_concession_and_close(qg):
+    goal = await qg.add_goal(data_source_formula=IQC_METRIC)
+    accepted, concession = await seed_iqc_result(qg, accepted=1, rejected=0, concession=1)
+    accepted.status = concession.status = "closed"
+    original = AuditLog(
+        table_name="iqc_inspections", record_id=concession.inspection_id, action="UPDATE",
+        factory_id=qg.factory_id, operated_by=qg.manager_id, operated_at=JUDGMENT,
+        changed_fields={"status": {"after": "judged"}, "inspection_result": "rejected"},
+    )
+    qg.db.add(original)
+    await qg.db.flush()
+
+    result = checked(await calculate_result(qg, goal))
+    assert_value(result, 1, 2, "50", "not_achieved")
+    evidence = source_map(result)[str(concession.inspection_id)]
+    assert evidence["judgment"] == "rejected"
+    assert evidence["judgment_evidence_id"] == str(original.log_id)
+
+
 @pytest.mark.parametrize(("passes", "failures", "actual", "status"), [
     (48, 2, "96", "not_achieved"),
     (49, 1, "98", "achieved"),

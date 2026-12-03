@@ -59,6 +59,44 @@ def _parse_pg(url: str) -> dict:
     }
 
 
+def _use_historical_migration_seed(monkeypatch):
+    """Keep the bootstrap fixture compatible with schemas before factory grant tracking."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import text
+
+    from app.services import tenant_service
+
+    seed_current_admin = tenant_service._seed_first_admin
+
+    async def seed_admin(session, request, factory_id, product_line_code):
+        if await session.scalar(text("""
+            SELECT EXISTS (SELECT 1 FROM pg_attribute
+            WHERE attrelid = 'users'::regclass AND attname = 'factory_grants_registered'
+              AND NOT attisdropped)
+        """)):
+            return await seed_current_admin(session, request, factory_id, product_line_code)
+
+        user_id = uuid.uuid4()
+        await session.execute(text("""
+            INSERT INTO users
+                (user_id, username, display_name, email, password_hash, role_id, legacy_role, factory_id, is_active)
+            SELECT :id, :email, :display_name, :email, :password_hash, role.id, 'admin', :factory, true
+            FROM role_definitions AS role WHERE role.role_key = 'admin'
+        """), {"id": user_id, "email": request.admin_email,
+               "display_name": request.admin_display_name or request.admin_email,
+               "password_hash": tenant_service.hash_password(request.admin_password), "factory": factory_id})
+        await session.execute(text("""
+            INSERT INTO user_factories (user_id, factory_id) VALUES (:id, :factory)
+        """), {"id": user_id, "factory": factory_id})
+        await session.execute(text("""
+            INSERT INTO user_product_lines (user_id, product_line_code) VALUES (:id, :line)
+        """), {"id": user_id, "line": product_line_code})
+        return SimpleNamespace(user_id=user_id)
+
+    monkeypatch.setattr(tenant_service, "_seed_first_admin", seed_admin)
+
+
 @pytest.fixture
 def mig_db_url(monkeypatch):
     """Create one-shot PG db (no migrations applied), return async URL. Teardown drops it."""
@@ -78,6 +116,7 @@ def mig_db_url(monkeypatch):
     mig_url = f"postgresql+asyncpg://{pg['user']}:{pg['password'] or ''}@{pg['host']}:{pg['port']}/{mig_dbname}"
     monkeypatch.setenv("DATABASE_URL", mig_url)
     monkeypatch.setenv("OPENQMS_MIGRATION_TEST_DATABASE_URL", mig_url)
+    _use_historical_migration_seed(monkeypatch)
     try:
         yield mig_url
     finally:
@@ -157,6 +196,7 @@ import app.database as _db_mod
 
 _db_mod.engine = create_async_engine(_test_db_url, echo=False, poolclass=NullPool)
 _db_mod.async_session = async_sessionmaker(_db_mod.engine, class_=AsyncSession, expire_on_commit=False)
+_db_mod.tenant_async_session.configure(bind=_db_mod.engine)
 
 # Test-scoped engine with NullPool so every session gets a fresh connection
 # (avoids "another operation is in progress" cross-test contamination)

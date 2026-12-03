@@ -8,6 +8,7 @@ const lineCode = "DC-DC-100-E2E";
 const prefix = "IA-E2E-PV42-";
 const planNumbers = {
   active: `${prefix}ACTIVE`,
+  sampling: `${prefix}SAMPLING`,
   qualified: `${prefix}QUALIFIED`,
   unqualified: `${prefix}UNQUALIFIED`,
   closeBlocked: `${prefix}CLOSE-BLOCK`,
@@ -165,14 +166,25 @@ test.describe("内审审核员视角", () => {
   test.use({ storageState: "e2e/.storage-state/engineer.json" });
 
   test("IA-03 IA-09 检查表能把未覆盖班次明确记录为待补审", async ({ page, auditCase }) => {
-    const plan = auditCase.plans.active;
+    const plan = auditCase.plans.sampling;
     const main = await openPlan(page, plan);
     const night = main.getByRole("row").filter({ hasText: "OP20 夜班换模首件补审" });
     await night.getByRole("combobox").click();
     const status = /^(未覆盖|待补审|尚未审核)$/;
-    const uncovered = page.getByText(status).filter({ visible: true });
+    const uncovered = page.locator(".ant-select-dropdown:visible").getByText(status);
     await expect(uncovered).toBeVisible();
     await uncovered.click();
+    const dialog = page.getByRole("dialog", { name: "说明审核范围限制" });
+    await dialog.getByLabel("原因").fill("设备停机，待夜班恢复后补审");
+    const deadline = dialog.getByLabel("补审期限");
+    await deadline.fill("2026-12-05");
+    await deadline.press("Tab");
+    const [save] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === "PUT"
+        && new URL(response.url()).pathname === `/api/audit-plans/${plan.audit_id}`),
+      dialog.getByRole("button", { name: /^确\s*定$/ }).click(),
+    ]);
+    expect(save.ok(), await save.text()).toBe(true);
     await expect(night.getByText(status)).toBeVisible();
 
     await page.reload();

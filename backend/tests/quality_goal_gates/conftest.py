@@ -1,6 +1,7 @@
 """Real authentication and isolated PostgreSQL for the PV-42 goal scenarios."""
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
@@ -62,6 +63,8 @@ class GoalCase:
             "target_value": "≥98%", "unit": "%", "period": "月度", "status": "active",
             "owner_id": self.engineer_id, "data_source_formula": "iqc.first_pass_batches",
         }
+        if overrides.get("status", defaults["status"]) in {"active", "archived"}:
+            defaults.update(approved_by=self.manager_id, approved_at=datetime(2026, 10, 1, 8, tzinfo=UTC))
         goal = QualityGoal(**(defaults | overrides))
         self.db.add(goal)
         await self.db.flush()

@@ -363,39 +363,36 @@ async def sink_capa_on_close(
     user_id: uuid.UUID,
     *,
     manual: bool = False,
+    use_approved_record: bool = False,
 ) -> KnowledgeEntry:
     """Fail-closed knowledge sink. Does not commit and does not mutate capa.status."""
-    # 1. LLM availability
-    try:
-        pc = await provider_adapter.build_client(db)
-    except ProviderNotConfiguredError as e:
-        raise KnowledgeSinkBlockedError(
-            "知识库沉淀需要 LLM，当前未配置", reason="llm_unavailable"
-        ) from e
-    if pc is None:
-        raise KnowledgeSinkBlockedError(
-            "知识库沉淀需要 LLM，当前未配置", reason="llm_unavailable"
-        )
-
-    # 2. Deterministic fields
     fields = await _assemble_deterministic_fields(db, capa)
-
-    # 3. LLM summary + tags
-    prompt = _build_prompt(capa, fields)
-    try:
-        raw = await provider_adapter.complete_json(pc, prompt, _LLM_RESPONSE_SCHEMA)
-    except Exception as e:
-        raise KnowledgeSinkFailedError(f"LLM 调用失败: {e}", reason="llm_failed") from e
-
-    if not isinstance(raw, dict):
-        raise KnowledgeSinkFailedError("LLM 返回非对象", reason="llm_failed")
-
-    summary = raw.get("lesson_summary")
-    tags = raw.get("tags")
+    if use_approved_record:
+        summary = fields["closure"]
+        tags = [value for value in (capa.part_no, "8D", "人工审批") if value]
+        llm_status = "skipped"
+    else:
+        try:
+            pc = await provider_adapter.build_client(db)
+        except ProviderNotConfiguredError as e:
+            raise KnowledgeSinkBlockedError(
+                "知识库沉淀需要 LLM，当前未配置", reason="llm_unavailable"
+            ) from e
+        if pc is None:
+            raise KnowledgeSinkBlockedError(
+                "知识库沉淀需要 LLM，当前未配置", reason="llm_unavailable"
+            )
+        try:
+            raw = await provider_adapter.complete_json(pc, _build_prompt(capa, fields), _LLM_RESPONSE_SCHEMA)
+        except Exception as e:
+            raise KnowledgeSinkFailedError(f"LLM 调用失败: {e}", reason="llm_failed") from e
+        if not isinstance(raw, dict):
+            raise KnowledgeSinkFailedError("LLM 返回非对象", reason="llm_failed")
+        summary = raw.get("lesson_summary")
+        tags = _normalize_tags(raw.get("tags"))
+        llm_status = "done"
     if not isinstance(summary, str) or not summary.strip():
-        raise KnowledgeSinkFailedError("lesson_summary 为空或非法", reason="llm_failed")
-    # Normalize before hard-fail: small models often return 1–2 tags (US-E2E-01.9).
-    tags = _normalize_tags(tags)
+        raise KnowledgeSinkFailedError("知识库结案摘要为空或非法", reason="invalid_summary")
 
     fields["lesson_summary"] = summary.strip()
     fields["tags"] = tags
@@ -431,7 +428,7 @@ async def sink_capa_on_close(
             severity=capa.severity,
             fields=fields,
             status="active",
-            llm_status="done",
+            llm_status=llm_status,
             embedding_text=embedding_text,
             content_hash=content_hash,
             embedding_status="pending",
@@ -448,7 +445,7 @@ async def sink_capa_on_close(
                 "title": capa.title,
                 "severity": capa.severity,
                 "fields": fields,
-                "llm_status": "done",
+                "llm_status": llm_status,
                 "embedding_text": embedding_text,
                 "content_hash": content_hash,
                 "embedding_status": "pending",

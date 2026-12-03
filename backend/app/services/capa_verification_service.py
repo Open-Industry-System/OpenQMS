@@ -81,10 +81,16 @@ async def _normalize_and_validate_source_ref(db: AsyncSession, capa, source_ref)
     return {"fmea_id": str(capa.fmea_ref_id), "cause_node_id": cause_node_id}
 
 
-def _assert_verified_has_details(method, result, evidence) -> None:
+def _assert_verified_has_details(capa, method, result, evidence) -> None:
     # 已验证记录须留下现场验证细节（方法/结果/证据至少一项非空白），防空/纯空格验证记录绕过 D4 门禁
     if not ((method or "").strip() or (result or "").strip() or (evidence or [])):
         raise ValueError("已验证记录须填写验证方法、结果或证据")
+    process_step = (capa.d2_fact or {}).get("process_step")
+    if process_step and not any(
+        item.get("process_step") == process_step and str(item.get("reference") or item.get("url") or "").strip()
+        for item in evidence or []
+    ):
+        raise ValueError(f"已验证记录须附上工序 {process_step} 的现场证据")
 
 
 async def _find_existing_adoption(db: AsyncSession, capa_id, req: AdoptRequest):
@@ -175,7 +181,7 @@ async def create_verification(db: AsyncSession, capa, req: VerificationCreate, u
     conclusion = req.conclusion
     is_verified = (conclusion == "passed")
     if is_verified:
-        _assert_verified_has_details(req.method, req.result, req.evidence_attachments)
+        _assert_verified_has_details(capa, req.method, req.result, req.evidence_attachments)
     if req.source_declaration is None:
         normalized_ref = await _normalize_and_validate_source_ref(db, capa, req.source_ref)
     else:
@@ -312,7 +318,7 @@ async def update_verification(db: AsyncSession, capa, vid, req: VerificationUpda
         rec.verified_by = None
         rec.verified_at = None
     if rec.is_verified:
-        _assert_verified_has_details(rec.method, rec.result, rec.evidence_attachments)
+        _assert_verified_has_details(capa, rec.method, rec.result, rec.evidence_attachments)
     # conclusion→failed 跃迁递增 retry_count（仅跃迁，防重复计；锁 capa 行防跨记录丢计数）
     conclusion_transitioned = False
     if old_conclusion != "failed" and rec.conclusion == "failed":

@@ -80,6 +80,65 @@
     "edit": "编辑",
     "delete": "删除"
   },
+  "identity": {
+    "creditCode": "统一社会信用代码",
+    "externalCode": "供应商外部编码",
+    "manufacturingSite": "制造地点"
+  },
+  "admission": {
+    "approvedScope": "批准供货范围",
+    "pendingChanges": "待审核供货变更",
+    "loadPpapFailed": "无法读取已批准的 PPAP",
+    "missingIdentity": "请先在档案保存制造地点和产品线",
+    "actions": {
+      "screen": "核对选点和供货可行性",
+      "approve": "正式批准准入",
+      "suspend": "暂停合作",
+      "restore": "恢复供货"
+    },
+    "fields": {
+      "part_no": "物料编号",
+      "part_revision": "物料版本",
+      "customer_name": "适用客户",
+      "effective_from": "生效日期",
+      "effective_to": "有效期至",
+      "procurement_review": "采购结论",
+      "quality_review": "质量结论",
+      "delivery_review": "交付结论",
+      "capacity_review": "产能结论",
+      "supply_continuity_review": "持续供货结论",
+      "certificates": "必需证书",
+      "effective_at": "暂停生效时间",
+      "in_transit_disposition": "在途批次处置",
+      "closed_scar": "已验证关闭的 SCAR",
+      "monitoring_plan": "恢复后监视安排",
+      "change_reason": "供货变更原因",
+      "activity_scope": "证书活动范围",
+      "verification_status": "证书核验状态",
+      "verification_ref": "核验依据",
+      "file_url": "证书附件地址"
+    },
+    "certificateStatus": {
+      "pending": "待核验",
+      "verified": "已核验",
+      "revoked": "已撤销"
+    }
+  },
+  "review": {
+    "legacy": "历史评价",
+    "draft": "草稿",
+    "pending_review": "待复核",
+    "approved": "已批准",
+    "returned": "已退回",
+    "approve": "批准评价",
+    "return": "退回评价",
+    "reason": "退回原因",
+    "actions": {
+      "submit": "已提交复核",
+      "approve": "已批准评价",
+      "return": "已退回评价"
+    }
+  },
   "form": {
     "supplierName": "供应商名称",
     "shortName": "简称",
@@ -105,6 +164,8 @@
     "evalType": "评价类型",
     "selectEvalType": "请选择评价类型",
     "quarterly": "季度评价",
+    "monthly": "月度评价",
+    "event": "事件评价",
     "annual": "年度评价",
     "qualityScore": "质量得分 ({{score}})",
     "deliveryScore": "交付得分 ({{score}})",
@@ -141,7 +202,7 @@
     "remarks": "备注",
     "evalHistory": "历史评价记录",
     "newEvaluation": "新建评价",
-    "submitEvaluation": "提交评价"
+    "submitEvaluation": "提交复核"
   },
   "modal": {
     "addCert": "添加证书",
@@ -177,6 +238,36 @@
     }
   },
   "quality": {
+    "deliveryLines": {
+      "title": "交付数据依据",
+      "order": "ERP 采购单／行",
+      "dueDate": "约定交期",
+      "actualDate": "最近收货日期",
+      "ordered": "应交数量",
+      "received": "实收数量",
+      "status": "交期结果",
+      "on_time": "按期交齐",
+      "late": "未按期交齐",
+      "pending_evidence": "待补证据",
+      "cancelled_approved": "已批准取消"
+    },
+    "missingEvidence": "待补证据",
+    "partFilter": "按料号筛选",
+    "receipts": {
+      "title": "来料数据依据",
+      "inspection": "来料检验单",
+      "lot": "收货批次",
+      "quantity": "收货数量",
+      "sample": "实抽数量",
+      "defects": "整批已确认不合格件数",
+      "sampleRate": "样本不合格率",
+      "judgment": "原判定及状态",
+      "amended": "来料已更正，待复核",
+      "accepted": "接收",
+      "rejected": "拒收",
+      "concession": "让步接收",
+      "pending": "待判定"
+    },
     "tabs": {
       "dashboard": "汇总看板",
       "detail": "供应商详情",

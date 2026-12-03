@@ -42,7 +42,7 @@ async def test_read_task_delta_owned_tenant_paths(mig_db_url, monkeypatch, prede
         schema = tenant.schema_name
         async with engine.connect() as connection:
             original = (await connection.execute(text(
-                f'SELECT to_jsonb(u) FROM "{schema}".users u ORDER BY user_id'
+                f'SELECT to_jsonb(u) - \'factory_grants_registered\' FROM "{schema}".users u ORDER BY user_id'
             ))).scalars().all()
             assert bool(await connection.scalar(text("SELECT to_regclass(:name)"),
                                                {"name": f"{schema}.user_refresh_sessions"})) is not existing
@@ -54,8 +54,11 @@ async def test_read_task_delta_owned_tenant_paths(mig_db_url, monkeypatch, prede
             assert tenant.generation == generation + 1
         assert tenant.status == "active"
         async with engine.connect() as connection:
+            assert await connection.scalar(text(
+                f'SELECT bool_and(factory_grants_registered) FROM "{schema}".users'
+            ))
             assert (await connection.execute(text(
-                f'SELECT to_jsonb(u) FROM "{schema}".users u ORDER BY user_id'
+                f'SELECT to_jsonb(u) - \'factory_grants_registered\' FROM "{schema}".users u ORDER BY user_id'
             ))).scalars().all() == original
             assert await connection.scalar(text(
                 f'SELECT version_num FROM "{schema}".tenant_schema_version'

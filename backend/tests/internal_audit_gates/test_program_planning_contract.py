@@ -320,6 +320,9 @@ async def test_ia05_suspending_started_audit_preserves_completed_sampling(ia_cas
     assert saved["status"] == "suspended" and saved["reason"] == reason
     result = await get_plan(case, plan)
     assert result["checklist"] == [item] and result["actual_date"] == PLANNED.isoformat()
+    resumed = checked(await case.api.post(f"{plan_path(plan)}/start", headers=case.engineer))
+    assert resumed["status"] == "in_progress"
+    assert resumed["checklist"] == [item] and resumed["actual_date"] == PLANNED.isoformat()
 
 
 async def test_ia06_current_qualified_process_auditor_can_be_assigned_and_start(ia_case):

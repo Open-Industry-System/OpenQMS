@@ -9,6 +9,7 @@ from openpyxl import Workbook
 
 from app.models.factory import Factory
 from tests.customer_audit_gates.evidence_workbook_gate import HEADERS, check_workbook
+from tests.customer_audit_gates.seed_browser import completed_finding_evidence, completed_report_evidence
 
 AUDIT_NUMBER = "CA-PV42-2026-01"
 SCOPE = "PV-42 B / OP20 换模首件检查和成品放行"
@@ -109,7 +110,7 @@ def test_ca17_offline_rejects_missing_or_mismatched_evidence(evidence_rows, shee
 async def closed_audit(ca_case):
     scope = {"plan_no": AUDIT_NUMBER, "status": "completed", "customer_confirmation_doc": [
         {"file_name": "PV42-closeout.pdf", "file_url": "/attachments/PV42-closeout.pdf"},
-    ]}
+    ], "customer_audit_data": completed_report_evidence(AUDIT_NUMBER, ca_case.manager_id)}
     plan = await ca_case.add_plan(**scope)
     for clause, severity, description in (
         ("OP20-01", "major_nc", "F01 抽查 5 次换模，2 次缺首件记录"),
@@ -119,6 +120,9 @@ async def closed_audit(ca_case):
         mandatory = severity != "observation"
         await ca_case.add_finding(
             plan, clause_ref=clause, description=description, finding_type=severity, status="closed",
+            customer_finding_no=description.split()[0],
+            customer_audit_data=completed_finding_evidence(description.split()[0], ca_case.engineer_id) if mandatory else {},
+            corrective_action="执行并复核现场整改" if mandatory else None,
             customer_confirmed=mandatory, customer_confirmation_date=CONFIRM_DATE if mandatory else None,
             closed_at=datetime(2026, 11, 28, 9, tzinfo=UTC),
         )

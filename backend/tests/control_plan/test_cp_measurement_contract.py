@@ -160,9 +160,21 @@ async def test_cp14_save_and_reopen_valid_measurement_links(
     assert (reopened["item_id"], reopened["characteristic_no"]) == (str(item.item_id), "PC-20")
     assert {key: reopened[key] for key in linkage} == linkage
 
+    legacy_update = {key: value for key, value in reopened.items() if key not in linkage}
+    ok(await admin_client.put(path, json={"items": [legacy_update]}))
+    reopened_legacy = await row_data(admin_client, path)
+    assert {key: reopened_legacy[key] for key in linkage} == linkage
+
+    ok(await admin_client.put(path, json={"items": [{**legacy_update, "gauge_id": None}]}))
+    updated = await row_data(admin_client, path)
+    assert (updated["item_id"], updated["gauge_id"], updated["spc_chart_id"]) == (
+        str(item.item_id), None, linkage["spc_chart_id"],
+    )
+
 
 @pytest.mark.parametrize("link", ["gauge", "spc"])
-async def test_cp14_denies_foreign_factory_measurement_links(
+@pytest.mark.parametrize("different_scope", ["factory", "product-line"])
+async def test_cp14_denies_out_of_scope_measurement_links(
     db,
     admin_client,
     measurement_plan,
@@ -170,18 +182,28 @@ async def test_cp14_denies_foreign_factory_measurement_links(
     measurement_chart,
     measurement_factory,
     link,
+    different_scope,
 ):
     path, item = measurement_plan
     old_row = await row_data(admin_client, path)
     if link == "gauge":
-        foreign = await measurement_gauge(factory_id=measurement_factory.id)
+        foreign = await measurement_gauge(factory_id=measurement_factory.id if different_scope == "factory" else None)
+        if different_scope == "product-line":
+            foreign.product_line_code = "OTHER-LINE"
         field, foreign_id = "gauge_id", foreign.gauge_id
     else:
-        foreign = await measurement_chart(factory_id=measurement_factory.id)
+        foreign = await measurement_chart(factory_id=measurement_factory.id if different_scope == "factory" else None)
+        if different_scope == "product-line":
+            foreign.product_line = "OTHER-LINE"
         field, foreign_id = "spc_chart_id", foreign.ic_id
+    await db.flush()
 
-    response = await admin_client.put(path, json={"items": [{**old_row, field: str(foreign_id)}]})
-    assert await row_data(admin_client, path) == old_row
+    response = await admin_client.put(path, json={
+        "title": "越界保存不应更新表头", "items": [{**old_row, field: str(foreign_id)}],
+    })
+    reopened = ok(await admin_client.get(path))
+    assert reopened["title"] == "PV-42 泵体装配"
+    assert reopened["items"][0] == old_row
     update_audits = await db.scalars(
         select(AuditLog.log_id).where(
             AuditLog.record_id == item.cp_id,

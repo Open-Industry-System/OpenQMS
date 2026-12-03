@@ -1,6 +1,9 @@
 """Linearity calculation engine — linear regression of bias vs reference value."""
 
 
+from collections import defaultdict
+from math import isclose
+
 from app.models.linearity import LinearityMeasurement, LinearityResult, LinearityStudy
 
 
@@ -11,6 +14,12 @@ def compute_linearity(study: LinearityStudy, measurements: list[LinearityMeasure
 
     x = [m.reference_value for m in measurements]
     y = [m.measured_value - m.reference_value for m in measurements]  # bias
+    references: dict[float, list[float]] = defaultdict(list)
+    for reference, bias in zip(x, y, strict=True):
+        references[reference].append(bias)
+    minimum_repeats = study.sample_size_per_reference or 1
+    if len(references) < 2 or any(len(readings) < minimum_repeats for readings in references.values()):
+        raise ValueError("每个参考点须具备计划要求的重复读数，并覆盖至少两个参考点。")
 
     x_mean = sum(x) / n
     y_mean = sum(y) / n
@@ -37,8 +46,18 @@ def compute_linearity(study: LinearityStudy, measurements: list[LinearityMeasure
     bias_at_lower = slope * min(x) + intercept
     bias_at_upper = slope * max(x) + intercept
 
-    # Conclusion: accept if |linearity%| < 5% and R² > 0.8
-    conclusion = "可接受" if (linearity_percent is not None and linearity_percent < 5 and r_squared > 0.8) else "不可接受"
+    lower, upper = min(x), max(x)
+    covers_range = (
+        (study.tolerance_lower is None or lower <= study.tolerance_lower or isclose(lower, study.tolerance_lower))
+        and (study.tolerance_upper is None or upper >= study.tolerance_upper or isclose(upper, study.tolerance_upper))
+    )
+    maximum_point_bias = max(abs(sum(readings) / len(readings)) for readings in references.values())
+    if not covers_range:
+        conclusion = "适用范围不足"
+    elif linearity_percent is not None and linearity_percent < 5 and maximum_point_bias < 0.05 * process_var:
+        conclusion = "可接受"
+    else:
+        conclusion = "不可接受"
 
     return LinearityResult(
         study_id=study.study_id,

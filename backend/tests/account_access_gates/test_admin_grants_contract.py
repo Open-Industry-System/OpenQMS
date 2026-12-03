@@ -46,7 +46,7 @@ async def add_inspection(case, line, factory_id, *, judged=False):
     await case.db.flush()
     inspection = IqcInspection(
         factory_id=factory_id, supplier_id=supplier.supplier_id, inspection_no=f"IQC-AU-{tag}",
-        product_line_code=line, part_no="PV42", lot_no="L1120", lot_qty=500, sample_qty=32,
+        product_line_code=line, part_no="PV42", part_revision="B", lot_no="L1120", lot_qty=500, sample_qty=32,
         status="judged" if judged else "pending", inspection_result="rejected" if judged else "pending",
         defect_qty=3 if judged else 0, inspected_by=case.engineer_id,
         judged_by=case.engineer_id if judged else None, judged_at=datetime.now(UTC) if judged else None,
@@ -149,33 +149,33 @@ async def test_auth_03_iqc_engineer_can_save_own_line_draft(auth_case):
     assert loaded.json()["part_name"] == "林艳补充零件名称"
 
 
-async def test_auth_03_iqc_manager_can_approve_own_line_rejected_inspection(auth_case):
+async def test_auth_03_iqc_manager_can_approve_own_line_rejected_inspection(auth_case, iqc_concession_payload):
     case = auth_case
     path, _ = await add_inspection(case, case.line, case.factory_id, judged=True)
-    approved = await case.api.post(f"{path}/concession", headers=case.manager, json={
-        "reason": "已签发的客户让步凭证 C-001",
-    })
+    approved = await case.api.post(f"{path}/concession", headers=case.manager, json=iqc_concession_payload)
     assert approved.status_code == 200, approved.text
-    assert approved.json()["inspection_result"] == "concession"
+    assert approved.json()["inspection_result"] == "rejected"
+    authorization = approved.json()["concession"]
+    assert authorization["approved_by"] == str(case.manager_id)
     loaded = await case.api.get(path, headers=case.manager)
     assert loaded.status_code == 200, loaded.text
-    assert loaded.json()["inspection_result"] == "concession"
+    assert loaded.json()["inspection_result"] == "rejected"
+    assert loaded.json()["concession"]["authorization_id"] == authorization["authorization_id"]
 
 
 @pytest.mark.parametrize("actor, judged, statuses", [
     ("engineer", True, {403}),
     ("manager", False, {400, 409, 422}),
 ], ids=["insufficient_role", "wrong_business_state"])
-async def test_auth_03_iqc_concession_requires_correct_role_and_state(auth_case, actor, judged, statuses):
+async def test_auth_03_iqc_concession_requires_correct_role_and_state(auth_case, actor, judged, statuses, iqc_concession_payload):
     case = auth_case
     path, _ = await add_inspection(case, case.line, case.factory_id, judged=judged)
-    response = await case.api.post(f"{path}/concession", headers=getattr(case, actor), json={
-        "reason": "已签发的客户让步凭证 C-001",
-    })
+    response = await case.api.post(f"{path}/concession", headers=getattr(case, actor), json=iqc_concession_payload)
     assert response.status_code in statuses, response.text
     loaded = await case.api.get(path, headers=case.manager)
     assert loaded.status_code == 200, loaded.text
     assert loaded.json()["inspection_result"] == ("rejected" if judged else "pending")
+    assert loaded.json()["concession"] is None
 
 
 async def test_auth_03_module_level_change_reaches_all_accounts_on_role(auth_case):
@@ -228,6 +228,35 @@ async def test_auth_04_management_permissions_are_distinct(auth_case):
     assert viewer["display_name"] == "陈岚（账号管理员维护）"
 
 
+async def test_auth_04_scoped_role_manager_cannot_change_administrative_permissions(auth_case):
+    case = auth_case
+
+    async def save(role, permissions):
+        return await case.api.put(
+            f"{ROLES}/{role}/permissions",
+            headers=case.role_admin,
+            json={"permissions": [{"module": module, "level": level} for module, level in permissions.items()]},
+        )
+
+    for headers in (case.role_admin, case.account_admin):
+        before = await account_data(case, headers)
+        denied = await save(before["role_key"], before["permissions"] | {Module.IQC: PermissionLevel.EDIT})
+        assert denied.status_code == 403, denied.text
+        assert await account_data(case, headers) == before
+
+    engineer = await account_data(case, case.engineer)
+    original = engineer["permissions"]
+    for module in (Module.GROUP, Module.USER_MGMT, Module.PERMISSION_MGMT):
+        denied = await save(engineer["role_key"], original | {module: PermissionLevel.ADMIN})
+        assert denied.status_code == 403, denied.text
+        assert (await account_data(case, case.engineer))["permissions"] == original
+
+    expected = original | {Module.IQC: PermissionLevel.VIEW}
+    allowed = await save(engineer["role_key"], expected)
+    assert allowed.is_success, allowed.text
+    assert (await account_data(case, case.engineer))["permissions"] == expected
+
+
 async def test_auth_04_account_admin_can_assign_lines_to_in_scope_account(auth_case):
     case = auth_case
     response = await case.api.post(f"/api/admin/users/{case.viewer_id}/product-lines", headers=case.account_admin, json={
@@ -264,6 +293,41 @@ async def test_auth_04_delegate_cannot_mutate_account_outside_managed_factory(au
     })
     assert response.status_code in {403, 404}, response.text
     assert await account_data(case, case.other_factory) == original
+
+
+async def test_auth_04_delegate_can_only_register_list_and_delete_accounts_in_scope(auth_case):
+    case = auth_case
+    payload = {"username": f"au-{uuid4().hex[:10]}", "password": case.password, "role_key": case.viewer_role_key}
+    for rejected in (
+        payload | {"role_key": "admin"},
+        payload | {"role_key": case.role_admin_role_key},
+        payload | {"factory_ids": [str(case.other_factory_id)]},
+    ):
+        response = await case.api.post("/api/auth/register", headers=case.account_admin, json=rejected)
+        assert response.status_code == 403, response.text
+        assert await case.db.scalar(select(User).where(User.username == payload["username"])) is None
+
+    created = await case.api.post("/api/auth/register", headers=case.account_admin, json=payload | {
+        "factory_ids": [str(case.factory_id)], "product_line_codes": [case.line],
+    })
+    assert created.is_success, created.text
+    account = created.json()
+    assert account["factory_scope"]["accessible_factory_ids"] == [str(case.factory_id)]
+    assert line_codes(account) == {case.line}
+
+    remote_id = case.users["other_factory"].user_id
+    listed = await case.api.get(USERS, headers=case.account_admin)
+    assert listed.is_success, listed.text
+    ids = {row["user_id"] for row in listed.json()}
+    assert {account["user_id"], str(case.viewer_id)} <= ids
+    assert not {str(remote_id), str(case.admin_id)} & ids
+
+    denied = await case.api.delete(f"{USERS}/{remote_id}", headers=case.account_admin)
+    assert denied.status_code == 403, denied.text
+    assert await case.db.get(User, remote_id) is not None
+    allowed = await case.api.delete(f"{USERS}/{account['user_id']}", headers=case.account_admin)
+    assert allowed.is_success, allowed.text
+    assert await case.db.scalar(select(User).where(User.username == payload["username"])) is None
 
 
 async def test_auth_04_protected_admin_role_permissions_are_unchanged(auth_case):

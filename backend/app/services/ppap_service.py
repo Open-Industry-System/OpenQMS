@@ -1,15 +1,19 @@
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.audit import AuditLog
+from app.models.product_line import ProductLine
 from app.models.supplier import Supplier, SupplierPPAPElement, SupplierPPAPSubmission
+from app.services import ppap_evidence
 
 _UNSET = object()  # sentinel: distinguish omitted args from explicit None
+MANUFACTURING_FIELDS = ("manufacturing_site", "manufacturing_scope", "submission_reason")
+MASTER_SAMPLE = (19, "标准样件", "Master Sample")
 
 
 PPAP_TRANSITIONS = {
@@ -66,10 +70,10 @@ async def _next_ppap_no(db: AsyncSession) -> str:
     return f"{prefix}-{seq:03d}"
 
 
-def _build_elements(submission_id: uuid.UUID, submission_level: int) -> list[SupplierPPAPElement]:
+def _build_elements(submission_id: uuid.UUID, submission_level: int, review_data: dict | None = None) -> list[SupplierPPAPElement]:
     required_nos = LEVEL_REQUIRED.get(submission_level, set())
     elements = []
-    for no, name_cn, name_en in PPAP_ELEMENTS:
+    for no, name_cn, name_en in ([*PPAP_ELEMENTS, MASTER_SAMPLE] if review_data is not None else PPAP_ELEMENTS):
         elements.append(SupplierPPAPElement(
             submission_id=submission_id,
             element_no=no,
@@ -78,16 +82,44 @@ def _build_elements(submission_id: uuid.UUID, submission_level: int) -> list[Sup
             status="pending",
             sort_order=no,
         ))
+    if review_data is not None:
+        _apply_material_requirements(elements, submission_level, review_data)
     return elements
 
 
-async def _recalculate_elements(db: AsyncSession, submission_id: uuid.UUID, submission_level: int) -> None:
+def _apply_material_requirements(elements: list[SupplierPPAPElement], submission_level: int, review_data: dict) -> None:
+    requirements = review_data.get("customer_material_requirements") or []
+    requested = {item["material"]: item["disposition"] for item in requirements}
+    matches = {element.element_name.split(" (", 1)[0]: element for element in elements}
+    if requested.keys() - matches.keys():
+        raise ValueError("对客清单含未知材料")
+    if len(requested) != len(requirements):
+        raise ValueError("对客清单包含重复材料")
+    required = LEVEL_REQUIRED[submission_level]
+    for name, element in matches.items():
+        explicit = requested.get(name)
+        element.disposition = explicit or ("submit" if element.element_no in required else "retain")
+        element.required = explicit in {"submit", "retain"} if explicit else element.element_no in required
+
+
+async def _recalculate_elements(db: AsyncSession, submission_id: uuid.UUID, submission_level: int,
+                                review_data: dict | None, revision: int) -> None:
     """Update required flags on existing elements when level changes."""
     required_nos = LEVEL_REQUIRED.get(submission_level, set())
     result = await db.execute(
-        select(SupplierPPAPElement).where(SupplierPPAPElement.submission_id == submission_id)
+        select(SupplierPPAPElement).where(
+            SupplierPPAPElement.submission_id == submission_id, SupplierPPAPElement.document_revision == revision,
+        )
     )
     elements = result.scalars().all()
+    if review_data is not None:
+        if not any(element.element_no == MASTER_SAMPLE[0] for element in elements):
+            master = _build_elements(submission_id, submission_level, {})[-1]
+            master.document_revision = revision
+            db.add(master)
+            elements.append(master)
+        _apply_material_requirements(elements, submission_level, review_data)
+        return
     for el in elements:
         el.required = el.element_no in required_nos
 
@@ -100,6 +132,7 @@ async def list_ppaps(
     supplier_id: uuid.UUID | None = None,
     factory_id: uuid.UUID | None = None,
     allowed_product_line_codes: list[str] | None = None,
+    accessible_factory_ids: list[uuid.UUID] | None = None,
 ) -> tuple[list[SupplierPPAPSubmission], int]:
     query = select(SupplierPPAPSubmission).options(
         selectinload(SupplierPPAPSubmission.supplier),
@@ -116,6 +149,10 @@ async def list_ppaps(
     if factory_id:
         query = query.where(SupplierPPAPSubmission.factory_id == factory_id)
         count_query = count_query.where(SupplierPPAPSubmission.factory_id == factory_id)
+    if accessible_factory_ids is not None:
+        allowed_factory = SupplierPPAPSubmission.factory_id.in_(accessible_factory_ids)
+        query = query.where(allowed_factory)
+        count_query = count_query.where(allowed_factory)
     if allowed_product_line_codes is not None:
         query = query.where(SupplierPPAPSubmission.product_line_code.in_(allowed_product_line_codes))
         count_query = count_query.where(SupplierPPAPSubmission.product_line_code.in_(allowed_product_line_codes))
@@ -136,6 +173,7 @@ async def get_ppap(db: AsyncSession, submission_id: uuid.UUID) -> SupplierPPAPSu
             selectinload(SupplierPPAPSubmission.elements),
         )
         .where(SupplierPPAPSubmission.submission_id == submission_id)
+        .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
 
@@ -153,11 +191,30 @@ async def create_ppap(
     product_line_code: str | None = None,
     notes: str | None = None,
     factory_id: uuid.UUID | None = None,
+    submission_direction: str | None = None,
+    drawing_revision: str | None = None,
+    trial_batch_no: str | None = None,
+    customer_requirement_version: str | None = None,
+    manufacturing_site: str | None = _UNSET,
+    manufacturing_scope: dict | None = _UNSET,
+    submission_reason: str | None = _UNSET,
+    customer_material_requirements: list[dict] | None = _UNSET,
 ) -> SupplierPPAPSubmission:
     supplier = await db.get(Supplier, supplier_id)
     if not supplier:
         raise ValueError("供应商不存在")
+    if factory_id is not None and supplier.factory_id != factory_id:
+        raise ValueError("供应商与提交工厂不一致")
 
+    factory_id = factory_id or supplier.factory_id
+    if product_line_code:
+        line = await db.get(ProductLine, product_line_code)
+        if not line or line.factory_id != factory_id:
+            raise ValueError("产品线与提交工厂不一致")
+    metadata = {key: value for key, value in {
+        "manufacturing_site": manufacturing_site, "manufacturing_scope": manufacturing_scope,
+        "submission_reason": submission_reason, "customer_material_requirements": customer_material_requirements,
+    }.items() if value is not _UNSET} or None
     for attempt in range(3):
         ppap_no = await _next_ppap_no(db)
         ppap = SupplierPPAPSubmission(
@@ -172,21 +229,26 @@ async def create_ppap(
             notes=notes,
             created_by=user_id,
             factory_id=factory_id,
+            submission_direction=submission_direction,
+            drawing_revision=drawing_revision,
+            trial_batch_no=trial_batch_no,
+            customer_requirement_version=customer_requirement_version,
+            review_data=metadata,
         )
-        db.add(ppap)
         try:
-            await db.flush()
+            async with db.begin_nested():
+                db.add(ppap)
+                await db.flush()
             break
         except IntegrityError as e:
             if "uq_ppap_no" not in str(e.orig) and "ppap_no" not in str(e.orig):
                 raise
-            await db.rollback()
             if attempt == 2:
                 raise ValueError("PPAP 编号生成冲突，请重试")
             continue
 
     # Auto-generate 18 elements
-    for el in _build_elements(ppap.submission_id, submission_level):
+    for el in _build_elements(ppap.submission_id, submission_level, metadata):
         db.add(el)
 
     db.add(AuditLog(
@@ -195,6 +257,7 @@ async def create_ppap(
         action="CREATE",
         changed_fields={"ppap_no": ppap_no, "supplier_id": str(supplier_id), "part_no": part_no, "part_name": part_name, "submission_level": submission_level},
         operated_by=user_id,
+        factory_id=ppap.factory_id,
     ))
     await db.commit()
     return await get_ppap(db, ppap.submission_id)
@@ -211,7 +274,16 @@ async def update_ppap(
     customer_name: str | None = _UNSET,
     product_line_code: str | None = _UNSET,
     notes: str | None = _UNSET,
+    submission_direction: str | None = _UNSET,
+    drawing_revision: str | None = _UNSET,
+    trial_batch_no: str | None = _UNSET,
+    customer_requirement_version: str | None = _UNSET,
+    manufacturing_site: str | None = _UNSET,
+    manufacturing_scope: dict | None = _UNSET,
+    submission_reason: str | None = _UNSET,
+    customer_material_requirements: list[dict] | None = _UNSET,
 ) -> SupplierPPAPSubmission:
+    await db.refresh(ppap, with_for_update=True)
     if ppap.status != "draft":
         raise ValueError("仅草稿状态可以编辑")
 
@@ -234,17 +306,38 @@ async def update_ppap(
     if submission_level is not _UNSET:
         ppap.submission_level = submission_level
         changed["submission_level"] = submission_level
-        # Recalculate element required flags
-        await _recalculate_elements(db, ppap.submission_id, submission_level)
     if customer_name is not _UNSET:
         ppap.customer_name = customer_name
         changed["customer_name"] = customer_name
     if product_line_code is not _UNSET:
+        if product_line_code is not None:
+            line = await db.get(ProductLine, product_line_code)
+            if line is None or line.factory_id != ppap.factory_id:
+                raise ValueError("产品线与提交工厂不一致")
         ppap.product_line_code = product_line_code
         changed["product_line_code"] = product_line_code
     if notes is not _UNSET:
         ppap.notes = notes
         changed["notes"] = notes
+    for key, value in {
+        "submission_direction": submission_direction,
+        "drawing_revision": drawing_revision,
+        "trial_batch_no": trial_batch_no,
+        "customer_requirement_version": customer_requirement_version,
+    }.items():
+        if value is not _UNSET:
+            setattr(ppap, key, value)
+            changed[key] = value
+
+    updated_metadata = {key: value for key, value in {
+        "manufacturing_site": manufacturing_site, "manufacturing_scope": manufacturing_scope,
+        "submission_reason": submission_reason, "customer_material_requirements": customer_material_requirements,
+    }.items() if value is not _UNSET}
+    if updated_metadata:
+        ppap.review_data = (ppap.review_data or {}) | updated_metadata
+        changed.update(updated_metadata)
+    if submission_level is not _UNSET or updated_metadata:
+        await _recalculate_elements(db, ppap.submission_id, ppap.submission_level, ppap.review_data, ppap.revision)
 
     if changed:
         db.add(AuditLog(
@@ -259,6 +352,13 @@ async def update_ppap(
     return await get_ppap(db, ppap.submission_id)
 
 
+async def lock_editable_submission(db: AsyncSession, submission_id: uuid.UUID) -> SupplierPPAPSubmission:
+    parent = await db.get(SupplierPPAPSubmission, submission_id, populate_existing=True, with_for_update=True)
+    if parent is None or parent.status not in ("draft", "under_review"):
+        raise ValueError("仅草稿或评审中的提交可以编辑元素")
+    return parent
+
+
 async def update_element(
     db: AsyncSession,
     element: SupplierPPAPElement,
@@ -267,17 +367,45 @@ async def update_element(
     status: str | None = _UNSET,
     notes: str | None = _UNSET,
     file_url: str | None = _UNSET,
+    disposition: str | None = _UNSET,
+    source_version: str | None = _UNSET,
+    evidence: dict | None = _UNSET,
+    customer_waiver: dict | None = _UNSET,
 ) -> SupplierPPAPElement:
-    # Parent status guard: only allow element edits when submission is draft or under_review
-    parent = await db.get(SupplierPPAPSubmission, element.submission_id)
-    if parent and parent.status not in ("draft", "under_review"):
-        raise ValueError(f"当前提交状态 {parent.status} 不允许编辑元素")
+    parent = await lock_editable_submission(db, element.submission_id)
+    await db.refresh(element)
+    if element.document_revision != parent.revision:
+        raise ValueError("历史版本的证据已归档")
 
     # Guard: status must not be None if explicitly passed
     if status is not _UNSET and status is None:
         raise ValueError("元素状态不能为空")
 
     changed: dict[str, object] = {}
+    metadata = dict(element.review_data or {})
+    if evidence is not _UNSET:
+        metadata["evidence"] = evidence
+        changed["evidence"] = evidence
+    if customer_waiver is not _UNSET:
+        metadata["customer_waiver"] = customer_waiver
+        changed["customer_waiver"] = customer_waiver
+    if status == "not_applicable" and parent.review_data is not None:
+        reason = (notes if notes is not _UNSET else element.notes) or ""
+        if not reason.strip():
+            raise ValueError("材料不适用必须填写原因")
+        if element.required:
+            ppap_evidence.validate_waiver(parent, element, metadata.get("customer_waiver"))
+    if status == "approved" and metadata.get("evidence"):
+        await ppap_evidence.validate_material(db, parent, element, metadata["evidence"])
+    if metadata != element.review_data and metadata:
+        element.review_data = metadata
+
+    for key, value in {"disposition": disposition, "source_version": source_version}.items():
+        if value is not _UNSET and value != getattr(element, key):
+            setattr(element, key, value)
+            changed[key] = value
+    if changed and status is _UNSET:
+        status = "pending"
 
     if status is not _UNSET:
         old_status = element.status
@@ -297,6 +425,8 @@ async def update_element(
     if file_url is not _UNSET:
         element.file_url = file_url
         changed["file_url"] = file_url
+        if file_url:
+            element.evidence_revision = parent.revision
 
     if changed:
         db.add(AuditLog(
@@ -305,6 +435,7 @@ async def update_element(
             action="UPDATE",
             changed_fields={k: str(v) for k, v in changed.items()},
             operated_by=user_id,
+            factory_id=parent.factory_id,
         ))
 
     await db.commit()
@@ -318,32 +449,63 @@ async def transition_ppap(
     action: str,
     user_id: uuid.UUID,
     rejection_reason: str | None = None,
+    expected_revision: int | None = None,
+    customer_decision: dict | None = None,
 ) -> SupplierPPAPSubmission:
-    if action not in PPAP_TRANSITIONS:
+    if action not in {*PPAP_TRANSITIONS, "register_customer_submission", "register_customer_decision"}:
         raise ValueError(f"无效动作: {action}")
 
+    await db.refresh(ppap, with_for_update=True)
+    if expected_revision is not None and ppap.revision != expected_revision:
+        raise ValueError("提交版本已变更，请刷新后重新评审")
+    if action in {"register_customer_submission", "register_customer_decision"}:
+        return await _register_customer_record(db, ppap, action, user_id, customer_decision)
+    if customer_decision is not None:
+        raise ValueError("客户决定须在完成内部评审并登记对客提交后另行录入")
     expected_from, to_status = PPAP_TRANSITIONS[action]
     if ppap.status != expected_from:
         raise ValueError(f"当前状态 {ppap.status} 不允许执行 {action}（需要 {expected_from}）")
 
-    # Approve gate: all required elements must be approved
+    metadata = ppap.review_data
+    if metadata is not None and action == "submit":
+        for key, label, value in (
+            ("drawing_revision", "图纸版本", ppap.drawing_revision),
+            ("manufacturing_site", "制造地点", metadata.get("manufacturing_site")),
+            ("manufacturing_scope", "生产范围", metadata.get("manufacturing_scope")),
+            ("submission_reason", "提交原因", metadata.get("submission_reason")),
+        ):
+            if not value:
+                raise ValueError(f"内审前必须填写{label}")
     if action == "approve":
         result = await db.execute(
             select(SupplierPPAPElement).where(
                 SupplierPPAPElement.submission_id == ppap.submission_id,
+                SupplierPPAPElement.document_revision == ppap.revision,
                 SupplierPPAPElement.required == True,
-            )
+            ).execution_options(populate_existing=True)
         )
         elements = result.scalars().all()
-        not_approved = [el for el in elements if el.status != "approved"]
+        not_approved = []
+        for element in elements:
+            if element.status == "not_applicable" and metadata is not None:
+                ppap_evidence.validate_waiver(ppap, element, element.customer_waiver)
+                continue
+            if element.status != "approved" or (metadata is not None and not (element.file_url or element.evidence_filename)):
+                name = element.element_name.split(" (", 1)[0]
+                not_approved.append(f"{name}（留存）" if element.disposition == "retain" else name)
+            if element.evidence:
+                await ppap_evidence.validate_material(db, ppap, element, element.evidence)
         if not_approved:
-            raise ValueError("存在未批准的必填元素")
+            raise ValueError(f"存在未批准的必填元素：{'、'.join(not_approved)}")
 
-    # Reject requires reason
+    rejection_reason = (rejection_reason or "").strip()
     if action == "reject" and not rejection_reason:
         raise ValueError("驳回原因不能为空")
 
     old_status = ppap.status
+    if metadata is not None and action == "resubmit":
+        to_status = "draft"
+        await _archive_rejected_revision(db, ppap)
     ppap.status = to_status
 
     if action == "submit":
@@ -356,15 +518,97 @@ async def transition_ppap(
         ppap.rejection_reason = rejection_reason
     elif action == "resubmit":
         ppap.revision += 1
+        if metadata is None:
+            await db.execute(update(SupplierPPAPElement).where(
+                SupplierPPAPElement.submission_id == ppap.submission_id,
+                SupplierPPAPElement.document_revision == ppap.revision - 1,
+            ).values(document_revision=ppap.revision))
 
     db.add(AuditLog(
         table_name="supplier_ppap_submissions",
         record_id=ppap.submission_id,
         action="TRANSITION",
         old_values={"status": old_status},
-        new_values={"status": to_status},
+        new_values={"status": to_status, "revision": ppap.revision},
         operated_by=user_id,
+        factory_id=ppap.factory_id,
     ))
+    await db.commit()
+    return await get_ppap(db, ppap.submission_id)
+
+
+async def _archive_rejected_revision(db: AsyncSession, ppap: SupplierPPAPSubmission) -> None:
+    metadata = ppap.review_data or {}
+    old_revision = {
+        "revision": ppap.revision, "rejection_reason": ppap.rejection_reason,
+        "part_no": ppap.part_no, "customer_name": ppap.customer_name, "drawing_revision": ppap.drawing_revision,
+        "manufacturing_site": metadata.get("manufacturing_site"),
+    }
+    materials = await db.scalars(select(SupplierPPAPElement).where(
+        SupplierPPAPElement.submission_id == ppap.submission_id,
+        SupplierPPAPElement.document_revision == ppap.revision,
+    ))
+    for old in materials:
+        db.add(SupplierPPAPElement(
+            submission_id=ppap.submission_id, document_revision=ppap.revision + 1, element_no=old.element_no,
+            element_name=old.element_name, sort_order=old.sort_order, required=old.required, disposition=old.disposition,
+        ))
+    ppap.review_data = metadata | {"revision_history": [*(metadata.get("revision_history") or []), old_revision]}
+    ppap.rejection_reason = None
+    ppap.submission_date = None
+    ppap.approved_by = None
+    ppap.approved_at = None
+
+
+async def _register_customer_record(
+    db: AsyncSession, ppap: SupplierPPAPSubmission, action: str, user_id: uuid.UUID, document: dict | None,
+) -> SupplierPPAPSubmission:
+    metadata = ppap.review_data or {}
+    if ppap.status != "approved" or ppap.submission_direction != "outbound" or not ppap.approved_by:
+        raise ValueError("仅已经内部批准的对客提交可以登记客户凭证")
+    if not document or document.get("revision") != ppap.revision or document.get("customer_name") != ppap.customer_name:
+        raise ValueError("客户凭证必须匹配客户及当前提交版本")
+    if any(document.get(field) != expected for field, expected in {
+        "part_no": ppap.part_no, "drawing_revision": ppap.drawing_revision, "manufacturing_site": metadata.get("manufacturing_site"),
+    }.items()) or not all(document.get(field) for field in ("part_no", "drawing_revision", "manufacturing_site", "receipt_no")):
+        raise ValueError("客户凭证必须覆盖对客提交的零件、图纸版本和制造地点")
+    try:
+        occurred_at = datetime.fromisoformat(document["decided_at"])
+        if occurred_at.utcoffset() is None:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("须登记客户凭证的实际时间和时区") from None
+    if occurred_at > datetime.now(UTC) or ppap.approved_at is None or occurred_at < ppap.approved_at:
+        raise ValueError("客户凭证时间须在内部批准后且已实际发生")
+    if action == "register_customer_submission":
+        if metadata.get("customer_submission"):
+            raise ValueError("此版本已登记对客提交凭证")
+        key = "customer_submission"
+        signed = document | {"status": "submitted"}
+    else:
+        submission = metadata.get("customer_submission")
+        if not submission or submission.get("revision") != ppap.revision or occurred_at < datetime.fromisoformat(submission["decided_at"]):
+            raise ValueError("须先登记本版本的对客提交凭证")
+        key = "customer_decision"
+        if (metadata.get(key) or {}).get("status") in {"approved", "rejected"}:
+            raise ValueError("此版本已有客户最终决定")
+        status = document.get("status")
+        if (status not in {"approved", "interim_approved", "rejected"} or not document.get("production_scope")
+                or not document.get("receipt_reference")):
+            raise ValueError("缺少客户决定及其明确适用的生产范围")
+        if status == "interim_approved":
+            try:
+                expiry = datetime.fromisoformat(document["expires_at"])
+                valid = expiry.utcoffset() is not None and expiry > occurred_at
+            except (KeyError, TypeError, ValueError):
+                valid = False
+            if not valid or type(document.get("quantity_limit")) is not int or document["quantity_limit"] <= 0 or not document.get("batch_no"):
+                raise ValueError("客户临时批准须限定试产批次、件数和截止时间")
+        signed = document
+    ppap.review_data = metadata | {key: signed | {"recorded_by": str(user_id), "recorded_at": datetime.now(UTC).isoformat()}}
+    db.add(AuditLog(table_name="supplier_ppap_submissions", record_id=ppap.submission_id, action="TRANSITION",
+                    changed_fields={"action": action, "revision": ppap.revision, "receipt_no": document["receipt_no"]},
+                    operated_by=user_id, factory_id=ppap.factory_id))
     await db.commit()
     return await get_ppap(db, ppap.submission_id)
 
@@ -374,6 +618,7 @@ async def delete_ppap(
     ppap: SupplierPPAPSubmission,
     user_id: uuid.UUID,
 ) -> None:
+    await db.refresh(ppap, with_for_update=True)
     if ppap.status != "draft":
         raise ValueError("仅草稿状态可以删除")
 

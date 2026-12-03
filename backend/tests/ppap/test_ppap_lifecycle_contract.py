@@ -1,5 +1,6 @@
 """PPAP-09 through PPAP-14: review, submission, decisions and APQP handoff."""
 
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
@@ -143,6 +144,7 @@ async def draft_ppap(ppap_request, lifecycle_accounts):
         "submission_direction": "outbound",
         "drawing_revision": "B",
         "manufacturing_site": "苏州工厂泵阀线",
+        "manufacturing_scope": {"process": "OP20", "tool": "T-20", "cavities": ["C1", "C2"]},
         "submission_reason": "首次提交",
     }))
 
@@ -264,6 +266,31 @@ async def test_ppap11_internal_approval_leaves_customer_decision_pending(
         "内部批准应单独保留客户待提交或待决定状态，"
         f"实际只返回总体状态 {decision['status']!r}"
     )
+
+
+async def test_customer_receipt_is_scoped_and_only_formal_decision_releases_apqp(
+    ppap_request, checked_ppap, lifecycle_accounts, db,
+):
+    document = body(await change_status(ppap_request, "manager", checked_ppap, "approve"))
+    project = await prepare_phase_four_project(db, lifecycle_accounts, document)
+    initial = await ppap_request("engineer", "POST", project + "/transition", json={"action": "submit_gate"})
+    assert initial.status_code in REVIEW_DENIAL
+
+    scope = {key: document[key] for key in ("revision", "customer_name", "part_no", "drawing_revision", "manufacturing_site")}
+    sent = {**scope, "receipt_no": "CUSTOMER-PORTAL-42", "receipt_reference": "/controlled/customer/receipt", "decided_at": datetime.now(UTC).isoformat()}
+    current = body(await change_status(ppap_request, "manager", document, "register_customer_submission", customer_decision=sent))
+    assert current["customer_submission"]["receipt_no"] == sent["receipt_no"]
+    decision = {**sent, "receipt_no": "CUSTOMER-APPROVAL-42", "status": "approved",
+                "production_scope": "PV-42 Rev.B OP20 T-20", "decided_at": datetime.now(UTC).isoformat()}
+    denied = await change_status(ppap_request, "manager", document, "register_customer_decision",
+                                 customer_decision={**decision, "drawing_revision": "A"})
+    assert denied.status_code in REVIEW_DENIAL
+    approved = body(await change_status(ppap_request, "manager", document, "register_customer_decision", customer_decision=decision))
+    assert approved["customer_decision"]["receipt_no"] == decision["receipt_no"]
+    assert approved["customer_decision"]["recorded_by"] == str(lifecycle_accounts[1]["manager"].user_id)
+    body(await ppap_request("engineer", "POST", project + "/transition", json={"action": "submit_gate"}))
+    advanced = body(await ppap_request("manager", "POST", project + "/transition", json={"action": "approve_gate"}))
+    assert advanced["current_phase"] == 5
 
 
 @pytest.mark.parametrize(

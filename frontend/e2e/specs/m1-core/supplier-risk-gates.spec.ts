@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { expect, test as base, type Page } from "@playwright/test";
 import { getSeedState } from "../../fixtures/seed-state";
 import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
+import { prepareSupplierAdmission } from "../../helpers/supplier-admission";
 
-const supplierNo = "D3-SUP-E2E-001";
 const lineCode = "DC-DC-100-E2E";
 
 type MapData = {
@@ -15,7 +16,7 @@ type MapData = {
     cells: { key: string; value: number | null; source: string }[];
   }[];
 };
-type Supplier = { supplier_id: string; supplier_no: string; name: string };
+type Supplier = { supplier_id: string; supplier_no: string; name: string; factory_id: string; manufacturing_site: string };
 type Case = { supplier: Supplier; period: string };
 
 const test = base.extend<{ riskCase: Case }>({
@@ -24,12 +25,27 @@ const test = base.extend<{ riskCase: Case }>({
     const seed = await getSeedState();
     const line = seed.product_lines.find(item => item.code === lineCode);
     if (!line) throw new Error("缺少预置供应商风险产品线");
-    const { data } = await admin.get("/suppliers", {
-      params: { factory_id: line.factory_id, search: "D3 E2E Supplier" },
-    });
-    const supplier = (data.items as Supplier[]).find(item => item.supplier_no === supplierNo);
-    if (!supplier) throw new Error("缺少预置供应商风险样例");
     const scope = { factory_id: line.factory_id, product_line_code: lineCode };
+    const tag = randomUUID().slice(0, 8);
+    const { data: supplier } = await admin.post<Supplier>("/suppliers", {
+      name: `PV42 风险门禁供方 ${tag}`, short_name: `SR-${tag}`,
+      manufacturing_site: "苏州制造点", product_scope: lineCode,
+    }, { params: scope });
+    const admission = await prepareSupplierAdmission(supplier, lineCode);
+    await admission.approve();
+    const { data: inspection } = await admin.post("/iqc/inspections", {
+      supplier_id: supplier.supplier_id, part_no: "OR-PV42", part_revision: "B", lot_no: `SR-LOT-${tag}`,
+      lot_qty: 100, sample_qty: 100, product_line_code: lineCode, inspection_mode: "quick",
+      inspection_date: admission.from,
+    }, { params: scope });
+    const inspectionPath = `/iqc/inspections/${inspection.inspection_id}`;
+    await admin.post(inspectionPath + "/start", {}, { params: scope });
+    await admin.post(inspectionPath + "/judge", {
+      inspection_result: "rejected", defect_qty: 5, sample_qty: 100,
+      has_safety_defect: true, defect_description: "确认密封圈安全特性异常",
+    }, { params: scope });
+    const { data: assessment } = await admin.post(`/supplier-risk/evaluate/${supplier.supplier_id}`, {}, { params: scope });
+    expect(assessment.alert_id).toBeTruthy();
     const generated = await admin.post("/supply-chain-risk-map/snapshots/generate", null, { params: scope });
     const period = generated.data.period as string;
     await page.addInitScript(({ factoryId, lineCode }) => {
@@ -64,6 +80,7 @@ async function openRiskDetail(page: Page, riskCase: Case) {
   const graph = main.locator("canvas").first();
   await expect(graph).toBeVisible();
   expect(chartErrors, "风险热力图应可渲染，供用户点击下钻").toEqual([]);
+  await graph.scrollIntoViewIfNeeded();
   const box = await graph.boundingBox();
   if (!box) throw new Error("风险热力图未绘制");
   const rowIndex = heatmap.rows.findIndex(row => row.supplier_id === riskCase.supplier.supplier_id);
@@ -73,10 +90,10 @@ async function openRiskDetail(page: Page, riskCase: Case) {
   // The canvas renderer uses a 120/20 horizontal margin and a 40/60 vertical margin.
   const cellWidth = (box.width - 120 - 20) / heatmap.columns.length;
   const cellHeight = (box.height - 40 - 60) / heatmap.rows.length;
-  await graph.click({ position: {
-    x: 120 + (columnIndex + 0.5) * cellWidth,
-    y: box.height - 60 - (rowIndex + 0.5) * cellHeight,
-  } });
+  await page.mouse.click(
+    box.x + 120 + (columnIndex + 0.5) * cellWidth,
+    box.y + box.height - 60 - (rowIndex + 0.5) * cellHeight,
+  );
   await expect(main.getByText(riskCase.supplier.name, { exact: true })).toBeVisible();
   return { main, heatmap };
 }
@@ -114,7 +131,7 @@ test.describe("供应商风险与证据", () => {
     await info.attach("供应商风险证据 Excel", { path: file });
     const venv = "../backend/.venv/bin/python";
     const python = process.env.E2E_REPORT_PYTHON ?? (existsSync(venv) ? venv : "python3");
-    execFileSync(python, ["../backend/tests/supplier_risk/risk_workbook_gate.py", file, "--supplier", supplierNo]);
+    execFileSync(python, ["../backend/tests/supplier_risk/risk_workbook_gate.py", file, "--supplier", riskCase.supplier.supplier_no]);
   });
 });
 

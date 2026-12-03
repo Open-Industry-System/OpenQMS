@@ -95,6 +95,7 @@
     "status": {
       "draft": "Draft",
       "ongoing": "Ongoing",
+      "review": "In Review",
       "completed": "Completed"
     },
     "type": {
@@ -129,6 +130,7 @@
       "computeSuccess": "Computation completed",
       "computeFailed": "Computation failed",
       "operationFailed": "Operation failed",
+      "submitted": "Bias study submitted for review",
       "accepted": "Study accepted",
       "rejected": "Study marked as rejected"
     },
@@ -236,6 +238,9 @@
     "notCalculated": "No results yet. Please enter measurement data and click Compute.",
     "actions": {
       "compute": "Compute Results",
+      "submitReview": "Submit for Review",
+      "downloadReport": "Download Study Report",
+      "referenceRecord": "Reference Value Traceability Record",
       "accept": "Accept",
       "reject": "Reject",
       "saveMeasurements": "Save Data"

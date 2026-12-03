@@ -44,13 +44,18 @@ async def test_without_seen_revision_is_rejected(review_http_client, review_case
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('field', ['d6_verification', 'verification'])
+@pytest.mark.parametrize('field', [
+    'd6_verification', 'verification', 'corrective_actions', 'effectiveness_verifications',
+])
 async def test_stale_material_rejected(review_http_client, review_case, field):
     seen = await expectation(review_case)
     async with review_case.session_factory() as db:
         if field == 'verification':
             row = await db.get(CapaRootCauseVerification, review_case.verification_id)
             row.result = '补充验证结果'
+        elif field in {'corrective_actions', 'effectiveness_verifications'}:
+            report = await review_case.report(db)
+            report.gate_evidence = {**(report.gate_evidence or {}), field: [{'reference': '新现场记录'}]}
         else:
             await update_capa(db, await review_case.report(db), {field: '补充复测'}, review_case.actor_id)
         await db.commit()
@@ -441,7 +446,21 @@ async def test_three_argument_early_edit_progression_stays_compatible(review_cas
     await review_case.set_status('D5_CORRECTION')
     await review_case.set_capa_level(3)
     async with review_case.session_factory() as db:
-        capa = await advance_capa(db, await review_case.report(db), review_case.actor_id)
+        from app.models.capa import CapaRootCauseVerification
+        from app.schemas.capa_gate_evidence import CorrectiveAction
+        from app.services.capa_gate_evidence import add_action
+
+        report = await review_case.report(db)
+        verification_id = await db.scalar(select(CapaRootCauseVerification.verification_id).where(
+            CapaRootCauseVerification.capa_id == report.report_id,
+            CapaRootCauseVerification.conclusion == 'passed',
+        ))
+        await add_action(db, report, CorrectiveAction(
+            verification_id=verification_id, owner_id=review_case.actor_id,
+            planned_date='2026-11-20', description='更换磨损工装',
+            process_step='OP10', verification_method='首件复测',
+        ), review_case.actor_id)
+        capa = await advance_capa(db, report, review_case.actor_id)
         assert capa.status == 'D6_VERIFICATION'
 
 

@@ -95,23 +95,21 @@
 
 ## 可执行测试与实测结果
 
-在独立 PostgreSQL 和 Chromium 上执行 120 项产品门禁，45 通过、75 失败、0 跳过。Excel 校验器用独立编制的 PV-42 参考数据验证了 17 项正反例，全部通过。
+2026-12-02 在独立 PostgreSQL 执行 115 项产品门禁与 17 项独立 Excel 校验，132 项全部通过。Chromium 的 5 项场景全部通过，覆盖热力图下钻、规则历史、实际文件下载和只读权限。
 
 | 测试入口 | 场景 | 通过 / 失败 |
 |---|---|---:|
-| [风险范围、数据和评分](../../../backend/tests/supplier_risk/test_risk_evaluation_contract.py) | SR-01–07 | 26 / 25 |
-| [预警、任务、整改和直接权限](../../../backend/tests/supplier_risk/test_risk_workflow_contract.py) | SR-08–13、16 | 13 / 30 |
-| [独立租户和并发复核](../../../backend/tests/supplier_risk/test_risk_tenant_contract.py) | SR-16 | 1 / 1 |
-| [风险地图和真实导出接口](../../../backend/tests/supplier_risk/test_risk_views_contract.py) | SR-14–16 | 4 / 15 |
-| [浏览器验证和实际下载](../../../frontend/e2e/specs/m1-core/supplier-risk-gates.spec.ts) | SR-14–16 | 1 / 4 |
+| [风险范围、数据和评分](../../../backend/tests/supplier_risk/test_risk_evaluation_contract.py) | SR-01–07 | 51 / 0 |
+| [预警、任务、整改和直接权限](../../../backend/tests/supplier_risk/test_risk_workflow_contract.py) | SR-08–13、16 | 43 / 0 |
+| [独立租户和并发复核](../../../backend/tests/supplier_risk/test_risk_tenant_contract.py) | SR-16 | 2 / 0 |
+| [风险地图和真实导出接口](../../../backend/tests/supplier_risk/test_risk_views_contract.py) | SR-14–16 | 19 / 0 |
+| [浏览器验证和实际下载](../../../frontend/e2e/specs/m1-core/supplier-risk-gates.spec.ts) | SR-14–16 | 5 / 0 |
 | [Excel 校验器与参考数据](../../../backend/tests/supplier_risk/test_risk_workbook_reader.py) | SR-15 校验器 | 17 / 0 |
 
-- 来料的跨厂和物料边界、规则生效历史、ERP 实际交付与缺数判定、待确认安全描述等仍有缺口。评分分档边界和现有四级规则继承已有通过项。
-- 同日独立问题和关闭后复发仍可能合入原预警。工作台任务与通知记录缺少追溯。现有路径可以在整改效果未经复核时关闭预警，并发复核可重复成功。
-- 独立租户的预警查询隔离通过。部分同厂产品线的直接预警操作，以及地图和导出的跨厂、跨线访问仍未达到门禁。浏览器热力图渲染报错，只读账号仍可见可操作的批量评估按钮。
-- 浏览器实际下载的 Excel 缺少可独立阅读的风险记录。校验器的工作表和列名是参考布局，仍待实现的 API 字段名按验收行为可调整。通知使用受控邮件和 Webhook 传输替身，未连接真实外部渠道。
-
-既有风险和地图基线为 93 通过、1 失败。失败项是原有的月度快照唯一性测试，初始化时缺少 `DC-DC-100` 产品线并触发数据库外键错误。
+- 风险核对实际厂线、物料范围、统计窗口和来料批次。全数确认可计算 PPM，抽检、缺数和待归属保留原因。交付使用足量收货与到期计划，已批准取消单列。按生效日保留旧规则及原预警的证据版本。
+- 同一问题复用处置记录，另一起资质失效可独立处理，同日关闭后新批复发会关联旧告警。责任人可从工作台查看待办。正式关闭记录验证、后续监视、结论、复核人和时间，并发只成功一次。SCAR 与 8D 关闭后，风险处置仍由授权人员决定。
+- 风险地图、对比、快照、预警、规则和渠道统一按权限核对租户、接收工厂及产品线。原快照和后补证据重算可分别查看。
+- 实际风险导出接口生成风险记录、指标证据、规则明细和处置记录四张表，独立校验器通过。隔离环境用传输替身核对失败邮件和重试成功，记录了真实调用结果。外部邮件和 Webhook 的实际投递未测试。
 
 数据库迁移完成后，在已配置的隔离测试环境运行：
 

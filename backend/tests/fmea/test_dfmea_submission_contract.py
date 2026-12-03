@@ -110,6 +110,19 @@ async def test_df02_finish_then_submit(db, make_draft, admin_user):
     assert (await review_state(db, document))[0] == 1
 
 
+async def test_df06_snapshot_recalculates_stale_priorities_from_the_actual_scores(db, make_draft, admin_user):
+    graph = pump_graph()
+    node(graph, "cause-a")["ap"] = "H"
+    node(graph, "action-a")["revised_ap"] = "M"
+    document = await make_draft(graph)
+    await fmea_service.transition_fmea(db, document, "in_review", admin_user.user_id)
+
+    snapshot, = await versions(db, document)
+    assert node(snapshot.snapshot, "cause-a")["ap"] == "M"
+    assert node(snapshot.snapshot, "action-a")["revised_ap"] == "L"
+    assert snapshot.snapshot == document.graph_data
+
+
 CHAIN_A = r"cause-a|链\s*A|沟槽|密封界面|静密封|mode|effect"
 PLANNING = r"策划|planning|wizardScope|步骤\s*1"
 

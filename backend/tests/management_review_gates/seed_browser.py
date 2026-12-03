@@ -19,6 +19,7 @@ from app.models.product_line import ProductLine
 from app.models.quality_goal import QualityGoal
 from app.models.role import RolePermission
 from app.models.user import User
+from app.schemas.management_review import ReviewOutputResponse
 from app.seed_e2e_constants import E2E_PRODUCT_LINE
 from tests.quality_goal_gates.seed_browser import seed_inspections
 
@@ -36,21 +37,40 @@ def fixture_id(name):
     return uuid5(NAMESPACE_URL, f"openqms/e2e/{PREFIX}/{name}")
 
 
-def report_content(audit_summary):
+def report_content(audit_summary, package, outputs, minutes):
     sections = []
     for key, title, note in (
         ("quality_goals", "质量目标实现程度", "QG-2026-014 来料首次合格 48/50 = 96%，低于 98% 目标。"),
         ("internal_audits", "审核结果", audit_summary),
         ("customer_performance", "顾客绩效", "5 件不合格 / 1,000 件发运 = 5,000 PPM。"),
     ):
+        evidence = package.get(key)
         sections.append({
             "key": key, "title": title, "source": "data_package", "base_text": note,
-            "ai_analysis": "", "findings": [], "recommendations": [], "manual_text": "", "data_snapshot": None,
+            "ai_analysis": "", "findings": [], "recommendations": [], "manual_text": "", "data_snapshot": evidence,
         })
-    return {"generated_at": SIGN_TIME.isoformat(), "generation_model": None,
+    snapshot = package["snapshot_id"]
+    sources = {"snapshot_id": snapshot, "source_ids": ["AUD-2026-011", "QG-2026-014"]}
+    decisions = []
+    for category, reason in (("improvement_opportunity", "独立核对 L1120 复检与整改"),
+                             ("system_change", "保留首件与夜班检查的现行控制"),
+                             ("resource_need", "落实评审所需测量资源")):
+        decision = {"category": category, "reason": reason, **sources}
+        action = next((output for output in outputs if output.category == category), None)
+        decision["action_required"] = action is not None
+        if action:
+            decision.update(responsible_id=str(action.responsible_id), due_date=action.due_date.isoformat(),
+                            verification_method=action.workflow_data["verification_method"])
+        decisions.append(decision)
+    return {"generated_at": SIGN_TIME.isoformat(), "generation_model": None, "snapshot_id": snapshot,
             "llm_enriched": False, "sections": sections,
             "executive_summary": "PV-42 管理评审结论：维持体系适宜性，继续验证 L1120 整改。",
-            "overall_recommendations": []}
+            "overall_recommendations": [], "meeting_minutes": minutes,
+            "conclusions": [
+                {"topic": "suitability", "finding": "维持质量管理体系，继续核对夜班覆盖", **sources},
+                {"topic": "adequacy", "finding": "充分性依托现有体系并补齐资源", **sources},
+                {"topic": "effectiveness", "finding": "48／50，来料首次判定低于 98% 目标", **sources},
+            ], "decisions": decisions}
 
 
 async def seed_input_sources(db, line, manager, engineer):
@@ -78,11 +98,13 @@ async def seed_input_sources(db, line, manager, engineer):
                                           finding_type="major_nc", description="IA-F01 夜班整改待验证", status="open"))
     await db.flush()
     return {
-        "quality_goals": {"goal_number": goal.doc_no, "goal_id": str(goal.goal_id), "target_value": "98%", "actual_value": "96%",
+        "quality_goals": {"doc_no": goal.doc_no, "goal_id": str(goal.goal_id), "target_value": 98, "actual_value": 96,
                           "numerator": 48, "denominator": 50, "source_document": first_judgment.inspection_no,
-                          "source_id": str(first_judgment.inspection_id)},
+                          "source_id": str(first_judgment.inspection_id), "unit": "%", "metric_basis": "首次正式判定"},
         "internal_audits": {"audit_number": audit.plan_no, "audit_id": str(audit.audit_id), "coverage": "夜班待补审",
-                            "open_major": "IA-F01", "finding_id": str(finding.finding_id)},
+                            "doc_no": audit.plan_no, "night": "待补审", "reason": "夜班待补审",
+                            "open_major": "IA-F01", "finding_id": str(finding.finding_id),
+                            "unit": "项", "state": "partial", "metric_basis": "审核覆盖及实际审核记录"},
     }
 
 
@@ -120,23 +142,24 @@ async def seed():
             package = None if status == "draft" else {
                 "snapshot_id": f"{PREFIX}-{suffix}-INPUT-1",
                 "period_start": "2026-10-01", "period_end": "2026-11-30", "as_of": "2026-11-30T23:59:00+08:00",
+                "scope": {"factory_id": str(line.factory_id), "product_line_codes": [product_line]},
                 **(input_sources if product_line == line.code else {}),
-                "customer_performance": {"ppm": 5000, "shipments": 1000, "confirmed": 5, "target": 1000},
+                "customer_performance": {"source_id": "CUSTOMER-PPM", "actual_value": 5000, "denominator": 1000,
+                                         "numerator": 5, "target": 1000, "unit": "PPM",
+                                         "metric_basis": "顾客计分卡已确认独立不合格数／发运件数"},
             }
             if suffix == "INCOMPLETE":
                 package["customer_performance"] = {"ppm": None, "shipments": None, "status": "unavailable", "critical": True}
+                package["ready_to_finalize"] = False
             minutes = INTERNAL_MINUTES if suffix in {"CLOSED", "OTHER"} else None
             if suffix == "INCOMPLETE":
                 minutes = "与会人员已记录评审讨论。"
             if suffix == "SIGN":
                 minutes = "评审确认体系适宜、充分、有效，按决定验证 L1120 整改。"
-            content = report_content("AUD-2026-011 夜班待补审，重大项 IA-F01 待验证。") if report_status != "none" else None
-            if suffix == "CLOSED":
-                content = report_content("AUD-2026-011 夜班后续验证记录已补充，保留原始评审数据包。")
-            await db.merge(ManagementReview(
+            review = await db.merge(ManagementReview(
                 review_id=review_id, doc_no=f"{PREFIX}-{suffix}", title=title,
                 review_date=MEETING_DATE, actual_date=MEETING_DATE if status in {"in_review", "closed"} else None,
-                status=status, report_status=report_status, generated_report=content, product_line_code=product_line,
+                status=status, report_status=report_status, generated_report=None, product_line_code=product_line,
                 factory_id=line.factory_id, chair_person_id=manager.user_id,
                 location="E2E 工厂评审室", participants=[{"user_id": str(manager.user_id), "name": "周敏"}],
                 meeting_minutes=minutes, data_package=package, created_by=manager.user_id,
@@ -146,27 +169,46 @@ async def seed():
             await db.flush()
             if suffix == "SIGN":
                 await db.execute(delete(ReviewReport).where(ReviewReport.review_id == review_id))
+            outputs = []
             if suffix in {"CLOSED", "SIGN", "OTHER"}:
                 for name, owner, category, action_state in (
                     (OPEN_ACTION, engineer, "improvement_opportunity", "in_progress"),
                     (OTHER_ACTION, manager, "resource_need", "pending"),
                 ):
-                    await db.merge(ReviewOutput(
+                    output = await db.merge(ReviewOutput(
                         output_id=fixture_id(f"{suffix}/{category}"), review_id=review_id,
                         factory_id=line.factory_id, category=category, description=name,
                         responsible_id=owner.user_id, due_date=DUE_DATE, status=action_state,
                         completion_notes=None, verified_by=None, verified_at=None, verification_notes=None,
+                        workflow_data={"verification_method": "核对下一期首件原始记录" if owner == engineer else "核对测量工位运行记录"},
                     ))
+                    outputs.append(output)
+            await db.flush()
+            if report_status != "none":
+                review.generated_report = report_content("AUD-2026-011 夜班待补审，重大项 IA-F01 待验证。", package, outputs, minutes)
             if suffix == "CLOSED":
-                for version, archived_content in (
-                    (1, report_content("AUD-2026-011 夜班待补审，重大项 IA-F01 待验证。")),
-                    (2, content),
+                latest_package = package | {
+                    "snapshot_id": f"{PREFIX}-{suffix}-INPUT-2",
+                    "internal_audits": package["internal_audits"] | {
+                        "night": "已补充", "state": "available", "reason": None, "source_ref": "PV42-OP20-NIGHT-01",
+                    },
+                }
+                latest = report_content("AUD-2026-011 夜班后续验证记录已补充，保留原始评审数据包。", latest_package, outputs, minutes)
+                for version, archived_content, archived_package in (
+                    (1, review.generated_report, package), (2, latest, latest_package),
                 ):
                     await db.merge(ReviewReport(
                         report_id=fixture_id(f"{suffix}/V{version}"), review_id=review_id, version_no=version,
                         content=archived_content, created_by=manager.user_id,
                         finalized_by=manager.user_id, finalized_at=SIGN_TIME,
+                        snapshot={
+                            "review_number": review.doc_no, "data_package": archived_package, "scope": archived_package["scope"],
+                            "meeting_minutes": minutes,
+                            "outputs": [ReviewOutputResponse.model_validate(output).model_dump(mode="json") for output in outputs],
+                        },
                     ))
+                review.generated_report = latest
+                review.data_package = latest_package
         await db.commit()
 
 

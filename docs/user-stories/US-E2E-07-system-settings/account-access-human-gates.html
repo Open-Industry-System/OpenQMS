@@ -74,7 +74,7 @@
 </nav></details>
 <h1 id="账号角色与厂线授权门禁">账号、角色与厂线授权门禁</h1>
 <p>已确认 · 20 个验收场景</p>
-<p>管理员在「系统设置 → 用户管理」维护账号、选择角色、分配工厂与产品线。角色决定可做的动作，工厂和产品线决定可操作的业务数据。业务审批还要核对源单据的状态和审批人。 <a href="../../permissions.md">权限参考</a> · <a href="../../DECISIONS.md">多工厂与租户隔离决策</a></p>
+<p>管理员在「系统设置 → 用户管理」维护账号、选择角色、分配工厂与产品线。角色决定可做的动作，工厂和产品线决定可操作的业务数据。业务审批还要核对源单据的状态和审批人。 <a href="../../prototypes/openqms-architecture-prototype.html?view=admin">授权原型</a> · <a href="../../permissions.md">权限参考</a> · <a href="../../DECISIONS.md">多工厂与租户隔离决策</a></p>
 <h2 id="已确认的业务口径">已确认的业务口径</h2>
 <ol type="1">
 <li><strong>管理员分配并预览有效权限。</strong> Admin 可以查看账号状态、角色、模块权限和有效厂线。保存前能看出新增、保留和撤销的范围。账号维护和角色权限维护各按所需管理权限校验；普通账号可以查看自己的有效范围。</li>
@@ -130,8 +130,11 @@
 <p>对照权限矩阵验证一个有代表性的模块。Viewer 能查看，获编辑权限的 Engineer 能保存草稿，Manager 可按范围和业务状态处理审批。改变某角色的一个模块等级后，检查使用该角色的账号是否一致收到新权限，并核对其他模块原有权限。</p>
 <h3 id="auth-04-角色管理和账号授权各自受控">AUTH-04　角色管理和账号授权各自受控</h3>
 <p>验证有账号管理权限的人员能维护获准账号，有角色权限管理权的人员能维护获准角色。用未经授权的提权、自行给自己全域权限、修改受保护角色、越出被委派管理范围作反例。确认失败后账号仍使用原角色和原厂线。</p>
+<p>委派管理员可在获准工厂建档、列出和移除范围内的账号。新账号未指定工厂时使用委派管理员当前选择的获准工厂或默认工厂。创建时一起校验角色、工厂与产品线。全域角色由集团管理员授予。</p>
+<p>获准的委派角色管理员可调整普通业务角色。他们的自身角色、租户管理角色及集团、账号管理、权限管理三个模块的管理员权限由集团管理员维护。</p>
 <h3 id="auth-05-停用恢复及历史引用相互一致">AUTH-05　停用、恢复及历史引用相互一致</h3>
 <p>停用林艳后，新的登录、旧会话的业务请求和令牌刷新被拒绝，旧单据仍可查到她的操作及签核。恢复账号时重新核对角色与厂线，再通过有效登录建立会话。停用或降级最后一个可管理账号时，系统提示先安排另一位有效管理员。</p>
+<p>不同管理员账号同时被停用、降级或删除时，共用租户内的保护检查，至少保留一位启用的管理员。</p>
 <h2 id="工厂和产品线分配">工厂和产品线分配</h2>
 <h3 id="auth-06-分配页面按所属工厂列出有效产品线">AUTH-06　分配页面按所属工厂列出有效产品线</h3>
 <p>选择苏州时只列出可授予的苏州产线，增加宁波后可分别勾选密封件线。保存前展示有效范围及变化。测试停用工厂、停用产线、重复选择和提交时产线已不可用。重新打开同一账号，管理员能核对实际保存的结果。</p>
@@ -172,8 +175,8 @@
 <li><a href="../../../backend/tests/account_access_gates/test_audit_isolation_contract.py">租户、审计与并发</a>检查租户内同名账号、记录和导出，验证旧表单冲突、审计写入失败后的事务回滚及授权变更回查。</li>
 <li><a href="../../../frontend/e2e/specs/m1-core/account-access-gates.spec.ts">Chromium 页面门禁</a>用真实账号切换视角、查看侧栏、编辑用户设置，再回查业务列表和旧链接。</li>
 </ul>
-<p>门禁以本页已确认的行为为准。整组产线保存、版本冲突和拒绝事件沿用现有入口，测试为待实现字段保留了暂定名称。附件覆盖业务接口返回的证据引用，带有效期的附件原文件链接仍待单独验证。</p>
-<h3 id="实测发现">2026-12-01 实测发现</h3>
+<p>整组产线保存、版本冲突和拒绝事件沿用现有入口。附件门禁覆盖业务接口返回的证据引用。带有效期的附件原文件链接仍待单独验证。</p>
+<h3 id="实测结果">2026-12-02 实测结果</h3>
 <table>
 <thead>
 <tr>
@@ -186,50 +189,33 @@
 </thead>
 <tbody>
 <tr>
-<td>PostgreSQL 新增门禁</td>
-<td style="text-align: right;">105</td>
-<td style="text-align: right;">52</td>
-<td style="text-align: right;">53</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td>Chromium 新增门禁</td>
-<td style="text-align: right;">15</td>
-<td style="text-align: right;">4</td>
-<td style="text-align: right;">11</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td>新增门禁合计</td>
-<td style="text-align: right;">120</td>
-<td style="text-align: right;">56</td>
-<td style="text-align: right;">64</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td>既有后端基线</td>
-<td style="text-align: right;">105</td>
-<td style="text-align: right;">105</td>
+<td>PostgreSQL 账号访问门禁</td>
+<td style="text-align: right;">108</td>
+<td style="text-align: right;">108</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
-<td>既有前端基线</td>
-<td style="text-align: right;">10</td>
-<td style="text-align: right;">10</td>
+<td>Chromium 账号访问门禁</td>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>门禁合计</td>
+<td style="text-align: right;">128</td>
+<td style="text-align: right;">128</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 </tr>
 </tbody>
 </table>
 <ul>
-<li>账号停用后，登录、刷新和旧会话被拒绝，历史签核可回查。最后一个有效管理员的停用和降级被拦截。工程师降为查看后，同一会话仍可读取授权记录，继续写入会被拒绝。</li>
-<li>Chromium 确认 Admin 可从业务模块下方的系统设置进入用户管理，Viewer、Engineer 和 Manager 无此入口，直接访问也被拒绝。建档表单仍缺账号状态和厂线控件，编辑表单缺按工厂分组的产线控件与生效范围预览。空范围账号能收到空业务列表，页面缺少「未分配产品线」提示。</li>
-<li>Admin 退出并切到 Viewer 后，集团入口正确隐藏，旧工作台响应未恢复泵阀指标。浏览器仍保留旧的泵阀线选项。Viewer 看到了未获准的同厂产线，Manager 切到宁波后还能看到苏州产线。</li>
-<li>两个测试租户的同名账号、业务详情和供应商导出均保持隔离。合法的本租户账号保存回读返回了 HTTP 500，保存接口需与持久化结果一致。</li>
-<li>部分 IQC 详情、草稿和审批只校验工厂，缺少同厂产品线判断。FMEA 历史、供应商导出和集团统计也有厂线过滤缺口。部分 IQC 请求返回 HTTP 400 时数据已经写入，门禁用回读区分响应和保存结果。</li>
-<li>撤销宁波工厂后，旧会话读宁波检验单已被拒绝，账号范围仍列出宁波产线。单独发起的产线授予和撤销缺少对应审计。角色、工厂、停用的审计缺少前值或原因。</li>
-<li>审计落库失败时，已验证角色和工厂变更一并回滚。旧表单可以覆盖新授权，重放同一请求会产生重复审计，两项仍待满足门禁。</li>
+<li>管理员可在建档时选择角色、启用状态及厂线。编辑时只列出有效的工厂和可分配的产线，提交前可核对预览中的新增、保留与撤销范围。</li>
+<li>普通账号可从账号菜单打开「我的权限」，核对当前角色、有效工厂、产品线和模块权限。无有效产线时，页头显示「未分配产品线」，产线业务列表为空。</li>
+<li>Chromium 以真实账号验证同厂未授权线、跨厂线、实际退出后切至 Viewer、集团入口和迟到的旧工作台响应。增加宁波授权后，原 Viewer 会话刷新后读到新授权单据。撤回授权后，旧链接依照当前权限拒绝访问。</li>
+<li>后端验证停用与恢复、最后一个有效管理员保护、旧表单冲突、重复保存、审计失败回滚、跨厂与跨租户隔离，以及源单据、任务、集团汇总、搜索和导出使用同一授权范围。</li>
 </ul>
 <h3 id="运行">运行</h3>
 <p>后端使用已经迁移的独立 PostgreSQL，显式设置 <code>TEST_DATABASE_URL</code> 后在 <code>backend/</code> 运行。</p>

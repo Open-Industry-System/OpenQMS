@@ -1,14 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import { getSeedState } from "../../fixtures/seed-state";
 import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
+import type { CorrectiveActionRecord, EffectivenessVerificationRecord } from "../../../src/api/capaStageEvidence";
 
 const lineCode = "DC-DC-100-E2E";
 const prefix = "8D-E2E-PV42-";
 const reportNumbers = {
   draft: `${prefix}D1`,
   containment: `${prefix}D3`,
+  corrective: `${prefix}D5`,
+  effectiveness: `${prefix}D6`,
   pending: `${prefix}PENDING`,
   closed: `${prefix}CLOSED`,
   outside: `${prefix}OTHER-LINE`,
@@ -78,6 +81,23 @@ async function expectAdvanceBlocked(page: Page, cases: Cases, report: Report, st
   expect(await readReportStatus(cases, report)).toBe(status);
 }
 
+async function postFromPage<T>(page: Page, report: Report, action: string, button: Locator): Promise<T> {
+  const [response] = await Promise.all([
+    page.waitForResponse(result => result.request().method() === "POST"
+      && new URL(result.url()).pathname === `/api/capa/${report.report_id}/${action}`),
+    button.click(),
+  ]);
+  expect(response.ok(), `HTTP ${response.status()} ${await response.text()}`).toBe(true);
+  return response.json();
+}
+
+async function expectAdvanceTo(page: Page, cases: Cases, report: Report, status: string) {
+  const result = await postFromPage<{ capa: Report }>(page, report, "advance", byGate(page, "capa-advance"));
+  expect(result.capa.status).toBe(status);
+  await expect(byGate(page, "capa-status")).toHaveText(status);
+  expect(await readReportStatus(cases, report)).toBe(status);
+}
+
 function reportPython() {
   const venv = "../backend/.venv/bin/python";
   return process.env.E2E_REPORT_PYTHON ?? (existsSync(venv) ? venv : "python3");
@@ -99,6 +119,113 @@ test.describe("8D 工程师视角", () => {
     await expect(byGate(page, "d3-execution-list")).toBeVisible();
     await expect(byGate(page, "d3-execution-add")).toBeVisible();
     await expectAdvanceBlocked(page, cases, report, "D3_INTERIM");
+  });
+
+  test("8D-08 工程师为两项已验证根因分别登记永久措施后才能推进 D6", async ({ page, cases }) => {
+    const report = cases.reports.corrective;
+    await openReport(page, report, "D5_CORRECTION");
+    const stage = byGate(page, "d5-corrective-actions");
+    await expect(stage.getByText("尚未登记永久纠正措施", { exact: true })).toBeVisible();
+    const scope = { params: { factory_id: cases.factoryId } };
+    const { data: participants } = await cases.admin.get<{ items: { user_id: string; username: string; display_name?: string }[] }>(
+      `/capa/${report.report_id}/participants`, scope,
+    );
+    const owner = participants.items.find(person => person.username === "engineer");
+    if (!owner) throw new Error("D5 验收工程师没有当前厂线授权");
+    const actions = [
+      { cause: "定位销磨损造成错模", description: "更换定位销并核对工装点检记录", verification_method: "复现换模并检查定位销的装配位置" },
+      { cause: "换模后漏做首件外径检查", description: "换模后登记首件外径并复核", verification_method: "核对三个独立后续批次的首件实测记录" },
+    ];
+    const choose = async (label: string, option: string, withMouse: boolean) => {
+      const combo = stage.getByRole("combobox", { name: label });
+      if (withMouse) await combo.evaluate(element => element.scrollIntoView({ block: "center" }));
+      await combo.fill(option);
+      await expect(page.getByRole("option", { name: option, exact: true })).toHaveCount(1);
+      if (withMouse) {
+        const choice = page.getByTitle(option, { exact: true });
+        await expect(choice).toBeInViewport({ ratio: 1 });
+        await choice.click();
+      } else {
+        await combo.press("Enter");
+      }
+      await expect(stage.getByTitle(option, { exact: true })).toBeVisible();
+    };
+    const savedActionIds: string[] = [];
+    for (const [index, action] of actions.entries()) {
+      await choose("已确认根因", action.cause, index === 1);
+      await choose("责任人", owner.display_name || owner.username, index === 1);
+      await stage.getByLabel("纠正措施", { exact: true }).fill(action.description);
+      await stage.getByLabel("计划完成日期", { exact: true }).fill("2026-11-18");
+      await stage.getByLabel("实施工序或范围").fill("OP20 换模");
+      await stage.getByLabel("验证方法").fill(action.verification_method);
+      const saved = await postFromPage<CorrectiveActionRecord>(
+        page, report, "corrective-actions", stage.getByRole("button", { name: "登记永久纠正措施" }),
+      );
+      expect(saved).toMatchObject({ ...action, owner_id: owner.user_id, planned_date: "2026-11-18", process_step: "OP20 换模" });
+      savedActionIds.push(saved.action_id);
+      await expect(stage.getByText(action.description, { exact: true })).toBeVisible();
+      if (index === 0) await expectAdvanceBlocked(page, cases, report, "D5_CORRECTION");
+    }
+    await openReport(page, report, "D5_CORRECTION");
+    for (const action of actions) {
+      const row = stage.getByRole("listitem").filter({ hasText: action.description });
+      await expect(row).toContainText(action.cause);
+      await expect(row).toContainText(action.verification_method);
+    }
+    const { data: recorded } = await cases.admin.get<{ items: CorrectiveActionRecord[] }>(`/capa/${report.report_id}/corrective-actions`, scope);
+    expect(recorded.items.map(item => item.action_id)).toEqual(savedActionIds);
+    await expectAdvanceTo(page, cases, report, "D6_VERIFICATION");
+  });
+
+  test("8D-09 工程师登记实际实施出处和三个独立批次量测后才能推进 D7", async ({ page, cases }) => {
+    const report = cases.reports.effectiveness;
+    await openReport(page, report, "D6_VERIFICATION");
+    const stage = byGate(page, "d6-effectiveness-verifications");
+    await expect(stage.getByText("尚未登记效果验证", { exact: true })).toBeVisible();
+    await expectAdvanceBlocked(page, cases, report, "D6_VERIFICATION");
+    await stage.getByLabel("实际实施时间（本地时间）").fill("2026-11-18T08:00");
+    const references = ["PV42-JIG-CHANGE-1118", "PV42-FIRST-ARTICLE-FORM-1118"];
+    await stage.getByLabel("实施证据出处").fill(references.join("\n"));
+    const criteria = stage.getByRole("group", { name: "验证准则" });
+    await expect(criteria.getByLabel("零件号", { exact: true })).toHaveValue("OR-PV42");
+    await expect(criteria.getByLabel("图纸版本", { exact: true })).toHaveValue("B");
+    await criteria.getByLabel("工序", { exact: true }).fill("OP20 换模");
+    for (const [label, value] of [
+      ["最少验证批数", "3"], ["每批最小样本数", "80"], ["每批允许不合格数", "0"],
+      ["直径下限（mm）", "41.95"], ["直径上限（mm）", "42.05"],
+    ]) await criteria.getByLabel(label, { exact: true }).fill(value);
+    const lots = [41.98, 42.01, 42.02].map((diameter, index) => ({
+      lot_no: `PV42-POST-CHANGE-${index + 1}`, measuredLocal: `2026-11-${21 + index}T08:00`,
+      part_no: "OR-PV42", spec_revision: "B", process_step: "OP20 换模", sample_qty: 80, nonconforming_qty: 0,
+      first_article_diameter_mm: diameter, reference: `PV42-RETAINED-MEASUREMENT-${index + 1}`,
+    }));
+    for (const [index, lot] of lots.entries()) {
+      if (index > 0) await stage.getByRole("button", { name: "添加实测批次" }).click();
+      for (const [label, value] of [
+        ["实测批号", lot.lot_no], ["量测时间（本地时间）", lot.measuredLocal], ["实测零件号", lot.part_no],
+        ["实测图纸版本", lot.spec_revision], ["实测工序", lot.process_step], ["实际样本数", String(lot.sample_qty)],
+        ["实际不合格数", String(lot.nonconforming_qty)], ["首件实测直径（mm）", String(lot.first_article_diameter_mm)],
+        ["原始量测出处", lot.reference],
+      ]) await stage.getByLabel(label, { exact: true }).nth(index).fill(value);
+    }
+    const saved = await postFromPage<EffectivenessVerificationRecord>(
+      page, report, "effectiveness-verifications", stage.getByRole("button", { name: "登记效果验证" }),
+    );
+    expect(saved).toMatchObject({
+      result: "passed", issues: [], implementation_references: references,
+      criteria: { minimum_lots: 3, minimum_sample_per_lot: 80, max_nonconforming_per_lot: 0, diameter_lower_mm: 41.95, diameter_upper_mm: 42.05 },
+      lots: lots.map(({ measuredLocal: _local, ...lot }) => lot),
+    });
+    await openReport(page, report, "D6_VERIFICATION");
+    await expect(stage.getByText("验证通过", { exact: true })).toBeVisible();
+    await stage.getByText("查看实施出处、准则和批次实测", { exact: true }).click();
+    await expect(stage.getByText(`实施出处　${references.join("、")}`, { exact: true })).toBeVisible();
+    for (const lot of lots) {
+      const row = stage.getByRole("listitem").filter({ hasText: lot.lot_no }).last();
+      await expect(row).toContainText(`首件直径 ${lot.first_article_diameter_mm}`);
+      await expect(row).toContainText(lot.reference);
+    }
+    await expectAdvanceTo(page, cases, report, "D7_PREVENTION");
   });
 
   test("8D-12 8D-15 文档影响未核对时显示审核入口，隐藏审批和直接推进", async ({ page, cases }) => {
@@ -177,7 +304,12 @@ test.describe("8D 审批人视角", () => {
     const submit = dialog.getByRole("button", { name: /驳\s*回$/ });
     await expect(submit).toBeDisabled();
     await byGate(page, "capa-reject-reason").fill(reason);
-    await submit.click();
+    const [rejection] = await Promise.all([
+      page.waitForResponse(result => result.request().method() === "POST"
+        && new URL(result.url()).pathname === `/api/capa/${report.report_id}/advance`),
+      submit.click(),
+    ]);
+    expect(rejection.ok(), await rejection.text()).toBe(true);
     await expect(byGate(page, "capa-status")).toHaveText("D7_PREVENTION");
     expect(await readReportStatus(cases, report)).toBe("D7_PREVENTION");
     const { data } = await cases.admin.get<{

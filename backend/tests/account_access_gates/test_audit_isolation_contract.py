@@ -1,16 +1,19 @@
 """AUTH-17–20 tenant boundaries, audit evidence and grant reconciliation."""
 
+import asyncio
 from datetime import datetime
 from io import BytesIO
 from uuid import uuid4
 
 import pytest
 from openpyxl import load_workbook
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.models.capa import CAPAEightD
 from app.models.iqc_inspection import IqcInspection
+from app.models.role import RoleDefinition
 from app.models.supplier import Supplier
+from app.models.user import User
 
 pytestmark = pytest.mark.requires_db
 
@@ -293,6 +296,25 @@ async def test_auth_19_replaying_the_same_grant_keeps_one_audit_event(auth_commi
     second = data(await auth.api.patch(f"{USERS}/{auth.viewer_id}", headers=headers, json=payload))
     assert first["factory_scope"] == second["factory_scope"]
     assert len(await account_audit(auth)) == 1, "重放同一保存应复用已有授权审计"
+
+
+async def test_auth_19_concurrent_demotion_and_deletion_preserve_an_active_admin(auth_committed):
+    auth = auth_committed
+    changed = await asyncio.gather(
+        auth.api.patch(
+            f"{USERS}/{auth.second_admin_id}", headers=auth.admin, json={"role_key": auth.viewer_role_key},
+        ),
+        auth.api.delete(f"{USERS}/{auth.admin_id}", headers=auth.second_admin),
+    )
+    assert sum(response.is_success for response in changed) == 1, [(r.status_code, r.text) for r in changed]
+    assert not any(response.is_server_error for response in changed)
+
+    admins = await auth.db.scalars(
+        select(User.user_id)
+        .join(RoleDefinition, RoleDefinition.id == User.role_id)
+        .where(RoleDefinition.role_key == "admin", User.is_active.is_(True))
+    )
+    assert len(admins.all()) == 1
 
 
 async def test_auth_20_old_session_reads_ningbo_only_while_granted(auth_case):

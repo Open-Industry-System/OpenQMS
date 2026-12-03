@@ -1,7 +1,7 @@
 from typing import Optional
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class HeatmapCell(BaseModel):
@@ -45,6 +45,9 @@ class DimensionDetail(BaseModel):
     risk_index: Optional[float] = None
     polarity: str
     source: str
+    rule_version: str | None = None
+    source_record_numbers: list[str] = Field(default_factory=list)
+    evidence: dict | None = None
 
 
 class SupplierDimensionTrend(BaseModel):
@@ -62,6 +65,10 @@ class SupplierDetailResponse(BaseModel):
     period: str
     dimensions: dict[str, DimensionDetail]
     trend: list[SupplierDimensionTrend]
+    rule_version: str | None = None
+    rule_results: list[dict] = Field(default_factory=list)
+    task_url: str | None = None
+    snapshot_revisions: list[dict] = Field(default_factory=list)
 
 
 class ComparisonSupplier(BaseModel):

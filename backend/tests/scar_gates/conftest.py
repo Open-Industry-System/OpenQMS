@@ -123,7 +123,7 @@ class ScarCase:
         row = IqcInspection(**({
             "inspection_no": f"IQC-PV42-{uuid4().hex[:10]}", "supplier_id": UUID(self.supplier_id),
             "factory_id": UUID(self.factory_id), "product_line_code": self.product_line_code,
-            "lot_no": "L1120", "part_no": self.part_no, "part_name": "PV-42 密封圈 B 版",
+            "lot_no": "L1120", "part_no": self.part_no, "part_name": "PV-42 密封圈 B 版", "part_revision": "B",
             "lot_qty": 500, "sample_qty": 80, "defect_qty": 2, "inspection_result": "rejected",
             "status": "judged", "inspection_date": date(2026, 10, 31),
             "defect_description": "样本发现两件外径超差",

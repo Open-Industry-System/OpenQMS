@@ -26,10 +26,11 @@ const test = base.extend<{
     const { data: gauge } = await engineer.post("/gauges", {
       gauge_no: gaugeNo, name: "位移量仪", measuring_range: "0–0.20 mm", resolution: 0.001,
     });
+    let retainedForReview = false;
     try {
       const { data } = await engineer.post("/msa/bias", {
         title, gauge_id: gauge.gauge_id, characteristic_name: "PC-20 导向套定位间隙", unit: "mm",
-        reference_value: 0.050, sample_size: readings.length,
+        reference_value: 0.050, sample_size: readings.length, product_line_code: productLine,
       });
       const id: string = data.study_id;
       const entity = `/msa/bias/${id}`;
@@ -43,10 +44,12 @@ const test = base.extend<{
         }, productLine);
         await run({ id, number: data.study_no, title, gaugeNo, factory: factory.name });
       } finally {
-        await engineer.delete(entity);
+        const { data: latest } = await engineer.get(entity);
+        retainedForReview = ["review", "completed"].includes(latest.status);
+        if (!retainedForReview) await engineer.delete(entity);
       }
     } finally {
-      await engineer.delete(`/gauges/${gauge.gauge_id}`);
+      if (!retainedForReview) await engineer.delete(`/gauges/${gauge.gauge_id}`);
     }
   },
 });
@@ -75,12 +78,92 @@ test("MSA-08 工程师计算十次读数的偏倚并核对结果", async ({ page
   expect(data.upper_ci).toBeCloseTo(0.006847, 5);
 });
 
-test("MSA-12 工程师能提交研究，由质量负责人确认正式结论", async ({ page, study }) => {
+test("MSA-12 工程师能提交研究，由质量负责人确认正式结论", async ({ page, study, browser, baseURL }) => {
   await compute(page, study);
   await expect.soft(page.getByRole("button", { name: accepts }), "工程师无确认通过权限").toBeHidden();
   await expect.soft(page.getByRole("button", { name: rejects }), "工程师无确认不通过权限").toBeHidden();
-  await expect(page.getByRole("button", { name: /提交复核|提交确认|提交审批|submit for review/i }),
-    "计算后的研究应可提交给负责人").toBeVisible();
+  await page.getByRole("button", { name: /提交复核|提交确认|提交审批|submit for review/i }).click();
+  const engineer = await seededSession("engineer");
+  const endpoint = `/msa/bias/${study.id}`;
+  await expect.poll(async () => (await engineer.get(endpoint)).data.status).toBe("review");
+  const forbidden = await engineer.post(`${endpoint}/complete`, null, { validateStatus: () => true });
+  expect(forbidden.status).toBe(403);
+  const managerContext = await browser.newContext({ baseURL, storageState: "e2e/.storage-state/manager.json" });
+  try {
+    const reviewPage = await managerContext.newPage();
+    await reviewPage.goto(`/msa/studies/bias/${study.id}`);
+    await reviewPage.getByRole("tab", { name: /分析结果|results/i }).click();
+    await expect(reviewPage.getByRole("button", { name: accepts })).toBeDisabled();
+    const decline = reviewPage.getByRole("button", { name: /不\s*通过|\breject\b/i });
+    await expect(decline).toBeVisible();
+    await decline.click();
+    await expect.poll(async () => (await engineer.get(endpoint)).data.status).toBe("completed");
+    expect((await engineer.get(endpoint)).data.accepted_by).toBeNull();
+  } finally {
+    await managerContext.close();
+  }
+});
+
+test("MSA-12 已计算的 GR&R 只允许质量负责人确认结论", async ({ page, browser, baseURL }) => {
+  const engineer = await seededSession("engineer");
+  const { data: charts } = await engineer.get("/spc/inspection-characteristics", {
+    params: { product_line: productLine, page_size: 100 },
+  });
+  const chart = charts.items.find((item: { ic_code: string }) => item.ic_code === "SPC-D3-E2E-001");
+  if (!chart) throw new Error("浏览器测试缺少 GR&R 的同线 SPC 种子特性");
+
+  const title = `输出电压交叉 GR&R ${randomUUID().slice(0, 8)}`;
+  const { data: grr } = await engineer.post("/msa/grr", {
+    title, characteristic_name: chart.characteristic_name, spc_characteristic_id: chart.ic_id,
+    unit: "V", tolerance_lower: chart.spec_lower, tolerance_upper: chart.spec_upper,
+    appraiser_count: 3, part_count: 10, trial_count: 3,
+  });
+  const entity = `/msa/grr/${grr.study_id}`;
+  const results = async (studyPage: Page) => {
+    await studyPage.goto(`/msa/studies/grr/${grr.study_id}`);
+    await expect(studyPage.getByRole("heading", { level: 1 }).filter({ hasText: title })).toBeVisible();
+    await studyPage.getByRole("tab", { name: /分析结果|results/i }).click();
+    const panel = studyPage.getByRole("tabpanel", { name: /分析结果|results/i });
+    await expect(panel.getByText(/NDC/i)).toBeVisible();
+    return panel;
+  };
+  const rejectDecision = /不通过|reject/i;
+
+  try {
+    const measurements = ["林艳", "周敏", "陈岚"].flatMap((appraiser, appraiserIndex) =>
+      Array.from({ length: 10 }, (_, part) => [1, 2, 3].map(trial => ({
+        appraiser_name: appraiser,
+        part_no: `PV-${part + 1}`,
+        trial_no: trial,
+        value: (4750 + part * 50 + appraiserIndex + trial) / 1000,
+      }))).flat(),
+    );
+    await engineer.post(`${entity}/measurements`, { measurements });
+    const { data: result } = await engineer.post(`${entity}/compute`);
+    expect(result.ndc).toBeGreaterThan(5);
+
+    const engineerResults = await results(page);
+    await expect(engineerResults.getByRole("button", { name: accepts })).toHaveCount(0);
+    await expect(engineerResults.getByRole("button", { name: rejectDecision })).toHaveCount(0);
+    for (const accepted of [true, false]) {
+      const denied = await engineer.post(`${entity}/complete`, null, {
+        params: { accepted }, validateStatus: () => true,
+      });
+      expect(denied.status, `工程师提交 accepted=${accepted} 应被阻止`).toBe(403);
+    }
+    expect((await engineer.get(entity)).data).toMatchObject({ status: "ongoing", accepted_by: null });
+
+    const managerContext = await browser.newContext({ baseURL, storageState: "e2e/.storage-state/manager.json" });
+    try {
+      const managerResults = await results(await managerContext.newPage());
+      await expect(managerResults.getByRole("button", { name: accepts })).toBeVisible();
+      await expect(managerResults.getByRole("button", { name: rejectDecision })).toBeVisible();
+    } finally {
+      await managerContext.close();
+    }
+  } finally {
+    await engineer.delete(entity);
+  }
 });
 
 test("MSA-13 研究报告能下载并在页面关闭后独立读取", async ({ page, study }, info) => {

@@ -139,7 +139,7 @@ async def risk_case(db, monkeypatch):
         actors[name] = await add_actor(db, name, level, line)
     supplier = Supplier(
         supplier_no=f"SR-PV42-{tag}", name="PV-42 密封圈供应商 A", short_name=f"PV42-{tag}",
-        factory_id=factory.id, product_scope=pump.code, status="approved",
+        factory_id=factory.id, product_scope=pump.code, status="approved", manufacturing_site="苏州制造点",
         created_by=actors["manager"].user_id,
     )
     db.add(supplier)

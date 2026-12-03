@@ -14,6 +14,7 @@ type Rma = { rma_id: string; rma_no: string; status: string; complaint_id: strin
 type Context = {
   admin: Awaited<ReturnType<typeof seededSession>>;
   factoryId: string;
+  customerId: string;
   openComplaint: Complaint;
   respondedComplaint: Complaint;
   closedComplaint: Complaint;
@@ -57,7 +58,7 @@ const test = base.extend<{ cq: Context }>({
       localStorage.setItem("openqms_product_line", line);
     }, { factoryId: line.factory_id, line: line.code });
     await use({
-      admin, factoryId: line.factory_id,
+      admin, factoryId: line.factory_id, customerId: customer.customer_id,
       openComplaint: complaint("OPEN"), respondedComplaint: complaint("RESPONDED"), closedComplaint: complaint("CLOSED"),
       openRma: rma("OPEN"), pendingRma: rma("PENDING"), closedRma: rma("CLOSED"),
       readyToCloseRma: rmaData.items.find(item => item.rma_no === "RMA-E2E-PV42-READY-TO-CLOSE"),
@@ -130,6 +131,52 @@ test.describe("客诉与退货业务门禁", () => {
     expect(complaint.status, "请初始化独立数据库中的结案负例").toBe("responded");
     await openDetail(page, "complaints", complaint.complaint_id, complaint.complaint_no);
     await confirmClosureIsBlocked(page, cq, `/customer-complaints/${complaint.complaint_id}`, "responded");
+  });
+
+  test("CQ-06 已送达终稿及实际结案凭证可从详情审批结案", async ({ page, cq }) => {
+    const scope = { params: { factory_id: cq.factoryId } };
+    const tag = crypto.randomUUID().slice(0, 8);
+    const receivedDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const { data: created } = await cq.admin.post<Complaint>("/customer-complaints", {
+      complaint_no: `CQ-E2E-CLOSE-${tag}`, product_line_code: lineCode, customer_id: cq.customerId,
+      product_id: "PV42", batch_no: batch, customer_site: "验证收货地点", customer_case_no: `EXT-${tag}`,
+      category: "function", severity: "严重", defect_desc: "来料批次出现渗漏", received_date: receivedDate,
+      source: { channel: "manual", reference: `CASE-SOURCE-${tag}` },
+    }, scope);
+    const path = `/customer-complaints/${created.complaint_id}`;
+    await cq.admin.post(`${path}/start-investigation`, {}, scope);
+    const { data: reply } = await cq.admin.post<{ version: number }>(`${path}/replies`, {
+      stage: "final", text: "完成分析、处置及纠正验证", recipient_customer_id: cq.customerId,
+      channel: "manual_record", delivery_status: "delivered", delivery_reference: `DELIVERY-${tag}`,
+      delivered_at: new Date(Date.now() - 3_600_000).toISOString(),
+    }, scope);
+    const disposition = `EXECUTION-${tag}`;
+    const correction = `CORRECTION-${tag}`;
+    await cq.admin.post(`${path}/closure-evidence`, {
+      kind: "disposition", status: "completed", reference: disposition, reason: "按实际执行记录核对完毕",
+    }, scope);
+    await cq.admin.post(`${path}/closure-evidence`, {
+      kind: "corrective_evidence", status: "verified", reference: correction, reason: "按效果验证报告核对通过",
+    }, scope);
+    await cq.admin.post(`${path}/closure-evidence`, {
+      kind: "customer_confirmation", status: "accepted", reference: `ACK-${tag}`, reason: "核对对应终稿版本的客户书面接受",
+      reply_version: reply.version,
+    }, scope);
+    await cq.admin.post(`${path}/mark-responded`, {}, scope);
+    const main = await openDetail(page, "complaints", created.complaint_id, created.complaint_no);
+    await expect(main.getByText(`DELIVERY-${tag}`, { exact: true })).toBeVisible();
+    await main.getByRole("button", { name: /^关\s*闭$/ }).click();
+    const dialog = page.getByRole("dialog", { name: "核对凭证并结案" });
+    await dialog.getByRole("combobox", { name: "处置凭证编号" }).click();
+    await page.getByRole("option", { name: disposition, exact: true }).click();
+    await dialog.getByRole("textbox", { name: "纠正证据编号" }).fill(correction);
+    await dialog.getByRole("textbox", { name: "结案依据" }).fill("审批人复核实际送达、执行处置及纠正证据");
+    const request = page.waitForResponse(response => response.url().includes(`${path}/close`) && response.request().method() === "POST");
+    await dialog.getByRole("button", { name: "确认结案", exact: true }).click();
+    expect((await request).ok()).toBe(true);
+    const { data } = await cq.admin.get<Complaint & { closure_history: { final_reply: { version: number } }[] }>(path, scope);
+    expect(data.status).toBe("closed");
+    expect(data.closure_history[0].final_reply.version).toBe(reply.version);
   });
 
   test("CQ-09 未收到实物时分别展示授权 3 件和实收 0 件", async ({ page, cq }) => {

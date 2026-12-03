@@ -202,11 +202,9 @@ if target_status == "approved" and user.role_definition.role_key not in ("admin"
 
 ### 5.2 范围过滤
 
-后端 `factory_scope.py` 提供自动过滤：
+后端通过 `RequestScope` 解析工厂和产品线范围。FMEA（含历史版本）、审核计划和发现项、质量目标、IQC 检验单及 SCAR 的详情、写入和相关列表由后端按该范围检查。创建时先核对目标产线与工厂，再写入业务单据。
 
-- 列表查询自动添加 `factory_id` 过滤条件。
-- 创建时自动设置当前用户的 `factory_id`。
-- 集团管理员（`group` 模块 ADMIN）可跨工厂操作。
+集团管理员（`group` 模块 ADMIN）可跨工厂操作。普通账号的产线授权随其工厂范围缩小。撤掉工厂会在同一事务内删除对应产线授权，再添加工厂时需要重新明确授权这些产线。账号管理页提交时携带读取时的版本，遇到同一账号已被更新的情况会收到 HTTP 409。
 
 ---
 

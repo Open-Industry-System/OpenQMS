@@ -1,6 +1,7 @@
 import { expect, test as base, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { apiClient } from "../../helpers/api-client";
 import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
@@ -182,16 +183,98 @@ test("CP-09 工程师送审后出现待评审版本", async ({ page, draft, open
   expect(history.items).toEqual(expect.arrayContaining([expect.objectContaining({ change_type: "submit" })]));
 });
 
-test("CP-10 有编辑权限的工程师可从已批准版开启修订", async ({ page, openAsPlanner }) => {
-  const line = "PL-LAT-SRC";
-  const admin = await seededSession("admin");
-  const listing = await admin.get(cpApi, { params: { product_line: line } });
-  const approved = listing.data.items.find((cp: { document_no: string }) => cp.document_no === "CP-E2E-LATERAL-SRC");
-  expect(approved?.status).toBe("approved");
-  await openAsPlanner(line, approved.factory_id);
-  await openDraft(page, approved.cp_id, approved.document_no);
-  // Inspect the entry without modifying an issued shared E2E seed.
-  await expect(page.getByRole("button", { name: revisionLabel }), "授权工程师应能在已批准版开启修订草稿").toBeVisible();
+async function readPublishedDownload(page: Page) {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: /下载生效文件|download effective file/i }).click(),
+  ]);
+  return readFile(await download.path(), "utf8");
+}
+
+test("CP-10 修订与退回重提期间保留 V1，批准后才下载 V2", async ({ page, draft, openAsPlanner, browser, baseURL }) => {
+  test.setTimeout(60_000);
+  await preparePlan(draft);
+  const manager = await seededSession("manager");
+  const endpoint = `${cpApi}/${draft.id}`;
+  const savedControlMethod = async () => (await manager.get(endpoint)).data.items
+    .find((item: { characteristic_no: string }) => item.characteristic_no === "PC-20")?.control_method;
+  await manager.post(`${endpoint}/submit`);
+  const { data: v1 } = await manager.post(`${endpoint}/approve`);
+  expect(v1).toMatchObject({ status: "approved", version: 1 });
+
+  await openAsPlanner(productLine);
+  await openDraft(page, draft.id, draft.number);
+  const publishedV1 = await readPublishedDownload(page);
+  expect(publishedV1).toContain(`${draft.number} V1`);
+  expect(publishedV1).toContain("工装点检");
+  await page.getByRole("button", { name: revisionLabel }).click();
+  const revision = page.getByRole("dialog");
+  const confirmRevision = revision.getByRole("button", { name: revisionLabel });
+  await expect(confirmRevision).toBeDisabled();
+  const revisionReason = "增加定位间隙的工装复核记录";
+  await revision.getByRole("textbox", { name: /修订原因|reason for revision/i }).fill(revisionReason);
+  await confirmRevision.click();
+  await expect.poll(async () => (await manager.get(endpoint)).data).toMatchObject({
+    status: "draft", version: 2, approved_at: v1.approved_at, approved_by: v1.approved_by,
+  });
+
+  const changedMethod = "工装点检并记录定位间隙";
+  await page.locator('input[value="工装点检"]').fill(changedMethod);
+  await page.getByRole("button", { name: /保\s*存|save/i }).click();
+  await expect.poll(savedControlMethod).toBe(changedMethod);
+  expect(await readPublishedDownload(page)).toBe(publishedV1);
+
+  const submit = page.getByRole("button", { name: /提交评审|submit for review/i });
+  await submit.click();
+  await expect.poll(async () => (await manager.get(endpoint)).data.status).toBe("review");
+  expect(await readPublishedDownload(page)).toBe(publishedV1);
+
+  const managerContext = await browser.newContext({ baseURL, storageState: "e2e/.storage-state/manager.json" });
+  try {
+    const reviewPage = await managerContext.newPage();
+    await showLine(reviewPage, productLine);
+    await openDraft(reviewPage, draft.id, draft.number);
+    const returnLabel = /退回控制计划|return control plan/i;
+    await reviewPage.getByRole("button", { name: returnLabel }).click();
+    const returnDialog = reviewPage.getByRole("dialog");
+    const confirmReturn = returnDialog.getByRole("button", { name: returnLabel });
+    await expect(confirmReturn).toBeDisabled();
+    const returnReason = "请明确按班次记录工装复核";
+    await returnDialog.getByRole("textbox", { name: /退回原因|reason for return/i }).fill(returnReason);
+    await confirmReturn.click();
+    await expect.poll(async () => (await manager.get(endpoint)).data.status).toBe("draft");
+    expect(await readPublishedDownload(reviewPage)).toBe(publishedV1);
+
+    await openDraft(page, draft.id, draft.number);
+    const historyLabel = /版本历史|version history/i;
+    await page.getByRole("tab", { name: historyLabel }).click();
+    const history = page.getByRole("tabpanel", { name: historyLabel });
+    await history.getByRole("switch").click();
+    await expect(history.getByText(returnReason, { exact: false })).toBeVisible();
+    await expect(history.getByText(revisionReason, { exact: false })).toBeVisible();
+    await page.getByRole("tab", { name: /控制计划编辑器|control plan editor/i }).click();
+
+    const finalMethod = "每班进行工装点检并记录定位间隙";
+    await page.locator(`input[value="${changedMethod}"]`).fill(finalMethod);
+    await page.getByRole("button", { name: /保\s*存|save/i }).click();
+    await expect.poll(savedControlMethod).toBe(finalMethod);
+    await submit.click();
+    await expect.poll(async () => (await manager.get(endpoint)).data.status).toBe("review");
+
+    await openDraft(reviewPage, draft.id, draft.number);
+    await reviewPage.getByRole("button", { name: /批准|approve/i }).click();
+    await expect.poll(async () => (await manager.get(endpoint)).data).toMatchObject({ status: "approved", version: 2 });
+    const publishedV2 = await readPublishedDownload(reviewPage);
+    expect(publishedV2).toContain(`${draft.number} V2`);
+    expect(publishedV2).toContain(finalMethod);
+
+    const { data: retained } = await manager.get(`${endpoint}/versions/1/0`);
+    expect(retained.items_snapshot).toEqual(expect.arrayContaining([
+      expect.objectContaining({ characteristic_no: "PC-20", control_method: "工装点检" }),
+    ]));
+  } finally {
+    await managerContext.close();
+  }
 });
 
 test("CP-11 下载草稿结果后关闭页面，独立核对内容", async ({ page, draft }, info) => {
@@ -212,4 +295,45 @@ test("CP-11 下载草稿结果后关闭页面，独立核对内容", async ({ pa
   ]);
   const manager = await seededSession("manager");
   expect((await manager.get(`${cpApi}/${draft.id}`)).data.status).toBe("draft");
+});
+
+test("CP-14 从控制行关联同厂量具，保存并重开可追溯", async ({ page, draft }) => {
+  const manager = await seededSession("manager");
+  const { product_lines } = await getSeedState();
+  const factoryId = product_lines.find(line => line.code === productLine)?.factory_id;
+  if (!factoryId) throw new Error("浏览器测试缺少 CP-14 量具的工厂");
+  const gaugeNo = `CP-GAUGE-${randomUUID().slice(0, 8)}`;
+  const gaugeName = "导向套定位间隙塞规";
+  const { data: gauge } = await manager.post("/gauges", {
+    gauge_no: gaugeNo, name: gaugeName, measuring_range: "0–0.20 mm", resolution: 0.001,
+  }, { params: { factory_id: factoryId } });
+
+  try {
+    await draft.writeData({ items: [items[1]] });
+    await showLine(page, productLine);
+    await openDraft(page, draft.id, draft.number);
+    await page.getByRole("button", { name: "关联量测", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "量测关联", exact: true });
+    await dialog.getByRole("combobox", { name: "量具", exact: true }).fill(gaugeNo);
+    await page.getByText(`${gaugeNo} · ${gaugeName}`, { exact: true }).click();
+    await expect(dialog.getByText(/保存后.*Gage R&R/)).toBeVisible();
+    await dialog.getByRole("button", { name: "应用到控制行", exact: true }).click();
+
+    const [saved] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === `/api${cpApi}/${draft.id}`
+        && response.request().method() === "PUT"),
+      page.getByRole("button", { name: /保\s*存/ }).click(),
+    ]);
+    expect(saved.status(), await saved.text()).toBe(200);
+    const { data: reopened } = await manager.get(`${cpApi}/${draft.id}`);
+    expect(reopened.items).toEqual([expect.objectContaining({
+      characteristic_no: "PC-20", gauge_id: gauge.gauge_id,
+    })]);
+
+    await openDraft(page, draft.id, draft.number);
+    await page.getByRole("button", { name: "查看量测关联", exact: true }).click();
+    await expect(dialog.getByRole("link", { name: gaugeNo, exact: true })).toHaveAttribute("href", `/msa/gauges/${gauge.gauge_id}`);
+  } finally {
+    await manager.delete(`/gauges/${gauge.gauge_id}`);
+  }
 });

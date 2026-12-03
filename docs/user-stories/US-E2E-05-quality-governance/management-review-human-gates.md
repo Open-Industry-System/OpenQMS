@@ -2,7 +2,7 @@
 
 已确认 · 20 个验收场景
 
-管理评审由最高管理者审视质量管理体系是否适宜、充分、有效，决定要改什么、需要什么资源，并检查上次决定的执行效果。评审材料、正式结论和会后行动都要能回查。  · [管理评审模块手册](../../modules/management-review.md#3-管理评审)
+管理评审由最高管理者审视质量管理体系是否适宜、充分、有效，决定要改什么、需要什么资源，并检查上次决定的执行效果。评审材料、正式结论和会后行动都要能回查。 [ISO 9001 §9.3](../../../reference/ISO9001.md) · [IATF 16949 §9.3](../../../reference/IATF16949.md) · [管理评审模块手册](../../modules/management-review.md#3-管理评审)
 
 ## 已确认的业务口径
 
@@ -14,7 +14,7 @@
 
 ## MR-2026-Q4 验收样例
 
-- 沿用原型中的 `MR-2026-Q4`。评审范围为苏州工厂泵阀线、PV-42。本次阶段评审使用 2026 年 10 月至 11 月材料，数据截止为 11 月 30 日 23:59，按工厂本地时间记录。12 月数据在下一次更新时另行列出。
+- 沿用原型中的 `MR-2026-Q4`。评审范围为苏州工厂泵阀线、PV-42。本次阶段评审使用 2026 年 10 月至 11 月材料，数据截止为 11 月 30 日 23:59，按工厂本地时间记录。12 月数据在下一次更新时另行列出。 [质量治理原型](../../prototypes/openqms-architecture-prototype.html)
 - `QG-2026-014` 的 11 月结果为首次判定合格 48 批、正式判定 50 批，**96% 低于 98% 目标**。密封圈批次 `L1120` 后续复检通过，沿用质量目标的首次判定口径。内审 `AUD-2026-011` 在评审截止时仍有夜班待补审和重大项 `IA-F01` 待验证。截止之后的完成凭证留给下一版。 [质量目标门禁](quality-goal-human-gates.md) · [内部审核门禁](internal-audit-human-gates.md)
 - 单独设置一个顾客绩效未达标场景。PV-42 有 5 件已确认的独立不合格、实际发运 1,000 件，得 **5,000 PPM**，未达到本样例的 ≤ 1,000 PPM 顾客目标。最高管理者确认书面措施计划。会议定稿后，林艳从「我的任务」跟踪整改，周敏按约定数据验证实际效果。 [客户投诉与退货的统计口径](../US-E2E-04-customer-quality/complaint-rma-human-gates.md)
 
@@ -108,35 +108,28 @@
 
 | 测试入口 | 场景 | 通过 / 失败 |
 |---|---|---:|
-| [年度计划、评审材料与往期行动](../../../backend/tests/management_review_gates/test_inputs_contract.py) | MR-01 至 MR-08 | 2 / 26 |
-| [会议、措施计划、任务和效果验证](../../../backend/tests/management_review_gates/test_meeting_actions_contract.py) | MR-09 至 MR-15 | 7 / 27 |
-| [人工定稿、报告版本和并发](../../../backend/tests/management_review_gates/test_report_contract.py) | MR-16、MR-17、MR-20 | 3 / 10 |
-| [正式 Markdown 与 Excel 导出](../../../backend/tests/management_review_gates/test_evidence_export_contract.py) | MR-18 | 1 / 3 |
-| [角色、厂线、撤权和租户](../../../backend/tests/management_review_gates/test_access_contract.py) | MR-19 | 8 / 9 |
-| [Chromium 页面与角色操作](../../../frontend/e2e/specs/m1-core/management-review-gates.spec.ts) | MR-04 至 MR-06、MR-09、MR-10、MR-13、MR-14、MR-16 至 MR-19 | 1 / 11 |
+| [年度计划、评审材料与往期行动](../../../backend/tests/management_review_gates/test_inputs_contract.py) | MR-01 至 MR-08 | 28 / 0 |
+| [会议、措施计划、任务和效果验证](../../../backend/tests/management_review_gates/test_meeting_actions_contract.py) | MR-09 至 MR-15 | 34 / 0 |
+| [人工定稿、报告版本和并发](../../../backend/tests/management_review_gates/test_report_contract.py) | MR-16、MR-17、MR-20 | 13 / 0 |
+| [正式 Markdown 与 Excel 导出](../../../backend/tests/management_review_gates/test_evidence_export_contract.py) | MR-18 | 4 / 0 |
+| [角色、厂线、撤权和租户](../../../backend/tests/management_review_gates/test_access_contract.py) | MR-19 | 17 / 0 |
+| [Chromium 页面与角色操作](../../../frontend/e2e/specs/m1-core/management-review-gates.spec.ts) | MR-04 至 MR-06、MR-09、MR-10、MR-13、MR-14、MR-16 至 MR-19 | 12 / 0 |
 | [独立 Excel 证据校验器](../../../backend/tests/management_review_gates/evidence_workbook_gate.py) | MR-18 | 18 / 0 |
 
-隔离 PostgreSQL 与 Chromium 实跑 108 项产品门禁，22 项通过、86 项失败、0 项跳过。另有 75 项既有管理评审、工作台和数据范围测试以及 18 项离线 Excel 校验通过。
+2026-12-02 在独立 PostgreSQL 库与真实 Chromium 复验。后端 114 项通过，含 18 项离线 Excel 校验。变更前同一后端集合为 44 项通过、70 项失败。Chromium 12 项通过。管理评审、内审、质量目标与既有报告联合回归共 367 项通过。
 
-- **取数与页面。** 新建评审因审计缺少对象 ID 返回 400。按产品线取数返回 500。按工厂取数可能先保存、再返回 400，保存结果混入跨厂或截止日后的数据。评审列表及详情返回 500，阻断 8 项浏览器流程。
-- **关闭、定稿和验证。** 开始、关闭或重开评审可能已写入新状态，接口随后返回 400。缺少关键输入、只有签到记录或行动要素不齐时，仍可能关闭。未确认顾客绩效整改计划也可能签发。仅传照片说明、关联 8D 关闭或明确传验证失败，都可能把行动标为已验证。工作台未显示已分配的评审行动。
-- **并发与权限。** 同一草稿上的两次并发确认生成两个正式版本，两次并发关闭留下两条关闭审计。审计写入失败后的签核回滚和重试通过。同厂未授权产品线可读取行动、历史报告或执行签发，撤权用例也复现了旧会话仍可读取。跨厂和跨租户用例通过。
-- **正式文件。** 当前 Markdown 和历史版读取可以复核。导出选定旧版时仍返回当前 Markdown，申请 Excel 也返回 JSON。参考 Excel 在系统外复算 96% 和 5,000 PPM，并覆盖未知写成零、遗漏行动、错厂线和错签核版本。年度计划、材料快照、行动衔接、Excel 等暂定路径、字段和表头可随实现调整，验收行为沿用本文。
+- 建档时登记评审厂线、主持人、参加人及材料期间。取数按实际厂线和截止时间生成快照，质量目标、来料首次判定和内审可回查来源。缺数、部分数据、确认零值和不适用分别保留。
+- 主持人使用指定材料与草稿版本签发，结案核对关键输入及正式决定。行动继续按责任人跟踪，责任人提交实际实施凭据，授权复核人登记后续实测结果。签发与结案的并发及失败重试保留一致的状态和审计。
+- 页面、历史、导出和本人行动按当前工厂与产品线授权。所选正式版本独立导出 Markdown 和带复算凭据的 Excel。已有签发记录但缺少原始快照的早期版本可读取历史 Markdown。
 
 将 `TEST_DATABASE_URL` 指向独立测试库，迁移后运行后端门禁。
 
 ```bash
-cd backend
-DATABASE_URL="$TEST_DATABASE_URL" alembic upgrade head
-pytest -q tests/management_review_gates
+make check-module-gates MODULE=management-review LAYER=backend
 ```
 
-浏览器门禁使用独立单租户 E2E 库。加载项目种子和管理评审样例后启动前后端，每次重跑前重载样例以恢复待签、待关闭和历史版本。 [E2E 环境指南](../../e2e.md)
+浏览器门禁自动启动独立单租户 E2E 环境，并加载待签、待关闭及历史签发样例。 [E2E 环境指南](../../e2e.md)
 
 ```bash
-cd backend
-TENANT_MODE=single E2E_MODE=1 python -m app.seed_e2e
-TENANT_MODE=single E2E_MODE=1 python -m tests.management_review_gates.seed_browser
-cd ../frontend
-npx playwright test e2e/specs/m1-core/management-review-gates.spec.ts --project=chromium
+make check-module-gates MODULE=management-review LAYER=browser
 ```

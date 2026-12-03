@@ -32,7 +32,7 @@
 
 ### SUP-03　准入核对选点、审核和适用的 PPAP
 
-工程师先保存草稿，送审时核对质量、交付、产能与持续供货要求，保留采购、质量及适用职能的结论。需要第二方审核时，核对实际地点、审核范围、结果和必须关闭的发现项。需要 PPAP 时，核对对应外购件和制造来源的批准决定。用已完成但范围不同的审核、未关闭的阻断项或等待批准的 PPAP 替换，应定位缺项。客户指定货源保留书面指定和合同适用依据，并核对仍适用的证据。
+工程师先保存草稿，送审时核对质量、交付、产能与持续供货要求，保留采购、质量及适用职能的结论。需要第二方审核时，核对实际地点、审核范围、结果和必须关闭的发现项。需要 PPAP 时，核对对应外购件和制造来源的批准决定。用已完成但范围不同的审核、未关闭的阻断项或等待批准的 PPAP 替换，应定位缺项。客户指定货源保留书面指定和合同适用依据，并核对仍适用的证据。 [IATF 16949 §8.4.1.2–§8.4.1.3、§8.4.2.4.1](../../../reference/IATF16949.md)
 
 ### SUP-04　证书的范围、状态和到期规则可复核
 
@@ -92,24 +92,22 @@
 
 ## 可执行测试与实测结果
 
-在独立 PostgreSQL 和 Chromium 上执行 139 项产品门禁，47 项通过、92 项失败、0 项跳过。既有供应商、IQC 和风险服务测试 49 项全部通过。另有 14 项 Excel 文件校验器测试通过。
+2026-12-02 在独立 PostgreSQL 复跑 136 项后端产品门禁，全部通过。另有 14 项独立 Excel 校验器测试通过。Chromium 全组 6 项通过。
 
 | 测试入口 | 场景 | 通过 / 失败 |
 |---|---|---:|
-| [档案、准入和供货](../../../backend/tests/supplier/test_supplier_admission_contract.py) | SUP-01–06 | 9 / 35 |
-| [指标、评分和历史评价](../../../backend/tests/supplier/test_supplier_performance_contract.py) | SUP-07–12、14 | 16 / 16 |
-| [复评、角色和范围](../../../backend/tests/supplier/test_supplier_scope_contract.py) | SUP-13、16 | 20 / 37 |
-| [浏览器与实际文件](../../../frontend/e2e/specs/m1-core/supplier-gates.spec.ts) | SUP-02、11–12、15–16 | 2 / 4 |
+| [档案、准入和供货](../../../backend/tests/supplier/test_supplier_admission_contract.py) | SUP-01–06 | 45 / 0 |
+| [指标、评分和历史评价](../../../backend/tests/supplier/test_supplier_performance_contract.py) | SUP-07–12、14 | 33 / 0 |
+| [复评、角色和范围](../../../backend/tests/supplier/test_supplier_scope_contract.py) | SUP-13、16 | 58 / 0 |
+| [浏览器与实际文件](../../../frontend/e2e/specs/m1-core/supplier-gates.spec.ts) | SUP-02、11–12、15–16 | 6 / 0 |
 
-- 单笔供应商和证书建档返回 500，合法 Excel 导入未保存。错制造地点、客户、物料版次或有效期的范围仍可出现在供方清单。缺少适用审核、PPAP 或证书时，现有确认动作仍可能批准。带限额的暂供意图在恢复入口被当作完整恢复。
-- 评分分档和扣分封顶通过。看板将缺失数据记为 0 PPM，抽样和复检未按独立口径处理，实际交付率使用了手工评分。用例中实际准时率为 50%，界面数据为 88%。十月的排名与导出也混入十一月记录。新增评价返回 500，未走通完整的评价审核流程。
-- 低评级、重大来料异常和证书到期均未产生工作台复评任务。重复从同一供应商告警转交时产生了新的 SCAR。存在未关闭 SCAR 时仍能恢复供货。
-- 独立租户和基本角色的限制通过。同厂其他产线的直接读写、统计和绩效导出存在漏拦。跨厂质量详情和证书操作也有缺口。旧审批请求仍能生效，并发批准和驳回各写了一条成功审计。
-- 浏览器可下载供方清单与绩效报表。前者缺制造地点、物料和有效期，后者缺周期、规则版本、分子分母和扣分依据。通过校验器的样例可以分别复算 PPM、交付准时率和评分。
+- 正式批准保存实际地点、收货工厂、产品线、物料版本、客户、有效期、审核、PPAP 和授权签核。认证撤销使对应范围退出合格选择，原签核继续可查。初审和正式准入均验证并发批准与驳回只写一次决定。 [档案操作](../../modules/iqc-supplier.md#42-供应商主数据)
+- 页面用真实的供应商审核、采购 PPAP 和正式决定验证供货范围。下载的合格供方 Excel 核对批准范围、有效期和单号。绩效 Excel 核对来自正式判定来料的整批数量和 PPM，以及已批准评价的实际等级。比较结果可回查评价周期、规则版本及同范围原检验单。 [仪表板口径](../../modules/iqc-supplier.md#44-供应商质量仪表板)
+- 原 IQC 和同事件的 SCAR 保留各自引用，客户中断只扣分一次。工作台显示低评级、来料重大安全异常和证书失效的复评原因。同一已有风险告警重复转 SCAR 时复用原单。恢复供货须有有效批准及同范围的正式 SCAR 效果验证。
 
-暂供额度扣减、新建量产采购单、复评指派和结束流程缺少对应操作入口，尚未实测。浏览器校验下载文件的范围和数据列。独立样例补齐证据，核对错地点、漏迟交行、重复扣分和把待评价记成零分等反例。[Excel 数据样例](../../../backend/tests/supplier/fixtures/supplier-pv42-workbooks.json) · [工作簿校验器](../../../backend/tests/supplier/supplier_workbook_gate.py) · [校验器测试](../../../backend/tests/supplier/test_supplier_workbook_reader.py)
+暂供额度扣减、新建量产采购单，以及复评的转派和关闭，需要对应操作入口。当前门禁覆盖临时申请不得恢复不限量供货、量产来源选择、复评任务出现和读权限。独立样例核对错地点、漏迟交行、重复扣分和待评价得分等反例。[Excel 数据样例](../../../backend/tests/supplier/fixtures/supplier-pv42-workbooks.json) · [工作簿校验器](../../../backend/tests/supplier/supplier_workbook_gate.py) · [校验器测试](../../../backend/tests/supplier/test_supplier_workbook_reader.py)
 
-从仓库根目录复跑。后端使用已迁移的独立库并设置 `TEST_DATABASE_URL`。Playwright 使用 [本机 E2E 测试栈](../../e2e.md)，文件校验需 Python 和 OpenPyXL。可用 `E2E_REPORT_PYTHON` 指定解释器。后端门禁会被常规 pytest 收集，当前产品缺口会使测试返回失败。
+从仓库根目录复跑。后端使用已迁移的独立库并设置 `TEST_DATABASE_URL`。Playwright 使用 [本机 E2E 测试栈](../../e2e.md)，文件校验需 Python 和 OpenPyXL。可用 `E2E_REPORT_PYTHON` 指定解释器。后端门禁会被常规 pytest 收集。
 
 ```sh
 (cd backend && .venv/bin/python -m pytest tests/supplier -q)
@@ -118,5 +116,5 @@
 
 ## 依据
 
-- IATF 16949 §8.4.1.2–§8.4.1.3、§8.4.2.1–§8.4.2.5 用于核对选择、控制、监视、第二方审核及开发行动。应用时结合适用认可解释与客户要求。 [IATF 认可解释目录](https://www.iatfglobaloversight.org/iatf-169492016/iatf-169492016-sis/)
+- IATF 16949 §8.4.1.2–§8.4.1.3、§8.4.2.1–§8.4.2.5 用于核对选择、控制、监视、第二方审核及开发行动。应用时结合适用认可解释与客户要求。 [仓库参考](../../../reference/IATF16949.md) · [IATF 认可解释目录](https://www.iatfglobaloversight.org/iatf-169492016/iatf-169492016-sis/)
 - 模块沿用 OpenQMS 的供应商档案和绩效入口，供货资格、指标及其历史证据按本轮验收场景核对。 [供应商管理手册](../../modules/iqc-supplier.md)

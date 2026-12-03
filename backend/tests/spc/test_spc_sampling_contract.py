@@ -355,6 +355,7 @@ async def test_spc03_accepts_multiple_defects_on_one_inspected_unit(db, request_
         "engineer", "POST", path + "/samples",
         json=sample_payload(inspected_count=1, defect_count=3),
     ))
+    assert (accepted["inspected_count"], accepted["defect_count"]) == (1, 3)
     batch = await db.get(SampleBatch, UUID(accepted["batch_id"]))
     assert (batch.inspected_count, batch.defect_count) == (1, 3)
 
@@ -429,6 +430,34 @@ async def test_spc03_import_enforces_count_validation(db, request_as, make_chart
     assert (response.status_code, await batch_ids(db, path)) == (422, set()), response.text
     failure = response.json()
     assert failure["imported_count"] == 0 and {(item["row"], item["field"]) for item in failure["errors"]} == {(2, field)}
+
+
+@pytest.mark.parametrize("chart", ["c", "u"])
+async def test_spc03_import_can_record_more_defects_than_inspected_items(db, request_as, make_chart, chart):
+    path = await make_chart(chart_type=chart)
+    response = await request_as(
+        "engineer", "POST", path + "/samples/import",
+        files=workbook_upload(["批次号*", "采样时间*", "检验数", "缺陷数"], ["L1120", TIMES[0], 2, 5]),
+    )
+    assert response_json(response)["imported_count"] == 1
+    batch_id, = await batch_ids(db, path)
+    batch = await db.get(SampleBatch, batch_id)
+    assert (batch.inspected_count, batch.defect_count) == (2, 5)
+
+
+@pytest.mark.parametrize("chart", ["np", "c"])
+async def test_spc03_import_rejects_changed_quantities_in_fixed_count_chart(db, request_as, make_chart, chart):
+    path = await make_chart(chart_type=chart)
+    response = await request_as(
+        "engineer", "POST", path + "/samples/import",
+        files=workbook_upload(
+            ["批次号*", "采样时间*", "检验数", "缺陷数"],
+            ["L1120", TIMES[0], 2, 1],
+            ["L1121", TIMES[1], 3, 1],
+        ),
+    )
+    assert (response.status_code, await batch_ids(db, path)) == (422, set()), response.text
+    assert {(item["row"], item["field"]) for item in response.json()["errors"]} == {(3, "inspected_count")}
 
 
 async def test_spc03_import_keeps_unit_and_import_source(db, request_as, make_chart):
@@ -576,7 +605,7 @@ async def test_spc16_viewer_list_only_contains_authorized_product_line(request_a
     ("line", "owner"), [("same_factory_other_line", "other_line_owner"), ("other_factory", "other_factory_owner")],
     ids=["other-line", "other-factory"],
 )
-@pytest.mark.parametrize("resource", ["record", "chart-data", "capability", "alarms", "snapshots", "fmea-recommendations"])
+@pytest.mark.parametrize("resource", ["record", "chart-data", "capability", "alarms", "snapshots", "fmea-recommendations", "report"])
 async def test_spc16_known_record_identifier_does_not_expand_viewers_scope(
     request_as, scoped_records, line, owner, resource,
 ):
@@ -584,6 +613,8 @@ async def test_spc16_known_record_identifier_does_not_expand_viewers_scope(
     if resource == "fmea-recommendations":
         path = f"{ALARMS}/{alarm.alarm_id}/fmea-recommendations"
     elif resource != "record":
+        if resource == "report":
+            response_json(await request_as(owner, "POST", path + "/lock-limits", json={"locked": True}))
         path += "/" + resource
     assert (await request_as(owner, "GET", path)).status_code == 200
     response = await request_as("viewer", "GET", path)

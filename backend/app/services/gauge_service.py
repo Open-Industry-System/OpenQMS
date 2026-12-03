@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +26,7 @@ async def list_gauges(
     search: str | None = None,
     expiring_days: int | None = None,
     factory_id: uuid.UUID | None = None,
+    allowed_product_line_codes: list[str] | None = None,
 ) -> tuple[list[Gauge], int]:
     query = select(Gauge)
     count_query = select(func.count()).select_from(Gauge)
@@ -33,6 +34,10 @@ async def list_gauges(
     if factory_id:
         query = query.where(Gauge.factory_id == factory_id)
         count_query = count_query.where(Gauge.factory_id == factory_id)
+    if allowed_product_line_codes is not None:
+        line_filter = or_(Gauge.product_line_code.is_(None), Gauge.product_line_code.in_(allowed_product_line_codes))
+        query = query.where(line_filter)
+        count_query = count_query.where(line_filter)
 
     if status:
         query = query.where(Gauge.status == status)
@@ -205,10 +210,17 @@ async def create_calibration(
     next_calibration_date: date | None,
     user_id: uuid.UUID,
 ) -> GaugeCalibration:
+    gauge = await db.get(Gauge, gauge_id, with_for_update=True)
+    if gauge is None:
+        raise ValueError("量具不存在。")
+    latest_date = await db.scalar(select(func.max(GaugeCalibration.calibration_date)).where(
+        GaugeCalibration.gauge_id == gauge_id,
+    ))
     calibration_id = uuid.uuid4()
     cal = GaugeCalibration(
         calibration_id=calibration_id,
         gauge_id=gauge_id,
+        factory_id=gauge.factory_id,
         calibration_date=calibration_date,
         result=result,
         certificate_no=certificate_no,
@@ -230,16 +242,15 @@ async def create_calibration(
             operated_by=user_id,
         )
     )
-    if next_calibration_date:
-        gauge = await db.get(Gauge, gauge_id)
-        if gauge:
-            gauge.next_calibration_date = next_calibration_date
+    if next_calibration_date and (latest_date is None or calibration_date >= latest_date):
+        gauge.next_calibration_date = next_calibration_date
     try:
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
         raise ValueError(f"failed to create calibration: {e}")
     await db.refresh(cal)
+    await db.refresh(gauge)
     return cal
 
 

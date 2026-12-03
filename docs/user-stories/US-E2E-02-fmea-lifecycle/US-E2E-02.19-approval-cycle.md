@@ -1,8 +1,8 @@
 # 子故事 US-E2E-02.19：审核闭环（提交 + 审批 + 驳回）
 
-**状态**: 定稿 v3（2026-07-25），经代码评审修订（权限矩阵收口 + wizard_completed 后端门禁）
+**状态**: 定稿 v4（2026-12-01），补充 PFMEA 修订草稿权限
 **所属 epic**: US-E2E-02（README.md v3）
-**关联 skill**: `verify-fmea-lifecycle-approval-cycle`（待生成）
+**关联 skill**: `verify-fmea-lifecycle-approval-cycle`
 **前置**: 02.7 或 02.14（向导完成，可提交评审）
 **AI_REQUIRED**: false
 
@@ -39,9 +39,11 @@
 4. **重提**：`planning_qe` 修改后重新提交 → REWORK→IN_REVIEW。
    - 需「编辑」权限（EDIT）。
    - **后端强制校验** `wizardScope.wizard_completed=true`（同提交）。
-5. **已批准返工**：`manager` 对已批准 FMEA 驳回 → APPROVED→REWORK。
+5. **主管执行已批准返工**：`manager` 对已批准 FMEA 驳回 → APPROVED→REWORK。
    - 需 `canApprove('fmea')` 权限（APPROVE；**当前仅对 approved 检查，REWORK 未检查 → 缺口**）。
    - **approved_by/approved_at 保留历史**（不清空，便于追溯）。
+
+6. **工程师开启 PFMEA 修订草稿。** 工程师凭对应工厂及产品线的编辑权限，从已批准版本开启可编辑草稿，填写修订原因并按正常流程送审。验收核对旧版仍可引用，主管批准后才形成新批准版本。 [PF-17 修订场景](pfmea-human-gates.md)
 
 ## 业务规则 / 验收标准
 
@@ -53,7 +55,8 @@
 | IN_REVIEW → APPROVED | APPROVE | 审批通过；置 approved_by/at + 生成 approve 快照 + PFMEA CP sync | ✅ 已实现（`require_approve_permission`） |
 | IN_REVIEW → REWORK | APPROVE | 驳回；必须携带非空 reason | 仅对 approved 检查，REWORK 未检查 APPROVE；reason 未校验 → 缺口 |
 | REWORK → IN_REVIEW | EDIT | 重提；后端强制校验 wizard_completed | 状态机已支持；权限未显式校验 EDIT；wizard_completed 未校验 → 缺口 |
-| APPROVED → REWORK | APPROVE | 已批准后返工 | 状态机已支持；仅对 approved 检查，REWORK 未检查 APPROVE → 缺口 |
+| APPROVED → REWORK | APPROVE | 主管执行已批准返工 | 状态机已支持；仅对 approved 检查，REWORK 未检查 APPROVE → 缺口 |
+| 从已批准版本开启 PFMEA 修订草稿 | EDIT + 工厂及产品线授权 | 仅开启草稿，已批准版本继续可查 | 目标验收见 PF-17 |
 | 不可跳步 | — | DRAFT 不可直接 APPROVED | ✅ 状态机已阻止（`fmea_state.py:18`） |
 | 可编辑图 | EDIT | 仅 DRAFT、REWORK；IN_REVIEW/APPROVED/ARCHIVED 的 PUT 必须拒绝 | 未实现可编辑状态校验 → 缺口 |
 

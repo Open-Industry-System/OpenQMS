@@ -58,14 +58,24 @@ vi.mock("../../api/capa", async () => {
     getD3Report: vi.fn(),
     getD3Advice: vi.fn(),
     getD4Recommendations: vi.fn(),
+    listVerifications: vi.fn().mockResolvedValue([]),
     getD7Recommendations: vi.fn(),
     listD7Actions: vi.fn().mockResolvedValue([]),
     getDocGateImpact: vi.fn(),
     getDocGateAudit: vi.fn(),
     getDocGateDecision: vi.fn(),
     importD3Containment: vi.fn(),
+    listCapaParticipants: vi.fn().mockResolvedValue([
+      { user_id: "case-assignee", username: "engineer", display_name: "现场质量工程师" },
+    ]),
   };
 });
+vi.mock("../../api/capaStageEvidence", () => ({
+  listCorrectiveActions: vi.fn().mockResolvedValue([]),
+  listEffectivenessVerifications: vi.fn().mockResolvedValue([]),
+  recordCorrectiveAction: vi.fn(),
+  recordEffectivenessVerification: vi.fn(),
+}));
 vi.mock("../../api/capaDraft");
 // This page suite owns its API fixtures. R5 panel behavior and real-client
 // credential synchronization are covered by their dedicated composition suites.
@@ -902,7 +912,7 @@ describe("CAPADetailPage knowledge sink card", () => {
     vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({
       report_id: "test-report-id", status: "D8_APPROVAL_PENDING", contract: "capa.outcome-review.v1",
       review_round_id: "00000000-0000-4000-8000-000000000002", revision: "a".repeat(64), binding_status: "pending",
-      d5_measures: [],
+      d5_measures: [], corrective_actions: [], effectiveness_verifications: [],
       core: { d4_root_cause: "root", d5_correction: "implemented", d6_verification: "tested", d7_prevention: "prevention" },
       verifications: [], d7_actions: [], documents: [], decision: null,
       doc_gate: { decision_id: "00000000-0000-4000-8000-000000000003", analysis_id: "00000000-0000-4000-8000-000000000004",
@@ -1018,7 +1028,7 @@ describe("Task 5 reviewed outcome integration", () => {
   const review = {
     report_id: "test-report-id", status: "D8_APPROVAL_PENDING", contract: "capa.outcome-review.v1",
     review_round_id: "00000000-0000-4000-8000-000000000002", revision: "a".repeat(64), binding_status: "pending",
-    d5_measures: [],
+    d5_measures: [], corrective_actions: [], effectiveness_verifications: [],
     core: { d4_root_cause: "根因", d5_correction: "实际纠正措施", d6_verification: "实施后复测合格", d7_prevention: "预防复发" },
     verifications: [], d7_actions: [], documents: [], decision: null,
       doc_gate: { decision_id: "00000000-0000-4000-8000-000000000003", analysis_id: "00000000-0000-4000-8000-000000000004",
@@ -1166,14 +1176,17 @@ describe("Task 5 reviewed outcome integration", () => {
     expect(screen.queryByTestId("capa-outcome-supplement-edit")).not.toBeInTheDocument();
     expect(verificationCard).not.toHaveBeenCalled();
   });
-  it.each(["D4_ROOT_CAUSE", "D5_CORRECTION", "D6_VERIFICATION"])("%s stays writable without per-step approval", async status => {
+  it.each([
+    ["D4_ROOT_CAUSE", "d4_root_cause", /Root Cause Analysis|根因分析/],
+    ["D5_CORRECTION", "d5_correction", /Permanent Corrective Action|永久纠正措施/],
+    ["D6_VERIFICATION", "d6_verification", /Effect Verification|^效果验证$/],
+  ])("%s stays writable without per-step approval", async (status, key, label) => {
     vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status } as any);
     // Isolate only recommendation transport; the actual page form and writer remain under test.
     if (status === "D5_CORRECTION") vi.spyOn(capaApi, "getD5Recommendations").mockResolvedValue({ existing_controls: [], general_suggestions: [], stages: [] });
     renderPage();
-    const field = await screen.findByRole("textbox");
+    const field = await screen.findByRole("textbox", { name: label });
     fireEvent.change(field, { target: { value: "现场实施材料" } }); fireEvent.blur(field);
-    const key = status === "D4_ROOT_CAUSE" ? "d4_root_cause" : status === "D5_CORRECTION" ? "d5_correction" : "d6_verification";
     expect(capaApi.updateCAPA).toHaveBeenCalledWith("test-report-id", { [key]: "现场实施材料" }, expect.any(AbortSignal));
     expect(screen.queryByTestId("capa-approve")).not.toBeInTheDocument();
     expect(capaApi.getCapaOutcomeReview).not.toHaveBeenCalled();

@@ -15,6 +15,7 @@ import {
   startAuditPlan, completeAuditPlan, cancelAuditPlan,
 } from "../../api/audit";
 import { listUsers } from "../../api/auth";
+import { listCustomers } from "../../api/customerQuality";
 import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
@@ -50,14 +51,19 @@ export default function CustomerAuditListPage() {
   const [loading, setLoading] = useState(false);
   const [stats, setStats] = useState<CustomerAuditStats | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [pendingOnly, setPendingOnly] = useState(false);
   const [form] = Form.useForm();
   const [users, setUsers] = useState<{ user_id: string; username: string }[]>([]);
+  const [customers, setCustomers] = useState<{ customer_id: string; name: string }[]>([]);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const [auditsResp, statsResp] = await Promise.all([
-        listCustomerAudits({ page, page_size: 20, product_line_code: currentProductLine }),
+        listCustomerAudits({
+          page, page_size: 20, product_line_code: currentProductLine,
+          finding_stage: pendingOnly ? "awaiting_customer_confirmation" : undefined,
+        }),
         getCustomerAuditStats({ product_line_code: currentProductLine || undefined }),
       ]);
       setAudits(auditsResp.items);
@@ -69,22 +75,27 @@ export default function CustomerAuditListPage() {
       setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, currentProductLine]);
+  }, [page, currentProductLine, pendingOnly]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
   useEffect(() => {
     listUsers().then(setUsers).catch(() => {});
   }, []);
+  useEffect(() => {
+    if (createOpen) listCustomers({ page: 1, page_size: 100 }).then((data) => setCustomers(data.items)).catch(() => setCustomers([]));
+  }, [createOpen, currentProductLine]);
 
   const handleCreate = async () => {
     try {
-      const values = await form.validateFields();
+      const { customer_auditor, source_reference, ...values } = await form.validateFields();
       await createCustomerAudit({
         ...values,
         customer_type: values.customer_type,
         planned_date: values.planned_date.format("YYYY-MM-DD"),
         product_line_code: currentProductLine,
+        customer_auditors: customer_auditor ? [{ name: customer_auditor }] : [],
+        source: source_reference ? { kind: "customer_notice", reference: source_reference } : undefined,
       });
       message.success(t("messages.createAuditSuccess", "创建成功"));
       setCreateOpen(false);
@@ -162,7 +173,14 @@ export default function CustomerAuditListPage() {
         <Col span={3}><Card><Statistic title={t("kpi.openFindings", "未关闭发现项")} value={stats?.open_findings ?? 0} valueStyle={{ color: "#ff4d4f" }} /></Card></Col>
         <Col span={3}><Card><Statistic title={t("kpi.majorNc", "严重不符合")} value={stats?.major_nc_count ?? 0} valueStyle={{ color: "#ff4d4f" }} /></Card></Col>
         <Col span={3}><Card><Statistic title={t("kpi.confirmed", "已确认")} value={stats?.customer_confirmed_count ?? 0} valueStyle={{ color: "#52c41a" }} /></Card></Col>
-        <Col span={3}><Card><Statistic title={t("kpi.pendingConfirmation", "待确认")} value={stats?.pending_confirmation_count ?? 0} valueStyle={{ color: "#faad14" }} /></Card></Col>
+        <Col span={3}><Card><Statistic title={
+          <Button type="link" size="small" aria-pressed={pendingOnly} onClick={() => {
+            setPage(1);
+            setPendingOnly((current) => !current);
+          }}>
+            {t("kpi.pendingConfirmation", "待确认")}
+          </Button>
+        } value={stats?.pending_confirmation_count ?? 0} valueStyle={{ color: "#faad14" }} /></Card></Col>
       </Row>
 
       <DataCard title={t("page.listTitle", "客户审核计划")} noPadding>
@@ -190,9 +208,13 @@ export default function CustomerAuditListPage() {
         width={640}
       >
         <Form form={form} layout="vertical">
-          <Form.Item name="customer_name" label={t("form.audit.customerName", "客户名称")} rules={[{ required: true, message: t("form.audit.validation.customerNameRequired", "请输入客户名称") }]}>
-            <Input placeholder={t("form.audit.customerNamePlaceholder", "如 Tesla、BYD")} />
+          <Form.Item name="customer_id" label={t("form.audit.customerName", "客户名称")} rules={[{ required: true }]}>
+            <Select showSearch optionFilterProp="label" options={customers.map((row) => ({ value: row.customer_id, label: row.name }))} />
           </Form.Item>
+          <Form.Item name="customer_site" label={t("form.audit.customerSite", "客户地点")}><Input /></Form.Item>
+          <Form.Item name="external_report_no" label={t("form.audit.externalReportNo", "客户报告编号")}><Input maxLength={100} /></Form.Item>
+          <Form.Item name="source_reference" label={t("form.audit.noticeReference", "客户来函编号")}><Input /></Form.Item>
+          <Form.Item name="customer_auditor" label={t("form.audit.customerAuditor", "客户审核员")}><Input /></Form.Item>
           <Form.Item name="customer_type" label={t("form.audit.customerType", "客户类型")} rules={[{ required: true, message: t("form.audit.validation.customerTypeRequired", "请选择客户类型") }]}>
             <Select placeholder={t("form.audit.selectCustomerType", "选择客户类型")}>
               {customerTypeOptions.map((opt) => (

@@ -58,6 +58,8 @@ const test = base.extend<{ submission: Submission; level: number }>({
       trial_batch_no: "PV42-TR01",
       customer_requirement_version: "CSR-A-V1",
       submission_reason: "初次提交",
+      manufacturing_site: factory.name,
+      manufacturing_scope: { process: "OP20", tool: "T-20", cavities: ["C1", "C2"] },
     }, { params });
     const url = ppapPath + "/" + data.submission_id;
     await page.addInitScript(({ factoryId, lineCode }) => {
@@ -85,6 +87,7 @@ const test = base.extend<{ submission: Submission; level: number }>({
               await admin.put(url + "/elements/" + item.element_id, {
                 status: "approved",
                 notes: "已核对试生产证据",
+                file_url: filename ? undefined : `/controlled/PV42/retained/${item.element_id}`,
                 disposition: filename && customerFiles.has(filename) ? "submit" : "retain",
                 source_version: source?.[1],
               }, { params });
@@ -140,7 +143,8 @@ test.describe("质量负责人", () => {
       dialog.getByRole("button", { name: /确\s*定|确\s*认|(^OK$)/i }).click(),
     ]);
     expect(reply.ok(), await reply.text()).toBe(true);
-    await expect(page.getByText(reason, { exact: true })).toBeVisible();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("status").filter({ hasText: reason })).toBeVisible();
   });
 
   test("PPAP-11 内审通过后页面单独显示客户仍待提交", async ({ page, submission }) => {

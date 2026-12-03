@@ -67,8 +67,19 @@
     "d4Acceptance": "D4 Acceptance",
     "selectFactory": "Select Factory",
     "allProductLines": "All Product Lines",
+    "noProductLines": "No product line assigned",
+    "myAccess": "My access",
     "logout": "Logout",
     "collapseMenu": "Collapse Menu",
     "expandMenu": "Expand Menu"
+  },
+  "account": {
+    "role": "Role",
+    "factories": "Accessible factories",
+    "productLines": "Accessible product lines",
+    "actions": "Module permissions",
+    "noFactories": "No factory assigned",
+    "noActions": "No module permission assigned",
+    "level": { "1": "View", "2": "Create", "3": "Edit", "4": "Approve", "5": "Manage" }
   }
 }

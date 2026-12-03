@@ -1,6 +1,7 @@
 """Inspect the standalone supplier Excel files used in SUP-15."""
 
 import argparse
+import json
 from datetime import date, datetime
 from pathlib import Path
 
@@ -69,7 +70,7 @@ def _check_pv42_performance(row: dict, details: dict[str, list[dict]]) -> None:
     _expect_values(row, {"总分": score, "评级": "C"})
 
 
-def check_workbook(path: Path, *, kind: str, supplier: str, schema_only: bool = False) -> None:
+def check_workbook(path: Path, *, kind: str, supplier: str, schema_only: bool = False, expected: dict | None = None) -> None:
     book = load_workbook(path, read_only=True, data_only=True)
     try:
         if kind == "approved":
@@ -78,11 +79,20 @@ def check_workbook(path: Path, *, kind: str, supplier: str, schema_only: bool = 
         else:
             rows = _rows(book, "供应商质量排名", PERFORMANCE_COLUMNS)
             detail = {sheet: _rows(book, sheet, required) for sheet, required in DETAIL_COLUMNS.items()}
-        if schema_only and kind == "performance":
+        if schema_only and expected is None and kind == "performance":
             # A ranking can omit a supplier without an applicable evaluation.
             return
         selected = [row for row in rows if row["供应商编号"] == supplier]
         assert selected, f"文件缺少 {supplier} 的记录"
+        if expected is not None:
+            row, = selected
+            _expect_values(row, expected["rows"])
+            for sheet, values in expected.get("detail", {}).items():
+                scoped = [entry for entry in detail[sheet] if entry.get("供应商编号") == supplier]
+                assert any(all(entry.get(key) == value for key, value in values.items()) for entry in scoped), (
+                    f"{sheet} 找不到可核对的 {supplier} 来源记录：{scoped}"
+                )
+            return
         if schema_only:
             return
         row, = selected
@@ -104,5 +114,6 @@ if __name__ == "__main__":
     parser.add_argument("--kind", choices=("approved", "performance"), required=True)
     parser.add_argument("--supplier", required=True)
     parser.add_argument("--schema-only", action="store_true")
+    parser.add_argument("--expected-json", type=json.loads)
     args = parser.parse_args()
-    check_workbook(args.workbook, kind=args.kind, supplier=args.supplier, schema_only=args.schema_only)
+    check_workbook(args.workbook, kind=args.kind, supplier=args.supplier, schema_only=args.schema_only, expected=args.expected_json)

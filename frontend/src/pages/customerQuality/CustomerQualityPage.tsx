@@ -297,10 +297,10 @@ export default function CustomerQualityPage() {
     }
     try {
       const severityMap: Record<string, string> = {
-        fatal: t("severity.fatal"),
-        serious: t("severity.serious"),
-        general: t("severity.general"),
-        minor: t("severity.minor"),
+        fatal: "致命",
+        serious: "严重",
+        general: "一般",
+        minor: "轻微",
       };
       const severityKey = values.severity as string;
       const complaint = await createComplaint({
@@ -316,6 +316,12 @@ export default function CustomerQualityPage() {
         impact_qty: Number(values.impact_qty || 0),
         occurred_date: values.occurred_date ? (values.occurred_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
         received_date: values.received_date ? (values.received_date as dayjs.Dayjs).format("YYYY-MM-DD") : dayjs().format("YYYY-MM-DD"),
+        received_at: values.received_at ? (values.received_at as dayjs.Dayjs).format() : undefined,
+        customer_site: (values.customer_site as string) || undefined,
+        customer_case_no: (values.customer_case_no as string) || undefined,
+        prior_complaint_id: (values.prior_complaint_id as string) || undefined,
+        product_revision: (values.product_revision as string) || undefined,
+        source: values.source_reference ? { channel: "manual", reference: values.source_reference as string } : undefined,
         due_date: values.due_date ? (values.due_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
         status: "open",
         fmea_ref_id: null,
@@ -353,8 +359,10 @@ export default function CustomerQualityPage() {
         batch_no: (values.batch_no as string) || null,
         serial_number: (values.serial_number as string) || null,
         return_qty: Number(values.return_qty || 0),
+        product_revision: (values.product_revision as string) || undefined,
+        customer_site: (values.customer_site as string) || undefined,
         defect_type: values.defect_type as string,
-        responsibility: (values.responsibility as RMARecord["responsibility"]) || null,
+        responsibility: null,
         analysis_result: null,
         corrective_action: null,
         status: "open",
@@ -364,7 +372,7 @@ export default function CustomerQualityPage() {
         attachments: [],
         assignee_id: user?.user_id || null,
         tracking_number: (values.tracking_number as string) || null,
-        received_date: values.received_date ? (values.received_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
+        received_date: null,
       });
       message.success(t("messages.rmaCreateSuccess", "RMA 创建成功"));
       setRmaModalOpen(false);
@@ -642,6 +650,16 @@ export default function CustomerQualityPage() {
           <Form.Item name="product_id" label={t("form.complaint.productId", "产品号")}><Input /></Form.Item>
           <Form.Item name="batch_no" label={t("form.complaint.batchNo", "批次号")}><Input /></Form.Item>
           <Form.Item name="serial_number" label={t("form.complaint.serialNumber", "序列号")}><Input /></Form.Item>
+          <Form.Item name="customer_case_no" label={t("evidence.customerCase")}><Input maxLength={200} /></Form.Item>
+          <Form.Item name="prior_complaint_id" label={t("evidence.priorComplaint")}>
+            <Select allowClear options={complaints.filter((item) => item.status === "closed").map((item) => ({
+              value: item.complaint_id, label: item.complaint_no,
+            }))} />
+          </Form.Item>
+          <Form.Item name="customer_site" label={t("evidence.site")}><Input maxLength={200} /></Form.Item>
+          <Form.Item name="product_revision" label={t("evidence.partRevision")}><Input maxLength={200} /></Form.Item>
+          <Form.Item name="source_reference" label={t("evidence.sourceReference")}><Input maxLength={200} /></Form.Item>
+          <Form.Item name="received_at" label={t("evidence.actualReceiptTime")}><DatePicker showTime /></Form.Item>
           <Form.Item name="impact_qty" label={t("form.complaint.impactQty", "影响数量")}><InputNumber style={{ width: "100%" }} min={0} /></Form.Item>
           <Form.Item name="occurred_date" label={t("form.complaint.occurredDate", "发生日期")}><DatePicker style={{ width: "100%" }} /></Form.Item>
           <Form.Item name="received_date" label={t("form.complaint.receivedDate", "接收日期")}><DatePicker style={{ width: "100%" }} /></Form.Item>
@@ -656,19 +674,13 @@ export default function CustomerQualityPage() {
           <Form.Item name="rma_no" label={t("form.rma.rmaNo", "RMA 编号")} rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="complaint_id" label={t("form.rma.complaintId", "关联客诉")}><Select allowClear options={complaints.map((item) => ({ value: item.complaint_id, label: item.complaint_no }))} /></Form.Item>
           <Form.Item name="product_id" label={t("form.rma.productId", "产品号")}><Input /></Form.Item>
+          <Form.Item name="product_revision" label={t("evidence.partRevision")}><Input maxLength={200} /></Form.Item>
+          <Form.Item name="customer_site" label={t("evidence.site")}><Input maxLength={200} /></Form.Item>
           <Form.Item name="batch_no" label={t("form.rma.batchNo", "批次号")}><Input /></Form.Item>
           <Form.Item name="serial_number" label={t("form.rma.serialNumber", "序列号")}><Input /></Form.Item>
           <Form.Item name="return_qty" label={t("form.rma.returnQty", "退货数量")}><InputNumber style={{ width: "100%" }} min={1} /></Form.Item>
           <Form.Item name="defect_type" label={t("form.rma.defectType", "不良类型")} rules={[{ required: true }]}><Input /></Form.Item>
-          <Form.Item name="responsibility" label={t("form.rma.responsibility", "责任判定")}><Select options={[
-            { value: "supplier", label: t("responsibility.supplier", "供应商") },
-            { value: "internal", label: t("responsibility.internal", "自制") },
-            { value: "transport", label: t("responsibility.transport", "运输") },
-            { value: "customer_misuse", label: t("responsibility.customer_misuse", "客户误用") },
-            { value: "unknown", label: t("responsibility.unknown", "未知") },
-          ]} /></Form.Item>
           <Form.Item name="tracking_number" label={t("form.rma.trackingNumber", "物流单号")}><Input /></Form.Item>
-          <Form.Item name="received_date" label={t("form.rma.receivedDate", "接收日期")}><DatePicker style={{ width: "100%" }} /></Form.Item>
         </Form>
       </Modal>
 

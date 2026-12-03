@@ -40,6 +40,7 @@ function pumpDraft(): FMEADocument {
     approved_at: null, approved_by: null, created_at: "", updated_at: "", created_by: null,
     graph_data: {
       wizardScope: { wizard_completed: true },
+      result: "修订密封公差后由过程设计复核",
       nodes: [
         node("静密封组件", "Component"), node("密封界面泄漏", "FailureMode"),
         node("返修", "FailureEffect", { severity: 6 }),
@@ -97,6 +98,7 @@ it("DF-04 删除材料起因并重开草稿，保留公差起因、两个共享�
   expect(screen.queryByDisplayValue("材料压缩永久变形过大")).toBeNull();
   const effects = doc.graph_data.nodes.filter(n => n.type === "FailureEffect");
   expect(effects.map(n => [n.name, n.severity])).toEqual([["返修", 6], ["客户设备无法保持压力", 8]]);
+  expect(doc.graph_data.result).toBe("修订密封公差后由过程设计复核");
 });
 
 it("DF-06 向导对初评和验证后的复评读取各自的 S/O/D", async () => {

@@ -2,6 +2,7 @@
 
 
 from app.models.stability import StabilityMeasurement, StabilityResult, StabilityStudy
+from app.services.spc_calculation_engine import evaluate_western_electric
 
 # AIAG SPC constants for subgroup size n
 A2_TABLE = {2: 1.880, 3: 1.023, 4: 0.729, 5: 0.577, 6: 0.483, 7: 0.419, 8: 0.373, 9: 0.337, 10: 0.308}
@@ -15,8 +16,9 @@ def compute_stability(study: StabilityStudy, measurements: list[StabilityMeasure
     if n < 2:
         raise ValueError("need at least 2 subgroups for stability study")
 
-    means = [m.sample_mean for m in measurements]
-    ranges = [m.sample_range for m in measurements]
+    ordered = sorted(measurements, key=lambda measurement: measurement.sequence_no or 0)
+    means = [m.sample_mean for m in ordered]
+    ranges = [m.sample_range for m in ordered]
 
     xbar_bar = sum(means) / n
     r_bar = sum(ranges) / n
@@ -52,8 +54,12 @@ def compute_stability(study: StabilityStudy, measurements: list[StabilityMeasure
             cpl = (xbar_bar - (study.reference_value - 3 * sigma)) / (3 * sigma) if sigma > 0 else 0
             cpk = min(cpu, cpl)
 
-    # Conclusion: accept if no points outside control limits (simplified)
-    out_of_control = any(m > ucl_mean or m < lcl_mean for m in means)
+    enabled_rules = {f"rule_{rule}": rule in (1, 3) for rule in range(1, 9)}
+    out_of_control = evaluate_western_electric(
+        means, {"ucl": ucl_mean, "lcl": lcl_mean, "cl": cl_mean}, enabled_rules,
+    ) or evaluate_western_electric(
+        ranges, {"ucl": ucl_range, "lcl": lcl_range, "cl": cl_range}, enabled_rules,
+    )
     conclusion = "不可接受" if out_of_control else "可接受"
 
     return StabilityResult(

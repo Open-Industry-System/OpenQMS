@@ -1,5 +1,5 @@
 import client from "./client";
-import type { QualityGoal, QualityGoalListResponse } from "../types";
+import type { QualityGoal, QualityGoalListResponse, QualityGoalPeriodResult } from "../types";
 
 export async function listQualityGoals(params: {
   page?: number;
@@ -63,8 +63,8 @@ export async function withdrawQualityGoal(id: string): Promise<QualityGoal> {
   return resp.data;
 }
 
-export async function approveQualityGoal(id: string): Promise<QualityGoal> {
-  const resp = await client.post(`/quality-goals/${id}/approve`);
+export async function approveQualityGoal(id: string, version?: number): Promise<QualityGoal> {
+  const resp = await client.post(`/quality-goals/${id}/approve`, { version });
   return resp.data;
 }
 
@@ -86,4 +86,29 @@ export async function updateActualValue(id: string, actual_value: string): Promi
 export async function getQualityGoalStats(): Promise<{ total: number; active: number; pending: number; achieved: number }> {
   const resp = await client.get("/quality-goals/stats");
   return resp.data;
+}
+
+export async function getQualityGoalResult(id: string, period: string): Promise<QualityGoalPeriodResult> {
+  const resp = await client.get(`/quality-goals/${id}/results/${period}`);
+  return resp.data;
+}
+
+export async function calculateQualityGoalResult(id: string, period: string, asOf: string): Promise<QualityGoalPeriodResult> {
+  const resp = await client.post(`/quality-goals/${id}/results/${period}/calculate`, { as_of: asOf });
+  return resp.data;
+}
+
+export async function confirmQualityGoalResult(id: string, period: string, resultId: string): Promise<QualityGoalPeriodResult> {
+  const resp = await client.post(`/quality-goals/${id}/results/${period}/confirm`, { result_id: resultId });
+  return resp.data;
+}
+
+export async function downloadQualityGoalEvidence(goal: QualityGoal, period: string): Promise<void> {
+  const response = await client.get<Blob>(`/quality-goals/${goal.goal_id}/results/${period}/export`, { responseType: "blob" });
+  const resource = URL.createObjectURL(response.data);
+  const link = document.createElement("a");
+  link.href = resource;
+  link.download = `${goal.doc_no}-${period}.xlsx`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(resource), 1000);
 }

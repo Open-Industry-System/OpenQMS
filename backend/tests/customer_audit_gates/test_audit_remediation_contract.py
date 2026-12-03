@@ -288,6 +288,7 @@ async def test_ca10_control_plan_change_tracks_formal_revision_and_shopfloor_use
     )
     item = ControlPlanItem(
         control_plan=control_plan, step_no="OP30" if revision == "wrong_step" else "OP20",
+        factory_id=control_plan.factory_id,
         characteristic_no="FA-OD", product_characteristic="换模首件外径",
         sample_frequency="每次换模首件", specification_tolerance="42.00 ± 0.05 mm",
     )

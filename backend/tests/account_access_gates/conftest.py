@@ -3,13 +3,14 @@
 from collections import defaultdict
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from functools import lru_cache
 from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import database
 from app.api import auth as auth_routes
@@ -18,12 +19,13 @@ from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
 from app.core.security import create_access_token, create_tenant_user_token, hash_password
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
-from app.database import get_db
+from app.database import TenantSession, get_db
 from app.main import app
 from app.models.audit import AuditLog
 from app.models.factory import Factory, UserFactory
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inspection_item import IqcInspectionItem
+from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier
@@ -31,6 +33,17 @@ from app.models.tenant import Tenant
 from app.models.user import User
 
 FIXTURE_PASSWORD = "Gate-demo-Qms8!"
+
+
+@pytest.fixture
+def iqc_concession_payload():
+    return {
+        "reason": "已签发的客户让步凭证 C-001", "risk_assessment": "仅用于已确认的装配",
+        "purpose": "指定客户订单", "part_revision": "B", "lot_no": "L1120", "approved_quantity": 25,
+        "valid_until": (date.today() + timedelta(days=1)).isoformat(), "marking_reference": "LOT-TAG-C001",
+        "customer_approval_required": True, "customer_approval_status": "approved",
+        "customer_reference": "CUSTOMER-A", "customer_approval_reference": "C-001",
+    }
 
 
 @dataclass
@@ -182,7 +195,7 @@ async def auth_schema(sessionmaker):
     schemas = []
     models = (
         Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory,
-        UserProductLine, AuditLog, Supplier, IqcInspection, IqcInspectionItem,
+        UserProductLine, AuditLog, Supplier, IqcInspection, IqcInspectionItem, IqcInventoryEvent,
     )
 
     async def create(slug):
@@ -233,6 +246,11 @@ async def auth_tenants(sessionmaker, auth_schema, monkeypatch):
     monkeypatch.setattr(settings, "TENANT_MODE", "dev")
     monkeypatch.setattr(tenant_context, "async_session", sessionmaker)
     monkeypatch.setattr(database, "async_session", sessionmaker)
+    tenant_sessions = async_sessionmaker(
+        sessionmaker.kw["bind"], class_=AsyncSession,
+        sync_session_class=TenantSession, expire_on_commit=False,
+    )
+    monkeypatch.setattr(database, "tenant_async_session", tenant_sessions)
     tenant_ids = []
     try:
         async with AsyncExitStack() as sessions, AsyncClient(

@@ -7,21 +7,27 @@ equivalent public contract.
 """
 
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 
 import pytest
 from sqlalchemy import select
 
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
+from app.models.iqc_inspection_item import IqcInspectionItem, IqcItemMeasurement
+from app.models.role import RolePermission, UserProductLine
 from app.models.supplier import SupplierSCAR
+from app.models.user import User
+from app.services import scar_effectiveness_service
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
 SCARS = "/api/scars"
 SITE = "苏州制造点"
 LOT = "L1120"
-REVIEWED = "2026-11-09T17:00:00+08:00"
+PLAN_APPROVED = datetime(2026, 11, 9, 9, tzinfo=UTC)
+EVIDENCE_REVIEWED = datetime(2026, 11, 24, 9, tzinfo=UTC)
 IMPLEMENTED = "2026-11-11"
 CONTINGENCY = "下一月持续核对换模首件和来料外径，由林艳复核"
 ORIGINAL_REPLY = "原回复：换模后首件检查缺记录，定位销照片待提供。"
@@ -69,27 +75,40 @@ async def review_scar(scar_case):
     return scar, source
 
 
-async def accepted_cohort(case):
-    rows = []
-    for offset in range(3):
-        lot_no = f"L112{offset + 1}"
-        inspected_on = date(2026, 11, 12) + timedelta(days=offset)
-        inspection = await case.add_inspection(
-            lot_no=lot_no, status="judged", inspection_result="accepted",
-            defect_qty=0, lot_qty=500, sample_qty=80, part_no=case.part_no,
-            inspection_date=inspected_on,
-        )
-        rows.append({
-            "inspection_id": str(inspection.inspection_id),
-            "lot_no": lot_no,
-            "manufacturing_site": SITE,
-            "part_revision": "B",
-            "inspected_on": inspected_on.isoformat(),
-            "sample_quantity": 80,
-            "out_of_spec_quantity": 0,
-            "first_article_reference": f"FAI-PV42-{lot_no}",
-        })
-    return rows
+async def add_verification_batch(case, lot_no, inspected_on, **overrides):
+    inspection = await case.add_inspection(**({
+        "lot_no": lot_no, "status": "judged", "inspection_result": "accepted",
+        "inspection_mode": "detailed", "defect_qty": 0, "lot_qty": 500, "sample_qty": 80,
+        "inspection_date": inspected_on, "judged_by": case.manager_id,
+        "judged_at": datetime.combine(inspected_on, time(9), tzinfo=UTC),
+    } | overrides))
+    first_article = IqcInspectionItem(
+        inspection_id=inspection.inspection_id, factory_id=inspection.factory_id,
+        category="first_article", item_name="换模首件外径", inspect_type="variable",
+        spec_lower=9.9, spec_upper=10.1, sample_size=1, result="pass",
+    )
+    case.db.add(first_article)
+    await case.db.flush()
+    case.db.add(IqcItemMeasurement(
+        item_id=first_article.item_id, factory_id=inspection.factory_id, sequence_no=1, measured_value=10,
+    ))
+    await case.db.flush()
+    return {
+        "inspection_id": str(inspection.inspection_id), "manufacturing_site": SITE,
+        "part_revision": "B", "traceability_reference": f"TR-PV42-{lot_no}",
+        "first_article_item_id": str(first_article.item_id),
+    }
+
+
+@pytest.fixture
+def verification_clock(monkeypatch):
+    current = [PLAN_APPROVED]
+
+    def set_time(value):
+        current[0] = value
+
+    monkeypatch.setattr(scar_effectiveness_service, "_now", lambda: current[0])
+    return set_time
 
 
 @pytest.fixture
@@ -139,13 +158,30 @@ async def evidence(scar_case, review_scar):
             {"document": "WI-PV42-MOLD", "revision": "B", "status": "approved", "required": True},
         ],
         "verification_plan": {
-            "version": 1, "approved_by": manager_id, "approved_at": REVIEWED,
             "start_on": "2026-11-12", "end_on": "2026-11-23", "manufacturing_site": SITE,
             "part_no": scar_case.part_no, "part_revision": "B", "distinct_lot_count": 3,
             "samples_per_lot": 80, "max_out_of_spec_per_lot": 0, "requires_first_article": True,
         },
-        "verification_batches": await accepted_cohort(scar_case),
+        "verification_batches": [
+            await add_verification_batch(scar_case, f"L112{offset + 1}", date(2026, 11, 12) + timedelta(days=offset))
+            for offset in range(3)
+        ],
     }
+
+
+@pytest.fixture
+async def approved_evidence(scar_case, review_scar, evidence, verification_clock):
+    scar, _ = review_scar
+    criteria = evidence.pop("verification_plan")
+    response = result(await transition(
+        scar_case, scar, "approve_verification_plan", reply_version=1, verification_plan=criteria | {
+            "approved_by": str(scar_case.engineer_id), "approved_at": "2026-10-01T09:00:00Z",
+        },
+    ))
+    assert response["verification_plan"]["approved_by"] == str(scar_case.manager_id)
+    assert datetime.fromisoformat(response["verification_plan"]["approved_at"]) == PLAN_APPROVED
+    verification_clock(EVIDENCE_REVIEWED)
+    return evidence | {"verification_plan_version": response["verification_plan"]["version"]}
 
 
 async def test_scar08_supplier_reply_keeps_occurrence_and_escape_evidence(scar_case, evidence, review_scar):
@@ -165,9 +201,9 @@ async def test_scar08_supplier_reply_keeps_occurrence_and_escape_evidence(scar_c
 
 
 @pytest.mark.parametrize("defect", ["generic", "fishbone-only", "no-escape", "wrong-mold", "untested-hypothesis"])
-async def test_scar08_missing_or_unconfirmed_root_evidence_cannot_verify(scar_case, evidence, review_scar, defect):
+async def test_scar08_missing_or_unconfirmed_root_evidence_cannot_verify(scar_case, approved_evidence, review_scar, defect):
     scar, _ = review_scar
-    causes = deepcopy(evidence["root_causes"])
+    causes = deepcopy(approved_evidence["root_causes"])
     if defect == "generic":
         causes[0].update(statement="员工疏忽", evidence=[])
     elif defect == "fishbone-only":
@@ -181,14 +217,14 @@ async def test_scar08_missing_or_unconfirmed_root_evidence_cannot_verify(scar_ca
             confirmation_status="hypothesis",
             validation_plan="拆机检查定位销并复测", validation_result=None,
         )
-    reply = await transition(scar_case, scar, "verify", **(evidence | {"root_causes": causes}))
+    reply = await transition(scar_case, scar, "verify", **(approved_evidence | {"root_causes": causes}))
     observed = await decision_stayed_blocked(scar_case, scar, reply, {"verified", "closed"})
     assert observed["supplier_response"] == ORIGINAL_REPLY
 
 
-async def test_scar09_review_reports_cause_actions_and_similar_scope_decisions(scar_case, evidence, review_scar):
+async def test_scar09_review_reports_cause_actions_and_similar_scope_decisions(scar_case, approved_evidence, review_scar):
     scar, _ = review_scar
-    verified = result(await transition(scar_case, scar, "verify", **evidence))
+    verified = result(await transition(scar_case, scar, "verify", **approved_evidence))
     assert verified["status"] == "verified"
     stored = await detail(scar_case, scar)
     actions = stored.get("corrective_actions")
@@ -198,17 +234,17 @@ async def test_scar09_review_reports_cause_actions_and_similar_scope_decisions(s
         ("R-02", str(scar_case.manager_id), "PV42-FIRST-ARTICLE-1111"),
     }
     assert all(row["completed_on"] == IMPLEMENTED and row["manufacturing_site"] == SITE for row in actions)
-    assert stored["similar_scope_review"] == evidence["similar_scope_review"]
+    assert stored["similar_scope_review"] == approved_evidence["similar_scope_review"]
 
 
 @pytest.mark.parametrize("defect", [
     "plans-only", "unimplemented-action", "sorting-only", "pending-document", "missing-ownership", "unreviewed-similar-scope",
 ])
 async def test_scar09_incomplete_corrective_work_does_not_qualify_for_verification(
-    scar_case, evidence, review_scar, defect,
+    scar_case, approved_evidence, review_scar, defect,
 ):
     scar, _ = review_scar
-    supplied = deepcopy(evidence)
+    supplied = deepcopy(approved_evidence)
     actions = supplied["corrective_actions"]
     if defect == "plans-only":
         for action in actions:
@@ -227,9 +263,9 @@ async def test_scar09_incomplete_corrective_work_does_not_qualify_for_verificati
     await decision_stayed_blocked(scar_case, scar, reply, {"verified", "closed"})
 
 
-async def test_scar10_valid_cohort_is_verified_against_the_approved_plan(scar_case, evidence, review_scar):
+async def test_scar10_valid_cohort_is_verified_against_the_approved_plan(scar_case, approved_evidence, review_scar):
     scar, _ = review_scar
-    verified = result(await transition(scar_case, scar, "verify", **evidence))
+    verified = result(await transition(scar_case, scar, "verify", **approved_evidence))
     assert verified["status"] == "verified"
     stored = await detail(scar_case, scar)
     effectiveness = stored.get("effectiveness")
@@ -238,31 +274,60 @@ async def test_scar10_valid_cohort_is_verified_against_the_approved_plan(scar_ca
     assert effectiveness["verified_by"] == str(scar_case.manager_id)
     batches = effectiveness["batches"]
     assert len(batches) == 3
-    assert {row["inspection_id"] for row in batches} == {row["inspection_id"] for row in evidence["verification_batches"]}
+    assert {row["inspection_id"] for row in batches} == {
+        row["inspection_id"] for row in approved_evidence["verification_batches"]
+    }
     assert sum(row["sample_quantity"] for row in batches) == 240
     assert not any(row["out_of_spec_quantity"] for row in batches)
-    assert all(row["first_article_reference"] for row in batches)
+    assert all(row["first_article"]["passed"] and row["first_article"]["measurements"][0]["measured_value"] == 10 for row in batches)
+    assert all(row["scope_source"] == "reviewer_confirmed" and row["traceability_reference"] for row in batches)
+
+
+@pytest.mark.parametrize("already_verified", [False, True])
+async def test_scar10_iqc_correction_preserves_prior_effectiveness_and_blocks_new_old_evidence(
+    scar_case, approved_evidence, review_scar, already_verified,
+):
+    scar, _ = review_scar
+    verification_batch = approved_evidence["verification_batches"][0]["inspection_id"]
+    approver = await scar_case.db.get(User, scar_case.manager_id)
+    iqc_grant = await scar_case.db.scalar(select(RolePermission).where(
+        RolePermission.role_id == approver.role_id, RolePermission.module == Module.IQC,
+    ))
+    iqc_grant.permission_level = PermissionLevel.APPROVE
+    await scar_case.db.flush()
+    if already_verified:
+        verified = result(await transition(scar_case, scar, "verify", **approved_evidence))["effectiveness"]
+    amendment = result(await scar_case.api.post(
+        f"/api/iqc/inspections/{verification_batch}/amendments", headers=scar_case.manager,
+        json={"affected_lot": "L1121", "reason": "复核发现样本计数录错", "evidence_ref": "PV42-RECOUNT",
+              "change": {"sample_defect_qty": {"before": 0, "after": 1}}},
+    ))
+    if already_verified:
+        assert amendment["impact_review"]["scar_ids"] == [str(scar.scar_id)]
+        assert (await detail(scar_case, scar))["effectiveness"] == verified
+    else:
+        denied = await transition(scar_case, scar, "verify", **approved_evidence)
+        assert denied.status_code in INVALID and "来料检验已更正" in denied.text
+        assert (await detail(scar_case, scar))["status"] == "responded"
 
 
 async def test_scar10_revised_verification_plan_keeps_previous_version_and_approval_reason(
-    scar_case, evidence, review_scar,
+    scar_case, evidence, review_scar, verification_clock,
 ):
     scar, _ = review_scar
-    today = date.today()
+    today = PLAN_APPROVED.date()
     first_end = (today + timedelta(days=14)).isoformat()
     corrected_end = (today + timedelta(days=17)).isoformat()
     first = evidence["verification_plan"] | {
         "start_on": (today + timedelta(days=7)).isoformat(), "end_on": first_end,
     }
-    for field in ("version", "approved_by", "approved_at"):
-        first.pop(field)
-    create = await transition(scar_case, scar, "approve_verification_plan", verification_plan=first)
+    create = await transition(scar_case, scar, "approve_verification_plan", reply_version=1, verification_plan=first)
     assert create.is_success, create.text
     correction = first | {"end_on": corrected_end}
     why = "因客户追加换模点检范围，验证开始前批准延后窗口结束"
     updated = result(await transition(
         scar_case, scar, "approve_verification_plan", verification_plan=correction,
-        expected_plan_version=1, reason=why,
+        reply_version=1, expected_plan_version=1, reason=why,
     ))
     assert updated["verification_plan"]["version"] == 2
     stored = await detail(scar_case, scar)
@@ -270,15 +335,23 @@ async def test_scar10_revised_verification_plan_keeps_previous_version_and_appro
     assert [(row["version"], row["end_on"]) for row in versions] == [(1, first_end), (2, corrected_end)]
     assert versions[1]["approved_by"] == str(scar_case.manager_id)
     assert versions[1]["reason"] == why
+    verification_clock(EVIDENCE_REVIEWED)
+    change_after_start = await transition(
+        scar_case, scar, "approve_verification_plan", reply_version=1, expected_plan_version=2, reason=why,
+        verification_plan=first | {"start_on": "2026-11-25", "end_on": "2026-11-29"},
+    )
+    assert change_after_start.status_code in INVALID
+    assert (await detail(scar_case, scar))["verification_plan_history"] == versions
 
 
 @pytest.mark.parametrize("variant", [
     "two-lots", "replayed-lot", "wrong-manufacturing-site", "wrong-part-revision", "repeat-defect",
-    "missing-first-article", "photo-only", "late-approval", "out-of-window", "below-sample",
+    "missing-first-article", "other-batch-first-article", "photo-only", "out-of-window", "below-sample",
+    "different-iqc-same-lot", "other-factory", "other-product-line", "wrong-part", "before-approval", "original-lot",
 ])
-async def test_scar10_effectiveness_rejects_unqualified_cohorts(scar_case, evidence, review_scar, variant):
+async def test_scar10_effectiveness_rejects_unqualified_cohorts(scar_case, approved_evidence, review_scar, variant):
     scar, _ = review_scar
-    submitted = deepcopy(evidence)
+    submitted = deepcopy(approved_evidence)
     batches = submitted["verification_batches"]
     if variant == "two-lots":
         batches.pop()
@@ -289,30 +362,39 @@ async def test_scar10_effectiveness_rejects_unqualified_cohorts(scar_case, evide
     elif variant == "wrong-part-revision":
         batches[2]["part_revision"] = "A"
     elif variant == "repeat-defect":
-        finding = await scar_case.add_inspection(
-            lot_no="L1123-REJECT", status="judged", inspection_result="rejected", part_no=scar_case.part_no,
-            lot_qty=500, sample_qty=80, defect_qty=1, inspection_date=date(2026, 11, 14),
+        batches[2] = await add_verification_batch(
+            scar_case, "L1123-REJECT", date(2026, 11, 14), inspection_result="rejected", defect_qty=1,
         )
-        batches[2].update(inspection_id=str(finding.inspection_id), lot_no=finding.lot_no, out_of_spec_quantity=1)
     elif variant == "missing-first-article":
-        batches[2].pop("first_article_reference")
+        batches[2].pop("first_article_item_id")
+    elif variant == "other-batch-first-article":
+        batches[2]["first_article_item_id"] = batches[0]["first_article_item_id"]
     elif variant == "photo-only":
         batches.clear()
         submitted["verification_photo_reference"] = "MOULD-REPAIRED.jpg"
-    elif variant == "late-approval":
-        submitted["verification_plan"]["approved_at"] = "2026-11-24T12:00:00+08:00"
     elif variant == "out-of-window":
-        outside = await scar_case.add_inspection(
-            lot_no="L1124", status="judged", inspection_result="accepted", part_no=scar_case.part_no,
-            lot_qty=500, sample_qty=80, defect_qty=0, inspection_date=date(2026, 11, 24),
+        batches[2] = await add_verification_batch(scar_case, "L1124", date(2026, 11, 24))
+    elif variant == "below-sample":
+        batches[2] = await add_verification_batch(scar_case, "L1123-SHORT", date(2026, 11, 14), sample_qty=79)
+        batches[2]["sample_quantity"] = 999
+    elif variant == "different-iqc-same-lot":
+        batches[2] = await add_verification_batch(scar_case, " l1121 ", date(2026, 11, 14))
+    elif variant == "other-factory":
+        batches[2] = await add_verification_batch(
+            scar_case, "L1123-REMOTE", date(2026, 11, 14), factory_id=UUID(scar_case.other_factory_id),
         )
-        batches[2].update(inspection_id=str(outside.inspection_id), lot_no=outside.lot_no, inspected_on="2026-11-24")
+    elif variant == "other-product-line":
+        batches[2] = await add_verification_batch(
+            scar_case, "L1123-LINE", date(2026, 11, 14), product_line_code=scar_case.other_line_code,
+        )
+    elif variant == "wrong-part":
+        batches[2] = await add_verification_batch(scar_case, "L1123-PART", date(2026, 11, 14), part_no="OTHER")
+    elif variant == "before-approval":
+        batches[2] = await add_verification_batch(
+            scar_case, "L1123-EARLY", date(2026, 11, 14), judged_at=PLAN_APPROVED - timedelta(minutes=1),
+        )
     else:
-        short = await scar_case.add_inspection(
-            lot_no="L1123-SHORT", status="judged", inspection_result="accepted", part_no=scar_case.part_no,
-            lot_qty=500, sample_qty=79, defect_qty=0, inspection_date=date(2026, 11, 14),
-        )
-        batches[2].update(inspection_id=str(short.inspection_id), lot_no=short.lot_no, sample_quantity=79)
+        batches[2] = await add_verification_batch(scar_case, LOT, date(2026, 11, 14))
 
     reply = await transition(scar_case, scar, "verify", **submitted)
     observed = await detail(scar_case, scar)
@@ -321,6 +403,53 @@ async def test_scar10_effectiveness_rejects_unqualified_cohorts(scar_case, evide
         assert observed["effectiveness"]["result"] in {"failed", "pending_evidence"}, observed
     else:
         assert reply.status_code in INVALID, reply.text
+
+
+async def test_scar10_cannot_approve_after_window_or_smuggle_approval_into_verification(
+    scar_case, evidence, review_scar, verification_clock,
+):
+    scar, _ = review_scar
+    verification_clock(EVIDENCE_REVIEWED)
+    for action, fields in (
+        ("approve_verification_plan", {"reply_version": 1, "verification_plan": evidence["verification_plan"]}),
+        ("verify", evidence | {"verification_plan_version": 1}),
+        ("verify", {"reply_version": 1}),
+    ):
+        reply = await transition(scar_case, scar, action, **fields)
+        stored = await decision_stayed_blocked(scar_case, scar, reply, {"verified", "closed"})
+        assert stored["verification_plan"] is None and stored["effectiveness"] is None
+
+
+async def test_scar10_iqc_trigger_preserves_scope_and_reuses_the_same_scar(scar_case):
+    manager = await scar_case.db.get(User, scar_case.manager_id)
+    iqc_permission = await scar_case.db.scalar(select(RolePermission).where(
+        RolePermission.role_id == manager.role_id, RolePermission.module == Module.IQC,
+    ))
+    iqc_permission.permission_level = PermissionLevel.APPROVE
+    await scar_case.db.flush()
+    params = {"factory_id": scar_case.factory_id}
+    created = result(await scar_case.api.post("/api/iqc/inspections", headers=scar_case.manager, params=params, json={
+        "supplier_id": scar_case.supplier_id, "product_line_code": scar_case.product_line_code,
+        "part_no": scar_case.part_no, "inspection_date": "2026-11-02", "lot_no": LOT, "lot_qty": 500,
+    }))
+    endpoint = f"/api/iqc/inspections/{created['inspection_id']}"
+    premature = await scar_case.api.post(f"{endpoint}/trigger-scar", headers=scar_case.manager, params=params)
+    assert premature.status_code in INVALID
+    started = result(await scar_case.api.post(f"{endpoint}/start", headers=scar_case.manager, params=params, json={}))
+    assert started["status"] == "inspecting"
+    result(await scar_case.api.post(f"{endpoint}/judge", headers=scar_case.manager, params=params, json={
+        "inspection_result": "rejected", "sample_qty": 80, "defect_qty": 2,
+    }))
+    replies = [result(await scar_case.api.post(f"{endpoint}/trigger-scar", headers=scar_case.manager, params=params)) for _ in range(2)]
+    scar_id = UUID(replies[0]["linked_scar_id"])
+    assert replies[1]["linked_scar_id"] == str(scar_id)
+    rows = (await scar_case.db.scalars(select(SupplierSCAR).where(
+        SupplierSCAR.source_id == UUID(created["inspection_id"]),
+    ))).all()
+    scar, = rows
+    assert (scar.scar_id, scar.factory_id, scar.product_line_code, scar.supplier_id) == (
+        scar_id, UUID(scar_case.factory_id), scar_case.product_line_code, UUID(scar_case.supplier_id),
+    )
 
 
 @pytest.mark.parametrize("missing", ["reason", "resubmission_due_at", "responsible_user_id"])
@@ -336,6 +465,21 @@ async def test_scar11_reject_requires_actionable_feedback(scar_case, review_scar
     reply = await transition(scar_case, scar, "reject", **metadata)
     observed = await detail(scar_case, scar)
     assert (reply.status_code in INVALID, observed["status"]) == (True, "responded"), reply.text
+
+
+@pytest.mark.parametrize("assigned_line", ["other_line_code", "other_factory_line_code"])
+async def test_scar11_return_owner_must_cover_the_scar_scope(scar_case, review_scar, assigned_line):
+    scar, _ = review_scar
+    user_id = await scar_case.db.scalar(select(UserProductLine.user_id).where(
+        UserProductLine.product_line_code == getattr(scar_case, assigned_line),
+    ))
+    assert user_id is not None
+    reply = await transition(
+        scar_case, scar, "reject", reason="缺少同一批次的处置证明", reply_version=1,
+        resubmission_due_at="2026-11-16T17:00:00+08:00", responsible_user_id=str(user_id),
+    )
+    observed = await decision_stayed_blocked(scar_case, scar, reply, {"open"})
+    assert observed["status"] == "responded" and observed["reply_versions"][0]["review_feedback"] is None
 
 
 async def return_and_resubmit(case, scar):
@@ -361,15 +505,28 @@ async def test_scar11_resubmission_does_not_erase_original_reply_and_feedback(sc
     revisions = stored.get("reply_versions")
     assert revisions, "Prior reply was overwritten without an accessible version"
     assert [(row["version"], row["content"]) for row in revisions] == [(1, ORIGINAL_REPLY), (2, UPDATED_REPLY)]
-    assert revisions[0]["review_feedback"]["reason"] == "缺少换模首件外径记录"
+    historic, resubmitted = revisions
+    assert historic["provenance"] == "historical_text" and historic["received_at"] is None
+    assert historic["recorded_by"] is None and historic["evidence_refs"] == []
+    assert resubmitted["replaces_reply_version"] == 1 and resubmitted["recorded_by"] == str(scar_case.engineer_id)
+    feedback = historic["review_feedback"]
+    assert feedback["reason"] == "缺少换模首件外径记录"
+    assert feedback["reviewed_by"] == str(scar_case.manager_id)
+    assert feedback["responsible_user_id"] == str(scar_case.engineer_id)
 
 
-async def test_scar11_late_review_for_superseded_version_cannot_verify_current_reply(scar_case, evidence, review_scar):
+async def test_scar11_late_review_for_superseded_version_cannot_verify_current_reply(
+    scar_case, approved_evidence, review_scar,
+):
     scar, _ = review_scar
     await return_and_resubmit(scar_case, scar)
-    stale = await transition(scar_case, scar, "verify", **evidence)
+    stale = await transition(scar_case, scar, "verify", **approved_evidence)
     observed = await decision_stayed_blocked(scar_case, scar, stale, {"verified", "closed"})
     assert observed["supplier_response"] == UPDATED_REPLY
+    wrong_plan = await transition(scar_case, scar, "verify", **(approved_evidence | {"reply_version": 2}))
+    await decision_stayed_blocked(scar_case, scar, wrong_plan, {"verified", "closed"})
+    stored = await detail(scar_case, scar)
+    assert stored["verification_plan"] is None and stored["verification_plan_history"][0]["reply_version"] == 1
 
 
 async def test_scar11_late_reply_does_not_replace_newer_version(scar_case, review_scar):
@@ -385,28 +542,31 @@ async def test_scar11_late_reply_does_not_replace_newer_version(scar_case, revie
 
 
 async def test_scar11_recorded_failed_verification_preserves_nonconforming_samples(
-    scar_case, evidence, review_scar,
+    scar_case, approved_evidence, review_scar,
 ):
     scar, _ = review_scar
-    failed = await scar_case.add_inspection(
-        lot_no="L1123-NG", status="judged", inspection_result="rejected", part_no=scar_case.part_no,
-        lot_qty=500, sample_qty=80, defect_qty=1, inspection_date=date(2026, 11, 14),
+    failed = await add_verification_batch(
+        scar_case, "L1123-NG", date(2026, 11, 14), inspection_result="rejected", defect_qty=1,
     )
-    run = deepcopy(evidence)
-    run["verification_batches"][2].update(
-        inspection_id=str(failed.inspection_id), lot_no=failed.lot_no, out_of_spec_quantity=1,
-    )
+    run = deepcopy(approved_evidence)
+    run["verification_batches"][2] = failed
     update = await transition(
-        scar_case, scar, "verify", verification_result="failed",
+        scar_case, scar, "verify", verification_result="passed",
         reason="验证批次 L1123-NG 一件外径超上限，扩大对定位销磨损的调查", **run,
     )
+    assert update.is_success, update.text
     stored = await detail(scar_case, scar)
     assert stored["status"] not in {"verified", "closed"}, update.text
     verification = stored.get("effectiveness")
     assert verification and verification["result"] == "failed"
-    sample = next(row for row in verification["batches"] if row["inspection_id"] == str(failed.inspection_id))
+    sample = next(row for row in verification["batches"] if row["inspection_id"] == failed["inspection_id"])
     assert sample["out_of_spec_quantity"] == 1 and verification["reason"]
     assert verification["follow_up_required"] is True
+    attempted_replacement = await transition(scar_case, scar, "verify", **approved_evidence)
+    await decision_stayed_blocked(scar_case, scar, attempted_replacement, {"verified", "closed"})
+    await return_and_resubmit(scar_case, scar)
+    updated = await detail(scar_case, scar)
+    assert updated["effectiveness"] is None and updated["effectiveness_history"] == [verification]
 
 
 @pytest.mark.parametrize("status", ["open", "in_progress", "responded"])
@@ -447,9 +607,9 @@ async def test_scar12_close_is_for_authorized_quality_reviewer_only(scar_case, r
     assert observed["status"] == "verified" and observed["closed_date"] is None
 
 
-async def test_scar12_close_records_formal_version_signer_monitoring_and_audit(scar_case, evidence, review_scar):
+async def test_scar12_close_records_formal_version_signer_monitoring_and_audit(scar_case, approved_evidence, review_scar):
     scar, _ = review_scar
-    verified = result(await transition(scar_case, scar, "verify", **evidence))
+    verified = result(await transition(scar_case, scar, "verify", **approved_evidence))
     assert verified["status"] == "verified"
     closed = result(await transition(
         scar_case, scar, "close", resolution_summary=SUMMARY, monitoring_plan=CONTINGENCY,

@@ -451,7 +451,11 @@ async def test_8d06_occurrence_evidence_cannot_stand_in_for_unverified_escape_ca
 ], ids=["missing-attachment", "wrong-process"])
 async def test_8d07_invalid_proof_does_not_confirm_or_advance_a_root_cause(eightd_case, invalid_proof):
     case = eightd_case
-    url = report_url(await case.add_report(status="D4_ROOT_CAUSE", d4_root_cause=OCCURRENCE))
+    report = await case.add_report(
+        status="D4_ROOT_CAUSE", d4_root_cause=OCCURRENCE,
+        gate_evidence={"d2_fact_history": [{"fact": {"process_step": "OP20"}}]},
+    )
+    url = report_url(report)
     result = await verify(case, url, OCCURRENCE, "passed", evidence_attachments=invalid_proof)
     await rejected_transition(case, url, current="D4_ROOT_CAUSE", target="D5_CORRECTION")
     if result.status_code not in REJECTED:
@@ -468,7 +472,8 @@ async def test_8d07_changed_root_cause_requires_new_verification_preserving_old_
     read(await case.api.put(url, headers=case.engineer, json={"d4_root_cause": updated_root}))
     await rejected_transition(case, url, current="D4_ROOT_CAUSE", target="D5_CORRECTION")
     saved = await detail(case, f"{url}/root-cause-verifications")
-    assert saved == [first]
+    assert first["source_proof_issued"] is False
+    assert saved == [{key: value for key, value in first.items() if key != "source_proof_issued"}]
     audit = await case.db.scalar(select(AuditLog).where(
         AuditLog.record_id == report.report_id, AuditLog.action == "D4_VERIFICATION_PASSED",
     ))

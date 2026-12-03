@@ -280,6 +280,7 @@ async def test_real_progression_submits_d3_fixture_reference_accepted_by_product
 
     class Owned:
         report_id = 'fixture-report'
+        editor_id = '00000000-0000-0000-0000-000000000001'
 
         @asynccontextmanager
         async def client(self, *_args, **_kwargs):

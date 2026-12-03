@@ -1,8 +1,8 @@
 import { useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Table, InputNumber, Popover, Tag, Tooltip } from 'antd';
-import type { GraphNode, GraphEdge } from '../../types';
-import { buildRows, getRowSeverity, type FMEARow } from '../../utils/fmeaTable';
+import { Input, InputNumber, Popover, Select, Table, Tag, Tooltip } from 'antd';
+import type { GraphNode, GraphEdge, PfmeaEffectStatus } from '../../types';
+import { buildRows, getPfmeaEffectSeverity, getPfmeaRowSeverity, getRowEffectNodes, pfmeaEffectAudiences, type FMEARow } from '../../utils/fmeaTable';
 import { calculateAP } from '../../utils/fmea';
 
 interface RiskTableProps {
@@ -12,10 +12,7 @@ interface RiskTableProps {
   onChange: (nodes: GraphNode[], edges: GraphEdge[]) => void;
 }
 
-/** severity = max(plant, customer, user); 0 if any unset (caller treats 0 as unrated). */
-export function computeSeverity(plant: number, customer: number, user: number): number {
-  return Math.max(plant || 0, customer || 0, user || 0);
-}
+const assessmentStatuses: PfmeaEffectStatus[] = ['assessed', 'pending_verification', 'no_impact', 'not_applicable'];
 
 /**
  * Dark-theme badge style for a CC/SC special-characteristic tag.
@@ -78,6 +75,23 @@ export default function RiskTable({ nodes, edges, fmeaId, onChange }: RiskTableP
 
   const updateNode = (id: string, patch: Partial<GraphNode>) =>
     onChange(nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)), edges);
+  const updateEffect = (effect: GraphNode, changes: Partial<GraphNode>) => {
+    const updated = { ...effect, ...changes };
+    updateNode(effect.id, { ...changes, severity: getPfmeaEffectSeverity(updated) ?? 0 });
+  };
+  const audienceLabels = {
+    plant: t('wizard.risk.severityPlant'),
+    customer: t('wizard.risk.severityCustomer'),
+    user: t('wizard.risk.severityUser'),
+  };
+  const statusOptions = assessmentStatuses.map(value => ({ value, label: t(`wizard.risk.assessment.${value}`) }));
+
+  const getScores = (row: FMEARow) => {
+    const s = getPfmeaRowSeverity(row, nodeMap);
+    const o = row.failureCauseNodeId ? nodeMap.get(row.failureCauseNodeId)?.occurrence ?? 0 : 0;
+    const d = nodeMap.get(row.detectionControlIds[0])?.detection ?? 0;
+    return { s, o, d, ap: calculateAP(s, o, d) };
+  };
 
   const columns = [
     {
@@ -87,28 +101,47 @@ export default function RiskTable({ nodes, edges, fmeaId, onChange }: RiskTableP
     {
       title: 'S', key: 'severity', width: 90,
       render: (_: unknown, row: FMEARow) => {
-        const feId = row.failureEffectNodeIds[0];
-        const fe = feId ? nodeMap.get(feId) : undefined;
+        const effects = getRowEffectNodes(row, nodeMap);
         const content = (
           <div style={{ display: 'grid', gap: 4 }}>
-            <label>{t('wizard.risk.severityPlant')}<InputNumber min={0} max={10} value={fe?.severity_plant ?? 0}
-              onChange={(v) => {
-                const plant = v ?? 0;
-                updateNode(feId!, { severity_plant: plant, severity: computeSeverity(plant, fe?.severity_customer ?? 0, fe?.severity_user ?? 0) });
-              }} /></label>
-            <label>{t('wizard.risk.severityCustomer')}<InputNumber min={0} max={10} value={fe?.severity_customer ?? 0}
-              onChange={(v) => {
-                const c = v ?? 0;
-                updateNode(feId!, { severity_customer: c, severity: computeSeverity(fe?.severity_plant ?? 0, c, fe?.severity_user ?? 0) });
-              }} /></label>
-            <label>{t('wizard.risk.severityUser')}<InputNumber min={0} max={10} value={fe?.severity_user ?? 0}
-              onChange={(v) => {
-                const u = v ?? 0;
-                updateNode(feId!, { severity_user: u, severity: computeSeverity(fe?.severity_plant ?? 0, fe?.severity_customer ?? 0, u) });
-              }} /></label>
+            {effects.map(effect => (
+              <div key={effect.id}>
+                {effects.length > 1 && <strong>{effect.name}</strong>}
+                {pfmeaEffectAudiences.map(audience => {
+                  const assessment = effect.effect_assessments?.[audience];
+                  const status = assessment?.status ?? 'assessed';
+                  const rating = `severity_${audience}` as const;
+                  const label = audienceLabels[audience];
+                  return (
+                    <div key={audience} style={{ display: 'grid', gap: 4, marginTop: 8 }}>
+                      <label>{label}{status === 'assessed' && (
+                        <InputNumber min={1} max={10} value={effect[rating] || undefined}
+                          onChange={value => updateEffect(effect, { [rating]: value ?? 0 })} />
+                      )}</label>
+                      <Select<PfmeaEffectStatus> aria-label={t('wizard.risk.assessmentLabel', { audience: label })}
+                        size="small" value={status} options={statusOptions}
+                        getPopupContainer={trigger => trigger.parentElement!}
+                        onChange={value => updateEffect(effect, {
+                          [rating]: undefined,
+                          effect_assessments: { ...effect.effect_assessments, [audience]: { status: value } },
+                        })} />
+                      {(status === 'no_impact' || status === 'not_applicable') && (
+                        <Input aria-label={t('wizard.risk.assessmentEvidence', { audience: label })}
+                          placeholder={t('wizard.risk.assessmentEvidence', { audience: label })} value={assessment?.evidence ?? ''}
+                          onChange={event => updateEffect(effect, {
+                            effect_assessments: {
+                              ...effect.effect_assessments, [audience]: { ...assessment, status, evidence: event.target.value },
+                            },
+                          })} />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         );
-        return <SeverityCell fe={fe} title={t('wizard.risk.severityDialog')} content={content} />;
+        return <SeverityCell severity={getPfmeaRowSeverity(row, nodeMap)} title={t('wizard.risk.severityDialog')} content={content} />;
       },
     },
     { title: t('wizard.failure.failureMode'), key: 'fm', render: (_: unknown, row: FMEARow) => nodeMap.get(row.failureModeNodeId)?.name },
@@ -137,12 +170,16 @@ export default function RiskTable({ nodes, edges, fmeaId, onChange }: RiskTableP
     {
       title: t('wizard.risk.ap'), key: 'ap', width: 60,
       render: (_: unknown, row: FMEARow) => {
-        const s = getRowSeverity(row, nodeMap);
-        const o = row.failureCauseNodeId ? nodeMap.get(row.failureCauseNodeId)?.occurrence ?? 0 : 0;
-        const d = row.detectionControlIds[0] ? nodeMap.get(row.detectionControlIds[0])?.detection ?? 0 : 0;
-        const ap = calculateAP(s, o, d);
+        const { ap } = getScores(row);
         const color = ap === 'H' ? 'red' : ap === 'M' ? 'orange' : 'default';
         return ap ? <Tag color={color}>{ap}</Tag> : '';
+      },
+    },
+    {
+      title: 'RPN', key: 'rpn', width: 70,
+      render: (_: unknown, row: FMEARow) => {
+        const { s, o, d, ap } = getScores(row);
+        return ap ? s * o * d : '';
       },
     },
     {
@@ -159,8 +196,8 @@ export default function RiskTable({ nodes, edges, fmeaId, onChange }: RiskTableP
   return <Table rowKey="key" dataSource={rows} columns={columns as any} pagination={false} size="small" bordered />;
 }
 
-function SeverityCell({ fe, title, content }: {
-  fe: GraphNode | undefined;
+function SeverityCell({ severity, title, content }: {
+  severity: number;
   title: React.ReactNode;
   content: React.ReactNode;
 }) {
@@ -173,7 +210,7 @@ function SeverityCell({ fe, title, content }: {
       open={open}
       onOpenChange={setOpen}
     >
-      <ButtonLike value={fe?.severity ?? 0} />
+      <ButtonLike value={severity} />
     </Popover>
   );
 }

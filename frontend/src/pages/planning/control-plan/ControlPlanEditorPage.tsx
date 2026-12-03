@@ -7,14 +7,15 @@ import {
 import {
   SaveOutlined, ArrowLeftOutlined, PlusOutlined, DeleteOutlined,
   ImportOutlined, CheckCircleOutlined, ExclamationCircleOutlined,
-  SyncOutlined, HistoryOutlined,
+  SyncOutlined, HistoryOutlined, DownloadOutlined, FormOutlined, RollbackOutlined,
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import {
   getControlPlan, createControlPlan, updateControlPlan,
-  checkStaleItems, approveControlPlan, syncCSRToControlPlan,
+  checkStaleItems, approveControlPlan, submitControlPlan, reviseControlPlan, returnControlPlan,
+  syncCSRToControlPlan, downloadControlPlan,
 } from "../../../api/controlPlan";
-import type { ControlPlan, ControlPlanItem, CPVersionHeader } from "../../../types";
+import type { ControlPlan, ControlPlanItem, ControlPlanMeasurementLinks, CPVersionHeader, CPVersionItem } from "../../../types";
 import { listCustomers } from "../../../api/customerQuality";
 import type { CPSyncStatusItem } from "../../../types/specialCharacteristic";
 import { useAuthStore } from "../../../store/authStore";
@@ -27,6 +28,7 @@ import type { ConflictInfo } from "../../../types/collaboration";
 import { diffControlPlanItems, adaptCPDiffToGraphDiff } from "../../../utils/controlPlanDiff";
 import type { ControlPlanDiff } from "../../../utils/controlPlanDiff";
 import ImportFromFMEAModal from "../../../components/control-plan/ImportFromFMEAModal";
+import MeasurementLinksModal from "../../../components/control-plan/MeasurementLinksModal";
 import VersionHistoryTab from "../../../components/version/VersionHistoryTab";
 import CreateVersionModal from "../../../components/version/CreateVersionModal";
 import RollbackConfirmModal from "../../../components/version/RollbackConfirmModal";
@@ -38,6 +40,8 @@ import DataCard from "../../../components/design/DataCard";
 import StatusBadge from "../../../components/design/StatusBadge";
 
 const { Text } = Typography;
+type WorkflowAction = "revision" | "return";
+type ReportKind = "published" | "unpublished";
 
 function createBlankItem(sortOrder: number): ControlPlanItem {
   return {
@@ -61,6 +65,10 @@ function createBlankItem(sortOrder: number): ControlPlanItem {
   };
 }
 
+function hasMeasurementLinks(item: CPVersionItem) {
+  return Boolean(item.gauge_id || item.spc_chart_id || item.msa_study_id);
+}
+
 function useControlPlanOptions(t: (key: string) => string) {
   const phaseOptions = [
     { value: "sample", label: t("phase.sample") },
@@ -70,6 +78,7 @@ function useControlPlanOptions(t: (key: string) => string) {
 
   const statusLabels: Record<string, string> = {
     draft: t("status.draft"),
+    review: t("status.review"),
     approved: t("status.approved"),
   };
 
@@ -95,6 +104,9 @@ export default function ControlPlanEditorPage() {
   const [cp, setCp] = useState<ControlPlan | null>(null);
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
+  const [downloading, setDownloading] = useState<ReportKind | null>(null);
+  const [workflow, setWorkflow] = useState<{ action: WorkflowAction; reason: string } | null>(null);
+  const [transitioning, setTransitioning] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [staleAlert, setStaleAlert] = useState<{ visible: boolean; stepNos: string[] }>({
     visible: false,
@@ -112,12 +124,13 @@ export default function ControlPlanEditorPage() {
   const [csrCustomers, setCsrCustomers] = useState<{ customer_id: string; name: string; csr_list: unknown[] | null }[]>([]);
   const [viewingVersion, setViewingVersion] = useState<{ major: number; minor: number } | null>(null);
   const [versionHeader, setVersionHeader] = useState<CPVersionHeader | null>(null);
+  const [measurementItemId, setMeasurementItemId] = useState<string | null>(null);
+  const [measurementRemoval, setMeasurementRemoval] = useState<ControlPlanItem | null>(null);
 
   const _user = useAuthStore((s) => s.user);
   const { canEdit: canEditPerm, canApprove: rawCanApprove } = usePermission();
-  const isApproved = cp?.status === "approved";
   const isViewingVersion = viewingVersion !== null;
-  const canEdit = canEditPerm('planning') && !isApproved && !isViewingVersion;
+  const canEdit = canEditPerm('planning') && (isNew || cp?.status === "draft") && !isViewingVersion;
   const canApproveAllowed = (m: "planning") => rawCanApprove(m) && !isViewingVersion;
 
   const cpId = id || "";
@@ -145,7 +158,7 @@ export default function ControlPlanEditorPage() {
   const [coreGroup, setCoreGroup] = useState("");
   const [orgFactory, setOrgFactory] = useState("");
   const [drawingRev, setDrawingRev] = useState("");
-  const [items, setItems] = useState<ControlPlanItem[]>([]);
+  const [items, setItems] = useState<CPVersionItem[]>([]);
 
   useEffect(() => {
     if (isNew) {
@@ -196,6 +209,7 @@ export default function ControlPlanEditorPage() {
       setItems(v.items_snapshot || []);
       setVersionHeader(v.header_snapshot);
       setViewingVersion({ major, minor });
+      setOuterTab("editor");
     } catch (err) {
       const e = err as { response?: { data?: { detail?: string } } };
       message.error(e?.response?.data?.detail || t("message.loadVersionFailed"));
@@ -237,9 +251,38 @@ export default function ControlPlanEditorPage() {
     setItems((prev) => [...prev, createBlankItem(prev.length)]);
   }, []);
 
-  const removeItem = useCallback((index: number) => {
-    setItems((prev) => prev.filter((_, i) => i !== index));
+  const removeItem = useCallback((itemId: string) => {
+    setItems((prev) => prev.filter((item) => item.item_id !== itemId));
   }, []);
+
+  const handleRemoveItem = (item: ControlPlanItem) => {
+    const savedItem = cp?.items.find((saved) => saved.item_id === item.item_id);
+    const linkedItem = savedItem && hasMeasurementLinks(savedItem) ? savedItem : item;
+    if (hasMeasurementLinks(linkedItem)) {
+      setMeasurementRemoval(linkedItem);
+    } else {
+      removeItem(item.item_id);
+    }
+  };
+
+  const measurementChangeItems = canEdit ? cp?.items.filter((saved) => {
+    if (!hasMeasurementLinks(saved)) return false;
+    const current = items.find((item) => item.item_id === saved.item_id);
+    return current && (current.evaluation_method ?? "").trim() !== (saved.evaluation_method ?? "").trim();
+  }) ?? [] : [];
+
+  const measurementImpactDetails = (item: ControlPlanItem) => (
+    <ul style={{ marginBlockEnd: 0 }}>
+      <li>{t("measurement.gauge")} · {item.gauge_id || t("form.notAssociated")}</li>
+      <li>{t("measurement.spc")} · {item.spc_chart_id || t("form.notAssociated")}</li>
+    </ul>
+  );
+
+  const measurementItem = items.find((item) => item.item_id === measurementItemId);
+  const applyMeasurementLinks = (itemId: string, links: ControlPlanMeasurementLinks) => {
+    setItems((prev) => prev.map((item) => item.item_id === itemId ? { ...item, ...links } : item));
+    setMeasurementItemId(null);
+  };
 
   const handleSave = async () => {
     if (!title.trim()) {
@@ -389,14 +432,70 @@ export default function ControlPlanEditorPage() {
     }
   };
 
+  const handleSubmit = async () => {
+    if (!id || !cp) return;
+    const hasUnsavedChanges =
+      title.trim() !== cp.title || phase !== cp.phase ||
+      partNo.trim() !== (cp.part_no ?? "") || partName.trim() !== (cp.part_name ?? "") ||
+      contactInfo.trim() !== (cp.contact_info ?? "") || drawingRev.trim() !== (cp.drawing_rev ?? "") ||
+      orgFactory.trim() !== (cp.org_factory ?? "") || coreGroup.trim() !== (cp.core_group ?? "") ||
+      JSON.stringify(items) !== JSON.stringify(cp.items);
+    if (hasUnsavedChanges) {
+      message.warning(t("message.saveBeforeSubmit"));
+      return;
+    }
+    try {
+      const updated = await submitControlPlan(id);
+      setCp(updated);
+      setItems(updated.items);
+      message.success(t("message.submitSuccess"));
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } } };
+      message.error(err.response?.data?.detail || t("message.submitFailed"));
+    }
+  };
+
   const handleApprove = async () => {
     if (!id || isNew) return;
     try {
       const updated = await approveControlPlan(id);
       setCp(updated);
+      setItems(updated.items);
       message.success(t("message.approveSuccess"));
     } catch (e: any) {
       message.error(e.response?.data?.detail || t("message.approveFailed"));
+    }
+  };
+
+  const handleWorkflow = async () => {
+    if (!id || !workflow?.reason.trim()) return;
+    const { action, reason } = workflow;
+    setTransitioning(true);
+    try {
+      const operation = action === "revision" ? reviseControlPlan : returnControlPlan;
+      const updated = await operation(id, reason.trim());
+      setCp(updated);
+      setItems(updated.items);
+      baseItemsRef.current = JSON.parse(JSON.stringify(updated.items));
+      setWorkflow(null);
+      message.success(t(`workflow.${action}.success`));
+    } catch (error: unknown) {
+      const failure = error as { response?: { data?: { detail?: string } } };
+      message.error(failure.response?.data?.detail || t(`workflow.${action}.failed`));
+    } finally {
+      setTransitioning(false);
+    }
+  };
+
+  const handleDownload = async (kind: ReportKind) => {
+    if (!cp) return;
+    setDownloading(kind);
+    try {
+      await downloadControlPlan(cp, kind === "published");
+    } catch {
+      message.error(t("message.exportFailed"));
+    } finally {
+      setDownloading(null);
     }
   };
 
@@ -620,6 +719,18 @@ export default function ControlPlanEditorPage() {
             />
           ),
         },
+        {
+          title: t("measurement.title"),
+          key: "measurementLinks",
+          width: 150,
+          render: (_: unknown, record: ControlPlanItem) => (
+            canEdit || hasMeasurementLinks(record) ? (
+              <Button type="link" size="small" onClick={() => setMeasurementItemId(record.item_id)}>
+                {hasMeasurementLinks(record) ? t("measurement.viewLinks") : t("measurement.addLinks")}
+              </Button>
+            ) : t("form.notAssociated")
+          ),
+        },
       ],
     },
     {
@@ -706,14 +817,14 @@ export default function ControlPlanEditorPage() {
       key: "actions",
       width: 80,
       fixed: "right" as const,
-      render: (_: unknown, __: ControlPlanItem, index: number) => (
+      render: (_: unknown, record: ControlPlanItem) => (
         canEdit ? (
           <Button
             type="link"
             danger
             size="small"
             icon={<DeleteOutlined />}
-            onClick={() => removeItem(index)}
+            onClick={() => handleRemoveItem(record)}
           >
             {tc("actions.delete")}
           </Button>
@@ -732,11 +843,12 @@ export default function ControlPlanEditorPage() {
 
   const currentStatus = cp?.status || "draft";
   const displayStatus = isViewingVersion ? (versionHeader?.status || "") : currentStatus;
+  const subtitle = `${t("column.status")}：${statusLabels[displayStatus] || displayStatus}`;
 
   return (
     <PageShell
       title={isNew ? t("pageTitle.newControlPlan") : title || t("pageTitle.controlPlanDetail")}
-      subtitle={`${t("column.status")}：${statusLabels[displayStatus] || displayStatus}`}
+      subtitle={cp && !isViewingVersion ? `${subtitle} · ${t("column.version")} V${cp.version}` : subtitle}
       actions={
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/control-plans")}>
           {tc("actions.back")}
@@ -801,6 +913,23 @@ export default function ControlPlanEditorPage() {
         >
           {tc("actions.save")}
         </Button>
+        {cp && !isViewingVersion && (cp.status === "approved" || cp.approved_at) && (
+          <Button icon={<DownloadOutlined />} loading={downloading === "published"}
+            disabled={downloading === "unpublished"} onClick={() => handleDownload("published")}>
+            {t("button.downloadPublished")}
+          </Button>
+        )}
+        {cp && !isViewingVersion && cp.status !== "approved" && canEditPerm("planning") && (
+          <Button icon={<DownloadOutlined />} loading={downloading === "unpublished"}
+            disabled={saving || downloading === "published"} onClick={() => handleDownload("unpublished")}>
+            {t("button.downloadUnpublished")}
+          </Button>
+        )}
+        {cp?.status === "approved" && !isViewingVersion && canEditPerm("planning") && (
+          <Button icon={<FormOutlined />} onClick={() => setWorkflow({ action: "revision", reason: "" })}>
+            {t("workflow.revision.title")}
+          </Button>
+        )}
         {!isNew && canEdit && (
           <Button icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>
             {t("button.importFromPFMEA")}
@@ -828,10 +957,20 @@ export default function ControlPlanEditorPage() {
             {t("button.syncSpecialCharacteristics")}
           </Button>
         )}
-        {!isNew && canApproveAllowed('planning') && displayStatus !== "approved" && (
-          <Button icon={<CheckCircleOutlined />} onClick={handleApprove}>
-            {tc("actions.approve")}
+        {!isNew && canEdit && (
+          <Button onClick={handleSubmit} disabled={saving}>
+            {t("button.submit")}
           </Button>
+        )}
+        {!isNew && canApproveAllowed('planning') && currentStatus === "review" && (
+          <>
+            <Button icon={<CheckCircleOutlined />} onClick={handleApprove}>
+              {tc("actions.approve")}
+            </Button>
+            <Button icon={<RollbackOutlined />} onClick={() => setWorkflow({ action: "return", reason: "" })}>
+              {t("workflow.return.title")}
+            </Button>
+          </>
         )}
         {!isNew && canEdit && (
           <Button icon={<SyncOutlined />} onClick={handleOpenCsrSync}>
@@ -942,13 +1081,32 @@ export default function ControlPlanEditorPage() {
 
       {/* Items table */}
       <DataCard title={t("card.controlPlanContent")}>
+        {measurementChangeItems.length > 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message={t("measurement.methodChanged")}
+            description={
+              <>
+                <div>{t("measurement.reviewLinks")}</div>
+                {measurementChangeItems.map((item) => (
+                  <div key={item.item_id} style={{ marginTop: 8 }}>
+                    <Text strong>{item.characteristic_no || item.step_no || item.evaluation_method}</Text>
+                    {measurementImpactDetails(item)}
+                  </div>
+                ))}
+              </>
+            }
+          />
+        )}
         <Table
           className="qf-table"
           columns={columns}
           dataSource={items}
           rowKey="item_id"
           pagination={false}
-          scroll={{ x: 1600 }}
+          scroll={{ x: 1750 }}
           size="small"
           bordered
           footer={() =>
@@ -960,6 +1118,35 @@ export default function ControlPlanEditorPage() {
           }
         />
       </DataCard>
+
+      {measurementItem && (
+        <MeasurementLinksModal
+          key={measurementItem.item_id}
+          item={measurementItem}
+          productLineCode={cp?.product_line_code}
+          factoryId={cp?.factory_id ?? undefined}
+          editable={canEdit}
+          onClose={() => setMeasurementItemId(null)}
+          onApply={(links) => applyMeasurementLinks(measurementItem.item_id, links)}
+        />
+      )}
+      {measurementRemoval && (
+        <Modal
+          open
+          title={t("measurement.removeTitle")}
+          okText={tc("actions.delete")}
+          okButtonProps={{ danger: true }}
+          cancelText={tc("actions.cancel")}
+          onCancel={() => setMeasurementRemoval(null)}
+          onOk={() => {
+            removeItem(measurementRemoval.item_id);
+            setMeasurementRemoval(null);
+          }}
+        >
+          <p>{t("measurement.removeDescription")}</p>
+          {measurementImpactDetails(measurementRemoval)}
+        </Modal>
+      )}
 
       {/* Import modal */}
       {!isNew && id && (
@@ -974,6 +1161,7 @@ export default function ControlPlanEditorPage() {
         </>},
         { key: "history", label: <span><HistoryOutlined /> {t("pageTitle.versionHistory")}</span>, children: (
           <VersionHistoryTab
+            key={cp?.status}
             documentId={id!}
             documentType="cp"
             canCreate={canEdit}
@@ -986,6 +1174,34 @@ export default function ControlPlanEditorPage() {
           />
         )},
       ]} />
+
+      {workflow && (
+        <Modal
+          open
+          title={t(`workflow.${workflow.action}.title`)}
+          okText={t(`workflow.${workflow.action}.title`)}
+          cancelText={tc("actions.cancel")}
+          confirmLoading={transitioning}
+          okButtonProps={{ disabled: !workflow.reason.trim() }}
+          cancelButtonProps={{ disabled: transitioning }}
+          closable={!transitioning}
+          keyboard={!transitioning}
+          maskClosable={!transitioning}
+          onOk={handleWorkflow}
+          onCancel={() => setWorkflow(null)}
+        >
+          <label htmlFor="cp-workflow-reason">{t(`workflow.${workflow.action}.reason`)}</label>
+          <Input.TextArea
+            id="cp-workflow-reason"
+            value={workflow.reason}
+            onChange={(event) => setWorkflow({ ...workflow, reason: event.target.value })}
+            rows={4}
+            maxLength={1000}
+            showCount
+            disabled={transitioning}
+          />
+        </Modal>
+      )}
 
       {!isNew && id && !isViewingVersion && (
         <div style={{ marginTop: 16 }}>

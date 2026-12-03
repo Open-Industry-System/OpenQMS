@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Row, Col, Table, Tag, DatePicker, Button, Spin } from "antd";
+import { Row, Col, Table, Tag, DatePicker, Button, Input, Space, Spin } from "antd";
 import { DownloadOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { Line, Pie } from "@ant-design/charts";
@@ -16,12 +16,13 @@ export default function DashboardView() {
   const [data, setData] = useState<QualityDashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [dateRange, setDateRange] = useState<[string, string] | null>(null);
+  const [partNo, setPartNo] = useState("");
   const productLine = useProductLineStore((s) => s.selected);
 
   useEffect(() => {
     loadDashboard();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [productLine, dateRange]);
+  }, [productLine, dateRange, partNo]);
 
   const loadDashboard = async () => {
     setLoading(true);
@@ -34,6 +35,7 @@ export default function DashboardView() {
       if (productLine) {
         params.product_line_code = productLine;
       }
+      if (partNo) params.part_no = partNo;
       const result = await getQualityDashboard(params);
       setData(result);
     } finally {
@@ -50,6 +52,7 @@ export default function DashboardView() {
     if (productLine) {
       params.product_line_code = productLine;
     }
+    if (partNo) params.part_no = partNo;
     await exportQualityDashboard(params);
   };
 
@@ -99,19 +102,19 @@ export default function DashboardView() {
       title: "PPM",
       dataIndex: "ppm",
       key: "ppm",
-      render: (ppm: number) => ppm.toLocaleString(undefined, { maximumFractionDigits: 0 }),
+      render: (ppm: number | null) => ppm?.toLocaleString(undefined, { maximumFractionDigits: 0 }) ?? t("quality.missingEvidence"),
     },
     {
       title: t("quality.column.batchAcceptanceRate"),
       dataIndex: "batch_acceptance_rate",
       key: "batch_acceptance_rate",
-      render: (rate: number) => `${(rate * 100).toFixed(1)}%`,
+      render: (rate: number | null) => rate === null ? t("quality.missingEvidence") : `${(rate * 100).toFixed(1)}%`,
     },
     {
       title: t("quality.column.deliveryRate"),
       dataIndex: "delivery_rate",
       key: "delivery_rate",
-      render: (rate: number) => `${(rate * 100).toFixed(1)}%`,
+      render: (rate: number | null) => rate === null ? t("quality.missingEvidence") : `${(rate * 100).toFixed(1)}%`,
     },
     {
       title: t("quality.column.openScar"),
@@ -124,15 +127,12 @@ export default function DashboardView() {
   return (
     <div>
       <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between" }}>
-        <RangePicker
-          onChange={(dates) => {
-            if (dates && dates[0] && dates[1]) {
-              setDateRange([dates[0].format("YYYY-MM-DD"), dates[1].format("YYYY-MM-DD")]);
-            } else {
-              setDateRange(null);
-            }
-          }}
-        />
+        <Space wrap>
+          <RangePicker onChange={(dates) => setDateRange(dates && dates[0] && dates[1]
+            ? [dates[0].format("YYYY-MM-DD"), dates[1].format("YYYY-MM-DD")] : null)} />
+          <Input.Search key={partNo} defaultValue={partNo} allowClear maxLength={100} placeholder={t("quality.partFilter")}
+            onSearch={value => setPartNo(value.trim())} />
+        </Space>
         <Button icon={<DownloadOutlined />} onClick={handleExport}>
           {t("quality.exportReport")}
         </Button>
@@ -151,7 +151,7 @@ export default function DashboardView() {
           <DataCard title={null}>
             <div style={{ fontSize: 14, color: "#888" }}>{t("quality.kpi.overallPpm")}</div>
             <div style={{ fontSize: 28, fontWeight: 700, color: "#52c41a" }}>
-              {data.kpi.overall_ppm.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              {data.kpi.overall_ppm?.toLocaleString(undefined, { maximumFractionDigits: 0 }) ?? t("quality.missingEvidence")}
             </div>
           </DataCard>
         </Col>
@@ -159,7 +159,8 @@ export default function DashboardView() {
           <DataCard title={null}>
             <div style={{ fontSize: 14, color: "#888" }}>{t("quality.kpi.batchAcceptanceRate")}</div>
             <div style={{ fontSize: 28, fontWeight: 700, color: "#52c41a" }}>
-              {(data.kpi.batch_acceptance_rate * 100).toFixed(1)}%
+              {data.kpi.batch_acceptance_rate === null ? t("quality.missingEvidence")
+                : `${(data.kpi.batch_acceptance_rate * 100).toFixed(1)}%`}
             </div>
           </DataCard>
         </Col>

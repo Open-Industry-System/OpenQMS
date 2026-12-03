@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Table, Button, Modal, Form, Input, Select, DatePicker, App } from "antd";
+import { Table, Button, Modal, Form, Input, Select, DatePicker, App, Checkbox, Space } from "antd";
 import { PlusOutlined, FileTextOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { listCAPAs, createCAPA, listCapaSupplierOptions } from "../../api/capa";
@@ -12,6 +12,21 @@ import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
 import dayjs from "dayjs";
+
+type CapaCreateForm = {
+  title: string;
+  document_no: string;
+  severity: string;
+  due_date?: dayjs.Dayjs;
+  problem_description?: string;
+  supplier_id?: string;
+  track_source?: boolean;
+  incident_number: string;
+  incident_reference: string;
+  part_no: string;
+  part_revision: string;
+  lot_no: string;
+};
 
 export default function CAPAListPage() {
   const { t } = useTranslation("capa");
@@ -111,7 +126,7 @@ export default function CAPAListPage() {
   useEffect(() => { fetchData(1); // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productLine, searchParams]);
 
-  const handleCreate = async (values: { title: string; document_no: string; severity: string; due_date?: dayjs.Dayjs; problem_description?: string; supplier_id?: string | null }) => {
+  const handleCreate = async (values: CapaCreateForm) => {
     try {
       const payload: Parameters<typeof createCAPA>[0] = {
         title: values.title,
@@ -120,6 +135,11 @@ export default function CAPAListPage() {
         due_date: values.due_date?.format("YYYY-MM-DD"),
         product_line_code: productLine || undefined,
         supplier_id: values.supplier_id || null,
+        ...(values.track_source ? {
+          origin: { kind: "internal_incident", document_no: values.incident_number.trim(),
+            evidence_ref: values.incident_reference.trim() },
+          part_no: values.part_no.trim(), part_revision: values.part_revision.trim(), lot_no: values.lot_no.trim(),
+        } : {}),
       };
       const capa = await createCAPA(payload);
       message.success(tc("messages.operationSuccess", "8D 报告创建成功"));
@@ -211,6 +231,30 @@ export default function CAPAListPage() {
           </Form.Item>
           <Form.Item name="problem_description" label={t("fields.problemDescription", "问题描述（可选）")}>
             <Input.TextArea rows={2} placeholder={t("fields.problemDescriptionPlaceholder", "简述问题现象（可选，用于智能推荐）")} />
+          </Form.Item>
+          <Form.Item name="track_source" valuePropName="checked">
+            <Checkbox>{t("fields.trackSource", "关联内部异常与批次凭证")}</Checkbox>
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(previous, current) => previous.track_source !== current.track_source}>
+            {({ getFieldValue }) => getFieldValue("track_source") && (
+              <>
+                <Form.Item name="incident_number" label={t("fields.incidentNumber", "内部异常编号")}
+                  rules={[{ required: true, whitespace: true }]}><Input maxLength={200} /></Form.Item>
+                <Form.Item name="incident_reference" label={t("fields.incidentReference", "现场凭据编号或链接")}
+                  rules={[{ required: true, whitespace: true }]}><Input maxLength={500} /></Form.Item>
+                <Space wrap>
+                  <Form.Item name="part_no" label={t("fact.part", "料号")} rules={[{ required: true, whitespace: true }]}>
+                    <Input maxLength={100} />
+                  </Form.Item>
+                  <Form.Item name="part_revision" label={t("fact.revision", "图纸版本")} rules={[{ required: true, whitespace: true }]}>
+                    <Input maxLength={80} />
+                  </Form.Item>
+                  <Form.Item name="lot_no" label={t("fact.lot", "异常批次")} rules={[{ required: true, whitespace: true }]}>
+                    <Input maxLength={100} />
+                  </Form.Item>
+                </Space>
+              </>
+            )}
           </Form.Item>
         </Form>
       </Modal>

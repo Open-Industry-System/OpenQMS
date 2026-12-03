@@ -24,6 +24,8 @@ from tests.complaint_rma_gates.closeout_workbook_gate import (
     UNITS,
     check_workbook,
 )
+from tests.complaint_rma_gates import test_complaint_contract as complaint_cases
+from tests.complaint_rma_gates import test_rma_contract as rma_cases
 
 COMPLAINT_NO = "CQ-PV42-01"
 RETURN_NO = "RMA-PV42-01"
@@ -230,3 +232,55 @@ async def test_cq18_real_export_contains_formal_scope_and_recomputable_facts(cq_
     for headers in (cq_case.other_line, cq_case.other_factory):
         denied = await cq_case.api.get(path, headers=headers, params={"format": "xlsx"})
         assert denied.status_code in {403, 404} and EXPORT_MIME not in denied.headers.get("content-type", "")
+
+
+@pytest.mark.requires_db
+async def test_cq18_exports_current_standalone_complaint_with_actual_confirmed_shipments(cq_case):
+    case = cq_case
+    registered = complaint_cases.ok(await complaint_cases.create(case))
+    from app.models.customer_quality import CustomerComplaint
+    complaint = await case.db.get(CustomerComplaint, UUID(registered["complaint_id"]))
+    shipment = await case.add_shipment(destination=complaint_cases.SITE)
+    serials = complaint_cases.SERIALS
+    complaint_cases.ok(await complaint_cases.update(
+        case, complaint, actor=case.manager, impact_qty=len(serials), confirmed_serial_numbers=serials,
+        confirmation_evidence_ref="LAB-CQ18-001", confirmed_shipment_ids={serial: str(shipment.shipment_id) for serial in serials},
+    ))
+    complaint_cases.ok(await complaint_cases.post_action(case, complaint, "start-investigation", actor=case.engineer))
+    complaint_cases.ok(await complaint_cases.post_action(
+        case, complaint, "replies", stage="preliminary", version=1, text="保留已记录的初步调查结果",
+        recipient_customer_id=case.customer_id, delivery_status="draft",
+    ))
+    packet = complaint_cases.closure_packet(closure_basis="=1+1")
+    await complaint_cases.record_closure_packet(case, complaint, packet)
+    complaint_cases.ok(await complaint_cases.post_action(case, complaint, "mark-responded"))
+    complaint_cases.ok(await complaint_cases.post_action(case, complaint, "close", **packet))
+    reply = await case.api.get(f"{complaint_cases.detail_url(complaint)}/closeout-report", headers=case.viewer)
+    assert reply.is_success, reply.text
+    data = check_workbook(BytesIO(reply.content), document_no=complaint.complaint_no, kind="客诉")
+    assert data[SUMMARY][0]["结案依据"] == "=1+1"
+    assert {unit["发运单号"] for unit in data[UNITS]} == {str(shipment.shipment_id)}
+
+
+@pytest.mark.requires_db
+async def test_cq18_exports_current_standalone_rma_from_actual_workflow(cq_case):
+    case = cq_case
+    opened = await rma_cases.create(case, customer_site="客户 A 苏州收货点")
+    rma_cases.require_ok(opened)
+    from app.models.customer_quality import RMARecord
+    rma = await case.db.get(RMARecord, UUID(opened.json()["rma_id"]))
+    await rma_cases.authorize(case, rma, authorized_qty=1, serial_numbers=[rma_cases.SERIALS[0]])
+    await rma_cases.receive(case, rma, "RCPT-CQ18-01", rma_cases.SERIALS[:1])
+    path = rma_cases.path_for(rma)
+    rma_cases.require_ok(await case.api.post(f"{path}/start-analysis", headers=case.engineer))
+    report = await rma_cases.record_analysis(case, rma)
+    await rma_cases.record_responsibility(case, rma, "internal", "已核对装配记录", analysis_id=report["analysis_id"])
+    rma_cases.require_ok(await case.api.post(f"{path}/mark-action-pending", headers=case.engineer))
+    await rma_cases.approve_disposition(case, rma, "DSP-CQ18-01", "scrap", rma_cases.SERIALS[:1])
+    rma_cases.require_ok(await rma_cases.execute_disposition(case, rma, "DSP-CQ18-01", "scrap", rma_cases.SERIALS[:1], "WH-CQ18-01"))
+    rma_cases.require_ok(await case.api.post(f"{path}/close", headers=case.manager, json={"conclusion": "已核对实际执行证据"}))
+    reply = await case.api.get(f"{path}/closeout-report", headers=case.viewer)
+    assert reply.is_success, reply.text
+    data = check_workbook(BytesIO(reply.content), document_no=rma.rma_no, kind="RMA")
+    assert data[RECEIPTS][0]["签收凭证"] == "RCPT-CQ18-01"
+    assert data[DISPOSITION][0]["执行凭证"] == "WH-CQ18-01"

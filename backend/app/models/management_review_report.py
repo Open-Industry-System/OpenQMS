@@ -21,6 +21,7 @@ class ReviewReport(Base):
     )
     version_no: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True, deferred=True)
     created_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=False
     )

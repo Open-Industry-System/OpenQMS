@@ -86,9 +86,9 @@ export interface GrrResult {
   grr: number;
   pv: number;
   tv: number;
-  ndc: number;
-  grr_percent_tol: number;
-  grr_percent_tv: number;
+  ndc: number | null;
+  grr_percent_tol: number | null;
+  grr_percent_tv: number | null;
   ev_percent: number;
   av_percent: number;
   pv_percent: number;
@@ -277,9 +277,11 @@ export interface AttributeMeasurement {
 export interface AttributeResult {
   result_id: string;
   study_id: string;
-  effectiveness: number;
-  miss_rate: number;
-  false_alarm_rate: number;
+  effectiveness: number | null;
+  miss_rate: number | null;
+  false_alarm_rate: number | null;
+  reference_accept_count: number | null;
+  reference_reject_count: number | null;
   kappa_within: number | null;
   kappa_vs_standard: number | null;
   kappa_between: number | null;

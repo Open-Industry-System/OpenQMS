@@ -24,6 +24,7 @@ from app.services.capa_lateral_diffusion_service import (
     match_criteria,
     normalize,
 )
+from app.services.version_service import create_cp_version
 
 pytestmark = pytest.mark.requires_db
 
@@ -375,6 +376,27 @@ async def test_criterion_3_shared_control_plan(db):
     assert "PL-C-C3" in by_code
     assert by_code["PL-C-C3"]["hit_criteria"] == ["shared_control_plan"]
     assert "PL-C2-C3" not in by_code
+
+
+@pytest.mark.asyncio
+async def test_criterion_3_uses_released_rows_while_control_plans_are_under_revision(db):
+    factory, user = await _seed_base(db, "c3-revision")
+    await _make_pl(db, "PL-SRC-REV", factory.id, product_type_code="TYPE-SRC-REV")
+    await _make_pl(db, "PL-TGT-REV", factory.id, product_type_code="TYPE-TGT-REV")
+    source, source_row = await _make_cp(db, factory.id, user.user_id, "PL-SRC-REV", "ORIGINAL-GAP")
+    target, target_row = await _make_cp(db, factory.id, user.user_id, "PL-TGT-REV", "ORIGINAL-GAP")
+    await create_cp_version(db, source, "approve", "发布", user.user_id, commit=False)
+    await create_cp_version(db, target, "approve", "发布", user.user_id, commit=False)
+    source.status, target.status = "draft", "review"
+    source_row.characteristic_no, target_row.characteristic_no = "NEW-SOURCE", "NEW-TARGET"
+    await db.flush()
+
+    capa = await _make_capa(db, factory.id, user.user_id, "PL-SRC-REV")
+    snapshot = await build_source_snapshot(db, capa)
+    assert any("original-gap" in key for key in snapshot.cp_keys)
+    assert all("new-source" not in key for key in snapshot.cp_keys)
+    hit = next(hit for hit in await match_criteria(db, snapshot) if hit["product_line_code"] == "PL-TGT-REV")
+    assert "shared_control_plan" in hit["hit_criteria"]
 
 
 @pytest.mark.asyncio

@@ -4,13 +4,16 @@ The report, history and amendment paths name prospective public operations.
 Use the equivalent public entry points if implementation adopts other routes.
 """
 
+import asyncio
 from datetime import UTC, date, datetime
 from io import BytesIO
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app.models.erp import ERPConnection, ERPPushOutbox
+from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.iqc_inspection_item import IqcInspectionItem, IqcItemMeasurement
 from app.models.iqc_inspection_template import IqcInspectionTemplate, IqcTemplateItem
 from app.models.user import User
@@ -139,6 +142,38 @@ async def test_iqc16_formal_inspection_download_contains_structured_inspection_s
     assert (hold["制造批"], hold["数量"], hold["单据或回执"]) == (original.lot_no, 500, "ERP-HOLD-PV42")
 
 
+async def test_iqc16_report_excludes_foreign_receipts_and_requires_product_line_access(iqc_case, recorded_history):
+    original, _ = recorded_history
+    await seed_inventory_receipts(
+        iqc_case,
+        (original, "hold", JUDGED, "ERP-HOLD-OTHER-LOT"),
+        (original, "release", JUDGED, "ERP-RELEASE-FAILED"),
+    )
+    receipts = await iqc_case.db.scalars(
+        select(ERPPushOutbox).where(
+            ERPPushOutbox.payload["inspection_id"].astext == str(original.inspection_id),
+        )
+    )
+    for receipt in receipts:
+        if receipt.event_type == "iqc.hold.confirmed":
+            receipt.payload = receipt.payload | {"lot_no": "FOREIGN-LOT"}
+        else:
+            receipt.payload = receipt.payload | {"status": "failed"}
+    await iqc_case.db.flush()
+
+    path = f"{INSPECTIONS}/{original.inspection_id}/report"
+    outsider = await iqc_case.api.get(path, headers=iqc_case.other_line)
+    assert outsider.status_code in {403, 404}
+    reply = await iqc_case.api.get(path, headers=iqc_case.viewer)
+    assert reply.is_success
+    with BytesIO(reply.content) as data:
+        assert [row["事件"] for row in read_evidence(data)[EVENTS]] == ["正式判定"]
+
+    pending = await iqc_case.add_inspection()
+    unfinished = await iqc_case.api.get(f"{INSPECTIONS}/{pending.inspection_id}/report", headers=iqc_case.viewer)
+    assert unfinished.status_code == 409
+
+
 async def test_iqc17_new_template_keeps_historical_specimens_and_limits(iqc_case, recorded_history):
     original, template = recorded_history
     before = await detail(iqc_case, original.inspection_id)
@@ -212,6 +247,22 @@ async def test_iqc17_timeline_connects_initial_decision_disposition_recheck_and_
     assert all(event["actor_id"] and event["occurred_at"] and event["evidence"] for event in events)
 
 
+async def test_iqc17_legacy_history_keeps_known_reviewer_and_unknown_time(iqc_case):
+    record = await iqc_case.add_inspection(
+        status="judged", inspection_result="rejected", judged_by=iqc_case.manager_id, judged_at=None,
+    )
+    path = f"{INSPECTIONS}/{record.inspection_id}/history"
+    hidden = await iqc_case.api.get(path, headers=iqc_case.other_line)
+    assert hidden.status_code in {403, 404}
+    response = await iqc_case.api.get(path, headers=iqc_case.viewer)
+    assert response.is_success, response.text
+    original = response.json()["original_decision"]
+    assert (original["result"], original["actor_id"], original["occurred_at"]) == (
+        "rejected", str(iqc_case.manager_id), None,
+    )
+    assert original["actor_name"] == "manager"
+
+
 async def test_iqc17_authorized_amendment_retains_before_after_and_review_task(iqc_case, recorded_history):
     _, template = recorded_history
     original = await iqc_case.add_inspection(
@@ -240,4 +291,67 @@ async def test_iqc17_authorized_amendment_retains_before_after_and_review_task(i
     event, = [event for event in history.json()["events"] if event["type"] == "amendment"]
     assert event["change"] == correction["change"]
     assert (event["actor_id"], event["reason"]) == (str(iqc_case.manager_id), correction["reason"])
-    assert event["impact_review_task_id"]
+    task_id = event["impact_review_task_id"]
+    assert task_id and event["impact_review"]["release_references"] == ["ERP-RELEASE-PV42-500"]
+    assert (await detail(iqc_case, original.inspection_id))["defect_qty"] == detail_before["defect_qty"]
+    assert history.json()["sample_defect_qty"] == 1 and history.json()["original_decision"]["result"] == "accepted"
+    for headers, expected in ((iqc_case.manager, True), (iqc_case.second_manager, False), (iqc_case.other_line, False)):
+        dashboard = await iqc_case.api.get("/api/dashboard/widgets", headers=headers)
+        assert dashboard.is_success, dashboard.text
+        tasks = [task for task in dashboard.json()["my_tasks"] if task.get("task_kind") == "iqc_impact_review"]
+        assert [task["task_id"] for task in tasks] == ([task_id] if expected else [])
+    summary = await iqc_case.api.get("/api/dashboard/summary", headers=iqc_case.manager)
+    assert summary.is_success, summary.text
+    assert any(task.get("task_id") == task_id and task["record_url"].endswith("?history=1") for task in summary.json()["my_tasks"])
+    before_correction = await iqc_case.api.get(
+        "/api/dashboard/summary", headers=iqc_case.manager, params={"as_of": JUDGED.isoformat()},
+    )
+    assert before_correction.is_success, before_correction.text
+    assert all(task.get("task_id") != task_id for task in before_correction.json()["my_tasks"])
+
+
+async def test_iqc17_amendment_rejects_wrong_context_and_replays_same_request(iqc_case):
+    case = iqc_case
+    record = await case.add_inspection(status="judged", inspection_result="accepted", judged_by=case.manager_id, judged_at=JUDGED)
+    path = f"{INSPECTIONS}/{record.inspection_id}/amendments"
+    request = {"reason": "计数已核对", "change": {"sample_defect_qty": {"before": 0, "after": 1}},
+               "affected_lot": record.lot_no, "evidence_ref": "COUNT-01", "expected_revision": 0}
+    headers = case.manager | {"Idempotency-Key": "amend-01"}
+    invalid = (
+        request | {"affected_lot": "OTHER-LOT"},
+        request | {"change": {"sample_defect_qty": {"before": 1, "after": 2}}},
+        request | {"change": {"sample_defect_qty": {"before": 0, "after": 81}}},
+    )
+    for values in invalid:
+        reply = await case.api.post(path, headers=headers, json=values)
+        assert reply.status_code == 409, reply.text
+    for actor in (case.other_line, case.other_factory, case.engineer):
+        denied = await case.api.post(path, headers=actor, json=request)
+        assert denied.status_code in {403, 404}, denied.text
+    first = await case.api.post(path, headers=headers, json=request)
+    assert first.is_success, first.text
+    replay = await case.api.post(path, headers=headers, json=request)
+    assert replay.json() == first.json()
+    collision = await case.api.post(path, headers=headers, json=request | {"reason": "篡改理由"})
+    assert collision.status_code == 409
+    late = await case.api.post(path, headers=case.manager, json=request | {"evidence_ref": "COUNT-02"})
+    assert late.status_code == 409
+    events = (await case.db.scalars(select(IqcInventoryEvent).where(IqcInventoryEvent.inspection_id == record.inspection_id))).all()
+    assert sorted(event.kind for event in events) == ["amendment", "impact_review"]
+
+
+async def test_iqc17_concurrent_amendments_cannot_change_same_revision(iqc_committed_case):
+    case = iqc_committed_case
+    record = await case.add_inspection(status="judged", inspection_result="accepted", judged_by=case.manager_id, judged_at=JUDGED)
+    await case.db.commit()
+    base = f"{INSPECTIONS}/{record.inspection_id}"
+    responses = await asyncio.gather(*(
+        case.api.post(f"{base}/amendments", headers=actor, json={
+            "change": {"sample_defect_qty": {"before": 0, "after": index}}, "reason": "证据复核",
+            "evidence_ref": f"COUNT-{index}", "affected_lot": record.lot_no, "expected_revision": 0,
+        }) for index, actor in enumerate((case.manager, case.second_manager), 1)
+    ))
+    assert sorted(reply.status_code for reply in responses) == [200, 409]
+    history = (await case.api.get(f"{base}/history", headers=case.manager)).json()
+    assert history["amendment_revision"] == 1
+    assert len([event for event in history["events"] if event["type"] == "amendment"]) == 1

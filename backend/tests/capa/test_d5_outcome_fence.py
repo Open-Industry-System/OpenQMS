@@ -161,7 +161,7 @@ async def test_restricted_only_full_material_can_be_approved_and_archived(d5_cas
     from app.services.capa_doc_gate_service import confirm_no_affected
     c.report.status = 'D8_GATE_PENDING'
     await c.db.commit()
-    assert (await confirm_no_affected(c.db, c.report, c.actors[2].user.user_id))['decision'] == 'passed'
+    assert (await confirm_no_affected(c.db, c.report, c.actors[2].user.user_id, '人工核对现行文件'))['decision'] == 'passed'
     c.report.status = 'D8_APPROVAL_PENDING'
     await c.db.commit()
     seen = await read_outcome_review(c.db, c.actors[2], c.report.report_id)
@@ -195,7 +195,7 @@ async def test_human_gate_rechecks_secondary_acl_after_analysis_lock_wait(d5_cas
             CapaDocgAnalysis.analysis_id == analysis_id).with_for_update())
         cached = await gate.get(type(c.report), report_id)
         waiter_pid = await gate.scalar(text('SELECT pg_backend_pid()'))
-        task = asyncio.create_task(confirm_no_affected(gate, cached, c.actors[2].user.user_id))
+        task = asyncio.create_task(confirm_no_affected(gate, cached, c.actors[2].user.user_id, '人工核对现行文件'))
         try:
             for _ in range(200):
                 if await writer.scalar(text('SELECT cardinality(pg_blocking_pids(:pid))'), {'pid': waiter_pid}):

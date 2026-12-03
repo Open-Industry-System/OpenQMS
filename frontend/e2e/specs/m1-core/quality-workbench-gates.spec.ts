@@ -162,7 +162,12 @@ test.describe("工作台查看者", () => {
 
   test("WB-13 共享结果只来自 Viewer 授权产品线", async ({ page }) => {
     const main = await openWorkbench(page);
-    expect((await reviewActions(page, sharedReview)).map(item => item.description)).toEqual([sharedLabel]);
+    const shared = await apiGet(page, "/dashboard/tasks", {
+      view: "shared", factory_id: factory.sz, product_line: lines.ctrl,
+    });
+    expect(shared.ok(), "Viewer 可通过正式共享入口读取核准摘要").toBe(true);
+    expect((await shared.json()).items.map((item: { summary: string }) => item.summary)).toEqual([sharedLabel]);
+    expect(await reviewActions(page, sharedReview)).toEqual([]);
     const outsideScope = await apiGet(page, `/management-reviews/${pvReview}/outputs`, { factory_id: factory.sz });
     await expect.soft([403, 404], "苏州控制组件线 Viewer 不能直接读取苏州泵阀线行动").toContain(outsideScope.status());
     await expect(taskSection(main)).toBeVisible();
