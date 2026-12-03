@@ -390,7 +390,7 @@ async def test_msa15_viewer_can_read_but_not_change_a_gauge_or_confirm_study(db,
 async def test_msa15_tenant_mismatch_denies_direct_calibration_history_access(db, request_as, make_gauge, monkeypatch):
     gauge = await make_gauge()
     await seed_calibration(db, gauge)
-    tenant = SimpleNamespace(id=uuid4(), slug="plant-b", status="active", schema_name="tenant_plant_b")
+    tenant = SimpleNamespace(id=uuid4(), slug="plant-b", status="active", schema_name="tenant_plant_b", generation=1)
 
     async def resolve_slug(_middleware, slug):
         assert slug == tenant.slug

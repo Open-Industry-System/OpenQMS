@@ -18,16 +18,21 @@ from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
 from app.models.audit import AuditLog
+from app.models.audit_finding import AuditFinding
+from app.models.audit_plan import AuditPlan
 from app.models.capa import CAPAEightD
 from app.models.document_embedding import EmbeddingSyncOutbox
 from app.models.factory import Factory, UserFactory
+from app.models.fmea import FMEADocument
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inspection_item import IqcInspectionItem
 from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.management_review import ManagementReview, ReviewOutput
 from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
+from app.models.spc import InspectionCharacteristic, SPCAlarm
 from app.models.supplier import Supplier, SupplierSCAR
+from app.models.supplier_risk import SupplierRiskAlert
 from app.models.tenant import Tenant
 from app.models.user import User
 
@@ -143,7 +148,8 @@ async def wb_schema(sessionmaker):
     schemas = []
     models = (Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine,
               CAPAEightD, IqcInspection, IqcInspectionItem, IqcInventoryEvent, Supplier, SupplierSCAR,
-              ManagementReview, ReviewOutput, AuditLog, EmbeddingSyncOutbox)
+              ManagementReview, ReviewOutput, AuditLog, EmbeddingSyncOutbox,
+              FMEADocument, InspectionCharacteristic, SPCAlarm, SupplierRiskAlert, AuditPlan, AuditFinding)
 
     async def create(slug):
         schema = slug_to_schema_name(slug)
