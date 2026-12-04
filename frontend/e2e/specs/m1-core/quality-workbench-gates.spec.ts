@@ -224,8 +224,12 @@ test.describe("工作台管理者", () => {
     const drilldown = main.getByRole("button", { name: /查看.*苏州.*明细/ })
       .or(main.getByRole("link", { name: /查看.*苏州.*明细/ }));
     await drilldown.click();
-    await expect(main.getByText("8D-WB-E2E-PV", { exact: true })).toBeVisible();
+    const details = main.getByRole("region", { name: /查看.*苏州.*明细/ });
+    const authorizedRecord = details.getByRole("link", { name: "8D-WB-E2E-PV", exact: true });
+    await expect(authorizedRecord).toBeVisible();
     await expect(main.getByText("8D-WB-E2E-CTRL", { exact: true })).toHaveCount(0);
+    await authorizedRecord.click();
+    await expect(page).toHaveURL(/\/capa\/[0-9a-f-]{36}$/i);
   });
 
   test("WB-19 较晚返回的苏州真实数据不会覆盖已选宁波", async ({ page }) => {
