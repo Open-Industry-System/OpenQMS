@@ -86,6 +86,14 @@ export default function CapaOutcomeReviewPanel({ reportId, status, canApprove, c
           <Typography.Text strong>{t('outcome.evidence')}</Typography.Text>{metadata(row.evidence_attachments)}
           <Typography.Text strong>{t('outcome.source')}</Typography.Text>{metadata(row.source_ref)}
         </section>)}
+        {review.corrective_actions.length > 0 && <section data-e2e="capa-outcome-corrective-actions">
+          <Divider orientation="left">{t('fields.d5Label')}</Divider>
+          {metadata(review.corrective_actions)}
+        </section>}
+        {review.effectiveness_verifications.length > 0 && <section data-e2e="capa-outcome-effectiveness">
+          <Divider orientation="left">{t('fields.d6Label')}</Divider>
+          {metadata(review.effectiveness_verifications)}
+        </section>}
         <Divider orientation="left">{t('outcome.d7')}</Divider>
         <section data-e2e="capa-outcome-d7">
           {review.d7_actions.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />}

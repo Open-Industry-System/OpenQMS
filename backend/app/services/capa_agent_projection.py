@@ -1,6 +1,7 @@
 """Allowlisted CAPA D4 metadata from a separately bound readonly snapshot."""
 import hashlib
 import json
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -64,14 +65,9 @@ def _serialize_projection(capa, rows) -> dict:
     return {**payload, "projection_digest": projection_digest(payload)}
 
 
-async def build_masked_d4_projection(capa_id: UUID, *, binding: TenantBinding | None = None,
-                                     engine: AsyncEngine | None = None) -> dict:
-    """Bind after READ ONLY/RR, then read explicit parent/child columns together.
-
-    The binding and engine are server-owned inputs. No schema or RequestScope
-    selector is accepted. In multi-tenant mode a missing binding never falls
-    back to public. This connection does not lock runtime/task/install rows.
-    """
+@asynccontextmanager
+async def readonly_snapshot(binding: TenantBinding | None, engine: AsyncEngine | None = None):
+    """Bind the server-owned scope on a distinct read-only snapshot."""
     if settings.TENANT_MODE == "single":
         if binding is not None:
             raise TenantUnavailable("single tenant projection requires public binding")
@@ -86,15 +82,22 @@ async def build_masked_d4_projection(capa_id: UUID, *, binding: TenantBinding | 
                 await connection.execute(text("SET LOCAL search_path TO public, pg_catalog"))
             else:
                 await connection.run_sync(bind_business_transaction, binding)
-            capa = (await connection.execute(select(
-                CAPAEightD.report_id, CAPAEightD.document_no, CAPAEightD.status, CAPAEightD.severity,
-                CAPAEightD.factory_id, CAPAEightD.product_line_code, CAPAEightD.updated_at,
-            ).where(CAPAEightD.report_id == capa_id))).one_or_none()
-            if capa is None:
-                raise LookupError("CAPA unavailable")
-            rows = (await connection.execute(select(
-                CapaRootCauseVerification.verification_id, CapaRootCauseVerification.conclusion,
-                CapaRootCauseVerification.is_verified,
-            ).where(CapaRootCauseVerification.capa_id == capa_id,
-                CapaRootCauseVerification.factory_id == capa.factory_id))).all()
-            return _serialize_projection(capa, rows)
+            yield connection
+
+
+async def build_masked_d4_projection(capa_id: UUID, *, binding: TenantBinding | None = None,
+                                     engine: AsyncEngine | None = None) -> dict:
+    """Read only explicit parent and child projection columns."""
+    async with readonly_snapshot(binding, engine) as connection:
+        capa = (await connection.execute(select(
+            CAPAEightD.report_id, CAPAEightD.document_no, CAPAEightD.status, CAPAEightD.severity,
+            CAPAEightD.factory_id, CAPAEightD.product_line_code, CAPAEightD.updated_at,
+        ).where(CAPAEightD.report_id == capa_id))).one_or_none()
+        if capa is None:
+            raise LookupError("CAPA unavailable")
+        rows = (await connection.execute(select(
+            CapaRootCauseVerification.verification_id, CapaRootCauseVerification.conclusion,
+            CapaRootCauseVerification.is_verified,
+        ).where(CapaRootCauseVerification.capa_id == capa_id,
+            CapaRootCauseVerification.factory_id == capa.factory_id))).all()
+        return _serialize_projection(capa, rows)

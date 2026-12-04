@@ -248,6 +248,9 @@ async def owned_local_trial(monkeypatch, tmp_path):
             admin = await db.scalar(select(User).where(User.email == 'trial@example.test'))
             line = await db.scalar(select(ProductLine))
             role = await db.scalar(select(RoleDefinition).where(RoleDefinition.role_key == 'viewer'))
+            from tests.services.agent_runtime.conftest import grant_task_start
+
+            await grant_task_start(db, role.id)
             executor = User(username='trial-executor', display_name='Trial executor',
                 password_hash=hash_password(PASSWORD), role_id=role.id, legacy_role='viewer',
                 factory_id=line.factory_id, is_active=True)

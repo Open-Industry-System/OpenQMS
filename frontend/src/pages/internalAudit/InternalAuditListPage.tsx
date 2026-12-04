@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import type { Dayjs } from "dayjs";
 import {
   Card,
   Table,
@@ -16,21 +17,19 @@ import {
   Statistic,
   Drawer,
   InputNumber,
-  Popconfirm,
 } from "antd";
 import {
   PlusOutlined,
   ReloadOutlined,
   EyeOutlined,
   PlayCircleOutlined,
-  CheckCircleOutlined,
-  StopOutlined,
   TeamOutlined,
   EditOutlined,
 } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useAuthStore } from "../../store/authStore";
+import { useProductLineStore } from "../../store/productLineStore";
 import { usePermission } from "../../hooks/usePermission";
 import type { AuditPlan, AuditProgram, AuditStats, AuditChecklistItem, User } from "../../types";
 import {
@@ -39,8 +38,6 @@ import {
   createAuditProgram,
   createAuditPlan,
   startAuditPlan,
-  completeAuditPlan,
-  cancelAuditPlan,
   getAuditStats,
   getChecklistTemplates,
   listAuditors,
@@ -71,6 +68,7 @@ export default function InternalAuditListPage() {
   const { message } = App.useApp();
   const navigate = useNavigate();
   const _user = useAuthStore((s) => s.user);
+  const productLineCode = useProductLineStore(store => store.selected);
   const { canEdit, isAdmin } = usePermission();
   const TYPE_MAP = useAuditTypeMap();
   const STATUS_MAP = useAuditStatusMap();
@@ -101,6 +99,7 @@ export default function InternalAuditListPage() {
 
   const [filterYear, setFilterYear] = useState<number | undefined>();
   const [filterType, setFilterType] = useState<string | undefined>();
+  const [filterOpenMajor, setFilterOpenMajor] = useState(false);
   const [filterDateRange, setFilterDateRange] = useState<[string, string] | null>(null);
 
   const [programForm] = Form.useForm();
@@ -108,24 +107,26 @@ export default function InternalAuditListPage() {
 
   const fetchStats = useCallback(async () => {
     try {
-      const s = await getAuditStats();
+      const s = await getAuditStats(productLineCode || undefined);
       setStats(s);
     } catch {
       // ignore
     }
-  }, []);
+  }, [productLineCode]);
 
   const fetchPlans = useCallback(async () => {
     setLoading(true);
     try {
-      const params: Record<string, unknown> = { page, page_size: pageSize };
+      const params: Record<string, unknown> = { page, page_size: pageSize, audit_category: "internal" };
+      if (productLineCode) params.product_line_code = productLineCode;
       if (activeTab !== "all") params.status = activeTab;
       if (filterYear) params.year = filterYear;
       if (filterType) params.audit_type = filterType;
       if (filterDateRange) {
-        params.planned_date_from = filterDateRange[0];
-        params.planned_date_to = filterDateRange[1];
+        params.date_from = filterDateRange[0];
+        params.date_to = filterDateRange[1];
       }
+      if (filterOpenMajor) params.finding_stage = "open_internal_major";
       const resp = await listAuditPlans(params);
       setPlans(resp.items);
       setTotal(resp.total);
@@ -135,7 +136,7 @@ export default function InternalAuditListPage() {
       setLoading(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize, activeTab, filterYear, filterType, filterDateRange]);
+  }, [page, pageSize, activeTab, filterYear, filterType, filterDateRange, filterOpenMajor, productLineCode]);
 
   const _fetchPrograms = useCallback(async () => {
     try {
@@ -173,6 +174,9 @@ export default function InternalAuditListPage() {
         audit_type: values.audit_type as "system" | "process" | "product",
         scope: values.scope as string,
         criteria: values.criteria as string,
+        product_line_code: productLineCode || undefined,
+        process_codes: values.process_codes as string[] | undefined,
+        frequency_basis: values.frequency_basis as string | undefined,
       });
       message.success(t("messages.programCreated", "方案创建成功"));
       setProgramModalOpen(false);
@@ -193,7 +197,8 @@ export default function InternalAuditListPage() {
         program_id: values.program_id as string,
         audit_scope: values.audit_scope as string,
         audit_criteria: values.audit_criteria as string,
-        planned_date: values.planned_date as string,
+        planned_date: (values.planned_date as Dayjs).format("YYYY-MM-DD"),
+        product_line_code: program?.product_line_code || productLineCode || undefined,
         actual_date: null,
         lead_auditor: values.lead_auditor as string,
         team_members: [],
@@ -223,35 +228,15 @@ export default function InternalAuditListPage() {
     }
   };
 
-  const handleComplete = async (id: string) => {
-    try {
-      await completeAuditPlan(id);
-      message.success(t("messages.auditCompleted", "审核已完成"));
-      fetchPlans();
-      fetchStats();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed", "操作失败"));
-    }
-  };
-
-  const handleCancel = async (id: string) => {
-    try {
-      await cancelAuditPlan(id);
-      message.success(t("messages.planCancelled", "计划已取消"));
-      fetchPlans();
-      fetchStats();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed", "操作失败"));
-    }
-  };
-
-  const handleUpdateAuditor = async (userId: string, values: { is_auditor: boolean; qualifications: string[] }) => {
+  const handleUpdateAuditor = async (userId: string, values: {
+    is_auditor: boolean; qualifications: string[]; last_qualification_date: string; qualification_basis?: string;
+  }) => {
     try {
       await updateAuditorInfo(userId, {
         is_auditor: values.is_auditor,
         qualifications: values.qualifications,
+        last_qualification_date: values.last_qualification_date,
+        qualification_basis: values.qualification_basis,
       });
       message.success(t("messages.auditorUpdated", "审核员信息已更新"));
       const resp = await listAuditors();
@@ -324,18 +309,6 @@ export default function InternalAuditListPage() {
               {t("actions.start", "开始")}
             </Button>
           )}
-          {_record.status === "in_progress" && canEdit('audit') && (
-            <Button size="small" type="primary" icon={<CheckCircleOutlined />} onClick={() => handleComplete(_record.audit_id)}>
-              {t("actions.complete", "完成")}
-            </Button>
-          )}
-          {_record.status === "planned" && canEdit('audit') && (
-            <Popconfirm title={t("confirm.cancel", "确认取消？")} onConfirm={() => handleCancel(_record.audit_id)}>
-              <Button size="small" danger icon={<StopOutlined />}>
-                {tc("actions.cancel", "取消")}
-              </Button>
-            </Popconfirm>
-          )}
         </Space>
       ),
     },
@@ -384,7 +357,13 @@ export default function InternalAuditListPage() {
         </Col>
         <Col span={6}>
           <Card>
-            <Statistic title={t("stats.majorNc", "严重不符合项")} value={stats.major_nc_count} valueStyle={{ color: "#ff4d4f" }} />
+            <Statistic title={
+              <Button type="link" style={{ paddingInline: 0 }} aria-pressed={filterOpenMajor} onClick={() => {
+                setFilterOpenMajor(active => !active);
+                setActiveTab("all");
+                setPage(1);
+              }}>未关闭重大不符合项</Button>
+            } value={stats.major_nc_count} valueStyle={{ color: "#ff4d4f" }} />
           </Card>
         </Col>
       </Row>
@@ -481,6 +460,10 @@ export default function InternalAuditListPage() {
           <Form.Item name="criteria" label={t("form.criteria", "审核准则")} rules={[{ required: true, message: t("validation.criteriaRequired", "请输入审核准则") }]}>
             <TextArea rows={3} placeholder={t("placeholder.criteria", "如 ISO 9001, IATF 16949 等")} />
           </Form.Item>
+          <Form.Item name="process_codes" label="计划覆盖工序">
+            <Select mode="tags" tokenSeparators={[",", "，"]} placeholder="输入工序编号后回车" />
+          </Form.Item>
+          <Form.Item name="frequency_basis" label="审核频次依据"><TextArea rows={2} /></Form.Item>
         </Form>
       </Modal>
 
@@ -577,9 +560,15 @@ export default function InternalAuditListPage() {
                       };
                       const qStr = prompt(t("prompt.qualifications", "资格类型（逗号分隔）:"), values.qualifications.join(", "));
                       if (qStr !== null) {
+                        const date = prompt("最近资格日期（YYYY-MM-DD）", info?.last_qualification_date || "");
+                        if (!date?.trim()) return;
+                        const basis = prompt("资格依据编号", info?.qualification_basis || "");
+                        if (basis === null) return;
                         handleUpdateAuditor(record.user_id, {
                           is_auditor: values.is_auditor,
                           qualifications: qStr.split(",").map((s) => s.trim()).filter(Boolean),
+                          last_qualification_date: date.trim(),
+                          qualification_basis: basis.trim() || undefined,
                         });
                       }
                     }}

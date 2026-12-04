@@ -8,11 +8,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import (
+    check_product_line_access,
+    is_factory_visible,
+    resolve_create_factory_id,
+    validate_factory_invariant,
+)
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.models.audit import AuditLog
-from app.services import audit_service, customer_audit_service
+from app.models.audit_plan import AuditPlan
+from app.schemas import internal_audit
+from app.services import (
+    audit_service, customer_audit_evidence_service, customer_audit_report_service, customer_audit_service,
+    internal_audit_planning_service, internal_audit_report_service, internal_audit_service,
+)
+from app.utils.excel import excel_response
 
 router = APIRouter(prefix="/api/audit-plans", tags=["audit-plans"])
 
@@ -20,22 +31,30 @@ _TEMPLATES_PATH = Path(__file__).parent.parent / "data" / "checklist_templates.j
 CHECKLIST_TEMPLATES: list[dict] = json.loads(_TEMPLATES_PATH.read_text(encoding="utf-8"))
 
 
-async def _check_factory_access(entity, scope: RequestScope, db: AsyncSession):
-    """Raise 404 if entity's factory_id (or parent program's) is not in the user's accessible factories."""
-    fid = getattr(entity, "factory_id", None)
-    # AuditPlan doesn't have factory_id; derive from parent AuditProgram
-    if fid is None and hasattr(entity, "program_id") and entity.program_id:
-        program = await audit_service.get_audit_program(db, entity.program_id)
-        if program and program.factory_id:
-            fid = program.factory_id
-    if fid is None:
-        return
-    if scope.effective_factory_id and fid != scope.effective_factory_id:
+async def get_scoped_audit_plan(
+    db: AsyncSession, audit_id: uuid.UUID, scope: RequestScope,
+) -> AuditPlan:
+    plan = await audit_service.get_audit_plan(db, audit_id)
+    if plan is None or not is_factory_visible(plan.factory_id, scope):
         raise HTTPException(status_code=404, detail="audit plan not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if fid not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="audit plan not found")
+    check_product_line_access(plan.product_line_code, scope)
+    return plan
 
+
+async def require_audit_access(
+    db: AsyncSession, scope: RequestScope, category: str | None, level: PermissionLevel,
+) -> None:
+    module = Module.CUSTOMER_AUDIT if category == "customer" else Module.AUDIT
+    if await get_user_permission(scope.user, module, db) < level:
+        raise HTTPException(status_code=403, detail=f"需要 {module.value} 模块的 {level.name} 权限")
+
+
+async def scoped_customer_audit(db: AsyncSession, audit_id: uuid.UUID, scope: RequestScope, level: PermissionLevel):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    if plan.audit_category != "customer":
+        raise HTTPException(404, "客户审核不存在")
+    await require_audit_access(db, scope, "customer", level)
+    return plan
 
 @router.get("/checklist-templates")
 async def get_checklist_templates(
@@ -51,14 +70,18 @@ async def get_checklist_templates(
 @router.get("/customer-stats", response_model=schemas.audit.CustomerAuditStatsResponse)
 async def get_customer_audit_stats(
     product_line_code: str | None = Query(None),
+    customer_id: uuid.UUID | None = Query(None),
+    date_from: date | None = Query(None),
+    date_to: date | None = Query(None),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+    await require_audit_access(db, scope, "customer", PermissionLevel.VIEW)
     stats = await customer_audit_service.get_customer_audit_stats(
         db, product_line_code=product_line_code, factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        allowed_product_line_codes=None if scope.pl_scope.mode == "ALL" else (scope.pl_scope.codes or []),
+        customer_id=customer_id, date_from=date_from, date_to=date_to, include_details=True,
     )
     return schemas.audit.CustomerAuditStatsResponse(**stats)
 
@@ -76,12 +99,19 @@ async def list_audit_plans(
     audit_mode: str | None = Query(None),
     customer_name: str | None = Query(None),
     product_line_code: str | None = Query(None),
+    customer_id: uuid.UUID | None = Query(None),
+    finding_stage: str | None = Query(None),
+    year: int | None = Query(None, ge=1900, le=9999),
+    audit_type: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+    if audit_category is None:
+        await require_audit_access(db, scope, None, PermissionLevel.VIEW)
+        excluded_category = None if await get_user_permission(scope.user, Module.CUSTOMER_AUDIT, db) >= PermissionLevel.VIEW else "customer"
+    else:
+        await require_audit_access(db, scope, audit_category, PermissionLevel.VIEW)
+        excluded_category = None
     # Apply product line scope
     allowed_pls = None
     if scope.pl_scope.mode == "NONE":
@@ -93,6 +123,9 @@ async def list_audit_plans(
         audit_category, customer_type, audit_mode, customer_name, product_line_code,
         factory_id=scope.effective_factory_id,
         allowed_product_line_codes=allowed_pls,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        excluded_category=excluded_category,
+        customer_id=customer_id, finding_stage=finding_stage, program_year=year, audit_type=audit_type,
     )
     return schemas.audit.AuditPlanListResponse(
         items=[schemas.audit.AuditPlanResponse.model_validate(p) for p in items],
@@ -108,13 +141,15 @@ async def create_audit_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+    await require_audit_access(db, scope, req.audit_category, PermissionLevel.CREATE)
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
-        check_factory_access(factory_id, scope)
+        check_product_line_access(req.product_line_code, scope)
+        if not is_factory_visible(factory_id, scope):
+            raise HTTPException(status_code=403, detail="无权在目标工厂创建审核计划")
         if req.audit_category == "customer":
+            if req.factory_id is not None and req.factory_id != factory_id:
+                raise HTTPException(status_code=403, detail="申请的审核工厂与产品线不一致")
             plan = await customer_audit_service.create_customer_audit(
                 db,
                 audit_scope=req.audit_scope,
@@ -128,8 +163,29 @@ async def create_audit_plan(
                 checklist=req.checklist,
                 product_line_code=req.product_line_code,
                 user_id=scope.user.user_id,
+                factory_id=factory_id,
+                customer_id=req.customer_id,
+                customer_report_no=req.external_report_no,
+                customer_audit_data=req.model_dump(
+                    mode="json", exclude_none=True,
+                    include={"customer_site", "product_id", "product_revision", "process_code", "customer_auditors"},
+                ),
+                source=req.source,
             )
         else:
+            program = await audit_service.get_audit_program(db, req.program_id)
+            if program is None or program.factory_id != factory_id:
+                raise HTTPException(status_code=404, detail="audit program not found")
+            if program.product_line_code is not None:
+                check_product_line_access(program.product_line_code, scope)
+                if req.product_line_code != program.product_line_code:
+                    raise ValueError("审核计划必须在所属方案的产品线创建")
+            if req.audit_category == "internal" and req.lead_auditor is not None:
+                candidate = AuditPlan(
+                    program_id=program.program_id, factory_id=factory_id, product_line_code=req.product_line_code,
+                    audit_scope=req.audit_scope, checklist=req.checklist or [], team_members=req.team_members or [],
+                )
+                await internal_audit_planning_service.validate_auditor(db, candidate, req.lead_auditor)
             plan = await audit_service.create_audit_plan(
                 db,
                 program_id=req.program_id,
@@ -142,6 +198,7 @@ async def create_audit_plan(
                 user_id=scope.user.user_id,
                 product_line_code=req.product_line_code,
                 factory_id=factory_id,
+                audit_category=req.audit_category,
             )
         await validate_factory_invariant(plan, db)
         return schemas.audit.AuditPlanResponse.model_validate(plan)
@@ -155,13 +212,8 @@ async def get_audit_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
-    plan = await audit_service.get_audit_plan(db, audit_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="audit plan not found")
-    await _check_factory_access(plan, scope, db)
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.VIEW)
     return schemas.audit.AuditPlanResponse.model_validate(plan)
 
 
@@ -172,14 +224,34 @@ async def update_audit_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    plan = await audit_service.get_audit_plan(db, audit_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="audit plan not found")
-    await _check_factory_access(plan, scope, db)
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
     try:
+        if plan.audit_category == "internal":
+            await internal_audit_service.lock_plan(db, plan)
+            check_product_line_access(plan.product_line_code, scope)
+            internal_audit_service.require_editable(plan)
+            if plan.status != "planned" and any(
+                value is not None and value != getattr(plan, field)
+                for field, value in (
+                    ("audit_criteria", req.audit_criteria), ("audit_scope", req.audit_scope),
+                    ("planned_date", req.planned_date), ("product_line_code", req.product_line_code),
+                )
+            ):
+                raise ValueError("已开始的审核须通过批准修订改变准则或范围")
+            if req.checklist is not None:
+                await internal_audit_service.validate_checklist(db, plan, req.checklist)
+            if (req.lead_auditor is not None or req.team_members is not None or req.audit_scope is not None) and (
+                req.lead_auditor or plan.lead_auditor
+            ):
+                await internal_audit_planning_service.validate_auditor(
+                    db, plan, req.lead_auditor or plan.lead_auditor, req.audit_scope, req.team_members,
+                )
+        if req.product_line_code is not None and req.product_line_code != plan.product_line_code:
+            check_product_line_access(req.product_line_code, scope)
+            destination = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
+            if destination != plan.factory_id:
+                raise ValueError("审核计划的产品线必须属于原工厂")
         if plan.audit_category == "customer":
             plan = await customer_audit_service.update_customer_audit(
                 db,
@@ -222,14 +294,15 @@ async def delete_audit_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    plan = await audit_service.get_audit_plan(db, audit_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="audit plan not found")
-    await _check_factory_access(plan, scope, db)
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
     try:
+        if plan.audit_category == "internal":
+            await internal_audit_service.lock_plan(db, plan)
+            check_product_line_access(plan.product_line_code, scope)
+            retained = (plan.internal_audit_data or {}).keys()
+            if plan.status != "planned" or {"program_revision_id", "parent_audit_id"}.intersection(retained):
+                raise ValueError("只能删除尚未执行且未关联复审或追加任务的计划")
         await audit_service.delete_audit_plan(db, plan, scope.user.user_id)
         return {"message": "audit plan deleted"}
     except ValueError as e:
@@ -242,15 +315,22 @@ async def start_audit_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    plan = await audit_service.get_audit_plan(db, audit_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="audit plan not found")
-    await _check_factory_access(plan, scope, db)
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
     try:
-        plan = await audit_service.start_audit_plan(db, plan, scope.user.user_id)
+        if plan.audit_category == "internal":
+            await internal_audit_service.lock_plan(db, plan)
+            check_product_line_access(plan.product_line_code, scope)
+            if plan.status not in {"planned", "suspended"}:
+                raise ValueError("仅计划中或已暂停的审核可开始")
+            await internal_audit_planning_service.validate_auditor(db, plan, plan.lead_auditor)
+            if plan.actual_date is None:
+                plan.actual_date = date.today()
+            await internal_audit_service.change_status(
+                db, plan, "in_progress", scope.user.user_id, {"actual_date": plan.actual_date.isoformat()},
+            )
+        else:
+            plan = await audit_service.start_audit_plan(db, plan, scope.user.user_id)
         return schemas.audit.AuditPlanResponse.model_validate(plan)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -259,19 +339,20 @@ async def start_audit_plan(
 @router.post("/{audit_id}/complete", response_model=schemas.audit.AuditPlanResponse)
 async def complete_audit_plan(
     audit_id: uuid.UUID,
+    req: internal_audit.CompleteAuditRequest | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    plan = await audit_service.get_audit_plan(db, audit_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="audit plan not found")
-    await _check_factory_access(plan, scope, db)
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    level = PermissionLevel.CREATE if plan.audit_category == "supplier" else PermissionLevel.APPROVE
+    await require_audit_access(db, scope, plan.audit_category, level)
     try:
         if plan.audit_category == "customer":
             plan = await customer_audit_service.complete_customer_audit(db, plan, scope.user.user_id)
+        elif plan.audit_category == "internal":
+            plan = await internal_audit_service.complete_plan(
+                db, plan, req.report_version if req else None, scope.user.user_id,
+            )
         else:
             plan = await audit_service.complete_audit_plan(db, plan, scope.user.user_id)
         return schemas.audit.AuditPlanResponse.model_validate(plan)
@@ -282,21 +363,64 @@ async def complete_audit_plan(
 @router.post("/{audit_id}/cancel", response_model=schemas.audit.AuditPlanResponse)
 async def cancel_audit_plan(
     audit_id: uuid.UUID,
+    req: schemas.audit.CustomerAuditCancellationRequest | internal_audit.InternalScheduleChangeRequest | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    plan = await audit_service.get_audit_plan(db, audit_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="audit plan not found")
-    await _check_factory_access(plan, scope, db)
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
     try:
-        plan = await audit_service.cancel_audit_plan(db, plan, scope.user.user_id)
+        if plan.audit_category == "customer":
+            if req is not None and not isinstance(req, schemas.audit.CustomerAuditCancellationRequest):
+                raise ValueError("取消客户审核须记录客户通知依据")
+            plan = await customer_audit_service.lock_customer_plan(db, plan)
+            if plan.status not in {"planned", "in_progress"} or (plan.status == "in_progress" and req is None):
+                raise ValueError("已开始的客户审核须凭客户通知取消并保留历史")
+            if req is not None:
+                cancellation = req.model_dump(mode="json")
+                plan.customer_audit_data = {**(plan.customer_audit_data or {}), "cancellation": cancellation}
+            previous = plan.status
+            plan.status = "cancelled"
+            db.add(AuditLog(
+                table_name="audit_plans", record_id=plan.audit_id, action="TRANSITION",
+                changed_fields={"status": {"before": previous, "after": "cancelled"}},
+                operated_by=scope.user.user_id, factory_id=plan.factory_id,
+            ))
+            await db.commit()
+            await db.refresh(plan)
+        elif plan.audit_category == "internal":
+            await require_audit_access(db, scope, plan.audit_category, PermissionLevel.APPROVE)
+            await internal_audit_service.lock_plan(db, plan)
+            check_product_line_access(plan.product_line_code, scope)
+            if plan.status != "planned" or req is None or not req.reason.strip():
+                raise ValueError("仅计划中的内部审核可凭批准原因取消")
+            await internal_audit_service.change_status(db, plan, "cancelled", scope.user.user_id, {"reason": req.reason})
+        else:
+            plan = await audit_service.cancel_audit_plan(db, plan, scope.user.user_id)
         return schemas.audit.AuditPlanResponse.model_validate(plan)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/{audit_id}/suspend")
+async def suspend_internal_audit(
+    audit_id: uuid.UUID, req: internal_audit.InternalScheduleChangeRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    if plan.audit_category != "internal":
+        raise HTTPException(404, "内部审核不存在")
+    await require_audit_access(db, scope, "internal", PermissionLevel.APPROVE)
+    try:
+        await internal_audit_service.lock_plan(db, plan)
+        if plan.status != "in_progress" or not req.follow_up_date or not req.reason.strip():
+            raise ValueError("暂停执行中的内部审核须记录原因和后续日期")
+        suspension = req.model_dump(mode="json", exclude_none=True)
+        plan.internal_audit_data = dict(plan.internal_audit_data or {}) | {"suspension": suspension}
+        await internal_audit_service.change_status(db, plan, "suspended", scope.user.user_id, suspension)
+        return {"status": plan.status, **suspension}
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
 
 
 @router.put("/{audit_id}/customer-confirm", response_model=schemas.audit.AuditPlanResponse)
@@ -306,30 +430,16 @@ async def confirm_customer_audit(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    plan = await audit_service.get_audit_plan(db, audit_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="audit plan not found")
-    await _check_factory_access(plan, scope, db)
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
     if plan.audit_category != "customer":
         raise HTTPException(status_code=400, detail="not a customer audit")
 
-    plan.customer_confirmation_doc = [
-        a.model_dump() for a in req.attachments
-    ] if req.attachments else []
-
-    audit_log = AuditLog(
-        table_name="audit_plans",
-        record_id=audit_id,
-        action="CUSTOMER_CONFIRM",
-        changed_fields={"customer_confirmation_date": req.confirmation_date.isoformat()},
-        operated_by=scope.user.user_id,
-    )
-    db.add(audit_log)
-    await db.commit()
-    await db.refresh(plan)
+    try:
+        plan = await customer_audit_evidence_service.record_plan_confirmation(db, plan, req, scope.user.user_id)
+    except ValueError as error:
+        await db.rollback()
+        raise HTTPException(400, str(error)) from error
     return schemas.audit.AuditPlanResponse.model_validate(plan)
 
 
@@ -338,19 +448,151 @@ async def get_plan_findings(
     audit_id: uuid.UUID,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=1000),
+    status: str | None = Query(None),
+    stage: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.VIEW)
     items, total = await audit_service.list_audit_findings(
-        db, page, page_size, audit_id=audit_id,
-        factory_id=scope.effective_factory_id,
+        db, page, page_size, audit_id=audit_id, status=status, factory_id=plan.factory_id,
+        finding_stage=stage if plan.audit_category == "customer" else None,
     )
+    findings = [schemas.audit.AuditFindingResponse.model_validate(f) for f in items]
+    if plan.audit_category == "customer" and stage:
+        for finding in findings:
+            if finding.assignee_id is None and "owner" not in finding.missing_requirements:
+                # Legacy findings were tracked by their record owner before explicit assignments.
+                finding.assignee_id = finding.created_by
     return schemas.audit.AuditFindingListResponse(
-        items=[schemas.audit.AuditFindingResponse.model_validate(f) for f in items],
+        items=findings,
         total=total,
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/{audit_id}/reports")
+async def audit_reports(audit_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.VIEW)
+    rows = internal_audit_service.reports(plan) if plan.audit_category == "internal" else (plan.customer_audit_data or {}).get("reports", [])
+    return {"items": rows, "current_version": rows[-1]["version"] if rows else None}
+
+
+@router.get("/{audit_id}/participants")
+async def internal_audit_participants(
+    audit_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    if plan.audit_category != "internal":
+        raise HTTPException(404, "内部审核不存在")
+    await require_audit_access(db, scope, "internal", PermissionLevel.VIEW)
+    return await internal_audit_service.list_participants(db, plan)
+
+
+@router.post("/{audit_id}/reports")
+async def register_audit_report(
+    audit_id: uuid.UUID, request: schemas.audit.CustomerAuditReportRequest | internal_audit.InternalReportRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
+    try:
+        if plan.audit_category == "internal" and isinstance(request, internal_audit.InternalReportRequest):
+            return await internal_audit_service.add_report(db, plan, request, scope.user.user_id)
+        if plan.audit_category == "customer" and isinstance(request, schemas.audit.CustomerAuditReportRequest):
+            return await customer_audit_evidence_service.add_report(db, plan, request, scope.user.user_id)
+        raise ValueError("报告字段与审核类型不匹配")
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.post("/{audit_id}/reports/{version}/publish")
+async def publish_internal_report(
+    audit_id: uuid.UUID, version: int, request: internal_audit.PublishReportRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    if plan.audit_category != "internal":
+        raise HTTPException(404, "内部审核不存在")
+    await require_audit_access(db, scope, "internal", PermissionLevel.CREATE)
+    try:
+        return await internal_audit_service.publish_report(db, plan, version, request, scope.user.user_id)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.get("/{audit_id}/revisions")
+async def audit_revisions(audit_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.VIEW)
+    data = plan.internal_audit_data if plan.audit_category == "internal" else plan.customer_audit_data
+    return {"items": (data or {}).get("criteria_revisions", [])}
+
+
+@router.post("/{audit_id}/revisions")
+async def revise_audit_criteria(
+    audit_id: uuid.UUID, request: schemas.audit.CustomerAuditRevisionRequest | internal_audit.InternalRevisionRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.APPROVE)
+    try:
+        if plan.audit_category == "internal" and isinstance(request, internal_audit.InternalRevisionRequest):
+            return await internal_audit_service.change_criteria(db, plan, request, scope.user.user_id)
+        if plan.audit_category == "customer" and isinstance(request, schemas.audit.CustomerAuditRevisionRequest):
+            return await customer_audit_evidence_service.record_criteria_revision(db, plan, request, scope.user.user_id)
+        raise ValueError("准则修订字段与审核类型不匹配")
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.post("/{audit_id}/re-audits", response_model=schemas.audit.AuditPlanResponse)
+async def register_reaudit(
+    audit_id: uuid.UUID, request: internal_audit.InternalReauditRequest | schemas.audit.CustomerReauditRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.APPROVE)
+    try:
+        if plan.audit_category == "internal" and isinstance(request, internal_audit.InternalReauditRequest):
+            return await internal_audit_service.create_reaudit(db, plan, request, scope.user.user_id)
+        if plan.audit_category == "customer" and isinstance(request, schemas.audit.CustomerReauditRequest):
+            return await customer_audit_evidence_service.create_reaudit(db, plan, request, scope.user.user_id)
+        raise ValueError("复审字段与审核类型不匹配")
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.post("/{audit_id}/schedule")
+async def schedule_customer_audit(
+    audit_id: uuid.UUID, request: schemas.audit.CustomerAuditScheduleRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    plan = await scoped_customer_audit(db, audit_id, scope, PermissionLevel.CREATE)
+    try:
+        return await customer_audit_evidence_service.schedule_audit(db, plan, request, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.get("/{audit_id}/export")
+async def export_customer_audit(
+    audit_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    plan = await get_scoped_audit_plan(db, audit_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.VIEW)
+    try:
+        if plan.audit_category == "internal":
+            report = await internal_audit_report_service.build_internal_audit_report(db, plan)
+        elif plan.audit_category == "customer":
+            report = await customer_audit_report_service.build_customer_audit_report(db, plan)
+        else:
+            raise HTTPException(404, "无可导出的审核证据")
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return excel_response(report, f"{plan.plan_no}.xlsx")

@@ -3,6 +3,8 @@ import pytest
 from sqlalchemy import select
 
 from app.api.auth import register
+from app.core.deps import RequestScope
+from app.core.factory_scope import FactoryScope, ProductLineScope
 from app.models.user import User
 from app.schemas.auth import RegisterRequest
 
@@ -21,7 +23,8 @@ async def test_register_sets_legacy_role(db, admin_user):
         email=None,
         role_key="admin",  # admin role exists via admin_user fixture
     )
-    resp = await register(req, db, admin_user)
+    scope = RequestScope(FactoryScope(None, admin_user.factory_id), admin_user.factory_id, ProductLineScope("ALL", None), admin_user)
+    resp = await register(req, db, admin_user, scope)
     assert resp.role_key == "admin"
 
     result = await db.execute(select(User).where(User.username == "newuser_logrole"))

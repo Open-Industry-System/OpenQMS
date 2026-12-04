@@ -8,9 +8,10 @@ from app.models.agent_plugin import AgentPluginGrant, AgentPluginInstallation
 from app.models.capa import CAPAEightD
 from app.models.agent_readonly_control import AgentTaskControl, AgentTaskUpdate
 from app.models.agent_task import AgentRun, AgentTaskMessage
-from app.schemas.agent_control import ActivityQuery, ActivityPage, InstallationDirectory, InstallationChoice
+from app.schemas.agent_control import ActivityQuery, ActivityPage, EvidenceTaskCapability, InstallationDirectory, InstallationChoice, TaskCapability, TaskCapabilityDirectory
 from app.schemas.agent_plugin import PluginManifest
-from app.services.agent_runtime import checkpoint_service, readonly_delivery, task_service
+from app.services.agent.permissions.catalog import get_capability
+from app.services.agent_runtime import checkpoint_service, evidence_readers, readonly_delivery, result_shares, runtime_access, task_service
 from app.services.agent_runtime.task_controls import _current_run, _task_binding
 
 
@@ -66,6 +67,7 @@ async def _choices(db, scope, report_id):
         grants = list((await db.scalars(select(AgentPluginGrant)
             .execution_options(populate_existing=True))).all())
     choices = []
+    evidence_scopes = await evidence_readers.grant_scopes(db, grants)
     for plugin in plugins:
         try:
             manifest = PluginManifest.model_validate(plugin.manifest)
@@ -76,7 +78,7 @@ async def _choices(db, scope, report_id):
         trial = task_service.trial_for_target(db, plugin, scope.user.user_id, target)
         these_grants = [row for row in grants if row.installation_id == plugin.installation_id]
         _, ready = task_service._read_grants(None, target, manifest, levels, factories, lines,
-            these_grants, trial=trial)
+            these_grants, trial=trial, evidence_scopes=evidence_scopes)
         if not ready:
             ready = await _text_discoverable(db, scope, target, manifest, trial, these_grants, levels, factories, lines)
         if ready:
@@ -116,6 +118,7 @@ async def list_installations(db, scope, report_id: UUID) -> dict:
             if grant is not None:
                 grants.setdefault(plugin.installation_id, []).append(grant)
     choices = []
+    evidence_scopes = await evidence_readers.grant_scopes(db, [row for values in grants.values() for row in values])
     for plugin_id, plugin in plugins.items():
         try:
             manifest = PluginManifest.model_validate(plugin.manifest)
@@ -124,13 +127,56 @@ async def list_installations(db, scope, report_id: UUID) -> dict:
         trial = task_service.trial_for_target(db, plugin, scope.user.user_id, target)
         these_grants = grants.get(plugin_id, [])
         _, ready = task_service._read_grants(None, target, manifest, levels, factories, lines,
-            these_grants, trial=trial)
+            these_grants, trial=trial, evidence_scopes=evidence_scopes)
         if not ready:
             ready = await _text_discoverable(db, scope, target, manifest, trial, these_grants, levels, factories, lines)
         if ready:
             choices.append(InstallationChoice(installation_id=plugin_id,
                 plugin_key=plugin.plugin_key, plugin_version=plugin.plugin_version))
     return InstallationDirectory(items=choices).model_dump(mode="json")
+
+
+async def list_task_capabilities(db, scope, task_id: UUID) -> TaskCapabilityDirectory:
+    task = await task_service.get_task_for_view(db, scope, task_id)
+    empty = TaskCapabilityDirectory(items=[])
+    if task.status != "ready":
+        return empty
+    run = await _current_run(db, task_id)
+    if run is None or run.status not in {"pending", "active"}:
+        return empty
+    with db.no_autoflush:
+        installation = await db.scalar(select(AgentPluginInstallation).where(
+            AgentPluginInstallation.installation_id == task.preferred_installation_id,
+            AgentPluginInstallation.enabled.is_(True),
+        ).execution_options(populate_existing=True))
+    if (installation is None or installation.installation_id != run.installation_id
+            or installation.plugin_version != run.plugin_version):
+        return empty
+    try:
+        authority = await runtime_access.authorize_task(db, task, installation)
+        runtime_access.require_installation_delivery(
+            db.info.get("tenant_binding"), installation, "internal", "masked", trial=authority.trial,
+        )
+    except PermissionError:
+        return empty
+    capability_id = task_service.TARGET_SUMMARY
+    if not any(item.allowed and item.id == capability_id for item in authority.capabilities):
+        return empty
+    spec = get_capability(capability_id, profile="baseline" if authority.trial is None else authority.trial.profile)
+    if spec is None:
+        return empty
+    details = dict(kind=spec.kind, required_permission=spec.required_level.name, projection=spec.projection,
+        approval_floor=spec.approval_floor.name, report_id=task.target_capa_id, factory_id=task.factory_id,
+        product_line_code=authority.target_product_line_code)
+    items = [TaskCapability(
+        id=spec.id, module=spec.owner.value, **details,
+    )]
+    if authority.trial is not None:
+        for name, objects in sorted(authority.evidence_objects.items()):
+            source = get_capability(name, profile=authority.trial.profile)
+            items.append(EvidenceTaskCapability(id=name, module=source.owner.value,
+                source_object_ids=sorted(objects), **details))
+    return TaskCapabilityDirectory(items=items)
 
 
 async def _run(db, task, run_id):
@@ -345,11 +391,12 @@ async def get_activity(db, scope, task_id: UUID, *, before_sequence=None,
         run = await _current_run(db, task_id)
         if run is not None:
             run = await _run(db, task, run.run_id)
+        visibility = await result_shares.task_visibility(db, task_id)
         await _final_sources(db, scope, task, items)
         task = await task_service.get_task_for_view(db, scope, task_id)
         if _task_binding(task) != binding:
             raise PermissionError("Activity association unavailable")
-        return ActivityPage(task_id=task_id, task_status=task.status,
+        return ActivityPage(task_id=task_id, visibility=visibility, task_status=task.status,
             run_id=None if run is None else run.run_id, run_status=None if run is None else run.status,
             lease_epoch=None if run is None else run.lease_epoch,
             window_end_sequence=window, next_before_sequence=page[-1].sequence if more else None,

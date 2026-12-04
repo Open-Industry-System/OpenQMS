@@ -60,7 +60,7 @@ def test_paired_protocol_deltas_preserve_published_parents_and_single_heads():
     public = (root / 'alembic/versions/20261115_r5_responses.py').read_text()
     tenant = (root / 'alembic_tenant/versions/tv014_r5_responses.py').read_text()
     assert public.replace(PUBLIC, TENANT).replace(PARENT, TENANT_PARENT) == tenant
-    for directory, expected in [('alembic', '20261116_security_main_merge'), ('alembic_tenant', TENANT)]:
+    for directory, expected in [('alembic', '20261202_agent_scar_drafts'), ('alembic_tenant', 'tv016_agent_product_gates')]:
         config = Config(); config.set_main_option('script_location', str(root / directory))
         assert ScriptDirectory.from_config(config).get_heads() == [expected]
 
@@ -148,7 +148,7 @@ async def test_current_tenant_protocol_column_has_full_parity(mig_db_url, monkey
     from app.schemas.platform import TenantCreateRequest
     from app.services import tenant_migrator
     from app.services.tenant_schema_diff import load_snapshot_manifest
-    await asyncio.to_thread(command.upgrade, _migration_config(mig_db_url), PUBLIC)
+    await asyncio.to_thread(command.upgrade, _migration_config(mig_db_url), 'head')
     engine = create_async_engine(mig_db_url, poolclass=NullPool)
     monkeypatch.setattr(tenant_migrator, 'engine', engine)
     try:
@@ -159,6 +159,11 @@ async def test_current_tenant_protocol_column_has_full_parity(mig_db_url, monkey
             assert await maintenance.schema_state() == 'current'
             assert await maintenance.compare_schema('public', load_snapshot_manifest()) == []
         async with engine.connect() as connection:
-            assert await connection.scalar(sa.text(f'SELECT version_num FROM "{tenant.schema_name}".tenant_schema_version')) == TENANT
+            assert await connection.scalar(sa.text("""
+                SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = :schema AND table_name = 'agent_model_deployments'
+                  AND column_name = 'api_protocol')
+            """), {"schema": tenant.schema_name})
+            assert await connection.scalar(sa.text(f'SELECT version_num FROM "{tenant.schema_name}".tenant_schema_version')) == tenant_migrator.REVISION
     finally:
         await engine.dispose()

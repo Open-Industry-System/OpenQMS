@@ -82,9 +82,11 @@ class AttributeMeasurementBulkUpsert(BaseModel):
 class AttributeResultResponse(BaseModel):
     result_id: uuid.UUID
     study_id: uuid.UUID
-    effectiveness: float
-    miss_rate: float
-    false_alarm_rate: float
+    effectiveness: float | None
+    miss_rate: float | None
+    false_alarm_rate: float | None
+    reference_accept_count: int | None = None
+    reference_reject_count: int | None = None
     kappa_within: float | None
     kappa_vs_standard: float | None
     kappa_between: float | None

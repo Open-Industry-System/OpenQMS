@@ -11,8 +11,19 @@ from app.core.tenant_utils import strict_tenant_search_path_sql
 from app.core.tenant_sql_tokens import rewrite_qualifiers, scan_sql
 
 MANIFEST_PATH = Path(__file__).resolve().parents[2] / "alembic_tenant/snapshot/manifest.json"
+MODULE_GATE_PREDECESSOR_PATH = MANIFEST_PATH.parents[1] / "module_gate_predecessor.json"
 EXCLUDED = frozenset({"tenants", "tenant_migrations", "tenant_attachment_storage_disposals", "platform_login_attempts", "platform_admin_users", "reference_templates",
                       "alembic_version", "tenant_schema_version"})
+_AGENT_PRODUCT_TABLES = frozenset({
+    "agent_draft_requests", "agent_result_shares", "agent_pfmea_revision_drafts", "agent_scar_drafts",
+})
+_AGENT_PRODUCT_OBJECTS = frozenset({
+    ("column", "agent_tasks.initial_approval_mode"),
+    ("column", "agent_tasks.approval_mode"),
+    ("constraint", "agent_tasks.ck_agent_tasks_initial_approval_mode"),
+    ("constraint", "agent_tasks.ck_agent_tasks_approval_mode"),
+    ("column", "agent_projection_receipts.source_object_id"),
+})
 
 
 @dataclass(frozen=True)
@@ -146,9 +157,30 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
                                   manifest: dict, *, baseline_only: bool = False, predecessor: str | None = None) -> list[SchemaDifference]:
     if reference_schema != "public":
         raise ValueError("Only canonical public schema is a supported reference")
+    if baseline_only and predecessor is not None:
+        raise ValueError("Unsupported schema predecessor")
     strict_tenant_search_path_sql(tenant_schema)
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
+    if baseline_only or predecessor is not None:
+        # Only the canonical reference is rolled back to the reviewed shape.
+        # Extra or partially applied objects in a tenant stay visible.
+        reference = {
+            key: value for key, value in reference.items()
+            if key not in _AGENT_PRODUCT_OBJECTS
+            and not (key[0] in {"table", "column", "constraint", "index", "trigger"}
+                     and key[1].split(".", 1)[0] in _AGENT_PRODUCT_TABLES)
+        }
+    if predecessor == "tv015_module_gate_evidence":
+        predecessor = None
+    if (baseline_only or predecessor is not None) and ("column", "capa_eightd.gate_evidence") in reference:
+        delta = json.loads(MODULE_GATE_PREDECESSOR_PATH.read_text())
+        for kind, key in delta["added"]:
+            reference.pop((kind, key), None)
+        for kind, key, definition in delta["replaced"]:
+            reference[(kind, key)] = definition
+    if predecessor == "tv014_r5_responses" and not baseline_only:
+        predecessor = None
     # Only historical reference shapes exclude the two reviewed later columns.
     # Current parity and the tenant side remain complete and fail closed.
     if baseline_only or (predecessor is not None and predecessor not in {"tv007_characteristic_refs", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge"}):
@@ -168,7 +200,7 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
                      or (key[0] == "text_search_config" and f"TEXT SEARCH CONFIGURATION:{key[1]}" in keys)}
     if predecessor is not None:
         known = {"tv002_agent_task_core", "tv003_agent_readonly_delivery", "tv004_agent_readonly_controls", "tv005_agent_task_attachments", "tv006_agent_read_tasks", "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv010_refresh_sessions", "tv013_r5_main_merge"}
-        if predecessor not in known or baseline_only:
+        if predecessor not in known:
             raise ValueError("Unsupported schema predecessor")
         # Filter only the public reference; tenant objects remain fully visible.
         recovery_tables = {"agent_d4_recovery_checkpoints", "agent_d4_recovery_restarts", "agent_d4_task_parent_grants"}

@@ -3,7 +3,7 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -24,6 +24,7 @@ class IqcInspection(Base):
     )
     part_no: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     part_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    part_revision: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     lot_no: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     lot_qty: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     sample_qty: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -77,6 +78,7 @@ class IqcInspection(Base):
     )
     judged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     has_safety_defect: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    workflow_data: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     linked_customer_complaint_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("customer_complaints.complaint_id", ondelete="SET NULL"), nullable=True
     )

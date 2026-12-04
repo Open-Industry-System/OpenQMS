@@ -1,0 +1,247 @@
+"""Quality Agent browser gates on the owned, normal-policy runtime."""
+
+import asyncio
+import json
+import os
+import socket
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import HTTPException, Request
+from sqlalchemy import select, update
+
+from app.api import dashboard, erp, fmea, knowledge, mes, plm, product_line
+from app.core.permissions import Module, PermissionLevel
+from app.database import TenantBase
+from app.models.capa import CAPAEightD, CapaRootCauseVerification
+from app.models.erp import ERPConnection, ERPSyncJob
+from app.models.mes import MESConnection, MESSyncJob
+from app.models.role import RoleDefinition, RolePermission
+from app.models.user import User
+from app.services.mes_service import MESSyncService
+from tests.ci.browser_runtime import browser_environment, resolve_browser
+
+pytest_plugins = ["tests.e2e.agent_local_trial_harness"]
+
+
+async def seed_browser_data(owned):
+    now = datetime.now(UTC)
+    next_run = now + timedelta(days=1)
+    async with owned.session() as db:
+        executor = await db.get(User, owned.user_id)
+        engineer = (await db.scalars(select(RoleDefinition).where(RoleDefinition.role_key == "field_qe"))).one()
+        executor.role_id = engineer.id
+        executor.legacy_role = engineer.role_key
+        owned.role_id = engineer.id
+        report_b = CAPAEightD(
+            document_no="8D-AGENT-GATE-B", title="Second approved-scope 8D report",
+            status="D4_ROOT_CAUSE", factory_id=owned.factory_id,
+            product_line_code=owned.line, created_by=owned.admin_user_id,
+        )
+        connection_data = {
+            "factory_id": owned.factory_id,
+            "product_line_code": owned.line,
+            "connector_type": "mock",
+            "created_by": owned.admin_user_id,
+        }
+        healthy_erp = ERPConnection(name="Gate ERP", **connection_data)
+        failing_mes = MESConnection(name="Gate MES", **connection_data)
+        db.add_all([report_b, healthy_erp, failing_mes])
+        await db.flush()
+        db.add_all([
+            ERPSyncJob(
+                connection_id=healthy_erp.connection_id, factory_id=owned.factory_id,
+                data_type="purchase_orders", status="completed", completed_at=now, checkpoint=now,
+                next_run_at=next_run,
+            ),
+            MESSyncJob(
+                connection_id=failing_mes.connection_id, factory_id=owned.factory_id,
+                data_type="production_orders", status="failed", completed_at=now,
+                consecutive_failures=1, error_message="同步超时", next_run_at=next_run,
+            ),
+        ])
+        await db.commit()
+        return report_b.report_id
+
+
+async def login_for_browser(owned, username):
+    from tests.e2e.agent_local_trial_harness import PASSWORD
+
+    response = await owned.client.post("/api/auth/login", json={"username": username, "password": PASSWORD})
+    assert response.status_code == 200, f"Login failed for owned fixture role, HTTP {response.status_code}"
+    login = response.json()
+    return {"access_token": login["access_token"], "refresh_token": login["refresh_token"]}
+
+
+async def quality_business_snapshot(owned):
+    sources = (
+        "capa_eightd", "capa_root_cause_verification", "control_plans", "fmea_documents",
+        "iqc_inspections", "supplier_scars",
+    )
+    async with owned.session() as db:
+        snapshot = {}
+        for source in sources:
+            table = TenantBase.metadata.tables[source]
+            rows = await db.execute(select(table).order_by(*table.primary_key.columns))
+            snapshot[source] = rows.mappings().all()
+        return snapshot
+
+
+def unused_loopback_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+async def stop_vite(process):
+    if process.returncode is not None:
+        return
+    process.terminate()
+    try:
+        await asyncio.wait_for(process.wait(), 10)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+
+
+async def wait_for_vite(process, address):
+    async with httpx.AsyncClient(trust_env=False) as client:
+        for _ in range(240):
+            if process.returncode is not None:
+                pytest.fail("Owned Vite exited during setup")
+            try:
+                if (await client.get(address, timeout=1)).status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.05)
+    pytest.fail("Owned Vite did not become ready")
+
+
+@pytest.mark.ci_browser
+@pytest.mark.asyncio
+async def test_quality_agent_product_browser(local_trial_server, tmp_path, monkeypatch):
+    from tests.e2e.agent_local_trial_harness import execute_cli
+    from tests.e2e.test_agent_local_trial_process import revoke_cli
+
+    owned = local_trial_server
+    for module in (dashboard, erp, fmea, knowledge, mes, plm, product_line):
+        owned.app.include_router(module.router)
+    # Keep the aged MES failure available for inspection without scheduler retries.
+    # The real connection endpoints and their persisted rows remain in use.
+    async def hold_mes_sync(_db):
+        return None
+
+    monkeypatch.setattr(MESSyncService, "run_sync_round", staticmethod(hold_mes_sync))
+    report_b = await seed_browser_data(owned)
+    await owned.enable()
+    nonce = uuid4().hex
+    original_capa_level = None
+
+    @owned.app.post("/__quality_agent_browser/{action}")
+    async def control_fixture(action: str, request: Request):
+        nonlocal expected_business, original_capa_level
+        if request.headers.get("X-Acceptance-Nonce") != nonce:
+            raise HTTPException(404)
+        if action in {"run", "checkpoint"}:
+            code, stdout, stderr = await execute_cli(
+                owned, tmp_path, checkpoint="save" if action == "checkpoint" else "off", key=uuid4().hex,
+            )
+            assert await quality_business_snapshot(owned) == expected_business
+            return {"code": code, "output": json.loads(stdout) if stdout else None,
+                    "safe_failure": stderr == "TRIAL_RUN_FAILED\n"}
+        if action == "revoke":
+            return await revoke_cli(owned, tmp_path)
+        if action == "edit":
+            async with owned.session() as db:
+                result = await db.execute(update(CapaRootCauseVerification).where(
+                    CapaRootCauseVerification.capa_id == owned.report_id,
+                    CapaRootCauseVerification.conclusion == "pending",
+                ).values(conclusion="failed"))
+                assert result.rowcount == 1
+                await db.commit()
+            expected_business = await quality_business_snapshot(owned)
+            return {"changed": True}
+        if action in {"withdraw", "restore"}:
+            async with owned.session() as db:
+                role_permission = await db.scalar(select(RolePermission).where(
+                    RolePermission.role_id == owned.role_id, RolePermission.module == Module.CAPA,
+                ))
+                assert role_permission is not None
+                if action == "withdraw":
+                    assert original_capa_level is None
+                    original_capa_level = role_permission.permission_level
+                    role_permission.permission_level = PermissionLevel.NONE
+                elif original_capa_level is not None:
+                    role_permission.permission_level = original_capa_level
+                    original_capa_level = None
+                await db.commit()
+            return {"changed": True}
+        raise HTTPException(404)
+
+    frontend = Path(__file__).resolve().parents[3] / "frontend"
+    chromium = resolve_browser(frontend, os.environ)
+    port = unused_loopback_port()
+    address = f"http://127.0.0.1:{port}"
+    logins = {
+        "engineer": await login_for_browser(owned, "trial-executor"),
+        "admin": await login_for_browser(owned, owned.admin_username),
+    }
+    expected_business = await quality_business_snapshot(owned)
+    target_contract = os.environ.get("OPENQMS_AGENT_PRODUCT_FULL") == "1"
+    browser_args = ["--config", "playwright.agent.config.ts", "--reporter", "json", "quality-agent-product-gates.ts"]
+    if not target_contract:
+        browser_args.extend(("--grep-invert", "@target"))
+    env = browser_environment(os.environ, {
+        "BACKEND_URL": owned.base_url,
+        "AGENT_BROWSER_URL": address,
+        "AGENT_BACKEND_URL": owned.base_url,
+        "AGENT_HARNESS_NONCE": nonce,
+        "AGENT_BROWSER_LOGIN": json.dumps(logins),
+        "AGENT_BROWSER_TENANT": owned.slug,
+        "AGENT_BROWSER_REPORT": str(owned.report_id),
+        "AGENT_BROWSER_REPORT_B": str(report_b),
+        "AGENT_BROWSER_ARTIFACTS": str(tmp_path / "playwright"),
+        "OPENQMS_AGENT_BROWSER_EXECUTABLE": str(chromium),
+    })
+
+    with (tmp_path / "vite.log").open("wb") as log:
+        vite = await asyncio.create_subprocess_exec(
+            "node", str(frontend / "node_modules/vite/bin/vite.js"),
+            "--host", "127.0.0.1", "--port", str(port), "--strictPort",
+            cwd=frontend, env=env, stdout=log, stderr=log,
+        )
+        browser = None
+        try:
+            await wait_for_vite(vite, address)
+            browser = await asyncio.create_subprocess_exec(
+                "node", str(frontend / "node_modules/@playwright/test/cli.js"),
+                "test", *browser_args,
+                cwd=frontend, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(browser.communicate(), 180)
+            (tmp_path / "browser.json").write_bytes(stdout)
+            (tmp_path / "browser.stderr.log").write_bytes(stderr)
+            report = json.loads(stdout)
+            assert not report["errors"], report["errors"]
+            assert report["stats"]["skipped"] == 0, report["stats"]
+            assert await quality_business_snapshot(owned) == expected_business
+            outcomes = []
+            for suite in report["suites"]:
+                outcomes.extend(
+                    f"{spec['title']} · {spec['tests'][0]['status']}"
+                    for spec in suite["specs"]
+                )
+            assert outcomes, "No browser product gates executed"
+            print("\n".join(outcomes))
+            assert browser.returncode == 0, f"{report['stats']} · report {tmp_path / 'browser.json'}"
+        finally:
+            if browser is not None and browser.returncode is None:
+                browser.kill()
+                await browser.wait()
+            await stop_vite(vite)
+            for credential in ("installation.secret", "admin.jwt"):
+                (tmp_path / credential).unlink(missing_ok=True)

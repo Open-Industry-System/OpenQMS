@@ -1,15 +1,15 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Button, Space, Modal, Spin, Typography, message, Input, Card, Tag, Empty, Table, InputNumber, Result, DatePicker, Select, Row, Col } from 'antd';
-import { ArrowLeftOutlined, PlusOutlined, CheckCircleOutlined, BulbOutlined } from '@ant-design/icons';
+import { Button, Space, Modal, Spin, Typography, message, Input, Card, Tag, Empty, Table, InputNumber, DatePicker, Select } from 'antd';
+import { ArrowLeftOutlined, PlusOutlined, BulbOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import dayjs from 'dayjs';
 import { getFMEA, deleteFMEA, type RecommendationAdoption } from '../../../api/fmea';
-import type { FMEADocument, GraphNode, GraphEdge, WizardScope } from '../../../types';
+import type { FMEADocument, GraphData, GraphNode, GraphEdge, WizardScope } from '../../../types';
 import { useWizardSave, type SaveStatus } from '../../../hooks/useWizardSave';
 import { useWizardValidation } from '../../../hooks/useWizardValidation';
 import { useDfmeaRules } from '../../../utils/dfmeaRules';
-import { calculateAP } from '../../../utils/fmea';
+import { downloadFmeaReport } from '../../../utils/fmeaReport';
+import WizardOptimization from '../../../components/fmea/WizardOptimization';
 import { buildRows, getRowSeverity, getProcessChain, type FMEARow } from '../../../utils/fmeaTable';
 import { cascadeDeleteStructureNode } from '../../../utils/wizardCascadeDelete';
 import WizardSidebar from '../../../components/dfmea/WizardSidebar';
@@ -25,7 +25,12 @@ import { createWizardFailureChain, ensureCauseControls } from '../../../utils/wi
 import CharacteristicEditor from '../../../components/fmea/CharacteristicEditor';
 import { updateFunctionCharacteristics } from '../../../utils/fmeaCharacteristics';
 
-const { Title, Paragraph } = Typography;
+const { Title } = Typography;
+const designFunctionTypes = new Map([
+  ['System', 'ProcessItemFunction'],
+  ['Subsystem', 'ProcessStepFunction'],
+  ['Component', 'ProcessWorkElementFunction'],
+]);
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -46,6 +51,7 @@ export default function DFMEAWizardPage() {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [wizardScope, setWizardScope] = useState<WizardScope>({});
+  const [result, setResult] = useState('');
   const [currentStep, setCurrentStep] = useState(0);
   const [conflictOpen, setConflictOpen] = useState(false);
 
@@ -55,10 +61,11 @@ export default function DFMEAWizardPage() {
    *  exit → reopen: a saved draft's earlier steps stay navigable. */
   const completedSteps = useMemo(() => {
     const set = new Set<number>();
-    const hasScope = !!(wizardScope.team || wizardScope.timeframe || wizardScope.tool || wizardScope.task || wizardScope.trend);
+    const hasScope = !!(wizardScope.scope || wizardScope.purpose || wizardScope.team
+      || wizardScope.timeframe || wizardScope.tool || wizardScope.task || wizardScope.trend);
     const hasAny = nodes.length > 0;
     const hasStructure = nodes.some(n => ['System', 'Subsystem', 'Component', 'Interface', 'DesignParameter'].includes(n.type));
-    const hasFunction = nodes.some(n => ['ProcessWorkElementFunction', 'ProcessItemFunction', 'ProcessStepFunction'].includes(n.type));
+    const hasFunction = nodes.some(n => n.type.endsWith('Function'));
     const hasFailure = nodes.some(n => n.type === 'FailureMode');
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const hasRating = buildRows(nodes, edges).some(r => {
@@ -118,14 +125,16 @@ export default function DFMEAWizardPage() {
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
   const scopeRef = useRef(wizardScope);
+  const resultRef = useRef('');
   useEffect(() => { nodesRef.current = nodes; }, [nodes]);
   useEffect(() => { edgesRef.current = edges; }, [edges]);
   useEffect(() => { scopeRef.current = wizardScope; }, [wizardScope]);
 
-  /** Stable hash of the full persisted state — captures every editable field
-   *  (name, type, requirement, specification, S/O/D, optimization, scope). */
+  const graphData = useCallback((nodes: GraphNode[], edges: GraphEdge[], wizardScope: WizardScope): GraphData => ({
+    nodes, edges, wizardScope, ...(resultRef.current && { result: resultRef.current }),
+  }), []);
   const computeHash = (n: GraphNode[], e: GraphEdge[], s: WizardScope) =>
-    JSON.stringify({ nodes: n, edges: e, scope: s });
+    JSON.stringify(graphData(n, e, s));
 
   // Load FMEA document
   useEffect(() => {
@@ -138,6 +147,8 @@ export default function DFMEAWizardPage() {
       const loadedNodes = doc.graph_data?.nodes || [];
       const loadedEdges = doc.graph_data?.edges || [];
       const loadedScope = doc.graph_data?.wizardScope || {};
+      const loadedResult = doc.graph_data?.result ?? '';
+      resultRef.current = loadedResult;
       // setLockVersion FIRST: useWizardSave.lockVersionRef defaults to 0; if
       // ensureCauseControls triggers immediateSave before this runs, the save
       // would go out with lock_version:0 and 409.
@@ -153,6 +164,7 @@ export default function DFMEAWizardPage() {
       setNodes(normNodes);
       setEdges(normEdges);
       setWizardScope(loadedScope);
+      setResult(loadedResult);
       setLoading(false);
       // If normalization added nodes/edges, persist the fix to the backend.
       // Pass the NORMALIZED hash as dataHash: the save hook writes it into
@@ -162,7 +174,7 @@ export default function DFMEAWizardPage() {
       // user is not silently dropped despite the backend not being fixed.
       if (changed) {
         const normalizedHash = computeHash(normNodes, normEdges, loadedScope);
-        immediateSave({ nodes: normNodes, edges: normEdges, wizardScope: loadedScope }, doc.title, normalizedHash, adoptionsRef.current);
+        immediateSave(graphData(normNodes, normEdges, loadedScope), doc.title, normalizedHash, adoptionsRef.current);
       }
     }).catch((err: unknown) => {
       const e = err as { response?: { data?: { detail?: string } } };
@@ -189,10 +201,9 @@ export default function DFMEAWizardPage() {
     setNodes(newNodes);
     setEdges(newEdges);
     if (newScope !== undefined) setWizardScope(newScope);
-    // Compute hash at enqueue time — NOT at save-success time
-    const hash = computeHash(newNodes, newEdges, newScope ?? wizardScope);
-    debouncedSave({ nodes: newNodes, edges: newEdges, wizardScope: newScope ?? wizardScope }, fmea?.title, hash, adoptionsRef.current);
-  }, [debouncedSave, wizardScope, fmea?.title]);
+    const graph = graphData(newNodes, newEdges, newScope ?? wizardScope);
+    debouncedSave(graph, fmea?.title, JSON.stringify(graph), adoptionsRef.current);
+  }, [debouncedSave, wizardScope, fmea?.title, graphData]);
 
   const goToStep = useCallback((step: number) => {
     setCurrentStep(step);
@@ -200,8 +211,8 @@ export default function DFMEAWizardPage() {
 
   const handleFinish = async () => {
     const completedScope = { ...wizardScope, wizard_completed: true };
-    const hash = computeHash(nodes, edges, completedScope);
-    const success = await immediateSave({ nodes, edges, wizardScope: completedScope }, fmea?.title, hash, adoptionsRef.current);
+    const graph = graphData(nodes, edges, completedScope);
+    const success = await immediateSave(graph, fmea?.title, JSON.stringify(graph), adoptionsRef.current);
     if (!success) {
       // Save hook already surfaced the underlying error (conflict modal or
       // error toast). Don't navigate — the finish did not persist.
@@ -270,6 +281,14 @@ export default function DFMEAWizardPage() {
       wizardScope.timeframe && !timeframeToRange(wizardScope.timeframe) ? wizardScope.timeframe : null;
     return (
       <div style={{ display: 'grid', gap: 12 }}>
+        <Field label={t('wizard.scope.scope')}>
+          <Input aria-label={t('wizard.scope.scope')} value={wizardScope.scope ?? ''}
+            onChange={e => updateGraphData(nodes, edges, { ...wizardScope, scope: e.target.value })} />
+        </Field>
+        <Field label={t('wizard.scope.purpose')}>
+          <Input aria-label={t('wizard.scope.purpose')} value={wizardScope.purpose ?? ''}
+            onChange={e => updateGraphData(nodes, edges, { ...wizardScope, purpose: e.target.value })} />
+        </Field>
         <Field label={t('wizard.scope.team')}>
           <Input value={wizardScope.team || ''} onChange={e => updateGraphData(nodes, edges, { ...wizardScope, team: e.target.value })} />
         </Field>
@@ -465,18 +484,14 @@ export default function DFMEAWizardPage() {
 
   // Step 2 — Function Analysis
   const renderStep2 = () => {
-    const components = nodes.filter(n => n.type === 'Component');
-    if (components.length === 0) return <Empty description={t('wizard.function.title') + ' — ' + t('wizard.structure.empty')} />;
+    const structure = orderStructureNodes(nodes.filter(n => designFunctionTypes.has(n.type)), edges);
+    if (structure.length === 0) return <Empty description={t('wizard.function.title') + ' — ' + t('wizard.structure.empty')} />;
 
-    const handleAddFunction = (compId: string) => {
-      const funcId = `w${crypto.randomUUID()}_func`;
-      const funcNode: GraphNode = {
-        id: funcId, type: 'ProcessWorkElementFunction', name: '',
-        requirement: '', specification: '', severity: 0, occurrence: 0, detection: 0,
-      };
-      updateGraphData([...nodes, funcNode], [...edges, { source: compId, target: funcId, type: 'HAS_FUNCTION' }]);
-    };
-
+    const nodeMap = new Map(nodes.map(node => [node.id, node]));
+    const functionsOf = (partId: string) => edges
+      .filter(edge => edge.source === partId && edge.type === 'HAS_FUNCTION')
+      .map(edge => nodeMap.get(edge.target))
+      .filter((node): node is GraphNode => Boolean(node));
     const handleUpdateFunction = (funcId: string, field: 'name' | 'requirement' | 'specification', value: string) => {
       updateGraphData(nodes.map(n => n.id === funcId ? { ...n, [field]: value } : n), edges);
     };
@@ -486,29 +501,54 @@ export default function DFMEAWizardPage() {
 
     return (
       <div>
-        {components.map(comp => {
-          const funcEdges = edges.filter(e => e.source === comp.id && e.type === 'HAS_FUNCTION');
-          const funcNodes = funcEdges.map(e => nodes.find(n => n.id === e.target)).filter(Boolean) as GraphNode[];
+        {structure.map(part => {
+          const partRelation = part.type === 'Subsystem' ? 'HAS_PROCESS_STEP' : 'HAS_WORK_ELEMENT';
+          const parent = part.type === 'System' ? undefined : edges.find(edge =>
+            edge.target === part.id && edge.type === partRelation && designFunctionTypes.has(nodeMap.get(edge.source)?.type ?? ''),
+          );
+          const parentFunctions = parent ? functionsOf(parent.source) : [];
+          const addFunction = () => {
+            const id = `w${crypto.randomUUID()}_func`;
+            const type = designFunctionTypes.get(part.type)!;
+            const nextEdges = [...edges, { source: part.id, target: id, type: 'HAS_FUNCTION' }];
+            if (parentFunctions.length === 1) {
+              nextEdges.push({ source: parentFunctions[0].id, target: id, type: 'FUNCTION_MAPPED_TO' });
+            }
+            updateGraphData([...nodes, { id, type, name: '', severity: 0, occurrence: 0, detection: 0 }], nextEdges);
+          };
           return (
-            <Card key={comp.id} size="small" title={comp.name} style={{ marginBottom: 12 }}>
-              {funcNodes.map(fn => (
-                <div key={fn.id} style={{ marginBottom: 8 }}>
-                  <Input placeholder={t('wizard.function.functionDesc')} value={fn.name}
-                    onChange={e => handleUpdateFunction(fn.id, 'name', e.target.value)} style={{ marginBottom: 4 }} />
-                  <Input placeholder={t('wizard.function.requirement')} value={fn.requirement || ''}
-                    onChange={e => handleUpdateFunction(fn.id, 'requirement', e.target.value)} style={{ marginBottom: 4 }} />
-                  <Input placeholder={t('wizard.function.specification')} value={fn.specification || ''}
-                    onChange={e => handleUpdateFunction(fn.id, 'specification', e.target.value)} />
-                  <CharacteristicEditor
-                    value={fn.characteristics}
-                    allowedKind="product"
-                    productOptions={[]}
-                    readOnly={false}
-                    onChange={(characteristics) => handleCharacteristicsChange(fn.id, characteristics)}
-                  />
-                </div>
-              ))}
-              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => handleAddFunction(comp.id)}>
+            <Card key={part.id} size="small" title={part.name} style={{ marginBottom: 12 }}>
+              {functionsOf(part.id).map(fn => {
+                const parentLink = edges.find(edge => edge.target === fn.id && edge.type === 'FUNCTION_MAPPED_TO');
+                return (
+                  <div key={fn.id} style={{ marginBottom: 8 }}>
+                    <Input placeholder={t('wizard.function.functionDesc')} value={fn.name}
+                      onChange={e => handleUpdateFunction(fn.id, 'name', e.target.value)} style={{ marginBottom: 4 }} />
+                    <Input placeholder={t('wizard.function.requirement')} value={fn.requirement || ''}
+                      onChange={e => handleUpdateFunction(fn.id, 'requirement', e.target.value)} style={{ marginBottom: 4 }} />
+                    <Input placeholder={t('wizard.function.specification')} value={fn.specification || ''}
+                      onChange={e => handleUpdateFunction(fn.id, 'specification', e.target.value)} />
+                    <CharacteristicEditor
+                      value={fn.characteristics}
+                      allowedKind="product"
+                      productOptions={[]}
+                      readOnly={false}
+                      onChange={characteristics => handleCharacteristicsChange(fn.id, characteristics)}
+                    />
+                    {parent && (
+                      <Select<string> aria-label={t('wizard.function.parentFunction')} placeholder={t('wizard.function.parentFunction')}
+                        value={parentFunctions.some(candidate => candidate.id === parentLink?.source) ? parentLink?.source : undefined}
+                        disabled={!parentFunctions.length} allowClear style={{ width: '100%', marginTop: 4 }}
+                        options={parentFunctions.map(candidate => ({ value: candidate.id, label: candidate.name || candidate.id }))}
+                        onChange={value => {
+                          const otherEdges = edges.filter(edge => !(edge.target === fn.id && edge.type === 'FUNCTION_MAPPED_TO'));
+                          updateGraphData(nodes, value ? [...otherEdges, { source: value, target: fn.id, type: 'FUNCTION_MAPPED_TO' }] : otherEdges);
+                        }} />
+                    )}
+                  </div>
+                );
+              })}
+              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={addFunction}>
                 {t('wizard.failure.addFunction')}
               </Button>
             </Card>
@@ -522,7 +562,7 @@ export default function DFMEAWizardPage() {
   const renderStep3 = () => {
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const processStep = (funcId: string) => getProcessChain(funcId, nodeMap, edges);
-    const functions = nodes.filter(n => ['ProcessWorkElementFunction', 'ProcessItemFunction', 'ProcessStepFunction'].includes(n.type));
+    const functions = nodes.filter(n => n.type.endsWith('Function'));
 
     if (functions.length === 0) return <Empty description={t('wizard.failure.title') + ' — ' + t('wizard.function.title')} />;
 
@@ -741,134 +781,14 @@ export default function DFMEAWizardPage() {
     );
   };
 
-  // Step 5 — Optimization (第六步「优化」) — per Reference/DFMEA.md step 6:
-  // for each AP=H row, capture a RecommendedAction (OPTIMIZED_BY) with the
-  // measure, responsible person, target/actual dates, status, evidence-based
-  // action, and re-evaluated S'/O'/D' → AP'. Mirrors FMEAEditorPage's
-  // RecommendedAction pattern so the wizard and editor share one graph model.
-  const renderStep5 = () => {
-    const { suggestMeasures, analyzeRisk } = dfmeaRules;
-    const rows = buildRows(nodes, edges);
-    const nodeMap = new Map(nodes.map(n => [n.id, n]));
-    const highRiskRows = rows.map(r => {
-      const cause = r.failureCauseNodeId ? nodeMap.get(r.failureCauseNodeId) : null;
-      const dcId = r.detectionControlIds[0];
-      const dc = dcId ? nodeMap.get(dcId) : null;
-      const s = getRowSeverity(r, nodeMap), o = cause?.occurrence || 0, d = dc?.detection || 0;
-      return { row: r, s, o, d, ap: analyzeRisk(s, o, d).ap };
-    }).filter(x => x.ap === 'H');
-
-    if (highRiskRows.length === 0) {
-      return <Result icon={<CheckCircleOutlined />} title={t('wizard.optimization.noOptimization')} subTitle={t('wizard.optimization.noOptimizationHint')} />;
-    }
-
-    // Write a field on the row's RecommendedAction node, creating the node
-    // (OPTIMIZED_BY edge from the cause, or the mode if cause-less) on first edit.
-    const handleActionField = (row: FMEARow, field: string, value: unknown) => {
-      const existingId = row.recommendedActionIds[0];
-      if (existingId) {
-        updateGraphData(nodes.map(n => n.id === existingId ? { ...n, [field]: value } : n), edges);
-        return;
-      }
-      const raId = `w${crypto.randomUUID()}_ra`;
-      const newNode: GraphNode = { id: raId, type: 'RecommendedAction', name: '', severity: 0, occurrence: 0, detection: 0, [field]: value };
-      const sourceId = row.failureCauseNodeId || row.failureModeNodeId;
-      updateGraphData([...nodes, newNode], [...edges, { source: sourceId, target: raId, type: 'OPTIMIZED_BY' }]);
-    };
-
-    const statusOptions = [
-      { value: 'open', label: t('wizard.optimization.statusOptions.open') },
-      { value: 'in_progress', label: t('wizard.optimization.statusOptions.in_progress') },
-      { value: 'completed', label: t('wizard.optimization.statusOptions.completed') },
-      { value: 'not_executed', label: t('wizard.optimization.statusOptions.not_executed') },
-    ];
-
-    return (
-      <div>
-        <Paragraph style={{ color: '#cf1322' }}>{t('wizard.optimization.mustOptimize', { count: highRiskRows.length })}</Paragraph>
-        {highRiskRows.map(({ row: r, s, o, d }) => {
-          const fm = nodeMap.get(r.failureModeNodeId);
-          const cause = r.failureCauseNodeId ? nodeMap.get(r.failureCauseNodeId) : null;
-          const measures = suggestMeasures(fm?.name || '', 'H');
-          const raId = r.recommendedActionIds[0];
-          const ra = raId ? nodeMap.get(raId) : null;
-          const revisedS = ra?.revised_severity || 0;
-          const revisedO = ra?.revised_occurrence || 0;
-          const revisedD = ra?.revised_detection || 0;
-          const revisedAp = calculateAP(revisedS || s, revisedO || o, revisedD || d);
-          const apColor = revisedAp === 'H' ? 'red' : revisedAp === 'M' ? 'orange' : 'green';
-          const measurePlaceholder = [...measures.prevention, ...measures.detection].filter(Boolean).join(' / ')
-            || t('wizard.optimization.measurePlaceholder');
-          const toDate = (v?: string) => (v ? dayjs(v) : undefined);
-
-          return (
-            <Card key={r.key} size="small" style={{ marginBottom: 12 }}
-              title={<Space wrap align="center">
-                <Tag color="red">{t('wizard.optimization.apBadge')}</Tag>
-                <span>{fm?.name || ''}</span>
-                <span style={{ color: 'var(--qf-text-tertiary)', fontSize: 12 }}>S{s} O{o} D{d}</span>
-              </Space>}>
-              <Row gutter={[12, 8]}>
-                <Col span={24}>
-                  <Field label={t('wizard.optimization.measure')}>
-                    <Input.TextArea rows={2} placeholder={measurePlaceholder} value={ra?.name || ''}
-                      onChange={e => handleActionField(r, 'name', e.target.value)} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Field label={t('wizard.optimization.responsible')}>
-                    <Input size="small" placeholder={t('wizard.optimization.responsiblePlaceholder')}
-                      value={ra?.responsible || ''} onChange={e => handleActionField(r, 'responsible', e.target.value)} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Field label={t('wizard.optimization.dueDate')}>
-                    <DatePicker size="small" style={{ width: '100%' }} value={toDate(ra?.due_date)}
-                      onChange={v => handleActionField(r, 'due_date', v ? v.format('YYYY-MM-DD') : '')} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Field label={t('wizard.optimization.status')}>
-                    <Select size="small" style={{ width: '100%' }} options={statusOptions} allowClear
-                      value={ra?.status} onChange={v => handleActionField(r, 'status', v)} />
-                  </Field>
-                </Col>
-                <Col span={24}>
-                  <Field label={t('wizard.optimization.actionTaken')}>
-                    <Input.TextArea rows={2} placeholder={t('wizard.optimization.actionTakenPlaceholder')}
-                      value={ra?.action_taken || ''} onChange={e => handleActionField(r, 'action_taken', e.target.value)} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Field label={t('wizard.optimization.completionDate')}>
-                    <DatePicker size="small" style={{ width: '100%' }} value={toDate(ra?.completion_date)}
-                      onChange={v => handleActionField(r, 'completion_date', v ? v.format('YYYY-MM-DD') : '')} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={16}>
-                  <Field label={t('wizard.optimization.revisedRatings')}>
-                    <Space wrap>
-                      <span>S'</span>
-                      <InputNumber size="small" min={1} max={10} style={{ width: 56 }} value={revisedS || undefined}
-                        onChange={v => handleActionField(r, 'revised_severity', (v ?? 0) as number)} />
-                      <span>O'</span>
-                      <InputNumber size="small" min={1} max={10} style={{ width: 56 }} value={revisedO || undefined}
-                        onChange={v => handleActionField(r, 'revised_occurrence', (v ?? 0) as number)} />
-                      <span>D'</span>
-                      <InputNumber size="small" min={1} max={10} style={{ width: 56 }} value={revisedD || undefined}
-                        onChange={v => handleActionField(r, 'revised_detection', (v ?? 0) as number)} />
-                      <span>{t('wizard.optimization.revisedAp')}</span>
-                      {revisedAp ? <Tag color={apColor}>{revisedAp}</Tag> : <Tag>-</Tag>}
-                    </Space>
-                  </Field>
-                </Col>
-              </Row>
-            </Card>
-          );
-        })}
-      </div>
-    );
-  };
+  const renderStep5 = () => (
+    <WizardOptimization kind="dfmea" nodes={nodes} edges={edges} onChange={updateGraphData}
+      suggestMeasure={(mode, ap) => {
+        const { prevention, detection } = dfmeaRules.suggestMeasures(mode, ap);
+        return [...prevention, ...detection].filter(Boolean).join(' / ');
+      }}
+    />
+  );
 
   // Step 6 — Confirmation
   const renderStep6 = () => {
@@ -883,6 +803,18 @@ export default function DFMEAWizardPage() {
         <div>{t('wizard.confirm.failureChains', { count: fmCount })}</div>
         <div>{t('wizard.confirm.totalNodes', { count: nodes.length })}</div>
         <div>{t('wizard.confirm.totalEdges', { count: edges.length })}</div>
+        <div style={{ marginBlock: 12 }}>
+          <Field label={t('wizard.confirm.result')}>
+            <Input.TextArea aria-label={t('wizard.confirm.result')} value={result} onChange={event => {
+              resultRef.current = event.target.value;
+              setResult(event.target.value);
+              updateGraphData(nodes, edges);
+            }} />
+          </Field>
+        </div>
+        <Button onClick={() => {
+          if (fmea) downloadFmeaReport(fmea, graphData(nodes, edges, wizardScope));
+        }}>{t('wizard.confirm.downloadReport')}</Button>
       </Card>
     );
   };
@@ -912,8 +844,8 @@ export default function DFMEAWizardPage() {
           <span aria-live="polite">{saveStatusLabel[saveStatus]}</span>
           <Button onClick={handleBackToList} icon={<ArrowLeftOutlined />}>{t('wizard.page.backToList')}</Button>
           <Button type="primary" onClick={() => {
-            const hash = computeHash(nodes, edges, wizardScope);
-            immediateSave({ nodes, edges, wizardScope }, fmea?.title, hash, adoptionsRef.current);
+            const graph = graphData(nodes, edges, wizardScope);
+            immediateSave(graph, fmea?.title, JSON.stringify(graph), adoptionsRef.current);
           }} loading={saveStatus === 'saving'}>
             {t('wizard.page.saveDraft')}
           </Button>

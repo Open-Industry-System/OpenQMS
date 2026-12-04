@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import PermissionLevel
 from app.models.audit import AuditLog
-from app.models.capa import CAPAEightD, CapaAIAdoption, CapaRootCauseVerification
+from app.models.capa import CapaAIAdoption, CapaRootCauseVerification
 from app.models.fmea import FMEADocument
 from app.schemas.capa_verification import AdoptRequest, VerificationCreate, VerificationUpdate
 from app.services import capa_service
@@ -81,10 +81,16 @@ async def _normalize_and_validate_source_ref(db: AsyncSession, capa, source_ref)
     return {"fmea_id": str(capa.fmea_ref_id), "cause_node_id": cause_node_id}
 
 
-def _assert_verified_has_details(method, result, evidence) -> None:
+def _assert_verified_has_details(capa, method, result, evidence) -> None:
     # 已验证记录须留下现场验证细节（方法/结果/证据至少一项非空白），防空/纯空格验证记录绕过 D4 门禁
     if not ((method or "").strip() or (result or "").strip() or (evidence or [])):
         raise ValueError("已验证记录须填写验证方法、结果或证据")
+    process_step = (capa.d2_fact or {}).get("process_step")
+    if process_step and not any(
+        item.get("process_step") == process_step and str(item.get("reference") or item.get("url") or "").strip()
+        for item in evidence or []
+    ):
+        raise ValueError(f"已验证记录须附上工序 {process_step} 的现场证据")
 
 
 async def _find_existing_adoption(db: AsyncSession, capa_id, req: AdoptRequest):
@@ -164,18 +170,18 @@ async def adopt_recommendation(db: AsyncSession, capa, req: AdoptRequest, user):
     return adoption, new_value
 
 
-async def create_verification(db: AsyncSession, capa, req: VerificationCreate, user, *, request=None):
+async def stage_verification(db: AsyncSession, capa, req: VerificationCreate, actor_id, *, request=None):
+    """Stage a real verification record so callers can commit related evidence atomically."""
     from app.services import capa_d4_provenance as provenance
     if req.source_declaration is not None:
         provenance.require_declaration_context(request)
-    actor_id = user.user_id
     capa = await lock_current_material_write(
         db, capa, actor_id, PermissionLevel.EDIT
     )
     conclusion = req.conclusion
     is_verified = (conclusion == "passed")
     if is_verified:
-        _assert_verified_has_details(req.method, req.result, req.evidence_attachments)
+        _assert_verified_has_details(capa, req.method, req.result, req.evidence_attachments)
     if req.source_declaration is None:
         normalized_ref = await _normalize_and_validate_source_ref(db, capa, req.source_ref)
     else:
@@ -240,6 +246,13 @@ async def create_verification(db: AsyncSession, capa, req: VerificationCreate, u
     if source_changed:
         db.add(_linkage_audit(capa, capa.fmea_ref_id, normalized_ref["cause_node_id"],
                               _LINKAGE_SOURCE_D4, actor_id))
+    return rec
+
+
+async def create_verification(db: AsyncSession, capa, req: VerificationCreate, user, *, request=None):
+    actor_id = user.user_id
+    rec = await stage_verification(db, capa, req, actor_id, request=request)
+    from app.services import capa_d4_provenance as provenance
     issued = False
     if req.source_declaration is not None:
         try:
@@ -312,7 +325,7 @@ async def update_verification(db: AsyncSession, capa, vid, req: VerificationUpda
         rec.verified_by = None
         rec.verified_at = None
     if rec.is_verified:
-        _assert_verified_has_details(rec.method, rec.result, rec.evidence_attachments)
+        _assert_verified_has_details(capa, rec.method, rec.result, rec.evidence_attachments)
     # conclusion→failed 跃迁递增 retry_count（仅跃迁，防重复计；锁 capa 行防跨记录丢计数）
     conclusion_transitioned = False
     if old_conclusion != "failed" and rec.conclusion == "failed":

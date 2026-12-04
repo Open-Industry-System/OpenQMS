@@ -95,6 +95,7 @@
     "status": {
       "draft": "草稿",
       "ongoing": "进行中",
+      "review": "待复核",
       "completed": "已完成"
     },
     "type": {
@@ -129,6 +130,7 @@
       "computeSuccess": "计算完成",
       "computeFailed": "计算失败",
       "operationFailed": "操作失败",
+      "submitted": "偏倚研究已提交复核",
       "accepted": "研究已验收通过",
       "rejected": "研究已标记为不通过"
     },
@@ -236,6 +238,9 @@
     "notCalculated": "尚未计算结果，请先录入测量数据并点击计算",
     "actions": {
       "compute": "计算结果",
+      "submitReview": "提交复核",
+      "downloadReport": "下载研究报告",
+      "referenceRecord": "参考值溯源记录",
       "accept": "验收通过",
       "reject": "不通过",
       "saveMeasurements": "保存数据"

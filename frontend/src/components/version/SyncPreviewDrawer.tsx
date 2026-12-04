@@ -196,6 +196,7 @@ export default function SyncPreviewDrawer({
             { title: t("syncPreview.columns.action"), dataIndex: "action", key: "action", width: 80, render: (action: string) => { const config = getActionConfig(action); return <Tag color={config.color}>{config.label}</Tag>; } },
             { title: t("syncPreview.columns.stepNo"), dataIndex: "step_no", key: "step_no", width: 100 },
             { title: t("syncPreview.columns.currentValue"), dataIndex: "current_value", key: "current_value", width: 180, render: formatDictValue },
+            { title: t("syncPreview.columns.fmeaPreviousValue"), dataIndex: "base_value", key: "base_value", width: 180, render: formatDictValue },
             { title: t("syncPreview.columns.fmeaNewValue"), dataIndex: "fmea_new_value", key: "fmea_new_value", width: 180, render: formatDictValue },
             { title: t("syncPreview.columns.mergedValue"), dataIndex: "merged_value", key: "merged_value", width: 180, render: formatDictValue },
             { title: t("syncPreview.columns.issues"), key: "issues", width: 180, render: (_, item: SyncPreviewItem) => [...item.issues, ...item.conflicts].map((issue) => issue.message).join("；") || "-" },

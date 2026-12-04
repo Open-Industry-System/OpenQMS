@@ -5,6 +5,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.schemas.integration_health import ConnectionHealth
 from app.services.connector_security import canonical_origin, validate_endpoint_path
 
 # ---------------------------------------------------------------------------
@@ -50,8 +51,12 @@ class ERPConnectionOut(BaseModel):
         return sanitize_config(value)
 
 
+class ERPConnectionListItem(ERPConnectionOut):
+    health: ConnectionHealth
+
+
 class ERPConnectionListResponse(BaseModel):
-    items: list[ERPConnectionOut]
+    items: list[ERPConnectionListItem]
     total: int
     page: int
     page_size: int

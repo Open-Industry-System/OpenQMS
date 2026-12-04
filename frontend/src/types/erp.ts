@@ -1,3 +1,5 @@
+import type { ConnectionHealth } from "./integrationHealth";
+
 // ─── ERP Connection ───
 
 export interface ERPConnection {
@@ -6,6 +8,7 @@ export interface ERPConnection {
   connector_type: string;
   config: Record<string, unknown>;
   is_active: boolean;
+  health?: ConnectionHealth;
   product_line_code: string | null;
   created_at: string;
   updated_at: string;

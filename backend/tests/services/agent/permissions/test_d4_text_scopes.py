@@ -77,17 +77,37 @@ def test_leaf_errors_are_fixed_and_internal_contracts_are_immutable():
     assert not {'data_class', 'source_projection_id'} & {f.name for f in fields(CapabilitySpec)}
 
 
-def test_body_baseline_deny_and_legacy_profile_does_not_expand():
+def test_body_baseline_deny_and_metadata_profile_matches_approved_capabilities():
     from app.services.agent.permissions.catalog import _LOCAL_METADATA_CAPABILITIES
     body = get_capability(BODY)
     assert body is not None
     assert (body.owner, body.kind, body.required_level, body.approval_floor,
         body.projection, body.target_required) == (
         Module.CAPA, 'context', PermissionLevel.VIEW, ApprovalFloor.DENY, 'masked', True)
-    assert set(_LOCAL_METADATA_CAPABILITIES) == {
-        'capa.d4.summary.masked.v1', 'capa.d4.candidate.propose.v1'}
+    reads = {
+        'capa.d4.summary.masked.v1': Module.CAPA,
+        'iqc.read_inspection': Module.IQC,
+        'supplier.read_quality': Module.SUPPLIER,
+        'fmea.read_failure_chain': Module.FMEA,
+        'cp.read_characteristics': Module.PLANNING,
+        'erp.read_receipt': Module.ERP,
+        'mes.read_production': Module.MES,
+        'plm.read_revision': Module.PLM,
+    }
+    commands = {
+        'capa.d4.candidate.propose.v1': (Module.CAPA, ApprovalFloor.DENY),
+        'fmea.save_revision_draft': (Module.FMEA, ApprovalFloor.HUMAN),
+        'scar.save_draft': (Module.SCAR, ApprovalFloor.HUMAN),
+    }
+    assert set(_LOCAL_METADATA_CAPABILITIES) == reads.keys() | commands.keys()
+    for capability, owner in reads.items():
+        assert get_capability(capability).approval_floor == ApprovalFloor.DENY
+        spec = get_capability(capability, profile='local_metadata_v1')
+        assert (spec.owner, spec.kind, spec.required_level, spec.projection, spec.approval_floor) == (
+            owner, 'context', PermissionLevel.VIEW, 'masked', ApprovalFloor.DIRECT)
+    for capability, (owner, floor) in commands.items():
+        spec = get_capability(capability, profile='local_metadata_v1')
+        assert (spec.owner, spec.kind, spec.approval_floor) == (owner, 'command', floor)
     assert get_capability(BODY, profile='local_metadata_v1') is None
     assert get_capability(BODY, profile='local_d4_root_cause_text_v1').approval_floor == ApprovalFloor.DIRECT
-    assert get_capability('capa.d4.summary.masked.v1').approval_floor == ApprovalFloor.DENY
-    assert get_capability('capa.d4.summary.masked.v1', profile='local_metadata_v1').approval_floor == ApprovalFloor.DIRECT
     assert get_capability('capa.d4.candidate.propose.v1').approval_floor == ApprovalFloor.DENY

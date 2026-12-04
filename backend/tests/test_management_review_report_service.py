@@ -214,7 +214,9 @@ async def test_finalize_creates_version_snapshot(db, admin_user):
     assert review.report_status == "final"
 
     # second finalize after reopen
-    review2 = await report_service.reopen_report_to_draft(db, review, admin_user)
+    review2 = await report_service.reopen_report_to_draft(
+        db, review, admin_user, reason="依据补充核对结果更新报告", base_version=1,
+    )
     assert review2.report_status == "draft"
     snapshot2 = await report_service.finalize_report(db, review2, admin_user)
     assert snapshot2.version_no == 2

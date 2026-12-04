@@ -4,25 +4,37 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
+from app.api.audit_plan import get_scoped_audit_plan, require_audit_access
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import is_factory_visible, validate_factory_invariant
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
-from app.services import audit_service, customer_audit_service
+from app.models.audit_finding import AuditFinding
+from app.models.audit_plan import AuditPlan
+from app.schemas import internal_audit
+from app.services import audit_service, customer_audit_evidence_service, customer_audit_service, internal_audit_finding_service
 
 router = APIRouter(prefix="/api/audit-findings", tags=["audit-findings"])
 
 
-def _check_factory_access(entity, scope: RequestScope):
-    """Raise 404 if entity's factory_id is not in the user's accessible factories."""
-    if not hasattr(entity, "factory_id") or entity.factory_id is None:
-        return
-    if scope.effective_factory_id and entity.factory_id != scope.effective_factory_id:
+async def _get_scoped_finding(
+    db: AsyncSession, finding_id: uuid.UUID, scope: RequestScope,
+) -> tuple[AuditFinding, AuditPlan]:
+    finding = await audit_service.get_audit_finding(db, finding_id)
+    if finding is None or not is_factory_visible(finding.factory_id, scope):
         raise HTTPException(status_code=404, detail="audit finding not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="audit finding not found")
+    plan = await get_scoped_audit_plan(db, finding.audit_id, scope)
+    if finding.factory_id != plan.factory_id:
+        raise HTTPException(status_code=404, detail="audit finding not found")
+    return finding, plan
 
+
+async def _customer_finding(db, finding_id, scope, level):
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    if plan.audit_category != "customer":
+        raise HTTPException(404, "客户审核发现项不存在")
+    await require_audit_access(db, scope, "customer", level)
+    return finding, plan
 
 @router.get("", response_model=schemas.audit.AuditFindingListResponse)
 async def list_audit_findings(
@@ -34,12 +46,19 @@ async def list_audit_findings(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
+    if audit_id:
+        parent = await get_scoped_audit_plan(db, audit_id, scope)
+        await require_audit_access(db, scope, parent.audit_category, PermissionLevel.VIEW)
+        excluded_category = None
+    else:
+        await require_audit_access(db, scope, None, PermissionLevel.VIEW)
+        excluded_category = None if await get_user_permission(scope.user, Module.CUSTOMER_AUDIT, db) >= PermissionLevel.VIEW else "customer"
     items, total = await audit_service.list_audit_findings(
         db, page, page_size, audit_id, finding_type, status,
         factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        allowed_product_line_codes=None if scope.pl_scope.mode == "ALL" else (scope.pl_scope.codes or []),
+        excluded_category=excluded_category,
     )
     return schemas.audit.AuditFindingListResponse(
         items=[schemas.audit.AuditFindingResponse.model_validate(f) for f in items],
@@ -55,18 +74,14 @@ async def create_audit_finding(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
     try:
-        # Derive factory_id from parent AuditPlan
-        from app.models.audit_program import AuditPlan
-        parent_plan = await db.get(AuditPlan, req.audit_id)
-        if parent_plan is None:
-            raise HTTPException(status_code=404, detail="审核计划不存在")
-        _check_factory_access(parent_plan, scope)
-        factory_id = parent_plan.factory_id or await resolve_create_factory_id(db, scope)
-        check_factory_access(factory_id, scope)
+        parent_plan = await get_scoped_audit_plan(db, req.audit_id, scope)
+        await require_audit_access(db, scope, parent_plan.audit_category, PermissionLevel.CREATE)
+        if parent_plan.audit_category == "customer":
+            finding = await customer_audit_service.create_customer_finding(db, parent_plan, req, scope.user.user_id)
+            return schemas.audit.AuditFindingResponse.model_validate(finding)
+        if parent_plan.audit_category == "internal":
+            return await internal_audit_finding_service.create_finding(db, parent_plan, req, scope.user.user_id)
         finding = await audit_service.create_audit_finding(
             db,
             audit_id=req.audit_id,
@@ -78,7 +93,7 @@ async def create_audit_finding(
             corrective_action=req.corrective_action,
             due_date=req.due_date,
             user_id=scope.user.user_id,
-            factory_id=factory_id,
+            factory_id=parent_plan.factory_id,
         )
         await validate_factory_invariant(finding, db)
         return schemas.audit.AuditFindingResponse.model_validate(finding)
@@ -92,13 +107,8 @@ async def get_audit_finding(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 VIEW 权限")
-    finding = await audit_service.get_audit_finding(db, finding_id)
-    if finding is None:
-        raise HTTPException(status_code=404, detail="audit finding not found")
-    _check_factory_access(finding, scope)
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.VIEW)
     return schemas.audit.AuditFindingResponse.model_validate(finding)
 
 
@@ -109,14 +119,21 @@ async def update_audit_finding(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    finding = await audit_service.get_audit_finding(db, finding_id)
-    if finding is None:
-        raise HTTPException(status_code=404, detail="audit finding not found")
-    _check_factory_access(finding, scope)
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
     try:
+        if plan.audit_category == "customer":
+            finding = await customer_audit_service.update_customer_finding(db, plan, finding, req, scope.user.user_id)
+            return schemas.audit.AuditFindingResponse.model_validate(finding)
+        if plan.audit_category == "internal":
+            finding = await internal_audit_finding_service.lock_finding(db, plan, finding)
+            if req.capa_ref_id is not None:
+                raise ValueError("现有 8D 须通过审核发现项的专用关联入口登记")
+            if req.finding_type is not None and req.finding_type != finding.finding_type:
+                if not (req.change_reason or "").strip():
+                    raise ValueError("修改发现项分级须记录原因")
+                if req.description is not None and req.description != finding.description:
+                    raise ValueError("分级更正须保留原始现场事实")
         finding = await audit_service.update_audit_finding(
             db,
             finding=finding,
@@ -128,6 +145,7 @@ async def update_audit_finding(
             corrective_action=req.corrective_action,
             due_date=req.due_date,
             user_id=scope.user.user_id,
+            change_reason=req.change_reason if plan.audit_category == "internal" else None,
         )
         return schemas.audit.AuditFindingResponse.model_validate(finding)
     except ValueError as e:
@@ -141,14 +159,24 @@ async def transition_audit_finding(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    finding = await audit_service.get_audit_finding(db, finding_id)
-    if finding is None:
-        raise HTTPException(status_code=404, detail="audit finding not found")
-    _check_factory_access(finding, scope)
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    level = PermissionLevel.APPROVE if plan.audit_category in {"internal", "customer"} and req.action == "close" else PermissionLevel.CREATE
+    await require_audit_access(db, scope, plan.audit_category, level)
     try:
+        if plan.audit_category == "customer":
+            if any(value is not None for value in (
+                req.customer_confirmed, req.customer_confirmation_date, req.customer_confirmation_attachments,
+            )):
+                raise ValueError("客户确认只能通过登记客户回复更新")
+            finding = await customer_audit_service.lock_customer_finding(db, plan, finding)
+        elif plan.audit_category == "internal":
+            if req.action == "close":
+                return await internal_audit_finding_service.close_finding(db, plan, finding, scope.user.user_id)
+            if any(value is not None for value in (
+                req.customer_confirmed, req.customer_confirmation_date, req.customer_confirmation_attachments,
+            )):
+                raise ValueError("内部审核发现项不适用客户确认")
+            finding = await internal_audit_finding_service.lock_finding(db, plan, finding)
         finding = await customer_audit_service.transition_finding(
             db,
             finding,
@@ -157,6 +185,7 @@ async def transition_audit_finding(
             customer_confirmed=req.customer_confirmed,
             customer_confirmation_date=req.customer_confirmation_date,
             customer_confirmation_attachments=req.customer_confirmation_attachments,
+            plan=plan if plan.audit_category == "customer" else None,
         )
         return schemas.audit.AuditFindingResponse.model_validate(finding)
     except ValueError as e:
@@ -170,24 +199,110 @@ async def confirm_customer_finding(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    finding = await audit_service.get_audit_finding(db, finding_id)
-    if finding is None:
-        raise HTTPException(status_code=404, detail="audit finding not found")
-    _check_factory_access(finding, scope)
+    finding, plan = await _customer_finding(db, finding_id, scope, PermissionLevel.CREATE)
     try:
-        finding = await customer_audit_service.customer_confirm_finding(
-            db,
-            finding,
-            confirmation_date=req.confirmation_date,
-            attachments=[a.model_dump() for a in req.attachments] if req.attachments else [],
-            user_id=scope.user.user_id,
+        finding = await customer_audit_evidence_service.record_finding_confirmation(
+            db, plan, finding, req, scope.user.user_id,
         )
         return schemas.audit.AuditFindingResponse.model_validate(finding)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/{finding_id}/effectiveness-verifications")
+async def verification_history(
+    finding_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.VIEW)
+    data = finding.internal_audit_data if plan.audit_category == "internal" else finding.customer_audit_data
+    return {"items": (data or {}).get("verifications", [])}
+
+
+@router.post("/{finding_id}/effectiveness-verifications")
+async def verify_customer_finding(
+    finding_id: uuid.UUID, request: schemas.audit.CustomerVerificationRequest | internal_audit.VerificationRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    level = PermissionLevel.EDIT if plan.audit_category == "internal" else PermissionLevel.APPROVE
+    await require_audit_access(db, scope, plan.audit_category, level)
+    try:
+        if plan.audit_category == "internal" and isinstance(request, internal_audit.VerificationRequest):
+            return await internal_audit_finding_service.verify_finding(db, plan, finding, request, scope.user.user_id)
+        if plan.audit_category == "customer" and isinstance(request, schemas.audit.CustomerVerificationRequest):
+            return await customer_audit_evidence_service.add_verification(db, plan, finding, request, scope.user.user_id)
+        raise ValueError("有效性验证字段与审核类型不匹配")
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.get("/{finding_id}/submissions")
+async def submission_history(
+    finding_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, _ = await _customer_finding(db, finding_id, scope, PermissionLevel.VIEW)
+    return {"items": (finding.customer_audit_data or {}).get("submissions", [])}
+
+
+@router.post("/{finding_id}/submissions")
+async def register_submission(
+    finding_id: uuid.UUID, request: schemas.audit.CustomerAuditSubmissionRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, plan = await _customer_finding(db, finding_id, scope, PermissionLevel.CREATE)
+    try:
+        return await customer_audit_evidence_service.record_submission(db, plan, finding, request, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.get("/{finding_id}/corrections")
+async def correction_history(
+    finding_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, _ = await _customer_finding(db, finding_id, scope, PermissionLevel.VIEW)
+    return {"items": (finding.customer_audit_data or {}).get("corrections", [])}
+
+
+@router.post("/{finding_id}/corrections")
+async def register_grade_correction(
+    finding_id: uuid.UUID, request: schemas.audit.CustomerAuditCorrectionRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, plan = await _customer_finding(db, finding_id, scope, PermissionLevel.APPROVE)
+    try:
+        return await customer_audit_evidence_service.record_grade_correction(db, plan, finding, request, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.post("/{finding_id}/links")
+async def register_finding_link(
+    finding_id: uuid.UUID, request: schemas.audit.CustomerAuditLinkRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, plan = await _customer_finding(db, finding_id, scope, PermissionLevel.CREATE)
+    try:
+        return await customer_audit_evidence_service.record_finding_link(db, plan, finding, request, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.post("/{finding_id}/followup")
+async def schedule_customer_finding_followup(
+    finding_id: uuid.UUID, request: schemas.audit.CustomerAuditFollowupRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, plan = await _customer_finding(db, finding_id, scope, PermissionLevel.CREATE)
+    try:
+        return await customer_audit_evidence_service.schedule_finding_followup(
+            db, plan, finding, request, scope.user.user_id,
+        )
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
 
 
 @router.post("/{finding_id}/close", response_model=schemas.audit.AuditFindingResponse)
@@ -196,24 +311,71 @@ async def close_audit_finding(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    finding = await audit_service.get_audit_finding(db, finding_id)
-    if finding is None:
-        raise HTTPException(status_code=404, detail="audit finding not found")
-    _check_factory_access(finding, scope)
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    await require_audit_access(
+        db, scope, plan.audit_category,
+        PermissionLevel.CREATE if plan.audit_category == "supplier" else PermissionLevel.APPROVE,
+    )
     try:
-        plan = await audit_service.get_audit_plan(db, finding.audit_id)
-        if plan and plan.audit_category == "customer":
+        if plan.audit_category == "customer":
+            finding = await customer_audit_service.lock_customer_finding(db, plan, finding)
             finding = await customer_audit_service.transition_finding(
-                db, finding, action="close", user_id=scope.user.user_id
+                db, finding, action="close", user_id=scope.user.user_id, plan=plan,
             )
+        elif plan.audit_category == "internal":
+            finding = await internal_audit_finding_service.close_finding(db, plan, finding, scope.user.user_id)
         else:
             finding = await audit_service.close_audit_finding(db, finding, scope.user.user_id)
         return schemas.audit.AuditFindingResponse.model_validate(finding)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.put("/{finding_id}/follow-up")
+async def update_internal_finding_follow_up(
+    finding_id: uuid.UUID, request: internal_audit.FollowUpRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    if plan.audit_category != "internal":
+        raise HTTPException(404, "内部审核发现项不存在")
+    await require_audit_access(db, scope, "internal", PermissionLevel.EDIT)
+    try:
+        return await internal_audit_finding_service.update_follow_up(db, plan, finding, request, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.post("/{finding_id}/follow-up/remind")
+async def remind_internal_finding_follow_up(
+    finding_id: uuid.UUID, request: internal_audit.FollowUpReminderRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    if plan.audit_category != "internal":
+        raise HTTPException(404, "内部审核发现项不存在")
+    await require_audit_access(db, scope, "internal", PermissionLevel.EDIT)
+    try:
+        return await internal_audit_finding_service.remind_follow_up(
+            db, plan, finding, request.request_id, scope.user.user_id,
+        )
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.put("/{finding_id}/capa-link", response_model=schemas.audit.AuditFindingResponse)
+async def link_internal_finding_capa(
+    finding_id: uuid.UUID, request: internal_audit.CAPALinkRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    if plan.audit_category != "internal":
+        raise HTTPException(404, "内部审核发现项不存在")
+    await require_audit_access(db, scope, "internal", PermissionLevel.EDIT)
+    try:
+        return await internal_audit_finding_service.link_capa(db, plan, finding, request.capa_id, scope.user.user_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
 
 
 @router.post("/{finding_id}/create-capa")
@@ -222,15 +384,17 @@ async def create_capa_from_finding(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
-    finding = await audit_service.get_audit_finding(db, finding_id)
-    if finding is None:
-        raise HTTPException(status_code=404, detail="audit finding not found")
-    _check_factory_access(finding, scope)
+    finding, plan = await _get_scoped_finding(db, finding_id, scope)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
     try:
-        capa = await audit_service.create_capa_from_finding(db, finding, scope.user.user_id)
+        if plan.audit_category == "customer":
+            finding = await customer_audit_service.lock_customer_finding(db, plan, finding)
+        elif plan.audit_category == "internal":
+            finding = await internal_audit_finding_service.lock_finding(db, plan, finding)
+        if plan.audit_category == "internal" and finding.capa_ref_id:
+            capa = await internal_audit_finding_service.scoped_capa(db, plan, finding.capa_ref_id)
+        else:
+            capa = await audit_service.create_capa_from_finding(db, finding, scope.user.user_id, parent_plan=plan)
         return {
             "message": "CAPA created",
             "capa_id": str(capa.report_id),

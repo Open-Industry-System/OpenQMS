@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import RequestScope
 from app.config import settings
 from app.core.tenant_transaction import TenantBinding
+from app.core.permissions import Module, PermissionLevel
 from app.models.agent_plugin import AgentPluginGrant, AgentPluginInstallation
 from app.models.agent_task import AgentRun, AgentTask, AgentTaskGrant, AgentTaskMessage
 from app.models.agent_task_request import AgentTaskSourceRequest
@@ -17,12 +18,12 @@ from app.models.agent_derived_source import AgentPluginDerivedSourceScope, Agent
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.schemas.agent_plugin import PluginManifest
-from app.schemas.agent_task import TaskCreate
+from app.schemas.agent_task import ApprovalMode, TaskCreate
 from app.services.agent.permissions.access import authorize
-from app.services.agent.permissions.catalog import get_capability
+from app.services.agent.permissions.catalog import EVIDENCE_MODULES, get_capability
 from app.services.agent.permissions.types import AccessAttempt, ApprovalFloor, Grant
 from app.services.capa_current_access import require_business_namespace, current_capa_access, capa_target_filters
-from app.services.agent_runtime import task_updates
+from app.services.agent_runtime import evidence_readers, task_updates
 from app.services.agent_runtime.deployment_profiles import select_runtime_admission
 from app.services.agent_runtime.deployment_profiles import PROFILES
 from app.services.agent_runtime.local_d4_text_policy import TEXT_PLUGIN_KEY
@@ -38,6 +39,13 @@ async def _require_namespace(db: AsyncSession) -> None:
 
 async def _current_access(db: AsyncSession, scope: RequestScope):
     return await current_capa_access(db, scope)
+
+
+async def _task_start_access(db: AsyncSession, scope: RequestScope):
+    levels, factories, lines = await _current_access(db, scope)
+    if levels.get(Module.AGENT_TASK, PermissionLevel.NONE) < PermissionLevel.CREATE:
+        raise PermissionError("Current Agent task CREATE required")
+    return levels, factories, lines
 
 
 def _target_filters(query, factories, lines):
@@ -76,6 +84,33 @@ async def get_task_for_view(db: AsyncSession, scope: RequestScope, task_id: UUID
     return await project_binding(db, task)
 
 
+async def lock_owned_task(db: AsyncSession, scope: RequestScope, task_id: UUID) -> AgentTask:
+    await get_task_for_view(db, scope, task_id)
+    with db.no_autoflush:
+        task = await db.scalar(select(AgentTask).where(
+            AgentTask.task_id == task_id,
+            AgentTask.initiator_id == scope.user.user_id,
+            AgentTask.executor_user_id == scope.user.user_id,
+        ).with_for_update().execution_options(populate_existing=True))
+    if task is None:
+        raise LookupError("Task not found")
+    return await get_task_for_view(db, scope, task_id)
+
+
+async def lock_owned_task_for_draft(db: AsyncSession, scope: RequestScope, task_id: UUID) -> AgentTask:
+    task = await get_task_for_view(db, scope, task_id)
+    installation_id = task.preferred_installation_id
+    # Runtime mutations acquire the installation before locking the task.
+    locked_installation = await db.scalar(select(AgentPluginInstallation.installation_id)
+        .where(AgentPluginInstallation.installation_id == installation_id).with_for_update(read=True))
+    if locked_installation is None:
+        raise PermissionError("Plugin installation unavailable")
+    task = await lock_owned_task(db, scope, task_id)
+    if task.preferred_installation_id != installation_id:
+        raise PermissionError("Plugin installation changed")
+    return task
+
+
 async def list_for_initiator(db: AsyncSession, scope: RequestScope, page: int,
                               page_size: int) -> dict:
     if type(page) is not int or page < 1 or type(page_size) is not int or not 1 <= page_size <= 100:
@@ -101,7 +136,7 @@ def trial_for_target(db, installation, executor_user_id, target):
 
 
 def _read_grants(task_id, capa, manifest, levels, factories, lines, plugin_grants, *, trial=None,
-                 current_source=None, requested_source=None, plugin_source_scopes=None):
+                 current_source=None, requested_source=None, plugin_source_scopes=None, evidence_scopes=None):
     """The catalog kernel authorizes each grant against the fixed target."""
     now = datetime.now(UTC)
     profile = "baseline" if trial is None or trial.expires_at <= now else trial.profile
@@ -125,22 +160,29 @@ def _read_grants(task_id, capa, manifest, levels, factories, lines, plugin_grant
                 plugin_grant.expires_at)
         except (ValueError, TypeError, AttributeError):
             continue  # malformed persisted metadata is never an effective grant
-        pinned = Grant(spec.id, frozenset([capa.factory_id]), frozenset([capa.report_id]),
-            frozenset([capa.product_line_code]), plugin_grant.expires_at)
-        decision = authorize(AccessAttempt(spec, levels,
-            None if factories.accessible_factory_ids is None else frozenset(factories.accessible_factory_ids),
-            None if lines.mode == "ALL" else frozenset(lines.codes or []),
-            grant, pinned, capa.factory_id, capa.report_id, capa.product_line_code, now,
-            identity_bypass_row_level_security=lines.mode == "ALL", catalog_profile=profile,
-            current_source=current_source, plugin_source_scope=(plugin_source_scopes or {}).get(plugin_grant.grant_id),
-            task_source_scope=requested_source))
-        if not decision.allowed or decision.approval_floor != ApprovalFloor.DIRECT:
+        objects = {capa.report_id}
+        if spec.id in EVIDENCE_MODULES:
+            known = (evidence_scopes or {}).get(spec.id, {})
+            objects = {oid for oid in (grant.object_ids or ()) if known.get(oid) == (capa.factory_id, capa.product_line_code)}
+        admitted = []
+        for object_id in sorted(objects):
+            pinned = Grant(spec.id, frozenset([capa.factory_id]), frozenset([object_id]),
+                frozenset([capa.product_line_code]), plugin_grant.expires_at)
+            decision = authorize(AccessAttempt(spec, levels,
+                None if factories.accessible_factory_ids is None else frozenset(factories.accessible_factory_ids),
+                None if lines.mode == "ALL" else frozenset(lines.codes or []),
+                grant, pinned, capa.factory_id, object_id, capa.product_line_code, now,
+                catalog_profile=profile, identity_bypass_row_level_security=lines.mode == "ALL",
+                current_source=current_source, plugin_source_scope=(plugin_source_scopes or {}).get(plugin_grant.grant_id),
+                task_source_scope=requested_source))
+            if decision.allowed and decision.approval_floor == ApprovalFloor.DIRECT:
+                admitted.append(str(object_id))
+        if not admitted:
             continue
-        # A task is about one report. Even broad plugin grants produce only the
-        # minimum fixed-target read authority; commands are never derived here.
+        # Both CAPA and secondary sources are pinned to independently authorized exact objects.
         row = AgentTaskGrant(task_id=task_id, capability_id=spec.id,
             factory_ids=[str(capa.factory_id)], product_line_codes=[capa.product_line_code],
-            object_ids=[str(capa.report_id)], access_kind="read", expires_at=plugin_grant.expires_at)
+            object_ids=admitted, access_kind="read", expires_at=plugin_grant.expires_at)
         row._source_scope = requested_source if spec.id == 'capa.d4.root_cause_candidate.masked.v1' else None
         row._parent_grant_id = plugin_grant.grant_id if row._source_scope is not None else None
         derived.append(row)
@@ -161,7 +203,7 @@ async def _installation(db, installation_id):
     return plugin, PluginManifest.model_validate(plugin.manifest)
 
 
-async def _existing(db, user_id, request_key, report_id, installation_id, initial_text, fingerprint=None, model_deployment_id=None):
+async def _existing(db, user_id, request_key, report_id, installation_id, initial_text, fingerprint=None, model_deployment_id=None, initial_mode="manual"):
     with db.no_autoflush:
         task = await db.scalar(select(AgentTask).where(AgentTask.initiator_id == user_id,
             AgentTask.request_key == request_key).execution_options(populate_existing=True))
@@ -172,6 +214,7 @@ async def _existing(db, user_id, request_key, report_id, installation_id, initia
         source_request = await db.get(AgentTaskSourceRequest, task.task_id) if fingerprint is not None else None
     if (task.executor_user_id != user_id or task.target_capa_id != report_id
             or task.preferred_installation_id != installation_id or message != initial_text
+            or task.initial_approval_mode != initial_mode
             or fingerprint is not None and not matches_request_fingerprint(source_request, fingerprint)):
         raise ValueError("Request key reused with different arguments")
     from app.models.agent_model_deployment import AgentTaskModelBinding
@@ -184,10 +227,10 @@ async def _existing(db, user_id, request_key, report_id, installation_id, initia
 
 async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
                        installation_id: UUID, request_key: str, initial_text: str,
-                       *, derived_source_scope=None, model_deployment_id=None) -> AgentTask:
+                       approval_mode: ApprovalMode = "manual", *, derived_source_scope=None, model_deployment_id=None) -> AgentTask:
     request = TaskCreate(report_id=report_id, installation_id=installation_id,
-        request_key=request_key, initial_text=initial_text, derived_source_scope=derived_source_scope, model_deployment_id=model_deployment_id)
-    levels, factories, lines = await _current_access(db, scope)
+        request_key=request_key, initial_text=initial_text, approval_mode=approval_mode, derived_source_scope=derived_source_scope, model_deployment_id=model_deployment_id)
+    levels, factories, lines = await _task_start_access(db, scope)
     capa = await _target(db, request.report_id, factories, lines)
     plugin, manifest = await _installation(db, request.installation_id)
     from app.services.agent_runtime import model_egress
@@ -207,7 +250,7 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
     elif request.derived_source_scope is not None:
         raise ValueError('Source scope unsupported')
     existing = await _existing(db, scope.user.user_id, request.request_key,
-        request.report_id, request.installation_id, request.initial_text, fingerprint, request.model_deployment_id)
+        request.report_id, request.installation_id, request.initial_text, fingerprint, request.model_deployment_id, request.approval_mode)
     if existing is not None:
         return existing
     if is_text and request.derived_source_scope is not None:
@@ -229,15 +272,17 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
     if (is_r5 and request.initial_text == 'deliver_d4_root_cause_candidate_v1'
             and request.derived_source_scope is None and current_source is not None):
         requested_source = await validate_explicit_source(db, scope, capa, current_source)
+    evidence_scopes = await evidence_readers.grant_scopes(db, plugin_grants) if trial is not None else {}
     grants, ready = _read_grants(task_id, capa, manifest, levels, factories, lines, plugin_grants, trial=trial,
         current_source=current_source, requested_source=requested_source,
-        plugin_source_scopes={row.plugin_grant_id: scope_from_row(row) for row in source_rows})
+        plugin_source_scopes={row.plugin_grant_id: scope_from_row(row) for row in source_rows}, evidence_scopes=evidence_scopes)
     if is_text and not ready:
         grants = [grant for grant in grants if grant.capability_id != 'capa.d4.root_cause_candidate.masked.v1']
     task = AgentTask(task_id=task_id, initiator_id=scope.user.user_id,
         executor_user_id=scope.user.user_id, preferred_installation_id=plugin.installation_id,
         target_capa_id=capa.report_id, factory_id=capa.factory_id,
-        request_key=request.request_key, status="ready" if ready else "blocked_capability")
+        request_key=request.request_key, status="ready" if ready else "blocked_capability",
+        initial_approval_mode=request.approval_mode, approval_mode=request.approval_mode)
     # Savepoint entry flushes caller writes: unrelated failures must not be
     # mistaken for our idempotency-key race.
     await db.flush()
@@ -275,7 +320,8 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
                 action="CREATE_AGENT_TASK", operated_by=scope.user.user_id,
                 factory_id=capa.factory_id, changed_fields={
                     "task_id": str(task_id), "target_capa_id": str(capa.report_id),
-                    "installation_id": str(plugin.installation_id), "status": task.status}))
+                    "installation_id": str(plugin.installation_id), "status": task.status,
+                    "approval_mode": task.approval_mode}))
             await db.flush()
             # The inserted Task is exclusively ours until this transaction ends.
             await task_updates.append_update(db, task_id=task_id, kind="message", object_id=message.message_id)
@@ -288,10 +334,11 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
             raise
         # The competing transaction has committed by the time its unique insert
         # unblocks ours. Recheck admission after that wait before returning it.
-        await require_current_capa_view(db, scope, request.report_id)
+        _, factories, lines = await _task_start_access(db, scope)
+        await _target(db, request.report_id, factories, lines)
         await _installation(db, request.installation_id)
         existing = await _existing(db, scope.user.user_id, request.request_key,
-            request.report_id, request.installation_id, request.initial_text, fingerprint, request.model_deployment_id)
+            request.report_id, request.installation_id, request.initial_text, fingerprint, request.model_deployment_id, request.approval_mode)
         if existing is None:
             raise
         return existing

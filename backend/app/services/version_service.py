@@ -13,6 +13,7 @@ from collections.abc import Iterable
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased, selectinload
 
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
@@ -20,6 +21,12 @@ from app.models.control_plan import ControlPlan, ControlPlanItem
 from app.models.control_plan_version import ControlPlanVersion
 from app.models.fmea import FMEADocument
 from app.models.fmea_version import FMEAVersion
+from app.services.control_plan_measurement_service import (
+    MEASUREMENT_LINK_FIELDS,
+    check_measurement_links,
+    measure_plan_evidence,
+    unavailable_measurement_links,
+)
 from app.state_machines.eightd_state import capa_open_clause
 
 # ---------------------------------------------------------------------------
@@ -93,6 +100,18 @@ async def lock_version_parents_in_order(
 # ---------------------------------------------------------------------------
 # FMEA version helpers
 # ---------------------------------------------------------------------------
+
+async def _lock_fmea_for_version(db: AsyncSession, fmea: FMEADocument) -> FMEADocument:
+    observed_scope = (fmea.factory_id, fmea.product_line_code)
+    fresh = await db.scalar(
+        select(FMEADocument)
+        .where(FMEADocument.fmea_id == fmea.fmea_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if fresh is None or (fresh.factory_id, fresh.product_line_code) != observed_scope:
+        raise ValueError("FMEA 的数据范围已变化，请刷新后重试")
+    return fresh
 
 async def get_latest_fmea_version(db: AsyncSession, fmea_id: uuid.UUID) -> FMEAVersion | None:
     """Return the latest (highest major.minor) version for an FMEA document."""
@@ -179,10 +198,11 @@ async def create_fmea_version(
     * ``change_type == "approve"`` bumps major_no, resets minor_no to 0.
     * All other types bump minor_no.
     """
+    fmea = await _lock_fmea_for_version(db, fmea)
     if scope is not None:
         from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        fmea = await authorize_object(db, scope, FMEADocument, fmea.fmea_id, Module.FMEA, lock=True)
+        from app.core.permissions import Module, PermissionLevel
+        fmea = await authorize_object(db, scope, FMEADocument, fmea.fmea_id, Module.FMEA, PermissionLevel.CREATE, lock=True)
     version = await _create_fmea_version_no_commit(db, fmea, change_type, change_summary, user_id)
     await db.commit()
     return version
@@ -266,6 +286,39 @@ async def get_latest_cp_version(db: AsyncSession, cp_id: uuid.UUID) -> ControlPl
     return result.scalar_one_or_none()
 
 
+async def get_latest_approved_cp_version(db: AsyncSession, cp: ControlPlan) -> ControlPlanVersion | None:
+    return await db.scalar(select(ControlPlanVersion).where(
+        ControlPlanVersion.cp_id == cp.cp_id,
+        ControlPlanVersion.factory_id == cp.factory_id,
+        ControlPlanVersion.change_type == "approve",
+    ).order_by(ControlPlanVersion.major_no.desc(), ControlPlanVersion.minor_no.desc()).limit(1))
+
+
+async def list_control_plan_versions_in_use(
+    db: AsyncSession, *, factory_id: uuid.UUID | None = None,
+    product_line: str | None = None, exclude_product_line: str | None = None,
+    include_unpublished: bool = False,
+) -> list[tuple[ControlPlan, ControlPlanVersion | None]]:
+    """Pair each plan with its latest release, keeping legacy approved rows readable."""
+    latest = aliased(ControlPlanVersion, select(ControlPlanVersion).where(
+        ControlPlanVersion.change_type == "approve",
+    ).distinct(ControlPlanVersion.cp_id).order_by(
+        ControlPlanVersion.cp_id, ControlPlanVersion.major_no.desc(), ControlPlanVersion.minor_no.desc(),
+    ).subquery())
+    query = select(ControlPlan, latest).outerjoin(latest, (
+        (latest.cp_id == ControlPlan.cp_id) & (latest.factory_id == ControlPlan.factory_id)
+    )).options(selectinload(ControlPlan.items)).where(ControlPlan.status != "archived")
+    if factory_id is not None:
+        query = query.where(ControlPlan.factory_id == factory_id)
+    if product_line is not None:
+        query = query.where(ControlPlan.product_line_code == product_line)
+    if exclude_product_line is not None:
+        query = query.where(ControlPlan.product_line_code != exclude_product_line)
+    if not include_unpublished:
+        query = query.where((latest.version_id.is_not(None)) | (ControlPlan.status == "approved"))
+    return [(cp, version) for cp, version in await db.execute(query)]
+
+
 async def stage_cp_version(
     db: AsyncSession,
     cp: ControlPlan,
@@ -273,6 +326,8 @@ async def stage_cp_version(
     change_summary: str | None,
     user_id: uuid.UUID,
     source_fmea_version_id: uuid.UUID | None = None,
+    *,
+    revision_base_version_id: uuid.UUID | None = None,
 ) -> ControlPlanVersion:
     """Stage a CP snapshot and audit; flush only, never commit or refresh.
 
@@ -310,6 +365,11 @@ async def stage_cp_version(
         "org_factory": cp.org_factory,
         "core_group": cp.core_group,
     }
+    if change_type == "approve":
+        header_snapshot["approved_by"] = str(cp.approved_by) if cp.approved_by else None
+        header_snapshot["approved_at"] = cp.approved_at.isoformat() if cp.approved_at else None
+    if revision_base_version_id:
+        header_snapshot["revision_base_version_id"] = str(revision_base_version_id)
 
     # Build items snapshot — preserve item_id as string for identity tracking
     items_result = await db.execute(
@@ -318,9 +378,18 @@ async def stage_cp_version(
         .order_by(ControlPlanItem.sort_order)
     )
     items = list(items_result.scalars().all())
+    measurement_evidence = {}
+    if any(item.gauge_id is not None for item in items):
+        from app.services.control_plan_service import _import_tenant_boundary
+        await _import_tenant_boundary(db, extra_tables=(
+            "special_characteristics", "inspection_characteristics",
+            "gauges", "gauge_calibrations", "grr_studies", "grr_results",
+        ))
+        measurement_evidence, _, _ = await measure_plan_evidence(db, cp, items)
 
     items_snapshot = []
     for item in items:
+        study_id, result_id = measurement_evidence.get(item.item_id, (None, None))
         items_snapshot.append({
             "item_id": str(item.item_id),
             "step_no": item.step_no,
@@ -337,6 +406,10 @@ async def stage_cp_version(
             "control_method": item.control_method,
             "reaction_plan": item.reaction_plan,
             "source_fmea_node_id": item.source_fmea_node_id,
+            "gauge_id": str(item.gauge_id) if item.gauge_id else None,
+            "spc_chart_id": str(item.spc_chart_id) if item.spc_chart_id else None,
+            "msa_study_id": str(study_id) if study_id else None,
+            "msa_result_id": str(result_id) if result_id else None,
             "source_characteristic_ref": item.source_characteristic_ref,
             "sort_order": item.sort_order,
         })
@@ -388,16 +461,21 @@ async def create_cp_version(
     user_id: uuid.UUID,
     source_fmea_version_id: uuid.UUID | None = None,
     scope=None,
+    *,
+    commit: bool = True,
+    revision_base_version_id: uuid.UUID | None = None,
 ) -> ControlPlanVersion:
-    """Compatibility wrapper retaining the existing committing behavior."""
+    """Create a CP version, optionally inside the caller's transaction."""
     if scope is not None:
         from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        cp = await authorize_object(db, scope, ControlPlan, cp.cp_id, Module.PLANNING, lock=True)
+        from app.core.permissions import Module, PermissionLevel
+        cp = await authorize_object(db, scope, ControlPlan, cp.cp_id, Module.PLANNING, PermissionLevel.CREATE, lock=True)
     version = await stage_cp_version(
         db, cp, change_type, change_summary, user_id, source_fmea_version_id,
+        revision_base_version_id=revision_base_version_id,
     )
-    await db.commit()
+    if commit:
+        await db.commit()
     await db.refresh(version)
     return version
 
@@ -487,10 +565,11 @@ async def rollback_fmea(
     Only allowed when the FMEA status is ``draft``.
     Creates a new version recording the rollback.
     """
+    fmea = await _lock_fmea_for_version(db, fmea)
     if scope is not None:
         from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        fmea = await authorize_object(db, scope, FMEADocument, fmea.fmea_id, Module.FMEA, lock=True)
+        from app.core.permissions import Module, PermissionLevel
+        fmea = await authorize_object(db, scope, FMEADocument, fmea.fmea_id, Module.FMEA, PermissionLevel.APPROVE, lock=True)
     if fmea.status != "draft":
         raise ValueError("Rollback is only allowed when FMEA status is draft.")
 
@@ -575,8 +654,8 @@ async def rollback_control_plan(
     """
     if scope is not None:
         from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        cp = await authorize_object(db, scope, ControlPlan, cp.cp_id, Module.PLANNING, lock=True)
+        from app.core.permissions import Module, PermissionLevel
+        cp = await authorize_object(db, scope, ControlPlan, cp.cp_id, Module.PLANNING, PermissionLevel.APPROVE, lock=True)
     if cp.status != "draft":
         raise ValueError("Rollback is only allowed when control plan status is draft.")
 
@@ -589,28 +668,73 @@ async def rollback_control_plan(
     if target is None:
         raise ValueError(f"Version v{target_major}.{target_minor} not found.")
 
+    await restore_control_plan_snapshot(db, cp, target)
+    cp.updated_by = user_id
+    cp.lock_version = (cp.lock_version or 0) + 1
+
+    summary = f"回退原因：{reason}。从 v{target_major}.{target_minor} 回退"
+    version = await create_cp_version(
+        db, cp, change_type="rollback", change_summary=summary, user_id=user_id, commit=False,
+    )
+    db.add(AuditLog(
+        table_name="control_plans", record_id=cp.cp_id, action="ROLLBACK",
+        changed_fields={
+            "target_version": f"v{target_major}.{target_minor}", "reason": reason,
+            "new_version": f"v{version.major_no}.{version.minor_no}",
+        },
+        operated_by=user_id,
+    ))
+    await db.commit()
+    await db.refresh(cp)
+    await db.refresh(version)
+    return version
+
+
+async def restore_control_plan_snapshot(
+    db: AsyncSession, cp: ControlPlan, target: ControlPlanVersion, *, revising: bool = False,
+) -> None:
     header = target.header_snapshot
     items_snapshot = target.items_snapshot
+    current_items = list(await db.scalars(select(ControlPlanItem).where(ControlPlanItem.cp_id == cp.cp_id)))
+    current_by_id = {str(item.item_id): item for item in current_items}
+    measurement_links = {
+        snap["item_id"]: {
+            field: (uuid.UUID(snap[field]) if snap[field] else None)
+            if field in snap else getattr(current_by_id.get(snap["item_id"]), field, None)
+            for field in MEASUREMENT_LINK_FIELDS
+        }
+        for snap in items_snapshot
+    }
+    if revising:
+        unavailable = await unavailable_measurement_links(db, cp, cp.product_line_code, list(measurement_links.values()))
+        for links in measurement_links.values():
+            for field, item_ids in unavailable.items():
+                if links[field] in item_ids:
+                    links[field] = None
+    else:
+        await check_measurement_links(db, cp, cp.product_line_code, list(measurement_links.values()))
 
-    # Restore header fields
+    if revising and "fmea_ref_id" in header:
+        source_id = uuid.UUID(header["fmea_ref_id"]) if header["fmea_ref_id"] else None
+        if source_id != cp.fmea_ref_id and source_id is not None:
+            source = await db.get(FMEADocument, source_id)
+            if source is None or (source.factory_id, source.product_line_code) != (cp.factory_id, cp.product_line_code):
+                raise ValueError("已批准版本的 PFMEA 来源不可用。")
+        cp.fmea_ref_id = source_id
+
     for field in (
         "title", "phase", "part_no", "part_name", "contact_info",
         "drawing_rev", "org_factory", "core_group",
     ):
         if field in header:
             setattr(cp, field, header[field])
-    cp.updated_by = user_id
-    cp.lock_version = (cp.lock_version or 0) + 1
     target_item_ids = set()
     for snap in items_snapshot:
         item_uid = uuid.UUID(snap["item_id"])
         target_item_ids.add(item_uid)
 
-        # Try to find existing item with this ID
-        existing_result = await db.execute(
-            select(ControlPlanItem).where(ControlPlanItem.item_id == item_uid)
-        )
-        existing = existing_result.scalar_one_or_none()
+        existing = current_by_id.get(snap["item_id"])
+        links = measurement_links[snap["item_id"]]
 
         if existing:
             # Update in place — preserve item_id
@@ -628,6 +752,8 @@ async def rollback_control_plan(
             existing.control_method = snap.get("control_method")
             existing.reaction_plan = snap.get("reaction_plan")
             existing.source_fmea_node_id = snap.get("source_fmea_node_id")
+            existing.gauge_id = links["gauge_id"]
+            existing.spc_chart_id = links["spc_chart_id"]
             existing.source_characteristic_ref = snap.get("source_characteristic_ref")
             existing.sort_order = snap.get("sort_order", 0)
         else:
@@ -635,6 +761,7 @@ async def rollback_control_plan(
             new_item = ControlPlanItem(
                 item_id=item_uid,
                 cp_id=cp.cp_id,
+                factory_id=cp.factory_id,
                 step_no=snap.get("step_no"),
                 process_name=snap.get("process_name"),
                 equipment=snap.get("equipment"),
@@ -650,44 +777,15 @@ async def rollback_control_plan(
                 reaction_plan=snap.get("reaction_plan"),
                 source_fmea_node_id=snap.get("source_fmea_node_id"),
                 source_characteristic_ref=snap.get("source_characteristic_ref"),
-                factory_id=cp.factory_id,
                 sort_order=snap.get("sort_order", 0),
+                **links,
             )
             db.add(new_item)
 
     # Delete items that exist in current CP but not in the target snapshot
-    current_items_result = await db.execute(
-        select(ControlPlanItem).where(ControlPlanItem.cp_id == cp.cp_id)
-    )
-    current_items = list(current_items_result.scalars().all())
     for item in current_items:
         if item.item_id not in target_item_ids:
             await db.delete(item)
-
-    # Create rollback version
-    summary = f"回退原因：{reason}。从 v{target_major}.{target_minor} 回退"
-    version = await create_cp_version(
-        db, cp, change_type="rollback", change_summary=summary, user_id=user_id,
-    )
-
-    # Audit log on the control plan itself
-    db.add(AuditLog(
-        table_name="control_plans",
-        record_id=cp.cp_id,
-        action="ROLLBACK",
-        changed_fields={
-            "target_version": f"v{target_major}.{target_minor}",
-            "reason": reason,
-            "new_version": f"v{version.major_no}.{version.minor_no}",
-        },
-        operated_by=user_id,
-    ))
-
-    await db.commit()
-    await db.refresh(cp)
-    await db.refresh(version)
-    return version
-
 
 # ---------------------------------------------------------------------------
 # FMEA-CP sync functions
@@ -819,6 +917,7 @@ async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
                            'source_fmea_node_id': ref.step_id, 'source_ref': new_ref.model_dump(mode='json'),
                            'step_no': new.fields['step_no'] if new else row.step_no, 'action': action,
                            'current_value': current, 'base_value': base.fields if base else None,
+                           'fmea_previous_value': base.fields if base else None,
                            'fmea_new_value': new.fields if new else None, 'merged_value': merged,
                            'diff_fields': [f for f in _SYNCABLE_ITEM_FIELDS if not new or current[f] != new.fields[f]],
                            'issues': row_issues, 'conflicts': conflict,
@@ -835,7 +934,7 @@ async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
                            'applicable': not blocking_mapping})
     preview = {'source_fmea_version_id': str(version.version_id), 'fmea_version_id': str(version.version_id),
                'fmea_version': f'v{version.major_no}.{version.minor_no}',
-               'expected_lock_version': cp.lock_version, 'mapping_version': 1,
+               'expected_lock_version': cp.lock_version, 'lock_version': cp.lock_version, 'mapping_version': 1,
                'items': candidates, 'issues': issues,
                'summary': {'add_count': sum(i['action'] == 'add' for i in candidates),
                            'update_count': sum(i['action'] == 'sync' for i in candidates),

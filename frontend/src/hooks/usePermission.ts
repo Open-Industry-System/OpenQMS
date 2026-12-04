@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useAuthStore } from "../store/authStore";
 
 export type ModuleKey =
-  | "fmea" | "capa" | "dashboard" | "audit" | "customer_quality"
+  | "fmea" | "capa" | "agent_task" | "dashboard" | "audit" | "customer_quality"
   | "customer_audit" | "supplier" | "iqc" | "ppap" | "spc"
   | "msa" | "planning" | "management_review" | "user_mgmt"
   | "permission_mgmt" | "special_characteristic" | "quality_goal" | "scar"

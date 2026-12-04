@@ -9,7 +9,7 @@ from sqlalchemy.exc import DBAPIError
 from app.models.agent_readonly_control import AgentTaskControl, AgentTaskUpdate
 from app.models.agent_task import AgentRun, AgentTask, AgentTaskMessage
 from app.models.audit import AuditLog
-from app.models.factory import UserFactory
+from app.models.factory import Factory, UserFactory
 from app.models.role import RolePermission, UserProductLine
 from app.models.user import User
 from app.services.agent_runtime.message_delivery_policy import START_MESSAGE
@@ -241,6 +241,11 @@ async def test_stop_conflicts_do_not_deadlock_business_writers(d4_text_server, w
     from app.models.capa import CAPAEightD
     from app.services.user_service import update_user
     c = d4_text_server
+    if writer_kind == 'mixed_user_update':
+        extra_factory = uuid4()
+        async with c.session() as db:
+            db.add(Factory(id=extra_factory, code='stop-' + extra_factory.hex[:8], name='Additional factory'))
+            await db.commit()
     created = await c.client.post('/api/agent/tasks', json={'report_id': str(c.report_id),
         'installation_id': str(c.text_id), 'request_key': uuid4().hex,
         'initial_text': START_MESSAGE, 'derived_source_scope': c.source_scope})
@@ -276,7 +281,7 @@ async def test_stop_conflicts_do_not_deadlock_business_writers(d4_text_server, w
                     writer.execute = gated_execute
                     async def update_employee():
                         await update_user(writer, c.user_id, {'display_name': 'updated stop user',
-                            'factory_ids': [c.factory_id]}, c.admin_user_id)
+                            'factory_ids': [c.factory_id, extra_factory]}, c.admin_user_id)
                         await writer.commit()
                     pending_writer = asyncio.create_task(update_employee())
                     await asyncio.wait_for(initial_user_update.wait(), timeout=10)

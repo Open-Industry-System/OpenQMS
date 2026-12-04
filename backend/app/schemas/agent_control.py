@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.agent_runtime import (RuntimeSourceOut, RuntimeEventPayload,
-    RuntimeResultOut, ReadonlyCheckpointView)
+    RuntimeResultOut, ReadonlyCheckpointView, EvidenceCapabilityID)
 from app.schemas.agent_d4_recovery import D4RecoveryView
 
 TaskStatus = Literal["blocked_capability", "ready", "paused", "completed", "failed", "cancelled"]
@@ -115,6 +115,31 @@ class InstallationDirectory(BaseModel):
     items: list[InstallationChoice]
 
 
+class _TaskCapabilityBase(BaseModel):
+    kind: Literal["context"]
+    required_permission: Literal["VIEW"]
+    projection: Literal["masked"]
+    approval_floor: Literal["DIRECT"]
+    report_id: UUID
+    factory_id: UUID
+    product_line_code: str
+
+
+class TaskCapability(_TaskCapabilityBase):
+    id: Literal["capa.d4.summary.masked.v1"]
+    module: Literal["capa"]
+
+
+class EvidenceTaskCapability(_TaskCapabilityBase):
+    id: EvidenceCapabilityID
+    module: Literal["iqc", "supplier", "fmea", "planning", "erp", "mes", "plm"]
+    source_object_ids: list[UUID]
+
+
+class TaskCapabilityDirectory(BaseModel):
+    items: list[TaskCapability | EvidenceTaskCapability]
+
+
 class ActivityMessageData(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message_id: UUID
@@ -219,6 +244,7 @@ ActivityItem = Annotated[ActivityMessage | ActivityAck | ActivityRun | ActivityC
 class ActivityPage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task_id: UUID
+    visibility: Literal["private", "shared"]
     task_status: TaskStatus
     run_id: UUID | None
     run_status: RunStatus | None

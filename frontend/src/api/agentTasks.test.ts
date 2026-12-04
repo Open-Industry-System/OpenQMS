@@ -9,6 +9,7 @@ const task = {
   factory_id: id,
   preferred_installation_id: id,
   status: "ready",
+  approval_mode: "manual",
   created_at: "2026-10-01T00:00:00Z",
   updated_at: "2026-10-01T00:00:00Z"
 };
@@ -65,6 +66,22 @@ describe("user-only task wrapper", () => {
     await getTaskActivity(id, { page_size: 50 }, signal);
     expect(client.get).toHaveBeenCalledWith(`/agent/tasks/${id}/activity`, { params: { page_size: 50 }, signal });
     await expect(getTaskActivity(id, { page_size: 50 }, signal)).rejects.toThrow();
+  });
+  it("accepts a scoped evidence receipt and rejects it without its bound object", () => {
+    const source = {
+      receipt_id: id, source_capa_id: id, source_object_id: id,
+      projection_id: "fmea.read_failure_chain", projection_digest: "a".repeat(64), data_class: "internal",
+    };
+    const sourced = (sources: unknown[]) => ({
+      ...page, visibility: "private", window_end_sequence: 1,
+      items: [{ sequence: 1, kind: "event", created_at: task.created_at, data: {
+        event_id: id, task_id: id, run_id: id, event_type: "query_completed", data_class: "restricted",
+        payload: { stage: null, message: null, completed: 1, total: 1 }, sources,
+      } }],
+    });
+    expect(parseActivityPage(sourced([source])).items).toHaveLength(1);
+    const { source_object_id, ...unbound } = source;
+    expect(() => parseActivityPage(sourced([unbound]))).toThrow();
   });
   it.each([{ ...page, items: Array(51).fill({}) }, { ...page, window_end_sequence: "0" }, { ...page, html: "<b>secret</b>" }, {
     ...page, items: [{

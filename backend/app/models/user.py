@@ -33,5 +33,6 @@ class User(Base):
     factory_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("factories.id", ondelete="SET NULL"), nullable=True
     )
+    factory_grants_registered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
 
     role_definition: Mapped["RoleDefinition"] = relationship("RoleDefinition", lazy="joined")  # noqa: F821

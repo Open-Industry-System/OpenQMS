@@ -82,6 +82,8 @@ OpenQMS 提供 SPC（Statistical Process Control，统计过程控制）和 MSA�
 - **计量型**：填写批次号、采样时间、子组内各测量值（如 5 个样本值）
 - **计数型**：填写批次号、采样时间、检验数（`inspected_count`）和缺陷数（`defect_count`）
 
+P、NP 的输入按不合格品数统计，最多等于检验数。C、U 统计缺陷次数，同一个检验单位可以出现多个缺陷。NP、C 后续批次沿用首批检验数量。试算时，有效子组不足或缺陷数全为零会在图表中提示。
+
 #### 3.3.2 批量导入
 
 点击"导入"按钮，下载 Excel 模板，填写后上传：
@@ -120,18 +122,10 @@ Content-Type: multipart/form-data
 | Cpk | min(CPU, CPL) | 考虑偏移的短期能力 |
 | Pp | (USL - LSL) / (6σ_overall) | 长期过程性能 |
 | Ppk | min(PPU, PPL) | 考虑偏移的长期性能 |
-| Cm | (USL - LSL) / (6σ) | 机器能力（短周期采样） |
 | PPM_theoretical | 基于正态分布的预期不合格品率 | 理论百万分之 |
 | PPM_actual | 实际超规格比例 × 10⁶ | 实际百万分之 |
 
-**能力等级**：
-
-| Cpk | 等级 | 建议 |
-|-----|------|------|
-| ≥ 1.67 | 优秀 | 过程能力充足，维持现状 |
-| ≥ 1.33 | 合格 | 过程能力可接受，持续监控 |
-| ≥ 1.0 | 警告 | 过程能力不足，需分析变异来源并采取改进措施 |
-| < 1.0 | 不合格 | 过程能力严重不足，立即停止生产并启动整改 |
+X̄-R 的组内变差以平均极差估计，I-MR 以平均移动极差估计。总体变差使用全部原始读数的样本标准差。单侧规格只显示相应的单侧能力指数。实测超规格率保留分子和分母。能力结论按项目准则记录版本、适用指数、门槛及最少样本数。样本不足、量测证据不足或正式监控失控时，结论显示「待评估」。P、NP 可按项目准则提供批次检验数与不合格品数。
 
 API 端点：
 
@@ -144,9 +138,11 @@ GET /api/spc/inspection-characteristics/{ic_id}/capability
 每条检验特性支持控制限的版本化快照（`ControlLimitSnapshot`）：
 
 - **自动计算**：新创建的检验特性默认 `control_limits_locked = false`，每次获取图表数据时动态计算控制限
-- **锁定控制限**：调用 `POST /api/spc/inspection-characteristics/{ic_id}/lock-limits` 将 `control_limits_locked` 设为 `true`，此时系统保存当前计算结果为快照并激活
-- **版本切换**：调用 `PATCH /api/spc/inspection-characteristics/{ic_id}/snapshots/{snapshot_id}/activate?change_reason=...` 回滚到历史版本
+- **锁定控制限**：具备 SPC 批准权限的用户调用 `POST /api/spc/inspection-characteristics/{ic_id}/lock-limits` 将 `control_limits_locked` 设为 `true`。系统核对适用的正式量测证据，保存快照并激活
+- **版本切换**：具备 SPC 批准权限的用户调用 `PATCH /api/spc/inspection-characteristics/{ic_id}/snapshots/{snapshot_id}/activate?change_reason=...` 并填写切换理由
 - **快照内容**：`ucl`、`lcl`、`cl`（主图）、`r_ucl`、`r_lcl`、`r_cl`（极差图），附带 `version_no` 和 `is_active` 标记
+
+建立控制图时可选择已批准的控制计划特性，系统核对厂线、工序、特性、单位、量具和采样方法。冻结控制限时保留采用的计划版本和原始样本。控制计划后来发布新方案，旧控制限仍可追溯原计划。
 
 前端列表页以 Tag 展示控制限状态：
 - 🟢 **已锁定** — 使用快照控制限
@@ -156,15 +152,17 @@ GET /api/spc/inspection-characteristics/{ic_id}/capability
 
 当判异规则触发时：
 
-1. 系统自动创建 `SPCAlarm`，记录 `rule_no`、`severity`（critical / major / minor）、`batch_id` 和触发时间
-2. 告警在详情页"告警记录"Tab 中展示，红色标记超出控制限的点
+1. 系统自动创建 `SPCAlarm`，记录 `rule_no`、`severity`（critical / major / minor）、`batch_id` 和触发时间。使用正式控制限生成的告警同时记录触发时的快照 ID
+2. 告警在详情页「告警记录」中显示触发版本。切换控制限后，已有告警保留原版本
 3. 用户可对告警执行以下操作：
-   - **确认告警**（`POST /api/spc/alarms/{alarm_id}/acknowledge`）：标记已处理
-   - **创建 8D 报告**（`POST /api/spc/alarms/{alarm_id}/create-capa`）：自动生成 CAPA 并关联
+   - **接手告警**（`POST /api/spc/alarms/{alarm_id}/acknowledge`）记录接手人和时间。工程师随后登记遏制、影响批次、责任人、复测和恢复依据。质量负责人复核当前处置版本后关闭。同分图同规则复发可打开前次处置记录。
+   - **创建 8D 草稿**（`POST /api/spc/alarms/{alarm_id}/create-capa`）需相应权限。草稿审计保留原始样本、规则、控制限版本及已有处置。重试复用同一草稿。
    - **FMEA 失效模式匹配**（`GET /api/spc/alarms/{alarm_id}/fmea-recommendations`）：系统双路径匹配
      - 路径 1：通过控制计划（ControlPlanItem.spc_chart_id → source_fmea_node_id）精确桥接
      - 路径 2：通过工序名/特性名模糊匹配 PFMEA 失效模式
    - **确认 FMEA 关联**（`POST /api/spc/alarms/{alarm_id}/confirm-fmea`）：用户从推荐中确认一条 FMEA 失效模式
+
+同一采样标识和数据重复提交会复用原记录，标识相同但数据不一致会提示冲突。历史数据中的「更正样本」要求理由，替换记录用于后续分析，原读数和历史告警继续可查。若当前生效版本保留了冻结基线，可从控制图下载独立 Markdown 结果，包括原始读数、告警、超规格统计和能力依据。未记录处置的告警会明确显示处置建议。
 
 ---
 
@@ -191,11 +189,11 @@ GET /api/spc/inspection-characteristics/{ic_id}/capability
 API 端点：
 
 ```
-GET    /api/msa/gauges             # 量具列表（支持 status、department、search 筛选）
-POST   /api/msa/gauges             # 创建量具
-GET    /api/msa/gauges/{gauge_id}  # 量具详情
-PUT    /api/msa/gauges/{gauge_id}  # 更新量具
-DELETE /api/msa/gauges/{gauge_id}  # 删除量具
+GET    /api/gauges             # 量具列表（支持 status、department、search、product_line 筛选）
+POST   /api/gauges             # 创建量具
+GET    /api/gauges/{gauge_id}  # 量具详情
+PUT    /api/gauges/{gauge_id}  # 更新量具
+DELETE /api/gauges/{gauge_id}  # 删除量具
 ```
 
 ### 4.2 GR&R（均值极差法）
@@ -262,6 +260,10 @@ POST /api/msa/grr/{study_id}/measurements
 若无公差，则以 GRR%TV 判定。
 
 研究状态流转：`draft` → `ongoing`（录入数据后自动）→ `completed`（调用 complete 端点）
+
+工程师可以分批准备交叉试验数据。计算前须补齐各人员对所有样件的测量轮次，修改读数或研究输入后须重新计算。完成研究需要 MSA 批准权限。确认通过还需要可接受的结果和量具的有效校准证书，结果为条件接受时须补充适用范围、限制与复评条件。完成后保留原研究及结果，复评另建研究。
+
+控制计划可从控制行关联同厂适用量具与同厂同线的 SPC 控制图。正式 GR&R 证据按量具、特性、规格单位和产品线核对，发布版本保存所用研究和计算结果标识。 [控制计划门禁](../user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md#cp-14测量系统和-spc-关联按实际适用性核对)
 
 ### 4.3 偏倚分析
 

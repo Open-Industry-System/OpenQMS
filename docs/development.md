@@ -110,7 +110,7 @@ R3 用户 control 和插件 finish 接口已验收：请求不携带客户端授
 
 R4a 已实现严格启动策略、服务端精确 profile、正常管理员 grant/用户目录/固定目标创建、绑定 JWT/期限、回环早期入口检查、永久 epoch 撤销和固定 stdlib 启动器。只在 dev、可信本地主机、回环单 worker 和无代理信任前提下试用；默认开关及 baseline DENY 不变，无迁移、正文/附件、模型或业务写能力。`python -m app.cli.agent_local_trial` 提供 `check-policy`、`run`、`revoke`，不直接访问数据库或持有维护权限；安装密钥和管理员 JWT 从独立安全文件读取，不放 argv/日志。正确注册、精确声明、自有重启、有限 grant、到期/轮换与暂时 disable/永久 revoke 语义见[操作指南](development/agent-local-trial.md)。
 
-正常配置的进程/浏览器夹具通过实际 lifespan/get_db、管理员/用户 API 和固定 CLI 贯通，不替换能力目录、authorize 或 delivery；使用自有随机完整迁移测试库、分配端口及已安装 Chromium。运行 `tests/e2e/test_agent_local_trial_process.py tests/e2e/test_agent_local_trial_browser.py`；旧八场景显式选择 `readonly-sidebar.spec.ts`，新场景选择 `local-trial.spec.ts`，专用配置同时支持两者，不制造跳过结果。整片冻结验收及剩余边界见[R4a 台账](superpowers/plans/2026-10-02-agent-metadata-local-trial.md)，本地通过不关闭 R4b/生产门禁。
+正常配置的进程与浏览器夹具使用实际 API、固定 CLI、自有迁移库、分配端口和 Chromium。浏览器生命周期用例已并入 Agent 产品门禁。常规回归执行当前支持的用例，显式设置 `OPENQMS_AGENT_PRODUCT_FULL=1` 时执行完整产品门禁。旧八个专项场景继续由 `readonly-sidebar.spec.ts` 运行。 [进程专项](../backend/tests/e2e/test_agent_local_trial_process.py) · [浏览器门禁](../backend/tests/e2e/test_quality_agent_product_browser.py) · [R4a 台账](superpowers/plans/2026-10-02-agent-metadata-local-trial.md)
 
 ### 1.8 员工内部 D4 受限正文候选
 

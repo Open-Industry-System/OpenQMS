@@ -67,6 +67,30 @@ async def test_record_defer_owner_not_in_factory_raises(db, capa_with_done_analy
 
 
 @pytest.mark.asyncio
+async def test_confirm_no_affected_passes_empty_list(db, capa_with_empty_done_analysis):
+    """Empty affected_docs + confirm_no_affected -> decision=passed, no_affected_confirmed=True."""
+    from app.models.capa_doc_gate import CapaDocgDecision
+    from sqlalchemy import select
+    capa, user = capa_with_empty_done_analysis
+    result = await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id, "核对现行文件已覆盖")
+    assert result["decision"] == "passed"
+    assert result["no_affected_confirmed"] is True
+    dec = (await db.execute(
+        select(CapaDocgDecision).join(CapaDocgAnalysis, CapaDocgAnalysis.analysis_id == CapaDocgDecision.analysis_id)
+        .where(CapaDocgAnalysis.capa_id == capa.report_id)
+    )).scalar_one()
+    assert dec.no_affected_confirmed is True
+
+
+@pytest.mark.asyncio
+async def test_confirm_no_affected_rejects_non_empty(db, capa_with_done_analysis_no_bump):
+    """confirm_no_affected on a non-empty affected_docs -> raise."""
+    capa, user = capa_with_done_analysis_no_bump
+    with pytest.raises(ValueError, match="仅空清单可确认"):
+        await capa_doc_gate_service.confirm_no_affected(db, capa, user.user_id)
+
+
+@pytest.mark.asyncio
 async def test_get_latest_analysis_returns_failed(db, capa_d8_gate):
     """get_latest_analysis returns the latest analysis incl failed status."""
     capa, user = capa_d8_gate

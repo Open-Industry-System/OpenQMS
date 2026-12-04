@@ -1,7 +1,8 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 
 class QualityGoalCreate(BaseModel):
@@ -14,6 +15,8 @@ class QualityGoalCreate(BaseModel):
     period: str
     owner_id: uuid.UUID
     description: str | None = None
+    definition: dict[str, Any] | None = None
+    process_code: str | None = Field(default=None, max_length=100)
 
     @field_validator("level")
     @classmethod
@@ -38,6 +41,9 @@ class QualityGoalUpdate(BaseModel):
     period: str | None = None
     owner_id: uuid.UUID | None = None
     description: str | None = None
+    parent_id: uuid.UUID | None = None
+    definition: dict[str, Any] | None = None
+    process_code: str | None = Field(default=None, max_length=100)
 
     @field_validator("period")
     @classmethod
@@ -68,6 +74,10 @@ class QualityGoalResponse(BaseModel):
     description: str | None
     data_source_formula: str | None = None
     factory_id: uuid.UUID | None = None
+    definition: dict[str, Any] | None = None
+    process_code: str | None = None
+    version: int = 1
+    latest_result_period: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -83,3 +93,59 @@ class QualityGoalListResponse(BaseModel):
 
 class QualityGoalRejectRequest(BaseModel):
     reject_reason: str
+
+
+class QualityGoalApproveRequest(BaseModel):
+    version: int | None = Field(default=None, ge=1)
+
+
+class QualityGoalRevisionRequest(BaseModel):
+    base_version: int = Field(ge=1)
+    target_value: str = Field(max_length=50)
+    effective_from: date
+    effective_to: date | None = None
+    change_reason: str = Field(max_length=2000)
+    definition: dict[str, Any]
+
+
+class CalculateQualityGoalResult(BaseModel):
+    as_of: AwareDatetime
+
+
+class ConfirmQualityGoalResult(BaseModel):
+    result_id: uuid.UUID
+
+
+class QualityGoalSource(BaseModel):
+    module: str
+    record_id: uuid.UUID
+
+
+class QualityGoalAdjustment(BaseModel):
+    actual_value: str
+    unit: str
+    numerator: int = Field(ge=0)
+    denominator: int = Field(gt=0)
+    reason: str = Field(min_length=1, max_length=2000)
+    evidence: QualityGoalSource
+
+
+class QualityGoalFollowUpPlan(BaseModel):
+    result_id: uuid.UUID
+    measures: str = Field(min_length=1, max_length=3000)
+    resources: str = Field(min_length=1, max_length=2000)
+    due_date: date
+    evaluation_method: str = Field(min_length=1, max_length=2000)
+    responsible_id: uuid.UUID
+    customer_id: uuid.UUID | None = None
+    customer_requirement_ref: str | None = None
+
+
+class QualityGoalFollowUpExecution(BaseModel):
+    evidence_refs: list[str] = Field(min_length=1, max_length=30)
+    completed_at: AwareDatetime
+
+
+class QualityGoalFollowUpVerification(BaseModel):
+    result_id: uuid.UUID
+    evidence_refs: list[str] = Field(min_length=1, max_length=30)

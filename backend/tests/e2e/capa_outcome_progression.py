@@ -20,7 +20,8 @@ async def submit_real_document_gate(editor, path, *, owned=None, sources=None):
     actual = await business_response(editor, 'GET', path + '/doc-gate/impact')
     if sources is None:
         assert actual['affected_docs'] == [], 'Unexpected document scope; do not manufacture coverage'
-        decision = await business_response(editor, 'POST', path + '/doc-gate/confirm-no-affected', {})
+        decision = await business_response(editor, 'POST', path + '/doc-gate/confirm-no-affected', {
+            'reason': '核对本合成用例在用文件后确认无文件需要变更'})
         assert decision == {'decision': 'passed', 'no_affected_confirmed': True}
     else:
         assert {doc['doc_id'] for doc in actual['affected_docs']} == set(sources.values()), (
@@ -43,7 +44,9 @@ async def progress_real_outcome(owned, *, sources=None):
     assert os.environ.get('OPENQMS_OUTCOME_LIVE_TEST') == '1', 'Live test-provider opt-in required'
     path = f'/api/capa/{owned.report_id}'
     async with owned.client('editor') as editor:
-        await business_response(editor, 'PUT', path, {'d1_team': [{'name': '合成工程师', 'role': '质量'}],
+        await business_response(editor, 'PUT', path, {
+            'd1_team': [{'user_id': str(owned.editor_id), 'name': '合成工程师', 'role': 'owner'}],
+            'due_date': '2027-01-15',
             'd2_description': '合成产品扭矩不足，复现实验样件，不含真实客户资料。',
             'd3_interim': '合成样件已隔离并完成复测。'})
         for target in ('D2_DESCRIPTION', 'D3_INTERIM'):
@@ -65,8 +68,23 @@ async def progress_real_outcome(owned, *, sources=None):
             'result': '合成扭矩实验确认根因', 'evidence_attachments': [{'name': 'synthetic torque worksheet'}]})
         await business_response(editor, 'POST', path + '/advance', {'target_state': 'D5_CORRECTION'})
         await business_response(editor, 'PUT', path, {'d5_correction': '已更换合成工装扭矩控制工具并执行点检。'})
+        await business_response(editor, 'POST', path + '/corrective-actions', {
+            'verification_id': verification['verification_id'], 'owner_id': str(owned.editor_id),
+            'description': '更换合成工装扭矩控制工具并执行点检', 'planned_date': '2026-11-20',
+            'process_step': 'OP10', 'verification_method': '复核扭矩并量测三批首件直径'})
         await business_response(editor, 'POST', path + '/advance', {'target_state': 'D6_VERIFICATION'})
         await business_response(editor, 'PUT', path, {'d6_verification': '实施后复测合格'})
+        effectiveness = await business_response(editor, 'POST', path + '/effectiveness-verifications', {
+            'implemented_at': '2026-11-20T08:00:00+00:00',
+            'implementation_references': ['合成工装点检记录'],
+            'criteria': {'minimum_lots': 3, 'minimum_sample_per_lot': 5, 'max_nonconforming_per_lot': 0,
+                         'spec_revision': 'B', 'process_step': 'OP10', 'part_no': 'SYN-TOOL',
+                         'diameter_lower_mm': 7.95, 'diameter_upper_mm': 8.05},
+            'lots': [{'lot_no': f'SYN-OUTCOME-{index}', 'sample_qty': 5, 'nonconforming_qty': 0,
+                      'measured_at': f'2026-11-{20 + index}T08:00:00+00:00', 'spec_revision': 'B',
+                      'process_step': 'OP10', 'part_no': 'SYN-TOOL', 'first_article_diameter_mm': 8.01,
+                      'reference': f'合成首件记录 {index}'} for index in range(1, 4)]})
+        assert effectiveness['result'] == 'passed'
         await business_response(editor, 'POST', path + '/advance', {'target_state': 'D7_PREVENTION'})
         await business_response(editor, 'PUT', path, {'d7_prevention': '已更新合成工装点检要求并培训。'})
         await complete_real_d7(editor, path)

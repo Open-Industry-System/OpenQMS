@@ -12,7 +12,6 @@ import {
   Tabs,
   Table,
   Modal,
-  Popconfirm,
   Row,
   Col,
   Statistic,
@@ -33,29 +32,34 @@ import { useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useAuthStore } from "../../store/authStore";
 import { usePermission } from "../../hooks/usePermission";
-import type { AuditPlan, AuditFinding, AuditChecklistItem, User } from "../../types";
+import type { AuditPlan, AuditFinding, AuditChecklistItem, InternalAuditReport, User } from "../../types";
 import {
   getAuditPlan,
   updateAuditPlan,
   startAuditPlan,
   completeAuditPlan,
   cancelAuditPlan,
+  suspendInternalAuditPlan,
+  listInternalAuditParticipants,
+  listInternalAuditReports,
   listAuditFindings,
   createAuditFinding,
   closeAuditFinding,
   createCAPAFromFinding,
 } from "../../api/audit";
-import { listUsers } from "../../api/auth";
 import dayjs from "dayjs";
 import { formatDateTime } from "../../utils/dateTime";
 import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
+import InternalAuditFindingActions from "./InternalAuditFindingActions";
+import InternalAuditReportActions from "./InternalAuditReportActions";
 import { useAuditStatusMap, useFindingTypeMap, useFindingStatusMap, useResultOptions } from "./useOptions";
 
 const { Option } = Select;
 const { TextArea } = Input;
 const { Text } = Typography;
+type Participant = Pick<User, "user_id" | "username" | "display_name">;
 
 const statusVariant = (s: string): string => {
   if (s === "completed") return "success";
@@ -70,8 +74,8 @@ export default function InternalAuditDetailPage() {
   const { message } = App.useApp();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const _user = useAuthStore((s) => s.user);
-  const { canEdit } = usePermission();
+  const user = useAuthStore((s) => s.user);
+  const { canEdit, canApprove } = usePermission();
   const STATUS_MAP = useAuditStatusMap();
   const FINDING_TYPE_MAP = useFindingTypeMap();
   const FINDING_STATUS_MAP = useFindingStatusMap();
@@ -79,15 +83,25 @@ export default function InternalAuditDetailPage() {
 
   const [plan, setPlan] = useState<AuditPlan | null>(null);
   const [_loading, setLoading] = useState(false);
-  const [users, setUsers] = useState<User[]>([]);
+  const [users, setUsers] = useState<Participant[]>([]);
   const [findings, setFindings] = useState<AuditFinding[]>([]);
   const [findingsLoading, setFindingsLoading] = useState(false);
+  const [reports, setReports] = useState<InternalAuditReport[]>([]);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [suspendOpen, setSuspendOpen] = useState(false);
+  const [suspendForm] = Form.useForm<{ reason: string; follow_up_date: dayjs.Dayjs }>();
+  const [sampling, setSampling] = useState<{ index: number; kind: "sample" | "not_covered" | "not_applicable" } | null>(null);
+  const [sampleForm] = Form.useForm();
+  const checklistEditable = Boolean(plan && ["planned", "in_progress"].includes(plan.status) && canEdit("audit"));
 
   const [infoEditing, setInfoEditing] = useState(false);
   const [infoForm] = Form.useForm();
 
   const [findingModalOpen, setFindingModalOpen] = useState(false);
   const [findingForm] = Form.useForm();
+  const [followUpFindingId, setFollowUpFindingId] = useState<string | null>(null);
+  const selectedFinding = findings.find(finding => finding.finding_id === followUpFindingId);
 
   const chartRef = useRef<HTMLDivElement>(null);
 
@@ -119,11 +133,16 @@ export default function InternalAuditDetailPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
+  const fetchReports = useCallback(() => {
+    if (id) listInternalAuditReports(id).then(setReports).catch(() => setReports([]));
+  }, [id]);
+
   useEffect(() => {
     fetchPlan();
     fetchFindings();
-    listUsers().then(setUsers).catch(() => {});
-  }, [fetchPlan, fetchFindings]);
+    fetchReports();
+    if (id) listInternalAuditParticipants(id).then(setUsers).catch(() => setUsers([]));
+  }, [fetchPlan, fetchFindings, fetchReports, id]);
 
   // ECharts pie chart for report tab
   useEffect(() => {
@@ -203,7 +222,7 @@ export default function InternalAuditDetailPage() {
   const handleComplete = async () => {
     if (!id) return;
     try {
-      await completeAuditPlan(id);
+      await completeAuditPlan(id, [...reports].reverse().find(report => report.status === "published")?.version);
       message.success(t("messages.auditCompleted", "审核已完成"));
       fetchPlan();
     } catch (e: unknown) {
@@ -215,8 +234,10 @@ export default function InternalAuditDetailPage() {
   const handleCancel = async () => {
     if (!id) return;
     try {
-      await cancelAuditPlan(id);
+      await cancelAuditPlan(id, cancelReason.trim());
       message.success(t("messages.planCancelled", "审核已取消"));
+      setCancelOpen(false);
+      setCancelReason("");
       fetchPlan();
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } };
@@ -224,17 +245,79 @@ export default function InternalAuditDetailPage() {
     }
   };
 
-  const handleChecklistChange = async (index: number, field: keyof AuditChecklistItem, value: string) => {
-    if (!plan || !id) return;
+  const handleSuspend = async (values: { reason: string; follow_up_date: dayjs.Dayjs }) => {
+    if (!id) return;
+    try {
+      await suspendInternalAuditPlan(id, values.reason.trim(), values.follow_up_date.format("YYYY-MM-DD"));
+      message.success("审核已暂停");
+      setSuspendOpen(false);
+      suspendForm.resetFields();
+      fetchPlan();
+    } catch (error) {
+      const detail = (error as { response?: { data?: { detail?: string } } }).response?.data?.detail;
+      message.error(detail || "暂停审核失败");
+    }
+  };
+
+  const saveChecklistItem = async (index: number, fields: Partial<AuditChecklistItem>): Promise<boolean> => {
+    if (!plan || !id) return false;
     const newChecklist = [...plan.checklist];
-    newChecklist[index] = { ...newChecklist[index], [field]: value };
+    newChecklist[index] = { ...newChecklist[index], ...fields };
     try {
       await updateAuditPlan(id, { checklist: newChecklist });
       setPlan({ ...plan, checklist: newChecklist });
+      return true;
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } };
       message.error(err.response?.data?.detail || tc("messages.saveFailed", "保存失败"));
+      return false;
     }
+  };
+
+  const markResult = (index: number, result: AuditChecklistItem["result"]) => {
+    if (!plan) return;
+    const item = plan.checklist[index];
+    if (
+      (result === "not_covered" && (!item.limitation_reason || !item.follow_up_due_date || item.samples?.length))
+      || (result === "not_applicable" && !item.reason)
+    ) {
+      sampleForm.resetFields();
+      sampleForm.setFieldsValue({ process_code: item.process_code, shift: item.shift });
+      setSampling({ index, kind: result });
+    } else {
+      void saveChecklistItem(index, { result });
+    }
+  };
+
+  const recordSample = async (values: {
+    process_code?: string; shift?: string; reason?: string; follow_up_due_date?: string;
+    sample_id?: string; taken_at?: dayjs.Dayjs; reference?: string;
+  }) => {
+    if (!plan || !sampling) return;
+    const item = plan.checklist[sampling.index];
+    const scope = { process_code: values.process_code, shift: values.shift };
+    let fields: Partial<AuditChecklistItem>;
+    if (sampling.kind === "not_applicable") {
+      fields = { result: "not_applicable", reason: values.reason, samples: [], evidence: "" };
+    } else if (sampling.kind === "not_covered") {
+      fields = {
+        ...scope, result: "not_covered", samples: [], evidence: "",
+        limitation_reason: values.reason, follow_up_due_date: values.follow_up_due_date,
+      };
+    } else {
+      if (!plan.factory_id || !user?.user_id || !values.sample_id || !values.taken_at || !values.reference
+        || !values.process_code || !values.shift) return;
+      const reference = values.reference.trim();
+      fields = { ...scope, evidence: [item.evidence, reference].filter(Boolean).join("、"),
+        result: item.result === "不符合" || item.result === "nonconforming" ? "nonconforming" : "conforming",
+        samples: [...(item.samples || []), {
+          sample_id: values.sample_id.trim(), taken_at: values.taken_at.format(), examiner_id: user.user_id,
+          factory_id: plan.factory_id, product_line_code: plan.product_line_code,
+          process_code: values.process_code, shift: values.shift, evidence_refs: [reference],
+        }],
+      };
+    }
+    if (await saveChecklistItem(sampling.index, fields)) setSampling(null);
   };
 
   const handleAddChecklistItem = async () => {
@@ -277,6 +360,8 @@ export default function InternalAuditDetailPage() {
         clause_ref: values.clause_ref as string,
         finding_type: values.finding_type as "major_nc" | "minor_nc" | "ofi" | "observation",
         description: values.description as string,
+        finding_no: (values.finding_no as string)?.trim(),
+        evidence_refs: [(values.evidence_reference as string).trim()],
         root_cause: null,
         correction: null,
         corrective_action: null,
@@ -353,20 +438,24 @@ export default function InternalAuditDetailPage() {
           {plan.status === "planned" && canEdit('audit') && (
             <Button type="primary" icon={<PlayCircleOutlined />} onClick={handleStart}>{t("actions.start", "开始")}</Button>
           )}
-          {plan.status === "in_progress" && canEdit('audit') && (
-            <Button type="primary" icon={<CheckCircleOutlined />} onClick={handleComplete}>{t("actions.complete", "完成")}</Button>
+          {plan.status === "suspended" && canEdit("audit") && (
+            <Button type="primary" icon={<PlayCircleOutlined />} onClick={handleStart}>恢复审核</Button>
           )}
-          {plan.status === "planned" && canEdit('audit') && (
-            <Popconfirm title={t("confirm.cancel", "确认取消？")} onConfirm={handleCancel}>
-              <Button danger icon={<StopOutlined />}>{tc("actions.cancel", "取消")}</Button>
-            </Popconfirm>
+          {plan.status === "in_progress" && canApprove('audit') && (
+            <>
+              <Button type="primary" icon={<CheckCircleOutlined />} onClick={handleComplete}>审核结案</Button>
+              <Button onClick={() => setSuspendOpen(true)}>暂停审核</Button>
+            </>
+          )}
+          {plan.status === "planned" && canApprove('audit') && (
+            <Button danger icon={<StopOutlined />} onClick={() => setCancelOpen(true)}>{tc("actions.cancel", "取消")}</Button>
           )}
         </Space>
       }
     >
       <DataCard title={t("card.basicInfo", "基本信息")}
         extra={
-          canEdit('audit') && (
+          plan.status === "planned" && canEdit('audit') && (
             <Button
               icon={<EditOutlined />}
               onClick={() => {
@@ -484,7 +573,7 @@ export default function InternalAuditDetailPage() {
             children: (
               <Card
                 extra={
-                  canEdit('audit') && (
+                  checklistEditable && (
                     <Button type="primary" icon={<PlusOutlined />} onClick={handleAddChecklistItem}>
                       {t("actions.addChecklistItem", "添加检查项")}
                     </Button>
@@ -508,12 +597,12 @@ export default function InternalAuditDetailPage() {
                       width: 120,
                       render: (value: string, _record: AuditChecklistItem, index: number) => (
                         <Select
-                          value={value || undefined}
+                          value={({ conforming: "符合", nonconforming: "不符合", "不适用": "not_applicable" } as Record<string, string>)[value] || value || undefined}
                           placeholder={t("placeholder.selectResult", "选择结果")}
                           style={{ width: "100%" }}
                           allowClear
-                          disabled={!canEdit('audit')}
-                          onChange={(v) => handleChecklistChange(index, "result", v || "")}
+                          disabled={!checklistEditable}
+                          onChange={(v) => markResult(index, (v || "") as AuditChecklistItem["result"])}
                         >
                           {RESULT_OPTIONS.map((o) => (
                             <Option key={o.value} value={o.value}>
@@ -526,24 +615,36 @@ export default function InternalAuditDetailPage() {
                     {
                       title: t("table.evidence", "证据"),
                       dataIndex: "evidence",
-                      render: (value: string, _record: AuditChecklistItem, index: number) => (
+                      render: (value: string, record: AuditChecklistItem, index: number) => (
+                        <Space.Compact style={{ width: "100%" }}>
                         <Input
-                          value={value}
+                          value={value || record.samples?.flatMap(sample => sample.evidence_refs).join("、") || ""}
                           placeholder={t("placeholder.evidence", "输入证据")}
-                          disabled={!canEdit('audit')}
-                          onChange={(e) => handleChecklistChange(index, "evidence", e.target.value)}
+                          disabled={!checklistEditable}
+                          readOnly
                         />
+                        {plan.status === "in_progress" && checklistEditable && (
+                          <Button onClick={() => {
+                            sampleForm.resetFields();
+                            sampleForm.setFieldsValue({
+                              process_code: record.process_code, shift: record.shift, taken_at: dayjs(),
+                            });
+                            setSampling({ index, kind: "sample" });
+                          }}>登记样本</Button>
+                        )}
+                        </Space.Compact>
                       ),
                     },
                     {
                       title: t("table.note", "备注"),
                       dataIndex: "note",
-                      render: (value: string, _record: AuditChecklistItem, index: number) => (
+                      render: (value: string, record: AuditChecklistItem, index: number) => (
                         <Input
-                          value={value}
+                          key={`${record.item_no}-${value}`}
+                          defaultValue={value}
                           placeholder={t("placeholder.note", "输入备注")}
-                          disabled={!canEdit('audit')}
-                          onChange={(e) => handleChecklistChange(index, "note", e.target.value)}
+                          disabled={!checklistEditable}
+                          onBlur={(e) => { if (e.target.value !== value) void saveChecklistItem(index, { note: e.target.value }); }}
                         />
                       ),
                     },
@@ -551,7 +652,7 @@ export default function InternalAuditDetailPage() {
                       title: tc("table.operations", "操作"),
                       width: 80,
                       render: (_: unknown, _record: AuditChecklistItem, index: number) =>
-                        canEdit('audit') ? (
+                        plan.status === "planned" && checklistEditable ? (
                           <Button size="small" danger icon={<DeleteOutlined />} onClick={() => handleDeleteChecklistItem(index)} />
                         ) : null,
                     },
@@ -567,7 +668,7 @@ export default function InternalAuditDetailPage() {
             children: (
               <Card
                 extra={
-                  canEdit('audit') && (
+                  plan.status === "in_progress" && canEdit('audit') && (
                     <Button type="primary" icon={<PlusOutlined />} onClick={() => setFindingModalOpen(true)}>
                       {t("actions.addFinding", "添加发现项")}
                     </Button>
@@ -623,15 +724,20 @@ export default function InternalAuditDetailPage() {
                     },
                     {
                       title: tc("table.operations", "操作"),
-                      width: 200,
+                      width: 280,
                       render: (_: unknown, record: AuditFinding) => (
                         <Space size="small">
-                          {record.status !== "closed" && canEdit('audit') && (
+                          <Button size="small" onClick={() => setFollowUpFindingId(record.finding_id)}>
+                            {record.status !== "closed" && plan.status === "in_progress" && canEdit("audit")
+                              ? "整改与验证"
+                              : "查看整改与验证"}
+                          </Button>
+                          {record.status !== "closed" && plan.status === "in_progress" && canApprove('audit') && (
                             <Button size="small" icon={<CheckCircleOutlined />} onClick={() => handleCloseFinding(record.finding_id)}>
                               {t("actions.closeFinding", "关闭")}
                             </Button>
                           )}
-                          {!record.capa_ref_id && canEdit('audit') && (
+                          {!record.capa_ref_id && record.status !== "closed" && plan.status === "in_progress" && canEdit('audit') && (
                             <Button size="small" onClick={() => handleCreateCAPA(record.finding_id)}>
                               {t("actions.createCapa", "创建CAPA")}
                             </Button>
@@ -649,6 +755,11 @@ export default function InternalAuditDetailPage() {
             label: t("tabs.report", "审核报告"),
             children: (
               <>
+                <InternalAuditReportActions
+                  key={plan.audit_id} plan={plan} findings={findings} reports={reports} participants={users}
+                  canEdit={canEdit("audit")} canSign={canEdit("audit") && user?.user_id === plan.lead_auditor}
+                  onSaved={fetchReports}
+                />
                 <Space style={{ marginBottom: 16 }}>
                   <Button icon={<PrinterOutlined />} onClick={handlePrint}>
                     {t("actions.printReport", "打印报告")}
@@ -732,8 +843,11 @@ export default function InternalAuditDetailPage() {
         width={560}
       >
         <Form form={findingForm} layout="vertical" onFinish={handleCreateFinding}>
-          <Form.Item name="clause_ref" label={t("form.clauseRef", "条款编号")}>
-            <Input placeholder={t("placeholder.clauseRef", "如 4.1, 8.5.1")} />
+          <Form.Item name="finding_no" label="发现项编号">
+            <Input />
+          </Form.Item>
+          <Form.Item name="clause_ref" label={t("form.clauseRef", "条款编号")} rules={[{ required: true, whitespace: true }]}>
+            <Input placeholder={plan.audit_criteria} />
           </Form.Item>
           <Form.Item name="finding_type" label={t("form.findingType", "发现项类型")} rules={[{ required: true }]}>
             <Select placeholder={t("placeholder.findingType", "选择类型")}>
@@ -746,9 +860,55 @@ export default function InternalAuditDetailPage() {
           <Form.Item name="description" label={t("form.description", "描述")} rules={[{ required: true }]}>
             <TextArea rows={3} placeholder={t("placeholder.description", "描述发现的问题")} />
           </Form.Item>
+          <Form.Item name="evidence_reference" label="原始证据编号" rules={[{ required: true, whitespace: true }]}>
+            <Input />
+          </Form.Item>
           <Form.Item name="due_date" label={t("form.dueDate", "截止日期")}>
             <DatePicker style={{ width: "100%" }} />
           </Form.Item>
+        </Form>
+      </Modal>
+      {selectedFinding && <InternalAuditFindingActions
+        key={selectedFinding.finding_id} finding={selectedFinding} participants={users}
+        canEdit={selectedFinding.status !== "closed" && plan.status === "in_progress" && canEdit("audit")}
+        onClose={() => setFollowUpFindingId(null)} onSaved={fetchFindings}
+      />}
+      <Modal title="取消内部审核" open={cancelOpen} onCancel={() => setCancelOpen(false)}
+        onOk={handleCancel} okButtonProps={{ disabled: !cancelReason.trim() }}>
+        <Input.TextArea aria-label="取消原因" placeholder="记录批准取消的原因" value={cancelReason}
+          onChange={event => setCancelReason(event.target.value)} />
+      </Modal>
+      <Modal title="暂停内部审核" open={suspendOpen} onCancel={() => setSuspendOpen(false)} onOk={() => suspendForm.submit()}>
+        <Form form={suspendForm} layout="vertical" onFinish={handleSuspend}>
+          <Form.Item name="reason" label="暂停原因" rules={[{ required: true, whitespace: true }]}><TextArea /></Form.Item>
+          <Form.Item name="follow_up_date" label="后续日期" rules={[{ required: true }]}><DatePicker /></Form.Item>
+        </Form>
+      </Modal>
+      <Modal title={sampling?.kind === "sample" ? "登记样本" : "说明审核范围限制"} open={sampling !== null}
+        onCancel={() => setSampling(null)} onOk={() => sampleForm.submit()}>
+        <Form form={sampleForm} layout="vertical" onFinish={recordSample}>
+          {sampling?.kind !== "not_applicable" && (
+            <>
+              <Form.Item name="process_code" label="过程编号" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
+              <Form.Item name="shift" label="班次" rules={[{ required: true }]}>
+                <Select options={[{ value: "day", label: "白班" }, { value: "handover", label: "交接班" }, { value: "night", label: "夜班" }]} />
+              </Form.Item>
+            </>
+          )}
+          {sampling?.kind === "sample" ? (
+            <>
+              <Form.Item name="sample_id" label="样本编号" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
+              <Form.Item name="taken_at" label="实际取样时间" rules={[{ required: true }]}><DatePicker showTime /></Form.Item>
+              <Form.Item name="reference" label="原始证据编号" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
+            </>
+          ) : (
+            <>
+              <Form.Item name="reason" label="原因" rules={[{ required: true, whitespace: true }]}><Input.TextArea /></Form.Item>
+              {sampling?.kind === "not_covered" && (
+                <Form.Item name="follow_up_due_date" label="补审期限" rules={[{ required: true }]}><Input type="date" /></Form.Item>
+              )}
+            </>
+          )}
         </Form>
       </Modal>
 

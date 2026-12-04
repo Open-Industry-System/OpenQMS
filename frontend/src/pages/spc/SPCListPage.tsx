@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../utils/dateTime";
 import {
-  Table, Button, Modal, Form, Input, Select,
+  Table, Button, Modal, Form, Input, InputNumber, Select, Switch,
   Popconfirm, App, Row, Col, Statistic, Space, Alert,
 } from "antd";
 import {
@@ -14,12 +14,17 @@ import {
   listInspectionCharacteristics,
   createInspectionCharacteristic,
   deleteInspectionCharacteristic,
+  listSPCMeasurementSources,
 } from "../../api/spc";
 import type { InspectionCharacteristic } from "../../types";
+import type { CreateICRequest, SPCMeasurementSource } from "../../types/spc";
 import { useAuthStore } from "../../store/authStore";
 import { usePermission } from "../../hooks/usePermission";
 import { useProductLineStore } from "../../store/productLineStore";
 import { PageShell, DataCard, StatusBadge } from "../../components/design";
+
+type ChartForm = CreateICRequest & { usesCriterion?: boolean; planSource?: string };
+const capabilityIndices = ["cp", "cpk", "cpu", "cpl", "pp", "ppk", "ppu", "ppl"] as const;
 
 export default function SPCListPage() {
   const { t } = useTranslation("spc");
@@ -32,15 +37,17 @@ export default function SPCListPage() {
   const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [searchProcess, setSearchProcess] = useState("");
-  const [createChartType, setCreateChartType] = useState<string>("xbar_r");
-  const [form] = Form.useForm();
+  const [measurementSources, setMeasurementSources] = useState<SPCMeasurementSource[]>([]);
+  const [form] = Form.useForm<ChartForm>();
+  const createChartType = Form.useWatch("chart_type", form) ?? "xbar_r";
+  const usesCriterion = Form.useWatch("usesCriterion", form);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   // 仪表盘「SPC 异常」下钻
   const filterAbnormal = searchParams.get("abnormal") === "true";
 
   const _user = useAuthStore((s) => s.user);
-  const { canEdit } = usePermission();
+  const { canEdit, canView } = usePermission();
   const productLine = useProductLineStore((s) => s.selected);
 
   const chartTypeLabel = (type: string) => t(`chartType.${type}`, { defaultValue: type });
@@ -66,21 +73,44 @@ export default function SPCListPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productLine, searchParams]);
 
-  const handleCreate = async (values: {
-    process_name: string;
-    characteristic_name: string;
-    chart_type: "xbar_r" | "imr" | "histogram" | "p" | "np" | "c" | "u";
-    subgroup_size: number;
-    spec_lower: number;
-    spec_upper: number;
-    target_value?: number;
-  }) => {
+  useEffect(() => {
+    if (!modalOpen || !productLine || !canView("planning")) return;
+    let active = true;
+    setMeasurementSources([]);
+    listSPCMeasurementSources(productLine).then((sources) => { if (active) setMeasurementSources(sources); })
+      .catch(() => { if (active) message.error(t("workflow.loadFailed")); });
+    return () => { active = false; };
+  }, [modalOpen, productLine, canView, message, t]);
+
+  const chartSource = (key?: string) => measurementSources.find((source) => source.control_plan_item_id === key);
+
+  const handleCreate = async ({ usesCriterion, capability_criterion, planSource, ...values }: ChartForm) => {
+    if (values.spec_lower == null && values.spec_upper == null) {
+      message.warning(t("workflow.specificationRequired"));
+      return;
+    }
+    if (values.spec_lower != null && values.spec_upper != null && values.spec_lower >= values.spec_upper) {
+      message.warning(t("workflow.specificationOrder"));
+      return;
+    }
+    const method = ["p", "np"].includes(values.chart_type) ? "batch_conformance" : "capability_index";
+    const source = chartSource(planSource);
+    if (planSource && !source) {
+      message.warning(t("workflow.controlPlanSourceUnavailable"));
+      return;
+    }
     try {
       const ic = await createInspectionCharacteristic({
         ...values,
-        subgroup_size: ["p", "np", "c", "u"].includes(values.chart_type)
-          ? 0
-          : values.subgroup_size || (values.chart_type === "xbar_r" ? 5 : 1),
+        product_line: productLine || undefined,
+        subgroup_size: values.chart_type === "xbar_r" ? values.subgroup_size ?? 5 : 1,
+        unit: values.unit?.trim() || undefined,
+        product_no: values.product_no?.trim() || undefined,
+        control_plan_version_id: source?.control_plan_version_id,
+        control_plan_item_id: source?.control_plan_item_id,
+        capability_criterion: usesCriterion && capability_criterion && !["c", "u"].includes(values.chart_type)
+          ? { ...capability_criterion, method }
+          : undefined,
       });
       message.success(t("list.createSuccess"));
       setModalOpen(false);
@@ -268,6 +298,18 @@ export default function SPCListPage() {
         okButtonProps={{ className: "qf-btn-primary" }}
       >
         <Form form={form} layout="vertical" onFinish={handleCreate}>
+          {canView("planning") && productLine && (
+            <Form.Item name="planSource" label={t("workflow.controlPlanSource")}>
+              <Select allowClear showSearch optionFilterProp="label"
+                options={measurementSources.map((source) => ({ value: source.control_plan_item_id,
+                  label: `${source.document_no} V${source.version} · ${source.process_name} · ${source.characteristic_name}` }))}
+                onChange={(key) => {
+                  const source = chartSource(key);
+                  if (source) form.setFieldsValue({ process_name: source.process_name,
+                    characteristic_name: source.characteristic_name, unit: source.unit ?? undefined });
+                }} />
+            </Form.Item>
+          )}
           <Form.Item
             name="process_name"
             label={t("list.form.process_name")}
@@ -288,7 +330,7 @@ export default function SPCListPage() {
             initialValue="xbar_r"
             rules={[{ required: true }]}
           >
-            <Select onChange={(v) => setCreateChartType(v)}>
+            <Select>
               <Select.Option value="xbar_r">{chartTypeLabel("xbar_r")}</Select.Option>
               <Select.Option value="imr">{chartTypeLabel("imr")}</Select.Option>
               <Select.Option value="p">{chartTypeLabel("p")}</Select.Option>
@@ -297,9 +339,9 @@ export default function SPCListPage() {
               <Select.Option value="u">{chartTypeLabel("u")}</Select.Option>
             </Select>
           </Form.Item>
-          {!["p", "np", "c", "u"].includes(createChartType) && (
+          {createChartType === "xbar_r" && (
             <Form.Item name="subgroup_size" label={t("list.form.subgroup_size")} initialValue={5}>
-              <Input type="number" min={1} />
+              <InputNumber min={2} max={10} precision={0} />
             </Form.Item>
           )}
           {["np", "c"].includes(createChartType) && (
@@ -312,18 +354,16 @@ export default function SPCListPage() {
               <Form.Item
                 name="spec_lower"
                 label={t("list.form.spec_lower")}
-                rules={[{ required: true, message: tv("required", { field: t("list.form.spec_lower") }) }]}
               >
-                <Input type="number" step="0.01" />
+                <InputNumber step={0.01} />
               </Form.Item>
             </Col>
             <Col span={8}>
               <Form.Item
                 name="spec_upper"
                 label={t("list.form.spec_upper")}
-                rules={[{ required: true, message: tv("required", { field: t("list.form.spec_upper") }) }]}
               >
-                <Input type="number" step="0.01" />
+                <InputNumber step={0.01} />
               </Form.Item>
             </Col>
             <Col span={8}>
@@ -331,10 +371,39 @@ export default function SPCListPage() {
                 name="target_value"
                 label={t("list.form.target_value")}
               >
-                <Input type="number" step="0.01" />
+                <InputNumber step={0.01} />
               </Form.Item>
             </Col>
           </Row>
+          <Row gutter={16}>
+            <Col span={12}><Form.Item name="unit" label={t("workflow.unit")}><Input maxLength={32} /></Form.Item></Col>
+            <Col span={12}><Form.Item name="product_no" label={t("workflow.productNumber")}><Input maxLength={100} /></Form.Item></Col>
+          </Row>
+          {!["c", "u"].includes(createChartType) && (
+            <>
+              <Form.Item name="usesCriterion" label={t("workflow.addCriterion")} valuePropName="checked"><Switch /></Form.Item>
+              {usesCriterion && (
+                <>
+                  <Form.Item name={["capability_criterion", "version"]} label={t("workflow.criterionVersion")} rules={[{ required: true, whitespace: true }]}>
+                    <Input maxLength={100} />
+                  </Form.Item>
+                  {!["p", "np"].includes(createChartType) && (
+                    <Row gutter={16}>
+                      <Col span={12}><Form.Item name={["capability_criterion", "index"]} label={t("workflow.criterionIndex")} rules={[{ required: true }]}>
+                        <Select options={capabilityIndices.map((index) => ({ value: index, label: index.toUpperCase() }))} />
+                      </Form.Item></Col>
+                      <Col span={12}><Form.Item name={["capability_criterion", "threshold"]} label={t("workflow.criterionThreshold")} rules={[{ required: true, type: "number", min: 0.001 }]}>
+                        <InputNumber min={0.001} step={0.01} />
+                      </Form.Item></Col>
+                    </Row>
+                  )}
+                  <Form.Item name={["capability_criterion", "minimum_sample_count"]} label={t("workflow.minimumSamples")} rules={[{ required: true, type: "number", min: 2 }]}>
+                    <InputNumber min={2} precision={0} />
+                  </Form.Item>
+                </>
+              )}
+            </>
+          )}
         </Form>
       </Modal>
     </PageShell>

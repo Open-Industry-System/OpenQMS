@@ -1,5 +1,6 @@
 """API routes for supplier risk alert module."""
 import uuid
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -7,7 +8,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import (
+    check_factory_access, check_product_line_access, is_factory_visible, resolve_create_factory_id, validate_factory_invariant,
+)
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.models.supplier import Supplier
@@ -24,8 +27,8 @@ from app.schemas.supplier_risk import (
     RuleConfigResponse,
     RuleConfigUpdateRequest,
 )
-from app.services.supplier_risk.config import list_configs, update_config
-from app.services.supplier_risk.notifier import sanitize_channel_config
+from app.services.supplier_risk.config import update_config
+from app.services.supplier_risk.notifier import retry_notification, sanitize_channel_config
 from app.services.supplier_risk.service import (
     create_capa_from_alert,
     create_scar_from_alert,
@@ -46,6 +49,7 @@ def _check_factory_access(entity, scope: RequestScope):
     if scope.factory_scope.accessible_factory_ids is not None:
         if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
             raise HTTPException(status_code=404, detail="预警不存在")
+    check_product_line_access(entity.product_line_code, scope)
 
 
 def _apply_factory_filter(query, model, scope: RequestScope):
@@ -134,7 +138,7 @@ async def list_alerts(
 
     items = []
     for alert in rows:
-        ar = AlertResponse.model_validate(alert)
+        ar = AlertResponse.from_alert(alert)
         sup = suppliers.get(alert.supplier_id)
         ar.supplier_name = sup.name if sup else ""
         ar.supplier_no = sup.supplier_no if sup else ""
@@ -159,7 +163,7 @@ async def get_alert(
         raise HTTPException(status_code=404, detail="预警不存在")
     _check_factory_access(alert, scope)
 
-    ar = AlertResponse.model_validate(alert)
+    ar = AlertResponse.from_alert(alert)
     supplier = await db.get(Supplier, alert.supplier_id)
     ar.supplier_name = supplier.name if supplier else ""
     ar.supplier_no = supplier.supplier_no if supplier else ""
@@ -179,9 +183,11 @@ async def handle_alert_route(
         raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 EDIT 权限")
 
     # close requires APPROVE level (manager or admin)
-    if req.action == "close":
-        if perm_level < PermissionLevel.APPROVE:
-            raise HTTPException(status_code=403, detail="关闭预警需要审批权限")
+    if req.action in {"close", "ignore"} and (
+        perm_level < PermissionLevel.APPROVE
+        or await get_user_permission(scope.user, Module.SUPPLIER, db) < PermissionLevel.APPROVE
+    ):
+        raise HTTPException(status_code=403, detail="风险结论需要供应商质量审批权限")
 
     # Factory access check
     alert = await db.get(SupplierRiskAlert, alert_id)
@@ -190,10 +196,13 @@ async def handle_alert_route(
     _check_factory_access(alert, scope)
 
     try:
-        alert = await handle_alert(db, alert_id, req.action, req.note, scope.user.user_id)
+        alert = await handle_alert(
+            db, alert_id, req.action, req.note, scope.user.user_id,
+            evidence=req.closure_evidence, exclusion_sources=req.exclusion_sources,
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return alert
+    return AlertResponse.from_alert(alert)
 
 
 @router.post("/alerts/{alert_id}/scar", response_model=dict)
@@ -212,12 +221,37 @@ async def create_scar_from_alert_route(
     if not alert:
         raise HTTPException(status_code=404, detail="预警不存在")
     _check_factory_access(alert, scope)
+    if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.CREATE:
+        if alert.linked_scar_id:
+            raise HTTPException(409, "预警已关联供应商整改")
+        raise HTTPException(403, "需要供应商整改建单权限")
 
     try:
         scar = await create_scar_from_alert(db, alert_id, scope.user.user_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"scar_id": str(scar.scar_id)}
+
+
+@router.post("/alerts/{alert_id}/notifications/{delivery_id}/retry")
+async def retry_alert_notification(
+    alert_id: uuid.UUID,
+    delivery_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    if await get_user_permission(scope.user, Module.SUPPLIER_RISK, db) < PermissionLevel.APPROVE:
+        raise HTTPException(403, "需要风险通知审批权限")
+    alert = await db.get(SupplierRiskAlert, alert_id)
+    if not alert:
+        raise HTTPException(404, "预警不存在")
+    _check_factory_access(alert, scope)
+    try:
+        await retry_notification(db, alert, delivery_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    await db.refresh(alert)
+    return AlertResponse.from_alert(alert)
 
 
 @router.post("/alerts/{alert_id}/capa", response_model=dict)
@@ -230,6 +264,8 @@ async def create_capa_from_alert_route(
     perm_level = await get_user_permission(scope.user, Module.SUPPLIER_RISK, db)
     if perm_level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 EDIT 权限")
+    if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.CREATE:
+        raise HTTPException(403, "需要 8D 建单权限")
 
     # Factory access check
     alert = await db.get(SupplierRiskAlert, alert_id)
@@ -250,6 +286,11 @@ async def create_capa_from_alert_route(
 async def evaluate_one(
     supplier_id: uuid.UUID,
     product_line_code: Optional[str] = Query(None),
+    as_of: date | None = Query(None),
+    start_date: date | None = Query(None),
+    end_date: date | None = Query(None),
+    part_no: str | None = Query(None, max_length=100),
+    manufacturing_site: str | None = Query(None, max_length=255),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
@@ -258,13 +299,23 @@ async def evaluate_one(
     if perm_level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 EDIT 权限")
 
-    # If user specified a product_line_code, check it's within scope
-    if product_line_code and scope.pl_scope.mode == "EXPLICIT":
-        if scope.pl_scope.codes and product_line_code not in scope.pl_scope.codes:
-            raise HTTPException(status_code=403, detail="无权访问该产品线")
+    supplier = await db.get(Supplier, supplier_id)
+    if not supplier or not is_factory_visible(supplier.factory_id, scope):
+        raise HTTPException(404, "供应商不存在")
+    check_product_line_access(supplier.product_scope, scope)
+    if product_line_code:
+        check_product_line_access(product_line_code, scope)
+        if supplier.product_scope and supplier.product_scope != product_line_code:
+            raise HTTPException(403, "供应商不在指定产品线")
+    product_line_code = product_line_code or supplier.product_scope
+    if as_of and end_date and as_of != end_date:
+        raise HTTPException(422, "统计截止日期与评估日期不一致")
 
     try:
-        result = await evaluate_supplier_risk(db, supplier_id, product_line_code)
+        result = await evaluate_supplier_risk(
+            db, supplier_id, product_line_code, as_of=as_of or end_date, start_date=start_date,
+            part_no=part_no, manufacturing_site=manufacturing_site, assigned_by=scope.user.user_id,
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return EvaluationResponse(**result)
@@ -281,12 +332,19 @@ async def evaluate_all(
     if perm_level < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 APPROVE 权限")
 
-    # If user specified a product_line_code, check it's within scope
-    if product_line_code and scope.pl_scope.mode == "EXPLICIT":
-        if scope.pl_scope.codes and product_line_code not in scope.pl_scope.codes:
-            raise HTTPException(status_code=403, detail="无权访问该产品线")
-
-    results = await evaluate_all_suppliers(db, product_line_code)
+    if product_line_code:
+        check_product_line_access(product_line_code, scope)
+    elif scope.pl_scope.mode == "NONE":
+        return []
+    elif scope.pl_scope.mode == "EXPLICIT":
+        if len(scope.pl_scope.codes or []) != 1:
+            raise HTTPException(422, "请选择一条可访问的产品线")
+        product_line_code = scope.pl_scope.codes[0]
+    factory_ids = [scope.effective_factory_id] if scope.effective_factory_id else scope.factory_scope.accessible_factory_ids
+    results = await evaluate_all_suppliers(
+        db, product_line_code, allowed_factory_ids=factory_ids,
+        allowed_product_line_codes=[product_line_code] if product_line_code else None,
+    )
     return [EvaluationResponse(**r) for r in results]
 
 
@@ -379,13 +437,11 @@ async def list_rule_configs(
     if perm_level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 VIEW 权限")
 
-    # If user specified a product_line_code, check it's within scope
-    if product_line_code and scope.pl_scope.mode == "EXPLICIT":
-        if scope.pl_scope.codes and product_line_code not in scope.pl_scope.codes:
-            return []
-
-    configs = await list_configs(db, product_line_code, supplier_id)
-    return configs
+    query = _apply_factory_filter(select(SupplierRiskConfig), SupplierRiskConfig, scope)
+    query = _apply_pl_scope_filter(query, SupplierRiskConfig, scope, product_line_code)
+    if supplier_id:
+        query = query.where(SupplierRiskConfig.supplier_id == supplier_id)
+    return list(await db.scalars(query.order_by(SupplierRiskConfig.rule_id)))
 
 
 @router.put("/configs/{config_id}", response_model=RuleConfigResponse)
@@ -427,6 +483,7 @@ async def list_channels(
 
     query = select(SupplierRiskNotificationChannel).order_by(SupplierRiskNotificationChannel.created_at.desc())
     query = _apply_factory_filter(query, SupplierRiskNotificationChannel, scope)
+    query = _apply_pl_scope_filter(query, SupplierRiskNotificationChannel, scope)
     result = await db.execute(query)
     rows = result.scalars().all()
     return [
@@ -466,6 +523,7 @@ async def create_channel(
 
     factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
     check_factory_access(factory_id, scope)
+    check_product_line_access(req.product_line_code, scope)
     channel = SupplierRiskNotificationChannel(
         channel_type=req.channel_type,
         config=config,

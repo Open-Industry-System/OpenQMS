@@ -94,6 +94,7 @@ from app.models.iqc_aql_recommendation import IqcAqlRecommendation
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inspection_item import IqcInspectionItem, IqcItemMeasurement
 from app.models.iqc_inspection_template import IqcInspectionTemplate, IqcTemplateItem
+from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.iqc_material import IqcMaterial
 from app.models.linearity import LinearityMeasurement, LinearityResult, LinearityStudy
 from app.models.management_review import ManagementReview, ReviewOutput

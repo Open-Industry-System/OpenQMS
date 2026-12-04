@@ -14,6 +14,10 @@ from app.config import settings
 from app.models.audit import AuditLog
 from app.models.management_review import ManagementReview
 from app.models.management_review_report import ReviewReport
+from app.schemas.management_review import ReviewOutputResponse
+from app.services import management_review_input_service as inputs
+from app.services import management_review_service as reviews
+from app.services import management_review_workflow as workflow
 from app.services.agent import audit as audit_mod, provider_adapter
 
 if TYPE_CHECKING:
@@ -237,6 +241,7 @@ async def generate_report(
 
     # Explicitly load deferred JSONB columns to avoid MissingGreenlet in async mode
     await db.refresh(review, ["data_package", "manual_inputs", "generated_report"])
+    initial_snapshot = (review.data_package or {}).get("snapshot_id")
     sections = _build_sections(review.data_package, review.manual_inputs)
 
     try:
@@ -277,6 +282,12 @@ async def generate_report(
         "overall_recommendations": overall_recommendations,
     }
 
+    await reviews.lock_review(db, review)
+    if review.report_status == "final" or review.status == "closed" or (
+        (review.data_package or {}).get("snapshot_id") != initial_snapshot
+    ):
+        raise ValueError("评审材料已变化，请重新生成草稿")
+    content = await bind_draft(db, review, content)
     review.generated_report = content
     review.report_status = "draft"
 
@@ -322,13 +333,14 @@ async def save_report_draft(
     content: dict,
     user: "User",
 ) -> dict:
-    await db.refresh(review, ["generated_report"])
+    await reviews.lock_review(db, review)
     if review.report_status == "final":
         raise ValueError("report is finalized, reopen before editing")
     if review.status == "closed":
         raise ValueError("cannot edit report of a closed review")
 
-    content = {**content, "updated_at": datetime.now(UTC).isoformat()}
+    content = await bind_draft(db, review, content)
+    content["updated_at"] = datetime.now(UTC).isoformat()
     review.generated_report = content
     review.report_status = "draft"
     await _write_audit(db, review.review_id, user.user_id, "REPORT_SAVE_DRAFT", {
@@ -338,18 +350,29 @@ async def save_report_draft(
     return content
 
 
+async def bind_draft(db, review, content):
+    package = review.data_package or {}
+    snapshot_id = package.get("snapshot_id")
+    if snapshot_id and content.get("snapshot_id") not in {None, snapshot_id}:
+        raise ValueError("评审草稿引用了失效材料版本")
+    previous = dict(review.workflow_data or {})
+    signed = await db.scalar(select(func.max(ReviewReport.version_no)).where(ReviewReport.review_id == review.review_id)) or 0
+    draft_version = max(previous.get("draft_version", 0), signed) + 1
+    review.workflow_data = previous | {"draft_version": draft_version, "draft_snapshot_id": snapshot_id}
+    return content | {"draft_version": draft_version, "snapshot_id": snapshot_id}
+
+
 async def finalize_report(
     db: AsyncSession,
     review: ManagementReview,
     user: "User",
+    *,
+    signoff=None,
+    enforce: bool = False,
 ) -> ReviewReport:
-    # Lock review row first, then re-read state under lock to prevent stale checks
-    await db.execute(
-        select(ManagementReview)
-        .where(ManagementReview.review_id == review.review_id)
-        .with_for_update()
-    )
-    await db.refresh(review, ["generated_report"])
+    await reviews.lock_review(db, review)
+    if enforce and review.chair_person_id != user.user_id:
+        raise PermissionError("仅指定主持人可签发评审报告")
     if review.report_status != "draft":
         raise ValueError("only draft report can be finalized")
     if review.status == "closed":
@@ -357,16 +380,41 @@ async def finalize_report(
     if not review.generated_report:
         raise ValueError("no report content to finalize")
 
-    result = await db.execute(
-        select(func.coalesce(func.max(ReviewReport.version_no), 0))
-        .where(ReviewReport.review_id == review.review_id)
-    )
-    next_version = (result.scalar() or 0) + 1
+    next_version = (await db.scalar(select(func.max(ReviewReport.version_no)).where(
+        ReviewReport.review_id == review.review_id,
+    )) or 0) + 1
+    package = review.data_package or {}
+    state = review.workflow_data or {}
+    content = review.generated_report
+    scope = await inputs.actual_scope(db, review) if enforce else []
+    if enforce:
+        if review.status != "in_review" or not (review.meeting_minutes or content.get("meeting_minutes") or "").strip():
+            raise ValueError("签发前须开展会议并人工确认会议纪要")
+        current_snapshot = package.get("snapshot_id")
+        current_draft = state.get("draft_version") or content.get("draft_version") or next_version
+        if (not signoff or not current_snapshot or signoff.snapshot_id != current_snapshot
+                or signoff.draft_version != current_draft
+                or state.get("draft_snapshot_id", current_snapshot) != current_snapshot):
+            raise ValueError("评审签发所选材料或草稿版本已变化")
+        workflow.check_critical_inputs(package, state)
+        workflow.validate_claims(content, package, current_snapshot, scope)
+        workflow.validate_decisions(content, package, review.chair_person_id, scope)
+        for decision in content.get("decisions") or []:
+            if decision.get("action_required"):
+                await inputs.check_person(db, review.factory_id, scope, uuid.UUID(decision["responsible_id"]))
+    outputs = await reviews.list_outputs(db, review.review_id)
+    evidence = {
+        "scope": {"factory_id": str(review.factory_id), "product_line_codes": scope},
+        "data_package": package, "meeting_minutes": review.meeting_minutes,
+        "status": review.status, "review_title": review.title, "review_number": review.doc_no,
+        "outputs": [ReviewOutputResponse.model_validate(output).model_dump(mode="json") for output in outputs],
+    }
 
     snapshot = ReviewReport(
         review_id=review.review_id,
         version_no=next_version,
-        content=review.generated_report,
+        content=content,
+        snapshot=evidence,
         created_by=user.user_id,
         finalized_by=user.user_id,
         finalized_at=datetime.now(UTC),
@@ -375,6 +423,7 @@ async def finalize_report(
     review.report_status = "final"
     await _write_audit(db, review.review_id, user.user_id, "REPORT_FINALIZE", {
         "version_no": next_version,
+        "snapshot_id": package.get("snapshot_id"), "draft_version": state.get("draft_version"),
     })
     try:
         await db.commit()
@@ -389,16 +438,29 @@ async def reopen_report_to_draft(
     db: AsyncSession,
     review: ManagementReview,
     user: "User",
+    *,
+    reason: str | None = None,
+    base_version: int | None = None,
+    affected_scope: list[str] | None = None,
 ) -> ManagementReview:
+    await reviews.lock_review(db, review)
     if review.report_status != "final":
         raise ValueError("only finalized report can be reopened")
     if review.status == "closed":
         raise ValueError("cannot reopen report of a closed review")
+    if review.chair_person_id != user.user_id:
+        raise PermissionError("仅指定主持人可发起报告修订")
+    latest = await db.scalar(select(func.max(ReviewReport.version_no)).where(ReviewReport.review_id == review.review_id))
+    if not (reason or "").strip() or (base_version is not None and base_version != latest):
+        raise ValueError("修订报告须记录原因并引用当前正式版本")
+    if affected_scope and not set(affected_scope).issubset(await inputs.actual_scope(db, review)):
+        raise ValueError("修订范围必须属于本评审厂线")
     review.report_status = "draft"
-    await _write_audit(db, review.review_id, user.user_id, "REPORT_REOPEN", {})
+    await _write_audit(db, review.review_id, user.user_id, "REPORT_REOPEN", {
+        "reason": reason, "base_version": latest, "affected_scope": affected_scope,
+    })
     await db.commit()
-    await db.refresh(review)
-    return review
+    return await reviews.get_review(db, review.review_id)
 
 
 async def list_report_versions(
@@ -418,6 +480,15 @@ async def get_report_version(
     report_id: uuid.UUID,
 ) -> ReviewReport | None:
     return await db.get(ReviewReport, report_id)
+
+
+async def get_signed_report(db, review_id, version_no=None):
+    query = select(ReviewReport).where(
+        ReviewReport.review_id == review_id, ReviewReport.finalized_at.is_not(None), ReviewReport.finalized_by.is_not(None),
+    )
+    if version_no is not None:
+        query = query.where(ReviewReport.version_no == version_no)
+    return await db.scalar(query.order_by(ReviewReport.version_no.desc()).limit(1))
 
 
 async def _write_audit(

@@ -2,14 +2,16 @@ import { useEffect, useState } from "react";
 import { Tabs, Table, Tag, Spin, Row, Col } from "antd";
 import { useTranslation } from "react-i18next";
 import { Line } from "@ant-design/charts";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { DataCard } from "../../../components/design";
 import { getSupplierQualityDetail, listCertifications, listEvaluations } from "../../../api/supplier";
 import type { SupplierQualityDetailResponse, SupplierCertification, SupplierEvaluation } from "../../../types";
+import { usePermission } from "../../../hooks/usePermission";
 
 export default function SupplierDetailView() {
   const { t } = useTranslation("supplier");
   const { supplierId } = useParams<{ supplierId: string }>();
+  const { canView } = usePermission();
   const [data, setData] = useState<SupplierQualityDetailResponse | null>(null);
   const [certifications, setCertifications] = useState<SupplierCertification[]>([]);
   const [evaluations, setEvaluations] = useState<SupplierEvaluation[]>([]);
@@ -57,7 +59,7 @@ export default function SupplierDetailView() {
   };
 
   const acceptanceTrendConfig = {
-    data: data.acceptance_trend.map((d) => ({ ...d, rate: d.rate * 100 })),
+    data: data.acceptance_trend.map((d) => ({ ...d, rate: d.rate === null ? null : d.rate * 100 })),
     xField: "month",
     yField: "rate",
     point: { size: 4 },
@@ -126,13 +128,14 @@ export default function SupplierDetailView() {
                   <Col span={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.ppm")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>
-                      {data.stats.ppm.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                      {data.stats.ppm?.toLocaleString(undefined, { maximumFractionDigits: 0 }) ?? t("quality.missingEvidence")}
                     </div>
                   </Col>
                   <Col span={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.batchAcceptanceRate")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>
-                      {(data.stats.batch_acceptance_rate * 100).toFixed(1)}%
+                      {data.stats.batch_acceptance_rate === null ? t("quality.missingEvidence")
+                        : `${(data.stats.batch_acceptance_rate * 100).toFixed(1)}%`}
                     </div>
                   </Col>
                   <Col span={6}>
@@ -155,6 +158,37 @@ export default function SupplierDetailView() {
                   </Col>
                 </Row>
               ),
+            },
+            {
+              key: "receipts",
+              label: t("quality.receipts.title"),
+              children: <Table className="qf-table" size="small" rowKey="source_inspection_id" dataSource={data.receipts ?? []}
+                columns={[
+                  { title: t("quality.receipts.inspection"), render: (_, row) => canView("iqc")
+                    ? <Link to={`/iqc/inspections/${row.source_inspection_id}`}>{row.inspection_no}</Link> : row.inspection_no },
+                  { title: t("quality.receipts.lot"), dataIndex: "lot_no" },
+                  { title: t("quality.receipts.quantity"), dataIndex: "received_quantity", render: value => value ?? "—" },
+                  { title: t("quality.receipts.sample"), dataIndex: "sample_qty", render: value => value ?? "—" },
+                  { title: t("quality.receipts.defects"), dataIndex: "confirmed_defect_quantity",
+                    render: value => value ?? t("quality.missingEvidence") },
+                  { title: t("quality.receipts.sampleRate"), dataIndex: "sample_defect_rate",
+                    render: (rate: number | null) => rate === null ? "—" : `${(rate * 100).toFixed(2)}%` },
+                  { title: t("quality.receipts.judgment"), render: (_, row) =>
+                    t(row.amended ? "quality.receipts.amended" : `quality.receipts.${row.outcome}`) },
+                ]} />,
+            },
+            {
+              key: "deliveryLines",
+              label: t("quality.deliveryLines.title"),
+              children: <Table className="qf-table" size="small" rowKey="source_po_id" dataSource={data.delivery_lines ?? []}
+                columns={[
+                  { title: t("quality.deliveryLines.order"), render: (_, row) => `${row.po_number} / ${row.line_number}` },
+                  { title: t("quality.deliveryLines.dueDate"), dataIndex: "due_date" },
+                  { title: t("quality.deliveryLines.actualDate"), dataIndex: "actual_delivery_date", render: value => value ?? "—" },
+                  { title: t("quality.deliveryLines.ordered"), dataIndex: "required_quantity", render: value => value ?? "—" },
+                  { title: t("quality.deliveryLines.received"), dataIndex: "received_quantity", render: value => value ?? "—" },
+                  { title: t("quality.deliveryLines.status"), render: (_, row) => t(`quality.deliveryLines.${row.status}`) },
+                ]} />,
             },
             {
               key: "certifications",

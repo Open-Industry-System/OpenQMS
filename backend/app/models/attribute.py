@@ -81,9 +81,11 @@ class AttributeResult(Base):
     factory_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("factories.id", ondelete="RESTRICT"), nullable=False
     )
-    effectiveness: Mapped[float] = mapped_column(Float, nullable=False)
-    miss_rate: Mapped[float] = mapped_column(Float, nullable=False)
-    false_alarm_rate: Mapped[float] = mapped_column(Float, nullable=False)
+    effectiveness: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    miss_rate: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    false_alarm_rate: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    reference_accept_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    reference_reject_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     kappa_within: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     kappa_vs_standard: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     kappa_between: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

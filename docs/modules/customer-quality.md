@@ -114,12 +114,17 @@ responded ──start_investigation──▶ investigating
 | 当前状态 | 操作 | 目标状态 | 最低权限 | API |
 |----------|------|----------|----------|-----|
 | open | start_investigation | investigating | CREATE | `POST /api/customer-complaints/{id}/start-investigation` |
-| investigating | mark_responded | responded | CREATE | `POST /api/customer-complaints/{id}/mark-responded` |
+| investigating | mark_responded | responded | APPROVE | `POST /api/customer-complaints/{id}/mark-responded` |
 | responded | close | closed | APPROVE | `POST /api/customer-complaints/{id}/close` |
-| open / investigating | cancel | cancelled | CREATE | `POST /api/customer-complaints/{id}/cancel` |
+| open / investigating | cancel | cancelled | APPROVE | `POST /api/customer-complaints/{id}/cancel` |
 | responded | start_investigation | investigating | CREATE | `POST /api/customer-complaints/{id}/start-investigation` |
+| closed | reopen | investigating | APPROVE | `POST /api/customer-complaints/{id}/reopen` |
 
-关闭客诉时，系统自动记录 `closed_at` 时间戳。
+同一客户、工厂、客户地点和客户原始单号的转发补入原客诉。没有完整原始标识时保留独立单据，并列出待人工核对的重复候选。
+
+质量审批人可从详情核对原报数量、确认的不合格序列号，并关联实际发运。初步回复和终稿分别保存版本和实际回执。关闭时核对当前终稿送达、已执行处置、纠正证据和客户约定的确认。关联退货时，每张 RMA 都须完成实际处置并结案。系统保留当次审批人、证据和时间。
+
+质量审批人可登记实际发运通知结果，工作台按负责人和范围显示当前回复阶段及期限。取消时保留客户撤回原因和凭证，关联退货尚有待处置实物时会拦截。客户补报新序列号时可凭证重开，保留原结案。其他批次复发可建立关联原单的新客诉。
 
 ### 3.4 关联操作
 
@@ -127,8 +132,8 @@ responded ──start_investigation──▶ investigating
 |------|-----|------|
 | 关联 CAPA | `POST /api/customer-complaints/{id}/link-capa?capa_ref_id=…` | 将已有 8D/CAPA 报告关联到客诉 |
 | 从客诉创建 CAPA | `POST /api/customer-complaints/{id}/create-capa?document_no=…` | 自动创建 8D 报告，并关联到客诉；客诉状态变为 `investigating` |
-| 关联 FMEA | `POST /api/customer-complaints/{id}/link-fmea?fmea_ref_id=…` | 将 FMEA 文档关联到客诉 |
-| 从客诉创建 SCAR | `POST /api/customer-complaints/{id}/create-scar` | 前提：`supplier_responsibility=true` 且尚未关联 SCAR |
+| 关联 FMEA | `POST /api/customer-complaints/{id}/link-fmea?fmea_ref_id=…` | 保存同范围的正式 FMEA 批准版 |
+| 从客诉创建 SCAR | `POST /api/customer-complaints/{id}/create-scar` | 供应商责任确认后发起草稿，同一问题的关联退货复用该整改单 |
 
 ### 3.5 客诉编辑限制
 
@@ -175,8 +180,9 @@ responded ──start_investigation──▶ investigating
 | `product_id` | 产品编号 |
 | `batch_no` | 批次号 |
 | `serial_number` | 序列号 |
-| `responsibility` | 责任判定：`supplier`、`internal`、`transport`、`customer_misuse`、`unknown` |
-| `analysis_result` | 分析结果 |
+| `product_revision`、`customer_site` | 实际产品版本及客户地点 |
+| `responsibility` | 创建时可留空或待定，正式决定由质量审批人记录 |
+| `analysis_result` | 既有分析摘要 |
 | `corrective_action` | 纠正措施 |
 | `fmea_ref_id` | 关联 FMEA |
 | `capa_ref_id` | 关联 8D/CAPA |
@@ -184,9 +190,8 @@ responded ──start_investigation──▶ investigating
 | `attachments` | 附件列表 (JSONB) |
 | `assignee_id` | 负责人 |
 | `tracking_number` | 物流追踪号 |
-| `received_date` | 收货日期 |
 
-> 若 `complaint_id` 非空，系统校验 RMA 的 `customer_id` 和 `product_line_code` 必须与关联客诉一致，否则返回错误。新建 RMA 时，若关联了客诉，系统自动将客诉的 `has_rma` 标记为 `true`。
+关联客诉时，系统核对客户、工厂、产品线以及双方已知的产品、批次和序列号。关联成功后客诉显示有退货记录。
 
 ### 4.3 RMA 状态流转
 
@@ -202,9 +207,17 @@ open / analysis ──cancel──▶ cancelled
 | open | start_analysis | analysis | CREATE | `POST /api/rma-records/{id}/start-analysis` |
 | analysis | mark_action_pending | action_pending | CREATE | `POST /api/rma-records/{id}/mark-action-pending` |
 | action_pending | close | closed | APPROVE | `POST /api/rma-records/{id}/close` |
-| open / analysis | cancel | cancelled | CREATE | `POST /api/rma-records/{id}/cancel` |
+| open / analysis | cancel | cancelled | APPROVE | `POST /api/rma-records/{id}/cancel` |
 
-关闭 RMA 时，系统自动记录 `closed_at` 时间戳。
+质量审批人核定授权范围与有效期。具备客户质量查看和 ERP 编辑权限的仓库人员登记真实实收、异常、隔离或外部库存回执，再按同一序列号登记实验室交接。实收记录保留原始物流、仓位、人员和时点，重复扫码不会重复计数。异常到货和未确认隔离的实物保持受控。
+
+正式分析留下条件、方法、原始值和人员，区分已复现、未发现故障及数据不足。质量审批人的归责和更正留存原决定。仓库按已批准的序列号与数量登记实际处置。关闭时填写结案结论，系统以已登记的逐件证据核对数量。历史退货可按既有手工凭证流程结案。未实收的退货取消时保留客户撤回和物流凭证。
+
+### 正式结案工作簿
+
+已关闭的客诉和退货详情可下载 Excel，按厂线和记录范围校验。工作簿包含客户、产品、反馈、实际回复、退货授权、签收、分析、归责、逐件处置、适用整改和结案审批。现行单据使用已保存的正式证据。历史单据使用同范围的审计归档。文件所需证据缺失或关联跨出范围时，详情会说明无法生成的原因。当前版式支持独立单据和一张客诉关联一张 RMA。
+
+0 公里 PPM 使用实际发运量和去重后的已确认来料不合格件。现场使用后发现的故障另行区分。缺实际发运时返回空值与原因。审批人可在确认影响产品或登记正式分析时记录实际发现环节。
 
 ### 4.4 责任判定
 
@@ -241,7 +254,7 @@ RMA 的 `responsibility` 字段用于记录退货责任归属：
 
 **路由：** `/customer-audits`
 
-筛选条件：客户类型、审核方式、客户名称、状态、产品线。
+审核可以按客户、审核方式、状态、工厂、产品线和计划日期查询。在列表点击「待确认」查看仍有未确认必关项的审核。
 
 ### 5.2 新建审核
 
@@ -254,8 +267,8 @@ RMA 的 `responsibility` 字段用于记录退货责任归属：
 | `audit_scope` | 审核范围 | 自由文本 |
 | `audit_criteria` | 审核准则 | 自由文本 |
 | `planned_date` | 计划日期 | 日期 |
-| `customer_name` | 客户名称 | 自由文本 |
-| `customer_type` | 客户类型 | `OEM`、`Tier 1`、`Tier 2`、`其他` |
+| `customer_id` | 接收工厂的客户档案 | UUID。历史接口仍可登记没有报告编号的自由文本客户名称 |
+| `customer_type` | 客户类型 | `OEM`、`Tier 1`、`Tier 2`、`other` |
 
 选填字段：
 
@@ -266,8 +279,10 @@ RMA 的 `responsibility` 字段用于记录退货责任归属：
 | `team_members` | 审核组成员 (JSONB) |
 | `checklist` | 审核检查表 (JSONB) |
 | `product_line_code` | 产品线 |
+| `customer_site`、`product_id`、`product_revision`、`process_code` | 客户地点和实际受审核范围 |
+| `external_report_no`、`customer_auditors`、`source` | 客户报告编号、实际审核员和客户来函 |
 
-> 系统自动生成审核编号 (`plan_no`)，格式为 `CA-{年份}-{序号}`，如 `CA-2026-001`。系统同时自动创建或关联对应年度的客户审核方案 (`AuditProgram`)。
+系统在接收工厂使用当年的客户审核方案并生成 `CA-{年份}-{序号}`。重复登记同一客户和报告编号时保留原审核，补充不同来源。产品线和客户档案须属于接收工厂。
 
 ### 5.3 审核状态
 
@@ -278,8 +293,9 @@ RMA 的 `responsibility` 字段用于记录退货责任归属：
 | `planned` | 已计划 |
 | `in_progress` | 进行中 |
 | `completed` | 已完成 |
+| `cancelled` | 已取消并保留已发生的审核与发现项 |
 
-**完成审核条件：** 所有发现项必须已关闭 (`status=closed`) 且已获得客户确认 (`customer_confirmed=true`)。
+质量负责人关闭审核前核对正式客户结论、实际审核范围和逐项关闭结果。必须整改的发现项须已完成验证和客户确认。仅要求评估的观察项可按记录的评估结论关闭。已结案范围的更正使用关联复审。
 
 ### 5.4 发现项管理
 
@@ -297,20 +313,15 @@ RMA 的 `responsibility` 字段用于记录退货责任归属：
 open ──start_progress──▶ in_progress ──close──▶ closed
 ```
 
-**关闭条件：**
-- 必须填写 `root_cause` 和 `corrective_action`
-- 如关联了 CAPA，CAPA 状态必须为 `D8_CLOSURE`
-- 客户审核发现项关闭时，`customer_confirmed` 必须为 `true`
+必关项关闭前应保留根因、整改措施、通过的有效验证和当前送达证据版本的客户确认。已关联的 8D 须处于 `D8_CLOSURE`，必要的控制计划修订须留存批准版本及现场使用凭据。
 
 ### 5.5 客户确认
 
 **API：** `POST /api/audit-findings/{finding_id}/customer-confirm`
 
-客户端可独立确认发现项（不改变工作流状态），传入：
-- `confirmation_date`：确认日期
-- `attachments`：确认附件
+登记回复时填写客户、发现项、确认人、确认日期、送达的证据版本、客户决定及附件。只有当前有效版本的「确认整改完成」才更新确认状态。认可方案、要求补件、接受旧版和签收整场报告分别保存。新的送达版本需要重新确认。
 
-确认后 `customer_confirmed` 变为 `true`，记录确认日期和附件。
+正式报告、审核准则修订、整改验证、提交和补件历史分别存储。已结案记录可下载 Excel，旧记录中缺少的原始凭据留空。补件待办从当前客户回复生成并链接回审核。
 
 ### 5.6 审核统计
 
@@ -358,15 +369,18 @@ open ──start_progress──▶ in_progress ──close──▶ closed
 | `source_id` | 来源 ID（IQC 检验 ID / 客诉 ID / RMA ID） |
 | `product_line_code` | 产品线 |
 | `requested_action` | 要求供应商采取的措施 |
-| `due_date` | 截止日期 |
+| `due_date` | 草稿预计截止日期 |
+| `manufacturing_site`、`part_revision` | 待审批人核对的制造地点与物料版本 |
+| `evidence_refs` | 来料检验单 UUID。选中来料拒收单时，系统记录该单据关联 |
 
-> 系统自动生成 SCAR 编号，格式为 `SCAR-{YYMMDD}-{序号}`，如 `SCAR-260613-001`。状态默认为 `open`。
+通过 SCAR 页面或 `POST /api/scars` 保存会生成 `SCAR-{YYMMDD}-{序号}` 编号并保留为 `draft`。已有开放单据和模块触发记录保留原有状态。供应商质量看板接口只统计已发单据，分别返回统计期内发出数、期末未关闭数和期末逾期数。
 
 ### 6.3 SCAR 状态流转
 
 SCAR 采用 5 状态生命周期：
 
 ```
+draft ──issue──▶ open
 open ──start──▶ in_progress ──respond──▶ responded
 responded ──verify──▶ verified ──close──▶ closed
 responded ──reject──▶ open
@@ -375,23 +389,57 @@ verified ──reopen──▶ in_progress
 
 | 动作 | 当前状态 | 目标状态 | 最低权限 | 必填字段 |
 |------|----------|----------|----------|----------|
+| issue | draft | open | APPROVE (4) | `recipient`、`owner_id`、`deadlines`、`channel=manual`、`delivery_reference`。可传 `handed_over_at`，省略时取当前登记时间 |
 | start | open | in_progress | CREATE (2) | — |
-| respond | in_progress | responded | CREATE (2) | `supplier_response` |
-| verify | responded | verified | APPROVE (4) | — |
-| reject | responded | open | APPROVE (4) | — |
+| respond | in_progress | in_progress 或 responded | CREATE (2) | `supplier_response`。正式发单后指定收件阶段，重提时提供 `replaces_reply_version` |
+| record_effectiveness_submission | responded | responded | CREATE (2) | `reply_version` 和效果证据原件的收件来源 |
+| approve_verification_plan | responded | responded | APPROVE (4) | `reply_version`、`verification_plan`。修订同时提供 `expected_plan_version` 和 `reason` |
+| verify | responded | verified 或 responded | APPROVE (4) | `reply_version`、`verification_plan_version`、`verification_batches` |
+| reject | responded | open | APPROVE (4) | `reply_version`、`reason`、`resubmission_due_at`、`responsible_user_id` |
 | close | verified | closed | APPROVE (4) | `resolution_summary` |
 | reopen | verified | in_progress | APPROVE (4) | — |
 
 **API：** `POST /api/scars/{id}/transition`
 
-请求体：
-```json
-{
-  "action": "start",
-  "supplier_response": "...",
-  "resolution_summary": "..."
-}
-```
+#### 发出和阶段期限
+
+审批人核对正式来料拒收或供应商审核证据、问题、整改要求、制造地点、物料版本或过程范围、当前联系人和阶段负责人，再登记实际人工转交时间与凭证。按同一 `Idempotency-Key` 重试同一请求会返回原单和原版本。来自风险、来料和 8D 的同一已核对问题可复用草稿，详情保留各来源。
+
+已发单据可登记渠道凭证，分别标出发送成功、发送失败、投递待确认、收到回执和人工转交。结果和凭证时间随已选版本保存。授权内容更正须说明原因，原版本和迟到回执继续可查。渠道结果由操作人根据外部凭证登记。
+
+三个阶段分别跟踪遏制、整改方案和效果证据。截止时点计为按时，按附时区偏移的实际收件时间判定。保存收件原件引用后，实质证据可以继续复核。效果证据收件与现行整改回复版本关联，质量人员继续按已批准的计划复核真实 IQC 记录。
+
+审批人可通过详情的「批准阶段延期」，或在 `PUT /api/scars/{id}` 提交 `deadline_change`，为尚未收件的阶段延后期限。原期限、新期限、理由和审批人均保留。仪表盘的「我的 SCAR 任务」显示本人负责的当前阶段、期限、逾期状态及原单入口。
+
+详情页「提交回复」用于登记从邮件等渠道收到的供应商原始回复。人工登记同时填写 `supplier_responder`（实际回复人）、`manufacturing_site`、`received_at`（带时区的收件时间）、`channel`、`source_message_id` 和 `evidence_refs`。系统按当前登录账号记录登记人和登记时间，并按单据、渠道和来源编号拦截重复登记。`evidence_refs` 保存外部原件和附件引用。IQC 附件可提交包含 `source_inspection_id`、`lot_no` 和 `file` 的对象，系统校验供应商、接收工厂、产品线和原问题批次。
+
+详情接口的 `reply_versions` 保留每次登记内容和同一版本上的退回意见。验证或退回时引用详情中的当前版本，过期请求会被拒绝。退回负责人须有办理该工厂和产品线 SCAR 的权限。历史文字保留为 `historical_text`，登记人、实际回复人和原件等缺失字段保留为空。兼容接口传入的纯文字新回复保存为 `recorded_text`。
+
+#### 批次遏制
+
+先登记遏制阶段的原始回复，再打开「批次遏制记录」补登处置。选择原来料拒收单，填写供应商库存、在途、接收工厂库存及已用料。留空表示数量待确认，填零表示该位置没有受影响物料。按处置位置记录停发、隔离、分选、退货、报废或返工的数量、执行时间、执行人和凭证编号，并附上对应的证明引用。
+
+系统根据原来料实收数、各位置受影响数和登记的处置数核对缺项。接收工厂的分选、退货、报废和返工按原 IQC 单据、批次、处置类别、数量及凭证编号匹配成功回执。记录保留 IQC 回执编号、确认人和确认时间。分选合规数量是登记结果，IQC 回执确认该数量的分选执行。供应商库存、在途和已用料的处置凭证仍需现场核对。详情继续显示具体待核对项。
+
+每次补登保留原收件时间、原始供应商回复和以前的记录。详情接口的 `containment` 是最近一条，`containment_history` 包含各条记录。初次收件也可在 `respond` 动作的 `stage: "containment"` 同时传入结构化 `containment`。后续用 `record_containment_supplement` 补登并带上已有记录的最新 `expected_containment_version`。含多个批次的正式单据，所有发出批次的证据均核对后才标记该阶段已核对。
+
+#### 效果验证
+
+对已关联原 IQC 拒收单的 SCAR，质量审批人先批准当前回复的验证计划，填写窗口、制造地点、料号版本、所需批次、每批最低实检数量、最多不合格数及是否要求首件记录。系统记录审批人和时间。修订须在原窗口开始前注明理由，旧版本可查。系统按 UTC 日期核对批准与窗口的先后，并用 IQC 检验日期核对批次是否在窗口内。
+
+审批人在「复核批次证据」中选择后续来料检验单，并根据批次追溯记录核对制造地点与物料版本。界面将这两项标为人工核对。系统从同供应商、同工厂、同线、同料号的 IQC 正式判定提取批号、实检数和不合格数。要求首件时，每批选择同一检验单中的首件检验项，系统保留实测值、规格限及结果。IQC 模板可使用 `first_article`、`首件` 或 `首件检验` 类别标识该项目。
+
+证据缺项或范围不符时返回具体原因。批准计划与完整批次证据达到准则后进入 `verified`。正式判定未达到准则时保存批次快照和失败说明，单据留在 `responded`，待退回补充并登记新回复。详情的 `verification_plan_history` 与 `effectiveness_history` 保留各结果引用的回复和计划版本。
+
+#### 正式签核和整改报告
+
+授权质量人员用「复核根因与实施证据」分别登记发生、流出原因及原记录引用，并为每个原因关联已完成的措施、负责人、实际完成日期、实施凭证和文件决定。需要修订的文件须登记批准版本和原批准凭证。根因、实施与文件凭证由复核人在核对原件后登记。系统保存复核人、时间、回复版本、相似范围与评估依据。
+
+正式关闭前须核对发单范围内的遏制证据、实际阶段收件、已实施措施及本版回复通过的批准验证。签核人填写关闭结论和后续监视。签核引用发单、回复、遏制、整改复核和验证计划版本。签核前如果来料数据已更正，系统要求重新复核。签核后发现来料更正时，授权人员可填写原因重开原单，历史签核仍可查。
+
+「下载整改报告」在正式发出后可用。进行中的工作簿列明尚缺的证据，正式关闭的工作簿包括签核、处置回执、根因措施、验证样本和来源单据。库存状态及放行仍以 IQC 实际操作和回执为准。关闭后发现关联来料已更正时，请先按当前签核版本重开，再下载待复核报告。下载需要 SCAR 查看权限及当前工厂和产品线访问范围，内部 8D 引用还需相应查看权限。
+
+API 使用 `GET /api/scars/{id}/report?format=xlsx`。历史已关单缺少正式发出或签核时返回 409。经授权重开历史单可保留原已知关闭日期和结论，再重新收集证据。复发可在新建草稿时提交 `prior_scar_id` 和 `recurrence_at`，关联同厂线、同供应商的关闭原单及本次来料拒收。关联风险等待独立的授权复核。
 
 ### 6.4 从客诉/RMA 创建 SCAR
 
@@ -582,8 +630,13 @@ verified ──reopen──▶ in_progress
 | POST | `/api/audit-plans` | CREATE |
 | GET | `/api/audit-plans/{id}` | VIEW |
 | PUT | `/api/audit-plans/{id}` | CREATE |
-| POST | `/api/audit-plans/{id}/complete` | CREATE |
+| POST | `/api/audit-plans/{id}/complete` | APPROVE |
+| GET | `/api/audit-plans/{id}/export` | VIEW |
+| GET / POST | `/api/audit-plans/{id}/reports` | VIEW / CREATE |
+| GET / POST | `/api/audit-plans/{id}/revisions` | VIEW / APPROVE |
 | GET | `/api/audit-plans/customer-stats` | VIEW |
+| GET / POST | `/api/audit-findings/{finding_id}/effectiveness-verifications` | VIEW / APPROVE |
+| GET / POST | `/api/audit-findings/{finding_id}/submissions` | VIEW / CREATE |
 | POST | `/api/audit-findings/{finding_id}/customer-confirm` | CREATE |
 
 ### 看板与统计

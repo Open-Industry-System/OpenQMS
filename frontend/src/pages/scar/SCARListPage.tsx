@@ -5,13 +5,17 @@ import { PlusOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { listSCARs, createSCAR } from "../../api/scar";
 import { listSuppliers } from "../../api/supplier";
-import type { SupplierSCAR, SCARListResponse, Supplier } from "../../types";
+import { listInspections } from "../../api/iqc";
+import type { IqcInspection, SupplierSCAR, SCARListResponse, Supplier } from "../../types";
 import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
+import { usePermission } from "../../hooks/usePermission";
+import { useProductLineStore } from "../../store/productLineStore";
 
 const STATUS_TABS = [
   { key: "all", label: "全部" },
+  { key: "draft", label: "草稿" },
   { key: "pending", label: "待处理" },
   { key: "responded", label: "已回复" },
   { key: "verified", label: "已验证" },
@@ -20,6 +24,7 @@ const STATUS_TABS = [
 
 const STATUS_MAP: Record<string, string | undefined> = {
   all: undefined,
+  draft: "draft",
   pending: "open,in_progress",
   responded: "responded",
   verified: "verified",
@@ -27,6 +32,8 @@ const STATUS_MAP: Record<string, string | undefined> = {
 };
 
 export const STATUS_LABELS: Record<string, string> = {
+  pending_approval: "待审批",
+  draft: "草稿",
   open: "待处理",
   in_progress: "处理中",
   responded: "已回复",
@@ -52,12 +59,16 @@ export const SOURCE_LABELS: Record<string, string> = {
   iqc: "IQC拒收",
   complaint: "客诉",
   rma: "RMA",
+  audit_finding: "供应商审核发现",
+  risk_alert: "供应商风险预警",
+  capa: "8D",
   manual: "手动创建",
 };
 
 export default function SCARListPage() {
   const { t } = useTranslation("scar");
   const { t: tc } = useTranslation("common");
+  const { canCreate } = usePermission();
   const navigate = useNavigate();
   const [data, setData] = useState<SCARListResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -67,7 +78,21 @@ export default function SCARListPage() {
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [sourceInspections, setSourceInspections] = useState<IqcInspection[]>([]);
+  const { productLines, selected: selectedProductLine } = useProductLineStore();
   const [form] = Form.useForm();
+  const selectedSupplier = Form.useWatch("supplier_id", form);
+  const draftLine = Form.useWatch("product_line_code", form);
+  const recipient = suppliers.find(supplier => supplier.supplier_id === selectedSupplier);
+
+  useEffect(() => {
+    if (!selectedSupplier || !draftLine || !createOpen) return;
+    let active = true;
+    listInspections({ supplier_id: selectedSupplier, product_line_code: draftLine, status: "judged", inspection_result: "rejected", page_size: 100 })
+      .then(result => { if (active) setSourceInspections(result.items); })
+      .catch(() => { if (active) setSourceInspections([]); });
+    return () => { active = false; };
+  }, [createOpen, selectedSupplier, draftLine]);
 
   const loadData = async () => {
     setLoading(true);
@@ -91,17 +116,26 @@ export default function SCARListPage() {
   }, [activeTab, sourceType, supplierId, page]);
 
   const handleCreate = async (values: Record<string, unknown>) => {
-    await createSCAR({
+    const source = sourceInspections.find(item => item.inspection_id === values.source_id);
+    const finding = (values.audit_finding_id as string | undefined)?.trim();
+    const draft = await createSCAR({
       supplier_id: values.supplier_id as string,
-      source_type: "manual",
+      source_type: finding ? "audit_finding" : source ? "iqc" : "manual",
+      source_id: finding || source?.inspection_id,
       description: values.description as string,
+      product_line_code: values.product_line_code as string,
       requested_action: values.requested_action as string | undefined,
       due_date: values.due_date ? (values.due_date as { format: (f: string) => string }).format("YYYY-MM-DD") : undefined,
+      manufacturing_site: values.manufacturing_site as string | undefined,
+      part_revision: values.part_revision as string | undefined,
+      part_no: !finding ? source?.part_no ?? undefined : undefined,
+      process_scope: finding ? values.process_scope as string | undefined : undefined,
+      evidence_refs: source && !finding ? [source.inspection_id] : undefined,
     });
     message.success(t("messages.createSuccess", "SCAR 创建成功"));
     setCreateOpen(false);
     form.resetFields();
-    loadData();
+    navigate(`/scars/${draft.scar_id}`);
   };
 
   const columns = [
@@ -136,11 +170,14 @@ export default function SCARListPage() {
     <PageShell
       title={t("pageTitle.list", "SCAR 管理")}
       subtitle={t("pageTitle.subtitle", "供应商纠正措施请求")}
-      actions={
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+      actions={canCreate("scar") && (
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => {
+          setCreateOpen(true);
+          listSuppliers({ page_size: 20 }).then(result => setSuppliers(result.items)).catch(() => setSuppliers([]));
+        }}>
           {t("actions.newScar", "新建 SCAR")}
         </Button>
-      }
+      )}
     >
       <DataCard title={t("card.list", "SCAR 清单")}>
         <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 16 }}>
@@ -194,9 +231,10 @@ export default function SCARListPage() {
         open={createOpen}
         onCancel={() => setCreateOpen(false)}
         onOk={() => form.submit()}
+        okText={t("issuance.saveDraft")}
         destroyOnHidden
       >
-        <Form form={form} layout="vertical" onFinish={handleCreate}>
+        <Form name="scar-create-draft" form={form} layout="vertical" initialValues={{ product_line_code: selectedProductLine ?? undefined }} onFinish={handleCreate}>
           <Form.Item name="supplier_id" label={t("descriptions.supplier", "供应商")} rules={[{ required: true, message: t("validation.supplierRequired", "请选择供应商") }]}>
             <Select
               showSearch
@@ -207,8 +245,33 @@ export default function SCARListPage() {
               }}
               options={suppliers.map((s) => ({ value: s.supplier_id, label: `${s.supplier_no} - ${s.name}` }))}
               placeholder={t("table.supplier", "搜索供应商")}
+              onChange={() => { setSourceInspections([]); form.setFieldValue("source_id", undefined); }}
             />
           </Form.Item>
+          <Form.Item label={t("issuance.recipient")}>
+            {recipient?.contact_email ? `${recipient.contact_name ?? ""} ${recipient.contact_email}` : t("issuance.recipientPending")}
+          </Form.Item>
+          <Form.Item name="product_line_code" label={t("descriptions.productLine")} rules={[{ required: true }]}>
+            <Select options={productLines.map(line => ({ value: line.code, label: line.name }))}
+              onChange={() => { setSourceInspections([]); form.setFieldValue("source_id", undefined); }} />
+          </Form.Item>
+          <Form.Item name="source_id" label={t("issuance.sourceInspection")}>
+            <Select showSearch optionFilterProp="label" allowClear options={sourceInspections.map(item => ({
+              value: item.inspection_id, label: `${item.inspection_no} · ${item.part_no ?? ""} · ${item.lot_no ?? ""}`,
+            }))} />
+          </Form.Item>
+          <Form.Item name="audit_finding_id" label={t("issuance.auditFindingReference")}>
+            <Input disabled={Boolean(form.getFieldValue("source_id"))} />
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(old, current) => old.audit_finding_id !== current.audit_finding_id}>
+            {({ getFieldValue }) => getFieldValue("audit_finding_id") && (
+              <Form.Item name="process_scope" label={t("issuance.processScope")} rules={[{ required: true, whitespace: true }]}>
+                <Input />
+              </Form.Item>
+            )}
+          </Form.Item>
+          <Form.Item name="manufacturing_site" label={t("reply.site")}><Input /></Form.Item>
+          <Form.Item name="part_revision" label={t("verification.partRevision")}><Input /></Form.Item>
           <Form.Item name="description" label={t("descriptions.description", "问题描述")} rules={[{ required: true, message: t("validation.descriptionRequired", "请输入问题描述") }]}>
             <Input.TextArea rows={3} />
           </Form.Item>

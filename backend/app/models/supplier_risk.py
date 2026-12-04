@@ -23,6 +23,7 @@ class SupplierRiskAlert(Base):
     delivery_score: Mapped[float] = mapped_column(Float, nullable=False)
     compliance_score: Mapped[float] = mapped_column(Float, nullable=False)
     rule_results: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    workflow_data: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False, server_default=text("'{}'::jsonb"))
     alert_type: Mapped[str] = mapped_column(String(20), nullable=False, default="initial")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
     handled_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=True)
@@ -46,6 +47,7 @@ class SupplierRiskConfig(Base):
     rule_id: Mapped[str] = mapped_column(String(10), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     thresholds: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    version_history: Mapped[list[dict]] = mapped_column(JSONB, default=list, nullable=False, server_default=text("'[]'::jsonb"))
     weight: Mapped[float] = mapped_column(Float, nullable=False)
     supplier_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("suppliers.supplier_id", ondelete="CASCADE"), nullable=True)
     factory_id: Mapped[uuid.UUID] = mapped_column(

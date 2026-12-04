@@ -1,15 +1,18 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Button, Space, Modal, Spin, Typography, message, Input, Card, Tag, Empty, DatePicker, Select, InputNumber, Result, Row, Col } from 'antd';
-import { ArrowLeftOutlined, PlusOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { Button, Space, Modal, Spin, Typography, message, Input, Card, Tag, Empty, DatePicker, Select } from 'antd';
+import { ArrowLeftOutlined, PlusOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import dayjs from 'dayjs';
 import { getFMEA, deleteFMEA, type RecommendationAdoption } from '../../../api/fmea';
-import { calculateAP } from '../../../utils/fmea';
-import type { FMEADocument, GraphNode, GraphEdge, WizardScope } from '../../../types';
+import { listProductLines } from '../../../api/productLine';
+import WizardOptimization from '../../../components/fmea/WizardOptimization';
+import { useAuthStore } from '../../../store/authStore';
+import { useProductLineStore } from '../../../store/productLineStore';
+import type { FMEADocument, GraphData, GraphNode, GraphEdge, WizardScope } from '../../../types';
 import { useWizardSave, type SaveStatus } from '../../../hooks/useWizardSave';
 import { usePfmeaWizardValidation } from '../../../hooks/usePfmeaWizardValidation';
-import { buildRows, getRowSeverity, getProcessChain, addEffect, type FMEARow } from '../../../utils/fmeaTable';
+import { buildRows, getRowSeverity, getProcessChain, addEffect } from '../../../utils/fmeaTable';
+import { downloadFmeaReport } from '../../../utils/fmeaReport';
 import { cascadeDeleteStructureNode } from '../../../utils/wizardCascadeDelete';
 import WizardSidebar from '../../../components/pfmea/PFMEAWizardSidebar';
 import WizardGuidanceCard from '../../../components/pfmea/PFMEAGuidanceCard';
@@ -24,7 +27,7 @@ import RiskTable from '../../../components/pfmea/RiskTable';
 import { createWizardFailureChain, ensureCauseControls } from '../../../utils/wizardGraphNormalize';
 import { usePfmeaRules } from '../../../utils/pfmeaRules';
 
-const { Title, Paragraph } = Typography;
+const { Title } = Typography;
 
 const STRUCTURE_TYPES = ['ProcessItem', 'ProcessStep', 'ProcessWorkElement'];
 const FUNCTION_TYPES = ['ProcessItemFunction', 'ProcessStepFunction', 'ProcessWorkElementFunction'];
@@ -52,12 +55,20 @@ export default function PFMEAWizardPage() {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [wizardScope, setWizardScope] = useState<WizardScope>({});
+  const [result, setResult] = useState('');
   const [currentStep, setCurrentStep] = useState(0);
   const [conflictOpen, setConflictOpen] = useState(false);
+  const factoryName = useAuthStore(state =>
+    state.factories.find(factory => factory.id === (fmea?.factory_id ?? state.currentFactoryId))?.name,
+  );
+  const productLineName = useProductLineStore(state =>
+    state.productLines.find(line => line.code === fmea?.product_line_code)?.name,
+  );
 
   const completedSteps = useMemo(() => {
     const set = new Set<number>();
-    const hasScope = !!(wizardScope.team || wizardScope.timeframe || wizardScope.tool || wizardScope.task || wizardScope.trend);
+    const hasScope = !!(wizardScope.scope || wizardScope.purpose || wizardScope.team
+      || wizardScope.timeframe || wizardScope.tool || wizardScope.task || wizardScope.trend);
     const hasAny = nodes.length > 0;
     const hasStructure = nodes.some(n => STRUCTURE_TYPES.includes(n.type));
     const hasFunction = nodes.some(n => FUNCTION_TYPES.includes(n.type));
@@ -79,6 +90,7 @@ export default function PFMEAWizardPage() {
   }, [nodes, edges, wizardScope]);
 
   const maxReachableStep = useMemo(() => {
+    if (completedSteps.has(4)) return 6;
     let furthest = -1;
     for (let i = 0; i <= 6; i++) if (completedSteps.has(i)) furthest = i;
     return Math.min(furthest + 1, 6);
@@ -115,12 +127,16 @@ export default function PFMEAWizardPage() {
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
   const scopeRef = useRef(wizardScope);
+  const resultRef = useRef('');
   useEffect(() => { nodesRef.current = nodes; }, [nodes]);
   useEffect(() => { edgesRef.current = edges; }, [edges]);
   useEffect(() => { scopeRef.current = wizardScope; }, [wizardScope]);
 
+  const graphData = useCallback((nodes: GraphNode[], edges: GraphEdge[], wizardScope: WizardScope): GraphData => ({
+    nodes, edges, wizardScope, ...(resultRef.current && { result: resultRef.current }),
+  }), []);
   const computeHash = (n: GraphNode[], e: GraphEdge[], s: WizardScope) =>
-    JSON.stringify({ nodes: n, edges: e, scope: s });
+    JSON.stringify(graphData(n, e, s));
 
   useEffect(() => {
     if (!fmeaId) return;
@@ -132,6 +148,8 @@ export default function PFMEAWizardPage() {
       const loadedNodes = doc.graph_data?.nodes || [];
       const loadedEdges = doc.graph_data?.edges || [];
       const loadedScope = doc.graph_data?.wizardScope || {};
+      const loadedResult = doc.graph_data?.result ?? '';
+      resultRef.current = loadedResult;
       setLockVersion(doc.lock_version);
       lastSavedHashRef.current = computeHash(loadedNodes, loadedEdges, loadedScope);
       const { nodes: normNodes, edges: normEdges, changed } = ensureCauseControls(loadedNodes, loadedEdges);
@@ -139,10 +157,11 @@ export default function PFMEAWizardPage() {
       setNodes(normNodes);
       setEdges(normEdges);
       setWizardScope(loadedScope);
+      setResult(loadedResult);
       setLoading(false);
       if (changed) {
         const normalizedHash = computeHash(normNodes, normEdges, loadedScope);
-        immediateSave({ nodes: normNodes, edges: normEdges, wizardScope: loadedScope }, doc.title, normalizedHash, adoptionsRef.current);
+        immediateSave(graphData(normNodes, normEdges, loadedScope), doc.title, normalizedHash, adoptionsRef.current);
       }
     }).catch((err: unknown) => {
       const e = err as { response?: { data?: { detail?: string } } };
@@ -169,9 +188,9 @@ export default function PFMEAWizardPage() {
     setNodes(newNodes);
     setEdges(newEdges);
     if (newScope !== undefined) setWizardScope(newScope);
-    const hash = computeHash(newNodes, newEdges, newScope ?? wizardScope);
-    debouncedSave({ nodes: newNodes, edges: newEdges, wizardScope: newScope ?? wizardScope }, fmea?.title, hash, adoptionsRef.current);
-  }, [debouncedSave, wizardScope, fmea?.title]);
+    const graph = graphData(newNodes, newEdges, newScope ?? wizardScope);
+    debouncedSave(graph, fmea?.title, JSON.stringify(graph), adoptionsRef.current);
+  }, [debouncedSave, wizardScope, fmea?.title, graphData]);
 
   const goToStep = useCallback((step: number) => {
     setCurrentStep(step);
@@ -179,8 +198,8 @@ export default function PFMEAWizardPage() {
 
   const handleFinish = async () => {
     const completedScope = { ...wizardScope, wizard_completed: true };
-    const hash = computeHash(nodes, edges, completedScope);
-    const success = await immediateSave({ nodes, edges, wizardScope: completedScope }, fmea?.title, hash, adoptionsRef.current);
+    const graph = graphData(nodes, edges, completedScope);
+    const success = await immediateSave(graph, fmea?.title, JSON.stringify(graph), adoptionsRef.current);
     if (!success) {
       if (saveStatus !== 'conflict') {
         message.error(t('wizard.page.finishFailed'));
@@ -244,6 +263,14 @@ export default function PFMEAWizardPage() {
       wizardScope.timeframe && !timeframeToRange(wizardScope.timeframe) ? wizardScope.timeframe : null;
     return (
       <div style={{ display: 'grid', gap: 12 }}>
+        <Field label={t('wizard.scope.scope')}>
+          <Input aria-label={t('wizard.scope.scope')} value={wizardScope.scope ?? ''}
+            onChange={e => updateGraphData(nodes, edges, { ...wizardScope, scope: e.target.value })} />
+        </Field>
+        <Field label={t('wizard.scope.purpose')}>
+          <Input aria-label={t('wizard.scope.purpose')} value={wizardScope.purpose ?? ''}
+            onChange={e => updateGraphData(nodes, edges, { ...wizardScope, purpose: e.target.value })} />
+        </Field>
         <Field label={t('wizard.scope.team')}>
           <Input value={wizardScope.team || ''} onChange={e => updateGraphData(nodes, edges, { ...wizardScope, team: e.target.value })} />
         </Field>
@@ -574,123 +601,9 @@ export default function PFMEAWizardPage() {
   const renderStep4 = () => (
     <RiskTable nodes={nodes} edges={edges} fmeaId={fmeaId!} onChange={(n, e) => updateGraphData(n, e)} />
   );
-  const renderStep5 = () => {
-    const rows = buildRows(nodes, edges);
-    const nodeMap = new Map(nodes.map(n => [n.id, n]));
-    const highRiskRows = rows.map(r => {
-      const cause = r.failureCauseNodeId ? nodeMap.get(r.failureCauseNodeId) : null;
-      const dcId = r.detectionControlIds[0];
-      const dc = dcId ? nodeMap.get(dcId) : null;
-      const s = getRowSeverity(r, nodeMap), o = cause?.occurrence || 0, d = dc?.detection || 0;
-      return { row: r, s, o, d, ap: calculateAP(s, o, d) };
-    }).filter(x => x.ap === 'H');
-
-    if (highRiskRows.length === 0) {
-      return <Result icon={<CheckCircleOutlined />} title={t('wizard.optimization.noOptimization')} subTitle={t('wizard.optimization.noOptimizationHint')} />;
-    }
-
-    const handleActionField = (row: FMEARow, field: string, value: unknown) => {
-      const existingId = row.recommendedActionIds[0];
-      if (existingId) {
-        updateGraphData(nodes.map(n => n.id === existingId ? { ...n, [field]: value } : n), edges);
-        return;
-      }
-      const raId = `w${crypto.randomUUID()}_ra`;
-      const newNode: GraphNode = { id: raId, type: 'RecommendedAction', name: '', severity: 0, occurrence: 0, detection: 0, [field]: value };
-      const sourceId = row.failureCauseNodeId || row.failureModeNodeId;
-      updateGraphData([...nodes, newNode], [...edges, { source: sourceId, target: raId, type: 'OPTIMIZED_BY' }]);
-    };
-
-    const statusOptions = [
-      { value: 'open', label: t('wizard.optimization.statusOptions.open') },
-      { value: 'in_progress', label: t('wizard.optimization.statusOptions.in_progress') },
-      { value: 'completed', label: t('wizard.optimization.statusOptions.completed') },
-      { value: 'not_executed', label: t('wizard.optimization.statusOptions.not_executed') },
-    ];
-
-    return (
-      <div>
-        <Paragraph style={{ color: '#cf1322' }}>{t('wizard.optimization.mustOptimize', { count: highRiskRows.length })}</Paragraph>
-        {highRiskRows.map(({ row: r, s, o, d }) => {
-          const fm = nodeMap.get(r.failureModeNodeId);
-          const cause = r.failureCauseNodeId ? nodeMap.get(r.failureCauseNodeId) : null;
-          const raId = r.recommendedActionIds[0];
-          const ra = raId ? nodeMap.get(raId) : null;
-          const revisedS = ra?.revised_severity || 0;
-          const revisedO = ra?.revised_occurrence || 0;
-          const revisedD = ra?.revised_detection || 0;
-          const revisedAp = calculateAP(revisedS || s, revisedO || o, revisedD || d);
-          const apColor = revisedAp === 'H' ? 'red' : revisedAp === 'M' ? 'orange' : 'green';
-          const toDate = (v?: string) => (v ? dayjs(v) : undefined);
-
-          return (
-            <Card key={r.key} size="small" style={{ marginBottom: 12 }}
-              title={<Space wrap align="center">
-                <Tag color="red">{t('wizard.optimization.apBadge')}</Tag>
-                <span>{fm?.name || ''}</span>
-                <span style={{ color: 'var(--qf-text-tertiary)', fontSize: 12 }}>S{s} O{o} D{d}</span>
-              </Space>}>
-              <Row gutter={[12, 8]}>
-                <Col span={24}>
-                  <Field label={t('wizard.optimization.measure')}>
-                    <Input.TextArea rows={2} placeholder={t('wizard.optimization.measurePlaceholder')} value={ra?.name || ''}
-                      onChange={e => handleActionField(r, 'name', e.target.value)} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Field label={t('wizard.optimization.responsible')}>
-                    <Input size="small" placeholder={t('wizard.optimization.responsiblePlaceholder')}
-                      value={ra?.responsible || ''} onChange={e => handleActionField(r, 'responsible', e.target.value)} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Field label={t('wizard.optimization.dueDate')}>
-                    <DatePicker size="small" style={{ width: '100%' }} placeholder={t('wizard.optimization.dueDate')} value={toDate(ra?.due_date)}
-                      onChange={v => handleActionField(r, 'due_date', v ? v.format('YYYY-MM-DD') : '')} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Field label={t('wizard.optimization.status')}>
-                    <Select size="small" style={{ width: '100%' }} options={statusOptions} allowClear
-                      value={ra?.status} onChange={v => handleActionField(r, 'status', v)} />
-                  </Field>
-                </Col>
-                <Col span={24}>
-                  <Field label={t('wizard.optimization.actionTaken')}>
-                    <Input.TextArea rows={2} placeholder={t('wizard.optimization.actionTakenPlaceholder')}
-                      value={ra?.action_taken || ''} onChange={e => handleActionField(r, 'action_taken', e.target.value)} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={8}>
-                  <Field label={t('wizard.optimization.completionDate')}>
-                    <DatePicker size="small" style={{ width: '100%' }} placeholder={t('wizard.optimization.completionDate')} value={toDate(ra?.completion_date)}
-                      onChange={v => handleActionField(r, 'completion_date', v ? v.format('YYYY-MM-DD') : '')} />
-                  </Field>
-                </Col>
-                <Col xs={24} sm={16}>
-                  <Field label={t('wizard.optimization.revisedRatings')}>
-                    <Space wrap>
-                      <span>S'</span>
-                      <InputNumber size="small" min={1} max={10} style={{ width: 56 }} value={revisedS || undefined}
-                        onChange={v => handleActionField(r, 'revised_severity', (v ?? 0) as number)} />
-                      <span>O'</span>
-                      <InputNumber size="small" min={1} max={10} style={{ width: 56 }} value={revisedO || undefined}
-                        onChange={v => handleActionField(r, 'revised_occurrence', (v ?? 0) as number)} />
-                      <span>D'</span>
-                      <InputNumber size="small" min={1} max={10} style={{ width: 56 }} value={revisedD || undefined}
-                        onChange={v => handleActionField(r, 'revised_detection', (v ?? 0) as number)} />
-                      <span>{t('wizard.optimization.revisedAp')}</span>
-                      {revisedAp ? <Tag color={apColor}>{revisedAp}</Tag> : <Tag>-</Tag>}
-                    </Space>
-                  </Field>
-                </Col>
-              </Row>
-            </Card>
-          );
-        })}
-      </div>
-    );
-  };
+  const renderStep5 = () => (
+    <WizardOptimization kind="pfmea" nodes={nodes} edges={edges} onChange={updateGraphData} />
+  );
   const renderStep6 = () => {
     const structCount = nodes.filter(n => STRUCTURE_TYPES.includes(n.type)).length;
     const funcCount = nodes.filter(n => FUNCTION_TYPES.includes(n.type)).length;
@@ -703,6 +616,22 @@ export default function PFMEAWizardPage() {
         <div>{t('wizard.confirm.failureChains', { count: fmCount })}</div>
         <div>{t('wizard.confirm.totalNodes', { count: nodes.length })}</div>
         <div>{t('wizard.confirm.totalEdges', { count: edges.length })}</div>
+        <div style={{ marginBlock: 12 }}>
+          <Field label={t('wizard.confirm.result')}>
+            <Input.TextArea aria-label={t('wizard.confirm.result')} value={result} onChange={event => {
+              resultRef.current = event.target.value;
+              setResult(event.target.value);
+              updateGraphData(nodes, edges);
+            }} />
+          </Field>
+        </div>
+        <Button onClick={async () => {
+          if (!fmea) return;
+          const graph = graphData(nodes, edges, wizardScope);
+          const line = productLineName ?? await listProductLines()
+            .then(lines => lines.find(line => line.code === fmea.product_line_code)?.name).catch(() => undefined);
+          downloadFmeaReport(fmea, graph, { factory: factoryName, productLine: line });
+        }}>{t('wizard.confirm.downloadReport')}</Button>
       </Card>
     );
   };
@@ -731,8 +660,8 @@ export default function PFMEAWizardPage() {
           <span aria-live="polite">{saveStatusLabel[saveStatus]}</span>
           <Button onClick={handleBackToList} icon={<ArrowLeftOutlined />}>{t('wizard.page.backToList')}</Button>
           <Button type="primary" onClick={() => {
-            const hash = computeHash(nodes, edges, wizardScope);
-            immediateSave({ nodes, edges, wizardScope }, fmea?.title, hash, adoptionsRef.current);
+            const graph = graphData(nodes, edges, wizardScope);
+            immediateSave(graph, fmea?.title, JSON.stringify(graph), adoptionsRef.current);
           }} loading={saveStatus === 'saving'}>
             {t('wizard.page.saveDraft')}
           </Button>

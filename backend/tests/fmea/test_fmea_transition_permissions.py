@@ -17,6 +17,7 @@ from app.main import app
 from app.models.fmea import FMEADocument
 from app.models.role import RolePermission
 from tests.conftest import _scope_for
+from tests.fmea.pfmea_contract_data import pump_graph
 
 pytestmark = pytest.mark.requires_db
 
@@ -26,9 +27,7 @@ async def _make_fmea(db, factory_id, user_id, status):
         fmea_id=uuid.uuid4(), document_no=f"PFMEA-N5-{uuid.uuid4().hex[:6]}", title="t",
         fmea_type="PFMEA", product_line_code="DC-DC-100", factory_id=factory_id,
         status=status, created_by=user_id,
-        # P1.10 起 draft→in_review 需 wizardScope.wizard_completed==true（422 门禁），
-        # 这里置 True 以满足提交前提（不影响 VIEW/EDIT/APPROVE 权限断言）。
-        graph_data={"nodes": [], "edges": [], "wizardScope": {"wizard_completed": True}},
+        graph_data=pump_graph(),
     )
     db.add(fmea); await db.flush()
     return fmea

@@ -20,6 +20,8 @@ REVIEWED_REVISIONS = (
     "tv004_agent_readonly_controls", "tv005_agent_task_attachments", "tv006_agent_read_tasks",
     "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge",
     "tv010_refresh_sessions", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv013_r5_main_merge", "tv014_r5_responses",
+    "tv015_module_gate_evidence",
+    "tv016_agent_product_gates",
 )
 
 

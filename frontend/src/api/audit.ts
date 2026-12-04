@@ -1,5 +1,7 @@
 import client from "./client";
+import { downloadExcel } from "../utils/excel";
 import type { AuditProgram, AuditPlan, AuditFinding, AuditProgramListResponse, AuditPlanListResponse, AuditFindingListResponse, AuditStats, AuditChecklistItem, User, CustomerAuditStats, CustomerConfirmationRequest, FindingTransitionRequest } from "../types";
+import type { InternalAuditReport, InternalAuditReportInput } from "../types";
 
 export async function listAuditPrograms(params?: Record<string, unknown>): Promise<AuditProgramListResponse> {
   const resp = await client.get("/audit-programs/list", { params });
@@ -54,14 +56,42 @@ export async function startAuditPlan(id: string): Promise<AuditPlan> {
   return resp.data;
 }
 
-export async function completeAuditPlan(id: string): Promise<AuditPlan> {
-  const resp = await client.post(`/audit-plans/${id}/complete`);
+export async function completeAuditPlan(id: string, reportVersion?: number): Promise<AuditPlan> {
+  const resp = await client.post(`/audit-plans/${id}/complete`, { report_version: reportVersion });
   return resp.data;
 }
 
-export async function cancelAuditPlan(id: string): Promise<AuditPlan> {
-  const resp = await client.post(`/audit-plans/${id}/cancel`);
+export async function cancelAuditPlan(id: string, reason?: string): Promise<AuditPlan> {
+  const resp = await client.post(`/audit-plans/${id}/cancel`, reason ? { reason } : undefined);
   return resp.data;
+}
+
+export async function suspendInternalAuditPlan(id: string, reason: string, followUpDate: string): Promise<void> {
+  await client.post(`/audit-plans/${id}/suspend`, { reason, follow_up_date: followUpDate });
+}
+
+export async function listInternalAuditParticipants(id: string): Promise<Pick<User, "user_id" | "username" | "display_name">[]> {
+  const resp = await client.get(`/audit-plans/${id}/participants`);
+  return resp.data;
+}
+
+export async function listInternalAuditReports(id: string): Promise<InternalAuditReport[]> {
+  const resp = await client.get(`/audit-plans/${id}/reports`);
+  return resp.data.items;
+}
+
+export async function saveInternalAuditReport(id: string, data: InternalAuditReportInput): Promise<InternalAuditReport> {
+  const resp = await client.post(`/audit-plans/${id}/reports`, data);
+  return resp.data;
+}
+
+export async function publishInternalAuditReport(id: string, version: number, recipient_ids: string[]): Promise<InternalAuditReport> {
+  const resp = await client.post(`/audit-plans/${id}/reports/${version}/publish`, { recipient_ids });
+  return resp.data;
+}
+
+export function downloadInternalAuditReport(id: string, number: string): Promise<void> {
+  return downloadExcel(`/audit-plans/${id}/export`, {}, `${number}.xlsx`);
 }
 
 export async function listAuditFindings(params?: Record<string, unknown>): Promise<AuditFindingListResponse> {
@@ -84,13 +114,51 @@ export async function closeAuditFinding(id: string): Promise<AuditFinding> {
   return resp.data;
 }
 
+export async function saveInternalAuditFollowUp(
+  id: string, data: NonNullable<AuditFinding["follow_up"]> & { reason?: string },
+): Promise<void> {
+  await client.put(`/audit-findings/${id}/follow-up`, data);
+}
+
+export interface InternalAuditVerificationInput {
+  implementation: { document_no: string; version: string; effective_date: string; reference: string };
+  criteria: {
+    minimum_changeovers: number; process_code: string; shift: string; spec_revision: string;
+    lower_limit_mm: number; upper_limit_mm: number;
+  };
+  records: {
+    changeover_id: string; process_code: string; shift: string; spec_revision: string;
+    measured_at: string; outer_diameter_mm: number; reference: string;
+  }[];
+  release_block_check: { blocked_before_inspection: boolean; reference: string };
+}
+
+export interface InternalAuditVerification extends InternalAuditVerificationInput {
+  verification_id: string;
+  verified_by: string;
+  verified_at: string;
+  result: "passed" | "failed";
+}
+
+export async function listInternalAuditVerifications(id: string): Promise<InternalAuditVerification[]> {
+  const response = await client.get(`/audit-findings/${id}/effectiveness-verifications`);
+  return response.data.items;
+}
+
+export async function recordInternalAuditVerification(
+  id: string, evidence: InternalAuditVerificationInput,
+): Promise<InternalAuditVerification> {
+  const response = await client.post(`/audit-findings/${id}/effectiveness-verifications`, evidence);
+  return response.data;
+}
+
 export async function createCAPAFromFinding(id: string): Promise<{ capa_id: string; document_no: string }> {
   const resp = await client.post(`/audit-findings/${id}/create-capa`);
   return resp.data;
 }
 
-export async function getAuditStats(): Promise<AuditStats> {
-  const resp = await client.get("/audit-programs");
+export async function getAuditStats(productLineCode?: string): Promise<AuditStats> {
+  const resp = await client.get("/audit-programs", { params: { product_line_code: productLineCode } });
   return resp.data;
 }
 
@@ -104,7 +172,10 @@ export async function listAuditors(): Promise<User[]> {
   return resp.data;
 }
 
-export async function updateAuditorInfo(userId: string, data: { is_auditor: boolean; qualifications: string[]; last_qualification_date?: string }): Promise<User> {
+export async function updateAuditorInfo(userId: string, data: {
+  is_auditor: boolean; qualifications: string[]; last_qualification_date?: string;
+  qualification_basis?: string; minimum_annual_audits?: number;
+}): Promise<User> {
   const resp = await client.put(`/auditors/${userId}/auditor-info`, data);
   return resp.data;
 }
@@ -125,7 +196,15 @@ export async function createCustomerAudit(data: {
   audit_scope: string;
   audit_criteria: string;
   planned_date: string;
-  customer_name: string;
+  customer_name?: string;
+  customer_id?: string;
+  customer_site?: string;
+  product_id?: string;
+  product_revision?: string;
+  process_code?: string;
+  external_report_no?: string;
+  customer_auditors?: { name: string }[];
+  source?: { kind: string; reference: string };
   customer_type: string;
   audit_mode?: string;
   lead_auditor?: string;
@@ -164,4 +243,8 @@ export async function confirmCustomerFinding(
 ): Promise<AuditFinding> {
   const resp = await client.post(`/audit-findings/${id}/customer-confirm`, data);
   return resp.data;
+}
+
+export function downloadCustomerAuditReport(id: string, number: string): Promise<void> {
+  return downloadExcel(`/audit-plans/${id}/export`, {}, `${number}.xlsx`);
 }

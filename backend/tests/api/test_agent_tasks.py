@@ -2,11 +2,14 @@
 import uuid
 
 import pytest
+import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from app.config import settings
 from app.core.deps import get_current_user, get_request_scope
+from app.core.permissions import Module, PermissionLevel
 from app.main import app
 from app.models.agent_task import AgentTaskMessage
 from app.models.factory import UserFactory
@@ -21,6 +24,19 @@ def runtime_enabled(monkeypatch):
     monkeypatch.setattr(settings, 'TENANT_MODE', 'single')
 
 
+async def _allow_task_start(db, role_id):
+    await db.execute(insert(RolePermission).values(
+        id=uuid.uuid4(), role_id=role_id, module=Module.AGENT_TASK, permission_level=PermissionLevel.CREATE,
+    ).on_conflict_do_update(index_elements=[RolePermission.role_id, RolePermission.module],
+                           set_={"permission_level": PermissionLevel.CREATE}))
+
+
+@pytest_asyncio.fixture
+async def initiating_client(admin_client, admin_user, db):
+    await _allow_task_start(db, admin_user.role_id)
+    return admin_client
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['single', 'dev', 'production'])
 async def test_disabled_paths_404_before_auth_body_or_tenant_resolution(monkeypatch, mode):
@@ -29,6 +45,9 @@ async def test_disabled_paths_404_before_auth_body_or_tenant_resolution(monkeypa
     async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
         for method, path in [('GET', '/api/agent/tasks'), ('POST', '/api/agent/tasks'),
             ('GET', '/api/agent/tasks/bad-id'), ('POST', '/api/agent/tasks/bad-id/messages'),
+            ('PUT', '/api/agent/tasks/bad-id/approval-mode'),
+            ('POST', '/api/agent/tasks/bad-id/draft-requests'),
+            ('POST', '/api/agent/tasks/bad-id/draft-requests/bad-id/decision'),
             ('GET', '/api/admin/agent-plugins'), ('POST', '/api/admin/agent-plugins'),
             ('PATCH', '/api/admin/agent-plugins/bad-id'),
             ('POST', '/api/admin/agent-plugins/bad-id/rotate-secret'),
@@ -48,17 +67,19 @@ async def test_disabled_paths_404_before_auth_body_or_tenant_resolution(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_create_list_detail_append_are_safe_and_idempotent(admin_client, sample_capa,
+async def test_create_list_detail_append_are_safe_and_idempotent(initiating_client, sample_capa,
                                                                enabled_plugin, db):
+    admin_client = initiating_client
     request = dict(report_id=str(sample_capa.report_id), installation_id=str(enabled_plugin.installation_id),
         request_key='create-key', initial_text='private investigation')
     created = await admin_client.post('/api/agent/tasks', json=request)
     assert created.status_code == 201, created.text
     task = created.json()
     assert task['status'] == 'blocked_capability'
+    assert task['approval_mode'] == 'manual'
     assert task['model_deployment'] is None
     assert set(task) == {'task_id', 'target_capa_id', 'factory_id', 'preferred_installation_id',
-        'status', 'created_at', 'updated_at', 'model_deployment'}
+        'status', 'approval_mode', 'created_at', 'updated_at', 'model_deployment'}
     task_url = '/api/agent/tasks/' + task['task_id']
     assert (await admin_client.get(task_url)).json() == task
     listed = (await admin_client.get('/api/agent/tasks')).json()
@@ -83,7 +104,8 @@ async def test_create_list_detail_append_are_safe_and_idempotent(admin_client, s
 
 
 @pytest.mark.asyncio
-async def test_routes_reject_identity_fields_and_invalid_pagination(admin_client, sample_capa, enabled_plugin):
+async def test_routes_reject_identity_fields_and_invalid_pagination(initiating_client, sample_capa, enabled_plugin):
+    admin_client = initiating_client
     request = dict(report_id=str(sample_capa.report_id), installation_id=str(enabled_plugin.installation_id),
         request_key='key', initial_text='text')
     for key in ['user', 'actor', 'scope', 'factory_id', 'executor_user_id', 'schema', 'grant']:
@@ -98,8 +120,9 @@ async def test_routes_reject_identity_fields_and_invalid_pagination(admin_client
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('revoke', ['permission', 'user', 'role'])
-async def test_current_rights_rechecked_even_with_cached_scope(admin_client, sample_capa, enabled_plugin,
+async def test_current_rights_rechecked_even_with_cached_scope(initiating_client, sample_capa, enabled_plugin,
                                                              admin_user, db, revoke):
+    admin_client = initiating_client
     request = dict(report_id=str(sample_capa.report_id), installation_id=str(enabled_plugin.installation_id),
         request_key='key', initial_text='text')
     created = await admin_client.post('/api/agent/tasks', json=request)
@@ -119,10 +142,11 @@ async def test_current_rights_rechecked_even_with_cached_scope(admin_client, sam
 
 
 @pytest.mark.asyncio
-async def test_foreign_and_missing_tasks_hide_existence(admin_client, sample_capa, enabled_plugin,
+async def test_foreign_and_missing_tasks_hide_existence(initiating_client, sample_capa, enabled_plugin,
                                                       other_admin_user, default_factory):
     from app.core.deps import RequestScope
     from app.core.factory_scope import FactoryScope, ProductLineScope
+    admin_client = initiating_client
     created = await admin_client.post('/api/agent/tasks', json=dict(report_id=str(sample_capa.report_id),
         installation_id=str(enabled_plugin.installation_id), request_key='key', initial_text='text'))
     assert created.status_code == 201
@@ -138,8 +162,9 @@ async def test_foreign_and_missing_tasks_hide_existence(admin_client, sample_cap
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('membership', ['factory', 'line'])
-async def test_membership_revoke_filters_items_and_total(admin_client, sample_capa, enabled_plugin,
+async def test_membership_revoke_filters_items_and_total(initiating_client, sample_capa, enabled_plugin,
                                                         admin_user, db, membership):
+    admin_client = initiating_client
     await db.execute(update(RoleDefinition).where(RoleDefinition.id == admin_user.role_id)
         .values(bypass_row_level_security=False))
     await db.execute(update(RolePermission).where(RolePermission.role_id == admin_user.role_id,
@@ -175,6 +200,8 @@ async def test_complete_tenant_jwt_api_commits_survive_new_sessions(committed_ru
     async with owned.factory(binding=owned.binding) as observer:
         existing = await observer.get(AgentTask, owned.task_id)
         target_id = existing.target_capa_id
+        await _allow_task_start(observer, owned.role_id)
+        await observer.commit()
     async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test',
                            headers={'Authorization': 'Bearer ' + token}) as client:
         registered = await client.post('/api/admin/agent-plugins', json=dict(plugin_key='api-committed',
@@ -215,13 +242,14 @@ async def test_complete_tenant_jwt_api_commits_survive_new_sessions(committed_ru
 
 
 @pytest.mark.asyncio
-async def test_synthetic_direct_admin_grant_can_prepare_pending_run(admin_client, db, sample_capa, monkeypatch):
+async def test_synthetic_direct_admin_grant_can_prepare_pending_run(initiating_client, db, sample_capa, monkeypatch):
     """DIRECT is test-only; production catalog remains DENY."""
     from dataclasses import replace
     from types import MappingProxyType
     from app.models.agent_task import AgentRun, AgentTaskGrant
     from app.services.agent.permissions import catalog
     from app.services.agent.permissions.types import ApprovalFloor
+    admin_client = initiating_client
     summary = 'capa.d4.summary.masked.v1'
     spec = replace(catalog.get_capability(summary), approval_floor=ApprovalFloor.DIRECT)
     monkeypatch.setattr(catalog, 'CAPA_CAPABILITIES', MappingProxyType({**catalog.CAPA_CAPABILITIES, summary: spec}))

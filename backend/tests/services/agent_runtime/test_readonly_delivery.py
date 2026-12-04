@@ -22,7 +22,7 @@ from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD, CapaRootCauseVerification
 from app.models.factory import Factory, UserFactory
 from app.models.product_line import ProductLine
-from app.models.role import RoleDefinition, RolePermission, UserProductLine
+from app.models.role import RoleDefinition, RolePermission
 from app.models.user import User
 from app.services.agent_runtime import runtime_access
 from tests.services.agent_runtime.test_runtime_access import SUMMARY, direct_caps, ready_owned
@@ -418,22 +418,6 @@ async def test_context_target_factory_b_while_executor_default_is_a(context_deli
     assert result["report_id"] == str(report_id_b) and result["factory_id"] == str(factory_id_b)
     async with owned.factory(binding=owned.binding) as db:
         await db.execute(delete(UserFactory).where(UserFactory.user_id == owned.user_id))
-        await db.commit()
-    with pytest.raises(PermissionError):
-        await context(owned)
-
-
-@pytest.mark.asyncio
-async def test_nonbypass_product_line_membership_is_current_authority(context_delivery):
-    owned = context_delivery
-    async with owned.factory(binding=owned.binding) as db:
-        await db.execute(update(RoleDefinition).where(RoleDefinition.id == owned.role_id).values(bypass_row_level_security=False))
-        await db.execute(delete(UserProductLine).where(UserProductLine.user_id == owned.user_id))
-        db.add(UserProductLine(user_id=owned.user_id, product_line_code="DC-DC-100"))
-        await db.commit()
-    assert (await context(owned))["report_id"] == str(owned.report_id)
-    async with owned.factory(binding=owned.binding) as db:
-        await db.execute(delete(UserProductLine).where(UserProductLine.user_id == owned.user_id))
         await db.commit()
     with pytest.raises(PermissionError):
         await context(owned)

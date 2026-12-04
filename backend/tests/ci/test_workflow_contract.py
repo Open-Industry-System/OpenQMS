@@ -181,10 +181,12 @@ def test_frontend_uses_its_lockfile_without_falling_back_to_npm_install() -> Non
     assert 'npm ci' in script
     assert 'npm install' not in script
     assert 'lockfile' in script.lower()
+    assert steps['Run frontend module gates']['run'] == 'python3 scripts/module_gates.py --layer frontend'
 
 
 @pytest.mark.parametrize(('path', 'job_name'), [
     (AUTOMATIC_PATH, 'browser-protection'),
+    (AUTOMATIC_PATH, 'module-browser'),
     (ACCEPTANCE_PATH, 'live-capa'),
     (ACCEPTANCE_PATH, 'scanner'),
 ])
@@ -212,7 +214,24 @@ def test_browser_protection_is_a_separate_secretless_postgres_and_chromium_job()
     assert 'npx --no-install playwright install --with-deps chromium' in str(steps['Install Chromium'].get('run', ''))
     check = steps['Run deterministic browser protection']
     assert 'make check-browser' in str(check.get('run', ''))
+    assert check['env']['OPENQMS_AGENT_PRODUCT_FULL'] == '1'
     _assert_disabled_provider_environment(check)
+
+
+def test_compose_browser_runs_registered_module_gates_without_attachment_profile():
+    job = _jobs(_load_workflow(AUTOMATIC_PATH))['module-browser']
+    steps = _named_steps(job)
+    run = steps['Run Compose browser module gates']
+    assert run['run'] == 'python3 scripts/module_gates.py --compose-browser'
+    assert 'continue-on-error' not in job and 'continue-on-error' not in run
+    assert '--profile e2e' in steps['Build module test images']['run']
+    workbook_setup = steps['Install workbook verifier dependency']
+    assert 'python3 -m pip install' in workbook_setup['run']
+    assert 'openpyxl==' in workbook_setup['run']
+    assert _steps(job).index(workbook_setup) < _steps(job).index(run)
+    assert 'AGENT_ATTACHMENT_BROWSER_NONCE: ${AGENT_ATTACHMENT_BROWSER_NONCE:-}' in (
+        ROOT / 'docker-compose.yml'
+    ).read_text()
 
 
 def test_docs_check_covers_test_infrastructure_and_keeps_the_pr_exception() -> None:
@@ -514,6 +533,9 @@ def test_pr_jobs_keep_merge_candidate_checkout_and_failure_semantics():
         assert 'continue-on-error' not in job
         if name == 'docs-check':
             assert job['if'] == "github.event_name == 'pull_request'"
+        elif name == 'module-browser':
+            assert job['needs'] == ['backend-route']
+            assert job['if'] == "needs.backend-route.outputs.docs_only != 'true'"
         elif name in {'backend-tests', 'backend-full'}:
             assert 'if' in job
         else:
@@ -528,7 +550,7 @@ def test_r5_native_trial_is_manual_and_separate_from_portable_pr_checks() -> Non
     automatic = _load_workflow(AUTOMATIC_PATH)
     assert set(_jobs(automatic)) == {
         'sdk-checks', 'backend-route', 'backend-full', 'backend-tests', 'browser-protection', 'frontend-checks',
-        'docs-check', 'oracle-automation-checks',
+        'module-browser', 'docs-check', 'oracle-automation-checks',
     }
     workflow = _load_workflow(R5_NATIVE_PATH)
     assert workflow['on'] == {'workflow_dispatch': None}

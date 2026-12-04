@@ -1,6 +1,27 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, model_validator
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field, model_validator
+
+from app.schemas.capa_gate_evidence import EvidenceText
+
+
+class ManualLateralAssessment(BaseModel):
+    product_type_code: EvidenceText
+    product_line_code: EvidenceText
+    hit_criteria: list[EvidenceText] = Field(min_length=1, max_length=20)
+    status: Literal["evaluated", "pending_scope"]
+    decision: Literal["notify", "skip"]
+    reason: EvidenceText
+    responsible_user_id: UUID
+    follow_up_action: EvidenceText
+    evidence_refs: list[EvidenceText] = Field(min_length=1, max_length=50)
+
+
+class ManualLateralRequest(BaseModel):
+    assessments: list[ManualLateralAssessment] = Field(min_length=1, max_length=200)
 
 
 class LateralDecisionRequest(BaseModel):

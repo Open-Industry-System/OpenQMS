@@ -1,12 +1,11 @@
 import uuid
-from fastapi.encoders import jsonable_encoder
-from app.schemas.capa_d5_staff import D5Adopt, D5Withdraw
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -19,6 +18,8 @@ from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.core.tenant import tenant_schema
 from app.database import get_db
 from app.models.audit import AuditLog
+from app.models.audit_finding import AuditFinding
+from app.models.audit_plan import AuditPlan
 from app.models.capa import CAPAEightD, CapaPptExport
 from app.models.capa_d3 import (
     CapaD3AdviceAdoption,
@@ -65,6 +66,7 @@ from app.schemas.capa_d3 import (
 )
 from app.schemas.capa_draft import DraftRequest, DraftResponse
 from app.schemas.capa_d5_measure import D5MeasureItem, D5MeasureList, D5ProposalItem, D5ProposalList
+from app.schemas.capa_d5_staff import D5Adopt, D5Withdraw
 from app.schemas.capa_outcome_review import CapaOutcomeReview
 from app.schemas.capa_ppt import PptExportDetailResponse
 from app.schemas.capa_verification import (
@@ -75,10 +77,14 @@ from app.schemas.capa_verification import (
 from app.schemas.lessons_learned import LessonsLearnedRequest, LessonsLearnedResponse
 from app.schemas.recommendation_stage import StageRunSchema
 from app.schemas.capa_doc_gate import DeferRequest, DocGateDecisionResponse, WaiverRequest
-from app.schemas.capa_lateral_diffusion import LateralDecisionRequest
+from app.schemas.capa_lateral_diffusion import LateralDecisionRequest, ManualLateralRequest
 from app.services import capa_d3_containment_service
 from app.services import capa_d7_action_service
 from app.services import capa_doc_gate_service
+from app.services import capa_gate_evidence
+from app.schemas.capa_gate_evidence import (
+    ContainmentRelease, CorrectiveAction, EffectivenessVerification, RecurrenceCreate, ReopenRequest,
+)
 from app.services import capa_ppt_review_service, capa_ppt_service, capa_service
 from app.services import capa_scar_service
 from app.services import capa_verification_service
@@ -319,11 +325,18 @@ async def create_capa(
         raise HTTPException(status_code=403, detail="需要 capa 模块的 CREATE 权限")
     try:
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
-        check_factory_access(factory_id, scope)
+        check_product_line_access(req.product_line_code, scope)
+        if not is_factory_visible(factory_id, scope):
+            raise HTTPException(status_code=403, detail="无权在目标工厂创建 CAPA")
+        if req.origin and req.origin.kind == "iqc_inspection" and await get_user_permission(scope.user, Module.IQC, db) < PermissionLevel.VIEW:
+            raise HTTPException(403, "登记来料来源需要 IQC 查看权限")
+        evidence, existing = await capa_gate_evidence.prepare_origin(db, req, factory_id)
+        if existing:
+            return CAPAResponse.model_validate(existing)
         capa = await capa_service.create_capa(
             db, req.title, req.document_no, req.severity, req.due_date,
             scope.user.user_id, req.product_line_code, factory_id=factory_id,
-            supplier_id=req.supplier_id,
+            supplier_id=req.supplier_id, gate_evidence=evidence,
         )
         await validate_factory_invariant(capa, db)
     except ValueError as e:
@@ -419,6 +432,14 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD) ->
     from app.models.supplier_risk_capa_input import SupplierRiskCapaInput
     from app.models.supplier_risk import SupplierRiskAlert
 
+    risk_origin = await db.scalar(select(SupplierRiskAlert).where(
+        SupplierRiskAlert.linked_capa_id == capa.report_id, SupplierRiskAlert.supplier_id == capa.supplier_id,
+        SupplierRiskAlert.factory_id == capa.factory_id, SupplierRiskAlert.product_line_code == capa.product_line_code,
+    ).limit(1))
+    initial_risk_draft = risk_origin is not None and capa.status == "D1_TEAM"
+    if initial_risk_draft:
+        lots = list(dict.fromkeys([*lots, *(risk_origin.workflow_data or {}).get("capa_intake_lots", [])]))
+
     inp = (
         await db.execute(
             select(SupplierRiskCapaInput).where(SupplierRiskCapaInput.capa_id == capa.report_id)
@@ -450,16 +471,21 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD) ->
 
     from app.services.capa_lateral_diffusion_service import _build_projection
     lateral_diffusion = await _build_projection(db, capa.report_id)
+    assessments = (capa.gate_evidence or {}).get("lateral_assessments")
+    if assessments is not None:
+        lateral_diffusion = {**(lateral_diffusion or {}), "assessments": assessments}
 
     return resp.model_copy(
         update={
             "scar_ref_id": capa.scar_ref_id,
             "linked_scar": linked,
             "d3_affected_lots": lots,
+            "submission_status": "draft" if initial_risk_draft else capa.status,
             "supplier_risk_input": supplier_risk_input,
             "supplier_no": supplier_no,
             "supplier_name": supplier_name,
             "lateral_diffusion": lateral_diffusion,
+            "sources": await capa_gate_evidence.linked_sources(db, capa),
         }
     )
 
@@ -503,7 +529,16 @@ async def get_capa(
     if capa is None or not is_factory_visible(capa.factory_id, scope):
         raise HTTPException(status_code=404, detail="8D report not found")
     check_product_line_access(capa.product_line_code, scope)
-    return await _capa_response_with_projections(db, capa)
+    response = await _capa_response_with_projections(db, capa)
+    if await get_user_permission(scope.user, Module.AUDIT, db) >= PermissionLevel.VIEW:
+        response.source_finding_id = await db.scalar(select(AuditFinding.finding_id).join(
+            AuditPlan, AuditPlan.audit_id == AuditFinding.audit_id,
+        ).where(
+            AuditFinding.capa_ref_id == capa.report_id, AuditFinding.factory_id == capa.factory_id,
+            AuditPlan.factory_id == capa.factory_id, AuditPlan.product_line_code == capa.product_line_code,
+            AuditPlan.audit_category == "internal",
+        ).order_by(AuditFinding.created_at, AuditFinding.finding_id).limit(1))
+    return response
 
 
 @router.post("/{report_id}/trigger-scar", response_model=scar_schemas.SCARResponse)
@@ -527,6 +562,7 @@ async def trigger_scar(
             requested_action=body.requested_action,
             due_date=body.due_date,
             affected_batches=body.affected_batches,
+            existing_scar_id=body.existing_scar_id,
         )
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -662,6 +698,8 @@ async def require_advance_permission(
     actor_id = uuid.UUID(str(scope.user.user_id))
     try:
         capa = await current_capa_actor_target(db, actor_id, report_id, PermissionLevel.EDIT)
+        if not is_factory_visible(capa.factory_id, scope):
+            raise LookupError("8D report not found")
         from app.services.capa_review_guard import lock_capa_parent
         capa = await lock_capa_parent(db, report_id)
     except PermissionError:
@@ -687,7 +725,169 @@ async def require_advance_permission(
         raise HTTPException(status_code=403, detail="审批权限不足" if required == PermissionLevel.APPROVE else "编辑权限不足")
     except LookupError:
         raise HTTPException(status_code=404, detail="8D report not found")
+    if not is_factory_visible(capa.factory_id, scope):
+        raise HTTPException(status_code=404, detail="8D report not found")
+    check_product_line_access(capa.product_line_code, scope)
     return scope, capa
+
+
+async def _evidence_capa(
+    db: AsyncSession, report_id: uuid.UUID, scope: RequestScope, permission: PermissionLevel,
+) -> CAPAEightD:
+    actor_id = scope.user.user_id
+    try:
+        report = await current_capa_actor_target(db, actor_id, report_id, permission)
+        if not is_factory_visible(report.factory_id, scope):
+            raise LookupError("8D report not found")
+        check_product_line_access(report.product_line_code, scope)
+        if permission > PermissionLevel.VIEW:
+            from app.services.capa_review_guard import lock_capa_parent
+            await lock_capa_parent(db, report_id)
+            report = await current_capa_actor_target(db, actor_id, report_id, permission)
+            if not is_factory_visible(report.factory_id, scope):
+                raise LookupError("8D report not found")
+            check_product_line_access(report.product_line_code, scope)
+    except PermissionError as exc:
+        raise HTTPException(403, "当前权限无法处理 8D 证据") from exc
+    except LookupError as exc:
+        raise HTTPException(404, "8D report not found") from exc
+    return report
+
+
+@router.get("/{report_id}/participants")
+async def list_capa_participants(
+    report_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    from app.services.apqp_participants import list_active_participants
+
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.EDIT)
+    people = await list_active_participants(db, report.factory_id, report.product_line_code)
+    return {"items": [
+        {"user_id": person.user_id, "display_name": person.display_name, "username": person.username}
+        for person in people
+    ]}
+
+
+@router.get("/{report_id}/evidence-export")
+async def export_closure_evidence(
+    report_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    from app.services.capa_evidence_export import build_workbook
+
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.VIEW)
+    try:
+        workbook = await build_workbook(db, report)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return Response(
+        workbook, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="8d-evidence-{report_id}.xlsx"'},
+    )
+
+
+@router.post("/{report_id}/recurrences", response_model=CAPAResponse)
+async def record_recurrence(
+    report_id: uuid.UUID, body: RecurrenceCreate,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.CREATE)
+    try:
+        return await capa_gate_evidence.record_recurrence(db, report, body, scope.user.user_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/{report_id}/lateral-diffusion/manual-assessment")
+async def list_manual_lateral_candidates(
+    report_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    from app.services.capa_lateral_diffusion_service import manual_assessment_candidates
+
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.APPROVE)
+    try:
+        return {"items": await manual_assessment_candidates(db, report, scope)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/{report_id}/lateral-diffusion/manual-assessment")
+async def record_manual_lateral_assessment(
+    report_id: uuid.UUID, body: ManualLateralRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    from app.services.capa_lateral_diffusion_service import record_manual_assessments
+
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.APPROVE)
+    try:
+        return await record_manual_assessments(db, report, body, scope)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/{report_id}/reopen", response_model=CAPAResponse)
+async def reopen_closed_report(
+    report_id: uuid.UUID, body: ReopenRequest,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.APPROVE)
+    try:
+        return await capa_gate_evidence.reopen(db, report, body, scope.user.user_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/{report_id}/corrective-actions")
+async def list_corrective_actions(
+    report_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.VIEW)
+    return {"items": capa_gate_evidence.records(report, "corrective_actions")}
+
+
+@router.post("/{report_id}/corrective-actions")
+async def record_corrective_action(
+    report_id: uuid.UUID, body: CorrectiveAction,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.EDIT)
+    try:
+        return await capa_gate_evidence.add_action(db, report, body, scope.user.user_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/{report_id}/effectiveness-verifications")
+async def list_effectiveness_verifications(
+    report_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.VIEW)
+    return {"items": capa_gate_evidence.records(report, "effectiveness_verifications")}
+
+
+@router.post("/{report_id}/effectiveness-verifications")
+async def record_effectiveness_verification(
+    report_id: uuid.UUID, body: EffectivenessVerification,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.EDIT)
+    try:
+        return await capa_gate_evidence.add_verification(db, report, body, scope.user.user_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/{report_id}/d3/containment-release")
+async def release_containment(
+    report_id: uuid.UUID, body: ContainmentRelease,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    report = await _evidence_capa(db, report_id, scope, PermissionLevel.APPROVE)
+    try:
+        return await capa_gate_evidence.release_containment(db, report, body, scope.user.user_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/{report_id}/advance", response_model=CAPAAdvanceResponse)
@@ -1424,9 +1624,9 @@ async def export_ppt(
     scope: RequestScope = Depends(get_request_scope),
 ):
     capa = await capa_service.get_capa(db, report_id)
-    if capa is None:
+    if capa is None or not is_factory_visible(capa.factory_id, scope):
         raise HTTPException(404, "CAPA 不存在")
-    check_factory_access(capa.factory_id, scope)
+    check_product_line_access(capa.product_line_code, scope)
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.CREATE:  # engineer+（L2=CREATE，seed quality_engineer capa=2）
         raise HTTPException(403, "生成权限不足（需 engineer+）")
@@ -1500,9 +1700,9 @@ async def get_ppt_export(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
     capa = await capa_service.get_capa(db, report_id)
-    if capa is None:
+    if capa is None or not is_factory_visible(capa.factory_id, scope):
         raise HTTPException(404, "CAPA 不存在")
-    check_factory_access(capa.factory_id, scope)
+    check_product_line_access(capa.product_line_code, scope)
     export = await capa_ppt_service.get_export(db, export_id, report_id)
     if export is None:
         raise HTTPException(404, "PPT 生成记录不存在")
@@ -1655,6 +1855,11 @@ async def d3_get_report_ep(
     if report is None:
         raise HTTPException(status_code=404, detail="D3 影响报告不存在")
     resp = D3ReportResponse.model_validate(report)
+    shipment_status = (target_run.analysis_context or {}).get("shipment_source_status")
+    if shipment_status:
+        resp.source_availability = {"shipment": shipment_status}
+        if shipment_status == "unavailable":
+            resp.unresolved_sources = ["shipment"]
     # If the current (valid) report differs from the newest attempt and that
     # newest attempt failed/superseded, surface it so the UI shows a retry banner
     # without hiding the still-valid current data.
@@ -2113,10 +2318,11 @@ async def d3_update_execution_ep(
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
 
-    capa = await capa_service.get_capa(db, report_id)
+    capa = await db.get(CAPAEightD, report_id, with_for_update=True, populate_existing=True)
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
+    _assert_d3_stage(capa)
 
     try:
         result = await capa_d3_containment_service.update_execution(
@@ -2351,6 +2557,7 @@ async def doc_gate_defer_ep(
 @router.post("/{report_id}/doc-gate/confirm-no-affected")
 async def doc_gate_confirm_no_affected_ep(
     report_id: uuid.UUID,
+    reason: str | None = Body(default=None, embed=True, max_length=2000),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
@@ -2359,7 +2566,7 @@ async def doc_gate_confirm_no_affected_ep(
     _assert_d8_gate_stage(capa)
     try:
         result = await capa_doc_gate_service.confirm_no_affected(
-            db, capa, scope.user.user_id
+            db, capa, scope.user.user_id, reason
         )
     except PermissionError:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")

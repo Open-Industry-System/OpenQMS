@@ -31,7 +31,8 @@ async def test_denied_characteristic_mutation_leaves_persisted_state(db, default
             if operation == "update":
                 await service.update_special_characteristic(db, sc.sc_id, SCUpdate(sc_name="changed"), request_scope.user.user_id, scope=request_scope)
             elif operation == "msa":
-                await service.update_msa_status(db, sc.sc_id, 40, scope=request_scope)
+                from app.api.special_characteristic import msa_callback
+                await msa_callback(sc_id=sc.sc_id, grr_percent=40, db=db, scope=request_scope)
             elif operation == "submit":
                 await service.safety_submit(db, sc.sc_id, SafetySubmitRequest(safety_regulation_ref="rule", safety_verification_method="test"), request_scope.user.user_id, scope=request_scope)
             elif operation in ("approve", "reject"):
@@ -115,7 +116,10 @@ async def test_risk_snapshots_inherit_supplier_factory_and_line(db, admin_user, 
     heatmap = await service.get_heatmap_data(db, "DC-DC-100", None, scope=sc)
     assert [row.supplier_id for row in heatmap.rows] == [suppliers[0].supplier_id]
     sc.pl_scope = ProductLineScope("NONE", None)
-    assert not (await service.get_heatmap_data(db, "DC-DC-100", None, scope=sc)).rows
+    with pytest.raises(HTTPException) as error:
+        await service.get_heatmap_data(db, "DC-DC-100", None, scope=sc)
+    assert error.value.status_code == 403
+    assert not (await service.get_heatmap_data(db, None, None, scope=sc)).rows
 
 
 @pytest.mark.asyncio
@@ -188,10 +192,15 @@ async def test_authorized_control_plan_approval_reloads_items_after_scope_lock(d
     from app.services.control_plan_service import approve_control_plan, get_control_plan
     from app.models.control_plan_version import ControlPlanVersion
     from sqlalchemy import select
-    plan = ControlPlan(document_no=uuid.uuid4().hex, title="authorized approval", product_line_code="DC-DC-100", factory_id=default_factory.id)
+    from tests.control_plan.cp_contract_data import plan_items
+    plan = ControlPlan(
+        document_no=uuid.uuid4().hex, title="authorized approval", product_line_code="DC-DC-100",
+        factory_id=default_factory.id, status="review", part_no="PV42", drawing_rev="B", core_group="工艺、质量",
+    )
     db.add(plan)
     await db.flush()
-    db.add(ControlPlanItem(cp_id=plan.cp_id, factory_id=default_factory.id, process_name="actual item", step_no="10"))
+    item = {**plan_items()[0], "process_name": "actual item"}
+    db.add(ControlPlanItem(cp_id=plan.cp_id, factory_id=default_factory.id, **item))
     await db.flush()
     plan = await get_control_plan(db, plan.cp_id)
     assert len(plan.items) == 1

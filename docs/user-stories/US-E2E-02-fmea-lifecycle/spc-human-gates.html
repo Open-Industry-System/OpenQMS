@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPC 统计过程控制门禁</title>
+<style>
+  :root { color-scheme: light dark; --link: #155f58; --border: #8886; }
+  @media (prefers-color-scheme: dark) { :root { --link: #81d8c9; } }
+  body { margin: 0; background: Canvas; color: CanvasText; font: 1rem/1.75 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: auto; padding: 1.2rem clamp(1rem, 5vw, 2.5rem) 3rem; overflow-wrap: anywhere; }
+  h1 { font-size: 1.8rem; line-height: 1.3; }
+  h2 { margin-top: 2rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: 1.35rem; }
+  h3 { font-size: 1.08rem; margin-top: 1.55rem; }
+  li + li { margin-top: .4rem; }
+  ul, ol { padding-left: 1.4rem; }
+  a, summary { color: var(--link); }
+  a { text-underline-offset: .18em; }
+  nav a { display: inline-block; padding: .15rem 0; }
+  :focus-visible { outline: 2px solid var(--link); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: .3rem .45rem; text-align: left; border-bottom: 1px solid var(--border); }
+  pre { overflow-x: auto; padding: .55rem; border: 1px solid var(--border); }
+  [id] { scroll-margin-top: .75rem; }
+</style>
+</head>
+<body>
+<main>
+<details><summary>场景目录</summary><nav aria-label="场景目录">
+<ul>
+<li><a href="#spc-统计过程控制门禁" id="toc-spc-统计过程控制门禁">SPC 统计过程控制门禁</a>
+<ul>
+<li><a href="#已确认的业务口径" id="toc-已确认的业务口径">已确认的业务口径</a></li>
+<li><a href="#泵体装配验收样例" id="toc-泵体装配验收样例">泵体装配验收样例</a></li>
+<li><a href="#配置和采样" id="toc-配置和采样">配置和采样</a>
+<ul>
+<li><a href="#spc-01-控制图绑定正确的工序特性和测量方法" id="toc-spc-01-控制图绑定正确的工序特性和测量方法">SPC-01　控制图绑定正确的工序、特性和测量方法</a></li>
+<li><a href="#spc-02-图型和数据类型匹配" id="toc-spc-02-图型和数据类型匹配">SPC-02　图型和数据类型匹配</a></li>
+<li><a href="#spc-03-录入与导入保留原始数据" id="toc-spc-03-录入与导入保留原始数据">SPC-03　录入与导入保留原始数据</a></li>
+<li><a href="#spc-04-重复提交补录与更正有记录" id="toc-spc-04-重复提交补录与更正有记录">SPC-04　重复提交、补录与更正有记录</a></li>
+</ul></li>
+<li><a href="#控制限判异和过程能力" id="toc-控制限判异和过程能力">控制限、判异和过程能力</a>
+<ul>
+<li><a href="#spc-05-计量型控制限可独立复算" id="toc-spc-05-计量型控制限可独立复算">SPC-05　计量型控制限可独立复算</a></li>
+<li><a href="#spc-06-计数型控制限使用正确的分母" id="toc-spc-06-计数型控制限使用正确的分母">SPC-06　计数型控制限使用正确的分母</a></li>
+<li><a href="#spc-07-试算启用和切换控制限可追溯" id="toc-spc-07-试算启用和切换控制限可追溯">SPC-07　试算、启用和切换控制限可追溯</a></li>
+<li><a href="#spc-08-判异规则按图型和规则版本执行" id="toc-spc-08-判异规则按图型和规则版本执行">SPC-08　判异规则按图型和规则版本执行</a></li>
+<li><a href="#spc-09-过程判异和产品超规格分别给结果" id="toc-spc-09-过程判异和产品超规格分别给结果">SPC-09　过程判异和产品超规格分别给结果</a></li>
+<li><a href="#spc-10-过程能力使用规格限与正确变差估计" id="toc-spc-10-过程能力使用规格限与正确变差估计">SPC-10　过程能力使用规格限与正确变差估计</a></li>
+<li><a href="#spc-11-正式能力结论遵循项目规则" id="toc-spc-11-正式能力结论遵循项目规则">SPC-11　正式能力结论遵循项目规则</a></li>
+</ul></li>
+<li><a href="#告警闭环与追溯" id="toc-告警闭环与追溯">告警、闭环与追溯</a>
+<ul>
+<li><a href="#spc-12-告警定位异常确认接手后仍待处置" id="toc-spc-12-告警定位异常确认接手后仍待处置">SPC-12　告警定位异常，确认接手后仍待处置</a></li>
+<li><a href="#spc-13-从告警关联-pfmea-和-8dcapa" id="toc-spc-13-从告警关联-pfmea-和-8dcapa">SPC-13　从告警关联 PFMEA 和 8D/CAPA</a></li>
+<li><a href="#spc-14-记录工艺变更及选择新基线的依据" id="toc-spc-14-记录工艺变更及选择新基线的依据">SPC-14　记录工艺变更及选择新基线的依据</a></li>
+<li><a href="#spc-15-结果文件可以独立阅读和复算" id="toc-spc-15-结果文件可以独立阅读和复算">SPC-15　结果文件可以独立阅读和复算</a></li>
+<li><a href="#spc-16-按操作权限和数据范围放行" id="toc-spc-16-按操作权限和数据范围放行">SPC-16　按操作权限和数据范围放行</a></li>
+</ul></li>
+<li><a href="#可执行测试与实测结果" id="toc-可执行测试与实测结果">可执行测试与实测结果</a></li>
+<li><a href="#依据" id="toc-依据">依据</a></li>
+</ul></li>
+</ul>
+</nav></details>
+<h1 id="spc-统计过程控制门禁">SPC 统计过程控制门禁</h1>
+<p>覆盖控制图配置、采样、控制限、判异、过程能力、异常处置和结果文件。沿用 <a href="control-plan-human-gates.md#泵体装配验收样例">泵体控制计划</a> 与 <a href="msa-human-gates.md">MSA 证据规则</a>。验收分别记录过程是否稳定、产品是否超规格，以及过程能力是否达到要求。</p>
+<h2 id="已确认的业务口径">已确认的业务口径</h2>
+<ol type="1">
+<li><strong>正式监控用经确认的控制限。</strong> 建立基线时可以自动计算，并标记为试算。工程师整理基线、说明排除的数据及理由，授权质量负责人确认启用。正式监控使用生效版本，后续样本沿用该版本。工艺或测量方法变更时，经复核再启用新版。需要 MSA 证据的场景，证据待补期间可保存草稿和原始数据，正式监控启用须核对有效证据。</li>
+<li><strong>能力达标按项目或客户准则。</strong> 记录指标、门槛、样本条件及准则版本。对失控、样本不足或方法不适用的过程，保留可参考的数据和限制，正式能力结论显示「待评估」或相应原因。单侧规格使用对应的单侧指标。项目默认值和判异规则可作为模板，采用前确认适用范围。 <a href="https://www.itl.nist.gov/div898/handbook/ppc/section4/ppc45.htm">NIST 过程稳定性</a> · <a href="https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm">NIST 过程能力</a></li>
+<li><strong>告警确认和处置关闭分两步。</strong> 工程师确认接手，按控制计划记录遏制、影响范围和恢复证据。适用项目要求时，由授权人员复核后关闭。达到升级条件可关联已有 8D/CAPA 或创建一份草稿，保留来源，重复操作复用同一关联。 <a href="https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc14.htm">NIST 失控反应计划</a></li>
+</ol>
+<h2 id="泵体装配验收样例">泵体装配验收样例</h2>
+<p>苏州工厂泵阀线，PV-42 泵体，OP20 密封圈装配。林艳建图、采样和接手告警，周敏确认正式控制限及适用的恢复结论，陈岚只读。</p>
+<ul>
+<li><strong>PC-20 导向套定位间隙。</strong> 控制计划原塞规只给通过／不通过结果。另建「位移量仪测量方案」的 X̄-R 试算图。方法变更经控制计划批准、MSA 证据生效且抽样安排确认后，再转正式监控。样例每个子组取连续 3 件，单位 mm，产品只有上限 0.10 mm。</li>
+<li><strong>SC-20 密封圈装配到位。</strong> 按已生效的控制计划用到位检具逐件判定。按批统计不合格品率，抽检数量变化时以 P 图作为可复算样例。一个零件在该特性上只记一次通过／不通过。另有一件上多个缺陷的任务时，按缺陷数选择 C 图或 U 图。</li>
+<li>所有数字、参考批次和控制限仅作为验收样例。以下 3 个子组用于核对公式。现场基线所需数据量按项目确认。</li>
+</ul>
+<h2 id="配置和采样">配置和采样</h2>
+<h3 id="spc-01-控制图绑定正确的工序特性和测量方法">SPC-01　控制图绑定正确的工序、特性和测量方法</h3>
+<p>建图保存工厂、产品线、工序、特性、单位、图型、控制计划所用版本、取样方案及适用的 MSA 证据。同工序不同特性、同名不同单位、换用量具或未批准的方法，应提示具体不一致。允许先保存配置。要求 MSA 的图缺证据时，样本可记为待核对，启用正式监控或出具正式能力结论时应拦截。</p>
+<h3 id="spc-02-图型和数据类型匹配">SPC-02　图型和数据类型匹配</h3>
+<p>X̄-R 使用同一条件下组成的固定大小计量子组。I-MR 按时间记录每次一个值，以相邻测量值计算移动极差。P 图使用每组检验数和不合格品数。NP 图另要求固定样本量。C 图使用固定检验单位的缺陷数。U 图使用可变检验单位的缺陷数。用二元判定录入计量图、改变 NP 样本量或把缺陷数当成不合格品数，均应按原因拦截。</p>
+<h3 id="spc-03-录入与导入保留原始数据">SPC-03　录入与导入保留原始数据</h3>
+<p>逐项核对批次、采样时间、子组、工序或设备、测量值或计数、原单位、来源和录入人。计量型拒绝非数字、缺子组成员和未确认的单位混用。计数型拒绝负数、非整数，以及不合格品数大于检验数。P／NP／U 图所需分母应为正。C／U 的缺陷数允许大于检验单位数。批量数据有错误时，明确每行是否已接收、拒绝原因及重试结果。</p>
+<h3 id="spc-04-重复提交补录与更正有记录">SPC-04　重复提交、补录与更正有记录</h3>
+<p>同一采样记录重试不新增数据或重复告警。同一批次实际存在多个子组时，各自保留。相同采样标识带不同数据时提示冲突。补录早期样本时按采样时间定位，保留录入时间，标出需要重算的窗口。更正已用于判异的数据时保留原记录、更正理由及审批或确认痕迹，历史告警仍可追溯。</p>
+<h2 id="控制限判异和过程能力">控制限、判异和过程能力</h2>
+<h3 id="spc-05-计量型控制限可独立复算">SPC-05　计量型控制限可独立复算</h3>
+<p>用 X̄-R 子组 <code>[0.044, 0.050, 0.056]</code>、<code>[0.041, 0.050, 0.059]</code>、<code>[0.047, 0.050, 0.053]</code>，单位 mm。三个均值都是 0.050，平均极差 0.012。按子组大小 3 的系数，均值图中心线 0.050、下控制限 0.037724、上控制限 0.062276。极差图中心线 0.012、下控制限 0、上控制限 0.030888。I-MR 用独立序列核对第一点没有移动极差，以及相邻点差值和对应图线。 <a href="https://www.itl.nist.gov/div898/handbook/pmc/section3/pmc321.htm">NIST X̄-R 公式及系数</a></p>
+<h3 id="spc-06-计数型控制限使用正确的分母">SPC-06　计数型控制限使用正确的分母</h3>
+<p>P 图输入 100 件中 2 件不合格、200 件中 8 件不合格，中心线为 10/300，每组按自身样本量计算控制限。按三倍标准差计算，两组上控制限分别约为 8.72% 和 7.14%，下控制限均为 0。NP 的样本量一致时用不合格品数。C 图用固定检验单位的缺陷数。U 图中心线按总缺陷数除以总检验单位，控制限随单位数变化。分别核对非负下限和适用的比例上限，样本不足或全零导致无法稳定估计时显示限制。 <a href="https://www.itl.nist.gov/div898/software/dataplot/refman1/ch2/control.pdf">NIST 控制图命令与类型</a></p>
+<h3 id="spc-07-试算启用和切换控制限可追溯">SPC-07　试算、启用和切换控制限可追溯</h3>
+<p>保存试算的基线日期、样本范围、图型、规则和排除理由。分别尝试用缺少适用 MSA 证据的基线启用监控，以及由只有编辑权限的工程师直接启用。两次均拦截并保留试算状态。授权质量负责人确认前，原有生效版本继续使用。启用 V1 后新增异常样本，V1 的上下限应保持原值。切换 V2 时记录新基线、生效时间、确认人及理由。核对旧告警仍指向 V1。并发启用或重复请求后，一张图同一时点只存在一个生效版本。</p>
+<p>锁定和切换控制限需要 SPC 批准权限，普通编辑操作不改变锁定状态。切换必须填写原因，重试不生成重复版本或审计。已发布控制计划有关联量具及当前控制图时，启用前需要核对快照采用的有效 GR&amp;R 研究和结果。试算与样本采集保留原入口。</p>
+<h3 id="spc-08-判异规则按图型和规则版本执行">SPC-08　判异规则按图型和规则版本执行</h3>
+<p>对配置启用的规则逐项准备命中、未命中及边界样例。覆盖点越界、同侧连串、单向趋势、交替及分区规则。分别检查均值图、极差图及对应的 I／MR 图。计数图以本项目规则集为准，先测越界规则。切换规则时保留生效时间，已生成的告警仍记录触发时的规则、控制限版本、采样点、时间和等级。关闭某条规则后同类数据只触发仍启用的规则。</p>
+<h3 id="spc-09-过程判异和产品超规格分别给结果">SPC-09　过程判异和产品超规格分别给结果</h3>
+<p>将 SPC-05 的控制限作为测试中的已确认版本。新增子组 <code>[0.064, 0.065, 0.066]</code>，三个值均满足 0.10 mm 上限，子组均值超上控制限，应报过程异常并显示三件均符合该规格。再用 <code>[0.021, 0.025, 0.104]</code> 验证可识别单件超规格，同时保留极差图异常。分别检查两个原因、受影响记录和对应的反应计划。</p>
+<h3 id="spc-10-过程能力使用规格限与正确变差估计">SPC-10　过程能力使用规格限与正确变差估计</h3>
+<p>用双侧规格的独立数据分别核对 Cp/Cpk 的组内变差估计与 Pp/Ppk 的整体变差估计。另用泵体单侧规格验证只给适用的单侧指标，缺另一侧时说明原因。规格变更按版本解释。没有有效规格、样本不足、估计变差为零或过程失控时，显示具体限制，无法推断时不给有效的达标结论。可直接统计的实测不合格率保留样本分母。 <a href="https://www.itl.nist.gov/div898/handbook/pmc/section1/pmc16.htm">NIST 过程能力公式</a></p>
+<h3 id="spc-11-正式能力结论遵循项目规则">SPC-11　正式能力结论遵循项目规则</h3>
+<p>用独立的稳定过程样例，给定上规格限 0.100 mm、均值 0.056 mm、组内标准差 0.010 mm，单侧 CPU 约为 1.467。分别用测试门槛 1.33 和 1.67，核对达标和未达标两种结果，以及所用规则版本。另测「数值达到门槛但过程失控」及「样本不足」，两者的正式结论均为待评估并显示原因。对于不适合用能力指数判定的过程，按获认可的替代方法记录批次符合性等证据。向 PPAP 输出时核对产品、工序、数据窗口、规格、控制限和规则版本。</p>
+<h2 id="告警闭环与追溯">告警、闭环与追溯</h2>
+<h3 id="spc-12-告警定位异常确认接手后仍待处置">SPC-12　告警定位异常，确认接手后仍待处置</h3>
+<p>工程师确认告警后，记录接手人和时间，保留未关闭状态。依控制计划记录停用工装、批次隔离、复测、原因、责任人、期限和恢复依据。缺少适用的处置或恢复证据时，关闭入口提示缺项。项目要求复核时，未完成授权复核仍保持待关闭。达到升级条件时走 SPC-13，并保留告警来源。复发时保留前次记录，并连接原问题及本次样本。</p>
+<h3 id="spc-13-从告警关联-pfmea-和-8dcapa">SPC-13　从告警关联 PFMEA 和 8D/CAPA</h3>
+<p>先按控制计划关联的特性和工序查找适用 PFMEA。人工确认后保存来源版本、失效模式和关联人。其他候选保留来源，供人员判断。授权人员关联已有 8D/CAPA 或创建草稿时，携带图、点、批次、规则、控制限版本和处置证据。重复触发保留同一业务关联，8D 草稿的创建过程留存审计记录。</p>
+<h3 id="spc-14-记录工艺变更及选择新基线的依据">SPC-14　记录工艺变更及选择新基线的依据</h3>
+<p>换工装、检修设备或变更测量方法时保存时间、原因和影响对象。比较变更前后的样本范围与量测证据。按变更复评决定沿用控制限还是建新版。旧数据与旧报告继续查到当时的控制计划和量测版本。</p>
+<h3 id="spc-15-结果文件可以独立阅读和复算">SPC-15　结果文件可以独立阅读和复算</h3>
+<p>关闭编辑页后打开导出的报告。核对工厂、工序、特性、单位、采样窗口、原始数据或受控引用、控制图、规格和控制限版本、判异命中、能力指标与结论、对应反应计划。用错采样分母、把规格线和控制线对调、替换控制限版本或去掉异常记录的反例，应在验收中发现。</p>
+<h3 id="spc-16-按操作权限和数据范围放行">SPC-16　按操作权限和数据范围放行</h3>
+<p>只读用户只查阅获授权范围。用工程师和质量负责人分别测试录入、更正、启用控制限、处置和关闭。通过页面与直接请求检查同厂未授权产品线、跨厂和跨租户的样本、图表、能力报告、告警、版本、导出和 8D 关联。被拒后样本、控制限和审计中相关的成功操作记录保持原值。</p>
+<h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
+<p>首次在独立 PostgreSQL 和 Chromium 上执行 132 项产品门禁，68 项通过、64 项失败、0 项跳过。既有 SPC 相关测试 35 项全部通过。另有 12 项结果文件校验器测试全部通过。</p>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>测试入口</th>
+<th>场景</th>
+<th style="text-align: right;">通过 / 失败</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../../backend/tests/spc/test_spc_sampling_contract.py">配置、采样与数据权限</a></td>
+<td>SPC-01–04、16</td>
+<td style="text-align: right;">37 / 29</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/spc/test_spc_statistics_contract.py">控制图、判异与过程能力</a></td>
+<td>SPC-05–06、08–11</td>
+<td style="text-align: right;">24 / 20</td>
+</tr>
+<tr>
+<td><a href="../../../backend/tests/spc/test_spc_lifecycle_contract.py">控制限、告警与跨模块追溯</a></td>
+<td>SPC-07、12–14</td>
+<td style="text-align: right;">5 / 11</td>
+</tr>
+<tr>
+<td><a href="../../../frontend/e2e/specs/m1-core/spc-gates.spec.ts">浏览器操作和报告下载</a></td>
+<td>SPC-04、07、12、15–16</td>
+<td style="text-align: right;">2 / 4</td>
+</tr>
+</tbody>
+</table>
+<p>当前同厂跨线访问已拦截，控制限启用和切换需要批准权限。关联正式控制计划及量具的试算图须核对已接受的适用 GR&amp;R，才能启用监控。新告警保存触发时的控制限快照，切换后仍可查阅原版本。已存在的告警在缺少原始快照记录时保留空值。计数图区分不合格品和缺陷次数，NP、C 固定检验数量，P 图试算及正式上限均以 100% 为上界。</p>
+<p>最新后端复测 133 项业务门禁及 12 项结果文件校验器全部通过。Chromium 8 项全部通过，覆盖 U 图多缺陷录入、样本更正并回查原读数、单侧规格建图、告警接手与负责人复核关闭，以及下载后独立复算。</p>
+<p>正式控制限保留批准时的样本和控制计划版本。极差越界独立记录，告警保留当时的规则版本和样本。能力计算区分组内与总体变差，按项目准则记录门槛、样本量及待评估原因。新建 8D 草稿可复用，关联已有 8D 和向 PPAP 正式资料包提交能力证据仍待通过对应业务流程验证。</p>
+<p>结果文件校验使用 <a href="../../../backend/tests/spc/fixtures/spc-pv42-monitoring-report.md">独立 Markdown 样例</a>。<a href="../../../backend/tests/spc/spc_report_gate.py">校验器</a>从原始读数复算控制限、超规格率和能力指数。<a href="../../../backend/tests/spc/test_spc_report_reader.py">校验器测试</a>覆盖分母错误、规格线和控制线混用、控制限版本错误、异常缺失等反例。</p>
+<p>从仓库根目录复跑。后端使用已迁移的独立库并设置 <code>TEST_DATABASE_URL</code>。Playwright 连接 <a href="../../e2e.md">本机 E2E 测试栈</a>。后端门禁会被常规 pytest 收集。</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">(</span><span class="bu">cd</span> backend <span class="kw">&amp;&amp;</span> <span class="ex">.venv/bin/python</span> <span class="at">-m</span> pytest tests/spc <span class="at">-q</span><span class="kw">)</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="kw">(</span><span class="bu">cd</span> frontend <span class="kw">&amp;&amp;</span> <span class="ex">npx</span> playwright test spc-gates.spec.ts<span class="kw">)</span></span></code></pre></div>
+<h2 id="依据">依据</h2>
+<ul>
+<li>IATF 16949 §9.1.1.1–§9.1.1.3 和 §8.5.1.1，用于核对制造过程监视、控制计划反应、过程变更及统计方法适用性。</li>
+<li>AIAG 于 2026 年 7 月发布了 AIAG &amp; VDA 联合 SPC 手册。项目采用的手册版本与适用客户要求单独确认。数值样例依据可复核的统计公式。 <a href="https://www.aiag.org/about-aiag/newsroom/articles/2026/07/01/international-cooperation-for-higher-quality--vda-and-aiag-publish-joint-standard-for-statistical-process-control-in-the-automotive-industry">AIAG 发布说明</a> · <a href="https://www.itl.nist.gov/div898/handbook/pmc/section3/pmc321.htm">NIST 统计手册</a></li>
+<li>OpenQMS <a href="../../modules/spc-msa.md">SPC 用户手册</a>、<a href="../../superpowers/specs/2026-05-22-spc-v1.1-design.md">计数图及控制限版本设计</a>和 <a href="../../superpowers/specs/2026-06-02-spc-fmea-recommendation-design.md">SPC、PFMEA、8D 联动设计</a>。</li>
+</ul>
+</main>
+</body>
+</html>

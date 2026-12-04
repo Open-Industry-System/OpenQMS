@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.agent_tasks import require_task_runtime, runtime_error
 from app.database import get_db
 from app.schemas.agent_control import RuntimeFinish, RuntimeFinishOut
-from app.schemas.agent_runtime import ReadonlyCheckpointCreate, ReadonlyCheckpointOut, MessageHistoryHTTPQuery, MessageHistoryOut
+from app.schemas.agent_runtime import EvidenceCapabilityID, EvidenceQuery, ReadonlyCheckpointCreate, ReadonlyCheckpointOut, MessageHistoryHTTPQuery, MessageHistoryOut
 from app.schemas.agent_runtime import MessageAck, MessageAckOut, MessageBatch, MessageClaim, RunClaim, RunClaimOut, RuntimeCapabilities, CapaContextQuery, RuntimeEventCreate, RuntimeEventOut, RuntimeResultCreate, RuntimeResultOut
 from app.services.agent_runtime import run_dispatch, runtime_access, runtime_messages, readonly_delivery, task_controls, checkpoint_service, d4_text_delivery
 
@@ -88,6 +88,24 @@ async def d4_root_cause_text(identity=Depends(get_runtime_identity), db: AsyncSe
     except Exception:
         await db.rollback()
         raise HTTPException(status_code=503, detail="Delivery unavailable") from None
+
+
+@router.get("/evidence/{capability}/sources")
+async def evidence_sources(capability: EvidenceCapabilityID, identity=Depends(get_runtime_identity),
+                           db: AsyncSession = Depends(get_db)):
+    try:
+        return await readonly_delivery.list_evidence_objects(db, identity, capability)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.get("/evidence/{capability}")
+async def evidence_context(capability: EvidenceCapabilityID, query: EvidenceQuery = Query(),
+                           identity=Depends(get_runtime_identity), db: AsyncSession = Depends(get_db)):
+    try:
+        return await readonly_delivery.get_evidence_context(db, identity, capability, query.object_id, query.lookup)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
 
 
 @router.post("/events", response_model=RuntimeEventOut)

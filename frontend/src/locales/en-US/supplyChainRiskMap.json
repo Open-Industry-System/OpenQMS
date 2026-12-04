@@ -17,6 +17,9 @@
     "failed": "Export failed"
   },
   "detail": {
+    "ruleVersion": "Rule version",
+    "triggerReasons": "Trigger reasons",
+    "openTask": "Open task",
     "selectSupplier": "Select a supplier to view details",
     "period": "Period",
     "trendHeader": "Trend (Last 6 Periods)",

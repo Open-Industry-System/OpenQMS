@@ -6,8 +6,8 @@ class TestComputeAP:
     """Test AIAG-VDA 2019 AP matrix (ported from frontend calculateAP)."""
 
     # Severity 9-10
-    def test_s10_o4_d1_returns_H(self):
-        assert compute_ap(10, 4, 1) == "H"
+    def test_s10_o4_d1_returns_M(self):
+        assert compute_ap(10, 4, 1) == "M"
 
     def test_s10_o3_d7_returns_H(self):
         assert compute_ap(10, 3, 7) == "H"

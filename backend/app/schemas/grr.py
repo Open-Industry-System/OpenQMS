@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 class GrrStudyCreate(BaseModel):
@@ -85,8 +85,9 @@ class GrrStudyListResponse(BaseModel):
 class GrrMeasurementUpsert(BaseModel):
     appraiser_name: str
     part_no: str
-    trial_no: int
-    value: float
+    trial_no: int = Field(ge=1)
+    value: float = Field(strict=True, allow_inf_nan=False)
+    unit: str | None = None
 
 
 class GrrMeasurementBulkUpsert(BaseModel):
@@ -101,9 +102,9 @@ class GrrResultResponse(BaseModel):
     grr: float
     pv: float
     tv: float
-    ndc: float
-    grr_percent_tol: float
-    grr_percent_tv: float
+    ndc: float | None
+    grr_percent_tol: float | None
+    grr_percent_tv: float | None
     ev_percent: float
     av_percent: float
     pv_percent: float

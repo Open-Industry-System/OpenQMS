@@ -19,7 +19,7 @@ SHA = 'a' * 40
 @pytest.fixture
 def group_run():
     groups = resolve_targets(BACKEND, group_names('basic,msa'))
-    nodes = [*BASIC, 'tests/test_msa_service.py::test_msa_service_integration']
+    nodes = [*BASIC, *(f'{file}::test_example' for file in groups['msa'])]
     evidence = {
         'collected_files': sorted({node.split('::', 1)[0] for node in nodes}),
         'expected': nodes.copy(),
@@ -36,7 +36,7 @@ def test_all_selected_groups_complete(group_run, tmp_path):
     path = tmp_path / 'hook.json'
     path.write_text(json.dumps({'routed': evidence}))
     counts, digest = require_group_execution(groups, path, summary)
-    assert counts == {'basic': len(BASIC), 'msa': 1}
+    assert counts == {'basic': len(BASIC), 'msa': len(groups['msa'])}
     assert re.fullmatch(r'[0-9a-f]{64}', digest)
 
 
@@ -69,10 +69,11 @@ def test_no_green_result_for_incomplete_group(group_run, tmp_path, defect, diagn
     elif defect == 'wrong-count':
         summary['passed'] -= 1
     else:
-        skipped = BASIC[0] if defect == 'basic-skipped' else last
-        evidence['executed'][skipped] = {'outcome': 'skipped', 'phases': ['setup', 'teardown']}
-        summary['passed'] -= 1
-        summary['skipped'] += 1
+        skipped = (BASIC[0],) if defect == 'basic-skipped' else evidence['selected'][len(BASIC):]
+        for node in skipped:
+            evidence['executed'][node] = {'outcome': 'skipped', 'phases': ['setup', 'teardown']}
+        summary['passed'] -= len(skipped)
+        summary['skipped'] += len(skipped)
     path = tmp_path / 'hook.json'
     path.write_text(json.dumps({'routed': evidence}))
     with pytest.raises(ValueError, match=diagnostic):
@@ -124,6 +125,26 @@ def test_every_route_resolves_and_capable_bundles_include_mandatory_process_and_
     # Whole feature modules must subsume shared basic cases without double runs.
     assert 'tests/capa/test_capa_reviewed_writes.py' in targets
     assert not any(node.startswith('tests/capa/test_capa_reviewed_writes.py::') for node in targets)
+
+
+@pytest.mark.parametrize(('group', 'gate_dir'), [
+    ('receiver', 'quality_agent_gates'),
+    ('runtime', 'quality_agent_gates'),
+    ('capa', 'capa_8d_gates'),
+    ('iqc', 'iqc_gates'),
+    ('iqc', 'scar_gates'),
+    ('iqc', 'supplier_risk'),
+    ('msa', 'msa'),
+    ('spc', 'spc'),
+    ('apqp', 'apqp'),
+    ('ppap', 'ppap'),
+    ('control_plan', 'control_plan'),
+])
+def test_routed_backend_runs_module_gates(group, gate_dir):
+    gates = {file.relative_to(BACKEND).as_posix() for file in (BACKEND / 'tests' / gate_dir).glob('test_*.py')}
+    targets = resolve_targets(BACKEND, ['basic', group])[group]
+    assert gates
+    assert gates <= set(targets)
 
 
 @pytest.mark.parametrize('layout', ['selected', 'missing', 'duplicate', 'wrong-worker'])

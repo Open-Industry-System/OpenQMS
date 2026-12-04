@@ -161,14 +161,17 @@ async def test_event_and_result_retries_keep_exact_committed_pointer_order(conte
 @pytest.mark.asyncio
 @pytest.mark.parametrize('blocked', [False, True])
 async def test_initial_message_optional_run_and_creation_race_are_atomic(ready_owned, monkeypatch, blocked):
+    from tests.services.agent_runtime.conftest import grant_task_start
+
     owned = ready_owned
     async with owned.factory(binding=owned.binding) as db:
+        await grant_task_start(db, owned.role_id)
         original = await db.get(AgentTask, owned.task_id)
         target = original.target_capa_id
         if blocked:
             plugin = await db.get(AgentPluginInstallation, owned.plugin_id)
             plugin.manifest = dict(protocol_versions=['1'], required_capabilities=['unknown.context'])
-            await db.commit()
+        await db.commit()
     both_absent = asyncio.Event()
     absent = 0
     original_existing = task_service._existing
@@ -207,6 +210,12 @@ async def test_initial_message_optional_run_and_creation_race_are_atomic(ready_o
 @pytest.mark.parametrize('operation', ['message', 'ack', 'event', 'result', 'claim', 'initial_message', 'initial_run'])
 async def test_failure_after_update_flush_rolls_back_object_audit_and_pointer(context_delivery, monkeypatch, operation):
     owned = context_delivery
+    if operation in {'initial_message', 'initial_run'}:
+        from tests.services.agent_runtime.conftest import grant_task_start
+
+        async with owned.factory(binding=owned.binding) as db:
+            await grant_task_start(db, owned.role_id)
+            await db.commit()
     receipt = (await context(owned))['receipt_id']
     batch = None
     if operation == 'ack':

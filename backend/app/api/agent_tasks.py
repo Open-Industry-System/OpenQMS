@@ -6,7 +6,7 @@ from uuid import UUID
 import logging
 from urllib.parse import unquote, urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,11 +14,17 @@ from app.config import settings
 from app.core.deps import RequestScope, get_request_scope
 from app.database import get_db
 from app.schemas.agent_control import (TaskControl, TaskControlOut, ActivityHTTPQuery, ActivityPage,
-    InstallationDirectoryQuery, InstallationDirectory, AvailabilityQuery, RuntimeAvailability)
+    InstallationDirectoryQuery, InstallationDirectory, AvailabilityQuery, RuntimeAvailability, TaskCapabilityDirectory)
 from app.schemas.agent_runtime import RuntimeResultOut, ReadonlyCheckpointView
 from app.schemas.agent_d4_recovery import D4RecoveryCreate, D4RecoveryView
-from app.schemas.agent_task import TaskCreate, TaskList, TaskMessageAccepted, TaskMessageCreate, TaskOut
-from app.services.agent_runtime import message_queue, task_service, readonly_delivery, task_controls, checkpoint_service, task_reads, d4_recovery, control_authority_fence
+from app.schemas.agent_task import (
+    DraftRequestCreate, DraftRequestDecision, DraftRequestList, DraftRequestOut, SetApprovalMode,
+    PFMEADraftCreate, PFMEADraftList, PFMEADraftOut, ResultShareCreate, ResultShareList, ResultShareOut,
+    SCARDraftCreate, SCARDraftList, SCARDraftOut, TaskCreate, TaskList, TaskMessageAccepted, TaskMessageCreate, TaskOut,
+)
+from app.services.agent_runtime import draft_requests, message_queue, pfmea_drafts, result_shares, task_service, readonly_delivery, scar_drafts, task_controls, checkpoint_service, task_reads, d4_recovery, control_authority_fence
+from app.services.capa_review_guard import ReviewedContentLocked
+
 
 
 class _RecoveryAccessLogFilter(logging.Filter):
@@ -93,7 +99,7 @@ async def create_task(body: TaskCreate, scope: RequestScope = Depends(get_reques
                       db: AsyncSession = Depends(get_db)):
     try:
         return await task_service.create_task(db, scope, body.report_id, body.installation_id,
-            body.request_key, body.initial_text, derived_source_scope=body.derived_source_scope, model_deployment_id=body.model_deployment_id)
+            body.request_key, body.initial_text, approval_mode=body.approval_mode, derived_source_scope=body.derived_source_scope, model_deployment_id=body.model_deployment_id)
     except (PermissionError, LookupError, ValueError) as exc:
         raise runtime_error(exc) from None
 
@@ -130,11 +136,110 @@ async def activity(task_id: UUID, query: ActivityHTTPQuery = Query(),
         raise runtime_error(exc) from None
 
 
+@router.get("/{task_id}/capabilities", response_model=TaskCapabilityDirectory)
+async def capabilities(task_id: UUID, scope: RequestScope = Depends(get_request_scope),
+                       db: AsyncSession = Depends(get_db)):
+    try:
+        return await task_reads.list_task_capabilities(db, scope, task_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
 @router.get("/{task_id}", response_model=TaskOut)
 async def get_task(task_id: UUID, scope: RequestScope = Depends(get_request_scope),
                    db: AsyncSession = Depends(get_db)):
     try:
         return await task_service.get_task_for_view(db, scope, task_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.put("/{task_id}/approval-mode", response_model=TaskOut)
+async def set_approval_mode(task_id: UUID, body: SetApprovalMode,
+                            scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await draft_requests.set_approval_mode(db, scope, task_id, body)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.get("/{task_id}/draft-requests", response_model=DraftRequestList)
+async def list_draft_requests(task_id: UUID, page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=50),
+                              scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await draft_requests.list_drafts(db, scope, task_id, page, page_size)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/draft-requests", response_model=DraftRequestOut, status_code=201)
+async def request_draft(task_id: UUID, body: DraftRequestCreate,
+                        scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await draft_requests.request_draft(db, scope, task_id, body)
+    except (PermissionError, LookupError, ValueError, ReviewedContentLocked) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/draft-requests/{request_id}/decision", response_model=DraftRequestOut)
+async def decide_draft(task_id: UUID, request_id: UUID, body: DraftRequestDecision,
+                       scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await draft_requests.decide_draft(db, scope, task_id, request_id, body)
+    except (PermissionError, LookupError, ValueError, ReviewedContentLocked) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.get("/{task_id}/scar-drafts", response_model=SCARDraftList)
+async def list_scar_drafts(task_id: UUID, scope: RequestScope = Depends(get_request_scope),
+                          db: AsyncSession = Depends(get_db)):
+    try:
+        return await scar_drafts.list_drafts(db, scope, task_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/scar-drafts", response_model=SCARDraftOut, status_code=201)
+async def request_scar_draft(task_id: UUID, body: SCARDraftCreate, scope: RequestScope = Depends(get_request_scope),
+                             db: AsyncSession = Depends(get_db)):
+    try:
+        return await scar_drafts.request_draft(db, scope, task_id, body)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/scar-drafts/{draft_id}/decision", response_model=SCARDraftOut)
+async def decide_scar_draft(task_id: UUID, draft_id: UUID, body: DraftRequestDecision,
+                            scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await scar_drafts.decide_draft(db, scope, task_id, draft_id, body)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.get("/{task_id}/pfmea-revision-drafts", response_model=PFMEADraftList)
+async def list_pfmea_revision_drafts(task_id: UUID, scope: RequestScope = Depends(get_request_scope),
+                                     db: AsyncSession = Depends(get_db)):
+    try:
+        return await pfmea_drafts.list_drafts(db, scope, task_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/pfmea-revision-drafts", response_model=PFMEADraftOut, status_code=201)
+async def request_pfmea_revision_draft(task_id: UUID, body: PFMEADraftCreate,
+                                       scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await pfmea_drafts.request_draft(db, scope, task_id, body)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/pfmea-revision-drafts/{draft_id}/decision", response_model=PFMEADraftOut)
+async def decide_pfmea_revision_draft(task_id: UUID, draft_id: UUID, body: DraftRequestDecision,
+                                      scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await pfmea_drafts.decide_draft(db, scope, task_id, draft_id, body)
     except (PermissionError, LookupError, ValueError) as exc:
         raise runtime_error(exc) from None
 
@@ -154,6 +259,43 @@ async def get_result(task_id: UUID, result_id: UUID,
                      scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
     try:
         return await readonly_delivery.get_result_for_view(db, scope, task_id, result_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.get("/shared-results/{share_id}", response_model=RuntimeResultOut)
+async def get_shared_result(share_id: UUID, scope: RequestScope = Depends(get_request_scope),
+                            db: AsyncSession = Depends(get_db)):
+    try:
+        return await result_shares.get_shared_result(db, scope, share_id)
+    except (PermissionError, LookupError, ValueError):
+        raise HTTPException(status_code=404, detail="Not Found") from None
+
+
+@router.get("/{task_id}/results/{result_id}/shares", response_model=ResultShareList)
+async def list_result_shares(task_id: UUID, result_id: UUID, scope: RequestScope = Depends(get_request_scope),
+                             db: AsyncSession = Depends(get_db)):
+    try:
+        return await result_shares.list_shares(db, scope, task_id, result_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/results/{result_id}/shares", response_model=ResultShareOut, status_code=201)
+async def share_result(task_id: UUID, result_id: UUID, body: ResultShareCreate,
+                       scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await result_shares.share_result(db, scope, task_id, result_id, body)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.delete("/{task_id}/results/{result_id}/shares/{share_id}", status_code=204)
+async def revoke_result_share(task_id: UUID, result_id: UUID, share_id: UUID,
+                              scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        await result_shares.revoke_share(db, scope, task_id, result_id, share_id)
+        return Response(status_code=204)
     except (PermissionError, LookupError, ValueError) as exc:
         raise runtime_error(exc) from None
 

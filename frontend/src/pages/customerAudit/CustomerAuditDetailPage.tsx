@@ -2,12 +2,12 @@ import { useState, useEffect, useCallback } from "react";
 import {
   Button, Space, Form, Input, Select, DatePicker, App,
   Tabs, Table, Modal, Popconfirm, Row, Col, Statistic, Descriptions,
-  Typography,
+  Typography, InputNumber, Checkbox,
 } from "antd";
 import {
   ArrowLeftOutlined, PlayCircleOutlined, CheckCircleOutlined, StopOutlined,
   PlusOutlined, LinkOutlined, CheckOutlined, UploadOutlined,
-  MinusCircleOutlined,
+  MinusCircleOutlined, DownloadOutlined,
 } from "@ant-design/icons";
 import { useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -19,8 +19,10 @@ import {
   listAuditFindings, createAuditFinding, updateAuditFinding,
   createCAPAFromFinding, transitionFinding, confirmCustomerFinding,
   confirmCustomerAudit,
+  downloadCustomerAuditReport,
 } from "../../api/audit";
 import { listUsers } from "../../api/auth";
+import { listCustomers } from "../../api/customerQuality";
 import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
@@ -64,10 +66,14 @@ export default function CustomerAuditDetailPage() {
   const [confirmFindingId, setConfirmFindingId] = useState<string | null>(null);
   const [confirmAttachments, setConfirmAttachments] = useState<{ file_name: string; file_url: string }[]>([]);
   const [planConfirmModalOpen, setPlanConfirmModalOpen] = useState(false);
+  const [customers, setCustomers] = useState<{ customer_id: string; name: string }[]>([]);
+  const [downloading, setDownloading] = useState(false);
   const [_users, setUsers] = useState<User[]>([]);
   const [findingForm] = Form.useForm();
   const [confirmForm] = Form.useForm();
   const [planConfirmForm] = Form.useForm();
+  const findingDecision = Form.useWatch("decision", confirmForm);
+  const planDecision = Form.useWatch("decision", planConfirmForm);
 
   const fetchPlan = useCallback(async () => {
     if (!id) return;
@@ -89,6 +95,24 @@ export default function CustomerAuditDetailPage() {
 
   useEffect(() => { fetchPlan(); }, [fetchPlan]);
   useEffect(() => { listUsers().then(setUsers).catch(() => {}); }, []);
+  useEffect(() => {
+    if ((confirmModalOpen || planConfirmModalOpen) && !plan?.customer_id) {
+      listCustomers({ page: 1, page_size: 100 }).then((data) => setCustomers(data.items)).catch(() => setCustomers([]));
+    }
+  }, [confirmModalOpen, planConfirmModalOpen, plan?.customer_id]);
+  const customerOptions = customers.map((row) => ({ value: row.customer_id, label: row.name }));
+
+  const handleExport = async () => {
+    if (!plan) return;
+    setDownloading(true);
+    try {
+      await downloadCustomerAuditReport(plan.audit_id, plan.plan_no);
+    } catch {
+      message.error(t("messages.auditDownloadFailed", "审核证据包下载失败"));
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const handlePlanAction = async (action: string) => {
     if (!id) return;
@@ -106,11 +130,12 @@ export default function CustomerAuditDetailPage() {
   const handleCreateFinding = async () => {
     try {
       const values = await findingForm.validateFields();
+      const payload = { ...values, due_date: values.due_date?.format("YYYY-MM-DD") };
       if (editingFinding) {
-        await updateAuditFinding(editingFinding.finding_id, values);
+        await updateAuditFinding(editingFinding.finding_id, payload);
         message.success(tc("messages.saveSuccess", "更新成功"));
       } else {
-        await createAuditFinding({ ...values, audit_id: id });
+        await createAuditFinding({ ...payload, audit_id: id, assignee_id: _user?.user_id });
         message.success(t("messages.createAuditSuccess", "创建成功"));
       }
       setFindingModalOpen(false);
@@ -144,6 +169,12 @@ export default function CustomerAuditDetailPage() {
         await confirmCustomerFinding(confirmFindingId, {
           confirmation_date: date,
           attachments,
+          customer_id: plan?.customer_id ?? values.customer_id,
+          finding_id: confirmFindingId,
+          evidence_version: values.evidence_version,
+          decision: values.decision,
+          confirmer_name: values.confirmer_name,
+          missing_evidence: values.missing_evidence ? [values.missing_evidence] : undefined,
         });
       }
       message.success(t("messages.confirmSuccess", "确认成功"));
@@ -166,7 +197,15 @@ export default function CustomerAuditDetailPage() {
       const attachments = (values.attachments || [])
         .filter((a: { file_name?: string; file_url?: string }) => a.file_name?.trim() && a.file_url?.trim())
         .map((a: { file_name: string; file_url: string }) => ({ file_name: a.file_name.trim(), file_url: a.file_url.trim() }));
-      await confirmCustomerAudit(id, { confirmation_date: date, attachments });
+      await confirmCustomerAudit(id, {
+        confirmation_date: date, attachments,
+        customer_id: plan?.customer_id ?? values.customer_id,
+        report_version: values.report_version,
+        decision: values.decision ?? "report_received",
+        confirmer_name: values.confirmer_name,
+        scope: values.scope,
+        zero_findings: values.zero_findings,
+      });
       message.success(t("messages.auditConfirmSuccess", "审核确认成功"));
       setPlanConfirmModalOpen(false);
       planConfirmForm.resetFields();
@@ -192,6 +231,7 @@ export default function CustomerAuditDetailPage() {
   };
 
   const findingColumns = [
+    { title: t("form.finding.customerNumber", "发现项编号"), dataIndex: "customer_finding_no", key: "customer_finding_no", width: 105, render: (v: string) => v || "-" },
     { title: t("table.finding.clause", "条款"), dataIndex: "clause_ref", key: "clause_ref", width: 100, render: (v: string) => v || "-" },
     { title: t("table.finding.type", "类型"), dataIndex: "finding_type", key: "finding_type", width: 110,
       render: (v: string) => findingTypeMap[v] || v },
@@ -201,7 +241,20 @@ export default function CustomerAuditDetailPage() {
     { title: t("table.finding.status", "状态"), dataIndex: "status", key: "status", width: 90,
       render: (v: string) => <StatusBadge status={findingStatusColor[v]}>{findingStatusMap[v] || v}</StatusBadge> },
     { title: t("table.finding.customerConfirm", "客户确认"), dataIndex: "customer_confirmed", key: "customer_confirmed", width: 90,
-      render: (v: boolean) => v ? <StatusBadge status="success">{t("status.confirmed", "已确认")}</StatusBadge> : <StatusBadge status="warning">{t("status.pendingConfirmation", "待确认")}</StatusBadge> },
+      render: (v: boolean, record: AuditFinding) => {
+        const replies = (record.confirmation_history ?? []).filter(
+          (item) => item.evidence_version === record.current_submitted_version,
+        );
+        const reply = replies[replies.length - 1];
+        if (v) return <StatusBadge status="success">{t("status.confirmed", "已确认")}</StatusBadge>;
+        if (reply?.decision === "supplement_required") {
+          return <Space direction="vertical" size={2}>
+            <StatusBadge status="warning">{t("status.supplementRequired", "待补件")}</StatusBadge>
+            {reply.missing_evidence?.map((item) => <Text key={item}>{item}</Text>)}
+          </Space>;
+        }
+        return <StatusBadge status="warning">{t("status.pendingConfirmation", "待确认")}</StatusBadge>;
+      } },
     { title: t("table.finding.capa", "CAPA"), dataIndex: "capa_ref_id", key: "capa_ref_id", width: 80,
       render: (v: string) => v ? <Button type="link" size="small" onClick={() => navigate(`/capa/${v}`)}>{tc("actions.view", "查看")}</Button> : "-" },
     {
@@ -214,14 +267,22 @@ export default function CustomerAuditDetailPage() {
           {record.status === "open" && canEdit('customer_audit') && (
             <Button size="small" type="default" onClick={() => handleTransition(record.finding_id, "start_progress")}>{t("actions.startRectification", "开始整改")}</Button>
           )}
-          {record.status === "in_progress" && canEdit('customer_audit') && (
+          {record.status === "in_progress" && canApprove('customer_audit') && (
             <Popconfirm title={t("messages.confirmCloseFinding", "确认关闭？需满足所有关闭条件")} onConfirm={() => handleTransition(record.finding_id, "close")}>
               <Button size="small" type="primary">{tc("actions.close", "关闭")}</Button>
             </Popconfirm>
           )}
           {!record.customer_confirmed && canEdit('customer_audit') && (
             <Button size="small" icon={<CheckOutlined />}
-              onClick={() => { setConfirmFindingId(record.finding_id); setConfirmAttachments([]); setConfirmModalOpen(true); }}>
+              onClick={() => {
+                confirmForm.setFieldsValue({
+                  evidence_version: record.current_submitted_version,
+                  decision: "corrective_action_accepted",
+                });
+                setConfirmFindingId(record.finding_id);
+                setConfirmAttachments([]);
+                setConfirmModalOpen(true);
+              }}>
               {t("actions.customerConfirm", "客户确认")}
             </Button>
           )}
@@ -252,6 +313,11 @@ export default function CustomerAuditDetailPage() {
       actions={
         <Space>
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/customer-audits")}>{tc("actions.back", "返回列表")}</Button>
+          {plan.status === "completed" && (
+            <Button icon={<DownloadOutlined />} onClick={handleExport} loading={downloading}>
+              {t("actions.downloadAuditEvidence", "下载审核证据包")}
+            </Button>
+          )}
           {plan.status === "planned" && canEdit('customer_audit') && (
             <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => handlePlanAction("start")}>{t("actions.startAudit", "开始审核")}</Button>
           )}
@@ -358,6 +424,11 @@ export default function CustomerAuditDetailPage() {
         width={640}
       >
         <Form form={findingForm} layout="vertical">
+          {!editingFinding && (
+            <Form.Item name="customer_finding_no" label={t("form.finding.customerNumber", "发现项编号")}>
+              <Input maxLength={100} />
+            </Form.Item>
+          )}
           <Form.Item name="finding_type" label={t("form.finding.findingType", "发现类型")} rules={[{ required: true }]}>
             <Select>
               <Option value="major_nc">{findingTypeMap.major_nc}</Option>
@@ -395,6 +466,27 @@ export default function CustomerAuditDetailPage() {
         onCancel={() => { setConfirmModalOpen(false); confirmForm.resetFields(); setConfirmFindingId(null); setConfirmAttachments([]); }}
       >
         <Form form={confirmForm} layout="vertical">
+          {!plan.customer_id && <Form.Item name="customer_id" label={t("form.audit.customerName", "客户名称")} rules={[{ required: true }]}>
+            <Select options={customerOptions} />
+          </Form.Item>}
+          <Form.Item name="confirmer_name" label={t("form.confirm.confirmer", "客户确认人")} rules={[{ required: true, whitespace: true }]}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="evidence_version" label={t("form.confirm.evidenceVersion", "证据版本")} rules={[{ required: true }]}>
+            <InputNumber min={1} precision={0} />
+          </Form.Item>
+          <Form.Item name="decision" label={t("form.confirm.decision", "客户决定")} rules={[{ required: true }]}>
+            <Select options={[
+              { value: "plan_accepted", label: t("form.confirm.planAccepted", "认可整改方案") },
+              { value: "supplement_required", label: t("form.confirm.supplementRequired", "要求补件") },
+              { value: "corrective_action_accepted", label: t("form.confirm.actionAccepted", "确认整改完成") },
+            ]} />
+          </Form.Item>
+          {findingDecision === "supplement_required" && (
+            <Form.Item name="missing_evidence" label={t("form.confirm.missingEvidence", "需补交的证据")} rules={[{ required: true }]}>
+              <Input.TextArea rows={2} />
+            </Form.Item>
+          )}
           <Form.Item name="confirmation_date" label={t("form.confirm.confirmationDate", "确认日期")} rules={[{ required: true }]}>
             <DatePicker style={{ width: "100%" }} />
           </Form.Item>
@@ -447,6 +539,27 @@ export default function CustomerAuditDetailPage() {
         onCancel={() => { setPlanConfirmModalOpen(false); planConfirmForm.resetFields(); }}
       >
         <Form form={planConfirmForm} layout="vertical">
+          <Form.Item name="decision" label={t("form.confirm.decision", "客户决定")} initialValue="report_received">
+            <Select options={[
+              { value: "report_received", label: t("form.confirm.reportReceived", "报告签收") },
+              { value: "final_report_accepted", label: t("form.confirm.finalReportAccepted", "确认整场结案") },
+            ]} />
+          </Form.Item>
+          <Form.Item name="confirmer_name" label={t("form.confirm.confirmer", "客户确认人")}><Input /></Form.Item>
+          {planDecision === "final_report_accepted" && <>
+            {!plan.customer_id && <Form.Item name="customer_id" label={t("form.audit.customerName", "客户名称")} rules={[{ required: true }]}>
+              <Select options={customerOptions} />
+            </Form.Item>}
+            <Form.Item name="report_version" label={t("form.confirm.reportVersion", "报告版本")} rules={[{ required: true }]}>
+              <InputNumber min={1} precision={0} />
+            </Form.Item>
+            <Form.Item name="scope" label={t("form.audit.auditScope", "审核范围")} rules={[{ required: true }]}>
+              <Input.TextArea rows={2} />
+            </Form.Item>
+            <Form.Item name="zero_findings" valuePropName="checked">
+              <Checkbox>{t("form.confirm.zeroFindings", "客户正式确认零发现")}</Checkbox>
+            </Form.Item>
+          </>}
           <Form.Item name="confirmation_date" label={t("form.confirm.confirmationDate", "确认日期")} rules={[{ required: true }]} initialValue={dayjs()}>
             <DatePicker style={{ width: "100%" }} />
           </Form.Item>

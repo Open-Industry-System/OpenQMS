@@ -18,8 +18,8 @@ def _config(url):
 
 
 @pytest.mark.parametrize("predecessor", [
-    None, "20260929_agent_read_task", "20261009_agent_task_attachments",
-], ids=["empty", "main-head", "runtime-head"])
+    None, "20260929_agent_read_task", "20261009_agent_task_attachments", "20261202_iqc_workflow",
+], ids=["empty", "main-head", "runtime-head", "module-gates-head"])
 def test_merge_upgrade_preserves_both_agent_table_families(mig_db_url, predecessor):
     config = _config(mig_db_url)
     if predecessor is not None:
@@ -28,13 +28,15 @@ def test_merge_upgrade_preserves_both_agent_table_families(mig_db_url, predecess
     engine = sa.create_engine(mig_db_url.replace("postgresql+asyncpg://", "postgresql+psycopg://"))
     try:
         with engine.connect() as connection:
-            assert connection.scalars(sa.text("SELECT version_num FROM public.alembic_version")).all() == ["20261116_security_main_merge"]
+            assert connection.scalars(sa.text("SELECT version_num FROM public.alembic_version")).all() == ["20261202_agent_scar_drafts"]
             inspector = sa.inspect(connection)
             tables = set(inspector.get_table_names(schema="public"))
             assert {
                 "agent_read_tasks", "agent_tasks", "agent_runs", "agent_task_grants",
                 "agent_task_messages", "agent_plugin_installations", "agent_plugin_grants",
                 "agent_task_attachments", "tenant_attachment_storage_disposals",
+                "agent_draft_requests", "agent_result_shares", "agent_pfmea_revision_drafts",
+                "agent_scar_drafts", "iqc_inventory_events",
             } <= tables
             assert any(
                 fk["constrained_columns"] == ["capa_id", "factory_id"]

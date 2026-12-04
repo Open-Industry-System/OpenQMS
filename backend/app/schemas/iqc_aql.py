@@ -148,6 +148,7 @@ class AqlTriggerRequest(BaseModel):
 class AqlPreviewRequest(BaseModel):
     supplier_id: uuid.UUID
     material_id: uuid.UUID
+    product_line_code: str | None = None
 
 
 class AqlPreviewResponse(BaseModel):

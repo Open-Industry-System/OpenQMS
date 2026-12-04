@@ -2,6 +2,7 @@
 export type TaskStatus = "blocked_capability" | "ready" | "paused" | "completed" | "failed" | "cancelled";
 export type RunStatus = "pending" | "active" | "paused" | "stopped" | "completed" | "failed";
 export type TaskAction = "pause" | "resume" | "cancel" | "restart";
+export type ApprovalMode = "auto" | "manual" | "full";
 export interface ModelDeployment {
   deployment_id: string;
   name: string;
@@ -16,15 +17,80 @@ export interface AgentTask {
   factory_id: string;
   preferred_installation_id: string;
   status: TaskStatus;
+  approval_mode: ApprovalMode;
   created_at: string;
   updated_at: string;
 }
+export const evidenceCapabilities = {
+  "iqc.read_inspection": { module: "iqc", label: "IQC 检验摘要" },
+  "supplier.read_quality": { module: "supplier", label: "供应商质量摘要" },
+  "fmea.read_failure_chain": { module: "fmea", label: "PFMEA 失效结构摘要" },
+  "cp.read_characteristics": { module: "planning", label: "控制计划特性摘要" },
+  "erp.read_receipt": { module: "erp", label: "ERP 已同步收货" },
+  "mes.read_production": { module: "mes", label: "MES 已同步工单" },
+  "plm.read_revision": { module: "plm", label: "PLM 已同步版本" },
+} as const;
+export type EvidenceCapability = keyof typeof evidenceCapabilities;
+interface TaskCapabilityFields {
+  kind: "context";
+  required_permission: "VIEW";
+  projection: "masked";
+  approval_floor: "DIRECT";
+  report_id: string;
+  factory_id: string;
+  product_line_code: string;
+}
+export type TaskCapability = TaskCapabilityFields & (
+  { id: "capa.d4.summary.masked.v1"; module: "capa" }
+  | { id: EvidenceCapability; module: (typeof evidenceCapabilities)[EvidenceCapability]["module"]; source_object_ids: string[] }
+);
+
 export interface TaskCreate {
   model_deployment_id?: string;
   report_id: string;
   installation_id: string;
   request_key: string;
   initial_text: string;
+  approval_mode?: ApprovalMode;
+}
+export interface DraftRequest {
+  request_id: string;
+  task_id: string;
+  result_id: string;
+  recommendation_index: number;
+  approval_mode: ApprovalMode;
+  status: "pending" | "saved" | "cancelled";
+  proposed_text: string;
+  source_digest: string;
+  verification_id: string | null;
+  created_at: string;
+}
+export interface DraftRequestPage {
+  approval_mode: ApprovalMode;
+  items: DraftRequest[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+export interface ResultShare {
+  share_id: string;
+  result_id: string;
+  recipient_id: string;
+  created_at: string;
+}
+export interface PFMEARevisionDraft {
+  draft_id: string;
+  task_id: string;
+  result_id: string;
+  fmea_id: string;
+  status: "pending" | "draft" | "cancelled";
+  approval_mode: ApprovalMode;
+  source_version: number;
+  source_lock_version: number;
+  source_digest: string;
+  old_title: string;
+  proposed_title: string;
+  created_at: string;
 }
 export interface InstallationChoice {
   installation_id: string;
@@ -55,13 +121,16 @@ export interface TaskControlOut {
   run_status: RunStatus | null;
   lease_epoch: number | null;
 }
-export interface RuntimeSource {
+interface RuntimeSourceFields {
   receipt_id: string;
   source_capa_id: string;
-  projection_id: "capa.d4.summary.masked.v1";
   projection_digest: string;
   data_class: "internal";
 }
+export type RuntimeSource = RuntimeSourceFields & (
+  { projection_id: "capa.d4.summary.masked.v1" }
+  | { projection_id: EvidenceCapability; source_object_id: string }
+);
 export interface EventPayload {
   stage: string | null;
   message: string | null;
@@ -95,6 +164,7 @@ export interface ReadonlyCheckpoint {
   sources: RuntimeSource[];
   is_latest: boolean;
   prefix_eligible: boolean;
+  business_compensation?: { request_id: string; verification_id: string; state: "employee_review" }[];
 }
 export interface RecoveryCheckpoint {
   checkpoint_type:"d4_recovery_v1";checkpoint_id:string;task_id:string;run_id:string;lease_epoch:number;tenant_generation:number;accepted_message_seq:number;update_sequence:number;protocol:"d4-recovery.v1";resume_position:"restart_from_start";created_at:string;
@@ -166,6 +236,7 @@ export type ActivityItem = ItemBase & ({
 });
 export interface ActivityPage {
   task_id: string;
+  visibility?: "private" | "shared";
   task_status: TaskStatus;
   run_id: string | null;
   run_status: RunStatus | null;
@@ -178,4 +249,21 @@ export interface ActivityQuery {
   page_size: number;
   before_sequence?: number;
   window_end_sequence?: number;
+}
+
+export interface SCARDraft {
+  draft_id: string;
+  task_id: string;
+  result_id: string;
+  supplier_id: string;
+  inspection_id: string;
+  scar_id: string | null;
+  status: "pending" | "saved" | "cancelled";
+  approval_mode: ApprovalMode;
+  part_no: string;
+  lot_no: string;
+  source_digest: string;
+  description: string;
+  requested_action: string;
+  created_at: string;
 }

@@ -1,5 +1,5 @@
 """Permission management schemas."""
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 class PermissionItem(BaseModel):
@@ -20,3 +20,4 @@ class PermissionUpdateRequest(BaseModel):
 
 class AssignProductLineRequest(BaseModel):
     product_line_code: str
+    reason: str | None = Field(default=None, max_length=1000)

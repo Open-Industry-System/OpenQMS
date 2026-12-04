@@ -80,6 +80,15 @@ async def generate_content(db: AsyncSession, capa_id: uuid.UUID, *, scope=None) 
         }
         for v in verifs
     ]
+    verification_blocks = []
+    for index, verification in enumerate(root_cause_verifications, 1):
+        evidence = []
+        for entry in verification["evidence_attachments"]:
+            label = entry.get("filename") or entry.get("name") or entry.get("reference") or entry.get("url")
+            if label:
+                evidence.append(str(label))
+        details = f"{verification['method']}/{verification['result']}/verified={verification['is_verified']}"
+        verification_blocks.append({"label": f"验证{index}", "value": f"{details}/附件={'、'.join(evidence)}"})
 
     # D7 node-actions
     d7_actions = (await db.execute(select(CapaD7NodeAction).where(
@@ -113,8 +122,7 @@ async def generate_content(db: AsyncSession, capa_id: uuid.UUID, *, scope=None) 
         PptPage("D3 遏制措施", [{"label": "措施", "value": capa.d3_interim or ""}]),
         PptPage("D4 根因分析", [
             {"label": "根因", "value": capa.d4_root_cause or ""},
-            *[{"label": f"验证{i+1}", "value": f"{v['method']}/{v['result']}/verified={v['is_verified']}/附件={[a['filename'] for a in v['evidence_attachments']]}"}
-              for i, v in enumerate(root_cause_verifications)],
+            *verification_blocks,
         ]),
         PptPage("D5 永久措施", [{"label": "措施", "value": d5_text}]),
         PptPage("D6 实施验证", [{"label": "验证", "value": capa.d6_verification or ""}]),

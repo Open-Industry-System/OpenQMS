@@ -1,3 +1,5 @@
+import type { ConnectionHealth } from "./integrationHealth";
+
 // ─── PLM Connection ───
 
 export interface PLMConnection {
@@ -6,6 +8,7 @@ export interface PLMConnection {
   connector_type: string;
   config: Record<string, unknown>;
   is_active: boolean;
+  health?: ConnectionHealth;
   product_line_code: string;
   created_by: string;
   created_at: string;

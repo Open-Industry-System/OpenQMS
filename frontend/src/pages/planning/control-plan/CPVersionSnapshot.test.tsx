@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { App } from "antd";
 import ControlPlanEditorPage from "./ControlPlanEditorPage";
@@ -108,7 +108,12 @@ beforeEach(() => {
       status: "approved", phase: "sample", part_no: "P1", part_name: "快照件名",
       contact_info: "", drawing_rev: "", org_factory: "", core_group: "",
     },
-    items_snapshot: [],
+    items_snapshot: [{
+      item_id: "cp-item-1", step_no: "OP20", characteristic_no: "PC-20",
+      process_characteristic: "定位间隙", evaluation_method: "塞规",
+      gauge_id: "snapshot-gauge", spc_chart_id: "snapshot-chart",
+      msa_study_id: "snapshot-study", msa_result_id: "snapshot-result",
+    }],
     sha256_hash: "abc",
   });
 });
@@ -132,6 +137,21 @@ describe("ControlPlanEditorPage version snapshot", () => {
     await waitFor(() => expect(screen.queryByTestId("validation-panel")).not.toBeInTheDocument());
     // 只读态未产生协作事件（注：未主动 focus 控件，此断言验证「无副作用」而非 guard 被触发）
     expect(mocks.startEditing).not.toHaveBeenCalled();
+  });
+
+  it("shows saved measurement links and evidence IDs in the read-only snapshot", async () => {
+    renderEditor();
+    await screen.findByDisplayValue("当前CP");
+    fireEvent.click(screen.getByText("pageTitle.versionHistory"));
+    fireEvent.click(await screen.findByRole("button", { name: /history\.view/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "measurement.viewLinks" }));
+
+    const snapshot = within(await screen.findByRole("dialog"));
+    expect(snapshot.getByRole("link", { name: "snapshot-gauge" })).toHaveAttribute("href", "/msa/gauges/snapshot-gauge");
+    expect(snapshot.getByRole("link", { name: "snapshot-chart" })).toHaveAttribute("href", "/spc/snapshot-chart");
+    expect(snapshot.getByRole("link", { name: "snapshot-study" })).toHaveAttribute("href", "/msa/studies/grr/snapshot-study");
+    expect(snapshot.getByText("snapshot-result")).toBeInTheDocument();
+    expect(snapshot.queryByRole("combobox")).not.toBeInTheDocument();
   });
 
   it("returns to current version on exit", async () => {

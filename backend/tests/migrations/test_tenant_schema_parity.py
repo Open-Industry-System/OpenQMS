@@ -114,7 +114,11 @@ async def test_tenant_bootstrap_matches_canonical_business_objects(disposable_pu
 
 
 @pytest.mark.asyncio
-async def test_tenant_attachment_delta_matches_current_public_schema(disposable_public_db):
+@pytest.mark.parametrize(("predecessor", "state"), [
+    ("tv014_r5_responses", "module_gate_predecessor"),
+    ("tv015_module_gate_evidence", "agent_product_predecessor"),
+])
+async def test_tenant_attachment_delta_matches_current_public_schema(disposable_public_db, predecessor, state):
     import asyncio
 
     from app.services import tenant_migrator
@@ -150,13 +154,18 @@ async def test_tenant_attachment_delta_matches_current_public_schema(disposable_
                 },
             )
         async with maintenance_connection(engine, attempt) as maintenance:
-            assert await maintenance.run_migration("tv014_r5_responses") == (
-                "tv014_r5_responses"
-            )
+            assert await maintenance.run_migration(predecessor) == predecessor
+            assert await maintenance.schema_state() == state
+            await tenant_migrator.migrate_if_needed(maintenance, attempt)
+            assert await maintenance.schema_state() == "current"
         async with engine.connect() as connection:
             assert await connection.scalar(
                 text("SELECT to_regclass(:name)"),
                 {"name": f"{schema}.agent_task_attachments"},
+            )
+            assert await connection.scalar(
+                text("SELECT to_regclass(:name)"),
+                {"name": f"{schema}.agent_scar_drafts"},
             )
             assert await connection.scalar(
                 text("SELECT to_regclass(:name)"),

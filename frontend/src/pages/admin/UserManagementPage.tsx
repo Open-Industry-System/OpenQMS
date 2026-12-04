@@ -7,7 +7,8 @@ import {
   listUsers, registerUser, updateUser, deleteUser, listAssignableRoles, listFactories,
 } from "../../api/auth";
 import { useAuthStore } from "../../store/authStore";
-import type { User, AssignableRoleOption, RegisterRequest, UserUpdateRequest, Factory } from "../../types";
+import { listProductLines } from "../../api/productLine";
+import type { User, AssignableRoleOption, RegisterRequest, UserUpdateRequest, Factory, ProductLine } from "../../types";
 
 /**
  * 把后端 422/400 错误转成可渲染字符串（同创建弹窗）。避免 React 因对象子节点崩溃。
@@ -33,14 +34,17 @@ export default function UserManagementPage() {
   const [rows, setRows] = useState<User[]>([]);
   const [roles, setRoles] = useState<AssignableRoleOption[]>([]);
   const [factories, setFactories] = useState<Factory[]>([]);
+  const [productLines, setProductLines] = useState<ProductLine[]>([]);
   const [loading, setLoading] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [editing, setEditing] = useState<User | null>(null);
   const [saving, setSaving] = useState(false);
   const [editFactoryIds, setEditFactoryIds] = useState<string[]>([]);
+  const [createFactoryIds, setCreateFactoryIds] = useState<string[]>([]);
   const [createForm] = Form.useForm();
   const [editForm] = Form.useForm();
+  const editLineCodes: string[] = Form.useWatch("product_line_codes", editForm) ?? [];
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -49,7 +53,12 @@ export default function UserManagementPage() {
 
   const loadOptions = useCallback(async () => {
     try { setRoles(await listAssignableRoles()); } catch { /* ignore */ }
-    try { setFactories(await listFactories()); } catch { /* ignore */ }
+    try {
+      const activeFactories = (await listFactories()).filter((factory) => factory.is_active);
+      setFactories(activeFactories);
+      const scopes = await Promise.allSettled(activeFactories.map((factory) => listProductLines(true, factory.id)));
+      setProductLines(scopes.flatMap((result) => result.status === "fulfilled" ? result.value : []));
+    } catch { /* ignore */ }
   }, []);
 
   useEffect(() => { load(); loadOptions(); }, [load, loadOptions]);
@@ -60,10 +69,12 @@ export default function UserManagementPage() {
       ...values,
       display_name: values.display_name?.trim() || undefined,
       email: values.email?.trim() || undefined,
+      default_factory_id: values.default_factory_id === NONE_DEFAULT ? null : values.default_factory_id,
     };
     try {
       await registerUser(payload);
       message.success(t("messages.created"));
+      setCreateFactoryIds([]);
       setCreateOpen(false); createForm.resetFields(); await load();
     } catch (e) {
       message.error(formatRegisterError(e) || t("messages.createFailed"));
@@ -82,6 +93,8 @@ export default function UserManagementPage() {
       is_active: u.is_active,
       factory_ids: factoryIds,
       default_factory_id: defaultId ?? NONE_DEFAULT,
+      product_line_codes: u.bypass_row_level_security ? [] : u.product_lines.map((line) => line.product_line_code),
+      reason: "",
       password: "",
     });
     setEditOpen(true);
@@ -90,7 +103,7 @@ export default function UserManagementPage() {
   const onSubmitEdit = async () => {
     if (!editing) return;
     const values = await editForm.validateFields();
-    const payload: UserUpdateRequest = {};
+    const payload: UserUpdateRequest = { expected_version: editing.updated_at ?? undefined };
     if ((values.display_name ?? "") !== (editing.display_name ?? ""))
       payload.display_name = (values.display_name as string)?.trim() || null;
     if ((values.email ?? "") !== (editing.email ?? ""))
@@ -101,10 +114,16 @@ export default function UserManagementPage() {
     const oldFactoryIds = (editing.factories || []).map((f) => f.id);
     const setChanged = JSON.stringify([...newFactoryIds].sort()) !== JSON.stringify([...oldFactoryIds].sort());
     if (setChanged) payload.factory_ids = newFactoryIds;
+    const newLines = (values.product_line_codes as string[] | undefined) ?? [];
+    const oldLines = editing.bypass_row_level_security ? [] : editing.product_lines.map((line) => line.product_line_code);
+    if (newLines.length !== oldLines.length || newLines.some((line) => !oldLines.includes(line))) {
+      payload.product_line_codes = newLines;
+    }
     const newDefault = values.default_factory_id === NONE_DEFAULT ? null : values.default_factory_id;
     const oldDefault = editing.factory_scope?.default_factory_id ?? null;
     if (newDefault !== oldDefault) payload.default_factory_id = newDefault;
     if (values.password && values.password.trim()) payload.password = values.password;
+    if (values.reason?.trim()) payload.reason = values.reason.trim();
 
     setSaving(true);
     try {
@@ -120,7 +139,7 @@ export default function UserManagementPage() {
 
   const onToggleActive = async (u: User) => {
     try {
-      await updateUser(u.user_id, { is_active: !u.is_active });
+      await updateUser(u.user_id, { is_active: !u.is_active, expected_version: u.updated_at ?? undefined });
       message.success(t("messages.updated"));
       await load();
     } catch (e) {
@@ -175,9 +194,41 @@ export default function UserManagementPage() {
   ];
 
   const factoryOptions = factories.map((f) => ({ value: f.id, label: `${f.code} - ${f.name}` }));
-  const defaultOptions = [
+  const defaultOptions = (selected: string[]) => [
     { value: NONE_DEFAULT, label: t("noDefaultFactory") },
-    ...factories.filter((f) => editFactoryIds.includes(f.id)).map((f) => ({ value: f.id, label: `${f.code} - ${f.name}` })),
+    ...factoryOptions.filter((factory) => selected.includes(factory.value)),
+  ];
+  const lineOptions = (selected: string[]) => productLines
+    .filter((line) => line.is_active && line.factory_id && selected.includes(line.factory_id))
+    .map((line) => ({
+      value: line.code,
+      label: [factories.find((factory) => factory.id === line.factory_id)?.name, `${line.name} (${line.code})`].filter(Boolean).join(" · "),
+    }));
+  const preserveSelectedScope = (form: typeof editForm, selected: string[]) => {
+    if (productLines.length > 0) {
+      const available = new Set(lineOptions(selected).map((line) => line.value));
+      const current = (form.getFieldValue("product_line_codes") as string[] | undefined) ?? [];
+      form.setFieldValue("product_line_codes", current.filter((line) => available.has(line)));
+    }
+    if (!selected.includes(form.getFieldValue("default_factory_id"))) form.setFieldValue("default_factory_id", NONE_DEFAULT);
+  };
+  const factoryLabel = (id: string) => factories.find((item) => item.id === id)?.name ?? id;
+  const lineLabel = (code: string) => productLines.find((item) => item.code === code)?.name ?? code;
+  const originalFactories = (editing?.factories ?? []).map((factory) => factory.id);
+  const originalLines = editing?.bypass_row_level_security ? [] : (editing?.product_lines ?? []).map((line) => line.product_line_code);
+  const scopeChanges = [
+    { label: t("scopeAdded", "新增"), names: [
+      ...editFactoryIds.filter((id) => !originalFactories.includes(id)).map(factoryLabel),
+      ...editLineCodes.filter((code) => !originalLines.includes(code)).map(lineLabel),
+    ] },
+    { label: t("scopeKept", "保留"), names: [
+      ...editFactoryIds.filter((id) => originalFactories.includes(id)).map(factoryLabel),
+      ...editLineCodes.filter((code) => originalLines.includes(code)).map(lineLabel),
+    ] },
+    { label: t("scopeRemoved", "撤销"), names: [
+      ...originalFactories.filter((id) => !editFactoryIds.includes(id)).map(factoryLabel),
+      ...originalLines.filter((code) => !editLineCodes.includes(code)).map(lineLabel),
+    ] },
   ];
 
   return (
@@ -188,7 +239,13 @@ export default function UserManagementPage() {
       <Table rowKey="user_id" columns={columns} dataSource={rows} loading={loading} pagination={{ pageSize: 20 }} />
 
       <Modal title={t("createModalTitle")} open={createOpen} onOk={onSubmitCreate} onCancel={() => setCreateOpen(false)} destroyOnHidden>
-        <Form form={createForm} layout="vertical">
+        <Form form={createForm} layout="vertical" initialValues={{ is_active: true }} onValuesChange={(changes) => {
+          if ("factory_ids" in changes) {
+            const selected = (changes.factory_ids as string[] | undefined) ?? [];
+            setCreateFactoryIds(selected);
+            preserveSelectedScope(createForm, selected);
+          }
+        }}>
           <Form.Item name="username" label={t("fields.username")} rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="password" label={t("fields.password")} rules={[{ required: true }]}><Input.Password /></Form.Item>
           <Form.Item name="display_name" label={t("fields.display_name")}><Input /></Form.Item>
@@ -196,13 +253,27 @@ export default function UserManagementPage() {
           <Form.Item name="role_key" label={t("fields.role_key")} rules={[{ required: true }]}>
             <Select options={roles.map((r) => ({ value: r.role_key, label: r.name_zh || r.role_key }))} />
           </Form.Item>
+          <Form.Item name="is_active" label={t("fields.is_active")} valuePropName="checked"><Switch /></Form.Item>
+          <Form.Item name="factory_ids" label={t("fields.factories")}>
+            <Select mode="multiple" options={factoryOptions} />
+          </Form.Item>
+          <Form.Item name="default_factory_id" label={t("fields.defaultFactory")}>
+            <Select options={defaultOptions(createFactoryIds)} />
+          </Form.Item>
+          <Form.Item name="product_line_codes" label={t("fields.productLines", "授权产品线")}>
+            <Select mode="multiple" options={lineOptions(createFactoryIds)} disabled={createFactoryIds.length === 0} />
+          </Form.Item>
         </Form>
       </Modal>
 
       <Modal title={t("editModalTitle")} open={editOpen} onOk={onSubmitEdit} onCancel={() => { setEditOpen(false); setEditing(null); }}
         confirmLoading={saving} destroyOnHidden>
         <Form form={editForm} layout="vertical" onValuesChange={(changed) => {
-          if ("factory_ids" in changed) setEditFactoryIds(changed.factory_ids as string[] || []);
+          if ("factory_ids" in changed) {
+            const selected = (changed.factory_ids as string[] | undefined) ?? [];
+            setEditFactoryIds(selected);
+            preserveSelectedScope(editForm, selected);
+          }
         }}>
           <Form.Item name="display_name" label={t("fields.display_name")}><Input /></Form.Item>
           <Form.Item name="email" label={t("fields.email")}><Input /></Form.Item>
@@ -214,7 +285,20 @@ export default function UserManagementPage() {
             <Select mode="multiple" options={factoryOptions} placeholder="" />
           </Form.Item>
           <Form.Item name="default_factory_id" label={t("fields.defaultFactory")}>
-            <Select options={defaultOptions} />
+            <Select options={defaultOptions(editFactoryIds)} />
+          </Form.Item>
+          <Form.Item name="product_line_codes" label={t("fields.productLines", "授权产品线")}>
+            <Select mode="multiple" options={lineOptions(editFactoryIds)} disabled={editFactoryIds.length === 0} />
+          </Form.Item>
+          <section role="region" aria-label={t("scopePreview", "授权变更预览")} style={{ marginBottom: 16 }}>
+            {scopeChanges.filter(({ names }) => names.length > 0).map(({ label, names }) => (
+              <div key={label}>{label} {names.join("、")}</div>
+            ))}
+            {editFactoryIds.length === 0 && <div>{t("noAssignedFactory", "未分配工厂")}</div>}
+            {editLineCodes.length === 0 && <div>{t("noAssignedProductLine", "未分配产品线")}</div>}
+          </section>
+          <Form.Item name="reason" label={t("fields.changeReason", "变更原因")}>
+            <Input.TextArea rows={2} maxLength={1000} />
           </Form.Item>
           <Form.Item name="password" label={t("fields.password")} extra={t("passwordHint")}>
             <Input.Password placeholder={t("passwordHint")} />

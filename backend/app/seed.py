@@ -18,7 +18,7 @@ from app.core.security import hash_password
 from app.database import async_session
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer, CustomerComplaint, RMARecord, ShipmentRecord, WarrantyRecord
-from app.models.factory import Factory, UserFactory
+from app.models.factory import UserFactory
 from app.models.fmea import FMEADocument
 from app.models.management_review import ManagementReview, ReviewOutput
 from app.models.role import RoleDefinition, UserProductLine
@@ -367,11 +367,11 @@ _MODULES = [
     "supplier", "iqc", "ppap", "spc", "msa", "planning", "management_review",
     "user_mgmt", "permission_mgmt", "special_characteristic", "quality_goal", "scar",
     "knowledge_graph", "mes", "plm", "erp", "supplier_risk", "supply_chain_risk_map",
-    "group",
+    "group", "agent_task",
 ]
 
 PERMISSION_MATRIX = {
-    "admin": {m: 5 for m in _MODULES},
+    "admin": {m: 5 for m in _MODULES} | {"agent_task": 0},
     "manager": {
         "fmea": 4, "capa": 4, "dashboard": 4, "audit": 4,
         "customer_quality": 4, "customer_audit": 4, "supplier": 4,
@@ -410,6 +410,7 @@ PERMISSION_MATRIX = {
     },
     "field_qe": {
         "fmea": 3, "capa": 3, "dashboard": 1, "audit": 1,
+        "agent_task": 2,
         "customer_quality": 1, "customer_audit": 1, "supplier": 1,
         "iqc": 1, "ppap": 0, "spc": 3, "msa": 3, "planning": 1,
         "management_review": 1, "user_mgmt": 0, "permission_mgmt": 0,
@@ -427,6 +428,8 @@ PERMISSION_MATRIX = {
         "supplier_risk": 1, "supply_chain_risk_map": 1, "group": 1,
     },
 }
+for permissions in PERMISSION_MATRIX.values():
+    permissions.setdefault("agent_task", 0)
 
 
 async def seed_all_permissions(db):
@@ -440,7 +443,7 @@ async def seed_all_permissions(db):
         select(func.count()).select_from(RolePermission)
     )
     existing_count = count_result.scalar() or 0
-    expected_count = len(PERMISSION_MATRIX) * len(_MODULES)  # 7 * 25 = 175
+    expected_count = len(PERMISSION_MATRIX) * len(_MODULES)
     if existing_count >= expected_count:
         return  # Already seeded
 

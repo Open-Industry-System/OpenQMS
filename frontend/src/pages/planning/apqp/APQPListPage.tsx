@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Table, Tabs, Button, Space, Modal, Form, Input, DatePicker, message, Row, Col, Tag } from "antd";
+import { Table, Tabs, Button, Checkbox, Space, Modal, Form, Input, DatePicker, message, Row, Col, Tag } from "antd";
 import { PlusOutlined, ProjectOutlined, ClockCircleOutlined, CheckCircleOutlined, ExclamationCircleOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { listAPQPProjects, createAPQPProject, getAPQPProjectStats } from "../../../api/apqp";
@@ -8,6 +8,7 @@ import type { APQPProject, APQPListResponse, APQPProjectStats } from "../../../t
 import PageShell from "../../../components/design/PageShell";
 import DataCard from "../../../components/design/DataCard";
 import StatusBadge from "../../../components/design/StatusBadge";
+import { useAuthStore } from "../../../store/authStore";
 
 const PHASE_COLORS: Record<number, string> = {
   1: "blue",
@@ -79,6 +80,7 @@ export default function APQPListPage() {
   const { t } = useTranslation("apqp");
   const { t: tc } = useTranslation("common");
   const navigate = useNavigate();
+  const user = useAuthStore((state) => state.user);
   const [data, setData] = useState<APQPListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState("all");
@@ -118,6 +120,13 @@ export default function APQPListPage() {
       product_name: values.product_name as string,
       product_line_code: values.product_line_code as string,
       customer_name: values.customer_name as string | undefined,
+      part_no: values.part_no as string | undefined,
+      drawing_revision: values.drawing_revision as string | undefined,
+      manufacturing_site: values.manufacturing_site as string | undefined,
+      customer_requirement_version: values.customer_requirement_version as string | undefined,
+      project_owner_id: user?.user_id,
+      checklist: values.checklist_version ? { version: values.checklist_version as string } : undefined,
+      gate_zero_required: Boolean(values.gate_zero_required),
       description: values.description as string | undefined,
       target_sop_date: values.target_sop_date
         ? (values.target_sop_date as { format: (f: string) => string }).format("YYYY-MM-DD")
@@ -235,6 +244,15 @@ export default function APQPListPage() {
           </Form.Item>
           <Form.Item name="customer_name" label={t("form.customerName")}>
             <Input />
+          </Form.Item>
+          {([
+            ["part_no", "partNo"], ["drawing_revision", "drawingRevision"], ["manufacturing_site", "site"],
+            ["customer_requirement_version", "requirementsVersion"], ["checklist_version", "checklist"],
+          ] as const).map(([field, label]) => (
+            <Form.Item key={field} name={field} label={t(`workflow.${label}`)}><Input /></Form.Item>
+          ))}
+          <Form.Item name="gate_zero_required" valuePropName="checked">
+            <Checkbox>{t("workflow.requiresGateZero")}</Checkbox>
           </Form.Item>
           <Form.Item name="description" label={t("form.description")}>
             <Input.TextArea rows={3} />
