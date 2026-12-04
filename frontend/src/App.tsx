@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route, Navigate, Outlet } from "react-router-dom";
 import { Spin } from "antd";
 import { classifyToken } from "./utils/jwt";
 import { useAuthStore } from "./store/authStore";
@@ -185,12 +185,12 @@ export default function App() {
           path="/supplier-risk"
           element={
             <ProtectedRoute requiredModule="supplier_risk">
-              <AppLayout />
+              <Outlet />
             </ProtectedRoute>
           }
         >
           <Route index element={<SupplierRiskPage />} />
-          <Route path="config" element={<RiskConfigPage />} />
+          <Route path="/supplier-risk/config" element={<RiskConfigPage />} />
         </Route>
         <Route path="/supply-chain-risk-map" element={<ProtectedRoute requiredModule="supply_chain_risk_map"><SupplyChainRiskMapPage /></ProtectedRoute>} />
         <Route path="/msa" element={<ProtectedRoute requiredModule="msa"><Navigate to="/msa/gauges" replace /></ProtectedRoute>} />

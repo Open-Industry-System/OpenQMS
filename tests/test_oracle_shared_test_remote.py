@@ -1,4 +1,6 @@
+import importlib
 import importlib.util
+from contextlib import nullcontext
 import io
 import json
 from pathlib import Path
@@ -335,3 +337,216 @@ def test_release_waits_for_only_the_current_d4_allocation(host, monkeypatch, tmp
     assert called == [lease]
     assert unrelated.is_dir()
     assert run(host, 'tick', eligible=eligible)['pr'] == 46
+
+
+@pytest.mark.parametrize(('blocker', 'reason'), [
+    (None, None),
+    ('MainPID', 'still has runtime state'),
+    ('ControlPID', 'still has runtime state'),
+    ('ControlGroup', 'still has runtime state'),
+    ('missing-journal', 'no receiver reclaim record'),
+    ('doubted-journal', 'receiver_reclaim_unverified'),
+    ('remaining-receiver', 'receiver remains after reclaim'),
+])
+def test_release_checks_failed_watchdog_and_native_reclaim(host, monkeypatch, tmp_path, blocker, reason):
+    monkeypatch.syspath_prepend(str(ROOT / 'deploy' / 'd4-acceptance'))
+    cleanup = importlib.import_module('cleanup')
+    monkeypatch.setattr(remote, 'MODE', tmp_path)
+    monkeypatch.setattr(cleanup, 'QUEUE_ROOT', tmp_path)
+    monkeypatch.setattr(cleanup, 'RUN_ROOT', tmp_path / 'portals')
+    monkeypatch.setattr(cleanup, 'root_private', Mock())
+    monkeypatch.setattr(cleanup, 'trusted_directory', Mock())
+    monkeypatch.setattr(cleanup, 'verify_bundle', Mock())
+    monkeypatch.setattr(cleanup, 'socket_path_for', lambda lease: tmp_path / f'{lease}.sock')
+
+    eligible = [identity(45), identity(46)]
+    slot = run(host, 'tick', eligible=eligible)
+    lease = slot['lease']
+    stage_runtime(host, slot)
+    run(host, 'ready', lease=lease, eligible=eligible)
+    run(host, 'passed', lease=lease, eligible=eligible)
+    allocation = tmp_path / 'd4' / lease
+    allocation.mkdir(parents=True)
+    runtime = cleanup.RuntimeLaunch(tmp_path / 'runtime', 'a' * 64, 'b' * 64, 'c' * 64)
+    runtime.root.mkdir()
+    journal = {'state': 'closed', 'closed_by': 'reclaim_verified', 'doubted': blocker == 'doubted-journal'}
+    runtime.journal = Mock(return_value=None if blocker == 'missing-journal' else journal)
+    runtime.deployment = Mock(return_value='pinned-image')
+    runtime.remove_receiver = Mock()
+    monkeypatch.setattr(cleanup, 'native_runtimes', lambda *_: (runtime,))
+
+    watchdog = f'openqms-d4-watchdog-{runtime.nonce}.service'
+    watchdog_state = {'ActiveState': 'failed', 'MainPID': '0', 'ControlPID': '0', 'ControlGroup': ''}
+    if blocker in ('MainPID', 'ControlPID'):
+        watchdog_state[blocker] = '123'
+    if blocker == 'ControlGroup':
+        watchdog_state[blocker] = f'/system.slice/{watchdog}'
+    resets = []
+
+    def command(executable, action, *args):
+        assert executable == cleanup.SYSTEMCTL
+        unit = args[-1]
+        if action == 'stop':
+            return ''  # systemd can succeed without clearing a failed state.
+        if action == 'reset-failed':
+            assert unit == watchdog
+            runtime.remove_receiver.assert_called_once_with(journal, 'pinned-image')
+            resets.append(unit)
+            watchdog_state['ActiveState'] = 'inactive'
+            return ''
+        assert action == 'show'
+        if args[0] == '--property=LoadState':
+            return 'loaded'
+        if args[0] == '--property=ActiveState':
+            return watchdog_state['ActiveState'] if unit == watchdog else 'inactive'
+        assert unit == watchdog and args[0] == '--property=ActiveState,MainPID,ControlPID,ControlGroup'
+        return '\n'.join(f'{name}={value}' for name, value in watchdog_state.items())
+
+    def objects(kind, label, _run):
+        if label == f'{cleanup.NONCE_LABEL}={runtime.nonce}' and blocker == 'remaining-receiver':
+            return [{'Id': 'd' * 64}]
+        return []
+
+    monkeypatch.setattr(cleanup, 'objects', objects)
+    monkeypatch.setattr(remote, 'cleanup_d4', lambda active: cleanup.cleanup(active, run=command))
+    if reason:
+        with pytest.raises(RuntimeError, match=reason):
+            run(host, 'release', lease=lease)
+        with pytest.raises(ValueError, match='not complete'):
+            run(host, 'released', lease=lease)
+        assert run(host, 'tick', eligible=eligible)['phase'] == 'releasing'
+        assert not resets and runtime.root.is_dir() and allocation.is_dir()
+        return
+
+    run(host, 'release', lease=lease)
+    assert run(host, 'released', lease=lease)['phase'] == 'idle'
+    assert run(host, 'tick', eligible=eligible)['pr'] == 46
+    assert resets == [watchdog] and not runtime.root.exists() and not allocation.exists()
+
+
+@pytest.mark.parametrize('roles', [
+    {}, {'other': 'manager'}, {'d4-deliver': 'admin'}, {'d4-deliver': ['manager']},
+    ['d4-deliver'], 'd4-deliver',
+])
+def test_prepare_d4_rejects_invalid_role_assignments(roles):
+    raw = json.dumps({'action': 'prepare-d4', 'lease': 'a' * 32, 'roles': roles}).encode()
+    with pytest.raises(ValueError, match='invalid D4 acceptance roles'):
+        remote.read_request(io.BytesIO(raw))
+
+
+def test_prepare_d4_rejects_a_caller_supplied_command_or_url():
+    payload = {'action': 'prepare-d4', 'lease': 'a' * 32, 'roles': {'d4-revoke': 'manager'}}
+    for field in ('url', 'command'):
+        with pytest.raises(ValueError, match='invalid shared-test action fields'):
+            remote.read_request(io.BytesIO(json.dumps({**payload, field: '/tmp/other'}).encode()))
+
+
+@pytest.mark.parametrize('mac, url', [(True, remote.D4_MAC_URL), (False, remote.D4_ORACLE_URL)])
+def test_receiver_prepares_d4_outside_queue_locks(host, mac, url, monkeypatch, tmp_path, capsys):
+    host[0].helper.mac_shared_profile.return_value = mac
+    eligible = [identity(45)]
+    slot = run(host, 'tick', eligible=eligible)
+    stage_runtime(host, slot)
+    ready = run(host, 'ready', lease=slot['lease'], eligible=eligible)
+    roles = {'d4-revoke': 'manager', 'd4-deliver': 'field_qe'}
+    expected = dict(state='ready', url=url, expires_at=150, scenarios=sorted(roles))
+    raw = json.dumps({'action': 'prepare-d4', 'lease': ready['lease'], 'roles': roles}).encode()
+    monkeypatch.setattr(receiver.sys, 'argv', ['receiver', 'preview', 'preview queue'])
+    monkeypatch.setattr(receiver.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(raw)))
+    monkeypatch.setattr(receiver, 'LOCK', tmp_path / 'deployment.lock')
+    monkeypatch.setattr(receiver, 'OPERATION', tmp_path / 'operation.lock')
+    monkeypatch.setattr(receiver, 'installed', lambda kind: host[0])
+    monkeypatch.setattr(receiver, 'shared_modules', lambda: (remote, Queue))
+    monkeypatch.setattr(remote, 'enabled', lambda: True)
+    monkeypatch.setattr(receiver.os, 'umask', Mock())
+
+    def provider(lease, assignments, origin):
+        # The provider must be able to acquire its own locks while running.
+        with receiver.shared_locks():
+            assert (lease, assignments, origin) == (ready['lease'], roles, url)
+        return expected
+
+    monkeypatch.setattr(remote, 'invoke_d4_preparer', provider)
+    receiver.main()
+    assert json.loads(capsys.readouterr().out) == expected
+    assert run(host, 'status')['phase'] == 'testing'
+
+
+def test_prepare_d4_checks_live_lease_and_authorized_roles(host, monkeypatch):
+    eligible = [identity(45)]
+    slot = run(host, 'tick', eligible=eligible)
+    stage_runtime(host, slot)
+    roles = {'d4-revoke': 'manager'}
+    payload = {'action': 'prepare-d4', 'lease': slot['lease'], 'roles': roles}
+    invoke = Mock()
+    monkeypatch.setattr(remote, 'invoke_d4_preparer', invoke)
+
+    with pytest.raises(ValueError, match='current testing lease'):
+        remote.prepare_d4(payload, lambda: host[0], Queue, nullcontext)
+    run(host, 'ready', lease=slot['lease'], eligible=eligible)
+    with pytest.raises(ValueError, match='current testing lease'):
+        remote.prepare_d4(dict(payload, lease='0' * 32), lambda: host[0], Queue, nullcontext)
+    host[0].shared_account_roles.return_value = ['field_qe']
+    assert remote.prepare_d4(payload, lambda: host[0], Queue, nullcontext) == {
+        'state': 'blocked', 'reason': 'role-unavailable',
+    }
+    invoke.assert_not_called()
+
+
+def test_prepare_d4_rejects_result_if_lease_changes(host, monkeypatch):
+    eligible = [identity(45)]
+    slot = run(host, 'tick', eligible=eligible)
+    stage_runtime(host, slot)
+    run(host, 'ready', lease=slot['lease'], eligible=eligible)
+
+    def provider(lease, assignments, origin):
+        run(host, 'passed', lease=lease, eligible=eligible)
+        return dict(state='ready', url=origin, expires_at=150, scenarios=sorted(assignments))
+
+    monkeypatch.setattr(remote, 'invoke_d4_preparer', provider)
+    payload = {'action': 'prepare-d4', 'lease': slot['lease'], 'roles': {'d4-revoke': 'manager'}}
+    with pytest.raises(ValueError, match='lease changed'):
+        remote.prepare_d4(payload, lambda: host[0], Queue, nullcontext)
+
+
+def test_unavailable_d4_provider_is_reported_without_invoking_it(host, monkeypatch):
+    def missing(script):
+        raise FileNotFoundError(script)
+
+    monkeypatch.setattr(remote, 'trusted_script', missing)
+    invoke = Mock()
+    monkeypatch.setattr(remote.subprocess, 'run', invoke)
+    result = remote.invoke_d4_preparer('a' * 32, {'d4-deliver': 'manager'}, remote.D4_MAC_URL)
+    assert result == {'state': 'blocked', 'reason': 'provider-unavailable'}
+    invoke.assert_not_called()
+
+
+@pytest.mark.parametrize('fields', [
+    {'expires_at': 100}, {'expires_at': 3701}, {'expires_at': True},
+    {'url': remote.D4_ORACLE_URL}, {'url': 'https://untrusted.invalid/'},
+    {'scenarios': ['d4-deliver', 'd4-revoke']}, {'scenarios': ['d4-deliver', 'd4-deliver']},
+    {'secret': 'non-public-value'},
+])
+def test_prepare_d4_rejects_untrusted_or_stale_readiness_response(fields):
+    roles = {'d4-deliver': 'field_qe'}
+    ready = {'state': 'ready', 'url': remote.D4_MAC_URL, 'expires_at': 150, 'scenarios': sorted(roles)}
+    raw = json.dumps({**ready, **fields}).encode()
+    with pytest.raises(ValueError, match='invalid D4 readiness response'):
+        remote.d4_preparation_result(raw, roles, remote.D4_MAC_URL, 100)
+
+
+def test_d4_preparer_validates_and_keeps_blocker_details_private(host, monkeypatch):
+    monkeypatch.setattr(remote, 'trusted_script', Mock())
+    reason = {'state': 'blocked', 'reason': 'runtime-unavailable'}
+    invoke = Mock(return_value=SimpleNamespace(stdout=json.dumps(reason).encode(), returncode=0))
+    monkeypatch.setattr(remote.subprocess, 'run', invoke)
+    lease, roles = 'a' * 32, {'d4-deliver': 'manager'}
+    assert remote.invoke_d4_preparer(lease, roles, remote.D4_MAC_URL) == reason
+    args, options = invoke.call_args
+    assert args == (['/usr/bin/python3', '-E', '-s', '-B', str(remote.D4_PREPARE)],)
+    assert json.loads(options['input']) == {'lease': lease, 'roles': roles}
+    assert options['env'] == {} and options['stderr'] == remote.subprocess.DEVNULL
+    invoke.return_value.stdout = b'{"state":"blocked","reason":"untrusted-value"}'
+    assert remote.invoke_d4_preparer(lease, roles, remote.D4_MAC_URL) == {
+        'state': 'blocked', 'reason': 'provider-failed',
+    }

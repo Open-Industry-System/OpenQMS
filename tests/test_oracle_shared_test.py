@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import runpy
+import sys
 
 import pytest
 
@@ -25,6 +26,33 @@ def fixture_row(pr):
         {'pr': pr, 'head': 'a' * 40, 'merge': 'b' * 40, 'plan': 'c' * 64},
         100 + pr, {'number': pr},
     )
+
+
+@pytest.mark.parametrize(('value', 'retry'), [('0', None), ('0.0', None), ('45', 45), ('45.0', 45)])
+def test_dispatch_pr_number_preserves_reconcile_or_retry(monkeypatch, tmp_path, value, retry):
+    main = client['main']
+    functions = main.__globals__
+    calls = []
+    output = tmp_path / 'publication.json'
+    monkeypatch.setattr(sys, 'argv', ['oracle-shared-test.py', '--retry-pr', value, '--receipt', str(output)])
+    monkeypatch.setenv('GITHUB_EVENT_NAME', 'workflow_dispatch')
+    monkeypatch.setitem(functions, 'ACCEPTANCE', {'API': API})
+    monkeypatch.setitem(functions, 'GATE', {'GitHub': lambda repo: None})
+    monkeypatch.setitem(functions, 'eligible_releases', lambda api, gate: [fixture_row(45)])
+    monkeypatch.setitem(functions, 'queue_call', lambda payload: calls.append(payload))
+    monkeypatch.setitem(functions, 'reconcile', lambda *args: calls.append(args[5]))
+    main()
+    expected = [] if retry is None else [{'action': 'retry', 'release': fixture_row(retry)[0]}]
+    assert calls == expected + [output]
+
+
+@pytest.mark.parametrize('value', ['0.1', '45.5', '1e0', '-1', '1000000000'])
+def test_dispatch_rejects_invalid_pr_number_before_contacting_queue(monkeypatch, value):
+    main = client['main']
+    monkeypatch.setattr(sys, 'argv', ['oracle-shared-test.py', '--retry-pr', value])
+    monkeypatch.setitem(main.__globals__, 'ACCEPTANCE', {'API': lambda: pytest.fail('external API was called')})
+    with pytest.raises(SystemExit, match='2'):
+        main()
 
 
 @pytest.mark.parametrize('transport,origin', [('', 'ORACLE_TEST_URL'), ('cloudflare', 'MAC_TEST_URL')])
@@ -56,6 +84,8 @@ def test_existing_prs_have_one_slot_and_confirmation_releases_before_next(tmp_pa
         return dict(slot, test_roles=['field_qe', 'manager']) if action == 'ready' else slot
 
     callbacks = {
+        **client['ACCEPTANCE'],
+        'parse_plan': lambda body: client['ACCEPTANCE']['AcceptancePlan']('c' * 64, (), False, False, {}),
         'deployment_notice': lambda api, pr, *args, **kwargs: events.append(('start', pr)),
         'publication': lambda api, pr, queue_lease: published.get(queue_lease),
         'shared_test_ready_notice': lambda api, pr, run, plan: api.notice(pr['number'], f'ready {pr["number"]}'),
@@ -78,7 +108,7 @@ def test_existing_prs_have_one_slot_and_confirmation_releases_before_next(tmp_pa
     assert first['sha'] == next_candidates[1][0]['merge']
     assert first['url'] == client[origin]
     assert events == [('start', 45), ('deploy', 45, 145), ('health', 45)]
-    published[first['queue_lease']] = {'id': 12}
+    published[first['queue_lease']] = {'id': 12, 'shared_test': first}
 
     reconcile()
     assert events[3:] == [('health', 45)]
@@ -149,8 +179,9 @@ def test_fixed_health_rejects_success_from_wrong_pr_or_origin(monkeypatch, trans
         'X-OpenQMS-Test-PR': '46',
         'X-OpenQMS-Test-Version': slot['merge'],
     }
-    def open_health(url, timeout):
-        assert url == health_url
+    def open_health(request, timeout):
+        assert request.full_url == health_url
+        assert request.get_header('User-agent') == 'OpenQMS-Preview-Health/1.0'
         return nullcontext(response)
 
     monkeypatch.setattr(client['urllib'].request, 'urlopen', open_health)
