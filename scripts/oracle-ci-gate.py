@@ -11,36 +11,63 @@ import urllib.request
 import zipfile
 
 
+RECEIPT_ARTIFACTS = {
+    'backend-tests-evidence': {('backend', 'api')},
+    'frontend-checks-evidence': {('frontend', 'tsc'), ('frontend', 'build')},
+    'browser-protection-evidence': {('backend', 'browser')},
+}
+REQUIRED_RECEIPTS = set().union(*RECEIPT_ARTIFACTS.values())
+
+
+class StalePRBase(ValueError):
+    """The trusted PR base is no longer the default branch tip."""
+
+
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
 
 
-def resolve(run, repository, default, pr, permission, current_sha):
+def validate_run(run, repository):
     require(run.get('name') == 'Test OpenQMS' and run.get('path') == '.github/workflows/test.yml', 'unexpected CI workflow')
     require(run.get('status') == 'completed' and run.get('conclusion') == 'success', 'CI unsuccessful')
     require(run.get('repository', {}).get('full_name') == repository and run.get('head_repository', {}).get('full_name') == repository, 'foreign repository')
-    require(re.fullmatch('[0-9a-f]{40}', current_sha or ''), 'invalid current SHA')
-    if run.get('event') == 'push':
-        require(run.get('head_branch') == default and run.get('head_sha') == current_sha, 'stale/nondefault push')
-        return dict(kind='production', sha=current_sha, pr=0, run_id=run['id'])
+
+
+def validate_preview(run, repository, default, pr, permission):
     require(run.get('event') == 'pull_request' and pr is not None, 'unsupported CI event')
     require(permission in {'write', 'maintain', 'admin'}, 'PR author lacks write permission')
     require(pr.get('state') == 'open', 'PR not deployable')
     require(pr['head']['repo']['full_name'] == repository and pr['base']['repo']['full_name'] == repository, 'fork PR')
     require(pr['base']['ref'] == default, 'nondefault PR target')
     require(pr['head']['sha'] == run['head_sha'], 'stale PR head')
-    require(pr['merge_commit_sha'] == current_sha, 'stale merge ref')
     require(len(run.get('pull_requests', [])) == 1 and run['pull_requests'][0]['number'] == pr['number'], 'ambiguous PR run')
+
+
+def resolve(run, repository, default, pr, permission, current_sha):
+    validate_run(run, repository)
+    require(re.fullmatch('[0-9a-f]{40}', current_sha or ''), 'invalid current SHA')
+    if run.get('event') == 'push':
+        require(run.get('head_branch') == default and run.get('head_sha') == current_sha, 'stale/nondefault push')
+        return dict(kind='production', sha=current_sha, pr=0, run_id=run['id'])
+    validate_preview(run, repository, default, pr, permission)
+    require(pr['merge_commit_sha'] == current_sha, 'stale merge ref')
     return dict(kind='preview', sha=current_sha, pr=pr['number'], run_id=run['id'])
 
 
 def validate_receipts(receipts, sha):
     found = set()
     for r in receipts:
-        require(r.get('frozen_sha') == sha and r.get('status') == 'PASSED' and r.get('exit_code') == 0, 'receipt SHA/status mismatch')
-        require(isinstance(r.get('command'), list) and r['command'], 'receipt missing actual command')
         key = ('frontend', r.get('check')) if r.get('kind') == 'frontend-command' else ('backend', r.get('layer'))
+        label = '/'.join(key) if key in REQUIRED_RECEIPTS else 'unknown'
+        frozen_sha = r.get('frozen_sha')
+        if frozen_sha != sha:
+            if not isinstance(frozen_sha, str) or not re.fullmatch('[0-9a-f]{40}', frozen_sha):
+                frozen_sha = '(invalid or missing)'
+            raise ValueError(f'{label} receipt SHA mismatch: expected {sha}, got {frozen_sha}')
+        require(r.get('status') == 'PASSED', f'{label} receipt status is not PASSED')
+        require(r.get('exit_code') == 0, f'{label} receipt exit code is not zero')
+        require(isinstance(r.get('command'), list) and r['command'], 'receipt missing actual command')
         require(key not in found, 'duplicate receipt')
         found.add(key)
         if key[0] == 'backend':
@@ -54,7 +81,7 @@ def validate_receipts(receipts, sha):
             # Explicit browser acceptance remains strict; skipped never means passed.
             if key != ('backend', 'api'):
                 require(counts['skipped'] == 0, 'explicit gate has skipped tests')
-    require({('backend','api'),('backend','browser'),('frontend','tsc'),('frontend','build')} <= found, 'required receipts missing')
+    require(REQUIRED_RECEIPTS <= found, 'required receipts missing')
 
 
 class GitHub:
@@ -94,10 +121,17 @@ def verify(api, run_id, repository):
         number=linked[0]['number']
         require(type(number) is int and number>0, 'invalid PR number')
         pr=api.get(f'/pulls/{number}')
-        require(pr['base']['sha'] == api.get(f'/git/ref/heads/{default}')['object']['sha'], 'stale PR base')
+        base_sha = pr['base']['sha']
+        main_sha = api.get(f'/git/ref/heads/{default}')['object']['sha']
         login=pr['user']['login']
         require(re.fullmatch(r'[A-Za-z0-9-]+(?:\[bot\])?',login), 'invalid author')
         permission=api.get(f'/collaborators/{login}/permission')['permission']
+        if base_sha != main_sha:
+            validate_run(run, repository)
+            validate_preview(run, repository, default, pr, permission)
+            require(re.fullmatch('[0-9a-f]{40}', base_sha or '')
+                    and re.fullmatch('[0-9a-f]{40}', main_sha or ''), 'invalid PR base or default branch SHA')
+            raise StalePRBase('stale PR base')
         current=api.get(f'/git/ref/pull/{number}/merge')['object']['sha']
         commit=api.get(f'/git/commits/{current}')
         require([p['sha'] for p in commit['parents']] == [pr['base']['sha'],pr['head']['sha']], 'merge parents changed')
@@ -118,12 +152,7 @@ def verify(api, run_id, repository):
     artifacts=api.get(f'/actions/runs/{run_id}/artifacts?per_page=100')
     require(artifacts['total_count']<=100,'too many artifacts')
     receipts=[]
-    expected_artifacts = {
-        'backend-tests-evidence': {('backend', 'api')},
-        'frontend-checks-evidence': {('frontend', 'tsc'), ('frontend', 'build')},
-        'browser-protection-evidence': {('backend', 'browser')},
-    }
-    for name, expected_keys in expected_artifacts.items():
+    for name, expected_keys in RECEIPT_ARTIFACTS.items():
         matches=[a for a in artifacts['artifacts'] if a['name']==name]
         require(len(matches)==1 and not matches[0]['expired'], 'missing/duplicate/expired evidence')
         blob=api.get(f'/actions/artifacts/{matches[0]["id"]}/zip',raw=True)
@@ -153,11 +182,23 @@ def main():
     parser.add_argument('--expected-sha')
     parser.add_argument('--expected-kind', choices=['production','preview'])
     parser.add_argument('--expected-pr',type=int)
-    parser.add_argument('--check-only',action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check-only', action='store_true')
+    mode.add_argument('--report-superseded', action='store_true')
     args=parser.parse_args()
+    expected = [('sha', args.expected_sha), ('kind', args.expected_kind), ('pr', args.expected_pr)]
+    if args.report_superseded and any(value is not None for _, value in expected):
+        parser.error('--report-superseded is only for initial authorization')
     require(args.run_id>0,'invalid run id')
-    plan=verify(GitHub(os.environ['GITHUB_REPOSITORY']),args.run_id,os.environ['GITHUB_REPOSITORY'])
-    for key,value in [('sha',args.expected_sha),('kind',args.expected_kind),('pr',args.expected_pr)]:
+    repository = os.environ['GITHUB_REPOSITORY']
+    try:
+        plan = verify(GitHub(repository), args.run_id, repository)
+    except StalePRBase as error:
+        if not args.report_superseded:
+            raise
+        print(json.dumps(dict(outcome='superseded', reason=str(error))))
+        return
+    for key,value in expected:
         require(value is None or value==plan[key], 'release authorization changed')
     if not args.check_only:
         print(json.dumps(plan,sort_keys=True))
