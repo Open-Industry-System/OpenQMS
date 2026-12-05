@@ -1,4 +1,5 @@
 import client from "./client";
+import type { WorkbenchMetric, WorkbenchMetricKey } from "./dashboard";
 
 // ── Factory CRUD ──
 
@@ -41,13 +42,16 @@ export interface FactoryKPI {
   factory_code: string;
   factory_name: string;
   open_fmea_count: number;
-  open_capa_count: number;
+  open_capa_count: number | null;
   overdue_capa_count: number;
   active_spc_alarms: number;
   pending_iqc_inspections: number;
-  open_scars: number;
+  open_scars: number | null;
   open_supplier_risk_alerts: number;
   recent_audit_findings: number;
+  abnormal_iqc_count?: number | null;
+  product_line_codes?: string[];
+  quality_data?: Partial<Record<WorkbenchMetricKey, WorkbenchMetric>>;
 }
 
 export interface GroupDashboardResponse {
@@ -56,8 +60,22 @@ export interface GroupDashboardResponse {
   snapshot_date: string | null;
 }
 
-export const getGroupDashboard = () =>
-  client.get<GroupDashboardResponse>("/group/dashboard");
+export const getGroupDashboard = (scope?: { factory_id?: string; product_line?: string }) =>
+  client.get<GroupDashboardResponse>("/group/dashboard", { params: scope });
+
+export interface FactoryQualityRecord {
+  source_id: string;
+  document_no: string;
+  product_line_code: string;
+  detail_url: string;
+}
+
+export const getFactoryQualityRecords = (
+  factoryId: string, metric: WorkbenchMetricKey,
+  filters?: { product_line?: string; period_start?: string; period_end?: string; as_of?: string },
+) => client.get<{ items: FactoryQualityRecord[]; total: number }>(`/group/dashboard/factories/${factoryId}/records`, {
+  params: { ...filters, metric, page_size: 100 },
+});
 
 // ── Factory Comparison ──
 

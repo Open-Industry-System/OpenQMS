@@ -6,6 +6,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.integration_health import ConnectionHealth
+
 CONNECTOR_TYPE_PATTERN = r"^(mock|rest|siemens_tc|dassault_enovia|ptc_windchill)$"
 
 
@@ -38,8 +40,12 @@ class PLMConnectionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class PLMConnectionListItem(PLMConnectionResponse):
+    health: ConnectionHealth
+
+
 class PLMConnectionListResponse(BaseModel):
-    items: list[PLMConnectionResponse]
+    items: list[PLMConnectionListItem]
     total: int
     page: int
     page_size: int

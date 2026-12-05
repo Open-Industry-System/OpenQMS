@@ -10,6 +10,7 @@ from app.services.fmea_characteristics import criteria_with_unit
 from app.models.audit import AuditLog
 from app.models.control_plan import ControlPlan, ControlPlanItem
 from app.models.fmea import FMEADocument
+from app.models.grr import GrrStudy
 from app.models.spc import InspectionCharacteristic
 from app.models.special_characteristic import SpecialCharacteristic
 from app.schemas.special_characteristic import (
@@ -25,6 +26,7 @@ from app.schemas.special_characteristic import (
     SCUpdate,
     SeverityWarning,
 )
+from app.services.control_plan_measurement_service import measure_plan_evidence
 
 
 class SafetyApprovalStatus(str, Enum):
@@ -505,6 +507,8 @@ async def sync_to_cp(db: AsyncSession, cp_id: uuid.UUID, user_id: uuid.UUID, *, 
     records = _characteristic_records(fmea) if fmea else {}
     updated = []
     for item in items:
+        if item.factory_id != cp.factory_id:
+            raise ValueError("控制计划明细范围不一致")
         if item.source_characteristic_ref is not None:
             record = _cp_source_record(fmea, cp, item, records)
             sc = next((sc for sc in all_scs if record is not None
@@ -523,7 +527,7 @@ async def sync_to_cp(db: AsyncSession, cp_id: uuid.UUID, user_id: uuid.UUID, *, 
             continue
         outcome = {"item_id": str(item.item_id), "step_no": item.step_no,
                    "old": item.special_class, "new": sc.sc_type}
-        if cp.status == "approved" or _frozen_safety(sc) or not await _lock_cp_link_target(db, sc, cp, item.item_id):
+        if cp.status != "draft" or _frozen_safety(sc) or not await _lock_cp_link_target(db, sc, cp, item.item_id):
             updated.append({**outcome, "updated": False, "requires_version_sync": True,
                             "guidance": "受控材料保留不变，请通过正式版本同步或人工复核"})
             continue
@@ -531,8 +535,12 @@ async def sync_to_cp(db: AsyncSession, cp_id: uuid.UUID, user_id: uuid.UUID, *, 
         sc.cp_item_id = item.item_id
         updated.append({**outcome, "updated": True})
 
+    updated_count = sum(i.get("updated", False) for i in updated)
+    if updated_count:
+        cp.lock_version += 1
+        cp.updated_by = user_id
     await _create_audit(db, "SYNC", cp_id, user_id, {
-        "action": "sync_to_cp", "updated_count": sum(i.get("updated", False) for i in updated),
+        "action": "sync_to_cp", "updated_count": updated_count,
     })
     await db.commit()
     return updated
@@ -616,21 +624,35 @@ async def check_severity_compliance(db: AsyncSession, fmea_id: uuid.UUID) -> lis
     return warnings
 
 
-async def update_msa_status(db: AsyncSession, sc_id: uuid.UUID, grr_percent: float, scope=None) -> SCResponse | None:
-    if scope is not None:
-        from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
-    result = await db.execute(select(SpecialCharacteristic).where(SpecialCharacteristic.sc_id == sc_id))
-    sc = result.scalar_one_or_none()
+async def refresh_msa_status(
+    db: AsyncSession, sc_id: uuid.UUID, user_id: uuid.UUID, *, scope=None,
+) -> SCResponse | None:
+    sc = await db.get(SpecialCharacteristic, sc_id, populate_existing=True, with_for_update=True)
     if not sc:
         return None
-    if grr_percent < 10 or grr_percent < 30:
-        sc.msa_status = "PASS"
-    else:
-        sc.msa_status = "FAIL"
-    await db.commit()
-    await db.refresh(sc)
+    _require_scope(sc, scope)
+    status = "PENDING"
+    if sc.cp_item_id and sc.msa_study_id:
+        item = await db.get(ControlPlanItem, sc.cp_item_id)
+        plan = await db.get(ControlPlan, item.cp_id) if item else None
+        if plan and (plan.factory_id, plan.product_line_code) == (sc.factory_id, sc.product_line_code):
+            evidence, _, _ = await measure_plan_evidence(db, plan, [item])
+            if evidence.get(item.item_id, (None, None))[0] == sc.msa_study_id:
+                status = "PASS"
+            else:
+                study = await db.get(GrrStudy, sc.msa_study_id)
+                if study and (study.factory_id, study.product_line_code) == (sc.factory_id, sc.product_line_code):
+                    if study.status == "completed" and study.accepted_by is None:
+                        status = "FAIL"
+    if status != sc.msa_status:
+        db.add(AuditLog(
+            table_name="special_characteristics", record_id=sc_id, action="UPDATE",
+            changed_fields={"msa_status": {"before": sc.msa_status, "after": status}},
+            operated_by=user_id,
+        ))
+        sc.msa_status = status
+        await db.commit()
+        await db.refresh(sc)
     return _to_response(sc)
 
 

@@ -15,8 +15,7 @@ function hasLLMCreds(): boolean {
 }
 
 test.describe("CAPA AI Draft", () => {
-  // Distinct prefix from Task 12 (E2E-M1-CAPA-*) so the two specs never collide on the
-  // unique document_no, and each cleans up its own records.
+  // Use a dedicated prefix so this suite cleans up only its own records.
   test.afterAll(async () => { await cleanupByPrefix("E2E-AI-CAPA"); });
 
   test("capabilities endpoint returns 401 not 422", async ({ page }) => {

@@ -15,8 +15,10 @@ from app.core.factory_scope import is_factory_visible, check_product_line_access
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.capa_d3 import CapaD3ImpactReport, CapaD3ImportRun
+from app.models.iqc_inspection import IqcInspection
 from app.models.supplier import Supplier, SupplierSCAR
-from app.services import scar_service
+from app.schemas.scar import SCARDraftFacts
+from app.services import scar_issuance_service, scar_service
 
 _BLOCKED_STATUSES = frozenset({"D1_TEAM", "D2_DESCRIPTION", "ARCHIVED"})
 _DESC_MAX = 8000  # soft cap; align with practical Text size
@@ -122,6 +124,7 @@ async def trigger_scar_from_capa(
     requested_action: str | None = None,
     due_date: date | None = None,
     affected_batches: list[str] | None = None,
+    existing_scar_id: uuid.UUID | None = None,
 ) -> SupplierSCAR:
     from types import SimpleNamespace
     from app.core.permissions import PermissionLevel
@@ -161,6 +164,10 @@ async def trigger_scar_from_capa(
         raise ValueError("供应商不存在")
     if supplier.factory_id != capa.factory_id:
         raise ValueError("供应商与 8D 必须同厂")
+    if capa.supplier_id and capa.supplier_id != supplier_id:
+        raise ValueError("整改供应商必须与 8D 的已确认供应商相同")
+    if supplier.product_scope and supplier.product_scope != capa.product_line_code:
+        raise ValueError("整改供应商不在 8D 的产品线")
 
     if affected_batches is None:
         lots = await load_d3_affected_lots(db, capa.report_id)
@@ -168,21 +175,48 @@ async def trigger_scar_from_capa(
         lots = list(affected_batches)
 
     desc = build_scar_description(capa, body_description=description, lots=lots)
-
-    try:
-        scar = await scar_service._create_scar_without_commit(
-            db,
-            supplier_id=supplier_id,
-            source_type="capa",
-            source_id=capa.report_id,
-            description=desc,
-            requested_action=requested_action,
-            due_date=due_date,
-            issued_by=user_id,
-            product_line_code=capa.product_line_code,
-            factory_id=capa.factory_id,
-            capa_ref_id=capa.report_id,
+    receipts = list(await db.scalars(select(IqcInspection).where(
+        IqcInspection.factory_id == capa.factory_id, IqcInspection.supplier_id == supplier_id,
+        IqcInspection.product_line_code == capa.product_line_code, IqcInspection.lot_no.in_(lots),
+        IqcInspection.status.in_(("judged", "closed")), IqcInspection.inspection_result == "rejected",
+    ).order_by(IqcInspection.inspection_id)))
+    if len(receipts) == 1:
+        facts = scar_issuance_service.draft_from_inspection(supplier, receipts[0])
+        facts.lot_numbers = lots
+    else:
+        approved_scope = supplier.approval_scope or {}
+        facts = SCARDraftFacts(
+            manufacturing_site=approved_scope.get("manufacturing_site") or supplier.manufacturing_site or supplier.address,
+            part_no=approved_scope.get("part_no"), part_revision=approved_scope.get("part_revision"),
+            lot_numbers=lots, evidence_refs=[str(row.inspection_id) for row in receipts] if len(receipts) == len(lots) else [],
         )
+    facts.evidence_refs.append(capa.document_no)
+    try:
+        if existing_scar_id:
+            scar = await scar_service.get_scar(db, existing_scar_id, for_update=True)
+            if scar is None or (scar.supplier_id, scar.factory_id, scar.product_line_code) != (
+                supplier_id, capa.factory_id, capa.product_line_code,
+            ) or scar.capa_ref_id not in {None, capa.report_id} or scar.status == "closed" or not any(
+                row.inspection_id == scar.source_id and row.linked_scar_id == scar.scar_id for row in receipts
+            ):
+                raise ValueError("已有整改须与本 8D 的供方、厂线和原拒收批次一致")
+            scar.capa_ref_id = capa.report_id
+            scar_issuance_service.link_source(db, scar, "capa", capa.report_id, user_id)
+        else:
+            scar = await scar_service._create_scar_without_commit(
+                db,
+                supplier_id=supplier_id,
+                source_type="capa",
+                source_id=capa.report_id,
+                description=desc,
+                requested_action=requested_action,
+                due_date=due_date,
+                issued_by=user_id,
+                product_line_code=capa.product_line_code,
+                factory_id=capa.factory_id,
+                capa_ref_id=capa.report_id,
+                draft_facts=facts,
+            )
         capa.scar_ref_id = scar.scar_id
         db.add(
             AuditLog(

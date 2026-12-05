@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 
 from tests.e2e.r6_exercise import Exercise, write_private
+from tests.fmea.pfmea_contract_data import node, pump_graph, remove_node
 
 ROOT_TEXT = '定位销磨损且未执行现行开班检查，导致本合成批次孔径超差；候选经员工核对，现场效果另行验证。'
 ADOPTED_TEXT = '按现行控制执行定位销检查和磨损件更换，记录检查结果。'
@@ -23,9 +24,15 @@ async def prepare(exercise, *, live=True):
     source = await exercise.request('GET', '/api/fmea/' + exercise.data['fmea_id'])
     # The normal employee saves and submits a genuine synthetic document. No
     # seeded approval, passed impact analysis or forced no-affected decision.
-    graph = dict(nodes=[dict(id='cause-a', type='FailureCause',
-        name='定位销磨损导致孔径超差；现行控制要求开班检查定位销并更换磨损件，记录执行人和结果。本次漏执行既有检查。')],
-        edges=[], wizardScope=dict(wizard_completed=True))
+    graph = pump_graph()
+    node(graph, 'mode')['name'] = '孔径超差导致密封圈无法正确入槽'
+    node(graph, 'cause-a').update(
+        name='定位销磨损导致孔径超差；现行控制要求开班检查定位销并更换磨损件，记录执行人和结果。本次漏执行既有检查。',
+        control_sufficiency_reason='现行开班点检、磨损件更换及执行记录已覆盖该失效链。',
+    )
+    node(graph, 'pc-a')['name'] = '开班检查定位销，更换磨损件并记录执行人和结果'
+    remove_node(graph, 'action-a')
+    graph.pop('result')
     await exercise.request('PUT', '/api/fmea/' + exercise.data['fmea_id'],
         dict(lock_version=source['lock_version'], graph_data=graph))
     for status in ['in_review', 'approved']:

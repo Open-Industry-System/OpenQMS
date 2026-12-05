@@ -13,7 +13,7 @@ from app.state_machines.eightd_state import capa_open_clause
 from app.models.factory import Factory
 from app.models.fmea import FMEADocument
 from app.models.iqc_inspection import IqcInspection
-from app.models.spc import SPCAlarm
+from app.models.spc import InspectionCharacteristic, SPCAlarm
 from app.models.supplier import Supplier, SupplierSCAR
 from app.models.supplier_risk import SupplierRiskAlert
 from app.models.supplier_shared_profile import SupplierSharedProfile
@@ -32,6 +32,7 @@ from app.schemas.group import (
 async def get_group_dashboard(
     db: AsyncSession,
     accessible_factory_ids: list[uuid.UUID] | None = None,
+    allowed_product_lines: list[str] | None = None,
 ) -> GroupDashboardResponse:
     """Aggregate KPIs across all active factories.
 
@@ -50,12 +51,14 @@ async def get_group_dashboard(
         ))
 
     factory_ids = [f.id for f in factories]
+    def line_scope(column):
+        return () if allowed_product_lines is None else (column.in_(allowed_product_lines),)
 
     # Open FMEA count per factory (draft or in_review)
     fmea_counts = dict.fromkeys(factory_ids, 0)
     rows = await db.execute(
         select(FMEADocument.factory_id, func.count(FMEADocument.fmea_id))
-        .where(FMEADocument.factory_id.in_(factory_ids))
+        .where(FMEADocument.factory_id.in_(factory_ids), *line_scope(FMEADocument.product_line_code))
         .where(FMEADocument.status.in_(["draft", "in_review"]))
         .group_by(FMEADocument.factory_id)
     )
@@ -66,7 +69,7 @@ async def get_group_dashboard(
     capa_counts = dict.fromkeys(factory_ids, 0)
     rows = await db.execute(
         select(CAPAEightD.factory_id, func.count(CAPAEightD.report_id))
-        .where(CAPAEightD.factory_id.in_(factory_ids))
+        .where(CAPAEightD.factory_id.in_(factory_ids), *line_scope(CAPAEightD.product_line_code))
         .where(capa_open_clause(CAPAEightD.status))
         .group_by(CAPAEightD.factory_id)
     )
@@ -78,7 +81,7 @@ async def get_group_dashboard(
     today = date.today()
     rows = await db.execute(
         select(CAPAEightD.factory_id, func.count(CAPAEightD.report_id))
-        .where(CAPAEightD.factory_id.in_(factory_ids))
+        .where(CAPAEightD.factory_id.in_(factory_ids), *line_scope(CAPAEightD.product_line_code))
         .where(capa_open_clause(CAPAEightD.status))
         .where(CAPAEightD.due_date < today)
         .group_by(CAPAEightD.factory_id)
@@ -90,7 +93,9 @@ async def get_group_dashboard(
     spc_counts = dict.fromkeys(factory_ids, 0)
     rows = await db.execute(
         select(SPCAlarm.factory_id, func.count(SPCAlarm.alarm_id))
-        .where(SPCAlarm.factory_id.in_(factory_ids))
+        .join(InspectionCharacteristic, (SPCAlarm.ic_id == InspectionCharacteristic.ic_id)
+              & (SPCAlarm.factory_id == InspectionCharacteristic.factory_id))
+        .where(SPCAlarm.factory_id.in_(factory_ids), *line_scope(InspectionCharacteristic.product_line))
         .where(SPCAlarm.status == "open")
         .group_by(SPCAlarm.factory_id)
     )
@@ -101,7 +106,7 @@ async def get_group_dashboard(
     iqc_counts = dict.fromkeys(factory_ids, 0)
     rows = await db.execute(
         select(IqcInspection.factory_id, func.count(IqcInspection.inspection_id))
-        .where(IqcInspection.factory_id.in_(factory_ids))
+        .where(IqcInspection.factory_id.in_(factory_ids), *line_scope(IqcInspection.product_line_code))
         .where(IqcInspection.status == "pending")
         .group_by(IqcInspection.factory_id)
     )
@@ -112,7 +117,7 @@ async def get_group_dashboard(
     scar_counts = dict.fromkeys(factory_ids, 0)
     rows = await db.execute(
         select(SupplierSCAR.factory_id, func.count(SupplierSCAR.scar_id))
-        .where(SupplierSCAR.factory_id.in_(factory_ids))
+        .where(SupplierSCAR.factory_id.in_(factory_ids), *line_scope(SupplierSCAR.product_line_code))
         .where(SupplierSCAR.status.notin_(["closed", "cancelled"]))
         .group_by(SupplierSCAR.factory_id)
     )
@@ -123,7 +128,7 @@ async def get_group_dashboard(
     risk_counts = dict.fromkeys(factory_ids, 0)
     rows = await db.execute(
         select(SupplierRiskAlert.factory_id, func.count(SupplierRiskAlert.alert_id))
-        .where(SupplierRiskAlert.factory_id.in_(factory_ids))
+        .where(SupplierRiskAlert.factory_id.in_(factory_ids), *line_scope(SupplierRiskAlert.product_line_code))
         .where(SupplierRiskAlert.status == "open")
         .group_by(SupplierRiskAlert.factory_id)
     )
@@ -135,7 +140,8 @@ async def get_group_dashboard(
     ninety_days_ago = datetime.now(UTC) - timedelta(days=90)
     rows = await db.execute(
         select(AuditFinding.factory_id, func.count(AuditFinding.finding_id))
-        .where(AuditFinding.factory_id.in_(factory_ids))
+        .join(AuditPlan, (AuditFinding.audit_id == AuditPlan.audit_id) & (AuditFinding.factory_id == AuditPlan.factory_id))
+        .where(AuditFinding.factory_id.in_(factory_ids), *line_scope(AuditPlan.product_line_code))
         .where(AuditFinding.created_at >= ninety_days_ago)
         .group_by(AuditFinding.factory_id)
     )
@@ -181,6 +187,7 @@ async def get_factory_comparison(
     db: AsyncSession,
     metric_names: list[str] | None = None,
     accessible_factory_ids: list[uuid.UUID] | None = None,
+    allowed_product_lines: list[str] | None = None,
 ) -> FactoryComparisonResponse:
     """Compare factories side by side on standardized metrics."""
     default_metrics = [
@@ -191,7 +198,7 @@ async def get_factory_comparison(
     metrics = metric_names if metric_names else default_metrics
 
     # Reuse dashboard data (pass filter through)
-    dashboard = await get_group_dashboard(db, accessible_factory_ids=accessible_factory_ids)
+    dashboard = await get_group_dashboard(db, accessible_factory_ids=accessible_factory_ids, allowed_product_lines=allowed_product_lines)
 
     items = []
     for kpi in dashboard.factories:

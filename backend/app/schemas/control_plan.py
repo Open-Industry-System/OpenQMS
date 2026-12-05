@@ -1,7 +1,9 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.schemas.characteristic import CharacteristicSourceRef
 
@@ -78,6 +80,10 @@ class ControlPlanUpdate(BaseModel):
     items: list[ControlPlanItemCreate] | None = None
     lock_version: int | None = None
     confirmed_latest_lock_version: int | None = None
+
+
+class ControlPlanTransitionReason(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
 # ─── CSR Sync ───

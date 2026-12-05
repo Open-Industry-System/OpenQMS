@@ -1,9 +1,12 @@
+import type { ConnectionHealth } from "./integrationHealth";
+
 export interface MESConnection {
   connection_id: string;
   name: string;
   connector_type: "mock" | "rest";
   config: Record<string, any>;
   is_active: boolean;
+  health?: ConnectionHealth;
   product_line_code: string | null;
   created_by: string;
   created_at: string;

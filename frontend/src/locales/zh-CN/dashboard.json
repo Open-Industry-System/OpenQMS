@@ -1,4 +1,29 @@
 {
+  "workbench": {
+    "quality": "质量数据",
+    "group": "集团质量看板",
+    "unavailable": "数据待确认",
+    "groupFailed": "集团质量数据加载失败",
+    "retry": "重试",
+    "noScope": "当前没有获准查看的厂线",
+    "knownSubtotal": "已核对小计 {{count}}",
+    "factory": "工厂",
+    "factoryDetails": "查看{{factory}}明细",
+    "currentScope": "仅看当前范围",
+    "allAuthorized": "查看全部授权范围",
+    "noRecords": "该范围没有来源记录",
+    "mine": "待我处理",
+    "shared": "共享结果",
+    "team": "团队",
+    "history": "历史",
+    "noTasks": "当前没有任务",
+    "metrics": {
+      "open_capa": "开放 8D",
+      "abnormal_iqc": "异常来料检验",
+      "active_scar": "在办 SCAR"
+    }
+  },
+  "tasks": { "iqcImpactReview": "来料检验更正影响复核" },
   "page": {
     "title": "质量仪表盘",
     "subtitle": "全局质量态势 · KPI · 预警 · 近期动态"

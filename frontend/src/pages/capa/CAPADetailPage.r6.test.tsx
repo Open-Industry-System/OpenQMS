@@ -178,6 +178,7 @@ describe("R6 server entry phase", () => {
   });
   it('closes an ordinary skip modal and blocks old actions while classification is unavailable',async()=>{
     unfinishedD7(false);renderPage();await screen.findByText('Unconfirmed legacy node');
+    await waitFor(() => expect(screen.getByTestId('capa-advance')).toBeEnabled());
     fireEvent.click(screen.getByTestId('capa-advance'));await screen.findByRole('dialog');
     await act(async()=>localClassification.publish?.(null));
     expect(screen.getByTestId('capa-advance')).toBeDisabled();
@@ -205,6 +206,7 @@ describe("R6 server entry phase", () => {
   });
   it.each(['ordinary-recovery','confirm-before-commit'])('invalidates old skip intent during batched %s',async boundary=>{
     unfinishedD7(false);renderPage();await screen.findByText('Unconfirmed legacy node');
+    await waitFor(() => expect(screen.getByTestId('capa-advance')).toBeEnabled());
     fireEvent.click(screen.getByTestId('capa-advance'));const dialog=await screen.findByRole('dialog');
     const confirm=()=>fireEvent.click(within(dialog).getByRole('button',{name:'Confirm Skip and Advance'}));
     await act(async()=>{localClassification.publish?.(null);if(boundary==='ordinary-recovery')localClassification.publish?.(false);else confirm();});
@@ -233,6 +235,7 @@ describe("R6 server entry phase", () => {
   it('retains the unconfirmed legacy node modal for an ordinary D7 report',async()=>{
     unfinishedD7(false);
     renderPage();await screen.findByText('Unconfirmed legacy node');
+    await waitFor(() => expect(screen.getByTestId('capa-advance')).toBeEnabled());
     fireEvent.click(screen.getByTestId('capa-advance'));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();expect(capaApi.advanceCAPA).not.toHaveBeenCalled();
   });

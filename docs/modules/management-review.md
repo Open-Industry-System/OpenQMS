@@ -106,15 +106,15 @@ draft → data_collected → in_review → closed
 |------|------|------|-----------|
 | `draft` | 草稿 | 初始状态，填写评审基本信息 | 编辑、删除、采集数据 |
 | `data_collected` | 数据已汇总 | 系统已自动采集各模块数据包 | 编辑（含 manual_inputs）、退回草稿、开始评审 |
-| `in_review` | 评审中 | 评审会议进行中 | 添加/编辑评审输出、会议纪要、关闭评审 |
+| `in_review` | 评审中 | 会议进行中，材料按版本保存 | 补充材料、登记判断和输出、人工定稿 |
 | `closed` | 已关闭 | 评审完成 | 重新开启、查看输出跟踪 |
 
 **关键规则：**
 - 只有 `draft` 状态的评审可被删除
 - 只有 `draft` 状态可执行采集数据（collect_data）
-- 只有 `data_collected` 状态可退回草稿或开始评审
-- 关闭评审（close_review）要求至少有 1 条输出或会议纪要
-- `closed` 状态可重新开启（reopen）回到 `in_review`
+- 主持人从 `data_collected` 开始评审并确认所用数据包。退回草稿可继续准备材料。
+- 关闭时核对当前签发版本、关键输入、正式纪要和需执行的行动。责任人明确、验证方法齐全的行动可以在会议关闭后继续执行。
+- 主持人说明原因后可重开 `closed` 评审。旧签发版本和行动记录保留。
 
 ### 3.3 数据包自动汇总
 
@@ -123,14 +123,16 @@ draft → data_collected → in_review → closed
 | 数据域 | 数据来源 | 关键指标 |
 |--------|---------|---------|
 | `quality_goals` | 质量目标模块 | total / achieved / on_track / behind |
-| `internal_audits` | 审核模块 | total_findings / closed_findings / open_findings / closure_rate |
+| `internal_audits` | 内部审核模块 | 计划覆盖、实际覆盖、未覆盖范围、必关项、截止日已结案项、逾期项和来源编号 |
 | `capa_stats` | CAPA 模块 | total / open / closed |
 | `fmea_risks` | FMEA 模块 | total_documents / high_ap_count / status_distribution |
 | `spc_capability` | SPC 模块 | total_control_charts / out_of_control_events |
 | `supplier_performance` | 供方管理 | total_suppliers / rating_distribution / avg_delivery_score |
 | `previous_review_actions` | 本模块历史输出 | total_outputs / completed / verified / in_progress / pending / completion_rate |
 
-数据包支持按产品线筛选（`product_line_code` 参数），确保评审聚焦于特定产线。
+数据包保存工厂、实际纳入的产品线、统计期间、截止时间和快照编号。刷新材料时保留先前快照。会议期间刷新须记录原因。用户可核对人工材料原始证据、取数出处及冲突处理意见。
+
+内审输入按评审单的工厂和产品线取数，默认以评审日期为截止日。采集接口可指定 `period_from` 和 `as_of`。截止日之后关闭的发现项在本次快照中仍为未关闭。打开既有评审会读取已保存的快照，执行「刷新数据」才重新采集。
 
 ### 3.4 评审输出 (Review Output)
 
@@ -144,6 +146,7 @@ draft → data_collected → in_review → closed
 | `due_date` | 截止日期 |
 | `status` | 输出状态：`pending` → `in_progress` → `completed` → `verified` |
 | `completion_notes` | 完成说明 |
+| `verification_method` / `implementation_evidence` | 约定的验证方法与实际实施凭据 |
 | `verified_by` / `verified_at` / `verification_notes` | 验证信息 |
 
 输出状态流转：
@@ -153,7 +156,8 @@ pending → in_progress → completed → verified
 ```
 
 - `completed` 状态表示输出已执行，等待验证
-- `verified` 状态表示验证人确认有效关闭
+- `verified` 状态表示独立验证人核对后续实测并确认有效关闭。验证失败会保留原记录，行动回到 `in_progress`。
+- 正式签发后，工作台按当前责任人投影任务。授权人员延期或改派须记录原因，审计记录保留调整前后的负责人和期限。
 
 ### 3.5 评审报告
 
@@ -163,10 +167,10 @@ pending → in_progress → completed → verified
 |------|------|
 | 报告生成 (generate_report) | 基于 data_package 和 manual_inputs 自动构建报告，支持 LLM 辅助摘要 |
 | 报告草稿保存 (save_report_draft) | 保存编辑中的报告 |
-| 报告定稿 (finalize_report) | 确认报告最终版本，不可再编辑 |
-| 报告重开 (reopen_report) | 定稿后可重新开启编辑 |
-| 报告导出 (export_report) | 支持 Markdown 格式导出 |
-| 版本历史 (report/versions) | 保留每次定稿的版本记录 |
+| 报告定稿 (finalize_report) | 主持人确认材料和草稿版本、体系结论和三类决定，并签发对应快照 |
+| 报告重开 (reopen_report) | 记录修订原因及原正式版本后进入下一份草稿 |
+| 报告导出 (export_report) | 指定正式版本可导出 Markdown。证据齐全的版本可下载结构化 Excel |
+| 版本历史 (report/versions) | 保留每次定稿的报告、材料和当时的行动状态 |
 
 报告状态 (report_status)：`none` → `draft` → `final`，定稿后需 reopen 才能重新生成。
 

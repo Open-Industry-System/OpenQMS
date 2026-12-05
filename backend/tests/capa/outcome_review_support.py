@@ -316,11 +316,17 @@ class ReviewSources:
             ), key=repr)
         return result
 
-    async def prepare_audit(self, doc_type):
+    async def prepare_audit(self, doc_type, *, published=False):
+        from app.models.control_plan import ControlPlan
+        from app.models.fmea import FMEADocument
         from app.services.capa_doc_gate_service import _build_allowlist
         async with self.case.session_factory() as db:
             capa = await self.case.report(db)
             capa.status = "D8_GATE_PENDING"
+            if published:
+                model = FMEADocument if doc_type == "fmea" else ControlPlan
+                source = await db.get(model, self.identity(doc_type))
+                source.status = "approved"
             candidates = await _build_allowlist(db, capa)
             doc = next(c for c in candidates if c["doc_type"] == doc_type)
             analysis = await db.get(CapaDocgAnalysis, self.case.owned_ids["analysis_id"])

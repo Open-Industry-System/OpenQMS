@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import delete, func, select, update
 from app.models.agent_d5_command import AgentD5CheckpointPosition, AgentD5Command
 from app.models.agent_task import AgentTask, AgentRun
-from app.models.capa import CAPAEightD
+from app.models.capa import CAPAEightD, CapaRootCauseVerification
 from app.models.capa_d5_proposal import CapaD5Proposal, CapaD5Measure, CapaD5StaffReceipt
 from app.models.role import RolePermission
 from tests.services.agent_runtime.test_d5_commands import command_case, d4_text_local_trial, owned_local_trial
@@ -42,6 +42,16 @@ async def test_partial_withdraw_commits_each_item_and_retries_outcomes(command_c
     c = command_case
     cp = await checkpoint(c)
     items = [await c.save(str(i)) for i in range(3)]
+    async with c.session() as db:
+        pending = (await db.scalars(select(CapaRootCauseVerification.verification_id).where(
+            CapaRootCauseVerification.capa_id == c.report_id,
+            CapaRootCauseVerification.conclusion == "pending",
+        ))).all()
+    for verification_id in pending:
+        response = await c.admin.patch(f'/api/capa/{c.report_id}/root-cause-verifications/{verification_id}', json={
+            'conclusion': 'failed', 'method': 'measurement', 'result': 'Excluded by the completed investigation',
+        })
+        assert response.status_code == 200, response.text
     scope = SimpleNamespace(user=SimpleNamespace(user_id=c.user_id))
     async with c.session() as db:
         from app.services.capa_d5_proposals import staff_action

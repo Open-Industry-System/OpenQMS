@@ -1,0 +1,49 @@
+{
+  "wizardScope": {
+    "scope": "PV-42 泵体的静密封接口",
+    "purpose": "在样件冻结前验证设计能保持工作压力",
+    "team": "设计、试验、质量共同评审",
+    "timeframe": "样件冻结前",
+    "tool": "公差分析与压力验证",
+    "task": "设计负责公差分析，试验负责压力验证",
+    "wizard_completed": true
+  },
+  "nodes": [
+    {"id": "pump", "type": "System", "name": "泵体总成"},
+    {"id": "seal", "type": "Subsystem", "name": "静密封组件"},
+    {"id": "ring", "type": "Component", "name": "密封圈"},
+    {"id": "interface", "type": "Interface", "name": "密封圈与沟槽的配合接口"},
+    {"id": "pump-function", "type": "ProcessItemFunction", "name": "保持工作压力"},
+    {"id": "seal-function", "type": "ProcessStepFunction", "name": "限制接口泄漏"},
+    {"id": "ring-function", "type": "ProcessWorkElementFunction", "name": "保持足够压缩量", "requirement": "在规定温度和尺寸范围内与沟槽配合"},
+    {"id": "mode", "type": "FailureMode", "name": "密封界面泄漏"},
+    {"id": "effect", "type": "FailureEffect", "name": "客户设备无法保持工作压力", "severity": 8},
+    {"id": "cause-a", "type": "FailureCause", "name": "沟槽公差与密封圈截面下限叠加，压缩量不足", "occurrence": 4, "ap": "M"},
+    {"id": "pc-a", "type": "PreventionControl", "name": "设计公差分析"},
+    {"id": "dc-a", "type": "DetectionControl", "name": "极限尺寸样件压力循环试验", "detection": 5},
+    {
+      "id": "action-a", "type": "RecommendedAction", "name": "收紧沟槽公差",
+      "status": "completed", "responsible": "林妍", "due_date": "2026-11-20",
+      "action_taken": "收紧沟槽公差，增加极限尺寸验证样件",
+      "completion_date": "2026-11-19", "verification_evidence": "DV-017",
+      "revised_severity": 8, "revised_occurrence": 2, "revised_detection": 3, "revised_ap": "L"
+    }
+  ],
+  "edges": [
+    {"source": "pump", "type": "HAS_PROCESS_STEP", "target": "seal"},
+    {"source": "seal", "type": "HAS_WORK_ELEMENT", "target": "ring"},
+    {"source": "ring", "type": "HAS_PARAMETER", "target": "interface"},
+    {"source": "pump", "type": "HAS_FUNCTION", "target": "pump-function"},
+    {"source": "seal", "type": "HAS_FUNCTION", "target": "seal-function"},
+    {"source": "ring", "type": "HAS_FUNCTION", "target": "ring-function"},
+    {"source": "pump-function", "type": "FUNCTION_MAPPED_TO", "target": "seal-function"},
+    {"source": "seal-function", "type": "FUNCTION_MAPPED_TO", "target": "ring-function"},
+    {"source": "seal-function", "type": "HAS_FAILURE_MODE", "target": "mode"},
+    {"source": "mode", "type": "EFFECT_OF", "target": "effect"},
+    {"source": "cause-a", "type": "CAUSE_OF", "target": "mode"},
+    {"source": "cause-a", "type": "PREVENTED_BY", "target": "pc-a"},
+    {"source": "cause-a", "type": "DETECTED_BY", "target": "dc-a"},
+    {"source": "cause-a", "type": "OPTIMIZED_BY", "target": "action-a"}
+  ],
+  "result": "DV-017 确认极限样件满足要求，剩余风险 AP=L。将修订后的密封接口公差要求交过程设计复核。"
+}

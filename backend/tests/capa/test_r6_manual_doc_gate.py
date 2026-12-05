@@ -112,6 +112,8 @@ async def test_normal_rejection_correction_and_manual_reentry_rejects_old_screen
         assert response.status_code==200,response.text
         return response.json()
     old=await ready('first')
+    lateral = await c.client.get(c.root + '/lateral-diffusion/manual-assessment')
+    assert lateral.status_code == 403, lateral.text
     assert old['contract']=='capa.outcome-review.v2'
     assert old['local_closure']['propagation']['channels']==dict(lessons='NOT_EXECUTED',knowledge='NOT_EXECUTED',lateral='NOT_EXECUTED',supplier_risk='NOT_EXECUTED')
     rejection=await c.client.post(c.root+'/advance',json=dict(target_state='D7_PREVENTION',reject_reason='revise measure',
@@ -133,7 +135,25 @@ async def test_normal_rejection_correction_and_manual_reentry_rejects_old_screen
     assert verified.status_code==200,verified.text
     assert verified.json()['binding_status']=='verified'
     assert verified.json()['revision']==fresh['revision']
+    workbook = await c.client.get(c.root + '/evidence-export')
+    assert workbook.status_code == 403, workbook.text
+    assert workbook.headers['cache-control'] == 'no-store'
+    reopened = await c.client.post(c.root + '/reopen', json={
+        'reason': 'try to reopen controlled closure', 'invalidated_evidence': ['D6'],
+    })
+    assert reopened.status_code == 409, reopened.text
+    assert reopened.json()['detail'] == 'CAPA_REVIEWED_CONTENT_LOCKED'
     async with c.factory(binding=c.binding) as db:
+        assert await db.scalar(select(CAPAEightD.status).where(
+            CAPAEightD.report_id == c.report.report_id)) == 'D8_CLOSURE'
+        assert await db.scalar(select(AuditLog.log_id).where(
+            AuditLog.record_id == c.report.report_id, AuditLog.action == 'D8_REOPENED')) is None
+        approved = await db.scalar(select(AuditLog.changed_fields).where(
+            AuditLog.record_id == c.report.report_id, AuditLog.action == 'D8_APPROVED'))
+        assert approved['closure_version'] == 1 and approved['documents'] == []
+        reasons = list(await db.scalars(select(AuditLog.changed_fields['reason'].astext).where(
+            AuditLog.record_id == c.report.report_id, AuditLog.action == 'DOC_GATE_PASSED')))
+        assert reasons == ['inspected complete candidate documents and verified no affected change'] * 2
         assert await db.scalar(select(func.count()).select_from(CapaLessonLearned).where(CapaLessonLearned.capa_id==c.report.report_id))==0
         assert await db.scalar(select(func.count()).select_from(SupplierRiskCapaInput).where(SupplierRiskCapaInput.capa_id==c.report.report_id))==0
         actual=await db.scalar(select(AuditLog.changed_fields).where(AuditLog.record_id==c.report.report_id,AuditLog.action=='R6_PROPAGATION_NOT_EXECUTED'))
@@ -476,7 +496,7 @@ async def test_old_real_model_round_cannot_replace_required_manual_analysis_afte
     docg_llm_mock.return_value={'affected_docs':[]}
     generated=await c.client.post(c.root+'/doc-gate/impact')
     assert generated.status_code==200 and generated.json()['status']=='done',generated.text
-    confirmed=await c.client.post(c.root+'/doc-gate/confirm-no-affected',json={})
+    confirmed=await c.client.post(c.root+'/doc-gate/confirm-no-affected',json={'reason':'人工核对当前版本'})
     assert confirmed.status_code==200,confirmed.text
     pending=await c.client.post(c.root+'/advance',json=dict(target_state='D8_APPROVAL_PENDING'))
     assert pending.status_code==200,pending.text

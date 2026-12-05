@@ -27,6 +27,7 @@ async def _admin_user_with_permissions(db, factory: Factory) -> User:
             name_en="Admin",
             is_system=True,
             is_active=True,
+            bypass_row_level_security=True,
         )
         db.add(role)
         await db.flush()
@@ -43,6 +44,7 @@ async def _admin_user_with_permissions(db, factory: Factory) -> User:
         Module.AUDIT,
         Module.CUSTOMER_QUALITY,
         Module.SCAR,
+        Module.GROUP,
     ]:
         if module.value not in existing_modules:
             db.add(RolePermission(role_id=role.id, module=module.value, permission_level=5))
@@ -135,7 +137,7 @@ async def test_semantic_search_filters_by_product_type(db, default_factory):
                 return [FakeScalarRow(r[0]) for r in self._rows]
             return [FakeRow(r) for r in self._rows]
 
-    async def _fake_execute(stmt, params=None):
+    async def _fake_execute(stmt, params=None, **kwargs):
         text_str = str(stmt.compile(compile_kwargs={"literal_binds": True})) if hasattr(stmt, "compile") else str(stmt)
 
         # The new type-resolution query in semantic_search
@@ -156,7 +158,7 @@ async def test_semantic_search_filters_by_product_type(db, default_factory):
             return FakeResult(all_rows)
 
         # Everything else (permissions, user product lines, etc.) uses the real DB
-        return await real_execute(stmt, params)
+        return await real_execute(stmt, params, **kwargs)
 
     service.db.execute = AsyncMock(side_effect=_fake_execute)
 
@@ -207,13 +209,13 @@ async def test_semantic_search_mismatched_pl_and_type_returns_empty(db, default_
                 return [FakeScalarRow(r[0]) for r in self._rows]
             return []
 
-    async def _fake_execute(stmt, params=None):
+    async def _fake_execute(stmt, params=None, **kwargs):
         text_str = str(stmt.compile(compile_kwargs={"literal_binds": True})) if hasattr(stmt, "compile") else str(stmt)
         if "product_lines" in text_str and "product_type_code" in text_str:
             # Resolve POWER -> its PL codes; PT-MOTOR-100 is not among them.
             matched = [(c,) for c, p in pl_codes if p == "POWER"]
             return FakeResult(matched, scalar=True)
-        return await real_execute(stmt, params)
+        return await real_execute(stmt, params, **kwargs)
 
     service.db.execute = AsyncMock(side_effect=_fake_execute)
 
@@ -256,7 +258,7 @@ async def test_semantic_search_product_type_excludes_inactive_pl(db, default_fac
                 def all(self): return self._rows
             return _S(self._rows)
 
-    async def _fake_execute(stmt, params=None):
+    async def _fake_execute(stmt, params=None, **kwargs):
         text_str = str(stmt.compile(compile_kwargs={"literal_binds": True})) if hasattr(stmt, "compile") else str(stmt)
         # Only stub the document_embeddings query; let everything else (product_lines
         # type-resolution, permission checks, user PLs) hit the real DB.
@@ -264,7 +266,7 @@ async def test_semantic_search_product_type_excludes_inactive_pl(db, default_fac
             if params and "product_type_codes" in params:
                 captured["product_type_codes"] = list(params["product_type_codes"])
             return FakeResult([])
-        return await real_execute(stmt, params)
+        return await real_execute(stmt, params, **kwargs)
 
     service.db.execute = AsyncMock(side_effect=_fake_execute)
 

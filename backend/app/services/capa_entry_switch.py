@@ -14,7 +14,7 @@ import time
 
 from fastapi import HTTPException
 from sqlalchemy import select, text, func, event
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 from sqlalchemy.exc import DBAPIError
 
@@ -64,6 +64,8 @@ def _witness_engine(primary):
 
 @asynccontextmanager
 async def _witness_connection_budget(primary):
+    if isinstance(primary, AsyncConnection):
+        primary = primary.engine
     engine = _witness_engine(primary)
     budget = _witness_budgets[primary]
     deadline = time.monotonic() + 5

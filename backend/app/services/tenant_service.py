@@ -13,8 +13,7 @@ from app.schemas.platform import TenantCreateRequest
 _PERMISSION_MODULES = [m.value for m in Module]
 
 # role_key -> {module: level}
-# Admin gets level 5 on every module. Other roles get the explicit overrides below;
-# any module not listed defaults to 0.
+# Agent initiation has its own grant. Other role overrides default to 0.
 _PERMISSION_OVERRIDES = {
     "manager": {
         "fmea": 4, "capa": 4, "dashboard": 4, "audit": 4,
@@ -47,6 +46,7 @@ _PERMISSION_OVERRIDES = {
     },
     "field_qe": {
         "fmea": 3, "capa": 3, "dashboard": 1, "audit": 1,
+        "agent_task": 2,
         "customer_quality": 1, "customer_audit": 1, "supplier": 1,
         "iqc": 1, "ppap": 0, "spc": 3, "msa": 3, "planning": 1,
         "management_review": 1, "user_mgmt": 0, "permission_mgmt": 0,
@@ -61,7 +61,7 @@ _PERMISSION_OVERRIDES = {
     },
 }
 
-_PERMISSION_MATRIX = {"admin": {m: 5 for m in _PERMISSION_MODULES}}
+_PERMISSION_MATRIX = {"admin": {m: (0 if m == "agent_task" else 5) for m in _PERMISSION_MODULES}}
 for role_key, overrides in _PERMISSION_OVERRIDES.items():
     _PERMISSION_MATRIX[role_key] = {m: overrides.get(m, 0) for m in _PERMISSION_MODULES}
 

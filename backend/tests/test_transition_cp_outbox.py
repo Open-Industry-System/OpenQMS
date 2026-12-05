@@ -6,6 +6,7 @@ from app.models.control_plan import ControlPlan
 from app.models.cp_sync_outbox import CPSyncOutbox
 from app.models.fmea import FMEADocument
 from app.services import fmea_service
+from tests.fmea.pfmea_contract_data import pump_graph
 
 
 async def _mk(db, factory_id):
@@ -13,7 +14,7 @@ async def _mk(db, factory_id):
         fmea_id=uuid.uuid4(), document_no=f"PFMEA-TR-{uuid.uuid4().hex[:6]}",
         fmea_type="PFMEA", title="t", product_line_code="DC-DC-100",
         factory_id=factory_id, status="draft",
-        graph_data={"nodes": [], "edges": [], "wizardScope": {"wizard_completed": True}},
+        graph_data=pump_graph(),
         version=1,
     )
     cp = ControlPlan(

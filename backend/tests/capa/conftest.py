@@ -734,18 +734,13 @@ async def stale_running_generation(db: AsyncSession, capa_d3_done_report):
 
 
 @pytest_asyncio.fixture
-async def capa_d8_gate(db: AsyncSession):
-    """Create a CAPA in D8_GATE_PENDING status with factory + user (no docs)."""
-    from app.models.factory import Factory
+async def capa_d8_gate(db: AsyncSession, default_factory):
+    """Create a CAPA in the authenticated test client's factory (no docs)."""
     from app.models.product_line import ProductLine
     from app.models.role import RoleDefinition, RolePermission, UserProductLine
     from app.models.factory import UserFactory
     from app.models.user import User
-    factory = Factory(
-        id=uuid.uuid4(), code="FAC-DOCG", name="DocGate Test Factory", is_active=True,
-    )
-    db.add(factory)
-    await db.flush()
+    factory = default_factory
     role = RoleDefinition(
         id=uuid.uuid4(), role_key="test_role_docg", name_zh="测试角色",
         name_en="Test Role DocGate", description="Test role for doc-gate tests",

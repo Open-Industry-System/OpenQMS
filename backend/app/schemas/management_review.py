@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import AliasPath, AwareDatetime, BaseModel, Field, field_validator
 
 
 class ReviewOutputCreate(BaseModel):
@@ -12,6 +12,9 @@ class ReviewOutputCreate(BaseModel):
     description: str
     responsible_id: uuid.UUID | None = None
     due_date: date | None = None
+    source_ids: list[str] = Field(default_factory=list)
+    priority: str | None = None
+    verification_method: str | None = None
 
     @field_validator("category")
     @classmethod
@@ -28,6 +31,8 @@ class ReviewOutputUpdate(BaseModel):
     due_date: date | None = None
     status: str | None = None
     completion_notes: str | None = None
+    implementation_evidence: list[str] | None = None
+    reason: str | None = None
 
     @field_validator("status")
     @classmethod
@@ -39,6 +44,8 @@ class ReviewOutputUpdate(BaseModel):
 
 class ReviewOutputVerify(BaseModel):
     verification_notes: str
+    outcome: Literal["passed", "failed"] = "passed"
+    evidence: list[dict] = Field(default_factory=list)
 
 
 class ReviewOutputResponse(BaseModel):
@@ -55,6 +62,15 @@ class ReviewOutputResponse(BaseModel):
     verification_notes: str | None
     created_at: datetime
     updated_at: datetime
+    source_ids: list[str] = Field(default_factory=list, validation_alias=AliasPath("workflow_data", "source_ids"))
+    priority: str | None = Field(None, validation_alias=AliasPath("workflow_data", "priority"))
+    verification_method: str | None = Field(None, validation_alias=AliasPath("workflow_data", "verification_method"))
+    implementation_evidence: list[str] = Field(
+        default_factory=list, validation_alias=AliasPath("workflow_data", "implementation_evidence"),
+    )
+    verification_history: list[dict] = Field(
+        default_factory=list, validation_alias=AliasPath("workflow_data", "verification_history"),
+    )
 
     model_config = {"from_attributes": True}
 
@@ -81,6 +97,13 @@ class ReportContent(BaseModel):
     executive_summary: str | None = None
     overall_recommendations: list[str] = []
     updated_at: str | None = None
+    snapshot_id: str | None = None
+    draft_version: int | None = Field(None, gt=0)
+    attendees: list[str] | None = None
+    meeting_minutes: str | None = None
+    conclusions: list[dict] | None = None
+    decisions: list[dict] | None = None
+    customer_action_plans: list[dict] | None = None
 
     model_config = {"extra": "ignore"}
 
@@ -92,6 +115,11 @@ class ManagementReviewCreate(BaseModel):
     location: str | None = None
     chair_person_id: uuid.UUID
     participants: list[dict] | None = None
+    factory_id: uuid.UUID | None = None
+    period_start: date | None = None
+    period_end: date | None = None
+    as_of: AwareDatetime | None = None
+    product_line_codes: list[str] | None = None
 
 
 class ManagementReviewUpdate(BaseModel):
@@ -105,6 +133,10 @@ class ManagementReviewUpdate(BaseModel):
     meeting_minutes: str | None = None
     manual_inputs: dict | None = None
     attachments: list[dict] | None = None
+    period_start: date | None = None
+    period_end: date | None = None
+    as_of: AwareDatetime | None = None
+    product_line_codes: list[str] | None = None
 
 
 class ManagementReviewResponse(BaseModel):
@@ -128,6 +160,11 @@ class ManagementReviewResponse(BaseModel):
     updated_by: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
+    factory_id: uuid.UUID | None = None
+    period_start: date | None = Field(None, validation_alias=AliasPath("workflow_data", "period_start"))
+    period_end: date | None = Field(None, validation_alias=AliasPath("workflow_data", "period_end"))
+    as_of: datetime | None = Field(None, validation_alias=AliasPath("workflow_data", "as_of"))
+    product_line_codes: list[str] | None = Field(None, validation_alias=AliasPath("workflow_data", "product_line_codes"))
 
     model_config = {"from_attributes": True}
 
@@ -168,3 +205,49 @@ class ReportVersionResponse(BaseModel):
 
 class ReportExportResponse(BaseModel):
     markdown: str
+
+
+class CollectDataRequest(BaseModel):
+    period_start: date | None = None
+    period_end: date | None = None
+    as_of: AwareDatetime | None = None
+    reason: str | None = None
+
+
+class StartReviewRequest(BaseModel):
+    snapshot_id: str | None = None
+    participants: list[dict] | None = None
+
+
+class CloseReviewRequest(BaseModel):
+    report_version: int | None = Field(None, gt=0)
+
+
+class SignoffRequest(BaseModel):
+    snapshot_id: str = Field(min_length=1)
+    draft_version: int = Field(gt=0)
+
+
+class ReopenReviewRequest(BaseModel):
+    reason: str = Field(min_length=1)
+    base_version: int | None = Field(None, gt=0)
+    affected_scope: list[str] = Field(default_factory=list)
+
+
+class ReviewRiskAssessmentRequest(BaseModel):
+    risk_id: uuid.UUID
+    source_type: Literal["audit_finding", "complaint", "process_change"]
+    decision: Literal["schedule", "retain_schedule"]
+    reason: str = Field(min_length=1)
+    owner_id: uuid.UUID
+    scheduled_for: date | None = None
+
+
+class InputDispositionRequest(BaseModel):
+    state: Literal["not_applicable", "pending"]
+    reason: str | None = None
+
+
+class InputConflictResolutionRequest(BaseModel):
+    selected_source: Literal["system", "manual"]
+    reason: str = Field(min_length=1)

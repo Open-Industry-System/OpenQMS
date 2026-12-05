@@ -1,6 +1,7 @@
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
+from unicodedata import normalize
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -10,7 +11,14 @@ from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer, CustomerComplaint, RMARecord, ShipmentRecord, WarrantyRecord
 from app.models.fmea import FMEADocument
-from app.services import scar_service
+from app.models.supplier import SupplierSCAR
+from app.schemas.complaint_evidence import (
+    ApprovedFMEAReference, ComplaintCancellationRequest, ComplaintCloseRequest, ComplaintReopenRequest, ComplaintWorkflow,
+)
+from app.schemas.customer_quality import ComplaintCreate, RMACancellationRequest, RMAClosureRequest, RMARecordCreate
+from app.schemas.rma_evidence import RMAFormalClosureRequest, RMAWorkflow
+from app.schemas.scar import SCARDraftFacts, SCARIssuanceHistory
+from app.services import complaint_evidence_service, rma_evidence_service, scar_service
 from app.services.embedding_outbox import enqueue_embedding
 from app.services.product_line_service import validate_product_line
 
@@ -38,6 +46,7 @@ COMPLAINT_TRANSITIONS = {
     (ComplaintStatus.OPEN, "cancel"): ComplaintStatus.CANCELLED,
     (ComplaintStatus.INVESTIGATING, "cancel"): ComplaintStatus.CANCELLED,
     (ComplaintStatus.RESPONDED, "start_investigation"): ComplaintStatus.INVESTIGATING,
+    (ComplaintStatus.CLOSED, "reopen"): ComplaintStatus.INVESTIGATING,
 }
 
 RMA_TRANSITIONS = {
@@ -201,18 +210,32 @@ async def _ensure_complaint(db: AsyncSession, complaint_id: uuid.UUID) -> Custom
     return complaint
 
 
-async def _ensure_capa(db: AsyncSession, capa_ref_id: uuid.UUID) -> CAPAEightD:
+async def _ensure_capa(
+    db: AsyncSession, capa_ref_id: uuid.UUID, factory_id: uuid.UUID | None = None, product_line_code: str | None = None,
+) -> CAPAEightD:
     capa = await db.get(CAPAEightD, capa_ref_id)
-    if capa is None:
+    if capa is None or (factory_id, product_line_code) != (None, None) and (
+        capa.factory_id, capa.product_line_code,
+    ) != (factory_id, product_line_code):
         raise ValueError("CAPA not found")
     return capa
 
 
-async def _ensure_fmea(db: AsyncSession, fmea_ref_id: uuid.UUID) -> FMEADocument:
+async def _ensure_fmea(
+    db: AsyncSession, fmea_ref_id: uuid.UUID, factory_id: uuid.UUID | None = None, product_line_code: str | None = None,
+) -> FMEADocument:
     fmea = await db.get(FMEADocument, fmea_ref_id)
-    if fmea is None:
+    if fmea is None or (factory_id, product_line_code) != (None, None) and (
+        fmea.factory_id, fmea.product_line_code,
+    ) != (factory_id, product_line_code):
         raise ValueError("FMEA not found")
     return fmea
+
+
+def _approved_fmea_reference(fmea: FMEADocument) -> ApprovedFMEAReference:
+    if fmea.status.lower() != "approved":
+        raise ValueError("正式整改关联须引用已批准的 FMEA 版本")
+    return ApprovedFMEAReference(fmea_id=fmea.fmea_id, document_no=fmea.document_no, approved_version=fmea.version)
 
 
 def _validate_choice(value: str | None, valid_values: set[str], field_name: str) -> None:
@@ -261,11 +284,22 @@ def _validate_rma_complaint_link(
     rma_customer_id: uuid.UUID,
     rma_product_line_code: str,
     complaint: CustomerComplaint,
+    *,
+    factory_id: uuid.UUID,
+    product_id: str | None,
+    batch_no: str | None,
+    serial_number: str | None,
 ) -> None:
     if str(complaint.customer_id) != str(rma_customer_id):
         raise ValueError("RMA and complaint must belong to the same customer")
     if complaint.product_line_code != rma_product_line_code:
         raise ValueError("RMA and complaint must belong to the same product line")
+    if complaint.factory_id != factory_id:
+        raise ValueError("客诉和退货须属于同一接收工厂")
+    if any(actual and expected and actual != expected for actual, expected in (
+        (product_id, complaint.product_id), (batch_no, complaint.batch_no), (serial_number, complaint.serial_number),
+    )):
+        raise ValueError("客诉和退货的产品、批次或序列号不一致")
 
 
 def _effective_rma_link_tuple(rma: RMARecord, update_data: dict) -> tuple | None:
@@ -435,23 +469,30 @@ async def customer_summary(
     date_from: date | None = None,
     date_to: date | None = None,
     shipment_qty: int | None = None,
+    *,
+    allowed_product_lines: list[str] | None = None,
 ) -> dict:
     customer = await _ensure_customer(db, customer_id)
     window_start, window_end = _normalize_window(date_from, date_to)
 
     complaint_conditions = [
         CustomerComplaint.customer_id == customer_id,
+        CustomerComplaint.factory_id == customer.factory_id,
         CustomerComplaint.received_date >= window_start,
         CustomerComplaint.received_date <= window_end,
     ]
     rma_conditions = [
         RMARecord.customer_id == customer_id,
+        RMARecord.factory_id == customer.factory_id,
         RMARecord.received_date >= window_start,
         RMARecord.received_date <= window_end,
     ]
     if product_line:
         complaint_conditions.append(CustomerComplaint.product_line_code == product_line)
         rma_conditions.append(RMARecord.product_line_code == product_line)
+    if allowed_product_lines is not None:
+        complaint_conditions.append(CustomerComplaint.product_line_code.in_(allowed_product_lines))
+        rma_conditions.append(RMARecord.product_line_code.in_(allowed_product_lines))
 
     complaints_result = await db.execute(select(CustomerComplaint).where(*complaint_conditions))
     rma_result = await db.execute(select(RMARecord).where(*rma_conditions))
@@ -471,21 +512,16 @@ async def customer_summary(
         1 for complaint in open_complaints if complaint.severity == "致命"
     )
     impact_qty = sum(complaint.impact_qty or 0 for complaint in complaints)
-    independent_rma_qty = sum(
-        rma.return_qty or 0 for rma in rma_records if rma.complaint_id is None
+    confirmed_count, independent_rma_qty = _incoming_defects(complaints, rma_records)
+    effective_shipment_qty = await _get_shipment_qty_for_window(
+        db, customer_id, product_line, window_start, window_end, factory_id=customer.factory_id,
+        allowed_product_lines=allowed_product_lines,
     )
-    # PPM denominator fallback: explicit param → shipment_records SUM → annual_shipment_qty
-    effective_shipment_qty = shipment_qty
-    if effective_shipment_qty is None:
-        effective_shipment_qty = await _get_shipment_qty_for_window(
-            db, customer_id, product_line, window_start, window_end
-        )
-
     ppm = calculate_customer_ppm(
-        impact_qty=impact_qty,
+        impact_qty=confirmed_count,
         independent_rma_qty=independent_rma_qty,
         shipment_qty=effective_shipment_qty,
-        annual_shipment_qty=customer.annual_shipment_qty,
+        annual_shipment_qty=None,
         date_from=window_start,
         date_to=window_end,
     )
@@ -503,6 +539,7 @@ async def customer_summary(
         "independent_rma_qty": independent_rma_qty,
         "impact_qty": impact_qty,
         "ppm": ppm,
+        "ppm_unavailable_reason": "统计期内缺少本客户和产品范围的实际发运" if effective_shipment_qty is None else None,
         "ppm_target": customer.ppm_target,
         "risk_light": calculate_risk_light(
             open_fatal_count=open_fatal_count,
@@ -512,6 +549,46 @@ async def customer_summary(
             ppm_target=customer.ppm_target,
         ),
     }
+
+
+def _stat_serial(row, serial: str) -> tuple[str, str | None, str]:
+    return row.product_line_code, row.product_id, normalize("NFKC", serial).strip().casefold()
+
+
+def _incoming_defects(complaints, rmas) -> tuple[int, int]:
+    def field_return(row) -> bool:
+        return any(isinstance(evidence, dict) and evidence.get("origin") == "field" for evidence in row.attachments or [])
+
+    complaint_serials = set()
+    historical_unserialized_count = 0
+    for complaint in complaints:
+        if complaint.status == ComplaintStatus.CANCELLED.value or field_return(complaint):
+            continue
+        history = complaint_evidence_service.workflow(complaint)
+        if history.impact_confirmation:
+            if history.impact_confirmation.origin == "incoming":
+                complaint_serials.update(_stat_serial(complaint, serial) for serial in history.impact_confirmation.serial_numbers)
+        elif not complaint.workflow_evidence and complaint.status == ComplaintStatus.CLOSED.value:
+            # Preserve historic closed totals whose row predates per-unit confirmation.
+            if complaint.serial_number and complaint.impact_qty == 1:
+                complaint_serials.add(_stat_serial(complaint, complaint.serial_number))
+            else:
+                historical_unserialized_count += complaint.impact_qty or 0
+
+    independent = set()
+    for rma in rmas:
+        if rma.complaint_id is not None or rma.status != RMAStatus.CLOSED.value or field_return(rma):
+            continue
+        history = rma_evidence_service.workflow(rma)
+        if history.closure:
+            latest = {serial: report for report in history.analysis_records if report.analysis_id in history.closure.analysis_ids
+                      for serial in report.serial_numbers}
+            independent.update(_stat_serial(rma, serial) for serial, report in latest.items() if report.origin == "incoming")
+        elif not rma.workflow_evidence and rma.received_date and rma.serial_number and rma.analysis_result and (
+            rma.responsibility in VALID_RESPONSIBILITIES - {"unknown"}
+        ):
+            independent.add(_stat_serial(rma, rma.serial_number))
+    return len(complaint_serials) + historical_unserialized_count, len(independent - complaint_serials)
 
 
 async def list_complaints(
@@ -584,14 +661,21 @@ async def get_complaint(
     return await db.get(CustomerComplaint, complaint_id)
 
 
-async def create_complaint(db: AsyncSession, data, user_id: uuid.UUID) -> CustomerComplaint:
+async def create_complaint(db: AsyncSession, data, user_id: uuid.UUID, *, factory_id: uuid.UUID | None = None) -> CustomerComplaint:
     values = _as_dict(data)
     await validate_product_line(db, values["product_line_code"])
-    await _ensure_customer(db, values["customer_id"])
+    customer = await _ensure_customer(db, values["customer_id"])
+    factory_id = factory_id or customer.factory_id
+    if customer.factory_id != factory_id:
+        raise ValueError("客诉客户不属于当前工厂")
+    await db.refresh(customer, with_for_update=True)
     if values.get("capa_ref_id") is not None:
-        await _ensure_capa(db, values["capa_ref_id"])
+        await _ensure_capa(db, values["capa_ref_id"], factory_id, values["product_line_code"])
+    fmea_reference = None
     if values.get("fmea_ref_id") is not None:
-        await _ensure_fmea(db, values["fmea_ref_id"])
+        fmea_reference = _approved_fmea_reference(await _ensure_fmea(
+            db, values["fmea_ref_id"], factory_id, values["product_line_code"],
+        ))
     values.setdefault("impact_qty", 0)
     values.setdefault("status", ComplaintStatus.OPEN.value)
     values.setdefault("has_rma", False)
@@ -601,9 +685,14 @@ async def create_complaint(db: AsyncSession, data, user_id: uuid.UUID) -> Custom
     _validate_initial_status(
         values.get("status", ComplaintStatus.OPEN.value),
         {status.value for status in ComplaintStatus},
-        {ComplaintStatus.CLOSED.value, ComplaintStatus.CANCELLED.value},
+        {ComplaintStatus.RESPONDED.value, ComplaintStatus.CLOSED.value, ComplaintStatus.CANCELLED.value},
         "complaint",
     )
+    intake, duplicate = await complaint_evidence_service.prepare_intake(
+        db, ComplaintCreate.model_validate(values), factory_id, user_id,
+    )
+    if duplicate is not None:
+        return duplicate
 
     existing = await db.execute(
         select(CustomerComplaint).where(CustomerComplaint.complaint_no == values["complaint_no"])
@@ -640,6 +729,11 @@ async def create_complaint(db: AsyncSession, data, user_id: uuid.UUID) -> Custom
     }
     complaint = CustomerComplaint(
         complaint_id=uuid.uuid4(),
+        factory_id=factory_id,
+        workflow_evidence=ComplaintWorkflow(
+            intake=intake, original_defect=values["defect_desc"], reported_quantity=values["impact_qty"],
+            fmea_reference=fmea_reference,
+        ).model_dump(mode="json"),
         **{key: value for key, value in values.items() if key in allowed},
     )
     complaint.created_by = user_id
@@ -650,7 +744,8 @@ async def create_complaint(db: AsyncSession, data, user_id: uuid.UUID) -> Custom
         complaint.complaint_id,
         "CREATE",
         user_id,
-        {key: _jsonable(getattr(complaint, key)) for key in allowed if hasattr(complaint, key)},
+        {"intake": intake.model_dump(mode="json", exclude={"site_key", "case_key"}),
+         **{key: _jsonable(getattr(complaint, key)) for key in allowed if hasattr(complaint, key)}},
     )
     await enqueue_embedding(db, "complaint", complaint.complaint_id, complaint.product_line_code, complaint.factory_id)
     try:
@@ -668,19 +763,48 @@ async def update_complaint(
     update_data,
     user_id: uuid.UUID,
 ) -> CustomerComplaint:
+    await db.refresh(complaint, with_for_update=True)
     values = _as_dict(update_data, exclude_unset=True)
+    await db.refresh(complaint, with_for_update=True)
+    history = complaint_evidence_service.workflow(complaint)
+    impact_fields = {"confirmed_serial_numbers", "confirmation_evidence_ref", "confirmed_shipment_ids", "confirmation_origin"}
+    if complaint.status == ComplaintStatus.CLOSED.value and (
+        impact_fields.intersection(values) or any(
+            field in values and values[field] != getattr(complaint, field) for field in (
+                "defect_desc", "impact_qty", "product_id", "batch_no", "customer_id", "product_line_code",
+            )
+        )
+    ):
+        raise ValueError("已结案的客户及产品事实须通过受控更正")
+    confirmed = None
+    if impact_fields.intersection(values):
+        confirmed = await complaint_evidence_service.stage_confirmed_impact(db, complaint, history, values, user_id)
+        values["impact_qty"] = len(confirmed.serial_numbers)
     if "product_line_code" in values and values["product_line_code"] is not None:
         await validate_product_line(db, values["product_line_code"])
     if "customer_id" in values and values["customer_id"] is not None:
-        await _ensure_customer(db, values["customer_id"])
+        customer = await _ensure_customer(db, values["customer_id"])
+        if customer.factory_id != complaint.factory_id:
+            raise ValueError("客诉客户不属于当前工厂")
+    if _complaint_link_identity_changed(complaint, values) and (
+        complaint_evidence_service.workflow(complaint).intake.customer_case_no
+        or complaint_evidence_service.workflow(complaint).reply_history
+    ):
+        raise ValueError("已有客户原单或回复凭证，须通过受控更正核对客户和厂线")
     if _complaint_link_identity_changed(complaint, values) and await _complaint_has_rmas(
         db, complaint.complaint_id
     ):
         raise ValueError("cannot change customer or product line while complaint has linked RMAs")
-    if "capa_ref_id" in values and values["capa_ref_id"] is not None:
-        await _ensure_capa(db, values["capa_ref_id"])
-    if "fmea_ref_id" in values and values["fmea_ref_id"] is not None:
-        await _ensure_fmea(db, values["fmea_ref_id"])
+    destination_line = values.get("product_line_code") or complaint.product_line_code
+    capa_id = values.get("capa_ref_id", complaint.capa_ref_id)
+    if capa_id is not None:
+        await _ensure_capa(db, capa_id, complaint.factory_id, destination_line)
+    fmea_id = values.get("fmea_ref_id", complaint.fmea_ref_id)
+    if fmea_id is not None:
+        fmea = await _ensure_fmea(db, fmea_id, complaint.factory_id, destination_line)
+    next_reference = history.fmea_reference
+    if fmea_id != complaint.fmea_ref_id:
+        next_reference = _approved_fmea_reference(fmea) if fmea_id is not None else None
     if "complaint_no" in values and values["complaint_no"] != complaint.complaint_no:
         existing = await db.execute(
             select(CustomerComplaint).where(
@@ -690,6 +814,8 @@ async def update_complaint(
         if existing.scalar_one_or_none():
             raise ValueError(f"complaint number '{values['complaint_no']}' already exists")
     if "status" in values and values["status"] is not None:
+        if values["status"] == ComplaintStatus.RESPONDED.value and complaint.status != values["status"]:
+            raise ValueError("仅可依据实际送达凭证标记已回复")
         _validate_direct_status_update(
             complaint.status,
             values["status"],
@@ -734,8 +860,22 @@ async def update_complaint(
         "supplier_id",
     }
     changed_fields = _apply_updates(complaint, values, allowed)
+    if confirmed is not None and confirmed != history.impact_confirmation:
+        if history.reported_quantity is None:
+            history.reported_quantity = changed_fields.get("impact_qty", {}).get("before", complaint.impact_qty)
+        if history.original_defect is None:
+            history.original_defect = changed_fields.get("defect_desc", {}).get("before", complaint.defect_desc)
+        history.impact_confirmation = confirmed
+        changed_fields["confirmed_impact"] = confirmed.model_dump(mode="json")
+    if next_reference != history.fmea_reference:
+        history.fmea_reference = next_reference
+        changed_fields["fmea_reference"] = next_reference.model_dump(mode="json") if next_reference else None
+    if "confirmed_impact" in changed_fields or "fmea_reference" in changed_fields:
+        complaint.workflow_evidence = history.model_dump(mode="json")
     if not changed_fields:
         return complaint
+    if values.get("change_reason"):
+        changed_fields["change_reason"] = values["change_reason"]
 
     await _audit(
         db, "customer_complaints", complaint.complaint_id, "UPDATE", user_id, changed_fields
@@ -755,15 +895,52 @@ async def transition_complaint(
     complaint: CustomerComplaint,
     action: str,
     user_id: uuid.UUID,
+    *,
+    closure: ComplaintCloseRequest | None = None,
+    cancellation: ComplaintCancellationRequest | None = None,
+    reopening: ComplaintReopenRequest | None = None,
 ) -> CustomerComplaint:
+    await db.refresh(complaint, with_for_update=True)
     old_status = complaint.status
+    reopened = None
+    if action == "reopen":
+        if reopening is None:
+            raise ValueError("重开客诉须保留客户补充的实际序列号和凭证")
+        previous = complaint_evidence_service.workflow(complaint)
+        reopened = complaint_evidence_service.stage_reopening(complaint, reopening, user_id)
+        if reopened in previous.reopenings:
+            return complaint
     new_status = transition_complaint_status(complaint.status, action)
-    complaint.status = new_status
     changed_fields = {"action": action, "status": {"before": old_status, "after": new_status}}
+    if reopened is not None:
+        complaint.closed_at = None
+        changed_fields["reopening"] = reopened.model_dump(mode="json")
+    if action == "cancel":
+        if cancellation is None:
+            raise ValueError("取消客诉须记录原因及客户撤回凭证")
+        outstanding = await db.scalar(select(RMARecord.rma_id).where(
+            RMARecord.complaint_id == complaint.complaint_id, RMARecord.received_date.is_not(None),
+            RMARecord.status.not_in([RMAStatus.CLOSED.value, RMAStatus.CANCELLED.value]),
+        ).limit(1).with_for_update())
+        if outstanding:
+            raise ValueError("关联退货有尚待处置的实物，先完成核对与处置")
+        changed_fields.update(cancellation.model_dump(mode="json"))
+    if action == "mark_responded":
+        reply = complaint_evidence_service.delivered_final(complaint_evidence_service.workflow(complaint))
+        changed_fields["final_reply_version"] = reply.version
     if new_status == ComplaintStatus.CLOSED.value:
-        complaint.closed_at = datetime.now(UTC)
+        if closure is None:
+            raise ValueError("客诉结案须核对正式回复、处置、纠正及客户确认凭证")
+        now = datetime.now(UTC)
+        approved = await complaint_evidence_service.verify_closure(db, complaint, closure, user_id, now)
+        changed_fields["closure_basis"] = approved.closure_basis
+        changed_fields["final_reply_version"] = approved.final_reply.version
+        changed_fields["customer_confirmation"] = closure.model_dump(mode="json", exclude_none=True).get("customer_confirmation")
+        changed_fields["closure"] = approved.model_dump(mode="json")
+        complaint.closed_at = now
         changed_fields["closed_at"] = _jsonable(complaint.closed_at)
 
+    complaint.status = new_status
     await _audit(
         db,
         "customer_complaints",
@@ -772,6 +949,7 @@ async def transition_complaint(
         user_id,
         changed_fields,
     )
+    await enqueue_embedding(db, "complaint", complaint.complaint_id, complaint.product_line_code, complaint.factory_id)
     await db.commit()
     await db.refresh(complaint)
     return complaint
@@ -783,8 +961,13 @@ async def link_complaint_capa(
     capa_ref_id: uuid.UUID,
     user_id: uuid.UUID,
 ) -> CustomerComplaint:
-    await _ensure_capa(db, capa_ref_id)
+    await db.refresh(complaint, with_for_update=True)
+    await _ensure_capa(db, capa_ref_id, complaint.factory_id, complaint.product_line_code)
     old_value = complaint.capa_ref_id
+    if old_value == capa_ref_id:
+        return complaint
+    if complaint.status == "closed":
+        raise ValueError("已结案的整改证据须通过受控更正")
     complaint.capa_ref_id = capa_ref_id
     await _audit(
         db,
@@ -805,8 +988,17 @@ async def link_complaint_fmea(
     fmea_ref_id: uuid.UUID,
     user_id: uuid.UUID,
 ) -> CustomerComplaint:
-    await _ensure_fmea(db, fmea_ref_id)
+    await db.refresh(complaint, with_for_update=True)
+    fmea = await _ensure_fmea(db, fmea_ref_id, complaint.factory_id, complaint.product_line_code)
+    history = complaint_evidence_service.workflow(complaint)
     old_value = complaint.fmea_ref_id
+    if old_value == fmea_ref_id and history.fmea_reference is not None:
+        return complaint
+    if complaint.status == "closed":
+        raise ValueError("已结案的整改证据须通过受控更正")
+    reference = _approved_fmea_reference(fmea)
+    history.fmea_reference = reference
+    complaint.workflow_evidence = history.model_dump(mode="json")
     complaint.fmea_ref_id = fmea_ref_id
     await _audit(
         db,
@@ -814,7 +1006,8 @@ async def link_complaint_fmea(
         complaint.complaint_id,
         "LINK_FMEA",
         user_id,
-        {"fmea_ref_id": {"before": _jsonable(old_value), "after": _jsonable(fmea_ref_id)}},
+        {"fmea_ref_id": {"before": _jsonable(old_value), "after": _jsonable(fmea_ref_id)},
+         "fmea_reference": reference.model_dump(mode="json")},
     )
     await db.commit()
     await db.refresh(complaint)
@@ -827,6 +1020,14 @@ async def create_capa_from_complaint(
     document_no: str,
     user_id: uuid.UUID,
 ):
+    await db.refresh(complaint, with_for_update=True)
+    if complaint.capa_ref_id is not None:
+        linked = await _ensure_capa(db, complaint.capa_ref_id, complaint.factory_id, complaint.product_line_code)
+        if linked.document_no == document_no:
+            return linked
+        raise ValueError("本客诉已有整改报告，请核对已关联单据")
+    if complaint.status not in {"open", "investigating", "responded"}:
+        raise ValueError("已结束的客诉不能新建 8D")
     await validate_product_line(db, complaint.product_line_code)
     existing = await db.execute(select(CAPAEightD).where(CAPAEightD.document_no == document_no))
     if existing.scalar_one_or_none():
@@ -842,6 +1043,7 @@ async def create_capa_from_complaint(
         severity=complaint.severity,
         due_date=complaint.due_date,
         product_line_code=complaint.product_line_code,
+        factory_id=complaint.factory_id,
         created_by=user_id,
     )
     db.add(capa)
@@ -938,14 +1140,27 @@ async def get_rma_record(db: AsyncSession, rma_id: uuid.UUID) -> RMARecord | Non
     return await db.get(RMARecord, rma_id)
 
 
-async def create_rma_record(db: AsyncSession, data, user_id: uuid.UUID) -> RMARecord:
+async def create_rma_record(db: AsyncSession, data, user_id: uuid.UUID, *, factory_id: uuid.UUID | None = None) -> RMARecord:
     values = _as_dict(data)
+    request = RMARecordCreate.model_validate(values)
+    if request.requested_qty is not None and request.requested_qty != request.return_qty:
+        raise ValueError("申请数量与退货数量字段不一致")
+    if request.received_date is not None:
+        raise ValueError("实际收货须通过仓库实收登记")
+    if request.responsibility not in {None, "unknown"}:
+        raise ValueError("责任结论须通过正式责任审批")
     await validate_product_line(db, values["product_line_code"])
-    await _ensure_customer(db, values["customer_id"])
+    customer = await _ensure_customer(db, values["customer_id"])
+    factory_id = factory_id or customer.factory_id
+    if customer.factory_id != factory_id:
+        raise ValueError("退货客户不属于当前工厂")
     if values.get("capa_ref_id") is not None:
-        await _ensure_capa(db, values["capa_ref_id"])
+        await _ensure_capa(db, values["capa_ref_id"], factory_id, values["product_line_code"])
+    fmea_reference = None
     if values.get("fmea_ref_id") is not None:
-        await _ensure_fmea(db, values["fmea_ref_id"])
+        fmea_reference = _approved_fmea_reference(await _ensure_fmea(
+            db, values["fmea_ref_id"], factory_id, values["product_line_code"],
+        ))
     linked_complaint = None
     if values.get("complaint_id"):
         linked_complaint = await _ensure_complaint(db, values["complaint_id"])
@@ -953,6 +1168,10 @@ async def create_rma_record(db: AsyncSession, data, user_id: uuid.UUID) -> RMARe
             values["customer_id"],
             values["product_line_code"],
             linked_complaint,
+            factory_id=factory_id,
+            product_id=values.get("product_id"),
+            batch_no=values.get("batch_no"),
+            serial_number=values.get("serial_number"),
         )
     values.setdefault("status", RMAStatus.OPEN.value)
     _validate_initial_status(
@@ -995,9 +1214,15 @@ async def create_rma_record(db: AsyncSession, data, user_id: uuid.UUID) -> RMARe
     }
     rma = RMARecord(
         rma_id=uuid.uuid4(),
+        factory_id=factory_id,
+        workflow_evidence=RMAWorkflow(
+            product_revision=request.product_revision, customer_site=request.customer_site, fmea_reference=fmea_reference,
+        ).model_dump(mode="json"),
         **{key: value for key, value in values.items() if key in allowed},
     )
     rma.created_by = user_id
+    if request.authorization is not None:
+        rma_evidence_service.stage_authorization(db, rma, request.authorization, user_id)
     old_has_rma = linked_complaint.has_rma if linked_complaint is not None else None
     if linked_complaint is not None:
         linked_complaint.has_rma = True
@@ -1035,24 +1260,46 @@ async def update_rma_record(
     update_data,
     user_id: uuid.UUID,
 ) -> RMARecord:
+    await db.refresh(rma, with_for_update=True)
     values = _as_dict(update_data, exclude_unset=True)
+    evidence = rma_evidence_service.workflow(rma)
+    if "received_date" in values and values["received_date"] != rma.received_date:
+        raise ValueError("实际收货须通过仓库实收登记")
+    if (evidence.authorization or evidence.receipts or evidence.legacy_unit) and any(
+        field in values and values[field] != getattr(rma, field) for field in (
+            "customer_id", "product_line_code", "product_id", "batch_no", "serial_number", "return_qty", "received_date",
+        )
+    ):
+        raise ValueError("已有授权或实收后，须按证据更正流程核对退货范围")
     if "product_line_code" in values and values["product_line_code"] is not None:
         await validate_product_line(db, values["product_line_code"])
     if "customer_id" in values and values["customer_id"] is not None:
-        await _ensure_customer(db, values["customer_id"])
+        customer = await _ensure_customer(db, values["customer_id"])
+        if customer.factory_id != rma.factory_id:
+            raise ValueError("退货客户不属于当前工厂")
     linked_complaint = None
     effective_link = _effective_rma_link_tuple(rma, values)
     if (
         effective_link is not None
-        and {"complaint_id", "customer_id", "product_line_code"} & values.keys()
+        and {"complaint_id", "customer_id", "product_line_code", "product_id", "batch_no", "serial_number"} & values.keys()
     ):
         complaint_id, customer_id, product_line_code = effective_link
         linked_complaint = await _ensure_complaint(db, complaint_id)
-        _validate_rma_complaint_link(customer_id, product_line_code, linked_complaint)
-    if "capa_ref_id" in values and values["capa_ref_id"] is not None:
-        await _ensure_capa(db, values["capa_ref_id"])
-    if "fmea_ref_id" in values and values["fmea_ref_id"] is not None:
-        await _ensure_fmea(db, values["fmea_ref_id"])
+        _validate_rma_complaint_link(
+            customer_id, product_line_code, linked_complaint, factory_id=rma.factory_id,
+            product_id=values.get("product_id", rma.product_id), batch_no=values.get("batch_no", rma.batch_no),
+            serial_number=values.get("serial_number", rma.serial_number),
+        )
+    destination_line = values.get("product_line_code") or rma.product_line_code
+    capa_id = values.get("capa_ref_id", rma.capa_ref_id)
+    if capa_id is not None:
+        await _ensure_capa(db, capa_id, rma.factory_id, destination_line)
+    fmea_id = values.get("fmea_ref_id", rma.fmea_ref_id)
+    if fmea_id is not None:
+        fmea = await _ensure_fmea(db, fmea_id, rma.factory_id, destination_line)
+    next_reference = evidence.fmea_reference
+    if fmea_id != rma.fmea_ref_id:
+        next_reference = _approved_fmea_reference(fmea) if fmea_id is not None else None
     if "rma_no" in values and values["rma_no"] != rma.rma_no:
         existing = await db.execute(select(RMARecord).where(RMARecord.rma_no == values["rma_no"]))
         if existing.scalar_one_or_none():
@@ -1073,6 +1320,8 @@ async def update_rma_record(
             VALID_RESPONSIBILITIES,
             "responsibility",
         )
+        if values["responsibility"] != rma.responsibility:
+            raise ValueError("责任结论须通过正式责任审批或更正")
 
     allowed = {
         "rma_no",
@@ -1102,6 +1351,10 @@ async def update_rma_record(
         old_complaint = await _ensure_complaint(db, rma.complaint_id)
 
     changed_fields = _apply_updates(rma, values, allowed)
+    if next_reference != evidence.fmea_reference:
+        evidence.fmea_reference = next_reference
+        rma.workflow_evidence = evidence.model_dump(mode="json")
+        changed_fields["fmea_reference"] = next_reference.model_dump(mode="json") if next_reference else None
     if linked_complaint is not None and not linked_complaint.has_rma:
         old_has_rma = linked_complaint.has_rma
         linked_complaint.has_rma = True
@@ -1138,16 +1391,50 @@ async def transition_rma(
     rma: RMARecord,
     action: str,
     user_id: uuid.UUID,
+    *,
+    closure: RMAClosureRequest | RMAFormalClosureRequest | None = None,
+    cancellation: RMACancellationRequest | None = None,
 ) -> RMARecord:
+    await db.refresh(rma, with_for_update=True)
     old_status = rma.status
-    new_status = transition_rma_status(rma.status, action)
-    rma.status = new_status
+    new_status = transition_rma_status(old_status, action)
     changed_fields = {"action": action, "status": {"before": old_status, "after": new_status}}
+    if new_status == RMAStatus.CANCELLED.value:
+        if rma.received_date is not None:
+            raise ValueError("已有实收的退货须先完成核对和处置")
+        if cancellation is None:
+            raise ValueError("取消退货须保留客户撤回和未收货的物流凭证")
+        changed_fields["cancellation"] = cancellation.model_dump()
     if new_status == RMAStatus.CLOSED.value:
+        if rma.received_date is None or rma.received_date > date.today():
+            raise ValueError("关闭 RMA 前须记录实际收货日期")
+        evidence = rma_evidence_service.workflow(rma)
+        if isinstance(closure, RMAFormalClosureRequest):
+            approved = rma_evidence_service.stage_formal_closure(rma, closure, user_id)
+            changed_fields["closure"] = approved.model_dump(mode="json")
+        else:
+            if evidence.receipts or evidence.authorization or evidence.analysis_records or evidence.responsibility_decisions or evidence.dispositions:
+                raise ValueError("现有逐件记录须以正式分析、责任审批和实际执行凭证结案")
+            if not (rma.analysis_result or "").strip() or rma.responsibility not in VALID_RESPONSIBILITIES - {"unknown"}:
+                raise ValueError("关闭 RMA 前须记录分析结果并确认责任")
+            if closure is None:
+                raise ValueError("关闭 RMA 前须提供实收与处置凭证和结论")
+            if closure.received_qty != closure.disposed_qty:
+                raise ValueError("已处置数量必须与实收数量一致")
+            if evidence.legacy_unit is not None and closure.received_qty != 1:
+                raise ValueError("结案实收数量必须与已登记的实际序列号一致")
+            changed_fields["closure"] = {
+                **closure.model_dump(),
+                "received_date": rma.received_date,
+                "analysis_result": rma.analysis_result,
+                "responsibility": rma.responsibility,
+            }
         rma.closed_at = datetime.now(UTC)
         changed_fields["closed_at"] = _jsonable(rma.closed_at)
 
+    rma.status = new_status
     await _audit(db, "rma_records", rma.rma_id, "TRANSITION", user_id, changed_fields)
+    await enqueue_embedding(db, "rma", rma.rma_id, rma.product_line_code, rma.factory_id)
     await db.commit()
     await db.refresh(rma)
     return rma
@@ -1160,7 +1447,10 @@ async def link_rma_complaint(
     user_id: uuid.UUID,
 ) -> RMARecord:
     complaint = await _ensure_complaint(db, complaint_id)
-    _validate_rma_complaint_link(rma.customer_id, rma.product_line_code, complaint)
+    _validate_rma_complaint_link(
+        rma.customer_id, rma.product_line_code, complaint, factory_id=rma.factory_id,
+        product_id=rma.product_id, batch_no=rma.batch_no, serial_number=rma.serial_number,
+    )
     old_complaint_id = rma.complaint_id
     old_has_rma = complaint.has_rma
     old_complaint = None
@@ -1203,8 +1493,13 @@ async def link_rma_capa(
     capa_ref_id: uuid.UUID,
     user_id: uuid.UUID,
 ) -> RMARecord:
-    await _ensure_capa(db, capa_ref_id)
+    await db.refresh(rma, with_for_update=True)
+    await _ensure_capa(db, capa_ref_id, rma.factory_id, rma.product_line_code)
     old_value = rma.capa_ref_id
+    if old_value == capa_ref_id:
+        return rma
+    if rma.status == "closed":
+        raise ValueError("已结案的整改证据须通过受控更正")
     rma.capa_ref_id = capa_ref_id
     await _audit(
         db,
@@ -1225,8 +1520,17 @@ async def link_rma_fmea(
     fmea_ref_id: uuid.UUID,
     user_id: uuid.UUID,
 ) -> RMARecord:
-    await _ensure_fmea(db, fmea_ref_id)
+    await db.refresh(rma, with_for_update=True)
+    fmea = await _ensure_fmea(db, fmea_ref_id, rma.factory_id, rma.product_line_code)
+    history = rma_evidence_service.workflow(rma)
     old_value = rma.fmea_ref_id
+    if old_value == fmea_ref_id and history.fmea_reference is not None:
+        return rma
+    if rma.status == "closed":
+        raise ValueError("已结案的整改证据须通过受控更正")
+    reference = _approved_fmea_reference(fmea)
+    history.fmea_reference = reference
+    rma.workflow_evidence = history.model_dump(mode="json")
     rma.fmea_ref_id = fmea_ref_id
     await _audit(
         db,
@@ -1234,7 +1538,8 @@ async def link_rma_fmea(
         rma.rma_id,
         "LINK_FMEA",
         user_id,
-        {"fmea_ref_id": {"before": _jsonable(old_value), "after": _jsonable(fmea_ref_id)}},
+        {"fmea_ref_id": {"before": _jsonable(old_value), "after": _jsonable(fmea_ref_id)},
+         "fmea_reference": reference.model_dump(mode="json")},
     )
     await db.commit()
     await db.refresh(rma)
@@ -1247,6 +1552,7 @@ async def _get_spc_cpks_for_customer(
     db: AsyncSession,
     customer_id: uuid.UUID | None,
     product_line: str | None,
+    *, factory_ids: list[uuid.UUID] | None = None, allowed_product_lines: list[str] | None = None,
 ) -> list[dict]:
     """Return list of {product_line_code, cpk, ppk, last_updated} for the given customer/product line."""
     from app.models.spc import InspectionCharacteristic
@@ -1276,11 +1582,12 @@ async def _get_spc_cpks_for_customer(
 
     if not product_lines:
         return []
-
-    result = await db.execute(
-        select(InspectionCharacteristic)
-        .where(InspectionCharacteristic.product_line.in_(product_lines))
-    )
+    if allowed_product_lines is not None:
+        product_lines.intersection_update(allowed_product_lines)
+    query = select(InspectionCharacteristic).where(InspectionCharacteristic.product_line.in_(product_lines))
+    if factory_ids is not None:
+        query = query.where(InspectionCharacteristic.factory_id.in_(factory_ids))
+    result = await db.execute(query)
     characteristics = result.scalars().all()
 
     cpks = []
@@ -1313,6 +1620,7 @@ async def _get_warranty_total(
     product_line: str | None,
     date_from: date,
     date_to: date,
+    *, factory_ids: list[uuid.UUID] | None = None, allowed_product_lines: list[str] | None = None,
 ) -> float:
     query = select(func.coalesce(func.sum(WarrantyRecord.amount), 0.0)).where(
         WarrantyRecord.claim_date >= date_from,
@@ -1322,6 +1630,10 @@ async def _get_warranty_total(
         query = query.where(WarrantyRecord.customer_id == customer_id)
     if product_line:
         query = query.where(WarrantyRecord.product_line_code == product_line)
+    if factory_ids is not None:
+        query = query.where(WarrantyRecord.factory_id.in_(factory_ids))
+    if allowed_product_lines is not None:
+        query = query.where(WarrantyRecord.product_line_code.in_(allowed_product_lines))
     result = await db.execute(query)
     return result.scalar_one()
 
@@ -1332,6 +1644,7 @@ async def _get_customer_audit_summary(
     product_line: str | None,
     date_from: date,
     date_to: date,
+    *, factory_ids: list[uuid.UUID] | None = None, allowed_product_lines: list[str] | None = None,
 ) -> dict:
     from app.models.audit_finding import AuditFinding
     from app.models.audit_plan import AuditPlan
@@ -1348,6 +1661,10 @@ async def _get_customer_audit_summary(
             query = query.where(AuditPlan.customer_name == target.name)
     if product_line:
         query = query.where(AuditPlan.product_line_code == product_line)
+    if factory_ids is not None:
+        query = query.where(AuditPlan.factory_id.in_(factory_ids))
+    if allowed_product_lines is not None:
+        query = query.where(AuditPlan.product_line_code.in_(allowed_product_lines))
 
     result = await db.execute(query)
     plans = result.scalars().all()
@@ -1376,8 +1693,12 @@ async def dashboard(
     date_to: date | None = None,
     shipment_qty: int | None = None,
     factory_id: uuid.UUID | None = None,
+    *,
+    allowed_product_lines: list[str] | None = None,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
 ) -> dict:
     window_start, window_end = _normalize_window(date_from, date_to)
+    factory_ids = [factory_id] if factory_id is not None else allowed_factory_ids
     complaint_conditions = []
     rma_conditions = []
     if product_line:
@@ -1389,6 +1710,12 @@ async def dashboard(
     if factory_id is not None:
         complaint_conditions.append(CustomerComplaint.factory_id == factory_id)
         rma_conditions.append(RMARecord.factory_id == factory_id)
+    elif allowed_factory_ids is not None:
+        complaint_conditions.append(CustomerComplaint.factory_id.in_(allowed_factory_ids))
+        rma_conditions.append(RMARecord.factory_id.in_(allowed_factory_ids))
+    if allowed_product_lines is not None:
+        complaint_conditions.append(CustomerComplaint.product_line_code.in_(allowed_product_lines))
+        rma_conditions.append(RMARecord.product_line_code.in_(allowed_product_lines))
     complaint_conditions.append(CustomerComplaint.received_date >= window_start)
     complaint_conditions.append(CustomerComplaint.received_date <= window_end)
     rma_conditions.append(RMARecord.received_date >= window_start)
@@ -1443,9 +1770,6 @@ async def dashboard(
     overdue_count = sum(
         1 for complaint in complaints if complaint_is_overdue(complaint.status, complaint.due_date)
     )
-    independent_rma_qty = sum(
-        rma.return_qty or 0 for rma in rma_records if rma.complaint_id is None
-    )
     impact_qty = sum(complaint.impact_qty or 0 for complaint in complaints)
 
     customer_conditions = []
@@ -1453,6 +1777,8 @@ async def dashboard(
         customer_conditions.append(Customer.customer_id == customer_id)
     if factory_id is not None:
         customer_conditions.append(Customer.factory_id == factory_id)
+    elif allowed_factory_ids is not None:
+        customer_conditions.append(Customer.factory_id.in_(allowed_factory_ids))
     customers_result = await db.execute(
         select(Customer).where(*customer_conditions).order_by(Customer.name)
     )
@@ -1465,17 +1791,18 @@ async def dashboard(
             date_from=window_start,
             date_to=window_end,
             shipment_qty=shipment_qty if customer_id else None,
+            allowed_product_lines=allowed_product_lines,
         )
         for customer in customers
     ]
 
     # Calculate avg satisfaction properly via aggregation
     if customer_id:
-        target = await db.get(Customer, customer_id)
+        target = next(iter(customers), None)
         avg_satisfaction = target.satisfaction_score if target and target.satisfaction_score is not None else None
     else:
         sat_result = await db.execute(
-            select(func.avg(Customer.satisfaction_score)).where(Customer.satisfaction_score.isnot(None))
+            select(func.avg(Customer.satisfaction_score)).where(Customer.satisfaction_score.isnot(None), *customer_conditions)
         )
         avg_satisfaction = sat_result.scalar()
 
@@ -1486,7 +1813,7 @@ async def dashboard(
             "overdue_count": overdue_count,
             "rma_count": len(rma_records),
             "return_qty": sum(rma.return_qty or 0 for rma in rma_records),
-            "independent_rma_qty": independent_rma_qty,
+            "independent_rma_qty": sum(summary["independent_rma_qty"] for summary in customer_summaries),
             "impact_qty": impact_qty,
         },
         "customers": customer_summaries,
@@ -1496,10 +1823,16 @@ async def dashboard(
         "rma_by_status": rma_by_status,
         "rma_by_responsibility": rma_by_responsibility,
         # Enhanced fields
-        "spc_cpks": await _get_spc_cpks_for_customer(db, customer_id, product_line),
-        "warranty_total": await _get_warranty_total(db, customer_id, product_line, window_start, window_end),
+        "spc_cpks": await _get_spc_cpks_for_customer(
+            db, customer_id, product_line, factory_ids=factory_ids, allowed_product_lines=allowed_product_lines,
+        ),
+        "warranty_total": await _get_warranty_total(
+            db, customer_id, product_line, window_start, window_end, factory_ids=factory_ids, allowed_product_lines=allowed_product_lines,
+        ),
         "avg_satisfaction": avg_satisfaction,
-        "audit_summary": await _get_customer_audit_summary(db, customer_id, product_line, window_start, window_end),
+        "audit_summary": await _get_customer_audit_summary(
+            db, customer_id, product_line, window_start, window_end, factory_ids=factory_ids, allowed_product_lines=allowed_product_lines,
+        ),
     }
 
 
@@ -1566,7 +1899,10 @@ async def delete_shipment(db: AsyncSession, customer_id: uuid.UUID, shipment_id:
 
 # ─── PPM 发运量查询 ───
 
-async def _get_shipment_qty_for_window(db: AsyncSession, customer_id: uuid.UUID | None, product_line_code: str | None, date_from: date, date_to: date) -> int | None:
+async def _get_shipment_qty_for_window(
+    db: AsyncSession, customer_id: uuid.UUID | None, product_line_code: str | None, date_from: date, date_to: date,
+    *, factory_id: uuid.UUID | None = None, allowed_product_lines: list[str] | None = None,
+) -> int | None:
     query = select(func.coalesce(func.sum(ShipmentRecord.quantity), 0)).where(
         ShipmentRecord.shipment_date >= date_from,
         ShipmentRecord.shipment_date <= date_to,
@@ -1575,6 +1911,10 @@ async def _get_shipment_qty_for_window(db: AsyncSession, customer_id: uuid.UUID 
         query = query.where(ShipmentRecord.customer_id == customer_id)
     if product_line_code:
         query = query.where(ShipmentRecord.product_line_code == product_line_code)
+    if factory_id is not None:
+        query = query.where(ShipmentRecord.factory_id == factory_id)
+    if allowed_product_lines is not None:
+        query = query.where(ShipmentRecord.product_line_code.in_(allowed_product_lines))
     result = await db.execute(query)
     total = result.scalar_one()
     return total if total > 0 else None
@@ -1587,53 +1927,12 @@ async def create_scar_from_complaint(
     req_data: dict,
     user_id: uuid.UUID,
 ):
-    # 1. Query complaint
-    result = await db.execute(
-        select(CustomerComplaint).where(CustomerComplaint.complaint_id == complaint_id)
-    )
-    complaint = result.scalar_one_or_none()
-    if not complaint:
-        raise ValueError("客诉不存在")
-
-    # 2. Verify supplier responsibility
+    complaint = await _ensure_complaint(db, complaint_id)
+    await db.refresh(complaint, with_for_update=True)
     if not complaint.supplier_responsibility:
         raise ValueError("该客诉未判定为供应商责任，无法创建 SCAR")
-
-    # 3. Verify not already linked
-    if complaint.scar_ref_id:
-        raise ValueError("该客诉已关联 SCAR，无法重复创建")
-
-    # 4. Determine supplier_id
-    supplier_id = req_data.get("supplier_id") or complaint.supplier_id
-    if not supplier_id:
-        raise ValueError("缺少责任供应商信息")
-
-    # 5. Determine description
-    description = req_data.get("description") or complaint.defect_desc or "客诉关联 SCAR"
-
-    # 6. Create SCAR + backfill in same transaction
-    scar = await scar_service._create_scar_without_commit(
-        db,
-        supplier_id=supplier_id,
-        source_type="complaint",
-        source_id=complaint_id,
-        description=description,
-        requested_action=req_data.get("requested_action"),
-        due_date=req_data.get("due_date"),
-        issued_by=user_id,
-        product_line_code=complaint.product_line_code,
-    )
-
-    complaint.scar_ref_id = scar.scar_id
-
-    audit = AuditLog(
-        table_name="customer_complaints",
-        record_id=complaint_id,
-        action="CREATE_SCAR",
-        changed_fields={"scar_id": str(scar.scar_id), "scar_no": scar.scar_no},
-        operated_by=user_id,
-    )
-    db.add(audit)
+    supplier_id = _resolve_responsible_supplier(complaint, req_data.get("supplier_id"))
+    scar = await _reuse_or_stage_scar(db, complaint, supplier_id, req_data, user_id)
     await db.commit()
     return scar
 
@@ -1644,51 +1943,87 @@ async def create_scar_from_rma(
     req_data: dict,
     user_id: uuid.UUID,
 ):
-    result = await db.execute(
-        select(RMARecord).where(RMARecord.rma_id == rma_id)
-    )
-    rma = result.scalar_one_or_none()
+    rma = await db.get(RMARecord, rma_id)
     if not rma:
         raise ValueError("RMA 不存在")
-
+    linked_id = rma.complaint_id
+    complaint = await _ensure_complaint(db, linked_id) if linked_id else None
+    if complaint is not None:
+        await db.refresh(complaint, with_for_update=True)
+    await db.refresh(rma, with_for_update=True)
+    if linked_id != rma.complaint_id:
+        raise ValueError("退货已变更客诉关联，请刷新后重新核对范围")
     if rma.responsibility != "supplier":
         raise ValueError('该 RMA 责任判定不是"供应商"，无法创建 SCAR')
-
-    if rma.scar_ref_id:
-        raise ValueError("该 RMA 已关联 SCAR，无法重复创建")
-
-    supplier_id = req_data.get("supplier_id")
-    if not supplier_id:
-        raise ValueError("缺少责任供应商信息（RMA 未记录供应商，请手动指定）")
-
-    description = req_data.get("description")
-    if not description:
-        parts = [rma.defect_type or "RMA"]
-        if rma.analysis_result:
-            parts.append(rma.analysis_result)
-        description = " — ".join(parts)
-
-    scar = await scar_service._create_scar_without_commit(
-        db,
-        supplier_id=supplier_id,
-        source_type="rma",
-        source_id=rma_id,
-        description=description,
-        requested_action=req_data.get("requested_action"),
-        due_date=req_data.get("due_date"),
-        issued_by=user_id,
-        product_line_code=rma.product_line_code,
-    )
-
-    rma.scar_ref_id = scar.scar_id
-
-    audit = AuditLog(
-        table_name="rma_records",
-        record_id=rma_id,
-        action="CREATE_SCAR",
-        changed_fields={"scar_id": str(scar.scar_id), "scar_no": scar.scar_no},
-        operated_by=user_id,
-    )
-    db.add(audit)
+    if complaint is not None:
+        _validate_rma_complaint_link(
+            rma.customer_id, rma.product_line_code, complaint, factory_id=rma.factory_id,
+            product_id=rma.product_id, batch_no=rma.batch_no, serial_number=rma.serial_number,
+        )
+    supplier_id = _resolve_responsible_supplier(complaint, req_data.get("supplier_id"))
+    source = complaint if complaint is not None and complaint.supplier_responsibility else rma
+    if rma.scar_ref_id is not None and source.scar_ref_id not in {None, rma.scar_ref_id}:
+        raise ValueError("客诉与退货已有关联不同的整改单，须复核已有证据")
+    if rma.scar_ref_id is not None and source.scar_ref_id is None:
+        raise ValueError("已有退货整改单，须先复核与客诉的现有关系")
+    scar = await _reuse_or_stage_scar(db, source, supplier_id, req_data, user_id)
+    if source is not rma and rma.scar_ref_id is None:
+        _record_scar_link(db, rma, scar, user_id, "LINK_SCAR")
     await db.commit()
+    return scar
+
+
+def _resolve_responsible_supplier(complaint: CustomerComplaint | None, requested: uuid.UUID | None) -> uuid.UUID:
+    complaint_supplier = complaint.supplier_id if complaint else None
+    if complaint_supplier and requested and requested != complaint_supplier:
+        raise ValueError("已有责任供应商与提交对象不一致")
+    supplier_id = complaint_supplier or requested
+    if not supplier_id:
+        raise ValueError("缺少责任供应商信息")
+    return supplier_id
+
+
+def _record_scar_link(db, source, scar, user_id, action):
+    is_complaint = isinstance(source, CustomerComplaint)
+    source.scar_ref_id = scar.scar_id
+    db.add(AuditLog(
+        table_name=source.__tablename__, record_id=source.complaint_id if is_complaint else source.rma_id,
+        action=action, changed_fields={"scar_id": str(scar.scar_id), "scar_no": scar.scar_no},
+        operated_by=user_id, factory_id=source.factory_id,
+    ))
+
+
+async def _reuse_or_stage_scar(db, source, supplier_id, req_data, user_id):
+    is_complaint = isinstance(source, CustomerComplaint)
+    source_type = "complaint" if is_complaint else "rma"
+    source_id = source.complaint_id if is_complaint else source.rma_id
+    if source.scar_ref_id is not None:
+        existing = await db.get(SupplierSCAR, source.scar_ref_id)
+        if existing is None or (existing.factory_id, existing.product_line_code, existing.supplier_id) != (
+            source.factory_id, source.product_line_code, supplier_id,
+        ):
+            raise ValueError("已有整改单与本次确认的供应商和工厂范围不符")
+        return existing
+    history = complaint_evidence_service.workflow(source) if is_complaint else rma_evidence_service.workflow(source)
+    revision = history.intake.product_revision if is_complaint else history.product_revision
+    description = source.defect_desc if is_complaint else source.defect_type
+    scar = await scar_service._create_scar_without_commit(
+        db, supplier_id=supplier_id, source_type=source_type, source_id=source_id,
+        description=req_data.get("description") or description, requested_action=req_data.get("requested_action"),
+        due_date=req_data.get("due_date"), issued_by=user_id, product_line_code=source.product_line_code,
+        factory_id=source.factory_id,
+    )
+    scar.status = "draft"
+    scar.issued_by = None
+    scar.issued_date = None
+    scar.issuance_history = SCARIssuanceHistory(
+        drafted_by=user_id, draft=SCARDraftFacts(
+            part_no=source.product_id, part_revision=revision, lot_numbers=[source.batch_no] if source.batch_no else [],
+        ),
+    ).model_dump(mode="json")
+    _record_scar_link(db, source, scar, user_id, "CREATE_SCAR")
+    await enqueue_embedding(db, "scar", scar.scar_id, scar.product_line_code, scar.factory_id)
+    await enqueue_embedding(
+        db, source_type, source_id, source.product_line_code, source.factory_id,
+    )
     return scar

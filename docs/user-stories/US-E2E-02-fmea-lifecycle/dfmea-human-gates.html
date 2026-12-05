@@ -1,0 +1,267 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DFMEA 人工门禁测试</title><style>*{box-sizing:border-box}html{color-scheme:light dark}body{margin:0;background:Canvas;color:CanvasText;font:1.08rem/1.8 system-ui,sans-serif;overflow-wrap:anywhere}main{max-width:43rem;padding:1.2rem clamp(1rem,4vw,2.2rem) 4rem;margin:auto}h1{font-size:1.8rem;line-height:1.3}h2{font-size:1.4rem;margin:2.3rem 0 .6rem}h3{font-size:1.15rem;line-height:1.55;margin:.8rem 0}h3 small{display:block;color:#437b76;font-size:.82rem;font-weight:650}p{margin:.55rem 0}section{border-top:1px solid #8886;padding:.7rem 0 1.1rem;scroll-margin-top:1rem}details{margin:.6rem 0}summary,a{padding:.55rem .25rem;color:#176466;cursor:pointer}nav a{display:block;line-height:1.5}li+li{margin-top:.45rem}ul{padding-left:1.35rem}table{border-collapse:collapse;width:100%;font-size:.92em}td,th{text-align:left;padding:.15rem;border-bottom:1px solid #8886}footer{font-size:.9rem;margin-top:1.3rem}code{font-variant-numeric:tabular-nums}a:focus-visible,summary:focus-visible{outline:2px solid currentColor}@media(prefers-color-scheme:dark){summary,a,h3 small{color:#83d8ca}}</style><main><h1 id="top">DFMEA 人工门禁测试</h1><section id="run"><h2>2026-12-01 实测</h2><p><strong>68 项产品测试，27 项通过，41 项失败，0 项跳过。</strong></p><ul><li>后端 24 项通过、35 项失败。失效后果缺失仍能送审，同厂未授权产品线的详情、历史和批准能通过。</li><li>前端组件 3 项通过、2 项失败。1,000 组 RPN 乘积符合预期，AP 有 22 组查表偏差。</li><li>4 项浏览器测试均失败。首次送审和退回重提都放行了缺少后果的文件；第七步缺少文件生成入口。</li></ul><p>企业分档的 72 分只用于验证边界。实际导出文件待验证。<a href="dfmea-human-gates.md">运行命令与文件校验说明</a></p></section><details><summary>目录 · 18 个场景</summary><nav><a href="#df-01">DF-01　不完整的分析可以留作草稿</a><a href="#df-02">DF-02　完整七步可以送审，完成向导和提交是两次不同操作</a><a href="#df-03">DF-03　逐项校验当前设计内容</a><a href="#df-04">DF-04　编辑多原因、多后果的模式时保留共享关联</a><a href="#df-05">DF-05　缺失或无效评分不能形成正式风险结论</a><a href="#df-06">DF-06　初评与复评均按独立 AP 参考表查值</a><a href="#df-07">DF-07　逐条决定风险的处置，不能用一条已验证措施覆盖整份文件</a><a href="#df-08">DF-08　高严重度风险的管理层评审覆盖两种处置路径</a><a href="#df-09">DF-09　措施完成须有实际结果</a><a href="#df-10">DF-10　生成可独立阅读的结构化 DFMEA 文件</a><a href="#df-11">DF-11　完成标记或旧快照不能代替本次送审校验</a><a href="#df-12">DF-12　权限、可见范围与单据状态共同决定能否操作</a><a href="#df-13">DF-13　人工退回、重新提交与批准可追溯</a><a href="#df-14">DF-14　并发修改保留先保存的版本</a><a href="#df-15">DF-15　只读账号可以在自己的授权范围内查阅已发布的设计分析</a><a href="#df-16">DF-16　完成标记与空分析不能构成送审资料</a><a href="#df-17">DF-17　保持已批准版本，另行评审后续修订</a><a href="#df-18">DF-18　以 RPN 乘积按企业分段，并单独核对 AP 和严重度</a></nav></details><p>用泵体密封设计核对 18 条规则。每个场景独立测试。送审被拦截时，文件保留原状态，不生成送审快照、审批待办或成功送审事件。批准被拦截时，不产生发布版本或成功批准事件。</p><details><summary>查看泵体密封设计案例与角色</summary><p>林妍是苏州泵阀线的设计工程师，负责编制和送审。周敏有该范围的审批权，陈岚只有查看权。</p>
+<ul>
+<li><strong>策划</strong>　为验证静密封设计开展分析。范围为泵体密封接口。设计、试验和质量共同评审。样件冻结前完成。设计负责公差分析，试验负责压力验证</li>
+<li><strong>结构</strong>　泵体总成包含静密封组件，组件含密封圈。关注密封圈与沟槽的配合接口</li>
+<li><strong>功能</strong>　总成保持工作压力，组件限制泄漏，密封圈在规定温度和尺寸范围内保持足够压缩量。上下层功能已关联</li>
+<li><strong>失效链 A</strong>　沟槽公差与密封圈截面下限叠加 → 密封界面泄漏 → 客户设备无法保持工作压力</li>
+<li><strong>现行控制</strong>　设计公差分析预防压缩量不足。极限尺寸样件压力循环试验探测泄漏</li>
+<li><strong>初始评分</strong>　S=8，O=4，D=5，AP=M</li>
+<li><strong>措施</strong>　设计工程师收紧沟槽公差，目标 11 月 20 日，实际 11 月 19 日完成。验证记录 DV-017 确认极限样件满足要求</li>
+<li><strong>复评</strong>　后果未变，S=8，O=2，D=3，AP=L</li>
+<li><strong>结果</strong>　团队记录剩余风险、验证结论及向过程设计传递的密封接口要求</li>
+</ul>
+</details><h2>草稿与送审</h2><section id="df-01"><h3><small>DF-01</small>不完整的分析可以留作草稿</h3><p><strong>条件</strong>　林妍新建另一份 DFMEA，仅填写分析对象和所属产品线</p>
+<p><strong>操作</strong>　她保存草稿后退出，再打开同一份文件</p>
+<p><strong>预期</strong>　已填写内容仍在，文件状态为草稿。没有送审快照、审批待办或发布版本</p>
+</section><section id="df-02"><h3><small>DF-02</small>完整七步可以送审，完成向导和提交是两次不同操作</h3><p><strong>操作</strong>　林妍完成七步编制并保存</p>
+<p><strong>预期</strong>　文件仍为草稿，保留初始风险、措施、验证证据与剩余风险</p>
+<p><strong>操作</strong>　林妍提交这份草稿</p>
+<p><strong>预期</strong>　状态变为待评审，产生一份可回看的送审快照，记录提交人和时间。周敏可以评审该版本，此时尚无批准记录</p>
+</section><section id="df-03"><h3><small>DF-03</small>逐项校验当前设计内容</h3><p>从可送审的草稿中每次去掉一项，再提交。系统应拦截送审，并指出具体缺项及所在位置。</p>
+<details><summary>查看 11 组样例</summary><ul>
+<li>策划 · 缺少分析对象与边界</li>
+<li>策划 · 缺少跨职能团队</li>
+<li>策划 · 缺少设计分析目的</li>
+<li>结构分析 · 缺少密封圈与所属组件的结构关联</li>
+<li>功能分析 · 缺少密封圈的设计功能</li>
+<li>功能分析 · 缺少组件功能与密封圈功能的关联</li>
+<li>失效链 A · 缺少密封界面泄漏这一失效模式</li>
+<li>失效链 A · 缺少客户影响</li>
+<li>失效链 A · 缺少设计起因</li>
+<li>失效链 A · 缺少现行设计预防控制</li>
+<li>失效链 A · 缺少现行设计探测控制</li>
+</ul>
+</details></section><h2>失效链与风险评分</h2><section id="df-04"><h3><small>DF-04</small>编辑多原因、多后果的模式时保留共享关联</h3><p><strong>条件</strong>　密封界面泄漏还有第二个起因“材料压缩永久变形过大”。两个起因共享该模式的两个后果，严重度分别为 6 和 8</p>
+<p><strong>操作</strong>　林妍查看两条风险分析行</p>
+<p><strong>预期</strong>　每条均可追到两个后果，严重度均取 8，各自保留其起因和控制</p>
+<p><strong>操作</strong>　林妍从草稿中移除第二个起因并重新打开</p>
+<p><strong>预期</strong>　失效链 A、两个后果及其与失效模式的关联仍在</p>
+</section><section id="df-05"><h3><small>DF-05</small>缺失或无效评分不能形成正式风险结论</h3><p>每次只改一项评分。送审应被拦截，并提示该维度须为 1 到 10 的整数。这组输入没有有效 AP。</p>
+<details><summary>查看 4 组样例</summary><ul>
+<li>S 为 未评</li>
+<li>O 为 0</li>
+<li>D 为 11</li>
+<li>S 为 7.5</li>
+</ul>
+</details></section><section id="df-06"><h3><small>DF-06</small>初评与复评均按独立 AP 参考表查值</h3><p>对同一组严重度 S、频度 O、探测度 D，初评和复评应查得相同的措施优先级 AP。覆盖全部 1,000 组整数输入。下列四个字母依次对应 D 为 1、2–4、5–6、7–10。H 为高，M 为中，L 为低。</p>
+<details><summary>查看 25 组样例</summary><ul>
+<li>S 1，O 1 → <code>LLLL</code></li>
+<li>S 1，O 2-3 → <code>LLLL</code></li>
+<li>S 1，O 4-5 → <code>LLLL</code></li>
+<li>S 1，O 6-7 → <code>LLLL</code></li>
+<li>S 1，O 8-10 → <code>LLLL</code></li>
+<li>S 2-3，O 1 → <code>LLLL</code></li>
+<li>S 2-3，O 2-3 → <code>LLLL</code></li>
+<li>S 2-3，O 4-5 → <code>LLLL</code></li>
+<li>S 2-3，O 6-7 → <code>LLLL</code></li>
+<li>S 2-3，O 8-10 → <code>LLMM</code></li>
+<li>S 4-6，O 1 → <code>LLLL</code></li>
+<li>S 4-6，O 2-3 → <code>LLLL</code></li>
+<li>S 4-6，O 4-5 → <code>LLLM</code></li>
+<li>S 4-6，O 6-7 → <code>LMMM</code></li>
+<li>S 4-6，O 8-10 → <code>MMHH</code></li>
+<li>S 7-8，O 1 → <code>LLLL</code></li>
+<li>S 7-8，O 2-3 → <code>LLMM</code></li>
+<li>S 7-8，O 4-5 → <code>MMMH</code></li>
+<li>S 7-8，O 6-7 → <code>MHHH</code></li>
+<li>S 7-8，O 8-10 → <code>HHHH</code></li>
+<li>S 9-10，O 1 → <code>LLLL</code></li>
+<li>S 9-10，O 2-3 → <code>LLMH</code></li>
+<li>S 9-10，O 4-5 → <code>MHHH</code></li>
+<li>S 9-10，O 6-7 → <code>HHHH</code></li>
+<li>S 9-10，O 8-10 → <code>HHHH</code></li>
+</ul>
+</details></section><h2>措施与验证</h2><section id="df-07"><h3><small>DF-07</small>逐条决定风险的处置，不能用一条已验证措施覆盖整份文件</h3><p>失效链 A 已验证。再加入一条评分依据和控制齐备的链 B，按以下情况逐次送审。</p>
+<details><summary>查看 6 组样例</summary><ul>
+<li>S/O/D 8/6/4 · 尚未评估。<strong>拦截送审并定位链 B</strong></li>
+<li>S/O/D 8/4/5 · 尚未评估。<strong>拦截送审并定位链 B</strong></li>
+<li>S/O/D 8/6/4 · 仅安排了试验负责人和期限，验证待完成。<strong>拦截送审并定位链 B</strong></li>
+<li>S/O/D 8/6/4 · 团队审阅极限工况验证 DV-021，记录维持现有控制的充分理由。<strong>允许送审并保留 H</strong></li>
+<li>S/O/D 8/4/5 · 团队记录接受剩余风险的理由及验证依据 DV-022。<strong>允许送审并保留 M</strong></li>
+<li>S/O/D 8/2/3 · 已评估为低优先级，未安排额外行动。<strong>允许送审并保留 L</strong></li>
+</ul>
+</details></section><section id="df-08"><h3><small>DF-08</small>高严重度风险的管理层评审覆盖两种处置路径</h3><p>其余资料齐备时，分别测试下列高严重度风险。缺链 A 的管理层评审记录时，拦截送审并指出缺项。补上该链的管理层结论后，允许送审。</p>
+<details><summary>查看 4 组样例</summary><ul>
+<li>S/O/D 9/6/4 · 完成措施、验证并复评</li>
+<li>S/O/D 9/6/4 · 记录现有控制充分的理由</li>
+<li>S/O/D 9/4/1 · 完成措施、验证并复评</li>
+<li>S/O/D 9/4/1 · 记录接受风险的理由</li>
+</ul>
+</details></section><section id="df-09"><h3><small>DF-09</small>措施完成须有实际结果</h3><p>假设其余完成资料齐备，每次只去掉下列一项。申请标记为“已验证”时应被拒绝，并提示缺项。保留初始评分和 AP，预测的改善不能计入已验证结果。</p>
+<details><summary>查看 5 组样例</summary><ul>
+<li>实际实施内容</li>
+<li>实际完成日期</li>
+<li>有效性验证记录</li>
+<li>复评频度 O</li>
+<li>复评探测度 D</li>
+</ul>
+</details></section><h2>结果文件化</h2><section id="df-10"><h3><small>DF-10</small>生成可独立阅读的结构化 DFMEA 文件</h3><p>生成 DFMEA-PV42 V1 草稿的结果文件。关闭编制页面，再独立打开文件。核对表头、结构和两条失效链。每一项都要与该版本一致。漏项、串链或得分错误，该项即失败。</p>
+<details id="dfmea-result"><summary>打开泵体 DFMEA 结果文件样例</summary><h4 id="泵体总成--设计失效模式及影响分析">泵体总成 · 设计失效模式及影响分析</h4>
+<p><strong>文件编号</strong>　DFMEA-PV42　　<strong>修订</strong>　V1（草稿）</p>
+<p><strong>分析范围</strong>　苏州工厂泵阀产品线，PV-42 泵体的静密封接口。目标是在样件冻结前验证工作温度和尺寸范围内的密封能力。设计、试验和质量共同评审。本文件使用验收样例数据。</p>
+<h5 id="产品结构与功能">产品结构与功能</h5>
+<table>
+<thead>
+<tr>
+<th>层级</th>
+<th>产品要素</th>
+<th>功能与要求</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>上一级</td>
+<td>泵体总成</td>
+<td>保持工作压力</td>
+</tr>
+<tr>
+<td>关注要素</td>
+<td>静密封组件</td>
+<td>限制接口泄漏</td>
+</tr>
+<tr>
+<td>下一级</td>
+<td>密封圈</td>
+<td>与沟槽配合，在规定温度和尺寸范围内保持足够压缩量</td>
+</tr>
+</tbody>
+</table>
+<h5 id="链-a--尺寸公差">链 A · 尺寸公差</h5>
+<ul>
+<li><strong>失效模式（FM）</strong>　静密封组件的密封界面泄漏。</li>
+<li><strong>失效影响（FE）</strong>　客户设备无法保持工作压力。此后果的严重度 S 为 8。</li>
+<li><strong>失效原因（FC）</strong>　沟槽公差与密封圈截面下限叠加，密封圈压缩量不足。</li>
+<li><strong>现行预防控制（PC）</strong>　设计公差分析。此起因的初始发生频度 O 为 4。</li>
+<li><strong>现行探测控制（DC）</strong>　极限尺寸样件压力循环试验。初始探测度 D 为 5。</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>评估</th>
+<th style="text-align: right;">S</th>
+<th style="text-align: right;">O</th>
+<th style="text-align: right;">D</th>
+<th>AP</th>
+<th style="text-align: right;">RPN</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>初评</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">5</td>
+<td>M</td>
+<td style="text-align: right;">160</td>
+</tr>
+<tr>
+<td>验证后复评</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">3</td>
+<td>L</td>
+<td style="text-align: right;">48</td>
+</tr>
+</tbody>
+</table>
+<p><strong>措施与证据</strong>　林妍负责收紧沟槽公差，试验组补充覆盖公差上下限的验证样件。目标日期为 11 月 20 日，实际于 11 月 19 日完成。验证记录 DV-017 确认极限样件满足要求。设计变更降低了起因频度，补充试验改善了探测能力；泄漏一旦发生，对客户的后果仍相同。</p>
+<h5 id="链-b--材料特性">链 B · 材料特性</h5>
+<ul>
+<li><strong>失效模式（FM）</strong>　静密封组件的密封界面泄漏。</li>
+<li><strong>失效影响（FE）</strong>　客户设备无法保持工作压力。严重度 S 为 8。</li>
+<li><strong>失效原因（FC）</strong>　密封圈材料压缩永久变形过大，使用中密封力衰减。</li>
+<li><strong>现行预防控制（PC）</strong>　设计选材规范限制压缩永久变形。此起因的发生频度 O 为 2。</li>
+<li><strong>现行探测控制（DC）</strong>　热老化后的密封力保持试验。探测度 D 为 4。</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>评估</th>
+<th style="text-align: right;">S</th>
+<th style="text-align: right;">O</th>
+<th style="text-align: right;">D</th>
+<th>AP</th>
+<th style="text-align: right;">RPN</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>初评</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4</td>
+<td>L</td>
+<td style="text-align: right;">64</td>
+</tr>
+</tbody>
+</table>
+<p><strong>处置</strong>　团队评估为低优先级，维持现行控制。未新增措施，本链无措施后复评。</p>
+<h5 id="结果与传递">结果与传递</h5>
+<p>两条起因均可能导致同一泄漏后果。链 A 的措施已经验证，剩余风险的措施优先级为 L。链 B 保留初评 L。将修订后的密封接口公差要求传递给过程设计人员复核。</p>
+<p>本样例的 S、O、D 分别表示严重度、发生频度、探测度。AP 表示按 AIAG &amp; VDA 参考表查得的措施优先级，H、M、L 分别为高、中、低。RPN（风险优先数）按 S × O × D 计算。企业风险等级按约定的 RPN 分段确定。本文件尚未指定企业分段，因此 160 分、48 分和 64 分的企业风险等级均为待定。</p>
+</details><details><summary>查看 12 组样例</summary><ul>
+<li><strong>产品结构与功能</strong>　泵体总成 → 静密封组件 → 密封圈，依次对应保持工作压力、限制接口泄漏、保持足够压缩量</li>
+<li><strong>链 A、B 的失效模式 FM</strong>　两条链的关注要素均为静密封组件，模式均为密封界面泄漏</li>
+<li><strong>链 A、B 的失效影响 FE</strong>　客户设备无法保持工作压力，后果严重度 S=8</li>
+<li><strong>链 A 的失效原因 FC</strong>　沟槽公差与密封圈截面下限叠加，压缩量不足</li>
+<li><strong>链 B 的失效原因 FC</strong>　密封圈材料压缩永久变形过大，密封力衰减</li>
+<li><strong>链 A 的控制与评级</strong>　设计公差分析对应 O=4，极限尺寸样件压力循环试验对应 D=5</li>
+<li><strong>链 B 的控制与评级</strong>　选材规范对应 O=2，热老化后的密封力保持试验对应 D=4</li>
+<li><strong>链 A 初评得分</strong>　S/O/D=8/4/5，查表 AP=M，RPN=160</li>
+<li><strong>链 A 验证后复评得分</strong>　S/O/D=8/2/3，查表 AP=L，RPN=48，保留初评和 DV-017</li>
+<li><strong>链 B 初评得分及处置</strong>　S/O/D=8/2/4，查表 AP=L，RPN=64。维持现行控制，无措施后复评</li>
+<li><strong>企业风险等级</strong>　未指定企业分段，初评与复评的企业风险等级均为待定</li>
+<li><strong>措施与结果</strong>　链 A 负责人林妍，目标 11 月 20 日、实际 11 月 19 日。修订后的密封接口公差要求交过程设计复核</li>
+</ul>
+</details></section><h2>审批、权限与版本</h2><section id="df-11"><h3><small>DF-11</small>完成标记或旧快照不能代替本次送审校验</h3><p>工程师完成七步后，删去了当前版本中链 A 的全部后果。下列四种送审都应被拦截，并指出链 A 缺少后果。</p>
+<details><summary>查看 4 组样例</summary><ul>
+<li>草稿首次送审 · 人工页面</li>
+<li>草稿首次送审 · 业务服务</li>
+<li>退回后重提 · 人工页面</li>
+<li>退回后重提 · 业务服务</li>
+</ul>
+</details></section><section id="df-12"><h3><small>DF-12</small>权限、可见范围与单据状态共同决定能否操作</h3><p>以下操作均应被拒绝，文件状态、版本和内容保持原值。</p>
+<details><summary>查看 11 组样例</summary><ul>
+<li>陈岚请求编辑 · 苏州泵阀线，草稿</li>
+<li>陈岚请求提交评审 · 苏州泵阀线，草稿</li>
+<li>林妍请求批准 · 苏州泵阀线，待评审</li>
+<li>林妍请求退回 · 苏州泵阀线，待评审</li>
+<li>周敏请求直接批准 · 苏州泵阀线，草稿</li>
+<li>林妍请求修改送审内容 · 苏州泵阀线，待评审</li>
+<li>林妍请求改写已批准版本 · 苏州泵阀线，已批准</li>
+<li>林妍请求查看详情 · 同厂未授权产品线，草稿</li>
+<li>林妍请求查看历史版本 · 同厂未授权产品线，已批准</li>
+<li>周敏请求批准 · 同厂未授权产品线，待评审</li>
+<li>林妍请求提交评审 · 未授权工厂，草稿</li>
+</ul>
+</details></section><section id="df-13"><h3><small>DF-13</small>人工退回、重新提交与批准可追溯</h3><p><strong>条件</strong>　林妍已提交完整草稿，周敏正在评审</p>
+<p><strong>操作</strong>　周敏退回但未填写理由</p>
+<p><strong>预期</strong>　拦截退回，文件仍待评审</p>
+<p><strong>操作</strong>　周敏填写“补充耐久试验依据”后退回。林妍补录 DV-018，重新提交，周敏批准重提版本</p>
+<p><strong>预期</strong>　发布记录指向含 DV-018 的版本，记录批准人、时间和评审结果。首次送审快照仍可回看，历史可查到退回理由及两次提交人。此次 DFMEA 批准产生的控制计划同步要求为 0 条</p>
+</section><section id="df-14"><h3><small>DF-14</small>并发修改保留先保存的版本</h3><p><strong>条件</strong>　两名具备相同范围编辑权的工程师打开同一草稿版本</p>
+<p><strong>操作</strong>　第一人保存修改，第二人随后基于原版本提交不同修改</p>
+<p><strong>预期</strong>　提示第二人版本冲突并保留第一人的修改。第二人读取最新版本、核对差异后可以保存更新的草稿</p>
+</section><section id="df-15"><h3><small>DF-15</small>只读账号可以在自己的授权范围内查阅已发布的设计分析</h3><p><strong>条件</strong>　苏州泵阀线和同厂未授权的另一条产品线各有一份已发布 DFMEA</p>
+<p><strong>操作</strong>　陈岚从文件列表查询这两份文件，再打开可见文件及其发布版本</p>
+<p><strong>预期</strong>　列表仅返回获授权的泵阀线文件。陈岚能查阅该文件的失效链、正式评分和批准结论</p>
+</section><section id="df-16"><h3><small>DF-16</small>完成标记与空分析不能构成送审资料</h3><p><strong>条件</strong>　一份待提交的 DFMEA 带有已完成标记，当前版本没有结构、功能或失效链</p>
+<p><strong>操作</strong>　林妍提交评审</p>
+<p><strong>预期</strong>　拦截送审，提示当前版本缺少分析内容</p>
+</section><section id="df-17"><h3><small>DF-17</small>保持已批准版本，另行评审后续修订</h3><p><strong>条件</strong>　已发布版本 V1 的设计结论引用验证记录 DV-017</p>
+<p><strong>操作</strong>　林妍发起修订，将新验证结论 DV-019 保存为修订草稿</p>
+<p><strong>预期</strong>　当前有效版本仍为 V1，查阅 V1 仍得到 DV-017</p>
+<p><strong>操作</strong>　林妍提交修订，周敏批准 V2</p>
+<p><strong>预期</strong>　当前有效版本为 V2，获授权人员仍可查阅 V1 的原结论与批准记录</p>
+</section><h2>风险分档</h2><section id="df-18"><h3><small>DF-18</small>以 RPN 乘积按企业分段，并单独核对 AP 和严重度</h3><p><strong>条件</strong>　本场景使用临时分段验证边界，RPN 从 1 分起为第一档，从 72 分起为第二档</p>
+<p><strong>操作</strong>　林妍生成含以下风险记录的 DFMEA 文件</p>
+<p><strong>预期</strong>　每条记录显示上述严重度、乘积分、企业风险等级和手册 AP。两条 72 分记录落在同一企业分档，各自保留原始 S 和各自的 AP</p>
+<p><strong>操作</strong>　同一文件未指定企业分段规则时再生成</p>
+<p><strong>预期</strong>　文件仍显示 S/O/D、RPN 和 AP，企业风险等级显示为待定</p>
+<ul>
+<li>S/O/D 7/5/2 → 70 分，第一档，AP=M</li>
+<li>S/O/D 9/8/1 → 72 分，第二档，AP=H</li>
+<li>S/O/D 3/8/3 → 72 分，第二档，AP=L</li>
+<li>S/O/D 5/5/3 → 75 分，第二档，AP=L</li>
+</ul>
+</section><footer>依据 AIAG & VDA《FMEA 手册》2019 年第一版第 2 章、附录 C1，以及 OpenQMS 用户故事 US-E2E-02.8–02.15、02.17–02.19。</footer><a href="#top">返回目录</a></main></html>

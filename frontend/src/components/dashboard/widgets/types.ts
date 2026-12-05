@@ -1,4 +1,5 @@
 import type { ModuleKey } from "../../../hooks/usePermission";
+import type { QualityGoalPeriodSummary } from "../../../types";
 
 export type WidgetCategory = "kpi" | "alert" | "chart" | "list" | "ai";
 
@@ -60,7 +61,41 @@ export interface QualityTrendInterpretation {
   cached: boolean;
 }
 
+export interface QualityGoalWorkbenchTask {
+  task_kind: "quality_goal_follow_up";
+  task_id: string;
+  title: string;
+  due_date: string;
+  period: string;
+  kind: "complete_data" | "corrective_action";
+  detail_url: string;
+}
+
 export interface DashboardWidgetsData {
+  quality_goals?: QualityGoalPeriodSummary[];
+  my_tasks?: Array<{
+    task_kind?: undefined;
+    scar_id: string;
+    scar_no: string;
+    stage: "containment" | "corrective_plan" | "effectiveness";
+    due_at: string;
+    overdue: boolean;
+    record_url: string;
+  } | {
+    task_kind: "iqc_impact_review";
+    task_id: string;
+    inspection_no: string;
+    stage: "impact_review";
+    record_url: string;
+  } | {
+    task_kind: "customer_audit" | "internal_audit" | "supplier_reassessment" | "customer_complaint_reply" | "management_review" | "supplier_risk" | "scar_review";
+    task_id: string;
+    title: string;
+    due_date?: string | null;
+    status: string;
+    reason?: string | null;
+    record_url: string;
+  } | QualityGoalWorkbenchTask>;
   kpi: {
     pending_actions?: number;
     overdue_tasks?: number;

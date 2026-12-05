@@ -6,9 +6,10 @@ and returns a RuleResult. No DB access, no side effects.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from app.services.supplier_receipt_metrics import summarize_receipts
 # ── Data structures ──────────────────────────────────────────────────
 
 
@@ -20,6 +21,7 @@ class SupplierRiskInput:
     evaluations: list[Any] = field(default_factory=list)
     certifications: list[Any] = field(default_factory=list)
     capa_incidents: list[Any] = field(default_factory=list)  # 01.6
+    assessment: dict | None = None
 
 
 @dataclass
@@ -30,6 +32,8 @@ class RuleResult:
     detail: str
     category: str  # "quality" | "delivery" | "compliance"
     critical: bool = False
+    evidence: dict = field(default_factory=dict)
+    source_refs: list[dict] = field(default_factory=list)
 
 
 # ── Helper ───────────────────────────────────────────────────────────
@@ -40,7 +44,13 @@ def _in_window(d: date | None, window_days: int, ref: date | None = None) -> boo
     if d is None:
         return False
     ref = ref or date.today()
-    return (ref - d).days <= window_days
+    return 0 <= (ref - d).days <= window_days
+
+
+def _receipt_window(data: SupplierRiskInput, days: int) -> tuple[list[dict], date, date]:
+    start = max(data.assessment["start"], data.assessment["end"] - timedelta(days=days))
+    end = data.assessment["end"]
+    return [row for row in data.assessment["receipts"] if start <= row["inspection_date"] <= end], start, end
 
 
 # ── R01  PPM超标 ────────────────────────────────────────────────────
@@ -49,6 +59,24 @@ def _in_window(d: date | None, window_days: int, ref: date | None = None) -> boo
 def rule_r01_ppm(data: SupplierRiskInput, thresholds: dict) -> RuleResult:
     ppm_limit: int = thresholds.get("ppm_limit", 1000)
     window_days: int = thresholds.get("window_days", 90)
+    if data.assessment is not None:
+        rows, start, end = _receipt_window(data, window_days)
+        counts = summarize_receipts(rows)
+        ppm = counts["ppm"]
+        triggered = ppm is not None and ppm > ppm_limit
+        basis = {
+            "status": "no_activity" if not rows else "pending_verification" if ppm is None else "available",
+            "inspection_ids": [str(row["source_inspection_id"]) for row in rows],
+            "inspection_numbers": [row["inspection_no"] for row in rows],
+            "start_date": start.isoformat(), "end_date": end.isoformat(), "threshold": ppm_limit,
+            "receipt_qty": counts["received_qty"], "defect_qty": counts["confirmed_nonconforming_qty"],
+            "ppm": ppm, "sample_defect_rate": counts["sample_nonconformance_rate"],
+        }
+        return RuleResult(
+            "R01", triggered, round(min(ppm / ppm_limit * 50, 100), 2) if triggered else 0,
+            f"PPM {ppm:.0f}，限值 {ppm_limit}" if ppm is not None else "整批 PPM 待核对",
+            "quality", evidence=basis, source_refs=[{"lot_no": row["lot_no"]} for row in rows if row["lot_no"]],
+        )
 
     today = date.today()
     total_lot = 0
@@ -87,6 +115,22 @@ def rule_r02_acceptance_rate_decline(data: SupplierRiskInput, thresholds: dict) 
     decline_ratio: float = thresholds.get("decline_ratio", 0.1)
     window_days: int = thresholds.get("window_days", 90)
     compare_window_days: int = thresholds.get("compare_window_days", 180)
+    if data.assessment is not None:
+        rows, start, _ = _receipt_window(data, window_days)
+        counts = summarize_receipts(rows)
+        current_rate = counts["batch_acceptance_rate"]
+        previous_rows, _, _ = _receipt_window(data, compare_window_days)
+        previous_rate = summarize_receipts([item for item in previous_rows if item["inspection_date"] < start])["batch_acceptance_rate"]
+        decline = (previous_rate - current_rate) / previous_rate if previous_rate and current_rate is not None else 0
+        below = current_rate is not None and current_rate < acceptance_rate_min
+        score = max((1 - current_rate / acceptance_rate_min) * 100 if below else 0, decline * 100 if decline > decline_ratio else 0)
+        return RuleResult(
+            "R02", bool(score), round(min(score, 100), 2),
+            f"批次合格率 {current_rate:.2%}" if current_rate is not None else "期内无已判定批次", "quality",
+            evidence={"accepted_batches": counts["accepted_count"], "decided_batches": counts["total_inspections"],
+                      "acceptance_rate": current_rate, "threshold": acceptance_rate_min,
+                      "inspection_ids": [str(row["source_inspection_id"]) for row in rows if row["outcome"] != "pending"]},
+        )
 
     today = date.today()
     judged_statuses = {"judged", "closed"}
@@ -136,6 +180,22 @@ def rule_r02_acceptance_rate_decline(data: SupplierRiskInput, thresholds: dict) 
 def rule_r03_consecutive_rejection(data: SupplierRiskInput, thresholds: dict) -> RuleResult:
     consecutive_batches: int = thresholds.get("consecutive_batches", 3)
     batch_limit: int = thresholds.get("batch_limit", 10)
+    if data.assessment is not None:
+        decided = [row for row in reversed(data.assessment["receipts"]) if row["outcome"] != "pending"][:batch_limit]
+        rejected = []
+        for row in decided:
+            if row["outcome"] != "rejected":
+                break
+            rejected.append(row)
+        count = len(rejected)
+        triggered = count >= consecutive_batches
+        return RuleResult(
+            "R03", triggered, round(min(count / consecutive_batches * 60, 100), 2) if triggered else 0,
+            f"连续拒收 {count} 批，阈值 {consecutive_batches}", "quality",
+            evidence={"rejected_batches": count, "threshold": consecutive_batches,
+                      "inspection_ids": [str(row["source_inspection_id"]) for row in rejected]},
+            source_refs=[{"lot_no": row["lot_no"]} for row in rejected if row["lot_no"]],
+        )
 
     eligible = [
         insp for insp in data.inspections
@@ -168,11 +228,11 @@ def rule_r03_consecutive_rejection(data: SupplierRiskInput, thresholds: dict) ->
 def rule_r04_scar_overdue(data: SupplierRiskInput, thresholds: dict) -> RuleResult:
     open_days_limit: int = thresholds.get("open_days_limit", 30)
 
-    today = date.today()
+    today = data.assessment["end"] if data.assessment is not None else date.today()
     max_overdue = 0
 
     for scar in data.scars:
-        if scar.status == "closed" or scar.issued_date is None:
+        if (scar.status == "closed" and (not getattr(scar, "closed_date", None) or scar.closed_date <= today)) or scar.issued_date is None:
             continue
         overdue = (today - scar.issued_date).days - open_days_limit
         if overdue > max_overdue:
@@ -196,7 +256,7 @@ def rule_r05_scar_frequent(data: SupplierRiskInput, thresholds: dict) -> RuleRes
     scar_count_limit: int = thresholds.get("scar_count_limit", 3)
     window_days: int = thresholds.get("window_days", 90)
 
-    today = date.today()
+    today = data.assessment["end"] if data.assessment is not None else date.today()
     count = sum(1 for scar in data.scars
                 if scar.issued_date is not None and _in_window(scar.issued_date, window_days, today))
 
@@ -217,6 +277,19 @@ def rule_r05_scar_frequent(data: SupplierRiskInput, thresholds: dict) -> RuleRes
 def rule_r06_delivery_score_decline(data: SupplierRiskInput, thresholds: dict) -> RuleResult:
     delivery_score_min: float = thresholds.get("delivery_score_min", 70)
     decline_ratio: float = thresholds.get("decline_ratio", 0.15)
+    if data.assessment is not None:
+        basis = data.assessment["delivery"] | {"threshold": delivery_score_min / 100}
+        rate = basis["on_time_rate"]
+        triggered = rate is not None and rate < basis["threshold"]
+        score = (1 - rate / basis["threshold"]) * 100 if triggered else 0
+        if rate is None and data.evaluations:
+            evaluation = data.evaluations[0]
+            basis["formal_delivery_score"] = evaluation.delivery_score
+            basis["source_evaluation_id"] = str(evaluation.eval_id)
+            triggered = evaluation.delivery_score < delivery_score_min
+            score = (1 - evaluation.delivery_score / delivery_score_min) * 100 if triggered else 0
+        return RuleResult("R06", triggered, round(score, 2), f"交付准时率 {rate:.2%}" if rate is not None else "交付证据待核对",
+                          "delivery", evidence=basis)
 
     evals = data.evaluations  # already sorted by created_at desc
     if not evals:
@@ -257,9 +330,13 @@ def rule_r07_grade_downgrade(data: SupplierRiskInput, thresholds: dict) -> RuleR
     to_grades: list[str] = thresholds.get("to_grades", ["C", "D"])
 
     evals = data.evaluations
+    evidence = {}
+    if data.assessment is not None:
+        evidence = {"formal_grade": evals[0].grade if evals else None,
+                    "pending_evaluation_ids": data.assessment["pending_evaluation_ids"]}
     if len(evals) < 2:
         return RuleResult(rule_id="R07", triggered=False, score=0,
-                          detail="评价数据不足，无法比较", category="delivery")
+                          detail="评价数据不足，无法比较", category="delivery", evidence=evidence)
 
     prev, latest = evals[1], evals[0]
     if prev.grade in from_grades and latest.grade in to_grades:
@@ -267,9 +344,10 @@ def rule_r07_grade_downgrade(data: SupplierRiskInput, thresholds: dict) -> RuleR
             rule_id="R07", triggered=True, score=80,
             detail=f"评级从 {prev.grade} 降为 {latest.grade}",
             category="delivery",
+            evidence=evidence,
         )
     return RuleResult(rule_id="R07", triggered=False, score=0,
-                      detail=f"评级 {latest.grade}，无降级", category="delivery")
+                      detail=f"评级 {latest.grade}，无降级", category="delivery", evidence=evidence)
 
 
 # ── R08  证书即将过期 ────────────────────────────────────────────────
@@ -277,12 +355,21 @@ def rule_r07_grade_downgrade(data: SupplierRiskInput, thresholds: dict) -> RuleR
 
 def rule_r08_cert_expiry(data: SupplierRiskInput, thresholds: dict) -> RuleResult:
     warning_days: list[int] = thresholds.get("warning_days", [90, 60, 30])
+    required_types = thresholds.get("required_types")
 
-    today = date.today()
+    today = data.assessment["end"] if data.assessment is not None else date.today()
     max_score = 0
     nearest_days = None
+    nearest_cert = None
 
     for cert in data.certifications:
+        if required_types and cert.cert_type not in required_types:
+            continue
+        verification = getattr(cert, "verification_data", None) or {}
+        active_as_of = not verification.get("verification_effective_date") or verification["verification_effective_date"] <= today.isoformat()
+        if active_as_of and verification.get("verification_status") == "revoked":
+            return RuleResult("R08", True, 100, "必需证书已撤销", "compliance",
+                              evidence={"cert_id": str(cert.cert_id), "status": "revoked"})
         if cert.expiry_date is None:
             continue
         days_left = (cert.expiry_date - today).days
@@ -301,11 +388,15 @@ def rule_r08_cert_expiry(data: SupplierRiskInput, thresholds: dict) -> RuleResul
         if cert_score > max_score:
             max_score = cert_score
             nearest_days = days_left
+            nearest_cert = cert
 
     if max_score > 0:
         detail = f"最近证书剩余 {nearest_days} 天" if nearest_days is not None else "证书已过期"
+        evidence = {"status": "expiring" if nearest_days >= 0 else "expired", "days_left": nearest_days}
+        if getattr(nearest_cert, "cert_id", None):
+            evidence["cert_id"] = str(nearest_cert.cert_id)
         return RuleResult(rule_id="R08", triggered=True, score=max_score,
-                          detail=detail, category="compliance")
+                          detail=detail, category="compliance", evidence=evidence)
     return RuleResult(rule_id="R08", triggered=False, score=0,
                       detail="无即将过期证书", category="compliance")
 
@@ -340,6 +431,14 @@ def rule_r09_score_decline(data: SupplierRiskInput, thresholds: dict) -> RuleRes
 
 def rule_r10_safety_defect(data: SupplierRiskInput, thresholds: dict) -> RuleResult:
     keywords: list[str] = thresholds.get("keywords", ["安全", "安全特性", "safety"])
+    if data.assessment is not None:
+        for insp in data.inspections:
+            if insp.has_safety_defect and insp.status in {"judged", "closed", "completed"} and insp.inspection_result in {
+                "rejected", "reject", "concession",
+            }:
+                return RuleResult("R10", True, 100, "来料检验已确认安全缺陷", "compliance", critical=True,
+                                  evidence={"inspection_ids": [str(insp.inspection_id)]}, source_refs=[{"lot_no": insp.lot_no}])
+        return RuleResult("R10", False, 0, "无已确认的来料安全缺陷", "compliance")
 
     for insp in data.inspections:
         desc = insp.defect_description
@@ -494,6 +593,10 @@ def run_all_rules(
         except Exception:
             failed_rule_ids.append(cfg.rule_id)
             continue
+        if data.assessment is not None:
+            result.evidence["rule_version"] = getattr(cfg, "rule_version", 1)
+            if getattr(cfg, "config_id", None):
+                result.evidence["config_id"] = str(cfg.config_id)
         results.append(result)
 
     return results, failed_rule_ids

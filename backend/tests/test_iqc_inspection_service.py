@@ -7,13 +7,14 @@ Uses mock DB pattern consistent with existing test_audit.py / test_msa_service.p
 import pytest
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inspection_item import IqcInspectionItem, IqcItemMeasurement
 from app.models.iqc_material import IqcMaterial
 from app.models.iqc_inspection_template import IqcInspectionTemplate, IqcTemplateItem
-from app.services import iqc_inspection_service
+from app.schemas.iqc import IqcInspectionConcession
+from app.services import iqc_inspection_service, iqc_inventory_service
 from app.services.iqc_inspection_service import _transition
 
 
@@ -53,6 +54,7 @@ def _make_template_item(**overrides) -> IqcTemplateItem:
 def create_mock_db():
     db = MagicMock()
     db.execute = AsyncMock()
+    db.scalar = AsyncMock(return_value=None)
     db.commit = AsyncMock()
     db.flush = AsyncMock()
     db.refresh = AsyncMock()
@@ -204,55 +206,59 @@ async def test_request_reinspect_validation():
 # ─── approve_concession ───
 
 
+def concession_request(**overrides):
+    return IqcInspectionConcession(**({
+        "lot_no": "LOT-A", "part_revision": "B", "reason": "外观偏差",
+        "risk_assessment": "不影响规定用途", "purpose": "经批准的用途",
+        "approved_quantity": 50, "valid_until": date.today() + timedelta(days=1),
+        "marking_reference": "TAG-1", "customer_approval_required": False,
+        "customer_approval_status": "not_required",
+    } | overrides))
+
+
 @pytest.mark.asyncio
 async def test_approve_concession():
     db = create_mock_db()
     user_id = uuid.uuid4()
     inspection = _make_inspection(
-        status="judged",
-        inspection_result="rejected",
-        defect_description="尺寸超差",
+        status="judged", inspection_result="rejected", defect_description="尺寸超差",
+        lot_no="LOT-A", part_no="PART-001", product_line_code="LINE-A", judged_by=user_id, judged_at=datetime.now(UTC),
     )
 
-    with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection):
-        result = await iqc_inspection_service.approve_concession(
-            db, inspection.inspection_id, "客户同意让步接收", user_id
-        )
+    with patch.object(iqc_inventory_service, "inventory_events", return_value=[]), patch.object(
+        iqc_inventory_service, "received_part_revision", return_value="B",
+    ):
+        result = await iqc_inventory_service.approve_concession(db, inspection, concession_request(), user_id)
 
-    assert result.inspection_result == "concession"
-    assert "让步接收" in result.defect_description
-    assert "尺寸超差" in result.defect_description
+    assert result.approved_quantity == 50 and result.released_quantity == 0
+    assert inspection.inspection_result == "rejected" and inspection.defect_description == "尺寸超差"
 
 
 @pytest.mark.asyncio
-async def test_approve_concession_no_existing_description():
+async def test_approve_concession_needs_verified_revision():
     db = create_mock_db()
     user_id = uuid.uuid4()
     inspection = _make_inspection(
-        status="judged",
-        inspection_result="rejected",
-        defect_description=None,
+        status="judged", inspection_result="rejected", defect_description=None,
+        lot_no="LOT-A", part_no="PART-001", product_line_code="LINE-A", judged_by=user_id, judged_at=datetime.now(UTC),
     )
 
-    with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection):
-        result = await iqc_inspection_service.approve_concession(
-            db, inspection.inspection_id, "紧急让步", user_id
-        )
-
-    assert result.inspection_result == "concession"
-    assert result.defect_description.startswith("让步接收原因:")
+    with patch.object(iqc_inventory_service, "inventory_events", return_value=[]), patch.object(
+        iqc_inventory_service, "received_part_revision", return_value=None,
+    ):
+        with pytest.raises(ValueError, match="已核实的来料版本"):
+            await iqc_inventory_service.approve_concession(db, inspection, concession_request(), user_id)
+    db.commit.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_approve_concession_wrong_status():
     db = create_mock_db()
-    inspection = _make_inspection(status="pending")
+    inspection = _make_inspection(status="pending", lot_no="LOT-A", part_no="PART-001", product_line_code="LINE-A")
 
-    with patch.object(iqc_inspection_service, "get_inspection", return_value=inspection):
-        with pytest.raises(ValueError, match="仅已拒收的检验单可让步接收"):
-            await iqc_inspection_service.approve_concession(
-                db, uuid.uuid4(), "reason", uuid.uuid4()
-            )
+    with patch.object(iqc_inventory_service, "inventory_events", return_value=[]):
+        with pytest.raises(ValueError, match="仅已签核的拒收批次可批准让步"):
+            await iqc_inventory_service.approve_concession(db, inspection, concession_request(), uuid.uuid4())
 
 
 # ─── update_inspection ───

@@ -1,0 +1,81 @@
+{
+  "common": {
+    "supplier": "SUP-PV42-A",
+    "site": "苏州制造点",
+    "factory": "苏州工厂",
+    "line": "泵阀线",
+    "purchase_line": "PO-PV42-20/10",
+    "part": "OR-PV42",
+    "revision": "B",
+    "standard": "GB/T 2828.1-2012",
+    "level": "II",
+    "mode": "正常",
+    "sample_code": null,
+    "planned_samples": 80
+  },
+  "inspections": [
+    {
+      "number": "IQC-PV42-L1120",
+      "lot": "L1120",
+      "receipt": "GR-PV42-500",
+      "quantity": 500,
+      "template_version": "IQC-OR-PV42-V1",
+      "size_limits": [19.9, 20.1],
+      "measured_values": [19.9, 20.1, 20.11],
+      "failed_visual_samples": [2, 3],
+      "unique_sample_defects": 2,
+      "confirmed_defects": null,
+      "original_result": "拒收",
+      "current_result": "拒收",
+      "events": [
+        ["GR-PV42-500-IN", "收货待检", 500, "宋晨", "2026-10-20 08:00", "等待正式检验", "GR-PV42-500"],
+        ["IQC-PV42-J1", "正式判定", 500, "周敏", "2026-10-20 11:30", "拒收", "JUD-PV42-01"],
+        ["HOLD-PV42-500", "隔离", 500, "宋晨", "2026-10-20 11:45", "原检验拒收", "WH-HOLD-PV42-01"]
+      ]
+    },
+    {
+      "number": "IQC-PV42-L1120-R1",
+      "lot": "L1120",
+      "sublot": "L1120-SORT-PASS",
+      "receipt": "GR-PV42-500",
+      "quantity": 498,
+      "template_version": "IQC-OR-PV42-V2",
+      "size_limits": [19.95, 20.05],
+      "measured_values": [19.95, 20.05, 20],
+      "failed_visual_samples": [],
+      "unique_sample_defects": 0,
+      "confirmed_defects": null,
+      "original_result": "接收",
+      "current_result": "接收",
+      "parent": "IQC-PV42-L1120",
+      "events": [
+        ["SORT-PV42-498", "分选后复检", 498, "林艳", "2026-10-21 08:10", "分选合格子批", "WH-SORT-PV42-01"],
+        ["IQC-PV42-J2", "正式判定", 498, "周敏", "2026-10-21 12:00", "接收", "JUD-PV42-02"],
+        ["REL-PV42-498", "正式放行", 498, "宋晨", "2026-10-21 12:30", "复检接收", "ERP-REL-PV42-498"]
+      ]
+    },
+    {
+      "number": "IQC-PV42-L1120-C",
+      "lot": "L1120-C",
+      "receipt": "GR-PV42-C500",
+      "quantity": 500,
+      "template_version": "IQC-OR-PV42-V1",
+      "size_limits": [19.9, 20.1],
+      "measured_values": [19.9, 20.1, 20.11],
+      "failed_visual_samples": [2, 3],
+      "unique_sample_defects": 2,
+      "confirmed_defects": 2,
+      "original_result": "拒收",
+      "current_result": "让步接收",
+      "events": [
+        ["IQC-PV42-CJ1", "正式判定", 500, "周敏", "2026-10-22 11:30", "拒收", "JUD-PV42-C01"],
+        ["HOLD-PV42-C500", "隔离", 500, "宋晨", "2026-10-22 11:45", "原检验拒收", "WH-HOLD-PV42-C01"],
+        ["SORT-PV42-C2", "全数分选确认", 2, "林艳", "2026-10-22 12:30", "全批分选确认 2 件不合格", "WH-SORT-PV42-C01"],
+        ["REL-PV42-C50", "让步放行", 50, "宋晨", "2026-10-22 13:00", "周敏批准限量放行 DEV-PV42-C", "ERP-REL-PV42-C50"],
+        ["REL-PV42-C25", "让步放行", 25, "宋晨", "2026-10-23 10:00", "周敏批准限量放行 DEV-PV42-C", "ERP-REL-PV42-C25"]
+      ],
+      "deviation": ["DEV-PV42-C", "客户 A", "需要", "CUST-CONC-PV42", "L1120-C", "指定泵阀线订单", 100, 75,
+                    "2026-10-22", "2026-10-30", "让步标识 PV42-C", "周敏"]
+    }
+  ]
+}

@@ -213,9 +213,13 @@ class TestGetUserProductLines:
     async def test_admin_returns_none(self):
         """管理员返回 None（不过滤）。"""
         db = AsyncMock()
+        db.execute.side_effect = [
+            MagicMock(all=MagicMock(return_value=[])),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=5)),
+        ]
         service = SearchService(db=db)
         user = MagicMock()
-        user.role_definition.role_key = "admin"
+        user.role_definition.bypass_row_level_security = True
         result = await service._get_user_product_lines(user)
         assert result is None
 
@@ -223,10 +227,14 @@ class TestGetUserProductLines:
     async def test_user_with_no_product_lines_returns_empty(self):
         """无产品线的普通用户返回空列表。"""
         db = AsyncMock()
-        db.execute = AsyncMock(return_value=MagicMock(fetchall=MagicMock(return_value=[])))
+        db.execute.side_effect = [
+            MagicMock(all=MagicMock(return_value=[])),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=0)),
+        ]
+        db.scalars.return_value = []
         service = SearchService(db=db)
         user = MagicMock()
-        user.role_definition.role_key = "engineer"
+        user.role_definition.bypass_row_level_security = False
         user.user_id = "test-id"
         result = await service._get_user_product_lines(user)
         assert result == []
@@ -235,12 +243,14 @@ class TestGetUserProductLines:
     async def test_user_with_product_lines_returns_list(self):
         """有产品线的用户返回产品线列表。"""
         db = AsyncMock()
-        db.execute = AsyncMock(return_value=MagicMock(
-            fetchall=MagicMock(return_value=[("DC-DC-100",), ("AC-DC-200",)])
-        ))
+        db.execute.side_effect = [
+            MagicMock(all=MagicMock(return_value=[])),
+            MagicMock(scalar_one_or_none=MagicMock(return_value=0)),
+        ]
+        db.scalars.return_value = ["DC-DC-100", "AC-DC-200"]
         service = SearchService(db=db)
         user = MagicMock()
-        user.role_definition.role_key = "engineer"
+        user.role_definition.bypass_row_level_security = False
         user.user_id = "test-id"
         result = await service._get_user_product_lines(user)
         assert result == ["DC-DC-100", "AC-DC-200"]

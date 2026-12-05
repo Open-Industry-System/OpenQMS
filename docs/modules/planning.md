@@ -47,6 +47,7 @@
 | 查看 PPAP 提交 | ppap | VIEW (1) |
 | 创建/编辑 PPAP 提交 | ppap | CREATE (2) / EDIT (3) |
 | 审批/驳回 PPAP | ppap | APPROVE (4) |
+| 下载对客 PPAP 资料包 | ppap | APPROVE (4) |
 | 查看特殊特性 | special_characteristic | VIEW (1) |
 | 创建/编辑特殊特性 | special_characteristic | EDIT (3) |
 | 安全特性审批 | special_characteristic | APPROVE (4) |
@@ -430,7 +431,7 @@ PPAP（Production Part Approval Process，生产件批准程序）是汽车行�
 | 17 | 零件提交保证书 | Part Submission Warrant — PSW |
 | 18 | 散装材料要求检查表 | Bulk Material Requirements Checklist |
 
-每项要素包含：`required`（是否必填）、`status`（pending / approved / rejected）、`file_url`（附件）、`notes`（备注）。
+每项要素记录是否必填、审查状态、参考链接和备注。对客提交还逐项记录随包提交或留存备查、证据来源版本和上传附件。
 
 ### 6.4 PPAP 状态生命周期
 
@@ -465,6 +466,14 @@ draft ──submit──→ under_review ──approve──→ approved
 | product_line_code | 产品线编码 |
 
 > **审批规则**：审批时系统自动检查所有 `required=True` 的要素是否全部 `approved`，未满足时拒绝审批。
+
+### 6.6 下载对客资料包
+
+新建对客提交时填写产品线、客户、图纸版本、试生产批次和客户要求版本。在要素里确认随包提交或留存备查，为随包提交的每项上传实际文件并填写来源版本。上传或替换附件后须重新确认该项。修订后，随包附件须对应新的提交版本。
+
+通过内审后，具有 PPAP 审批权限且有对应厂线访问权限的人员可在详情页下载 ZIP。打开 `manifest.md` 可以核对零件、厂线、客户、试产批次、等级和逐项来源版本。ZIP 只含标记提交的材料及其实际附件，必须包含当前版本已评审的 PSW。历史单据缺少版本、分类或文件时，下载会提示对应缺口。每份附件上限 10 MiB，整个包的附件上限 50 MiB。
+
+下载接口为 `GET /api/ppap/{id}/customer-package?revision=1`，其中 `revision` 使用页面当前版本。下载后，客户提交与客户决定继续按各自的凭证记录。
 
 ---
 

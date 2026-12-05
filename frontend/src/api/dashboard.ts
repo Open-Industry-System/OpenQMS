@@ -19,6 +19,46 @@ export async function getDashboardSummary(productLine?: string): Promise<Dashboa
   return resp.data;
 }
 
+export type WorkbenchMetricKey = "open_capa" | "abnormal_iqc" | "active_scar";
+export interface WorkbenchMetric {
+  status: "known" | "partial" | "unavailable";
+  count: number | null;
+  known_count: number;
+  reason: string | null;
+  period_start: string;
+  period_end: string;
+  as_of: string;
+  detail_url: string;
+}
+
+export async function getWorkbenchQuality(productLine?: string) {
+  const response = await client.get<{
+    quality_data: Partial<Record<WorkbenchMetricKey, WorkbenchMetric>>;
+    scope_status: "available" | "no_access";
+  }>("/dashboard/summary", { params: { product_line: productLine } });
+  return response.data;
+}
+
+export type WorkbenchTaskView = "team" | "shared" | "history";
+
+export interface WorkbenchTaskSummary {
+  task_id: string;
+  title: string;
+  source_record_no?: string;
+  record_url?: string;
+  due_date?: string | null;
+  due_state?: "overdue" | "due_today" | "upcoming" | "unscheduled";
+  relationship?: string;
+  next_action?: string;
+}
+
+export async function getWorkbenchTaskView(view: WorkbenchTaskView, productLine?: string) {
+  const response = await client.get<{ items: WorkbenchTaskSummary[]; total: number }>("/dashboard/tasks", {
+    params: { view, product_line: productLine, page_size: 100 },
+  });
+  return response.data.items;
+}
+
 export async function getDashboardAlerts(productLine?: string): Promise<DashboardAlerts> {
   const resp = await client.get("/dashboard/alerts", { params: { product_line: productLine || undefined } });
   return resp.data;

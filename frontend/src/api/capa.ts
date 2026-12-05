@@ -1,5 +1,6 @@
 import type { CapaOutcomeReview } from "../types/capaOutcomeReview";
 import client from "./client";
+import { capaRequestOwner } from "./capaRequestOwnership";
 import { message } from "antd";
 import type {
   CAPAReport, CAPAListResponse, D7RecommendationResponse, D4RecommendationResponse,
@@ -36,6 +37,48 @@ export async function listCAPAs(params: {
 export async function getCAPA(id: string, signal?: AbortSignal): Promise<CAPAReport> {
   const resp = await client.get(`/capa/${id}`, { signal });
   return resp.data;
+}
+
+export type CapaParticipant = { user_id: string; display_name: string | null; username: string };
+
+export async function listCapaParticipants(id: string): Promise<CapaParticipant[]> {
+  const response = await client.get<{ items: CapaParticipant[] }>(`/capa/${id}/participants`);
+  return response.data.items;
+}
+
+export async function downloadCapaEvidence(id: string, documentNo: string, signal?: AbortSignal): Promise<void> {
+  const response = await client.get<Blob>(`/capa/${id}/evidence-export`, { responseType: "blob", signal });
+  if (signal?.aborted || capaRequestOwner(signal)?.() === false) return;
+  const url = URL.createObjectURL(response.data);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${documentNo}-证据包.xlsx`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export type LateralAssessmentCandidate = {
+  product_type_code: string;
+  product_line_code: string;
+  hit_criteria: string[];
+};
+
+export async function listManualLateralCandidates(id: string): Promise<LateralAssessmentCandidate[]> {
+  const response = await client.get<{ items: LateralAssessmentCandidate[] }>(`/capa/${id}/lateral-diffusion/manual-assessment`);
+  return response.data.items;
+}
+
+export async function saveManualLateralAssessment(id: string, assessments: Array<LateralAssessmentCandidate & {
+  status: "evaluated";
+  decision: "notify" | "skip";
+  reason: string;
+  responsible_user_id: string;
+  follow_up_action: string;
+  evidence_refs: string[];
+}>): Promise<void> {
+  await client.post(`/capa/${id}/lateral-diffusion/manual-assessment`, { assessments });
 }
 
 export async function triggerScar(
@@ -85,6 +128,10 @@ export async function createCAPA(data: {
   due_date?: string;
   product_line_code?: string;
   supplier_id?: string | null;
+  origin?: { kind: "internal_incident"; document_no: string; evidence_ref: string };
+  part_no?: string;
+  part_revision?: string;
+  lot_no?: string;
 }): Promise<CAPAReport> {
   const resp = await client.post("/capa", data);
   return resp.data;
@@ -102,6 +149,7 @@ export async function updateCAPA(
 export interface AdvanceRequest {
   target_state?: string;
   reject_reason?: string;
+  closure_conclusion?: string;
   expected_outcome_revision?: string;
   expected_review_round_id?: string;
   d7_skip_reasons?: Array<{ fmea_id: string | null; node_id: string; reason: string }>;
@@ -464,11 +512,11 @@ export async function recordDocGateDefer(
   return resp.data;
 }
 
-export async function confirmNoAffected(capaId: string, signal?: AbortSignal): Promise<{
+export async function confirmNoAffected(capaId: string, reason: string, signal?: AbortSignal): Promise<{
   decision: string;
   no_affected_confirmed: boolean;
 }> {
-  const resp = await (signal ? client.post(`/capa/${capaId}/doc-gate/confirm-no-affected`, undefined, { signal }) : client.post(`/capa/${capaId}/doc-gate/confirm-no-affected`));
+  const resp = await client.post(`/capa/${capaId}/doc-gate/confirm-no-affected`, { reason }, ...signalOptions(signal));
   return resp.data;
 }
 

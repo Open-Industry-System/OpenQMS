@@ -44,7 +44,8 @@ async def test_report_projection_retry_reauthorizes_and_refreshes_only_a_read(mo
     monkeypatch.setattr(capa, '_capa_response_with_projections', serialize)
     monkeypatch.setattr(capa, 'is_factory_visible', lambda *_: True)
     monkeypatch.setattr(capa, 'check_product_line_access', lambda *_: None)
-    from app.services import capa_d4_material
+    from app.services import capa_current_access, capa_d4_material
+    monkeypatch.setattr(capa_current_access, 'current_capa_access', AsyncMock(return_value=({}, None, None)))
     monkeypatch.setattr(capa_d4_material,'material_version',AsyncMock(return_value='current-fence'))
     app = FastAPI()
     app.add_api_route('/api/capa/{report_id}', capa.get_capa)

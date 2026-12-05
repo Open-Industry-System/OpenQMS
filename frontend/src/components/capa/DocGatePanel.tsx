@@ -67,11 +67,12 @@ export default function DocGatePanel({
   const [auditing, setAuditing] = useState(false);
   const [advancing, setAdvancing] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [emptyReason, setEmptyReason] = useState("");
   const [deferOpen, setDeferOpen] = useState(false);
   const [deferForm] = Form.useForm();
 
   useEffect(() => {
-    setGenerating(false); setAuditing(false); setAdvancing(false); setDeferOpen(false); deferForm.resetFields();
+    setGenerating(false); setAuditing(false); setAdvancing(false); setEmptyReason(""); setDeferOpen(false); deferForm.resetFields();
   }, [requests, deferForm]);
 
   const load = useCallback(async () => {
@@ -176,15 +177,18 @@ export default function DocGatePanel({
   };
 
   const handleConfirmEmpty = async () => {
+    const reason = emptyReason.trim();
+    if (!reason) return;
     const request = requests.begin();
-    if (!request.current()) return;
+    if (!request.current()) { request.finish(); return; }
     try {
-      const result = await confirmNoAffected(capaId, request.signal);
+      const result = await confirmNoAffected(capaId, reason, request.signal);
       if (!request.current()) return;
       setDecision({
         decision: result.decision as DocGateDecision["decision"],
         no_affected_confirmed: result.no_affected_confirmed,
       });
+      setEmptyReason("");
       message.success(t("docGate.confirmEmptyDone", "已确认无受影响文档"));
       await load();
       if (!request.current()) return;
@@ -322,10 +326,17 @@ export default function DocGatePanel({
                 data-e2e="doc-gate-empty-list"
                 message={t("docGate.emptyList", "影响清单为空，请确认确实无受影响文档")}
                 action={
-                  canEdit ? (
-                    <Button size="small" onClick={handleConfirmEmpty} data-e2e="doc-gate-confirm-empty">
-                      {t("docGate.confirmEmpty", "确认无受影响文档")}
-                    </Button>
+                  canEdit && !decision?.no_affected_confirmed ? (
+                    <Space wrap>
+                      <Input
+                        aria-label={t("docGate.confirmEmptyReason", "未影响文档的核对依据")}
+                        placeholder={t("docGate.confirmEmptyReason", "未影响文档的核对依据")}
+                        value={emptyReason} onChange={(event) => setEmptyReason(event.target.value)} maxLength={2000}
+                      />
+                      <Button size="small" onClick={handleConfirmEmpty} data-e2e="doc-gate-confirm-empty" disabled={!emptyReason.trim()}>
+                        {t("docGate.confirmEmpty", "确认无受影响文档")}
+                      </Button>
+                    </Space>
                   ) : undefined
                 }
               />

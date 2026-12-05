@@ -193,3 +193,68 @@ async def test_advance_api_returns_422_blocked_lateral_stage(review_case, review
         async with review_case.session_factory() as db:
             await db.execute(delete(ProductLine).where(ProductLine.code == line))
             await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_manual_lateral_projects_authorized_criteria_and_rechecks_after_matching(r6_case, monkeypatch):
+    from sqlalchemy import update
+    from app.models.audit import AuditLog
+    from app.models.capa import CAPAEightD
+    from app.models.role import RolePermission
+    from app.services import capa_lateral_diffusion_service as lateral
+
+    case = r6_case
+    actor = case.actor('edit')
+    async with case.session() as db:
+        await db.execute(update(CAPAEightD).where(CAPAEightD.report_id == case.report_id)
+            .values(status='D8_APPROVAL_PENDING'))
+        await db.execute(update(RolePermission).where(
+            RolePermission.role_id == actor.role_id, RolePermission.module == 'capa'
+        ).values(permission_level=4))
+        await db.commit()
+
+    hit = {
+        'product_type_code': 'visible-type',
+        'product_line_code': case.source_b.product_line_code,
+        'factory_id': str(case.factory_id),
+        'hit_criteria': ['same_product_type', 'shared_fmea_mode', 'shared_control_plan'],
+        'evidence': {'shared_fmea_mode': [{'matched_text': 'RAW-MATCHED-NODE'}]},
+    }
+    outside = {
+        **hit, 'product_line_code': case.outside_source.product_line_code,
+        'factory_id': str(case.outside_factory_id),
+    }
+
+    async def match(*_args):
+        return [hit, outside]
+
+    monkeypatch.setattr(lateral, 'match_criteria', match)
+    url = f'/api/capa/{case.report_id}/lateral-diffusion/manual-assessment'
+    listed = await actor.client.get(url)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()['items'] == [{
+        'product_type_code': hit['product_type_code'],
+        'product_line_code': hit['product_line_code'],
+        'hit_criteria': ['same_product_type', 'shared_fmea_mode'],
+    }]
+
+    async def match_then_revoke(*args):
+        result = await match(*args)
+        await actor.revoke('source_b')
+        return result
+
+    monkeypatch.setattr(lateral, 'match_criteria', match_then_revoke)
+    submission = {
+        'product_type_code': hit['product_type_code'], 'product_line_code': hit['product_line_code'],
+        'hit_criteria': ['same_product_type'], 'status': 'evaluated', 'decision': 'notify',
+        'reason': 'verify related products', 'responsible_user_id': str(actor.user_id),
+        'follow_up_action': 'review containment documents', 'evidence_refs': ['approved-checklist'],
+    }
+    response = await actor.client.post(url, json={'assessments': [submission]})
+    assert response.status_code == 400, response.text
+    async with case.session() as db:
+        report = await db.get(CAPAEightD, case.report_id)
+        assert 'lateral_assessments' not in (report.gate_evidence or {})
+        assert await db.scalar(select(AuditLog.log_id).where(
+            AuditLog.record_id == case.report_id, AuditLog.action == 'LATERAL_MANUAL_ASSESSMENT'
+        )) is None

@@ -14,7 +14,8 @@ import {
 } from "../../api/erp";
 import type { ERPConnection } from "../../types/erp";
 import { usePermission } from "../../hooks/usePermission";
-import { PageShell, DataCard, StatusBadge } from "../../components/design";
+import { PageShell, DataCard } from "../../components/design";
+import ConnectionHealthBadge from "../../components/integration/ConnectionHealthBadge";
 import { formatDateTime } from "../../utils/dateTime";
 
 export default function ERPConnectionsPage() {
@@ -37,6 +38,7 @@ export default function ERPConnectionsPage() {
   const [data, setData] = useState<ERPConnection[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -56,10 +58,12 @@ export default function ERPConnectionsPage() {
 
   const fetchData = (p: number = page) => {
     setLoading(true);
+    setHasLoaded(false);
     fetchERPConnections(p, 20)
       .then((res) => {
         setData(res.items);
         setTotal(res.total);
+        setHasLoaded(true);
       })
       .catch(() => message.error(t("connections.messages.loadFailed", "加载连接列表失败")))
       .finally(() => setLoading(false));
@@ -212,11 +216,9 @@ export default function ERPConnectionsPage() {
       title: t("connections.columns.status", "状态"),
       dataIndex: "is_active",
       key: "is_active",
-      width: 80,
-      render: (active: boolean) => (
-        <StatusBadge status={active ? "ok" : "error"}>
-          {active ? t("connections.status.active", "正常") : t("connections.status.inactive", "停用")}
-        </StatusBadge>
+      width: 180,
+      render: (active: boolean, connection: ERPConnection) => (
+        <ConnectionHealthBadge active={active} health={connection.health} />
       ),
     },
     {
@@ -298,6 +300,7 @@ export default function ERPConnectionsPage() {
           dataSource={data}
           rowKey="connection_id"
           loading={loading}
+          locale={!loading && hasLoaded && total === 0 ? { emptyText: tc("connectionHealth.unconfigured") } : undefined}
           pagination={{
             current: page,
             total,

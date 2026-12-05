@@ -41,6 +41,7 @@ BATCH_SIZE = 100
 _ALLOWED_STATES = REVIEWED_STATES | {'D8_APPROVAL_PENDING'}
 _CORE = ('d4_root_cause', 'd5_correction', 'd6_verification', 'd7_prevention',
          'd4_retry_count', 'fmea_ref_id', 'fmea_node_id', 'supplier_id', 'severity')
+_STRUCTURED = ('corrective_actions', 'effectiveness_verifications')
 _VERIFICATIONS = ('verification_id', 'capa_id', 'factory_id', 'root_cause_text', 'method', 'result',
                   'is_verified', 'conclusion', 'evidence_attachments', 'source_ref',
                   'verified_by', 'verified_at', 'created_at', 'updated_at')
@@ -483,6 +484,19 @@ async def collect_outcome_material(db, capa) -> dict:
                                    if key != "material_version"}
     if d5_material:
         material['d5_measures'] = d5_material
+    evidence_fields = [CAPAEightD.gate_evidence[key] for key in _STRUCTURED]
+    remaining = MAX_OUTCOME_REVIEW_BYTES - len(_encoded(material))
+    if await _preflight(db, evidence_fields, CAPAEightD.report_id == capa.report_id) > remaining:
+        raise OutcomeReviewLimit()
+    evidence = (await db.execute(select(*evidence_fields).where(
+        CAPAEightD.report_id == capa.report_id))).one()
+    for key, rows in zip(_STRUCTURED, evidence, strict=True):
+        if rows is not None and (
+            type(rows) is not list or any(type(row) is not dict for row in rows)
+        ):
+            raise OutcomeReviewConflict()
+        if rows:
+            material[key] = rows
     from app.services.capa_verification_sources import authorize_verifications
     # Legacy source_ref may contain free JSON. Check sizes before source
     # metadata admission, without selecting either legacy JSON value.
@@ -628,8 +642,16 @@ async def apply_outcome_expectation(db, capa, req, actor_id) -> dict:
     if req.target_state == 'D8_CLOSURE':
         current_rc = (capa.d4_root_cause or '').strip()
         from app.services.capa_d5_measures import has_formal_d5
-        if (not current_rc or not await has_formal_d5(db, capa)
-                or not (capa.d6_verification or '').strip()):
+        from app.services.capa_gate_evidence import records, require_effectiveness
+        from app.services.capa_service import require_formal_correction
+
+        if not current_rc:
+            raise ValueError('D8 审批需当前根因、正式措施及验证结果')
+        structured = any(records(capa, key) for key in _STRUCTURED)
+        if structured:
+            await require_formal_correction(db, capa)
+            require_effectiveness(capa)
+        elif not await has_formal_d5(db, capa) or not (capa.d6_verification or '').strip():
             raise ValueError('D8 审批需当前根因、正式措施及验证结果')
         passed = await db.scalar(select(func.count()).select_from(CapaRootCauseVerification).where(
             CapaRootCauseVerification.capa_id == report_id,
@@ -682,7 +704,10 @@ async def _dto(db, capa, material):
     output = CapaOutcomeReview(report_id=capa.report_id, status=capa.status, contract=material['contract'],
         review_round_id=material['round_id'], revision=revision, binding_status=binding_status,
         core={key: material['core'][key] for key in _CORE[:4]},
-        d5_measures=material.get('d5_measures', []), local_closure=material.get('local_closure'),
+        d5_measures=material.get('d5_measures', []),
+        corrective_actions=material.get('corrective_actions', []),
+        effectiveness_verifications=material.get('effectiveness_verifications', []),
+        local_closure=material.get('local_closure'),
         verifications=[{key: value for key, value in row.items() if key not in {'factory_id', 'updated_at'}}
                        for row in material['verifications']],
         d7_actions=[{key: value for key, value in row.items() if key not in {'factory_id', 'recommendation_hash'}}

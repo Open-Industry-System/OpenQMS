@@ -53,9 +53,10 @@ export async function updateFMEA(
 
 export async function transitionFMEA(
   id: string,
-  target_status: string
+  target_status: string,
+  reason?: string,
 ): Promise<FMEADocument> {
-  const resp = await client.post(`/fmea/${id}/transition`, { target_status });
+  const resp = await client.post(`/fmea/${id}/transition`, { target_status, reason });
   return resp.data;
 }
 

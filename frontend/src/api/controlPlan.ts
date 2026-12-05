@@ -68,6 +68,23 @@ export async function getControlPlan(id: string): Promise<ControlPlan> {
   return resp.data;
 }
 
+export async function downloadControlPlan(plan: ControlPlan, published: boolean) {
+  const response = await client.get<Blob>(`/control-plans/${plan.cp_id}/export`, {
+    params: { published }, responseType: "blob",
+  });
+  const disposition = response.headers["content-disposition"] as string | undefined;
+  const encodedName = disposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  const filename = encodedName ? decodeURIComponent(encodedName) : `${plan.document_no}.md`;
+  const resource = URL.createObjectURL(response.data);
+  const link = document.createElement("a");
+  link.href = resource;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(resource), 0);
+}
+
 export async function createControlPlan(data: {
   title: string;
   document_no: string;
@@ -147,6 +164,21 @@ export async function checkStaleItems(
 
 export async function approveControlPlan(id: string): Promise<ControlPlan> {
   const resp = await client.post(`/control-plans/${id}/approve`);
+  return resp.data;
+}
+
+export async function submitControlPlan(id: string): Promise<ControlPlan> {
+  const resp = await client.post(`/control-plans/${id}/submit`);
+  return resp.data;
+}
+
+export async function reviseControlPlan(id: string, reason: string): Promise<ControlPlan> {
+  const resp = await client.post(`/control-plans/${id}/revise`, { reason });
+  return resp.data;
+}
+
+export async function returnControlPlan(id: string, reason: string): Promise<ControlPlan> {
+  const resp = await client.post(`/control-plans/${id}/return`, { reason });
   return resp.data;
 }
 

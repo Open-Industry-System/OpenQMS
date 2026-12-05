@@ -121,6 +121,8 @@ def build_layer_environment(
         from tests.ci.browser_runtime import resolve_browser
 
         env['OPENQMS_AGENT_BROWSER_EXECUTABLE'] = str(resolve_browser(ROOT / 'frontend', source))
+    if layer == 'browser' and source.get('OPENQMS_AGENT_PRODUCT_FULL') == '1':
+        env['OPENQMS_AGENT_PRODUCT_FULL'] = '1'
     env.update({key: source[key] for key in RESOURCE_KEYS if source.get(key)})
     if layer == 'scanner':
         env.update({key: source[key] for key in SCANNER_RUNTIME_KEYS if source.get(key)})

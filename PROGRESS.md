@@ -1,3 +1,14 @@
+### 2026-12-06 — R6 合入当前模块门禁基线
+
+- PR #46 以 `main@35295dda` 解决 37 个冲突文件。保留主线的 Agent 权限、草稿与 CAPA 证据门禁，衔接 R6 的材料版本与来源检查。public 和 tenant 各追加一条合流迁移。 [R6 合流与操作说明](docs/development/r6-entry-switch-operations.md#与-2026-12-05-主线门禁合流)
+- 隔离 PostgreSQL 通过 80 项迁移专项。CAPA、Agent、PFMEA、DFMEA 的模块后端门禁均通过。CAPA、PFMEA、DFMEA 的模块 Chromium 和 Agent Chromium 门禁通过。R6 的空根因、直接生成与追问三个受控员工 Chromium 场景均通过。前端构建与两套类型检查通过。全量 Vitest 的 3 个失败在独立导出的 `main` 上复现。
+- 下一步跟进 PR #46 的新提交 CI 与预览验收，历史 R6 演练收据继续按原构建追溯。
+
+### 2026-12-05 — Oracle 部署门禁区分过期 PR 和回执异常
+
+- 已确认 base 落后的受信 PR 在初次授权时记为 `superseded` 并跳过部署，部署前复查仍会拒绝已失效的候选。回执的 SHA、状态、退出码分别报告失败，继续校验精确测试提交。
+- 本地 `python -m pytest -q tests` 通过 406 项及 29 个子测试。下一步是在变更经正常流程合入后核对 GitHub Actions 的摘要和 job 结论。
+
 ### 2026-12-02 — 共享测试手动同步输入兼容
 
 - PR #45 的两张专用网页回执已生成。手动同步 run 46809832593 在队列读取前把 `0.0` 当作非法整数退出。共享测试脚本现接受 Actions 的整数文本和零小数部分文本。0 仅同步，非零 PR 仍需通过原失败重试门禁。
@@ -64,6 +75,40 @@
 - 同步后实际验证：CI 契约与连接器测试 195 passed，工厂隔离及权限范围测试 110 passed；最终提交继续执行原生 R5 验收与全部必需 CI 检查。
 
 # OpenQMS 开发进度
+
+### 2026-12-04 — 修复质量工作台 Chromium 门禁 WB-17
+
+PR #67 第 304 轮的其余自动检查均通过。WB-17 限定在集团工厂明细区域定位 8D 原单链接，保留同厂未授权单据不可见的断言，并验证能打开授权原单。全新隔离环境中质量工作台 15 项 Chromium 门禁全部通过。
+
+### 2026-12-03 — 修复 PR #67 后续 CI 报错
+
+第 303 轮 Agent 浏览器保护已通过。补齐 Compose 浏览器运行器的 Excel 复核依赖。修复 PFMEA 保存重开用例的时序、供应商风险地图的定位方式和 CAPA 审批测试数据。
+
+后端修复厂线授权检查顺序、历史版本访问、结构化特性保存和 Excel 表头处理。同步 D4、CAPA 与控制计划用例中的真实发布状态、授权样本和并发同步条件。相关后端回归 405 项通过，使用 CI 相同的 Node 20.20.2 验证前端门禁 19 项通过。独立 Chromium 复跑供应商风险 5 项、CAPA 12 项均通过。
+
+### 2026-12-03 — 修复合流后的 Agent 门禁
+
+在 PR #67 接入独立的任务发起授权、三种草稿权限模式、员工确认、按对象取证、结果分享及检查点预览。正式业务提交与审批继续由业务模块处理。沿用 PFMEA 完整结构与功能链样本验证工程师送审和经理审批。
+
+隔离 PostgreSQL 上 Agent 后端门禁 59 项通过，Chromium 8 项通过。集成健康、权限撤销和迁移回归已实跑。公共及租户 Agent 迁移追加在已合入的业务迁移之后。
+
+### 2026-12-03 — 将 PR #68 的业务修复合入 PR #67
+
+合入 PR #68 的业务实现、迁移和配套验收用例，使用 PR #67 的 CI 执行入口与完整 Agent 门禁。PR #68 的独立 CI 仍有 41 项后端失败。合并后已通过前端类型检查、生产构建和 19 项前端模块门禁，独立 PostgreSQL 从空库迁移至 `20261202_iqc_workflow` 成功。修正测试连接复用、当前迁移版本断言和 CAPA 测试样本。
+
+补齐 MSA 和质量工作台的租户测试样本后，19 个非 Agent 模块后端合计 2,285 项通过。PFMEA 和控制计划的 Chromium 门禁合计 14 项通过。CI 配置与运行器复验 207 项通过。
+
+### 2026-12-03 — 模块门禁接入 CI
+
+PR #67 的上一轮 CI 已成功完成测试收集。后端其余分片有 5,862 项通过、1,319 项失败、3 项初始化错误，失败与错误均来自新业务门禁文件。补齐按模块路由的后端用例、前端 Vitest、Compose Chromium 与完整 Agent 门禁入口。业务断言和独有技术回归继续执行。
+
+### 2026-12-02 — 模块门禁提交审阅
+
+`make check-module-gates` 和默认 `make e2e` 使用已确认的模块用例。账号、FMEA、CAPA 三份旧通用浏览器用例已经退役。迁入后的账号 5 项和 PFMEA 建草稿 1 项通过真实 Chromium。统一入口也包含 Agent，旧只读试点并入同一份浏览器门禁，常规回归 4 项通过，完整门禁 8 项中 4 项通过、4 项未满足产品目标。独有技术回归仍按既有入口运行。 [模块门禁与专项入口](docs/e2e.md)
+
+统一入口收集 43 个模块与测试层组合，均成功。实跑抽查中，工作台后端 65 项中 20 项通过、45 项未通过，PFMEA Chromium 7 项中 2 项通过、5 项未通过。两次均按失败返回，新浏览器入口已清理本次容器和数据卷。
+
+PR #67 首轮 CI 的两个执行问题已在本地修复。控制计划测试样本补齐来源引用字段，五个门禁目录注册为独立测试包。前端类型检查和构建通过，后端单进程成功收集 8,268 项。控制计划前端实跑的两项量测变更提示仍未达到门禁要求。
 
 > **2026-11-18 D4 receiver 隔离 I7–I10 冻结**。真实运行链、I9 六步正文、双 ready 领取、来源与撤权、credential epoch 和独立清理复核通过。整片 SPEC→QUALITY 通过。冻结环境记录纯层 597 项、Linux 173 项（48 个必选节点）、旧 receiver/launcher 104 项和 SDK 协议 480 项通过。[验收摘要](docs/development/agent-d4-local-receiver-isolation.md)
 
@@ -974,6 +1019,127 @@
 - 验证：聚焦策略测试 39 passed；在自有临时 PostgreSQL/全新 `qms_test_pr26_merge_20261031` 上执行 `make check-backend`，2048 passed、5 skipped、3 xfailed、2 xpassed（3 项既有 Pydantic 弃用警告）；前端 `check-frontend`（TypeScript + Vite 构建）通过。临时测试容器已清理，未连接业务库。文档相对链接与差异空白检查通过。当前为本地未提交的合并结果，尚未推送或合并 PR。
 - 限制：`npm ci` 报告锁定依赖有 30 项审计告警（1 low、18 moderate、11 high），本次未修改依赖或自动升级；既有 MES 的 2 个 XPASS 不视为本次修复。
 - 下一步：经授权提交本地合并结果并推送以更新 #26，确认远端 CI 后再决定合并 PR；当前远端 PR 尚未变化。
+
+### 2026-12-02 — PR #68 与当前主线集成
+
+- 合入 `main@bd8b1635`，保留现行 CI、浏览器会话轮换、审批快照与租户隔离约束。CAPA 决策测试使用真实评审快照，特性更正浏览器测试使用正式 FMEA 送审材料。
+- 公共迁移从安全主线合并点接续，租户使用独立的 `tv015_module_gate_evidence` 迁移，在已锁定的租户事务内执行同一批业务变更。现有租户先核对旧结构，升级后核对与公共业务结构的完整一致性。
+- 合并后通过前端类型检查和生产构建，控制计划、PFMEA、CAPA、账号和供应商风险后端门禁共 532 项通过，特性更正 Chromium 3 项通过。另验证旧租户升级与回滚保留原有数据。远端检查和预览人工验收由 PR 跟踪。
+
+### 2026-12-02 — 门禁复测后的业务修复
+
+- FMEA 的详情与历史版本统一校验工厂和产品线。首次送审、退回重提在锁内校验当前分析图及风险证据。按参考表修正 22 组 AP 偏差。DFMEA 与 PFMEA 均可从第七步下载结果。两者的后端门禁分别为 60 项、104 项通过，Chromium 门禁分别为 4 项、7 项通过。PFMEA 到控制计划的定向回归覆盖已批准快照、工艺特性拆分、检测方法和部分同步。
+- 账号撤厂会清除对应产线授权，版本检查拦住过期编辑表单。委派管理员的开户、账号列表、授权和删除均受管理范围约束，并发停用、降级和删除保留最后一名启用管理员。审核计划与发现项、质量目标和 IQC、SCAR 的直接访问补齐厂线检查。 [权限范围](docs/permissions.md)
+- 控制计划后端 85 项、前端 4 项及 Chromium 7 项全部通过。工程师可基于批准快照发起修订，负责人可填写理由退回，重提批准后发布新版。期间现场文件、CAPA 和 SPC 继续读取上次发布内容。版本保留量具、SPC 和采用的 GR&R 证据。 [控制计划门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md)
+- MSA 后端门禁与旧服务回归 110 项、Chromium 4 项全部通过。修正五类研究的计算或证据判断，偏倚研究实测送审、负责人复核和 Markdown 独立报告。 [MSA 门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/msa-human-gates.md)
+- SPC 后端 133 项业务门禁、12 项报告校验器及 Chromium 8 项全部通过。控制图可绑定批准版控制计划和适用量测证据。更正保留原读数和告警，复发告警可回查前次处置。能力计算支持单侧规格，按项目准则给结论。正式监控报告含冻结基线、规则版本和原始读数，下载后通过独立复算。 [SPC 门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/spc-human-gates.md)
+- IQC 判定拦截缺项、样本不足及错批证据。RMA 结案需记录实收、处置凭证与数量核对，Chromium 正反用例均通过。PPAP 对客资料包和 IQC 正式 Excel 已在 Chromium 下载并分别通过独立文件校验。
+- IQC 后端门禁 159 项、Chromium 7 项通过。来料收货、检验方案冻结、抽样查表、复检库存转移、处置和 8D/SCAR 联动已复测。IQC、SCAR、质量目标和历史 IQC 专项共 477 项通过。 [IQC 门禁](docs/user-stories/US-E2E-03-supplier-quality/iqc-human-gates.md)
+- SCAR 后端门禁 160 项、Chromium 分两轮共 12 项通过。正式发单、更正、收件和阶段证据保留原版及回执。可独立核对原始回复、仓库处置、首件实测、效果验证和关闭签核。外部实际投递使用人工交付登记。 [SCAR 门禁](docs/user-stories/US-E2E-03-supplier-quality/scar-human-gates.md)
+- APQP 后端门禁和旧服务回归 138 项、Chromium 6 项全部通过。阶段送审冻结证据版本，评审读取真实试产、量测和批准记录；项目详情可登记条件、退回或下载阶段结果。已通过独立校验的实际下载场景为初始项目，五阶段离线样例单独校验。 [APQP 门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/apqp-human-gates.md)
+- 客户审核后端门禁 125 项、既有服务回归 31 项及 Chromium 13 项全部通过。签发后保留报告版本、独立复核与对客送达凭证，问题关闭须逐项核对，正式 Excel 可独立读取。 [客户审核门禁](docs/user-stories/US-E2E-04-customer-quality/customer-audit-human-gates.md)
+- 内部审核后端 117 项、Chromium 10 项全部通过。覆盖主审核员资格、夜班补审、发现项整改、正式签发和关闭拦截。管理评审可保留有截止时间和范围的内审证据快照。 [内部审核门禁](docs/user-stories/US-E2E-05-quality-governance/internal-audit-human-gates.md)
+- PPAP 后端门禁与旧服务回归 144 项、Chromium 6 项通过。保留制造范围、送审材料及退回前的附件。内审、对客提交和客户决定分别登记，关联 APQP 正式放行校验。Chromium 对实际下载 ZIP 独立核对提交范围和附件。 [PPAP 门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/ppap-human-gates.md)
+- 质量目标后端 120 项、Chromium 11 项通过。审批冻结目标版本，周期实绩可追溯到正式首判和实际发运。确认未达标生成责任人的跟进任务，经批准更正时保留旧周期结果。正式 Excel 下载已独立复算。 [质量目标门禁](docs/user-stories/US-E2E-05-quality-governance/quality-goal-human-gates.md)
+- 供应商后端 150 项、Chromium 6 项通过。供应商资料、供货准入、证书、绩效口径、质量评分和两类 Excel 已实测。 [供应商门禁](docs/user-stories/US-E2E-03-supplier-quality/supplier-human-gates.md)
+- 供应商风险后端 132 项、Chromium 5 项通过。已验证原始风险证据、正式复核、处置记录、风险地图下钻与正式 Excel。 [供应商风险门禁](docs/user-stories/US-E2E-03-supplier-quality/supplier-risk-human-gates.md)
+- 客诉退货后端 186 项、Chromium 10 项通过。已验证正式客诉结案、RMA 部分实收与并发、逐件处置、闭环整改和两类正式 Excel 的文件读取。 [客诉退货门禁](docs/user-stories/US-E2E-04-customer-quality/complaint-rma-human-gates.md)
+- 管理评审后端 114 项、Chromium 12 项全部通过。质量工作台后端 65 项、Chromium 15 项全部通过。账号后端 108 项、Chromium 20 项全部通过。 [管理评审门禁](docs/user-stories/US-E2E-05-quality-governance/management-review-human-gates.md)
+- CAPA 后端门禁 103 项、Chromium 12 项全部通过。新增浏览器验证覆盖两项根因分别登记纠正措施、三批实测和原始凭据。实际下载的 PPT 和 Excel 已通过独立校验。 [CAPA 门禁](docs/user-stories/US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md)
+- Agent 运行时工作树的后端 59 项和 Chromium 8 项全部通过。真实 IQC 拒收凭据可由员工确认保存为 SCAR 草稿。业务页面保留经理审批、人工交付凭证和正式版本，重试复用同一记录。工作树和主仓的共用迁移待合流协调。 [质量 Agent 门禁](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)
+- 最终 `make check` 后端 4,305 项通过、0 项失败、5 项按环境跳过。前端类型检查和生产构建全通过，三个前端模块门禁共 19 项通过。MES 测试使用独立队列验证真实事务回滚、同步游标和同一事件 ID 重投，原有预期失败和意外通过标记已清除。
+
+### 2026-12-01 — 20 个模块使用统一业务门禁
+
+`make check-module-gates` 和默认 `make e2e` 使用已确认的模块用例。账号、FMEA、CAPA 三份旧通用浏览器用例已经退役。迁入后的账号 5 项和 PFMEA 建草稿 1 项通过真实 Chromium。Agent 的旧只读试点并入同一份浏览器门禁，常规回归 4 项通过，完整门禁 8 项中 4 项通过、4 项未满足产品目标。独有技术回归仍按既有入口运行。 [模块门禁与专项入口](docs/e2e.md)
+
+统一入口收集 43 个模块与测试层组合，均成功。实跑抽查中，工作台后端 65 项中 20 项通过、45 项未通过，PFMEA Chromium 7 项中 2 项通过、5 项未通过。两次均按失败返回，新浏览器入口已清理本次容器和数据卷。
+
+### 2026-12-01 — 质量 Agent 门禁测试已执行
+
+[质量 Agent 门禁](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)覆盖 24 个已确认场景。运行时工作树基于 `99f75c6c` 实跑 58 项新增门禁，33 项通过、25 项失败、0 项跳过。另有 65 项既有策略与 Harness 测试和 1 项既有 Chromium 回归通过。待验收缺口包括模块取数接线、角色入口、三种草稿模式、跨模块草稿、连接状态和业务撤销预览。
+
+### 2026-12-01 — 账号、角色与厂线授权门禁测试已执行
+
+[账号授权门禁](docs/user-stories/US-E2E-07-system-settings/account-access-human-gates.md)覆盖 20 个已确认场景。隔离 PostgreSQL 和 Chromium 实跑 120 项新增门禁，56 项通过、64 项失败、0 项跳过。另有 105 项既有后端测试和 10 项既有前端测试通过。待验收缺口包括分配页面、同厂产线隔离、撤厂后残留授权、审计前后值和旧表单并发。
+
+### 2026-12-01 — 质量工作台门禁测试已执行
+
+[质量工作台门禁](docs/user-stories/US-E2E-06-quality-workbench/quality-workbench-human-gates.md)覆盖 20 个已确认场景。隔离 PostgreSQL 和 Chromium 实跑 80 项产品门禁，26 项通过、54 项失败、0 项跳过。另有后端 61 项及前端 32 项既有基线通过。待验收缺口包括首页分区、指标及下钻、个人待办、集团统计范围、撤权及并发审计。
+
+### 2026-12-01 — 管理评审门禁测试已执行
+
+[管理评审门禁](docs/user-stories/US-E2E-05-quality-governance/management-review-human-gates.md)覆盖 20 个验收场景。隔离 PostgreSQL 与 Chromium 实跑 108 项产品门禁，22 项通过、86 项失败、0 项跳过。另有 75 项基线测试与 18 项离线 Excel 校验通过。待验收缺口包括建档取数、签发与关闭、行动派发与验证、并发、产品线授权和正式导出。
+
+### 2026-12-01 — 质量目标门禁测试已执行
+
+[质量目标门禁](docs/user-stories/US-E2E-05-quality-governance/quality-goal-human-gates.md)覆盖 20 个验收场景。隔离 PostgreSQL 与 Chromium 实跑 112 项产品门禁，30 项通过、82 项失败、0 项跳过。另有 75 项基线测试和 18 项离线 Excel 校验通过。待验收缺口包括目标创建、审批版本与并发、实绩单位与周期、厂线权限、未达标任务、管理评审快照及正式导出。
+
+### 2026-12-01 — 内部审核门禁测试已执行
+
+[内部审核门禁](docs/user-stories/US-E2E-05-quality-governance/internal-audit-human-gates.md)覆盖 20 个验收场景。隔离 PostgreSQL 和 Chromium 实跑 111 项产品门禁，20 项通过、91 项失败、0 项跳过。另有 48 项既有审核与管理评审测试和 16 项离线 Excel 校验通过。待验收缺口包括三年覆盖、审核资格与独立性、正式签发和结案、同厂产品线权限、管理评审取数及正式导出。
+
+### 2026-12-01 — CAPA／8D 门禁测试已执行
+
+[CAPA／8D 门禁](docs/user-stories/US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md)覆盖 22 个验收场景。独立 PostgreSQL 与 Chromium 实跑 96 项产品门禁，45 通过、51 失败、0 跳过。既有 CAPA 后端基线 578 项和离线 Excel 校验 17 项均通过。缺口包括同源建单、D3 遏制核对、D4 至 D6 证据、D8 文档换版、人工相似风险评估、产品线权限和 Excel 导出。
+
+### 2026-12-01 — 客户审核门禁测试已执行
+
+[客户审核门禁](docs/user-stories/US-E2E-04-customer-quality/customer-audit-human-gates.md)覆盖 18 个验收场景。独立 PostgreSQL 和 Chromium 实跑 125 项产品门禁，30 通过、95 失败、0 跳过。另有 13 项独立 Excel 校验器和 31 项既有审核基线通过。缺口包括建档、发现项登记、F01 补件与版本确认、结案权限与并发、统计下钻和证据导出。
+
+### 2026-12-01 — 客户投诉与退货（RMA）门禁测试已执行
+
+[客户投诉与退货门禁](docs/user-stories/US-E2E-04-customer-quality/complaint-rma-human-gates.md)覆盖 20 个验收场景。独立 PostgreSQL 和 Chromium 实跑 149 项产品门禁，35 通过、114 失败、0 跳过。另有 30 项独立 Excel 校验器测试通过。缺口包括建单、回复和结案证据、退货实收和归责、PPM 统计、关联范围、产品线授权与并发、结案文件导出。
+
+### 2026-12-01 — SCAR 供应商纠正措施门禁测试已执行
+
+[SCAR 供应商纠正措施门禁](docs/user-stories/US-E2E-03-supplier-quality/scar-human-gates.md)覆盖 18 个业务验收场景。独立 PostgreSQL 和 Chromium 实跑 126 项产品门禁，32 通过、94 失败、0 跳过。另有 22 项独立 Excel 校验器测试通过。缺口包括草稿与发单、重复建单、回复历史、效果验证、并发关闭、关联风险复核、产品线权限及整改报告导出。
+
+### 2026-12-01 — IQC 来料检验门禁测试已执行
+
+[IQC 来料检验门禁](docs/user-stories/US-E2E-03-supplier-quality/iqc-human-gates.md)覆盖 18 个业务验收场景。独立 PostgreSQL 和 Chromium 实跑 123 项产品门禁，31 通过、92 失败、0 跳过。另有 23 项检验报告校验器测试通过。缺口包括收货建单、抽样查表、判定授权与并发、批次隔离与放行、让步核量、复检统计、检验报告和历史时间线。
+
+### 2026-12-01 — 供应商风险门禁测试已执行
+
+[供应商风险门禁](docs/user-stories/US-E2E-03-supplier-quality/supplier-risk-human-gates.md)覆盖 16 个业务验收场景。实跑 120 项产品门禁，45 通过、75 失败、0 跳过。另有 17 项独立 Excel 校验器测试通过。缺口包括供货范围及规则版本、ERP 缺数、预警去重与人工关闭、部分直接请求和风险地图越权、地图渲染及导出证据。
+
+### 2026-12-01 — 供应商档案与绩效门禁测试已执行
+
+[供应商档案与绩效门禁](docs/user-stories/US-E2E-03-supplier-quality/supplier-human-gates.md)覆盖 16 个验收场景。实跑 139 项产品门禁，47 通过、92 失败、0 跳过。另有 14 项 Excel 文件校验器测试通过。缺口包括准入范围与证据、PPM 和交付口径、评价复核与复评任务、授权与并发审批，以及导出文件追溯。
+
+### 2026-12-01 — APQP 门禁测试已执行
+
+[APQP 质量先期策划门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/apqp-human-gates.md)覆盖 18 个验收场景。实跑 116 项产品门禁，18 通过、98 失败、0 跳过。另有 14 项结果文件校验器测试通过。缺口包括 Gate 0 与证据完整性、试产和 PPAP 放行、Safe Launch 退出与移交、评审并发与授权、版本复评和结果下载。
+
+### 2026-12-01 — PPAP 门禁测试已执行
+
+[PPAP 生产件批准门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/ppap-human-gates.md)覆盖 16 个验收场景。实跑 112 项产品门禁，36 通过、76 失败、0 跳过。另有 12 项资料包校验器测试通过。缺口包括留存与证据校验、客户决定和临时放行、旧版归档、APQP 第四阶段条件、产品线与并发审批。
+
+### 2026-12-01 — SPC 门禁测试已执行
+
+[SPC 统计过程控制门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/spc-human-gates.md)覆盖 16 个业务场景，实跑 132 项产品门禁，68 通过、64 失败、0 跳过。另有 12 项报告校验器测试通过。后续缺口包括控制限审批与 MSA 证据、采样去重、判异和能力算法、同厂产品线授权、告警闭环与报告下载。
+
+### 2026-12-01 — MSA 门禁业务口径已确认
+
+[MSA 测量系统分析门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/msa-human-gates.md)覆盖 15 个业务场景，包括校准与异常影响、五类研究、报告和控制计划证据。已确认 GR&R 按用途判定、由授权质量负责人确认正式证据，以及量具失准后的历史批次评估与恢复条件。 已实跑 93 项产品门禁，39 通过、54 失败、0 跳过。另有 9 项报告校验器测试通过。缺口包括校准落库、研究数据与算法、权限、正式确认、控制计划证据及文件入口。
+
+### 2026-12-01 — 控制计划门禁业务口径已确认
+
+[控制计划人工门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md)包含 14 个业务场景，覆盖控制明细、异常反应、批准生效、文件与 PFMEA 变更。手工建草稿及送审的来源要求、差异应用后经审批换版，以及阶段和客户要求的适用条件均已确认。 新增并实跑 79 项产品门禁，24 通过、55 失败、0 跳过。另有 7 项文件校验器测试通过。缺口包括直接批准、产品线授权、PFMEA 导入与同步、修订和导出入口、量测关联与历史追溯。
+
+### 2026-12-01 — PFMEA 门禁业务口径已确认
+
+[PFMEA 人工流程门禁](docs/user-stories/US-E2E-02-fmea-lifecycle/pfmea-human-gates.md)包含 20 个业务验收场景。已确认影响适用性与送审条件，以及批准版本与控制计划的衔接。有范围编辑权限的工程师可自行开启修订草稿，主管负责批准。PF-17 已补充工装变更场景及授权反例。 新增并实跑 105 项产品门禁，44 通过、61 失败、0 跳过。另有 14 项文件校验器测试通过。主要缺口包括送审完整性、授权范围、修订入口、结果文件和控制计划选择待评审版本。
+
+### 2026-12-01 — DFMEA 人工流程目标测试
+
+新增[独立于实现的业务验收场景](docs/user-stories/US-E2E-02-fmea-lifecycle/dfmea-human-gates.feature)，覆盖七步编制、风险处置、授权、退回重提、批准和版本追溯。AP 期望已对照手册覆盖全部 1,000 组合法评分。后端、前端和浏览器的用例与实测结果见[门禁测试记录](docs/user-stories/US-E2E-02-fmea-lifecycle/dfmea-human-gates.md)。本次共执行 68 项，27 通过、41 失败、0 跳过。当前开放项包括送审完整性、风险处置、同厂产品线授权、工程师发起修订、AP 查表偏差和第七步文件生成。
+
+DF-10 已补充实际结果文件的逐字段验收，覆盖产品结构、失效模式、影响、原因、控制、S/O/D 和初评／复评得分。[泵体 DFMEA 结果文件样例](docs/user-stories/US-E2E-02-fmea-lifecycle/dfmea-pump-result.md)可用于对照生成物。
+
+### 2026-11-29 — DFMEA 人工流程门禁核对
+
+首个模块的[验收表](docs/development/dfmea-acceptance.md)已整理七步编制、送审、权限和历史版本的放行与拦截样例。三处 AP 实现相对本地手册均有 22/1,000 组偏差。待对齐逐条 H/M 风险处置与送审时的内容校验。生产逻辑与 CI 沿用原配置，验证范围和数据库用例跳过情况见表末。
 
 ### 2026-09-29 — Agent 模块权限内核（独立切片）
 

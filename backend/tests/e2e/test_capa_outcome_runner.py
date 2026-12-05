@@ -280,6 +280,7 @@ async def test_real_progression_submits_d3_fixture_reference_accepted_by_product
 
     class Owned:
         report_id = 'fixture-report'
+        editor_id = '00000000-0000-0000-0000-000000000001'
 
         @asynccontextmanager
         async def client(self, *_args, **_kwargs):
@@ -309,6 +310,7 @@ def test_layer_environment_blanks_provider_credentials_for_ordinary_and_browser_
 
     source = {
         'PATH': '/safe', 'HOME': '/owned', 'E2E_MODE': '1',
+        'OPENQMS_AGENT_PRODUCT_FULL': '1',
         'LLM_PROVIDER': 'openai', 'LLM_API_KEY': 'ambient-key', 'LLM_MODEL': 'ambient-model',
         'LLM_BASE_URL': 'https://ambient.invalid', 'LLM_TIMEOUT': '99',
         'OPENAI_API_KEY': 'ambient-openai', 'ANTHROPIC_API_KEY': 'ambient-anthropic',
@@ -318,6 +320,7 @@ def test_layer_environment_blanks_provider_credentials_for_ordinary_and_browser_
     for mode in ('api', 'browser'):
         environment = build_layer_environment(source, 'postgresql+asyncpg://test:secret@127.0.0.1:1/qms_test', mode)
         assert 'E2E_MODE' not in environment
+        assert environment.get('OPENQMS_AGENT_PRODUCT_FULL') == ('1' if mode == 'browser' else None)
         assert environment['OPENQMS_OUTCOME_LIVE_TEST'] == '0'
         assert {key: environment[key] for key in (
             'LLM_PROVIDER', 'LLM_API_KEY', 'LLM_MODEL', 'LLM_BASE_URL',

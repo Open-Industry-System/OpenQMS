@@ -54,6 +54,15 @@ async def eligible(db, report_id):
     return bool(origins) or bool(await source_coordinates(db,report_id))
 
 
+async def require_ordinary_full_material(db, report_id):
+    """Existing export and propagation formats cannot carry restricted material."""
+    from app.services.capa_d5_measures import require_legacy_d5_only
+
+    if await eligible(db, report_id):
+        raise PermissionError("Restricted CAPA material requires the local workflow")
+    await require_legacy_d5_only(db, report_id)
+
+
 async def authorize_sources(db, actor_id, sources):
     access = await current_capa_access(db,scope_for(actor_id))
     for s in sources:

@@ -20,6 +20,7 @@ def private_json(path, value):
 
 async def bootstrap(directory):
     from sqlalchemy import select
+    from app.core.permissions import Module, PermissionLevel
     from app.core.security import hash_password
     from app.core.tenant_transaction import TenantBinding
     from app.database import tenant_async_session, engine
@@ -56,6 +57,9 @@ async def bootstrap(directory):
                 RolePermission(role_id=role.id, module='fmea', permission_level=4),
                 UserFactory(user_id=user.user_id, factory_id=line.factory_id),
                 UserProductLine(user_id=user.user_id, product_line_code=line.code)])
+            if name == 'qe':
+                db.add(RolePermission(role_id=role.id, module=Module.AGENT_TASK,
+                    permission_level=PermissionLevel.CREATE))
             actors[name] = dict(user_id=str(user.user_id), role_id=str(role.id), username=user.username)
         supplier = Supplier(supplier_no='C9-SYN', name='C9 synthetic supplier', short_name='C9',
             factory_id=line.factory_id, created_by=admin.user_id)

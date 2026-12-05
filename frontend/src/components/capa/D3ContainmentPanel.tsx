@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo } from "react";
 import {
   Card, Button, Space, Tag, List, Typography, Spin, App, Alert,
-  Modal, Form, Input, Select, message,
+  Modal, Form, Input, InputNumber, Select, message,
 } from "antd";
 import {
   ImportOutlined, ReloadOutlined, CheckOutlined, CloseOutlined,
@@ -77,6 +77,9 @@ export default function D3ContainmentPanel({ capa, canEdit }: D3ContainmentPanel
   const [rejectReason, setRejectReason] = useState("");
   const [executionMeasure, setExecutionMeasure] = useState("");
   const [executionEvidenceUrl, setExecutionEvidenceUrl] = useState("");
+  const [executionQuantities, setExecutionQuantities] = useState<{
+    isolated_qty?: number; sorted_conforming?: number; scrapped?: number;
+  }>({});
 
   // The true current run (is_current=true), never changes with dropdown selection
   const actualCurrentRun = useMemo(() => runs.find(r => r.is_current), [runs]);
@@ -314,6 +317,7 @@ export default function D3ContainmentPanel({ capa, canEdit }: D3ContainmentPanel
   const openExecutionModal = () => {
     setExecutionMeasure("");
     setExecutionEvidenceUrl("");
+    setExecutionQuantities({});
     setModalMode("execution");
   };
 
@@ -371,12 +375,18 @@ export default function D3ContainmentPanel({ capa, canEdit }: D3ContainmentPanel
       message.warning(t("d3.measureRequired", "请填写措施"));
       request.finish(); return;
     }
+    const hasQuantities = ["isolated_qty", "sorted_conforming", "scrapped"]
+      .every((field) => typeof executionQuantities[field as keyof typeof executionQuantities] === "number");
+    if (capa.lot_no && (!hasQuantities || !executionEvidenceUrl.trim())) {
+      message.warning(t("d3.quantityEvidenceRequired", "请填写异常批次的隔离、分选与报废数量及凭据链接"));
+      return;
+    }
     try {
       await recordD3Execution(capa.report_id, {
         source: "manual",
         measure_text: executionMeasure,
         evidence_refs: executionEvidenceUrl.trim()
-          ? [{ type: "url", url: executionEvidenceUrl.trim() }]
+          ? [{ type: "url", url: executionEvidenceUrl.trim(), lot_no: capa.lot_no, ...executionQuantities }]
           : [],
       }, request.signal);
       if (!request.current()) return;
@@ -540,6 +550,12 @@ export default function D3ContainmentPanel({ capa, canEdit }: D3ContainmentPanel
                 </Text>
               )}
               {report.risk_explanation && <Text>{report.risk_explanation}</Text>}
+              {report.source_availability?.shipment === "unavailable" && (
+                <Alert type="warning" showIcon message={t("d3.unverifiedShipment", "发货范围未核验，请同步后重新导入")} />
+              )}
+              {report.source_availability?.shipment === "verified_zero" && (
+                <Text>{t("d3.verifiedZeroShipment", "已核对发货记录，受影响发货数量为 0")}</Text>
+              )}
               {!!report.customer_impact?.length && (
                 <Text>
                   {t("d3.customerImpact", "客户影响")}: {report.customer_impact.length} 条
@@ -831,6 +847,20 @@ export default function D3ContainmentPanel({ capa, canEdit }: D3ContainmentPanel
               data-e2e="d3-execution-evidence-url"
             />
           </Form.Item>
+          {capa.lot_no && (
+            <Space wrap>
+              {([
+                ["isolated_qty", t("d3.quantityIsolated", "隔离数量")],
+                ["sorted_conforming", t("d3.quantitySorted", "分选合格数量")],
+                ["scrapped", t("d3.quantityScrapped", "报废数量")],
+              ] as const).map(([field, label]) => (
+                <Form.Item key={field} label={label}>
+                  <InputNumber aria-label={label} min={0} precision={0} value={executionQuantities[field]}
+                    onChange={(value) => setExecutionQuantities({ ...executionQuantities, [field]: value ?? undefined })} />
+                </Form.Item>
+              ))}
+            </Space>
+          )}
         </Form>
       </Modal>
     </Card>

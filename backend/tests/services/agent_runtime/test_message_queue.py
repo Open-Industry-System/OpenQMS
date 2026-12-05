@@ -45,7 +45,10 @@ def cached_scope(user, factory_id=None):
 
 @pytest_asyncio.fixture
 async def message_context(db, admin_user, sample_capa, enabled_plugin, monkeypatch):
+    from tests.services.agent_runtime.conftest import grant_task_start
+
     monkeypatch.setattr(settings, 'TENANT_MODE', 'single')
+    await grant_task_start(db, admin_user.role_id)
     scope = cached_scope(admin_user, sample_capa.factory_id)
     task = await create_task(db, scope, sample_capa.report_id,
         enabled_plugin.installation_id, uuid.uuid4().hex, '初始指令')

@@ -1,5 +1,11 @@
 import client from "./client";
-import type { ModelChoice, TaskWorkflow, ActivityPage, ActivityQuery, AgentTask, InstallationChoice, ReadonlyCheckpoint, RuntimeResult, TaskControl, TaskControlOut, TaskCreate, TaskMessageAccepted, TaskMessageCreate } from "../types/agentTask";
+import { evidenceCapabilities } from "../types/agentTask";
+import type {
+  ActivityPage, ActivityQuery, AgentTask, ApprovalMode, DraftRequest, DraftRequestPage,
+  InstallationChoice, ModelChoice, PFMEARevisionDraft, ReadonlyCheckpoint, ResultShare, RuntimeResult,
+  SCARDraft, TaskCapability, TaskControl, TaskControlOut, TaskCreate, TaskMessageAccepted, TaskMessageCreate,
+  TaskWorkflow,
+} from "../types/agentTask";
 // Validate every user read before retaining restricted content. Unknown keys and
 // union variants fail closed, including axios' raw invalid-JSON string fallback.
 type Check = (v: unknown) => boolean;
@@ -14,13 +20,16 @@ const object = (fields: Record<string, Check>): Check => v => typeof v === "obje
 const taskStatus = lit("blocked_capability", "ready", "paused", "completed", "failed", "cancelled");
 const runStatus = lit("pending", "active", "paused", "stopped", "completed", "failed");
 const action = lit("pause", "resume", "cancel", "restart");
-const source = object({
+const approvalMode = lit("auto", "manual", "full");
+const sourceFields: Record<string, Check> = {
   receipt_id: uuid,
   source_capa_id: uuid,
-  projection_id: lit("capa.d4.summary.masked.v1"),
   projection_digest: v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
   data_class: lit("internal")
-});
+};
+const capaSource = object({ ...sourceFields, projection_id: lit("capa.d4.summary.masked.v1") });
+const secondarySource = object({ ...sourceFields, projection_id: lit(...Object.keys(evidenceCapabilities)), source_object_id: uuid });
+const source: Check = value => capaSource(value) || secondarySource(value);
 const sources = list(source, 1, 20);
 const eventPayload = object({
   stage: nullable(str(100)),
@@ -43,7 +52,7 @@ const result = object({
   }),
   sources
 });
-const checkpoint = object({
+const checkpointFields = {
   checkpoint_id: uuid,
   task_id: uuid,
   run_id: uuid,
@@ -55,8 +64,15 @@ const checkpoint = object({
   sources,
   is_latest: lit(true, false),
   prefix_eligible: lit(true, false)
+};
+const oldCheckpoint = object(checkpointFields);
+const currentCheckpoint = object({
+  ...checkpointFields, business_compensation: list(object({
+    request_id: uuid, verification_id: uuid, state: lit("employee_review"),
+  })),
 });
 const recoveryCheckpoint = object({checkpoint_type:lit('d4_recovery_v1'),checkpoint_id:uuid,task_id:uuid,run_id:uuid,lease_epoch:int(),tenant_generation:int(),accepted_message_seq:int(),update_sequence:int(1),protocol:lit('d4-recovery.v1'),resume_position:lit('restart_from_start'),created_at:date});
+const checkpoint: Check = value => oldCheckpoint(value) || currentCheckpoint(value);
 const run = object({
   run_id: uuid,
   installation_id: uuid,
@@ -122,6 +138,7 @@ const taskFields = {
   factory_id: uuid,
   preferred_installation_id: uuid,
   status: taskStatus,
+  approval_mode: approvalMode,
   created_at: date,
   updated_at: date
 };
@@ -142,7 +159,7 @@ function parse<T>(value: unknown, check: Check): T {
   return value as T;
 }
 export function parseActivityPage(value: unknown): ActivityPage {
-  const page = parse<ActivityPage>(value, object({
+  const fields = {
     task_id: uuid,
     task_status: taskStatus,
     run_id: nullable(uuid),
@@ -151,7 +168,9 @@ export function parseActivityPage(value: unknown): ActivityPage {
     window_end_sequence: int(),
     next_before_sequence: nullable(int(1)),
     items: list(item)
-  }));
+  };
+  const page = parse<ActivityPage>(value, candidate => object(fields)(candidate)
+    || object({ ...fields, visibility: lit("private", "shared") })(candidate));
   if ((page.run_id === null) !== (page.run_status === null) || (page.run_id === null) !== (page.lease_epoch === null) || (page.next_before_sequence !== null && page.next_before_sequence > page.window_end_sequence + 1) || page.items.some((entry, i) => entry.sequence > page.window_end_sequence || (i > 0 && entry.sequence <= page.items[i - 1].sequence)))
     throw new Error("Invalid Agent page bounds");
   return page;
@@ -186,8 +205,55 @@ export async function listTasks(query: {
 export async function getTask(taskId: string, signal?: AbortSignal): Promise<AgentTask> {
   return parse((await client.get(`${base}/${taskId}`, { signal })).data, task);
 }
+
+export async function getTaskCapabilities(taskId: string, reportId: string, signal?: AbortSignal): Promise<TaskCapability[]> {
+  const fields = {
+    kind: lit("context"), required_permission: lit("VIEW"), projection: lit("masked"), approval_floor: lit("DIRECT"),
+    report_id: lit(reportId), factory_id: uuid, product_line_code: str(20),
+  };
+  const checks = [
+    object({ ...fields, id: lit("capa.d4.summary.masked.v1"), module: lit("capa") }),
+    ...Object.entries(evidenceCapabilities).map(([id, info]) =>
+      object({ ...fields, id: lit(id), module: lit(info.module), source_object_ids: list(uuid, 1, 1000) })),
+  ];
+  const response = parse<{ items: TaskCapability[] }>((await client.get(`${base}/${taskId}/capabilities`, { signal })).data, object({
+    items: list(value => checks.some(check => check(value)), 0, checks.length),
+  }));
+  return response.items;
+}
 export async function createTask(body: TaskCreate, signal?: AbortSignal): Promise<AgentTask> {
   return parse((await client.post(base, body, { signal })).data, task);
+}
+const draft = object({
+  request_id: uuid, task_id: uuid, result_id: uuid, recommendation_index: int(0, 19),
+  approval_mode: approvalMode, status: lit("pending", "saved", "cancelled"), proposed_text: str(2000),
+  source_digest: v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
+  verification_id: nullable(uuid), created_at: date
+});
+export async function setDraftApprovalMode(taskId: string, approval_mode: ApprovalMode, signal: AbortSignal): Promise<AgentTask> {
+  const value = parse<AgentTask>((await client.put(`${base}/${taskId}/approval-mode`, { approval_mode }, { signal })).data, task);
+  if (value.task_id !== taskId) throw new Error("Invalid Agent task");
+  return value;
+}
+export async function listTaskDraftRequests(taskId: string, page: number, signal: AbortSignal): Promise<DraftRequestPage> {
+  const value = parse<DraftRequestPage>((await client.get(`${base}/${taskId}/draft-requests`, { params: { page }, signal })).data,
+    object({ approval_mode: approvalMode, items: list(draft, 0, 10), total: int(), page: int(1), page_size: int(1, 10) }));
+  if (value.page !== page || value.items.some(item => item.task_id !== taskId))
+    throw new Error("Invalid Agent draft page");
+  return value;
+}
+export async function requestTaskDraft(taskId: string, body: {
+  result_id: string; recommendation_index: number; idempotency_key: string;
+}, signal: AbortSignal): Promise<DraftRequest> {
+  const value = parse<DraftRequest>((await client.post(`${base}/${taskId}/draft-requests`, body, { signal })).data, draft);
+  if (value.task_id !== taskId || value.result_id !== body.result_id || value.recommendation_index !== body.recommendation_index)
+    throw new Error("Invalid draft receipt");
+  return value;
+}
+export async function decideTaskDraft(taskId: string, requestId: string, decision: "save" | "cancel", signal: AbortSignal): Promise<DraftRequest> {
+  const value = parse<DraftRequest>((await client.post(`${base}/${taskId}/draft-requests/${requestId}/decision`, { decision }, { signal })).data, draft);
+  if (value.task_id !== taskId || value.request_id !== requestId) throw new Error("Invalid draft decision receipt");
+  return value;
 }
 export async function appendTaskMessage(taskId: string, body: TaskMessageCreate, signal?: AbortSignal): Promise<TaskMessageAccepted> {
   return parse((await client.post(`${base}/${taskId}/messages`, body, { signal })).data, object({ message_id: uuid, sequence: int(1), state: lit("queued", "claimed", "accepted") }));
@@ -203,6 +269,50 @@ export async function getTaskActivity(taskId: string, query: ActivityQuery, sign
 }
 export async function getTaskResult(taskId: string, resultId: string, signal?: AbortSignal): Promise<RuntimeResult> {
   return parse((await client.get(`${base}/${taskId}/results/${resultId}`, { signal })).data, result);
+}
+const share = object({ share_id: uuid, result_id: uuid, recipient_id: uuid, created_at: date });
+const sharePath = (taskId: string, resultId: string) => `${base}/${taskId}/results/${resultId}/shares`;
+export async function listResultShares(taskId: string, resultId: string, signal: AbortSignal): Promise<ResultShare[]> {
+  const data = parse<{ items: ResultShare[] }>((await client.get(sharePath(taskId, resultId), { signal })).data,
+    object({ items: list(share) }));
+  if (data.items.some(item => item.result_id !== resultId)) throw new Error("Invalid share");
+  return data.items;
+}
+export async function createResultShare(taskId: string, resultId: string, recipient_username: string, signal: AbortSignal): Promise<ResultShare> {
+  const data = parse<ResultShare>((await client.post(sharePath(taskId, resultId), { recipient_username }, { signal })).data, share);
+  if (data.result_id !== resultId) throw new Error("Invalid share");
+  return data;
+}
+export async function revokeResultShare(taskId: string, resultId: string, shareId: string, signal: AbortSignal): Promise<void> {
+  await client.delete(`${sharePath(taskId, resultId)}/${shareId}`, { signal });
+}
+export async function getSharedResult(shareId: string, signal: AbortSignal): Promise<RuntimeResult> {
+  return parse((await client.get(`${base}/shared-results/${shareId}`, { signal })).data, result);
+}
+const pfmeaDraft = object({
+  draft_id: uuid, task_id: uuid, result_id: uuid, fmea_id: uuid, status: lit("pending", "draft", "cancelled"),
+  approval_mode: approvalMode, source_version: int(), source_lock_version: int(),
+  source_digest: sourceFields.projection_digest, old_title: str(200), proposed_title: str(200), created_at: date,
+});
+const pfmeaDraftPath = (taskId: string) => `${base}/${taskId}/pfmea-revision-drafts`;
+export async function listPFMEARevisionDrafts(taskId: string, signal: AbortSignal): Promise<PFMEARevisionDraft[]> {
+  const data = parse<{ items: PFMEARevisionDraft[] }>((await client.get(pfmeaDraftPath(taskId), { signal })).data,
+    object({ items: list(pfmeaDraft) }));
+  if (data.items.some(item => item.task_id !== taskId)) throw new Error("Invalid PFMEA draft");
+  return data.items;
+}
+export async function requestPFMEARevisionDraft(taskId: string, body: {
+  result_id: string; fmea_id: string; proposed_title: string; idempotency_key: string;
+}, signal: AbortSignal): Promise<PFMEARevisionDraft> {
+  const data = parse<PFMEARevisionDraft>((await client.post(pfmeaDraftPath(taskId), body, { signal })).data, pfmeaDraft);
+  if (data.task_id !== taskId || data.result_id !== body.result_id || data.fmea_id !== body.fmea_id)
+    throw new Error("Invalid PFMEA draft receipt");
+  return data;
+}
+export async function decidePFMEARevisionDraft(taskId: string, draftId: string, decision: "save" | "cancel", signal: AbortSignal): Promise<PFMEARevisionDraft> {
+  const data = parse<PFMEARevisionDraft>((await client.post(`${pfmeaDraftPath(taskId)}/${draftId}/decision`, { decision }, { signal })).data, pfmeaDraft);
+  if (data.task_id !== taskId || data.draft_id !== draftId) throw new Error("Invalid PFMEA decision");
+  return data;
 }
 export async function getTaskCheckpoint(taskId: string, checkpointId: string, signal?: AbortSignal): Promise<ReadonlyCheckpoint> {
   return parse((await client.get(`${base}/${taskId}/checkpoints/${checkpointId}`, { signal })).data, checkpoint);
@@ -223,4 +333,36 @@ export async function getTaskWorkflow(taskId:string, signal?:AbortSignal):Promis
 export interface D5CheckpointReference {checkpoint_id:string;run_id:string;created_at:string;}
 export async function listTaskD5Checkpoints(taskId:string,page=1,signal?:AbortSignal):Promise<{items:D5CheckpointReference[];total:number;page:number;page_size:number}>{
   return parse((await client.get(`${base}/${taskId}/d5-checkpoints`,{params:{page,page_size:20},signal})).data,object({items:list(object({checkpoint_id:uuid,run_id:uuid,created_at:date}),0,20),total:int(),page:lit(page),page_size:lit(20)}));
+}
+
+const scarDraft = object({
+  draft_id: uuid, task_id: uuid, result_id: uuid, supplier_id: uuid, inspection_id: uuid,
+  scar_id: nullable(uuid), status: lit("pending", "saved", "cancelled"), approval_mode: approvalMode,
+  part_no: str(100), lot_no: str(200), source_digest: sourceFields.projection_digest,
+  description: str(2000), requested_action: str(2000), created_at: date,
+});
+const scarDraftPath = (taskId: string) => `/agent/tasks/${taskId}/scar-drafts`;
+
+export async function listSCARDrafts(taskId: string, signal: AbortSignal): Promise<SCARDraft[]> {
+  const data = parse<{ items: SCARDraft[] }>(
+    (await client.get(scarDraftPath(taskId), { signal })).data, object({ items: list(scarDraft) }),
+  );
+  if (data.items.some(item => item.task_id !== taskId)) throw new Error("Invalid SCAR draft task");
+  return data.items;
+}
+
+export async function requestSCARDraft(taskId: string, body: {
+  result_id: string; supplier_id: string; inspection_id: string; description: string;
+  requested_action: string; idempotency_key: string;
+}, signal: AbortSignal): Promise<SCARDraft> {
+  const data = parse<SCARDraft>((await client.post(scarDraftPath(taskId), body, { signal })).data, scarDraft);
+  if (data.task_id !== taskId || data.result_id !== body.result_id || data.supplier_id !== body.supplier_id
+    || data.inspection_id !== body.inspection_id) throw new Error("Invalid SCAR draft source");
+  return data;
+}
+
+export async function decideSCARDraft(taskId: string, draftId: string, decision: "save" | "cancel", signal: AbortSignal) {
+  const data = parse<SCARDraft>((await client.post(`${scarDraftPath(taskId)}/${draftId}/decision`, { decision }, { signal })).data, scarDraft);
+  if (data.task_id !== taskId || data.draft_id !== draftId) throw new Error("Invalid SCAR draft");
+  return data;
 }

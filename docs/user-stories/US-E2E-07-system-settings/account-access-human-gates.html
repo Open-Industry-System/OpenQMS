@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>账号、角色与厂线授权门禁（已确认）</title>
+<style>
+  :root { color-scheme: light dark; --link: #155f58; --border: #8886; }
+  @media (prefers-color-scheme: dark) { :root { --link: #81d8c9; } }
+  body { margin: 0; background: Canvas; color: CanvasText; font: 1rem/1.75 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: auto; padding: 1.2rem clamp(1rem, 5vw, 2.5rem) 3rem; overflow-wrap: anywhere; }
+  h1 { font-size: 1.8rem; line-height: 1.3; }
+  h2 { margin-top: 2rem; padding-top: .55rem; border-top: 1px solid var(--border); font-size: 1.35rem; }
+  h3 { font-size: 1.08rem; margin-top: 1.55rem; }
+  li + li { margin-top: .4rem; }
+  ul, ol { padding-left: 1.4rem; }
+  a, summary { color: var(--link); }
+  a { text-underline-offset: .18em; }
+  nav a { display: inline-block; padding: .15rem 0; }
+  :focus-visible { outline: 2px solid var(--link); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: .3rem .45rem; text-align: left; border-bottom: 1px solid var(--border); }
+  pre { overflow-x: auto; padding: .55rem; border: 1px solid var(--border); }
+  [id] { scroll-margin-top: .75rem; }
+</style>
+</head>
+<body>
+<main>
+<details><summary>场景目录</summary><nav aria-label="场景目录">
+<ul>
+<li><a href="#账号角色与厂线授权门禁" id="toc-账号角色与厂线授权门禁">账号、角色与厂线授权门禁</a>
+<ul>
+<li><a href="#已确认的业务口径" id="toc-已确认的业务口径">已确认的业务口径</a></li>
+<li><a href="#四种账号验收样例" id="toc-四种账号验收样例">四种账号验收样例</a></li>
+<li><a href="#账号管理与角色" id="toc-账号管理与角色">账号管理与角色</a>
+<ul>
+<li><a href="#auth-01-管理员从系统设置打开用户管理" id="toc-auth-01-管理员从系统设置打开用户管理">AUTH-01　管理员从系统设置打开用户管理</a></li>
+<li><a href="#auth-02-创建和启用账号有明确的角色和范围" id="toc-auth-02-创建和启用账号有明确的角色和范围">AUTH-02　创建和启用账号有明确的角色和范围</a></li>
+<li><a href="#auth-03-当前角色和各模块动作可以核对" id="toc-auth-03-当前角色和各模块动作可以核对">AUTH-03　当前角色和各模块动作可以核对</a></li>
+<li><a href="#auth-04-角色管理和账号授权各自受控" id="toc-auth-04-角色管理和账号授权各自受控">AUTH-04　角色管理和账号授权各自受控</a></li>
+<li><a href="#auth-05-停用恢复及历史引用相互一致" id="toc-auth-05-停用恢复及历史引用相互一致">AUTH-05　停用、恢复及历史引用相互一致</a></li>
+</ul></li>
+<li><a href="#工厂和产品线分配" id="toc-工厂和产品线分配">工厂和产品线分配</a>
+<ul>
+<li><a href="#auth-06-分配页面按所属工厂列出有效产品线" id="toc-auth-06-分配页面按所属工厂列出有效产品线">AUTH-06　分配页面按所属工厂列出有效产品线</a></li>
+<li><a href="#auth-07-仅有工厂或产品线授权时不能访问产线数据" id="toc-auth-07-仅有工厂或产品线授权时不能访问产线数据">AUTH-07　仅有工厂或产品线授权时不能访问产线数据</a></li>
+<li><a href="#auth-08-取消工厂时一起撤销旗下产线" id="toc-auth-08-取消工厂时一起撤销旗下产线">AUTH-08　取消工厂时一起撤销旗下产线</a></li>
+<li><a href="#auth-09-空范围及默认选择可以区分" id="toc-auth-09-空范围及默认选择可以区分">AUTH-09　空范围及默认选择可以区分</a></li>
+<li><a href="#auth-10-新增删除和替换范围按完整结果生效" id="toc-auth-10-新增删除和替换范围按完整结果生效">AUTH-10　新增、删除和替换范围按完整结果生效</a></li>
+</ul></li>
+<li><a href="#业务范围与撤权" id="toc-业务范围与撤权">业务范围与撤权</a>
+<ul>
+<li><a href="#auth-11-同厂其他产品线不能通过列表或详情越范围读取" id="toc-auth-11-同厂其他产品线不能通过列表或详情越范围读取">AUTH-11　同厂其他产品线不能通过列表或详情越范围读取</a></li>
+<li><a href="#auth-12-写入审批和结案校验目标单据的范围" id="toc-auth-12-写入审批和结案校验目标单据的范围">AUTH-12　写入、审批和结案校验目标单据的范围</a></li>
+<li><a href="#auth-13-统计搜索附件和导出都继承有效授权" id="toc-auth-13-统计搜索附件和导出都继承有效授权">AUTH-13　统计、搜索、附件和导出都继承有效授权</a></li>
+<li><a href="#auth-14-账号切换清理旧选择和显示数据" id="toc-auth-14-账号切换清理旧选择和显示数据">AUTH-14　账号切换清理旧选择和显示数据</a></li>
+<li><a href="#auth-15-撤销厂线时旧页面和旧会话按新范围处理" id="toc-auth-15-撤销厂线时旧页面和旧会话按新范围处理">AUTH-15　撤销厂线时旧页面和旧会话按新范围处理</a></li>
+<li><a href="#auth-16-修改角色权限时已有会话同步生效" id="toc-auth-16-修改角色权限时已有会话同步生效">AUTH-16　修改角色权限时已有会话同步生效</a></li>
+<li><a href="#auth-17-租户间账号角色和数据维持隔离" id="toc-auth-17-租户间账号角色和数据维持隔离">AUTH-17　租户间账号、角色和数据维持隔离</a></li>
+</ul></li>
+<li><a href="#留痕并发与回归" id="toc-留痕并发与回归">留痕、并发与回归</a>
+<ul>
+<li><a href="#auth-18-授权撤权和停用记录可核对" id="toc-auth-18-授权撤权和停用记录可核对">AUTH-18　授权、撤权和停用记录可核对</a></li>
+<li><a href="#auth-19-两位管理员并发时旧页面不能覆盖新授权" id="toc-auth-19-两位管理员并发时旧页面不能覆盖新授权">AUTH-19　两位管理员并发时旧页面不能覆盖新授权</a></li>
+<li><a href="#auth-20-授权变更能从设置回查到业务结果" id="toc-auth-20-授权变更能从设置回查到业务结果">AUTH-20　授权变更能从设置回查到业务结果</a></li>
+</ul></li>
+<li><a href="#可执行测试与实测结果" id="toc-可执行测试与实测结果">可执行测试与实测结果</a>
+<ul>
+<li><a href="#实测发现" id="toc-实测发现">2026-12-01 实测发现</a></li>
+<li><a href="#运行" id="toc-运行">运行</a></li>
+</ul></li>
+</ul></li>
+</ul>
+</nav></details>
+<h1 id="账号角色与厂线授权门禁">账号、角色与厂线授权门禁</h1>
+<p>已确认 · 20 个验收场景</p>
+<p>管理员在「系统设置 → 用户管理」维护账号、选择角色、分配工厂与产品线。角色决定可做的动作，工厂和产品线决定可操作的业务数据。业务审批还要核对源单据的状态和审批人。 <a href="../../prototypes/openqms-architecture-prototype.html?view=admin">授权原型</a> · <a href="../../permissions.md">权限参考</a> · <a href="../../DECISIONS.md">多工厂与租户隔离决策</a></p>
+<h2 id="已确认的业务口径">已确认的业务口径</h2>
+<ol type="1">
+<li><strong>管理员分配并预览有效权限。</strong> Admin 可以查看账号状态、角色、模块权限和有效厂线。保存前能看出新增、保留和撤销的范围。账号维护和角色权限维护各按所需管理权限校验；普通账号可以查看自己的有效范围。</li>
+<li><strong>工厂与产品线同时授权，空范围有明确结果。</strong> 先勾选工厂，再选择该工厂的产品线。取消工厂时一并撤销旗下产线。普通账号无有效产线时显示「未分配产品线」，产线级任务和业务数据为空。默认工厂用于打开时选择。获得租户内全域权限的管理员可以查看本租户各厂线。</li>
+<li><strong>页面和接口按同一权限判断。</strong> 查看、编辑、审批各检查模块等级和对象范围。列表、计数、搜索、详情、任务、附件、导出和直接请求都遵守同一边界。Manager 的审批权限按获准厂线生效，Admin 的管理权限按租户边界生效。</li>
+<li><strong>撤权和停用立即影响后续请求。</strong> 授权保存以后，后续请求使用新范围。旧页面、旧链接和已登录会话里的操作都重新校验。账号停用后拒绝登录、刷新和业务请求，原业务记录及签核人员仍可回查。</li>
+<li><strong>角色与范围的变更一起核对、一起留痕。</strong> 角色、厂线或账号状态变更记录操作人、目标账号、时间和前后值。校验失败时保留原授权。两位管理员操作同一账号时，旧页面提交先提示冲突。受保护角色和最后一个有效管理员保留管理入口。</li>
+</ol>
+<h2 id="四种账号验收样例">四种账号验收样例</h2>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>账号</th>
+<th>管理员配置的范围</th>
+<th>具体验收</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Viewer 陈岚</td>
+<td>苏州工厂 · 控制组件线</td>
+<td>可看 <code>C1125</code> 的获准检验数据和共享任务。试读苏州泵阀线 <code>L1120</code> 被拒绝。</td>
+</tr>
+<tr>
+<td>Engineer 林艳</td>
+<td>苏州工厂 · 泵阀线</td>
+<td>可在获准模块查看和编制 <code>L1120</code> 的草稿，审批路由仍由有权审批人使用。</td>
+</tr>
+<tr>
+<td>Manager 周敏</td>
+<td>苏州泵阀线、宁波密封件线</td>
+<td>可看两地授权业务和集团汇总，在具备模块审批权限时操作相应单据。苏州控制组件线保持不可访问。</td>
+</tr>
+<tr>
+<td>Admin 沈宁</td>
+<td>当前租户 · 全域管理</td>
+<td>可给三个账号分别分配范围。切换租户后仍需目标租户赋予独立权限。</td>
+</tr>
+</tbody>
+</table>
+<p>变更样例先给陈岚增加宁波密封件线，核对她能查看宁波 <code>N1118</code> 和苏州 <code>C1125</code> 的授权资料。再撤销宁波工厂，检查旧会话和链接也只能访问苏州控制组件线。 <a href="../US-E2E-06-quality-workbench/quality-workbench-human-gates.md#wb-18-换账号切范围和撤权后按当前授权重新取数">工作台的切换与撤权门禁</a></p>
+<h2 id="账号管理与角色">账号管理与角色</h2>
+<h3 id="auth-01-管理员从系统设置打开用户管理">AUTH-01　管理员从系统设置打开用户管理</h3>
+<p>Admin 在业务模块下方找到「系统设置 → 用户管理」，查询账号并打开分配范围。测试普通账号能查看本人的角色和有效范围。用 Viewer、Engineer 或无授权经理打开直接管理链接及保存操作，验证管理入口与服务端授权一致。</p>
+<h3 id="auth-02-创建和启用账号有明确的角色和范围">AUTH-02　创建和启用账号有明确的角色和范围</h3>
+<p>创建一个 Viewer，填入角色、启用状态和授予范围后登录核对。测试重复账号、无效角色、来自其他租户的账号引用及部分保存失败。可以为尚未分厂线的账号保留空范围，启用后按该范围返回结果。重试只产生一个有效账号。</p>
+<h3 id="auth-03-当前角色和各模块动作可以核对">AUTH-03　当前角色和各模块动作可以核对</h3>
+<p>对照权限矩阵验证一个有代表性的模块。Viewer 能查看，获编辑权限的 Engineer 能保存草稿，Manager 可按范围和业务状态处理审批。改变某角色的一个模块等级后，检查使用该角色的账号是否一致收到新权限，并核对其他模块原有权限。</p>
+<h3 id="auth-04-角色管理和账号授权各自受控">AUTH-04　角色管理和账号授权各自受控</h3>
+<p>验证有账号管理权限的人员能维护获准账号，有角色权限管理权的人员能维护获准角色。用未经授权的提权、自行给自己全域权限、修改受保护角色、越出被委派管理范围作反例。确认失败后账号仍使用原角色和原厂线。</p>
+<p>委派管理员可在获准工厂建档、列出和移除范围内的账号。新账号未指定工厂时使用委派管理员当前选择的获准工厂或默认工厂。创建时一起校验角色、工厂与产品线。全域角色由集团管理员授予。</p>
+<p>获准的委派角色管理员可调整普通业务角色。他们的自身角色、租户管理角色及集团、账号管理、权限管理三个模块的管理员权限由集团管理员维护。</p>
+<h3 id="auth-05-停用恢复及历史引用相互一致">AUTH-05　停用、恢复及历史引用相互一致</h3>
+<p>停用林艳后，新的登录、旧会话的业务请求和令牌刷新被拒绝，旧单据仍可查到她的操作及签核。恢复账号时重新核对角色与厂线，再通过有效登录建立会话。停用或降级最后一个可管理账号时，系统提示先安排另一位有效管理员。</p>
+<p>不同管理员账号同时被停用、降级或删除时，共用租户内的保护检查，至少保留一位启用的管理员。</p>
+<h2 id="工厂和产品线分配">工厂和产品线分配</h2>
+<h3 id="auth-06-分配页面按所属工厂列出有效产品线">AUTH-06　分配页面按所属工厂列出有效产品线</h3>
+<p>选择苏州时只列出可授予的苏州产线，增加宁波后可分别勾选密封件线。保存前展示有效范围及变化。测试停用工厂、停用产线、重复选择和提交时产线已不可用。重新打开同一账号，管理员能核对实际保存的结果。</p>
+<h3 id="auth-07-仅有工厂或产品线授权时不能访问产线数据">AUTH-07　仅有工厂或产品线授权时不能访问产线数据</h3>
+<p>分别用只有苏州工厂、仅有泵阀线、苏州工厂搭配宁波密封件线、两项都匹配四组数据核对。前三组无法读取目标产线的数据或下钻。两项匹配且具备模块权限时可读。传入失效的组合时，服务端返回明确的权限或范围提示。</p>
+<h3 id="auth-08-取消工厂时一起撤销旗下产线">AUTH-08　取消工厂时一起撤销旗下产线</h3>
+<p>从陈岚已授权苏州、宁波的状态移除宁波。重新打开配置时只保留苏州控制组件线，原宁波任务、指标、直接详情和选择器均按撤销后的范围处理。再次勾选宁波时，需要管理员重新选定允许的产线。</p>
+<h3 id="auth-09-空范围及默认选择可以区分">AUTH-09　空范围及默认选择可以区分</h3>
+<p>分别登录无工厂、只有工厂、单产线和多产线账号。空范围提示未分配。只有工厂时可使用获准的工厂级功能，产线级数据为空。单产线可直接定位，多产线切换后的选择须在有效范围内。「全部」仅汇总该账号实际获准的厂线。</p>
+<h3 id="auth-10-新增删除和替换范围按完整结果生效">AUTH-10　新增、删除和替换范围按完整结果生效</h3>
+<p>为同一账号添加一条有效产线、替换默认工厂并撤销另一条线，核对保存后的完整范围。用仅调整角色、仅调整范围、干净清空产线及前置校验失败作反例。校验失败后重读账号，原有效授权保持一致。</p>
+<h2 id="业务范围与撤权">业务范围与撤权</h2>
+<h3 id="auth-11-同厂其他产品线不能通过列表或详情越范围读取">AUTH-11　同厂其他产品线不能通过列表或详情越范围读取</h3>
+<p>陈岚打开控制组件线检验单和共享任务。再测试苏州泵阀线的直接详情、列表筛选、复制的旧链接和计数。授权结果能对账，无权记录的标题、数量、附件引用和待办均不随响应返回。跨工厂用例使用相同检查。</p>
+<h3 id="auth-12-写入审批和结案校验目标单据的范围">AUTH-12　写入、审批和结案校验目标单据的范围</h3>
+<p>林艳保存本人授权范围内的业务草稿，周敏处理授权范围内的待审批单据。用 Viewer 写草稿、Engineer 审批、Manager 审批其他产线、以及换成其他厂线的单据或关联对象作反例。失败后读回单据、状态和审批记录，确认仅合法操作生效。</p>
+<h3 id="auth-13-统计搜索附件和导出都继承有效授权">AUTH-13　统计、搜索、附件和导出都继承有效授权</h3>
+<p>以同一组工厂、产品线、时间及模块权限验证列表、工作台、全局搜索、附件打开和导出。用大范围搜索、历史版本、过期下载链接和批量导出中的混合对象作反例。结果及总数只能由获准记录组成，下载前再次核对当前访问权。</p>
+<h3 id="auth-14-账号切换清理旧选择和显示数据">AUTH-14　账号切换清理旧选择和显示数据</h3>
+<p>从 Admin 查看苏州泵阀线与集团质量，再切到仅有苏州控制组件线授权的 Viewer。检查旧选中项、图表、任务和明细已更新，无权集团入口不出现。刷新、浏览器后退或较晚的旧请求返回时，页面仍使用当前账号的数据范围。</p>
+<h3 id="auth-15-撤销厂线时旧页面和旧会话按新范围处理">AUTH-15　撤销厂线时旧页面和旧会话按新范围处理</h3>
+<p>在林艳保持登录并打开 <code>L1120</code> 的情况下撤销泵阀线。随后重新读取、保存草稿、打开下载和继续待审批动作，核对接口按当前授权处理。恢复范围后，新的允许操作按业务当前状态和版本执行。</p>
+<h3 id="auth-16-修改角色权限时已有会话同步生效">AUTH-16　修改角色权限时已有会话同步生效</h3>
+<p>将测试工程师从编辑降为查看后，使用已登录会话再次读同一检验单并尝试保存。应能读取获准记录，写入被拒绝。同时检查菜单、快捷按钮、历史链接和已打开的任务对权限变化的处理。Agent 调用沿用人当前可用的权限范围，具体工具门禁在 Agent 模块验收。 <a href="../../superpowers/specs/2026-09-22-modular-qms-agent-architecture-design.md#5-授权与两阶段审核">任务授权架构</a></p>
+<h3 id="auth-17-租户间账号角色和数据维持隔离">AUTH-17　租户间账号、角色和数据维持隔离</h3>
+<p>用两个租户配置同名账号或产线。确认各自能管理本租户获准对象。将另一个租户的账号、角色、厂线或业务对象用于直接访问及保存时返回拒绝。集团管理员导出也遵守所在租户范围。</p>
+<h2 id="留痕并发与回归">留痕、并发与回归</h2>
+<h3 id="auth-18-授权撤权和停用记录可核对">AUTH-18　授权、撤权和停用记录可核对</h3>
+<p>由沈宁为陈岚增加并撤销宁波范围，再改变一个测试账号的角色及状态。核对可查的操作人、目标账号、变更时间、前后角色和厂线、结果及修改说明。被拒绝的操作按可见权限保留安全事件，业务授权保持原状。</p>
+<h3 id="auth-19-两位管理员并发时旧页面不能覆盖新授权">AUTH-19　两位管理员并发时旧页面不能覆盖新授权</h3>
+<p>让两位管理员打开陈岚的同一版本。一人撤销宁波，另一人从旧页面保存另一项修改。验收旧请求提示重新加载，宁波范围不被恢复。模拟授权或审计写入失败后重试，账号、角色、厂线和审计保持同一结果，重复请求不会产生重复记录。</p>
+<h3 id="auth-20-授权变更能从设置回查到业务结果">AUTH-20　授权变更能从设置回查到业务结果</h3>
+<p>用授权前、增加宁波、撤销宁波三种状态重跑侧栏、选择器、任务、列表、直接详情、业务动作和集团计数。用管理员视角核对配置，切到陈岚核对实际范围。对照审计记录和业务响应，确认只影响目标账号及所改范围。</p>
+<h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
+<ul>
+<li><a href="../../../backend/tests/account_access_gates/test_admin_grants_contract.py">账号、角色及厂线配置</a>检查建档、停用与恢复、管理权限分工、工厂与产线交集、配置校验与原子保存。</li>
+<li><a href="../../../backend/tests/account_access_gates/test_business_scope_contract.py">业务访问与撤权</a>检查真实接口和数据库结果，覆盖 IQC、CAPA、FMEA 历史、管理评审任务、搜索、证据引用和 Excel 导出。</li>
+<li><a href="../../../backend/tests/account_access_gates/test_audit_isolation_contract.py">租户、审计与并发</a>检查租户内同名账号、记录和导出，验证旧表单冲突、审计写入失败后的事务回滚及授权变更回查。</li>
+<li><a href="../../../frontend/e2e/specs/m1-core/account-access-gates.spec.ts">Chromium 页面门禁</a>用真实账号切换视角、查看侧栏、编辑用户设置，再回查业务列表和旧链接。</li>
+</ul>
+<p>整组产线保存、版本冲突和拒绝事件沿用现有入口。附件门禁覆盖业务接口返回的证据引用。带有效期的附件原文件链接仍待单独验证。</p>
+<h3 id="实测结果">2026-12-02 实测结果</h3>
+<table>
+<thead>
+<tr>
+<th>检查</th>
+<th style="text-align: right;">执行</th>
+<th style="text-align: right;">通过</th>
+<th style="text-align: right;">失败</th>
+<th style="text-align: right;">跳过</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PostgreSQL 账号访问门禁</td>
+<td style="text-align: right;">108</td>
+<td style="text-align: right;">108</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Chromium 账号访问门禁</td>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>门禁合计</td>
+<td style="text-align: right;">128</td>
+<td style="text-align: right;">128</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>管理员可在建档时选择角色、启用状态及厂线。编辑时只列出有效的工厂和可分配的产线，提交前可核对预览中的新增、保留与撤销范围。</li>
+<li>普通账号可从账号菜单打开「我的权限」，核对当前角色、有效工厂、产品线和模块权限。无有效产线时，页头显示「未分配产品线」，产线业务列表为空。</li>
+<li>Chromium 以真实账号验证同厂未授权线、跨厂线、实际退出后切至 Viewer、集团入口和迟到的旧工作台响应。增加宁波授权后，原 Viewer 会话刷新后读到新授权单据。撤回授权后，旧链接依照当前权限拒绝访问。</li>
+<li>后端验证停用与恢复、最后一个有效管理员保护、旧表单冲突、重复保存、审计失败回滚、跨厂与跨租户隔离，以及源单据、任务、集团汇总、搜索和导出使用同一授权范围。</li>
+</ul>
+<h3 id="运行">运行</h3>
+<p>后端使用已经迁移的独立 PostgreSQL，显式设置 <code>TEST_DATABASE_URL</code> 后在 <code>backend/</code> 运行。</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> <span class="at">-m</span> pytest <span class="at">-q</span> tests/account_access_gates</span></code></pre></div>
+<p>浏览器测试使用单租户 E2E 环境。在独立 E2E 库执行常规种子后运行授权种子，补充空范围、仅有工厂、跨厂授权与撤销样本。 <a href="../../e2e.md">E2E 环境入口</a> · <a href="../../../backend/tests/account_access_gates/seed_browser.py">授权种子代码</a></p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 在 backend/ 使用 E2E_MODE=1、TENANT_MODE=single 及独立 E2E DATABASE_URL</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> <span class="at">-m</span> app.seed_e2e</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> <span class="at">-m</span> tests.account_access_gates.seed_browser</span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a><span class="co"># 启动 E2E API 与前端后，在 frontend/ 运行</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a><span class="va">E2E_API_BASE_URL</span><span class="op">=</span>http://127.0.0.1:8004/api <span class="ex">npx</span> playwright test <span class="dt">\</span></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>  e2e/specs/m1-core/account-access-gates.spec.ts <span class="at">--project</span><span class="op">=</span>chromium</span></code></pre></div>
+</main>
+</body>
+</html>

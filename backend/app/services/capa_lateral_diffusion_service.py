@@ -93,13 +93,12 @@ from sqlalchemy import select  # noqa: E402
 from app.models.capa import CAPAEightD, CapaD7NodeAction, CapaRootCauseVerification  # noqa: E402
 from app.models.product_line import ProductLine  # noqa: E402
 from app.models.fmea import FMEADocument  # noqa: E402
-from app.models.control_plan import ControlPlan, ControlPlanItem  # noqa: E402
 from app.models.iqc_inspection import IqcInspection  # noqa: E402
 from app.models.iqc_material import IqcMaterial  # noqa: E402
 from app.models.capa_d3 import CapaD3ImportRun, CapaD3ImpactReport  # noqa: E402
+from app.services.version_service import list_control_plan_versions_in_use  # noqa: E402
 
 APPROVED_FMEA_STATUSES = ("approved",)
-APPROVED_CP_STATUSES = ("approved",)
 
 
 @dataclass
@@ -113,20 +112,15 @@ class SourceSnapshot:
     material_codes: set[str]
 
 
-def _cp_item_key(it: ControlPlanItem) -> str:
-    return normalize(
-        "|".join(
-            filter(
-                None,
-                [
-                    it.characteristic_no,
-                    it.product_characteristic,
-                    it.process_characteristic,
-                    it.special_class,
-                ],
-            )
-        )
-    )
+_CP_CHARACTERISTIC_FIELDS = ("characteristic_no", "product_characteristic", "process_characteristic", "special_class")
+
+
+def _cp_item_keys(cp, version) -> set[str]:
+    if version is not None:
+        rows = ([item.get(field) for field in _CP_CHARACTERISTIC_FIELDS] for item in version.items_snapshot)
+    else:
+        rows = ([getattr(item, field) for field in _CP_CHARACTERISTIC_FIELDS] for item in cp.items)
+    return {key for row in rows if (key := normalize("|".join(filter(None, row))))}
 
 
 async def build_source_snapshot(db, capa: CAPAEightD) -> SourceSnapshot:
@@ -182,18 +176,11 @@ async def build_source_snapshot(db, capa: CAPAEightD) -> SourceSnapshot:
                         fmea_mode_texts.add(t)
 
     cp_keys: set[str] = set()
-    cp_rows = await db.execute(
-        select(ControlPlanItem)
-        .join(ControlPlan, ControlPlan.cp_id == ControlPlanItem.cp_id)
-        .where(
-            ControlPlan.product_line_code == capa.product_line_code,
-            ControlPlan.status.in_(APPROVED_CP_STATUSES),
-        )
+    cp_rows = await list_control_plan_versions_in_use(
+        db, factory_id=capa.factory_id, product_line=capa.product_line_code,
     )
-    for it in cp_rows.scalars().all():
-        key = _cp_item_key(it)
-        if key:
-            cp_keys.add(key)
+    for cp, version in cp_rows:
+        cp_keys.update(_cp_item_keys(cp, version))
 
     material_codes: set[str] = set()
     run = await db.scalar(
@@ -291,26 +278,17 @@ async def match_criteria(db, snap: SourceSnapshot) -> list[dict]:
 
     # 依据 3: shared control plan characteristic key
     if snap.cp_keys:
-        cp_rows = (
-            await db.execute(
-                select(ControlPlanItem, ControlPlan).where(
-                    ControlPlan.cp_id == ControlPlanItem.cp_id,
-                    ControlPlan.status.in_(APPROVED_CP_STATUSES),
-                    ControlPlan.product_line_code != snap.source_pl,
+        cp_rows = await list_control_plan_versions_in_use(db, exclude_product_line=snap.source_pl)
+        for cp, version in cp_rows:
+            p = pl_by_code.get(cp.product_line_code)
+            matches = sorted(_cp_item_keys(cp, version) & snap.cp_keys)
+            if p and matches:
+                h = _ensure(p.code, p.product_type_code, str(p.factory_id))
+                if "shared_control_plan" not in h["hit_criteria"]:
+                    h["hit_criteria"].append("shared_control_plan")
+                h["evidence"].setdefault("shared_control_plan", []).extend(
+                    {"cp_id": str(cp.cp_id), "characteristic_keys": [key]} for key in matches
                 )
-            )
-        ).all()
-        for it, cp in cp_rows:
-            key = _cp_item_key(it)
-            if key and key in snap.cp_keys:
-                p = pl_by_code.get(cp.product_line_code)
-                if p:
-                    h = _ensure(p.code, p.product_type_code, str(p.factory_id))
-                    if "shared_control_plan" not in h["hit_criteria"]:
-                        h["hit_criteria"].append("shared_control_plan")
-                    h["evidence"].setdefault("shared_control_plan", []).append(
-                        {"cp_id": str(cp.cp_id), "characteristic_keys": [key]}
-                    )
 
     # 依据 4: same supplier + material (A ∪ B)
     if snap.source_supplier_id and snap.material_codes:
@@ -457,15 +435,120 @@ def _merge_llm_suggestions(similar: list[dict], by_type: dict) -> list[dict]:
     return similar
 
 
+async def _manual_assessment_access(db, capa, scope):
+    from app.core.permissions import Module, PermissionLevel
+    from app.services.capa_current_access import current_capa_target_metadata, current_module_access
+    from app.services.capa_d4_material import legacy_capa_read_binding
+    from app.services.capa_r6_local_closure import require_ordinary_full_material
+
+    binding = await legacy_capa_read_binding(db, scope.user, capa.report_id, required_level=PermissionLevel.APPROVE)
+    await require_ordinary_full_material(db, capa.report_id)
+    levels, factories, lines = await current_module_access(db, scope, Module.CAPA, PermissionLevel.APPROVE)
+    target = await current_capa_target_metadata(db, capa.report_id, factories, lines)
+    if target.status != "D8_APPROVAL_PENDING":
+        raise ValueError("只有待审批的 8D 可登记人工横向评估")
+    return binding, (levels, factories, lines)
+
+
+def _manual_candidates(hits, access, effective_factory_id):
+    from app.core.permissions import Module, PermissionLevel
+
+    levels, factories, lines = access
+    source_modules = {
+        "shared_fmea_mode": Module.FMEA,
+        "shared_control_plan": Module.PLANNING,
+        "same_supplier_material": Module.IQC,
+    }
+    candidates = {}
+    for hit in hits:
+        factory_id, code = _UUID(hit["factory_id"]), hit["product_line_code"]
+        if effective_factory_id is not None and factory_id != effective_factory_id:
+            continue
+        if factories.accessible_factory_ids is not None and factory_id not in factories.accessible_factory_ids:
+            continue
+        if lines.mode != "ALL" and code not in (lines.codes or []):
+            continue
+        criteria = [
+            criterion for criterion in hit["hit_criteria"]
+            if criterion == "same_product_type" or levels.get(source_modules.get(criterion), 0) >= PermissionLevel.VIEW
+        ]
+        if criteria:
+            candidates[code] = {
+                "product_type_code": hit["product_type_code"] or "unknown",
+                "product_line_code": code,
+                "hit_criteria": criteria,
+            }
+    return candidates
+
+
+async def manual_assessment_candidates(db, capa, scope):
+    before, _ = await _manual_assessment_access(db, capa, scope)
+    hits = await match_criteria(db, await build_source_snapshot(db, capa))
+    current, access = await _manual_assessment_access(db, capa, scope)
+    if current != before:
+        raise PermissionError("8D 横向评估期间资料已变更")
+    return list(_manual_candidates(hits, access, scope.effective_factory_id).values())
+
+
+async def record_manual_assessments(db, capa, request, scope):
+    from app.services.agent_runtime.control_authority_fence import lock_employee_acl
+    from app.services.apqp_participants import active_participant
+    from app.services.capa_d4_material import bump_material
+
+    actor_id = scope.user.user_id
+    before, _ = await _manual_assessment_access(db, capa, scope)
+    hits = await match_criteria(db, await build_source_snapshot(db, capa))
+    await lock_employee_acl(db, (actor_id,))
+    current, access = await _manual_assessment_access(db, capa, scope)
+    if current != before:
+        raise PermissionError("8D 横向评估期间资料已变更")
+    candidates = _manual_candidates(hits, access, scope.effective_factory_id)
+    hit_factories = {hit["product_line_code"]: _UUID(hit["factory_id"]) for hit in hits}
+    existing = {
+        item["product_line_code"]: item
+        for item in (capa.gate_evidence or {}).get("lateral_assessments", [])
+    }
+    submitted = {}
+    for item in request.assessments:
+        candidate = candidates.get(item.product_line_code)
+        if (
+            not candidate or item.product_line_code in submitted
+            or item.product_type_code != candidate["product_type_code"]
+            or not set(item.hit_criteria) <= set(candidate["hit_criteria"])
+        ):
+            raise ValueError("人工评估须对应实际命中的产品型式、厂线和相似依据")
+        if not await active_participant(db, item.responsible_user_id, hit_factories[item.product_line_code], item.product_line_code):
+            raise ValueError("跟进人须在相似产品厂线启用并拥有访问权")
+        submitted[item.product_line_code] = {
+            **item.model_dump(mode="json"), "assessed_by": str(actor_id),
+            "assessed_at": datetime.now(timezone.utc).isoformat(),
+        }
+    capa.gate_evidence = {
+        **(capa.gate_evidence or {}), "lateral_assessments": list((existing | submitted).values()),
+    }
+    db.add(AuditLog(
+        table_name="capa_eightd", record_id=capa.report_id, factory_id=capa.factory_id,
+        action="LATERAL_MANUAL_ASSESSMENT", operated_by=actor_id,
+        changed_fields={"assessments": list(submitted.values())},
+    ))
+    await bump_material(db, capa.report_id)
+    await db.commit()
+    return {"assessments": list(submitted.values())}
+
+
 async def run_lateral_diffusion_check(db, capa, user_id) -> None:
     """D8 close-path fail-closed lateral check. Empty hits skip LLM; hits require LLM."""
     from types import SimpleNamespace
     from app.core.permissions import PermissionLevel
     from app.services.capa_d4_material import legacy_capa_read_binding
+    from app.services.capa_r6_local_closure import require_ordinary_full_material
+
     actor = SimpleNamespace(user_id=user_id)
     report_id = capa.report_id
     initial_binding = await legacy_capa_read_binding(db, actor, report_id,
         required_level=PermissionLevel.EDIT)
+    await require_ordinary_full_material(db, report_id)
+
     async def fence(*, lock=False):
         if lock:
             await db.execute(select(CAPAEightD.report_id).where(
@@ -473,6 +556,8 @@ async def run_lateral_diffusion_check(db, capa, user_id) -> None:
         if await legacy_capa_read_binding(db, actor, report_id,
                 required_level=PermissionLevel.EDIT) != initial_binding:
             raise PermissionError("D4_MATERIAL_CHANGED: continue manual D5")
+        await require_ordinary_full_material(db, report_id)
+
     try:
         snap = await build_source_snapshot(db, capa)
         hits = await match_criteria(db, snap)
@@ -483,8 +568,22 @@ async def run_lateral_diffusion_check(db, capa, user_id) -> None:
 
     similar, truncated = aggregate_by_type(hits)
     status = "done" if similar else "empty"
+    assessments = (capa.gate_evidence or {}).get("lateral_assessments")
 
-    if similar:
+    if assessments is not None:
+        evaluated = {
+            (item["product_line_code"], item["product_type_code"]): set(item["hit_criteria"])
+            for item in assessments if item["status"] == "evaluated"
+        }
+        if any(
+            not set(hit["hit_criteria"]) <= evaluated.get(
+                (hit["product_line_code"], hit["product_type_code"] or "unknown"), set()
+            )
+            for hit in hits
+        ):
+            raise LateralBlockedError("相似产品范围仍有待人工确定的厂线或命中依据")
+        llm_status = "skipped"
+    elif similar:
         try:
             pc = await build_client(db)
         except ProviderNotConfiguredError as e:
@@ -836,9 +935,10 @@ async def decide_lateral(db, capa_id, req, user_id) -> dict:
 
 
 async def rerun_lateral(db, capa_id, user_id) -> dict:
+    from app.services.capa_r6_local_closure import require_ordinary_full_material
+
     capa, check = await _lock_capa_and_check(db, capa_id)
-    from app.services.capa_d4_material import require_legacy_root_only
-    await require_legacy_root_only(db, capa_id)
+    await require_ordinary_full_material(db, capa_id)
     check_id = _check_id_for(capa_id)
     if check is not None:
         has_notif = (
@@ -867,8 +967,6 @@ async def rerun_lateral(db, capa_id, user_id) -> dict:
                 await db.flush()
         except IntegrityError:
             capa, check = await _lock_capa_and_check(db, capa_id)
-    from app.services.capa_d4_material import require_legacy_root_only
-    await require_legacy_root_only(db, capa_id)
     await run_lateral_diffusion_check(db, capa, user_id)
     await db.flush()
     return await _build_projection(db, capa_id)

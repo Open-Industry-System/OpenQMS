@@ -81,10 +81,16 @@ async def _normalize_and_validate_source_ref(db: AsyncSession, capa, source_ref)
     return {"fmea_id": str(capa.fmea_ref_id), "cause_node_id": cause_node_id}
 
 
-def _assert_verified_has_details(method, result, evidence) -> None:
+def _assert_verified_has_details(capa, method, result, evidence) -> None:
     # 已验证记录须留下现场验证细节（方法/结果/证据至少一项非空白），防空/纯空格验证记录绕过 D4 门禁
     if not ((method or "").strip() or (result or "").strip() or (evidence or [])):
         raise ValueError("已验证记录须填写验证方法、结果或证据")
+    process_step = (capa.d2_fact or {}).get("process_step")
+    if process_step and not any(
+        item.get("process_step") == process_step and str(item.get("reference") or item.get("url") or "").strip()
+        for item in evidence or []
+    ):
+        raise ValueError(f"已验证记录须附上工序 {process_step} 的现场证据")
 
 
 async def _find_existing_adoption(db: AsyncSession, capa_id, req: AdoptRequest, actor_id):
@@ -207,18 +213,18 @@ async def adopt_recommendation(db: AsyncSession, capa, req: AdoptRequest, user):
     return adoption, new_value
 
 
-async def create_verification(db: AsyncSession, capa, req: VerificationCreate, user, *, request=None):
+async def stage_verification(db: AsyncSession, capa, req: VerificationCreate, actor_id, *, request=None):
+    """Stage a real verification record so callers can commit related evidence atomically."""
     from app.services import capa_d4_provenance as provenance
     if req.source_declaration is not None:
         provenance.require_declaration_context(request)
-    actor_id = user.user_id
     capa = await lock_current_material_write(
         db, capa, actor_id, PermissionLevel.EDIT
     )
     conclusion = req.conclusion
     is_verified = (conclusion == "passed")
     if is_verified:
-        _assert_verified_has_details(req.method, req.result, req.evidence_attachments)
+        _assert_verified_has_details(capa, req.method, req.result, req.evidence_attachments)
     await _require_verification_source_ref(db, actor_id, req.source_ref)
     if req.source_declaration is None:
         normalized_ref = await _normalize_and_validate_source_ref(db, capa, req.source_ref)
@@ -288,6 +294,14 @@ async def create_verification(db: AsyncSession, capa, req: VerificationCreate, u
     if source_changed:
         db.add(_linkage_audit(capa, capa.fmea_ref_id, normalized_ref["cause_node_id"],
                               _LINKAGE_SOURCE_D4, actor_id))
+    return rec
+
+
+async def create_verification(db: AsyncSession, capa, req: VerificationCreate, user, *, request=None):
+    actor_id = user.user_id
+    rec = await stage_verification(db, capa, req, actor_id, request=request)
+    report_id, verification_id = rec.capa_id, rec.verification_id
+    from app.services import capa_d4_provenance as provenance
     issued = False
     if req.source_declaration is not None:
         try:
@@ -299,15 +313,15 @@ async def create_verification(db: AsyncSession, capa, req: VerificationCreate, u
             await db.rollback()
             raise
     from app.services.capa_d4_material import bump_material, authorize_root
-    await authorize_root(db, actor_id, capa.report_id, PermissionLevel.EDIT)
-    await _require_original_verification_sources(db, capa.report_id, actor_id, vid)
-    await bump_material(db, capa.report_id)
+    await authorize_root(db, actor_id, report_id, PermissionLevel.EDIT)
+    await _require_original_verification_sources(db, report_id, actor_id, verification_id)
+    await bump_material(db, report_id)
     await db.commit()
-    await authorize_root(db, actor_id, capa.report_id)
-    await _require_original_verification_sources(db, capa.report_id, actor_id, vid)
+    await authorize_root(db, actor_id, report_id)
+    await _require_original_verification_sources(db, report_id, actor_id, verification_id)
     await db.refresh(rec)
-    await authorize_root(db, actor_id, capa.report_id)
-    await _require_original_verification_sources(db, capa.report_id, actor_id, vid)
+    await authorize_root(db, actor_id, report_id)
+    await _require_original_verification_sources(db, report_id, actor_id, verification_id)
     rec.source_proof_issued = issued
     return rec
 
@@ -401,7 +415,7 @@ async def update_verification(db: AsyncSession, capa, vid, req: VerificationUpda
         rec.verified_by = None
         rec.verified_at = None
     if rec.is_verified:
-        _assert_verified_has_details(rec.method, rec.result, rec.evidence_attachments)
+        _assert_verified_has_details(capa, rec.method, rec.result, rec.evidence_attachments)
     # conclusion→failed 跃迁递增 retry_count（仅跃迁，防重复计；锁 capa 行防跨记录丢计数）
     conclusion_transitioned = False
     if old_conclusion != "failed" and rec.conclusion == "failed":

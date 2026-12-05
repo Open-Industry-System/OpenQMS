@@ -4,13 +4,14 @@ import {
   Alert, Button, Space, Tag, Typography, Steps, Form, Input,
   Select, App, Spin, Empty, Row, Col, Table, Divider, Modal, DatePicker,
 } from "antd";
-import { ArrowLeftOutlined, ArrowRightOutlined, LinkOutlined, PlusOutlined, DeleteOutlined, UndoOutlined, CheckOutlined, FilePptOutlined, ReloadOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, ArrowRightOutlined, LinkOutlined, PlusOutlined, DeleteOutlined, UndoOutlined, CheckOutlined, FileExcelOutlined, FilePptOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../utils/dateTime";
 import {
   getCAPA, updateCAPA, advanceCAPA, linkFMEA, generatePpt, getPptExportReviewReport,
   triggerScar, sinkKnowledge, formatCapaAdvanceError, confirmRepeat, listCapaSupplierOptions,
-  decideLateralDiffusion, rerunLateralDiffusion,
+  decideLateralDiffusion, rerunLateralDiffusion, downloadCapaEvidence, listCapaParticipants,
+  type CapaParticipant,
 } from "../../api/capa";
 import { findCapaKnowledgeEntry } from "../../api/knowledge";
 import { getAIDraftCapabilities } from "../../api/capaDraft";
@@ -26,12 +27,16 @@ import D4CandidatePanel from '../../components/capa/D4CandidatePanel';
 import CapaLocalClosure from '../../components/capa/CapaLocalClosure';
 import D5ProposalPanel from "../../components/capa/D5ProposalPanel";
 import D5RecPanel from "../../components/capa/D5RecPanel";
+import D5CorrectiveActions from "../../components/capa/D5CorrectiveActions";
+import D6EffectivenessVerifications from "../../components/capa/D6EffectivenessVerifications";
+import CapaProblemFactPanel from "../../components/capa/CapaProblemFactPanel";
 import D7RecPanel, { type D7UnconfirmedItem } from "../../components/capa/D7RecPanel";
 import D3ContainmentPanel from "../../components/capa/D3ContainmentPanel";
 import DocGatePanel from "../../components/capa/DocGatePanel";
 import SupplierRiskInputCard from "../../components/capa/SupplierRiskInputCard";
 import LateralDiffusionModal from "../../components/capa/LateralDiffusionModal";
 import LateralDiffusionCard from "../../components/capa/LateralDiffusionCard";
+import ManualLateralAssessmentModal from "../../components/capa/ManualLateralAssessmentModal";
 import AIDraftButton from "../../components/capa/AIDraftButton";
 import AIDraftPreview from "../../components/capa/AIDraftPreview";
 import { useAIDraft } from "../../components/capa/useAIDraft";
@@ -123,6 +128,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const [localData, setLocalData] = useState<Record<string, any>>({});
   const [newMemberName, setNewMemberName] = useState("");
+  const [newMemberUser, setNewMemberUser] = useState<string>();
+  const [capaParticipants, setCapaParticipants] = useState<CapaParticipant[]>([]);
   const [newMemberRole, setNewMemberRole] = useState("quality_engineer");
 
   const location = useLocation();
@@ -143,6 +150,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     setLocalClosureClassification({owner:localClosureOwner,value});
   },[localClosureOwner]);
   const [pptLoading, setPptLoading] = useState(false);
+  const [evidenceLoading, setEvidenceLoading] = useState(false);
+  useEffect(() => { if (!capa) setEvidenceLoading(false); }, [capa]);
   const [reviewReport, setReviewReport] = useState<any>(null);
 
   const [knowledgeEntry, setKnowledgeEntry] = useState<KnowledgeEntrySummary | null>(null);
@@ -151,6 +160,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const [knowledgeError, setKnowledgeError] = useState<string | null>(null);
   const [knowledgeLoadError, setKnowledgeLoadError] = useState<string | null>(null);
   const [lateralModalOpen, setLateralModalOpen] = useState(false);
+  const [manualLateralOpen, setManualLateralOpen] = useState(false);
+  const [closureConclusion, setClosureConclusion] = useState("");
   const [lateralLoading, setLateralLoading] = useState(false);
   const [lateralRerunLoading, setLateralRerunLoading] = useState(false);
 
@@ -181,6 +192,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   }, [t, capa?.status]);
 
   const roleOptions = [
+    { value: "owner", label: t("team.roles.owner", "负责人") },
     { value: "quality_engineer", label: t("team.roles.quality_engineer", "质量工程师") },
     { value: "process_engineer", label: t("team.roles.process_engineer", "工艺工程师") },
     { value: "rd_engineer", label: t("team.roles.rd_engineer", "研发工程师") },
@@ -254,6 +266,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     setOutcomeReview(value);
     setRejectReason("");
     setRejectDialogOpen(false);
+    setManualLateralOpen(false);
   }, [credentialsCurrent, requests]);
   const reviewedState = capa?.status === "D8_CLOSURE" || capa?.status === "ARCHIVED";
   const coreEditable = canEdit("capa") && !reviewedState;
@@ -265,6 +278,9 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const decisionReady = capa?.status === "D8_APPROVAL_PENDING" && canApprove("capa") && !decisionBusy
     && !outcomeWithdrawn && !!outcomeReview && outcomeReview.report_id === id && outcomeReview.status === capa.status
     && outcomeReview.binding_status === "pending" && !!outcomeReview.review_round_id && !outcomeReview.decision;
+  const hasRestrictedOutcome = !!(outcomeReview?.local_closure || outcomeReview?.d5_measures.length);
+  const canAssessSimilarRisk = decisionReady && !hasRestrictedOutcome;
+  const canDownloadEvidence = reviewedState && !!outcomeReview && !hasRestrictedOutcome;
 
   const [aiDraftEnabled, setAiDraftEnabled] = useState(false);
 
@@ -333,6 +349,16 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     },2000);
     return()=>clearInterval(timer);
   },[id,requests,onOutcomeReview]);
+
+  useEffect(() => {
+    if (!id || capa?.status !== "D1_TEAM" || !canEdit("capa")) return;
+    let current = true;
+    void listCapaParticipants(id).then(
+      (people) => { if (current) setCapaParticipants(people); },
+      () => { if (current) setCapaParticipants([]); },
+    );
+    return () => { current = false; };
+  }, [id, capa?.status, canEdit]);
 
   useEffect(() => {
     if (capa) {
@@ -801,6 +827,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     if (!id || !credentialsCurrent() || decisionLock.current || !decisionReady || !review
       || review !== outcomeReview || !review.review_round_id || (target_state === "D7_PREVENTION" && !rejectReason.trim())) return;
     const reason = rejectReason.trim();
+    const conclusion = closureConclusion.trim();
     decisionLock.current = true; setDecisionBusy(true);
     // Consume the seen token once. Never silently reread and auto-submit after uncertainty/conflict.
     onOutcomeReview(null); setOutcomeWithdrawn(true); setDecisionNotice("");
@@ -811,6 +838,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
         expected_outcome_revision: review.revision,
         expected_review_round_id: review.review_round_id,
         ...(target_state === "D7_PREVENTION" ? { reject_reason: reason } : {}),
+        ...(target_state === "D8_CLOSURE" && conclusion ? { closure_conclusion: conclusion } : {}),
       }, request.signal);
       if (!request.current()) return;
       setCapa(updated); setOutcomeWithdrawn(false);
@@ -851,7 +879,28 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const handleRejectSubmit = () => decideOutcome("D7_PREVENTION");
 
-  const handleGeneratePpt = async (mode: "model"|"local" = "model") => {
+  const handleDownloadEvidence = async () => {
+    if (!capa || !canDownloadEvidence || !credentialsCurrent()) return;
+    const request = requests.begin();
+    setEvidenceLoading(true);
+    try {
+      await downloadCapaEvidence(capa.report_id, capa.document_no, request.signal);
+    } catch (error) {
+      if (!request.current()) return;
+      const data = axios.isAxiosError(error) ? error.response?.data : undefined;
+      let detail: string | undefined;
+      if (data instanceof Blob) {
+        const body = await data.text().then(JSON.parse).catch(() => null);
+        if (typeof body?.detail === "string") detail = body.detail;
+      }
+      if (request.current()) message.error(detail || t("evidence.downloadFailed", "无法下载正式证据包"));
+    } finally {
+      if (request.current()) setEvidenceLoading(false);
+      request.finish();
+    }
+  };
+
+  const handleGeneratePpt = async (mode: "model" | "local" = "model") => {
     if (!capa || !credentialsCurrent()) return;
     const request = requests.begin();
     setPptLoading(true);setReviewReport(null);
@@ -991,7 +1040,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const actions = (
     <Space>
-      {agentTasks?.available && (
+      {agentTasks?.available && agentTasks.canStart && (
         <Button onClick={() => agentTasks.beginCreate(capa.report_id)}>以本报告创建任务</Button>
       )}
       {capa.fmea_ref_id && (
@@ -1015,6 +1064,9 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
               <Button danger disabled={!decisionReady} icon={<UndoOutlined />} onClick={() => { if (decisionReady) setRejectDialogOpen(true); }} data-e2e="capa-reject">
                 {t("reject.confirm", "驳回")}
               </Button>
+              {canAssessSimilarRisk && <Button onClick={() => setManualLateralOpen(true)} disabled={!_user?.user_id}>
+                {t("lateral.manualAction", "人工评估相似风险")}
+              </Button>}
             </>
           )}
           {capa.status === "D8_CLOSURE" && canApprove('capa') && (
@@ -1034,6 +1086,11 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
           {t("capa:ppt.generate")}
         </Button>
         <Button icon={<FilePptOutlined/>} loading={pptLoading} onClick={()=>void handleGeneratePpt('local')}>{t("r6.localPpt")}</Button></>
+      )}
+      {canDownloadEvidence && (
+        <Button icon={<FileExcelOutlined />} loading={evidenceLoading} onClick={handleDownloadEvidence}>
+          {t("evidence.download", "下载 Excel 证据包")}
+        </Button>
       )}
     </Space>
   );
@@ -1066,6 +1123,14 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
               }}>{t("outcome.reload")}</Button>
             </DataCard> : <CapaOutcomeReviewPanel reportId={id!} status={capa.status} canApprove={canApprove("capa")}
               credentialIdentity={credentialIdentity} onReviewChange={onOutcomeReview} />
+          )}
+          {capa.status === "D8_APPROVAL_PENDING" && canApprove("capa") && (
+            <Form layout="vertical">
+              <Form.Item htmlFor="capa-closure-conclusion" label={t("approval.closureConclusion", "正式关闭结论")}>
+                <TextArea id="capa-closure-conclusion" rows={2} value={closureConclusion} maxLength={8000} placeholder={capa.d8_closure ?? undefined}
+                  onChange={(event) => setClosureConclusion(event.target.value)} />
+              </Form.Item>
+            </Form>
           )}
           <D5ProposalPanel capaId={id!} onChanged={() => refreshCapa()} />
           {capa.status==="D4_ROOT_CAUSE"&&<D4CandidatePanel capaId={id!} onChanged={()=>refreshCapa()}/>}
@@ -1104,12 +1169,24 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                   ]}
                 />
                 {canEdit('capa') && (
-                  <div style={{ marginTop: 16, display: "flex", gap: 8 }}>
+                  <Space wrap style={{ marginTop: 16 }}>
                     <Input
                       placeholder={t("team.namePlaceholder", "成员姓名")}
                       value={newMemberName}
-                      onChange={(e) => setNewMemberName(e.target.value)}
+                      onChange={(e) => { setNewMemberName(e.target.value); setNewMemberUser(undefined); }}
                       style={{ width: 150 }}
+                    />
+                    <Select
+                      aria-label={t("team.activeParticipant", "选择获授权成员")}
+                      placeholder={t("team.activeParticipant", "选择获授权成员")}
+                      showSearch optionFilterProp="label" allowClear value={newMemberUser} style={{ width: 175 }}
+                      options={capaParticipants.map((person) => ({ value: person.user_id,
+                        label: person.display_name || person.username }))}
+                      onChange={(userId) => {
+                        const person = capaParticipants.find((item) => item.user_id === userId);
+                        setNewMemberUser(userId);
+                        if (person) setNewMemberName(person.display_name || person.username);
+                      }}
                     />
                     <Select
                       value={newMemberRole}
@@ -1121,6 +1198,10 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                       type="primary"
                       icon={<PlusOutlined />}
                       onClick={() => {
+                        if (newMemberRole === "owner" && !newMemberUser) {
+                          message.warning(t("team.ownerRequiresAccount", "请选择有当前厂线权限的负责人"));
+                          return;
+                        }
                         if (!newMemberName.trim()) {
                           message.warning(t("messages.enterName", "请输入姓名"));
                           return;
@@ -1134,32 +1215,52 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                         }
                         const newTeam = [
                           ...(localData.d1_team || []),
-                          { name: newMemberName.trim(), role: newMemberRole },
+                          { name: newMemberName.trim(), role: newMemberRole, user_id: newMemberUser },
                         ];
                         handleUpdate("d1_team", newTeam);
                         setNewMemberName("");
+                        setNewMemberUser(undefined);
                       }}
                     >
                       {t("actions.addMember", "添加成员")}
                     </Button>
-                  </div>
+                    <Input type="date" aria-label={t("detail.dueDate", "期限")} style={{ width: 150 }}
+                      defaultValue={capa.due_date || ""} key={`${capa.report_id}-${capa.due_date || ""}`}
+                      onBlur={(event) => void handleUpdate("due_date", event.target.value || null)} />
+                  </Space>
                 )}
               </div>
             )}
 
             {capa.status === "D2_DESCRIPTION" && (
-              <Form layout="vertical">
-                <Form.Item label={renderLabelWithDraft("d2", t("fields.d2Label", "5W2H 问题描述"))}>
-                  <TextArea
-                    rows={6}
-                    disabled={!canEdit('capa')}
-                    value={localData.d2_description || ""}
-                    onChange={(e) => setLocalData({ ...localData, d2_description: e.target.value })}
-                    onBlur={() => handleUpdate("d2_description", localData.d2_description)}
-                    placeholder="What / Who / When / Where / Why / How / How much"
-                  />
-                </Form.Item>
-              </Form>
+              <>
+                <Form layout="vertical">
+                  <Form.Item label={renderLabelWithDraft("d2", t("fields.d2Label", "5W2H 问题描述"))}>
+                    <TextArea
+                      rows={6}
+                      disabled={!canEdit('capa')}
+                      value={localData.d2_description || ""}
+                      onChange={(e) => setLocalData({ ...localData, d2_description: e.target.value })}
+                      onBlur={() => handleUpdate("d2_description", localData.d2_description)}
+                      placeholder="What / Who / When / Where / Why / How / How much"
+                    />
+                  </Form.Item>
+                </Form>
+              <CapaProblemFactPanel key={capa.report_id} report={capa} canEdit={canEdit("capa")} saving={_saving}
+                onSave={async (updates) => {
+                  setSaving(true);
+                  try {
+                    const updated = await updateCAPA(capa.report_id, updates);
+                    setCapa(updated);
+                    message.success(t("fact.saved", "已保存批次与量测凭证"));
+                  } catch (error) {
+                    const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined;
+                    message.error(typeof detail === "string" ? detail : tc("messages.saveFailed", "保存失败"));
+                  } finally {
+                    setSaving(false);
+                  }
+                }} />
+              </>
             )}
 
             {capa.status === "D3_INTERIM" && (
@@ -1190,12 +1291,14 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                   onAdopted={() => refreshCapa()}
                 />}
                 <D4TextRedactionPreview reportId={id!} />
-                <D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause} fmeaRefId={capa.fmea_ref_id ?? null} />
+                <D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
+                  fmeaRefId={capa.fmea_ref_id ?? null} processStep={capa.d2_fact?.process_step} />
                 <Form layout="vertical">
                   <Form.Item label={renderLabelWithDraft("d4", t("fields.d4Label", "根因分析 (5Why / 鱼骨图)"))}>
                     <TextArea
                       rows={6}
                       disabled={!canEdit('capa')}
+                      aria-label={t("fields.d4Label", "根因分析 (5Why / 鱼骨图)")}
                       value={localData.d4_root_cause || ""}
                       onChange={(e) => setLocalData({ ...localData, d4_root_cause: e.target.value })}
                       onBlur={() => handleUpdate("d4_root_cause", localData.d4_root_cause)}
@@ -1207,6 +1310,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
             {capa.status === "D5_CORRECTION" && (
               <>
+                <D5CorrectiveActions capaId={capa.report_id} canEdit={canEdit("capa")} />
                 {entryPhase === "legacy" && <D5RecPanel
                   capaId={id!}
                   canAdopt={coreEditable}
@@ -1220,6 +1324,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                     <TextArea
                       rows={4}
                       disabled={!canEdit('capa')}
+                      aria-label={t("fields.d5Label", "永久纠正措施")}
                       value={localData.d5_correction || ""}
                       onChange={(e) => setLocalData({ ...localData, d5_correction: e.target.value })}
                       onBlur={() => handleUpdate("d5_correction", localData.d5_correction)}
@@ -1230,17 +1335,23 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
             )}
 
             {capa.status === "D6_VERIFICATION" && (
-              <Form layout="vertical">
-                <Form.Item label={renderLabelWithDraft("d6", t("fields.d6Label", "效果验证"))}>
-                  <TextArea
-                    rows={4}
-                    disabled={!canEdit('capa')}
-                    value={localData.d6_verification || ""}
-                    onChange={(e) => setLocalData({ ...localData, d6_verification: e.target.value })}
-                    onBlur={() => handleUpdate("d6_verification", localData.d6_verification)}
-                  />
-                </Form.Item>
-              </Form>
+              <>
+                <D6EffectivenessVerifications capaId={capa.report_id} canEdit={canEdit("capa")}
+                  partNo={capa.part_no || capa.d2_fact?.part_no}
+                  partRevision={capa.part_revision || capa.d2_fact?.part_revision} />
+                <Form layout="vertical">
+                  <Form.Item label={renderLabelWithDraft("d6", t("fields.d6Label", "效果验证"))}>
+                    <TextArea
+                      rows={4}
+                      disabled={!canEdit('capa')}
+                      aria-label={t("fields.d6Label", "效果验证")}
+                      value={localData.d6_verification || ""}
+                      onChange={(e) => setLocalData({ ...localData, d6_verification: e.target.value })}
+                      onBlur={() => handleUpdate("d6_verification", localData.d6_verification)}
+                    />
+                  </Form.Item>
+                </Form>
+              </>
             )}
 
             {["D7_PREVENTION", "D7_COMPLETED", "D8_GATE_PENDING"].includes(capa.status) && (
@@ -1577,6 +1688,10 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
         />
       </Modal>
 
+      {canAssessSimilarRisk && manualLateralOpen && _user?.user_id && (
+        <ManualLateralAssessmentModal capaId={capa.report_id} userId={_user.user_id}
+          onClose={() => setManualLateralOpen(false)} />
+      )}
       <Modal
         open={rejectDialogOpen}
         title={t("reject.title", "驳回 8D")}

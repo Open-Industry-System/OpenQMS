@@ -2,7 +2,7 @@ import uuid
 from typing import List, Optional
 
 from sqlalchemy import Float, ForeignKey, Integer, String, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -32,6 +32,7 @@ class IqcInspectionItem(Base):
     spec_upper: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     spec_lower: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     target_value: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    spec_unit: Mapped[str | None] = mapped_column(String(20), nullable=True)
     sample_size: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     accept_no: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     reject_no: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -61,6 +62,7 @@ class IqcItemMeasurement(Base):
     sequence_no: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     measured_value: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     attribute_result: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    evidence: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     remark: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     item: Mapped["IqcInspectionItem"] = relationship(back_populates="measurements")

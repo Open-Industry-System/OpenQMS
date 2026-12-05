@@ -4,6 +4,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.schemas.integration_health import ConnectionHealth
+
 # ---------------------------------------------------------------------------
 # Connection schemas
 # ---------------------------------------------------------------------------
@@ -37,8 +39,12 @@ class MESConnectionResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class MESConnectionListItem(MESConnectionResponse):
+    health: ConnectionHealth
+
+
 class MESConnectionListResponse(BaseModel):
-    items: list[MESConnectionResponse]
+    items: list[MESConnectionListItem]
     total: int
     page: int
     page_size: int

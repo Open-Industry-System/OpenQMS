@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
 
 class BiasStudyCreate(BaseModel):
@@ -10,9 +10,10 @@ class BiasStudyCreate(BaseModel):
     characteristic_name: str
     spc_characteristic_id: uuid.UUID | None = None
     unit: str | None = None
-    reference_value: float
-    sample_size: int = 10
+    reference_value: FiniteFloat
+    sample_size: int = Field(10, ge=2, le=10000)
     study_date: date | None = None
+    product_line_code: str | None = None
 
     @field_validator("title", "characteristic_name")
     @classmethod
@@ -28,8 +29,8 @@ class BiasStudyUpdate(BaseModel):
     characteristic_name: str | None = None
     spc_characteristic_id: uuid.UUID | None = None
     unit: str | None = None
-    reference_value: float | None = None
-    sample_size: int | None = None
+    reference_value: FiniteFloat | None = None
+    sample_size: int | None = Field(None, ge=2, le=10000)
     study_date: date | None = None
 
 
@@ -61,12 +62,21 @@ class BiasStudyListResponse(BaseModel):
 
 
 class BiasMeasurementUpsert(BaseModel):
-    value: float
-    sequence_no: int
+    value: float = Field(strict=True, allow_inf_nan=False)
+    sequence_no: int = Field(ge=1)
 
 
 class BiasMeasurementBulkUpsert(BaseModel):
-    measurements: list[BiasMeasurementUpsert]
+    measurements: list[BiasMeasurementUpsert] = Field(max_length=10000)
+
+
+class BiasReviewRequest(BaseModel):
+    reference_record: str | None = Field(None, max_length=500)
+
+    @field_validator("reference_record")
+    @classmethod
+    def clean_reference_record(cls, value: str | None) -> str | None:
+        return value.strip() or None if value else None
 
 
 class BiasResultResponse(BaseModel):

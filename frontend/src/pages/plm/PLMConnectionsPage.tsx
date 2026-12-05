@@ -14,7 +14,8 @@ import {
 } from "../../api/plm";
 import type { PLMConnection, PLMConnectionCreate, PLMConnectionUpdate } from "../../types/plm";
 import { usePermission } from "../../hooks/usePermission";
-import { PageShell, DataCard, StatusBadge } from "../../components/design";
+import { PageShell, DataCard } from "../../components/design";
+import ConnectionHealthBadge from "../../components/integration/ConnectionHealthBadge";
 
 export default function PLMConnectionsPage() {
   const { t } = useTranslation("plm");
@@ -27,6 +28,7 @@ export default function PLMConnectionsPage() {
   const [data, setData] = useState<PLMConnection[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -44,10 +46,12 @@ export default function PLMConnectionsPage() {
 
   const fetchData = (p: number = page) => {
     setLoading(true);
+    setHasLoaded(false);
     getPLMConnections(p, 20)
       .then((res) => {
         setData(res.items);
         setTotal(res.total);
+        setHasLoaded(true);
       })
       .catch(() => message.error(t("connections.messages.loadFailed")))
       .finally(() => setLoading(false));
@@ -178,11 +182,9 @@ export default function PLMConnectionsPage() {
       title: t("connections.columns.status"),
       dataIndex: "is_active",
       key: "is_active",
-      width: 80,
-      render: (active: boolean) => (
-        <StatusBadge status={active ? "ok" : "error"}>
-          {active ? t("connections.status.active") : t("connections.status.inactive")}
-        </StatusBadge>
+      width: 180,
+      render: (active: boolean, connection: PLMConnection) => (
+        <ConnectionHealthBadge active={active} health={connection.health} />
       ),
     },
     {
@@ -264,6 +266,7 @@ export default function PLMConnectionsPage() {
           dataSource={data}
           rowKey="connection_id"
           loading={loading}
+          locale={!loading && hasLoaded && total === 0 ? { emptyText: tc("connectionHealth.unconfigured") } : undefined}
           pagination={{
             current: page,
             total,

@@ -5,7 +5,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.agent_readonly_control import AgentReadonlyCheckpoint, AgentCheckpointReceipt, AgentTaskUpdate
-from app.models.agent_task import AgentRun
+from app.models.agent_runtime_event import AgentResult
+from app.models.agent_task import AgentDraftRequest, AgentRun
 from app.models.audit import AuditLog
 from app.schemas.agent_runtime import ReadonlyCheckpointCreate, ReadonlyCheckpointOut, ReadonlyCheckpointView
 from app.services.agent_runtime import readonly_delivery, runtime_access, runtime_messages, task_service, task_updates
@@ -57,6 +58,8 @@ async def save_checkpoint(db: AsyncSession, identity, body) -> dict:
     for receipt in receipts:
         readonly_delivery._recognized_source(receipt, current.task.task_id, current.run.run_id,
             current.task.target_capa_id, generation, current.run.lease_epoch)
+        if receipt.source_object_id is not None:
+            readonly_delivery._require_evidence_object(current, receipt.projection_id, receipt.source_object_id)
     if previous is not None:
         if (previous.task_id != current.task.task_id or previous.lease_epoch != current.run.lease_epoch
                 or previous.tenant_generation != generation or stored_ids != identifiers
@@ -103,16 +106,8 @@ async def _historical_sources(db, scope, task, row):
         AgentCheckpointReceipt.checkpoint_id, row.checkpoint_id)
     if not 1 <= len(identifiers) <= 20:
         raise PermissionError("Source unavailable")
-    receipts = await readonly_delivery._sources(db, identifiers, task.task_id, row.run_id,
-        task.target_capa_id, row.tenant_generation, row.lease_epoch)
-    for receipt in receipts:
-        try:
-            source = await task_service.require_current_capa_view(db, scope, receipt.source_capa_id)
-        except LookupError:
-            raise PermissionError("Source unavailable") from None
-        if source.factory_id != task.factory_id:
-            raise PermissionError("Source unavailable")
-    return receipts
+    return await readonly_delivery.admit_historical_sources(db, scope, task, row.run_id,
+        identifiers, row.tenant_generation, row.lease_epoch)
 
 
 async def get_checkpoint_for_view(db: AsyncSession, scope, task_id: UUID, checkpoint_id: UUID) -> dict:
@@ -135,6 +130,15 @@ async def get_checkpoint_for_view(db: AsyncSession, scope, task_id: UUID, checkp
             await runtime_messages.require_accepted_prefix(db, task_id, row.accepted_message_seq, no_claimed=True)
         except ValueError:
             eligible = False
+    with db.no_autoflush:
+        employee_writes = (await db.execute(select(AgentDraftRequest.request_id, AgentDraftRequest.verification_id)
+            .join(AgentResult, AgentDraftRequest.result_id == AgentResult.result_id)
+            .join(AuditLog, (AuditLog.record_id == AgentDraftRequest.request_id) &
+                (AuditLog.table_name == AgentDraftRequest.__tablename__) & (AuditLog.action == "SAVE_AGENT_D4_DRAFT"))
+            .where(AgentDraftRequest.task_id == task_id, AgentResult.task_id == task_id,
+                AgentResult.run_id == row.run_id, AgentDraftRequest.status == "saved",
+                AuditLog.operated_at >= row.created_at)
+            .order_by(AuditLog.operated_at, AgentDraftRequest.request_id).limit(50))).all()
     # Source/role/target changes committed during materialization deny the whole
     # metadata response. Saved epoch/generation are references, never admission.
     task = await task_service.get_task_for_view(db, scope, task_id)
@@ -149,7 +153,11 @@ async def get_checkpoint_for_view(db: AsyncSession, scope, task_id: UUID, checkp
             task.target_capa_id, row.tenant_generation, row.lease_epoch)
     return ReadonlyCheckpointView.model_validate({**_metadata(row, receipts),
         "is_latest": latest is not None and latest.checkpoint_id == checkpoint_id,
-        "prefix_eligible": eligible}).model_dump(mode="json")
+        "prefix_eligible": eligible,
+        "business_compensation": [
+            {"request_id": request_id, "verification_id": verification_id, "state": "employee_review"}
+            for request_id, verification_id in employee_writes
+        ]}).model_dump(mode="json")
 
 
 async def require_restart_checkpoint(db, scope, task, run, checkpoint_id):

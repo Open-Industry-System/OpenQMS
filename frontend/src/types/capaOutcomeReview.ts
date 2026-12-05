@@ -66,6 +66,8 @@ export interface CapaOutcomeReview {
     d7_prevention: string | null;
   };
   d5_measures: OutcomeD5Measure[];
+  corrective_actions: Record<string, unknown>[];
+  effectiveness_verifications: Record<string, unknown>[];
   verifications: Verification[];
   d7_actions: D7NodeAction[];
   doc_gate: OutcomeDocGate | null;
@@ -101,6 +103,8 @@ export function isCompleteOutcomeReview(v: unknown, reportId: string, status: st
       && fields(source, ['source_id', 'factory_id', 'fmea_id'], uuid)
       && source.projection_id === 'fmea.failure_cause.reference.v1'
       && fields(source, ['product_line_code', 'node_id']) && hash(source.node_hmac)))) return false;
+  if (!Array.isArray(v.corrective_actions) || !v.corrective_actions.every(record)
+    || !Array.isArray(v.effectiveness_verifications) || !v.effectiveness_verifications.every(record)) return false;
   if (!Array.isArray(v.verifications) || !v.verifications.every(row => record(row)
     && fields(row, ['verification_id', 'capa_id', 'root_cause_text', 'created_at']) && row.capa_id === reportId
     && (row.method === null || ['measurement', 'observation', 'reproduction'].includes(String(row.method)))

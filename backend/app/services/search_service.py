@@ -49,19 +49,23 @@ class SearchService:
                 await legacy_capa_read_binding(self.db, user, source.entity_id)
 
     async def _get_user_product_lines(self, user: User) -> list[str] | None:
-        """Get product lines the user has access to. Returns None for admin (all)."""
+        """Resolve active lines and factory grants for the current request."""
         from sqlalchemy import select
 
-        from app.models.role import UserProductLine
+        from app.core.factory_scope import get_user_factory_ids, get_user_product_line_codes, resolve_factory_scope
+        from app.models.product_line import ProductLine
 
-        if user.role_definition and user.role_definition.role_key == "admin":
-            return None  # None means no filter (all)
-
-        result = await self.db.execute(
-            select(UserProductLine.product_line_code).where(UserProductLine.user_id == user.user_id)
-        )
-        codes = [row[0] for row in result.fetchall()]
-        return codes if codes else []
+        factories = resolve_factory_scope(
+            user, await get_user_factory_ids(user, self.db),
+            await get_user_permission(user, Module.GROUP, self.db) >= PermissionLevel.ADMIN,
+        ).accessible_factory_ids
+        if user.role_definition and user.role_definition.bypass_row_level_security:
+            if factories is None:
+                return None
+            return list(await self.db.scalars(select(ProductLine.code).where(
+                ProductLine.factory_id.in_(factories), ProductLine.is_active.is_(True),
+            )))
+        return await get_user_product_line_codes(user, self.db, factories)
 
     async def _write_rag_audit(
         self,

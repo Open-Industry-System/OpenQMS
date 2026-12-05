@@ -1,0 +1,1 @@
+"""Quality goal product gates."""

@@ -28,6 +28,7 @@ class PermissionLevel(IntEnum):
 class Module(StrEnum):
     FMEA = "fmea"
     CAPA = "capa"
+    AGENT_TASK = "agent_task"
     DASHBOARD = "dashboard"
     AUDIT = "audit"
     CUSTOMER_QUALITY = "customer_quality"

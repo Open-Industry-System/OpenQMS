@@ -26,6 +26,10 @@
     "submitReview": "Submit for Review",
     "archive": "Archive",
     "approve": "Approve",
+    "createRevisionDraft": "Create Draft",
+    "revisionDraft": "Revision Draft",
+    "startRevision": "Start Revision",
+    "reason": "Enter the reason for returning or revising this FMEA",
     "rework": "Send Back for Rework",
     "resubmit": "Resubmit"
   },

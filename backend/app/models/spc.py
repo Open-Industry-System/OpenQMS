@@ -3,9 +3,9 @@ from datetime import datetime
 from typing import List, Optional
 
 import sqlalchemy as sa
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, func, select
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from app.database import Base
 
@@ -26,8 +26,14 @@ class InspectionCharacteristic(Base):
     )
     process_name: Mapped[str] = mapped_column(String(100), nullable=False)
     characteristic_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    spec_upper: Mapped[float] = mapped_column(Numeric(12, 4), nullable=False)
-    spec_lower: Mapped[float] = mapped_column(Numeric(12, 4), nullable=False)
+    unit: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    spec_upper: Mapped[float | None] = mapped_column(Numeric(12, 4))
+    spec_lower: Mapped[float | None] = mapped_column(Numeric(12, 4))
+    spec_version: Mapped[str | None] = mapped_column(String(100))
+    rules_version: Mapped[str | None] = mapped_column(String(100))
+    product_no: Mapped[str | None] = mapped_column(String(100))
+    capability_criterion: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    plan_binding: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     target_value: Mapped[Optional[float]] = mapped_column(Numeric(12, 4), nullable=True)
     chart_type: Mapped[str] = mapped_column(String(20), nullable=False)
     subgroup_size: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
@@ -44,10 +50,19 @@ class InspectionCharacteristic(Base):
 
 class SampleBatch(Base):
     __tablename__ = "sample_batches"
+    __table_args__ = (
+        sa.UniqueConstraint("ic_id", "sample_record_id", name="uq_spc_sample_record"),
+        sa.UniqueConstraint("replaces_batch_id", name="uq_spc_sample_replacement"),
+    )
 
     batch_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     ic_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("inspection_characteristics.ic_id", ondelete="CASCADE"), nullable=False)
     batch_no: Mapped[str] = mapped_column(String(50), nullable=False)
+    sample_record_id: Mapped[str | None] = mapped_column(String(100))
+    submission_hash: Mapped[str | None] = mapped_column(String(64))
+    replaces_batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sample_batches.batch_id", name="fk_spc_sample_replacement"),
+    )
     factory_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("factories.id", ondelete="RESTRICT"), nullable=False
     )
@@ -79,6 +94,7 @@ class SampleValue(Base):
 
 class SPCAlarm(Base):
     __tablename__ = "spc_alarms"
+    __table_args__ = (sa.CheckConstraint("series IN ('main', 'range')", name="ck_spc_alarm_series"),)
 
     alarm_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     ic_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("inspection_characteristics.ic_id", ondelete="CASCADE"), nullable=False)
@@ -86,10 +102,28 @@ class SPCAlarm(Base):
         UUID(as_uuid=True), ForeignKey("factories.id", ondelete="RESTRICT"), nullable=False
     )
     batch_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("sample_batches.batch_id", ondelete="SET NULL"), nullable=True)
+    sampled_at: Mapped[datetime | None] = column_property(select(SampleBatch.sampled_at)
+        .where(SampleBatch.batch_id == batch_id).correlate_except(SampleBatch).scalar_subquery())
+    control_limit_snapshot_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("control_limit_snapshots.snapshot_id", name="fk_spc_alarms_control_limit_snapshot", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     rule_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    series: Mapped[str | None] = mapped_column(String(12))
+    rules_version: Mapped[str | None] = mapped_column(String(100))
     triggered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     severity: Mapped[str] = mapped_column(String(20), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
+    previous_alarm_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("spc_alarms.alarm_id", name="fk_spc_alarm_previous", ondelete="SET NULL"),
+    )
+    reaction: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.user_id", name="fk_spc_alarm_closer"),
+    )
     linked_capa_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("capa_eightd.report_id"), nullable=True)
     linked_fmea_node_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
 
@@ -129,12 +163,13 @@ class ControlLimitSnapshot(Base):
     factory_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("factories.id", ondelete="RESTRICT"), nullable=False
     )
-    ucl: Mapped[float] = mapped_column(Numeric(12, 4), nullable=False)
-    lcl: Mapped[float] = mapped_column(Numeric(12, 4), nullable=False)
-    cl: Mapped[float] = mapped_column(Numeric(12, 4), nullable=False)
-    r_ucl: Mapped[Optional[float]] = mapped_column(Numeric(12, 4), nullable=True)
-    r_lcl: Mapped[Optional[float]] = mapped_column(Numeric(12, 4), nullable=True)
-    r_cl: Mapped[Optional[float]] = mapped_column(Numeric(12, 4), nullable=True)
+    ucl: Mapped[float] = mapped_column(Numeric(20, 8), nullable=False)
+    lcl: Mapped[float] = mapped_column(Numeric(20, 8), nullable=False)
+    cl: Mapped[float] = mapped_column(Numeric(20, 8), nullable=False)
+    r_ucl: Mapped[Optional[float]] = mapped_column(Numeric(20, 8), nullable=True)
+    r_lcl: Mapped[Optional[float]] = mapped_column(Numeric(20, 8), nullable=True)
+    r_cl: Mapped[Optional[float]] = mapped_column(Numeric(20, 8), nullable=True)
+    baseline_evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     calculated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     is_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     version_no: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -142,3 +177,8 @@ class ControlLimitSnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     characteristic: Mapped["InspectionCharacteristic"] = relationship("InspectionCharacteristic", back_populates="snapshots")
+
+    @property
+    def control_plan_version_id(self) -> str | None:
+        versions = (self.baseline_evidence or {}).get("control_plan_version_ids", [])
+        return versions[0] if len(versions) == 1 else None

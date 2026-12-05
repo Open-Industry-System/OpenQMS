@@ -26,10 +26,12 @@ from app.models.plm import (
     PLMPart,
     PLMPartFMEALink,
     PLMPartSCLink,
+    PLMSyncJob,
 )
 from app.schemas import plm as schemas
 from app.schemas import special_characteristic as schemas_special_characteristic
 from app.services.fmea_service import get_fmea
+from app.services.integration_health import read_connection_health
 from app.services.plm_connector import test_plm_connection
 from app.services.plm_service import PLMSyncService
 from app.services.special_characteristic_service import (
@@ -183,9 +185,16 @@ async def list_connections(
     total = (await db.execute(count_query)).scalar() or 0
     query = query.order_by(PLMConnection.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
     items = (await db.execute(query)).scalars().all()
+    health = await read_connection_health(db, items, PLMSyncJob)
 
     return schemas.PLMConnectionListResponse(
-        items=[schemas.PLMConnectionResponse.model_validate(c) for c in items],
+        items=[
+            schemas.PLMConnectionListItem(
+                **schemas.PLMConnectionResponse.model_validate(c).model_dump(),
+                health=health[c.connection_id],
+            )
+            for c in items
+        ],
         total=total,
         page=page,
         page_size=page_size,

@@ -15,6 +15,7 @@ interface Props {
   canEdit: boolean;
   currentRootCause: string | null;
   fmeaRefId: string | null;
+  processStep?: string;
 }
 
 interface CauseOption {
@@ -22,7 +23,7 @@ interface CauseOption {
   name: string;
 }
 
-export default function D4VerificationCard({ capaId, canEdit, currentRootCause, fmeaRefId }: Props) {
+export default function D4VerificationCard({ capaId, canEdit, currentRootCause, fmeaRefId, processStep }: Props) {
   const { t } = useTranslation("capa");
   const requests = useCapaChildRequests(capaId, [canEdit, fmeaRefId,currentRootCause]);
   const { message } = App.useApp();
@@ -93,7 +94,7 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
   }, [fmeaRefId, requests]);
 
   const hasAtLeastOneDetail = (v: any): boolean =>
-    !!((v.method && String(v.method).trim()) || (v.result && String(v.result).trim()) || ((v.evidence || []).length > 0));
+    !!(v.method?.trim() || v.result?.trim() || v.evidence_reference?.trim() || (v.evidence || []).length);
 
   const submitCreate = async (conclusion: VerificationConclusion, requireDetail: boolean) => {
     if (!canEdit) return;
@@ -104,7 +105,13 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
       message.error(t("d4.needAtLeastOneDetail"));
       request.finish(); return;
     }
-    const evidence = (values.evidence || []).map((f: any) => ({ filename: f.name, size: f.size }));
+    const reference = values.evidence_reference?.trim();
+    if (conclusion === "passed" && processStep && (!reference || !values.evidence_step?.trim() || !values.cause_type)) {
+      message.error(t("d4.needProcessEvidence", "请填写根因类型、取证工序和原始凭据"));
+      return;
+    }
+    const evidence: Record<string, unknown>[] = (values.evidence || []).map((f: any) => ({ filename: f.name, size: f.size }));
+    if (reference) evidence.push({ reference, process_step: values.evidence_step?.trim(), cause_type: values.cause_type });
     const source_ref =
       fmeaRefId && selectedCause
         ? { fmea_id: fmeaRefId, cause_node_id: selectedCause }
@@ -223,7 +230,7 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
                 {rec.method && <span style={{ fontSize: 12 }}>{t("d4.method")}: {t(`verification.method.${rec.method}`)}</span>}
                 {rec.result && <span style={{ fontSize: 12 }}>{t("d4.result")}: {rec.result}</span>}
                 {rec.evidence_attachments?.length > 0 && (
-                  <span style={{ fontSize: 12 }}>{t("d4.evidence")}: {rec.evidence_attachments.map((e: any) => e.filename).join(", ")}</span>
+                  <span style={{ fontSize: 12 }}>{t("d4.evidence")}: {rec.evidence_attachments.map((e: any) => e.filename || e.reference || e.url).filter(Boolean).join(", ")}</span>
                 )}
                 {canEdit && rec.conclusion === "pending" && (
                   <Space>
@@ -306,6 +313,18 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
           </Form.Item>
           <Form.Item name="result" label={t("d4.result")} data-e2e="verification-result">
             <Input.TextArea rows={2} />
+          </Form.Item>
+          <Form.Item name="cause_type" label={t("d4.causeType", "根因类型")}>
+            <Select options={[
+              { value: "occurrence", label: t("d4.occurrenceCause", "发生原因") },
+              { value: "escape", label: t("d4.escapeCause", "漏检原因") },
+            ]} />
+          </Form.Item>
+          <Form.Item name="evidence_step" initialValue={processStep} label={t("d4.evidenceProcess", "取证工序")}>
+            <Input />
+          </Form.Item>
+          <Form.Item name="evidence_reference" label={t("d4.evidenceReference", "原始凭据编号或链接")}>
+            <Input />
           </Form.Item>
           <Form.Item name="evidence" label={t("d4.evidence")} data-e2e="verification-evidence"
             valuePropName="fileList" getValueFromEvent={(e) => Array.isArray(e) ? e : e?.fileList ?? []}>

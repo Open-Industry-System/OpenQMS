@@ -7,6 +7,8 @@ Priority (highest first):
 4. Global default (both NULL)
 """
 import uuid
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,13 +20,15 @@ async def get_effective_configs(
     db: AsyncSession,
     product_line_code: str | None = None,
     supplier_id: uuid.UUID | None = None,
+    *,
+    as_of: date | None = None,
 ) -> list[SupplierRiskConfig]:
     """Get effective configs for a supplier+product_line, resolving priority layers."""
     results = []
     for rule_id in [f"R{i:02d}" for i in range(1, 12)]:
         config = await _resolve_config(db, rule_id, product_line_code, supplier_id)
         if config:
-            results.append(config)
+            results.append(_version_at(config, as_of or date.today()))
     return results
 
 
@@ -32,6 +36,8 @@ async def get_effective_configs_batch(
     db: AsyncSession,
     supplier_ids: list[uuid.UUID],
     product_line_code: str | None = None,
+    *,
+    as_of: date | None = None,
 ) -> dict[uuid.UUID, list[SupplierRiskConfig]]:
     """Batch load effective configs for many suppliers in one query.
 
@@ -109,7 +115,7 @@ async def get_effective_configs_batch(
             if cfg is None:
                 cfg = _get(rid, "g")
             if cfg:
-                configs.append(cfg)
+                configs.append(_version_at(cfg, as_of or date.today()))
         output[sid] = configs
 
     return output
@@ -195,13 +201,54 @@ async def update_config(
     user_id: uuid.UUID,
 ) -> SupplierRiskConfig:
     """Update a rule config."""
-    config = await db.get(SupplierRiskConfig, config_id)
+    config = await db.scalar(select(SupplierRiskConfig).where(
+        SupplierRiskConfig.config_id == config_id,
+    ).with_for_update().execution_options(populate_existing=True))
     if not config:
         raise ValueError("配置不存在")
-    for key, value in updates.items():
-        if value is not None and hasattr(config, key):
-            setattr(config, key, value)
+    from app.models.audit import AuditLog
+    from app.services.supplier_risk import rule_engine
+
+    history = list(config.version_history or [{"version": 1, "enabled": config.enabled,
+                  "thresholds": config.thresholds, "weight": config.weight,
+                  "effective_from": None, "updated_by": str(config.updated_by), "updated_at": config.updated_at.isoformat()}])
+    effective = updates.get("effective_from")
+    reason = (updates.get("reason") or "").strip()
+    if effective and not reason:
+        raise ValueError("指定生效时间时须保留规则变更原因")
+    effective = (effective or rule_engine.date.today()).isoformat()
+    payload = {key: updates.get(key) for key in ("enabled", "thresholds", "weight") if updates.get(key) is not None}
+    if not payload:
+        return config
+    previous = _version_at(config, date.fromisoformat(effective))
+    decision = {key: getattr(previous, key) for key in ("enabled", "thresholds", "weight")} | payload | {
+        "version": history[-1]["version"] + 1, "effective_from": effective, "reason": reason or None,
+        "updated_by": str(user_id), "updated_at": datetime.now(UTC).isoformat(),
+    }
+    config.version_history = [*history, decision]
+    current = _version_at(config, rule_engine.date.today())
+    for key in ("enabled", "thresholds", "weight"):
+        setattr(config, key, getattr(current, key))
     config.updated_by = user_id
+    db.add(AuditLog(
+        table_name=SupplierRiskConfig.__tablename__, record_id=config_id, factory_id=config.factory_id,
+        action="REVISE", changed_fields=decision, operated_by=user_id,
+    ))
     await db.commit()
     await db.refresh(config)
     return config
+
+
+def _version_at(config: SupplierRiskConfig, day: date):
+    history = config.version_history or []
+    if not history:
+        return config
+    recorded = max(
+        (entry for entry in history if (entry.get("effective_from") or "") <= day.isoformat()),
+        key=lambda entry: (entry.get("effective_from") or "", entry["version"]),
+    )
+    return SimpleNamespace(
+        rule_id=config.rule_id, category=config.category, enabled=recorded["enabled"], thresholds=recorded["thresholds"],
+        weight=recorded["weight"], config_id=config.config_id, factory_id=config.factory_id,
+        product_line_code=config.product_line_code, supplier_id=config.supplier_id, rule_version=recorded["version"],
+    )

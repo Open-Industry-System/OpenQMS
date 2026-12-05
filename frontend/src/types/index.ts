@@ -2,6 +2,8 @@ export interface AuditorInfo {
   is_auditor: boolean;
   qualifications: string[];
   last_qualification_date: string | null;
+  qualification_basis?: string;
+  minimum_annual_audits?: number;
 }
 
 export interface Factory {
@@ -31,9 +33,10 @@ export interface User {
   role_key: string;
   legacy_role?: string | null;
   permissions: Record<string, number>;
-  product_lines: { product_line_code: string; name?: string }[];
+  product_lines: { product_line_code: string; name?: string; factory_id?: string }[];
   bypass_row_level_security: boolean;
   is_active: boolean;
+  updated_at?: string | null;
   auditor_info?: AuditorInfo;
   factory_scope?: FactoryScope | null;
   factories?: Factory[];
@@ -52,6 +55,7 @@ export interface TokenResponse {
   user: User;
 }
 
+export type PfmeaEffectStatus = 'assessed' | 'pending_verification' | 'no_impact' | 'not_applicable';
 export interface Characteristic {
   id: string;
   kind: "product" | "process";
@@ -86,13 +90,21 @@ export interface GraphNode {
   severity_plant?: number;
   severity_customer?: number;
   severity_user?: number;
+  effect_assessments?: Partial<Record<'plant' | 'customer' | 'user', {
+    status: PfmeaEffectStatus;
+    effect?: string;
+    evidence?: string;
+  }>>;
   occurrence: number;
   detection: number;
+  work_element_id?: string;
+  process_step_id?: string;
   responsible?: string;
   due_date?: string;
   status?: string;
   action_taken?: string;
   completion_date?: string;
+  verification_evidence?: string;
   revised_severity?: number;
   revised_occurrence?: number;
   revised_detection?: number;
@@ -124,6 +136,8 @@ export interface GraphEdge {
 }
 
 export interface WizardScope {
+  scope?: string;
+  purpose?: string;
   team?: string;
   timeframe?: string;
   tool?: string;
@@ -136,6 +150,7 @@ export interface GraphData {
   nodes: GraphNode[];
   edges: GraphEdge[];
   wizardScope?: WizardScope;
+  result?: string;
 }
 
 export interface FMEADocument {
@@ -144,6 +159,7 @@ export interface FMEADocument {
   title: string;
   fmea_type: string;
   product_line_code: string;
+  factory_id?: string | null;
   status: string;
   version: number;
   graph_data: GraphData;
@@ -187,7 +203,7 @@ export interface CAPAReport {
   product_line_code: string;
   status: string;
   severity: string;
-  d1_team: { name: string; role: string }[];
+  d1_team: { name: string; role: string; user_id?: string }[];
   d2_description: string | null;
   d3_interim: string | null;
   d4_root_cause: string | null;
@@ -206,6 +222,11 @@ export interface CAPAReport {
   supplier_id?: string | null;
   supplier_no?: string | null;
   supplier_name?: string | null;
+  part_no?: string | null;
+  part_revision?: string | null;
+  lot_no?: string | null;
+  sources?: Array<{ kind: string; document_no: string; record_id?: string }>;
+  d2_fact?: CapaProblemFact | null;
   linked_scar?: {
     scar_id: string;
     scar_no: string;
@@ -215,6 +236,21 @@ export interface CAPAReport {
   supplier_risk_input?: SupplierRiskInputProjection | null;
   d3_affected_lots?: string[];
   lateral_diffusion?: LateralDiffusionProjection | null;
+}
+
+export interface CapaProblemFact {
+  process_step: string;
+  part_no: string;
+  part_revision: string;
+  lot_no: string;
+  characteristic: string;
+  lot_quantity: number;
+  sample_size: number;
+  sample_nonconforming: number;
+  lot_nonconforming?: number;
+  unit: "mm";
+  recorded_mm: number[];
+  attachments: Array<{ reference: string; lot_no: string }>;
 }
 
 export type CAPAListResponse = PaginatedResponse<CAPAReport>;
@@ -368,7 +404,12 @@ export interface DashboardRecentAction {
   operated_at: string;
 }
 
-export interface ControlPlanItem {
+export interface ControlPlanMeasurementLinks {
+  gauge_id?: string | null;
+  spc_chart_id?: string | null;
+}
+
+export interface ControlPlanItem extends ControlPlanMeasurementLinks {
   item_id: string;
   step_no: string;
   process_name: string;
@@ -386,8 +427,6 @@ export interface ControlPlanItem {
   source_fmea_node_id: string | null;
   source_characteristic_ref: CharacteristicSourceRef | null;
   sop_ref?: string;
-  spc_chart_id?: string;
-  gauge_id?: string;
   sort_order: number;
 }
 
@@ -430,6 +469,7 @@ export interface ControlPlan {
   title: string;
   fmea_ref_id: string | null;
   product_line_code: string;
+  factory_id?: string | null;
   status: string;
   version: number;
   phase: string;
@@ -471,8 +511,37 @@ export interface QualityGoal {
   reject_reason: string | null;
   description: string | null;
   data_source_formula?: string;
+  version?: number;
+  latest_result_period?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface QualityGoalPeriodSummary {
+  goal_id: string;
+  name: string;
+  period: string;
+  unit: string;
+  target_value: string;
+  actual_value: string | null;
+  gap: string | null;
+  status: "achieved" | "not_achieved" | "no_activity" | "data_pending";
+  confirmed: boolean;
+}
+
+export interface QualityGoalPeriodResult extends Omit<QualityGoalPeriodSummary, "name"> {
+  result_id?: string;
+  numerator?: number;
+  denominator?: number;
+  sources: {
+    record_id?: string;
+    source_number?: string;
+    exclusion_reason?: string | null;
+    judgment?: string;
+    module: string;
+    numerator: number;
+    denominator: number;
+  }[];
 }
 
 export interface QualityGoalListResponse {
@@ -491,6 +560,9 @@ export interface AuditProgram {
   criteria: string;
   status: "planned" | "active" | "completed";
   product_line_code?: string;
+  process_codes?: string[];
+  frequency_basis?: string;
+  organizational_responsibilities?: string[];
   created_by: string;
   created_at: string;
 }
@@ -506,13 +578,21 @@ export interface AuditPlan {
   lead_auditor: string | null;
   team_members: { user_id: string; username: string }[];
   checklist: AuditChecklistItem[];
-  status: "planned" | "in_progress" | "completed" | "cancelled";
+  status: "planned" | "in_progress" | "suspended" | "completed" | "cancelled";
   product_line_code?: string;
   audit_category: string;
   customer_name?: string;
+  customer_id?: string;
+  external_report_no?: string;
+  customer_site?: string;
+  product_id?: string;
+  product_revision?: string;
+  process_code?: string;
   customer_type?: string;
   audit_mode?: string;
   customer_confirmation_doc?: CustomerAuditAttachment[];
+  factory_id?: string;
+  closed_report_version?: number;
   created_by: string;
   created_at: string;
 }
@@ -533,6 +613,27 @@ export interface AuditFinding {
   customer_confirmed: boolean;
   customer_confirmation_date: string | null;
   customer_confirmation_attachments: CustomerAuditAttachment[];
+  customer_finding_no?: string;
+  finding_no?: string;
+  evidence_refs?: string[];
+  shift?: string;
+  follow_up?: {
+    assignee_id?: string;
+    due_date?: string;
+    action_required: boolean;
+    next_action?: string;
+    assessment: string;
+  };
+  criteria_version?: number;
+  process_code?: string;
+  assignee_id?: string;
+  current_submitted_version?: number;
+  confirmation_history?: {
+    evidence_version: number;
+    decision: "corrective_action_accepted" | "plan_accepted" | "supplement_required";
+    confirmer_name: string;
+    missing_evidence?: string[];
+  }[];
   created_by: string | null;
   created_at: string;
 }
@@ -541,9 +642,43 @@ export interface AuditChecklistItem {
   item_no: string;
   clause: string;
   question: string;
-  result: "符合" | "不符合" | "不适用" | "";
+  result: "符合" | "不符合" | "不适用" | "conforming" | "nonconforming" | "not_applicable" | "not_covered" | "";
   evidence: string;
   note: string;
+  process_code?: string;
+  shift?: string;
+  reason?: string;
+  limitation_reason?: string;
+  follow_up_due_date?: string;
+  samples?: {
+    sample_id: string;
+    taken_at: string;
+    examiner_id: string;
+    factory_id: string;
+    product_line_code?: string;
+    process_code: string;
+    shift: string;
+    evidence_refs: string[];
+  }[];
+}
+
+export interface InternalAuditReportInput {
+  report_date: string;
+  criteria_version: string;
+  actual_scope: { process_code: string; shift: string }[];
+  uncovered_scope: { process_code: string; shift: string; reason: string; follow_up_due_date: string }[];
+  finding_ids: string[];
+  conclusion: string;
+  supersedes_version?: number;
+  change_reason?: string;
+}
+
+export interface InternalAuditReport extends InternalAuditReportInput {
+  version: number;
+  status: "draft" | "published";
+  published_by?: string;
+  published_at?: string;
+  recipient_ids?: string[];
 }
 
 export interface AuditProgramListResponse {
@@ -576,9 +711,21 @@ export interface AuditStats {
   major_nc_count: number;
 }
 
+export interface SupplierSupplyScope {
+  manufacturing_site: string;
+  receiving_factory_id: string;
+  product_line_code: string;
+  part_no: string;
+  part_revision: string;
+  customer_name: string;
+  effective_from: string;
+  effective_to: string;
+}
+
 export interface Supplier {
   supplier_id: string;
   supplier_no: string;
+  factory_id: string;
   name: string;
   short_name: string;
   contact_name: string | null;
@@ -586,8 +733,23 @@ export interface Supplier {
   contact_email: string | null;
   address: string | null;
   product_scope: string | null;
+  shared_profile_id?: string | null;
+  unified_credit_code?: string | null;
+  external_supplier_code?: string | null;
+  manufacturing_site?: string | null;
   status: "pending_review" | "audit_required" | "approved" | "rejected" | "suspended";
   audit_plan_id: string | null;
+  approval_scope?: SupplierSupplyScope | null;
+  proposed_scope?: SupplierSupplyScope | null;
+  approval?: {
+    approval_no: string;
+    approved_at: string;
+    approver: string;
+    audit?: { id: string; number: string } | null;
+    ppap?: { id: string; number: string } | null;
+  } | null;
+  pending_changes?: Array<{ fields: Record<string, { before: string | null; after: string }>; reason: string; requested_at: string }>;
+  suspension?: { supply_scope: SupplierSupplyScope; effective_at: string; in_transit_disposition: string } | null;
   reject_reason: string | null;
   created_by: string;
   created_at: string;
@@ -603,6 +765,10 @@ export interface SupplierCertification {
   issue_date: string | null;
   expiry_date: string | null;
   file_url: string | null;
+  manufacturing_site?: string | null;
+  activity_scope?: string | null;
+  verification_status?: "pending" | "verified" | "revoked" | null;
+  verification_ref?: string | null;
   created_at: string;
 }
 
@@ -610,7 +776,7 @@ export interface SupplierEvaluation {
   eval_id: string;
   supplier_id: string;
   eval_period: string;
-  eval_type: "quarterly" | "annual";
+  eval_type: "monthly" | "quarterly" | "annual" | "event";
   quality_score: number;
   delivery_score: number;
   service_score: number;
@@ -627,6 +793,12 @@ export interface SupplierEvaluation {
   notes: string | null;
   evaluated_by: string;
   created_at: string;
+  status: "legacy" | "draft" | "pending_review" | "approved" | "returned";
+  rule_version?: string | null;
+  version?: number | null;
+  source_type?: "iqc" | "scar" | null;
+  source_id?: string | null;
+  review_history?: { action: "submit" | "approve" | "return"; actor_id: string; decided_at: string; reason?: string | null }[];
 }
 
 export type SupplierListResponse = PaginatedResponse<Supplier>;
@@ -661,6 +833,7 @@ export interface ProductType {
 export interface ProductLine {
   code: string;
   name: string;
+  factory_id?: string;
   is_active: boolean;
   product_type_code: string | null;
   created_at: string;
@@ -684,6 +857,10 @@ export interface ManagementReview {
   report_status: "none" | "draft" | "final";
   generated_report: ManagementReviewReport | null;
   product_line_code: string | null;
+  product_line_codes?: string[] | null;
+  period_start?: string | null;
+  period_end?: string | null;
+  as_of?: string | null;
   location: string | null;
   chair_person_id: string;
   participants: { user_id: string; name: string; role: string; department: string }[] | null;
@@ -716,6 +893,9 @@ export interface ReviewOutput {
   verified_by: string | null;
   verified_at: string | null;
   verification_notes: string | null;
+  verification_method?: string | null;
+  source_ids?: string[];
+  implementation_evidence?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -740,6 +920,16 @@ export interface ManagementReviewReport {
   executive_summary: string;
   overall_recommendations: string[];
   updated_at?: string | null;
+  snapshot_id?: string | null;
+  draft_version?: number | null;
+  meeting_minutes?: string;
+  attendees?: string[];
+  conclusions?: { topic: string; finding: string; source_ids: string[]; snapshot_id: string }[];
+  decisions?: {
+    category: ReviewOutput["category"]; reason: string; source_ids: string[]; snapshot_id: string;
+    action_required: boolean; responsible_id?: string; due_date?: string; verification_method?: string;
+  }[];
+  customer_action_plans?: Record<string, unknown>[];
 }
 
 export interface ReviewReportVersion {
@@ -794,9 +984,14 @@ export interface CPVersionHeader {
   core_group: string | null;
 }
 
+export interface CPVersionItem extends ControlPlanItem {
+  msa_study_id?: string | null;
+  msa_result_id?: string | null;
+}
+
 export interface CPVersionDetail extends CPVersion {
   header_snapshot: CPVersionHeader;
-  items_snapshot: ControlPlanItem[];
+  items_snapshot: CPVersionItem[];
   sha256_hash: string;
 }
 
@@ -900,6 +1095,7 @@ export interface SyncPreviewItem {
   action: "add" | "sync" | "delete";
   current_value: Record<string, string | null> | null;
   fmea_new_value: Record<string, string | null> | null;
+  fmea_previous_value?: Record<string, string | null> | null;
   merged_value: Record<string, string | null> | null;
 }
 
@@ -911,6 +1107,7 @@ export interface SyncPreviewResponse {
   issues: SyncPreviewIssue[];
   fmea_version_id: string;
   fmea_version: string;
+  lock_version: number;
   items: SyncPreviewItem[];
   summary: {
     add_count: number;
@@ -928,6 +1125,7 @@ export interface SyncFromFMEARequest {
 
 export interface PPAPSubmission {
   submission_id: string;
+  factory_id: string;
   ppap_no: string;
   supplier_id: string;
   supplier_name: string | null;
@@ -937,6 +1135,13 @@ export interface PPAPSubmission {
   submission_level: number;
   submission_date: string | null;
   customer_name: string | null;
+  submission_direction: 'outbound' | 'inbound' | null;
+  drawing_revision: string | null;
+  trial_batch_no: string | null;
+  customer_requirement_version: string | null;
+  manufacturing_site?: string | null;
+  manufacturing_scope?: { process?: string; tool?: string; cavities?: string[] } | null;
+  submission_reason?: string | null;
   product_line_code: string | null;
   status: 'draft' | 'under_review' | 'approved' | 'rejected';
   revision: number;
@@ -948,6 +1153,9 @@ export interface PPAPSubmission {
   created_at: string;
   updated_at: string;
   elements: PPAPElement[];
+  customer_submission?: { receipt_no: string } | null;
+  customer_decision?: { status: "not_submitted" | "approved" | "interim_approved" | "rejected"; receipt_no?: string } | null;
+  revision_history?: { revision: number; rejection_reason: string | null; elements: PPAPElement[] }[];
 }
 
 export interface PPAPElement {
@@ -960,6 +1168,10 @@ export interface PPAPElement {
   reviewed_by: string | null;
   reviewed_at: string | null;
   file_url: string | null;
+  disposition: 'submit' | 'retain' | 'not_applicable' | null;
+  source_version: string | null;
+  evidence_filename: string | null;
+  evidence_revision: number | null;
   notes: string | null;
   sort_order: number;
 }
@@ -978,6 +1190,13 @@ export interface PPAPCreate {
   submission_level: number;
   submission_date?: string;
   customer_name?: string;
+  submission_direction?: 'outbound' | 'inbound';
+  drawing_revision?: string;
+  trial_batch_no?: string;
+  customer_requirement_version?: string;
+  manufacturing_site?: string;
+  manufacturing_scope?: { process: string; tool: string; cavities: string[] };
+  submission_reason?: string;
   product_line_code?: string;
   notes?: string;
 }
@@ -986,11 +1205,30 @@ export interface PPAPElementUpdate {
   status?: 'pending' | 'in_review' | 'approved' | 'not_applicable';
   notes?: string | null;
   file_url?: string | null;
+  disposition?: PPAPElement["disposition"];
+  source_version?: string | null;
 }
 
 export interface PPAPTransitionRequest {
-  action: 'submit' | 'approve' | 'reject' | 'resubmit';
+  action: 'submit' | 'approve' | 'reject' | 'resubmit' | 'register_customer_submission' | 'register_customer_decision';
   rejection_reason?: string;
+  customer_decision?: PPAPCustomerRecord;
+}
+
+export interface PPAPCustomerRecord {
+  revision: number;
+  customer_name: string | null;
+  part_no: string;
+  drawing_revision: string | null;
+  manufacturing_site: string | null | undefined;
+  receipt_no: string;
+  decided_at: string;
+  receipt_reference: string;
+  status?: "approved" | "interim_approved" | "rejected";
+  production_scope?: string;
+  batch_no?: string;
+  quantity_limit?: number;
+  expires_at?: string;
 }
 
 export interface IqcInspection {
@@ -1010,19 +1248,238 @@ export interface IqcInspection {
   inspected_by: string | null;
 }
 
+export interface SCARReplyVersion {
+  version: number;
+  content: string;
+  provenance: 'historical_text' | 'recorded_text' | 'manual_record';
+  replaces_reply_version: number | null;
+  recorded_by: string | null;
+  recorded_by_name: string | null;
+  recorded_at: string | null;
+  manufacturing_site: string | null;
+  supplier_responder: string | null;
+  received_at: string | null;
+  channel: string | null;
+  source_message_id: string | null;
+  evidence_refs: (string | { source_inspection_id: string; lot_no: string; file: string })[];
+  review_feedback: {
+    reason: string;
+    resubmission_due_at: string;
+    responsible_user_id: string;
+    responsible_user_name: string;
+    reviewed_by: string;
+    reviewed_at: string;
+  } | null;
+}
+
+export interface SCARVerificationCriteria {
+  start_on: string;
+  end_on: string;
+  manufacturing_site: string;
+  part_no: string;
+  part_revision: string;
+  distinct_lot_count: number;
+  samples_per_lot: number;
+  max_out_of_spec_per_lot: number;
+  requires_first_article: boolean;
+}
+
+export interface SCARVerificationPlan extends SCARVerificationCriteria {
+  version: number;
+  reply_version: number;
+  approved_by: string;
+  approved_at: string;
+  reason: string | null;
+  original_inspection_id: string;
+  original_lot: string;
+  data_source: 'iqc';
+}
+
+export interface SCARVerificationBatchInput {
+  inspection_id: string;
+  manufacturing_site: string;
+  part_revision: string;
+  traceability_reference: string;
+  first_article_item_id?: string;
+}
+
+export interface SCAREffectiveness {
+  reply_version: number;
+  plan_version: number;
+  result: 'passed' | 'failed';
+  verified_by: string;
+  verified_at: string;
+  reason: string | null;
+  follow_up_required: boolean;
+  batches: (SCARVerificationBatchInput & {
+    inspection_no: string;
+    lot_no: string;
+    inspected_on: string;
+    judged_by: string;
+    judged_at: string;
+    inspection_result: 'accepted' | 'rejected';
+    sample_quantity: number;
+    out_of_spec_quantity: number;
+    first_article: {
+      item_id: string; item_name: string; passed: boolean;
+      measurements: { measurement_id: string; sequence_no: number; measured_value: number | null; attribute_result: string | null }[];
+    } | null;
+    scope_source: 'reviewer_confirmed';
+  })[];
+}
+
+export type SCARStage = 'containment' | 'corrective_plan' | 'effectiveness';
+export type SCARDeadlines = Record<SCARStage, string>;
+
+export interface SCARDeadlineChange {
+  stage: SCARStage;
+  old_due_at: string;
+  new_due_at: string;
+  reason: string;
+}
+
+export type SCARStockPosition = 'supplier_stock' | 'in_transit' | 'receiving_stock' | 'already_used';
+export type SCARContainmentOutcome = 'stopped' | 'held' | 'sorted' | 'conforming' | 'returned' | 'scrapped' | 'reworked';
+
+export interface SCARContainmentSubmission {
+  source_inspection_id: string;
+  lot_no: string;
+  affected_positions: Record<SCARStockPosition, number | null>;
+  dispositions: {
+    position: SCARStockPosition;
+    result: SCARContainmentOutcome;
+    quantity: number;
+    reference?: string | null;
+  }[];
+  executed_at?: string | null;
+  responsible_person?: string | null;
+  evidence_refs: string[];
+}
+
+export interface SCARContainmentRecord extends SCARContainmentSubmission {
+  version: number;
+  reply_version: number;
+  source_inspection_no: string;
+  source_received_quantity: number | null;
+  recorded_at: string;
+  recorded_by: string;
+  recorded_by_name?: string | null;
+  confirmed_iqc_dispositions: {
+    disposition_id: string;
+    receipt_reference: string;
+    reference: string;
+    quantity: number;
+    confirmed_at: string;
+  }[];
+  pending_checks: string[];
+  complete: boolean;
+}
+
+export interface SCARCorrectiveSubmission {
+  causes: { cause_id: string; kind: 'occurrence' | 'escape'; statement: string; evidence_refs: string[] }[];
+  actions: {
+    cause_id: string;
+    description: string;
+    owner_id: string;
+    completed_on: string;
+    manufacturing_site: string;
+    evidence_reference: string;
+    document_decision: 'approved_update' | 'no_update_required';
+    document_reference: string;
+    document_revision?: string;
+    document_approval_reference?: string;
+  }[];
+  similar_scope_review: string;
+}
+
+export interface SCARCorrectiveReview extends SCARCorrectiveSubmission {
+  version: number;
+  reply_version: number;
+  reviewed_by_name: string;
+  reviewed_at: string;
+}
+
+export interface SCARClosure {
+  version: number;
+  signed_by_name?: string;
+  signed_at?: string | null;
+  closed_date?: string;
+  resolution_summary: string;
+  monitoring_plan?: string | null;
+}
+
+export type SCARDeliveryState = "sent" | "failed" | "unknown" | "received" | "manual_handover";
+
+export interface SCARIssuedVersion {
+  version: number;
+  recipient: { email: string };
+  recipient_name: string;
+  owner_id: string;
+  owner_name: string;
+  issued_at: string;
+}
+
+export interface SCARContentRevision {
+  version: number;
+  description: string;
+  revision_reason?: string | null;
+  origin: "legacy_snapshot" | "approved_correction";
+}
+
 export interface SupplierSCAR {
   scar_id: string;
   scar_no: string;
   supplier_id: string;
   supplier_name?: string;
   supplier_no?: string;
-  source_type: 'iqc' | 'complaint' | 'rma' | 'manual' | 'capa';
+  source_type: 'iqc' | 'complaint' | 'rma' | 'manual' | 'capa' | 'risk_alert' | 'audit_finding';
   source_id?: string;
   description: string;
   product_line_code?: string;
   requested_action?: string;
   supplier_response?: string;
-  status: 'open' | 'in_progress' | 'responded' | 'verified' | 'closed';
+  reply_versions?: SCARReplyVersion[];
+  verification_plan?: SCARVerificationPlan | null;
+  verification_plan_history?: SCARVerificationPlan[];
+  effectiveness?: SCAREffectiveness | null;
+  effectiveness_history?: SCAREffectiveness[];
+  status: 'draft' | 'pending_approval' | 'open' | 'in_progress' | 'responded' | 'verified' | 'closed';
+  factory_id?: string;
+  manufacturing_site?: string | null;
+  part_no?: string | null;
+  part_revision?: string | null;
+  process_scope?: string | null;
+  sources?: { type: string; id: string }[];
+  pending_checks?: string[];
+  lot_numbers?: string[];
+  evidence_refs?: string[];
+  supplier_contact_email?: string | null;
+  supplier_contact_name?: string | null;
+  drafted_by?: string | null;
+  draft_submissions?: {
+    submitted_by: string; submitted_at: string; approver_id: string; returned_at?: string | null; return_reason?: string | null;
+  }[];
+  issued_versions?: (SCARIssuedVersion | SCARContentRevision)[];
+  deliveries?: { version: number; state: SCARDeliveryState; reference: string; received_at?: string | null; retry_allowed?: boolean }[];
+  stage_receipts?: { stage: SCARStage; reply_version: number; received_at: string; has_evidence: boolean }[];
+  containment?: SCARContainmentRecord | null;
+  containment_history?: SCARContainmentRecord[];
+  corrective_review?: SCARCorrectiveReview | null;
+  corrective_review_history?: SCARCorrectiveReview[];
+  closure?: SCARClosure | null;
+  closure_history?: SCARClosure[];
+  reopen_reason?: string | null;
+  milestones?: {
+    name: SCARStage;
+    due_at: string;
+    received_at: string | null;
+    submission_status: 'awaiting' | 'on_time' | 'late';
+    overdue: boolean;
+    evidence_pending: boolean;
+    reply_version: number | null;
+    source_message_id: string | null;
+  }[];
+  deadline_change_history?: (SCARDeadlineChange & { approved_at: string; approved_by: string })[];
   capa_ref_id?: string;
   resolution_summary?: string;
   issued_by?: string;
@@ -1096,6 +1553,15 @@ export interface IqcItemMeasurement {
   measured_value: number | null;
   attribute_result: string | null;
   remark: string | null;
+  sample_id?: string | null;
+  position?: string | null;
+  defects?: { code: string }[];
+  unit?: string | null;
+  normalized_value?: number | null;
+  normalized_unit?: string | null;
+  gauge_id?: string | null;
+  calibration_reference?: string | null;
+  msa_certificate_id?: string | null;
 }
 
 export interface IqcInspectionItem {
@@ -1106,6 +1572,7 @@ export interface IqcInspectionItem {
   category: string;
   item_name: string;
   inspect_type: string;
+  spec_unit?: string | null;
   spec_upper: number | null;
   spec_lower: number | null;
   target_value: number | null;
@@ -1127,6 +1594,7 @@ export interface IqcInspection {
   template_id: string | null;
   part_no: string | null;
   part_name: string | null;
+  part_revision?: string | null;
   lot_no: string | null;
   lot_qty: number | null;
   sample_qty: number | null;
@@ -1149,6 +1617,24 @@ export interface IqcInspection {
   judged_at: string | null;
   inspection_date: string | null;
   inspected_by: string | null;
+  has_safety_defect?: boolean;
+  previous_exception_id?: string | null;
+  receipt_source?: {
+    purchase_order_no: string;
+    purchase_order_line: string;
+    receipt_no: string;
+    receipt_line: string;
+    supplier_site: string | null;
+    verification_status: "verified" | "pending_verification";
+    verification_issues: string[];
+  } | null;
+  inspection_plan?: {
+    template_version: number;
+    part_revision: string | null;
+    product_line_code: string | null;
+    approved_reference: string;
+  } | null;
+  sampling_plan?: AqlPlan | null;
   items: IqcInspectionItem[];
   created_at: string;
   updated_at: string;
@@ -1156,11 +1642,133 @@ export interface IqcInspection {
 
 export interface AqlPlan {
   code_letter: string;
+  resolved_code_letter: string;
   sample_size: number;
   accept_number: number;
   reject_number: number;
   aql_level: number;
   inspection_level: string;
+  full_inspection: boolean;
+  inspection_regime: "normal" | "tightened" | "reduced";
+  sampling_standard: string;
+  table: string;
+}
+
+export interface IqcReinspectionRequest {
+  reason: string;
+  source_lot_no: string;
+  lot_no: string;
+  quantity: number;
+  scrapped_quantity: number;
+  evidence_reference: string;
+}
+
+export interface IqcReleaseState {
+  release_id: string;
+  state: "pending_confirmation" | "released" | "superseded";
+  execution_mode: "local" | "erp";
+  connection_id: string | null;
+  requested_quantity: number;
+  released_quantity: number;
+  available_quantity: number;
+  executed_at: string | null;
+  receipt_reference: string | null;
+}
+
+export interface IqcDispositionState {
+  disposition_id: string;
+  state: "pending_confirmation" | "executed";
+  type: "return" | "scrap" | "sort" | "rework";
+  quantity: number;
+  executed_quantity: number;
+  reference: string;
+}
+
+export interface IqcInventoryContainment {
+  state: "held" | "pending_confirmation" | "unverified" | "released" | "disposed";
+  quantity: number | null;
+  available_quantity: number;
+  location_code: string | null;
+  container_ids: string[];
+  shipment_numbers: string[];
+  work_order_numbers: string[];
+}
+
+export interface IqcConcessionRequest {
+  reason: string;
+  risk_assessment: string;
+  purpose: string;
+  part_revision: string;
+  lot_no: string;
+  approved_quantity: number;
+  valid_until: string;
+  marking_reference: string;
+  customer_approval_required: boolean;
+  customer_approval_status: "approved" | "not_required";
+  customer_approval_reference?: string;
+  customer_reference?: string;
+}
+
+export interface IqcConcessionState extends IqcConcessionRequest {
+  authorization_id: string;
+  approved_by: string;
+  approved_at: string;
+  released_quantity: number;
+  remaining_quantity: number;
+}
+
+export interface IqcInspectionDetail extends IqcInspection {
+  release: IqcReleaseState | null;
+  containment: IqcInventoryContainment;
+  dispositions: IqcDispositionState[];
+  concession: IqcConcessionState | null;
+  release_review_required: boolean;
+}
+
+export interface IqcAmendmentRequest {
+  change: { sample_defect_qty: { before: number; after: number } };
+  reason: string;
+  evidence_ref: string;
+  affected_lot: string;
+  expected_revision: number;
+}
+
+export interface IqcImpactReview {
+  task_id: string;
+  owner_id: string;
+  status: "open";
+  release_references: string[];
+  pending_release_ids: string[];
+  disposition_references: string[];
+  shipment_numbers: string[];
+  work_order_numbers: string[];
+  scar_ids: string[];
+}
+
+export interface IqcHistoryEvent {
+  type: "judgment" | "reinspection" | "hold" | "release_request" | "inventory_release" | "concession"
+    | "disposition" | "disposition_receipt" | "inventory_receipt" | "customer_notice" | "amendment";
+  inspection_id: string;
+  inspection_no: string;
+  actor_id: string | null;
+  actor_name: string | null;
+  occurred_at: string | null;
+  evidence: string;
+  result: IqcInspection["inspection_result"] | null;
+  quantity: number | null;
+  receipt_status: "succeeded" | "failed" | "timeout" | null;
+  change: IqcAmendmentRequest["change"] | null;
+  reason: string | null;
+  impact_review: IqcImpactReview | null;
+}
+
+export interface IqcInspectionHistory {
+  original_decision: IqcHistoryEvent | null;
+  events: IqcHistoryEvent[];
+  amendment_revision: number;
+  sample_defect_qty: number;
+  sample_qty: number | null;
+  can_amend: boolean;
 }
 
 export interface IqcStats {
@@ -1219,6 +1827,7 @@ export interface CustomerSummary {
   independent_rma_qty: number;
   impact_qty: number;
   ppm: number | null;
+  ppm_unavailable_reason?: string | null;
   ppm_target: number | null;
   risk_light: "red" | "yellow" | "green";
 }
@@ -1256,6 +1865,85 @@ export interface CustomerComplaint {
   closed_at: string | null;
 }
 
+export type ComplaintDeliveryStatus = "draft" | "sent" | "delivered" | "returned_mail" | "delivery_unknown";
+
+export interface ComplaintDelivery {
+  delivery_status: ComplaintDeliveryStatus;
+  delivery_reference?: string;
+  delivered_at?: string;
+}
+
+export interface ComplaintReplyInput extends ComplaintDelivery {
+  stage: "acknowledgement" | "preliminary" | "final";
+  text: string;
+  report_reference?: string;
+  recipient_customer_id: string;
+}
+
+export interface ComplaintReply extends ComplaintReplyInput {
+  reply_id: string;
+  version: number;
+  recorded_by: string;
+  recorded_at: string;
+  approval_by: string | null;
+}
+
+export interface ComplaintEvidenceInput {
+  kind: "disposition" | "corrective_evidence" | "customer_confirmation";
+  status: "completed" | "verified" | "not_required" | "accepted" | "rejected";
+  reference: string;
+  reason: string;
+  reply_version?: number;
+}
+
+export interface ComplaintEvidence extends ComplaintEvidenceInput {
+  evidence_id: string;
+  recorded_by: string;
+  recorded_at: string;
+}
+
+export interface ComplaintCloseInput {
+  final_reply: ComplaintDelivery & { version: number };
+  disposition: { status: "completed" | "not_required"; references: string[] };
+  corrective_evidence: { status: "verified" | "not_required"; reference: string };
+  customer_confirmation?: { status: "accepted" | "not_required"; reference?: string; reply_version?: number };
+  closure_basis: string;
+}
+
+export interface CustomerComplaintDetail extends CustomerComplaint {
+  customer_site?: string | null;
+  customer_case_no?: string | null;
+  product_revision?: string | null;
+  received_at?: string | null;
+  sources: { channel: string; reference: string; recorded_at: string }[];
+  duplicate_review?: { status: "pending"; candidate_ids: string[] } | null;
+  reply_history: ComplaintReply[];
+  closure_evidence: ComplaintEvidence[];
+  closure_history: (ComplaintCloseInput & { closed_by: string; closed_at: string })[];
+  customer_confirmation_required: boolean;
+  customer_confirmation_policy?: string | null;
+  reported_quantity: number | null;
+  confirmed_quantity: number | null;
+  confirmed_serial_numbers: string[];
+  confirmation_evidence_ref: string | null;
+  confirmation_origin: "incoming" | "field" | null;
+  confirmed_shipment_ids: Record<string, string>;
+  affected_scope: { customer_shipments: Array<{
+    shipment_id: string; shipment_date: string; quantity: number; destination: string | null;
+  }> };
+  prior_complaint_id: string | null;
+  previous_closures: { closed_at: string }[];
+  reopenings: { customer_evidence_ref: string; new_serial_numbers: string[]; reason: string; reopened_at: string }[];
+  reply_schedule: {
+    factory_timezone: string;
+    deadlines: Record<"acknowledge" | "preliminary" | "final", string>;
+  } | null;
+  shipment_notices: Array<{
+    notice_id: string; notice_version: number; delivery_reference: string; delivery_status: string;
+    affected_quantity: number; requires_follow_up: boolean;
+  }>;
+}
+
 export interface ComplaintListResponse {
   items: CustomerComplaint[];
   total: number;
@@ -1291,6 +1979,69 @@ export interface RMARecord {
   updated_at: string;
 }
 
+export interface RMAAuthorizationInput {
+  method: "physical_return" | "samples_only" | "documents_only";
+  reason: string;
+  authorized_qty: number;
+  serial_numbers: string[];
+  receiving_address?: string;
+  valid_from?: string;
+  valid_until: string;
+}
+
+export interface RMAReceiptInput {
+  receipt_reference: string;
+  tracking_number: string;
+  received_at: string;
+  quantity: number;
+  serial_numbers: string[];
+  batch_no?: string;
+  receiving_address?: string;
+  warehouse_location: string;
+  package_damaged?: boolean;
+}
+
+export interface RMADetail extends RMARecord {
+  requested_qty: number;
+  product_revision: string | null;
+  authorization: (RMAAuthorizationInput & { approved_by: string; approved_at: string }) | null;
+  received_qty: number | null;
+  accepted_received_qty: number | null;
+  units: Array<{ serial_number: string; location: string | null; quarantine_label: string | null }>;
+  receipts: Array<RMAReceiptInput & {
+    receipt_id: string;
+    received_by: string;
+    accepted_qty: number;
+    exception_reason: string | null;
+  }>;
+  inventory: {
+    quarantined_qty: number | null;
+    pending_confirmation_qty: number;
+    available_qty: number;
+  };
+  quarantine_requests: Array<{
+    execution_reference: string;
+    execution_mode: "manual" | "integrated";
+    acknowledgements: Array<{ status: string }>;
+  }>;
+  lab_transfers: Array<{ reference: string; destination: string; serial_numbers: string[] }>;
+  analysis_records: Array<{
+    analysis_id: string; version: number; outcome: string; evidence_reference: string; follow_up: string;
+    deliveries: Array<{ audience: string; receipt_reference: string }>;
+  }>;
+  responsibility_decisions: Array<{
+    decision_id: string; responsibility: string; evidence_reference: string; supersedes_decision_id: string | null;
+    serial_numbers: string[];
+  }>;
+  disposition_approvals: Array<{
+    decision_reference: string; method: string; serial_numbers: string[];
+  }>;
+  dispositions: Array<{ execution_reference: string; method: string; quantity: number; serial_numbers: string[] }>;
+  disposed_qty: number;
+  compensated_qty: number;
+  closure: { conclusion: string; receipt_references: string[]; disposition_references: string[] } | null;
+}
+
 export interface RMARecordListResponse {
   items: RMARecord[];
   total: number;
@@ -1323,16 +2074,23 @@ export interface CustomerQualityDashboard {
 
 // ─── Supplier Quality Dashboard ───
 
-export interface QualityKPI {
+export interface SupplierReceiptMetrics {
+  received_qty?: number | null;
+  confirmed_nonconforming_qty?: number | null;
+  sample_qty?: number | null;
+  sample_nonconformance_rate?: number | null;
+}
+
+export interface QualityKPI extends SupplierReceiptMetrics {
   total_suppliers: number;
-  overall_ppm: number;
-  batch_acceptance_rate: number;
+  overall_ppm: number | null;
+  batch_acceptance_rate: number | null;
   open_scar_count: number;
 }
 
 export interface PPMTrendPoint {
   month: string;
-  ppm: number;
+  ppm: number | null;
 }
 
 export interface GradeDistribution {
@@ -1342,14 +2100,16 @@ export interface GradeDistribution {
   D: number;
 }
 
-export interface SupplierRankingItem {
+export interface SupplierRankingItem extends SupplierReceiptMetrics {
   supplier_id: string;
   supplier_no: string;
   name: string;
   grade: string;
-  ppm: number;
-  batch_acceptance_rate: number;
-  delivery_rate: number;
+  ppm: number | null;
+  batch_acceptance_rate: number | null;
+  delivery_rate: number | null;
+  due_lines?: number;
+  on_time_lines?: number | null;
   open_scar_count: number;
 }
 
@@ -1360,14 +2120,15 @@ export interface QualityDashboardResponse {
   ranking: SupplierRankingItem[];
 }
 
-export interface SupplierQualityStats {
+export interface SupplierQualityStats extends SupplierReceiptMetrics {
   grade: string;
   total_score: number;
   quality_score: number;
   delivery_score: number;
+  delivery_rate?: number | null;
   service_score: number;
-  ppm: number;
-  batch_acceptance_rate: number;
+  ppm: number | null;
+  batch_acceptance_rate: number | null;
   total_inspections: number;
   accepted_count: number;
   scar_count: number;
@@ -1378,7 +2139,17 @@ export interface SupplierQualityDetailResponse {
   supplier: Supplier;
   stats: SupplierQualityStats;
   ppm_trend: PPMTrendPoint[];
-  acceptance_trend: { month: string; rate: number }[];
+  acceptance_trend: { month: string; rate: number | null }[];
+  receipts?: {
+    source_inspection_id: string; inspection_no: string; part_no: string | null; lot_no: string | null;
+    inspection_date: string; received_quantity: number | null; sample_qty: number | null;
+    sample_defect_quantity: number | null; confirmed_defect_quantity: number | null;
+    sample_defect_rate: number | null; outcome: "accepted" | "rejected" | "concession" | "pending"; amended: boolean;
+  }[];
+  delivery_lines?: {
+    source_po_id: string; po_number: string; line_number: string; due_date: string; actual_delivery_date: string | null;
+    required_quantity: number | null; received_quantity: number | null; status: string;
+  }[];
 }
 
 export interface SupplierCompareItem {
@@ -1386,9 +2157,9 @@ export interface SupplierCompareItem {
   name: string;
   supplier_no: string;
   grade: string;
-  ppm: number;
-  batch_acceptance_rate: number;
-  delivery_rate: number;
+  ppm: number | null;
+  batch_acceptance_rate: number | null;
+  delivery_rate: number | null;
   open_scar_count: number;
   quality_score: number;
   delivery_score: number;
@@ -1404,24 +2175,62 @@ export type SCARListResponse = PaginatedResponse<SupplierSCAR>;
 
 export interface SCARCreate {
   supplier_id: string;
-  source_type: 'iqc' | 'complaint' | 'rma' | 'manual';
+  source_type: 'iqc' | 'complaint' | 'rma' | 'manual' | 'audit_finding';
   source_id?: string;
   description: string;
   product_line_code?: string;
   requested_action?: string;
   due_date?: string;
+  manufacturing_site?: string;
+  part_no?: string;
+  part_revision?: string;
+  process_scope?: string;
+  evidence_refs?: string[];
 }
 
 export interface SCARUpdate {
   description?: string;
   requested_action?: string;
   due_date?: string;
+  manufacturing_site?: string;
+  part_revision?: string;
+  evidence_refs?: string[];
+  deadline_change?: SCARDeadlineChange;
+  revision_reason?: string;
 }
 
 export interface SCARTransitionRequest {
-  action: 'start' | 'respond' | 'verify' | 'reject' | 'close' | 'reopen';
+  action: 'submit' | 'return_draft' | 'issue' | 'start' | 'respond' | 'record_containment_supplement' | 'record_effectiveness_submission' | 'approve_verification_plan' | 'record_corrective_review' | 'verify' | 'reject' | 'close' | 'reopen';
   supplier_response?: string;
   resolution_summary?: string;
+  reply_version?: number;
+  replaces_reply_version?: number;
+  manufacturing_site?: string;
+  supplier_responder?: string;
+  received_at?: string;
+  channel?: string;
+  source_message_id?: string;
+  evidence_refs?: string[];
+  reason?: string;
+  resubmission_due_at?: string;
+  responsible_user_id?: string;
+  verification_plan?: SCARVerificationCriteria;
+  expected_plan_version?: number;
+  verification_plan_version?: number;
+  verification_batches?: SCARVerificationBatchInput[];
+  stage?: SCARStage;
+  containment?: SCARContainmentSubmission;
+  expected_containment_version?: number;
+  corrective_review?: SCARCorrectiveSubmission;
+  expected_corrective_review_version?: number;
+  monitoring_plan?: string;
+  prior_closure_version?: number;
+  recipient?: { supplier_id: string; email: string };
+  deadlines?: SCARDeadlines;
+  owner_id?: string;
+  approver_id?: string;
+  handed_over_at?: string;
+  delivery_reference?: string;
 }
 
 export interface SCARLinkCAPARequest {
@@ -1430,8 +2239,29 @@ export interface SCARLinkCAPARequest {
 
 // ─── APQP 项目质量策划 ───
 
-export interface APQPProject {
+export interface APQPPlanData {
+  part_no?: string | null;
+  drawing_revision?: string | null;
+  manufacturing_site?: string | null;
+  customer_requirement_version?: string | null;
+  project_owner_id?: string | null;
+  gate_zero_required?: boolean | null;
+  gate_zero?: Record<string, string> | null;
+  checklist?: { version?: string } | null;
+  stage_evidence?: Record<string, unknown> | null;
+}
+
+export interface APQPReviewCondition {
+  name: string;
+  owner_id: string;
+  due_at: string;
+  allowed_work: string[];
+  verification_evidence: string;
+}
+
+export interface APQPProject extends APQPPlanData {
   project_id: string;
+  factory_id: string;
   project_code: string;
   project_name: string;
   product_name: string;
@@ -1439,7 +2269,7 @@ export interface APQPProject {
   customer_name: string | null;
   description: string | null;
   target_sop_date: string | null;
-  team_members: { name: string; role: string; department: string }[] | null;
+  team_members: { name: string; role: string; department?: string; user_id?: string }[] | null;
   current_phase: number;
   phase_name: string;
   phase_status: string | null;
@@ -1454,6 +2284,7 @@ export interface APQPProject {
   gate_approved_at: string | null;
   gate_comments: string | null;
   gate_history: APQPGateHistoryEntry[] | null;
+  review_conditions: (APQPReviewCondition & { condition_id: string; owner_name?: string; phase: number; status: string })[];
   dfmea_id: string | null;
   dfmea_document_no: string | null;
   pfmea_id: string | null;
@@ -1476,6 +2307,8 @@ export interface APQPGateHistoryEntry {
   user_name: string;
   comments: string | null;
   timestamp: string;
+  review_id?: string;
+  references?: string[];
 }
 
 export interface APQPListResponse {
@@ -1485,7 +2318,7 @@ export interface APQPListResponse {
   page_size: number;
 }
 
-export interface APQPProjectCreate {
+export interface APQPProjectCreate extends APQPPlanData {
   project_name: string;
   product_name: string;
   product_line_code: string;
@@ -1499,7 +2332,7 @@ export interface APQPProjectCreate {
   ppap_submission_id?: string;
 }
 
-export interface APQPProjectUpdate {
+export interface APQPProjectUpdate extends APQPPlanData {
   project_name?: string;
   product_name?: string;
   product_line_code?: string;
@@ -1514,8 +2347,11 @@ export interface APQPProjectUpdate {
 }
 
 export interface APQPGateTransition {
-  action: "submit_gate" | "approve_gate" | "reject_gate" | "cancel";
+  action: "submit_gate" | "approve_gate" | "reject_gate" | "cancel" | "approve_gate_zero" | "resolve_condition";
   comments?: string;
+  decision?: "conditional";
+  review_conditions?: APQPReviewCondition[];
+  condition_id?: string;
 }
 
 export interface APQPProjectStats {
@@ -1558,6 +2394,15 @@ export interface FindingTransitionRequest {
 export interface CustomerConfirmationRequest {
   confirmation_date: string;
   attachments?: CustomerAuditAttachment[];
+  customer_id?: string;
+  finding_id?: string;
+  evidence_version?: number;
+  confirmer_name?: string;
+  decision?: "corrective_action_accepted" | "plan_accepted" | "supplement_required" | "report_received" | "final_report_accepted";
+  missing_evidence?: string[];
+  scope?: string;
+  report_version?: number;
+  zero_findings?: boolean;
 }
 
 // ─── Shipment Records ───
@@ -1866,9 +2711,9 @@ export interface SupplierRiskAlert {
   quality_score: number;
   delivery_score: number;
   compliance_score: number;
-  rule_results: Record<string, RuleResultDetail>;
+  rule_results: RuleResultDetail[];
   alert_type: "initial" | "escalated" | "routine";
-  status: "open" | "acknowledged" | "action_taken" | "ignored" | "closed";
+  status: "open" | "acknowledged" | "action_taken" | "review_pending" | "ignored" | "closed";
   handled_by: string | null;
   handled_at: string | null;
   handle_note: string | null;
@@ -1878,6 +2723,9 @@ export interface SupplierRiskAlert {
   product_line_code: string | null;
   created_at: string;
   updated_at: string;
+  rule_version?: string | null;
+  closure_evidence?: { containment: string; affected_lots: string[]; verification: string; follow_up: string } | null;
+  notification_deliveries?: { id: string; status: string; channel_type: string; error?: string }[];
 }
 
 export interface RiskDashboard {
@@ -1975,6 +2823,9 @@ export interface SupplierDetailResponse {
   period: string;
   dimensions: Record<string, { raw_value: number | null; risk_index: number | null; polarity: string; source: string }>;
   trend: SupplierDimensionTrend[];
+  rule_version?: string | null;
+  rule_results?: RuleResultDetail[];
+  task_url?: string | null;
 }
 
 export interface ComparisonResponse {
@@ -1997,6 +2848,10 @@ export interface RegisterRequest {
   display_name?: string | null;
   email?: string | null;
   role_key: string;
+  factory_ids?: string[];
+  default_factory_id?: string | null;
+  product_line_codes?: string[];
+  is_active?: boolean;
 }
 
 export interface UserUpdateRequest {
@@ -2007,6 +2862,9 @@ export interface UserUpdateRequest {
   password?: string | null;
   default_factory_id?: string | null;
   factory_ids?: string[] | null;
+  product_line_codes?: string[];
+  reason?: string;
+  expected_version?: string;
 }
 
 export interface RoleOption {
@@ -2195,6 +3053,8 @@ export interface D3ImpactReport {
   // still-valid current report, so the UI can show a "最近一次重试失败" banner.
   latest_attempt_status?: "done" | "failed" | "superseded" | null;
   latest_attempt_error?: string | null;
+  source_availability?: { shipment?: "verified" | "verified_zero" | "unavailable" };
+  unresolved_sources?: string[];
 }
 
 export type D3AdviceType = "recall" | "isolate" | "notify_customer" | "strict_inspection" | "alternative";

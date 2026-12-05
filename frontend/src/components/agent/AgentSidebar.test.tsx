@@ -15,6 +15,7 @@ vi.mock("../../api/agentTasks", async () => ({
   listTaskInstallations: vi.fn(),
   listTasks: vi.fn(),
   getTaskActivity: vi.fn(),
+  listTaskDraftRequests: vi.fn().mockResolvedValue({ approval_mode: "manual", items: [], total: 0, page: 1, page_size: 10 }),
   createTask: vi.fn(),
   appendTaskMessage: vi.fn(),
   controlTask: vi.fn(),
@@ -33,6 +34,7 @@ const task = {
   factory_id: a,
   preferred_installation_id: a,
   status: "ready" as const,
+  approval_mode: "manual" as const,
   created_at: "2026-10-01T00:00:00Z",
   updated_at: "2026-10-01T00:00:00Z"
 };
@@ -74,11 +76,22 @@ async function select() {
   fireEvent.click(screen.getByRole("button", { name: "选择 A" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "暂停" })).toBeEnabled());
 }
+
+it("opens owned tasks without offering a new task after start permission is withdrawn", async () => {
+  useAuthStore.setState({ user: { user_id: "u1", permissions: { agent_task: 0 } } as any, token: "jwt" });
+  render(<Harness />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Agent 任务" })).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: `创建 ${a}` }));
+  expect(screen.queryByRole("region", { name: "创建任务" })).not.toBeInTheDocument();
+  expect(api.listTaskInstallations).not.toHaveBeenCalled();
+  await select();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   localStorage.setItem("access_token", "jwt");
-  useAuthStore.setState({ user: { user_id: "u1" } as any, token: "jwt" });
+  useAuthStore.setState({ user: { user_id: "u1", permissions: { agent_task: 2 } } as any, token: "jwt" });
   vi.mocked(api.getTaskAvailability).mockResolvedValue({ enabled: true });
   vi.mocked(api.listTasks).mockResolvedValue({
     items: [task],

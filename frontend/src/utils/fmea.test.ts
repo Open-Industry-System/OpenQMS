@@ -3,8 +3,8 @@ import { calculateAP } from "./fmea";
 
 describe("calculateAP - AIAG-VDA 2019 matrix", () => {
   // Severity 9-10
-  it("returns H for S=10, O=4, D=1", () => {
-    expect(calculateAP(10, 4, 1)).toBe("H");
+  it("returns M for S=10, O=4, D=1", () => {
+    expect(calculateAP(10, 4, 1)).toBe("M");
   });
   it("returns H for S=10, O=3, D=7", () => {
     expect(calculateAP(10, 3, 7)).toBe("H");
@@ -72,5 +72,10 @@ describe("calculateAP - AIAG-VDA 2019 matrix", () => {
     expect(calculateAP(11, 5, 5)).toBe("");
     expect(calculateAP(5, 0, 5)).toBe("");
     expect(calculateAP(5, 5, 11)).toBe("");
+  });
+  it("returns empty string for non-integer scores", () => {
+    expect(calculateAP(8.5, 5, 5)).toBe("");
+    expect(calculateAP(5, Number.NaN, 5)).toBe("");
+    expect(calculateAP(5, 5, 5.5)).toBe("");
   });
 });

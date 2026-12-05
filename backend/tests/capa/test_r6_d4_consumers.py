@@ -999,3 +999,76 @@ async def test_embedding_physical_requests_and_error_records_stop_after_source_p
         statuses = list(await db.scalars(select(EmbeddingSyncOutbox.status).where(EmbeddingSyncOutbox.entity_id == case.report_id)))
         assert ('pending' if provider_error == 'server_no_promotion' else 'cancelled') in statuses
     assert canary not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_recurrence_replay_rechecks_child_root_sources(controlled_root):
+    from app.models.capa import CAPAEightD
+
+    case = controlled_root
+    actor = case.actor('edit')
+    parent_id = uuid4()
+    request = {'source_ref': 'historical-recurrence', 'lot_no': 'next-lot', 'description': 'second occurrence'}
+    async with case.session() as db:
+        db.add(CAPAEightD(
+            report_id=parent_id, title='Original report', document_no=f'REC-{parent_id.hex}',
+            factory_id=case.factory_id, product_line_code=case.line, status='D8_CLOSURE',
+            gate_evidence={'recurrences': [{**request, 'report_id': str(case.report_id)}]},
+        ))
+        await db.commit()
+    route = f'/api/capa/{parent_id}/recurrences'
+    allowed = await actor.client.post(route, json=request)
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()['d4_root_cause'] == 'R6 protected root sentinel'
+    await actor.revoke('fmea')
+    denied = await actor.client.post(route, json=request)
+    assert denied.status_code == 403, denied.text
+    assert 'R6 protected root sentinel' not in denied.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('endpoint', ['sink-knowledge', 'lateral-diffusion/rerun'])
+async def test_historical_verification_only_sources_cannot_be_released(r6_case, monkeypatch, endpoint):
+    from sqlalchemy import select
+    from app.models.audit import AuditLog
+    from app.models.capa import CAPAEightD, CapaRootCauseVerification
+    from app.models.capa_lateral_diffusion import CapaLateralDiffusionCheck
+    from app.models.knowledge_entry import KnowledgeEntry
+    from app.services import capa_lateral_diffusion_service as lateral, knowledge_sink_service as knowledge
+    from app.services.capa_d4_material import legacy_capa_read_binding
+
+    case = r6_case
+    actor = case.actor('edit')
+    async with case.session() as db:
+        report = await db.get(CAPAEightD, case.report_id)
+        report.status = 'D8_CLOSURE'
+        report.d4_root_cause = 'Historical verified root'
+        report.gate_evidence = {'lateral_assessments': []}
+        db.add(CapaRootCauseVerification(
+            capa_id=case.report_id, factory_id=case.factory_id,
+            root_cause_text=report.d4_root_cause, conclusion='passed', is_verified=True,
+            method='observation', verified_by=actor.user_id,
+            source_ref={'fmea_id': str(case.source_a.fmea_id), 'cause_node_id': 'cause'},
+        ))
+        await db.commit()
+    await actor.revoke('fmea')
+    async with case.session() as db:
+        # Exercise a historical verification link that the original Root guard admits.
+        assert await legacy_capa_read_binding(db, actor, case.report_id)
+
+    async def unavailable(*_args, **_kwargs):
+        pytest.fail('verification-only report reached release material assembly')
+
+    monkeypatch.setattr(knowledge, '_assemble_deterministic_fields', unavailable)
+    monkeypatch.setattr(lateral, 'build_source_snapshot', unavailable)
+    response = await actor.client.post(f'/api/capa/{case.report_id}/{endpoint}')
+    assert response.status_code == 403, response.text
+    assert response.json()['detail'] == 'D4_MATERIAL_UNAVAILABLE'
+    async with case.session() as db:
+        assert await db.scalar(select(KnowledgeEntry.entry_id).where(
+            KnowledgeEntry.source_id == case.report_id)) is None
+        assert await db.scalar(select(CapaLateralDiffusionCheck.check_id).where(
+            CapaLateralDiffusionCheck.capa_id == case.report_id)) is None
+        assert await db.scalar(select(AuditLog.log_id).where(
+            AuditLog.record_id == case.report_id,
+            AuditLog.action.in_(['KNOWLEDGE_SUNK', 'LATERAL_DIFFUSION_CHECKED']))) is None

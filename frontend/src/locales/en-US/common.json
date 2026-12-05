@@ -64,6 +64,19 @@
     "search": "No matching results",
     "select": "Please select from the left"
   },
+  "connectionHealth": {
+    "healthy": "Connected",
+    "failed": "Connection issue",
+    "unverified": "Unverified",
+    "inactive": "Disabled",
+    "unconfigured": "Not connected",
+    "reasons": {
+      "timeout": "Sync timed out",
+      "credentials": "Check the connector credentials and access permissions",
+      "unreachable": "Check the network and connection address",
+      "check_sync": "Test the connection before retrying the sync"
+    }
+  },
   "table": {
     "noData": "No data",
     "operations": "Actions",

@@ -2,10 +2,18 @@ import client from "./client";
 import type {
   Customer,
   CustomerComplaint,
+  CustomerComplaintDetail,
+  ComplaintCloseInput,
+  ComplaintDelivery,
+  ComplaintEvidenceInput,
+  ComplaintReplyInput,
   CustomerListResponse,
   CustomerQualityDashboard,
   CustomerSummary,
   ComplaintListResponse,
+  RMAAuthorizationInput,
+  RMADetail,
+  RMAReceiptInput,
   RMARecord,
   RMARecordListResponse,
 } from "../types";
@@ -17,14 +25,40 @@ export type CustomerUpdatePayload = Partial<CustomerCreatePayload>;
 export type ComplaintCreatePayload = Omit<
   CustomerComplaint,
   "complaint_id" | "created_by" | "created_at" | "updated_at" | "closed_at" | "supplier_id"
-> & { supplier_id?: string | null };
-export type ComplaintUpdatePayload = Partial<ComplaintCreatePayload>;
+> & {
+  supplier_id?: string | null;
+  customer_site?: string;
+  customer_case_no?: string;
+  product_revision?: string;
+  received_at?: string;
+  prior_complaint_id?: string;
+  source?: { channel: "email" | "manual" | "portal" | "telephone"; reference: string };
+};
+export type ComplaintUpdatePayload = Partial<ComplaintCreatePayload> & {
+  confirmed_serial_numbers?: string[];
+  confirmation_evidence_ref?: string;
+  confirmation_origin?: "incoming" | "field";
+  confirmed_shipment_ids?: Record<string, string>;
+};
 
 export type RMARecordCreatePayload = Omit<
   RMARecord,
   "rma_id" | "created_by" | "created_at" | "updated_at" | "closed_at"
->;
+> & { product_revision?: string; customer_site?: string };
 export type RMARecordUpdatePayload = Partial<RMARecordCreatePayload> & { closed_at?: string | null };
+export type RMAClosurePayload = {
+  received_qty: number;
+  receipt_reference: string;
+  disposed_qty: number;
+  disposition_reference: string;
+  conclusion: string;
+};
+
+export type RMACancellationPayload = { reason: string; customer_evidence_ref: string; logistics_evidence_ref: string };
+export type RMAEvidenceOperation =
+  | "quarantine" | "inventory-acknowledgements" | "lab-transfers" | "analysis"
+  | `analysis/${string}/deliveries` | "responsibility-decisions"
+  | "disposition-approvals" | "dispositions" | "compensation-records";
 
 export async function listCustomers(params: {
   page?: number;
@@ -73,7 +107,7 @@ export async function listComplaints(params: {
   return resp.data;
 }
 
-export async function getComplaint(id: string): Promise<CustomerComplaint> {
+export async function getComplaint(id: string): Promise<CustomerComplaintDetail> {
   const resp = await client.get(`/customer-complaints/${id}`);
   return resp.data;
 }
@@ -101,14 +135,41 @@ export async function markComplaintResponded(id: string): Promise<CustomerCompla
   return resp.data;
 }
 
-export async function cancelComplaint(id: string): Promise<CustomerComplaint> {
-  const resp = await client.post(`/customer-complaints/${id}/cancel`);
+export type ComplaintWithdrawal = { reason: string; customer_evidence_ref: string };
+
+export async function cancelComplaint(id: string, payload: ComplaintWithdrawal): Promise<CustomerComplaint> {
+  const resp = await client.post(`/customer-complaints/${id}/cancel`, payload);
   return resp.data;
 }
 
-export async function closeComplaint(id: string): Promise<CustomerComplaint> {
-  const resp = await client.post(`/customer-complaints/${id}/close`);
+export async function reopenComplaint(id: string, payload: ComplaintWithdrawal & { new_serial_numbers: string[] }): Promise<CustomerComplaintDetail> {
+  const resp = await client.post(`/customer-complaints/${id}/reopen`, payload);
   return resp.data;
+}
+
+export async function recordComplaintShipmentNotice(id: string, payload: Record<string, unknown>) {
+  await client.post(`/customer-complaints/${id}/shipment-notifications`, payload);
+}
+
+export async function scheduleComplaintReplies(id: string, payload: Record<string, unknown>) {
+  await client.post(`/customer-complaints/${id}/schedule-replies`, payload);
+}
+
+export async function closeComplaint(id: string, evidence: ComplaintCloseInput): Promise<CustomerComplaintDetail> {
+  const resp = await client.post(`/customer-complaints/${id}/close`, evidence);
+  return resp.data;
+}
+
+export async function recordComplaintReply(id: string, payload: ComplaintReplyInput, requestKey: string): Promise<void> {
+  await client.post(`/customer-complaints/${id}/replies`, payload, { headers: { "Idempotency-Key": requestKey } });
+}
+
+export async function recordComplaintReceipt(id: string, payload: ComplaintDelivery & { version: number }): Promise<void> {
+  await client.post(`/customer-complaints/${id}/reply-receipts`, payload);
+}
+
+export async function recordComplaintEvidence(id: string, payload: ComplaintEvidenceInput): Promise<void> {
+  await client.post(`/customer-complaints/${id}/closure-evidence`, payload);
 }
 
 export async function linkComplaintCAPA(id: string, capa_ref_id: string): Promise<CustomerComplaint> {
@@ -149,9 +210,36 @@ export async function listRMARecords(params: {
   return resp.data;
 }
 
-export async function getRMARecord(id: string): Promise<RMARecord> {
+export async function getRMARecord(id: string): Promise<RMADetail> {
   const resp = await client.get(`/rma-records/${id}`);
   return resp.data;
+}
+
+export async function approveRMAAuthorization(id: string, payload: RMAAuthorizationInput) {
+  await client.post(`/rma-records/${id}/authorizations`, payload);
+}
+
+export async function receiveRMAGoods(id: string, payload: RMAReceiptInput) {
+  await client.post(`/rma-records/${id}/receipts`, payload, {
+    headers: { "Idempotency-Key": payload.receipt_reference },
+  });
+}
+
+export async function recordRMAEvidence(id: string, operation: RMAEvidenceOperation, payload: Record<string, unknown>) {
+  await client.post(`/rma-records/${id}/${operation}`, payload);
+}
+
+export async function downloadCustomerCloseout(collection: "customer-complaints" | "rma-records", id: string, number: string) {
+  const response = await client.get<Blob>(`/${collection}/${id}/closeout-report`, {
+    params: { format: "xlsx" },
+    responseType: "blob",
+  });
+  const objectUrl = URL.createObjectURL(response.data);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = `${number}-closeout.xlsx`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
 export async function createRMARecord(data: RMARecordCreatePayload): Promise<RMARecord> {
@@ -174,13 +262,13 @@ export async function markRMAActionPending(id: string): Promise<RMARecord> {
   return resp.data;
 }
 
-export async function cancelRMA(id: string): Promise<RMARecord> {
-  const resp = await client.post(`/rma-records/${id}/cancel`);
+export async function cancelRMA(id: string, payload: RMACancellationPayload): Promise<RMARecord> {
+  const resp = await client.post(`/rma-records/${id}/cancel`, payload);
   return resp.data;
 }
 
-export async function closeRMA(id: string): Promise<RMARecord> {
-  const resp = await client.post(`/rma-records/${id}/close`);
+export async function closeRMA(id: string, payload: RMAClosurePayload | Pick<RMAClosurePayload, "conclusion">): Promise<RMARecord> {
+  const resp = await client.post(`/rma-records/${id}/close`, payload);
   return resp.data;
 }
 

@@ -1,4 +1,7 @@
 import importlib.util
+import json
+import os
+import subprocess
 from pathlib import Path
 import pytest
 
@@ -257,3 +260,129 @@ def test_required_preview_fixture_must_match_head_and_deployed_merge(change):
     else:
         with pytest.raises(ValueError, match='专项种子'):
             gate.verify(api, 42, REPO)
+
+
+
+def preview_api():
+    api = API()
+    api.data.update({
+        '/actions/runs/42': dict(run(), run_attempt=2),
+        '/pulls/7': pr(),
+        '/git/ref/heads/main': {'object': {'sha': BASE}},
+        '/collaborators/alice/permission': {'permission': 'write'},
+        '/git/ref/pull/7/merge': {'object': {'sha': SHA}},
+        f'/git/commits/{SHA}': {'parents': [{'sha': BASE}, {'sha': HEAD}]},
+    })
+    return api
+
+
+def invoke_gate(monkeypatch, api, *flags):
+    monkeypatch.setenv('GITHUB_REPOSITORY', REPO)
+    monkeypatch.setattr(gate, 'GitHub', lambda repository: api)
+    monkeypatch.setattr('sys.argv', ['oracle-ci-gate.py', '--run-id', '42', *flags])
+    gate.main()
+
+
+def test_authorize_reports_superseded_pr_without_release_plan(monkeypatch, capsys):
+    api = preview_api()
+    api.data['/git/ref/heads/main']['object']['sha'] = 'd' * 40
+    del api.data['/git/ref/pull/7/merge']
+    del api.data['/actions/runs/42/artifacts?per_page=100']
+    invoke_gate(monkeypatch, api, '--report-superseded')
+    assert json.loads(capsys.readouterr().out) == {
+        'outcome': 'superseded', 'reason': 'stale PR base',
+    }
+
+
+@pytest.mark.parametrize(('path', 'key', 'value', 'message'), [
+    ('/actions/runs/42', 'path', 'other.yml', 'unexpected CI workflow'),
+    ('/collaborators/alice/permission', 'permission', 'read', 'lacks write permission'),
+    ('/pulls/7', 'state', 'closed', 'PR not deployable'),
+])
+def test_invalid_candidate_with_older_base_still_fails(monkeypatch, capsys, path, key, value, message):
+    api = preview_api()
+    api.data['/git/ref/heads/main']['object']['sha'] = 'd' * 40
+    api.data[path][key] = value
+    with pytest.raises(ValueError, match=message):
+        invoke_gate(monkeypatch, api, '--report-superseded')
+    assert capsys.readouterr().out == ''
+
+
+@pytest.mark.parametrize('event', ['pull_request', 'push'])
+def test_authorized_commit_that_ages_out_fails_deploy_recheck(monkeypatch, capsys, event):
+    api = preview_api() if event == 'pull_request' else API()
+    invoke_gate(monkeypatch, api)
+    plan = json.loads(capsys.readouterr().out)
+    assert plan['sha'] == SHA
+
+    api.data['/git/ref/heads/main']['object']['sha'] = 'd' * 40
+    message = 'stale PR base' if event == 'pull_request' else 'stale/nondefault push'
+    with pytest.raises(ValueError, match=message):
+        invoke_gate(
+            monkeypatch, api, '--check-only', '--expected-sha', plan['sha'],
+            '--expected-kind', plan['kind'], '--expected-pr', str(plan['pr']),
+        )
+    assert capsys.readouterr().out == ''
+
+
+@pytest.mark.parametrize(('changes', 'message'), [
+    ({'frozen_sha': HEAD}, f'backend/api receipt SHA mismatch: expected {SHA}, got {HEAD}'),
+    ({'frozen_sha': 'bad\\n::error::receipt'}, 'backend/api receipt SHA mismatch:.*invalid or missing'),
+    ({'status': 'FAILED'}, 'backend/api receipt status is not PASSED'),
+    ({'exit_code': 1}, 'backend/api receipt exit code is not zero'),
+])
+def test_current_preview_with_invalid_receipt_still_fails(monkeypatch, capsys, changes, message):
+    api = preview_api()
+    receipt = dict(layer='api', frozen_sha=SHA, status='PASSED', exit_code=0,
+                   command=['pytest'], selected=1, passed=1, failed=0,
+                   errors=0, skipped=0, xfailed=0, xpassed=0)
+    receipt.update(changes)
+    api.data['/actions/artifacts/0/zip'] = archive({'api-receipt.json': receipt})
+
+    with pytest.raises(ValueError, match=message):
+        invoke_gate(monkeypatch, api, '--report-superseded')
+    assert capsys.readouterr().out == ''
+
+
+
+@pytest.mark.parametrize('plan', [
+    {'outcome': 'superseded', 'reason': 'stale PR base'},
+    {'sha': SHA, 'kind': 'preview', 'pr': 7, 'run_id': 42},
+    {'sha': SHA, 'kind': 'production', 'pr': 0, 'run_id': 42},
+    None,
+], ids=['superseded', 'preview', 'production', 'error'])
+def test_authorize_workflow_step_outputs_only_release_plans(tmp_path, plan):
+    from yaml import safe_load
+
+    workflow = Path(__file__).parents[1] / '.github/workflows/oracle-deploy.yml'
+    jobs = safe_load(workflow.read_text())['jobs']
+    authorize = next(step for step in jobs['authorize']['steps'] if step.get('id') == 'plan')
+    fake_gate = tmp_path / 'trusted/scripts/oracle-ci-gate.py'
+    fake_gate.parent.mkdir(parents=True)
+    fake_gate.write_text(
+        "import os, sys\n"
+        "assert sys.argv[1:] == ['--run-id', '42', '--report-superseded']\n"
+        "if os.environ['FAKE_PLAN'] == 'null':\n"
+        "    raise SystemExit(1)\n"
+        "print(os.environ['FAKE_PLAN'])\n"
+    )
+    output = tmp_path / 'output'
+    summary = tmp_path / 'summary'
+    result = subprocess.run(
+        ['bash', '-e', '-c', authorize['run']],
+        cwd=tmp_path, capture_output=True, text=True,
+        env=dict(os.environ, RUN_ID='42', GITHUB_OUTPUT=str(output),
+                 GITHUB_STEP_SUMMARY=str(summary), FAKE_PLAN=json.dumps(plan)),
+    )
+
+    if plan is None:
+        assert result.returncode == 1
+        assert not output.exists() and not summary.exists()
+    elif plan.get('outcome') == 'superseded':
+        assert result.returncode == 0, result.stderr
+        assert not output.exists()
+        assert 'CI run 42: superseded (stale PR base)' in summary.read_text()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert output.read_text().splitlines() == [f'{key}={plan[key]}' for key in ('sha', 'kind', 'pr')]
+        assert not summary.exists()

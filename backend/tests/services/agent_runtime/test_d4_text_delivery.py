@@ -472,6 +472,8 @@ async def test_final_authority_revocation_serializes_with_release(d4_text_server
             if revocation == 'factory_delete':
                 await db.execute(update(User).where(User.user_id == c.user_id).values(factory_id=None))
             else:
+                # Model an unregistered legacy account that initially relies on its default factory.
+                await db.execute(update(User).where(User.user_id == c.user_id).values(factory_grants_registered=False))
                 await db.execute(delete(UserFactory).where(UserFactory.user_id == c.user_id))
                 db.add(Factory(id=other_factory_id, code='D4-' + uuid4().hex[:12], name='D4 isolation factory'))
             await db.commit()
@@ -654,8 +656,13 @@ async def test_capa_writer_audit_and_delivery_do_not_invert_locks(d4_text_server
 @pytest.mark.asyncio
 async def test_user_service_mixed_update_and_delivery_do_not_invert_locks(d4_text_server):
     from sqlalchemy.sql.dml import Delete
+    from app.models.factory import Factory
     from app.services.user_service import update_user
     c = d4_text_server
+    extra_factory = uuid4()
+    async with c.session() as db:
+        db.add(Factory(id=extra_factory, code='mixed-' + extra_factory.hex[:8], name='Additional factory'))
+        await db.commit()
     task = await c.client.post('/api/agent/tasks', json={'report_id': str(c.report_id),
         'installation_id': str(c.text_id), 'request_key': uuid4().hex,
         'initial_text': START_MESSAGE, 'derived_source_scope': c.source_scope})
@@ -663,7 +670,7 @@ async def test_user_service_mixed_update_and_delivery_do_not_invert_locks(d4_tex
     user_updated, continue_writer, delivery_waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
     def witness(conn, cursor, statement, parameters, context, executemany):
         query = statement.lower()
-        if 'from users' in query and 'for update' in query:
+        if 'from users' in query and 'for update nowait' in query:
             delivery_waiting.set()
     async with httpx.AsyncClient(base_url=c.text_base_url, headers={'X-Tenant-ID': c.slug}, timeout=15) as client:
         claim = await client.post('/api/agent/runtime/claim', json={'installation_id': str(c.text_id),
@@ -684,20 +691,28 @@ async def test_user_service_mixed_update_and_delivery_do_not_invert_locks(d4_tex
                 async def write():
                     try:
                         await update_user(writer, c.user_id,
-                            {'display_name': 'updated executor', 'factory_ids': [c.factory_id]}, c.admin_user_id)
+                            {'display_name': 'updated executor', 'factory_ids': [c.factory_id, extra_factory]}, c.admin_user_id)
                         await writer.commit()
                         return None
                     except DBAPIError as exc:
                         await writer.rollback()
                         return getattr(exc.orig, 'sqlstate', None)
                 pending_writer = asyncio.create_task(write())
-                await asyncio.wait_for(user_updated.wait(), timeout=10)
-                pending_delivery = asyncio.create_task(client.get('/api/agent/runtime/capa/d4/root-cause-text',
-                    headers={'Authorization': 'Bearer ' + claim.json()['token']}))
-                await asyncio.wait_for(delivery_waiting.wait(), timeout=10)
-                continue_writer.set()
-                writer_error = await asyncio.wait_for(pending_writer, timeout=10)
-                response = await asyncio.wait_for(pending_delivery, timeout=10)
+                pending_delivery = None
+                try:
+                    await asyncio.wait_for(user_updated.wait(), timeout=10)
+                    pending_delivery = asyncio.create_task(client.get('/api/agent/runtime/capa/d4/root-cause-text',
+                        headers={'Authorization': 'Bearer ' + claim.json()['token']}))
+                    await asyncio.wait_for(delivery_waiting.wait(), timeout=10)
+                    response = await asyncio.wait_for(pending_delivery, timeout=10)
+                    continue_writer.set()
+                    writer_error = await asyncio.wait_for(pending_writer, timeout=10)
+                finally:
+                    continue_writer.set()
+                    active = [task for task in (pending_writer, pending_delivery) if task is not None and not task.done()]
+                    for task in active:
+                        task.cancel()
+                    await asyncio.gather(*active, return_exceptions=True)
         finally:
             event.remove(c.engine.sync_engine, 'before_cursor_execute', witness)
     assert writer_error is None, f'mixed user update could not complete: {writer_error}'

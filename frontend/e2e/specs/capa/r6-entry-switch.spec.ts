@@ -165,7 +165,31 @@ test('R6 normal employee source review, correction and local approval', async ({
   }else if(details.phase==='local-close'){
     await advance('D6_VERIFICATION');const field=page.locator('.ant-form-item').filter({hasText:'效果验证'}).locator('textarea');
     await field.fill('合成员工执行既有点检及更换后，同一工艺窗口复测200件0件超差；人工核对执行记录，持续效果需后续监测。');
-    const saved=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith(`/capa/${report}`)&&r.request().method()==='PUT');await field.press('Tab');expect((await saved).status()).toBe(200);await advance('D7_PREVENTION');
+    const saved=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith(`/capa/${report}`)&&r.request().method()==='PUT');await field.press('Tab');expect((await saved).status()).toBe(200);
+    const verification = page.locator('[data-e2e="d6-effectiveness-verifications"]');
+    const partNo = 'C9-SYN-PIN-FIXTURE';
+    const revision = 'B';
+    const step = 'OP20 定位工装';
+    await verification.getByLabel('实际实施时间（本地时间）').fill('2026-11-18T08:00');
+    await verification.getByLabel('实施证据出处').fill('C9-SYN-OPENING-CHECK-1118');
+    const criteria = verification.getByRole('group', { name: '验证准则' });
+    for (const [label, value] of [
+      ['零件号', partNo], ['图纸版本', revision], ['工序', step],
+      ['最少验证批数', '3'], ['每批最小样本数', '80'], ['每批允许不合格数', '0'],
+      ['直径下限（mm）', '41.95'], ['直径上限（mm）', '42.05'],
+    ]) await criteria.getByLabel(label, { exact: true }).fill(value);
+    for (const [index, diameter] of ['41.98', '42.00', '42.02'].entries()) {
+      if (index > 0) await verification.getByRole('button', { name: '添加实测批次' }).click();
+      for (const [label, value] of [
+        ['实测批号', `C9-SYN-POST-${index + 1}`], ['量测时间（本地时间）', `2026-11-${21 + index}T09:00`],
+        ['实测零件号', partNo], ['实测图纸版本', revision], ['实测工序', step],
+        ['实际样本数', '80'], ['实际不合格数', '0'], ['首件实测直径（mm）', diameter],
+        ['原始量测出处', `C9-SYN-MEASUREMENT-${index + 1}`],
+      ]) await verification.getByLabel(label, { exact: true }).nth(index).fill(value);
+    }
+    const recorded = await clickWrite('登记效果验证', '/effectiveness-verifications');
+    expect(await recorded.json()).toMatchObject({ result: 'passed', issues: [] });
+    await advance('D7_PREVENTION');
     await page.getByLabel('本地预防措施',{exact:true}).fill('执行现行开班定位销检查及既有磨损件更换要求，记录责任人和结果；不增加频次、阈值或文件义务。');
     await page.getByLabel('本地预防依据',{exact:true}).fill('员工核对FMEA既有控制、D2/D3、现场验证、普通D5及更正后的正式措施A。');
     await page.getByLabel('本地预防理由',{exact:true}).fill('既有控制执行遗漏，纠正执行及记录。');await clickWrite('保存本地预防','/local-prevention');

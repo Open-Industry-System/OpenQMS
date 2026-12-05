@@ -1,5 +1,6 @@
 import re
 import uuid
+from datetime import datetime
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
@@ -29,6 +30,10 @@ class RegisterRequest(BaseModel):
     display_name: str | None = None
     email: EmailStr | None = None
     role_key: str = "viewer"
+    is_active: bool = True
+    factory_ids: list[uuid.UUID] | None = None
+    default_factory_id: uuid.UUID | None = None
+    product_line_codes: list[str] = Field(default_factory=list)
 
     @field_validator("password")
     @classmethod
@@ -44,6 +49,9 @@ class UserUpdateRequest(BaseModel):
     password: str | None = None
     default_factory_id: uuid.UUID | None = None
     factory_ids: list[uuid.UUID] | None = None
+    product_line_codes: list[str] | None = Field(default=None, max_length=1000)
+    reason: str | None = Field(default=None, max_length=1000)
+    expected_version: datetime | None = None
 
     @field_validator("email", mode="before")
     @classmethod
@@ -67,6 +75,7 @@ class UserResponse(BaseModel):
     bypass_row_level_security: bool = False
     auditor_info: dict | None = None
     is_active: bool
+    updated_at: datetime | None = None
     factory_scope: dict | None = None   # {"accessible_factory_ids": [...]|null, "default_factory_id": "..."}
     factories: list[dict] = Field(default_factory=list)  # [{"id": ..., "code": ..., "name": ..., ...}]
 

@@ -401,6 +401,9 @@ jobs:
           cd backend
           PYTHONPATH=. python3 -m tests.ci.acceptance_evidence frontend build
 
+      - name: Run frontend module gates
+        run: python3 scripts/module_gates.py --layer frontend
+
       - name: Upload actual safe receipts and logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -498,6 +501,7 @@ jobs:
       - name: Run deterministic browser protection
         env:
           SECRET_KEY: test-secret-key-for-ci-only
+          OPENQMS_AGENT_PRODUCT_FULL: "1"
           LLM_PROVIDER: ""
           LLM_API_KEY: ""
           LLM_BASE_URL: ""
@@ -519,6 +523,42 @@ jobs:
             ${{ env.OPENQMS_TEST_ARTIFACTS }}/*-receipt.json
             ${{ env.OPENQMS_TEST_ARTIFACTS }}/*.log
           if-no-files-found: error
+
+  module-browser:
+    needs: [backend-route]
+    if: needs.backend-route.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    env:
+      LLM_PROVIDER: ""
+      LLM_API_KEY: ""
+      LLM_BASE_URL: ""
+      EMBEDDING_PROVIDER: ""
+      EMBEDDING_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install workbook verifier dependency
+        run: python3 -m pip install "$(sed -n '/^openpyxl==/p' backend/requirements.txt)"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Playwright and Chromium
+        working-directory: frontend
+        run: |
+          npm ci
+          npx --no-install playwright install --with-deps chromium
+      - name: Build module test images
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.e2e.yml --profile e2e \
+            -p openqms-module-ci build --build-arg PIP_INDEX_URL=https://pypi.org/simple db backend frontend
+      - name: Run Compose browser module gates
+        run: python3 scripts/module_gates.py --compose-browser
 
   docs-check:
     runs-on: ubuntu-latest

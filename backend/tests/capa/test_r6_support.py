@@ -148,3 +148,33 @@ async def test_measure_helper_uses_real_adoption_api_and_preserves_version_zero(
         assert persisted.adopted_by == user_id
         assert await db.scalar(select(CapaD5MeasureRevision.revision_id).where(
             CapaD5MeasureRevision.measure_id == first.measure_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_recurrence_replay_rechecks_child_scope(r6_case):
+    from uuid import UUID
+
+    case = r6_case
+    actor = case.actor('edit')
+    async with case.session() as db:
+        parent = await db.get(CAPAEightD, case.report_id)
+        parent.status = 'D8_CLOSURE'
+        await db.commit()
+    route = f'/api/capa/{case.report_id}/recurrences'
+    request = {'source_ref': 'recurrence-evidence', 'lot_no': 'next-lot', 'description': 'second occurrence'}
+    first = await actor.client.post(route, json=request)
+    repeated = await actor.client.post(route, json=request)
+    assert first.status_code == repeated.status_code == 200
+    child_id = UUID(first.json()['report_id'])
+    assert repeated.json()['report_id'] == str(child_id)
+    assert first.json()['previous_report_id'] == str(case.report_id)
+    assert first.json()['material_version']
+    async with case.session() as db:
+        child = await db.get(CAPAEightD, child_id)
+        child.factory_id = case.outside_factory_id
+        child.product_line_code = case.outside_source.product_line_code
+        child.d4_root_cause = 'OUT-OF-SCOPE-CHILD-ROOT'
+        await db.commit()
+    denied = await actor.client.post(route, json=request)
+    assert denied.status_code == 404, denied.text
+    assert 'OUT-OF-SCOPE-CHILD-ROOT' not in denied.text

@@ -1,9 +1,10 @@
 import client from "./client";
 import type { ProductLine } from "../types";
 
-export async function listProductLines(isActive?: boolean): Promise<ProductLine[]> {
+export async function listProductLines(isActive?: boolean, factoryId?: string): Promise<ProductLine[]> {
   const params: Record<string, unknown> = {};
   if (isActive !== undefined) params.is_active = isActive;
+  if (factoryId) params.factory_id = factoryId;
   const resp = await client.get("/product-lines", { params });
   return resp.data.items;
 }

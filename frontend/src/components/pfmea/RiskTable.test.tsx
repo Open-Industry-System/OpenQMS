@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import RiskTable, { computeSeverity, aggregateSpecialCharacteristic } from './RiskTable';
+import RiskTable, { aggregateSpecialCharacteristic } from './RiskTable';
+import { getPfmeaEffectSeverity } from '../../utils/fmeaTable';
 import type { GraphNode, GraphEdge } from '../../types';
 import { I18nTestWrapper } from './__test-utils__/I18nWrapper';
 
@@ -96,11 +97,22 @@ describe('RiskTable', () => {
     await user.click(severityButton);
     expect(await screen.findByText('三段式严重度评分')).toBeInTheDocument();
   });
-  describe('computeSeverity', () => {
-    it('returns the max of the three sub-fields', () => {
-      expect(computeSeverity(4, 8, 8)).toBe(8);
-      expect(computeSeverity(0, 0, 0)).toBe(0);
-      expect(computeSeverity(9, 3, 1)).toBe(9);
+  describe('combined severity', () => {
+    it('takes the maximum of the rated effects and treats missing ratings as unrated', () => {
+      const effect = baseRow().nodes[2];
+      expect(getPfmeaEffectSeverity({ ...effect, severity_plant: 4, severity_customer: 8, severity_user: 8 })).toBe(8);
+      expect(getPfmeaEffectSeverity(effect)).toBeUndefined();
+      expect(getPfmeaEffectSeverity({ ...effect, severity_plant: 9, severity_customer: 3, severity_user: 1 })).toBe(9);
+    });
+
+    it('excludes an inapplicable audience only when there is evidence', () => {
+      const effect = { ...baseRow().nodes[2], severity_plant: 5, severity_customer: 8, severity_user: 6 };
+      effect.effect_assessments = { customer: { status: 'pending_verification' } };
+      expect(getPfmeaEffectSeverity(effect)).toBeUndefined();
+      effect.effect_assessments.customer = { status: 'not_applicable' };
+      expect(getPfmeaEffectSeverity(effect)).toBeUndefined();
+      effect.effect_assessments.customer.evidence = 'PV-CR-04';
+      expect(getPfmeaEffectSeverity(effect)).toBe(6);
     });
   });
 

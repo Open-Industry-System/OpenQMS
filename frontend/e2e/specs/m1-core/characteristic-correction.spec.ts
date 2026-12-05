@@ -1,7 +1,7 @@
 import { isDisabledAgentProbe, isDisabledAgentProbeConsole, unexpectedCharacteristicFailures, type HttpFailure } from "../../helpers/characteristic-diagnostics";
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { test, expect, type Page, type APIRequestContext, type APIResponse } from '@playwright/test';
+import { test, expect, type Page, type Locator, type APIRequestContext, type APIResponse } from '@playwright/test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 // Test-only account manifest, produced by the guarded bootstrap, not app.seed.
@@ -61,7 +61,7 @@ function graph(dfmea = false) {
       node('we', dfmea ? 'Component' : 'ProcessWorkElement', '贴片机', { classification: 'Machine' }),
       node('if', 'ProcessItemFunction', '提供电源'),
       node('sf', 'ProcessStepFunction', '精确贴装', { specification: 'legacy reference, not a characteristic' }),
-      node('wf', 'ProcessWorkElementFunction', '稳定贴装动作'),
+      node('wf', 'ProcessWorkElementFunction', '稳定贴装动作', { requirement: '按工艺要求控制贴装位置和力度' }),
       node('fm', 'FailureMode', '位置偏移'),
       node('fe', 'FailureEffect', '装配不良', { severity: 2, severity_plant: 2, severity_customer: 2, severity_user: 2 }),
       node('fc', 'FailureCause', '定位磨损', { occurrence: 2 }),
@@ -69,7 +69,15 @@ function graph(dfmea = false) {
       node('dc', 'DetectionControl', 'AOI位置检测', { detection: 2 }),
     ],
     edges: [edge('item', 'step', 'HAS_PROCESS_STEP'), edge('step', 'we', 'HAS_WORK_ELEMENT'), edge('item', 'if', 'HAS_FUNCTION'), edge('step', 'sf', 'HAS_FUNCTION'), edge('we', 'wf', 'HAS_FUNCTION'), edge('if', 'sf', 'FUNCTION_MAPPED_TO'), edge('sf', 'wf', 'FUNCTION_MAPPED_TO'), edge('sf', 'fm', 'HAS_FAILURE_MODE'), edge('fm', 'fe', 'EFFECT_OF'), edge('fc', 'fm', 'CAUSE_OF'), edge('fc', 'pc', 'PREVENTED_BY'), edge('fc', 'dc', 'DETECTED_BY')],
-    wizardScope: { team: 'SIMULATED Task11', task: 'Manual characteristic acceptance', wizard_completed: false },
+    wizardScope: {
+      scope: '模拟 SMT 贴装工序',
+      purpose: '验证产品特性、过程特性和控制计划的追溯',
+      team: 'SIMULATED Task11',
+      timeframe: '模拟量产阶段',
+      task: 'Manual characteristic acceptance',
+      tool: 'PFMEA 工作表',
+      wizard_completed: false,
+    },
   };
 }
 async function draft(type: string, label = type) {
@@ -94,19 +102,22 @@ async function functionStep(page: Page, id: string, dfmea = false) {
   await page.getByText(dfmea ? '功能分析 (第三步)' : '功能分析', { exact: true }).first().click();
   await expect(page.getByRole('button', { name: '新增产品特性' }).first()).toBeVisible();
 }
-async function add(page: Page, kind: '产品' | '过程', name: string, specification: string, unit: string) {
-  await page.getByRole('button', { name: `新增${kind}特性` }).first().click();
-  await page.getByRole('textbox', { name: '特性名称', exact: true }).last().fill(name);
-  await page.getByRole('textbox', { name: '规范／公差', exact: true }).last().fill(specification);
-  await page.getByRole('textbox', { name: '单位', exact: true }).last().fill(unit);
+async function add(
+  page: Page, kind: '产品' | '过程', name: string, specification: string, unit: string,
+  editorScope: Page | Locator = page,
+) {
+  await editorScope.getByRole('button', { name: `新增${kind}特性` }).first().click();
+  await editorScope.getByRole('textbox', { name: '特性名称', exact: true }).last().fill(name);
+  await editorScope.getByRole('textbox', { name: '规范／公差', exact: true }).last().fill(specification);
+  await editorScope.getByRole('textbox', { name: '单位', exact: true }).last().fill(unit);
   if (kind === '过程') {
-    const related = page.getByRole('combobox', { name: '关联产品特性', exact: true }).last();
+    const related = editorScope.getByRole('combobox', { name: '关联产品特性', exact: true }).last();
     await related.click();
     await page.getByText('元器件贴装偏移量', { exact: true }).last().click();
     await page.getByText('焊盘覆盖率', { exact: true }).last().click();
     await related.press('Escape');
   }
-  await page.getByRole('button', { name: '确认特性' }).click();
+  await editorScope.getByRole('button', { name: '确认特性' }).click();
 }
 async function save(page: Page, id: string) {
   const response = page.waitForResponse(r => r.url().endsWith(`/api/fmea/${id}`) && r.request().method() === 'PUT');
@@ -495,7 +506,10 @@ test('DFMEA shared ProcessWorkElementFunction remains product through browser sa
   await login(page);
   await functionStep(page, doc.fmea_id, true);
   await expect(page.getByRole('button', { name: '新增过程特性' })).toHaveCount(0);
-  await add(page, '产品', 'DFMEA结构绝缘间隙', '≥2', 'mm');
+  const component = page.locator('.ant-card').filter({
+    has: page.locator('.ant-card-head-title').filter({ hasText: /^贴片机$/ }),
+  });
+  await add(page, '产品', 'DFMEA结构绝缘间隙', '≥2', 'mm', component);
   await save(page, doc.fmea_id);
   await page.reload();
   await page.getByText('功能分析 (第三步)', { exact: true }).first().click();
@@ -504,6 +518,7 @@ test('DFMEA shared ProcessWorkElementFunction remains product through browser sa
   const chars = saved.graph_data.nodes.flatMap((n: any) => n.characteristics ?? []);
   expect(chars).toHaveLength(1);
   expect(chars[0].kind).toBe('product');
+  expect(saved.graph_data.nodes.find((node: any) => node.id === 'wf').characteristics).toEqual(chars);
   evidence.dfmea = saved;
   await shot(page, 'dfmea-product');
 });

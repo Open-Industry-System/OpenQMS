@@ -4,11 +4,13 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.permissions import Module, PermissionLevel
 from app.models.agent_runtime_event import AgentProjectionReceipt
 from app.models.audit import AuditLog
 from app.schemas.agent_runtime import CapaContextProjection, CapaContextQuery
 from app.services import capa_agent_projection
-from app.services.agent_runtime import runtime_access, task_updates
+from app.services.agent.permissions.catalog import EVIDENCE_MODULES
+from app.services.agent_runtime import evidence_readers, runtime_access, task_updates
 from app.services.agent_runtime.runtime_access import RuntimeIdentity
 from app.services.agent.permissions.types import CapabilitySpec
 
@@ -78,21 +80,66 @@ async def get_capa_context(db: AsyncSession, identity: RuntimeIdentity,
     return result
 
 
+def _require_evidence_object(identity: RuntimeIdentity, capability: str, object_id: UUID) -> None:
+    runtime_access.require_capability(identity, capability)
+    runtime_access.require_delivery(identity, "internal", "masked")
+    if object_id not in identity.evidence_objects.get(capability, ()):
+        raise PermissionError("Evidence source unavailable")
+
+
+async def list_evidence_objects(db: AsyncSession, identity: RuntimeIdentity, capability: str) -> dict:
+    current = await runtime_access.refresh_runtime_identity(db, identity)
+    runtime_access.require_capability(current, capability)
+    runtime_access.require_delivery(current, "internal", "masked")
+    return {"object_ids": sorted(current.evidence_objects.get(capability, ()))}
+
+
+async def get_evidence_context(db: AsyncSession, identity: RuntimeIdentity, capability: str,
+                               object_id: UUID, lookup: str | None = None) -> dict:
+    current = await runtime_access.refresh_runtime_identity(db, identity)
+    _require_evidence_object(current, capability, object_id)
+    factory, line = current.task.factory_id, current.target_product_line_code
+    body = await evidence_readers.read_evidence(current.binding, capability, object_id, factory, line, lookup)
+    current = await runtime_access.lock_runtime_identity(db, current)
+    _require_evidence_object(current, capability, object_id)
+    if (factory, line) != (current.task.factory_id, current.target_product_line_code):
+        raise PermissionError("Evidence source unavailable")
+    payload = evidence_readers.evidence_projection(body, capability, current.task.target_capa_id,
+                                                  object_id, factory, line, lookup)
+    digest = capa_agent_projection.projection_digest(payload)
+    receipt_id = uuid4()
+    generation = 0 if current.binding is None else current.binding.generation
+    receipt = AgentProjectionReceipt(receipt_id=receipt_id, task_id=current.task.task_id,
+        run_id=current.run.run_id, lease_epoch=current.run.lease_epoch, tenant_generation=generation,
+        source_capa_id=current.task.target_capa_id, source_object_id=object_id, projection_id=capability,
+        projection_digest=digest, data_class="internal", created_at=datetime.now(UTC))
+    db.add(receipt)
+    db.add(AuditLog(table_name=receipt.__tablename__, record_id=receipt_id,
+        action="QUERY_AGENT_EVIDENCE", operated_by=current.task.executor_user_id,
+        factory_id=factory, correlation_id=current.run.run_id,
+        changed_fields={"task_id": str(current.task.task_id), "source_capa_id": str(current.task.target_capa_id),
+                        "source_object_id": str(object_id), "projection_id": capability,
+                        "projection_digest": digest, "outcome": body["state"]}))
+    await db.commit()
+    return dict(payload, receipt_id=str(receipt_id), projection_digest=digest)
+
+
 def _recognized_source(receipt: AgentProjectionReceipt, task_id: UUID,
                        run_id: UUID, target_id: UUID, generation: int | None,
                        epoch: int | None = None) -> CapabilitySpec:
     """Return the recognized server-owned source contract, never client labels."""
     import re
     from app.services.agent.permissions.catalog import get_capability
-    from app.core.permissions import Module
 
     spec = get_capability(receipt.projection_id)
     if (receipt.task_id != task_id or receipt.run_id != run_id
             or receipt.source_capa_id != target_id
             or (generation is not None and receipt.tenant_generation != generation)
             or (epoch is not None and receipt.lease_epoch != epoch)
-            or receipt.projection_id != capa_agent_projection.PROJECTION_ID
-            or spec is None or spec.owner != Module.CAPA or spec.kind != "context"
+            or spec is None or spec.kind != "context"
+            or spec.owner != EVIDENCE_MODULES.get(receipt.projection_id, Module.CAPA)
+            or (receipt.projection_id == capa_agent_projection.PROJECTION_ID) != (receipt.source_object_id is None)
+            or receipt.projection_id not in {capa_agent_projection.PROJECTION_ID, *EVIDENCE_MODULES}
             or spec.projection != "masked" or receipt.data_class != "internal"
             or not isinstance(receipt.projection_digest, str)
             or re.fullmatch(r"[a-f0-9]{64}", receipt.projection_digest) is None):
@@ -119,9 +166,10 @@ async def _sources(db: AsyncSession, receipt_ids: list[UUID], task_id: UUID,
 
 
 def _source_metadata(receipts: list[AgentProjectionReceipt]) -> list[dict]:
-    return [{"receipt_id": str(row.receipt_id), "source_capa_id": str(row.source_capa_id),
-        "projection_id": row.projection_id, "projection_digest": row.projection_digest,
-        "data_class": row.data_class} for row in receipts]
+    return [dict(receipt_id=str(row.receipt_id), source_capa_id=str(row.source_capa_id),
+                 projection_id=row.projection_id, projection_digest=row.projection_digest, data_class=row.data_class,
+                 **({} if row.source_object_id is None else {"source_object_id": str(row.source_object_id)}))
+            for row in receipts]
 
 
 async def _stored_sources(db: AsyncSession, association, id_column, output_id: UUID) -> list[UUID]:
@@ -161,6 +209,8 @@ async def _save_output(db: AsyncSession, identity: RuntimeIdentity, body, *, eve
     for receipt in receipts:
         _recognized_source(receipt, current.task.task_id, current.run.run_id,
             current.task.target_capa_id, generation, current.run.lease_epoch)
+        if receipt.source_object_id is not None:
+            _require_evidence_object(current, receipt.projection_id, receipt.source_object_id)
     model, association = (AgentRunEvent, AgentEventReceipt) if event else (AgentResult, AgentResultReceipt)
     id_column = association.event_id if event else association.result_id
     payload = request.payload.model_dump(mode="json")
@@ -228,6 +278,8 @@ async def admit_historical_sources(db, scope, task, run_id, identifiers,
     receipts = await _sources(db, identifiers, task.task_id, run_id,
         task.target_capa_id, generation, epoch)
     labels, authorized = [], set()
+    if any(receipt.source_object_id is not None for receipt in receipts):
+        levels, _, _ = await task_service._current_access(db, scope)
     for receipt in receipts:
         try:
             source = await task_service.require_current_capa_view(db, scope, receipt.source_capa_id)
@@ -237,23 +289,30 @@ async def admit_historical_sources(db, scope, task, run_id, identifiers,
             raise PermissionError("Source unavailable")
         spec = _recognized_source(receipt, task.task_id, run_id,
             task.target_capa_id, generation, epoch)
-        labels.append(SourceLabel(owner=spec.owner, object_id=receipt.source_capa_id,
+        object_id = receipt.source_object_id or receipt.source_capa_id
+        if receipt.source_object_id is not None:
+            current_scope = await evidence_readers.source_scopes(db, receipt.projection_id, {object_id})
+            if (levels.get(spec.owner, PermissionLevel.NONE) < spec.required_level
+                    or current_scope.get(object_id) != (source.factory_id, source.product_line_code)):
+                raise PermissionError("Source unavailable")
+        labels.append(SourceLabel(owner=spec.owner, object_id=object_id,
             sensitivity=receipt.data_class, capability_id=spec.id,
             projection=spec.projection, source_version=receipt.projection_digest))
-        authorized.add((spec.owner, receipt.source_capa_id, spec.id, spec.projection))
+        authorized.add((spec.owner, object_id, spec.id, spec.projection))
     if not can_view_derived(derive_label(tuple(labels)), True, frozenset(authorized)):
         raise PermissionError("Source unavailable")
     return receipts
 
 
-async def _historical_output(db, scope, task_id, output_id, *, event):
+async def _historical_output(db, scope, task_id, output_id, *, event, load_task=None):
     from sqlalchemy import select
     from app.models.agent_runtime_event import AgentResult, AgentResultReceipt, AgentRunEvent, AgentEventReceipt
     from app.models.agent_task import AgentRun
     from app.services.agent_runtime import task_service
     from app.services.agent_runtime.task_controls import _task_binding
 
-    task = await task_service.get_task_for_view(db, scope, task_id)
+    load_task = load_task or task_service.get_task_for_view
+    task = await load_task(db, scope, task_id)
     binding = _task_binding(task)
     model, association = (AgentRunEvent, AgentEventReceipt) if event else (AgentResult, AgentResultReceipt)
     pk = model.event_id if event else model.result_id
@@ -281,14 +340,14 @@ async def _historical_output(db, scope, task_id, output_id, *, event):
         result = _output(row, receipts, event=event)
         if event:
             result["data_class"] = "restricted"
-    final_task = await task_service.get_task_for_view(db, scope, task_id)
+    final_task = await load_task(db, scope, task_id)
     if _task_binding(final_task) != binding:
         raise PermissionError("Source unavailable")
     if identifiers:
         # Fresh actual receipts, not labels materialized before a waiting read.
         receipts = await admit_historical_sources(db, scope, final_task, row.run_id, identifiers)
         result["sources"] = _source_metadata(receipts)
-    final_task = await task_service.get_task_for_view(db, scope, task_id)
+    final_task = await load_task(db, scope, task_id)
     if _task_binding(final_task) != binding:
         raise PermissionError("Source unavailable")
     return result

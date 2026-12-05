@@ -27,10 +27,10 @@ from app.models.capa import CAPAEightD
 from app.models.audit import AuditLog
 from app.services.agent import provider_adapter
 from app.services.agent.provider_adapter import ProviderNotConfiguredError
-from app.models.erp import ERPInventoryBalance, ERPShipment
+from app.models.erp import ERPConnection, ERPInventoryBalance, ERPShipment, ERPSyncJob
 from app.models.iqc_inspection import IqcInspection
 from app.models.spc import SPCAlarm
-from app.models.customer_quality import Customer
+from app.models.customer_quality import Customer, ShipmentRecord
 from app.models.supplier import Supplier
 from app.services.capa_d3_risk_mappings import CURRENT_RISK_MAPPING_VERSION, RISK_MAPPINGS
 
@@ -170,7 +170,12 @@ def _compute_batches(snapshots: list[dict]) -> list[dict]:
 
             # Add quantity only for inventory/shipment
             if qty is not None and snapshot_type in ("inventory", "shipment"):
-                status_key = "inventory" if snapshot_type == "inventory" else _arrival_status_to_status(arrival_status)
+                if snapshot_type == "inventory":
+                    status_key = "inventory"
+                elif rec.get("business_shipment"):
+                    status_key = "shipped"
+                else:
+                    status_key = _arrival_status_to_status(arrival_status)
                 qty_entry = {"qty": qty, "unit": unit}
                 batch["qty_by_status"][status_key].append(qty_entry)
 
@@ -337,6 +342,8 @@ async def _d3_to_d4_gate(db, capa):
     )
     if report is None or report.status != "done":
         raise ValueError("需报告已生成")
+    if (run.analysis_context or {}).get("shipment_source_status") == "unavailable":
+        raise ValueError("发货来源尚未核验，请同步后重新导入遏制数据")
 
     # 5. Current advice_generation (nullable; if never generated, only manual execution counts)
     current_gen = await _current_advice_generation(db, report.report_id)
@@ -351,19 +358,44 @@ async def _d3_to_d4_gate(db, capa):
             )
         )
 
-    valid_count = await db.scalar(
-        select(func.count())
-        .select_from(CapaD3Execution)
-        .where(
-            and_(
-                CapaD3Execution.report_id == report.report_id,
-                CapaD3Execution.result_status.in_(["completed", "in_progress"]),
-                or_(*source_filters),
-            )
-        )
+    completed = await db.scalars(
+        select(CapaD3Execution).where(
+            CapaD3Execution.report_id == report.report_id,
+            CapaD3Execution.result_status == "completed",
+            or_(*source_filters),
+        ).order_by(CapaD3Execution.executed_at, CapaD3Execution.created_at, CapaD3Execution.execution_id)
     )
-    if not valid_count:
+    executions = completed.all()
+    if not executions:
         raise ValueError("需记录遏制执行结果")
+
+    inventory_by_lot: dict[str, float] = {}
+    for batch in report.batches or []:
+        if not batch.get("lot_no"):
+            continue
+        quantity = sum(
+            entry["qty"]
+            for entry in batch.get("qty_by_status", {}).get("inventory", [])
+            if entry["unit"] == "pcs"
+        )
+        lot = batch["lot_no"]
+        inventory_by_lot[lot] = inventory_by_lot.get(lot, 0) + quantity
+
+    fields = ("isolated_qty", "sorted_conforming", "scrapped")
+    receipts = {
+        ref.get("lot_no"): ref
+        for execution in executions for ref in execution.evidence_refs or []
+        if any(field in ref for field in fields)
+    }
+    if capa.lot_no and capa.lot_no not in receipts:
+        raise ValueError("缺少当前异常批次的隔离、分选及报废凭证")
+    for lot, receipt in receipts.items():
+        values = [receipt.get(field) for field in fields]
+        if any(type(value) is not int or value < 0 for value in values):
+            raise ValueError("遏制凭证须包含有效的隔离、分选和报废数量")
+        isolated, conforming, scrapped = values
+        if isolated != conforming + scrapped or isolated != inventory_by_lot.get(lot):
+            raise ValueError("隔离、分选与报废数量须和影响报告中的批次库存一致")
 
 
 # ===== Report Generation Service (Task 4) =====
@@ -899,8 +931,9 @@ async def import_containment_data(
 
     # Query 4 data sources
     inventory_records = await _query_inventory(db, factory_id, product_line_code)
-    shipment_records = await _query_shipment(db, factory_id, product_line_code)
     iqc_records = await _query_iqc(db, factory_id, product_line_code)
+    shipment_records = await _query_shipment(db, factory_id, product_line_code, inventory_records + iqc_records)
+    shipment_source_status = await _shipment_source_status(db, factory_id, product_line_code, shipment_records)
     spc_records = await _query_spc(db, factory_id, product_line_code)
 
     # 5-step run promotion (atomic)
@@ -914,6 +947,7 @@ async def import_containment_data(
         shipment_records=shipment_records,
         iqc_records=iqc_records,
         spc_records=spc_records,
+        shipment_source_status=shipment_source_status,
     )
 
     # Transaction A success: audit D3_DATA_IMPORTED before Transaction B.
@@ -1007,8 +1041,29 @@ async def _query_inventory(
     return payload
 
 
+async def _shipment_source_status(db, factory_id, product_line_code, shipments):
+    jobs = (
+        await db.scalars(
+            select(ERPSyncJob)
+            .join(ERPConnection, ERPConnection.connection_id == ERPSyncJob.connection_id)
+            .where(
+                ERPSyncJob.factory_id == factory_id,
+                ERPSyncJob.data_type == "shipments",
+                ERPConnection.factory_id == factory_id,
+                ERPConnection.is_active.is_(True),
+                or_(ERPConnection.product_line_code == product_line_code, ERPConnection.product_line_code.is_(None)),
+            )
+        )
+    ).all()
+    if not jobs:
+        return None
+    if any(job.status != "completed" or not job.checkpoint or not job.completed_at for job in jobs):
+        return "unavailable"
+    return "verified" if shipments else "verified_zero"
+
+
 async def _query_shipment(
-    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str
+    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str, lot_sources: list[dict],
 ) -> list[dict]:
     """Query shipment records for the factory + product line."""
     # Query shipments
@@ -1041,7 +1096,9 @@ async def _query_shipment(
         customer_name = None
         if ship.customer_code:
             cust_result = await db.execute(
-                select(Customer).where(Customer.customer_code == ship.customer_code)
+                select(Customer).where(
+                    Customer.factory_id == factory_id, Customer.customer_code == ship.customer_code
+                )
             )
             customer = cust_result.scalar_one_or_none()
             if customer:
@@ -1061,6 +1118,46 @@ async def _query_shipment(
             "arrival_status": arrival_status,
             "shipment_date": str(ship.shipment_date) if ship.shipment_date else None,
             "snapshot_type": "shipment",
+        })
+
+    materials_by_lot: dict[str, set[str]] = {}
+    for source in lot_sources:
+        lot = source.get("lot_no")
+        material = source.get("material_code") or source.get("part_no")
+        if lot and material:
+            materials_by_lot.setdefault(lot, set()).add(material)
+    known_lots = {lot: next(iter(materials)) for lot, materials in materials_by_lot.items() if len(materials) == 1}
+    if not known_lots:
+        return payload
+
+    linked_ids = {shipment.openqms_shipment_id for shipment in shipments}
+    native_shipments = await db.execute(
+        select(ShipmentRecord, Customer)
+        .join(Customer, Customer.customer_id == ShipmentRecord.customer_id)
+        .where(
+            ShipmentRecord.factory_id == factory_id,
+            ShipmentRecord.product_line_code == product_line_code,
+            ShipmentRecord.batch_no.in_(known_lots),
+            Customer.factory_id == factory_id,
+        )
+    )
+    for shipment, customer in native_shipments:
+        if shipment.shipment_id in linked_ids:
+            continue
+        payload.append({
+            "record_key": f"shipment:{shipment.shipment_id}",
+            "source_id": str(shipment.shipment_id),
+            "material_code": known_lots[shipment.batch_no],
+            "lot_no": shipment.batch_no,
+            "quantity": shipment.quantity,
+            "unit": "pcs",
+            "customer_code": customer.customer_code,
+            "customer_name": customer.name,
+            "customer_segment": customer.segment,
+            "arrival_status": "unknown",
+            "shipment_date": shipment.shipment_date.isoformat(),
+            "snapshot_type": "shipment",
+            "business_shipment": True,
         })
 
     return payload
@@ -1167,6 +1264,7 @@ async def _promote_run(
     shipment_records: list[dict],
     iqc_records: list[dict],
     spc_records: list[dict],
+    shipment_source_status: str | None = None,
 ) -> tuple[CapaD3ImportRun, list[CapaD3ContainmentSnapshot]]:
     """5-step atomic run promotion:
 
@@ -1206,6 +1304,7 @@ async def _promote_run(
         analysis_context={
             "capa_severity": capa_severity,
             "risk_mapping_version": CURRENT_RISK_MAPPING_VERSION,
+            **({"shipment_source_status": shipment_source_status} if shipment_source_status else {}),
         },
         imported_by=user_id,
         started_at=now,
@@ -2291,6 +2390,7 @@ async def update_execution(
             table_name="capa_eightd",
             record_id=capa_id,
             action="D3_EXECUTION_UPDATED",
+            factory_id=capa_factory,
             changed_fields={
                 "execution_id": str(execution_id),
                 "old_result_status": old_status,

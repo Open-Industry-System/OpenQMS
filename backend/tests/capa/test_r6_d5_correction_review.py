@@ -199,5 +199,5 @@ async def test_doc_gate_decision_is_material(db,capa_with_empty_done_analysis):
     from app.services.capa_d4_material import material_version
     capa,user = capa_with_empty_done_analysis
     before = await material_version(db,capa.report_id)
-    assert (await confirm_no_affected(db,capa,user.user_id))['decision']=='passed'
+    assert (await confirm_no_affected(db,capa,user.user_id, '核对现行文件已覆盖'))['decision']=='passed'
     assert await material_version(db,capa.report_id) != before

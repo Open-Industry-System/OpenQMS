@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Table, Button, Modal, Form, Input, Popconfirm, App, Tag } from "antd";
-import { PlusOutlined, FileTextOutlined, DeleteOutlined } from "@ant-design/icons";
+import { PlusOutlined, FileTextOutlined, DeleteOutlined, DownloadOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { formatDateTime } from "../../../utils/dateTime";
-import { listControlPlans, createControlPlan, deleteControlPlan } from "../../../api/controlPlan";
+import { listControlPlans, createControlPlan, deleteControlPlan, downloadControlPlan } from "../../../api/controlPlan";
 import { batchValidationSummaries } from "../../../api/cpValidation";
 import ValidationBadge from "../../../components/control-plan/ValidationBadge";
 import type { ControlPlan } from "../../../types";
@@ -28,6 +28,7 @@ export default function ControlPlanListPage() {
   const [data, setData] = useState<ControlPlan[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [form] = Form.useForm();
@@ -45,6 +46,7 @@ export default function ControlPlanListPage() {
 
   const statusLabels: Record<string, string> = {
     draft: t("status.draft"),
+    review: t("status.review"),
     approved: t("status.approved"),
   };
 
@@ -99,6 +101,17 @@ export default function ControlPlanListPage() {
     }
   };
 
+  const handleDownload = async (plan: ControlPlan) => {
+    setDownloadingId(plan.cp_id);
+    try {
+      await downloadControlPlan(plan, true);
+    } catch {
+      message.error(t("message.exportFailed"));
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   const columns = [
     { title: t("column.documentNo"), dataIndex: "document_no", key: "document_no", width: 150 },
     { title: t("column.title"), dataIndex: "title", key: "title", ellipsis: true },
@@ -144,12 +157,18 @@ export default function ControlPlanListPage() {
     {
       title: t("column.actions"),
       key: "actions",
-      width: 160,
+      width: 280,
       render: (_: unknown, record: ControlPlan) => (
         <>
           <Button type="link" icon={<FileTextOutlined />} onClick={() => navigate(`/control-plans/${record.cp_id}`)}>
             {tc("actions.edit")}
           </Button>
+          {(record.status === "approved" || record.approved_at) && (
+            <Button type="link" icon={<DownloadOutlined />} loading={downloadingId === record.cp_id}
+              disabled={downloadingId !== null && downloadingId !== record.cp_id} onClick={() => handleDownload(record)}>
+              {t("button.downloadPublished")}
+            </Button>
+          )}
           {canEdit('planning') && (
             <Popconfirm title={tc("messages.confirmDelete")} onConfirm={() => handleDelete(record.cp_id)}>
               <Button type="link" danger icon={<DeleteOutlined />}>

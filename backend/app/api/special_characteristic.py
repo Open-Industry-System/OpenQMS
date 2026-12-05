@@ -213,16 +213,16 @@ async def sync_to_cp(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
-    if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
+    from app.models.control_plan import ControlPlan
+
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.CREATE, lock=True)
     try:
         result = await sc_svc.sync_to_cp(db, cp_id, scope.user.user_id, scope=scope)
         return {"detail": "synced", "updated_count": sum(i.get("updated", False) for i in result),
                 "requires_version_sync_count": sum(i.get("requires_version_sync", False) for i in result),
                 "items": result}
     except ValueError as e:
-        raise HTTPException(404, str(e))
+        raise HTTPException(409, str(e)) from e
 
 
 @router.post("/msa-callback/{sc_id}", response_model=SCResponse)
@@ -237,10 +237,14 @@ async def msa_callback(
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
     if level_perm < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
-    result = await sc_svc.update_msa_status(db, sc_id, grr_percent, scope=scope)
+    existing = await sc_svc.get_special_characteristic(db, sc_id)
+    if not existing:
+        raise HTTPException(404, "Special characteristic not found")
+    _check_factory_access(existing, scope)
+    check_product_line_access(existing.product_line_code, scope)
+    result = await sc_svc.refresh_msa_status(db, sc_id, scope.user.user_id, scope=scope)
     if not result:
         raise HTTPException(404, "Special characteristic not found")
-    _check_factory_access(result, scope)
     return result
 
 

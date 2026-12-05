@@ -126,7 +126,8 @@ async def test_runtime_adapter_uses_current_access_not_old_user_role(monkeypatch
 def source_data():
     task = NS(task_id=uuid4(), target_capa_id=uuid4(), factory_id=uuid4())
     receipt = NS(receipt_id=uuid4(), task_id=task.task_id, run_id=uuid4(), source_capa_id=task.target_capa_id,
-        tenant_generation=7, lease_epoch=3, projection_id=SUMMARY, projection_digest='a' * 64, data_class='internal')
+        source_object_id=None, tenant_generation=7, lease_epoch=3, projection_id=SUMMARY,
+        projection_digest='a' * 64, data_class='internal')
     return task, receipt
 
 
@@ -170,7 +171,8 @@ async def test_receipt_alone_never_authorizes_historical_source(monkeypatch, fai
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('field', ['task_id', 'run_id', 'source_capa_id', 'tenant_generation', 'lease_epoch', 'projection_id', 'projection_digest'])
+@pytest.mark.parametrize('field', ['task_id', 'run_id', 'source_capa_id', 'source_object_id',
+                                  'tenant_generation', 'lease_epoch', 'projection_id', 'projection_digest'])
 async def test_historical_receipt_binding_rejected_before_acl(monkeypatch, field):
     task, receipt = source_data()
     run_id = receipt.run_id

@@ -1,12 +1,14 @@
 import uuid
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import check_factory_access, check_product_line_access, resolve_create_factory_id, validate_factory_invariant
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.models.attribute import AttributeStudy
@@ -20,6 +22,7 @@ from app.services import (
     attribute_engine,
     attribute_service,
     bias_engine,
+    bias_report_service,
     bias_service,
     grr_engine,
     grr_service,
@@ -46,6 +49,8 @@ def _check_factory_access(entity, scope: RequestScope, entity_label: str = "MSA 
     if scope.factory_scope.accessible_factory_ids is not None:
         if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
             raise HTTPException(status_code=404, detail=f"{entity_label} not found")
+    if isinstance(entity, GrrStudy) or (isinstance(entity, BiasStudy) and entity.product_line_code):
+        check_product_line_access(entity.product_line_code, scope)
 
 
 # ─── GRR routes ───
@@ -91,6 +96,14 @@ async def create_grr(
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
+        product_line = await grr_service.resolve_study_product_line(
+            db, factory_id, None, req.gauge_id, req.spc_characteristic_id, req.characteristic_name,
+        )
+        if product_line is None and scope.pl_scope.mode == "EXPLICIT" and len(scope.pl_scope.codes or []) == 1:
+            product_line = scope.pl_scope.codes[0]
+        check_product_line_access(product_line, scope)
+        if product_line and await resolve_create_factory_id(db, scope, product_line_code=product_line) != factory_id:
+            raise ValueError("研究产品线必须属于当前工厂。")
         study = await grr_service.create_study(
             db,
             title=req.title,
@@ -108,6 +121,7 @@ async def create_grr(
             study_date=req.study_date,
             user_id=scope.user.user_id,
             factory_id=factory_id,
+            product_line_code=product_line,
         )
         await validate_factory_invariant(study, db)
         await db.refresh(study)
@@ -142,7 +156,7 @@ async def update_grr(
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await grr_service.get_study(db, study_id)
+    study = await grr_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
     _check_factory_access(study, scope, "GRR study")
@@ -179,7 +193,7 @@ async def delete_grr(
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await grr_service.get_study(db, study_id)
+    study = await grr_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
     _check_factory_access(study, scope, "GRR study")
@@ -249,14 +263,16 @@ async def compute_grr(
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await grr_service.get_study(db, study_id)
+    study = await grr_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
     _check_factory_access(study, scope, "GRR study")
     try:
+        grr_service.require_editable(study)
         measurements = await grr_service.get_measurements(db, study_id)
         if not measurements:
             raise ValueError("请先录入测量数据")
+        grr_service.validate_crossed_design(study, measurements)
         result = grr_engine.compute_grr(study, measurements)
         result = await grr_service.save_result(db, result)
         return schemas.grr.GrrResultResponse.model_validate(result)
@@ -291,9 +307,9 @@ async def complete_grr(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await grr_service.get_study(db, study_id)
+    if level < PermissionLevel.APPROVE:
+        raise HTTPException(status_code=403, detail="需要 MSA 模块的批准权限")
+    study = await grr_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
     _check_factory_access(study, scope, "GRR study")
@@ -345,7 +361,16 @@ async def create_bias(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
     try:
-        factory_id = await resolve_create_factory_id(db, scope)
+        product_line = req.product_line_code
+        if product_line is None and req.spc_characteristic_id:
+            chart = await db.get(InspectionCharacteristic, req.spc_characteristic_id)
+            product_line = chart.product_line if chart else None
+        if product_line is None and req.gauge_id:
+            gauge = await db.get(Gauge, req.gauge_id)
+            product_line = gauge.product_line_code if gauge else None
+        if product_line:
+            check_product_line_access(product_line, scope)
+        factory_id = await resolve_create_factory_id(db, scope, product_line_code=product_line)
         check_factory_access(factory_id, scope)
         study = await bias_service.create_study(
             db,
@@ -359,6 +384,7 @@ async def create_bias(
             study_date=req.study_date,
             user_id=scope.user.user_id,
             factory_id=factory_id,
+            product_line_code=product_line,
         )
         await validate_factory_invariant(study, db)
         await db.refresh(study)
@@ -393,7 +419,7 @@ async def update_bias(
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await bias_service.get_study(db, study_id)
+    study = await bias_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
     _check_factory_access(study, scope, "Bias study")
@@ -425,7 +451,7 @@ async def delete_bias(
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await bias_service.get_study(db, study_id)
+    study = await bias_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
     _check_factory_access(study, scope, "Bias study")
@@ -493,16 +519,17 @@ async def compute_bias(
     level = await get_user_permission(scope.user, Module.MSA, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await bias_service.get_study(db, study_id)
+    study = await bias_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
     _check_factory_access(study, scope, "Bias study")
     try:
+        bias_service.require_editable(study)
         measurements = await bias_service.get_measurements(db, study_id)
         if not measurements:
             raise ValueError("请先录入测量数据")
         result = bias_engine.compute_bias(study, measurements)
-        result = await bias_service.save_result(db, result)
+        result = await bias_service.save_result(db, result, scope.user.user_id)
         return schemas.bias.BiasResultResponse.model_validate(result)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -531,21 +558,58 @@ async def get_bias_result(
 async def complete_bias(
     study_id: uuid.UUID,
     accepted: bool = Query(True),
+    review: schemas.bias.BiasReviewRequest | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await bias_service.get_study(db, study_id)
+    if level < PermissionLevel.APPROVE:
+        raise HTTPException(status_code=403, detail="需要 MSA 模块的批准权限")
+    study = await bias_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
     _check_factory_access(study, scope, "Bias study")
     try:
-        study = await bias_service.complete_study(db, study, scope.user.user_id, accepted)
+        study = await bias_service.complete_study(db, study, scope.user.user_id, accepted, review.reference_record if review else None)
         return schemas.bias.BiasStudyResponse.model_validate(study)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@bias_router.post("/{study_id}/submit", response_model=schemas.bias.BiasStudyResponse)
+async def submit_bias(
+    study_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    if await get_user_permission(scope.user, Module.MSA, db) < PermissionLevel.EDIT:
+        raise HTTPException(status_code=403, detail="需要 MSA 模块的编辑权限")
+    study = await bias_service.get_study(db, study_id, for_update=True)
+    if study is None:
+        raise HTTPException(status_code=404, detail="bias study not found")
+    _check_factory_access(study, scope, "Bias study")
+    try:
+        return schemas.bias.BiasStudyResponse.model_validate(await bias_service.submit_for_review(db, study, scope.user.user_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@bias_router.get("/{study_id}/report", response_class=Response)
+async def export_bias_report(
+    study_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    if await get_user_permission(scope.user, Module.MSA, db) < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail="需要 MSA 模块的查看权限")
+    study = await bias_service.get_study(db, study_id, for_update=True)
+    if study is None:
+        raise HTTPException(status_code=404, detail="bias study not found")
+    _check_factory_access(study, scope, "Bias study")
+    try:
+        report = await bias_report_service.render_bias_report(db, study)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(report, media_type="text/markdown", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(f'{study.study_no}-V1.md', safe='')}",
+        "Cache-Control": "private, no-store",
+    })
 
 
 # ─── Linearity routes ───

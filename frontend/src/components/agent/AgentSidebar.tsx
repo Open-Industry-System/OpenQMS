@@ -9,6 +9,12 @@ import { listTaskD5Proposals, type D5Proposal } from "../../api/d5Proposals";
 import D4CandidatePanel from '../capa/D4CandidatePanel';
 import D5ProposalPanel from "../capa/D5ProposalPanel";
 import AgentActivity from "./AgentActivity";
+import AgentCallRecords from "./AgentCallRecords";
+import AgentCapabilityCatalog from "./AgentCapabilityCatalog";
+import AgentDraftApprovals from "./AgentDraftApprovals";
+import AgentResultSharing from "./AgentResultSharing";
+import AgentPFMEADrafts from "./AgentPFMEADrafts";
+import AgentSCARDrafts from "./AgentSCARDrafts";
 import AgentTaskAttachments from "./AgentTaskAttachments";
 import { useAgentTaskContext } from "./AgentTaskContext";
 import { readAgentIdentity, useAgentTaskActivity } from "./useAgentTaskActivity";
@@ -24,7 +30,13 @@ type Operation = {
   kind: "create";
   body: TaskCreate;
 };
-export default function AgentSidebar(){const {identity}=useCapaCredentialIdentity();return <ScopedAgentSidebar key={identity}/>;}
+type TaskView = "conversation" | "capabilities" | "calls";
+
+export default function AgentSidebar() {
+  const { identity } = useCapaCredentialIdentity();
+  return <ScopedAgentSidebar key={identity} />;
+}
+
 function ScopedAgentSidebar() {
   const ctx = useAgentTaskContext();
   const [fmeaPage,setFmeaPage]=useState(1);
@@ -61,15 +73,17 @@ function ScopedAgentSidebar() {
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [installations, setInstallations] = useState<InstallationChoice[] | null>(null);
   const [installationId, setInstallation] = useState("");
-  const [initialText, setInitialText] = useState("");
+  const [initialInput, setInitialInput] = useState<{ session: string; value: string } | null>(null);
   const [text, setText] = useState("");
   const [pending, setPending] = useState(false);
   const [retry, setRetry] = useState<Operation | null>(null);
   const [notice, setNotice] = useState("");
+  const [view, setView] = useState<TaskView>("conversation");
   const busy = useRef(false);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const operationController = useRef<AbortController | null>(null);
   const sessionKey = JSON.stringify([ctx?.identity, ctx?.credential, ctx?.selectedTask?.task_id, ctx?.creationReportId, ctx?.requestEpoch]);
+  const initialText = initialInput?.session === sessionKey ? initialInput.value : "";
   const currentSession = useRef(sessionKey);
   currentSession.current = sessionKey;
   useEffect(() => {
@@ -80,7 +94,8 @@ function ScopedAgentSidebar() {
     setRetry(null);
     setNotice("");
     setText("");
-    setInitialText("");
+    setInitialInput(input => input?.session === sessionKey ? input : null);
+    setView("conversation");
     return () => operationController.current?.abort();
   }, [sessionKey]);
   useEffect(() => {
@@ -291,6 +306,7 @@ function ScopedAgentSidebar() {
   const selectedModel = availableModels.find(model=>model.deployment_id===modelId);
   const boundD4=boundModel?.profile==='model_d4_candidate_v1';
   const newTaskRecipient = selectedModel ? `${selectedModel.name} · ${selectedModel.version}` : "所选模型";
+  const lastResult = page?.items.slice().reverse().find(item => item.kind === "result");
   return <>
     <Button ref={trigger} onClick={() => ctx.setOpen(true)}>Agent 任务</Button>
     <Drawer
@@ -342,7 +358,7 @@ function ScopedAgentSidebar() {
           maxLength={10000}
           value={initialText}
           disabled={pending || retry !== null || !installations?.length}
-          onChange={e => setInitialText(e.target.value)} />
+          onChange={e => setInitialInput({ session: sessionKey, value: e.target.value })} />
         </label>
         <Button disabled={pending || retry !== null || !installationId || !initialText.trim() || (needsModel && !selectedModel)} onClick={() => void execute({
           kind: "create", body: {
@@ -382,11 +398,32 @@ function ScopedAgentSidebar() {
           <Button disabled={pending || retry !== null || ['completed','failed','cancelled'].includes(page?.task_status ?? '')} onClick={() => send(JSON.stringify({intent:boundD4?'continue_d4':'continue_d5',additional_context:'none'}))}>继续（无额外资料）</Button>
         </section>}
 
-        {activity.status === "interrupted" && <p>连接中断，重试中</p>}
-        {activity.status === "denied" && <p>任务访问已失效</p>}
-        {activity.status === "loading" && <p>正在读取任务活动</p>}
-        {page && <>
+        <Button aria-pressed={view === "conversation"} onClick={() => setView("conversation")}>对话</Button>
+        <Button aria-pressed={view === "capabilities"} onClick={() => setView("capabilities")}>模块能力</Button>
+        <Button aria-pressed={view === "calls"} onClick={() => setView("calls")}>调用记录</Button>
+        {view === "capabilities" && ctx.open && <AgentCapabilityCatalog
+          key={ctx.selectedTask.task_id}
+          task={ctx.selectedTask} identity={ctx.identity} credential={ctx.credential}
+        />}
+        {view !== "capabilities" && <>
+          {activity.status === "interrupted" && <p>连接中断，重试中</p>}
+          {activity.status === "denied" && <p>任务访问已失效</p>}
+          {activity.status === "loading" && <p>正在读取任务活动</p>}
+        </>}
+        {page && view === "calls" && <AgentCallRecords task={ctx.selectedTask} items={page.items} />}
+        {page && view === "conversation" && <>
           <AgentActivity task={ctx.selectedTask} page={page} onControl={command} pending={pending || retry !== null} />
+          {lastResult && <AgentResultSharing key={JSON.stringify([lastResult.data.result_id, ctx.credential])}
+            taskId={ctx.selectedTask.task_id} resultId={lastResult.data.result_id}
+            identity={ctx.identity} credential={ctx.credential} />}
+          {lastResult && <AgentPFMEADrafts key={JSON.stringify([lastResult.data.result_id, ctx.credential])}
+            result={lastResult.data} identity={ctx.identity} credential={ctx.credential} />}
+          {lastResult && <AgentSCARDrafts key={JSON.stringify([lastResult.data.result_id, ctx.credential])}
+            result={lastResult.data} identity={ctx.identity} credential={ctx.credential} />}
+          <AgentDraftApprovals
+            key={JSON.stringify([ctx.selectedTask.task_id, ctx.credential])}
+            task={ctx.selectedTask} result={lastResult?.data} identity={ctx.identity} credential={ctx.credential}
+          />
           <AgentTaskAttachments
             taskId={ctx.selectedTask.task_id}
             identity={ctx.identity}

@@ -1,8 +1,10 @@
 import uuid
 from datetime import date, datetime
-from typing import List
+from typing import Annotated, List, Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import AliasChoices, BaseModel, Field, StringConstraints, field_validator, model_validator
+
+EvidenceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 # ─── Supplier ───
 
@@ -14,6 +16,9 @@ class SupplierCreate(BaseModel):
     contact_email: str | None = None
     address: str | None = None
     product_scope: str | None = None
+    unified_credit_code: str | None = Field(default=None, max_length=30)
+    external_supplier_code: str | None = Field(default=None, max_length=100)
+    manufacturing_site: str | None = Field(default=None, max_length=255)
 
     @field_validator("name", "short_name")
     @classmethod
@@ -32,6 +37,8 @@ class SupplierUpdate(BaseModel):
     address: str | None = None
     product_scope: str | None = None
     audit_plan_id: uuid.UUID | None = None
+    manufacturing_site: str | None = Field(default=None, max_length=255)
+    change_reason: EvidenceText | None = None
 
     @field_validator("name", "short_name")
     @classmethod
@@ -43,9 +50,97 @@ class SupplierUpdate(BaseModel):
         return v.strip()
 
 
+class SupplierSupplyScope(BaseModel):
+    manufacturing_site: EvidenceText
+    receiving_factory_id: uuid.UUID
+    product_line_code: EvidenceText
+    part_no: EvidenceText
+    part_revision: EvidenceText
+    customer_name: EvidenceText
+    effective_from: date
+    effective_to: date
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.effective_to < self.effective_from:
+            raise ValueError("批准截止日期不能早于生效日期")
+        return self
+
+
+class SupplierEligibilityQuery(BaseModel):
+    manufacturing_site: EvidenceText | None = None
+    receiving_factory_id: uuid.UUID | None = None
+    product_line_code: EvidenceText | None = None
+    part_no: EvidenceText | None = None
+    part_revision: EvidenceText | None = None
+    customer_name: EvidenceText | None = None
+    effective_from: date | None = None
+    effective_to: date | None = None
+    as_of: date | None = None
+    usage: Literal["mass_production"] | None = None
+
+
+class SupplierSelectionEvidence(BaseModel):
+    procurement_review: EvidenceText
+    quality_review: EvidenceText
+    delivery_review: EvidenceText
+    capacity_review: EvidenceText
+    supply_continuity_review: EvidenceText
+
+
+class SupplierSelectionRequest(BaseModel):
+    approval_scope: SupplierSupplyScope
+    supplier_selection: SupplierSelectionEvidence
+
+
+class SupplierRequiredCertification(BaseModel):
+    cert_id: uuid.UUID
+    manufacturing_site: EvidenceText
+    activity_scope: EvidenceText | None = None
+
+
+class SupplierAdmissionRequest(BaseModel):
+    approval_scope: SupplierSupplyScope
+    supplier_selection: SupplierSelectionEvidence | None = None
+    audit_plan_id: uuid.UUID | None = None
+    second_party_audit_required: bool = True
+    audit_exemption_ref: EvidenceText | None = None
+    ppap_submission_id: uuid.UUID | None = None
+    ppap_required: bool = True
+    ppap_exemption_ref: EvidenceText | None = None
+    customer_directed: bool = False
+    designation_reference: EvidenceText | None = None
+    designation_contract_ref: EvidenceText | None = None
+    required_certifications: list[SupplierRequiredCertification] = Field(default_factory=list, max_length=30)
+
+
+class SupplierSuspensionRequest(BaseModel):
+    supply_scope: SupplierSupplyScope
+    effective_at: datetime
+    in_transit_disposition: EvidenceText
+
+    @field_validator("effective_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.utcoffset() is None:
+            raise ValueError("暂停生效时间需要明确时区")
+        return value
+
+
+class SupplierReinstatementRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    scar_id: uuid.UUID
+    monitoring_plan: EvidenceText
+
+
 class SupplierResponse(BaseModel):
     supplier_id: uuid.UUID
+    factory_id: uuid.UUID
     supplier_no: str
+    shared_profile_id: uuid.UUID | None = None
+    unified_credit_code: str | None = None
+    external_supplier_code: str | None = None
+    manufacturing_site: str | None = None
     name: str
     short_name: str
     contact_name: str | None
@@ -56,6 +151,11 @@ class SupplierResponse(BaseModel):
     status: str
     audit_plan_id: uuid.UUID | None
     reject_reason: str | None
+    approval_scope: SupplierSupplyScope | None = None
+    proposed_scope: SupplierSupplyScope | None = None
+    approval: dict | None = None
+    pending_changes: list[dict] = Field(default_factory=list)
+    suspension: dict | None = None
     created_by: uuid.UUID
     created_at: datetime
     updated_at: datetime
@@ -72,12 +172,29 @@ class SupplierListResponse(BaseModel):
 
 # ─── Certification ───
 
-class SupplierCertificationCreate(BaseModel):
+class CertificationVerification(BaseModel):
+    manufacturing_site: EvidenceText | None = None
+    activity_scope: EvidenceText | None = None
+    verification_status: Literal["pending", "verified", "revoked"] | None = Field(
+        default=None, validation_alias=AliasChoices("verification_status", "status"),
+    )
+    verification_ref: EvidenceText | None = None
+    verification_reason: EvidenceText | None = Field(default=None, validation_alias=AliasChoices("verification_reason", "reason"))
+    verification_effective_date: date | None = Field(
+        default=None, validation_alias=AliasChoices("verification_effective_date", "effective_date"),
+    )
+
+    def verification_fields(self) -> dict:
+        return self.model_dump(mode="json", exclude_unset=True, include=set(CertificationVerification.model_fields))
+
+
+class SupplierCertificationCreate(CertificationVerification):
     cert_type: str
     cert_no: str
     issued_by: str | None = None
     issue_date: date | None = None
     expiry_date: date | None = None
+    file_url: str | None = None
 
     @field_validator("cert_type", "cert_no")
     @classmethod
@@ -87,12 +204,14 @@ class SupplierCertificationCreate(BaseModel):
         return v.strip()
 
 
-class SupplierCertificationUpdate(BaseModel):
+class SupplierCertificationUpdate(CertificationVerification):
     cert_type: str | None = None
     cert_no: str | None = None
     issued_by: str | None = None
     issue_date: date | None = None
     expiry_date: date | None = None
+    file_url: str | None = None
+    renewal_of: uuid.UUID | None = None
 
     @field_validator("cert_type", "cert_no")
     @classmethod
@@ -104,7 +223,7 @@ class SupplierCertificationUpdate(BaseModel):
         return v.strip()
 
 
-class SupplierCertificationResponse(BaseModel):
+class SupplierCertificationResponse(CertificationVerification):
     cert_id: uuid.UUID
     supplier_id: uuid.UUID
     cert_type: str
@@ -114,6 +233,19 @@ class SupplierCertificationResponse(BaseModel):
     expiry_date: date | None
     file_url: str | None
     created_at: datetime
+    renewal_of: uuid.UUID | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def include_verification(cls, value):
+        from app.models.supplier import SupplierCertification
+
+        if isinstance(value, SupplierCertification):
+            return dict(
+                {key: getattr(value, key) for key in cls.model_fields if hasattr(value, key)},
+                **(value.verification_data or {}),
+            )
+        return value
 
     model_config = {"from_attributes": True}
 
@@ -124,24 +256,34 @@ class SupplierCertificationListResponse(BaseModel):
 
 # ─── Evaluation ───
 
+class SupplierPenaltyEvent(BaseModel):
+    event_id: EvidenceText
+    kind: Literal["customer_disruption", "premium_freight"]
+    status: Literal["confirmed", "pending", "not_attributable"]
+    source_type: Literal["iqc", "scar"]
+    source_id: uuid.UUID
+
+
 class SupplierEvaluationCreate(BaseModel):
-    eval_period: str
-    eval_type: str
+    eval_period: str = Field(min_length=1, max_length=20)
+    eval_type: Literal["monthly", "quarterly", "annual", "event"]
     quality_score: float
     delivery_score: float
     service_score: float
-    capa_count: int | None = 0
-    finding_count: int | None = 0
-    premium_freight_count: int | None = 0
-    customer_disruption_count: int | None = 0
+    capa_count: int | None = Field(default=0, ge=0)
+    finding_count: int | None = Field(default=0, ge=0)
+    premium_freight_count: int | None = Field(default=0, ge=0)
+    customer_disruption_count: int | None = Field(default=0, ge=0)
     notes: str | None = None
-
-    @field_validator("eval_type")
-    @classmethod
-    def validate_eval_type(cls, v: str) -> str:
-        if v not in ("quarterly", "annual"):
-            raise ValueError('eval_type must be "quarterly" or "annual"')
-        return v
+    next_action: EvidenceText | None = None
+    status: Literal["draft", "pending_review"] = "draft"
+    rule_version: Literal["SUP-V1"] = "SUP-V1"
+    source_type: Literal["iqc", "scar"] | None = None
+    source_id: uuid.UUID | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=120)
+    approved: bool = False
+    premium_freight_enabled: bool = True
+    penalty_events: list[SupplierPenaltyEvent] | None = Field(default=None, max_length=100)
 
     @field_validator("quality_score", "delivery_score", "service_score")
     @classmethod
@@ -170,10 +312,35 @@ class SupplierEvaluationResponse(BaseModel):
     total_score: float
     grade: str
     notes: str | None
+    next_action: str | None = None
     evaluated_by: uuid.UUID
     created_at: datetime
+    status: Literal["legacy", "draft", "pending_review", "approved", "returned"] = "legacy"
+    rule_version: str | None = None
+    penalty_events: list[SupplierPenaltyEvent] | None = None
+    version: int | None = None
+    source_type: str | None = None
+    source_id: uuid.UUID | None = None
+    review_history: list["SupplierEvaluationReview"] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
+
+    @classmethod
+    def from_record(cls, record):
+        return cls.model_validate(cls.model_validate(record).model_dump() | (record.review_data or {}))
+
+
+class SupplierEvaluationReview(BaseModel):
+    action: Literal["submit", "approve", "return"]
+    actor_id: uuid.UUID
+    decided_at: datetime
+    reason: str | None = None
+
+
+class SupplierEvaluationDecision(BaseModel):
+    action: Literal["submit", "approve", "return"]
+    version: int = Field(ge=1)
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class SupplierEvaluationListResponse(BaseModel):
@@ -358,16 +525,26 @@ class IqcInspectionListResponse(BaseModel):
 
 # ─── Quality Dashboard ───
 
-class QualityKPI(BaseModel):
+class SupplierReceiptMetrics(BaseModel):
+    received_qty: int | None = None
+    confirmed_nonconforming_qty: int | None = None
+    sample_qty: int | None = None
+    sample_nonconformance_rate: float | None = None
+    batch_outcomes: dict[str, int] = Field(default_factory=dict)
+
+
+class QualityKPI(SupplierReceiptMetrics):
     total_suppliers: int
-    overall_ppm: float
-    batch_acceptance_rate: float
+    overall_ppm: float | None
+    batch_acceptance_rate: float | None
     open_scar_count: int
+    issued_scar_count: int = 0
+    overdue_scar_count: int = 0
 
 
 class PPMTrendPoint(BaseModel):
     month: str
-    ppm: float
+    ppm: float | None
 
 
 class GradeDistribution(BaseModel):
@@ -377,14 +554,16 @@ class GradeDistribution(BaseModel):
     D: int
 
 
-class SupplierRankingItem(BaseModel):
+class SupplierRankingItem(SupplierReceiptMetrics):
     supplier_id: uuid.UUID
     supplier_no: str
     name: str
     grade: str
-    ppm: float
-    batch_acceptance_rate: float
-    delivery_rate: float
+    ppm: float | None
+    batch_acceptance_rate: float | None
+    delivery_rate: float | None
+    on_time_lines: int | None = None
+    due_lines: int = 0
     open_scar_count: int
 
     model_config = {"from_attributes": True}
@@ -397,18 +576,39 @@ class QualityDashboardResponse(BaseModel):
     ranking: List[SupplierRankingItem]
 
 
-class SupplierQualityStats(BaseModel):
+class SupplierQualityStats(SupplierReceiptMetrics):
     grade: str
+    evaluation_id: uuid.UUID | None = None
+    eval_period: str | None = None
+    rule_version: str | None = None
     total_score: float
     quality_score: float
     delivery_score: float
+    delivery_rate: float | None = None
+    on_time_lines: int | None = None
+    due_lines: int = 0
     service_score: float
-    ppm: float
-    batch_acceptance_rate: float
+    ppm: float | None
+    batch_acceptance_rate: float | None
     total_inspections: int
     accepted_count: int
     scar_count: int
     open_scar_count: int
+
+
+class SupplierReceiptEvidence(BaseModel):
+    source_inspection_id: uuid.UUID
+    inspection_no: str
+    part_no: str | None
+    lot_no: str | None
+    inspection_date: date
+    received_quantity: int | None
+    sample_qty: int | None
+    sample_defect_quantity: int | None
+    confirmed_defect_quantity: int | None
+    sample_defect_rate: float | None
+    outcome: Literal["accepted", "rejected", "concession", "pending"]
+    amended: bool = False
 
 
 class SupplierQualityDetailResponse(BaseModel):
@@ -416,6 +616,19 @@ class SupplierQualityDetailResponse(BaseModel):
     stats: SupplierQualityStats
     ppm_trend: List[PPMTrendPoint]
     acceptance_trend: List[dict]
+    receipts: list[SupplierReceiptEvidence] = Field(default_factory=list)
+    delivery_lines: list["SupplierDeliveryEvidence"] = Field(default_factory=list)
+
+
+class SupplierDeliveryEvidence(BaseModel):
+    source_po_id: uuid.UUID
+    po_number: str
+    line_number: str
+    due_date: date
+    actual_delivery_date: date | None
+    required_quantity: float | None
+    received_quantity: float | None
+    status: Literal["on_time", "late", "pending_evidence", "cancelled_approved"]
 
 
 class SupplierCompareItem(BaseModel):
@@ -423,13 +636,19 @@ class SupplierCompareItem(BaseModel):
     name: str
     supplier_no: str
     grade: str
-    ppm: float
-    batch_acceptance_rate: float
-    delivery_rate: float
+    ppm: float | None
+    batch_acceptance_rate: float | None
+    delivery_rate: float | None
+    on_time_lines: int | None = None
+    due_lines: int = 0
     open_scar_count: int
     quality_score: float
     delivery_score: float
     service_score: float
+    eval_period: str | None = None
+    rule_version: str | None = None
+    part_no: str | None = None
+    source_inspections: list[uuid.UUID] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
 

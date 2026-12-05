@@ -7,7 +7,7 @@ Caller controls transaction boundaries.
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +26,7 @@ from app.models.erp import (
     ERPSupplier,
     ERPSyncJob,
 )
+from app.models.mes import MESProductionOrder
 from app.models.supplier import Supplier
 from app.services.erp_connector import get_erp_connector
 
@@ -583,7 +584,8 @@ class ERPSyncService:
 
 class ERPTraceabilityService:
     @staticmethod
-    async def query(db: AsyncSession, lot_no: str, direction: str = "forward") -> dict:
+    async def query(db: AsyncSession, lot_no: str, direction: str = "forward", *,
+                    factory_ids=None, product_line_codes=None, include_mes: bool = False) -> dict:
         """Bidirectional traceability query. Supports multiple PO/shipment lines per lot_no."""
         nodes = []
         edges = []
@@ -603,11 +605,19 @@ class ERPTraceabilityService:
                 seen_edge_keys.add(key)
 
         lot_node_id = f"lot:{lot_no}"
+        def scoped_lot(model):
+            query = select(model).where(model.lot_no == lot_no)
+            if factory_ids is not None:
+                query = query.where(model.factory_id.in_(factory_ids))
+            if product_line_codes is not None:
+                query = query.where(model.product_line_code.in_(product_line_codes))
+            return query
+
+        pos = list(await db.scalars(scoped_lot(ERPPurchaseOrder)))
+        shipments = list(await db.scalars(scoped_lot(ERPShipment)))
 
         if direction == "forward":
             # 1. Find POs by lot_no (may be multiple lines)
-            po_result = await db.execute(select(ERPPurchaseOrder).where(ERPPurchaseOrder.lot_no == lot_no))
-            pos = po_result.scalars().all()
             if pos:
                 _add_node(lot_node_id, "erp_lot", lot_no)
                 for po in pos:
@@ -628,8 +638,6 @@ class ERPTraceabilityService:
                 _add_node(lot_node_id, "erp_lot", lot_no)
 
             # 3. Find shipments by lot_no (may be multiple lines)
-            ship_result = await db.execute(select(ERPShipment).where(ERPShipment.lot_no == lot_no))
-            shipments = ship_result.scalars().all()
             for ship in shipments:
                 _add_node(f"shipment:{ship.shipment_number}", "shipment", ship.shipment_number)
                 _add_edge(lot_node_id, f"shipment:{ship.shipment_number}", "shipped_in")
@@ -645,22 +653,15 @@ class ERPTraceabilityService:
                         _add_node(f"customer:{ship.customer_code}", "customer", cust.name)
                         _add_edge(f"shipment:{ship.shipment_number}", f"customer:{ship.customer_code}", "delivered_to")
 
-            # MES gap
-            gaps.append({"type": "missing_mes_consumption", "message": "MES 工单投料/产出关联尚未建立", "node_id": lot_node_id})
-
         else:  # backward
             _add_node(lot_node_id, "erp_lot", lot_no)
 
             # 1. Find shipments by lot_no (may be multiple lines)
-            ship_result = await db.execute(select(ERPShipment).where(ERPShipment.lot_no == lot_no))
-            ships = ship_result.scalars().all()
-            for ship in ships:
+            for ship in shipments:
                 _add_node(f"shipment:{ship.shipment_number}", "shipment", ship.shipment_number)
                 _add_edge(f"shipment:{ship.shipment_number}", lot_node_id, "shipped_in")
 
             # 2. Find POs by lot_no (may be multiple lines)
-            po_result = await db.execute(select(ERPPurchaseOrder).where(ERPPurchaseOrder.lot_no == lot_no))
-            pos = po_result.scalars().all()
             for po in pos:
                 _add_node(f"po:{po.po_number}", "po", po.po_number)
                 _add_edge(f"po:{po.po_number}", lot_node_id, "purchased_as")
@@ -675,7 +676,25 @@ class ERPTraceabilityService:
                         _add_node(f"supplier:{po.supplier_code}", "supplier", sup.name)
                         _add_edge(f"po:{po.po_number}", f"supplier:{po.supplier_code}", "ordered_from")
 
-            # MES gap
+        work_orders = []
+        if include_mes:
+            source_scopes = {(row.factory_id, row.product_line_code, row.material_code) for row in [*pos, *shipments]
+                             if row.product_line_code and row.material_code}
+            if source_scopes:
+                work_orders = list(await db.scalars(select(MESProductionOrder.order_no).where(or_(*(
+                    (MESProductionOrder.factory_id == factory_id)
+                    & (MESProductionOrder.product_line_code == product_line_code)
+                    & MESProductionOrder.mes_raw_data.contains({"input_lots": [{"lot_no": lot_no, "material_code": material_code}]})
+                    for factory_id, product_line_code, material_code in source_scopes
+                )))))
+        for order in sorted(set(work_orders)):
+            order_id = f"work_order:{order}"
+            _add_node(order_id, "work_order", order)
+            if direction == "forward":
+                _add_edge(lot_node_id, order_id, "consumed_in")
+            else:
+                _add_edge(order_id, lot_node_id, "consumed_lot")
+        if not work_orders:
             gaps.append({"type": "missing_mes_consumption", "message": "MES 工单投料/产出关联尚未建立", "node_id": lot_node_id})
 
         return {"nodes": nodes, "edges": edges, "gaps": gaps}

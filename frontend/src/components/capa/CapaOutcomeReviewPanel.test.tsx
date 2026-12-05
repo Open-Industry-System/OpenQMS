@@ -18,7 +18,7 @@ const source = '00000000-0000-4000-8000-000000000004';
 const fixture: CapaOutcomeReview = {
   report_id: id, status: 'D8_APPROVAL_PENDING', contract: 'capa.outcome-review.v1',
   review_round_id: '00000000-0000-4000-8000-000000000002', revision: '1'.repeat(64), binding_status: 'pending',
-  d5_measures: [],
+  d5_measures: [], corrective_actions: [], effectiveness_verifications: [],
   core: { d4_root_cause: '扭矩不足', d5_correction: '更换扭矩控制工具', d6_verification: '实施后复测合格', d7_prevention: '更新点检要求' },
   verifications: [{
     verification_id: '00000000-0000-4000-8000-000000000003', capa_id: id,

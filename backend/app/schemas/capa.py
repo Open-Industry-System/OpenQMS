@@ -1,13 +1,20 @@
 import uuid
 from datetime import date, datetime
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.database_text import DatabaseTextInput
 from app.schemas.recommendation_stage import StageRunSchema
 from app.state_machines.eightd_state import EightDState
 
 
-from app.schemas.database_text import DatabaseTextInput
+class CAPAOrigin(DatabaseTextInput):
+    kind: Literal["internal_incident", "iqc_inspection"]
+    record_id: uuid.UUID | None = None
+    document_no: str = Field(min_length=1, max_length=200)
+    evidence_ref: str | None = Field(default=None, max_length=500)
+
 
 class CAPACreate(DatabaseTextInput):
     title: str
@@ -16,6 +23,17 @@ class CAPACreate(DatabaseTextInput):
     due_date: date | None = None
     product_line_code: str = "DC-DC-100"
     supplier_id: uuid.UUID | None = None
+    origin: CAPAOrigin | None = None
+    part_no: str | None = Field(default=None, max_length=100)
+    part_revision: str | None = Field(default=None, max_length=80)
+    lot_no: str | None = Field(default=None, max_length=100)
+
+
+class CAPAConfirmNoAffected(DatabaseTextInput):
+    # R6 passes the manual decision expectation as sibling fields.
+    model_config = ConfigDict(extra="allow")
+
+    reason: str | None = Field(default=None, max_length=2000)
 
 
 class CAPAUpdate(DatabaseTextInput):
@@ -36,6 +54,8 @@ class CAPAUpdate(DatabaseTextInput):
     fmea_node_id: str | None = None
     product_line_code: str | None = None
     supplier_id: uuid.UUID | None = None
+    d2_fact: dict | None = None
+    revision_reason: str | None = Field(default=None, max_length=2000)
 
 
 class CAPATriggerScarRequest(DatabaseTextInput):
@@ -44,6 +64,7 @@ class CAPATriggerScarRequest(DatabaseTextInput):
     requested_action: str | None = None
     due_date: date | None = None
     affected_batches: list[str] | None = None  # None = use D3; [] = clear
+    existing_scar_id: uuid.UUID | None = None
 
 
 class LinkedScarSchema(BaseModel):
@@ -97,12 +118,23 @@ class CAPAResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     d4_retry_count: int = 0  # P1-3: D4 验证回退计数，API/e2e 可观察
+    closure_version: int | None = None
+    previous_report_id: uuid.UUID | None = None
+    previous_closures: list[dict] = Field(default_factory=list)
     supplier_id: uuid.UUID | None = None
     supplier_no: str | None = None
     supplier_name: str | None = None
     scar_ref_id: uuid.UUID | None = None
+    source_finding_id: uuid.UUID | None = None
+    part_no: str | None = None
+    part_revision: str | None = None
+    lot_no: str | None = None
+    sources: list[dict] = Field(default_factory=list)
+    d2_fact: dict | None = None
+    d2_fact_history: list[dict] = Field(default_factory=list)
     linked_scar: LinkedScarSchema | None = None
     d3_affected_lots: list[str] = []
+    submission_status: str | None = None
     supplier_risk_input: SupplierRiskInputProjection | None = None
     lateral_diffusion: dict | None = None
 
@@ -227,4 +259,5 @@ class AdvanceRequest(BaseModel):
     expected_review_round_id: uuid.UUID | None = None
     target_state: EightDState | None = None   # 显式；None = 线性 next（D1→D6→D7_PREVENTION、D8→ARCHIVED）
     reject_reason: str | None = None          # target=D7_PREVENTION（自 D8_APPROVAL_PENDING）时必填
+    closure_conclusion: str | None = Field(default=None, max_length=8000)
     d7_skip_reasons: list[dict] | None = None  # 不变

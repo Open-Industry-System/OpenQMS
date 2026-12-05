@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,7 @@ from app.models.audit_finding import AuditFinding
 from app.models.audit_plan import AuditPlan
 from app.models.audit_program import AuditProgram
 from app.models.capa import CAPAEightD
+from app.models.customer_quality import Customer
 from app.models.user import User
 from app.services.embedding_outbox import enqueue_embedding
 
@@ -77,6 +78,9 @@ async def list_audit_programs(
     audit_type: str | None = None,
     status: str | None = None,
     factory_id: uuid.UUID | None = None,
+    *,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
+    allowed_product_line_codes: list[str] | None = None,
 ) -> tuple[list[AuditProgram], int]:
     query = select(AuditProgram)
     count_query = select(func.count()).select_from(AuditProgram)
@@ -90,9 +94,11 @@ async def list_audit_programs(
     if status:
         query = query.where(AuditProgram.status == status)
         count_query = count_query.where(AuditProgram.status == status)
-    if factory_id is not None:
-        query = query.where(AuditProgram.factory_id == factory_id)
-        count_query = count_query.where(AuditProgram.factory_id == factory_id)
+    conditions = _audit_scope_conditions(AuditProgram, factory_id, allowed_factory_ids)
+    if allowed_product_line_codes is not None:
+        conditions.append(_program_line_condition(allowed_product_line_codes))
+    query = query.where(*conditions)
+    count_query = count_query.where(*conditions)
 
     query = query.order_by(AuditProgram.created_at.desc())
     query = query.offset((page - 1) * page_size).limit(page_size)
@@ -118,10 +124,13 @@ async def create_audit_program(
     criteria: str,
     user_id: uuid.UUID,
     factory_id: uuid.UUID | None = None,
+    product_line_code: str | None = None,
+    internal_audit_data: dict | None = None,
 ) -> AuditProgram:
     program_no = await _generate_program_no(db, audit_type, program_year)
 
     program = AuditProgram(
+        program_id=uuid.uuid4(),
         program_no=program_no,
         program_year=program_year,
         audit_type=audit_type,
@@ -130,6 +139,8 @@ async def create_audit_program(
         status="planned",
         created_by=user_id,
         factory_id=factory_id,
+        product_line_code=product_line_code,
+        internal_audit_data=internal_audit_data,
     )
     db.add(program)
 
@@ -146,6 +157,7 @@ async def create_audit_program(
             "status": "planned",
         },
         operated_by=user_id,
+        factory_id=factory_id,
     )
     db.add(audit_log)
 
@@ -256,6 +268,13 @@ async def list_audit_plans(
     product_line_code: str | None = None,
     factory_id: uuid.UUID | None = None,
     allowed_product_line_codes: list[str] | None = None,
+    *,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
+    excluded_category: str | None = None,
+    customer_id: uuid.UUID | None = None,
+    finding_stage: str | None = None,
+    program_year: int | None = None,
+    audit_type: str | None = None,
 ) -> tuple[list[AuditPlan], int]:
     query = select(AuditPlan)
     count_query = select(func.count()).select_from(AuditPlan)
@@ -263,6 +282,14 @@ async def list_audit_plans(
     if program_id is not None:
         query = query.where(AuditPlan.program_id == program_id)
         count_query = count_query.where(AuditPlan.program_id == program_id)
+    if program_year is not None or audit_type is not None:
+        matched_program = select(AuditProgram.program_id).where(AuditProgram.program_id == AuditPlan.program_id)
+        if program_year is not None:
+            matched_program = matched_program.where(AuditProgram.program_year == program_year)
+        if audit_type is not None:
+            matched_program = matched_program.where(AuditProgram.audit_type == audit_type)
+        query = query.where(matched_program.exists())
+        count_query = count_query.where(matched_program.exists())
     if status:
         query = query.where(AuditPlan.status == status)
         count_query = count_query.where(AuditPlan.status == status)
@@ -275,6 +302,29 @@ async def list_audit_plans(
     if audit_category:
         query = query.where(AuditPlan.audit_category == audit_category)
         count_query = count_query.where(AuditPlan.audit_category == audit_category)
+    if excluded_category:
+        query = query.where(AuditPlan.audit_category != excluded_category)
+        count_query = count_query.where(AuditPlan.audit_category != excluded_category)
+    if customer_id is not None:
+        customer_filter = audit_customer_filter(customer_id)
+        query = query.where(customer_filter)
+        count_query = count_query.where(customer_filter)
+    if finding_stage == "awaiting_customer_confirmation":
+        pending = select(AuditFinding.finding_id).where(
+            AuditFinding.audit_id == AuditPlan.audit_id,
+            AuditFinding.factory_id == AuditPlan.factory_id,
+            *audit_pending_confirmation_conditions(),
+        ).exists()
+        query = query.where(pending)
+        count_query = count_query.where(pending)
+    if finding_stage == "open_internal_major":
+        pending = select(AuditFinding.finding_id).where(
+            AuditFinding.audit_id == AuditPlan.audit_id, AuditFinding.factory_id == AuditPlan.factory_id,
+            AuditFinding.finding_type == "major_nc", AuditFinding.status.in_(("open", "in_progress")),
+        ).exists()
+        requirements = (AuditPlan.audit_category == "internal", AuditPlan.status.not_in(("completed", "cancelled")), pending)
+        query = query.where(*requirements)
+        count_query = count_query.where(*requirements)
     if customer_type:
         query = query.where(AuditPlan.customer_type == customer_type)
         count_query = count_query.where(AuditPlan.customer_type == customer_type)
@@ -288,8 +338,11 @@ async def list_audit_plans(
         query = query.where(AuditPlan.product_line_code == product_line_code)
         count_query = count_query.where(AuditPlan.product_line_code == product_line_code)
     if factory_id is not None:
-        query = query.join(AuditProgram, AuditPlan.program_id == AuditProgram.program_id).where(AuditProgram.factory_id == factory_id)
-        count_query = count_query.join(AuditProgram, AuditPlan.program_id == AuditProgram.program_id).where(AuditProgram.factory_id == factory_id)
+        query = query.where(AuditPlan.factory_id == factory_id)
+        count_query = count_query.where(AuditPlan.factory_id == factory_id)
+    if allowed_factory_ids is not None:
+        query = query.where(AuditPlan.factory_id.in_(allowed_factory_ids))
+        count_query = count_query.where(AuditPlan.factory_id.in_(allowed_factory_ids))
     if allowed_product_line_codes is not None:
         query = query.where(AuditPlan.product_line_code.in_(allowed_product_line_codes))
         count_query = count_query.where(AuditPlan.product_line_code.in_(allowed_product_line_codes))
@@ -310,6 +363,22 @@ async def get_audit_plan(db: AsyncSession, audit_id: uuid.UUID) -> AuditPlan | N
     return await db.get(AuditPlan, audit_id)
 
 
+def audit_customer_filter(customer_id):
+    legacy = select(Customer.customer_id).where(
+        Customer.customer_id == customer_id, Customer.name == AuditPlan.customer_name,
+        Customer.factory_id == AuditPlan.factory_id,
+    ).exists()
+    return or_(AuditPlan.customer_id == customer_id, AuditPlan.customer_id.is_(None) & legacy)
+
+
+def audit_pending_confirmation_conditions():
+    return (
+        AuditFinding.status.in_(["open", "in_progress"]),
+        AuditFinding.customer_confirmed.is_(False),
+        AuditFinding.finding_type.in_(["major_nc", "minor_nc"]),
+    )
+
+
 async def create_audit_plan(
     db: AsyncSession,
     program_id: uuid.UUID,
@@ -322,6 +391,7 @@ async def create_audit_plan(
     user_id: uuid.UUID,
     product_line_code: str | None = None,
     factory_id: uuid.UUID | None = None,
+    audit_category: str = "internal",
 ) -> AuditPlan:
     program = await db.get(AuditProgram, program_id)
     if program and program.audit_type == "customer":
@@ -335,6 +405,7 @@ async def create_audit_plan(
         await _check_auditor_qualification(db, lead_auditor)
 
     plan = AuditPlan(
+        audit_id=uuid.uuid4(),
         plan_no=plan_no,
         program_id=program_id,
         audit_scope=audit_scope,
@@ -344,6 +415,7 @@ async def create_audit_plan(
         team_members=team_members or [],
         checklist=checklist or [],
         status="planned",
+        audit_category=audit_category,
         created_by=user_id,
         product_line_code=product_line_code,
         factory_id=factory_id,
@@ -595,6 +667,11 @@ async def list_audit_findings(
     finding_type: str | None = None,
     status: str | None = None,
     factory_id: uuid.UUID | None = None,
+    *,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
+    allowed_product_line_codes: list[str] | None = None,
+    excluded_category: str | None = None,
+    finding_stage: str | None = None,
 ) -> tuple[list[AuditFinding], int]:
     query = select(AuditFinding)
     count_query = select(func.count()).select_from(AuditFinding)
@@ -611,6 +688,23 @@ async def list_audit_findings(
     if factory_id is not None:
         query = query.where(AuditFinding.factory_id == factory_id)
         count_query = count_query.where(AuditFinding.factory_id == factory_id)
+
+    if allowed_factory_ids is not None:
+        query = query.where(AuditFinding.factory_id.in_(allowed_factory_ids))
+        count_query = count_query.where(AuditFinding.factory_id.in_(allowed_factory_ids))
+    if allowed_product_line_codes is not None or excluded_category:
+        plan_in_scope = select(AuditPlan.audit_id).where(
+            AuditPlan.factory_id == AuditFinding.factory_id,
+        )
+        if allowed_product_line_codes is not None:
+            plan_in_scope = plan_in_scope.where(AuditPlan.product_line_code.in_(allowed_product_line_codes))
+        if excluded_category:
+            plan_in_scope = plan_in_scope.where(AuditPlan.audit_category != excluded_category)
+        query = query.where(AuditFinding.audit_id.in_(plan_in_scope))
+        count_query = count_query.where(AuditFinding.audit_id.in_(plan_in_scope))
+    if finding_stage == "awaiting_customer_confirmation":
+        query = query.where(*audit_pending_confirmation_conditions())
+        count_query = count_query.where(*audit_pending_confirmation_conditions())
 
     query = query.order_by(AuditFinding.created_at.desc())
     query = query.offset((page - 1) * page_size).limit(page_size)
@@ -640,8 +734,10 @@ async def create_audit_finding(
     due_date: date | None,
     user_id: uuid.UUID,
     factory_id: uuid.UUID | None = None,
+    internal_audit_data: dict | None = None,
 ) -> AuditFinding:
     finding = AuditFinding(
+        finding_id=uuid.uuid4(),
         audit_id=audit_id,
         clause_ref=clause_ref,
         finding_type=finding_type,
@@ -653,6 +749,7 @@ async def create_audit_finding(
         status="open",
         created_by=user_id,
         factory_id=factory_id,
+        internal_audit_data=internal_audit_data,
     )
     db.add(finding)
 
@@ -668,6 +765,7 @@ async def create_audit_finding(
             "status": "open",
         },
         operated_by=user_id,
+        factory_id=factory_id,
     )
     db.add(audit_log)
 
@@ -693,6 +791,7 @@ async def update_audit_finding(
     due_date: date | None,
     user_id: uuid.UUID,
     status: str | None = None,
+    change_reason: str | None = None,
 ) -> AuditFinding:
     changed = {}
 
@@ -723,6 +822,8 @@ async def update_audit_finding(
 
     if not changed:
         return finding
+    if change_reason is not None:
+        changed["change_reason"] = {"before": None, "after": change_reason}
 
     audit_log = AuditLog(
         table_name="audit_findings",
@@ -772,9 +873,13 @@ async def create_capa_from_finding(
     db: AsyncSession,
     finding: AuditFinding,
     user_id: uuid.UUID,
+    *,
+    parent_plan: AuditPlan | None = None,
 ) -> CAPAEightD:
     if finding.capa_ref_id is not None:
         raise ValueError("finding already has an associated CAPA")
+    if parent_plan and not parent_plan.product_line_code:
+        raise ValueError("关联 8D 前须确定审核产品线")
 
     # Inherit coordinates from the real finding and its owning audit plan;
     # do not rely on the CAPA model's default product line.
@@ -839,49 +944,59 @@ async def create_capa_from_finding(
 # Stats
 # ───────────────────────────────────────────────
 
-async def get_audit_stats(db: AsyncSession, factory_id: uuid.UUID | None = None) -> dict:
-    program_query = select(func.count()).select_from(AuditProgram)
+def _audit_scope_conditions(model, factory_id, allowed_factory_ids):
+    conditions = []
     if factory_id is not None:
-        program_query = program_query.where(AuditProgram.factory_id == factory_id)
-    program_result = await db.execute(program_query)
-    program_count = program_result.scalar() or 0
+        conditions.append(model.factory_id == factory_id)
+    if allowed_factory_ids is not None:
+        conditions.append(model.factory_id.in_(allowed_factory_ids))
+    return conditions
 
-    # AuditPlan doesn't have factory_id; join through AuditProgram
-    plan_base = select(func.count()).select_from(AuditPlan).join(
-        AuditProgram, AuditPlan.program_id == AuditProgram.program_id
-    )
-    if factory_id is not None:
-        plan_base = plan_base.where(AuditProgram.factory_id == factory_id)
 
-    planned_result = await db.execute(
-        plan_base.where(AuditPlan.status == "planned")
-    )
-    planned_count = planned_result.scalar() or 0
+def _program_line_condition(codes):
+    if codes:
+        return AuditProgram.product_line_code.is_(None) | AuditProgram.product_line_code.in_(codes)
+    return AuditProgram.product_line_code.in_(codes)
 
-    in_progress_result = await db.execute(
-        plan_base.where(AuditPlan.status == "in_progress")
-    )
-    in_progress_count = in_progress_result.scalar() or 0
 
-    completed_result = await db.execute(
-        plan_base.where(AuditPlan.status == "completed")
-    )
-    completed_count = completed_result.scalar() or 0
+async def get_audit_stats(
+    db: AsyncSession,
+    factory_id: uuid.UUID | None = None,
+    *,
+    audit_category: str | None = None,
+    product_line_code: str | None = None,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
+    allowed_product_line_codes: list[str] | None = None,
+) -> dict:
+    program_scope = _audit_scope_conditions(AuditProgram, factory_id, allowed_factory_ids)
+    plan_scope = _audit_scope_conditions(AuditPlan, factory_id, allowed_factory_ids)
+    if allowed_product_line_codes is not None:
+        program_scope.append(_program_line_condition(allowed_product_line_codes))
+        plan_scope.append(AuditPlan.product_line_code.in_(allowed_product_line_codes))
+    if product_line_code is not None:
+        program_scope.append(AuditProgram.product_line_code == product_line_code)
+        plan_scope.append(AuditPlan.product_line_code == product_line_code)
+    if audit_category == "internal":
+        program_scope.append(AuditProgram.audit_type != "customer")
+    if audit_category is not None:
+        plan_scope.append(AuditPlan.audit_category == audit_category)
 
-    finding_factory_filter = [AuditFinding.factory_id == factory_id] if factory_id else []
-    open_findings_result = await db.execute(
-        select(func.count()).select_from(AuditFinding).where(AuditFinding.status == "open",
-        *finding_factory_filter)
-    )
-    open_findings = open_findings_result.scalar() or 0
+    program_count = await db.scalar(select(func.count()).select_from(AuditProgram).where(*program_scope)) or 0
+    plan_base = select(func.count()).select_from(AuditPlan).where(*plan_scope)
+    planned_count = await db.scalar(plan_base.where(AuditPlan.status == "planned")) or 0
+    in_progress_count = await db.scalar(plan_base.where(AuditPlan.status == "in_progress")) or 0
+    completed_count = await db.scalar(plan_base.where(AuditPlan.status == "completed")) or 0
 
-    major_nc_result = await db.execute(
-        select(func.count())
-        .select_from(AuditFinding)
-        .where(AuditFinding.finding_type == "major_nc", AuditFinding.status == "open",
-        *finding_factory_filter)
+    findings_base = (
+        select(func.count()).select_from(AuditFinding)
+        .join(AuditPlan, AuditPlan.audit_id == AuditFinding.audit_id)
+        .where(AuditFinding.factory_id == AuditPlan.factory_id, *plan_scope)
     )
-    major_nc_count = major_nc_result.scalar() or 0
+    open_findings = await db.scalar(findings_base.where(AuditFinding.status == "open")) or 0
+    major = findings_base.where(AuditFinding.finding_type == "major_nc", AuditFinding.status.in_(("open", "in_progress")))
+    if audit_category == "internal":
+        major = major.where(AuditPlan.status.not_in(("completed", "cancelled")))
+    major_nc_count = await db.scalar(major) or 0
 
     return {
         "program_count": program_count,
@@ -923,15 +1038,22 @@ async def update_auditor_info(
     qualifications: list | None,
     last_qualification_date: date | None,
     user_id: uuid.UUID,
+    qualification_basis: str | None = None,
+    minimum_annual_audits: int | None = None,
 ) -> User:
     changed = {}
     old_info = user.auditor_info or {}
 
     if is_auditor:
-        new_info = {
+        new_info = old_info | {
+            "is_auditor": True,
             "qualifications": qualifications or [],
-            "last_qualification_date": last_qualification_date.isoformat() if last_qualification_date else None,
+            "last_qualification_date": last_qualification_date.isoformat() if last_qualification_date else old_info.get("last_qualification_date"),
         }
+        if qualification_basis is not None:
+            new_info["qualification_basis"] = qualification_basis
+        if minimum_annual_audits is not None:
+            new_info["minimum_annual_audits"] = minimum_annual_audits
         if new_info != old_info:
             changed["auditor_info"] = {"before": old_info, "after": new_info}
             user.auditor_info = new_info

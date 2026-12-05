@@ -128,19 +128,23 @@ async def test_heatmap_export_neutralizes_all_text_fields(monkeypatch, format):
     from unittest.mock import AsyncMock
     from app.services.supply_chain_risk_map import service
     payload = '=HYPERLINK("https://attacker.invalid","click")'
-    heatmap = SimpleNamespace(columns=[SimpleNamespace(label=payload)], rows=[SimpleNamespace(
+    heatmap = SimpleNamespace(period='2026-11', columns=[SimpleNamespace(label=payload)], rows=[SimpleNamespace(
         supplier_name=payload, cells=[SimpleNamespace(value=-2.5, source=payload)]
     )])
+    db = AsyncMock()
+    db.scalars.return_value = []
     monkeypatch.setattr(service, 'get_heatmap_data', AsyncMock(return_value=heatmap))
-    response = await service.export_heatmap(None, None, '2026-11', format)
+    response = await service.export_heatmap(db, None, '2026-11', format)
     chunks = [chunk async for chunk in response.body_iterator]
     if format == 'excel':
-        sheet = load_workbook(BytesIO(b''.join(chunks))).active
+        sheet = load_workbook(BytesIO(b''.join(chunks)))['风险热力图']
         assert sheet['A2'].value == payload
         assert sheet['A2'].data_type == 's'
         assert sheet['B2'].value == -2.5
-        assert sheet['D2'].data_type == 's'
+        assert sheet['C2'].value == payload
+        assert sheet['C2'].data_type == 's'
         assert sheet['B1'].data_type == 's'
+        assert sheet['C1'].data_type == 's'
     else:
         rows = list(csv.reader(''.join(chunks).splitlines()))
         assert rows[0][1] == "'" + payload

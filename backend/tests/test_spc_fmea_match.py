@@ -21,6 +21,8 @@ from app.models.role import RoleDefinition
 from app.models.product_line import ProductLine
 from app.models.factory import Factory
 from app.database import Base
+from sqlalchemy import select
+from app.services.version_service import create_cp_version
 
 import app.models  # noqa: F401 — ensure all FK-referenced tables are registered in Base.metadata
 
@@ -226,6 +228,21 @@ class TestMatchFMEAForAlarm:
         recs = await match_fmea_for_alarm(db, alarm)
         assert len(recs) >= 1
         assert any(r["match_source"] == "control_plan" for r in recs)
+
+    async def test_match_keeps_the_released_control_plan_binding_during_revision(
+        self, db, alarm, control_plan_with_binding, fmea_document,
+    ):
+        await db.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+        cp = control_plan_with_binding
+        cp.status = "approved"
+        await create_cp_version(db, cp, "approve", "发布", fmea_document.created_by, commit=False)
+        cp.status = "draft"
+        row = await db.scalar(select(ControlPlanItem).where(ControlPlanItem.cp_id == cp.cp_id))
+        row.spc_chart_id = None
+        await db.flush()
+
+        recommendations = await match_fmea_for_alarm(db, alarm)
+        assert any(result["match_source"] == "control_plan" for result in recommendations)
 
     async def test_caching(self, db, alarm, control_plan_with_binding):
         """第一次调用计算并写入缓存，第二次调用重复计算但结果一致（API 层负责读缓存）。"""

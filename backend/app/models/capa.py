@@ -36,6 +36,7 @@ class CAPAEightD(Base):
     d6_verification: Mapped[str | None] = mapped_column(Text)
     d7_prevention: Mapped[str | None] = mapped_column(Text)
     d8_closure: Mapped[str | None] = mapped_column(Text)
+    gate_evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     fmea_ref_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("fmea_documents.fmea_id")
     )
@@ -56,6 +57,42 @@ class CAPAEightD(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+    @property
+    def part_no(self) -> str | None:
+        return (self.gate_evidence or {}).get("part_no")
+
+    @property
+    def part_revision(self) -> str | None:
+        return (self.gate_evidence or {}).get("part_revision")
+
+    @property
+    def lot_no(self) -> str | None:
+        return (self.gate_evidence or {}).get("lot_no")
+
+    @property
+    def sources(self) -> list[dict]:
+        return (self.gate_evidence or {}).get("sources", [])
+
+    @property
+    def d2_fact_history(self) -> list[dict]:
+        return (self.gate_evidence or {}).get("d2_fact_history", [])
+
+    @property
+    def d2_fact(self) -> dict | None:
+        return self.d2_fact_history[-1]["fact"] if self.d2_fact_history else None
+
+    @property
+    def previous_report_id(self) -> str | None:
+        return (self.gate_evidence or {}).get("previous_report_id")
+
+    @property
+    def closure_version(self) -> int | None:
+        return (self.gate_evidence or {}).get("closure_version")
+
+    @property
+    def previous_closures(self) -> list[dict]:
+        return (self.gate_evidence or {}).get("previous_closures", [])
 
 
 class CapaRootCauseVerification(Base):
