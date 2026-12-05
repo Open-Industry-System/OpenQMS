@@ -36,13 +36,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          python3 trusted/scripts/oracle-ci-gate.py --run-id "$RUN_ID" > plan.json
+          python3 trusted/scripts/oracle-ci-gate.py --run-id "$RUN_ID" --report-superseded > plan.json
           python3 - <<'PY'
           import json, os
           plan = json.load(open('plan.json'))
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              for key in ('sha', 'kind', 'pr'):
-                  print(f'{key}={plan[key]}', file=output)
+          if plan.get('outcome') == 'superseded':
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+                  print(f'CI run {os.environ["RUN_ID"]}: superseded ({plan["reason"]}). Deployment skipped.', file=summary)
+          else:
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  for key in ('sha', 'kind', 'pr'):
+                      print(f'{key}={plan[key]}', file=output)
           PY
 
   deploy:
@@ -52,8 +56,10 @@ jobs:
       pull-requests: write
       issues: read
     if: >-
-      needs.authorize.outputs.kind == 'production' ||
-      (vars.ORACLE_PREVIEW_ENABLED == 'true' && vars.ORACLE_SHARED_TEST_ENABLED != 'true')
+      needs.authorize.result == 'success' &&
+      (needs.authorize.outputs.kind == 'production' ||
+       (needs.authorize.outputs.kind == 'preview' &&
+        vars.ORACLE_PREVIEW_ENABLED == 'true' && vars.ORACLE_SHARED_TEST_ENABLED != 'true'))
     needs: authorize
     runs-on: ubuntu-24.04
     environment: oracle-${{ needs.authorize.outputs.kind }}
