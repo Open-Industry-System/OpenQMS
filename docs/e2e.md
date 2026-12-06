@@ -26,6 +26,8 @@ Compose 模块门禁可以在未配置 Agent 附件测试的情况下运行。�
 
 Agent 门禁默认从当前检出运行。Chromium 依赖经过归属核验的独立库，使用 `TEST_DATABASE_URL` 和 `OPENQMS_TEST_RESOURCE_FILE`。按需用 `AGENT_GATE_ROOT`、`AGENT_TEST_DATABASE_URL` 和 `AGENT_TEST_RESOURCE_FILE` 指定独立的运行时环境。 [Agent 门禁与验收结果](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)
 
+R6 合流后的 Agent Chromium 门禁沿用统一入口，旧试点的撤权检查并入 AG-11、AG-20、AG-22 的联合用例。撤权时清除已展示内容和已选任务，并验证员工直连原请求会被拒绝。R6 的切换、候选确认和兼容读取仍由专用浏览器与服务测试覆盖。
+
 ## 专项 E2E
 
 通过 `TEST_ARGS` 显式运行现有专项回归。例如 CAPA 的分阶段、AI 草稿、外部联动，以及语言切换。

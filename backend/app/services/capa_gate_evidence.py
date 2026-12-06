@@ -28,7 +28,9 @@ def _record(capa: CAPAEightD, key: str, value: dict) -> None:
     capa.gate_evidence = (capa.gate_evidence or {}) | {key: [*records(capa, key), value]}
 
 
-async def prepare_origin(db: AsyncSession, request: CAPACreate, factory_id: uuid.UUID) -> tuple[dict | None, CAPAEightD | None]:
+async def prepare_origin(
+    db: AsyncSession, request: CAPACreate, factory_id: uuid.UUID,
+) -> tuple[dict | None, uuid.UUID | None]:
     origin = request.origin
     if origin is None:
         return None, None
@@ -44,7 +46,7 @@ async def prepare_origin(db: AsyncSession, request: CAPACreate, factory_id: uuid
                 or inspection.lot_no != request.lot_no or inspection.supplier_id != request.supplier_id
                 or (inspection.part_revision and inspection.part_revision != request.part_revision)):
             raise ValueError("来料来源与 8D 工厂、产品线、供应商或零件批次不符")
-        existing = await db.scalar(select(CAPAEightD).where(
+        existing = await db.scalar(select(CAPAEightD.report_id).where(
             CAPAEightD.factory_id == factory_id, CAPAEightD.product_line_code == request.product_line_code,
             CAPAEightD.status.not_in(("D8_CLOSURE", "ARCHIVED")),
             CAPAEightD.gate_evidence["sources"].contains([{"kind": origin.kind, "record_id": str(origin.record_id)}]),
@@ -149,8 +151,17 @@ async def _confirmed_causes(db: AsyncSession, capa: CAPAEightD) -> list[CapaRoot
 async def add_action(db: AsyncSession, capa: CAPAEightD, request: CorrectiveAction, actor_id: uuid.UUID) -> dict:
     if capa.status != "D5_CORRECTION":
         raise ValueError("永久纠正措施须在 D5 阶段登记")
-    causes = await _confirmed_causes(db, capa)
-    cause = next((cause for cause in causes if cause.verification_id == request.verification_id), None)
+    from app.services.capa_verification_sources import authorize_verifications
+
+    await authorize_verifications(db, capa.report_id, actor_id=actor_id,
+        verification_id=request.verification_id, lock=True)
+    cause = await db.scalar(select(CapaRootCauseVerification).where(
+        CapaRootCauseVerification.verification_id == request.verification_id,
+        CapaRootCauseVerification.capa_id == capa.report_id,
+        CapaRootCauseVerification.factory_id == capa.factory_id,
+        CapaRootCauseVerification.conclusion == "passed",
+        CapaRootCauseVerification.verified_by.is_not(None),
+    ))
     if not cause:
         raise ValueError("措施必须关联本 8D 已确认的根因")
     if not await active_participant(db, request.owner_id, capa.factory_id, capa.product_line_code):
@@ -208,7 +219,9 @@ def require_effectiveness(capa: CAPAEightD) -> dict:
     return entries[-1]
 
 
-async def record_recurrence(db: AsyncSession, capa: CAPAEightD, request: RecurrenceCreate, actor_id: uuid.UUID) -> CAPAEightD:
+async def record_recurrence(
+    db: AsyncSession, capa: CAPAEightD, request: RecurrenceCreate, actor_id: uuid.UUID,
+) -> uuid.UUID:
     from app.services.capa_service import _create_capa_without_commit
 
     if capa.status not in {"D8_CLOSURE", "ARCHIVED"}:
@@ -219,7 +232,7 @@ async def record_recurrence(db: AsyncSession, capa: CAPAEightD, request: Recurre
         if record["source_ref"] == request.source_ref:
             if record["lot_no"] != request.lot_no:
                 raise ValueError("复发来源已绑定其他批次")
-            return await db.get(CAPAEightD, uuid.UUID(record["report_id"]))
+            return uuid.UUID(record["report_id"])
     new_report = await _create_capa_without_commit(
         db, capa.title, f"8D-REC-{uuid.uuid4().hex[:16]}", capa.severity, None, actor_id,
         capa.product_line_code, capa.factory_id, capa.supplier_id,
@@ -230,14 +243,19 @@ async def record_recurrence(db: AsyncSession, capa: CAPAEightD, request: Recurre
         "part_revision": capa.part_revision, "lot_no": request.lot_no,
         "sources": [{"kind": "recurrence", "document_no": request.source_ref}],
     }
-    entry = {**request.model_dump(), "report_id": str(new_report.report_id)}
+    new_report_id = new_report.report_id
+    entry = {**request.model_dump(), "report_id": str(new_report_id)}
     _record(capa, "recurrences", entry)
     await _commit(db, capa, actor_id, "D8_RECURRENCE_RECORDED", entry)
-    await db.refresh(new_report)
-    return new_report
+    return new_report_id
 
 
 async def reopen(db: AsyncSession, capa: CAPAEightD, request: ReopenRequest, actor_id: uuid.UUID) -> CAPAEightD:
+    from app.services.capa_r6_local_closure import eligible, latest
+    from app.services.capa_review_guard import ReviewedContentLocked
+
+    if await eligible(db, capa.report_id) or await latest(db, capa.report_id, "prevention"):
+        raise ReviewedContentLocked()
     if capa.status != "D8_CLOSURE":
         raise ValueError("仅已结案的 8D 可重新启动验证")
     approval = await db.scalar(
@@ -297,6 +315,9 @@ async def release_containment(db: AsyncSession, capa: CAPAEightD, request: Conta
 
 
 async def _commit(db: AsyncSession, capa: CAPAEightD, actor_id: uuid.UUID, action: str, changes: dict) -> None:
+    from app.services.capa_d4_material import bump_material
+
     db.add(AuditLog(table_name="capa_eightd", record_id=capa.report_id, action=action, changed_fields=changes,
                     operated_by=actor_id, factory_id=capa.factory_id))
+    await bump_material(db, capa.report_id)
     await db.commit()

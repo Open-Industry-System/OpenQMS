@@ -115,13 +115,16 @@ async def test_tenant_bootstrap_matches_canonical_business_objects(disposable_pu
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("predecessor", "state"), [
-    ("tv014_r5_responses", "module_gate_predecessor"),
+    ("tv014_r5_responses", "r5_responses_predecessor"),
     ("tv015_module_gate_evidence", "agent_product_predecessor"),
+    ("tv016_agent_product_gates", "agent_product_head"),
 ])
 async def test_tenant_attachment_delta_matches_current_public_schema(disposable_public_db, predecessor, state):
     import asyncio
 
     from app.services import tenant_migrator
+
+    from tests.migrations.test_agent_readonly_controls_delta import _seed_history
 
     cfg = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
     cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
@@ -156,9 +159,24 @@ async def test_tenant_attachment_delta_matches_current_public_schema(disposable_
         async with maintenance_connection(engine, attempt) as maintenance:
             assert await maintenance.run_migration(predecessor) == predecessor
             assert await maintenance.schema_state() == state
+            evidence_query = None
+            if state in {"agent_product_head", "agent_product_predecessor"}:
+                async with engine.begin() as setup:
+                    ids = await setup.run_sync(lambda conn: _seed_history(conn, schema))
+                    await setup.execute(text(f"""
+                        UPDATE "{schema}".capa_eightd
+                        SET gate_evidence = CAST(:evidence AS jsonb)
+                        WHERE report_id = :capa
+                    """), {**ids, "evidence": '{"release":{"evidence":"existing"}}'})
+                    evidence_query = text(f"""
+                        SELECT gate_evidence FROM "{schema}".capa_eightd WHERE report_id = :capa
+                    """)
+                    original_evidence = (await setup.execute(evidence_query, ids)).scalar_one()
             await tenant_migrator.migrate_if_needed(maintenance, attempt)
             assert await maintenance.schema_state() == "current"
         async with engine.connect() as connection:
+            if evidence_query is not None:
+                assert (await connection.execute(evidence_query, ids)).scalar_one() == original_evidence
             assert await connection.scalar(
                 text("SELECT to_regclass(:name)"),
                 {"name": f"{schema}.agent_task_attachments"},
