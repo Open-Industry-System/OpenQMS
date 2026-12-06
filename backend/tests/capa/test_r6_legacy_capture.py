@@ -12,6 +12,56 @@ from app.services.recommendation_types import RecommendationCandidate
 from tests.capa.r6_support import r6_case  # noqa: F401
 
 
+async def _advance_to_prevention(c, verification_id, *, correction, verification_result):
+    edited = await c.client.put(c.root, json={
+        'd5_correction': correction,
+        'd6_verification': verification_result,
+    })
+    assert edited.status_code == 200, edited.text
+
+    moved = await c.client.post(c.root + '/advance', json={'target_state': 'D5_CORRECTION'})
+    assert moved.status_code == 200, moved.text
+    action = await c.client.post(c.root + '/corrective-actions', json={
+        'verification_id': verification_id,
+        'description': correction,
+        'owner_id': str(c.actor().user_id),
+        'planned_date': '2026-11-20',
+        'process_step': 'OP10',
+        'verification_method': 'Measure the first article after implementation',
+    })
+    assert action.status_code == 200, action.text
+
+    moved = await c.client.post(c.root + '/advance', json={'target_state': 'D6_VERIFICATION'})
+    assert moved.status_code == 200, moved.text
+    measured_part = {'part_no': 'R6-TEST-PART', 'spec_revision': 'B', 'process_step': 'OP10'}
+    effectiveness = await c.client.post(c.root + '/effectiveness-verifications', json={
+        'implemented_at': '2026-11-20T08:00:00Z',
+        'implementation_references': ['R6-TEST-IMPLEMENTATION'],
+        'criteria': {
+            **measured_part,
+            'minimum_lots': 1,
+            'minimum_sample_per_lot': 5,
+            'max_nonconforming_per_lot': 0,
+            'diameter_lower_mm': 7.95,
+            'diameter_upper_mm': 8.05,
+        },
+        'lots': [{
+            **measured_part,
+            'lot_no': 'R6-TEST-LOT',
+            'measured_at': '2026-11-21T08:00:00Z',
+            'sample_qty': 5,
+            'nonconforming_qty': 0,
+            'first_article_diameter_mm': 8.01,
+            'reference': 'R6-TEST-FIRST-ARTICLE',
+        }],
+    })
+    assert effectiveness.status_code == 200, effectiveness.text
+    assert effectiveness.json()['result'] == 'passed', effectiveness.text
+
+    moved = await c.client.post(c.root + '/advance', json={'target_state': 'D7_PREVENTION'})
+    assert moved.status_code == 200, moved.text
+
+
 async def captured(c):
     async with c.session() as db:
         report=await db.get(CAPAEightD,c.report_id)
@@ -178,11 +228,8 @@ async def capa_only_known_case(r6_case):
     verified=await c.client.post(c.root+'/root-cause-verifications',json=dict(root_cause_text=body['adopted_text'],
         method='observation',result='actual employee observed result',conclusion='passed'))
     assert verified.status_code==200,verified.text
-    edited=await c.client.put(c.root,json={'d5_correction':'ordinary manual corrective action','d6_verification':'physical verification result'})
-    assert edited.status_code==200,edited.text
-    for stage in ('D5_CORRECTION','D6_VERIFICATION','D7_PREVENTION'):
-        moved=await c.client.post(c.root+'/advance',json={'target_state':stage})
-        assert moved.status_code==200,moved.text
+    await _advance_to_prevention(c, verified.json()['verification_id'],
+        correction='ordinary manual corrective action', verification_result='physical verification result')
     return c
 
 
@@ -312,9 +359,8 @@ async def test_known_fmea_only_legacy_adoption_normal_manual_gate_and_approval(r
     verified=await c.client.post(c.root+'/root-cause-verifications',json=dict(root_cause_text=item.content,
         method='observation',result='employee observed result',conclusion='passed'))
     assert verified.status_code==200,verified.text
-    assert (await c.client.put(c.root,json={'d5_correction':'manual action','d6_verification':'physical result'})).status_code==200
-    for stage in ('D5_CORRECTION','D6_VERIFICATION','D7_PREVENTION'):
-        moved=await c.client.post(c.root+'/advance',json={'target_state':stage});assert moved.status_code==200,moved.text
+    await _advance_to_prevention(c, verified.json()['verification_id'],
+        correction='manual action', verification_result='physical result')
     await enter_doc_gate(c);await manual_empty(c)
     assert (await confirm_empty(c)).status_code==200
     assert (await save_propagation(c,'known-fmea-approval')).status_code==200
