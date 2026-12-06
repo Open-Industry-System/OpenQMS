@@ -16,14 +16,12 @@ vi.mock("../../api/spc", () => ({
   deleteInspectionCharacteristic: mocks.deleteInspectionCharacteristic,
 }));
 
-vi.mock("../../store/authStore", () => ({
-  useAuthStore: (selector: (s: { user: unknown }) => unknown) =>
-    selector({ user: { user_id: "u1", role: "admin" } }),
-}));
-
-vi.mock("../../hooks/usePermission", () => ({
-  usePermission: () => ({ canEdit: () => true }),
-}));
+vi.mock("../../store/authStore", () => {
+  const user = { user_id: "u1", role_key: "field_qe", permissions: { spc: 3 } };
+  return {
+    useAuthStore: (selector: (s: { user: typeof user }) => unknown) => selector({ user }),
+  };
+});
 
 vi.mock("../../store/productLineStore", () => ({
   useProductLineStore: (selector: (s: { selected: string }) => unknown) =>
