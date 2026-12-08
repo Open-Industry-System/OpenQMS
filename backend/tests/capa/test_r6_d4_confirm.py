@@ -492,6 +492,12 @@ async def test_candidate_page_filters_unreadable_sources_before_pagination(staff
         assert [item['candidate_id'] for item in response.json()['items']]==expected
         assert 'HIDDEN-OTHER-CANDIDATE' not in response.text
 
+    for task_id, expected in [(c.task_id, [str(c.candidate_id)]), (uuid4(), [])]:
+        response = await c.actor().client.get(f'/api/capa/{c.report_id}/d4-candidates', params={'task_id': str(task_id)})
+        assert response.status_code == 200, response.text
+        assert [item['candidate_id'] for item in response.json()['items']] == expected
+        assert 'HIDDEN-OTHER-CANDIDATE' not in response.text
+
 @pytest.mark.requires_db
 @pytest.mark.asyncio
 async def test_candidate_page_final_authority_check_suppresses_loaded_body(staff_candidate,monkeypatch):

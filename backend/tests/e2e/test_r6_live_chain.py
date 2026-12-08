@@ -46,7 +46,7 @@ async def prepare(exercise, *, live=True):
     return d4, d5
 
 
-async def run_chain(exercise, *, live=True, semantic_review=None):
+async def run_chain(exercise, *, live=True, semantic_review=None, chat=False):
     # A failed attempt is retained. A model call is never blindly repeated
     # against partially completed business work by rerunning this test.
     if (exercise.directory / 'live-attempt.json').exists():
@@ -62,7 +62,7 @@ async def run_chain(exercise, *, live=True, semantic_review=None):
     assert not detail['d4_root_cause']
     assert await exercise.request('GET', exercise.root + '/root-cause-verifications') == []
     write_private(exercise.directory / 'live-attempt.json', dict(stage='before-first-model', live=live, report_id=exercise.data['report_id']))
-    await exercise.browser('generate-d4', installation=d4['installation_id'], deployment=d4['model_deployment_id'])
+    await exercise.browser('generate-d4', installation=d4['installation_id'], deployment=d4['model_deployment_id'], chat=chat)
     d4_entry=json.loads((exercise.directory/'playwright-generate-d4/task-entry.json').read_text())
     d4_task,launched=d4_entry['creation']['task'],d4_entry['launch']['body']
     d4_entry['completion']=await exercise.request('GET',f"/api/agent/tasks/{d4_task['task_id']}")
@@ -87,7 +87,7 @@ async def run_chain(exercise, *, live=True, semantic_review=None):
     assert verification['source_proof_issued'] is True
     await exercise.request('POST', exercise.root + '/advance', {})
     await exercise.activate(d5, live=live)
-    await exercise.browser('generate-d5', installation=d5['installation_id'], deployment=d5['model_deployment_id'])
+    await exercise.browser('generate-d5', installation=d5['installation_id'], deployment=d5['model_deployment_id'], chat=chat)
     d5_entry=json.loads((exercise.directory/'playwright-generate-d5/task-entry.json').read_text())
     d5_task=d5_entry['creation']['task']
     task = d5_task['task_id']

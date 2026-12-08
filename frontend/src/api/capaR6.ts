@@ -11,8 +11,8 @@ const obj=(v:unknown):v is Record<string,any>=>!!v&&typeof v==='object'&&!Array.
 const str=(v:unknown):v is string=>typeof v==='string'&&new TextEncoder().encode(v).length<=65536;
 const texts=(v:unknown)=>Array.isArray(v)&&v.length<=20&&v.every(str);
 function requireValue<T>(v:unknown,valid:boolean):T{if(!valid)throw new Error('R6 response invalid');return v as T;}
-export async function listD4Candidates(report:string,page=1,signal?:AbortSignal){
- const v=(await client.get(`/capa/${report}/d4-candidates`,{params:{page,page_size:20},signal})).data;
+export async function listD4Candidates(report:string,page=1,signal?:AbortSignal,taskId?:string){
+ const v=(await client.get(`/capa/${report}/d4-candidates`,{params:{page,page_size:20,task_id:taskId},signal})).data;
  return requireValue<{items:D4Candidate[];page:number;page_size:number}>(v,obj(v)&&v.page===page&&v.page_size===20&&Array.isArray(v.items)&&v.items.length<=20&&v.items.every((r:unknown)=>obj(r)&&str(r.candidate_id)&&str(r.original_text)&&str(r.version)&&str(r.material_version)&&['pending','adopted','withdrawn','superseded'].includes(r.state)&&texts(r.supporting)&&texts(r.opposing)&&texts(r.missing_information)&&typeof r.can_confirm==='boolean'&&typeof r.can_withdraw==='boolean'));
 }
 export async function confirmD4(report:string,id:string,body:Expectation&{expected_candidate_version:string;mode:'append'|'replace';final_text:string},signal?:AbortSignal){

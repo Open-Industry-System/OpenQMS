@@ -53,8 +53,9 @@ async def call(db, function, *args):
 
 @router.get('/d4-candidates')
 async def candidates(report_id:UUID,page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=100),
+        task_id:UUID|None=Query(None),
         scope:RequestScope=Depends(get_request_scope),db=Depends(get_db)):
-    return await call(db,service.list_candidates,scope,report_id,page,page_size)
+    return await call(db,service.list_candidates,scope,report_id,page,page_size,task_id)
 
 @router.post('/d4-candidates/{candidate_id}/confirm')
 async def confirm(report_id:UUID,candidate_id:UUID,body:D4Confirm,

@@ -24,6 +24,7 @@ import D4RecPanel from "../../components/capa/D4RecPanel";
 import D4VerificationCard from "../../components/capa/D4VerificationCard";
 import D4TextRedactionPreview from "../../components/capa/D4TextRedactionPreview";
 import D4CandidatePanel from '../../components/capa/D4CandidatePanel';
+import R6ReportAssistant from '../../components/capa/R6ReportAssistant';
 import CapaLocalClosure from '../../components/capa/CapaLocalClosure';
 import D5ProposalPanel from "../../components/capa/D5ProposalPanel";
 import D5RecPanel from "../../components/capa/D5RecPanel";
@@ -1132,7 +1133,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
               </Form.Item>
             </Form>
           )}
-          <D5ProposalPanel capaId={id!} onChanged={() => refreshCapa()} />
+          <div id="r6-d5-formal-measures"><D5ProposalPanel capaId={id!} onChanged={() => refreshCapa()} /></div>
           {capa.status==="D4_ROOT_CAUSE"&&<D4CandidatePanel capaId={id!} onChanged={()=>refreshCapa()}/>}
           {["D7_PREVENTION","D7_COMPLETED","D8_GATE_PENDING"].includes(capa.status)&&<CapaLocalClosure capaId={id!} status={capa.status} onChanged={()=>refreshCapa()} onEligibility={onLocalClosureEligibility}/>}
           {capa.status !== "D8_APPROVAL_PENDING" && <DataCard title={t("detail.currentStepDetails", "当前步骤详情")}>
@@ -1282,6 +1283,11 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
             {capa.status === "D4_ROOT_CAUSE" && (
               <>
+                {coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining' &&
+                  <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d4"
+                    productLine={capa.product_line_code} linkedFmea={capa.fmea_ref_id} linkedNode={capa.fmea_node_id} canStart={!localData.d4_root_cause?.trim()}
+                    onWritten={() => { void refreshCapa().catch(() => {}); }}
+                    onReview={() => document.getElementById('r6-d4-review')?.scrollIntoView?.({ block: 'start' })} />}
                 {entryPhase === "legacy" && <D4RecPanel
                   capaId={id!}
                   canAdopt={coreEditable}
@@ -1291,7 +1297,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                   onAdopted={() => refreshCapa()}
                 />}
                 <D4TextRedactionPreview reportId={id!} />
-                <D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
+                <div id="r6-d4-review"><D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
                   fmeaRefId={capa.fmea_ref_id ?? null} processStep={capa.d2_fact?.process_step} />
                 <Form layout="vertical">
                   <Form.Item label={renderLabelWithDraft("d4", t("fields.d4Label", "根因分析 (5Why / 鱼骨图)"))}>
@@ -1304,12 +1310,16 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                       onBlur={() => handleUpdate("d4_root_cause", localData.d4_root_cause)}
                     />
                   </Form.Item>
-                </Form>
+                </Form></div>
               </>
             )}
 
             {capa.status === "D5_CORRECTION" && (
               <>
+                {coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining' &&
+                  <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d5"
+                    productLine={capa.product_line_code} onWritten={() => { void refreshCapa().catch(() => {}); }}
+                    onReview={() => document.getElementById('r6-d5-formal-measures')?.scrollIntoView?.({ block: 'start' })} />}
                 <D5CorrectiveActions capaId={capa.report_id} canEdit={canEdit("capa")} />
                 {entryPhase === "legacy" && <D5RecPanel
                   capaId={id!}

@@ -124,7 +124,7 @@ async def test_controlled_normal_app_complete_employee_ui_chain(r6_browser_exerc
                 selected_proposal_id=selected['proposal_id'], reviewed_existing_control=True,
                 reason='员工已核对正常批准的既有控制基线和两条受控建议：仅执行已有检查、更换及记录义务，频次阈值不变，无文档影响。')
         async with Exercise() as exercise:
-            await run_chain(exercise, live=False, semantic_review=reviewed)
+            await run_chain(exercise, live=False, semantic_review=reviewed, chat=d4_question)
             observed_binding = record_completed_binding(exercise, record_property)
             assert observed_binding['kind'] == 'r6.controlled-test-binding.v1'
             assert observed_binding['execution_id'] == resource['r6_c9_execution_id']

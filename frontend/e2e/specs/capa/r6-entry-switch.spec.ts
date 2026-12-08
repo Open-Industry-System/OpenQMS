@@ -65,39 +65,56 @@ test('R6 normal employee source review, correction and local approval', async ({
   if(details.phase==='generate-d4'||details.phase==='generate-d5'){
     test.setTimeout(180000);
     const d4=details.phase==='generate-d4';
-    await page.getByRole('button',{name:'以本报告创建任务',exact:true}).click();
-    const sidebar=page.getByRole('dialog');await expect(sidebar).toContainText(`创建目标报告 ${report}`);
-    await sidebar.getByLabel('插件安装',{exact:true}).selectOption(details.installation);
-    await sidebar.getByLabel('新任务类型',{exact:true}).selectOption(d4?'d4':'d5');
-    await sidebar.getByLabel('新任务模型',{exact:true}).selectOption(details.deployment);
-    if(d4){await sidebar.getByLabel('D4 输入 FMEA',{exact:true}).selectOption(details.fmea_id);await sidebar.getByLabel('D4 输入原因节点',{exact:true}).selectOption('cause-a');}
-    const created=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/agent/tasks'&&r.request().method()==='POST');
-    await sidebar.getByRole('button',{name:d4?'开始 D4 根因分析候选任务':/^用 .+ 开始新任务（仅根据当前根因）$/}).click();
+    const sidebar=page.getByRole('dialog');
+    let taskId: string | undefined;
+    let checkpoint:any;let emptyProposals:any;
+    page.on('response',async response=>{const p=new URL(response.url()).pathname;if(response.status()!==200)return;
+      try{
+        if(p===`/api/agent/tasks/${taskId}/workflow`){const value=await response.json();if(value.question)checkpoint=value;}
+        if(p===`/api/capa/${report}/d5-proposals`){const value=await response.json();if(value.items?.length===0)emptyProposals=value;}
+      }catch{/* A cancelled background poll supplies no readiness evidence. */}
+    });
+    const created=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/agent/tasks'&&r.request().method()==='POST',{timeout:45000});
+    const launched=page.waitForResponse(r=>/^\/api\/agent\/tasks\/[^/]+\/launch$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST',{timeout:150000});
+    let launchReturned=false;void launched.then(()=>{launchReturned=true;},()=>{launchReturned=true;});
+    if(details.chat){
+      await page.getByRole('button',{name:d4?'AI 分析根因':'AI 生成措施',exact:true}).click();
+      await expect(sidebar).toContainText('8D 报告');
+      await expect(sidebar.getByLabel('插件安装',{exact:true})).toHaveCount(0);
+      await expect(sidebar.getByRole('button',{name:'启动模型任务',exact:true})).toHaveCount(0);
+      if(d4){
+        await sidebar.getByRole('combobox',{name:'原因节点',exact:true}).click();
+        await page.locator('.ant-select-dropdown:visible').getByText(/定位销磨损导致孔径超差/).click();
+      }
+    }else{
+      await page.getByRole('button',{name:'以本报告创建任务',exact:true}).click();
+      await expect(sidebar).toContainText(`创建目标报告 ${report}`);
+      await sidebar.getByLabel('插件安装',{exact:true}).selectOption(details.installation);
+      await sidebar.getByLabel('新任务类型',{exact:true}).selectOption(d4?'d4':'d5');
+      await sidebar.getByLabel('新任务模型',{exact:true}).selectOption(details.deployment);
+      if(d4){await sidebar.getByLabel('D4 输入 FMEA',{exact:true}).selectOption(details.fmea_id);await sidebar.getByLabel('D4 输入原因节点',{exact:true}).selectOption('cause-a');}
+      await sidebar.getByRole('button',{name:d4?'开始 D4 根因分析候选任务':/^用 .+ 开始新任务（仅根据当前根因）$/}).click();
+    }
     const creation=await created;expect(creation.status()).toBe(201);const task=await creation.json();const command=creation.request().postDataJSON();
+    taskId=task.task_id;
     expect(command).toMatchObject({report_id:report,installation_id:details.installation,model_deployment_id:details.deployment});
     expect(task).toMatchObject({target_capa_id:report,preferred_installation_id:details.installation,model_deployment:{deployment_id:details.deployment}});
     if(d4)expect(command.derived_source_scope).toEqual({target_report_id:report,fmea_id:details.fmea_id,cause_node_id:'cause-a'});
     else{expect(command.initial_text).toBe('deliver_d4_root_cause_candidate_v1');expect(command.derived_source_scope).toBeUndefined();}
     const entry:Record<string,any>={stage:'created',creation:{command,task},fixed_report:report,selected_deployment:details.deployment};
     const preserve=async()=>{await mkdir(artifacts,{recursive:true});await writeFile(path.join(artifacts,'task-entry.json'),JSON.stringify(entry),{mode:0o600});};await preserve();
-    await expect(sidebar.getByText(`部署版本 ${details.deployment}`,{exact:true})).toBeVisible();
-    let checkpoint:any;let emptyProposals:any;
-    page.on('response',async response=>{const p=new URL(response.url()).pathname;if(response.status()!==200)return;
-      try{
-        if(p===`/api/agent/tasks/${task.task_id}/workflow`){const value=await response.json();if(value.question)checkpoint=value;}
-        if(p===`/api/capa/${report}/d5-proposals`){const value=await response.json();if(value.items?.length===0)emptyProposals=value;}
-      }catch{/* A cancelled background poll supplies no readiness evidence. */}
-    });
-    const launched=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/agent/tasks/${task.task_id}/launch`&&r.request().method()==='POST',{timeout:150000});
-    let launchReturned=false;void launched.then(()=>{launchReturned=true;},()=>{launchReturned=true;});
-    await sidebar.getByRole('button',{name:'启动模型任务',exact:true}).click();
+    if(!details.chat){
+      await expect(sidebar.getByText(`部署版本 ${details.deployment}`,{exact:true})).toBeVisible();
+      await sidebar.getByRole('button',{name:'启动模型任务',exact:true}).click();
+    }
+    const continueLabel=details.chat?'按现有资料继续':'继续（无额外资料）';
     if(d4){
       await expect.poll(()=>launchReturned||!!checkpoint?.question,{timeout:150000}).toBeTruthy();
       if(checkpoint?.question&&!launchReturned){
         expect(checkpoint.status).toBe('waiting');expect(checkpoint.checkpoint_id).toBeTruthy();await expect(sidebar).toContainText(checkpoint.question);
         entry.checkpoint=checkpoint;entry.stage='waiting-for-employee';await preserve();
         const continued=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/agent/tasks/${task.task_id}/messages`&&r.request().method()==='POST');
-        await sidebar.getByRole('button',{name:'继续（无额外资料）',exact:true}).click();const message=await continued;expect(message.status()).toBe(202);
+        await sidebar.getByRole('button',{name:continueLabel,exact:true}).click();const message=await continued;expect(message.status()).toBe(202);
         const body=message.request().postDataJSON();expect(JSON.parse(body.content)).toEqual({intent:'continue_d4',additional_context:'none'});
         entry.continue={command:body,result:await message.json()};await preserve();
       }
@@ -106,12 +123,14 @@ test('R6 normal employee source review, correction and local approval', async ({
       await expect(sidebar).toContainText(checkpoint.question);await expect.poll(()=>emptyProposals?.items?.length,{timeout:20000}).toBe(0);
       entry.checkpoint=checkpoint;entry.proposals_before_continue=emptyProposals;entry.stage='waiting-for-employee';await preserve();
       const continued=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/agent/tasks/${task.task_id}/messages`&&r.request().method()==='POST');
-      await sidebar.getByRole('button',{name:'继续（无额外资料）',exact:true}).click();const message=await continued;expect(message.status()).toBe(202);
+      await sidebar.getByRole('button',{name:continueLabel,exact:true}).click();const message=await continued;expect(message.status()).toBe(202);
       const body=message.request().postDataJSON();expect(JSON.parse(body.content)).toEqual({intent:'continue_d5',additional_context:'none'});
       entry.continue={command:body,result:await message.json()};await preserve();
     }
     const response=await launched;entry.launch={status:response.status(),command:response.request().postDataJSON(),body:await response.json()};entry.stage='launch-returned';await preserve();
+    expect(new URL(response.url()).pathname).toBe(`/api/agent/tasks/${taskId}/launch`);
     expect(response.status()).toBe(200);expect(await response.finished()).toBeNull();
+    if(details.chat)await expect(sidebar.getByRole('button',{name:d4?'是，填入 D4':'是，填入 D5',exact:true})).toBeVisible();
     if(d4)expect(command.initial_text).toBe('analyze_d4_candidate_v1');
   }else if(details.phase==='view-candidate'){
     await inspectSources('d4-candidate',details.candidate,`依据详情 ${details.candidate}`);

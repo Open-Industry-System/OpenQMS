@@ -59,12 +59,15 @@ async def candidate_metadata(db, actor_id, report_id, candidate_id, *, fresh=Fal
     return target,row,sources
 
 
-async def list_candidates(db, scope, report_id, page=1, page_size=20):
+async def list_candidates(db, scope, report_id, page=1, page_size=20, task_id=None):
     factories,lines=await current_capa_actor_access(db,scope.user.user_id,PermissionLevel.VIEW)
     await current_capa_target_metadata(db,report_id,factories,lines)
+    query=select(CapaD4Candidate.candidate_id).where(CapaD4Candidate.report_id==report_id)
+    if task_id is not None:
+        query=query.where(CapaD4Candidate.task_id==task_id)
+    query=query.order_by(CapaD4Candidate.created_at,CapaD4Candidate.candidate_id)
     async def visible_ids():
-        ids=list(await db.scalars(select(CapaD4Candidate.candidate_id).where(CapaD4Candidate.report_id==report_id)
-            .order_by(CapaD4Candidate.created_at,CapaD4Candidate.candidate_id)))
+        ids=list(await db.scalars(query))
         visible=[]
         for candidate_id in ids:
             try:
