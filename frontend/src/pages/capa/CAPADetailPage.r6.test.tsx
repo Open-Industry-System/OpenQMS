@@ -182,7 +182,7 @@ describe("R6 server entry phase", () => {
       report = { ...report, status: next };
       return report;
     });
-    renderPage();
+    await act(async () => { renderPage(); });
     await expectAssistantHandoff({
       snapshot: () => ({ stage: report.status, body: report[field] }),
       start: async () => {

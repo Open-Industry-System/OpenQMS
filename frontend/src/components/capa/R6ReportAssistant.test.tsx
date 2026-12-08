@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as agent from '../../api/agentTasks';
 import * as d4 from '../../api/capaR6';
@@ -86,20 +87,29 @@ it('handles a D5 question without recreating the task and fills only the checked
     proposal_id: id, task_id: 'task', state: 'pending', original_text: `建议 ${id}`, basis_current: true,
     can_adopt: true, can_withdraw: true, created_at: '2026-01-01T00:00:00Z',
   })) });
+  const user = userEvent.setup();
   const onWritten = vi.fn();
   render(<R6ReportAssistant {...common} step="d5" onWritten={onWritten} onReview={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'AI 生成措施' }));
-  await screen.findByText('是否按已验证根因继续？');
-  fireEvent.click(screen.getByRole('button', { name: '按现有资料继续' }));
-  const first = await screen.findByRole('checkbox', { name: '措施建议 1' });
+  await user.click(screen.getByRole('button', { name: 'AI 生成措施' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'D5 · AI 生成措施' }));
+  await dialog.findByText('是否按已验证根因继续？');
+  await user.click(dialog.getByRole('button', { name: '按现有资料继续' }));
+  const first = await dialog.findByRole('checkbox', { name: '措施建议 1' }, { timeout: 3000 });
   expect(agent.launchTask).toHaveBeenCalledTimes(1);
   expect(agent.appendTaskMessage).toHaveBeenCalledWith('task', expect.objectContaining({
     content: JSON.stringify({ intent: 'continue_d5', additional_context: 'none' }),
   }), expect.any(AbortSignal));
   expect(d5.adoptD5Proposal).not.toHaveBeenCalled();
-  fireEvent.click(first);
-  fireEvent.change(screen.getByLabelText('措施建议 1正文'), { target: { value: '修改后措施' } });
-  fireEvent.click(screen.getByRole('button', { name: '是，填入 D5' }));
-  await waitFor(() => expect(onWritten).toHaveBeenCalledTimes(1));
+  const confirm = dialog.getByRole('button', { name: '是，填入 D5' });
+  expect(confirm).toBeDisabled();
+  await user.click(first);
+  expect(first).toBeChecked();
+  const editor = dialog.getByLabelText('措施建议 1正文');
+  await user.clear(editor);
+  await user.type(editor, '修改后措施');
+  expect(confirm).toBeEnabled();
+  await user.click(confirm);
+  await dialog.findByText('已填入 D5。请在报告中审核已采纳的措施。');
+  expect(onWritten).toHaveBeenCalledTimes(1);
   expect(d5.adoptD5Proposal).toHaveBeenCalledExactlyOnceWith('report', 'a', expect.objectContaining({ final_text: '修改后措施' }), expect.any(AbortSignal));
 });
