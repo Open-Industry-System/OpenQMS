@@ -49,7 +49,8 @@ MODULES = {
     "pfmea": ModuleGate(
         ("tests/fmea/test_pfmea_*.py",),
         ("pfmea-gates.spec.ts",),
-        ("src/utils/pfmeaScores.contract.test.ts", "src/pages/planning/fmea/pfmeaChains.contract.test.tsx"),
+        ("src/utils/pfmeaScores.contract.test.ts", "src/pages/planning/fmea/pfmeaChains.contract.test.tsx",
+         "src/components/agent/AgentPFMEADrafts.gate.test.tsx"),
     ),
     "control-plan": module("control-plan", "control_plan", frontend=(
         "src/pages/planning/control-plan/controlPlanMeasurement.contract.test.tsx",
@@ -61,10 +62,12 @@ MODULES = {
     "supplier": module("supplier", "supplier"),
     "supplier-risk": module("supplier-risk", "supplier_risk"),
     "iqc": module("iqc", "iqc_gates"),
-    "scar": module("scar", "scar_gates"),
+    "scar": module("scar", "scar_gates", frontend=("src/components/agent/AgentSCARDrafts.gate.test.tsx",)),
     "complaint-rma": module("complaint-rma", "complaint_rma_gates", seed=True),
     "customer-audit": module("customer-audit", "customer_audit_gates", seed=True),
-    "capa-8d": module("capa-8d", "capa_8d_gates", seed=True),
+    "capa-8d": module("capa-8d", "capa_8d_gates", seed=True, frontend=(
+        "src/pages/capa/CAPADetailPage.r6.test.tsx", "src/components/capa/R6ReportAssistant.test.tsx",
+    )),
     "internal-audit": module("internal-audit", "internal_audit_gates", seed=True),
     "quality-goal": module("quality-goal", "quality_goal_gates", seed=True),
     "management-review": module("management-review", "management_review_gates", seed=True),

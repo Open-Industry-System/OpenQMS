@@ -5,10 +5,12 @@ import { App } from "antd";
 import { useAuthStore } from "../../store/authStore";
 import * as capaApi from "../../api/capa";
 import * as draftApi from "../../api/capaDraft";
+import * as evidenceApi from "../../api/capaStageEvidence";
 import * as knowledgeApi from "../../api/knowledge";
 import { useProductLineStore } from "../../store/productLineStore";
 import * as fmeaApi from "../../api/fmea";
 import * as r6Api from "../../api/capaR6";
+import { expectAssistantHandoff } from "../../test-support/assistantHandoffGate";
 import CAPADetailPage from "./CAPADetailPage";
 
 const route = vi.hoisted(() => ({ id: "test-report-id" }));
@@ -73,6 +75,11 @@ vi.mock("../../api/capa", async () => {
   };
 });
 vi.mock("../../api/capaDraft");
+vi.mock("../../api/capaStageEvidence", async () => ({
+  ...await vi.importActual<typeof import("../../api/capaStageEvidence")>("../../api/capaStageEvidence"),
+  listEffectivenessVerifications: vi.fn().mockResolvedValue([]),
+  recordEffectivenessVerification: vi.fn(),
+}));
 vi.mock("../../api/capaR6", async () => ({
   ...await vi.importActual<typeof import("../../api/capaR6")>("../../api/capaR6"),
   getLocalClosure: vi.fn(),
@@ -151,6 +158,63 @@ describe("R6 server entry phase", () => {
     vi.mocked(capaApi.getD4Recommendations).mockResolvedValue({items:[],stages:[]});
     vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({} as any);
     vi.mocked(r6Api.getLocalClosure).mockResolvedValue({eligible:false} as any);
+  });
+  it.each([
+    ['d3', 'd3_interim', 'D3_INTERIM', 'D4_ROOT_CAUSE'],
+    ['d6', 'd6_verification', 'D6_VERIFICATION', 'D7_PREVENTION'],
+  ] as const)('%s preview needs confirmation before saving, and saving does not advance', async (step, field, phase, next) => {
+    const draft = `synthetic ${step} draft`;
+    let report = { ...mockCapa, status: phase as string, [field]: `original ${step}`, entry_phase: 'switched' as const,
+      d4_retry_count: 0, created_by: null, updated_at: mockCapa.created_at };
+    vi.mocked(capaApi.getD3Runs).mockResolvedValue([]);
+    vi.mocked(capaApi.getD3Adoptions).mockResolvedValue([]);
+    vi.mocked(capaApi.getD3Executions).mockResolvedValue([]);
+    vi.mocked(capaApi.getD7Recommendations).mockResolvedValue({ recommendations: [] });
+    vi.mocked(capaApi.getCAPA).mockImplementation(async () => report);
+    let resolveDraft!: (value: Awaited<ReturnType<typeof draftApi.generateDraft>>) => void;
+    const generation = new Promise<Awaited<ReturnType<typeof draftApi.generateDraft>>>(resolve => { resolveDraft = resolve; });
+    vi.mocked(draftApi.generateDraft).mockReturnValue(generation);
+    vi.mocked(capaApi.updateCAPA).mockImplementation(async (_id, values) => {
+      report = { ...report, ...values };
+      return report;
+    });
+    vi.mocked(capaApi.advanceCAPA).mockImplementation(async () => {
+      report = { ...report, status: next };
+      return report;
+    });
+    renderPage();
+    await expectAssistantHandoff({
+      snapshot: () => ({ stage: report.status, body: report[field] }),
+      start: async () => {
+        await screen.findByDisplayValue(`original ${step}`);
+        const entry = await screen.findByTestId('capa-ai-draft');
+        fireEvent.click(within(entry).getByText('AI Draft', { exact: true }));
+      },
+      review: async () => {
+        await screen.findByText('Drafting...');
+        expect(capaApi.updateCAPA).not.toHaveBeenCalled();
+        await act(async () => resolveDraft({ content: draft, structured_data: null, request_id: 'draft', step }));
+        await screen.findByText(draft);
+        expect(capaApi.updateCAPA).not.toHaveBeenCalled();
+        expect(capaApi.advanceCAPA).not.toHaveBeenCalled();
+      },
+      decide: () => { fireEvent.click(screen.getByRole('button', { name: /Replace/i })); },
+      decisionVisible: async () => {
+        expect(await screen.findByDisplayValue(draft)).toBeInTheDocument();
+        await waitFor(() => expect(capaApi.updateCAPA).toHaveBeenCalledTimes(1));
+        expect(capaApi.advanceCAPA).not.toHaveBeenCalled();
+        expect(evidenceApi.recordEffectivenessVerification).not.toHaveBeenCalled();
+      },
+      afterDecision: { stage: phase, body: draft },
+      next: {
+        act: () => { fireEvent.click(screen.getByTestId('capa-advance')); },
+        persisted: { stage: next, body: draft },
+      },
+    });
+    expect(draftApi.generateDraft).toHaveBeenCalledExactlyOnceWith(route.id, step,
+      expect.objectContaining({ request_id: expect.any(String) }), expect.any(AbortSignal));
+    expect(capaApi.updateCAPA).toHaveBeenCalledExactlyOnceWith(route.id, { [field]: draft }, expect.any(AbortSignal));
+    expect(capaApi.advanceCAPA).toHaveBeenCalledExactlyOnceWith(route.id, {}, expect.any(AbortSignal));
   });
   function unfinishedD7(eligible:boolean){
     vi.mocked(capaApi.getCAPA).mockResolvedValue({...mockCapa,status:'D7_PREVENTION',entry_phase:'switched'} as any);
