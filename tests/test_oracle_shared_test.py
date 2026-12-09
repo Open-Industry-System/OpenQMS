@@ -270,3 +270,66 @@ def test_switch_command_revalidates_live_comment_and_author(permission, comment_
     else:
         with pytest.raises(ValueError):
             client['switch_comment'](GitHub(), event)
+
+
+def test_new_merge_of_same_pr_releases_old_lease_before_publishing(tmp_path, monkeypatch):
+    queue = core['Queue'](tmp_path / 'queue.sqlite')
+    old, _, _ = fixture_row(46)
+    old_slot = queue.tick([old])
+    queue.acknowledge(old_slot['lease'], 'ready', eligible=[old])
+    latest = dict(old, head='d' * 40, merge='e' * 40)
+    events = []
+    public_merge = old['merge']
+    queue_client = client['reconcile'].__globals__
+    monkeypatch.setitem(queue_client, 'ACCEPTANCE', {
+        **client['ACCEPTANCE'],
+        'parse_plan': lambda _: client['ACCEPTANCE']['AcceptancePlan'](old['plan'], (), False, False, {}),
+        'publication': lambda api, pr, queue_lease: None,
+        'deployment_notice': lambda api, pr, sha, *args, **kw: events.append(('start', sha)),
+        'shared_test_released_notice': lambda api, slot: events.append(('release-notice', slot['lease'])),
+    })
+
+    def host(request):
+        action = request['action']
+        if action == 'status':
+            with queue.transaction() as conn:
+                return queue.describe(queue.slot(conn))
+        if action == 'tick':
+            return queue.tick(request['eligible'])
+        if action == 'release':
+            events.append(('cleanup', request['lease']))
+            return {}
+        if action == 'ready':
+            current = host({'action': 'status'})
+            if current['phase'] == 'testing':
+                return dict(current, test_roles=[])
+        slot = queue.acknowledge(request['lease'], action, eligible=request.get('eligible'))
+        return dict(slot, test_roles=[]) if action == 'ready' else slot
+
+    def deploy(slot, ci):
+        events.append(('deploy', slot['merge'], ci))
+
+    def check_health(slot):
+        events.append(('health', slot['merge']))
+        if slot['merge'] != public_merge:
+            raise RuntimeError('fixed test URL health verification failed')
+
+    receipt = tmp_path / 'publication.json'
+
+    def reconcile():
+        client['reconcile'](API(), lambda: [(latest, 146, {'number': 46})], host,
+                            deploy, check_health, receipt)
+
+    with pytest.raises(RuntimeError, match='fixed test URL'):
+        reconcile()
+    assert not receipt.exists()
+    assert events == [('cleanup', old_slot['lease']), ('release-notice', old_slot['lease']),
+                      ('start', latest['merge']), ('deploy', latest['merge'], 146), ('health', latest['merge'])]
+
+    public_merge = latest['merge']
+    reconcile()
+    published = json.loads(receipt.read_text())
+    assert published['pr'] == 46
+    assert published['head'] == latest['head'] and published['sha'] == latest['merge']
+    assert published['queue_lease'] != old_slot['lease']
+    assert events[-1] == ('health', latest['merge'])
