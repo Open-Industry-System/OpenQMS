@@ -128,3 +128,55 @@ async def test_final_snapshot_cannot_outlive_non_database_admission(d4_case,monk
     assert calls==6
     assert response.status_code==200,response.text
     assert str(c.r5_id) not in {item['installation_id'] for item in response.json()['items']}
+
+
+async def test_d4_and_d5_remain_approved_on_the_same_verified_report(d4_case, monkeypatch):
+    c = d4_case
+    d4_pilot = c.pilot
+    d4_installation = c.r5_id
+    d4_model = c.model_id
+    await _prepare(c, 'model_d5_proposal_r6_v1')
+    c.app.state.r5_controlled_pilot = (d4_pilot, c.pilot)
+    enabled = await c.admin.patch(f'/api/admin/agent-plugins/{d4_installation}', json={'enabled': True})
+    assert enabled.status_code == 200, enabled.text
+
+    models = await c.client.get('/api/agent/models')
+    assert models.status_code == 200, models.text
+    assert {item['deployment_id']: item['installation_id'] for item in models.json()['items']} == {
+        str(d4_model): str(d4_installation), str(c.model_id): str(c.r5_id),
+    }
+    installations = await c.client.get('/api/agent/tasks/installations', params={'report_id': str(c.report_id)})
+    assert installations.status_code == 200, installations.text
+    choices = {item['installation_id'] for item in installations.json()['items']}
+    assert {str(d4_installation), str(c.r5_id)} <= choices
+
+    body = dict(c.create_body, request_key=uuid4().hex, initial_text='deliver_d4_root_cause_candidate_v1')
+    body.pop('derived_source_scope')
+    mismatched = await c.client.post('/api/agent/tasks', json=dict(body, model_deployment_id=str(d4_model)))
+    assert mismatched.status_code == 403, mismatched.text
+    created = await c.client.post('/api/agent/tasks', json=body)
+    assert created.status_code == 201 and created.json()['status'] == 'ready', created.text
+
+
+    from app.models.agent_plugin import AgentPluginGrant
+    from app.models.capa import CAPAEightD
+    from app.services.agent_runtime import r6_acceptance_scope
+
+    # The native test's isolated tenant uses a different naming convention.
+    # Exercise the real grant query with its existing verified source.
+    pair = (d4_pilot, c.pilot)
+    monkeypatch.setattr(r6_acceptance_scope, 'lease_pilots', lambda db, report, source: pair)
+    source = {'fmea_id': str(c.fmea_id), 'cause_node_id': c.source_scope['cause_node_id']}
+    monkeypatch.setattr(r6_acceptance_scope, 'CAUSE', source['cause_node_id'])
+    async with c.session() as db:
+        report = await db.get(CAPAEightD, c.report_id)
+        assert await r6_acceptance_scope.source_declaration_deadline(db, report, source)
+        grant = (await db.scalars(select(AgentPluginGrant).where(
+            AgentPluginGrant.installation_id == c.r5_id,
+            AgentPluginGrant.capability_id == 'capa.d4.root_cause_candidate.masked.v1',
+        ))).one()
+        grant.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await db.commit()
+    async with c.session() as db:
+        report = await db.get(CAPAEightD, c.report_id)
+        assert not await r6_acceptance_scope.source_declaration_deadline(db, report, source)

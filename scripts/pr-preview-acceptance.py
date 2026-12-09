@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 from typing import NamedTuple
+from uuid import UUID
 import zipfile
 
 PLAN = 'PR test plan'
@@ -74,13 +75,15 @@ def epoch(value):
 LEGACY_HEADER = ('检查项', '操作步骤', '预期结果')
 ITEM_HEADER = ('编号', '检查项', '环境', '角色', '场景', '操作步骤', '预期结果')
 PUBLIC_SCENARIOS = {'read-only'}
-SHARED_SCENARIOS = {'write', 'd4-deliver', 'd4-revoke'}
 D4_SCENARIOS = {'d4-deliver', 'd4-revoke'}
+R6_CHAT_SCENARIOS = {'r6-chat-d4', 'r6-chat-d5'}
+SHARED_SCENARIOS = {'write'} | D4_SCENARIOS | R6_CHAT_SCENARIOS
 CHECKPOINT = re.compile(
     r'<!-- openqms-preview-checkpoint: ([a-z][a-z0-9-]{0,39}) (/[A-Za-z0-9/_-]{1,160}) -->'
 )
 FIXTURE_DECLARATION = re.compile(r'<!-- openqms-preview-fixture: (none|required) -->')
 RESULT_LINE = re.compile(r'([a-z][a-z0-9-]{0,39})\s*[:：]\s*(通过|失败|受阻)')
+REPORT_ID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 
 
 class AcceptanceItem(NamedTuple):
@@ -162,6 +165,10 @@ def parse_plan(body):
     d4 = [item.scenario for item in items if item.scenario in D4_SCENARIOS]
     if len(d4) != len(set(d4)):
         raise ValueError('每个 D4 场景须在验收计划中唯一声明')
+    r6_chat = [item for item in items if item.scenario in R6_CHAT_SCENARIOS]
+    if r6_chat and (len(r6_chat) != 2 or {item.scenario for item in r6_chat} != R6_CHAT_SCENARIOS
+                    or any(item.role != 'field_qe' or checkpoints.get(item.id) != '/capa' for item in r6_chat)):
+        raise ValueError('R6 D4 和 D5 聊天须各声明一次，并使用现场质量工程师和 /capa 检查点')
     return AcceptancePlan(digest, tuple(items), True, fixture_required, checkpoints)
 
 
@@ -451,6 +458,28 @@ def d4_scenarios(plan):
     return set(d4_roles(plan))
 
 
+def r6_chat_required(plan):
+    return any(item.scenario in R6_CHAT_SCENARIOS for item in plan.items)
+
+
+def valid_r6_chat_evidence(evidence):
+    if (not isinstance(evidence, dict)
+            or set(evidence) != {'sha256', 'completed_at', 'report_id', 'model', 'protocol', 'egress'}
+            or evidence['model'] != 'gpt-6.1-terra' or evidence['protocol'] != 'responses'):
+        return False
+    egress = evidence['egress']
+    if (not isinstance(egress, dict) or set(egress) != {'d4', 'd5'}
+            or any(not isinstance(row, dict) or set(row) != {'attempt_id', 'delivered_id'}
+                   for row in egress.values())):
+        return False
+    ids = [evidence['report_id'], *egress['d4'].values(), *egress['d5'].values()]
+    return (all(isinstance(value, str) and re.fullmatch(REPORT_ID, value) and UUID(value).int for value in ids)
+            and len(set(ids)) == len(ids)
+            and isinstance(evidence['sha256'], str)
+            and re.fullmatch(r'[0-9a-f]{64}', evidence['sha256']) is not None
+            and type(evidence['completed_at']) is int and evidence['completed_at'] > 0)
+
+
 def valid_d4_preparation(d4, expected, origin):
     if not isinstance(d4, dict):
         return False
@@ -512,10 +541,16 @@ def shared_publication(api, pr, queue_lease):
             if (environment := receipt.get('acceptance_environment')) is not None:
                 checkpoints = environment.get('checkpoints') if isinstance(environment, dict) else None
                 required = d4_scenarios(plan)
+                expected = {'checkpoints'} | ({'d4'} if required else set())
+                r6_chat = isinstance(environment, dict) and environment.get('r6_chat')
+                if r6_chat_required(plan) and r6_chat:
+                    expected.add('r6_chat')
                 if (not isinstance(environment, dict) or not isinstance(checkpoints, list)
                         or any(not isinstance(item, str) or item not in plan.checkpoints for item in checkpoints)
                         or len(checkpoints) != len(set(checkpoints))
-                        or set(environment) != ({'checkpoints', 'd4'} if required else {'checkpoints'})
+                        or set(environment) != expected
+                        or ('r6_chat' in expected and (not valid_r6_chat_evidence(r6_chat)
+                                                       or r6_chat['completed_at'] > epoch(run['updated_at'])))
                         or (required and not valid_d4_preparation(environment.get('d4'), required, origin))):
                     raise ValueError('Invalid shared acceptance environment receipt')
             # Proofs can only come from the separately named trusted workflow artifact.
@@ -586,6 +621,7 @@ def acceptance_result(api, pr, run, digest, *, released_at=None):
             return None, '验收计划已更新，等待当前计划的发布回执'
         if blockers := shared_blockers(plan, shared, proofs):
             return None, '。'.join(blockers)
+        r6_chat = (shared.get('acceptance_environment') or {}).get('r6_chat') if r6_chat_required(plan) else None
         if not deployment_after_reopen(api, pr, run):
             return None, 'PR 已重新打开，等待本轮预览部署'
         items = plan.items
@@ -607,6 +643,9 @@ def acceptance_result(api, pr, run, digest, *, released_at=None):
             continue
         if shared:
             last_edit = epoch(comment.get('updated_at') or comment['created_at'])
+            if r6_chat and epoch(comment['created_at']) < r6_chat['completed_at']:
+                latest_rejection = latest_rejection or '评论必须在本轮 R6 聊天业务复核完成后提交'
+                continue
             if proofs and any(
                     epoch(comment['created_at']) < proof['completed_at'] or last_edit >= proof['expires_at']
                     for proof in proofs.values()):
@@ -650,6 +689,8 @@ def shared_preparation_blockers(plan, receipt, *, now=None):
             blockers[item.id] = '需要发放本轮合成业务账号'
         elif item.id in plan.checkpoints and item.id not in environment.get('checkpoints', ()):
             blockers[item.id] = '本轮验收检查点尚未通过页面和版本检查'
+        elif item.scenario in R6_CHAT_SCENARIOS and not valid_r6_chat_evidence(environment.get('r6_chat')):
+            blockers[item.id] = '等待本轮同一报告的 R6 聊天根因确认与措施采纳记录经复核'
         elif item.scenario in D4_SCENARIOS and d4:
             if d4['state'] == 'blocked':
                 blockers[item.id] = D4_BLOCKED[d4['reason']]
@@ -688,8 +729,10 @@ def shared_checkpoint_lines(plan, receipt, proofs=None, *, now):
             continue
         url = d4['url'] if item.scenario in D4_SCENARIOS else origin + plan.checkpoints.get(item.id, '/')
         state = '可以开始验收'
-        if item.scenario in (proofs or {}):
+        if item.scenario in (proofs or {}) or item.scenario in R6_CHAT_SCENARIOS:
             state = '已收到操作回执'
+        if item.scenario in R6_CHAT_SCENARIOS:
+            url = f'{origin}/capa/{environment["r6_chat"]["report_id"]}'
         lines.append(f'- [`{item.id}`]({url}) · `{item.role}` · {state}')
     return '\n'.join(lines)
 
@@ -843,6 +886,11 @@ def reconcile(api, pr, summary):
             api.notice(pr['number'], waiting)
         return
     api.status(sha, PLAN, 'success', '验收计划齐全，专项种子文件（如需）已核对')
+    if not shared and r6_chat_required(parse_plan(pr.get('body'))):
+        reason = 'R6 聊天验收需要绑定租约的共享测试环境'
+        api.status(sha, ACCEPT, 'pending', reason)
+        summary.append(f'PR #{pr["number"]}: {reason}')
+        return
     if shared:
         invalidate_shared_notice(api, pr, digest, waiting)
     if shared and (released := shared_release_marker(api, pr, digest)):
@@ -898,7 +946,7 @@ def reconcile(api, pr, summary):
     url = preview_url(pr['number'], receipt)
     summary.append(f'PR #{pr["number"]}: {url}\n\n逐项测试后填写并提交以下模板，附上实际测试说明或截图。\n\n```text\n{template}\n```')
     accepted_comment, reason = acceptance_result(api, pr, run, digest)
-    if accepted_comment and not run.get('d4_evidence'):
+    if accepted_comment and not run.get('d4_evidence') and not (receipt and r6_chat_required(plan)):
         api.status(sha, ACCEPT, 'success', '有写权限的人工已确认当前提交、部署和验收计划')
         return
     if accepted_comment:

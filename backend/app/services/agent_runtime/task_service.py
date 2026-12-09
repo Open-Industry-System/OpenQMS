@@ -264,7 +264,9 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
     is_r5 = plugin.plugin_key == model_egress.R5_PLUGIN_KEY
     if is_r5 != (request.model_deployment_id is not None):
         raise ValueError('Model deployment required only for R5')
-    selected_model = await model_egress.deployment(db, request.model_deployment_id) if is_r5 else None
+    selected_model = await model_egress.deployment(
+        db, request.model_deployment_id, installation_id=plugin.installation_id
+    ) if is_r5 else None
     is_text = plugin.plugin_key == TEXT_PLUGIN_KEY or is_r5
     fingerprint = None
     requested_source = None

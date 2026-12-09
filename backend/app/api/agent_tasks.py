@@ -361,10 +361,7 @@ async def withdraw_d5_checkpoint_proposals(task_id: UUID, checkpoint_id: UUID, b
 async def launch_model_task(task_id: UUID, scope: RequestScope=Depends(get_request_scope), db: AsyncSession=Depends(get_db)):
     from app.services.agent_runtime import r5_executor
     try:
-        pilot = db.info.get('r5_controlled_pilot')
-        if not isinstance(pilot, r5_executor.ControlledPilot):
-            raise PermissionError('Controlled executor unavailable')
-        result = await r5_executor.managed_run(db,scope,task_id,platform_origin=f'http://127.0.0.1:{pilot.platform_port}')
+        result = await r5_executor.managed_run(db, scope, task_id)
         return JSONResponse(jsonable_encoder(result), headers={'Cache-Control':'no-store'})
     except (PermissionError, LookupError, ValueError):
         await db.rollback()

@@ -2936,6 +2936,7 @@ export interface Verification {
   conclusion: VerificationConclusion;
   evidence_attachments: Record<string, unknown>[];
   known_source_origins?: {kind:"fmea";fmea_id:string;cause_node_id:string;factory_id:string;product_line_code:string}[];
+  source_proof_issued?: boolean;
   source_ref: Record<string, unknown> | null;
   verified_by: string | null;
   verified_at: string | null;
@@ -2948,6 +2949,7 @@ export interface VerificationCreate {
   conclusion?: VerificationConclusion;
   evidence_attachments?: Record<string, unknown>[];
   source_ref?: Record<string, unknown> | null;
+  source_declaration?: { declares_complete_coverage: true };
 }
 export interface VerificationUpdate {
   method?: VerificationMethod;

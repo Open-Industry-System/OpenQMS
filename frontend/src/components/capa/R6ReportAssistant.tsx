@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Drawer, Select, Space, Typography } from 'antd';
 import { appendTaskMessage, createTask, getTaskWorkflow, launchTask, listModelDeployments, listTaskInstallations } from '../../api/agentTasks';
 import { getFMEA, listFMEAs } from '../../api/fmea';
-import type { AgentTask, InstallationChoice, ModelChoice, TaskCreate, TaskMessageCreate, TaskWorkflow } from '../../types/agentTask';
+import type { AgentTask, ModelChoice, TaskCreate, TaskMessageCreate, TaskWorkflow } from '../../types/agentTask';
+import { modelInstallation } from '../agent/controlledModelChoices';
 import D4CandidatePanel from './D4CandidatePanel';
 import R6ChatD5Results from './R6ChatD5Results';
 import { useCapaChildRequests } from './useCapaViewRequests';
@@ -42,8 +43,7 @@ export default function R6ReportAssistant(props: Props) {
 
 function AssistantConversation({ reportId, reportLabel, step, productLine, linkedFmea, linkedNode, open, onWritten, onReview }: Props & { open: boolean }) {
   const requests = useCapaChildRequests(reportId, step);
-  const [setup, setSetup] = useState<{ installations: InstallationChoice[]; models: ModelChoice[] }>();
-  const [installationId, setInstallationId] = useState('');
+  const [models, setModels] = useState<(ModelChoice & { installation_id: string })[]>();
   const [modelId, setModelId] = useState('');
   const [source, setSource] = useState<Source>();
   const [task, setTask] = useState<AgentTask>();
@@ -63,10 +63,11 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
     const request = requests.begin();
     void Promise.all([listTaskInstallations(reportId, request.signal), listModelDeployments(request.signal)]).then(([plugins, models]) => {
       if (!request.current()) return;
-      const installations = plugins.items.filter(item => item.plugin_key === 'openqms.controlled-d5-model');
-      const matchingModels = models.items.filter(model => model.profile === profiles[step]);
-      setSetup({ installations, models: matchingModels });
-      setInstallationId(installations.length === 1 ? installations[0].installation_id : '');
+      const matchingModels = models.items.filter(model => model.profile === profiles[step]).flatMap(model => {
+        const installation = modelInstallation(model, plugins.items);
+        return installation ? [{ ...model, installation_id: installation.installation_id }] : [];
+      });
+      setModels(matchingModels);
       setModelId(matchingModels.length === 1 ? matchingModels[0].deployment_id : '');
     }).catch(() => {
       if (request.current()) setNotice('无法读取分析配置。请返回报告手工维护，或重新打开报告后再试。');
@@ -74,8 +75,9 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
     return request.cancel;
   }, [requests, reportId, step]);
 
-  const blocked = setup && (setup.installations.length === 0 || setup.models.length === 0);
-  const model = setup?.models.find(item => item.deployment_id === modelId);
+  const blocked = models?.length === 0;
+  const model = models?.find(item => item.deployment_id === modelId);
+  const installationId = model?.installation_id;
   async function start(body: TaskCreate) {
     if (busy.current) return;
     const request = requests.begin();
@@ -198,12 +200,9 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
     <Typography.Text type="secondary">8D 报告 {reportLabel}</Typography.Text>
     <div style={{ alignSelf: 'end', background: 'var(--qf-green-dim, #eef5ef)', borderRadius: 12, padding: '8px 12px' }}>{actions[step]}</div>
     {blocked && <Alert type="info" message="当前报告没有可用的批准配置，可继续手工维护。" />}
-    {setup && !blocked && !task && !createAttempt.current && <>
-      {setup.installations.length > 1 && <label>选择获准的分析配置 <Select aria-label="选择获准的分析配置"
-        style={{ width: '100%' }} value={installationId || undefined} onChange={setInstallationId}
-        options={setup.installations.map(item => ({ value: item.installation_id, label: item.plugin_version }))} /></label>}
-      {setup.models.length > 1 && <label>选择获准的模型 <Select aria-label="选择获准的模型" style={{ width: '100%' }}
-        value={modelId || undefined} onChange={setModelId} options={setup.models.map(item => ({ value: item.deployment_id, label: `${item.name} · ${item.version}` }))} /></label>}
+    {models && !blocked && !task && !createAttempt.current && <>
+      {models.length > 1 && <label>选择获准的模型 <Select aria-label="选择获准的模型" style={{ width: '100%' }}
+        value={modelId || undefined} onChange={setModelId} options={models.map(item => ({ value: item.deployment_id, label: `${item.name} · ${item.version}` }))} /></label>}
       {step === 'd4' && <D4SourceChoice reportId={reportId} productLine={productLine} linkedFmea={linkedFmea} linkedNode={linkedNode} onSelect={setSource} />}
     </>}
     {model && <Typography.Text type="secondary">本次分析使用 {model.name} · {model.version}</Typography.Text>}

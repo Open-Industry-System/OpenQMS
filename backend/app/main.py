@@ -122,8 +122,9 @@ async def lifespan(app: FastAPI):
         key=settings.SECRET_KEY.encode("utf-8"),
     )
     logger.info("%s", app.state.agent_d4_text_policy.diagnostic)
-    from app.services.agent_runtime.r5_executor import load_controlled_pilot, resolve_credential
-    app.state.r5_controlled_pilot = load_controlled_pilot(settings.AGENT_R5_CONTROLLED_POLICY_FILE,
+    from app.services.agent_runtime.controlled_policies import load_controlled_policies
+    from app.services.agent_runtime.r5_executor import resolve_credential
+    app.state.r5_controlled_pilot = load_controlled_policies(settings.AGENT_R5_CONTROLLED_POLICY_FILE,
         enabled=settings.AGENT_R5_CONTROLLED_ENABLED, runtime_enabled=settings.AGENT_TASK_RUNTIME_ENABLED,
         tenant_mode=settings.TENANT_MODE)
     app.state.r5_credential_resolver = resolve_credential

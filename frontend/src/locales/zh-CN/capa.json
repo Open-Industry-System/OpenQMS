@@ -210,6 +210,8 @@
     "verificationSaved": "验证记录已保存",
     "verificationLoadFailed": "验证记录加载失败",
     "verificationFailed": "验证提交失败",
+    "declareSourceCoverage": "我已核对所选 FMEA 失效原因，确认其完整支撑本次根因验证",
+    "sourceProofMissing": "验证记录已保存，未生成 D5 所需的根因来源证明。请核对正式根因与验证记录。",
     "needAtLeastOneDetail": "通过验证时至少填写一项验证细节（方法、结果或证据）",
     "adopted": "已采纳",
     "adoptFailed": "采纳失败",

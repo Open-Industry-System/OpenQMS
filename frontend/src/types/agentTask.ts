@@ -10,7 +10,7 @@ export interface ModelDeployment {
   name: string;
   version: string;
 }
-export interface ModelChoice extends ModelDeployment { kind: "local" | "cloud"; }
+export interface ModelChoice extends ModelDeployment { kind: "local" | "cloud"; installation_id?: string; }
 export interface TaskWorkflow { status: string; question: string | null; checkpoint_id: string | null; }
 export interface AgentTask {
   model_deployment?: ModelDeployment | null;

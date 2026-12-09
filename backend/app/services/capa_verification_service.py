@@ -1,4 +1,5 @@
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -216,11 +217,16 @@ async def adopt_recommendation(db: AsyncSession, capa, req: AdoptRequest, user):
 async def stage_verification(db: AsyncSession, capa, req: VerificationCreate, actor_id, *, request=None):
     """Stage a real verification record so callers can commit related evidence atomically."""
     from app.services import capa_d4_provenance as provenance
+    controlled_declaration = None
     if req.source_declaration is not None:
-        provenance.require_declaration_context(request)
+        controlled_declaration = await provenance.require_declaration_context(request, db, capa, req.source_ref)
     capa = await lock_current_material_write(
         db, capa, actor_id, PermissionLevel.EDIT
     )
+    if controlled_declaration is not None and controlled_declaration[0] != (
+            capa.factory_id, capa.product_line_code, capa.fmea_ref_id):
+        from app.services.agent.permissions.derived_sources import SourceUnavailable
+        raise SourceUnavailable()
     conclusion = req.conclusion
     is_verified = (conclusion == "passed")
     if is_verified:
@@ -243,6 +249,9 @@ async def stage_verification(db: AsyncSession, capa, req: VerificationCreate, ac
     await lock_employee_acl(db, (actor_id,))
     await _require_verification_source_ref(db, actor_id, normalized_ref)
     capa = await current_capa_actor_target(db, actor_id, capa.report_id, PermissionLevel.EDIT)
+    if controlled_declaration is not None and controlled_declaration[1] <= datetime.now(UTC):
+        from app.services.agent.permissions.derived_sources import SourceUnavailable
+        raise SourceUnavailable()
     # Pre-generate PK so pending UPDATED audit can reference verification_id
     # before commit (model default would only fire on flush otherwise).
     vid = uuid.uuid4()

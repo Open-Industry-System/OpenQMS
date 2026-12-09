@@ -1298,6 +1298,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                 />}
                 <D4TextRedactionPreview reportId={id!} />
                 <div id="r6-d4-review"><D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
+                  canDeclareSource={agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining'}
                   fmeaRefId={capa.fmea_ref_id ?? null} processStep={capa.d2_fact?.process_step} />
                 <Form layout="vertical">
                   <Form.Item label={renderLabelWithDraft("d4", t("fields.d4Label", "根因分析 (5Why / 鱼骨图)"))}>

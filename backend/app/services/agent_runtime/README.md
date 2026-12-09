@@ -40,6 +40,10 @@ credential references, exact network isolation and checkpoint compatibility.
 
 任务运行总开关与受控执行总开关默认关闭；`R6_GENERATION_ENABLED` 默认 true，仅在全部总准入满足后允许新生成，置 false 用于兼容停生成。启用须同时满足固定安装/能力、当前执行身份及全部来源、平台批准不可变模型部署、受管工件和受控 profile。`model_d4_candidate_v1` 从当前 D2/D3 与完整授权来源生成待验证候选；`model_d5_proposal_r6_v1` 仅从员工已确认且独立验证的正式根因及完整证明生成待采纳建议。旧任务按原身份处理，不自动转换为新 profile。`source_discovery.py` 以实际当前报告、来源、安装和部署推导入口，前端不提供授权事实。
 
+Linux 受控试点仅接受 R6 D4 和 D5 profile 的 schema 3 策略。策略在原有工件、解释器和启动器摘要基础上固定 `linux_worker.py` 与父进程转发模块 `linux_executor.py` 的合并摘要。应用须以非 root 用户运行，宿主须为 x86_64 或 aarch64，提供 Landlock ABI 3 及以上和 `libseccomp.so.2`。策略加载时检查子进程能否实际建立两层限制。启动时再次检查摘要。沙箱进程不继承模型凭据或运行令牌，文件访问、创建进程和网络系统调用均受限。平台保留令牌，通过管道代发允许的 API 请求，地址固定为策略内的数字回环端口。D4 检查点端点只对 D4 profile 开放。
+
+在符合条件的 Linux 容器中设置 `OPENQMS_LINUX_EXECUTOR_WITNESS=1`，从 backend 目录执行 `python -m pytest --noconftest tests/services/agent_runtime/test_linux_executor.py`，可用合成数据验证实际沙箱和平台回环转发。环境与租户批准依据仍见 R6 操作说明。
+
 D4 候选保存不写 Root/V/P；普通员工确认另走 CAPA 服务，当前 EDIT、对象/完整来源和版本在锁后重验。D5 命令只保存建议，正式采纳和版本化更正均由员工发起。正文交付的每个物理出口重新核验来源、版本、部署与当前授权；禁止用旧 receipt、缓存草稿或元数据投影替代正文许可。受限正文不进入审计 payload，审计记录引用及控制事实。
 
 当前 CAPA 服务职责见 `capa_d4_candidates.py`、`capa_d4_confirmation.py`、`capa_r6_delivery.py`、`capa_d5_corrections.py`、`capa_r6_local_closure.py` 和 `capa_entry_switch.py`（位于上级 services）。切换先持久关闭受理，再排空旧实例和事务、核清未知提交，最后记录 T。失败保持 draining；只关闭新生成仍保留安全人工、更正、历史/审核/PPT，不能恢复已退役旧入口或降级数据库。

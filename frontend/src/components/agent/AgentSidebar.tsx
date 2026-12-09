@@ -17,6 +17,7 @@ import AgentPFMEADrafts from "./AgentPFMEADrafts";
 import AgentSCARDrafts from "./AgentSCARDrafts";
 import AgentTaskAttachments from "./AgentTaskAttachments";
 import { useAgentTaskContext } from "./AgentTaskContext";
+import { isControlledInstallation, modelInstallation } from "./controlledModelChoices";
 import { readAgentIdentity, useAgentTaskActivity } from "./useAgentTaskActivity";
 type Operation = {
   kind: "message";
@@ -300,10 +301,16 @@ function ScopedAgentSidebar() {
     return null;
   const page = activity.page;
   const selectedInstallation = installations?.find(item => item.installation_id === installationId);
-  const needsModel = selectedInstallation?.plugin_key === "openqms.controlled-d5-model";
+  const needsModel = !!selectedInstallation && isControlledInstallation(selectedInstallation);
+  const pluginOptions = installations?.filter((item, index, all) => !isControlledInstallation(item) ||
+    index === all.findIndex(isControlledInstallation));
   const boundModel = ctx.selectedTask?.model_deployment;
-  const availableModels=models.filter(model=>taskMode==='d4'?model.profile==='model_d4_candidate_v1':model.profile==='model_d5_proposal_r6_v1');
-  const selectedModel = availableModels.find(model=>model.deployment_id===modelId);
+  const profile = taskMode === 'd4' ? 'model_d4_candidate_v1' : 'model_d5_proposal_r6_v1';
+  const availableModels = models.filter(model => model.profile === profile && modelInstallation(model, installations ?? []));
+  const selectedModel = availableModels.find(model => model.deployment_id === modelId) ??
+    (availableModels.length === 1 ? availableModels[0] : undefined);
+  const taskInstallationId = needsModel && selectedModel
+    ? modelInstallation(selectedModel, installations ?? [])?.installation_id : installationId;
   const boundD4=boundModel?.profile==='model_d4_candidate_v1';
   const newTaskRecipient = selectedModel ? `${selectedModel.name} · ${selectedModel.version}` : "所选模型";
   const lastResult = page?.items.slice().reverse().find(item => item.kind === "result");
@@ -339,18 +346,18 @@ function ScopedAgentSidebar() {
           aria-label="插件安装"
           value={installationId}
           disabled={pending || retry !== null || !installations?.length}
-          onChange={e => setInstallation(e.target.value)}>{installations?.map(choice => <option key={choice.installation_id} value={choice.installation_id}>{choice.plugin_key} · {choice.plugin_version}</option>)}</select>
+          onChange={e => setInstallation(e.target.value)}>{pluginOptions?.map(choice => <option key={choice.installation_id} value={choice.installation_id}>{isControlledInstallation(choice) ? "受控模型" : `${choice.plugin_key} · ${choice.plugin_version}`}</option>)}</select>
         </label>
         {installations?.length === 0 && <p>暂无适用于本报告的插件安装，无法创建任务。</p>}
         {needsModel&&<label>新任务类型<select aria-label="新任务类型" value={taskMode} disabled={pending||!!retry} onChange={e=>{setTaskMode(e.target.value as typeof taskMode);setModelId('');}}><option value="d4">D4 根因分析</option><option value="d5">D5 措施建议</option></select></label>}
-        {needsModel && <label>新任务模型<select aria-label="新任务模型" value={modelId} disabled={pending || retry !== null} onChange={e => setModelId(e.target.value)}>
+        {needsModel && <label>新任务模型<select aria-label="新任务模型" value={selectedModel?.deployment_id ?? ""} disabled={pending || retry !== null} onChange={e => setModelId(e.target.value)}>
           <option value="">请选择批准的模型版本</option>{availableModels.map(model => <option key={model.deployment_id} value={model.deployment_id}>{model.name} · {model.version} · {model.kind}</option>)}
         </select><p>新任务独立创建，不转交当前任务的聊天或资料。</p></label>}
         {needsModel && availableModels.length === 0 && <p>暂无可用的批准模型部署。</p>}
         {needsModel && <>
           {taskMode==='d4'&&<section><label>D4 输入 FMEA<select aria-label="D4 输入 FMEA" value={fmeaId} disabled={pending||!!retry} onChange={e=>setFmeaId(e.target.value)}><option value="">选择当前有权读取的 FMEA</option>{fmeaChoices.map(doc=><option key={doc.fmea_id} value={doc.fmea_id}>{doc.document_no} · {doc.title} · {doc.status??""}</option>)}</select></label><Button disabled={pending||!!retry||fmeaPage<=1} onClick={()=>setFmeaPage(p=>p-1)}>上一页 D4 输入</Button><Button disabled={pending||!!retry||fmeaPage*20>=fmeaTotal} onClick={()=>setFmeaPage(p=>p+1)}>下一页 D4 输入</Button>
           <label>D4 输入原因节点<select aria-label="D4 输入原因节点" value={causeId} disabled={pending||!!retry||!fmeaId} onChange={e=>setCauseId(e.target.value)}><option value="">选择已维护的原因节点</option>{causeChoices.map(cause=><option key={cause.id} value={cause.id}>{cause.name}</option>)}</select></label><p>输入必须与目标报告同工厂、同产品线，最终由服务端核对。这里只选择已有来源，不补写事实或声明来源不受限。</p></section>}
-          <Button disabled={pending || retry !== null || !installationId || !selectedModel||(taskMode==='d4'&&(!fmeaChoices.some(doc=>doc.fmea_id===fmeaId)||!causeChoices.some(cause=>cause.id===causeId)))} onClick={()=>void execute({kind:"create",body:{report_id:ctx.creationReportId!,installation_id:installationId,model_deployment_id:modelId,request_key:crypto.randomUUID(),initial_text:taskMode==='d4'?'analyze_d4_candidate_v1':'deliver_d4_root_cause_candidate_v1',...(taskMode==='d4'?{derived_source_scope:{target_report_id:ctx.creationReportId!,fmea_id:fmeaId,cause_node_id:causeId}}:{})}})}>{taskMode==='d4'?'开始 D4 根因分析候选任务':`用 ${newTaskRecipient} 开始新任务（仅根据当前根因）`}</Button>
+          <Button disabled={pending || retry !== null || !taskInstallationId || !selectedModel||(taskMode==='d4'&&(!fmeaChoices.some(doc=>doc.fmea_id===fmeaId)||!causeChoices.some(cause=>cause.id===causeId)))} onClick={()=>void execute({kind:"create",body:{report_id:ctx.creationReportId!,installation_id:taskInstallationId!,model_deployment_id:selectedModel!.deployment_id,request_key:crypto.randomUUID(),initial_text:taskMode==='d4'?'analyze_d4_candidate_v1':'deliver_d4_root_cause_candidate_v1',...(taskMode==='d4'?{derived_source_scope:{target_report_id:ctx.creationReportId!,fmea_id:fmeaId,cause_node_id:causeId}}:{})}})}>{taskMode==='d4'?'开始 D4 根因分析候选任务':`用 ${newTaskRecipient} 开始新任务（仅根据当前根因）`}</Button>
           <p>{taskMode==='d4'?'新增事实请先维护 D2/D3/FMEA，再重新捕获；D4 只接受不含新增事实的结构化意图。':'附加资料可用于对话；保存共享建议需要可核对的完整来源。证明不足时请手工维护 D5。'}</p>
         </>}
         {(!needsModel||taskMode==='d5')&&<><label>初始指令<textarea
@@ -360,13 +367,13 @@ function ScopedAgentSidebar() {
           disabled={pending || retry !== null || !installations?.length}
           onChange={e => setInitialInput({ session: sessionKey, value: e.target.value })} />
         </label>
-        <Button disabled={pending || retry !== null || !installationId || !initialText.trim() || (needsModel && !selectedModel)} onClick={() => void execute({
+        <Button disabled={pending || retry !== null || !taskInstallationId || !initialText.trim() || (needsModel && !selectedModel)} onClick={() => void execute({
           kind: "create", body: {
             report_id: ctx.creationReportId!,
-            installation_id: installationId,
+            installation_id: taskInstallationId!,
             request_key: crypto.randomUUID(),
             initial_text: initialText,
-            ...(needsModel ? {model_deployment_id:modelId} : {})
+            ...(needsModel ? {model_deployment_id:selectedModel!.deployment_id} : {})
           }
         })}>{needsModel ? `用 ${newTaskRecipient} 开始新任务（自由对话）` : "创建任务"}</Button></>}
       </section>}

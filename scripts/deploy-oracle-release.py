@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 TRUSTED = Path(__file__).resolve().parents[1]
 MAC_PREVIEW_SSH_HOST = 'ssh-test-openqms.smartindustry.world'
-CONTROLLER_FILES = ('scripts/oracle-production-remote.py', 'scripts/check-release-tree.py', 'docker-compose.prod.yml', 'deploy/preview-edge.override.yml', 'deploy/production-edge-Caddyfile', 'compose.preview.yml', 'scripts/oracle-preview-remote.py', 'scripts/oracle-preview.py', 'scripts/oracle-preview-initialize.py', 'scripts/oracle-preview-db-tunnel.py', 'deploy/preview-Caddyfile')
+CONTROLLER_FILES = ('scripts/oracle-production-remote.py', 'scripts/check-release-tree.py', 'docker-compose.prod.yml', 'deploy/preview-edge.override.yml', 'deploy/production-edge-Caddyfile', 'compose.preview.yml', 'scripts/oracle-preview-remote.py', 'scripts/oracle-preview.py', 'scripts/oracle-preview-initialize.py', 'scripts/oracle-preview-db-tunnel.py', 'deploy/preview-Caddyfile', 'scripts/oracle-r6-preview.py', 'deploy/r6-preview/compose.yml', 'deploy/r6-preview/Caddyfile', 'deploy/r6-preview/loopback.py', 'deploy/r6-acceptance/enroll.py')
 
 
 def run(argv, *, env=None, cwd=None, data=None):

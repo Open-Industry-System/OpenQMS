@@ -173,6 +173,14 @@ def prepare_environment(host, slot, plan):
         if published_endpoint(origin + path, slot, html=True)
     }
     environment = {'checkpoints': sorted(item for item, path in plan.checkpoints.items() if path in available)}
+    if ACCEPTANCE['r6_chat_required'](plan):
+        try:
+            evidence = host(dict(action='r6-chat-evidence', lease=slot['lease']))
+        except (RuntimeError, subprocess.TimeoutExpired):
+            evidence = {}
+        if (ACCEPTANCE['valid_r6_chat_evidence'](evidence)
+                and published_endpoint(f'{origin}/capa/{evidence["report_id"]}', slot, html=True)):
+            environment['r6_chat'] = evidence
     if roles:
         try:
             d4 = host(dict(action='prepare-d4', lease=slot['lease'], roles=roles))
@@ -216,9 +224,17 @@ def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_fi
                 check_health(current)
                 proofs = run.get('d4_evidence')
                 request = dict(action='passed', lease=current['lease'], eligible=versions)
-                if proofs:
+                plan = ACCEPTANCE['parse_plan'](row[2].get('body'))
+                if ACCEPTANCE['r6_chat_required'](plan):
+                    environment = prepare_environment(host, current, plan)
+                    if environment == run['shared_test'].get('acceptance_environment') and environment.get('r6_chat'):
+                        request.update(action='r6-chat-passed', evidence=environment['r6_chat'], proofs=proofs or {})
+                        release(host(request))
+                elif proofs:
                     request.update(action='d4-passed', proofs=proofs)
-                release(host(request))
+                    release(host(request))
+                else:
+                    release(host(request))
 
     slot = host(dict(action='tick', eligible=versions))
     if slot['phase'] == 'releasing':
