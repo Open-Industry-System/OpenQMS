@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
@@ -27,6 +28,43 @@ receiver = load('oracle-deploy-receiver')
 
 def identity(pr, head='a'):
     return {'pr': pr, 'head': head * 40, 'merge': 'b' * 40, 'plan': 'c' * 64}
+
+
+def test_r6_chat_host_requires_current_lease_and_persisted_staff_writes(monkeypatch):
+    slot = dict(identity(46), phase='testing', lease='d' * 32)
+    now = 123
+    record = dict(repository=remote.REPOSITORY, pr=46, head=slot['head'], sha=slot['merge'],
+                  plan=slot['plan'], queue_lease=slot['lease'], completed_at=now,
+                  report_id=str(uuid4()), actor_id=str(uuid4()), browser_sha256='e' * 64)
+    for stage in ('d4', 'd5'):
+        record[stage] = {key: str(uuid4()) for key in ('task_id', 'run_id', 'decision_id', 'output_id')}
+    compose = Mock(side_effect=lambda args: (args, {}))
+    monkeypatch.setattr(remote, 'verify_rollout', Mock(return_value=SimpleNamespace(compose_command=compose)))
+    grant = dict(pr=slot['pr'], head=slot['head'], sha=slot['merge'], plan=slot['plan'], expires_at=now + 100)
+    monkeypatch.setattr(remote, 'private_file', lambda path: json.dumps(grant if path.name == 'grant.json' else record).encode())
+    read_database = Mock(return_value=SimpleNamespace(returncode=0, stdout=''))
+    monkeypatch.setattr(remote.subprocess, 'run', read_database)
+
+    assert remote.r6_chat_evidence(None, slot, now) == {}
+    record['queue_lease'] = 'f' * 32
+    with pytest.raises(ValueError, match='R6 chat evidence'):
+        remote.r6_chat_evidence(None, slot, now)
+    assert read_database.call_count == 1
+    record['queue_lease'] = slot['lease']
+    calls = {stage: dict(attempt_id=str(uuid4()), delivered_id=str(uuid4())) for stage in ('d4', 'd5')}
+    read_database.return_value.stdout = json.dumps(calls)
+    evidence = remote.r6_chat_evidence(None, slot, now)
+    assert set(evidence) == {'sha256', 'completed_at', 'report_id', 'model', 'protocol', 'egress'}
+    assert evidence['report_id'] == record['report_id']
+    assert evidence['egress'] == calls
+    assert (evidence['model'], evidence['protocol']) == ('gpt-6.1-terra', 'responses')
+    grant['expires_at'] = now
+    assert remote.r6_chat_evidence(None, slot, now) == {}
+    args = compose.call_args.args[0]
+    assert f'slug=r6-{slot["lease"]}' in args
+    assert f'expected_schema=tenant_r6_{slot["lease"]}' in args
+    assert f'd5_decision_id={record["d5"]["decision_id"]}' in args
+    assert 'BEGIN READ ONLY' in read_database.call_args.kwargs['input']
 
 
 @pytest.fixture
@@ -70,6 +108,30 @@ def stage_runtime(host, slot, sha=None):
         'images': {'web': 'sha256:' + 'f' * 64, 'backend': 'sha256:' + '1' * 64},
     }))
     return release
+
+
+def test_r6_signature_is_rechecked_in_host_release_lock(host, monkeypatch, tmp_path):
+    eligible = [identity(46)]
+    slot = run(host, 'tick', eligible=eligible)
+    lease = slot['lease']
+    stage_runtime(host, slot)
+    ready = run(host, 'ready', lease=lease, eligible=eligible)
+    proof = dict(sha256='e' * 64, report_id=str(uuid4()), completed_at=100)
+    current = Mock(return_value={})
+    monkeypatch.setattr(remote, 'r6_chat_evidence', current)
+    monkeypatch.setattr(remote, 'MODE', tmp_path)
+    grant = tmp_path / 'r6' / lease / 'grant.json'
+    grant.parent.mkdir(parents=True)
+    grant.touch()
+
+    with pytest.raises(ValueError, match='require R6 chat evidence'):
+        run(host, 'passed', lease=lease, eligible=eligible)
+    with pytest.raises(ValueError, match='no longer matches'):
+        run(host, 'r6-chat-passed', lease=lease, eligible=eligible, evidence=proof, proofs={})
+    assert run(host, 'status')['phase'] == 'testing'
+    current.return_value = proof
+    assert run(host, 'r6-chat-passed', lease=lease, eligible=eligible, evidence=proof, proofs={})['phase'] == 'releasing'
+    assert current.call_args.args == (host[0], {key: val for key, val in ready.items() if key != 'test_roles'}, 100)
 
 
 @pytest.mark.parametrize('mac, origin', [(False, remote.HOST), (True, remote.MAC_ORIGIN)])

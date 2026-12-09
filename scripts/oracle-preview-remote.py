@@ -22,6 +22,7 @@ def load(name, filename):
 
 prod = load('preview_prod_contract', 'oracle-production-remote.py')
 helper = load('preview_routes', 'oracle-preview.py')
+r6 = load('preview_r6', 'oracle-r6-preview.py')
 BASE = Path('/var/lib/openqms-previews')
 SHARED_ACCOUNTS_DIR = Path('/var/lib/openqms-shared-test/credentials')
 SHARED_TEST_ROLES = {'engineer': 'field_qe', 'manager': 'manager'}
@@ -255,7 +256,9 @@ class PreviewRelease:
         env = {'PATH': os.environ['PATH'], **self.settings(), 'PR_NUMBER':self.pr, 'PREVIEW_INITIALIZER_PATH':str(self.control / 'scripts/oracle-preview-initialize.py'), 'PREVIEW_TUNNEL_PATH':str(self.control / 'scripts/oracle-preview-db-tunnel.py')}
         ids = images or self.tags()
         env.update(BACKEND_IMAGE=ids['backend'], WEB_IMAGE=ids['web'])
-        return ['docker','compose','--project-name','openqms-pr-'+self.pr,'--project-directory',str(self.source),'--env-file',str(self.project / 'preview.env'),'-f',str(self.control / 'compose.preview.yml'),*args], env
+        extra, variables = r6.compose_inputs(self)
+        env.update(variables)
+        return ['docker','compose','--project-name','openqms-pr-'+self.pr,'--project-directory',str(self.source),'--env-file',str(self.project / 'preview.env'),'-f',str(self.control / 'compose.preview.yml'),*extra,*args], env
 
     def compose(self, *args, images=None):
         argv, env = self.compose_command(args, images)
@@ -263,6 +266,7 @@ class PreviewRelease:
 
     def backup(self):
         self.verify()
+        r6.prepare(self, helper.active_prs)
         self.provision()
         # Preview state is disposable; immutable source/manifests are retained.
 
@@ -337,13 +341,15 @@ class PreviewRelease:
         db = self.db_container()
         return json.loads(prod.run(['docker','exec',db['Id'],'psql','-XAt','-U','qms','-d','qms_preview','-c',prod.SQL]).stdout)
 
-    def app_command(self, expected, *command, input_data=None):
+    def app_command(self, expected, *command, input_data=None, enroll_volume=None):
         self.verify()
         self.assert_images(expected)
         nonce = secrets.token_hex(16)
         name = 'openqms-pr-' + self.pr + '-operation-' + nonce
         args = ['run', '--rm', '--no-deps', '--name', name,
                 '--label', 'openqms.operation.owner=' + nonce, '-e', 'PREVIEW_PR=' + self.pr]
+        if enroll_volume is not None:
+            args += ['--volume', enroll_volume]
         if input_data is not None:
             args += ['-T', '-i']
         argv, env = self.compose_command([*args, 'backend', *command], expected)
@@ -383,7 +389,10 @@ class PreviewRelease:
             self.verify()
             self.assert_images(expected)
             hashes = shared_accounts(self.pr, self.sha, self.shared_lease)
-            self.app_command(expected, *command, '--shared-accounts', input_data=hashes)
+            if r6.grant(self):
+                r6.enroll(self, expected, load_shared_accounts(self.pr, self.sha, self.shared_lease))
+            else:
+                self.app_command(expected, *command, '--shared-accounts', input_data=hashes)
 
     def assert_application_running(self, expected):
         rows = helper.resources('container',self.pr)
@@ -391,10 +400,26 @@ class PreviewRelease:
             matches = [row for row in rows if helper.labels(row,'container').get('com.docker.compose.service') == service]
             if len(matches) != 1 or not helper.owned(helper.labels(matches[0],'container'),self.pr) or not matches[0]['State']['Running'] or matches[0]['Image'] != expected[kind]:
                 raise ValueError('preview running image mismatch')
+        if r6.grant(self):
+            backend, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'backend']
+            forwarders = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'r6-loopback']
+            if len(forwarders) != 1:
+                raise ValueError('preview R6 loopback inventory mismatch')
+            forwarder = forwarders[0]
+            backend_networks = {'container:' + backend['Id'], 'container:' + backend['Name'].lstrip('/')}
+            if (not helper.owned(helper.labels(forwarder, 'container'), self.pr)
+                    or forwarder['Config'].get('Image') != r6.LOOPBACK_IMAGE
+                    or forwarder['HostConfig'].get('NetworkMode') not in backend_networks
+                    or not forwarder['State']['Running']
+                    or forwarder['State'].get('Health', {}).get('Status') != 'healthy'):
+                raise ValueError('preview R6 loopback unavailable')
     def rollout(self, expected, *, publish_route=True):
         self.verify()
         self.assert_images(expected)
-        self.compose('up','-d','--no-build','--wait','--wait-timeout','180','backend','graph-worker','web',images=expected)
+        services = ['backend','graph-worker','web']
+        if r6.grant(self):
+            services.append('r6-loopback')
+        self.compose('up','-d','--no-build','--wait','--wait-timeout','180',*services,images=expected)
         self.assert_application_running(expected)
         if publish_route:
             helper.publish(helper.ROUTES / ('pr-'+self.pr+'.caddy'), helper.route(self.pr), helper.validate, helper.reload)
