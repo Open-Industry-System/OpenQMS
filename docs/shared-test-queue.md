@@ -73,3 +73,21 @@ gh workflow run oracle-shared-test.yml --ref main -f retry_pr=45
 
 - PR #45 的第 1 项可在现有公开预览以 Viewer 执行。第 2、3 项依赖已审核的专用 Linux 运行包和合成租户部署。现有 Preview Compose 使用 single 模式和常规应用网络。接入时为当前发放建立独占的候选 API 容器和合成租户库，按 #45 的 controller 合约验证 UID、cgroup、镜像及仅一个 IPv4 回环监听。专用 API 使用 dev 租户策略，单次授予最长一小时。受信宿主服务从已审查的固定包发放任务和 receiver，浏览器只提交固定场景。不要从待测 PR 源码目录启动 root 进程。
 - 用真实浏览器操作合成报告与任务。对正常交付独立读取平台侧记录，核对本轮报告、任务、运行和已接收消息。撤权应针对已领取任务禁用来源 grant，再确认正文读取被拒、交付记录未增加。分别检查无权账号的拒绝路径。清理前核对精确测试位及 receiver、API、数据库身份。浏览器的逐项回执通过可信发布记录关联当前 PR、head、merge、计划和发放。账号发放以及队列接线可以先审批，D4 执行器部署和对应真实浏览器验收目前为 **NOT_RUN**。
+
+## R6 报告聊天签收
+
+R6 是宿主逐候选批准的共享站验收模式。受信控制器与中继可提前安装。实际员工验收还需要候选提供 Linux 受控执行、Responses、报告聊天和 D4 来源声明，并由运维为该候选发放新租约。 [申请条件](../deploy/r6-preview/README.md)
+
+在 PR 验收计划中分别声明 `shared | field_qe | r6-chat-d4` 和 `shared | field_qe | r6-chat-d5`，并为两条验收项声明 `/capa` 检查点。两步使用同一份本轮合成报告。机器人在通过复核后，从发布回执链接本轮的实际报告。
+
+受信操作员用本轮现场质量工程师登录共享测试站。通过 D4 聊天生成候选，确认正式根因并完成独立验证，再通过同一报告的 D5 聊天生成并采纳正式措施。刷新业务页核对两项已持久化，私下留存浏览器证据。记录当前 PR 的仓库、编号、head、合并提交、计划摘要和租约。收据只包含身份、时间和证据摘要。
+
+将收据写到共享宿主机 `/var/lib/openqms-shared-test/r6/<lease>/r6-chat-evidence.json`。两个目录均须为 root 所有、权限 `0700`，收据为 root 所有、权限 `0600`。用同一目录的临时文件原子替换收据。JSON 字段如下。
+
+- `repository`、`pr`、`head`、`sha`、`plan` 和 `queue_lease` 取本轮发布绑定。 `pr` 为整数，`sha` 为实际部署的合并提交。
+- `completed_at` 是完成浏览器复核时的 Unix 秒数。 `report_id` 和 `actor_id` 是本轮报告和业务操作者的 UUID。 `browser_sha256` 是留存的浏览器证据原件的 SHA-256。
+- `d4` 和 `d5` 各包含 `task_id`、`run_id`、`output_id` 和 `decision_id`。D4 的输出与决定分别使用候选 `candidate_id` 与确认返回的 `root_revision_id`。D5 分别使用建议 `proposal_id` 与采纳返回的 `measure_id`。
+
+若候选提供员工验收脚本，可从该候选的 `frontend` 运行 `node e2e/r6-shared-acceptance.mjs <私有输入 JSON> <新证据目录>`。输入文件权限为 `0600`，包含 `origin`、本轮发布绑定、`report_id`、`fmea_id`、`employee_password` 和合成现场量测说明 `verification_result`。脚本使用隔离浏览器登录，操作员在报告页独立审阅、验证并提交。加入 `--local-exercise` 可在绑定该租约的 127.0.0.1 站点无人值守演练，输出标记为本机演练的结果文件。
+
+同步共享测试后，宿主只读核对本轮租户的已完成任务和运行、同报告的员工根因确认及措施采纳。D4 与 D5 还分别核对本轮批准的 OpenAI Responses 模型部署、对应实际调用的尝试与完成审计，以及应用持久化的输入交付记录。证据缺失、报告状态变化或身份和租约不符时，机器人保留受阻状态。正式评论签收前，队列重新核对现场记录，再按现有流程清理本轮测试资源。
