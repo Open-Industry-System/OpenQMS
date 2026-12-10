@@ -1,3 +1,7 @@
+### 2026-12-10 — R6 共享测试控制器已合入主线
+
+- [PR #71](https://github.com/Open-Industry-System/OpenQMS/pull/71) 已合入 `main@ef06eb6f`。受信控制器负责逐候选批准、中继健康检查和同一报告的 D4/D5 联合签收；本地发布控制器与队列回归已通过。PR #72 的 Linux 员工流程仍须在新候选的独立租约上部署并人工验收。[宿主安装与新租约发放](deploy/r6-preview/README.md)
+
 ### 2026-12-09 — R6 共享测试改用受控 Linux 新租约
 
 - PR #46 的公开测试版本 `2dd29d0f` 与 GitHub 测试合并 SHA 一致。Mac 宿主使用 Darwin，实际容器使用 Linux、single 租户和关闭的 Agent 开关。旧测试报告已在共享主机完成私有备份并验证恢复，共 2 份。

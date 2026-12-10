@@ -90,6 +90,8 @@ python3 scripts/check-shared-preview-models.py --pr 46
 
 ## R6 报告聊天签收
 
+R6 是宿主逐候选批准的共享站验收模式。受信控制器与中继可提前安装。实际员工验收还需要候选提供 Linux 受控执行、Responses、报告聊天和 D4 来源声明，并由运维为该候选发放新租约。 [申请条件](../deploy/r6-preview/README.md)
+
 在 PR 验收计划中分别声明 `shared | field_qe | r6-chat-d4` 和 `shared | field_qe | r6-chat-d5`，并为两条验收项声明 `/capa` 检查点。两步使用同一份本轮合成报告。机器人在通过复核后，从发布回执链接本轮的实际报告。
 
 受信操作员用本轮现场质量工程师登录共享测试站。通过 D4 聊天生成候选，确认正式根因并完成独立验证，再通过同一报告的 D5 聊天生成并采纳正式措施。刷新业务页核对两项已持久化，私下留存浏览器证据。记录当前 PR 的仓库、编号、head、合并提交、计划摘要和租约。收据只包含身份、时间和证据摘要。
@@ -100,6 +102,6 @@ python3 scripts/check-shared-preview-models.py --pr 46
 - `completed_at` 是完成浏览器复核时的 Unix 秒数。 `report_id` 和 `actor_id` 是本轮报告和业务操作者的 UUID。 `browser_sha256` 是留存的浏览器证据原件的 SHA-256。
 - `d4` 和 `d5` 各包含 `task_id`、`run_id`、`output_id` 和 `decision_id`。D4 的输出与决定分别使用候选 `candidate_id` 与确认返回的 `root_revision_id`。D5 分别使用建议 `proposal_id` 与采纳返回的 `measure_id`。
 
-可从 `frontend` 运行 `node e2e/r6-shared-acceptance.mjs <私有输入 JSON> <新证据目录>`。输入文件权限为 `0600`，包含 `origin`、本轮发布绑定、`report_id`、`fmea_id`、`employee_password` 和合成现场量测说明 `verification_result`。脚本使用隔离浏览器登录，操作员在报告页独立审阅、验证并提交。加入 `--local-exercise` 可在绑定该租约的 127.0.0.1 站点无人值守演练，输出标记为本机演练的结果文件。
+若候选提供员工验收脚本，可从该候选的 `frontend` 运行 `node e2e/r6-shared-acceptance.mjs <私有输入 JSON> <新证据目录>`。输入文件权限为 `0600`，包含 `origin`、本轮发布绑定、`report_id`、`fmea_id`、`employee_password` 和合成现场量测说明 `verification_result`。脚本使用隔离浏览器登录，操作员在报告页独立审阅、验证并提交。加入 `--local-exercise` 可在绑定该租约的 127.0.0.1 站点无人值守演练，输出标记为本机演练的结果文件。
 
 同步共享测试后，宿主只读核对本轮租户的已完成任务和运行、同报告的员工根因确认及措施采纳。D4 与 D5 还分别核对本轮批准的 OpenAI Responses 模型部署、对应实际调用的尝试与完成审计，以及应用持久化的输入交付记录。证据缺失、报告状态变化或身份和租约不符时，机器人保留受阻状态。正式评论签收前，队列重新核对现场记录，再按现有流程清理本轮测试资源。
