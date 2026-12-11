@@ -839,3 +839,63 @@ def test_waiting_update_does_not_replace_current_deployment(monkeypatch, shared_
     m.reconcile(api, api.pr, [])
     assert len(api.notices) == 1
     assert '测试环境正在部署' in api.notices[0]
+
+
+def test_r6_web_progress_requires_complete_current_evidence_then_human_signature(shared_receipt_api):
+    from uuid import uuid4
+
+    api = shared_receipt_api
+    api.pr['body'] = SHARED_BODY.replace('### 权限与回归', '''| chat-d4 | 聊天确认 | shared | field_qe | r6-chat-d4 | 分析根因 | 确认正式根因 |
+| chat-d5 | 聊天采纳 | shared | field_qe | r6-chat-d5 | 生成措施 | 采纳正式措施 |
+<!-- openqms-preview-checkpoint: chat-d4 /capa -->
+<!-- openqms-preview-checkpoint: chat-d5 /capa -->
+### 权限与回归''')
+    digest = m.test_plan(api.pr['body'])
+    lease = api.receipt['queue_lease']
+    report = m.r6_report_id(lease)
+    env = dict(checkpoints=['chat-d4', 'chat-d5'])
+    api.receipt.update(plan=digest, url=m.MAC_SHARED_TEST_URL, test_roles=['field_qe'], acceptance_environment=env)
+
+    def notice():
+        run = m.publication(api, api.pr, queue_lease=lease)
+        m.shared_test_ready_notice(api, api.pr, run, digest)
+        return run, api.notices[-1]
+
+    run, text = notice()
+    assert '部分验收受阻' in text and '/preview-accept' not in text
+    body = m.acceptance_command(api.pr, run, digest) + '\nreport-read: 通过\nchat-d4: 通过\nchat-d5: 通过\n已刷新并核对正式根因和措施。'
+    for stage, hint in [('ready', '🟢 可以开始验收'), ('confirmed', '完成独立验证'), ('verified', 'AI 生成措施')]:
+        env['r6_progress'] = dict(report_id=report, stage=stage)
+        run, text = notice()
+        assert hint in text and text.count(f'/capa/{report}') == 2
+        assert '受阻' not in text and '/preview-accept' not in text
+        api.comments = [comment(body=body)]
+        assert not m.verified_acceptance(api, api.pr, run, digest)
+
+    api.receipt['test_roles'] = []
+    assert '部分验收受阻' in notice()[1]
+    api.receipt['test_roles'] = ['field_qe']
+    for bad in (dict(report_id=str(uuid4()), stage='ready'), dict(report_id=report, stage='complete')):
+        env['r6_progress'] = bad
+        with pytest.raises(ValueError, match='Invalid R6'):
+            notice()
+    env['r6_progress'] = dict(report_id=report, stage='verified')
+    calls = {stage: dict(attempt_id=str(uuid4()), delivered_id=str(uuid4())) for stage in ('d4', 'd5')}
+    env['r6_chat'] = dict(report_id=report, completed_at=m.epoch(api.run['updated_at']) - 5,
+                          sha256='e' * 64, model='gpt-6.1-terra', protocol='responses', egress=calls)
+    with pytest.raises(ValueError, match='Invalid shared'):
+        notice()
+    del env['r6_progress']
+    api.comments = []
+    run, text = notice()
+    assert '凭证已自动生成' in text and '/preview-accept' in text
+    assert not m.verified_acceptance(api, api.pr, run, digest)
+    api.comments = [comment(body=body, user=dict(login='helper', type='Bot'))]
+    assert not m.verified_acceptance(api, api.pr, run, digest)
+    api.comments = [comment(body=body, created_at='2026-11-16T00:59:00Z')]
+    assert not m.verified_acceptance(api, api.pr, run, digest)
+    api.comments = [comment(body=body)]
+    assert m.verified_acceptance(api, api.pr, run, digest)
+    env['r6_chat']['report_id'] = str(uuid4())
+    with pytest.raises(ValueError, match='Invalid R6'):
+        notice()
