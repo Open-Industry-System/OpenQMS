@@ -30,7 +30,7 @@ BODY = '''<!-- preview-test-plan:start -->
 D4 = BODY.replace('<!-- openqms-preview-checkpoint', '''| body-deliver | 正常交付 | shared | field_qe | d4-deliver | 点击正常交付 | 记录数量增加 |
 | body-revoke | 撤权交付 | shared | manager | d4-revoke | 点击撤权交付 | 读取被拒绝 |
 <!-- openqms-preview-checkpoint''')
-REPORT_ID = 'b416f628-6ae9-4f2a-a795-3f0770513159'
+REPORT_ID = ACCEPTANCE['r6_report_id'](LEASE)
 R6 = BODY.replace('<!-- openqms-preview-checkpoint', '''| chat-d4 | 聊天确认 | shared | field_qe | r6-chat-d4 | 分析根因 | 确认正式根因 |
 | chat-d5 | 聊天采纳 | shared | field_qe | r6-chat-d5 | 生成措施 | 采纳正式措施 |
 <!-- openqms-preview-checkpoint: chat-d4 /capa -->
@@ -176,7 +176,7 @@ def test_r6_shared_reconcile_rechecks_evidence_before_accepting(tmp_path, monkey
     evidence = dict(sha256='e' * 64, completed_at=123, report_id=REPORT_ID, egress=calls,
                     model='gpt-6.1-terra', protocol='responses')
     checkpoints = sorted(plan.checkpoints)
-    receipt = dict(url=MAC, test_roles=['field_qe'],
+    receipt = dict(url=MAC, queue_lease=LEASE, test_roles=['field_qe'],
                    acceptance_environment=dict(checkpoints=checkpoints, r6_chat=evidence))
     assert ACCEPTANCE['shared_blockers'](plan, receipt) == []
     pending = dict(receipt, acceptance_environment=dict(checkpoints=checkpoints))
@@ -282,3 +282,40 @@ def test_portal_public_health_requires_current_lease_even_for_same_version(monke
 
     monkeypatch.setattr(runner['urllib'].request, 'build_opener', lambda *_: Opener())
     assert RUNNER['published_endpoint'](url, dict(pr=45, merge=MERGE, lease=LEASE), require_lease=True) is expected
+
+
+def test_r6_report_link_requires_exact_published_lease(monkeypatch):
+    from email.message import Message
+    from unittest.mock import MagicMock
+
+    runner = RUNNER['prepare_environment'].__globals__
+    monkeypatch.setenv('ORACLE_PREVIEW_SSH_TRANSPORT', 'cloudflare')
+    plan = ACCEPTANCE['parse_plan'](R6)
+    slot = dict(pr=72, merge=MERGE, lease=LEASE)
+    headers = Message()
+    headers['X-OpenQMS-Test-PR'] = '72'
+    headers['X-OpenQMS-Test-Version'] = MERGE
+    headers['Content-Type'] = 'text/html'
+    opener = MagicMock()
+
+    def respond(request, timeout):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.url, response.status, response.headers = request.full_url, 200, headers
+        return response
+
+    opener.open.side_effect = respond
+    monkeypatch.setattr(runner['urllib'].request, 'build_opener', lambda *args: opener)
+    progress = dict(stage='ready', report_id=REPORT_ID)
+
+    def read():
+        return RUNNER['prepare_environment'](lambda req: progress, slot, plan)
+
+    assert 'r6_progress' not in read()
+    headers['X-OpenQMS-R6-Lease'] = 'f' * 32
+    assert 'r6_progress' not in read()
+    headers.replace_header('X-OpenQMS-R6-Lease', LEASE)
+    assert read()['r6_progress'] == progress
+    assert opener.open.call_args.args[0].full_url == f'{MAC}/capa/{REPORT_ID}'
+    progress['report_id'] = str(uuid4())
+    assert 'r6_progress' not in read()

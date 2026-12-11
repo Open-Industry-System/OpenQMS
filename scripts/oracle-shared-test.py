@@ -148,7 +148,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def published_endpoint(url, slot, *, html=False, require_lease=False):
+def published_endpoint(url, slot, *, html=False, require_lease=False, r6_report=False):
     request = urllib.request.Request(url, method='GET', headers={'User-Agent': 'OpenQMS-Preview-Health/1.0'})
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -157,6 +157,7 @@ def published_endpoint(url, slot, *, html=False, require_lease=False):
                     and response.headers.get('X-OpenQMS-Test-PR') == str(slot['pr'])
                     and response.headers.get('X-OpenQMS-Test-Version') == slot['merge']
                     and (not html or response.headers.get_content_type() == 'text/html')
+                    and (not r6_report or response.headers.get('X-OpenQMS-R6-Lease') == slot['lease'])
                     and (not require_lease or response.headers.get('X-OpenQMS-Test-Lease') == slot['lease']))
     except (urllib.error.URLError, TimeoutError):
         return False
@@ -178,9 +179,11 @@ def prepare_environment(host, slot, plan):
             evidence = host(dict(action='r6-chat-evidence', lease=slot['lease']))
         except (RuntimeError, subprocess.TimeoutExpired):
             evidence = {}
-        if (ACCEPTANCE['valid_r6_chat_evidence'](evidence)
-                and published_endpoint(f'{origin}/capa/{evidence["report_id"]}', slot, html=True)):
-            environment['r6_chat'] = evidence
+        complete = ACCEPTANCE['valid_r6_chat_evidence'](evidence)
+        if ((complete or ACCEPTANCE['valid_r6_progress'](evidence))
+                and evidence['report_id'] == ACCEPTANCE['r6_report_id'](slot['lease'])
+                and published_endpoint(f'{origin}/capa/{evidence["report_id"]}', slot, html=True, r6_report=True)):
+            environment['r6_chat' if complete else 'r6_progress'] = evidence
     if roles:
         try:
             d4 = host(dict(action='prepare-d4', lease=slot['lease'], roles=roles))
