@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = runpy.run_path(str(ROOT/'scripts/oracle-r6-preview.py'))
@@ -115,6 +116,46 @@ def test_backup_issues_grant_before_provision_and_build_reuses_it(tmp_path, monk
     assert events == ['issue', 'provision', 'provision', 'provision']
 
 
+def test_only_one_off_enrollment_can_write_the_single_policy_mount(tmp_path, monkeypatch):
+    release = PREVIEW['PreviewRelease'](46, SHA, PLAN, PLAN, shared_lease=NEW)
+    release.control = ROOT
+    release.verify = Mock()
+    release.assert_images = Mock()
+    release.settings = Mock(return_value={})
+    expected = dict(backend='backend-image', web='web-image')
+    r6 = PREVIEW['r6']
+    monkeypatch.setattr(r6, 'grant', lambda _: (tmp_path, dict(CANDIDATE, expires_at=2**32)))
+    monkeypatch.setattr(r6, 'private_text', lambda _: 'test-only')
+    monkeypatch.setattr(r6, 'start_relay', Mock())
+    monkeypatch.setenv('R6_POLICY_ACCESS', 'rw')
+    calls = []
+
+    def run(argv, **kwargs):
+        if argv[:2] == ['docker', 'inspect']:
+            return SimpleNamespace(returncode=1)  # --rm already cleaned up
+        calls.append((argv, kwargs['env']))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(PREVIEW['subprocess'], 'run', run)
+    release.migrate(expected)
+    r6.enroll(release, expected, {})
+    release.preflight(expected)
+    calls.append(release.compose_command(['up', '-d', 'backend'], expected))
+    assert [env['R6_POLICY_ACCESS'] for _, env in calls] == ['ro', 'rw', 'ro', 'ro']
+    overlay = ROOT / 'deploy/r6-preview/compose.yml'
+    mounts = yaml.safe_load(overlay.read_text())['services']['backend']['volumes']
+    assert [m for m in mounts if ':/run/openqms-r6-acceptance:' in m] == [
+        '${R6_DIRECTORY:?}/policies:/run/openqms-r6-acceptance:${R6_POLICY_ACCESS:-ro}']
+    for argv, env in calls:
+        assert str(overlay) in argv and '--volume' not in argv and '-v' not in argv
+        assert env['R6_DIRECTORY'] == str(tmp_path)
+
+    monkeypatch.setattr(r6, 'grant', lambda _: None)
+    with pytest.raises(ValueError, match='approved lease'):
+        release.app_command(expected, 'python', enroll=True)
+    assert len(calls) == 4
+
+
 def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(monkeypatch):
     verify = PREVIEW['PreviewRelease'].assert_application_running
     globals_ = verify.__globals__
@@ -125,6 +166,8 @@ def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(m
                 'Config': {'Labels': {'openqms.preview.pr': '46', 'com.docker.compose.project': 'openqms-pr-46',
                                       'com.docker.compose.service': service}}}
     backend = container('backend', expected['backend'])
+    policy = dict(Type='bind', Source='/lease/policies', Destination='/run/openqms-r6-acceptance', RW=False)
+    backend['Mounts'] = [policy]
     rows = [backend, container('graph-worker', expected['backend']), container('web', expected['web'])]
     forwarder = container('r6-loopback', 'loopback-image')
     forwarder['Config']['Image'] = HOST['LOOPBACK_IMAGE']
@@ -132,7 +175,7 @@ def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(m
     forwarder['State']['Health'] = {'Status': 'unhealthy'}
     rows.append(forwarder)
     monkeypatch.setattr(globals_['helper'], 'resources', lambda *_: rows)
-    monkeypatch.setattr(globals_['r6'], 'grant', lambda _: True)
+    monkeypatch.setattr(globals_['r6'], 'grant', lambda _: (Path('/lease'), {}))
     release = SimpleNamespace(pr='46')
     with pytest.raises(ValueError, match='loopback unavailable'):
         verify(release, expected)
@@ -142,6 +185,11 @@ def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(m
         verify(release, expected)
     forwarder['HostConfig']['NetworkMode'] = 'container:' + backend['Id']
     verify(release, expected)
+    for mounts in ([], [dict(policy, RW=True)], [dict(policy, Source='/old/policies')],
+                   [policy, dict(policy, Destination='/other', RW=True)]):
+        backend['Mounts'] = mounts
+        with pytest.raises(ValueError, match='read-only lease mount'):
+            verify(release, expected)
 
 
 def request():
