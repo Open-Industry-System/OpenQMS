@@ -8,6 +8,8 @@
 
 在专用 Linux 测试机从已复审的控制器版本安装完整控制器及[中继服务](install-relay.sh)。确认内核支持 Landlock ABI 3 或更高版本，应用以 UID/GID 2002 运行，容器中有 libseccomp。运行真实内核的执行器测试。上游试用凭据由运维从既有测试密钥库置入 root 专属文件 `/etc/openqms/r6-preview/openai-trial.key`（0600），只由 systemd LoadCredential 配给独立的中继账号。宿主不得把上游凭据注入候选应用或通用 CI。
 
+策略目录只挂载一次。控制器只在已批准租约的初始化进程中指定可写，允许创建 `enroll.lock` 并原子发布策略。迁移、预检及常驻后端均只读。不要用 `compose run --volume` 覆盖同一目标，Compose 可能沿用原来的只读标志。发布前核对 Docker 实际挂载，目录须来自当前租约且只读。更新受信清单时按[共享队列运维流程](../../docs/shared-test-queue.md)协调共享及生产宿主的控制器版本。
+
 ## 批准候选和新租约
 
 根据 GitHub 本轮开放 PR、最新合并候选及受信验收计划计算回执，核对已测试的不可变镜像、Python 解释器、工件、启动器及 Linux 执行模块的摘要。由受信运维将以下字段写入 `/etc/openqms/r6-preview/candidates/<完整测试合并 SHA>.json`。目录和文件分别须 root 所有、权限 0700 与 0600。应先完成候选镜像和沙箱验收，再签发这个文件。

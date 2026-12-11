@@ -16,7 +16,6 @@ import time
 
 QUEUE = Path('/var/lib/openqms-shared-test')
 CANDIDATES = Path('/etc/openqms/r6-preview/candidates')
-POLICY_MOUNT = '/run/openqms-r6-acceptance'
 LOOPBACK_IMAGE = 'python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535'
 
 
@@ -159,7 +158,7 @@ def compose_inputs(release):
     root, _ = enrolled
     package = release.control / 'deploy/r6-preview'
     return ['-f', str(package / 'compose.yml')], dict(
-        R6_DIRECTORY=str(root), R6_LEASE=release.shared_lease,
+        R6_DIRECTORY=str(root), R6_LEASE=release.shared_lease, R6_POLICY_ACCESS='ro',
         R6_CLIENT_TOKEN=private_text(root / 'client'), R6_CADDYFILE=str(package / 'Caddyfile'),
         R6_LOOPBACK_SOURCE=str(package / 'loopback.py'),
         R6_ENROLL_SOURCE=str(release.control / 'deploy/r6-acceptance/enroll.py'))
@@ -215,7 +214,7 @@ def enroll(release, expected, shared_passwords):
         artifacts={profile:approval['pins'] for profile in ('model_d4_candidate_v1','model_d5_proposal_r6_v1')})
     release.app_command(expected, 'python', '-IB', '-c',
         "import runpy,sys;sys.path.insert(0,'/app');runpy.run_path('/run/r6-enroll.py',run_name='__main__')",
-        input_data=json.dumps(payload).encode(), enroll_volume=str(root / 'policies')+':'+POLICY_MOUNT+':rw')
+        input_data=json.dumps(payload).encode(), enroll=True)
     # This unit can only read the trial credential. Its socket is unique to this lease.
     start_relay(root, release.shared_lease)
 

@@ -341,18 +341,22 @@ class PreviewRelease:
         db = self.db_container()
         return json.loads(prod.run(['docker','exec',db['Id'],'psql','-XAt','-U','qms','-d','qms_preview','-c',prod.SQL]).stdout)
 
-    def app_command(self, expected, *command, input_data=None, enroll_volume=None):
+    def app_command(self, expected, *command, input_data=None, enroll=False):
         self.verify()
         self.assert_images(expected)
         nonce = secrets.token_hex(16)
         name = 'openqms-pr-' + self.pr + '-operation-' + nonce
         args = ['run', '--rm', '--no-deps', '--name', name,
                 '--label', 'openqms.operation.owner=' + nonce, '-e', 'PREVIEW_PR=' + self.pr]
-        if enroll_volume is not None:
-            args += ['--volume', enroll_volume]
         if input_data is not None:
             args += ['-T', '-i']
         argv, env = self.compose_command([*args, 'backend', *command], expected)
+        if enroll:
+            if env.get('R6_POLICY_ACCESS') != 'ro':
+                raise ValueError('R6 enrollment requires an approved lease')
+            # Compose may retain the first mount's read-only flag for duplicate targets.
+            # Only this one-off process can publish the lease policy.
+            env['R6_POLICY_ACCESS'] = 'rw'
         def interrupted(signum, frame):
             raise RuntimeError('preview operation interrupted')
         handlers = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGHUP, signal.SIGTERM)}
@@ -400,8 +404,16 @@ class PreviewRelease:
             matches = [row for row in rows if helper.labels(row,'container').get('com.docker.compose.service') == service]
             if len(matches) != 1 or not helper.owned(helper.labels(matches[0],'container'),self.pr) or not matches[0]['State']['Running'] or matches[0]['Image'] != expected[kind]:
                 raise ValueError('preview running image mismatch')
-        if r6.grant(self):
+        grant = r6.grant(self)
+        if grant:
             backend, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'backend']
+            policy_dir = str(grant[0] / 'policies')
+            mounts = [m for m in backend.get('Mounts', [])
+                      if m.get('Destination') == '/run/openqms-r6-acceptance' or m.get('Source') == policy_dir]
+            if (len(mounts) != 1 or mounts[0].get('Type') != 'bind'
+                    or mounts[0].get('Destination') != '/run/openqms-r6-acceptance'
+                    or mounts[0].get('Source') != policy_dir or mounts[0].get('RW') is not False):
+                raise ValueError('preview R6 policy requires a single read-only lease mount')
             forwarders = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'r6-loopback']
             if len(forwarders) != 1:
                 raise ValueError('preview R6 loopback inventory mismatch')
