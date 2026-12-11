@@ -13,7 +13,7 @@ services:
       R5_MODEL_CREDENTIAL_R6_ACCEPTANCE: ${R6_CLIENT_TOKEN:?}
       PYTHONDONTWRITEBYTECODE: '1'
     volumes:
-      - ${R6_DIRECTORY:?}/policies:/run/openqms-r6-acceptance:ro
+      - ${R6_DIRECTORY:?}/policies:/run/openqms-r6-acceptance:${R6_POLICY_ACCESS:-ro}
       - ${R6_ENROLL_SOURCE:?}:/run/r6-enroll.py:ro
   web:
     environment:
