@@ -1,5 +1,13 @@
 # Agent runtime services
 
+## Pi Agent Core
+
+标准受管 D4/D5 和通用会话使用 [Pi Agent](../../../pi-agent/agent.mjs) 的 `Agent.prompt`、`streamFn`、顺序工具执行和终止事件。每次运行使用独立进程。平台用 [标准输入输出适配器](../agent/pi_agent.py) 传递已注册的工具名、一次性随机编号和等待状态。Pi 进程以空环境启动，Node 文件读取权限限于运行目录，无模型密钥、运行令牌、业务正文、数据库连接或工具实参。调用编号必须属于当轮并按签发顺序使用。工具结束、超时或取消后回收进程，不启用 Python 备用循环。
+
+[CAPA 回调](pi_workflow.py) 在每个模型回合及工具调用（含等待员工回复时的每次查询）重新核对身份。授权失败立即终止。仅对数据库或 I/O 异常使用原签发编号重试一次，避免重复写入。外部 SDK 的逐回合协议仍独立可用，不能接管已启动的 Pi 会话。Linux 受管启动客户端只能提交 `operation=agent`，不能直接执行模型工具。平台负责保存来源凭证、模型历史、审批和审计。
+
+本机后端使用 Node 22.19 以上版本。从仓库根目录执行 `npm ci --prefix backend/pi-agent --omit=dev --ignore-scripts`。容器构建锁定依赖并将 Node 和 Pi 安装到后端镜像，开发时挂载 /app 不会覆盖 /opt/openqms-pi。发布新构建须重新确认执行工件和 Linux 转发模块摘要，重新登记策略和不可变模型部署。旧策略不自动升级。
+
 ## Controlled attachments
 
 `attachment_storage.py` is a private filesystem primitive for scan-gated task attachments. It accepts only validated, server-generated namespaces and attachment UUIDs; it never accepts or returns filenames, storage keys, or paths. The storage root and namespace directories are `0700`, staging files are `0600`, symlinks are rejected, and `promote`/`open_clean` revalidate the caller-provided SHA-256 and size.

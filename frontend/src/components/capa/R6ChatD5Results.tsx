@@ -4,10 +4,12 @@ import { adoptD5Proposal, listTaskD5Proposals } from '../../api/d5Proposals';
 import CapaSourceDetails from './CapaSourceDetails';
 import { boundedR6, useR6Resource } from './useR6Resource';
 
-export default function R6ChatD5Results({ reportId, taskId, onWritten }: {
+export default function R6ChatD5Results({ reportId, taskId, onWritten, waiting, onLockChange }: {
   reportId: string;
   taskId: string;
   onWritten: () => void;
+  waiting: boolean;
+  onLockChange: (locked: boolean) => void;
 }) {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<string[]>([]);
@@ -18,6 +20,7 @@ export default function R6ChatD5Results({ reportId, taskId, onWritten }: {
   const items = resource.data?.items ?? [];
   const choices = items.filter(item => selected.includes(item.proposal_id) && item.can_adopt && item.basis_current);
   const locked = resource.busy || !!resource.retry;
+  useEffect(() => onLockChange(locked), [locked, onLockChange]);
 
   useEffect(() => {
     setSelected([]);
@@ -45,6 +48,7 @@ export default function R6ChatD5Results({ reportId, taskId, onWritten }: {
     });
   }
 
+  if (waiting) return null;
   return <Card size="small" title="核对措施建议">
     {resource.data?.total === 0 && <p>当前任务没有可填入的待审建议。</p>}
     {items.map((item, index) => {

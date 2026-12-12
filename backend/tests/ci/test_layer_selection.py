@@ -35,6 +35,7 @@ TARGETS = (
     'tests/e2e/test_r5_d5_browser.py',
     'tests/e2e/test_r6_entry_switch_browser.py',
     'tests/services/agent_runtime/test_r6_d4_delivery.py',
+    'tests/services/agent_runtime/test_r6_revision_feedback.py',
     'tests/capa/test_capa_reviewed_writes.py',
     'tests/capa/test_r6_entry_switch.py',
     'tests/capa/test_r6_legacy_capture.py',

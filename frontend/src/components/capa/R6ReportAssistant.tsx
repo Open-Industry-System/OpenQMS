@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Drawer, Select, Space, Typography } from 'antd';
+import { Alert, Button, Select, Space, Typography } from 'antd';
 import { appendTaskMessage, createTask, getTaskWorkflow, launchTask, listModelDeployments, listTaskInstallations } from '../../api/agentTasks';
 import { getFMEA, listFMEAs } from '../../api/fmea';
 import type { AgentTask, ModelChoice, TaskCreate, TaskMessageCreate, TaskWorkflow } from '../../types/agentTask';
 import { modelInstallation } from '../agent/controlledModelChoices';
 import D4CandidatePanel from './D4CandidatePanel';
 import R6ChatD5Results from './R6ChatD5Results';
-import { useCapaChildRequests } from './useCapaViewRequests';
+import D5ProposalPanel from './D5ProposalPanel';
+import AssistantChat from '../agent/AssistantChat';
+import { usePageAssistant } from '../agent/PageAssistant';
+import { interpretFeedback } from './r6Feedback';
+import { useCapaChildRequests, useCapaCredentialIdentity } from './useCapaViewRequests';
 
 type Step = 'd4' | 'd5';
 type Source = { fmeaId: string; causeId: string };
@@ -19,7 +23,7 @@ interface Props {
   linkedNode?: string | null;
   canStart?: boolean;
   onWritten: () => void;
-  onReview: () => void;
+  onReview?: () => void;
 }
 
 const terminal = new Set(['completed', 'failed', 'cancelled']);
@@ -27,39 +31,73 @@ const profiles = { d4: 'model_d4_candidate_v1', d5: 'model_d5_proposal_r6_v1' } 
 const actions = { d4: 'AI 分析根因', d5: 'AI 生成措施' } as const;
 const httpStatus = (error: unknown) => (error as { response?: { status?: number } })?.response?.status;
 
-export default function R6ReportAssistant(props: Props) {
-  const [opened, setOpened] = useState(false);
-  const [session, setSession] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
+type HistoryProps = { capaId: string; onChanged?: () => void };
+
+function Suggestions({ capaId, onChanged }: HistoryProps) {
+  const [expanded, setExpanded] = useState(false);
   return <>
-    <Button ref={button} type="primary" disabled={props.canStart === false && !session}
-      onClick={() => { setSession(true); setOpened(true); }}>{session ? '查看分析对话' : actions[props.step]}</Button>
-    {session && <Drawer title={`${props.step.toUpperCase()} · ${actions[props.step]}`} open={opened} mask={false}
-      width="min(520px, 100vw)" onClose={() => setOpened(false)} afterOpenChange={open => { if (!open) button.current?.focus(); }}>
-      <AssistantConversation {...props} open={opened} onReview={() => { setOpened(false); props.onReview(); }} />
-    </Drawer>}
+    <Button type="link" style={{ paddingInline: 0 }} onClick={() => setExpanded(value => !value)}>
+      {expanded ? '收起历史建议' : '查看报告历史建议'}
+    </Button>
+    {expanded && <>
+      <D4CandidatePanel capaId={capaId} onChanged={onChanged} />
+      <D5ProposalPanel capaId={capaId} suggestionsOnly onChanged={onChanged} />
+    </>}
   </>;
 }
 
-function AssistantConversation({ reportId, reportLabel, step, productLine, linkedFmea, linkedNode, open, onWritten, onReview }: Props & { open: boolean }) {
+export function R6SuggestionHistory(props: HistoryProps & { reportLabel: string }) {
+  const chat = usePageAssistant();
+  return chat.open ? chat.render(<AssistantChat contextLabel={'8D 报告 ' + props.reportLabel}>
+    <p>我可以帮你核对这份报告的建议和依据，也可以回答质量管理问题。</p>
+    <Suggestions {...props} />
+  </AssistantChat>) : null;
+}
+
+export default function R6ReportAssistant(props: Props) {
+  const { identity } = useCapaCredentialIdentity();
+  return <AssistantSession key={JSON.stringify([identity, props.reportId, props.step])} {...props} />;
+}
+
+function AssistantSession(props: Props) {
+  const chat = usePageAssistant();
+  const [started, setStarted] = useState(false);
+  const begin = () => { setStarted(true); chat.show(); };
+  const contextLabel = '8D 报告 ' + props.reportLabel + (props.step === 'd4' ? ' · D4 根因分析' : ' · D5 永久纠正措施');
+  return <>
+    {(props.canStart !== false || started) && <Button type="primary" onClick={begin}>
+      {started ? '查看分析对话' : actions[props.step]}
+    </Button>}
+    {chat.render(<AssistantConversation {...props} contextLabel={contextLabel} started={started} begin={begin}
+      open={chat.open} onReview={() => { chat.close(); props.onReview?.(); }} />)}
+  </>;
+}
+
+function AssistantConversation({ reportId, step, productLine, linkedFmea, linkedNode, open, onWritten, onReview, canStart, started, begin, contextLabel }:
+  Props & { open: boolean; started: boolean; begin: () => void; contextLabel: string }) {
   const requests = useCapaChildRequests(reportId, step);
   const [models, setModels] = useState<(ModelChoice & { installation_id: string })[]>();
   const [modelId, setModelId] = useState('');
   const [source, setSource] = useState<Source>();
   const [task, setTask] = useState<AgentTask>();
   const [workflow, setWorkflow] = useState<TaskWorkflow>();
+  const [finishedLaunch, setFinishedLaunch] = useState<string>();
   const [notice, setNotice] = useState('正在准备当前报告的分析。');
   const [written, setWritten] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [retryCreate, setRetryCreate] = useState<TaskCreate>();
+  const [retryCreate, setRetryCreate] = useState<{ body: TaskCreate; instruction: string }>();
+  const [startError, setStartError] = useState('');
   const [sending, setSending] = useState(false);
   const [asked, setAsked] = useState('');
+  const [revision, setRevision] = useState('');
+  const [resultLocked, setResultLocked] = useState(false);
   const [retryMessage, setRetryMessage] = useState<{ question: string; body: TaskMessageCreate }>();
   const createAttempt = useRef<TaskCreate>();
   const busy = useRef(false);
   const messageBusy = useRef(false);
 
   useEffect(() => {
+    if (!started) return;
     const request = requests.begin();
     void Promise.all([listTaskInstallations(reportId, request.signal), listModelDeployments(request.signal)]).then(([plugins, models]) => {
       if (!request.current()) return;
@@ -73,16 +111,17 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
       if (request.current()) setNotice('无法读取分析配置。请返回报告手工维护，或重新打开报告后再试。');
     }).finally(request.finish);
     return request.cancel;
-  }, [requests, reportId, step]);
+  }, [requests, reportId, step, started]);
 
   const blocked = models?.length === 0;
   const model = models?.find(item => item.deployment_id === modelId);
   const installationId = model?.installation_id;
-  async function start(body: TaskCreate) {
+  async function start(body: TaskCreate, instruction = '') {
     if (busy.current) return;
     const request = requests.begin();
     if (!request.current()) return;
     busy.current = true;
+    setStartError('');
     setCreating(true);
     setNotice('正在创建当前步骤的分析。');
     let created: AgentTask | undefined;
@@ -91,11 +130,17 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
       if (!request.current()) return;
       if (result.target_capa_id !== reportId || result.model_deployment?.deployment_id !== body.model_deployment_id ||
           result.model_deployment?.profile !== profiles[step] || result.preferred_installation_id !== body.installation_id) {
-        setNotice('任务与当前报告或分析配置不符，请返回报告。');
+        setStartError('任务与当前报告或分析配置不符，请返回报告。');
         setRetryCreate(undefined);
         return;
       }
       created = result;
+      setWorkflow(undefined);
+      setAsked('');
+      setRetryMessage(undefined);
+      setRevision(instruction);
+      setWritten(false);
+      setResultLocked(false);
       setTask(result);
       setRetryCreate(undefined);
       if (result.status !== 'ready') {
@@ -104,17 +149,22 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
       }
       setNotice('Agent 正在处理当前步骤。');
       await launchTask(result.task_id, request.signal);
-      if (request.current()) setNotice('Agent 已结束处理，正在检查任务结果。');
+      if (request.current()) {
+        // A poll may see the active run just as its runtime identity expires.
+        // On launch completion ask the server again, never infer read access.
+        setFinishedLaunch(result.task_id);
+        setNotice('Agent 已结束处理，正在检查任务结果。');
+      }
     } catch (error) {
       if (!request.current()) return;
       if (created) {
         setNotice('启动尚未确认，正在读取原任务状态。请勿重复发起。');
       } else if ([400, 401, 403, 404, 409, 422].includes(httpStatus(error) ?? 0)) {
         setRetryCreate(undefined);
-        setNotice(step === 'd4' ? '当前根因、来源或权限不符合分析条件，请返回报告核对。' : '当前验证、来源或权限不符合分析条件，可返回报告手工维护 D5。');
+        setStartError(step === 'd4' ? '当前根因、来源或权限不符合分析条件，请返回报告核对。' : '当前验证、来源或权限不符合分析条件，可返回报告手工维护 D5。');
       } else {
-        setRetryCreate(body);
-        setNotice('未收到任务创建确认，可以重试同一次请求。');
+        setRetryCreate({ body, instruction });
+        setStartError('未收到任务创建确认，可以重试同一次请求。');
       }
     } finally {
       if (request.current()) { busy.current = false; setCreating(false); }
@@ -125,7 +175,7 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
   // A single approved configuration starts automatically. Ambiguous inputs
   // remain an explicit choice inside this conversation.
   useEffect(() => {
-    if (!open || !installationId || !modelId || (step === 'd4' && !source) || createAttempt.current) return;
+    if (!open || canStart === false || !installationId || !modelId || (step === 'd4' && !source) || createAttempt.current) return;
     const body: TaskCreate = {
       report_id: reportId, installation_id: installationId, model_deployment_id: modelId,
       request_key: crypto.randomUUID(), initial_text: step === 'd4' ? 'analyze_d4_candidate_v1' : 'deliver_d4_root_cause_candidate_v1',
@@ -133,7 +183,7 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
     };
     createAttempt.current = body;
     void start(body);
-  }, [open, installationId, modelId, source, reportId, step]);
+  }, [open, installationId, modelId, source, reportId, step, canStart]);
 
   const taskId = task?.task_id;
   useEffect(() => {
@@ -159,7 +209,7 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
     }
     void poll();
     return () => { clearTimeout(timer); request.cancel(); };
-  }, [open, requests, taskId]);
+  }, [open, requests, taskId, finishedLaunch]);
 
   async function continueAnalysis(question: string, body: TaskMessageCreate) {
     if (!taskId || messageBusy.current) return;
@@ -194,11 +244,35 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
     : workflow?.status === 'unavailable' ? '分析进度暂不可用。请核对当前任务，或返回报告手工维护。'
     : notice;
   const confirmed = () => { setWritten(true); onWritten(); };
+  const canRevise = done && !creating && !resultLocked && !retryCreate && canStart !== false && !(step === 'd4' && written);
+  function regenerate(text: string) {
+    const feedback = interpretFeedback(text);
+    const initial = createAttempt.current;
+    if (!initial || !canRevise || !feedback.commands || feedback.error) return;
+    void start({
+      ...initial, request_key: crypto.randomUUID(),
+      initial_text: initial.initial_text + ':revise:' + feedback.commands,
+    }, feedback.label);
+  }
 
   if (!open) return null;
-  return <Space direction="vertical" size="middle" style={{ display: 'flex' }}>
-    <Typography.Text type="secondary">8D 报告 {reportLabel}</Typography.Text>
-    <div style={{ alignSelf: 'end', background: 'var(--qf-green-dim, #eef5ef)', borderRadius: 12, padding: '8px 12px' }}>{actions[step]}</div>
+  return <AssistantChat contextLabel={contextLabel} revision={canRevise ? {
+    interpret: interpretFeedback, send: regenerate,
+    examples: ['精简表述', '换个角度', step === 'd4' ? '说明依据' : '补充验证方法'],
+  } : undefined}>
+    {!started && <div>
+      {step === 'd4'
+        ? <p>你正在分析根因。我可以结合已保存的问题描述、临时措施和 FMEA，提出待验证的根因并说明依据。</p>
+        : <p>你正在制定永久纠正措施。我可以根据已验证的根因和来源，提出可执行的措施供你核对。</p>}
+      {canStart !== false
+        ? <Button onClick={begin}>{step === 'd4' ? '分析当前报告的根因' : '根据根因提出措施'}</Button>
+        : <Typography.Text type="secondary">当前报告可核对已有建议。新增分析需满足当前阶段和权限要求。</Typography.Text>}
+    </div>}
+    {started && <Space direction="vertical" size="middle" style={{ display: 'flex', paddingBottom: 16 }}>
+    <div style={{ marginLeft: 'auto', width: 'fit-content', background: 'var(--qf-green-dim, #eef5ef)', borderRadius: 12, padding: '8px 12px' }}>
+      {revision ? '重新生成 · ' + revision : actions[step]}
+    </div>
+    {revision && <Typography.Text type="secondary">上一轮结果已保留，可在历史建议中核对。</Typography.Text>}
     {blocked && <Alert type="info" message="当前报告没有可用的批准配置，可继续手工维护。" />}
     {models && !blocked && !task && !createAttempt.current && <>
       {models.length > 1 && <label>选择获准的模型 <Select aria-label="选择获准的模型" style={{ width: '100%' }}
@@ -206,8 +280,9 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
       {step === 'd4' && <D4SourceChoice reportId={reportId} productLine={productLine} linkedFmea={linkedFmea} linkedNode={linkedNode} onSelect={setSource} />}
     </>}
     {model && <Typography.Text type="secondary">本次分析使用 {model.name} · {model.version}</Typography.Text>}
-    {!blocked && <div role="status">{progress}</div>}
-    {retryCreate && <Button disabled={creating} onClick={() => void start(retryCreate)}>重试原任务</Button>}
+    {!blocked && !startError && <div role="status">{written ? '已确认填入，请审核报告。' : progress}</div>}
+    {startError && <Alert type="warning" message={startError} />}
+    {retryCreate && <Button disabled={creating} onClick={() => void start(retryCreate.body, retryCreate.instruction)}>重试原任务</Button>}
     {question && asked !== questionKey && <section aria-label="Agent 需要确认">
       <p>{question}</p>
       <Button type="primary" disabled={sending} onClick={() => void continueAnalysis(questionKey,
@@ -218,12 +293,16 @@ function AssistantConversation({ reportId, reportLabel, step, productLine, linke
       <p>如需使用新增事实，请先回报告维护资料。</p>
     </section>}
     {question && asked === questionKey && <p>已确认按现有资料继续。</p>}
-    {done && taskId && (step === 'd4'
-      ? <D4CandidatePanel capaId={reportId} taskId={taskId} onChanged={confirmed} />
-      : <R6ChatD5Results reportId={reportId} taskId={taskId} onWritten={confirmed} />)}
+    {taskId && (done || (question && step === 'd5')) && <fieldset disabled={done && creating} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      {step === 'd4'
+        ? <D4CandidatePanel capaId={reportId} taskId={taskId} onChanged={confirmed} onLockChange={setResultLocked} />
+        : <R6ChatD5Results reportId={reportId} taskId={taskId} waiting={!done} onWritten={confirmed} onLockChange={setResultLocked} />}
+    </fieldset>}
     {written && <Alert type="success" message={step === 'd4' ? '已填入 D4。请在报告中录入根因验证。' : '已填入 D5。请在报告中审核已采纳的措施。'} />}
     <Button onClick={onReview}>{written ? '返回报告审核' : '返回报告'}</Button>
-  </Space>;
+    </Space>}
+    <Suggestions capaId={reportId} onChanged={onWritten} />
+  </AssistantChat>;
 }
 
 function D4SourceChoice({ reportId, productLine, linkedFmea, linkedNode, onSelect }: Pick<Props, 'reportId' | 'productLine' | 'linkedFmea' | 'linkedNode'> & { onSelect: (source: Source) => void }) {

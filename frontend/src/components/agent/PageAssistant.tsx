@@ -1,0 +1,51 @@
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Button, Drawer, Space } from 'antd';
+import { CommentOutlined } from '@ant-design/icons';
+import { useCapaCredentialIdentity } from '../capa/useCapaViewRequests';
+import AssistantChat from './AssistantChat';
+import './PageAssistant.css';
+
+interface PageChat {
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  host: HTMLDivElement | null;
+  setContextual: (available: boolean) => void;
+}
+const PageContext = createContext<PageChat | null>(null);
+
+// The layout owns the window. A page can supply a conversation without
+// copying report data, credentials or action callbacks into a global store.
+export function PageAssistantProvider({ children, pageKey }: { children: ReactNode; pageKey: string }) {
+  const [open, setOpen] = useState(false);
+  const [contextual, setContextual] = useState(false);
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const { identity } = useCapaCredentialIdentity();
+  return <PageContext.Provider value={{ open, setOpen, host, setContextual }}>
+    <div className={open ? 'page-assistant-visible' : undefined}>{children}</div>
+    {!open && <Button className="page-assistant-launch" shape="round" type="primary" size="large"
+      icon={<CommentOutlined aria-hidden="true" />} onClick={() => setOpen(true)}>AI 助手</Button>}
+    <Drawer title={<Space><CommentOutlined aria-hidden="true" />AI 助手</Space>} open={open} mask={false}
+      width="min(456px, 100vw)" styles={{ body: { padding: 0, overflow: 'hidden' } }}
+      onClose={() => setOpen(false)}>
+      <div ref={setHost} style={{ height: '100%' }}>
+        {open && !contextual && <AssistantChat key={JSON.stringify([pageKey, identity])} />}
+      </div>
+    </Drawer>
+  </PageContext.Provider>;
+}
+
+export function usePageAssistant() {
+  const chat = useContext(PageContext);
+  const register = chat?.setContextual;
+  useLayoutEffect(() => {
+    register?.(true);
+    return () => register?.(false);
+  }, [register]);
+  return {
+    open: !!chat?.open,
+    show: () => chat?.setOpen(true),
+    close: () => chat?.setOpen(false),
+    render: (content: ReactNode) => chat?.host ? createPortal(content, chat.host) : null,
+  };
+}

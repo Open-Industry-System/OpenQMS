@@ -3,6 +3,7 @@ import { Outlet, useNavigate, useLocation } from "react-router-dom";
 import { Layout, Menu, Button, Avatar, Dropdown, Space, Select, Tooltip, Badge } from "antd";
 import { AgentTaskProvider } from "../agent/AgentTaskContext";
 import AgentSidebar from "../agent/AgentSidebar";
+import { PageAssistantProvider } from "../agent/PageAssistant";
 import LanguageSwitcher from "../LanguageSwitcher";
 import type { MenuProps } from "antd";
 import {
@@ -579,8 +580,10 @@ export default function AppLayout() {
         </Header>
         <Content style={{ padding: 24, background: "var(--qf-bg-base)", minWidth: 0 }}>
           <AgentTaskProvider>
-            <AgentSidebar />
-            <Outlet />
+            <PageAssistantProvider pageKey={location.key}>
+              <AgentSidebar />
+              <Outlet />
+            </PageAssistantProvider>
           </AgentTaskProvider>
         </Content>
       </Layout>

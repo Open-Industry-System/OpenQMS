@@ -10,6 +10,10 @@ async function login(page:Page,context:BrowserContext,credentials:{username:stri
   await page.locator('button[type=submit]').click();await expect(page).toHaveURL(/dashboard/);
   await page.goto(`/capa/${report}`);
 }
+async function suggestions(page:Page){
+  await page.getByRole('button',{name:'AI 助手',exact:true}).click();
+  await page.getByRole('button',{name:'查看报告历史建议',exact:true}).click();
+}
 test('two roles collaborate on R5 proposals with immutable sidebar recipients',async({page,context,browser})=>{
   await login(page,context,details);
   await page.getByRole('button',{name:'Agent 任务',exact:true}).click();
@@ -42,6 +46,7 @@ test('two roles collaborate on R5 proposals with immutable sidebar recipients',a
   const second=await browser.newContext();const coworker=await second.newPage();
   try{
     await login(coworker,second,colleague);
+    await suggestions(coworker);
     const panel=coworker.getByText('Agent D5 建议',{exact:true});await expect(panel).toBeVisible();
     await expect(coworker.locator('p').filter({hasText:/^T8 Agent 原文$/})).toBeVisible();
     await coworker.getByLabel(`最终措施 ${details.proposal}`,{exact:true}).fill('T8 同事确认最终措施');
@@ -52,9 +57,11 @@ test('two roles collaborate on R5 proposals with immutable sidebar recipients',a
     await expect(coworker.getByText(new RegExp(`采纳人 ${colleague.user_id}`))).toBeVisible();
     await coworker.reload();
     await expect(coworker.getByText('T8 同事确认最终措施',{exact:true})).toBeVisible();
+    await suggestions(coworker);
     await expect(coworker.locator('p').filter({hasText:/^T8 Agent 原文$/})).toBeVisible();
     await page.getByRole('button',{name:'关闭任务侧栏',exact:true}).click();
     await expect(page.getByRole('button',{name:'关闭任务侧栏',exact:true})).toBeHidden();
+    await suggestions(page);
     await page.getByRole('button',{name:'刷新建议',exact:true}).click();
     await expect(page.getByText('已采纳',{exact:true})).toBeVisible();
     await expect(page.getByText('T8 同事确认最终措施',{exact:true})).toBeVisible();

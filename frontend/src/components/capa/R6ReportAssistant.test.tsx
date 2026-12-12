@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as agent from '../../api/agentTasks';
@@ -6,7 +6,8 @@ import * as d4 from '../../api/capaR6';
 import * as d5 from '../../api/d5Proposals';
 import { getFMEA, listFMEAs } from '../../api/fmea';
 import type { AgentTask, ModelProfile } from '../../types/agentTask';
-import R6ReportAssistant from './R6ReportAssistant';
+import { PageAssistantProvider } from '../agent/PageAssistant';
+import R6ReportAssistant, { R6SuggestionHistory } from './R6ReportAssistant';
 
 vi.mock('../../api/agentTasks', () => ({
   listTaskInstallations: vi.fn(), listModelDeployments: vi.fn(), createTask: vi.fn(), launchTask: vi.fn(),
@@ -14,7 +15,7 @@ vi.mock('../../api/agentTasks', () => ({
 }));
 vi.mock('../../api/fmea', () => ({ getFMEA: vi.fn(), listFMEAs: vi.fn() }));
 vi.mock('../../api/capaR6', () => ({ listD4Candidates: vi.fn(), getD4Confirmation: vi.fn(), confirmD4: vi.fn() }));
-vi.mock('../../api/d5Proposals', () => ({ listTaskD5Proposals: vi.fn(), adoptD5Proposal: vi.fn() }));
+vi.mock('../../api/d5Proposals', () => ({ listTaskD5Proposals: vi.fn(), listD5Proposals: vi.fn(), adoptD5Proposal: vi.fn() }));
 
 const common = { reportId: 'report', reportLabel: '8D-123', productLine: 'line' };
 function modelTask(profile: ModelProfile): AgentTask {
@@ -51,9 +52,9 @@ it('launches D4 using the linked cause and only writes the edited root after con
   vi.mocked(d4.getD4Confirmation).mockResolvedValue({ candidate_id: 'candidate', current_root_text: '', material_version: 'm1', candidate_version: 'v1', can_confirm: true });
   const onWritten = vi.fn();
   const onReview = vi.fn();
-  render(<R6ReportAssistant {...common} step="d4" linkedFmea="fmea" linkedNode="cause" onReview={onReview} onWritten={onWritten} />);
+  render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step="d4" linkedFmea="fmea" linkedNode="cause" onReview={onReview} onWritten={onWritten} /></PageAssistantProvider>);
   fireEvent.click(screen.getByRole('button', { name: 'AI 分析根因' }));
-  const dialog = within(await screen.findByRole('dialog', { name: 'D4 · AI 分析根因' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'AI 助手' }));
   const editor = await dialog.findByLabelText('最终根因');
   expect(agent.createTask).toHaveBeenCalledTimes(1);
   expect(agent.createTask).toHaveBeenCalledWith(expect.objectContaining({
@@ -99,9 +100,9 @@ it('handles a D5 question without recreating the task and fills only the checked
   })) });
   const user = userEvent.setup();
   const onWritten = vi.fn();
-  render(<R6ReportAssistant {...common} step="d5" onWritten={onWritten} onReview={vi.fn()} />);
+  render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step="d5" onWritten={onWritten} onReview={vi.fn()} /></PageAssistantProvider>);
   await user.click(screen.getByRole('button', { name: 'AI 生成措施' }));
-  const dialog = within(await screen.findByRole('dialog', { name: 'D5 · AI 生成措施' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'AI 助手' }));
   await dialog.findByText('是否按已验证根因继续？');
   expect(agent.createTask).toHaveBeenCalledWith(expect.objectContaining({
     installation_id: 'installation', model_deployment_id: 'model',
@@ -126,4 +127,118 @@ it('handles a D5 question without recreating the task and fills only the checked
   await dialog.findByText('已填入 D5。请在报告中审核已采纳的措施。');
   expect(onWritten).toHaveBeenCalledTimes(1);
   expect(d5.adoptD5Proposal).toHaveBeenCalledExactlyOnceWith('report', 'a', expect.objectContaining({ final_text: '修改后措施' }), expect.any(AbortSignal));
+});
+
+it.each(['d4', 'd5'] as const)('regenerates %s from authorized inputs and never sends draft facts or auto-adopts', async step => {
+  const profile = step === 'd4' ? 'model_d4_candidate_v1' : 'model_d5_proposal_r6_v1';
+  configure(profile);
+  vi.mocked(listFMEAs).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 });
+  vi.mocked(getFMEA).mockResolvedValue({ graph_data: { nodes: [{ id: 'cause', type: 'FailureCause' }] } } as unknown as Awaited<ReturnType<typeof getFMEA>>);
+  vi.mocked(agent.createTask).mockResolvedValueOnce(modelTask(profile))
+    .mockRejectedValueOnce(new Error('response lost'))
+    .mockResolvedValue({ ...modelTask(profile), task_id: 'second' });
+  vi.mocked(d4.listD4Candidates).mockImplementation(async (_report, _page, _signal, taskId) => ({
+    page: 1, page_size: 20, items: [{
+      candidate_id: taskId!, state: 'pending', version: '1', material_version: 'm1', original_text: '根因 ' + taskId,
+      supporting: [], opposing: [], missing_information: [], can_confirm: false, can_withdraw: false,
+    }],
+  }));
+  vi.mocked(d5.listTaskD5Proposals).mockImplementation(async (_report, taskId) => ({
+    page: 1, page_size: 20, total: 1, items: [{
+      proposal_id: taskId, task_id: taskId, original_text: '措施 ' + taskId, state: 'pending',
+      basis_current: true, can_adopt: true, can_withdraw: true, created_at: '2026-12-12',
+    }],
+  }));
+  const written = vi.fn();
+  render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step={step} linkedFmea="fmea" linkedNode="cause" onWritten={written} /></PageAssistantProvider>);
+  fireEvent.click(screen.getByRole('button', { name: step === 'd4' ? 'AI 分析根因' : 'AI 生成措施' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  await dialog.findByText(step === 'd4' ? '根因 task' : '措施 task');
+  const input = dialog.getByLabelText('修改意见');
+  const send = dialog.getByRole('button', { name: '重新生成' });
+  fireEvent.change(input, { target: { value: '客户编号 ABC123' } });
+  expect(send).toBeDisabled();
+  fireEvent.change(input, { target: { value: '请精简，补充验证方法 ABC123' } });
+  expect(dialog.getByText('仅发送修改方向 · 精简表述、补充验证方法')).toBeVisible();
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 13, shiftKey: true });
+  expect(agent.createTask).toHaveBeenCalledTimes(1);
+  fireEvent.click(send);
+  fireEvent.click(await dialog.findByRole('button', { name: '重试原任务' }));
+  await dialog.findByText(step === 'd4' ? '根因 second' : '措施 second');
+  const [first, second, retry] = vi.mocked(agent.createTask).mock.calls.map(([body]) => body);
+  expect(second.request_key).not.toBe(first.request_key);
+  expect(second).toEqual({ ...first, request_key: second.request_key, initial_text: first.initial_text + ':revise:concise,verify' });
+  expect(retry).toEqual(second);
+  expect(agent.launchTask).toHaveBeenLastCalledWith('second', expect.any(AbortSignal));
+  expect(agent.appendTaskMessage).not.toHaveBeenCalled();
+  expect(d4.confirmD4).not.toHaveBeenCalled();
+  expect(d5.adoptD5Proposal).not.toHaveBeenCalled();
+  expect(written).not.toHaveBeenCalled();
+});
+
+it('opens D4 and D5 history in the drawer without starting a task and rechecks access', async () => {
+  vi.mocked(d4.listD4Candidates).mockResolvedValue({ page: 1, page_size: 20, items: [{
+    candidate_id: 'old', state: 'pending', version: 'v1', material_version: 'm1', original_text: '第一轮根因',
+    supporting: [], opposing: [], missing_information: [], can_confirm: false, can_withdraw: false,
+  }] });
+  vi.mocked(d5.listD5Proposals).mockResolvedValueOnce({ page: 1, page_size: 20, total: 1, items: [{
+    proposal_id: 'old', task_id: 'previous', original_text: '第一轮措施', state: 'adopted', basis_current: true,
+    can_adopt: false, can_withdraw: false, created_at: '2026-12-12',
+  }] }).mockRejectedValue({ response: { status: 403 } });
+  render(<PageAssistantProvider pageKey="report"><R6SuggestionHistory capaId="report" reportLabel="8D-123" /></PageAssistantProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'AI 助手' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(await dialog.findByRole('button', { name: '查看报告历史建议' }));
+  await dialog.findByText('第一轮根因');
+  await dialog.findByText('第一轮措施');
+  fireEvent.click(dialog.getByRole('button', { name: '刷新建议' }));
+  await waitFor(() => expect(dialog.queryByText('第一轮措施')).toBeNull());
+  expect(agent.createTask).not.toHaveBeenCalled();
+});
+
+it('offers the current step in the same global assistant without starting a task on open or navigation', async () => {
+  const tree = (step: 'd4' | 'd5') => <PageAssistantProvider pageKey="report">
+    <R6ReportAssistant {...common} step={step} onWritten={vi.fn()} />
+  </PageAssistantProvider>;
+  const view = render(tree('d4'));
+  fireEvent.click(screen.getByRole('button', { name: 'AI 助手' }));
+  const window = await screen.findByRole('dialog', { name: 'AI 助手' });
+  const chat = within(window);
+  await chat.findByRole('button', { name: '分析当前报告的根因' });
+  expect(chat.queryByRole('tab')).toBeNull();
+  expect(agent.createTask).not.toHaveBeenCalled();
+  view.rerender(tree('d5'));
+  expect(screen.getByRole('dialog', { name: 'AI 助手' })).toBe(window);
+  expect(chat.queryByRole('button', { name: '分析当前报告的根因' })).toBeNull();
+  expect(agent.createTask).not.toHaveBeenCalled();
+  configure('model_d5_proposal_r6_v1');
+  vi.mocked(d5.listTaskD5Proposals).mockResolvedValue({ page: 1, page_size: 20, total: 0, items: [] });
+  fireEvent.click(chat.getByRole('button', { name: '根据根因提出措施' }));
+  await waitFor(() => expect(agent.createTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    report_id: 'report', initial_text: 'deliver_d4_root_cause_candidate_v1',
+  }), expect.any(AbortSignal)));
+});
+
+it.each([true, false])('reauthorizes the completed run after a denied in-flight poll (allowed=%s)', async allowed => {
+  configure('model_d5_proposal_r6_v1');
+  let finish!: () => void;
+  vi.mocked(agent.launchTask).mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({task_id:'task',status:'executed'});
+  }));
+  vi.mocked(agent.getTaskWorkflow).mockRejectedValueOnce({response:{status:403}});
+  if (!allowed) vi.mocked(agent.getTaskWorkflow).mockRejectedValue({response:{status:403}});
+  vi.mocked(d5.listTaskD5Proposals).mockResolvedValue({page:1,page_size:20,total:0,items:[]});
+  render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step="d5" onWritten={vi.fn()} /></PageAssistantProvider>);
+  fireEvent.click(screen.getByRole('button', {name:'AI 生成措施'}));
+  await screen.findByText('当前任务不可访问，请返回报告核对权限或来源。');
+  expect(d5.listTaskD5Proposals).not.toHaveBeenCalled();
+  finish();
+  await waitFor(() => expect(agent.getTaskWorkflow).toHaveBeenCalledTimes(2));
+  if (allowed) await screen.findByText('当前任务没有可填入的待审建议。');
+  else {
+    await screen.findByText('当前任务不可访问，请返回报告核对权限或来源。');
+    expect(d5.listTaskD5Proposals).not.toHaveBeenCalled();
+  }
+  expect(agent.createTask).toHaveBeenCalledTimes(1);
+  expect(agent.launchTask).toHaveBeenCalledTimes(1);
 });

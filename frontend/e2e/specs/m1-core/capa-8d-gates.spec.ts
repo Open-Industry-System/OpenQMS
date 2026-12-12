@@ -106,6 +106,28 @@ function reportPython() {
 test.describe("8D 工程师视角", () => {
   test.use({ storageState: "e2e/.storage-state/engineer.json" });
 
+  test("全站 AI 助手跟随当前页面，打开窗口不提交报告或启动任务", async ({ page, cases }) => {
+    const submissions: string[] = [];
+    page.on("request", request => {
+      const pathname = new URL(request.url()).pathname;
+      if (request.method() === "POST" && ["/api/agent/tasks", "/api/search/ask"].includes(pathname)) submissions.push(pathname);
+    });
+    const launcher = page.getByRole("button", { name: "AI 助手", exact: true });
+    const chat = page.getByRole("dialog", { name: "AI 助手", exact: true });
+    await page.goto("/dashboard");
+    await launcher.click();
+    await expect(chat.getByRole("textbox")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(chat).toBeHidden();
+    await openReport(page, cases.reports.corrective, "D5_CORRECTION");
+    await launcher.click();
+    await expect(chat).toContainText(cases.reports.corrective.document_no);
+    await expect(chat).toContainText("D5 永久纠正措施");
+    await expect(chat.getByRole("tab")).toHaveCount(0);
+    await expect(chat.getByRole("textbox")).toBeVisible();
+    expect(submissions).toEqual([]);
+  });
+
   test("8D-02 空团队草稿不能推进到问题描述", async ({ page, cases }) => {
     const report = cases.reports.draft;
     await openReport(page, report, "D1_TEAM");

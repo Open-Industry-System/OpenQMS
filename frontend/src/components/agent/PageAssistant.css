@@ -1,0 +1,32 @@
+.ant-btn.page-assistant-launch {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 90;
+  box-shadow: var(--qf-shadow-md);
+}
+
+@media (min-width: 1250px) {
+  .page-assistant-visible {
+    margin-right: 456px;
+  }
+}
+
+/* Make room for the conversation without squeezing a long report title
+   down to one character per line. Let actions flow onto the next line. */
+.page-assistant-visible .qf-page__header {
+  flex-wrap: wrap;
+}
+.page-assistant-visible .qf-page__header > div {
+  max-width: 100%;
+}
+.page-assistant-visible .qf-page__header > div > .ant-space {
+  flex-wrap: wrap;
+}
+
+@media (min-width: 1250px) and (max-width: 1540px) {
+  .page-assistant-visible .qf-page__body > .ant-row > :is(.ant-col-lg-16, .ant-col-lg-8) {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+}

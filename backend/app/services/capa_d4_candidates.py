@@ -17,13 +17,16 @@ from app.models.agent_task import AgentTaskMessage
 from app.models.audit import AuditLog
 from app.services.agent_runtime import runtime_access, model_egress
 from app.services.agent_runtime.d4_text_delivery import _digest, _lock_authority_inputs
+from app.services.agent_runtime.message_delivery_policy import (
+    D4_START_MESSAGE as START_MESSAGE,
+    is_revision_message, require_profile_message_contents, validate_revision_continuation,
+)
 from app.services.capa_current_access import current_capa_actor_access, current_capa_target_metadata
 from app.services.capa_d4_material import snapshot_report_input, capture_fmea_origin
 from app.services.fmea_agent_sources import visible_fmea_source, failure_cause_version, _NODES
 from app.services.capa_review_guard import assert_reviewed_material_mutable
 
 UNAVAILABLE = 'D4 candidate unavailable'
-START_MESSAGE = 'analyze_d4_candidate_v1'
 FMEA_CAPABILITY = 'capa.d4.fmea_input.masked.v1'
 REQUIRED = ('capa.d2.snapshot.v1', 'capa.d3.snapshot.v1', 'capa.d4.candidate.propose.v1', FMEA_CAPABILITY)
 
@@ -72,6 +75,16 @@ async def bounded_messages(db, identity, command=None):
         raise PermissionError(UNAVAILABLE)
     from app.services.agent_runtime import runtime_messages
     await runtime_messages.require_accepted_prefix(db,identity.task.task_id,identity.run.accepted_message_seq)
+    require_profile_message_contents(model_egress.D4_PROFILE, rows)
+    if rows and is_revision_message(rows[0].content):
+        if command is not None and (rows[0].state != 'accepted' or command.operation == 'replace'):
+            raise PermissionError(UNAVAILABLE)
+        for row in rows[1:]:
+            if row.content != START_MESSAGE:
+                validate_revision_continuation(row.content, rows[0].content)
+                if command is not None and row.state != 'accepted':
+                    raise PermissionError(UNAVAILABLE)
+        return None
     correction = None
     for row in rows:
         if row.content == START_MESSAGE:

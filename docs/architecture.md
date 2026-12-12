@@ -194,6 +194,10 @@ R4b D4 根因本地受控交付在默认关闭的独立 dev、真实回环 profi
 
 ### R6：CAPA 候选、正式材料与入口切换（当前实现，默认关闭）
 
+登录后的应用主布局通过 [PageAssistantProvider](../frontend/src/components/agent/PageAssistant.tsx) 提供常驻的「AI 助手」。普通问答复用 `/api/search/ask`，按知识图谱查看权和检索结果权限返回答案，发送时仅提交员工输入的问题。业务页面可在同一窗口提供当前操作，页面内容不随普通问题上传。8D 详情根据服务端报告阶段显示根因分析或措施建议快捷操作，员工主动发起后，[R6ReportAssistant](../frontend/src/components/capa/R6ReportAssistant.tsx) 经任务 API 发起分析。[受管 Python 客户端](../backend/examples/d5_proposal_agent.py) 领取消息后一次启动 [Pi Agent Core](../backend/pi-agent/agent.mjs)。Pi 负责发起各轮推理、顺序执行工具、等待补充及结束。平台通过 [CAPA 适配器](../backend/app/services/agent_runtime/pi_workflow.py) 在每次交付前复核执行身份、部署与来源。模型消息、工具实参及调用回执留在 Python 服务。通用 Agent 会话也使用同一 Pi 入口，保留工具网关、审批和脱敏。详见 [ADR-0021](DECISIONS.md#adr-0021--后端-agent-统一使用-pi-agent-core)。
+
+员工可在对话底部请求重新分析。前端 [r6Feedback](../frontend/src/components/capa/r6Feedback.ts) 在本地识别并预览修改方向。新任务沿用同一报告、安装、模型和 D4 来源选择，使用新的幂等键。首条消息为原始启动标记加 `:revise:` 和一至四个互异的方向代码。[消息策略](../backend/app/services/agent_runtime/message_delivery_policy.py)限定对应 R6 流程、首条位置和指令集，模型只收到服务端确定的修改要求。每次重新获取获准资料，D5 重新绑定当前证明并要求员工确认。既有建议不会自动被替换、撤回或采纳。输入原文和上一轮建议均不作为新来源。
+
 R6 将 D4 Agent 候选持久化、员工正式确认、现场验证和来源证明签发分开。候选不是正式根因，确认不自动生成验证记录或证明。`capa_d4_candidates`、`capa_d4_confirmation` 和 `capa_r6_delivery` 在当前身份、完整来源和材料版本锁下工作；模型每次物理交付前重新确认完整实际来源，证明不足时保留人工 D5 路径。限制随正式 D4 及后续手工改写传播，不能通过清空、替换、旧草稿或未知来源解除。
 
 `capa_d5_corrections` 保留原始采纳事实及不可变更正历史，当前措施解析最新正式文本。员工更正绑定条目与整份材料版本；相同版本并发只有一份生效。旧批准材料保持 v1 身份，含正式措施的新材料使用 v2；正文读取、审核、历史、PPT、派生和模型出口各自核验当前完整来源，内部版本 HMAC 不授权读取。CAPA 本地来源保留原对象身份及创建时间，不把 CAPA 当作 FMEA、来源证明或候选目录。

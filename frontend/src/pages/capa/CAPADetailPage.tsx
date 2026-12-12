@@ -23,10 +23,9 @@ import type { CapaOutcomeReview } from "../../types/capaOutcomeReview";
 import D4RecPanel from "../../components/capa/D4RecPanel";
 import D4VerificationCard from "../../components/capa/D4VerificationCard";
 import D4TextRedactionPreview from "../../components/capa/D4TextRedactionPreview";
-import D4CandidatePanel from '../../components/capa/D4CandidatePanel';
-import R6ReportAssistant from '../../components/capa/R6ReportAssistant';
+import R6ReportAssistant, { R6SuggestionHistory } from '../../components/capa/R6ReportAssistant';
 import CapaLocalClosure from '../../components/capa/CapaLocalClosure';
-import D5ProposalPanel from "../../components/capa/D5ProposalPanel";
+import D5CorrectionField from "../../components/capa/D5CorrectionField";
 import D5RecPanel from "../../components/capa/D5RecPanel";
 import D5CorrectiveActions from "../../components/capa/D5CorrectiveActions";
 import D6EffectivenessVerifications from "../../components/capa/D6EffectivenessVerifications";
@@ -114,6 +113,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   }, [observeEntryPhase]);
   const entryPhase = laterEntryPhase(observedEntryPhase, capa?.entry_phase);
   const [loading, setLoading] = useState(true);
+  const [d5MeasuresRevision, setD5MeasuresRevision] = useState(0);
   const [_saving, setSaving] = useState(false);
   const [fmeas, setFmeas] = useState<FMEADocument[]>([]);
   const [linkModal, setLinkModal] = useState(false);
@@ -336,6 +336,17 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       .catch(() => { /* labels fall back to UUID */ }).finally(suppliers.finish);
   }, [id, requests]);
 
+  const clearUnreadableReport = useCallback(() => {
+    setCapa(null);
+    setManualConflict(null);
+    setLocalData({});
+    setFmeas([]);
+    setReviewReport(null);
+    setPptLoading(false);
+    onOutcomeReview(null);
+    requests.invalidate();
+  }, [setCapa, onOutcomeReview, requests]);
+
   // Reauthorize the full protected body without replacing unsaved editor values.
   useEffect(()=>{
     if(!id)return;
@@ -344,12 +355,12 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       const request=requests.begin();
       void getCAPA(id,request.signal).catch(error=>{
         if(request.current()&&[401,403,404,409].includes(error?.response?.status)){
-          setCapa(null);setManualConflict(null);setLocalData({});setFmeas([]);setReviewReport(null);setPptLoading(false);onOutcomeReview(null);requests.invalidate();
+          clearUnreadableReport();
         }
       }).finally(request.finish);
     },2000);
     return()=>clearInterval(timer);
-  },[id,requests,onOutcomeReview]);
+  },[id,requests,clearUnreadableReport]);
 
   useEffect(() => {
     if (!id || capa?.status !== "D1_TEAM" || !canEdit("capa")) return;
@@ -584,8 +595,10 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       if (throwOnError) throw new Error("CAPA_REVIEWED_CONTENT_LOCKED");
       return;
     }
-    if (capa && JSON.stringify(capa[field as keyof CAPAReport]) === JSON.stringify(value)) {
-      return;
+    if (capa) {
+      const storedValue = capa[field as keyof CAPAReport];
+      if (JSON.stringify(storedValue) === JSON.stringify(value) ||
+        ((field === "d4_root_cause" || field === "d5_correction") && storedValue == null && value === "")) return;
     }
     const request = requests.begin();
     setSaving(true);
@@ -628,9 +641,19 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     try {
       const updated = await getCAPA(id!, request.signal);
       if (request.current()) setCapa(updated);
+    } catch (error) {
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      if (request.current() && status && [401, 403, 404, 409].includes(status)) clearUnreadableReport();
+      throw error;
     } finally { request.finish(); }
-    // 不在此处用闭包 localData 覆盖 d4/d5——交给下方 useEffect([capa]) 统一同步全部 localData，
-    // 避免闭包陈旧 localData 覆盖刚同步的其它字段（如 d6/d7/d8）造成闪回
+  };
+
+  const refreshWrittenFields = (step?: "d4" | "d5") => {
+    if (!credentialsCurrent()) return;
+    if (step !== "d4") setD5MeasuresRevision(value => value + 1);
+    void refreshCapa().catch(() => {});
+    const fieldId = step === "d4" ? "r6-d4-root-cause" : step === "d5" ? "r6-d5-formal-measures" : null;
+    if (fieldId) document.getElementById(fieldId)?.scrollIntoView?.({ block: "start" });
   };
 
   const stepToField: Record<string, string> = {
@@ -1037,10 +1060,32 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   };
 
   if (loading) return <Spin size="large" style={{ display: "block", margin: "100px auto" }} />;
-  if (!capa) return <><Empty description={t("messages.capaNotFound", "8D 报告未找到")} /><p>报告正文不可用；可按当前来源权限核对独立正式措施。</p><Button onClick={()=>void refreshCapa().catch(()=>{})}>重新读取报告</Button>{id&&<D5ProposalPanel capaId={id}/>}</>;
+  const d5Label = t("fields.d5Label", "永久纠正措施");
+  if (!capa) return <>
+    <Empty description={t("messages.capaNotFound", "8D 报告未找到")} />
+    <p>报告正文不可用，可按当前来源权限核对正式措施。</p>
+    <Button onClick={() => void refreshCapa().catch(() => {})}>重新读取报告</Button>
+    {id && <D5CorrectionField capaId={id} label={d5Label} fieldName={d5Label} />}
+  </>;
+
+  const d5Field = <D5CorrectionField
+    capaId={capa.report_id}
+    label={capa.status === "D5_CORRECTION" ? renderLabelWithDraft("d5", d5Label) : d5Label}
+    fieldName={d5Label}
+    revision={d5MeasuresRevision}
+    editor={capa.status === "D5_CORRECTION" ? {
+      value: localData.d5_correction ?? capa.d5_correction ?? "",
+      disabled: !coreEditable,
+      onChange: value => setLocalData(data => ({ ...data, d5_correction: value })),
+      onCommit: value => void handleUpdate("d5_correction", value),
+    } : undefined}
+    onChanged={() => void refreshCapa().catch(() => {})}
+  />;
 
   const actions = (
     <Space>
+      {!["D4_ROOT_CAUSE", "D5_CORRECTION"].includes(capa.status) &&
+        <R6SuggestionHistory capaId={capa.report_id} reportLabel={capa.document_no} onChanged={() => refreshWrittenFields()} />}
       {agentTasks?.available && agentTasks.canStart && (
         <Button onClick={() => agentTasks.beginCreate(capa.report_id)}>以本报告创建任务</Button>
       )}
@@ -1133,8 +1178,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
               </Form.Item>
             </Form>
           )}
-          <div id="r6-d5-formal-measures"><D5ProposalPanel capaId={id!} onChanged={() => refreshCapa()} /></div>
-          {capa.status==="D4_ROOT_CAUSE"&&<D4CandidatePanel capaId={id!} onChanged={()=>refreshCapa()}/>}
+          {capa.status !== "D5_CORRECTION" && d5Field}
           {["D7_PREVENTION","D7_COMPLETED","D8_GATE_PENDING"].includes(capa.status)&&<CapaLocalClosure capaId={id!} status={capa.status} onChanged={()=>refreshCapa()} onEligibility={onLocalClosureEligibility}/>}
           {capa.status !== "D8_APPROVAL_PENDING" && <DataCard title={t("detail.currentStepDetails", "当前步骤详情")}>
             {capa.status === "D1_TEAM" && (
@@ -1283,11 +1327,9 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
             {capa.status === "D4_ROOT_CAUSE" && (
               <>
-                {coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining' &&
-                  <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d4"
-                    productLine={capa.product_line_code} linkedFmea={capa.fmea_ref_id} linkedNode={capa.fmea_node_id} canStart={!localData.d4_root_cause?.trim()}
-                    onWritten={() => { void refreshCapa().catch(() => {}); }}
-                    onReview={() => document.getElementById('r6-d4-review')?.scrollIntoView?.({ block: 'start' })} />}
+                <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d4"
+                    productLine={capa.product_line_code} linkedFmea={capa.fmea_ref_id} linkedNode={capa.fmea_node_id} canStart={!!(coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== "draining" && !localData.d4_root_cause?.trim())}
+                    onWritten={() => refreshWrittenFields("d4")} />
                 {entryPhase === "legacy" && <D4RecPanel
                   capaId={id!}
                   canAdopt={coreEditable}
@@ -1296,31 +1338,32 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                   }}
                   onAdopted={() => refreshCapa()}
                 />}
-                <D4TextRedactionPreview reportId={id!} />
-                <div id="r6-d4-review"><D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
-                  canDeclareSource={agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining'}
-                  fmeaRefId={capa.fmea_ref_id ?? null} processStep={capa.d2_fact?.process_step} />
                 <Form layout="vertical">
-                  <Form.Item label={renderLabelWithDraft("d4", t("fields.d4Label", "根因分析 (5Why / 鱼骨图)"))}>
+                  <Form.Item htmlFor="r6-d4-root-cause" label={renderLabelWithDraft("d4", t("fields.d4Label", "根因分析 (5Why / 鱼骨图)"))}>
                     <TextArea
+                      id="r6-d4-root-cause"
                       rows={6}
-                      disabled={!canEdit('capa')}
+                      disabled={!coreEditable}
                       aria-label={t("fields.d4Label", "根因分析 (5Why / 鱼骨图)")}
                       value={localData.d4_root_cause || ""}
                       onChange={(e) => setLocalData({ ...localData, d4_root_cause: e.target.value })}
                       onBlur={() => handleUpdate("d4_root_cause", localData.d4_root_cause)}
                     />
                   </Form.Item>
-                </Form></div>
+                </Form>
+                <D4TextRedactionPreview reportId={id!} />
+                <div id="r6-d4-review"><D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
+                  canDeclareSource={agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining'}
+                  fmeaRefId={capa.fmea_ref_id ?? null} processStep={capa.d2_fact?.process_step} /></div>
               </>
             )}
 
             {capa.status === "D5_CORRECTION" && (
               <>
-                {coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining' &&
-                  <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d5"
-                    productLine={capa.product_line_code} onWritten={() => { void refreshCapa().catch(() => {}); }}
-                    onReview={() => document.getElementById('r6-d5-formal-measures')?.scrollIntoView?.({ block: 'start' })} />}
+                <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d5"
+                    productLine={capa.product_line_code} canStart={!!(coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== "draining")}
+                    onWritten={() => refreshWrittenFields("d5")} />
+                {d5Field}
                 <D5CorrectiveActions capaId={capa.report_id} canEdit={canEdit("capa")} />
                 {entryPhase === "legacy" && <D5RecPanel
                   capaId={id!}
@@ -1330,18 +1373,6 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                   }}
                   onAdopted={() => refreshCapa()}
                 />}
-                <Form layout="vertical">
-                  <Form.Item label={renderLabelWithDraft("d5", t("fields.d5Label", "永久纠正措施"))}>
-                    <TextArea
-                      rows={4}
-                      disabled={!canEdit('capa')}
-                      aria-label={t("fields.d5Label", "永久纠正措施")}
-                      value={localData.d5_correction || ""}
-                      onChange={(e) => setLocalData({ ...localData, d5_correction: e.target.value })}
-                      onBlur={() => handleUpdate("d5_correction", localData.d5_correction)}
-                    />
-                  </Form.Item>
-                </Form>
               </>
             )}
 

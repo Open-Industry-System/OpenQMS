@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.models.agent import AgentMessage, AgentSession
 from app.models.user import User
-from app.services.agent import gateway, guardrails, provider_adapter
+from app.services.agent import gateway, guardrails, pi_agent, provider_adapter
 from app.services.agent.audit import write_audit
 from app.services.agent.registry import TOOL_REGISTRY, AgentContext
 
@@ -57,75 +57,53 @@ async def run_message(db, session, user, redis, user_message: str) -> RunResult:
 
     assistant_text = ""
     pending = []
-    for _ in range(_MAX_ITER):
+    anthropic_results = []
+
+    async def infer(index):
+        nonlocal assistant_text
+        if index == _MAX_ITER:
+            assistant_text = "（已达到最大工具调用轮数）"
+            return []
+        if anthropic_results:
+            messages.append({"role": "user", "content": list(anthropic_results)})
+            anthropic_results.clear()
         turn = await provider_adapter.chat_with_tools(pc, messages, tools)
         if not turn.tool_calls:
             assistant_text = turn.content or ""
-            break
+            return []
         if pc.provider == "openai":
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": turn.content or "",
-                    "tool_calls": [
-                        {
-                            "id": c["id"],
-                            "type": "function",
-                            "function": {
-                                "name": c["name"],
-                                "arguments": json.dumps(c.get("arguments") or {}),
-                            },
-                        }
-                        for c in turn.tool_calls
-                    ],
-                }
-            )
-            for c in turn.tool_calls:
-                res = await gateway.invoke(ctx, c["name"], c.get("arguments") or {})
-                if res.status == "pending" and res.action_id:
-                    pending.append(res.action_id)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": c["id"],
-                        "content": json.dumps(
-                            res.result if res.result is not None else {"status": res.status}
-                        ),
-                    }
-                )
-        else:  # anthropic
-            tool_use_blocks = [
-                {
-                    "type": "tool_use",
-                    "id": c["id"],
-                    "name": c["name"],
-                    "input": c.get("arguments") or {},
-                }
-                for c in turn.tool_calls
-            ]
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": [{"type": "text", "text": turn.content or ""}] + tool_use_blocks,
-                }
-            )
-            tool_results = []
-            for c in turn.tool_calls:
-                res = await gateway.invoke(ctx, c["name"], c.get("arguments") or {})
-                if res.status == "pending" and res.action_id:
-                    pending.append(res.action_id)
-                tool_results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": c["id"],
-                        "content": json.dumps(
-                            res.result if res.result is not None else {"status": res.status}
-                        ),
-                    }
-                )
-            messages.append({"role": "user", "content": tool_results})
-    else:
-        assistant_text = "（已达到最大工具调用轮数）"
+            messages.append({
+                "role": "assistant", "content": turn.content or "",
+                "tool_calls": [
+                    {"id": c["id"], "type": "function", "function": {
+                        "name": c["name"], "arguments": json.dumps(c.get("arguments") or {}),
+                    }} for c in turn.tool_calls
+                ],
+            })
+        else:
+            messages.append({
+                "role": "assistant",
+                "content": [{"type": "text", "text": turn.content or ""}] + [
+                    {"type": "tool_use", "id": c["id"], "name": c["name"], "input": c.get("arguments") or {}}
+                    for c in turn.tool_calls
+                ],
+            })
+        # Unknown names must still reach the gateway for rejection and audit.
+        return [{"name": "invoke", "call": c} for c in turn.tool_calls]
+
+    async def execute(issued):
+        call = issued["call"]
+        result = await gateway.invoke(ctx, call["name"], call.get("arguments") or {})
+        if result.status == "pending" and result.action_id:
+            pending.append(result.action_id)
+        content = json.dumps(result.result if result.result is not None else {"status": result.status})
+        if pc.provider == "openai":
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+        else:
+            anthropic_results.append({"type": "tool_result", "tool_use_id": call["id"], "content": content})
+        return False
+
+    await pi_agent.run_agent(["invoke"], infer, execute, max_turns=_MAX_ITER + 1, timeout=120)
 
     # guardrails: output (sanitize before persisting/returning)
     if isinstance(assistant_text, str):

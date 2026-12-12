@@ -21,7 +21,9 @@ from app.models.capa_d4_delivery import CapaD4RootCauseRevision, CapaD4RootCause
 from app.models.capa_d5_proposal import CapaD5Proposal, CapaD5ProposalSource
 from app.models.audit import AuditLog
 from app.services.agent_runtime.d4_text_delivery import _digest, _bounded_field
-from app.services.agent_runtime.message_delivery_policy import START_MESSAGE
+from app.services.agent_runtime.message_delivery_policy import (
+    START_MESSAGE, is_revision_message, require_profile_message_contents, validate_revision_continuation,
+)
 from app.services.capa_d5_measures import _basis_current, _visible_metadata
 from app.services.fmea_agent_sources import visible_fmea_source, failure_cause_version, FAILURE_CAUSE_REFERENCE
 
@@ -344,7 +346,7 @@ async def delivered_sources(db, identity):
 
 
 async def require_bounded_messages(db, identity, body):
-    """Only fixed start and explicit, source-free structured correction intent.
+    """Only fixed starts and explicit, source-free structured intents.
 
     Arbitrary user text may be delivered to a permitted model later, but has no
     known complete business-source scope here and therefore closes shared save.
@@ -352,11 +354,27 @@ async def require_bounded_messages(db, identity, body):
     import json
     rows = list(await db.scalars(select(AgentTaskMessage).where(
         AgentTaskMessage.task_id == identity.task.task_id,
-        or_(AgentTaskMessage.sequence <= identity.run.accepted_message_seq, AgentTaskMessage.state != 'queued'))
+        or_(AgentTaskMessage.sequence == 1, AgentTaskMessage.sequence <= identity.run.accepted_message_seq,
+            AgentTaskMessage.state != 'queued'))
         .order_by(AgentTaskMessage.sequence).execution_options(populate_existing=True)))
+    if rows and is_revision_message(rows[0].content):
+        profile = None if identity.trial is None else identity.trial.profile
+        require_profile_message_contents(profile, rows)
+        from app.services.agent_runtime.runtime_messages import require_accepted_prefix
+        await require_accepted_prefix(db, identity.task.task_id, identity.run.accepted_message_seq)
+        if len(rows) < 2 or body.operation == 'replace':
+            raise PermissionError(UNAVAILABLE)
+        for message in rows:
+            if (message.state != 'accepted' or message.author_id != identity.task.executor_user_id
+                    or message.sensitivity != 'restricted'):
+                raise PermissionError(UNAVAILABLE)
+            if message.sequence > 1:
+                validate_revision_continuation(message.content, rows[0].content)
+        return
     correction = None
     for message in rows:
-        if message.content == START_MESSAGE and message.sequence == 1:
+        if message.sequence == 1 and (message.content == START_MESSAGE or (
+                message.state == 'queued' and message.sequence > identity.run.accepted_message_seq)):
             continue
         try:
             def unique_object(pairs):
