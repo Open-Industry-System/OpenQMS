@@ -30,3 +30,30 @@
     max-width: 100%;
   }
 }
+
+/* Keep all eight 8D step names readable beside the assistant. */
+@media (min-width: 1250px) and (max-width: 1920px) {
+  .page-assistant-visible .qf-page__body > .ant-steps-horizontal:has(> .ant-steps-item:nth-child(8):last-child) {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px 6px;
+
+    > .ant-steps-item {
+      margin-inline-start: 0;
+      padding-inline-start: 0;
+    }
+
+    @media (max-width: 1450px) {
+      .ant-steps-item-title {
+        font-size: 13px;
+      }
+      .ant-steps-item-icon {
+        margin-inline-end: 4px;
+        width: 24px;
+        height: 24px;
+        line-height: 22px;
+        margin-block-start: 4px;
+      }
+    }
+  }
+}

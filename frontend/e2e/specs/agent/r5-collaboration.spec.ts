@@ -21,8 +21,7 @@ test('two roles collaborate on R5 proposals with immutable sidebar recipients',a
   await expect(page.getByText('当前接收方：synthetic A · 1',{exact:true})).toBeVisible();
   await page.getByLabel('选择处理范围检查点',{exact:true}).selectOption(details.checkpoint);
   await expect(page.getByRole('region',{name:'检查点部分撤回'})).toBeVisible();
-  await page.getByRole('button',{name:'关闭任务侧栏',exact:true}).click();
-  await page.getByRole('button',{name:'以本报告创建任务',exact:true}).click();
+  await page.getByRole('dialog',{name:'Agent 任务'}).getByRole('button',{name:'以本报告创建任务',exact:true}).click();
   await page.getByLabel('插件安装',{exact:true}).selectOption(details.installation);
   await expect(page.getByLabel('新任务类型',{exact:true})).toHaveValue('d5');
   const picker=page.getByLabel('新任务模型',{exact:true});

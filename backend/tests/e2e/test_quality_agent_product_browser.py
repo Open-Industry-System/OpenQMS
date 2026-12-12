@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException, Request
 from sqlalchemy import select, update
 
-from app.api import dashboard, erp, fmea, knowledge, mes, plm, product_line
+from app.api import agent, dashboard, erp, fmea, knowledge, mes, plm, product_line, search
 from app.core.permissions import Module, PermissionLevel
 from app.database import TenantBase
 from app.models.capa import CAPAEightD, CapaRootCauseVerification
@@ -21,6 +21,7 @@ from app.models.erp import ERPConnection, ERPSyncJob
 from app.models.mes import MESConnection, MESSyncJob
 from app.models.role import RoleDefinition, RolePermission
 from app.models.user import User
+from app.services.agent import provider_adapter
 from app.services.mes_service import MESSyncService
 from tests.ci.browser_runtime import browser_environment, resolve_browser
 
@@ -128,8 +129,25 @@ async def test_quality_agent_product_browser(local_trial_server, tmp_path, monke
     from tests.e2e.test_agent_local_trial_process import revoke_cli
 
     owned = local_trial_server
-    for module in (dashboard, erp, fmea, knowledge, mes, plm, product_line):
+    for module in (agent, dashboard, erp, fmea, knowledge, mes, plm, product_line, search):
         owned.app.include_router(module.router)
+
+    # Exercise actual Pi, tool discovery and enforcement. Only the external
+    # model is synthetic and cannot request or receive report contents.
+    async def model_client(_db):
+        return provider_adapter.ProviderClient("openai", None, "browser-test")
+
+    async def choose_tools(_client, messages, tools):
+        available = {tool["function"]["name"] for tool in tools}
+        assert {"show_history", "open_tasks"} <= available
+        assert "search_knowledge" not in available
+        assert "8D-AGENT-GATE-B" not in str(messages)
+        return provider_adapter.AssistantTurn("", [
+            {"id": name, "name": name, "arguments": {}} for name in ("show_history", "open_tasks")
+        ])
+
+    monkeypatch.setattr(provider_adapter, "build_client", model_client)
+    monkeypatch.setattr(provider_adapter, "chat_with_tools", choose_tools)
     # Keep the aged MES failure available for inspection without scheduler retries.
     # The real connection endpoints and their persisted rows remain in use.
     async def hold_mes_sync(_db):

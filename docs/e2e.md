@@ -30,9 +30,17 @@ R6 合流后的 Agent Chromium 门禁沿用统一入口，旧试点的撤权检�
 
 本地 Agent 后端使用 Node 22.19 或以上版本。先在仓库根目录执行 `npm ci --prefix backend/pi-agent --omit=dev --ignore-scripts`。在已登记的隔离测试环境从 backend 执行 `python -m pytest -q tests/services/agent/test_pi_agent.py tests/services/agent/test_harness_loop.py`，检查真实 Pi 进程的多工具顺序、等待、撤权和回执重试。移除 Pi 的反例使用临时空目录，必须在零模型调用时失败。受管 D4/D5 的浏览器场景使用真实 Pi 与合成模型，不能代替真实模型验收。
 
-登录后从任一主布局页面点击右下角「AI 助手」，应打开同一个右侧对话窗口。打开或切换页面不得自行请求模型。普通问题经知识问答处理，仅提交输入的问题。用具有 `knowledge_graph VIEW` 的账号检查发送和引用，换成无权账号应禁用知识问答并说明原因。报告分析仍按各自权限判断。
+登录后从任一主布局页面点击右下角「AI 助手」，应打开同一个右侧对话窗口。打开或切换页面不得自行请求模型。运行 `make check-module-gates MODULE=agent LAYER=frontend` 检查助手和任务侧栏。按[助手权限表](permissions.md#ai-助手)复核以下场景。
 
-进入 8D 时应显示当前单号和相应阶段的操作，离开后不再显示这份报告的信息。D4 和 D5 也保留一步发起的快捷入口。点「AI 分析根因」或「AI 生成措施」后，在右侧查看进度、回答 Agent 的确认问题，并核对当前任务的结果。验收时应确认点击「是，填入 D4」或「是，填入 D5」前报告没有写入，写入后仍停留在当前步骤。D4 须独立录入验证，D5 可从报告核对实际采纳的措施。员工最终审核后在报告上点击「下一步」。原生合成浏览器的 `question-d4` 场景覆盖新发起入口、Agent 提问以及当前任务结果卡，服务测试继续覆盖写入权限和版本校验。
+- 仅有 `agent_task CREATE` 时可询问一般方法，不能检索内部案例。仅有 `knowledge_graph VIEW` 时可直接使用知识问答。两项都有时可切换模式，两项都没有时常规问答输入框禁用。撤权后不得交付受限回答或操作。
+- 在有可用安装的 8D 报告同时要求查看历史和准备调查。核对 Pi 可组合操作，点击「前往 Agent 任务设置」与「Agent 任务」中的「以本报告创建任务」进入同一表单。提交前不得创建任务。切换报告后创建表单清空，已选任务仍绑定原报告。
+
+进入 8D 时应显示当前单号和相应阶段的操作，离开后不再显示这份报告的信息。D4 和 D5 保留快捷入口，旧 DAG 推荐和旧 AI 草稿入口在 `legacy` 下也不应出现。点「AI 分析根因」或「AI 生成措施」后，在右侧查看进度、回答 Agent 的确认问题，并核对当前任务的结果。完成后分析过程应默认收起，点「查看分析过程」可回看。D4 分组核对支持依据、反对依据和待补充信息，全文替换时改动最终根因后必须重新核对差异。D5 展开单条依据不应自动选中措施。验收时应确认点击「是，填入 D4」或「是，填入 D5」前报告没有写入，写入后仍停留在当前步骤。D4 须独立录入验证，D5 可从报告核对实际采纳的措施。员工最终审核后在报告上点击「下一步」。原生合成浏览器的 `question-d4` 场景覆盖新发起入口、Agent 提问以及当前任务结果卡，服务测试继续覆盖写入权限和版本校验。
+
+在已登记的隔离环境从根目录运行 `python3 scripts/module_gates.py --module agent --module capa-8d`。只复验 D4 浏览器交互可运行 `make check-module-gates MODULE=capa-8d LAYER=browser`。[8D-07](../frontend/e2e/specs/m1-core/capa-8d-gates.spec.ts) 使用两份 [PV-42 合成报告](../backend/tests/capa_8d_gates/seed_browser.py)。
+
+- 工程师分别打开空记录与已有验证记录的 D4 报告，展开右侧助手。核对单号和阶段。等待至少两次验证列表 GET 成功，期间检查内容节点保留、卡片高度稳定、没有加载动画。禁用轮询也会失败。打开助手不应请求旧推荐或写业务数据。
+- 任务运行时关闭时，页面不得请求 `/api/agent/tasks/availability`。关闭[正文脱敏候选预览](development/capa-d4-text-preview.md)时，能力接口应明确返回关闭，页面不请求报告级预览，全程检查控制台及 HTTP 错误。前端门禁另测旧服务缺少开关、启用后按报告授权、撤权清空和迟到响应不能恢复证据。后端门禁检查预览开关与模型配置相互独立。直接访问关闭的接口仍应返回 404，专项用例见 [预览 API](../backend/tests/api/test_d4_text_preview.py)。
 
 R6 还应复核以下交互。运行 `python3 scripts/module_gates.py --layer frontend --module capa-8d`，并在已登记的隔离库中从 backend 运行 `python -m pytest -q tests/services/agent_runtime/test_r6_revision_feedback.py`。后者使用合成模型接收请求，验证处理流程、权限和保存结果。真实模型的措辞质量及共享站签收需另验。
 

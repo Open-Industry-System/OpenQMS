@@ -388,7 +388,7 @@ async def capa_capabilities(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """获取 AI 草拟功能是否可用及当前 LLM Provider"""
+    """返回 CAPA 页面功能开关。具体报告的预览权限由预览接口独立校验。"""
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
@@ -403,6 +403,7 @@ async def capa_capabilities(
         llm_provider_name = None
     return {
         "ai_draft_enabled": ai_draft_enabled,
+        "d4_text_preview_enabled": settings.CAPA_D4_TEXT_PREVIEW_ENABLED,
         "llm_provider": llm_provider_name,
     }
 

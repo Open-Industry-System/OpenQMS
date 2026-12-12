@@ -27,6 +27,17 @@ interface Props {
 }
 
 const terminal = new Set(['completed', 'failed', 'cancelled']);
+const workflowProgress = new Map([
+  ['ready', { label: '任务已就绪', message: '任务已就绪。' }],
+  ['running', { label: '分析授权资料', message: '正在分析当前报告的授权资料。' }],
+  ['waiting', { label: '等待员工确认', message: '分析正在等待你的确认。' }],
+  ['completed', { label: '分析完成', message: '分析已完成，等待你核对并确认结果。' }],
+  ['failed', { label: '分析失败', message: '分析失败，没有可确认的结果。可返回报告手工维护。' }],
+  ['cancelled', { label: '分析已取消', message: '分析已取消。可返回报告手工维护。' }],
+  ['paused', { label: '分析已暂停', message: '分析已暂停。请核对当前任务，或返回报告手工维护。' }],
+  ['blocked_capability', { label: '分析受阻', message: '当前任务缺少可用的分析能力。可返回报告手工维护。' }],
+  ['unavailable', { label: '进度暂不可用', message: '分析进度暂不可用。请核对当前任务，或返回报告手工维护。' }],
+]);
 const profiles = { d4: 'model_d4_candidate_v1', d5: 'model_d5_proposal_r6_v1' } as const;
 const actions = { d4: 'AI 分析根因', d5: 'AI 生成措施' } as const;
 const httpStatus = (error: unknown) => (error as { response?: { status?: number } })?.response?.status;
@@ -34,33 +45,29 @@ const httpStatus = (error: unknown) => (error as { response?: { status?: number 
 type HistoryProps = { capaId: string; onChanged?: () => void };
 
 function Suggestions({ capaId, onChanged }: HistoryProps) {
-  const [expanded, setExpanded] = useState(false);
   return <>
-    <Button type="link" style={{ paddingInline: 0 }} onClick={() => setExpanded(value => !value)}>
-      {expanded ? '收起历史建议' : '查看报告历史建议'}
-    </Button>
-    {expanded && <>
-      <D4CandidatePanel capaId={capaId} onChanged={onChanged} />
-      <D5ProposalPanel capaId={capaId} suggestionsOnly onChanged={onChanged} />
-    </>}
+    <D4CandidatePanel capaId={capaId} onChanged={onChanged} />
+    <D5ProposalPanel capaId={capaId} suggestionsOnly onChanged={onChanged} />
   </>;
 }
 
-export function R6SuggestionHistory(props: HistoryProps & { reportLabel: string }) {
+export function R6SuggestionHistory(props: HistoryProps & { reportLabel: string; stepLabel?: string }) {
   const chat = usePageAssistant();
-  return chat.open ? chat.render(<AssistantChat contextLabel={'8D 报告 ' + props.reportLabel}>
+  const label = ['8D 报告 ' + props.reportLabel, props.stepLabel].filter(Boolean).join(' · ');
+  return chat.open ? chat.render(<AssistantChat key={chat.pageKey} contextLabel={label} onShowTasks={chat.close}
+    report={{ id: props.capaId, history: <Suggestions {...props} /> }}>
     <p>我可以帮你核对这份报告的建议和依据，也可以回答质量管理问题。</p>
-    <Suggestions {...props} />
   </AssistantChat>) : null;
 }
 
 export default function R6ReportAssistant(props: Props) {
   const { identity } = useCapaCredentialIdentity();
-  return <AssistantSession key={JSON.stringify([identity, props.reportId, props.step])} {...props} />;
+  const chat = usePageAssistant();
+  return <AssistantSession key={JSON.stringify([identity, chat.pageKey, props.reportId, props.step])} {...props} chat={chat} />;
 }
 
-function AssistantSession(props: Props) {
-  const chat = usePageAssistant();
+function AssistantSession(props: Props & { chat: ReturnType<typeof usePageAssistant> }) {
+  const { chat } = props;
   const [started, setStarted] = useState(false);
   const begin = () => { setStarted(true); chat.show(); };
   const contextLabel = '8D 报告 ' + props.reportLabel + (props.step === 'd4' ? ' · D4 根因分析' : ' · D5 永久纠正措施');
@@ -69,18 +76,21 @@ function AssistantSession(props: Props) {
       {started ? '查看分析对话' : actions[props.step]}
     </Button>}
     {chat.render(<AssistantConversation {...props} contextLabel={contextLabel} started={started} begin={begin}
-      open={chat.open} onReview={() => { chat.close(); props.onReview?.(); }} />)}
+      onShowTasks={chat.close} open={chat.open} onReview={() => { chat.close(); props.onReview?.(); }} />)}
   </>;
 }
 
-function AssistantConversation({ reportId, step, productLine, linkedFmea, linkedNode, open, onWritten, onReview, canStart, started, begin, contextLabel }:
-  Props & { open: boolean; started: boolean; begin: () => void; contextLabel: string }) {
+function AssistantConversation({ reportId, step, productLine, linkedFmea, linkedNode, open, onWritten, onReview, canStart, started, begin, contextLabel, onShowTasks }:
+  Props & { open: boolean; started: boolean; begin: () => void; contextLabel: string; onShowTasks: () => void }) {
   const requests = useCapaChildRequests(reportId, step);
   const [models, setModels] = useState<(ModelChoice & { installation_id: string })[]>();
   const [modelId, setModelId] = useState('');
   const [source, setSource] = useState<Source>();
   const [task, setTask] = useState<AgentTask>();
   const [workflow, setWorkflow] = useState<TaskWorkflow>();
+  const [observedProgress, setObservedProgress] = useState<string[]>([]);
+  const [expandedTask, setExpandedTask] = useState<string>();
+  const [progressError, setProgressError] = useState('');
   const [finishedLaunch, setFinishedLaunch] = useState<string>();
   const [notice, setNotice] = useState('正在准备当前报告的分析。');
   const [written, setWritten] = useState(false);
@@ -89,6 +99,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
   const [startError, setStartError] = useState('');
   const [sending, setSending] = useState(false);
   const [asked, setAsked] = useState('');
+  const [replyNotice, setReplyNotice] = useState<{ question: string; text: string }>();
   const [revision, setRevision] = useState('');
   const [resultLocked, setResultLocked] = useState(false);
   const [retryMessage, setRetryMessage] = useState<{ question: string; body: TaskMessageCreate }>();
@@ -136,7 +147,11 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
       }
       created = result;
       setWorkflow(undefined);
+      setObservedProgress([]);
+      setExpandedTask(undefined);
+      setProgressError('');
       setAsked('');
+      setReplyNotice(undefined);
       setRetryMessage(undefined);
       setRevision(instruction);
       setWritten(false);
@@ -147,7 +162,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
         setNotice(result.status === 'completed' ? '分析已完成，请核对结果。' : '任务当前无法启动，请检查报告或手工维护。');
         return;
       }
-      setNotice('Agent 正在处理当前步骤。');
+      setNotice('正在启动当前步骤的受控分析。');
       await launchTask(result.task_id, request.signal);
       if (request.current()) {
         // A poll may see the active run just as its runtime identity expires.
@@ -197,12 +212,17 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
         const value = await getTaskWorkflow(taskId!, request.signal);
         if (!request.current()) return;
         setWorkflow(value);
+        setProgressError('');
+        if (workflowProgress.has(value.status)) {
+          setObservedProgress(previous => previous[previous.length - 1] === value.status ? previous : [...previous, value.status]);
+        }
         again = !terminal.has(value.status);
       } catch (error) {
         if (!request.current()) return;
         setWorkflow(undefined);
         again = ![401, 403, 404].includes(httpStatus(error) ?? 0);
-        setNotice(again ? '暂时无法读取进度，正在重新连接。' : '当前任务不可访问，请返回报告核对权限或来源。');
+        if (!again) setObservedProgress([]);
+        setProgressError(again ? '暂时无法读取进度，正在重新连接。' : '当前任务不可访问，请返回报告核对权限或来源。');
       } finally {
         if (again && request.current()) timer = setTimeout(poll, 1000);
       }
@@ -216,6 +236,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
     const request = requests.begin();
     if (!request.current()) return;
     messageBusy.current = true;
+    setReplyNotice(undefined);
     setSending(true);
     try {
       await appendTaskMessage(taskId, body, request.signal);
@@ -224,10 +245,10 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
       if (!request.current()) return;
       if ([400, 401, 403, 404, 409, 422].includes(httpStatus(error) ?? 0)) {
         setRetryMessage(undefined);
-        setNotice('当前问题已变化或不可继续，请核对报告。');
+        setReplyNotice({ question, text: '当前问题已变化或不可继续，请核对报告。' });
       } else {
         setRetryMessage({ question, body });
-        setNotice('未收到回复确认，可以重试原回复。');
+        setReplyNotice({ question, text: '未收到回复确认，可以重试原回复。' });
       }
     } finally {
       if (request.current()) { messageBusy.current = false; setSending(false); }
@@ -238,11 +259,10 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
   const question = workflow?.status === 'waiting' && workflow.question ? workflow.question : null;
   const questionKey = question ? JSON.stringify([workflow?.checkpoint_id, question]) : '';
   const done = workflow?.status === 'completed';
-  const progress = done ? '分析已完成，等待你核对并确认结果。'
-    : workflow?.status === 'failed' || workflow?.status === 'cancelled' ? '分析已结束，没有可确认的结果。可返回报告手工维护。'
-    : workflow?.status === 'running' ? '正在分析当前报告的授权资料。'
-    : workflow?.status === 'unavailable' ? '分析进度暂不可用。请核对当前任务，或返回报告手工维护。'
-    : notice;
+  const currentProgress = workflow && workflowProgress.get(workflow.status);
+  const workflowMessage = workflow?.status === 'ready' ? notice : currentProgress?.message;
+  const progress = progressError || (done && written ? '已确认填入，请审核报告。' : workflowMessage) || notice;
+  const processExpanded = !done || expandedTask === taskId;
   const confirmed = () => { setWritten(true); onWritten(); };
   const canRevise = done && !creating && !resultLocked && !retryCreate && canStart !== false && !(step === 'd4' && written);
   function regenerate(text: string) {
@@ -256,7 +276,13 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
   }
 
   if (!open) return null;
-  return <AssistantChat contextLabel={contextLabel} revision={canRevise ? {
+  return <AssistantChat contextLabel={contextLabel} onShowTasks={onShowTasks} report={{
+    id: reportId,
+    history: <Suggestions capaId={reportId} onChanged={onWritten} />,
+    analysis: !started && canStart !== false ? {
+      name: step === 'd4' ? 'analyze_d4' : 'suggest_d5', start: begin,
+    } : undefined,
+  }} revision={canRevise ? {
     interpret: interpretFeedback, send: regenerate,
     examples: ['精简表述', '换个角度', step === 'd4' ? '说明依据' : '补充验证方法'],
   } : undefined}>
@@ -264,9 +290,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
       {step === 'd4'
         ? <p>你正在分析根因。我可以结合已保存的问题描述、临时措施和 FMEA，提出待验证的根因并说明依据。</p>
         : <p>你正在制定永久纠正措施。我可以根据已验证的根因和来源，提出可执行的措施供你核对。</p>}
-      {canStart !== false
-        ? <Button onClick={begin}>{step === 'd4' ? '分析当前报告的根因' : '根据根因提出措施'}</Button>
-        : <Typography.Text type="secondary">当前报告可核对已有建议。新增分析需满足当前阶段和权限要求。</Typography.Text>}
+      {canStart === false && <Typography.Text type="secondary">当前报告可核对已有建议。新增分析需满足当前阶段和权限要求。</Typography.Text>}
     </div>}
     {started && <Space direction="vertical" size="middle" style={{ display: 'flex', paddingBottom: 16 }}>
     <div style={{ marginLeft: 'auto', width: 'fit-content', background: 'var(--qf-green-dim, #eef5ef)', borderRadius: 12, padding: '8px 12px' }}>
@@ -280,7 +304,17 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
       {step === 'd4' && <D4SourceChoice reportId={reportId} productLine={productLine} linkedFmea={linkedFmea} linkedNode={linkedNode} onSelect={setSource} />}
     </>}
     {model && <Typography.Text type="secondary">本次分析使用 {model.name} · {model.version}</Typography.Text>}
-    {!blocked && !startError && <div role="status">{written ? '已确认填入，请审核报告。' : progress}</div>}
+    {!blocked && !startError && <div role="status">{progress}</div>}
+    {currentProgress && observedProgress.length > 0 && <section aria-label="分析过程">
+      {done && <Button type="link" style={{ paddingInline: 0 }} aria-expanded={processExpanded}
+        onClick={() => setExpandedTask(processExpanded ? undefined : taskId)}>
+        {processExpanded ? '收起分析过程' : '查看分析过程'}
+      </Button>}
+      {!done && <Typography.Text strong>分析过程</Typography.Text>}
+      {processExpanded && <ol style={{ marginBlock: 0, paddingInlineStart: 22 }}>
+        {observedProgress.map((status, index) => <li key={index}>{workflowProgress.get(status)?.label}</li>)}
+      </ol>}
+    </section>}
     {startError && <Alert type="warning" message={startError} />}
     {retryCreate && <Button disabled={creating} onClick={() => void start(retryCreate.body, retryCreate.instruction)}>重试原任务</Button>}
     {question && asked !== questionKey && <section aria-label="Agent 需要确认">
@@ -292,16 +326,16 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
         })}>{retryMessage?.question === questionKey ? '重试原回复' : '按现有资料继续'}</Button>
       <p>如需使用新增事实，请先回报告维护资料。</p>
     </section>}
+    {question && replyNotice?.question === questionKey && <Alert type="warning" message={replyNotice.text} />}
     {question && asked === questionKey && <p>已确认按现有资料继续。</p>}
-    {taskId && (done || (question && step === 'd5')) && <fieldset disabled={done && creating} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+    {taskId && done && <fieldset disabled={creating} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       {step === 'd4'
         ? <D4CandidatePanel capaId={reportId} taskId={taskId} onChanged={confirmed} onLockChange={setResultLocked} />
-        : <R6ChatD5Results reportId={reportId} taskId={taskId} waiting={!done} onWritten={confirmed} onLockChange={setResultLocked} />}
+        : <R6ChatD5Results reportId={reportId} taskId={taskId} onWritten={confirmed} onLockChange={setResultLocked} />}
     </fieldset>}
     {written && <Alert type="success" message={step === 'd4' ? '已填入 D4。请在报告中录入根因验证。' : '已填入 D5。请在报告中审核已采纳的措施。'} />}
     <Button onClick={onReview}>{written ? '返回报告审核' : '返回报告'}</Button>
     </Space>}
-    <Suggestions capaId={reportId} onChanged={onWritten} />
   </AssistantChat>;
 }
 

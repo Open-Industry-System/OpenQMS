@@ -7,6 +7,7 @@ import AssistantChat from './AssistantChat';
 import './PageAssistant.css';
 
 interface PageChat {
+  pageKey: string;
   open: boolean;
   setOpen: (open: boolean) => void;
   host: HTMLDivElement | null;
@@ -16,12 +17,16 @@ const PageContext = createContext<PageChat | null>(null);
 
 // The layout owns the window. A page can supply a conversation without
 // copying report data, credentials or action callbacks into a global store.
-export function PageAssistantProvider({ children, pageKey }: { children: ReactNode; pageKey: string }) {
+export function PageAssistantProvider({ children, pageKey, menu }: {
+  children: ReactNode;
+  pageKey: string;
+  menu?: { key: string; label: string };
+}) {
   const [open, setOpen] = useState(false);
   const [contextual, setContextual] = useState(false);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const { identity } = useCapaCredentialIdentity();
-  return <PageContext.Provider value={{ open, setOpen, host, setContextual }}>
+  return <PageContext.Provider value={{ pageKey, open, setOpen, host, setContextual }}>
     <div className={open ? 'page-assistant-visible' : undefined}>{children}</div>
     {!open && <Button className="page-assistant-launch" shape="round" type="primary" size="large"
       icon={<CommentOutlined aria-hidden="true" />} onClick={() => setOpen(true)}>AI 助手</Button>}
@@ -29,7 +34,8 @@ export function PageAssistantProvider({ children, pageKey }: { children: ReactNo
       width="min(456px, 100vw)" styles={{ body: { padding: 0, overflow: 'hidden' } }}
       onClose={() => setOpen(false)}>
       <div ref={setHost} style={{ height: '100%' }}>
-        {open && !contextual && <AssistantChat key={JSON.stringify([pageKey, identity])} />}
+        {open && !contextual && <AssistantChat key={JSON.stringify([pageKey, identity])}
+          page={menu?.key} contextLabel={menu && '当前页面 · ' + menu.label} onShowTasks={() => setOpen(false)} />}
       </div>
     </Drawer>
   </PageContext.Provider>;
@@ -43,6 +49,7 @@ export function usePageAssistant() {
     return () => register?.(false);
   }, [register]);
   return {
+    pageKey: chat?.pageKey,
     open: !!chat?.open,
     show: () => chat?.setOpen(true),
     close: () => chat?.setOpen(false),

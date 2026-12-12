@@ -95,7 +95,7 @@ test('R6 normal employee source review, correction and local approval', async ({
       await expect(sidebar).toContainText('8D 报告');
       const action=sidebar.getByRole('button',{name:d4?'分析当前报告的根因':'根据根因提出措施',exact:true});
       await expect(action).toBeVisible();
-      await expect(sidebar.getByRole('textbox',{name:'输入问题'})).toBeVisible();
+      await expect(sidebar.getByRole('textbox',{name:'输入问题'})).toBeEnabled();
       await expect(sidebar.getByRole('tab')).toHaveCount(0);
       await action.click();
       await expect(sidebar.getByLabel('插件安装',{exact:true})).toHaveCount(0);
@@ -105,7 +105,8 @@ test('R6 normal employee source review, correction and local approval', async ({
         await page.locator('.ant-select-dropdown:visible').getByText(/定位销磨损导致孔径超差/).click();
       }
     }else{
-      await page.getByRole('button',{name:'以本报告创建任务',exact:true}).click();
+      await page.getByRole('button',{name:'Agent 任务',exact:true}).click();
+      await sidebar.getByRole('button',{name:'以本报告创建任务',exact:true}).click();
       await expect(sidebar).toContainText(`创建目标报告 ${report}`);
       await sidebar.getByLabel('插件安装',{exact:true}).selectOption(details.installation);
       await sidebar.getByLabel('新任务类型',{exact:true}).selectOption(d4?'d4':'d5');
@@ -138,7 +139,19 @@ test('R6 normal employee source review, correction and local approval', async ({
       }
     }else{
       await expect.poll(()=>checkpoint?.question,{timeout:120000}).toBeTruthy();expect(checkpoint.checkpoint_id).toBeTruthy();
-      await expect(sidebar).toContainText(checkpoint.question);await expect.poll(()=>emptyProposals?.items?.length,{timeout:20000}).toBe(0);
+      await expect(sidebar).toContainText(checkpoint.question);
+      if(details.chat){
+        // The UI mounts result cards only once the task finishes. Independently
+        // verify that no proposal exists before this employee resumes the run.
+        const employeeHeaders=await creation.request().allHeaders();
+        const pending=await context.request.get(new URL(`/api/capa/${report}/d5-proposals`,creation.url()).href,{
+          headers:{authorization:employeeHeaders.authorization,'X-Tenant-ID':process.env.AGENT_BROWSER_TENANT!},
+          maxRedirects:0,
+        });
+        expect(pending.status()).toBe(200);
+        emptyProposals=await pending.json();
+      }
+      await expect.poll(()=>emptyProposals?.items?.length,{timeout:20000}).toBe(0);
       entry.checkpoint=checkpoint;entry.proposals_before_continue=emptyProposals;entry.stage='waiting-for-employee';await preserve();
       const continued=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/agent/tasks/${task.task_id}/messages`&&r.request().method()==='POST');
       await sidebar.getByRole('button',{name:continueLabel,exact:true}).click();const message=await continued;expect(message.status()).toBe(202);
@@ -152,6 +165,11 @@ test('R6 normal employee source review, correction and local approval', async ({
       await expect(sidebar).toHaveAccessibleName('AI 助手');
       await expect(sidebar.getByRole('button',{name:d4?'是，填入 D4':'是，填入 D5',exact:true})).toBeVisible();
       await expect(sidebar.getByRole('textbox',{name:'修改意见'})).toBeEnabled();
+      const processButton=sidebar.getByRole('button',{name:'查看分析过程',exact:true});
+      await expect(processButton).toBeVisible();
+      await processButton.click();
+      await expect(sidebar.getByRole('region',{name:'分析过程'})).toContainText('完成');
+      await sidebar.getByRole('button',{name:'收起分析过程',exact:true}).click();
       await expect(sidebar.getByRole('tab')).toHaveCount(0);
       // The question-d4 exercise uses a synthetic report and loopback model.
       await writeFile(path.join(artifacts,'assistant.png'),await page.screenshot(),{mode:0o600});
@@ -249,8 +267,12 @@ test('R6 normal employee source review, correction and local approval', async ({
     await page.getByLabel('本地预防理由',{exact:true}).fill('既有控制执行遗漏，纠正执行及记录。');await clickWrite('保存本地预防','/local-prevention');
     await page.getByLabel('传播处置审阅理由',{exact:true}).fill('来源受限，本轮经验、知识、横向、供应商风险正文传播均不执行。');await clickWrite('记录本轮不执行审阅','/propagation-review');
     await page.reload();
-    await expect(page.getByText('执行现行开班定位销检查及既有磨损件更换要求，记录责任人和结果；不增加频次、阈值或文件义务。',{exact:true})).toBeVisible();
-    await expect(page.locator('.ant-form-item').filter({hasText:'预防复发措施'}).locator('textarea')).toBeDisabled();
+    const prevention = '执行现行开班定位销检查及既有磨损件更换要求，记录责任人和结果；不增加频次、阈值或文件义务。';
+    const record = page.locator('section').filter({has:page.getByRole('heading',{name:'prevention · 版本 1',exact:true})});
+    await expect(record.getByText(prevention,{exact:true})).toBeVisible();
+    const manualField = page.locator('.ant-form-item').filter({hasText:'预防复发措施'}).locator('textarea');
+    await expect(manualField).toBeDisabled();
+    await expect(manualField).toHaveValue(prevention);
     await advance('D7_COMPLETED');await page.reload();await advance('D8_GATE_PENDING');await page.reload();
     await expect(page.getByLabel(`选择受影响文档 ${details.fmea_id}`,{exact:true})).toBeVisible();await page.getByLabel('人工分析理由',{exact:true}).fill(details.impact_reason);await clickWrite('保存人工分析','/manual-doc-analysis');await page.reload();
     await expect(page.getByText('人工分析已记录；模型未运行，尚须独立门禁处置。',{exact:true})).toBeVisible();

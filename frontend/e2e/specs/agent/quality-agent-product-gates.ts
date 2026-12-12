@@ -33,7 +33,9 @@ async function enter(page: Page, context: BrowserContext, role: Role, path: stri
   await page.goto(path);
   const result = await auth;
   expect(result.status()).toBe(200);
-  expect((await result.json()).role_key).toBe(role === "engineer" ? "field_qe" : "admin");
+  const user = await result.json();
+  expect(user.role_key).toBe(role === "engineer" ? "field_qe" : "admin");
+  return user;
 }
 
 function drawer(page: Page) {
@@ -55,7 +57,9 @@ async function open(page: Page) {
 }
 
 async function createFromReport(page: Page, initialText = firstQuestion) {
-  await page.getByRole("button", { name: "以本报告创建任务", exact: true }).click();
+  await expect(page.getByRole("button", { name: "以本报告创建任务", exact: true })).toHaveCount(0);
+  await open(page);
+  await drawer(page).getByRole("button", { name: "以本报告创建任务", exact: true }).click();
   await drawer(page).getByRole("textbox", { name: "初始指令", exact: true }).fill(initialText);
   const response = page.waitForResponse(result =>
     result.request().method() === "POST" && new URL(result.url()).pathname === "/api/agent/tasks");
@@ -117,6 +121,41 @@ test.afterEach(async ({ request }) => {
   }
 });
 
+test("AG-02 Pi suggests several actions without knowledge search permission or automatic writes", async ({ page, context, request }) => {
+  const requests: string[] = [];
+  page.on("request", req => {
+    const path = new URL(req.url()).pathname;
+    if (/\/d[45]-fmea-recommendations$/.test(path) ||
+        (req.method() === "POST" && ["/api/agent/assistant", "/api/search/ask", "/api/agent/tasks"].includes(path))) {
+      requests.push(path);
+    }
+  });
+  const user = await enter(page, context, "engineer", `/capa/${reportB}`);
+  expect(user.permissions.agent_task).toBeGreaterThanOrEqual(2);
+  expect(user.permissions.knowledge_graph ?? 0).toBe(0);
+  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+  const chat = page.getByRole("dialog", { name: "AI 助手" });
+  await expect(chat).toContainText("8D-AGENT-GATE-B");
+  await expect(chat.getByRole("button", { name: "分析当前报告的根因" })).toBeEnabled();
+  await expect(chat.getByRole("button", { name: "知识问答" })).toHaveCount(0);
+  await chat.getByRole("textbox", { name: "输入问题" }).fill("请查看报告历史建议和我的任务进度");
+  await expect(chat.getByRole("button", { name: "发送" })).toBeEnabled();
+  expect(requests).toEqual([]);
+  const reply = page.waitForResponse(r => new URL(r.url()).pathname === "/api/agent/assistant");
+  await chat.getByRole("textbox", { name: "输入问题" }).press("Enter");
+  const result = await reply;
+  expect(result.status()).toBe(200);
+  expect((await result.json()).actions).toEqual(["show_history", "open_tasks"]);
+  const suggestions = chat.getByRole("log");
+  await expect(suggestions.getByRole("button", { name: "查看报告历史建议" })).toBeVisible();
+  await expect(drawer(page)).not.toBeVisible();
+  await suggestions.getByRole("button", { name: "打开 Agent 任务" }).click();
+  await expect(drawer(page)).toBeVisible();
+  expect(requests).toEqual(["/api/agent/assistant"]);
+  const denied = await request.post(`${backend}/api/search/ask`, { headers: taskHeaders, data: { question: "内部案例" } });
+  expect(denied.status()).toBe(403);
+});
+
 test("AG-01 starts a D4 conversation, reopens it and starts a distinct task", async ({ page, context }) => {
   await enter(page, context, "engineer", `/capa/${report}`);
   const original = await createFromReport(page);
@@ -143,6 +182,7 @@ test("AG-03 FMEA and another report navigation retain the original task target",
   await page.locator('[data-e2e="menu-fmea"]').click();
   await expect(page).toHaveURL(/\/fmea$/);
   await open(page);
+  await expect(drawer(page).getByRole("button", { name: "以本报告创建任务" })).toHaveCount(0);
   await expect(activity(page).getByRole("link", { name: `目标报告 ${report}` })).toBeVisible();
   await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
   await page.locator('[data-e2e="menu-capa"]').click();
@@ -150,6 +190,8 @@ test("AG-03 FMEA and another report navigation retain the original task target",
   await expect(page).toHaveURL(new RegExp(`/capa/${reportB}$`));
   await open(page);
   await expect(drawer(page).getByRole("combobox", { name: "选择任务" })).toHaveValue(selected);
+  await drawer(page).getByRole("button", { name: "以本报告创建任务", exact: true }).click();
+  await expect(drawer(page)).toContainText(`创建目标报告 ${reportB}`);
   await expect(activity(page).getByRole("link", { name: `目标报告 ${report}` })).toBeVisible();
   await append(page, selected, followUp);
   await expect(activity(page).getByRole("link", { name: `目标报告 ${reportB}` })).toHaveCount(0);

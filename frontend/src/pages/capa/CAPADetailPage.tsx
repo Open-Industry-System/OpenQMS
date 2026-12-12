@@ -20,13 +20,11 @@ import RelatedFMEALink from "../../components/cross-links/RelatedFMEALink";
 import CapaOutcomeReviewPanel from "../../components/capa/CapaOutcomeReviewPanel";
 import { useCapaViewRequests, useCapaCredentialIdentity } from "../../components/capa/useCapaViewRequests";
 import type { CapaOutcomeReview } from "../../types/capaOutcomeReview";
-import D4RecPanel from "../../components/capa/D4RecPanel";
 import D4VerificationCard from "../../components/capa/D4VerificationCard";
 import D4TextRedactionPreview from "../../components/capa/D4TextRedactionPreview";
 import R6ReportAssistant, { R6SuggestionHistory } from '../../components/capa/R6ReportAssistant';
 import CapaLocalClosure from '../../components/capa/CapaLocalClosure';
 import D5CorrectionField from "../../components/capa/D5CorrectionField";
-import D5RecPanel from "../../components/capa/D5RecPanel";
 import D5CorrectiveActions from "../../components/capa/D5CorrectiveActions";
 import D6EffectivenessVerifications from "../../components/capa/D6EffectivenessVerifications";
 import CapaProblemFactPanel from "../../components/capa/CapaProblemFactPanel";
@@ -41,7 +39,7 @@ import AIDraftButton from "../../components/capa/AIDraftButton";
 import AIDraftPreview from "../../components/capa/AIDraftPreview";
 import { useAIDraft } from "../../components/capa/useAIDraft";
 import type {
-  CAPAReport, FMEADocument, DraftFormat, LessonsLearnedResponse, Supplier,
+  AIDraftCapabilitiesResponse, CAPAReport, FMEADocument, DraftFormat, LessonsLearnedResponse, Supplier,
   KnowledgeEntrySummary,
 } from "../../types";
 import LessonsLearnedModal from "../../components/lessons/LessonsLearnedModal";
@@ -54,6 +52,11 @@ import { PageShell, StatusBadge, DataCard } from "../../components/design";
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
+
+const draftFields: Record<string, string> = {
+  d2: "d2_description", d3: "d3_interim", d6: "d6_verification",
+  d7: "d7_prevention", d8: "d8_closure",
+};
 
 const stepIndex: Record<string, number> = {
   D1_TEAM: 0, D2_DESCRIPTION: 1, D3_INTERIM: 2, D4_ROOT_CAUSE: 3,
@@ -95,7 +98,6 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const { t } = useTranslation("capa");
   const { t: tc } = useTranslation("common");
   const { message } = App.useApp();
-  const agentTasks = useAgentTaskContext();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [capa, setCapaState] = useState<CAPAReport | null>(null);
@@ -113,6 +115,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   }, [observeEntryPhase]);
   const entryPhase = laterEntryPhase(observedEntryPhase, capa?.entry_phase);
   const [loading, setLoading] = useState(true);
+  const agentTasks = useAgentTaskContext(loading ? undefined : capa?.report_id);
   const [d5MeasuresRevision, setD5MeasuresRevision] = useState(0);
   const [_saving, setSaving] = useState(false);
   const [fmeas, setFmeas] = useState<FMEADocument[]>([]);
@@ -283,7 +286,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const canAssessSimilarRisk = decisionReady && !hasRestrictedOutcome;
   const canDownloadEvidence = reviewedState && !!outcomeReview && !hasRestrictedOutcome;
 
-  const [aiDraftEnabled, setAiDraftEnabled] = useState(false);
+  const [capabilities, setCapabilities] = useState<AIDraftCapabilitiesResponse>();
 
   const {
     loading: draftLoading,
@@ -299,16 +302,11 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   } = useAIDraft();
   const [previewOpen, setPreviewOpen] = useState(false);
   useEffect(() => {
-    if (entryPhase !== "legacy" && draft && ["d4", "d5"].includes(draft.step)) {
-      clear(); setPreviewOpen(false);
-    }
-  }, [entryPhase, draft, clear]);
-  useEffect(() => {
     if (reviewedState) { clear(); setPreviewOpen(false); setLinkModal(false); setScarModalOpen(false); }
   }, [reviewedState, clear]);
 
   useEffect(() => {
-    if (draft && !draftLoading) {
+    if (draft && draftFields[draft.step] && !draftLoading) {
       setPreviewOpen(true);
     }
   }, [draft, draftLoading]);
@@ -330,8 +328,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       .finally(() => { if (report.current()) setLoading(false); report.finish(); });
     listFMEAs({ page_size: 100 }, sources.signal).then(res => { if (sources.current()) setFmeas(res.items); })
       .catch(() => { if (sources.current()) setFmeas([]); }).finally(sources.finish);
-    getAIDraftCapabilities(caps.signal).then(value => { if (caps.current()) setAiDraftEnabled(value.ai_draft_enabled); })
-      .catch(() => { if (caps.current()) setAiDraftEnabled(false); }).finally(caps.finish);
+    getAIDraftCapabilities(caps.signal).then(value => { if (caps.current()) setCapabilities(value); })
+      .catch(() => { if (caps.current()) setCapabilities(undefined); }).finally(caps.finish);
     listCapaSupplierOptions({ page_size: 50 }, suppliers.signal).then(res => { if (suppliers.current()) setSuppliers(res.items); })
       .catch(() => { /* labels fall back to UUID */ }).finally(suppliers.finish);
   }, [id, requests]);
@@ -585,12 +583,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const currentStep = capa ? (stepIndex[capa.status] ?? 0) : 0;
 
-  const handleUpdate = async (field: string, value: unknown, throwOnError = false, origin: "manual" | "legacy_ai" = "manual") => {
-    if (origin === "legacy_ai" && ["d4_root_cause", "d5_correction"].includes(field) && entryPhase !== "legacy") {
-      clear(); setPreviewOpen(false);
-      if (throwOnError) throw new Error("CAPA_ENTRY_RETIRED_REFRESH_REPORT");
-      return;
-    }
+  const handleUpdate = async (field: string, value: unknown, throwOnError = false) => {
     if (!id || !credentialsCurrent() || !mayEditField(field)) {
       if (throwOnError) throw new Error("CAPA_REVIEWED_CONTENT_LOCKED");
       return;
@@ -617,12 +610,11 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
         return;
       }
       if ((e as any)?.response?.status === 409 && ["d4_root_cause", "d5_correction"].includes(field)) {
-        if (origin === "legacy_ai") { clear(); setPreviewOpen(false); }
         try {
           const current = await getCAPA(id, request.signal);
           if (request.current()) {
             observeEntryPhase(current.entry_phase);
-            if (origin === "manual") setManualConflict({ field, input: value, current });
+            setManualConflict({ field, input: value, current });
           }
         } catch {
           if (request.current()) { setManualConflict(null); setCapa(null); setLocalData({}); }
@@ -656,11 +648,6 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     if (fieldId) document.getElementById(fieldId)?.scrollIntoView?.({ block: "start" });
   };
 
-  const stepToField: Record<string, string> = {
-    d2: "d2_description", d3: "d3_interim", d4: "d4_root_cause",
-    d5: "d5_correction", d6: "d6_verification", d7: "d7_prevention", d8: "d8_closure",
-  };
-
   const confirmManualConflict = async () => {
     if (!manualConflict || !id || conflictBusy || !credentialsCurrent() || !mayEditField(manualConflict.field)) return;
     const request = requests.begin(); const seen = manualConflict; setConflictBusy(true);
@@ -678,21 +665,22 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   };
 
   const handleGenerate = (step: string, format: DraftFormat) => {
-    if (!id || !credentialsCurrent() || !mayEditField(stepToField[step]) || (["d4", "d5"].includes(step) && entryPhase !== "legacy")) return;
+    const field = draftFields[step];
+    if (!id || !field || !credentialsCurrent() || !mayEditField(field)) return;
     clear();
     generate(id, step, format);
   };
 
   const handleReplace = async () => {
-    if (!draft || (["d4", "d5"].includes(draft.step) && entryPhase !== "legacy")) return;
-    const field = stepToField[draft.step];
+    if (!draft) return;
+    const field = draftFields[draft.step];
     if (!field || !credentialsCurrent() || !mayEditField(field)) return;
     const request = requests.begin();
     const originalValue = localData[field] || "";
     saveUndo(field, originalValue);
     setLocalData((p) => ({ ...p, [field]: draft.content }));
     try {
-      await handleUpdate(field, draft.content, true, "legacy_ai");
+      await handleUpdate(field, draft.content, true);
     } catch {
       if (!request.current()) return;
       setLocalData((p) => ({ ...p, [field]: originalValue }));
@@ -704,8 +692,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   };
 
   const handleAppend = async () => {
-    if (!draft || (["d4", "d5"].includes(draft.step) && entryPhase !== "legacy")) return;
-    const field = stepToField[draft.step];
+    if (!draft) return;
+    const field = draftFields[draft.step];
     if (!field || !credentialsCurrent() || !mayEditField(field)) return;
     const request = requests.begin();
     const originalValue = localData[field] || "";
@@ -713,7 +701,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     saveUndo(field, originalValue);
     setLocalData((p) => ({ ...p, [field]: appended }));
     try {
-      await handleUpdate(field, appended, true, "legacy_ai");
+      await handleUpdate(field, appended, true);
     } catch {
       if (!request.current()) return;
       setLocalData((p) => ({ ...p, [field]: originalValue }));
@@ -726,20 +714,18 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const handleUndo = (field: string) => {
     if (!credentialsCurrent() || !mayEditField(field)) return;
-    if (["d4_root_cause", "d5_correction"].includes(field) && entryPhase !== "legacy") return;
     const prev = undo(field);
     if (prev !== undefined) {
       setLocalData((p) => ({ ...p, [field]: prev }));
-      handleUpdate(field, prev, false, "legacy_ai");
+      handleUpdate(field, prev);
       message.success(t("messages.undoSuccess", "已撤销 AI 修改"));
     }
   };
 
   const renderLabelWithDraft = (step: string, label: string) => {
-    const field = stepToField[step];
-    const legacyStepAllowed = !["d4", "d5"].includes(step) || entryPhase === "legacy";
-    const hasHistory = legacyStepAllowed && canUndo(field);
-    const showAIButton = legacyStepAllowed && aiDraftEnabled && coreEditable && mayEditField(field);
+    const field = draftFields[step];
+    const hasHistory = canUndo(field);
+    const showAIButton = capabilities?.ai_draft_enabled && coreEditable && mayEditField(field);
     return (
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <span style={{ color: "var(--qf-text-secondary)", fontWeight: 500 }}>{label}</span>
@@ -1070,7 +1056,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const d5Field = <D5CorrectionField
     capaId={capa.report_id}
-    label={capa.status === "D5_CORRECTION" ? renderLabelWithDraft("d5", d5Label) : d5Label}
+    label={d5Label}
     fieldName={d5Label}
     revision={d5MeasuresRevision}
     editor={capa.status === "D5_CORRECTION" ? {
@@ -1085,10 +1071,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const actions = (
     <Space>
       {!["D4_ROOT_CAUSE", "D5_CORRECTION"].includes(capa.status) &&
-        <R6SuggestionHistory capaId={capa.report_id} reportLabel={capa.document_no} onChanged={() => refreshWrittenFields()} />}
-      {agentTasks?.available && agentTasks.canStart && (
-        <Button onClick={() => agentTasks.beginCreate(capa.report_id)}>以本报告创建任务</Button>
-      )}
+        <R6SuggestionHistory key={capa.status} capaId={capa.report_id} reportLabel={capa.document_no}
+          stepLabel={stepItems[currentStep].title} onChanged={() => refreshWrittenFields()} />}
       {capa.fmea_ref_id && (
         <Tag style={{ background: "var(--qf-green-dim)", color: "var(--qf-green)", borderColor: "var(--qf-green)" }} icon={<LinkOutlined />}>
           {t("fmea.linked", "已关联 FMEA")}
@@ -1330,16 +1314,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                 <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d4"
                     productLine={capa.product_line_code} linkedFmea={capa.fmea_ref_id} linkedNode={capa.fmea_node_id} canStart={!!(coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== "draining" && !localData.d4_root_cause?.trim())}
                     onWritten={() => refreshWrittenFields("d4")} />
-                {entryPhase === "legacy" && <D4RecPanel
-                  capaId={id!}
-                  canAdopt={coreEditable}
-                  beforeAdopt={async () => {
-                    await handleUpdate("d4_root_cause", localData.d4_root_cause, true);
-                  }}
-                  onAdopted={() => refreshCapa()}
-                />}
                 <Form layout="vertical">
-                  <Form.Item htmlFor="r6-d4-root-cause" label={renderLabelWithDraft("d4", t("fields.d4Label", "根因分析 (5Why / 鱼骨图)"))}>
+                  <Form.Item htmlFor="r6-d4-root-cause" label={t("fields.d4Label", "根因分析 (5Why / 鱼骨图)")}>
                     <TextArea
                       id="r6-d4-root-cause"
                       rows={6}
@@ -1351,7 +1327,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                     />
                   </Form.Item>
                 </Form>
-                <D4TextRedactionPreview reportId={id!} />
+                {capabilities?.d4_text_preview_enabled === true && <D4TextRedactionPreview reportId={id!} />}
                 <div id="r6-d4-review"><D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
                   canDeclareSource={agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining'}
                   fmeaRefId={capa.fmea_ref_id ?? null} processStep={capa.d2_fact?.process_step} /></div>
@@ -1365,14 +1341,6 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                     onWritten={() => refreshWrittenFields("d5")} />
                 {d5Field}
                 <D5CorrectiveActions capaId={capa.report_id} canEdit={canEdit("capa")} />
-                {entryPhase === "legacy" && <D5RecPanel
-                  capaId={id!}
-                  canAdopt={coreEditable}
-                  beforeAdopt={async () => {
-                    await handleUpdate("d5_correction", localData.d5_correction, true);
-                  }}
-                  onAdopted={() => refreshCapa()}
-                />}
               </>
             )}
 
@@ -1457,7 +1425,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.severity", "严重等级")}:</Text> <StatusBadge status={severityMap[capa.severity] || "warning"}>{capa.severity}</StatusBadge></p>
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.dueDate", "期限")}:</Text> {capa.due_date || t("detail.notSet", "未设定")}</p>
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.relatedFMEA", "关联 FMEA")}:</Text> {capa.fmea_ref_id || t("detail.notLinked", "未关联")}</p>
-            <p data-e2e="capa-supplier-row">
+            <div data-e2e="capa-supplier-row" style={{ marginBottom: "1em" }}>
               <Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.supplier", "关联供应商")}:</Text>{" "}
               {supplierEditable ? (
                 <Select
@@ -1518,7 +1486,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                   )}
                 </span>
               )}
-            </p>
+            </div>
             <p>
               <Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.relatedSCAR", "关联 SCAR")}:</Text>{" "}
               {capa.linked_scar ? (
@@ -1838,7 +1806,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
           <Typography.Paragraph>我的待保存输入</Typography.Paragraph>
           <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>{String(manualConflict.input ?? "")}</Typography.Paragraph></>}
       </Modal>
-      {coreEditable && (entryPhase === "legacy" || (!["D4_ROOT_CAUSE", "D5_CORRECTION"].includes(capa.status) && !["d4", "d5"].includes(draft?.step ?? ""))) && <AIDraftPreview
+      {coreEditable && !["D4_ROOT_CAUSE", "D5_CORRECTION"].includes(capa.status) && <AIDraftPreview
         open={previewOpen}
         content={draft?.content || ""}
         onClose={() => {

@@ -56,6 +56,15 @@ it('launches D4 using the linked cause and only writes the edited root after con
   fireEvent.click(screen.getByRole('button', { name: 'AI 分析根因' }));
   const dialog = within(await screen.findByRole('dialog', { name: 'AI 助手' }));
   const editor = await dialog.findByLabelText('最终根因');
+  const process = within(dialog.getByRole('region', { name: '分析过程' }));
+  const expand = process.getByRole('button', { name: '查看分析过程' });
+  expect(expand).toHaveAttribute('aria-expanded', 'false');
+  expect(process.queryByRole('list')).not.toBeInTheDocument();
+  fireEvent.click(expand);
+  expect(process.getAllByRole('listitem').map(item => item.textContent)).toEqual(['分析完成']);
+  fireEvent.click(process.getByRole('button', { name: '收起分析过程' }));
+  expect(process.queryByRole('list')).not.toBeInTheDocument();
+  expect(editor).toBeVisible();
   expect(agent.createTask).toHaveBeenCalledTimes(1);
   expect(agent.createTask).toHaveBeenCalledWith(expect.objectContaining({
     report_id: 'report', initial_text: 'analyze_d4_candidate_v1', derived_source_scope: {
@@ -89,7 +98,11 @@ it('handles a D5 question without recreating the task and fills only the checked
       version: '1', kind: 'local', installation_id: 'd4-installation' },
     { ...task.model_deployment!, kind: 'local', installation_id: 'installation' },
   ] });
-  vi.mocked(agent.getTaskWorkflow).mockResolvedValue({ status: 'waiting', checkpoint_id: 'checkpoint', question: '是否按已验证根因继续？' });
+  let finishLaunch!: () => void;
+  vi.mocked(agent.launchTask).mockImplementation(() => new Promise(resolve => {
+    finishLaunch = () => resolve({ task_id: 'task', status: 'executed' });
+  }));
+  vi.mocked(agent.getTaskWorkflow).mockResolvedValue({ status: 'running', checkpoint_id: null, question: null });
   vi.mocked(agent.appendTaskMessage).mockImplementation(async () => {
     vi.mocked(agent.getTaskWorkflow).mockResolvedValue({ status: 'completed', checkpoint_id: null, question: null });
     return { message_id: 'message', sequence: 2, state: 'accepted' };
@@ -103,13 +116,29 @@ it('handles a D5 question without recreating the task and fills only the checked
   render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step="d5" onWritten={onWritten} onReview={vi.fn()} /></PageAssistantProvider>);
   await user.click(screen.getByRole('button', { name: 'AI 生成措施' }));
   const dialog = within(await screen.findByRole('dialog', { name: 'AI 助手' }));
-  await dialog.findByText('是否按已验证根因继续？');
+  await dialog.findByText('正在分析当前报告的授权资料。');
+  const process = within(dialog.getByRole('region', { name: '分析过程' }));
+  expect(process.getByText('分析授权资料')).toBeVisible();
+  vi.mocked(agent.getTaskWorkflow).mockResolvedValue({ status: 'waiting', checkpoint_id: 'checkpoint', question: '是否按已验证根因继续？' });
+  await dialog.findByText('是否按已验证根因继续？', undefined, { timeout: 3000 });
+  expect(dialog.getByText('分析正在等待你的确认。')).toBeVisible();
+  expect(process.getByText('等待员工确认')).toBeVisible();
+  expect(process.queryByRole('button', { name: '收起分析过程' })).not.toBeInTheDocument();
   expect(agent.createTask).toHaveBeenCalledWith(expect.objectContaining({
     installation_id: 'installation', model_deployment_id: 'model',
   }), expect.any(AbortSignal));
   expect(dialog.queryByText('选择获准的分析配置')).not.toBeInTheDocument();
+  expect(d5.listTaskD5Proposals).not.toHaveBeenCalled();
   await user.click(dialog.getByRole('button', { name: '按现有资料继续' }));
+  expect(d5.listTaskD5Proposals).not.toHaveBeenCalled();
+  finishLaunch();
   const first = await dialog.findByRole('checkbox', { name: '措施建议 1' }, { timeout: 3000 });
+  expect(d5.listTaskD5Proposals).toHaveBeenCalledExactlyOnceWith('report', 'task', 1, expect.any(AbortSignal));
+  const completed = within(dialog.getByRole('region', { name: '分析过程' }));
+  const expand = completed.getByRole('button', { name: '查看分析过程' });
+  expect(expand).toHaveAttribute('aria-expanded', 'false');
+  await user.click(expand);
+  expect(completed.getAllByRole('listitem').map(item => item.textContent)).toEqual(['分析授权资料', '等待员工确认', '分析完成']);
   expect(agent.launchTask).toHaveBeenCalledTimes(1);
   expect(agent.appendTaskMessage).toHaveBeenCalledWith('task', expect.objectContaining({
     content: JSON.stringify({ intent: 'continue_d5', additional_context: 'none' }),
@@ -217,6 +246,24 @@ it('offers the current step in the same global assistant without starting a task
   await waitFor(() => expect(agent.createTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     report_id: 'report', initial_text: 'deliver_d4_root_cause_candidate_v1',
   }), expect.any(AbortSignal)));
+});
+
+it.each([
+  ['failed', '分析失败，没有可确认的结果。可返回报告手工维护。', '分析失败'],
+  ['cancelled', '分析已取消。可返回报告手工维护。', '分析已取消'],
+  ['unavailable', '分析进度暂不可用。请核对当前任务，或返回报告手工维护。', '进度暂不可用'],
+])('leaves %s visible with a return action and no result', async (status, message, observed) => {
+  configure('model_d5_proposal_r6_v1');
+  vi.mocked(agent.getTaskWorkflow).mockResolvedValue({ status, checkpoint_id: null, question: null });
+  render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step="d5" onWritten={vi.fn()} /></PageAssistantProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'AI 生成措施' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(await dialog.findByText(message)).toBeVisible();
+  const process = within(dialog.getByRole('region', { name: '分析过程' }));
+  expect(process.getByText(observed)).toBeVisible();
+  expect(process.queryByRole('button', { name: '查看分析过程' })).not.toBeInTheDocument();
+  expect(dialog.getByRole('button', { name: '返回报告' })).toBeEnabled();
+  expect(d5.listTaskD5Proposals).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('reauthorizes the completed run after a denied in-flight poll (allowed=%s)', async allowed => {

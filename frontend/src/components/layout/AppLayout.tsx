@@ -142,11 +142,19 @@ function stripModuleField(items: MenuItem[]): MenuProps["items"] {
   }));
 }
 
-function getSelectedMenuKey(pathname: string): string {
+function getSelectedMenuKey(pathname: string): string | undefined {
   const matched = MENU_KEYS
     .filter((key) => pathname === key || pathname.startsWith(key + "/"))
     .sort((a, b) => b.length - a.length);
-  return matched[0] || "/dashboard";
+  return matched[0];
+}
+
+function findMenuItem(items: MenuItem[], key: string): MenuItem | undefined {
+  for (const item of items) {
+    if (item.key === key) return item;
+    const child = item.children && findMenuItem(item.children, key);
+    if (child) return child;
+  }
 }
 
 function useMenuItems(): MenuItem[] {
@@ -367,7 +375,8 @@ export default function AppLayout() {
   useEffect(() => { void load(); }, [load, user, currentFactoryId]);
 
   const menuItems = useMenuItems();
-  const selectedKey = getSelectedMenuKey(location.pathname);
+  const pageKey = getSelectedMenuKey(location.pathname);
+  const selectedKey = pageKey || "/dashboard";
   const requiredOpenKeys = MENU_KEY_TO_OPEN_KEYS[selectedKey] || [];
   const [openKeys, setOpenKeys] = useState<string[]>(requiredOpenKeys);
 
@@ -580,7 +589,7 @@ export default function AppLayout() {
         </Header>
         <Content style={{ padding: 24, background: "var(--qf-bg-base)", minWidth: 0 }}>
           <AgentTaskProvider>
-            <PageAssistantProvider pageKey={location.key}>
+            <PageAssistantProvider pageKey={location.key} menu={pageKey ? findMenuItem(visibleMenuItems, pageKey) : undefined}>
               <AgentSidebar />
               <Outlet />
             </PageAssistantProvider>

@@ -194,9 +194,16 @@ R4b D4 根因本地受控交付在默认关闭的独立 dev、真实回环 profi
 
 ### R6：CAPA 候选、正式材料与入口切换（当前实现，默认关闭）
 
-登录后的应用主布局通过 [PageAssistantProvider](../frontend/src/components/agent/PageAssistant.tsx) 提供常驻的「AI 助手」。普通问答复用 `/api/search/ask`，按知识图谱查看权和检索结果权限返回答案，发送时仅提交员工输入的问题。业务页面可在同一窗口提供当前操作，页面内容不随普通问题上传。8D 详情根据服务端报告阶段显示根因分析或措施建议快捷操作，员工主动发起后，[R6ReportAssistant](../frontend/src/components/capa/R6ReportAssistant.tsx) 经任务 API 发起分析。[受管 Python 客户端](../backend/examples/d5_proposal_agent.py) 领取消息后一次启动 [Pi Agent Core](../backend/pi-agent/agent.mjs)。Pi 负责发起各轮推理、顺序执行工具、等待补充及结束。平台通过 [CAPA 适配器](../backend/app/services/agent_runtime/pi_workflow.py) 在每次交付前复核执行身份、部署与来源。模型消息、工具实参及调用回执留在 Python 服务。通用 Agent 会话也使用同一 Pi 入口，保留工具网关、审批和脱敏。详见 [ADR-0021](DECISIONS.md#adr-0021--后端-agent-统一使用-pi-agent-core)。
+登录后的应用主布局通过 [PageAssistantProvider](../frontend/src/components/agent/PageAssistant.tsx) 提供常驻的「AI 助手」。[对话窗口](../frontend/src/components/agent/AssistantChat.tsx)按[当前权限](permissions.md#ai-助手)提供两种问答方式。打开窗口或切换页面不会触发推理或创建任务。
 
-员工可在对话底部请求重新分析。前端 [r6Feedback](../frontend/src/components/capa/r6Feedback.ts) 在本地识别并预览修改方向。新任务沿用同一报告、安装、模型和 D4 来源选择，使用新的幂等键。首条消息为原始启动标记加 `:revise:` 和一至四个互异的方向代码。[消息策略](../backend/app/services/agent_runtime/message_delivery_policy.py)限定对应 R6 流程、首条位置和指令集，模型只收到服务端确定的修改要求。每次重新获取获准资料，D5 重新绑定当前证明并要求员工确认。既有建议不会自动被替换、撤回或采纳。输入原文和上一轮建议均不作为新来源。
+[登录和当前用户响应](../backend/app/api/auth.py)提供 `agent_task_runtime_enabled`，仅用于避免探测已关闭的任务服务。[任务上下文](../frontend/src/components/agent/AgentTaskContext.tsx)收到 `false` 时取消未完成的检查、清除所选任务并关闭任务抽屉，普通对话及知识问答仍按各自权限开放。收到 `true` 或旧版本未提供字段时，仍须通过 `GET /api/agent/tasks/availability` 才能显示任务入口。开关不授予任何权限，关闭时直接访问任务路由仍返回 404。
+
+- 「AI 对话」要求 `agent_task CREATE` 和当前工厂访问权。页面向 `POST /api/agent/assistant` 发送本次问题和可用的菜单路径或报告 ID。已有编辑或正在分析时，页面可用 `analysis_unavailable` 进一步收窄工具范围。[服务端](../backend/app/services/agent/assistant.py)核验报告访问权，向通用模型提供页面类型、员工问题和[当前可用工具](../backend/app/services/agent/assistant_tools.py)，不自动附加页面正文、报告 ID 或历史对话。Pi 驱动模型直接回答或选择一个或多个不同工具并按顺序执行。检索答案和引用直接返回员工。其余工具只返回操作名称，前端仅展示当前页面仍允许的操作。
+- 「知识问答」仅将输入的问题提交至 `/api/search/ask`。两条路径中的知识检索均需 `knowledge_graph VIEW` 和已配置的向量检索服务，外发和返回前复核 CAPA 来源以及其他引用的模块、工厂和产品线权限。Pi 不可用时 AI 对话停止，不自动切换模式。
+
+手动创建调查从「Agent 任务」中的「以本报告创建任务」进入。切换报告会清除创建表单，已经选中的任务仍绑定原报告。8D 详情按阶段提供分析快捷操作。员工主动发起后，[R6ReportAssistant](../frontend/src/components/capa/R6ReportAssistant.tsx) 经任务 API 发起分析。[受管 Python 客户端](../backend/examples/d5_proposal_agent.py) 领取消息后一次启动 [Pi Agent Core](../backend/pi-agent/agent.mjs)。Pi 负责发起各轮推理、顺序执行工具、等待补充及结束。平台通过 [CAPA 适配器](../backend/app/services/agent_runtime/pi_workflow.py) 在每次交付前复核执行身份、部署与来源。模型消息、工具实参及调用回执留在 Python 服务。通用 Agent 会话也使用同一 Pi 入口，保留工具网关、审批和脱敏。详见 [ADR-0021](DECISIONS.md#adr-0021--后端-agent-统一使用-pi-agent-core)。
+
+右侧在运行中展示已观察到的分析步骤，完成后默认折叠过程。D4 分列支持依据、反对依据和待补充信息，D5 按条展示措施，员工可逐项查看依据。员工可在对话底部请求重新分析。前端 [r6Feedback](../frontend/src/components/capa/r6Feedback.ts) 在本地识别并预览修改方向。新任务沿用同一报告、安装、模型和 D4 来源选择，使用新的幂等键。首条消息为原始启动标记加 `:revise:` 和一至四个互异的方向代码。[消息策略](../backend/app/services/agent_runtime/message_delivery_policy.py)限定对应 R6 流程、首条位置和指令集，模型只收到服务端确定的修改要求。每次重新获取获准资料，D5 重新绑定当前证明并要求员工确认。既有建议不会自动被替换、撤回或采纳。输入原文和上一轮建议均不作为新来源。
 
 R6 将 D4 Agent 候选持久化、员工正式确认、现场验证和来源证明签发分开。候选不是正式根因，确认不自动生成验证记录或证明。`capa_d4_candidates`、`capa_d4_confirmation` 和 `capa_r6_delivery` 在当前身份、完整来源和材料版本锁下工作；模型每次物理交付前重新确认完整实际来源，证明不足时保留人工 D5 路径。限制随正式 D4 及后续手工改写传播，不能通过清空、替换、旧草稿或未知来源解除。
 
@@ -204,7 +211,7 @@ R6 将 D4 Agent 候选持久化、员工正式确认、现场验证和来源证�
 
 受限材料通过 `capa_r6_local_closure` 完成 CAPA 本地人工预防与真实人工文档影响分析。延期阻塞，豁免沿用既有权限与精确范围；无影响必须有明确分析及员工理由。关闭前明确记录经验提取、知识沉淀、横向传播、供应商风险四通道 `NOT_EXECUTED`，不写下游正文、队列或假完成。跨模块正文传播不在 R6 准入范围。
 
-`capa_entry_switch` 以租户追加账本持久记录 legacy → draining → switched。独立短事务先关闭旧推荐写准入，再排空旧业务事务并核清提交/回滚与审计，最后确定 T；超时、租约到期或操作者进程退出保持 draining。接续须同一受信操作文书，过期需显式安全续期，不能重置账本。switched 后服务端退役旧 D4/D5 推荐、草稿及采纳，普通手工写要求当前 epoch 和材料版本；前端随 phase 单调撤下旧入口。停止新生成与切换状态分别控制，兼容回退不恢复旧入口、不降级数据库，须保留来源保护与正式更正读写。
+`capa_entry_switch` 以租户追加账本持久记录 legacy → draining → switched。独立短事务先关闭旧推荐写准入，再排空旧业务事务并核清提交/回滚与审计，最后确定 T；超时、租约到期或操作者进程退出保持 draining。接续须同一受信操作文书，过期需显式安全续期，不能重置账本。switched 后服务端退役旧 D4/D5 推荐、草稿及采纳，普通手工写要求当前 epoch 和材料版本；8D 详情在所有阶段均移除旧 D4/D5 DAG 推荐和 AI 草稿入口。停止新生成与切换状态分别控制，兼容回退不恢复旧入口、不降级数据库，须保留来源保护与正式更正读写。
 
 运行仍需默认关闭的任务/受控执行总开关、已批准固定安装、不可变模型部署、受控 profile、受管工件与实时授权同时满足。`R6_GENERATION_ENABLED` 自身默认 true，只有总准入全部满足才生效；置 false 仅停止新生成。代码与本地演练不代表生产启用。public 当前 R6 增量为 `20261116_r6_local_capa_sources`，tenant 为 `tv024_r6_local_capa_sources`，已发布增量不可重写；本分支未合入当前 main 的安全迁移，未来合并需追加 public merge revision 并重新做组合回归。切换与回退步骤见 [R6 操作说明](development/r6-entry-switch-operations.md)；C6–C11 证据见 [R6 台账](development/r6-entry-switch.md)及[实施计划](superpowers/plans/2026-11-15-r6-d4-d5-entry-switch.md)。
 
@@ -279,6 +286,10 @@ D1_TEAM → D2_DESCRIPTION → D3_INTERIM → D4_ROOT_CAUSE → D5_CORRECTION
 **边权限**：
 - `D8_APPROVAL_PENDING → D8_CLOSURE`、 `D8_APPROVAL_PENDING → D7_PREVENTION`（驳回）、`D8_CLOSURE → ARCHIVED` 需 `APPROVE` 权限；
 - 其余推进边（`D1_TEAM → … → D8_APPROVAL_PENDING`）需 `EDIT` 权限。
+
+[D4 现场根因验证卡片](../frontend/src/components/capa/D4VerificationCard.tsx)首次读取和操作后刷新显示加载状态。后台每两秒静默轮询，等待期间保留空列表或已有记录。最新请求失败时清空记录并关闭编辑表单。收到 401、403、404 或 409 时还会清除原因选项并使相关请求失效，旧响应不能恢复已撤回的证据。
+
+[CAPA 详情页](../frontend/src/pages/capa/CAPADetailPage.tsx)仅在 `GET /api/capa/capabilities` 明确返回 `d4_text_preview_enabled: true` 时请求该报告的 `d4-text-preview/availability`，通过权限检查后才显示[正文脱敏预览](development/capa-d4-text-preview.md)。开关关闭、字段缺失或能力查询失败时跳过检查。服务端关闭预览时，直接访问预览接口仍返回 404。此开关独立于 AI 草稿和现场验证轮询。
 
 **关键门控**：
 - `D4_ROOT_CAUSE → D5_CORRECTION`：至少存在一条 `is_verified=true` 的根因验证记录；

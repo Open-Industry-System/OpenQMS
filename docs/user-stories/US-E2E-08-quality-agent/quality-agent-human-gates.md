@@ -2,12 +2,12 @@
 
 已确认 · 24 个验收场景
 
-质量人员在 OpenQMS 右侧边栏聊天。Harness 根据问题选择质量模块已开放的能力，结合查询结果继续取证，给出分析并按权限保存草稿。正式单据的提交、审批、发布或结案由具备相应权限的人在业务模块完成。 [模块化架构](../../superpowers/specs/2026-09-22-modular-qms-agent-architecture-design.md) · [任务与插件设计](../../superpowers/specs/2026-09-26-qms-agent-task-plugin-runtime-design.md)
+质量人员在 OpenQMS 右侧边栏聊天。Pi Agent Core 根据问题选择当前获准的工具，结合查询结果继续取证，给出分析并按权限保存草稿。正式单据的提交、审批、发布或结案由具备相应权限的人在业务模块完成。 [模块化架构](../../superpowers/specs/2026-09-22-modular-qms-agent-architecture-design.md) · [任务与插件设计](../../superpowers/specs/2026-09-26-qms-agent-task-plugin-runtime-design.md)
 
 ## 已确认的业务口径
 
 - 侧栏有「对话」「调用记录」「模块能力」，在不同质量页面可打开同一任务。模块能力是可操作的目录，能展开查看当前任务可用的接口及其用途。
-- Harness 决定查询哪些模块、何时继续分析及是否申请草稿写入。平台校验当前账号、租户、厂线、插件、任务与目标单据，业务规则由所属模块执行。 [模块权限规格](../../superpowers/specs/2026-09-26-qms-agent-module-permissions-design.md) · [账号和厂线门禁](../US-E2E-07-system-settings/account-access-human-gates.md)
+- Pi Agent Core 决定查询哪些模块、何时继续分析及是否申请草稿写入。平台校验当前账号、租户、厂线、插件、任务与目标单据，业务规则由所属模块执行。 [模块权限规格](../../superpowers/specs/2026-09-26-qms-agent-module-permissions-design.md) · [账号和厂线门禁](../US-E2E-07-system-settings/account-access-human-gates.md)
 - Agent 回答按「已有数据」「查不到的数据」呈现调查结果。缓存状态、来源、版本和时效用于内部判断。管理员在系统设置检查 ERP、MES、PLM 的连接状态。
 
 | 权限模式 | 已授权的草稿如何保存 |
@@ -40,9 +40,15 @@ Engineer 林艳在苏州泵阀线打开任务 `QAT-0042`，调查 `L1120` 装配
 
 ### AG-01　打开侧栏并开始多轮聊天
 
-从工作台或 8D 页面打开右侧 Agent。林艳发送「查 L1120 的来料异常」，再补充「按生产时图纸比对」。界面展示同一任务的消息、进度与结果。关闭再打开可找回任务，新对话有独立的消息和授权范围。
+从工作台或 8D 页面打开「AI 助手」。林艳问一般方法时可以直接获得回答，问内部案例时仅在有检索权限时获取资料。要求同时查看报告历史并准备调查时，核对当前报告可用的操作。仅收到建议不得创建任务或改写报告。分别用仅有 AI 对话、仅有知识问答和两者都无权的账号核对输入权限。切换页面后不得沿用上一份报告的操作。
+
+在 8D 页面打开「Agent 任务」，点击「以本报告创建任务」，核对目标、选择安装并填写调查指令。也可从助手建议进入同一设置。林艳发送「查 L1120 的来料异常」，再补充「按生产时图纸比对」。界面展示同一任务的消息、进度与结果。关闭再打开可找回任务，新对话有独立的消息和授权范围。
 
 ### AG-02　发起、共享和审批按角色生效
+
+林艳无知识库权限时，在 AI 助手中同时请求查看报告历史和任务进度。应看到两个操作，点击「打开 Agent 任务」后才显示任务抽屉。不得自动创建任务，直接请求知识问答仍返回 403。
+
+关闭任务服务后重新打开 D4。任务入口隐藏，浏览器不请求任务可用性接口。具备 AI 对话权限的员工仍可询问一般方法。重新开启任务服务后，必须通过当前会话的可用性检查才展示入口。
 
 林艳能继续自己发起的任务。用陈岚打开授权内共享结果，可查阅获准的证据。改用未共享任务链接或失去来源授权后，原链接不再提供内容。周敏的正式审批仅针对获准厂线和状态的单据，系统设置由 Admin 管理。
 
@@ -152,6 +158,9 @@ Engineer 林艳在苏州泵阀线打开任务 `QAT-0042`，调查 `L1120` 装配
 
 | 测试文件 | 验收范围 |
 |---|---|
+| `backend/tests/quality_agent_gates/test_assistant_permission_contract.py` | AI 对话与知识问答权限分离、Pi 工具组合、撤权、禁止自动写入及 Pi 不可用时停止 |
+| `frontend/src/components/agent/AssistantChat.test.tsx`、`AgentSidebar.test.tsx` | 聊天模式、操作建议、任务创建与页面切换 |
+| `backend/tests/quality_agent_gates/test_assistant_source_access.py` | 检索后撤销来源模块或产品线权限，阻止外发或返回引用及派生回答 |
 | `backend/tests/quality_agent_gates/test_evidence_contract.py` | 8D 证据链、模块取数入口、脱敏证据、结果与审计对账 |
 | `backend/tests/quality_agent_gates/test_runtime_guard_contract.py` | AG-10、AG-12、AG-13 的当前授权交集、外发许可与审批下限，常规后端回归也执行 |
 | `backend/tests/quality_agent_gates/test_task_lifecycle_contract.py` | 角色发起与分享、目标绑定、消息顺序与重连、撤权、暂停恢复、检查点和插件版本 |
@@ -183,6 +192,7 @@ Engineer 林艳在苏州泵阀线打开任务 `QAT-0042`，调查 `L1120` 装配
 ```bash
 make check-module-gates MODULE=agent
 make check-module-gates MODULE=agent LAYER=backend
+make check-module-gates MODULE=agent LAYER=frontend
 ```
 
 运行时工作树的常规 Chromium 回归使用同一份门禁，执行当前已支持的用例。统一入口运行全部产品用例，未满足的目标按失败报告。旧只读试点的暂停、恢复、检查点、永久撤权和历史撤回验证已经并入这份门禁。
@@ -198,3 +208,5 @@ make check-module-gates MODULE=agent LAYER=backend
 接入 SCAR 后，Agent 运行时工作树的完整后端门禁 59 项全部通过。员工在独立供应商授权下确认草稿，草稿引用真实 IQC 拒收回执并持久保存。经理在业务页面审批，凭实际人工交付登记正式版本。同一确认与发单请求重复提交时复用对应单据和版本。Agent 工作树和主仓的迁移在合流时需要协调共用字段。
 
 12 月 3 日，Agent 实现和后端、浏览器门禁合入 PR #67。合流后的独立 PostgreSQL 实跑覆盖后端 59 项和 Chromium 8 项，均已通过。使用完整的 PFMEA 分析图验证人工送审、无审批权拒绝及经理审批。
+
+2026-12-12 本地复验通过。Agent 后端原 78 项和新增的两项任务开关用例分批执行，前端 53 项和 Chromium 9 项通过。助手组合操作使用真实 Pi 与合成模型，真实模型在共享站的效果仍需人工验收。

@@ -5,6 +5,7 @@ import { App } from "antd";
 import { useAuthStore } from "../../store/authStore";
 import * as capaApi from "../../api/capa";
 import * as draftApi from "../../api/capaDraft";
+import { getD4PreviewAvailability } from "../../api/capaD4TextPreview";
 import * as evidenceApi from "../../api/capaStageEvidence";
 import * as knowledgeApi from "../../api/knowledge";
 import { useProductLineStore } from "../../store/productLineStore";
@@ -15,11 +16,6 @@ import { expectAssistantHandoff } from "../../test-support/assistantHandoffGate"
 import CAPADetailPage from "./CAPADetailPage";
 
 const route = vi.hoisted(() => ({ id: "test-report-id" }));
-const prerequisiteProbe = vi.hoisted(() => ({ before: null as null | (() => Promise<void>) }));
-vi.mock("../../components/capa/D4RecPanel", async () => {
-  const actual = await vi.importActual<typeof import("../../components/capa/D4RecPanel")>("../../components/capa/D4RecPanel");
-  return { default: (props: any) => { prerequisiteProbe.before = props.beforeAdopt; return <actual.default {...props} />; } };
-});
 const verificationCard = vi.hoisted(() => vi.fn());
 const localClassification = vi.hoisted(() => ({publish:null as null|((value:boolean|null)=>void)}));
 vi.mock('../../components/capa/CapaLocalClosure',async()=>{
@@ -67,6 +63,7 @@ vi.mock("../../api/capa", async () => {
     getD3Report: vi.fn(),
     getD3Advice: vi.fn(),
     getD4Recommendations: vi.fn(),
+    getD5Recommendations: vi.fn(),
     listCapaParticipants: vi.fn().mockResolvedValue([]),
     listVerifications: vi.fn().mockResolvedValue([]),
     getD7Recommendations: vi.fn(),
@@ -166,10 +163,21 @@ describe("R6 server entry phase", () => {
     useAuthStore.setState({user:{user_id:"u1",username:"engineer",role_key:"quality_engineer",permissions:{capa:3}} as any,token:"test-token"});
     mockSupplierOptions();
     vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({ai_draft_enabled:true,llm_provider:"openai"});
-    vi.mocked(capaApi.getD4Recommendations).mockResolvedValue({items:[],stages:[]});
     vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({} as any);
     vi.mocked(r6Api.getLocalClosure).mockResolvedValue({eligible:false} as any);
   });
+  it.each([false, undefined, true])("probes D4 preview only when explicitly enabled (%s)", async enabled => {
+    vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status: "D4_ROOT_CAUSE" } as any);
+    vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({
+      ai_draft_enabled: !enabled, llm_provider: null, d4_text_preview_enabled: enabled,
+    });
+    await act(async () => { renderPage(); });
+    expect(verificationCard).toHaveBeenCalled();
+    expect(getD4PreviewAvailability).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    // Even an enabled feature still requires the report-level check to succeed.
+    expect(screen.queryByRole("button", { name: "正文脱敏候选预览" })).toBeNull();
+  });
+
   it.each([
     ['d3', 'd3_interim', 'D3_INTERIM', 'D4_ROOT_CAUSE'],
     ['d6', 'd6_verification', 'D6_VERIFICATION', 'D7_PREVENTION'],
@@ -322,12 +330,34 @@ describe("R6 server entry phase", () => {
     await waitFor(()=>expect(capaApi.advanceCAPA).toHaveBeenCalledWith(route.id,{target_state:'D7_COMPLETED'},expect.any(AbortSignal)));
     await screen.findByText('LOCAL_PREVENTION_REQUIRED');expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
-  it("uses switched server phase to hide D4 old recommendation and draft actions", async () => {
-    vi.mocked(capaApi.getCAPA).mockResolvedValue({...mockCapa,status:"D4_ROOT_CAUSE",d4_root_cause:"original",entry_phase:"switched",entry_epoch:2,material_version:"v2"} as any);
+  it.each([
+    ["D4_ROOT_CAUSE", "d4_root_cause", "legacy", "D4", /Root Cause Analysis|根因分析/],
+    ["D5_CORRECTION", "d5_correction", "legacy", "D5", /Permanent Corrective Action|永久纠正措施/],
+    ["D4_ROOT_CAUSE", "d4_root_cause", "switched", "D4", /Root Cause Analysis|根因分析/],
+    ["D5_CORRECTION", "d5_correction", "switched", "D5", /Permanent Corrective Action|永久纠正措施/],
+  ] as const)("keeps %s %s editable in %s without loading the retired recommendations", async (status, field, entry_phase, step, label) => {
+    agentContext.value = { available: true, canStart: true };
+    const report = { ...mockCapa, status, entry_phase, entry_epoch: 2, material_version: "v2" };
+    vi.mocked(capaApi.getCAPA).mockResolvedValue(report as any);
+    vi.mocked(capaApi.updateCAPA).mockResolvedValue({ ...report, [field]: "manual", material_version: "v3" } as any);
+    const unavailable = new capaApi.RecommendationBlockedError({ blocked: true, reason: "LLM unavailable", stages: [] });
+    vi.mocked(capaApi.getD4Recommendations).mockRejectedValue(unavailable);
+    vi.mocked(capaApi.getD5Recommendations).mockRejectedValue(unavailable);
+
     renderPage();
-    await screen.findByText("Test CAPA Report");
-    await waitFor(() => expect(capaApi.getCAPA).toHaveBeenCalled());
+    const input = await screen.findByRole("textbox", { name: label });
+    expect(input).toBeEnabled();
+    expect(screen.getByRole("button", { name: `完成 ${step} 确认` })).toBeEnabled();
+    fireEvent.change(input, { target: { value: "manual" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(capaApi.updateCAPA).toHaveBeenCalledExactlyOnceWith("test-report-id", {
+      [field]: "manual", expected_material_version: "v2", expected_entry_epoch: 2,
+    }, expect.any(AbortSignal)));
+
     expect(capaApi.getD4Recommendations).not.toHaveBeenCalled();
+    expect(capaApi.getD5Recommendations).not.toHaveBeenCalled();
+    expect(draftApi.generateDraft).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("rec-blocked-banner")).not.toBeInTheDocument();
     expect(screen.queryByTestId("capa-ai-draft")).not.toBeInTheDocument();
   });
   it("sends current material and switch epoch on ordinary manual D4 edit", async () => {
@@ -367,37 +397,6 @@ vi.mock("../../components/capa/R6ReportAssistant", () => ({
   R6SuggestionHistory: ({ onChanged }: { onChanged: () => void }) =>
     <button onClick={onChanged}>历史建议已处理</button>,
 }));
-
-describe('R6 learned retirement is monotonic',()=>{
-  it('legacy409 then switched refresh cannot reuse an old AI preview with new manual tokens',async()=>{
-    vi.clearAllMocks();localStorage.clear();
-    useAuthStore.setState({user:{user_id:'u1',role_key:'admin',permissions:{capa:5}} as any,token:'credential-A'});
-    mockSupplierOptions();
-    vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({ai_draft_enabled:true,llm_provider:'synthetic'});
-    vi.mocked(capaApi.getD4Recommendations).mockResolvedValue({items:[],stages:[]});
-    const legacy={...mockCapa,status:'D4_ROOT_CAUSE',d4_root_cause:'original',entry_phase:'legacy',entry_epoch:0,material_version:'v0'};
-    const changed={...legacy,d4_root_cause:'other employee text',material_version:'v1'};
-    const switched={...changed,entry_phase:'switched',entry_epoch:2,material_version:'v2'};
-    vi.mocked(capaApi.getCAPA).mockResolvedValueOnce(legacy as any).mockResolvedValueOnce(changed as any).mockResolvedValue(switched as any);
-    vi.mocked(capaApi.updateCAPA).mockRejectedValueOnce({response:{status:409}}).mockResolvedValue(switched as any);
-    vi.mocked(draftApi.generateDraft).mockResolvedValue({content:'OLD_PRE_SWITCH_DRAFT',structured_data:null,request_id:'old',step:'d4'});
-    renderPage();const field=await screen.findByDisplayValue('original');
-    fireEvent.change(field,{target:{value:'manual input'}});fireEvent.blur(field);
-    await screen.findByText('other employee text');
-    fireEvent.click(screen.getByRole('button',{name:'保留输入，稍后处理'}));
-    fireEvent.click(await screen.findByText('AI Draft'));
-    await screen.findByText('OLD_PRE_SWITCH_DRAFT');
-    const replace=screen.getByRole('button',{name:/Replace/i});
-    fireEvent.click(screen.getByRole("button", { name: "历史建议已处理" }));
-    await act(async () => {});
-    if(replace.isConnected)fireEvent.click(replace);
-    await act(async()=>{});
-    expect(capaApi.updateCAPA).toHaveBeenCalledTimes(1);
-    await waitFor(()=>expect(screen.queryByText('OLD_PRE_SWITCH_DRAFT')).not.toBeInTheDocument());
-    expect(screen.queryByTestId('capa-ai-draft')).not.toBeInTheDocument();
-  });
-});
-
 
 describe("R6 confirmed material in the report fields", () => {
   const emptyMeasures = { legacy_text: null, items: [], total: 0, page: 1, page_size: 20 };

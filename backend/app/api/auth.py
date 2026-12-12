@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.deps import RequestScope, get_current_user, get_request_scope
 from app.core.factory_scope import get_user_product_line_codes
 from app.core.permissions import Module, PermissionLevel, require_permission
@@ -119,6 +120,7 @@ async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
         display_name=user.display_name, email=user.email,
         role_key=user.role_definition.role_key, legacy_role=user.legacy_role,
         permissions=permissions, product_lines=product_lines,
+        agent_task_runtime_enabled=settings.AGENT_TASK_RUNTIME_ENABLED,
         bypass_row_level_security=user.role_definition.bypass_row_level_security,
         is_active=user.is_active, auditor_info=user.auditor_info, updated_at=user.updated_at,
         factory_scope=factory_scope_dict, factories=factories_list,
@@ -167,7 +169,6 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         ))
         await db.commit()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account deactivated")
-    from app.config import settings
     if (not settings.E2E_MODE and user.role_definition.bypass_row_level_security
             and req.password in PUBLISHED_DEMO_PASSWORDS):
         db.add(LoginAuditLog(

@@ -3,6 +3,20 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.search import QAResponse
+
+
+class AssistantQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    question: str = Field(min_length=1, max_length=500)
+    report_id: uuid.UUID | None = None
+    analysis_unavailable: bool = Field(default=False, strict=True)
+    page: str | None = Field(default=None, pattern=r"^/[a-z0-9/-]{1,70}$")
+
+
+class AssistantReply(QAResponse):
+    actions: list[str] = Field(default_factory=list)
+
 
 class SessionCreate(BaseModel):
     scenario: str = "copilot"

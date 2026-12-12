@@ -5,6 +5,7 @@ from fastapi import status
 from httpx import AsyncClient, ASGITransport
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from app.config import settings
 from app.main import app
 from app.database import get_db
 from app.core.deps import get_request_scope, RequestScope
@@ -152,12 +153,14 @@ async def test_capabilities_build_client_success(override_dependencies, monkeypa
     async def _ok_client(db_arg):
         return _PC()
     monkeypatch.setattr(provider_adapter, "build_client", _ok_client)
+    monkeypatch.setattr(settings, "CAPA_D4_TEXT_PREVIEW_ENABLED", False)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.get("/api/capa/capabilities")
     assert resp.status_code == status.HTTP_200_OK
     data = resp.json()
+    assert data["d4_text_preview_enabled"] is False
     assert data["ai_draft_enabled"] is True
     assert data["llm_provider"] == "test-model"
 
@@ -169,11 +172,13 @@ async def test_capabilities_build_client_unconfigured(override_dependencies, mon
     async def _raise(db_arg):
         raise provider_adapter.ProviderNotConfiguredError("no cfg")
     monkeypatch.setattr(provider_adapter, "build_client", _raise)
+    monkeypatch.setattr(settings, "CAPA_D4_TEXT_PREVIEW_ENABLED", True)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.get("/api/capa/capabilities")
     assert resp.status_code == status.HTTP_200_OK
     data = resp.json()
+    assert data["d4_text_preview_enabled"] is True
     assert data["ai_draft_enabled"] is False
     assert data["llm_provider"] is None

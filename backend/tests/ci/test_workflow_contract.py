@@ -202,6 +202,11 @@ def test_browser_protection_is_a_separate_secretless_postgres_and_chromium_job()
     _postgres_environment(browser, 'browser-protection')
     _assert_secretless(browser)
     steps = _named_steps(browser)
+    assert steps['Set up Node.js']['with']['node-version'] == '22.23.2'
+    pi = steps['Install locked Pi Agent dependencies']
+    assert pi['working-directory'] == 'backend/pi-agent'
+    assert 'npm ci --omit=dev --ignore-scripts' in pi['run']
+    assert list(steps).index('Install locked Pi Agent dependencies') < list(steps).index('Run deterministic browser protection')
     prepare = steps['Prepare verified browser database']
     assert isinstance(prepare.get('env'), Mapping)
     assert prepare['env'].get('PG15_CONTAINER') == '${{ job.services.postgres.id }}'
