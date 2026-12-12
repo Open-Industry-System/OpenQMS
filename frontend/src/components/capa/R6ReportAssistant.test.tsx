@@ -78,6 +78,16 @@ it('launches D4 using the linked cause and only writes the edited root after con
 
 it('handles a D5 question without recreating the task and fills only the checked suggestions', async () => {
   configure('model_d5_proposal_r6_v1');
+  vi.mocked(agent.listTaskInstallations).mockResolvedValue({ items: [
+    { plugin_key: 'openqms.controlled-d5-model', plugin_version: 'd4', installation_id: 'd4-installation' },
+    { plugin_key: 'openqms.controlled-d5-model', plugin_version: 'd5', installation_id: 'installation' },
+  ] });
+  const task = modelTask('model_d5_proposal_r6_v1');
+  vi.mocked(agent.listModelDeployments).mockResolvedValue({ items: [
+    { deployment_id: 'd4-model', profile: 'model_d4_candidate_v1', name: 'D4 模型',
+      version: '1', kind: 'local', installation_id: 'd4-installation' },
+    { ...task.model_deployment!, kind: 'local', installation_id: 'installation' },
+  ] });
   vi.mocked(agent.getTaskWorkflow).mockResolvedValue({ status: 'waiting', checkpoint_id: 'checkpoint', question: '是否按已验证根因继续？' });
   vi.mocked(agent.appendTaskMessage).mockImplementation(async () => {
     vi.mocked(agent.getTaskWorkflow).mockResolvedValue({ status: 'completed', checkpoint_id: null, question: null });
@@ -93,6 +103,10 @@ it('handles a D5 question without recreating the task and fills only the checked
   await user.click(screen.getByRole('button', { name: 'AI 生成措施' }));
   const dialog = within(await screen.findByRole('dialog', { name: 'D5 · AI 生成措施' }));
   await dialog.findByText('是否按已验证根因继续？');
+  expect(agent.createTask).toHaveBeenCalledWith(expect.objectContaining({
+    installation_id: 'installation', model_deployment_id: 'model',
+  }), expect.any(AbortSignal));
+  expect(dialog.queryByText('选择获准的分析配置')).not.toBeInTheDocument();
   await user.click(dialog.getByRole('button', { name: '按现有资料继续' }));
   const first = await dialog.findByRole('checkbox', { name: '措施建议 1' }, { timeout: 3000 });
   expect(agent.launchTask).toHaveBeenCalledTimes(1);

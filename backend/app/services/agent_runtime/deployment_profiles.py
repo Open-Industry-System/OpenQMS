@@ -31,10 +31,10 @@ def select_runtime_admission(db, installation, executor_id, coordinates, *, now=
     from app.core.tenant_transaction import TenantBinding
     now = now or datetime.now(UTC)
     binding = db.info.get('tenant_binding')
-    from app.services.agent_runtime.r5_executor import ControlledPilot
-    pilot = db.info.get('r5_controlled_pilot')
     if installation.plugin_key == 'openqms.controlled-d5-model':
-        if not settings.AGENT_TASK_RUNTIME_ENABLED or not isinstance(pilot, ControlledPilot):
+        from app.services.agent_runtime.controlled_policies import select_controlled_pilot
+        pilot = select_controlled_pilot(db, installation_id=installation.installation_id)
+        if not settings.AGENT_TASK_RUNTIME_ENABLED or pilot is None:
             return None
         try:
             pilot.verify(binding, installation)

@@ -86,15 +86,21 @@ async def record_root_revision(db, *, report_id, actor_id, write_path, added_sou
     return revision
 
 
-def require_declaration_context(request):
-    """Server request only: the declaration is not a profile or deployment grant."""
+async def require_declaration_context(request, db, report, source_ref):
+    """The browser cannot turn a source declaration into deployment authority."""
     from starlette.requests import Request
     from app.core.agent_local_trial import local_trial_peer_allowed
     from app.services.agent.permissions.derived_sources import SourceUnavailable
     if (not isinstance(request, Request) or not settings.AGENT_TASK_RUNTIME_ENABLED
-            or not settings.AGENT_D4_TEXT_LOCAL_TRIAL_ENABLED or settings.TENANT_MODE != 'dev'
-            or not local_trial_peer_allowed(request)):
+            or settings.TENANT_MODE != 'dev'):
         raise SourceUnavailable()
+    if settings.AGENT_D4_TEXT_LOCAL_TRIAL_ENABLED and local_trial_peer_allowed(request):
+        return
+    from app.services.agent_runtime.r6_acceptance_scope import source_declaration_deadline
+    deadline = await source_declaration_deadline(db, report, source_ref)
+    if deadline is None:
+        raise SourceUnavailable()
+    return (report.factory_id, report.product_line_code, report.fmea_ref_id), deadline
 
 
 async def validate_declared_source(db, *, report, actor_id, source_ref, conclusion):

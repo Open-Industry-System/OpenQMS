@@ -136,7 +136,7 @@ class Exercise:
         expiry = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
         from app.services.agent_runtime.r5_executor import ExecutorApproval
         approval = ExecutorApproval.approve(ROOT / 'backend/examples/d5_proposal_agent.py', sys.executable)
-        policy = dict(schema_version=2, **{k: str(v) for k, v in vars(approval).items()},
+        policy = dict(schema_version=2, **{k: str(v) for k, v in vars(approval).items() if v is not None},
             tenant_id=self.data['tenant_id'], tenant_generation=self.data['generation'],
             installation_id=installation, credential_epoch=0, plugin_version=version,
             platform_port=self.port, expires_at=expiry, profile=profile)

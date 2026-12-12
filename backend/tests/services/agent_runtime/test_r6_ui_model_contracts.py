@@ -8,4 +8,6 @@ async def test_employee_deployment_profile_is_verified_readonly_metadata(r5_case
     response=await c.client.get('/api/agent/models')
     assert response.status_code==200,response.text
     assert response.json()['items'][0]['profile']=='model_d5_proposal_v1'
-    assert set(response.json()['items'][0])=={'deployment_id','name','version','kind','profile'}
+    choice = response.json()['items'][0]
+    assert set(choice) == {'deployment_id', 'name', 'version', 'kind', 'profile', 'installation_id'}
+    assert choice['installation_id'] == str(c.r5_id)

@@ -8,7 +8,7 @@ import re
 import stat
 import subprocess
 import time
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 MODE = Path('/var/lib/openqms-shared-test')
 HOST = 'test.preview.openqms.smartindustry.world'
@@ -26,6 +26,7 @@ D4_BLOCKERS = {
 }
 D4_PREPARE_TIMEOUT = 900
 LEASE = re.compile(r'[0-9a-f]{32}')
+REPOSITORY = 'Open-Industry-System/OpenQMS'
 REQUEST_LIMIT = 128 * 1024
 
 ACTION_FIELDS = {
@@ -35,6 +36,8 @@ ACTION_FIELDS = {
     'prepare-d4': {'action', 'lease', 'roles'},
     'd4-evidence': {'action', 'lease'},
     'd4-passed': {'action', 'lease', 'eligible', 'proofs'},
+    'r6-chat-evidence': {'action', 'lease'},
+    'r6-chat-passed': {'action', 'lease', 'eligible', 'evidence', 'proofs'},
     'tick': {'action', 'eligible'},
     'ready': {'action', 'lease', 'eligible'},
     'passed': {'action', 'lease', 'eligible'},
@@ -159,22 +162,225 @@ def verify_rollout(preview, slot):
     release.verify()
     release.assert_images(metadata['images'])
     release.assert_application_running(metadata['images'])
+    return release
 
 
 def private_file(path):
-    for parent in (MODE / 'd4', path.parent.parent, path.parent):
+    for parent in reversed(path.relative_to(MODE).parents):
+        if parent == Path('.'):
+            continue
+        parent = MODE / parent
         info = parent.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError('invalid D4 evidence directory')
+            raise ValueError('invalid evidence directory')
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
-            raise ValueError('invalid D4 evidence file')
+            raise ValueError('invalid evidence file')
         raw = stream.read(8193)
     if len(raw) > 8192:
-        raise ValueError('invalid D4 evidence size')
+        raise ValueError('invalid evidence size')
     return raw
+
+
+R6_CHAT_QUERY = r"""
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT schema_name AS schema, generation FROM public.tenants
+WHERE slug = :'slug' AND status = 'active' AND schema_name = :'expected_schema'
+\gset
+SET LOCAL search_path TO pg_catalog, :"schema";
+WITH target AS (
+    SELECT r.report_id, r.factory_id, r.product_line_code, r.fmea_ref_id, r.fmea_node_id,
+           r.status, r.d4_root_cause, employee.user_id AS actor
+    FROM capa_eightd r
+    JOIN users employee ON employee.user_id = r.created_by
+    JOIN role_definitions role ON role.id = employee.role_id
+    JOIN user_factories f ON f.user_id = employee.user_id AND f.factory_id = r.factory_id
+    JOIN user_product_lines l ON l.user_id = employee.user_id AND l.product_line_code = r.product_line_code
+    WHERE r.report_id = :'report_id' AND r.document_no = '8D-R6-ACCEPTANCE'
+        AND r.fmea_ref_id = :'fmea_id' AND r.fmea_node_id = 'cause-a'
+        AND employee.username = 'r6-staff' AND role.role_key = 'field_qe' AND employee.is_active
+), approved AS (
+    SELECT m.deployment_id, m.config_hmac, m.version, i.installation_id
+    FROM target t CROSS JOIN agent_model_deployments m
+    JOIN agent_plugin_installations i ON i.plugin_version = m.version
+    JOIN agent_plugin_grants g ON g.installation_id = i.installation_id
+    LEFT JOIN agent_plugin_derived_source_scopes s ON s.plugin_grant_id = g.grant_id
+    WHERE m.enabled AND m.tenant_generation = :'generation' AND i.enabled
+        AND i.plugin_key = 'openqms.controlled-d5-model'
+        AND m.kind = 'cloud' AND m.provider = 'openai'
+        AND m.api_protocol = 'responses' AND m.model = 'gpt-6.1-terra'
+        AND m.base_url = 'http://127.0.0.1:18563/v1'
+        AND m.credential_ref = 'r5-env:R5_MODEL_CREDENTIAL_R6_ACCEPTANCE'
+        AND g.enabled AND g.expires_at = to_timestamp(:'expires_at'::bigint)
+        AND g.object_ids::jsonb = jsonb_build_array(t.report_id)
+        AND g.factory_ids::jsonb = jsonb_build_array(t.factory_id)
+        AND g.product_line_codes::jsonb = jsonb_build_array(t.product_line_code)
+        AND ((m.version = 'r6-d4-acceptance' AND m.executor_pins->>'profile' = 'model_d4_candidate_v1'
+              AND g.capability_id IN ('capa.d2.snapshot.v1','capa.d3.snapshot.v1',
+                  'capa.d4.candidate.propose.v1','capa.d4.fmea_input.masked.v1'))
+          OR (m.version = 'r6-d5-acceptance' AND m.executor_pins->>'profile' = 'model_d5_proposal_r6_v1'
+              AND g.capability_id IN ('capa.d2.snapshot.v1','capa.d3.snapshot.v1',
+                  'capa.d5.proposal.save.v1','capa.d4.root_cause_candidate.masked.v1')))
+        AND (g.capability_id NOT IN ('capa.d4.fmea_input.masked.v1','capa.d4.root_cause_candidate.masked.v1')
+          OR (s.target_report_id = t.report_id AND s.derived_projection_id = g.capability_id
+              AND s.source_module = 'fmea' AND s.source_projection_id = 'fmea.failure_cause.reference.v1'
+              AND s.fmea_id = t.fmea_ref_id AND s.cause_node_id = t.fmea_node_id))
+    GROUP BY m.deployment_id, m.config_hmac, m.version, i.installation_id
+    HAVING count(DISTINCT g.capability_id) = 4
+), calls AS (
+    SELECT t.report_id, t.actor, task.task_id, run.run_id, m.*,
+           attempt.operated_at AS started, delivered.operated_at AS finished,
+           json_build_object('attempt_id', attempt.log_id, 'delivered_id', delivered.log_id) AS egress
+    FROM target t
+    JOIN agent_tasks task ON task.target_capa_id = t.report_id AND task.initiator_id = t.actor
+    JOIN agent_runs run ON run.task_id = task.task_id
+    JOIN agent_task_model_bindings b ON b.task_id = task.task_id
+    JOIN approved m ON m.deployment_id = b.deployment_id AND m.config_hmac = b.config_hmac
+        AND m.installation_id = run.installation_id AND m.version = run.plugin_version
+    JOIN audit_logs attempt ON attempt.record_id = m.deployment_id AND attempt.operated_by = t.actor
+    JOIN audit_logs delivered ON delivered.correlation_id = attempt.log_id
+    WHERE task.status = 'completed' AND run.status = 'completed'
+        AND attempt.table_name = 'agent_model_deployments' AND attempt.action = 'MODEL_EGRESS_ATTEMPT'
+        AND delivered.table_name = attempt.table_name AND delivered.action = 'MODEL_EGRESS_COMPLETED'
+        AND delivered.record_id = m.deployment_id AND delivered.operated_by = t.actor
+        AND attempt.changed_fields->>'task_id' = task.task_id::text
+        AND attempt.changed_fields->>'run_id' = run.run_id::text
+        AND delivered.changed_fields->>'task_id' = task.task_id::text
+        AND delivered.changed_fields->>'run_id' = run.run_id::text
+        AND delivered.operated_at >= attempt.operated_at
+), confirmed AS (
+    SELECT c.report_id, c.actor, root.revision_id, receipt.created_at AS confirmed_at,
+           c.egress AS d4, jsonb_build_array(c.task_id, c.run_id, candidate.candidate_id,
+               root.revision_id, receipt.receipt_id, input.receipt_id, audit.log_id) AS d4_ids
+    FROM calls c
+    JOIN capa_d4_candidates candidate ON candidate.task_id = c.task_id AND candidate.run_id = c.run_id
+        AND candidate.report_id = c.report_id AND candidate.state = 'adopted'
+    JOIN agent_d4_command_inputs basis ON basis.command_id = candidate.command_id
+    JOIN agent_d4_input_receipts input ON input.receipt_id = basis.receipt_id
+        AND input.report_id = c.report_id AND input.run_id = c.run_id AND input.task_id = c.task_id
+        AND input.deployment_id = c.deployment_id AND input.deployment_config_hmac = c.config_hmac
+        AND input.installation_id = c.installation_id AND input.tenant_generation = :'generation'
+    JOIN capa_r6_staff_receipts receipt ON receipt.candidate_id = candidate.candidate_id
+        AND receipt.report_id = c.report_id AND receipt.operation = 'd4_confirm' AND receipt.actor_id = c.actor
+    JOIN capa_d4_root_cause_revisions root ON root.revision_id = receipt.root_revision_id
+        AND root.actor_id = c.actor AND root.report_id = c.report_id AND root.write_path = 'r6:employee-confirm'
+    JOIN audit_logs audit ON audit.record_id = candidate.candidate_id AND audit.operated_by = c.actor
+        AND audit.table_name = 'capa_d4_candidates' AND audit.action = 'CONFIRM_D4_CANDIDATE'
+        AND audit.changed_fields->>'root_revision_id' = root.revision_id::text
+        AND audit.changed_fields->>'receipt_id' = receipt.receipt_id::text
+    WHERE c.version = 'r6-d4-acceptance' AND c.finished <= receipt.created_at
+        AND NOT EXISTS (SELECT 1 FROM capa_d4_root_cause_revisions later
+                        WHERE later.report_id = root.report_id AND later.revision_no > root.revision_no)
+    ORDER BY c.finished DESC, c.egress->>'attempt_id', audit.log_id LIMIT 1
+), verified AS (
+    SELECT d.*, p.proof_id, p.verification_id, p.created_at AS verified_at, audit.log_id AS proof_log
+    FROM confirmed d JOIN target t ON t.report_id = d.report_id
+    JOIN capa_d4_root_cause_source_proofs p ON p.report_id = d.report_id AND p.revision_id = d.revision_id
+        AND p.actor_id = d.actor AND p.status = 'active' AND p.invalidated_at IS NULL
+        AND p.fmea_id = t.fmea_ref_id AND p.cause_node_id = t.fmea_node_id AND p.tenant_generation = :'generation'
+    JOIN capa_root_cause_verification v ON v.verification_id = p.verification_id AND v.capa_id = d.report_id
+        AND v.is_verified AND v.verified_by = d.actor AND v.conclusion = 'passed'
+    JOIN audit_logs audit ON audit.record_id = d.report_id AND audit.operated_by = d.actor
+        AND audit.table_name = 'capa_eightd' AND audit.action = 'D4_SOURCE_PROOF_ISSUED'
+        AND audit.changed_fields->>'proof_id' = p.proof_id::text
+        AND audit.changed_fields->>'revision_id' = d.revision_id::text
+        AND audit.changed_fields->>'verification_id' = v.verification_id::text
+    WHERE p.created_at >= d.confirmed_at
+), adopted AS (
+    SELECT json_build_object(
+        'completed_at', floor(extract(epoch FROM measure.adopted_at))::bigint,
+        'egress', json_build_object('d4', v.d4, 'd5', c.egress),
+        'ids', v.d4_ids || jsonb_build_array(v.actor, v.verification_id, v.proof_id, v.proof_log,
+            c.task_id, c.run_id, proposal.proposal_id, measure.measure_id,
+            receipt.receipt_id, input.receipt_id, audit.log_id)) AS evidence
+    FROM verified v JOIN calls c ON c.report_id = v.report_id AND c.actor = v.actor
+    JOIN capa_d5_proposals proposal ON proposal.report_id = c.report_id AND proposal.task_id = c.task_id
+        AND proposal.proof_id = v.proof_id AND proposal.revision_id = v.revision_id AND proposal.state = 'adopted'
+    JOIN agent_d5_commands cmd ON cmd.command_id = proposal.command_id
+        AND cmd.task_id = c.task_id AND cmd.run_id = c.run_id
+    JOIN agent_d5_command_basis basis ON basis.command_id = cmd.command_id
+    JOIN agent_d5_basis_receipts input ON input.receipt_id = basis.receipt_id AND input.report_id = c.report_id
+        AND input.revision_id = v.revision_id AND input.proof_id = v.proof_id
+        AND input.run_id = c.run_id AND input.task_id = c.task_id AND input.tenant_generation = :'generation'
+    JOIN capa_d5_measures measure ON measure.proposal_id = proposal.proposal_id AND measure.adopted_by = v.actor
+    JOIN capa_d5_staff_receipts receipt ON receipt.measure_id = measure.measure_id
+        AND receipt.proposal_id = proposal.proposal_id AND receipt.operation = 'adopt' AND receipt.actor_id = v.actor
+    JOIN audit_logs audit ON audit.record_id = proposal.proposal_id AND audit.operated_by = v.actor
+        AND audit.table_name = 'capa_d5_proposals' AND audit.action = 'D5_PROPOSAL_ADOPT'
+        AND audit.changed_fields->>'reference_id' = measure.measure_id::text
+    WHERE c.version = 'r6-d5-acceptance' AND c.started >= v.verified_at AND c.finished <= measure.adopted_at
+    ORDER BY measure.adopted_at, measure.measure_id, c.finished DESC, c.egress->>'attempt_id', audit.log_id LIMIT 1
+)
+SELECT CASE
+    WHEN EXISTS (SELECT FROM adopted) THEN (SELECT evidence FROM adopted)
+    WHEN EXISTS (SELECT FROM capa_d5_proposals WHERE report_id = t.report_id AND state = 'adopted') THEN NULL
+    WHEN EXISTS (SELECT FROM verified) THEN json_build_object('stage', 'verified')
+    WHEN t.status <> 'D4_ROOT_CAUSE' THEN NULL
+    WHEN EXISTS (SELECT FROM confirmed) THEN json_build_object('stage', 'confirmed')
+    WHEN coalesce(t.d4_root_cause, '') = '' AND NOT EXISTS
+        (SELECT FROM capa_d4_root_cause_revisions WHERE report_id = t.report_id)
+        THEN json_build_object('stage', 'ready')
+END
+FROM target t WHERE (SELECT count(DISTINCT version) FROM approved) = 2;
+ROLLBACK;
+"""
+
+
+def r6_chat_evidence(preview, slot, now):
+    if slot['phase'] != 'testing':
+        return {}
+    lease = slot['lease']
+    try:
+        approval = json.loads(private_file(MODE / 'r6' / lease / 'grant.json'), object_pairs_hook=distinct_fields)
+    except FileNotFoundError:
+        return {}
+    if (not isinstance(approval, dict) or type(approval.get('expires_at')) is not int
+            or approval['expires_at'] <= now or not isinstance(approval.get('previous_lease'), str)
+            or not LEASE.fullmatch(approval['previous_lease']) or approval['previous_lease'] == lease
+            or any(approval.get(key) != slot[key] for key in ('pr', 'head', 'plan'))
+            or approval.get('sha') != slot['merge']):
+        return {}
+    release = verify_rollout(preview, slot)
+    slug = f'r6-{lease}'
+    report_id = str(uuid5(NAMESPACE_URL, f'openqms.test/r6/{slug}/8d'))
+    variables = dict(slug=slug, expected_schema=f'tenant_r6_{lease}', expires_at=approval['expires_at'],
+                     report_id=report_id, fmea_id=uuid5(NAMESPACE_URL, f'openqms.test/r6/{slug}/fmea'))
+    args = ['exec', '-T', 'db', 'psql', '-XqAt', '-U', 'qms', '-d', 'qms_preview', '-v', 'ON_ERROR_STOP=1']
+    for name, value in variables.items():
+        args.extend(('-v', f'{name}={value}'))
+    argv, env = release.compose_command(args)
+    result = subprocess.run(argv, env=env, input=R6_CHAT_QUERY, text=True, capture_output=True, timeout=15)
+    if result.returncode or not result.stdout.strip():
+        return {}
+    record = json.loads(result.stdout, object_pairs_hook=distinct_fields)
+    if not isinstance(record, dict):
+        return {}
+    if set(record) == {'stage'} and record['stage'] in ('ready', 'confirmed', 'verified'):
+        return dict(report_id=report_id, stage=record['stage'])
+    if (set(record) != {'ids', 'completed_at', 'egress'} or type(record['completed_at']) is not int
+            or not 0 < record['completed_at'] <= now
+            or not isinstance(record['ids'], list) or len(record['ids']) != 18
+            or not isinstance(record['egress'], dict) or set(record['egress']) != {'d4', 'd5'}
+            or any(not isinstance(row, dict) or set(row) != {'attempt_id', 'delivered_id'}
+                   for row in record['egress'].values())):
+        return {}
+    ids = [report_id, *record['ids'], *record['egress']['d4'].values(), *record['egress']['d5'].values()]
+    try:
+        if (not all(isinstance(value, str) and str(UUID(value)) == value and UUID(value).int for value in ids)
+                or len(set(ids)) != len(ids)):
+            return {}
+    except ValueError:
+        return {}
+    # Bind the private database identities to this exact publication, independently
+    # of polling time. Only the digest and model call references leave the host.
+    binding = dict(repository=REPOSITORY, pr=slot['pr'], head=slot['head'], sha=slot['merge'],
+                   plan=slot['plan'], queue_lease=lease, report_id=report_id, record=record)
+    digest = sha256(json.dumps(binding, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return dict(sha256=digest, completed_at=record['completed_at'], report_id=report_id,
+                model='gpt-6.1-terra', protocol='responses', egress=record['egress'])
 
 
 def d4_evidence(slot, now):
@@ -339,6 +545,9 @@ def run(request, preview, queue_type):
     now = int(time.time())
     if action == 'd4-evidence':
         return d4_evidence(slot, now)
+    if action == 'r6-chat-evidence':
+        owned_route(fixed_route, slot, action, mac=mac)
+        return r6_chat_evidence(preview, slot, now) if exists(fixed_route) else {}
     if action == 'ready':
         if slot['phase'] not in {'deploying', 'testing'}:
             raise ValueError('shared-test readiness does not match slot phase')
@@ -360,13 +569,20 @@ def run(request, preview, queue_type):
             helper.publish(fixed_route, route(slot, mac=mac), helper.validate, helper.reload)
         ready = queue.acknowledge(lease, 'ready', eligible=request['eligible'])
         return dict(ready, test_roles=roles)
-    if action == 'd4-passed':
+    if action == 'r6-chat-passed':
+        owned_route(fixed_route, slot, action, mac=mac)
+        evidence = r6_chat_evidence(preview, slot, now) if exists(fixed_route) else {}
+        if not evidence.get('sha256') or evidence != request['evidence']:
+            raise ValueError('R6 chat evidence no longer matches active lease')
+    if action in {'passed', 'd4-passed'} and exists(MODE / 'r6' / lease / 'grant.json'):
+        raise ValueError('R6 leases require R6 chat evidence to pass')
+    if action == 'd4-passed' or (action == 'r6-chat-passed' and request['proofs']):
         proofs = request['proofs']
         current_proofs = d4_evidence(slot, now)
         if (not isinstance(proofs, dict) or not proofs or not proofs.keys() <= current_proofs.keys()
                 or any(current_proofs[key] != proof for key, proof in proofs.items())):
             raise ValueError('D4 receipts no longer match active lease')
-    if action in {'passed', 'd4-passed'}:
+    if action in {'passed', 'd4-passed', 'r6-chat-passed'}:
         return queue.acknowledge(lease, 'passed', eligible=request['eligible'])
     if action == 'deploy-failed':
         return queue.acknowledge(lease, action)
@@ -381,6 +597,8 @@ def run(request, preview, queue_type):
             helper.publish(fixed_route, None, helper.validate, helper.reload)
         # Cleanup validates every resource label and scopes deletion to this PR.
         helper.cleanup(pr)
+        if exists(MODE / 'r6' / lease / 'grant.json'):
+            preview.r6.end_lease(lease)
         preview.remove_shared_accounts(lease)
         if exists(d4_allocation):
             cleanup_d4(lease)

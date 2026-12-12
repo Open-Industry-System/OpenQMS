@@ -1,0 +1,46 @@
+# Overlay loaded only by the trusted controller for an explicitly enrolled fresh lease.
+services:
+  backend:
+    user: "2002:2002"
+    environment:
+      TENANT_MODE: dev
+      GRAPH_REPOSITORY: jsonb
+      AGENT_TASK_RUNTIME_ENABLED: 'true'
+      AGENT_R5_CONTROLLED_ENABLED: 'true'
+      R6_GENERATION_ENABLED: 'true'
+      AGENT_R5_CONTROLLED_POLICY_FILE: /run/openqms-r6-acceptance/policies.json
+      OPENQMS_R6_ACCEPTANCE_LEASE: ${R6_LEASE:?}
+      R5_MODEL_CREDENTIAL_R6_ACCEPTANCE: ${R6_CLIENT_TOKEN:?}
+      PYTHONDONTWRITEBYTECODE: '1'
+    volumes:
+      - ${R6_DIRECTORY:?}/policies:/run/openqms-r6-acceptance:${R6_POLICY_ACCESS:-ro}
+      - ${R6_ENROLL_SOURCE:?}:/run/r6-enroll.py:ro
+  web:
+    environment:
+      R6_LEASE: ${R6_LEASE:?}
+      R6_TENANT: r6-${R6_LEASE:?}
+    volumes:
+      - ${R6_CADDYFILE:?}:/etc/caddy/Caddyfile:ro
+  # Loopback only: the API retains its internal network and its signed model address.
+  r6-loopback:
+    image: python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
+    user: '2002:2002'
+    network_mode: service:backend
+    read_only: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpu_quota: 25000
+    mem_limit: 64m
+    pids_limit: 12
+    labels:
+      openqms.preview.pr: ${PR_NUMBER}
+    volumes:
+      - ${R6_DIRECTORY:?}/socket:/run/r6-socket:ro
+      - ${R6_LOOPBACK_SOURCE:?}:/run/loopback.py:ro
+    command: [python, -IB, /run/loopback.py]
+    healthcheck:
+      test: [CMD, python, -IB, /run/loopback.py, --healthcheck]
+      interval: 10s
+      timeout: 3s
+      retries: 6

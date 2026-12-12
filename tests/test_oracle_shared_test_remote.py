@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
@@ -27,6 +28,58 @@ receiver = load('oracle-deploy-receiver')
 
 def identity(pr, head='a'):
     return {'pr': pr, 'head': head * 40, 'merge': 'b' * 40, 'plan': 'c' * 64}
+
+
+def test_r6_chat_host_requires_current_lease_and_persisted_staff_writes(monkeypatch):
+    slot = dict(identity(46), phase='testing', lease='d' * 32)
+    now = 123
+    grant = dict(pr=slot['pr'], head=slot['head'], sha=slot['merge'], plan=slot['plan'],
+                 expires_at=now + 100, previous_lease='a' * 32)
+
+    def private_file(path):
+        assert path == remote.MODE / 'r6' / slot['lease'] / 'grant.json'
+        return json.dumps(grant).encode()
+
+    compose = Mock(side_effect=lambda args: (args, {}))
+    monkeypatch.setattr(remote, 'verify_rollout', Mock(return_value=SimpleNamespace(compose_command=compose)))
+    monkeypatch.setattr(remote, 'private_file', private_file)
+    result = SimpleNamespace(returncode=0, stdout='')
+    read_database = Mock(return_value=result)
+    monkeypatch.setattr(remote.subprocess, 'run', read_database)
+    report_id = load('pr-preview-acceptance').r6_report_id(slot['lease'])
+    assert remote.r6_chat_evidence(None, slot, now) == {}
+    args = compose.call_args.args[0]
+    assert f'slug=r6-{slot["lease"]}' in args
+    assert f'expected_schema=tenant_r6_{slot["lease"]}' in args
+    assert f'report_id={report_id}' in args
+    assert 'BEGIN READ ONLY' in read_database.call_args.kwargs['input']
+    for stage in ('ready', 'confirmed', 'verified'):
+        result.stdout = json.dumps(dict(stage=stage))
+        assert remote.r6_chat_evidence(None, slot, now) == dict(stage=stage, report_id=report_id)
+    calls = {stage: dict(attempt_id=str(uuid4()), delivered_id=str(uuid4())) for stage in ('d4', 'd5')}
+    record = dict(completed_at=now, ids=[str(uuid4()) for _ in range(18)], egress=calls)
+    result.stdout = json.dumps(record)
+    evidence = remote.r6_chat_evidence(None, slot, now)
+    assert set(evidence) == {'sha256', 'completed_at', 'report_id', 'model', 'protocol', 'egress'}
+    assert evidence['report_id'] == report_id
+    assert evidence['egress'] == calls
+    assert (evidence['model'], evidence['protocol']) == ('gpt-6.1-terra', 'responses')
+    assert remote.r6_chat_evidence(None, slot, now + 5) == evidence
+    record['ids'][0] = str(uuid4())
+    result.stdout = json.dumps(record)
+    assert remote.r6_chat_evidence(None, slot, now)['sha256'] != evidence['sha256']
+    for bad in (dict(stage='complete'), dict(record, completed_at=now+1), dict(record, egress={}),
+                dict(record, ids=[]), dict(record, egress=dict(d4=calls['d4'], d5=calls['d4']))):
+        result.stdout = json.dumps(bad)
+        assert remote.r6_chat_evidence(None, slot, now) == {}
+    result.stdout = json.dumps(record)
+    read_database.reset_mock()
+    assert not remote.r6_chat_evidence(None, dict(slot, phase='deploying'), now)
+    assert not remote.r6_chat_evidence(None, dict(slot, merge='1' * 40), now)
+    assert not remote.r6_chat_evidence(None, slot, grant['expires_at'])
+    grant['previous_lease'] = slot['lease']
+    assert not remote.r6_chat_evidence(None, slot, now)
+    read_database.assert_not_called()
 
 
 @pytest.fixture
@@ -70,6 +123,33 @@ def stage_runtime(host, slot, sha=None):
         'images': {'web': 'sha256:' + 'f' * 64, 'backend': 'sha256:' + '1' * 64},
     }))
     return release
+
+
+def test_r6_signature_is_rechecked_in_host_release_lock(host, monkeypatch, tmp_path):
+    eligible = [identity(46)]
+    slot = run(host, 'tick', eligible=eligible)
+    lease = slot['lease']
+    stage_runtime(host, slot)
+    ready = run(host, 'ready', lease=lease, eligible=eligible)
+    proof = dict(sha256='e' * 64, report_id=str(uuid4()), completed_at=100)
+    current = Mock(return_value={})
+    monkeypatch.setattr(remote, 'r6_chat_evidence', current)
+    monkeypatch.setattr(remote, 'MODE', tmp_path)
+    grant = tmp_path / 'r6' / lease / 'grant.json'
+    grant.parent.mkdir(parents=True)
+    grant.touch()
+
+    with pytest.raises(ValueError, match='require R6 chat evidence'):
+        run(host, 'passed', lease=lease, eligible=eligible)
+    with pytest.raises(ValueError, match='no longer matches'):
+        run(host, 'r6-chat-passed', lease=lease, eligible=eligible, evidence=proof, proofs={})
+    assert run(host, 'status')['phase'] == 'testing'
+    current.return_value = dict(stage='verified', report_id=proof['report_id'])
+    with pytest.raises(ValueError, match='no longer matches'):
+        run(host, 'r6-chat-passed', lease=lease, eligible=eligible, evidence=current.return_value, proofs={})
+    current.return_value = proof
+    assert run(host, 'r6-chat-passed', lease=lease, eligible=eligible, evidence=proof, proofs={})['phase'] == 'releasing'
+    assert current.call_args.args == (host[0], {key: val for key, val in ready.items() if key != 'test_roles'}, 100)
 
 
 @pytest.mark.parametrize('mac, origin', [(False, remote.HOST), (True, remote.MAC_ORIGIN)])

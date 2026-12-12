@@ -319,7 +319,9 @@ export async function getTaskCheckpoint(taskId: string, checkpointId: string, si
 }
 
 export async function listModelDeployments(signal?: AbortSignal): Promise<{items: ModelChoice[]}> {
-  return parse((await client.get('/agent/models', {signal})).data, object({items:list(object({deployment_id:uuid,name:str(),version:str(),kind:lit('local','cloud'),profile:modelProfile}),0,1000)}));
+  const fields = { deployment_id: uuid, name: str(), version: str(), kind: lit('local', 'cloud'), profile: modelProfile };
+  const choice: Check = value => object({ ...fields, installation_id: uuid })(value) || object(fields)(value);
+  return parse((await client.get('/agent/models', { signal })).data, object({ items: list(choice, 0, 1000) }));
 }
 export async function launchTask(taskId: string, signal?: AbortSignal): Promise<{task_id:string;status:string}> {
   const value = parse<{task_id:string;status:string}>((await client.post(`${base}/${taskId}/launch`, {}, {signal,timeout:130000})).data, object({task_id:uuid,status:str(100)}));

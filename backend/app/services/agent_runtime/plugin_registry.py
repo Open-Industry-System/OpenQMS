@@ -187,9 +187,9 @@ async def set_plugin_enabled(db: AsyncSession, actor: User, installation_id: UUI
 async def _require_grant_enableable(db, plugin, grant, actor=None) -> None:
     from app.services.agent_runtime import model_egress
     if plugin.plugin_key == model_egress.R5_PLUGIN_KEY:
-        from app.services.agent_runtime.r5_executor import ControlledPilot
-        pilot = db.info.get('r5_controlled_pilot')
-        if not isinstance(pilot, ControlledPilot):
+        from app.services.agent_runtime.controlled_policies import select_controlled_pilot
+        pilot = select_controlled_pilot(db, installation_id=plugin.installation_id)
+        if pilot is None:
             raise ValueError('Capability cannot be enabled')
         pilot.verify(db.info.get('tenant_binding'), plugin)
         spec = get_capability(grant.capability_id, profile=pilot.profile)

@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from app.models.agent_model_deployment import AgentModelDeployment, AgentTaskModelBinding
 from app.models.audit import AuditLog
-from app.services.agent_runtime.r5_executor import ExecutorApproval
+from app.services.agent_runtime.controlled_policies import select_controlled_pilot
 
 R5_PROFILE = 'model_d5_proposal_v1'
 R6_PROFILE = 'model_d5_proposal_r6_v1'
@@ -87,23 +87,24 @@ def _addresses(base_url):
     return addresses
 
 
-def _approval(db):
-    pilot = db.info.get('r5_controlled_pilot')
-    from app.services.agent_runtime.r5_executor import ControlledPilot
-    approval = pilot.approval if isinstance(pilot, ControlledPilot) else None
-    if not isinstance(approval, ExecutorApproval):
-        raise PermissionError(UNAVAILABLE)
-    approval.verify()
-    return approval
-
-
-def _pins(db, approval):
-    pilot = db.info['r5_controlled_pilot']
-    pins = dict(policy_sha256=pilot.fingerprint(), artifact_sha256=approval.artifact_sha256, interpreter_sha256=approval.interpreter_sha256,
-        launcher_sha256=approval.launcher_sha256)
+def _pins(pilot):
+    approval = pilot.approval
+    pins = dict(policy_sha256=pilot.fingerprint(), artifact_sha256=approval.artifact_sha256,
+        interpreter_sha256=approval.interpreter_sha256, launcher_sha256=approval.launcher_sha256)
     if pilot.profile in {R6_PROFILE, D4_PROFILE}:
         pins['profile'] = pilot.profile
     return pins
+
+
+def deployment_pilot(db, row, *, installation_id=None):
+    fingerprint = row.executor_pins.get('policy_sha256')
+    if not isinstance(fingerprint, str):
+        raise PermissionError(UNAVAILABLE)
+    pilot = select_controlled_pilot(db, installation_id=installation_id, policy_sha256=fingerprint)
+    if pilot is None or row.executor_pins != _pins(pilot):
+        raise PermissionError(UNAVAILABLE)
+    pilot.approval.verify()
+    return pilot
 
 
 def deployment_profile(row):
@@ -113,7 +114,7 @@ def deployment_profile(row):
     return profile
 
 
-async def register_deployment(db, actor, request):
+async def register_deployment(db, actor, request, *, installation_id=None):
     from app.services.agent_runtime.plugin_registry import _require_current_admin
     await _require_current_admin(db, actor)
     request = DeploymentCreate.model_validate(request)
@@ -122,9 +123,12 @@ async def register_deployment(db, actor, request):
     addresses = _addresses(request.base_url)
     if addresses != sorted(set(request.allowed_addresses)):
         raise ValueError(UNAVAILABLE)
-    approval = _approval(db)
+    pilot = select_controlled_pilot(db, installation_id=installation_id)
+    if pilot is None:
+        raise PermissionError(UNAVAILABLE)
+    pilot.approval.verify()
     row = AgentModelDeployment(deployment_id=uuid4(), **request.model_dump(),
-        tenant_generation=_namespace(db).generation, executor_pins=_pins(db, approval), created_by=actor.user_id,
+        tenant_generation=_namespace(db).generation, executor_pins=_pins(pilot), created_by=actor.user_id,
         enabled=True)
     row.config_hmac = _digest(db, row)
     await _require_current_admin(db, actor)
@@ -146,7 +150,7 @@ async def register_deployment(db, actor, request):
     return row
 
 
-async def deployment(db, deployment_id, *, lock=False):
+async def deployment(db, deployment_id, *, lock=False, installation_id=None):
     from app.services.agent_runtime.task_service import _require_namespace
     await _require_namespace(db)
     q = select(AgentModelDeployment).where(AgentModelDeployment.deployment_id == deployment_id)
@@ -155,8 +159,9 @@ async def deployment(db, deployment_id, *, lock=False):
         row = await db.scalar(q.execution_options(populate_existing=True))
     if row is None or not row.enabled or row.tenant_generation != _namespace(db).generation:
         raise PermissionError(UNAVAILABLE)
-    if not hmac.compare_digest(row.config_hmac, _digest(db, row)) or row.executor_pins != _pins(db, _approval(db)):
+    if not hmac.compare_digest(row.config_hmac, _digest(db, row)):
         raise PermissionError(UNAVAILABLE)
+    deployment_pilot(db, row, installation_id=installation_id)
     try:
         addresses = _addresses(row.base_url)
     except (OSError,ValueError):
@@ -188,7 +193,10 @@ async def selectable_deployments(db, scope):
     for key in ids:
         try: row = await deployment(db, key)
         except (PermissionError, ValueError, OSError): continue
-        out.append(dict(deployment_id=row.deployment_id, name=row.name, version=row.version, kind=row.kind,profile=deployment_profile(row)))
+        pilot = select_controlled_pilot(db, policy_sha256=row.executor_pins['policy_sha256'])
+        if pilot is not None:
+            out.append(dict(deployment_id=row.deployment_id, name=row.name, version=row.version,
+                kind=row.kind, profile=deployment_profile(row), installation_id=pilot.installation_id))
     return out
 
 
@@ -197,7 +205,7 @@ async def task_deployment(db, task, *, lock=False):
         binding = await db.scalar(select(AgentTaskModelBinding).where(
             AgentTaskModelBinding.task_id == task.task_id).execution_options(populate_existing=True))
     if binding is None: raise PermissionError(UNAVAILABLE)
-    row = await deployment(db, binding.deployment_id, lock=lock)
+    row = await deployment(db, binding.deployment_id, lock=lock, installation_id=task.preferred_installation_id)
     if binding.config_hmac != row.config_hmac: raise PermissionError(UNAVAILABLE)
     return row
 

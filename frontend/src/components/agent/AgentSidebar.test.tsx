@@ -487,12 +487,18 @@ it('pages current-task pending correction choices rather than being trapped by t
 });
 
 it('separates D4 analysis creation using only server-approved D4 profile and fixed source-neutral intent',async()=>{
- vi.mocked(api.listTaskInstallations).mockResolvedValue({items:[{installation_id:a,plugin_key:'openqms.controlled-d5-model',plugin_version:'1'}]});
- vi.mocked(api.listModelDeployments).mockResolvedValue({items:[{deployment_id:b,name:'D4候选模型',version:'1',kind:'cloud',profile:'model_d4_candidate_v1'}]});
+ vi.mocked(api.listTaskInstallations).mockResolvedValue({items:[
+   {installation_id:b,plugin_key:'openqms.controlled-d5-model',plugin_version:'d5'},
+   {installation_id:a,plugin_key:'openqms.controlled-d5-model',plugin_version:'d4'},
+ ]});
+ vi.mocked(api.listModelDeployments).mockResolvedValue({items:[
+   {deployment_id:a,name:'D5措施模型',version:'1',kind:'cloud',profile:'model_d5_proposal_r6_v1',installation_id:b},
+   {deployment_id:b,name:'D4候选模型',version:'1',kind:'cloud',profile:'model_d4_candidate_v1',installation_id:a},
+ ]});
  vi.mocked(api.createTask).mockReturnValue(new Promise(()=>{}));
  render(<Harness/>);await screen.findByRole('button',{name:'Agent 任务'});fireEvent.click(screen.getByRole('button',{name:`创建 ${a}`}));
  fireEvent.change(await screen.findByLabelText('新任务类型'),{target:{value:'d4'}});
- fireEvent.change(screen.getByLabelText('新任务模型'),{target:{value:b}});
+ await waitFor(() => expect(screen.getByLabelText('新任务模型')).toHaveValue(b));
  fireEvent.change(await screen.findByLabelText('D4 输入 FMEA'),{target:{value:a}});
  fireEvent.change(await screen.findByLabelText('D4 输入原因节点'),{target:{value:'cause-A'}});
  fireEvent.click(screen.getByRole('button',{name:'开始 D4 根因分析候选任务'}));

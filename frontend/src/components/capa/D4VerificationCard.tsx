@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Card, List, Tag, Button, Form, Input, Space, App, Empty, Spin, Upload, Select } from "antd";
+import { Card, List, Tag, Button, Checkbox, Form, Input, Space, App, Empty, Spin, Upload, Select } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -16,6 +16,7 @@ interface Props {
   currentRootCause: string | null;
   fmeaRefId: string | null;
   processStep?: string;
+  canDeclareSource?: boolean;
 }
 
 interface CauseOption {
@@ -23,9 +24,9 @@ interface CauseOption {
   name: string;
 }
 
-export default function D4VerificationCard({ capaId, canEdit, currentRootCause, fmeaRefId, processStep }: Props) {
+export default function D4VerificationCard({ capaId, canEdit, currentRootCause, fmeaRefId, processStep, canDeclareSource }: Props) {
   const { t } = useTranslation("capa");
-  const requests = useCapaChildRequests(capaId, [canEdit, fmeaRefId,currentRootCause]);
+  const requests = useCapaChildRequests(capaId, [canEdit, fmeaRefId, currentRootCause, canDeclareSource]);
   const { message } = App.useApp();
   const navigate = useNavigate();
   const reloadRequest=useRef<{cancel:()=>void}|null>(null);
@@ -36,12 +37,14 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
   const [form] = Form.useForm();
   const [causeOptions, setCauseOptions] = useState<CauseOption[]>([]);
   const [selectedCause, setSelectedCause] = useState<string | undefined>(undefined);
+  const [declaresSourceCoverage, setDeclaresSourceCoverage] = useState(false);
   // Per-row Cause edit: verification_id currently being edited, value is node id or undefined (clear).
   const [editingCauseVid, setEditingCauseVid] = useState<string | null>(null);
   const [editCauseValue, setEditCauseValue] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     setItems([]); setShowForm(false); setSelectedCause(undefined);
+    setDeclaresSourceCoverage(false);
     setEditingCauseVid(null); setEditCauseValue(undefined); form.resetFields();
   }, [requests, form]);
 
@@ -116,19 +119,24 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
       fmeaRefId && selectedCause
         ? { fmea_id: fmeaRefId, cause_node_id: selectedCause }
         : null;
+    const declareSource = canDeclareSource && declaresSourceCoverage && source_ref && currentRootCause?.trim()
+      && conclusion === "passed";
     try {
-      await createVerification(capaId, {
+      const verification = await createVerification(capaId, {
         root_cause_text: values.root_cause_text ?? currentRootCause ?? "",
         method: values.method,
         result: values.result,
         conclusion,
         evidence_attachments: evidence,
         source_ref,
+        ...(declareSource ? { source_declaration: { declares_complete_coverage: true } } : {}),
       }, request.signal);
       if (!request.current()) return;
       message.success(t("d4.verificationSaved"));
+      if (declareSource && !verification.source_proof_issued) message.warning(t("d4.sourceProofMissing"));
       form.resetFields();
       setSelectedCause(undefined);
+      setDeclaresSourceCoverage(false);
       setShowForm(false);
       await reload();
       if (!request.current()) return;
@@ -294,6 +302,7 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
           onClick={() => {
             form.setFieldsValue({ root_cause_text: currentRootCause ?? "" });
             setSelectedCause(undefined);
+            setDeclaresSourceCoverage(false);
             setShowForm(true);
           }}>
           {t("d4.newVerification")}
@@ -341,13 +350,24 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
                   : t("d4.linkFmeaFirst", "请先关联 FMEA")
               }
               disabled={!fmeaRefId}
-              onChange={(v) => setSelectedCause(v)}
+              onChange={(v) => {
+                setSelectedCause(v);
+                setDeclaresSourceCoverage(false);
+              }}
             >
               {causeOptions.map((c) => (
                 <Option key={c.id} value={c.id}>{c.name}</Option>
               ))}
             </Select>
           </Form.Item>
+          {canDeclareSource && selectedCause && currentRootCause?.trim() && (
+            <Form.Item>
+              <Checkbox checked={declaresSourceCoverage} onChange={event => setDeclaresSourceCoverage(event.target.checked)}
+                data-e2e="d4-source-coverage">
+                {t("d4.declareSourceCoverage")}
+              </Checkbox>
+            </Form.Item>
+          )}
           <Space>
             <Button data-e2e="verify-pass" onClick={() => submitCreate("passed", true)}>{t("verification.conclusion.passed")}</Button>
             <Button data-e2e="verify-fail" onClick={() => submitCreate("failed", false)}>{t("verification.conclusion.failed")}</Button>

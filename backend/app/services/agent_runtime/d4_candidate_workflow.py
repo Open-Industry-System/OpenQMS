@@ -1,6 +1,7 @@
 """Bounded D4 rounds retain context only inside the platform."""
 import asyncio
 import json
+import logging
 import time
 from uuid import UUID, uuid4
 
@@ -36,14 +37,18 @@ async def send_context(db, identity, *, snapshot, messages, tools):
     attempt_id = uuid4()
     ids = dict(task_id=str(current.task.task_id), run_id=str(current.run.run_id), deployment_id=str(row.deployment_id))
     actor, factory, deployment_id = current.task.executor_user_id, current.task.factory_id, row.deployment_id
+    stage = 'attempt'
     try:
         db.add(AuditLog(log_id=attempt_id, table_name='agent_model_deployments', record_id=deployment_id,
             action='MODEL_EGRESS_ATTEMPT', operated_by=actor, factory_id=factory, changed_fields=ids))
         await db.commit()
+        stage = 'source_recheck'
         current = await candidates.current_inputs(db, current, snapshot=snapshot, lock=True)
         from app.services.egress_guard import suppress_sdk_payload_logs
+        stage = 'model_turn'
         with suppress_sdk_payload_logs():
             turn = await provider_adapter.chat_with_tools(client, messages, tools)
+        stage = 'delivery_receipt'
         if snapshot is not None:
             await candidates.record_delivery(db, current, snapshot)
         db.add(AuditLog(table_name='agent_model_deployments', record_id=deployment_id,
@@ -53,7 +58,12 @@ async def send_context(db, identity, *, snapshot, messages, tools):
         result = dict(content=turn.content, tool_calls=turn.tool_calls, deployment_id=deployment_id, version=row.version)
         if getattr(turn, 'response_items', None) is not None:
             result['response_items'] = turn.response_items
-    except Exception:
+    except Exception as exc:
+        # Record only the failure class and status. Provider bodies and source
+        # material must stay out of the application log.
+        status = getattr(exc, 'status_code', None)
+        logging.getLogger(__name__).warning('D4 model delivery failed stage=%s error=%s http=%s',
+            stage, type(exc).__name__, status if type(status) is int else 'none')
         await db.rollback()
         raise PermissionError(UNAVAILABLE) from None
     finally:
