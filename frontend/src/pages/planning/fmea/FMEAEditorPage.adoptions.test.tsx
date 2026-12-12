@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { App } from "antd";
 import FMEAEditorPage from "./FMEAEditorPage";
@@ -287,14 +287,24 @@ describe("FMEAEditorPage AI suggestion adoption capture (P2.3)", () => {
     const doc = makeDoc();
     await renderReady(doc);
 
-    dropdown.handlers["failure_mode"]({ name: "once", source: "llm", recommendation_id: "rec-once" });
-    fireEvent.click(screen.getByRole("button", { name: /actions\.save/i }));
-    await waitFor(() => expect(mocks.updateFMEA).toHaveBeenCalledTimes(1));
+    const savedDoc = { ...doc, lock_version: doc.lock_version + 1 };
+    mocks.updateFMEA.mockResolvedValueOnce(savedDoc);
 
-    // Second save without a new adoption → no adoptions key.
+    act(() => {
+      dropdown.handlers["failure_mode"]({ name: "once", source: "llm", recommendation_id: "rec-once" });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /actions\.save/i }));
+    });
+    expect(mocks.updateFMEA).toHaveBeenCalledTimes(1);
+    expect(mocks.updateFMEA.mock.calls[0][1].adoptions).toEqual([
+      expect.objectContaining({ recommendation_id: "rec-once" }),
+    ]);
+
     fireEvent.click(screen.getByRole("button", { name: /actions\.save/i }));
     await waitFor(() => expect(mocks.updateFMEA).toHaveBeenCalledTimes(2));
-    const [, payload2] = mocks.updateFMEA.mock.calls[1];
-    expect(payload2.adoptions).toBeUndefined();
+    const [, secondPayload] = mocks.updateFMEA.mock.calls[1];
+    expect(secondPayload.lock_version).toBe(savedDoc.lock_version);
+    expect(secondPayload).not.toHaveProperty("adoptions");
   });
 });

@@ -105,6 +105,29 @@ describe("D4VerificationCard cause selector", () => {
     );
   });
 
+  it("includes the explicit source declaration in a passed verification", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getFMEA).mockResolvedValue({
+      graph_data: { nodes: [{ id: "cause-1", type: "FailureCause", name: "Solder void" }], edges: [] },
+    } as unknown as Awaited<ReturnType<typeof getFMEA>>);
+    vi.mocked(createVerification).mockResolvedValue({ source_proof_issued: true } as Awaited<ReturnType<typeof createVerification>>);
+    renderCard({ fmeaRefId: "f1", canDeclareSource: true });
+    fireEvent.click(screen.getByTestId("d4-verification-new"));
+    await user.click(screen.getByTestId("d4-cause-select").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Solder void"));
+    fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, {
+      target: { value: "Independent synthetic measurement supports the finding." },
+    });
+    expect(screen.getByTestId("d4-source-coverage")).not.toBeChecked();
+    await user.click(screen.getByTestId("d4-source-coverage"));
+    fireEvent.click(screen.getByTestId("verify-pass"));
+    await waitFor(() => expect(createVerification).toHaveBeenCalledWith("c1", expect.objectContaining({
+      conclusion: "passed",
+      source_ref: { fmea_id: "f1", cause_node_id: "cause-1" },
+      source_declaration: { declares_complete_coverage: true },
+    }), expect.any(AbortSignal)));
+  });
+
   it("renders cause deep-link tag when source_ref present", async () => {
     (listVerifications as any).mockResolvedValue([
       {

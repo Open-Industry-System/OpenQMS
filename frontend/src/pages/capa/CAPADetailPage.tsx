@@ -23,6 +23,9 @@ import type { CapaOutcomeReview } from "../../types/capaOutcomeReview";
 import D4RecPanel from "../../components/capa/D4RecPanel";
 import D4VerificationCard from "../../components/capa/D4VerificationCard";
 import D4TextRedactionPreview from "../../components/capa/D4TextRedactionPreview";
+import D4CandidatePanel from '../../components/capa/D4CandidatePanel';
+import R6ReportAssistant from '../../components/capa/R6ReportAssistant';
+import CapaLocalClosure from '../../components/capa/CapaLocalClosure';
 import D5ProposalPanel from "../../components/capa/D5ProposalPanel";
 import D5RecPanel from "../../components/capa/D5RecPanel";
 import D5CorrectiveActions from "../../components/capa/D5CorrectiveActions";
@@ -75,6 +78,11 @@ const severityMap: Record<string, string> = {
   轻微: "info",
 };
 
+function laterEntryPhase(a: CAPAReport["entry_phase"], b: CAPAReport["entry_phase"]) {
+  const order = { legacy: 0, draining: 1, switched: 2 } as const;
+  return order[a ?? "legacy"] >= order[b ?? "legacy"] ? (a ?? "legacy") : (b ?? "legacy");
+}
+
 export default function CAPADetailPage() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
@@ -91,9 +99,20 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const agentTasks = useAgentTaskContext();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [capa, setCapa] = useState<CAPAReport | null>(null);
+  const [capa, setCapaState] = useState<CAPAReport | null>(null);
   const currentCapa = useRef(capa);
   currentCapa.current = capa;
+  const [manualConflict, setManualConflict] = useState<{ field: string; input: unknown; current: CAPAReport } | null>(null);
+  const [conflictBusy, setConflictBusy] = useState(false);
+  const [observedEntryPhase, setObservedEntryPhase] = useState<CAPAReport["entry_phase"]>();
+  const observeEntryPhase = useCallback((phase: CAPAReport["entry_phase"]) => {
+    setObservedEntryPhase(previous => laterEntryPhase(previous, phase));
+  }, []);
+  const setCapa = useCallback((value: React.SetStateAction<CAPAReport | null>) => {
+    if (typeof value !== "function" && value) observeEntryPhase(value.entry_phase);
+    setCapaState(value);
+  }, [observeEntryPhase]);
+  const entryPhase = laterEntryPhase(observedEntryPhase, capa?.entry_phase);
   const [loading, setLoading] = useState(true);
   const [_saving, setSaving] = useState(false);
   const [fmeas, setFmeas] = useState<FMEADocument[]>([]);
@@ -120,8 +139,20 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const [lessonsData, setLessonsData] = useState<LessonsLearnedResponse | null>(null);
   const lessonsShownRef = useRef(false);
 
+  const localClosureOwner=useMemo(()=>({}),[id,credentialIdentity,capa?.status]);
+  const localClosureOwnerRef=useRef(localClosureOwner);localClosureOwnerRef.current=localClosureOwner;
+  const [localClosureClassification,setLocalClosureClassification]=useState<{owner:object;value:boolean|null}|null>(null);
+  const localClosureEligible=localClosureClassification?.owner===localClosureOwner?localClosureClassification.value:null;
+  const localClosureEligibilityRef=useRef(localClosureEligible);localClosureEligibilityRef.current=localClosureEligible;
+  const onLocalClosureEligibility=useCallback((value:boolean|null)=>{
+    if(localClosureOwnerRef.current!==localClosureOwner)return;
+    localClosureEligibilityRef.current=value;
+    if(value!==false){d7SkipIntentRef.current=null;setD7SkipIntent(null);setD7SkipDialogOpen(false);setD7SkipReasons({});}
+    setLocalClosureClassification({owner:localClosureOwner,value});
+  },[localClosureOwner]);
   const [pptLoading, setPptLoading] = useState(false);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
+  useEffect(() => { if (!capa) setEvidenceLoading(false); }, [capa]);
   const [reviewReport, setReviewReport] = useState<any>(null);
 
   const [knowledgeEntry, setKnowledgeEntry] = useState<KnowledgeEntrySummary | null>(null);
@@ -217,7 +248,10 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const [allD7Confirmed, setAllD7Confirmed] = useState(true);
   const [d7UnconfirmedItems, setD7UnconfirmedItems] = useState<D7UnconfirmedItem[]>([]);
   const [d7SkipDialogOpen, setD7SkipDialogOpen] = useState(false);
+  const [d7SkipIntent,setD7SkipIntent]=useState<object|null>(null);
+  const d7SkipIntentRef=useRef<object|null>(null);
   const [d7SkipReasons, setD7SkipReasons] = useState<Record<string, string>>({});
+  useEffect(()=>{if(localClosureEligible!==false){d7SkipIntentRef.current=null;setD7SkipIntent(null);setD7SkipDialogOpen(false);setD7SkipReasons({});}},[localClosureOwner,localClosureEligible]);
 
   const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
@@ -233,6 +267,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     setOutcomeReview(value);
     setRejectReason("");
     setRejectDialogOpen(false);
+    setManualLateralOpen(false);
   }, [credentialsCurrent, requests]);
   const reviewedState = capa?.status === "D8_CLOSURE" || capa?.status === "ARCHIVED";
   const coreEditable = canEdit("capa") && !reviewedState;
@@ -244,6 +279,9 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const decisionReady = capa?.status === "D8_APPROVAL_PENDING" && canApprove("capa") && !decisionBusy
     && !outcomeWithdrawn && !!outcomeReview && outcomeReview.report_id === id && outcomeReview.status === capa.status
     && outcomeReview.binding_status === "pending" && !!outcomeReview.review_round_id && !outcomeReview.decision;
+  const hasRestrictedOutcome = !!(outcomeReview?.local_closure || outcomeReview?.d5_measures.length);
+  const canAssessSimilarRisk = decisionReady && !hasRestrictedOutcome;
+  const canDownloadEvidence = reviewedState && !!outcomeReview && !hasRestrictedOutcome;
 
   const [aiDraftEnabled, setAiDraftEnabled] = useState(false);
 
@@ -260,6 +298,11 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     canUndo,
   } = useAIDraft();
   const [previewOpen, setPreviewOpen] = useState(false);
+  useEffect(() => {
+    if (entryPhase !== "legacy" && draft && ["d4", "d5"].includes(draft.step)) {
+      clear(); setPreviewOpen(false);
+    }
+  }, [entryPhase, draft, clear]);
   useEffect(() => {
     if (reviewedState) { clear(); setPreviewOpen(false); setLinkModal(false); setScarModalOpen(false); }
   }, [reviewedState, clear]);
@@ -292,6 +335,21 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     listCapaSupplierOptions({ page_size: 50 }, suppliers.signal).then(res => { if (suppliers.current()) setSuppliers(res.items); })
       .catch(() => { /* labels fall back to UUID */ }).finally(suppliers.finish);
   }, [id, requests]);
+
+  // Reauthorize the full protected body without replacing unsaved editor values.
+  useEffect(()=>{
+    if(!id)return;
+    const timer=setInterval(()=>{
+      if(!currentCapa.current)return;
+      const request=requests.begin();
+      void getCAPA(id,request.signal).catch(error=>{
+        if(request.current()&&[401,403,404,409].includes(error?.response?.status)){
+          setCapa(null);setManualConflict(null);setLocalData({});setFmeas([]);setReviewReport(null);setPptLoading(false);onOutcomeReview(null);requests.invalidate();
+        }
+      }).finally(request.finish);
+    },2000);
+    return()=>clearInterval(timer);
+  },[id,requests,onOutcomeReview]);
 
   useEffect(() => {
     if (!id || capa?.status !== "D1_TEAM" || !canEdit("capa")) return;
@@ -516,7 +574,12 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const currentStep = capa ? (stepIndex[capa.status] ?? 0) : 0;
 
-  const handleUpdate = async (field: string, value: unknown, throwOnError = false) => {
+  const handleUpdate = async (field: string, value: unknown, throwOnError = false, origin: "manual" | "legacy_ai" = "manual") => {
+    if (origin === "legacy_ai" && ["d4_root_cause", "d5_correction"].includes(field) && entryPhase !== "legacy") {
+      clear(); setPreviewOpen(false);
+      if (throwOnError) throw new Error("CAPA_ENTRY_RETIRED_REFRESH_REPORT");
+      return;
+    }
     if (!id || !credentialsCurrent() || !mayEditField(field)) {
       if (throwOnError) throw new Error("CAPA_REVIEWED_CONTENT_LOCKED");
       return;
@@ -527,7 +590,9 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     const request = requests.begin();
     setSaving(true);
     try {
-      const updated = await updateCAPA(id, { [field]: value }, request.signal);
+      const version = ["d4_root_cause", "d5_correction"].includes(field) && capa?.entry_epoch !== undefined
+        ? { expected_material_version: capa.material_version, expected_entry_epoch: capa.entry_epoch } : {};
+      const updated = await updateCAPA(id, { [field]: value, ...version }, request.signal);
       if (!request.current()) {
         if (throwOnError) throw new axios.CanceledError("CAPA view invalidated");
         return;
@@ -538,7 +603,18 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
         if (throwOnError) throw new axios.CanceledError("CAPA view invalidated");
         return;
       }
-      message.error(tc("messages.saveFailed", "保存失败"));
+      if ((e as any)?.response?.status === 409 && ["d4_root_cause", "d5_correction"].includes(field)) {
+        if (origin === "legacy_ai") { clear(); setPreviewOpen(false); }
+        try {
+          const current = await getCAPA(id, request.signal);
+          if (request.current()) {
+            observeEntryPhase(current.entry_phase);
+            if (origin === "manual") setManualConflict({ field, input: value, current });
+          }
+        } catch {
+          if (request.current()) { setManualConflict(null); setCapa(null); setLocalData({}); }
+        }
+      } else message.error(tc("messages.saveFailed", "保存失败"));
       if (throwOnError) throw e;
     } finally {
       if (request.current()) setSaving(false);
@@ -562,14 +638,30 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     d5: "d5_correction", d6: "d6_verification", d7: "d7_prevention", d8: "d8_closure",
   };
 
+  const confirmManualConflict = async () => {
+    if (!manualConflict || !id || conflictBusy || !credentialsCurrent() || !mayEditField(manualConflict.field)) return;
+    const request = requests.begin(); const seen = manualConflict; setConflictBusy(true);
+    try {
+      const updated = await updateCAPA(id, { [seen.field]: seen.input,
+        expected_material_version: seen.current.material_version, expected_entry_epoch: seen.current.entry_epoch }, request.signal);
+      if (request.current()) { setCapa(updated); observeEntryPhase(updated.entry_phase); setManualConflict(null); }
+    } catch (error) {
+      if (!request.current()) return;
+      if ((error as any)?.response?.status === 409) {
+        try { const current = await getCAPA(id, request.signal); if (request.current()) setManualConflict({ ...seen, current }); }
+        catch { if (request.current()) { setManualConflict(null); setCapa(null); setLocalData({}); } }
+      } else message.error(tc("messages.saveFailed", "保存失败"));
+    } finally { if (request.current()) setConflictBusy(false); request.finish(); }
+  };
+
   const handleGenerate = (step: string, format: DraftFormat) => {
-    if (!id || !credentialsCurrent() || !mayEditField(stepToField[step])) return;
+    if (!id || !credentialsCurrent() || !mayEditField(stepToField[step]) || (["d4", "d5"].includes(step) && entryPhase !== "legacy")) return;
     clear();
     generate(id, step, format);
   };
 
   const handleReplace = async () => {
-    if (!draft) return;
+    if (!draft || (["d4", "d5"].includes(draft.step) && entryPhase !== "legacy")) return;
     const field = stepToField[draft.step];
     if (!field || !credentialsCurrent() || !mayEditField(field)) return;
     const request = requests.begin();
@@ -577,7 +669,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     saveUndo(field, originalValue);
     setLocalData((p) => ({ ...p, [field]: draft.content }));
     try {
-      await handleUpdate(field, draft.content, true);
+      await handleUpdate(field, draft.content, true, "legacy_ai");
     } catch {
       if (!request.current()) return;
       setLocalData((p) => ({ ...p, [field]: originalValue }));
@@ -589,7 +681,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   };
 
   const handleAppend = async () => {
-    if (!draft) return;
+    if (!draft || (["d4", "d5"].includes(draft.step) && entryPhase !== "legacy")) return;
     const field = stepToField[draft.step];
     if (!field || !credentialsCurrent() || !mayEditField(field)) return;
     const request = requests.begin();
@@ -598,7 +690,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     saveUndo(field, originalValue);
     setLocalData((p) => ({ ...p, [field]: appended }));
     try {
-      await handleUpdate(field, appended, true);
+      await handleUpdate(field, appended, true, "legacy_ai");
     } catch {
       if (!request.current()) return;
       setLocalData((p) => ({ ...p, [field]: originalValue }));
@@ -611,18 +703,20 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const handleUndo = (field: string) => {
     if (!credentialsCurrent() || !mayEditField(field)) return;
+    if (["d4_root_cause", "d5_correction"].includes(field) && entryPhase !== "legacy") return;
     const prev = undo(field);
     if (prev !== undefined) {
       setLocalData((p) => ({ ...p, [field]: prev }));
-      handleUpdate(field, prev);
+      handleUpdate(field, prev, false, "legacy_ai");
       message.success(t("messages.undoSuccess", "已撤销 AI 修改"));
     }
   };
 
   const renderLabelWithDraft = (step: string, label: string) => {
     const field = stepToField[step];
-    const hasHistory = canUndo(field);
-    const showAIButton = aiDraftEnabled && coreEditable && mayEditField(field);
+    const legacyStepAllowed = !["d4", "d5"].includes(step) || entryPhase === "legacy";
+    const hasHistory = legacyStepAllowed && canUndo(field);
+    const showAIButton = legacyStepAllowed && aiDraftEnabled && coreEditable && mayEditField(field);
     return (
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <span style={{ color: "var(--qf-text-secondary)", fontWeight: 500 }}>{label}</span>
@@ -660,8 +754,10 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   const handleAdvance = async () => {
     if (!id || !credentialsCurrent() || !coreEditable || capa?.status === "D8_APPROVAL_PENDING") return;
+    if(capa?.status==="D7_PREVENTION"&&(localClosureOwnerRef.current!==localClosureOwner||localClosureEligible===null))return;
     // D7_PREVENTION 未全确认 → skip 对话框
-    if (capa?.status === "D7_PREVENTION" && !allD7Confirmed) {
+    if (capa?.status === "D7_PREVENTION" && localClosureEligible===false && !allD7Confirmed) {
+      const intent={};d7SkipIntentRef.current=intent;setD7SkipIntent(intent);
       setD7SkipDialogOpen(true);
       return;
     }
@@ -684,8 +780,11 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     } finally { request.finish(); }
   };
 
-  const handleD7SkipConfirm = async () => {
-    if (!id || !credentialsCurrent() || !coreEditable || capa?.status !== "D7_PREVENTION") return;
+  const handleD7SkipConfirm = async (intent:object|null) => {
+    if (!id || !credentialsCurrent() || !coreEditable || capa?.status !== "D7_PREVENTION"
+      || localClosureOwnerRef.current!==localClosureOwner || localClosureEligibilityRef.current!==false
+      || !intent || d7SkipIntentRef.current!==intent) return;
+    d7SkipIntentRef.current=null;
     const request = requests.begin();
     setD7SkipDialogOpen(false);
 
@@ -782,32 +881,35 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const handleRejectSubmit = () => decideOutcome("D7_PREVENTION");
 
   const handleDownloadEvidence = async () => {
-    if (!capa) return;
+    if (!capa || !canDownloadEvidence || !credentialsCurrent()) return;
+    const request = requests.begin();
     setEvidenceLoading(true);
     try {
-      await downloadCapaEvidence(capa.report_id, capa.document_no);
+      await downloadCapaEvidence(capa.report_id, capa.document_no, request.signal);
     } catch (error) {
+      if (!request.current()) return;
       const data = axios.isAxiosError(error) ? error.response?.data : undefined;
       let detail: string | undefined;
       if (data instanceof Blob) {
         const body = await data.text().then(JSON.parse).catch(() => null);
         if (typeof body?.detail === "string") detail = body.detail;
       }
-      message.error(detail || t("evidence.downloadFailed", "无法下载正式证据包"));
+      if (request.current()) message.error(detail || t("evidence.downloadFailed", "无法下载正式证据包"));
     } finally {
-      setEvidenceLoading(false);
+      if (request.current()) setEvidenceLoading(false);
+      request.finish();
     }
   };
 
-  const handleGeneratePpt = async () => {
+  const handleGeneratePpt = async (mode: "model" | "local" = "model") => {
     if (!capa || !credentialsCurrent()) return;
     const request = requests.begin();
-    setPptLoading(true);
+    setPptLoading(true);setReviewReport(null);
     try {
-      const { reviewStatus, reviewRounds, exportId } = await generatePpt(capa.report_id, request.signal);
+      const { reviewStatus, reviewRounds, exportId } = await generatePpt(capa.report_id, request.signal,mode);
       if (!request.current()) return;
       if (reviewStatus === "skipped") {
-        message.warning(t("capa:ppt.llmNotConfigured"));
+        message.warning(mode==="local"?t("r6.localPptDone"):t("capa:ppt.llmNotConfigured"));
       } else if (reviewStatus === "needs_review") {
         // rounds=0 = 内置规则校验未通过（数据/结构缺口）；>0 = LLM 审查 3 轮仍不合格
         message.warning(reviewRounds > 0
@@ -821,8 +923,10 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       } else {
         message.success(t("capa:ppt.generated", { rounds: reviewRounds }));
       }
-    } catch {
+    } catch(error) {
       if (!request.current()) return;
+      const status=(error as {response?:{status?:number}})?.response?.status;
+      if(status&&[401,403,404,409].includes(status)){setCapa(null);setManualConflict(null);setLocalData({});setFmeas([]);setReviewReport(null);setPptLoading(false);onOutcomeReview(null);requests.invalidate();}
       message.error(t("capa:ppt.generateFailed"));
     } finally {
       if (request.current()) setPptLoading(false);
@@ -933,7 +1037,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   };
 
   if (loading) return <Spin size="large" style={{ display: "block", margin: "100px auto" }} />;
-  if (!capa) return <Empty description={t("messages.capaNotFound", "8D 报告未找到")} />;
+  if (!capa) return <><Empty description={t("messages.capaNotFound", "8D 报告未找到")} /><p>报告正文不可用；可按当前来源权限核对独立正式措施。</p><Button onClick={()=>void refreshCapa().catch(()=>{})}>重新读取报告</Button>{id&&<D5ProposalPanel capaId={id}/>}</>;
 
   const actions = (
     <Space>
@@ -961,9 +1065,9 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
               <Button danger disabled={!decisionReady} icon={<UndoOutlined />} onClick={() => { if (decisionReady) setRejectDialogOpen(true); }} data-e2e="capa-reject">
                 {t("reject.confirm", "驳回")}
               </Button>
-              <Button onClick={() => setManualLateralOpen(true)} disabled={!_user?.user_id}>
+              {canAssessSimilarRisk && <Button onClick={() => setManualLateralOpen(true)} disabled={!_user?.user_id}>
                 {t("lateral.manualAction", "人工评估相似风险")}
-              </Button>
+              </Button>}
             </>
           )}
           {capa.status === "D8_CLOSURE" && canApprove('capa') && (
@@ -972,18 +1076,19 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
             </Button>
           )}
           {!["D8_GATE_PENDING", "D8_APPROVAL_PENDING", "D8_CLOSURE"].includes(capa.status) && (
-            <Button type="primary" icon={<ArrowRightOutlined />} onClick={handleAdvance} data-e2e="capa-advance">
+            <Button type="primary" icon={<ArrowRightOutlined />} disabled={capa.status==="D7_PREVENTION"&&localClosureEligible===null} onClick={handleAdvance} data-e2e="capa-advance">
               {t("actions.advance", "推进下一步")}
             </Button>
           )}
         </>
       )}
       {canCreate("capa") && (capa.status === "D8_CLOSURE" || capa.status === "ARCHIVED") && (
-        <Button icon={<FilePptOutlined />} loading={pptLoading} onClick={handleGeneratePpt} data-e2e="capa-ppt">
+        <><Button icon={<FilePptOutlined />} loading={pptLoading} onClick={()=>void handleGeneratePpt()} data-e2e="capa-ppt">
           {t("capa:ppt.generate")}
         </Button>
+        <Button icon={<FilePptOutlined/>} loading={pptLoading} onClick={()=>void handleGeneratePpt('local')}>{t("r6.localPpt")}</Button></>
       )}
-      {(capa.status === "D8_CLOSURE" || capa.status === "ARCHIVED") && (
+      {canDownloadEvidence && (
         <Button icon={<FileExcelOutlined />} loading={evidenceLoading} onClick={handleDownloadEvidence}>
           {t("evidence.download", "下载 Excel 证据包")}
         </Button>
@@ -1028,7 +1133,9 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
               </Form.Item>
             </Form>
           )}
-          <D5ProposalPanel capaId={id!} onChanged={() => refreshCapa()} />
+          <div id="r6-d5-formal-measures"><D5ProposalPanel capaId={id!} onChanged={() => refreshCapa()} /></div>
+          {capa.status==="D4_ROOT_CAUSE"&&<D4CandidatePanel capaId={id!} onChanged={()=>refreshCapa()}/>}
+          {["D7_PREVENTION","D7_COMPLETED","D8_GATE_PENDING"].includes(capa.status)&&<CapaLocalClosure capaId={id!} status={capa.status} onChanged={()=>refreshCapa()} onEligibility={onLocalClosureEligibility}/>}
           {capa.status !== "D8_APPROVAL_PENDING" && <DataCard title={t("detail.currentStepDetails", "当前步骤详情")}>
             {capa.status === "D1_TEAM" && (
               <div>
@@ -1176,16 +1283,22 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
             {capa.status === "D4_ROOT_CAUSE" && (
               <>
-                <D4RecPanel
+                {coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining' &&
+                  <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d4"
+                    productLine={capa.product_line_code} linkedFmea={capa.fmea_ref_id} linkedNode={capa.fmea_node_id} canStart={!localData.d4_root_cause?.trim()}
+                    onWritten={() => { void refreshCapa().catch(() => {}); }}
+                    onReview={() => document.getElementById('r6-d4-review')?.scrollIntoView?.({ block: 'start' })} />}
+                {entryPhase === "legacy" && <D4RecPanel
                   capaId={id!}
                   canAdopt={coreEditable}
                   beforeAdopt={async () => {
                     await handleUpdate("d4_root_cause", localData.d4_root_cause, true);
                   }}
                   onAdopted={() => refreshCapa()}
-                />
+                />}
                 <D4TextRedactionPreview reportId={id!} />
-                <D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
+                <div id="r6-d4-review"><D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
+                  canDeclareSource={agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining'}
                   fmeaRefId={capa.fmea_ref_id ?? null} processStep={capa.d2_fact?.process_step} />
                 <Form layout="vertical">
                   <Form.Item label={renderLabelWithDraft("d4", t("fields.d4Label", "根因分析 (5Why / 鱼骨图)"))}>
@@ -1198,21 +1311,25 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                       onBlur={() => handleUpdate("d4_root_cause", localData.d4_root_cause)}
                     />
                   </Form.Item>
-                </Form>
+                </Form></div>
               </>
             )}
 
             {capa.status === "D5_CORRECTION" && (
               <>
+                {coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining' &&
+                  <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d5"
+                    productLine={capa.product_line_code} onWritten={() => { void refreshCapa().catch(() => {}); }}
+                    onReview={() => document.getElementById('r6-d5-formal-measures')?.scrollIntoView?.({ block: 'start' })} />}
                 <D5CorrectiveActions capaId={capa.report_id} canEdit={canEdit("capa")} />
-                <D5RecPanel
+                {entryPhase === "legacy" && <D5RecPanel
                   capaId={id!}
                   canAdopt={coreEditable}
                   beforeAdopt={async () => {
                     await handleUpdate("d5_correction", localData.d5_correction, true);
                   }}
                   onAdopted={() => refreshCapa()}
-                />
+                />}
                 <Form layout="vertical">
                   <Form.Item label={renderLabelWithDraft("d5", t("fields.d5Label", "永久纠正措施"))}>
                     <TextArea
@@ -1254,7 +1371,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                   <Form.Item label={renderLabelWithDraft("d7", t("fields.d7Label", "预防复发措施"))}>
                     <TextArea
                       rows={4}
-                      disabled={capa.status !== "D7_PREVENTION" || !canEdit('capa')}
+                      disabled={localClosureEligible!==false || capa.status !== "D7_PREVENTION" || !canEdit('capa')}
                       value={localData.d7_prevention || ""}
                       onChange={(e) => setLocalData({ ...localData, d7_prevention: e.target.value })}
                       onBlur={() => handleUpdate("d7_prevention", localData.d7_prevention)}
@@ -1265,8 +1382,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                 <D7RecPanel
                   capaId={id!}
                   d5Correction={localData.d5_correction}
-                  canAdopt={capa.status === "D7_PREVENTION" && canEdit('capa')}
-                  canAutoFill={capa.status === "D7_PREVENTION" && canEdit('fmea')}
+                  canAdopt={localClosureEligible===false && capa.status === "D7_PREVENTION" && canEdit('capa')}
+                  canAutoFill={localClosureEligible===false && capa.status === "D7_PREVENTION" && canEdit('fmea')}
                   onConfirmationChange={(allConfirmed, unconfirmed) => {
                     setAllD7Confirmed(allConfirmed);
                     setD7UnconfirmedItems(unconfirmed);
@@ -1555,9 +1672,9 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
       <Modal
         title={t("d7.skipDialogTitle", "⚠️ 以下 FMEA 节点尚未确认")}
-        open={d7SkipDialogOpen && coreEditable && capa.status === "D7_PREVENTION"}
-        onOk={handleD7SkipConfirm}
-        onCancel={() => setD7SkipDialogOpen(false)}
+        open={d7SkipDialogOpen && coreEditable && capa.status === "D7_PREVENTION" && localClosureEligible===false}
+        onOk={()=>handleD7SkipConfirm(d7SkipIntent)}
+        onCancel={() => {d7SkipIntentRef.current=null;setD7SkipIntent(null);setD7SkipDialogOpen(false);}}
         okText={t("d7.skipConfirm", "确认跳过并推进")}
         cancelText={tc("actions.cancel", "取消")}
         width={600}
@@ -1582,7 +1699,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
         />
       </Modal>
 
-      {manualLateralOpen && _user?.user_id && (
+      {canAssessSimilarRisk && manualLateralOpen && _user?.user_id && (
         <ManualLateralAssessmentModal capaId={capa.report_id} userId={_user.user_id}
           onClose={() => setManualLateralOpen(false)} />
       )}
@@ -1682,7 +1799,15 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
         )}
       </Modal>
 
-      {coreEditable && <AIDraftPreview
+      <Modal open={manualConflict !== null} title="材料已更新，请核对差异"
+        okText="核对后保存我的输入" cancelText="保留输入，稍后处理" confirmLoading={conflictBusy}
+        onOk={() => void confirmManualConflict()} onCancel={() => setManualConflict(null)}>
+        {manualConflict && <><Typography.Paragraph>当前已保存内容</Typography.Paragraph>
+          <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>{String(manualConflict.current[manualConflict.field as keyof CAPAReport] ?? "")}</Typography.Paragraph>
+          <Typography.Paragraph>我的待保存输入</Typography.Paragraph>
+          <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>{String(manualConflict.input ?? "")}</Typography.Paragraph></>}
+      </Modal>
+      {coreEditable && (entryPhase === "legacy" || (!["D4_ROOT_CAUSE", "D5_CORRECTION"].includes(capa.status) && !["d4", "d5"].includes(draft?.step ?? ""))) && <AIDraftPreview
         open={previewOpen}
         content={draft?.content || ""}
         onClose={() => {

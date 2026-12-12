@@ -139,3 +139,14 @@ async def test_pinned_responses_endpoint_rejects_chat_and_keeps_host_and_sni():
         assert observed[0].extensions['sni_hostname'] == 'synthetic.example'
     finally:
         await transport.aclose()
+
+
+def test_stateless_followup_keeps_encrypted_reasoning_and_function_identity():
+    from app.services.agent.responses_adapter import input_items
+    reasoning = dict(type='reasoning', id='r1', encrypted_content='encrypted', summary=[])
+    function = dict(type='function_call', call_id='c1', name='read_inputs', arguments='{}')
+    previous = [dict(reasoning, content=[{'type': 'reasoning_text', 'text': 'internal'}]),
+                dict(function, async_=False, caller={'type':'direct'})]
+    actual = input_items([dict(role='assistant', _responses_output=previous),
+                          dict(role='tool', tool_call_id='c1', content='prepared')])
+    assert actual == [reasoning, function, dict(type='function_call_output', call_id='c1', output='prepared')]

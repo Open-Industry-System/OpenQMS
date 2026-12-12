@@ -17,7 +17,8 @@ async def test_outcome_read_is_not_cached(review_http_client, review_case):
     body = response.json()
     assert body['contract'] == 'capa.outcome-review.v1'
     assert set(body) == {'report_id', 'status', 'contract', 'review_round_id', 'revision',
-                        'binding_status', 'core', 'd5_measures', 'corrective_actions', 'effectiveness_verifications', 'verifications', 'd7_actions', 'doc_gate', 'documents', 'decision', 'supplement'}
+                        'binding_status', 'core', 'd5_measures', 'corrective_actions', 'effectiveness_verifications', 'verifications', 'd7_actions', 'doc_gate', 'documents', 'decision', 'supplement', 'local_closure'}
+    assert body['local_closure'] is None
     assert body['d5_measures'] == []
     assert body['corrective_actions'] == []
     assert body['effectiveness_verifications'] == []

@@ -57,12 +57,14 @@ async def current_report_coordinates(db, actor_scope, report_id):
     return row
 
 
-async def record_root_revision(db, *, report_id, actor_id, write_path):
+async def record_root_revision(db, *, report_id, actor_id, write_path, added_source_ids=()):
     """Caller owns the CAPA parent lock; append in its transaction, never commit.
 
     Production writers call only after a real field mutation (or initial finding
     creation). Legacy same-value writes therefore do not bootstrap a revision.
     """
+    from app.services.capa_d4_material import authorize_root
+    await authorize_root(db, actor_id, report_id)
     namespace = await current_field_namespace(db)
     # Flush the caller's exact new text before selecting the scalar; no ORM body load.
     await db.flush()
@@ -76,21 +78,29 @@ async def record_root_revision(db, *, report_id, actor_id, write_path):
         CapaD4RootCauseRevision.revision_no.desc()).limit(1))
     revision = CapaD4RootCauseRevision(revision_id=uuid4(), report_id=report_id,
         revision_no=latest.revision_no + 1 if latest is not None else 1,
-        field_hmac=digest, actor_id=actor_id, write_path=write_path)
+        field_hmac=digest, actor_id=actor_id, write_path=write_path if write_path.startswith("r6:") else "r6:" + write_path)
     db.add(revision)
     await db.flush()
+    from app.services.capa_d4_material import append_root_body
+    await append_root_body(db, revision, current.d4_root_cause, added_source_ids)
     return revision
 
 
-def require_declaration_context(request):
-    """Server request only: the declaration is not a profile or deployment grant."""
+async def require_declaration_context(request, db, report, source_ref):
+    """The browser cannot turn a source declaration into deployment authority."""
     from starlette.requests import Request
     from app.core.agent_local_trial import local_trial_peer_allowed
     from app.services.agent.permissions.derived_sources import SourceUnavailable
     if (not isinstance(request, Request) or not settings.AGENT_TASK_RUNTIME_ENABLED
-            or not settings.AGENT_D4_TEXT_LOCAL_TRIAL_ENABLED or settings.TENANT_MODE != 'dev'
-            or not local_trial_peer_allowed(request)):
+            or settings.TENANT_MODE != 'dev'):
         raise SourceUnavailable()
+    if settings.AGENT_D4_TEXT_LOCAL_TRIAL_ENABLED and local_trial_peer_allowed(request):
+        return
+    from app.services.agent_runtime.r6_acceptance_scope import source_declaration_deadline
+    deadline = await source_declaration_deadline(db, report, source_ref)
+    if deadline is None:
+        raise SourceUnavailable()
+    return (report.factory_id, report.product_line_code, report.fmea_ref_id), deadline
 
 
 async def validate_declared_source(db, *, report, actor_id, source_ref, conclusion):

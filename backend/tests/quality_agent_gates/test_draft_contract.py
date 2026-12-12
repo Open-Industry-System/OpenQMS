@@ -307,10 +307,15 @@ async def test_ag16_mode_changes_preserve_pending_draft_and_only_employee_can_sa
         capa_permission = await db.get(RolePermission, permission_id)
         capa_permission.permission_level = prior_level
         await db.commit()
+    report_url = f"/api/capa/{case.report_id}"
+    prior_material = (await case.owner.get(report_url)).json()["material_version"]
     confirmed = await case.owner.post(decision_url, json={"decision": "save"})
     assert confirmed.status_code == 200, confirmed.text
     assert (confirmed.json()["approval_mode"], confirmed.json()["status"]) == ("manual", "saved")
+    confirmed_material = (await case.owner.get(report_url)).json()["material_version"]
+    assert confirmed_material != prior_material
     assert (await case.owner.post(decision_url, json={"decision": "save"})).json() == confirmed.json()
+    assert (await case.owner.get(report_url)).json()["material_version"] == confirmed_material
     preview = await case.owner.get(f"{task_url}/checkpoints/{checkpoint.json()['checkpoint_id']}")
     assert preview.status_code == 200, preview.text
     assert preview.json()["business_compensation"] == [{
@@ -410,19 +415,32 @@ async def test_ag19_analysis_save_keeps_business_unchanged_until_employee_action
     assert result.json()["payload"]["conditional_recommendations"] == [CANDIDATE_TEXT]
     assert await _capa_snapshot(case) == before
 
-    adoption = await case.engineer.post(f"/api/capa/{case.report_id}/adopt-recommendation", json={
+    report_url = f"/api/capa/{case.report_id}"
+    unbound = await case.engineer.post(f"{report_url}/adopt-recommendation", json={
         "d_step": "d4", "adopted_text": CANDIDATE_TEXT, "source": "rule",
         "item_ref": {"task_result_id": result.json()["result_id"]},
     })
-    assert adoption.status_code == 200, adoption.text
-    changed = await _capa_snapshot(case)
-    assert changed[0] == before[0] and changed[2] == before[2]
-    assert CANDIDATE_TEXT in changed[1] and changed[3] == before[3] + 1
+    assert unbound.status_code == 409, unbound.text
+    assert unbound.json()["detail"] == "LEGACY_CANDIDATE_REGENERATE_REQUIRED"
+    assert await _capa_snapshot(case) == before
+
+    report = await case.engineer.get(report_url)
+    assert report.status_code == 200, report.text
+    employee_root = "工程师复核留样后确认装配偏差"
+    saved = await case.engineer.put(report_url, json={
+        "d4_root_cause": employee_root,
+        "expected_entry_epoch": report.json()["entry_epoch"],
+        "expected_material_version": report.json()["material_version"],
+    })
+    assert saved.status_code == 200, saved.text
+    assert await _capa_snapshot(case) == (before[0], employee_root, before[2], before[3])
 
     async with case.session() as db:
-        entry = await db.scalar(select(AuditLog).where(AuditLog.record_id == case.report_id,
-            AuditLog.action == "ADOPT_RECOMMENDATION"))
-        assert entry.operated_by == case.engineer_id
+        entry = await db.scalar(select(AuditLog).where(
+            AuditLog.table_name == "capa_eightd", AuditLog.record_id == case.report_id,
+            AuditLog.action == "UPDATE", AuditLog.operated_by == case.engineer_id,
+        ))
+        assert entry is not None
 
 
 async def test_ag19_pfmea_final_submission_and_approval_require_employee_roles(draft_case):

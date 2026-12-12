@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Card, List, Tag, Button, Form, Input, Space, App, Empty, Spin, Upload, Select } from "antd";
+import { useEffect, useRef, useState } from "react";
+import { Card, List, Tag, Button, Checkbox, Form, Input, Space, App, Empty, Spin, Upload, Select } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -16,6 +16,7 @@ interface Props {
   currentRootCause: string | null;
   fmeaRefId: string | null;
   processStep?: string;
+  canDeclareSource?: boolean;
 }
 
 interface CauseOption {
@@ -23,37 +24,62 @@ interface CauseOption {
   name: string;
 }
 
-export default function D4VerificationCard({ capaId, canEdit, currentRootCause, fmeaRefId, processStep }: Props) {
+export default function D4VerificationCard({ capaId, canEdit, currentRootCause, fmeaRefId, processStep, canDeclareSource }: Props) {
   const { t } = useTranslation("capa");
-  const requests = useCapaChildRequests(capaId, [canEdit, fmeaRefId]);
+  const requests = useCapaChildRequests(capaId, [canEdit, fmeaRefId, currentRootCause, canDeclareSource]);
   const { message } = App.useApp();
   const navigate = useNavigate();
+  const reloadRequest=useRef<{cancel:()=>void}|null>(null);
+  const reloadSequence=useRef(0);
   const [items, setItems] = useState<Verification[]>([]);
   const [loading, setLoading] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [form] = Form.useForm();
   const [causeOptions, setCauseOptions] = useState<CauseOption[]>([]);
   const [selectedCause, setSelectedCause] = useState<string | undefined>(undefined);
+  const [declaresSourceCoverage, setDeclaresSourceCoverage] = useState(false);
   // Per-row Cause edit: verification_id currently being edited, value is node id or undefined (clear).
   const [editingCauseVid, setEditingCauseVid] = useState<string | null>(null);
   const [editCauseValue, setEditCauseValue] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     setItems([]); setShowForm(false); setSelectedCause(undefined);
+    setDeclaresSourceCoverage(false);
     setEditingCauseVid(null); setEditCauseValue(undefined); form.resetFields();
   }, [requests, form]);
 
   const reload = async () => {
+    // Polls and mutation reloads share this latest-read owner. An older admitted
+    // response must never restore content after a newer read denies authority.
+    reloadRequest.current?.cancel();
     const request = requests.begin();
-    if (!request.current()) return;
+    reloadRequest.current=request;
+    const sequence=++reloadSequence.current;
+    const current=()=>request.current()&&reloadRequest.current===request&&reloadSequence.current===sequence;
+    if (!current()) {request.finish();return;}
     setLoading(true);
     try {
       const rows = await listVerifications(capaId, request.signal);
-      if (request.current()) setItems(rows);
-    } catch { if (request.current()) message.error(t("d4.verificationLoadFailed")); }
-    finally { if (request.current()) setLoading(false); request.finish(); }
+      if (current()) setItems(rows);
+    } catch(error) {
+      if(current()) {
+        setItems([]);setShowForm(false);setEditingCauseVid(null);setEditCauseValue(undefined);form.resetFields();setLoading(false);
+        const status=(error as {response?:{status?:number}})?.response?.status;
+        if(status&&[401,403,404,409].includes(status)){
+          setCauseOptions([]);setSelectedCause(undefined);
+          // Also invalidate any pending source-node detail read and writes.
+          requests.invalidate();
+        }
+        message.error(t("d4.verificationLoadFailed"));
+      }
+    } finally {if(current())setLoading(false);request.finish();}
   };
-  useEffect(() => { void reload(); /* eslint-disable-line react-hooks/exhaustive-deps */ }, [capaId, requests]);
+  useEffect(() => {
+    void reload();
+    const timer=setInterval(()=>void reload(),2000);
+    return()=>{clearInterval(timer);++reloadSequence.current;reloadRequest.current?.cancel();};
+    /* eslint-disable-line react-hooks/exhaustive-deps */
+  }, [capaId, requests]);
 
   useEffect(() => {
     const request = requests.begin();
@@ -93,19 +119,24 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
       fmeaRefId && selectedCause
         ? { fmea_id: fmeaRefId, cause_node_id: selectedCause }
         : null;
+    const declareSource = canDeclareSource && declaresSourceCoverage && source_ref && currentRootCause?.trim()
+      && conclusion === "passed";
     try {
-      await createVerification(capaId, {
+      const verification = await createVerification(capaId, {
         root_cause_text: values.root_cause_text ?? currentRootCause ?? "",
         method: values.method,
         result: values.result,
         conclusion,
         evidence_attachments: evidence,
         source_ref,
+        ...(declareSource ? { source_declaration: { declares_complete_coverage: true } } : {}),
       }, request.signal);
       if (!request.current()) return;
       message.success(t("d4.verificationSaved"));
+      if (declareSource && !verification.source_proof_issued) message.warning(t("d4.sourceProofMissing"));
       form.resetFields();
       setSelectedCause(undefined);
+      setDeclaresSourceCoverage(false);
       setShowForm(false);
       await reload();
       if (!request.current()) return;
@@ -190,6 +221,7 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
                       : `⏳ ${t("verification.conclusion.draft")}`}
                   </Tag>
                   <span>{rec.root_cause_text}</span>
+                  {!!rec.known_source_origins?.length && <section aria-label="继承的已知来源限制"><p>清空或替换当前引用不解除已知来源限制</p>{rec.known_source_origins.map(origin=><p key={JSON.stringify(origin)}>{origin.fmea_id} · {origin.cause_node_id} · {origin.factory_id} · {origin.product_line_code}</p>)}</section>}
                   {causeNodeId && causeFmeaId && !isEditingCause && (
                     <Tag
                       color="blue"
@@ -270,6 +302,7 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
           onClick={() => {
             form.setFieldsValue({ root_cause_text: currentRootCause ?? "" });
             setSelectedCause(undefined);
+            setDeclaresSourceCoverage(false);
             setShowForm(true);
           }}>
           {t("d4.newVerification")}
@@ -317,13 +350,24 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
                   : t("d4.linkFmeaFirst", "请先关联 FMEA")
               }
               disabled={!fmeaRefId}
-              onChange={(v) => setSelectedCause(v)}
+              onChange={(v) => {
+                setSelectedCause(v);
+                setDeclaresSourceCoverage(false);
+              }}
             >
               {causeOptions.map((c) => (
                 <Option key={c.id} value={c.id}>{c.name}</Option>
               ))}
             </Select>
           </Form.Item>
+          {canDeclareSource && selectedCause && currentRootCause?.trim() && (
+            <Form.Item>
+              <Checkbox checked={declaresSourceCoverage} onChange={event => setDeclaresSourceCoverage(event.target.checked)}
+                data-e2e="d4-source-coverage">
+                {t("d4.declareSourceCoverage")}
+              </Checkbox>
+            </Form.Item>
+          )}
           <Space>
             <Button data-e2e="verify-pass" onClick={() => submitCreate("passed", true)}>{t("verification.conclusion.passed")}</Button>
             <Button data-e2e="verify-fail" onClick={() => submitCreate("failed", false)}>{t("verification.conclusion.failed")}</Button>
