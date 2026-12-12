@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, act, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, act, waitFor, cleanup, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { useAuthStore } from "../../store/authStore";
@@ -51,10 +51,9 @@ const page = {
 function TestPage({ report = a }: {
   report?: string;
 }) {
-  const ctx = useAgentTaskContext();
+  const ctx = useAgentTaskContext(report);
   const location = useLocation();
   return <>
-    <button onClick={() => ctx?.beginCreate(report)}>创建 {report}</button>
     <button onClick={() => ctx?.selectTask(task)}>选择 A</button>
     <span>页面 {report}</span>
     <span>地址 {location.pathname}</span>
@@ -62,14 +61,19 @@ function TestPage({ report = a }: {
   </>;
 }
 function Harness({ report = a }: {
-  report?: string;
+  report?: string | null;
 }) {
   return <MemoryRouter>
     <AgentTaskProvider>
       <AgentSidebar />
-      <TestPage report={report} />
+      {report !== null && <TestPage report={report} />}
     </AgentTaskProvider>
   </MemoryRouter>;
+}
+async function beginCreate() {
+  if (!screen.queryByRole("dialog")) fireEvent.click(await screen.findByRole("button", { name: "Agent 任务" }));
+  const drawer = within(await screen.findByRole("dialog", { name: "Agent 任务" }));
+  fireEvent.click(await drawer.findByRole("button", { name: "以本报告创建任务" }));
 }
 async function select() {
   await waitFor(() => expect(screen.getByRole("button", { name: "Agent 任务" })).toBeInTheDocument());
@@ -81,7 +85,9 @@ it("opens owned tasks without offering a new task after start permission is with
   useAuthStore.setState({ user: { user_id: "u1", permissions: { agent_task: 0 } } as any, token: "jwt" });
   render(<Harness />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Agent 任务" })).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: `创建 ${a}` }));
+  fireEvent.click(screen.getByRole("button", { name: "Agent 任务" }));
+  await screen.findByRole("dialog");
+  expect(screen.queryByRole("button", { name: "以本报告创建任务" })).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "创建任务" })).not.toBeInTheDocument();
   expect(api.listTaskInstallations).not.toHaveBeenCalled();
   await select();
@@ -298,6 +304,22 @@ describe("global user task sidebar", () => {
     });
     expect(screen.queryByRole("link", { name: `目标报告 ${a}` })).toBeNull();
   });
+  it("skips disabled task probes, rechecks enablement and drops the selection when disabled again", async () => {
+    const setRuntime = (enabled: boolean) => useAuthStore.setState(state => ({
+      user: { ...state.user!, agent_task_runtime_enabled: enabled },
+    }));
+    setRuntime(false);
+    render(<Harness />);
+    expect(api.getTaskAvailability).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Agent 任务" })).toBeNull();
+    act(() => setRuntime(true));
+    await select();
+    expect(api.getTaskAvailability).toHaveBeenCalledTimes(1);
+    act(() => setRuntime(false));
+    expect(screen.getByText("选中任务 无")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Agent 任务" })).toBeNull();
+    expect(api.getTaskAvailability).toHaveBeenCalledTimes(1);
+  });
   it("404 availability hides task entry", async () => {
     vi.mocked(api.getTaskAvailability).mockRejectedValue({ response: { status: 404 } });
     render(<Harness />);
@@ -310,16 +332,68 @@ describe("global user task sidebar", () => {
     vi.mocked(api.listTaskInstallations).mockResolvedValue({ items: [] });
     render(<Harness />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Agent 任务" })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: `创建 ${a}` }));
+    await beginCreate();
     await waitFor(() => expect(screen.getByText("暂无适用于本报告的插件安装，无法创建任务。")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "创建任务" })).toBeDisabled();
     expect(screen.queryByLabelText(/secret|密钥/i)).toBeNull();
+  });
+  it("clears creation on report navigation and unmount without losing the selected task", async () => {
+    const view = render(<Harness />);
+    await select();
+    expect(api.listTaskInstallations).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("追加指令"), { target: { value: "当前任务指令" } });
+    await beginCreate();
+    fireEvent.change(await screen.findByLabelText("初始指令"), { target: { value: "甲的资料" } });
+    view.rerender(<Harness report={b} />);
+    expect(screen.queryByRole("region", { name: "创建任务" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: `目标报告 ${a}` })).toBeInTheDocument();
+    expect(api.listTaskInstallations).toHaveBeenCalledTimes(1);
+    await beginCreate();
+    expect(screen.getByText(`创建目标报告 ${b}`)).toBeVisible();
+    expect(screen.getByLabelText("初始指令")).toHaveValue("");
+    expect(api.listTaskInstallations).toHaveBeenLastCalledWith(b, expect.any(AbortSignal));
+    view.rerender(<Harness report={null} />);
+    expect(screen.queryByRole("button", { name: "以本报告创建任务" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "创建任务" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: `目标报告 ${a}` })).toBeInTheDocument();
+    expect(screen.getByLabelText("追加指令")).toHaveValue("当前任务指令");
+    expect(api.createTask).not.toHaveBeenCalled();
+  });
+  it("ignores a late creation response after leaving its report", async () => {
+    let finish!: () => void;
+    vi.mocked(api.createTask).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ...task, task_id: b });
+    }));
+    const view = render(<Harness />);
+    await select();
+    await beginCreate();
+    await waitFor(() => expect(screen.getByLabelText("初始指令")).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("初始指令"), { target: { value: "读取报告" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建任务" }));
+    const signal = vi.mocked(api.createTask).mock.calls[0][1]!;
+    view.rerender(<Harness report={b} />);
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish());
+    expect(screen.getByLabelText("选择任务")).toHaveValue(a);
+    expect(screen.getByRole("button", { name: "以本报告创建任务" })).toBeEnabled();
+  });
+  it("drops an unconfirmed creation when credentials refresh", async () => {
+    render(<Harness />);
+    await beginCreate();
+    fireEvent.change(await screen.findByLabelText("初始指令"), { target: { value: "甲的资料" } });
+    act(() => {
+      localStorage.setItem("access_token", "new-jwt");
+      useAuthStore.setState({ token: "new-jwt" });
+    });
+    expect(screen.queryByRole("region", { name: "创建任务" })).not.toBeInTheDocument();
+    expect(api.listTaskInstallations).toHaveBeenCalledTimes(1);
+    expect(api.createTask).not.toHaveBeenCalled();
   });
   it("creates with exact immutable explicit report body", async () => {
     vi.mocked(api.createTask).mockResolvedValue(task);
     render(<Harness />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Agent 任务" })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: `创建 ${a}` }));
+    await beginCreate();
     await waitFor(() => expect(screen.getByLabelText("初始指令")).toBeEnabled());
     fireEvent.change(screen.getByLabelText("初始指令"), { target: { value: "读取事实" } });
     fireEvent.click(screen.getByRole("button", { name: "创建任务" }));
@@ -383,7 +457,7 @@ it("keeps Enter addressed to bound A after selecting B; only explicit new task u
   await select();
   fireEvent.change(screen.getByLabelText("选择任务"),{target:{value:a}});
   await waitFor(() => expect(screen.getByText("当前接收方：模型甲 · 1")).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button",{name:`创建 ${a}`}));
+  await beginCreate();
   await waitFor(() => expect(screen.getByLabelText("新任务模型")).toBeEnabled());
   fireEvent.change(screen.getByLabelText("新任务模型"),{target:{value:b}});
   fireEvent.change(screen.getByLabelText("追加指令"),{target:{value:"继续甲"}});
@@ -418,10 +492,10 @@ it('discards late model options after changing the creation report',async()=>{
   vi.mocked(api.listTaskInstallations).mockResolvedValue({items:[{installation_id:a,plugin_key:'openqms.controlled-d5-model',plugin_version:'1'}]});
   const view=render(<Harness />);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Agent 任务'})).toBeInTheDocument());
-  fireEvent.click(screen.getByRole('button',{name:`创建 ${a}`}));
+  await beginCreate();
   await waitFor(()=>expect(api.listModelDeployments).toHaveBeenCalledTimes(1));
   view.rerender(<Harness report={b}/>);
-  fireEvent.click(screen.getByRole('button',{name:`创建 ${b}`}));
+  await beginCreate();
   await act(async()=>resolve({items:[{deployment_id:a,name:'迟到旧模型',version:'1',kind:'local'}]}));
   expect(screen.queryByText(/迟到旧模型/)).toBeNull();
   expect(screen.getByRole('button',{name:'用 所选模型 开始新任务（自由对话）'})).toBeDisabled();
@@ -441,7 +515,7 @@ it('explicit source-free start uses selected approved model without rewriting fr
   vi.mocked(api.createTask).mockReturnValue(new Promise(()=>{}));
   render(<Harness />);
   await waitFor(()=>expect(screen.getByRole('button',{name:'Agent 任务'})).toBeInTheDocument());
-  fireEvent.click(screen.getByRole('button',{name:`创建 ${a}`}));
+  await beginCreate();
   fireEvent.change(await screen.findByLabelText('新任务模型'),{target:{value:b}});
   fireEvent.change(screen.getByLabelText('初始指令'),{target:{value:'保留自由输入'}});
   fireEvent.click(screen.getByRole('button',{name:'用 模型乙 · 2 开始新任务（仅根据当前根因）'}));
@@ -496,7 +570,7 @@ it('separates D4 analysis creation using only server-approved D4 profile and fix
    {deployment_id:b,name:'D4候选模型',version:'1',kind:'cloud',profile:'model_d4_candidate_v1',installation_id:a},
  ]});
  vi.mocked(api.createTask).mockReturnValue(new Promise(()=>{}));
- render(<Harness/>);await screen.findByRole('button',{name:'Agent 任务'});fireEvent.click(screen.getByRole('button',{name:`创建 ${a}`}));
+ render(<Harness/>);await screen.findByRole('button',{name:'Agent 任务'});await beginCreate();
  fireEvent.change(await screen.findByLabelText('新任务类型'),{target:{value:'d4'}});
  await waitFor(() => expect(screen.getByLabelText('新任务模型')).toHaveValue(b));
  fireEvent.change(await screen.findByLabelText('D4 输入 FMEA'),{target:{value:a}});
@@ -510,7 +584,7 @@ it('separates D4 analysis creation using only server-approved D4 profile and fix
 it('offers only complete-source R6 D5 deployments for new D5 tasks',async()=>{
  vi.mocked(api.listTaskInstallations).mockResolvedValue({items:[{installation_id:a,plugin_key:'openqms.controlled-d5-model',plugin_version:'1'}]});
  vi.mocked(api.listModelDeployments).mockResolvedValue({items:[{deployment_id:a,name:'旧版部署',version:'1',kind:'cloud',profile:'model_d5_proposal_v1'},{deployment_id:b,name:'完整来源部署',version:'2',kind:'cloud',profile:'model_d5_proposal_r6_v1'}]});
- render(<Harness/>);await screen.findByRole('button',{name:'Agent 任务'});fireEvent.click(screen.getByRole('button',{name:`创建 ${a}`}));
+ render(<Harness/>);await screen.findByRole('button',{name:'Agent 任务'});await beginCreate();
  const picker=await screen.findByLabelText('新任务模型');
  await waitFor(()=>expect(picker).toHaveTextContent('完整来源部署'));
  expect(picker).not.toHaveTextContent('旧版部署');
@@ -520,11 +594,11 @@ it('never paints a late FMEA cause from a previous creation report',async()=>{
  const fmea=await import('../../api/fmea');let resolve!:(v:any)=>void;
  vi.mocked(fmea.getFMEA).mockReturnValueOnce(new Promise(r=>resolve=r));
  vi.mocked(api.listTaskInstallations).mockResolvedValue({items:[{installation_id:a,plugin_key:'openqms.controlled-d5-model',plugin_version:'1'}]});
- const view=render(<Harness/>);await screen.findByRole('button',{name:'Agent 任务'});fireEvent.click(screen.getByRole('button',{name:`创建 ${a}`}));
+ const view=render(<Harness/>);await screen.findByRole('button',{name:'Agent 任务'});await beginCreate();
  fireEvent.change(await screen.findByLabelText('新任务类型'),{target:{value:'d4'}});
  fireEvent.change(await screen.findByLabelText('D4 输入 FMEA'),{target:{value:a}});
  await waitFor(()=>expect(fmea.getFMEA).toHaveBeenCalled());
- view.rerender(<Harness report={b}/>);fireEvent.click(screen.getByRole('button',{name:`创建 ${b}`}));
+ view.rerender(<Harness report={b}/>);await beginCreate();
  await act(async()=>resolve({graph_data:{nodes:[{id:'old-cause',type:'FailureCause',name:'旧报告受限原因'}]}}));
  expect(screen.queryByText('旧报告受限原因')).toBeNull();
  expect(screen.getByLabelText('D4 输入原因节点')).toHaveValue('');

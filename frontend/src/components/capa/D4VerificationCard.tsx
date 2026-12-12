@@ -45,10 +45,10 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
   useEffect(() => {
     setItems([]); setShowForm(false); setSelectedCause(undefined);
     setDeclaresSourceCoverage(false);
-    setEditingCauseVid(null); setEditCauseValue(undefined); form.resetFields();
-  }, [requests, form]);
+    setEditingCauseVid(null); setEditCauseValue(undefined);
+  }, [requests]);
 
-  const reload = async () => {
+  const reload = async (mode: "foreground" | "poll" = "foreground") => {
     // Polls and mutation reloads share this latest-read owner. An older admitted
     // response must never restore content after a newer read denies authority.
     reloadRequest.current?.cancel();
@@ -57,13 +57,13 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
     const sequence=++reloadSequence.current;
     const current=()=>request.current()&&reloadRequest.current===request&&reloadSequence.current===sequence;
     if (!current()) {request.finish();return;}
-    setLoading(true);
+    if (mode === "foreground") setLoading(true);
     try {
       const rows = await listVerifications(capaId, request.signal);
       if (current()) setItems(rows);
     } catch(error) {
       if(current()) {
-        setItems([]);setShowForm(false);setEditingCauseVid(null);setEditCauseValue(undefined);form.resetFields();setLoading(false);
+        setItems([]);setShowForm(false);setEditingCauseVid(null);setEditCauseValue(undefined);setLoading(false);
         const status=(error as {response?:{status?:number}})?.response?.status;
         if(status&&[401,403,404,409].includes(status)){
           setCauseOptions([]);setSelectedCause(undefined);
@@ -76,7 +76,7 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
   };
   useEffect(() => {
     void reload();
-    const timer=setInterval(()=>void reload(),2000);
+    const timer = setInterval(() => void reload("poll"), 2000);
     return()=>{clearInterval(timer);++reloadSequence.current;reloadRequest.current?.cancel();};
     /* eslint-disable-line react-hooks/exhaustive-deps */
   }, [capaId, requests]);
@@ -134,7 +134,6 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
       if (!request.current()) return;
       message.success(t("d4.verificationSaved"));
       if (declareSource && !verification.source_proof_issued) message.warning(t("d4.sourceProofMissing"));
-      form.resetFields();
       setSelectedCause(undefined);
       setDeclaresSourceCoverage(false);
       setShowForm(false);
@@ -300,7 +299,6 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
       {canEdit && !showForm && (
         <Button data-e2e="d4-verification-new" icon={<PlusOutlined />} size="small"
           onClick={() => {
-            form.setFieldsValue({ root_cause_text: currentRootCause ?? "" });
             setSelectedCause(undefined);
             setDeclaresSourceCoverage(false);
             setShowForm(true);
@@ -309,7 +307,8 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
         </Button>
       )}
       {showForm && (
-        <Form form={form} layout="vertical" size="small" style={{ marginTop: 12 }}>
+        <Form form={form} clearOnDestroy initialValues={{ root_cause_text: currentRootCause ?? "" }}
+          layout="vertical" size="small" style={{ marginTop: 12 }}>
           <Form.Item name="root_cause_text" label={t("d4.rootCause")} data-e2e="verification-root-cause">
             <Input.TextArea rows={2} />
           </Form.Item>

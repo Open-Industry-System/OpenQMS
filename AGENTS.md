@@ -56,6 +56,7 @@
 | 模块门禁验收 | `make check-module-gates MODULE=<模块>` |
 | 查看门禁模块和测试层 | `make list-module-gates` |
 | Agent 完整产品门禁 | `make check-module-gates MODULE=agent` |
+| CAPA / 8D 模块门禁 | `make check-module-gates MODULE=capa-8d` |
 | 前端类型检查 | `make check-frontend-tsc` |
 | 前端构建 | `make check-frontend-build` |
 | 后端测试＋前端类型检查与构建 | `make check` |
@@ -72,6 +73,14 @@
 - 服务层沿用既有异常约定（如 `ValueError`），由 API 映射为适当响应；列表沿用 `{ items, total, page, page_size }`。
 - 前端 API 调用、页面、共享组件、状态和业务类型各归其位；遵循现有中文 UI 和单据编号约定。
 - 不通过通用更新或直接数据库写入绕过状态机、审批与证据要求。目标目录结构按设计逐步落实，不因读到文档就全仓搬迁。
+
+## 后端 Agent 执行框架
+
+- 新增或修改后端 Agent 工作流时，统一复用 [Pi Agent Core 入口](backend/pi-agent/agent.mjs)，由 Pi 驱动推理回合、工具执行和等待续接。禁止另写执行循环或在 Pi 不可用时回退到自研框架。
+- OpenQMS 负责模型出口、凭据、身份与完整来源校验、业务写入和审计。不得向 Pi 进程传递密钥、运行令牌或业务正文。D4/D5 建议仍须员工确认后才能写入正式报告。
+- 常驻助手由后端按[当前权限与页面状态](docs/permissions.md#ai-助手)限定工具，Pi 可直接回答或组合调用获准工具。知识检索单独授权，报告操作由员工发起。涉及助手和 8D 的跨模块改动同时验证 `agent` 与 `capa-8d`，区分合成模型回归和真实模型验收。
+- 维护 8D 页面时保留 [8D-07 浏览器门禁](frontend/e2e/specs/m1-core/capa-8d-gates.spec.ts)。验证区正常轮询不闪烁，撤权后清除证据。不要靠停掉轮询、忽略控制台错误或开放已关闭的任务和预览接口通过检查。
+- 修改执行链时，用真实 Pi 进程验证正常执行、撤权停止和 Pi 不可用时零模型调用。参见[项目笔记](NOTE.md)和 [ADR-0021](docs/DECISIONS.md#adr-0021--后端-agent-统一使用-pi-agent-core)。
 
 ## 权限、审计与数据同步
 

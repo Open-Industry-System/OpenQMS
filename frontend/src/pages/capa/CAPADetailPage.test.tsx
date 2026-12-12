@@ -11,14 +11,9 @@ import * as fmeaApi from "../../api/fmea";
 import CAPADetailPage from "./CAPADetailPage";
 
 const route = vi.hoisted(() => ({ id: "test-report-id" }));
-const prerequisiteProbe = vi.hoisted(() => ({ before: null as null | (() => Promise<void>) }));
-vi.mock("../../components/capa/D4RecPanel", async () => {
-  const actual = await vi.importActual<typeof import("../../components/capa/D4RecPanel")>("../../components/capa/D4RecPanel");
-  return { default: (props: any) => { prerequisiteProbe.before = props.beforeAdopt; return <actual.default {...props} />; } };
-});
 const verificationCard = vi.hoisted(() => vi.fn());
-const agentContext = vi.hoisted(() => ({ value: null as any }));
-vi.mock("../../components/agent/AgentTaskContext", () => ({ useAgentTaskContext: () => agentContext.value }));
+const agentContext = vi.hoisted(() => ({ value: null as any, report: vi.fn() }));
+vi.mock("../../components/agent/AgentTaskContext", () => ({ useAgentTaskContext: (reportId?: string) => { agentContext.report(reportId); return agentContext.value; } }));
 beforeEach(() => { agentContext.value = null; });
 
 configure({ testIdAttribute: "data-e2e" });
@@ -57,7 +52,6 @@ vi.mock("../../api/capa", async () => {
     getD3Snapshots: vi.fn(),
     getD3Report: vi.fn(),
     getD3Advice: vi.fn(),
-    getD4Recommendations: vi.fn(),
     listVerifications: vi.fn().mockResolvedValue([]),
     getD7Recommendations: vi.fn(),
     listD7Actions: vi.fn().mockResolvedValue([]),
@@ -153,7 +147,6 @@ describe("CAPADetailPage D3ContainmentPanel integration", () => {
       ai_draft_enabled: false,
       llm_provider: null,
     });
-    vi.mocked(capaApi.getD4Recommendations).mockResolvedValue({ items: [], stages: [] });
   });
 
   it("renders D3ContainmentPanel at D3_INTERIM", async () => {
@@ -244,7 +237,6 @@ describe("CAPADetailPage D3ContainmentPanel integration", () => {
     vi.mocked(capaApi.getD3Snapshots).mockResolvedValue([]);
     vi.mocked(capaApi.getD3Report).mockResolvedValue(null);
     vi.mocked(capaApi.getD3Advice).mockResolvedValue({ advice: [] });
-    vi.mocked(capaApi.getD4Recommendations).mockResolvedValue({ items: [], stages: [] });
 
     renderPage();
 
@@ -271,7 +263,6 @@ describe("CAPADetailPage supplier risk input", () => {
     vi.mocked(capaApi.getD3Runs).mockResolvedValue([]);
     vi.mocked(capaApi.getD3Adoptions).mockResolvedValue([]);
     vi.mocked(capaApi.getD3Executions).mockResolvedValue([]);
-    vi.mocked(capaApi.getD4Recommendations).mockResolvedValue({ items: [], stages: [] });
     vi.mocked(capaApi.getD7Recommendations).mockResolvedValue({ recommendations: [] } as any);
     vi.mocked(capaApi.getDocGateImpact).mockResolvedValue({ status: "done", affected_docs: [] } as any);
     vi.mocked(capaApi.getDocGateAudit).mockResolvedValue({ audit_run_id: null, audits: [] } as any);
@@ -1013,13 +1004,12 @@ describe("CAPADetailPage explicit Agent task target", () => {
     mockSupplierOptions();
     vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({ ai_draft_enabled: false, llm_provider: null });
     const reportId = "00000000-0000-4000-8000-000000000001";
-    const beginCreate = vi.fn();
-    agentContext.value = { available: true, canStart: true, beginCreate };
+    agentContext.value = { available: true, canStart: true };
     useAuthStore.setState({ user: { user_id: "u1", permissions: { capa: 1 } } as any, token: "test-token" });
     vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, report_id: reportId } as any);
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "以本报告创建任务" }));
-    expect(beginCreate).toHaveBeenCalledWith(reportId);
+    await waitFor(() => expect(agentContext.report).toHaveBeenLastCalledWith(reportId));
+    expect(screen.queryByRole("button", { name: "以本报告创建任务" })).not.toBeInTheDocument();
   });
 });
 
@@ -1048,7 +1038,6 @@ describe("Task 5 reviewed outcome integration", () => {
     vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue(structuredClone(review) as any);
     vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({ ai_draft_enabled: true, llm_provider: null });
     vi.mocked(capaApi.getD7Recommendations).mockResolvedValue({ recommendations: [] } as any);
-    vi.mocked(capaApi.getD4Recommendations).mockResolvedValue({ items: [], stages: [] });
   });
   it("only the visible current panel supplies decision expectations and duplicate approval is disabled", async () => {
     vi.mocked(capaApi.advanceCAPA).mockReturnValue(new Promise(() => {}));
@@ -1205,8 +1194,6 @@ describe("Task 5 reviewed outcome integration", () => {
     ["D6_VERIFICATION", "d6_verification", /Effect Verification|^效果验证$/],
   ])("%s stays writable without per-step approval", async (status, key, label) => {
     vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status } as any);
-    // Isolate only recommendation transport; the actual page form and writer remain under test.
-    if (status === "D5_CORRECTION") vi.spyOn(capaApi, "getD5Recommendations").mockResolvedValue({ existing_controls: [], general_suggestions: [], stages: [] });
     renderPage();
     const field = await screen.findByRole("textbox", { name: label });
     fireEvent.change(field, { target: { value: "现场实施材料" } }); fireEvent.blur(field);
@@ -1290,17 +1277,25 @@ describe("Task 5 reviewed outcome integration", () => {
     expect(screen.getByTestId("capa-knowledge-resink")).not.toHaveClass("ant-btn-loading");
   });
 
-  it.each(["success", "denial"])("a cancelled actual beforeAdopt rejects rather than granting continuation on late %s", async outcome => {
+  it.each(["success", "denial"])("a late manual D4 write %s cannot affect the next credential's report", async outcome => {
     const write = deferred<any>();
-    vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status: "D4_ROOT_CAUSE", d4_root_cause: "Original" } as any);
+    const before = { ...mockCapa, status: "D4_ROOT_CAUSE", d4_root_cause: "Original" };
+    vi.mocked(capaApi.getCAPA).mockResolvedValueOnce(before as any)
+      .mockResolvedValue({ ...before, d4_root_cause: "New credential material" } as any);
     vi.mocked(capaApi.updateCAPA).mockReturnValueOnce(write.promise);
-    renderPage(); const field = await screen.findByRole("textbox");
+    renderPage();
+    const field = await screen.findByDisplayValue("Original");
     fireEvent.change(field, { target: { value: "Unsaved material" } });
-    const result = prerequisiteProbe.before!().then(() => ({ resolved: true }), error => ({ error }));
+    fireEvent.blur(field);
     expect(capaApi.updateCAPA).toHaveBeenCalledTimes(1);
+    const signal = vi.mocked(capaApi.updateCAPA).mock.calls[0][2]!;
     await act(async () => { useAuthStore.setState({ token: "credential-B" }); });
-    await act(async () => outcome === "success" ? write.resolve({ ...mockCapa, status: "D4_ROOT_CAUSE" }) : write.reject({ response: { status: 403 } }));
-    expect(await result).toMatchObject({ error: { name: "CanceledError" } });
+    expect(signal.aborted).toBe(true);
+    const current = await screen.findByDisplayValue("New credential material");
+    await act(async () => outcome === "success"
+      ? write.resolve({ ...before, d4_root_cause: "Unsaved material" })
+      : write.reject({ response: { status: 403 } }));
+    expect(current).toHaveValue("New credential material");
   });
 
 });

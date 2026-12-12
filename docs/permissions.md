@@ -78,9 +78,25 @@ OpenQMS 使用**角色 + 模块权限等级 + 工厂/产品线范围**三级权�
 
 ---
 
+## AI 助手
+
+「AI 对话」使用 `POST /api/agent/assistant`，要求当前账号具备 `agent_task CREATE` 且能访问当前工厂。携带报告 ID 时还要能查看该报告。任务运行时关闭时仍可进行一般对话。独立「知识问答」使用 `POST /api/search/ask`，要求 `knowledge_graph VIEW` 和已配置的向量检索服务。两项权限分别判断。
+
+登录响应中的 `user.agent_task_runtime_enabled` 与 `GET /api/auth/me` 中的同名字段只说明任务服务开关。前端收到关闭信号时不探测任务路由。开启不代表拥有任务创建、报告读取或来源访问权限。
+
+| AI 对话工具 | 在对话权限之外的可用条件 | 返回内容 |
+|---|---|---|
+| `search_knowledge` | 满足知识问答条件，复核 CAPA 来源及其他引用的模块与厂线范围 | 原问题的答案与引用 |
+| `open_tasks` | 任务运行时开启且具有 `capa VIEW` | 打开 Agent 任务的入口 |
+| `show_history` | 当前报告可查看 | 查看历史建议的入口，读取时另验来源 |
+| `prepare_task` | 满足打开任务条件，当前报告可查看，有可用安装，入口未处于 `draining` | 当前报告的任务设置入口 |
+| `analyze_d4`、`suggest_d5` | 满足准备任务条件，另需 `capa EDIT`、启用 R6 生成、处于对应报告阶段且有匹配安装和流程的可选部署。D4 正式根因须为空，页面可进一步隐藏已启动或编辑中的操作 | 对应阶段的分析入口 |
+
+[工具目录](../backend/app/services/agent/assistant_tools.py)由服务端生成。工具执行前和回答交付前重查权限。模型不能传入工具参数或指定其他目标。员工点击后，任务创建、分析、确认写入和审批仍由各业务接口独立授权。
+
 ## Agent 任务与插件管理（R1）
 
-新接口由 `AGENT_TASK_RUNTIME_ENABLED` 控制，默认关闭；关闭时在租户解析和认证前返回 404。旧 Agent 路径保持原有权限规则。
+本节任务与插件接口由 `AGENT_TASK_RUNTIME_ENABLED` 控制，默认关闭；关闭时在租户解析和认证前返回 404。旧 Agent 路径保持原有权限规则。
 
 | 接口 | 当前权限与范围要求 |
 |---|---|

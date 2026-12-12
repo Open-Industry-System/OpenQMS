@@ -25,7 +25,20 @@ test('R6 normal employee source review, correction and local approval', async ({
   await context.route('**/*',route=>{const url=route.request().url();return url.startsWith('data:')||origins.has(new URL(url).origin)?route.continue():route.abort();});
   await context.addInitScript(tenant=>{localStorage.setItem('tenant_slug',tenant);localStorage.setItem('openqms_locale','zh-CN');},process.env.AGENT_BROWSER_TENANT!);
   if(!savedSession){await page.goto('/login');await page.locator('#username').fill(details.username);await page.locator('#password').fill(details.password);await page.locator('button[type=submit]').click();await expect(page).toHaveURL(/dashboard/);}
-  await page.goto(`/capa/${report}`);
+  // The closed report loads the signed review separately after the report.
+  // Wait for that request before checking its contents, including on a cold page.
+  const [review] = await Promise.all([
+    details.phase === 'closed' ? page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/capa/${report}/outcome-review` &&
+      response.request().method() === 'GET', {timeout: 20000}) : undefined,
+    page.goto(`/capa/${report}`),
+  ]);
+  if (review) expect(review.status()).toBe(200);
+
+  async function suggestions(){
+    await page.getByRole('button',{name:'AI 助手',exact:true}).click();
+    await page.getByRole('button',{name:'查看报告历史建议',exact:true}).click();
+  }
 
   async function inspectSources(kind:string,id:string,button:string){
     const pending=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith(`/sources/${kind}/${id}`));
@@ -78,8 +91,13 @@ test('R6 normal employee source review, correction and local approval', async ({
     const launched=page.waitForResponse(r=>/^\/api\/agent\/tasks\/[^/]+\/launch$/.test(new URL(r.url()).pathname)&&r.request().method()==='POST',{timeout:150000});
     let launchReturned=false;void launched.then(()=>{launchReturned=true;},()=>{launchReturned=true;});
     if(details.chat){
-      await page.getByRole('button',{name:d4?'AI 分析根因':'AI 生成措施',exact:true}).click();
+      await page.getByRole('button',{name:'AI 助手',exact:true}).click();
       await expect(sidebar).toContainText('8D 报告');
+      const action=sidebar.getByRole('button',{name:d4?'分析当前报告的根因':'根据根因提出措施',exact:true});
+      await expect(action).toBeVisible();
+      await expect(sidebar.getByRole('textbox',{name:'输入问题'})).toBeEnabled();
+      await expect(sidebar.getByRole('tab')).toHaveCount(0);
+      await action.click();
       await expect(sidebar.getByLabel('插件安装',{exact:true})).toHaveCount(0);
       await expect(sidebar.getByRole('button',{name:'启动模型任务',exact:true})).toHaveCount(0);
       if(d4){
@@ -87,7 +105,8 @@ test('R6 normal employee source review, correction and local approval', async ({
         await page.locator('.ant-select-dropdown:visible').getByText(/定位销磨损导致孔径超差/).click();
       }
     }else{
-      await page.getByRole('button',{name:'以本报告创建任务',exact:true}).click();
+      await page.getByRole('button',{name:'Agent 任务',exact:true}).click();
+      await sidebar.getByRole('button',{name:'以本报告创建任务',exact:true}).click();
       await expect(sidebar).toContainText(`创建目标报告 ${report}`);
       await sidebar.getByLabel('插件安装',{exact:true}).selectOption(details.installation);
       await sidebar.getByLabel('新任务类型',{exact:true}).selectOption(d4?'d4':'d5');
@@ -120,7 +139,19 @@ test('R6 normal employee source review, correction and local approval', async ({
       }
     }else{
       await expect.poll(()=>checkpoint?.question,{timeout:120000}).toBeTruthy();expect(checkpoint.checkpoint_id).toBeTruthy();
-      await expect(sidebar).toContainText(checkpoint.question);await expect.poll(()=>emptyProposals?.items?.length,{timeout:20000}).toBe(0);
+      await expect(sidebar).toContainText(checkpoint.question);
+      if(details.chat){
+        // The UI mounts result cards only once the task finishes. Independently
+        // verify that no proposal exists before this employee resumes the run.
+        const employeeHeaders=await creation.request().allHeaders();
+        const pending=await context.request.get(new URL(`/api/capa/${report}/d5-proposals`,creation.url()).href,{
+          headers:{authorization:employeeHeaders.authorization,'X-Tenant-ID':process.env.AGENT_BROWSER_TENANT!},
+          maxRedirects:0,
+        });
+        expect(pending.status()).toBe(200);
+        emptyProposals=await pending.json();
+      }
+      await expect.poll(()=>emptyProposals?.items?.length,{timeout:20000}).toBe(0);
       entry.checkpoint=checkpoint;entry.proposals_before_continue=emptyProposals;entry.stage='waiting-for-employee';await preserve();
       const continued=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/agent/tasks/${task.task_id}/messages`&&r.request().method()==='POST');
       await sidebar.getByRole('button',{name:continueLabel,exact:true}).click();const message=await continued;expect(message.status()).toBe(202);
@@ -130,18 +161,36 @@ test('R6 normal employee source review, correction and local approval', async ({
     const response=await launched;entry.launch={status:response.status(),command:response.request().postDataJSON(),body:await response.json()};entry.stage='launch-returned';await preserve();
     expect(new URL(response.url()).pathname).toBe(`/api/agent/tasks/${taskId}/launch`);
     expect(response.status()).toBe(200);expect(await response.finished()).toBeNull();
-    if(details.chat)await expect(sidebar.getByRole('button',{name:d4?'是，填入 D4':'是，填入 D5',exact:true})).toBeVisible();
+    if(details.chat){
+      await expect(sidebar).toHaveAccessibleName('AI 助手');
+      await expect(sidebar.getByRole('button',{name:d4?'是，填入 D4':'是，填入 D5',exact:true})).toBeVisible();
+      await expect(sidebar.getByRole('textbox',{name:'修改意见'})).toBeEnabled();
+      const processButton=sidebar.getByRole('button',{name:'查看分析过程',exact:true});
+      await expect(processButton).toBeVisible();
+      await processButton.click();
+      await expect(sidebar.getByRole('region',{name:'分析过程'})).toContainText('完成');
+      await sidebar.getByRole('button',{name:'收起分析过程',exact:true}).click();
+      await expect(sidebar.getByRole('tab')).toHaveCount(0);
+      // The question-d4 exercise uses a synthetic report and loopback model.
+      await writeFile(path.join(artifacts,'assistant.png'),await page.screenshot(),{mode:0o600});
+    }
     if(d4)expect(command.initial_text).toBe('analyze_d4_candidate_v1');
   }else if(details.phase==='view-candidate'){
+    await suggestions();
     await inspectSources('d4-candidate',details.candidate,`依据详情 ${details.candidate}`);
     await expect(page.getByLabel(`核对并确认 ${details.candidate}`,{exact:true})).toHaveCount(0);
     await expect(page.getByRole('button',{name:'确认正式根因',exact:true})).toHaveCount(0);
   }else if(details.phase==='confirm'){
+    await suggestions();
     await inspectSources('d4-candidate',details.candidate,`依据详情 ${details.candidate}`);
     await page.getByLabel(`核对并确认 ${details.candidate}`,{exact:true}).click();await page.getByLabel('最终根因',{exact:true}).fill(details.final_text);
     await clickWrite('确认正式根因',`/d4-candidates/${details.candidate}/confirm`);await page.reload();
+    await expect(page.locator('#r6-d4-root-cause')).toHaveValue(details.final_text);
+    await suggestions();
+    await expect(page.getByRole('button',{name:`依据详情 ${details.candidate}`,exact:true})).toBeVisible();
     await expect(page.getByLabel(`核对并确认 ${details.candidate}`,{exact:true})).toHaveCount(0);
   }else if(details.phase==='adopt'){
+    await suggestions();
     await inspectSources('d5-proposal',details.proposal,`查看建议依据 ${details.proposal}`);
     await inspectSources('d5-proposal',details.other_proposal,`查看建议依据 ${details.other_proposal}`);
     await page.getByLabel(`最终措施 ${details.proposal}`,{exact:true}).fill(details.adopted_text);
@@ -155,7 +204,9 @@ test('R6 normal employee source review, correction and local approval', async ({
     await page.getByLabel(`采纳 ${details.proposal}`,{exact:true}).click();await expect.poll(()=>!!lost).toBe(true);
     await mkdir(artifacts,{recursive:true});await writeFile(path.join(artifacts,'adoption-response-loss.json'),JSON.stringify(lost),{mode:0o600});
     await page.unroute(`**/api/capa/${report}/d5-proposals/${details.proposal}/adopt`);await page.reload();
-    await expect(page.getByText(details.adopted_text,{exact:true}).first()).toBeVisible();
+    await expect(page.locator('#r6-d5-formal-measures')).toContainText(details.adopted_text);
+    await suggestions();
+    await expect(page.getByText('已采纳',{exact:true})).toBeVisible();
     await expect(page.getByLabel(`最终措施 ${details.proposal}`,{exact:true})).toHaveCount(0);
   }else if(details.phase==='manual'){
     const field=page.locator('.ant-form-item').filter({hasText:'永久纠正措施'}).locator('textarea');
@@ -180,7 +231,9 @@ test('R6 normal employee source review, correction and local approval', async ({
     await sidebar.getByRole('button',{name:'撤回选中建议',exact:true}).click();const response=await pending;expect(response.status()).toBe(200);expect(await response.json()).toEqual([{proposal_id:details.withdrawn,outcome:'withdrawn'}]);
     await expect(sidebar.getByText(`${details.withdrawn}：withdrawn`,{exact:true})).toBeVisible();
     await page.getByRole('button',{name:'关闭任务侧栏',exact:true}).click();await page.reload();
-    await expect(page.getByText('已撤回',{exact:true})).toBeVisible();await expect(page.getByLabel(`最终措施 ${details.withdrawn}`,{exact:true})).toHaveCount(0);await expect(page.getByText(details.final_text,{exact:true}).first()).toBeVisible();
+    await expect(page.locator('#r6-d5-formal-measures')).toContainText(details.final_text);
+    await suggestions();
+    await expect(page.getByText('已撤回',{exact:true})).toBeVisible();await expect(page.getByLabel(`最终措施 ${details.withdrawn}`,{exact:true})).toHaveCount(0);
   }else if(details.phase==='local-close'){
     await advance('D6_VERIFICATION');const field=page.locator('.ant-form-item').filter({hasText:'效果验证'}).locator('textarea');
     await field.fill('合成员工执行既有点检及更换后，同一工艺窗口复测200件0件超差；人工核对执行记录，持续效果需后续监测。');
@@ -214,8 +267,12 @@ test('R6 normal employee source review, correction and local approval', async ({
     await page.getByLabel('本地预防理由',{exact:true}).fill('既有控制执行遗漏，纠正执行及记录。');await clickWrite('保存本地预防','/local-prevention');
     await page.getByLabel('传播处置审阅理由',{exact:true}).fill('来源受限，本轮经验、知识、横向、供应商风险正文传播均不执行。');await clickWrite('记录本轮不执行审阅','/propagation-review');
     await page.reload();
-    await expect(page.getByText('执行现行开班定位销检查及既有磨损件更换要求，记录责任人和结果；不增加频次、阈值或文件义务。',{exact:true})).toBeVisible();
-    await expect(page.locator('.ant-form-item').filter({hasText:'预防复发措施'}).locator('textarea')).toBeDisabled();
+    const prevention = '执行现行开班定位销检查及既有磨损件更换要求，记录责任人和结果；不增加频次、阈值或文件义务。';
+    const record = page.locator('section').filter({has:page.getByRole('heading',{name:'prevention · 版本 1',exact:true})});
+    await expect(record.getByText(prevention,{exact:true})).toBeVisible();
+    const manualField = page.locator('.ant-form-item').filter({hasText:'预防复发措施'}).locator('textarea');
+    await expect(manualField).toBeDisabled();
+    await expect(manualField).toHaveValue(prevention);
     await advance('D7_COMPLETED');await page.reload();await advance('D8_GATE_PENDING');await page.reload();
     await expect(page.getByLabel(`选择受影响文档 ${details.fmea_id}`,{exact:true})).toBeVisible();await page.getByLabel('人工分析理由',{exact:true}).fill(details.impact_reason);await clickWrite('保存人工分析','/manual-doc-analysis');await page.reload();
     await expect(page.getByText('人工分析已记录；模型未运行，尚须独立门禁处置。',{exact:true})).toBeVisible();
@@ -230,8 +287,13 @@ test('R6 normal employee source review, correction and local approval', async ({
     const approved=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith(`/capa/${report}/advance`)&&r.request().method()==='POST');await page.locator('[data-e2e="capa-approve"]').click();const response=await approved;expect(response.status()).toBe(200);expect(response.request().postDataJSON().expected_outcome_revision).toMatch(/^[a-f0-9]{64}$/);
     await expect(page.locator('[data-e2e="capa-outcome-binding"]')).toHaveText('已核对审核版本');
   }else if(details.phase==='closed'){
-    await expect(page.locator('[data-e2e="capa-outcome-core"]')).toContainText(details.manual_text);await expect(page.getByText(details.final_text,{exact:true}).first()).toBeVisible();await expect(page.getByLabel(`最终措施 ${details.withdrawn}`,{exact:true})).toHaveCount(0);
+    await expect(page.locator('[data-e2e="capa-outcome-core"]')).toContainText(details.manual_text);await expect(page.getByText(details.final_text,{exact:true}).first()).toBeVisible();
+    await suggestions();
+    await expect(page.getByText('已撤回',{exact:true})).toBeVisible();
+    await expect(page.getByLabel(`最终措施 ${details.withdrawn}`,{exact:true})).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await page.getByLabel(`更正与历史 ${details.measure}`,{exact:true}).click();await expect(page.getByLabel('更正后全文',{exact:true})).toHaveCount(0);await expect(page.getByText(/更正版本 1/)).toBeVisible();await inspectSources('d5-measure',details.measure,'查看正式措施依据');
+    await page.keyboard.press('Escape');
     const exported=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/ppt-export')&&r.request().method()==='POST');await page.getByRole('button',{name:/导出本地规则版 PPT（模型不运行）/}).click();const response=await exported;expect(response.status()).toBe(200);
     await mkdir(artifacts,{recursive:true});await writeFile(path.join(artifacts,'approved.pptx'),await response.body(),{mode:0o600});
   }else{expect(details.phase).toBe('empty');await expect(page.getByRole('button',{name:'确认正式根因',exact:true})).toHaveCount(0);await expect(page.getByLabel('更正后全文',{exact:true})).toHaveCount(0);}

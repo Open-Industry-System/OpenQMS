@@ -118,6 +118,12 @@ R5_REQUIRED = {'api': {'tests.migrations.test_r5_responses_delta': [
 # R6 cases that need the managed runtime or an independently registered
 # loopback PostgreSQL resource for the real cutover CLI.
 R5_REQUIRED['r5-api'].update({
+    'tests.services.agent_runtime.test_r6_revision_feedback': [
+        'test_d4_regenerates_from_authorized_inputs_in_a_new_task',
+        'test_d5_binds_current_source_checks_confirmation_and_saves_two_proposals',
+        'test_task_creation_rejects_malformed_and_wrong_profile_revision_requests',
+        'test_old_r5_model_cannot_use_r6_revision_protocol',
+    ],
     'tests.services.agent_runtime.test_r6_d4_delivery': [
         'test_supported_report_inputs_and_single_external_source_deliver',
         'test_zero_epoch_round_trips_real_input_binding_signature_and_save[True]',

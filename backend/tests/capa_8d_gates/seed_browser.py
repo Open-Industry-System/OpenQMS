@@ -172,6 +172,10 @@ async def seed():
                 "sources": [{"kind": "internal_incident", "document_no": "PV42-L1120", "evidence_ref": "PV42-OP20"}],
             }}),
             ("D3", "D3_INTERIM", {"d3_interim": "计划隔离 L1120，尚待核对现场执行凭证。"}),
+            ("D4", "D4_ROOT_CAUSE", {"d3_interim": closed_evidence["d3_interim"]}),
+            ("D4-VERIFIED", "D4_ROOT_CAUSE", {
+                "d3_interim": closed_evidence["d3_interim"], "d4_root_cause": closed_evidence["d4_root_cause"],
+            }),
             ("D5", "D5_CORRECTION", {
                 "d3_interim": closed_evidence["d3_interim"], "d4_root_cause": closed_evidence["d4_root_cause"],
             }),
@@ -201,7 +205,7 @@ async def seed():
                     setattr(report, name, value)
             if suffix == "D3":
                 await seed_containment_without_execution(db, report, engineer)
-            if suffix in {"D5", "D6"}:
+            if suffix in {"D4-VERIFIED", "D5", "D6"}:
                 await seed_stage_prerequisites(db, report, engineer, actions_saved=suffix == "D6")
             if suffix == "PENDING":
                 await _seed_pending_outcome_prerequisites(db, report, engineer.user_id)

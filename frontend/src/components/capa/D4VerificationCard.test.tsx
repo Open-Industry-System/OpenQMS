@@ -5,6 +5,7 @@ configure({ testIdAttribute: "data-e2e" });
 afterAll(() => configure({ testIdAttribute: "data-testid" }));
 import { App, ConfigProvider } from "antd";
 import { MemoryRouter } from "react-router-dom";
+import type { Verification } from "../../types";
 import D4VerificationCard from "./D4VerificationCard";
 
 vi.mock("../../api/capa", () => ({
@@ -142,11 +143,66 @@ it('retains readonly known source restrictions when current reference is cleared
  expect(screen.getByText(/清空或替换当前引用不解除已知来源限制/)).toBeInTheDocument();
 });
 
-it('clears retained verification evidence after a later read revokes source access',async()=>{
- (listVerifications as any).mockResolvedValue([{verification_id:'v1',capa_id:'c1',root_cause_text:'protected-verification',method:null,result:null,conclusion:'pending',is_verified:false,evidence_attachments:[],source_ref:null,known_source_origins:[],verified_by:null,verified_at:null,created_at:'2026-11-16'}]);
- renderCard({canEdit:false});await screen.findByText('protected-verification');
- (listVerifications as any).mockRejectedValue({response:{status:403}});
- await waitFor(()=>expect(screen.queryByText('protected-verification')).toBeNull(),{timeout:3000});
+it("preserves a draft during refresh and discards it after access is denied", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    vi.mocked(listVerifications)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce({ response: { status: 403 } })
+      .mockResolvedValueOnce([]);
+    await act(async () => { renderCard(); });
+    const open = () => fireEvent.click(screen.getByTestId("d4-verification-new"));
+    const result = () => screen.getByTestId("verification-result").querySelector("textarea")!;
+    const tick = () => act(async () => { vi.advanceTimersByTime(2000); });
+    open();
+    expect(screen.getByDisplayValue("rc")).toBeInTheDocument();
+    fireEvent.change(result(), { target: { value: "unfinished evidence" } });
+    await tick();
+    expect(result()).toHaveValue("unfinished evidence");
+    await tick();
+    expect(screen.queryByTestId("verification-result")).toBeNull();
+    await tick();
+    open();
+    expect(result()).toHaveValue("");
+    expect(screen.getByDisplayValue("rc")).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps empty and populated views mounted during polls, then clears evidence on denial", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    let publish!: (rows: Verification[]) => void;
+    let deny!: (reason: unknown) => void;
+    vi.mocked(listVerifications)
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(new Promise(resolve => { publish = resolve; }))
+      .mockReturnValueOnce(new Promise((_, reject) => { deny = reject; }));
+
+    await act(async () => { renderCard({ canEdit: false }); });
+    const empty = screen.getByText("No verification records");
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(listVerifications).toHaveBeenCalledTimes(2);
+    expect(empty).toBeInTheDocument();
+
+    await act(async () => publish([{
+      verification_id: "v1", capa_id: "c1", root_cause_text: "protected-verification",
+      method: null, result: null, conclusion: "pending", is_verified: false,
+      evidence_attachments: [], source_ref: null, verified_by: null, verified_at: null,
+      created_at: "2026-11-16",
+    }]));
+    const evidence = screen.getByText("protected-verification");
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(listVerifications).toHaveBeenCalledTimes(3);
+    expect(evidence).toBeInTheDocument();
+
+    await act(async () => deny({ response: { status: 403 } }));
+    expect(screen.queryByText("protected-verification")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('does not restore an older authorized verification body after a newer poll returns 403',async()=>{

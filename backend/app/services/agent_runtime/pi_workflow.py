@@ -1,0 +1,49 @@
+"""Bind Pi callbacks to the existing, source-checked CAPA provider and tools."""
+import time
+
+from sqlalchemy.exc import DBAPIError
+
+from app.services.agent.pi_agent import PiUnavailable, run_agent
+from app.services.agent_runtime import d4_candidate_workflow, model_egress, model_workflow, runtime_access
+
+
+async def run(db, identity):
+    state = model_workflow._round(identity)
+    if state.pi_started or state.turns or state.calls:
+        raise PermissionError(model_workflow.UNAVAILABLE)
+    state.pi_started = True
+    d4 = identity.trial.profile == model_egress.D4_PROFILE
+    provider = d4_candidate_workflow if d4 else model_workflow
+    specs = d4_candidate_workflow.specs() if d4 else model_workflow._specs()
+    tools = [spec['function']['name'] for spec in specs]
+    token, binding = identity._token, identity.binding
+
+    async def infer(turn):
+        current = await runtime_access.verify_runtime_identity(db, token, binding)
+        response = await provider.next_turn(db, current, turn)
+        await db.rollback()  # release post-delivery read locks between callbacks
+        return response['tool_calls']
+
+    async def execute(call):
+        request = model_workflow.ToolRequest(call_id=call['id'])
+        # A lost write receipt can only be retried with the same issued ID.
+        for attempt in range(2):
+            try:
+                current = await runtime_access.verify_runtime_identity(db, token, binding)
+                result = await model_workflow.execute_tool(db, current, request)
+                await db.rollback()  # never hold the task lock while waiting for an employee
+                return result['status'] == 'waiting'
+            except PermissionError:
+                raise
+            except (DBAPIError, OSError):
+                await db.rollback()
+                if attempt:
+                    raise PermissionError(model_workflow.UNAVAILABLE) from None
+
+    await db.rollback()
+    try:
+        await run_agent(tools, infer, execute, max_turns=model_workflow.LIMIT + 1,
+                        timeout=state.deadline - time.monotonic())
+    except PiUnavailable:
+        raise PermissionError(model_workflow.UNAVAILABLE) from None
+    return {'status': 'completed'}

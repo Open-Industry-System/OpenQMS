@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {listFMEAs,getFMEA} from '../../api/fmea';
-import {useCapaCredentialIdentity} from '../capa/useCapaViewRequests';
 import { Button, Drawer } from "antd";
 import { appendTaskMessage, controlTask, createTask, listTaskInstallations, listTasks, listModelDeployments, launchTask, getTaskWorkflow, listTaskD5Checkpoints } from "../../api/agentTasks";
 import type { D5CheckpointReference } from "../../api/agentTasks";
@@ -34,12 +33,11 @@ type Operation = {
 type TaskView = "conversation" | "capabilities" | "calls";
 
 export default function AgentSidebar() {
-  const { identity } = useCapaCredentialIdentity();
-  return <ScopedAgentSidebar key={identity} />;
+  const ctx = useAgentTaskContext();
+  return <ScopedAgentSidebar key={ctx?.scope} ctx={ctx} />;
 }
 
-function ScopedAgentSidebar() {
-  const ctx = useAgentTaskContext();
+function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContext> }) {
   const [fmeaPage,setFmeaPage]=useState(1);
   const [fmeaChoices,setFmeaChoices]=useState<{fmea_id:string;title:string;document_no:string;status?:string}[]>([]);
   const [fmeaTotal,setFmeaTotal]=useState(0);
@@ -83,8 +81,10 @@ function ScopedAgentSidebar() {
   const busy = useRef(false);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const operationController = useRef<AbortController | null>(null);
-  const sessionKey = JSON.stringify([ctx?.identity, ctx?.credential, ctx?.selectedTask?.task_id, ctx?.creationReportId, ctx?.requestEpoch]);
-  const initialText = initialInput?.session === sessionKey ? initialInput.value : "";
+  const createController = useRef<AbortController | null>(null);
+  const sessionKey = JSON.stringify([ctx?.identity, ctx?.credential, ctx?.selectedTask?.task_id, ctx?.requestEpoch]);
+  const creationKey = JSON.stringify([sessionKey, ctx?.creationReportId]);
+  const initialText = initialInput?.session === creationKey ? initialInput.value : "";
   const currentSession = useRef(sessionKey);
   currentSession.current = sessionKey;
   useEffect(() => {
@@ -95,10 +95,20 @@ function ScopedAgentSidebar() {
     setRetry(null);
     setNotice("");
     setText("");
-    setInitialInput(input => input?.session === sessionKey ? input : null);
     setView("conversation");
     return () => operationController.current?.abort();
   }, [sessionKey]);
+  // Leaving the creation form must not cancel a command for the selected task.
+  useLayoutEffect(() => {
+    setInitialInput(null);
+    if (!createController.current) return;
+    createController.current.abort();
+    createController.current = null;
+    busy.current = false;
+    setPending(false);
+    setRetry(null);
+    setNotice("");
+  }, [creationKey]);
   useEffect(() => {
     const controller = new AbortController();
     setTasks([]);
@@ -229,6 +239,7 @@ function ScopedAgentSidebar() {
     const captured = sessionKey;
     const controller = new AbortController();
     operationController.current = controller;
+    createController.current = op.kind === "create" ? controller : null;
     busy.current = true;
     setPending(true);
     setNotice("提交中");
@@ -340,6 +351,9 @@ function ScopedAgentSidebar() {
       <p>任务目录第 {directoryPage} 页</p>
       <Button disabled={directoryPage <= 1} onClick={() => setDirectoryPage(n => n - 1)}>上一页任务</Button>
       <Button disabled={directoryPage * 20 >= directoryTotal} onClick={() => setDirectoryPage(n => n + 1)}>下一页任务</Button>
+      {ctx.currentReportId && !ctx.creationReportId && (
+        <Button disabled={pending || !!retry} onClick={ctx.beginCreate}>以本报告创建任务</Button>
+      )}
       {ctx.creationReportId && <section aria-label="创建任务">
         <p>创建目标报告 {ctx.creationReportId}</p>
         <label>插件安装<select
@@ -365,7 +379,7 @@ function ScopedAgentSidebar() {
           maxLength={10000}
           value={initialText}
           disabled={pending || retry !== null || !installations?.length}
-          onChange={e => setInitialInput({ session: sessionKey, value: e.target.value })} />
+          onChange={e => setInitialInput({ session: creationKey, value: e.target.value })} />
         </label>
         <Button disabled={pending || retry !== null || !taskInstallationId || !initialText.trim() || (needsModel && !selectedModel)} onClick={() => void execute({
           kind: "create", body: {

@@ -1,7 +1,10 @@
 """Search API routes: semantic search, RAG Q&A, reindex."""
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope, get_request_scope
 from app.core.permissions import Module, PermissionLevel, get_current_user, get_user_permission
 from app.database import get_db
 from app.models.user import User
@@ -11,9 +14,8 @@ from app.schemas.search import (
     ReindexResponse,
     SemanticSearchResponse,
 )
+from app.services.egress_guard import GuardedProviderError
 from app.services.search_service import SearchService
-from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
 
 router = APIRouter(prefix="/api/search", tags=["search"])
 
@@ -61,7 +63,7 @@ async def semantic_search(
 async def ask_question(
     body: QARequest,
     request: Request,
-    user: User = Depends(get_current_user),
+    scope: RequestScope = Depends(get_request_scope),
     db: AsyncSession = Depends(get_db),
     service: SearchService = Depends(_get_search_service),
 ):
@@ -69,6 +71,7 @@ async def ask_question(
 
     Uses generic auth — result-level permission filtering in SearchService handles access control.
     """
+    user = scope.user
     level = await get_user_permission(user, Module.KNOWLEDGE_GRAPH, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
@@ -76,16 +79,12 @@ async def ask_question(
         raise HTTPException(status_code=503, detail="搜索服务未配置（无 embedding provider）")
     from app.core.tenant import tenant_schema
     try:
-        res = await service.ask(
-            question=body.question,
-            user=user,
-            tenant_schema=tenant_schema(request),
-            product_line_code=body.product_line_code,
-            product_type_code=body.product_type_code,
-            max_context_chunks=body.max_context_chunks,
-        )
+        res = await service.authorized_ask(body, scope, tenant_schema(request))
         await db.commit()
+        await service.require_knowledge(scope)
         await service.require_current_capa_sources(user, res.sources)
+    except GuardedProviderError:
+        raise HTTPException(status_code=503, detail="知识问答暂不可用", headers={"Cache-Control": "no-store"}) from None
     except PermissionError:
         raise HTTPException(status_code=403, detail="D4_SEARCH_MATERIAL_UNAVAILABLE", headers={"Cache-Control": "no-store"}) from None
     return JSONResponse(content=jsonable_encoder(res), headers={"Cache-Control": "no-store"})

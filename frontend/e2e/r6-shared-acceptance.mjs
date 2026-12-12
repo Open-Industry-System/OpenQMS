@@ -142,7 +142,7 @@ async function main() {
   const d4Created = response('POST', /^\/api\/agent\/tasks$/, 201, 600_000);
   const d4Confirmed = response('POST', new RegExp(`^${capa}/d4-candidates/[^/]+/confirm$`), 200, 600_000);
   await page.getByRole('button', { name: 'AI 分析根因', exact: true }).click();
-  const d4Dialog = page.getByRole('dialog', { name: 'D4 · AI 分析根因' });
+  const d4Dialog = page.getByRole('dialog', { name: 'AI 助手' });
   await d4Dialog.waitFor();
   if (local) {
     if (report.fmea_node_id === 'cause-a') {
@@ -208,7 +208,7 @@ async function main() {
   const d5Created = response('POST', /^\/api\/agent\/tasks$/, 201, 600_000);
   const d5Adopted = response('POST', new RegExp(`^${capa}/d5-proposals/[^/]+/adopt$`), 200, 600_000);
   await page.getByRole('button', { name: 'AI 生成措施', exact: true }).click();
-  const d5Dialog = page.getByRole('dialog', { name: 'D5 · AI 生成措施' });
+  const d5Dialog = page.getByRole('dialog', { name: 'AI 助手' });
   await d5Dialog.waitFor();
   if (local) {
     const proposal = d5Dialog.getByRole('checkbox', { name: '措施建议 1', exact: true });

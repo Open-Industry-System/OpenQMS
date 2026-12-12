@@ -11,7 +11,7 @@ import time
 
 MAX_RESPONSE = 1024 * 1024
 MAX_LINE = 2 * MAX_RESPONSE
-ROUTES = frozenset({'messages/claim', 'messages/ack', 'model/infer', 'model/tools', 'finish'})
+ROUTES = frozenset({'messages/claim', 'messages/ack', 'model/infer', 'finish'})
 D4_CHECKPOINT = 'capa/d4/checkpoints'
 
 
@@ -65,7 +65,10 @@ def _forward(line, port, headers, deadline, *, routes=ROUTES):
     path, body = json.loads(line)
     if not isinstance(path, str) or path not in routes or not isinstance(body, dict):
         raise PermissionError('Invalid sandbox relay request')
-    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=min(30, max(.01, deadline - time.monotonic())))
+    if path == 'model/infer' and body != {'operation': 'agent'}:
+        raise PermissionError('Invalid sandbox relay request')
+    remaining = max(.01, deadline - time.monotonic())
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=remaining if path == 'model/infer' else min(30, remaining))
     try:
         connection.request('POST', '/api/agent/runtime/' + path, json.dumps(body), headers)
         response = connection.getresponse()

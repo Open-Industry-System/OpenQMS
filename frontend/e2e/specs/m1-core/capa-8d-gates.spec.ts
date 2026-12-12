@@ -10,6 +10,8 @@ const prefix = "8D-E2E-PV42-";
 const reportNumbers = {
   draft: `${prefix}D1`,
   containment: `${prefix}D3`,
+  analysis: `${prefix}D4`,
+  verified: `${prefix}D4-VERIFIED`,
   corrective: `${prefix}D5`,
   effectiveness: `${prefix}D6`,
   pending: `${prefix}PENDING`,
@@ -106,6 +108,31 @@ function reportPython() {
 test.describe("8D 工程师视角", () => {
   test.use({ storageState: "e2e/.storage-state/engineer.json" });
 
+  test("全站 AI 助手跟随当前页面，打开窗口不提交报告或启动任务", async ({ page, cases }) => {
+    const submissions: string[] = [];
+    page.on("request", request => {
+      const pathname = new URL(request.url()).pathname;
+      if (/\/d[45]-fmea-recommendations$/.test(pathname) ||
+          (request.method() === "POST" && ["/api/agent/tasks", "/api/agent/assistant", "/api/search/ask"].includes(pathname))) {
+        submissions.push(pathname);
+      }
+    });
+    const launcher = page.getByRole("button", { name: "AI 助手", exact: true });
+    const chat = page.getByRole("dialog", { name: "AI 助手", exact: true });
+    await page.goto("/dashboard");
+    await launcher.click();
+    await expect(chat.getByRole("textbox")).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(chat).toBeHidden();
+    await openReport(page, cases.reports.corrective, "D5_CORRECTION");
+    await launcher.click();
+    await expect(chat).toContainText(cases.reports.corrective.document_no);
+    await expect(chat).toContainText("D5 永久纠正措施");
+    await expect(chat.getByRole("tab")).toHaveCount(0);
+    await expect(chat.getByRole("textbox")).toBeEnabled();
+    expect(submissions).toEqual([]);
+  });
+
   test("8D-02 空团队草稿不能推进到问题描述", async ({ page, cases }) => {
     const report = cases.reports.draft;
     await openReport(page, report, "D1_TEAM");
@@ -120,6 +147,75 @@ test.describe("8D 工程师视角", () => {
     await expect(byGate(page, "d3-execution-add")).toBeVisible();
     await expectAdvanceBlocked(page, cases, report, "D3_INTERIM");
   });
+
+  for (const state of ["analysis", "verified"] as const) {
+    test(`8D-07 右侧助手打开时现场验证静默刷新，关闭预览时无探测或报错（${state === "analysis" ? "空记录" : "已有记录"}）`, async ({ page, cases }) => {
+      const report = cases.reports[state];
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.name));
+      page.on("console", message => {
+        if (message.type() === "error") {
+          const { url, lineNumber } = message.location();
+          errors.push(`console.error ${url.startsWith("http") ? new URL(url).pathname : "page"}:${lineNumber}`);
+        }
+      });
+      page.on("response", response => {
+        if (response.status() >= 400) errors.push(`HTTP ${response.status()} ${new URL(response.url()).pathname}`);
+      });
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (path === "/api/agent/tasks/availability" || path.includes("/d4-text-preview/") || /\/d[45]-fmea-recommendations$/.test(path)
+            || (path.startsWith("/api/") && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method()))) {
+          errors.push(`${request.method()} ${path}`);
+        }
+      });
+      const [capabilities] = await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname === "/api/capa/capabilities"),
+        openReport(page, report, "D4_ROOT_CAUSE"),
+      ]);
+      expect(capabilities.status()).toBe(200);
+      expect((await capabilities.json()).d4_text_preview_enabled).toBe(false);
+      await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+      const chat = page.getByRole("dialog", { name: "AI 助手", exact: true });
+      await expect(chat).toContainText(report.document_no);
+      await expect(chat).toContainText("D4 根因分析");
+      const card = byGate(page, "d4-verification-card");
+      const content = state === "analysis" ? card.getByText("暂无验证记录") : byGate(page, "verification-item-0");
+      await expect(content).toBeVisible();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      // Observe the whole interval. A spinner can appear and disappear between two assertions.
+      const observation = await content.evaluateHandle(node => {
+        const card = node.closest('[data-e2e="d4-verification-card"]')!;
+        const height = card.getBoundingClientRect().height;
+        let resized = false;
+        let loading = false;
+        const resize = new ResizeObserver(() => {
+          if (Math.abs(card.getBoundingClientRect().height - height) > 1) resized = true;
+        });
+        const changes = new MutationObserver(() => {
+          if (card.querySelector(".ant-spin")) loading = true;
+        });
+        resize.observe(card);
+        changes.observe(card, { childList: true, subtree: true });
+        return () => {
+          resize.disconnect();
+          changes.disconnect();
+          return { retained: node.isConnected, resized, loading };
+        };
+      });
+      for (let poll = 0; poll < 2; poll++) {
+        const read = await page.waitForResponse(response => response.request().method() === "GET"
+          && new URL(response.url()).pathname === `/api/capa/${report.report_id}/root-cause-verifications`,
+          { timeout: 8000 });
+        expect(read.status()).toBe(200);
+        expect(await read.finished()).toBeNull();
+      }
+      await expect(content).toBeVisible();
+      expect(await observation.evaluate(finish => finish())).toEqual({ retained: true, resized: false, loading: false });
+      expect(errors).toEqual([]);
+    });
+  }
 
   test("8D-08 工程师为两项已验证根因分别登记永久措施后才能推进 D6", async ({ page, cases }) => {
     const report = cases.reports.corrective;

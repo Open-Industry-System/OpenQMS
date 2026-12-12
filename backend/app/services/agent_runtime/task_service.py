@@ -27,6 +27,7 @@ from app.services.agent_runtime import evidence_readers, task_updates
 from app.services.agent_runtime.deployment_profiles import select_runtime_admission
 from app.services.agent_runtime.deployment_profiles import PROFILES
 from app.services.agent_runtime.local_d4_text_policy import TEXT_PLUGIN_KEY
+from app.services.agent_runtime.message_delivery_policy import START_MESSAGE, revision_instructions
 from app.services.agent_runtime.derived_source_grants import (matches_request_fingerprint,
     request_source_fingerprint, validate_explicit_source, current_source_for_target, scope_from_row)
 
@@ -267,6 +268,8 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
     selected_model = await model_egress.deployment(
         db, request.model_deployment_id, installation_id=plugin.installation_id
     ) if is_r5 else None
+    profile = None if selected_model is None else model_egress.deployment_profile(selected_model)
+    revision = revision_instructions(request.initial_text, profile)
     is_text = plugin.plugin_key == TEXT_PLUGIN_KEY or is_r5
     fingerprint = None
     requested_source = None
@@ -287,7 +290,7 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
         await admit(db, "current")
         require_generation_enabled()
     source_validator = validate_explicit_source
-    if selected_model is not None and model_egress.deployment_profile(selected_model) == model_egress.D4_PROFILE:
+    if profile == model_egress.D4_PROFILE:
         from app.services.agent_runtime.derived_source_grants import validate_d4_input_source
         source_validator = validate_d4_input_source
     if is_text and request.derived_source_scope is not None:
@@ -301,7 +304,7 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
             .execution_options(populate_existing=True))).all()) if is_text else []
     task_id = uuid4()
     trial = trial_for_target(db, plugin, scope.user.user_id, capa)
-    if selected_model is not None and model_egress.deployment_profile(selected_model) == model_egress.D4_PROFILE:
+    if profile == model_egress.D4_PROFILE:
         current_source = requested_source
     else:
         current_source = await current_source_for_target(db, scope, capa) if is_text else None
@@ -309,7 +312,11 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
     # coordinates. Bind it to the one current visible proof, then apply the
     # same source validation and plugin/task intersection as an explicit input.
     # Free chat and the older text profile retain their existing contracts.
-    if (is_r5 and request.initial_text == 'deliver_d4_root_cause_candidate_v1'
+    if revision and profile == model_egress.R6_PROFILE:
+        if current_source is None or requested_source not in (None, current_source):
+            raise PermissionError('D5 source unavailable')
+        requested_source = await validate_explicit_source(db, scope, capa, current_source)
+    elif (is_r5 and request.initial_text == START_MESSAGE
             and request.derived_source_scope is None and current_source is not None):
         requested_source = await validate_explicit_source(db, scope, capa, current_source)
     evidence_scopes = await evidence_readers.grant_scopes(db, plugin_grants) if trial is not None else {}

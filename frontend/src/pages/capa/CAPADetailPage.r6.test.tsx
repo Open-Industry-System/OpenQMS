@@ -5,20 +5,17 @@ import { App } from "antd";
 import { useAuthStore } from "../../store/authStore";
 import * as capaApi from "../../api/capa";
 import * as draftApi from "../../api/capaDraft";
+import { getD4PreviewAvailability } from "../../api/capaD4TextPreview";
 import * as evidenceApi from "../../api/capaStageEvidence";
 import * as knowledgeApi from "../../api/knowledge";
 import { useProductLineStore } from "../../store/productLineStore";
 import * as fmeaApi from "../../api/fmea";
 import * as r6Api from "../../api/capaR6";
+import * as d5Api from "../../api/d5Proposals";
 import { expectAssistantHandoff } from "../../test-support/assistantHandoffGate";
 import CAPADetailPage from "./CAPADetailPage";
 
 const route = vi.hoisted(() => ({ id: "test-report-id" }));
-const prerequisiteProbe = vi.hoisted(() => ({ before: null as null | (() => Promise<void>) }));
-vi.mock("../../components/capa/D4RecPanel", async () => {
-  const actual = await vi.importActual<typeof import("../../components/capa/D4RecPanel")>("../../components/capa/D4RecPanel");
-  return { default: (props: any) => { prerequisiteProbe.before = props.beforeAdopt; return <actual.default {...props} />; } };
-});
 const verificationCard = vi.hoisted(() => vi.fn());
 const localClassification = vi.hoisted(() => ({publish:null as null|((value:boolean|null)=>void)}));
 vi.mock('../../components/capa/CapaLocalClosure',async()=>{
@@ -66,6 +63,9 @@ vi.mock("../../api/capa", async () => {
     getD3Report: vi.fn(),
     getD3Advice: vi.fn(),
     getD4Recommendations: vi.fn(),
+    getD5Recommendations: vi.fn(),
+    listCapaParticipants: vi.fn().mockResolvedValue([]),
+    listVerifications: vi.fn().mockResolvedValue([]),
     getD7Recommendations: vi.fn(),
     listD7Actions: vi.fn().mockResolvedValue([]),
     getDocGateImpact: vi.fn(),
@@ -75,14 +75,22 @@ vi.mock("../../api/capa", async () => {
   };
 });
 vi.mock("../../api/capaDraft");
+vi.mock("../../api/capaD4TextPreview", async () => ({
+  ...await vi.importActual<typeof import("../../api/capaD4TextPreview")>("../../api/capaD4TextPreview"),
+  getD4PreviewAvailability: vi.fn().mockRejectedValue(new Error("Preview unavailable")),
+}));
 vi.mock("../../api/capaStageEvidence", async () => ({
   ...await vi.importActual<typeof import("../../api/capaStageEvidence")>("../../api/capaStageEvidence"),
+  listCorrectiveActions: vi.fn().mockResolvedValue([]),
   listEffectivenessVerifications: vi.fn().mockResolvedValue([]),
   recordEffectivenessVerification: vi.fn(),
 }));
 vi.mock("../../api/capaR6", async () => ({
   ...await vi.importActual<typeof import("../../api/capaR6")>("../../api/capaR6"),
   getLocalClosure: vi.fn(),
+  getMeasure: vi.fn(),
+  getMeasureHistory: vi.fn(),
+  correctD5: vi.fn(),
 }));
 // This page suite owns its API fixtures. R5 panel behavior and real-client
 // credential synchronization are covered by their dedicated composition suites.
@@ -155,10 +163,21 @@ describe("R6 server entry phase", () => {
     useAuthStore.setState({user:{user_id:"u1",username:"engineer",role_key:"quality_engineer",permissions:{capa:3}} as any,token:"test-token"});
     mockSupplierOptions();
     vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({ai_draft_enabled:true,llm_provider:"openai"});
-    vi.mocked(capaApi.getD4Recommendations).mockResolvedValue({items:[],stages:[]});
     vi.mocked(capaApi.getCapaOutcomeReview).mockResolvedValue({} as any);
     vi.mocked(r6Api.getLocalClosure).mockResolvedValue({eligible:false} as any);
   });
+  it.each([false, undefined, true])("probes D4 preview only when explicitly enabled (%s)", async enabled => {
+    vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status: "D4_ROOT_CAUSE" } as any);
+    vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({
+      ai_draft_enabled: !enabled, llm_provider: null, d4_text_preview_enabled: enabled,
+    });
+    await act(async () => { renderPage(); });
+    expect(verificationCard).toHaveBeenCalled();
+    expect(getD4PreviewAvailability).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    // Even an enabled feature still requires the report-level check to succeed.
+    expect(screen.queryByRole("button", { name: "正文脱敏候选预览" })).toBeNull();
+  });
+
   it.each([
     ['d3', 'd3_interim', 'D3_INTERIM', 'D4_ROOT_CAUSE'],
     ['d6', 'd6_verification', 'D6_VERIFICATION', 'D7_PREVENTION'],
@@ -311,12 +330,34 @@ describe("R6 server entry phase", () => {
     await waitFor(()=>expect(capaApi.advanceCAPA).toHaveBeenCalledWith(route.id,{target_state:'D7_COMPLETED'},expect.any(AbortSignal)));
     await screen.findByText('LOCAL_PREVENTION_REQUIRED');expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
-  it("uses switched server phase to hide D4 old recommendation and draft actions", async () => {
-    vi.mocked(capaApi.getCAPA).mockResolvedValue({...mockCapa,status:"D4_ROOT_CAUSE",d4_root_cause:"original",entry_phase:"switched",entry_epoch:2,material_version:"v2"} as any);
+  it.each([
+    ["D4_ROOT_CAUSE", "d4_root_cause", "legacy", "D4", /Root Cause Analysis|根因分析/],
+    ["D5_CORRECTION", "d5_correction", "legacy", "D5", /Permanent Corrective Action|永久纠正措施/],
+    ["D4_ROOT_CAUSE", "d4_root_cause", "switched", "D4", /Root Cause Analysis|根因分析/],
+    ["D5_CORRECTION", "d5_correction", "switched", "D5", /Permanent Corrective Action|永久纠正措施/],
+  ] as const)("keeps %s %s editable in %s without loading the retired recommendations", async (status, field, entry_phase, step, label) => {
+    agentContext.value = { available: true, canStart: true };
+    const report = { ...mockCapa, status, entry_phase, entry_epoch: 2, material_version: "v2" };
+    vi.mocked(capaApi.getCAPA).mockResolvedValue(report as any);
+    vi.mocked(capaApi.updateCAPA).mockResolvedValue({ ...report, [field]: "manual", material_version: "v3" } as any);
+    const unavailable = new capaApi.RecommendationBlockedError({ blocked: true, reason: "LLM unavailable", stages: [] });
+    vi.mocked(capaApi.getD4Recommendations).mockRejectedValue(unavailable);
+    vi.mocked(capaApi.getD5Recommendations).mockRejectedValue(unavailable);
+
     renderPage();
-    await screen.findByText("Test CAPA Report");
-    await waitFor(() => expect(capaApi.getCAPA).toHaveBeenCalled());
+    const input = await screen.findByRole("textbox", { name: label });
+    expect(input).toBeEnabled();
+    expect(screen.getByRole("button", { name: `完成 ${step} 确认` })).toBeEnabled();
+    fireEvent.change(input, { target: { value: "manual" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(capaApi.updateCAPA).toHaveBeenCalledExactlyOnceWith("test-report-id", {
+      [field]: "manual", expected_material_version: "v2", expected_entry_epoch: 2,
+    }, expect.any(AbortSignal)));
+
     expect(capaApi.getD4Recommendations).not.toHaveBeenCalled();
+    expect(capaApi.getD5Recommendations).not.toHaveBeenCalled();
+    expect(draftApi.generateDraft).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("rec-blocked-banner")).not.toBeInTheDocument();
     expect(screen.queryByTestId("capa-ai-draft")).not.toBeInTheDocument();
   });
   it("sends current material and switch epoch on ordinary manual D4 edit", async () => {
@@ -328,7 +369,6 @@ describe("R6 server entry phase", () => {
     await waitFor(() => expect(capaApi.updateCAPA).toHaveBeenCalledWith("test-report-id",{d4_root_cause:"manual",expected_material_version:"v2",expected_entry_epoch:2},expect.any(AbortSignal)));
   });
 });
-vi.mock('../../api/capaR6',()=>({listD4Candidates:vi.fn().mockResolvedValue({items:[],page:1,page_size:20}),getLocalClosure:vi.fn().mockResolvedValue({eligible:false,can_edit:false,material_version:'m',prevention:null,manual_analysis:null,propagation:null}),getMeasure:vi.fn(),getMeasureHistory:vi.fn(),correctD5:vi.fn()}));
 
 describe('R6 manual conflict review',()=>{
   it('keeps typed text and requires explicit comparison before retry',async()=>{
@@ -351,34 +391,121 @@ describe('R6 manual conflict review',()=>{
   });
 });
 
-const refreshProbe=vi.hoisted(()=>({refresh:null as null|(()=>Promise<void>)}));
-vi.mock('../../components/capa/D4CandidatePanel',()=>({default:(props:any)=>{refreshProbe.refresh=props.onChanged;return <div/>;}}));
+vi.mock("../../components/capa/R6ReportAssistant", () => ({
+  default: ({ step, onWritten, canStart }: { step: string; onWritten: () => void; canStart: boolean }) =>
+    <button onClick={onWritten}>{canStart ? `完成 ${step.toUpperCase()} 确认` : "历史建议已处理"}</button>,
+  R6SuggestionHistory: ({ onChanged }: { onChanged: () => void }) =>
+    <button onClick={onChanged}>历史建议已处理</button>,
+}));
 
-describe('R6 learned retirement is monotonic',()=>{
-  it('legacy409 then switched refresh cannot reuse an old AI preview with new manual tokens',async()=>{
-    vi.clearAllMocks();localStorage.clear();
-    useAuthStore.setState({user:{user_id:'u1',role_key:'admin',permissions:{capa:5}} as any,token:'credential-A'});
+describe("R6 confirmed material in the report fields", () => {
+  const emptyMeasures = { legacy_text: null, items: [], total: 0, page: 1, page_size: 20 };
+  const measure = (index: number) => ({
+    measure_id: `measure-${index}`, proposal_id: `proposal-${index}`,
+    final_text: `正式措施版本 ${index}`, adopted_by: "staff", adopted_at: "2026-12-12T00:00:00Z",
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    route.id = "test-report-id";
+    useAuthStore.setState({
+      user: { user_id: "engineer", role_key: "quality_engineer", permissions: { capa: 3 } } as any,
+      token: "credential-A",
+    });
+    agentContext.value = { available: true, canStart: true };
     mockSupplierOptions();
-    vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({ai_draft_enabled:true,llm_provider:'synthetic'});
-    vi.mocked(capaApi.getD4Recommendations).mockResolvedValue({items:[],stages:[]});
-    const legacy={...mockCapa,status:'D4_ROOT_CAUSE',d4_root_cause:'original',entry_phase:'legacy',entry_epoch:0,material_version:'v0'};
-    const changed={...legacy,d4_root_cause:'other employee text',material_version:'v1'};
-    const switched={...changed,entry_phase:'switched',entry_epoch:2,material_version:'v2'};
-    vi.mocked(capaApi.getCAPA).mockResolvedValueOnce(legacy as any).mockResolvedValueOnce(changed as any).mockResolvedValue(switched as any);
-    vi.mocked(capaApi.updateCAPA).mockRejectedValueOnce({response:{status:409}}).mockResolvedValue(switched as any);
-    vi.mocked(draftApi.generateDraft).mockResolvedValue({content:'OLD_PRE_SWITCH_DRAFT',structured_data:null,request_id:'old',step:'d4'});
-    renderPage();const field=await screen.findByDisplayValue('original');
-    fireEvent.change(field,{target:{value:'manual input'}});fireEvent.blur(field);
-    await screen.findByText('other employee text');
-    fireEvent.click(screen.getByRole('button',{name:'保留输入，稍后处理'}));
-    fireEvent.click(await screen.findByText('AI Draft'));
-    await screen.findByText('OLD_PRE_SWITCH_DRAFT');
-    const replace=screen.getByRole('button',{name:/Replace/i});
-    await act(async()=>{await refreshProbe.refresh?.();});
-    if(replace.isConnected)fireEvent.click(replace);
-    await act(async()=>{});
-    expect(capaApi.updateCAPA).toHaveBeenCalledTimes(1);
-    await waitFor(()=>expect(screen.queryByText('OLD_PRE_SWITCH_DRAFT')).not.toBeInTheDocument());
-    expect(screen.queryByTestId('capa-ai-draft')).not.toBeInTheDocument();
+    vi.mocked(draftApi.getAIDraftCapabilities).mockResolvedValue({ ai_draft_enabled: false, llm_provider: null });
+    vi.mocked(d5Api.listD5Measures).mockReset().mockResolvedValue(emptyMeasures);
+  });
+
+  it("reloads the confirmed D4 root into the actual root cause field and keeps verification separate", async () => {
+    const original = { ...mockCapa, status: "D4_ROOT_CAUSE", entry_phase: "switched" };
+    const written = { ...original, d4_root_cause: "员工确认的最终根因", material_version: "v2" };
+    vi.mocked(capaApi.getCAPA).mockResolvedValueOnce(original as any).mockResolvedValue(written as any);
+    renderPage();
+    const root = await screen.findByRole("textbox", { name: /Root Cause Analysis|根因分析/ });
+    root.scrollIntoView = vi.fn();
+    expect(root).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "完成 D4 确认" }));
+    await waitFor(() => expect(root).toHaveValue(written.d4_root_cause));
+    expect(root.scrollIntoView).toHaveBeenCalled();
+    expect(verificationCard).toHaveBeenLastCalledWith(expect.objectContaining({ currentRootCause: written.d4_root_cause }));
+    expect(capaApi.updateCAPA).not.toHaveBeenCalled();
+  });
+
+  it("reloads every visible formal D5 measure into the permanent field and saves only the manual input", async () => {
+    const original = { ...mockCapa, status: "D5_CORRECTION", entry_phase: "switched", entry_epoch: 2,
+      material_version: "v1", d5_correction: "已留存的手工措施" };
+    const written = { ...original, material_version: "v2" };
+    vi.mocked(capaApi.getCAPA).mockResolvedValueOnce(original as any).mockResolvedValue(written as any);
+    vi.mocked(capaApi.updateCAPA).mockResolvedValue({ ...written, d5_correction: "新增手工措施", material_version: "v3" } as any);
+    renderPage();
+    const field = await screen.findByRole("textbox", { name: /Permanent Corrective Action|永久纠正措施/ });
+    const box = field.closest("#r6-d5-formal-measures") as HTMLElement;
+    box.scrollIntoView = vi.fn();
+    expect(field).toHaveValue(original.d5_correction);
+    vi.mocked(d5Api.listD5Measures).mockImplementation(async (_id, page = 1) => ({
+      ...emptyMeasures, legacy_text: "与报告编辑版本不同的手工正文", total: 21, page,
+      items: page === 1 ? Array.from({ length: 20 }, (_, index) => measure(index + 1)) : [measure(21)],
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "完成 D5 确认" }));
+    expect(await within(box).findByText("正式措施版本 21")).toBeInTheDocument();
+    expect(within(box).getByText("正式措施版本 1")).toBeInTheDocument();
+    expect(box.scrollIntoView).toHaveBeenCalled();
+    expect(field).toHaveValue(original.d5_correction);
+    expect(capaApi.updateCAPA).not.toHaveBeenCalled();
+    expect(screen.queryByText("Agent D5 建议")).not.toBeInTheDocument();
+    fireEvent.change(field, { target: { value: "新增手工措施" } });
+    fireEvent.blur(field);
+    await waitFor(() => expect(capaApi.updateCAPA).toHaveBeenCalledExactlyOnceWith("test-report-id", {
+      d5_correction: "新增手工措施", expected_material_version: "v2", expected_entry_epoch: 2,
+    }, expect.any(AbortSignal)));
+  });
+
+  it("rereads the formal D5 field immediately after a controlled correction", async () => {
+    vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status: "D5_CORRECTION", entry_phase: "switched" } as any);
+    const adopted = measure(1);
+    const current = { ...adopted, adopted_text: adopted.final_text, current_version: "version-1", material_version: "material-1",
+      can_correct: true, correction_revision_id: null, correction_revision_no: 0 };
+    vi.mocked(d5Api.listD5Measures).mockResolvedValue({ ...emptyMeasures, items: [adopted], total: 1 });
+    vi.mocked(r6Api.getMeasure).mockResolvedValue(current);
+    vi.mocked(r6Api.getMeasureHistory).mockResolvedValue({ ...current, corrections: [] });
+    vi.mocked(r6Api.correctD5).mockImplementation(async () => {
+      vi.mocked(d5Api.listD5Measures).mockResolvedValue({
+        ...emptyMeasures, items: [{ ...adopted, final_text: "更正后的正式全文" }], total: 1,
+      });
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "更正与历史 measure-1" }));
+    expect(await screen.findByRole("dialog", { name: "更正与历史" })).toBeInTheDocument();
+    fireEvent.change(await screen.findByLabelText("更正后全文"), { target: { value: "更正后的正式全文" } });
+    fireEvent.change(screen.getByLabelText("更正理由"), { target: { value: "执行标准更新" } });
+    fireEvent.click(screen.getByRole("button", { name: "提交更正" }));
+    const box = screen.getByRole("textbox", { name: /Permanent Corrective Action|永久纠正措施/ })
+      .closest("#r6-d5-formal-measures") as HTMLElement;
+    expect(await within(box).findByText("更正后的正式全文")).toBeInTheDocument();
+    expect(within(box).queryByText(adopted.final_text)).not.toBeInTheDocument();
+    expect(r6Api.correctD5).toHaveBeenCalledWith("test-report-id", "measure-1", {
+      operation_key: expect.any(String), expected_material_version: "material-1", expected_measure_version: "version-1",
+      final_text: "更正后的正式全文", reason: "执行标准更新",
+    }, expect.any(AbortSignal));
+    expect(capaApi.updateCAPA).not.toHaveBeenCalled();
+  });
+
+  it("permits independent formal D5 reads in D4 and clears them on reauthorization failure", async () => {
+    vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status: "D4_ROOT_CAUSE",
+      entry_phase: "switched" } as any);
+    vi.mocked(d5Api.listD5Measures).mockResolvedValueOnce({ ...emptyMeasures, items: [measure(1)], total: 1 })
+      .mockRejectedValue({ response: { status: 403 } });
+    renderPage();
+    await screen.findByText("正式措施版本 1");
+    expect(screen.getByText(/采纳人 staff/)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /Permanent Corrective Action|永久纠正措施/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "完成 D4 确认" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "完成 D5 确认" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("正式措施版本 1")).not.toBeInTheDocument(), { timeout: 3500 });
+    expect(screen.queryByRole("textbox", { name: /Permanent Corrective Action|永久纠正措施/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "更正与历史 measure-1" })).not.toBeInTheDocument();
   });
 });
