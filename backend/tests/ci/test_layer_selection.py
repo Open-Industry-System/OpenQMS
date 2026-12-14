@@ -243,8 +243,7 @@ def test_make_layered_targets_use_receipted_runner_and_verified_single_database_
     assert 'capa_outcome_runner.py api "${selection[@]}"' in backend
     assert 'capa_outcome_runner.py browser --pytest-target tests' in browser
     for output in (backend, browser):
-        assert '--pytest-arg=--ignore=tests/test_graph_sync_worker.py' in output
-        assert '--pytest-arg=--ignore=tests/test_graph_projection.py' in output
+        assert '--ignore' not in output
     assert 'capa_outcome_runner.py live' in live
     assert '--pytest-target tests' not in live
 

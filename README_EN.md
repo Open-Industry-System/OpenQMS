@@ -46,7 +46,7 @@ In the opt-in 8D agent pilot, an employee can select an approved model deploymen
 
 | Layer | Technology |
 |-------|------------|
-| Backend | Python 3.11 / FastAPI 0.115 (async) / SQLAlchemy 2.0 (async) / PostgreSQL 15 / Redis 7 |
+| Backend | Python 3.11 / FastAPI 0.115 (async) / SQLAlchemy 2.0 (async) / PostgreSQL 15 / Redis 7 (optional for development) |
 | Frontend | React 18 / TypeScript 5.6 / Vite 5.4 / Ant Design 5.21 |
 | Infrastructure | Docker Compose / Alembic (migrations) / Neo4j 5 (knowledge graph) / Ollama (AI recommendations) |
 
@@ -64,13 +64,13 @@ In the opt-in 8D agent pilot, an employee can select an approved model deploymen
 ```bash
 git clone https://github.com/your-org/OpenQMS.git
 cd OpenQMS
-docker compose up -d db redis neo4j
+docker compose up -d db neo4j
 ```
 
 Wait for all containers to become healthy (about 30 seconds):
 
 ```bash
-docker compose ps   # Confirm db/redis/neo4j are healthy
+docker compose ps   # Confirm db/neo4j are healthy
 ```
 
 ### 2. Initialize the Database
@@ -92,6 +92,8 @@ After applying migrations and importing the demo data, start the complete applic
 ```bash
 docker compose up -d
 ```
+
+Development and E2E skip Redis by default. For Agent short-term memory tests, run `docker compose up -d --wait redis`.
 
 ### 4. Access the System
 

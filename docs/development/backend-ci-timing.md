@@ -132,7 +132,7 @@ backend-tests 和 browser-protection 的 `actions/setup-python@v5` 使用 `cache
 
 成功日志同时包含CI烟测中嵌套子进程的计时文本；当前完整suite的权威记录是父runner控制台的一条 `OPENQMS_GATE_TIMING`，或过滤log最后追加的同一条，不能把嵌套样本计时当整套数据。
 
-本轮专用PG15验收后仅剩postgres/qms_test、其他客户端0；容器ID/owner/image和匿名卷唯一消费者核对后，已精确删除该容器/卷并移除0600凭据文件。日志、manifest、脱敏收据保留在本机 `/tmp/openqms-ci-baseline-local/`；中断产物独立归档，不当作通过。未清理其他工作区或历史资源。源工作区与PR #33未修改，CI分支保持本地未提交，未push/merge。更多进度见 [PROGRESS.md](../../PROGRESS.md)。
+本轮专用PG15验收后仅剩postgres/qms_test、其他客户端0；容器ID/owner/image和匿名卷唯一消费者核对后，已精确删除该容器/卷并移除0600凭据文件。日志、manifest、脱敏收据保留在本机 `/tmp/openqms-ci-baseline-local/`；中断产物独立归档，不当作通过。未清理其他工作区或历史资源。源工作区与PR #33未修改，CI分支保持本地未提交，未push/merge。更多进度见 [历史进度](../../PROGRESS-archive-2026-12-13.md)。
 
 下次 PR 同类 runner 需读取：commit及实际merge SHA、runner image/Python/pytest版本、job总时长、setup-python缓存命中和恢复/保存耗时（明确冷/热）、两项pip安装、唯一准备（以make日志边界）、wheel/provider preflight、receipt.elapsed_seconds、OPENQMS_GATE_TIMING收集/执行/phase总和/top20及D8 preflight；同时核对selected/passed/skip/deselected与退出码。冷/热运行必须在同一执行提交上比较，不能用不同测试数量或不同runner的变化算收益。
 
@@ -141,7 +141,7 @@ backend-tests 和 browser-protection 的 `actions/setup-python@v5` 使用 `cache
 
 ## 后续送审授权与调查边界
 
-用户在本地验收结束后授权将本批提交、推送并单独开PR；前文“本轮未push/未提交”是初轮验收快照，发布状态以PROGRESS后续条目为准。送审前再次核对main仍为d3c0ada8，main生效rules为空，ruleset17638580没有required checks，可见self-hosted runner总数仍为0；未改管理设置。
+用户在本地验收结束后授权将本批提交、推送并单独开PR；前文“本轮未push/未提交”是初轮验收快照，本批发布状态见[历史进度](../../PROGRESS-archive-2026-12-13.md)中的后续条目。送审前再次核对main仍为d3c0ada8，main生效rules为空，ruleset17638580没有required checks，可见self-hosted runner总数仍为0；未改管理设置。
 
 setup占当前本地execution约64%，这是阶段分配而不是预计节省比例，也不能归因到某个具体fixture。下一批先按耗时测试组度量fixture调用次数、单次与累计成本，再选累计最高项做对照；验收既看整组耗时，也核验数据库状态隔离与顺序独立性。本批PR不包含这些实现，可与R6 Task1并行；R6只以开工时实际合入的CI入口/提交为依据。
 
@@ -151,7 +151,7 @@ setup占当前本地execution约64%，这是阶段分配而不是预计节省比
 
 [PR #39](https://github.com/Open-Industry-System/OpenQMS/pull/39)从已合入CI入口的main `193746ab`单独提取测试精简改动，不包含尚未合并的慢fixture PR #37。原测试精简提交bb20ad93及其分支保留；本PR初始代码提交为80ed154f，后续只补本文档与验收记录。
 
-本批移除16项已证明重复或无实际执行的用例，并保留对应业务边界：重复CAPA/SCAR拒绝、重复D4 TCP别名、相同浏览器参数、重复工厂范围断言及无调用／无断言的IQC空壳。D4保留的必测用例仍运行first/retry/old_epoch/history/ack五场景；runner和独立期望名单只移除重复别名，不放宽缺失、跳过或失败校验。简单schema字段回显并入实际草稿生成测试。逐项删除到保留用例的映射见[PROGRESS.md](../../PROGRESS.md)。
+本批移除16项已证明重复或无实际执行的用例，并保留对应业务边界：重复CAPA/SCAR拒绝、重复D4 TCP别名、相同浏览器参数、重复工厂范围断言及无调用／无断言的IQC空壳。D4保留的必测用例仍运行first/retry/old_epoch/history/ack五场景；runner和独立期望名单只移除重复别名，不放宽缺失、跳过或失败校验。简单schema字段回显并入实际草稿生成测试。逐项删除到保留用例的映射见[历史进度](../../PROGRESS-archive-2026-12-13.md)。
 
 供应商脚本改为标准assert／pytest.raises，保留22项测试及评分阈值、扣分上限／零下限和状态转换。原手工helper只累计失败，pytest会误报成功；四类内存故障（错误评分、错误转换、未抛预期异常、异常类型错误）改前exit0、改后均exit1。AST证明输入／预期保留，只去掉一次重复满分调用；源码净减少74行。本次精简既不通过循环隐藏用例数，也不删除安全、隔离或并发业务边界。
 

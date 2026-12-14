@@ -122,7 +122,7 @@ async def get_dashboard(db: AsyncSession, product_line: str | None = None, produ
     from app.utils.fmea_graph import build_rpn_rows
 
     # 获取所有FMEA文档的graph_data，在Python中遍历edges计算RPN
-    fmea_query = select(FMEADocument.fmea_id, FMEADocument.graph_data)
+    fmea_query = select(FMEADocument.fmea_id, FMEADocument.graph_data, FMEADocument.fmea_type)
     if codes:
         fmea_query = fmea_query.where(FMEADocument.product_line_code.in_(codes))
     if factory_id is not None:
@@ -134,12 +134,12 @@ async def get_dashboard(db: AsyncSession, product_line: str | None = None, produ
     rpn_count = 0
     high_rpn_count = 0
 
-    for _doc_id, graph_data in all_docs:
+    for _doc_id, graph_data, fmea_type in all_docs:
         if not graph_data:
             continue
         nodes = graph_data.get("nodes", []) if isinstance(graph_data, dict) else []
         edges = graph_data.get("edges", []) if isinstance(graph_data, dict) else []
-        rows = build_rpn_rows(nodes, edges)
+        rows = build_rpn_rows(nodes, edges, fmea_type)
         for row in rows:
             s = row.get("severity", 0)
             o = row.get("occurrence", 0)
@@ -288,7 +288,7 @@ async def get_summary(db: AsyncSession, product_line: str | None = None, product
 
     from app.utils.fmea_graph import build_rpn_rows
 
-    fmea_query = select(FMEADocument.fmea_id, FMEADocument.graph_data)
+    fmea_query = select(FMEADocument.fmea_id, FMEADocument.graph_data, FMEADocument.fmea_type)
     if codes:
         fmea_query = fmea_query.where(FMEADocument.product_line_code.in_(codes))
     if factory_id is not None:
@@ -297,12 +297,12 @@ async def get_summary(db: AsyncSession, product_line: str | None = None, product
     all_docs = result.all()
 
     high_risk_items = 0
-    for _doc_id, graph_data in all_docs:
+    for _doc_id, graph_data, fmea_type in all_docs:
         if not graph_data:
             continue
         nodes = graph_data.get("nodes", []) if isinstance(graph_data, dict) else []
         edges = graph_data.get("edges", []) if isinstance(graph_data, dict) else []
-        rows = build_rpn_rows(nodes, edges)
+        rows = build_rpn_rows(nodes, edges, fmea_type)
         for row in rows:
             s = row.get("severity", 0)
             o = row.get("occurrence", 0)
@@ -360,7 +360,7 @@ async def get_alerts(db: AsyncSession, product_line: str | None = None, product_
     else:
         codes = None
 
-    fmea_query = select(FMEADocument.fmea_id, FMEADocument.document_no, FMEADocument.graph_data)
+    fmea_query = select(FMEADocument.fmea_id, FMEADocument.document_no, FMEADocument.graph_data, FMEADocument.fmea_type)
     if codes:
         fmea_query = fmea_query.where(FMEADocument.product_line_code.in_(codes))
     if factory_id is not None:
@@ -369,12 +369,12 @@ async def get_alerts(db: AsyncSession, product_line: str | None = None, product_
     all_docs = result.all()
 
     high_rpn_items = []
-    for doc_id, doc_no, graph_data in all_docs:
+    for doc_id, doc_no, graph_data, fmea_type in all_docs:
         if not graph_data:
             continue
         nodes = graph_data.get("nodes", []) if isinstance(graph_data, dict) else []
         edges = graph_data.get("edges", []) if isinstance(graph_data, dict) else []
-        rows = build_rpn_rows(nodes, edges)
+        rows = build_rpn_rows(nodes, edges, fmea_type)
         for row in rows:
             s = row.get("severity", 0)
             o = row.get("occurrence", 0)

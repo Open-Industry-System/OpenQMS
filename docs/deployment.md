@@ -4,6 +4,44 @@
 
 ---
 
+## PostgreSQL 单存储模式
+
+| `GRAPH_REPOSITORY` | 图读取 | 新增图同步事件 | Neo4j 与图同步进程 |
+|---|---|---|---|
+| `postgres` | PostgreSQL | 否 | 不启动 |
+| `jsonb`（应用默认） | PostgreSQL | 是 | 保持投影，可用于恢复 |
+| `neo4j`（生产样例） | Neo4j | 是 | 需要可用且已核对的投影 |
+
+单存储只关闭图投影。生产环境仍需 Redis。所有模式保留权限、审计、版本、控制计划同步、嵌入事件和已有图同步队列。配置错误会阻止启动。普通预览沿用原拓扑。本文验证范围为单租户，不改变多租户离线维护检查。
+
+### 启动与核验
+
+开发环境将 `docker-compose.postgres.yml` 放在基础文件之后，使用支持 `!reset` 的 Compose。后续开发命令也要带上相同文件组合。
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d db backend frontend
+```
+
+生产环境按下文完成版本、凭据、数据库身份、备份、迁移、预检和发布门禁。首次初始化或维护窗口内在权限为 0600 的 `.env.production` 中设置 `GRAPH_REPOSITORY=postgres`，可省略全部 `NEO4J_*` 变量。生产包装器会自动叠加单存储配置。使用受信发布控制器时，先按现有流程同步包含该配置的新控制器和校验清单。后文双存储示例的基础设施和应用服务列表分别替换为以下两组，两次启动之间仍须执行原有门禁。
+
+```bash
+./scripts/production-compose.sh config --quiet
+./scripts/production-compose.sh config --services
+./scripts/production-compose.sh up -d db redis
+# 完成原有迁移和预检后再执行应用启动
+./scripts/production-compose.sh up -d --wait backend web
+./scripts/production-compose.sh ps
+```
+
+配置和实际运行服务都应只有 db、redis、backend、web。验证健康检查、授权账号登录、FMEA 保存后立即检索和审批后推荐。核对审计、嵌入和控制计划事件，图同步队列应无新增。重建接口先检查租户和权限，符合条件的请求在单存储模式返回 409。重建、重试和同步进程的命令行入口也会拒绝执行。
+
+### 已有环境切换与恢复
+
+1. 双库转单库时先停写、备份，核对队列和旧投影。排空可处理的任务，记录未完成及失败任务。用原双库配置停止旧 backend、graph-worker 和 neo4j，再切换模式并重新创建 backend。叠加配置不会主动停止已有容器。保留原卷和密钥，不清空队列。
+2. 恢复双库时先停写，恢复连接配置并切换到 `jsonb`，重新创建使用新配置的 backend，启动 Neo4j，保持图同步进程停止。核对连接目标属于本实例并已备份。**全量重建会清空目标图数据库**，仅在已确认的独占单租户图数据库上运行 `./scripts/production-compose.sh exec -T backend python -m app.cli.graph_rebuild`。
+3. 核对重建结果 `failed=0` 且 `synced=total`，逐单比较标识、投影白名单内节点、边及顺序、风险和删除残留。单据总数相等仍可能读到旧数据。重建不清理旧任务。启动 graph-worker 后核对遗留任务、失败重试和一次新写入。核对完成前保持 PostgreSQL 读取。
+4. 核对通过后才可选用 `neo4j` 并重新创建 backend。若重建或核对失败，保持 `jsonb` 读取并处理队列，或切回 `postgres` 停止投影。回滚到旧程序前先恢复其认识的配置和启动依赖。无需回写业务数据或回退数据库迁移。
+
 ## 1. Oracle ARM64 生产部署
 
 ### 1.1 固定目标与拓扑
@@ -379,18 +417,19 @@ git checkout '<previous-release-tag>'
 | Python | 3.11+ |
 | Node.js | 18+ |
 | PostgreSQL | 15+ |
-| Redis | 7+ |
+| Redis（仅短期记忆专项需要） | 7+ |
 
 ### 2.2 Docker 开发栈
 
 ```bash
+docker compose up -d db neo4j
+docker compose run --rm backend alembic upgrade head
 docker compose up -d
-docker compose exec backend alembic upgrade head
 docker compose exec backend python -m app.seed
 docker compose ps
 ```
 
-停止开发栈可运行 `docker compose down`。需要重置开发数据时，应先确认命名卷并采取显式、可审计的删除操作；不要把生产回滚方法用于开发重置，反之亦然。
+开发和 E2E 默认不启动 Redis。需要时运行 `docker compose up -d --wait redis`。停止开发栈可运行 `docker compose down`。若曾启用 Redis 或从旧版升级，用 `docker compose --profile redis down` 一并清理容器并保留命名卷。需要重置开发数据时，应先确认命名卷并采取显式、可审计的删除操作；不要把生产回滚方法用于开发重置，反之亦然。
 
 ### 2.3 本地后端
 

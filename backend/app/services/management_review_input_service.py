@@ -57,12 +57,27 @@ def period_values(review_date, fields):
     return start, end, cutoff
 
 
-async def actual_scope(db, review, allowed_codes=None):
+def saved_scope(review: ManagementReview) -> list[str]:
+    """Only a missing workflow key permits fallback to the original package."""
     if review.product_line_code:
         return [review.product_line_code]
-    configured = (review.workflow_data or {}).get("product_line_codes")
-    if configured:
-        return configured
+    workflow = review.workflow_data or {}
+    if "product_line_codes" in workflow:
+        codes = workflow["product_line_codes"]
+    else:
+        codes = ((review.data_package or {}).get("scope") or {}).get("product_line_codes")
+    if not isinstance(codes, list) or not all(isinstance(code, str) and code for code in codes):
+        return []
+    return codes
+
+
+async def actual_scope(db, review, allowed_codes=None):
+    # Derive a default only for a new review, never from a historical reader's grants.
+    if review.review_id is not None or review.product_line_code:
+        codes = saved_scope(review)
+        if allowed_codes is not None and not set(codes).issubset(allowed_codes):
+            return []
+        return codes
     conditions = [ProductLine.factory_id == review.factory_id, ProductLine.is_active.is_(True)]
     if allowed_codes is not None:
         conditions.append(ProductLine.code.in_(allowed_codes))

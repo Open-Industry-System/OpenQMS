@@ -38,6 +38,6 @@
 
 生产与预览共用 `deploy-oracle-release.sh` 的 registered-test-database + target tunnel/runtime identity + `make deploy-release` 串行门禁。预览初始化位于 checks 之后、preflight 之前：只对空用户库执行 seed，随后对所有非 viewer 用户轮换密码、禁用登录并清除 refresh 字段，撤销其全部 UserRefreshSession；包含 engineer、manager、admin、groupadmin 与 system。随机高权限凭据不打印也不保留；公开只读登录为 viewer / Viewer@2026。安装前完成隔离数据库初始化与实际 TLS 生命周期验收；保持 `ORACLE_PREVIEW_ENABLED` 关闭直至验收通过。
 
-本地验证证据：自动化测试通过（最终数量见 PROGRESS.md）；另在 1 CPU/1 GiB/PIDs 128、只读源码、移除 capabilities 的独立容器中对专用 qms_preview 完成全量迁移、首次初始化、所有非 viewer 默认密码失效及 refresh session 撤销、viewer 登录校验、重复初始化，CAPA doc-gate preflight CLEAN（0 breaks）。该本地测试不证明 Oracle SSH、实际 TLS 或生产 rollout 已完成。
+本地自动化测试通过，详见[历史进度](../PROGRESS-archive-2026-12-13.md)第 793–824 行。另在 1 CPU/1 GiB/PIDs 128、只读源码、移除 capabilities 的独立容器中对专用 qms_preview 完成全量迁移、首次初始化、所有非 viewer 默认密码失效及 refresh session 撤销、viewer 登录校验、重复初始化，CAPA doc-gate preflight CLEAN（0 breaks）。该本地测试不证明 Oracle SSH、实际 TLS 或生产 rollout 已完成。
 
 API receipts 沿用标准后端检查的普通可选依赖 skip 语义。例如已成功 CI 的 selected=4977、passed=4973、skipped=4 保持原始计数，不能把 4 个 skip 当作通过。验证要求非负整数、passed>0、全部 outcome 计数之和等于 selected，且 failed/errors/xfailed/xpassed 为零；显式 browser gate 继续额外要求 skipped=0。

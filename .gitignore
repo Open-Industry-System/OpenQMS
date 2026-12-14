@@ -48,3 +48,8 @@ TEST_REPORT.md
 frontend/e2e/.storage-state/
 frontend/test-results/
 docs/e2e/reports/*
+
+# Local exports from make human-gates-html
+/docs/user-stories/US-E2E-*/*-human-gates.html
+!/docs/user-stories/US-E2E-*/dfmea-human-gates.html
+!/docs/user-stories/US-E2E-*/management-review-human-gates.html

@@ -3,6 +3,7 @@ import uuid
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.factory_scope import validate_factory_invariant
 from app.graph.repository import FMEAGraphRepository
 from app.models.audit import AuditLog
 from app.models.change_impact import ChangeImpactAnalysis
@@ -27,6 +28,7 @@ def _calculate_impact_score(result: ChangeImpactResult) -> int:
 async def _create_audit_log(
     db: AsyncSession,
     user_id: uuid.UUID,
+    factory_id: uuid.UUID,
     action: str,
     target_type: str,
     target_id: uuid.UUID,
@@ -39,6 +41,7 @@ async def _create_audit_log(
         action=action,
         changed_fields=detail or {},
         operated_by=user_id,
+        factory_id=factory_id,
     )
     db.add(audit_log)
     return audit_log
@@ -68,10 +71,7 @@ class ChangeImpactService:
     ) -> ChangeImpactAnalysisResponse:
         """执行变更影响分析、评分、持久化并记录审计日志。"""
         # 获取 FMEA 以提取 product_line_code
-        fmea_result = await self._db.execute(
-            select(FMEADocument).where(FMEADocument.fmea_id == fmea_id)
-        )
-        fmea = fmea_result.scalar_one_or_none()
+        fmea = await self._db.get(FMEADocument, fmea_id)
         if not fmea:
             raise ValueError(f"FMEA document not found: {fmea_id}")
 
@@ -93,6 +93,7 @@ class ChangeImpactService:
         record = ChangeImpactAnalysis(
             fmea_id=fmea_id,
             product_line_code=product_line_code,
+            factory_id=fmea.factory_id,
             node_id=node_id,
             node_type=node_type,
             node_name=node_name,
@@ -106,14 +107,15 @@ class ChangeImpactService:
             impact_result=result.model_dump(),
             created_by=user_id,
         )
+        await validate_factory_invariant(record, self._db)
         self._db.add(record)
         await self._db.flush()
-        await self._db.refresh(record)
 
         # 审计日志
         await _create_audit_log(
             db=self._db,
             user_id=user_id,
+            factory_id=record.factory_id,
             action="ANALYZE",
             target_type="change_impact_analysis",
             target_id=record.id,
@@ -161,27 +163,16 @@ class ChangeImpactService:
         product_line_codes: list[str] | None = None,
         page: int = 1,
         page_size: int = 20,
-        factory_id: uuid.UUID | None = None,
+        factory_ids: list[uuid.UUID] | None = None,
     ) -> tuple[list[ChangeImpactAnalysisResponse], int]:
         """查询所有分析记录，支持按产品线和工厂过滤（None = 不过滤）。"""
-        count_stmt = select(func.count()).select_from(ChangeImpactAnalysis)
-        query = select(ChangeImpactAnalysis)
-
+        filters = []
         if product_line_codes is not None:
-            count_stmt = count_stmt.where(
-                ChangeImpactAnalysis.product_line_code.in_(product_line_codes)
-            )
-            query = query.where(
-                ChangeImpactAnalysis.product_line_code.in_(product_line_codes)
-            )
-
-        if factory_id is not None:
-            count_stmt = count_stmt.where(
-                ChangeImpactAnalysis.factory_id == factory_id
-            )
-            query = query.where(
-                ChangeImpactAnalysis.factory_id == factory_id
-            )
+            filters.append(ChangeImpactAnalysis.product_line_code.in_(product_line_codes))
+        if factory_ids is not None:
+            filters.append(ChangeImpactAnalysis.factory_id.in_(factory_ids))
+        count_stmt = select(func.count()).select_from(ChangeImpactAnalysis).where(*filters)
+        query = select(ChangeImpactAnalysis).where(*filters)
 
         count_result = await self._db.execute(count_stmt)
         total = count_result.scalar() or 0
@@ -201,10 +192,7 @@ class ChangeImpactService:
         self, analysis_id: uuid.UUID
     ) -> ChangeImpactAnalysisResponse | None:
         """按 ID 查询分析详情。"""
-        result = await self._db.execute(
-            select(ChangeImpactAnalysis).where(ChangeImpactAnalysis.id == analysis_id)
-        )
-        record = result.scalar_one_or_none()
+        record = await self._db.get(ChangeImpactAnalysis, analysis_id)
         if not record:
             return None
         return ChangeImpactAnalysisResponse.model_validate(record)

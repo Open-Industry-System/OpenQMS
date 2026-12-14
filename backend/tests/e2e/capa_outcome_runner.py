@@ -52,7 +52,6 @@ MARKS = {
     'live': 'live_provider',
     'scanner': 'real_scanner and not live_provider',
 }
-BACKEND_IGNORES = ('tests/test_graph_sync_worker.py', 'tests/test_graph_projection.py')
 DEFAULT_TARGETS = {
     'api': (
         'tests/capa/test_capa_review_concurrency.py',

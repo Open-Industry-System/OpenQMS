@@ -287,6 +287,9 @@ async def trigger_rebuild(
     if level < PermissionLevel.ADMIN:
         raise HTTPException(status_code=403, detail="Admin access required")
 
+    if not settings.graph_projection_enabled:
+        raise HTTPException(status_code=409, detail="当前 PostgreSQL 单存储模式未启用图投影")
+
     async def _do_rebuild():
         from app.database import async_session
         from app.graph.neo4j_driver import get_neo4j_driver

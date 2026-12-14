@@ -379,18 +379,19 @@ The following commands are development-only and are not production instructions.
 | Python | 3.11+ |
 | Node.js | 18+ |
 | PostgreSQL | 15+ |
-| Redis | 7+ |
+| Redis (optional for short-term memory tests) | 7+ |
 
 ### 2.2 Docker development stack
 
 ```bash
+docker compose up -d db neo4j
+docker compose run --rm backend alembic upgrade head
 docker compose up -d
-docker compose exec backend alembic upgrade head
 docker compose exec backend python -m app.seed
 docker compose ps
 ```
 
-Stop the development stack with `docker compose down`. For a development reset, identify named volumes and use an explicit, auditable removal. Do not copy production rollback procedures into development or development reset procedures into production.
+Development and E2E skip Redis by default. Start it with `docker compose up -d --wait redis` when needed. Stop the development stack with `docker compose down`. After opting in or upgrading from an older stack, use `docker compose --profile redis down` to include the Redis container and keep named volumes. For a development reset, identify named volumes and use an explicit, auditable removal. Do not copy production rollback procedures into development or development reset procedures into production.
 
 ### 2.3 Local backend
 

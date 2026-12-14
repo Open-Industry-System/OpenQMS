@@ -1,64 +1,120 @@
-"""FMEA graph utilities shared between frontend logic and backend services."""
+"""Read-only FMEA risk calculations shared by lists, statistics and SPC."""
 
+from collections import defaultdict
+from collections.abc import Iterable
 from typing import Any
 
+from app.state_machines.fmea_state import compute_ap
 
-def build_rpn_rows(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """
-    Build RPN calculation rows from FMEA graph data.
-    One row per FailureCause -> FailureMode -> FailureEffect chain.
-    Returns rows with severity, occurrence, detection extracted from correct node types.
-    """
-    node_map = {n["id"]: n for n in nodes}
-    rows: list[dict[str, Any]] = []
 
-    # Find all FailureMode nodes
-    failure_modes = [n for n in nodes if n.get("type") == "FailureMode"]
+def require_rating(value: Any, field: str, location: str) -> int:
+    if type(value) is not int or not 1 <= value <= 10:
+        raise ValueError(f"{location}：{field}必须为 1 到 10 的整数")
+    return value
 
-    for fm_node in failure_modes:
-        fm_id = fm_node["id"]
 
-        # Find FailureEffects via EFFECT_OF edges (source=FailureMode, target=FailureEffect)
-        effect_ids = [
-            e["target"] for e in edges
-            if e.get("source") == fm_id and e.get("type") == "EFFECT_OF"
-        ]
+def effect_severity(effect: dict, location: str, process_fmea: bool) -> int:
+    if not process_fmea:
+        return require_rating(effect.get("severity"), "严重度 S", location)
 
-        # Find FailureCauses via CAUSE_OF edges (source=FailureCause, target=FailureMode)
-        cause_ids = [
-            e["source"] for e in edges
-            if e.get("target") == fm_id and e.get("type") == "CAUSE_OF"
-        ]
+    assessments = effect.get("effect_assessments") or {}
+    scores = []
+    for key, label in (("plant", "本厂"), ("customer", "发运至工厂（客户）"), ("user", "终端用户")):
+        decision = assessments.get(key) or {}
+        status = decision.get("status")
+        if status == "pending_verification":
+            raise ValueError(f"{location}：{label}影响待核实")
+        if status in ("not_applicable", "no_impact"):
+            evidence = decision.get("evidence")
+            if not isinstance(evidence, str) or not evidence.strip():
+                raise ValueError(f"{location}：{label}影响判定缺少依据")
+            continue
+        scores.append(require_rating(effect.get(f"severity_{key}"), f"{label}严重度 S", location))
+    if not scores:
+        raise ValueError(f"{location}：缺少可用于评估的严重度 S")
+    return max(scores)
 
-        # Find DetectionControls via DETECTED_BY edges from FailureMode or FailureCauses
-        detection_ids = [
-            e["target"] for e in edges
-            if e.get("source") == fm_id and e.get("type") == "DETECTED_BY"
-        ]
-        for cid in cause_ids:
-            detection_ids.extend([
-                e["target"] for e in edges
-                if e.get("source") == cid and e.get("type") == "DETECTED_BY"
-            ])
 
-        if not cause_ids:
-            # Row without cause: use first effect's severity, 0 occurrence, first detection
-            effect = node_map.get(effect_ids[0]) if effect_ids else None
-            detection = node_map.get(detection_ids[0]) if detection_ids else None
-            rows.append({
-                "severity": effect.get("severity", 0) if effect else 0,
-                "occurrence": 0,
-                "detection": detection.get("detection", 0) if detection else 0,
-            })
-        else:
-            for cid in cause_ids:
-                cause = node_map.get(cid)
-                effect = node_map.get(effect_ids[0]) if effect_ids else None
-                detection = node_map.get(detection_ids[0]) if detection_ids else None
-                rows.append({
-                    "severity": effect.get("severity", 0) if effect else 0,
-                    "occurrence": cause.get("occurrence", 0) if cause else 0,
-                    "detection": detection.get("detection", 0) if detection else 0,
-                })
+def read_effect_severity(effect: dict, fmea_type: str) -> int:
+    """Only historical scalar-only effects may use S without audience ratings on read."""
+    detailed = bool(effect.get("effect_assessments")) or any(
+        effect.get(key) is not None for key in ("severity_plant", "severity_customer", "severity_user")
+    )
+    try:
+        return effect_severity(effect, "", fmea_type == "PFMEA" and detailed)
+    except ValueError:
+        return 0
 
+
+def mode_severity(scores: Iterable[int]) -> int:
+    highest = 0
+    for score in scores:
+        if type(score) is not int or not 1 <= score <= 10:
+            return 0
+        highest = max(highest, score)
+    return highest
+
+
+def rating_or_zero(value: Any) -> int:
+    return value if type(value) is int and 1 <= value <= 10 else 0
+
+
+def best_risk(severity: int, pairs: Iterable[tuple[int, int]]) -> dict:
+    """Keep O and D on the same cause. Equal risks retain graph edge order."""
+    o, d = max(pairs, key=lambda pair: pair[0] * pair[1], default=(0, 0))
+    ap = compute_ap(severity, o, d)
+    return dict(severity=severity, occurrence=o, detection=d,
+                rpn=severity * o * d if ap else 0, ap=ap)
+
+
+class GraphRisk:
+    """Index the relevant edges once per graph, including shared effects and controls."""
+
+    def __init__(self, nodes: list[dict], edges: list[dict], fmea_type: str):
+        self.nodes = {n["id"]: n for n in nodes}
+        self.fmea_type = fmea_type
+        self.effects = defaultdict(list)
+        self.causes = defaultdict(list)
+        self.detections = {}
+        for edge in edges:
+            src, dst = edge.get("source"), edge.get("target")
+            if edge.get("type") == "EFFECT_OF":
+                self.effects[src].append(dst)
+            elif edge.get("type") == "CAUSE_OF":
+                self.causes[dst].append(src)
+            elif edge.get("type") == "DETECTED_BY":
+                self.detections.setdefault(src, dst)
+
+    def severity(self, mode_id: str, change: tuple[str, str, int] | None = None) -> int:
+        return mode_severity(
+            change[2] if change and change[:2] == (eid, "severity")
+            else read_effect_severity(self.nodes.get(eid, {}), self.fmea_type)
+            for eid in self.effects.get(mode_id, ())
+        )
+
+    def pairs(self, mode_id: str, change: tuple[str, str, int] | None = None):
+        for cause_id in self.causes.get(mode_id) or [None]:
+            control_id = self.detections.get(cause_id, self.detections.get(mode_id))
+            o = self.nodes.get(cause_id, {}).get("occurrence")
+            d = self.nodes.get(control_id, {}).get("detection")
+            if change and change[:2] == (cause_id, "occurrence"):
+                o = change[2]
+            if change and change[1] == "detection" and change[0] in (cause_id, control_id):
+                d = change[2]
+            yield rating_or_zero(o), rating_or_zero(d)
+
+    def metrics(self, mode_id: str, change: tuple[str, str, int] | None = None) -> dict:
+        if self.nodes.get(mode_id, {}).get("type") != "FailureMode":
+            return best_risk(0, ())
+        return best_risk(self.severity(mode_id, change), self.pairs(mode_id, change))
+
+
+def build_rpn_rows(nodes: list[dict], edges: list[dict], fmea_type: str = "PFMEA") -> list[dict]:
+    graph = GraphRisk(nodes, edges, fmea_type)
+    rows = []
+    for node in nodes:
+        if node.get("type") == "FailureMode":
+            severity = graph.severity(node["id"])
+            for o, d in graph.pairs(node["id"]):
+                rows.append({"severity": severity, "occurrence": o, "detection": d})
     return rows

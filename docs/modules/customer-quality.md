@@ -21,6 +21,8 @@
 
 ## 2. 适用角色与权限
 
+客诉和 RMA 列表只显示账号可访问的工厂与产品线交集内的记录，列表总数和每页明细使用相同条件。未选工厂时，范围限于已授权的工厂。产线不限的账号仍受工厂授权约束。客户选择器按工厂范围显示客户。
+
 权限模型采用 **ModuleKey × PermissionLevel × 角色** 三级结构。PermissionLevel 含义：0 = NONE（不可见）、1 = VIEW（只读）、2 = CREATE（可新建）、3 = EDIT（可编辑）、4 = APPROVE（可审批/关闭）、5 = ADMIN（完全控制）。
 
 | ModuleKey | admin | manager | field_qe | planning_qe | supplier_qe | customer_qe | viewer |

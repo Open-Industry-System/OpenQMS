@@ -50,10 +50,14 @@ def settings():
             raise ValueError('invalid production environment')
         values[key] = value
     required = set("SITE_ADDRESS TAILSCALE_IP POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB DATABASE_URL REDIS_PASSWORD REDIS_URL NEO4J_USER NEO4J_PASSWORD NEO4J_URI NEO4J_DATABASE SECRET_KEY ACCESS_TOKEN_EXPIRE_MINUTES REFRESH_TOKEN_EXPIRE_DAYS ALGORITHM GRAPH_REPOSITORY TENANT_MODE E2E_MODE LLM_PROVIDER LLM_API_KEY LLM_MODEL LLM_BASE_URL EMBEDDING_PROVIDER EMBEDDING_API_KEY EMBEDDING_MODEL EMBEDDING_BASE_URL VITE_PUBLIC_DEMO_ENABLED VITE_PUBLIC_DEMO_USERNAME VITE_PUBLIC_DEMO_PASSWORD".split())
+    if values.get('GRAPH_REPOSITORY') not in ('postgres', 'jsonb', 'neo4j'):
+        raise ValueError('invalid graph repository')
+    if values['GRAPH_REPOSITORY'] == 'postgres':
+        required -= {key for key in required if key.startswith('NEO4J_') and key not in values}
     empty = {key for key in required if key.startswith(('LLM_', 'EMBEDDING_'))}
     if values.keys() - required - {'VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS', 'ERP_ALLOWED_ORIGINS'} or any(not values.get(key) for key in required - empty):
         raise ValueError('unknown or empty production setting')
-    if values.get('ALGORITHM') != 'HS256' or not all(re.fullmatch(r'[0-9a-f]{48}', values.get(key, '')) for key in ('REDIS_PASSWORD', 'NEO4J_PASSWORD')):
+    if values.get('ALGORITHM') != 'HS256' or not all(re.fullmatch(r'[0-9a-f]{48}', values.get(key, '')) for key in ('REDIS_PASSWORD', 'NEO4J_PASSWORD') if key in required):
         raise ValueError('production configuration contract failed')
     if values.get('REDIS_URL') != 'redis://:' + values.get('REDIS_PASSWORD', '') + '@redis:6379/0':
         raise ValueError('production internal Redis contract failed')
@@ -113,8 +117,12 @@ class Release:
         self.verify()
         env = {key: os.environ[key] for key in ('PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT') if key in os.environ}
         env['RELEASE_SHA'] = self.sha
-        env['ERP_ALLOWED_ORIGINS'] = settings()['ERP_ALLOWED_ORIGINS']
+        values = settings()
+        env['ERP_ALLOWED_ORIGINS'] = values['ERP_ALLOWED_ORIGINS']
         command = ['docker', 'compose', '--project-name', 'openqms', '--project-directory', str(self.source), '--env-file', str(APP / '.env.production'), '-f', str(self.control / 'docker-compose.prod.yml'), '-f', str(self.control / 'deploy/preview-edge.override.yml')]
+        if values['GRAPH_REPOSITORY'] == 'postgres':
+            command += ['-f', str(self.control / 'docker-compose.postgres.yml')]
+            env.update(NEO4J_USER='', NEO4J_PASSWORD='', NEO4J_URI='', NEO4J_DATABASE='')
         if extra:
             command += ['-f', str(extra)]
         return run(command + list(args), env=env, okay=okay)
@@ -133,9 +141,14 @@ class Release:
         if set(expected) != {'backend', 'web'} or self.image_ids() != expected:
             raise ValueError('image identity changed')
 
+    def app_services(self):
+        if settings()['GRAPH_REPOSITORY'] == 'postgres':
+            return ('backend', 'web')
+        return ('backend', 'graph-worker', 'web')
+
     def runtime(self):
         rows = []
-        for service in ('db', 'backend', 'graph-worker', 'web'):
+        for service in ('db', *self.app_services()):
             payload = json.loads(run(['docker', 'inspect', f'openqms-{service}-1']).stdout)[0]
             labels = payload['Config'].get('Labels', {})
             if labels.get('com.docker.compose.project') != 'openqms' or labels.get('com.docker.compose.service') != service or not payload['State']['Running']:
@@ -236,19 +249,20 @@ class Release:
         self.verify()
         self.assert_images(expected)
         old = json.loads(regular(self.root / 'previous-runtime.json').read_text())['previous_images']
-        if set(old) != {'db', 'backend', 'graph-worker', 'web'} or not all(IMAGE.fullmatch(value) for value in old.values()):
+        services = self.app_services()
+        if set(old) != {'db', *services} or not all(IMAGE.fullmatch(value) for value in old.values()):
             raise ValueError('rollback runtime unavailable')
         try:
-            self.compose('up', '-d', '--no-build', '--wait', '--wait-timeout', '180', 'backend', 'graph-worker', 'web')
+            self.compose('up', '-d', '--no-build', '--wait', '--wait-timeout', '180', *services)
             # Verify actual live containers, not only mutable tags.
             actual = self.runtime()
-            if actual['backend'] != expected['backend'] or actual['graph-worker'] != expected['backend'] or actual['web'] != expected['web']:
+            if any(actual[name] != expected['backend' if name == 'graph-worker' else name] for name in services):
                 raise ValueError('running release images differ')
         except Exception:
             # Restore pinned running image IDs; source and DB never automatically roll back.
             rollback = self.root / 'rollback-images.json'
-            rollback.write_text(json.dumps({'services': {name: {'image': old[name]} for name in ('backend', 'graph-worker', 'web')}}))
-            self.compose('up', '-d', '--no-build', '--wait', '--wait-timeout', '180', 'backend', 'graph-worker', 'web', extra=rollback)
+            rollback.write_text(json.dumps({'services': {name: {'image': old[name]} for name in services}}))
+            self.compose('up', '-d', '--no-build', '--wait', '--wait-timeout', '180', *services, extra=rollback)
             raise RuntimeError('rollout failed; prior application images restored')
         (self.root / 'release-metadata.json').write_text(json.dumps({'sha': self.sha, 'manifest_hash': self.manifest_hash, 'controller_hash': self.controller_hash, 'images': expected}))
         temporary = BASE / '.current-release-next'

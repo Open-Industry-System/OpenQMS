@@ -14,7 +14,7 @@ function errorDetail(error: unknown, fallback: string) {
 type Measurements = { values?: number[]; inspected_count?: number; defect_count?: number; reason: string };
 
 export function SampleCorrectionDialog({ chartId, batchId, canEdit, onClose, onSaved }: {
-  chartId: string; batchId: string; canEdit: boolean; onClose: () => void; onSaved: () => void;
+  chartId: string; batchId: string; canEdit: boolean; onClose: () => void; onSaved: (replacementId: string) => void;
 }) {
   const { t } = useTranslation("spc");
   const { message } = App.useApp();
@@ -39,9 +39,9 @@ export function SampleCorrectionDialog({ chartId, batchId, canEdit, onClose, onS
   async function submit(values: Measurements) {
     setSaving(true);
     try {
-      await correctSPCSample(chartId, batchId, values);
+      const saved = await correctSPCSample(chartId, batchId, values);
       message.success(t("workflow.saved"));
-      onSaved();
+      onSaved(saved.batch_id);
     } catch (failure) {
       setError(errorDetail(failure, t("workflow.saveFailed")));
     } finally {

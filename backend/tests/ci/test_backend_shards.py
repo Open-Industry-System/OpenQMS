@@ -215,9 +215,12 @@ def test_owning_shard_keeps_exact_mandatory_runner_checks(tmp_path, monkeypatch,
     assert row['status'] == ('PASSED' if fault == 'none' else 'FAILED')
 
 
-def test_collection_proof_uses_the_same_ignores_as_the_actual_make_entry():
-    import re
-    from tests.e2e.capa_outcome_runner import BACKEND_IGNORES
-    makefile = (Path(__file__).resolve().parents[3] / 'Makefile').read_text()
-    line = next(line for line in makefile.splitlines() if line.startswith('PYTEST_IGNORES :='))
-    assert tuple(re.findall(r'--pytest-arg=--ignore=([^ ]+)', line)) == BACKEND_IGNORES
+def test_collection_proof_selects_the_full_api_suite(tmp_path, monkeypatch):
+    def check_collection(args, plugins):
+        assert args[0] == 'tests'
+        assert '--collect-only' in args
+        assert not any(arg.startswith('--ignore') for arg in args)
+        return 0
+
+    monkeypatch.setattr(pytest, 'main', check_collection)
+    assert shards.collect_partition(['--output', str(tmp_path / 'proof.json')]) == 0

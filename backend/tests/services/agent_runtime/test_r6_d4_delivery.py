@@ -33,25 +33,25 @@ def test_r6_report_input_authority_requires_explicit_new_profile(projection):
         assert not authorize(replace(attempt, task_grant=broad)).allowed
 
 
-def test_controlled_pilot_profile_is_explicit_and_preserves_old_fingerprint(tmp_path):
-    import hashlib
-    import json
-    import sys
-    from dataclasses import asdict, replace
-    from datetime import timedelta
+def test_controlled_pilot_profile_is_explicit_and_preserves_old_fingerprint():
+    from dataclasses import replace
+    from pathlib import Path
+    from types import SimpleNamespace
     from app.services.agent_runtime.r5_executor import ControlledPilot, ExecutorApproval
-    artifact = tmp_path / 'plugin.py'
-    artifact.write_text('print("synthetic")\n')
-    pilot = ControlledPilot(ExecutorApproval.approve(artifact, sys.executable), UUID(int=1),
-        1, UUID(int=2), 0, '1', 8000, datetime.now(UTC) + timedelta(minutes=5))
-    assert getattr(pilot, 'profile', None) == 'model_d5_proposal_v1'
-    data = asdict(pilot)
-    data.pop('profile', None)
-    data['approval'] = {key: str(value) for key, value in data['approval'].items()}
-    old = hashlib.sha256(json.dumps(data, sort_keys=True, default=str, separators=(',', ':')).encode()).hexdigest()
+
+    approval = ExecutorApproval(Path('/app/plugin.py'), 'a' * 64, Path('/usr/bin/python3'), 'b' * 64, 'c' * 64)
+    pilot = ControlledPilot(approval, UUID(int=1), 1, UUID(int=2), 0, '1', 8000, datetime(2026, 1, 1, tzinfo=UTC))
+    # R5 at 84f65ecf0 included neither the profile nor the Linux runner in its fingerprint.
+    old = '94b4e83cad81bc52cea1e43156bf46728bb2810ef3c6548c41b988fbf90243d8'
+    assert pilot.profile == 'model_d5_proposal_v1'
     assert pilot.fingerprint() == old
     assert replace(pilot, profile='model_d5_proposal_r6_v1').fingerprint() != old
-    from types import SimpleNamespace
+
+    # Same R5 payload with only the Linux runner digest added.
+    linux = replace(pilot, approval=replace(approval, linux_runner_sha256='d' * 64))
+    assert linux.fingerprint() == 'ee9009581f18acfba92e6597cb8636adc3b82f7f72edeb19f403914994ca42e1'
+    assert replace(linux, profile='model_d5_proposal_r6_v1').fingerprint() != linux.fingerprint()
+
     with pytest.raises(PermissionError):
         replace(pilot, profile='unknown').verify(None, SimpleNamespace())
 

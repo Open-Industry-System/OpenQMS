@@ -312,6 +312,39 @@ async def test_unknown_write_can_only_replay_original_issued_id(r5_case,monkeypa
 
 
 @pytest.mark.asyncio
+async def test_workflow_poll_during_finish_returns_completed_without_question(r5_case):
+    import asyncio
+    from sqlalchemy import text
+    from app.services.agent_runtime import runtime_access, task_controls
+
+    c = r5_case
+    await _managed_claim(c)
+    await accept_initial(c)
+    async with c.session() as db:
+        await c.session_info(db)
+        identity = await runtime_access.verify_runtime_identity(db, c.token, c.binding)
+        await runtime_access.lock_runtime_identity(db, identity)
+        # Hold the worker's real locks until the HTTP reader is waiting in PostgreSQL.
+        poll = asyncio.create_task(c.client.get(f'/api/agent/tasks/{c.task_id}/workflow'))
+        try:
+            async with asyncio.timeout(10):
+                while not await db.scalar(text("""
+                    SELECT EXISTS (SELECT 1 FROM pg_locks
+                    WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))
+                """)):
+                    assert not poll.done(), 'workflow returned before the worker released its locks'
+                    await asyncio.sleep(.02)
+            await task_controls.finish_run(db, identity, 'completed')
+            response = await asyncio.wait_for(poll, 10)
+        finally:
+            if not poll.done():
+                poll.cancel()
+                await asyncio.gather(poll, return_exceptions=True)
+    assert response.status_code == 200, response.text
+    assert response.json() == {'status': 'completed', 'question': None, 'checkpoint_id': None}
+
+
+@pytest.mark.asyncio
 async def test_question_status_rechecks_actual_reader_source_permissions(r5_case):
     from sqlalchemy import update
     from app.models.agent_plugin import AgentPluginGrant

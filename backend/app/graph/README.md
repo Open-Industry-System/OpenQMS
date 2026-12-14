@@ -2,11 +2,9 @@
 
 ## Responsibility
 
-Read-side abstraction over the FMEA graph. The same graph lives in two
-places — embedded in each `fmea_documents.graph_data` JSONB column, and
-projected into Neo4j by the graph sync worker — and this package
-exposes one `FMEAGraphRepository` interface so callers do not care
-which backend they are talking to. Operations are AIAG-VDA aware:
+The authoritative FMEA graph lives in `fmea_documents.graph_data`.
+The optional graph sync worker maintains a Neo4j projection.
+Both readers implement `FMEAGraphRepository`. Operations are AIAG-VDA aware:
 impact / cause chains, similar-node search across FMEAs, change-impact
 analysis with AP (Action Priority) recomputation.
 
@@ -17,11 +15,19 @@ analysis with AP (Action Priority) recomputation.
   `find_similar_nodes_advanced`, `get_cross_fmea_stats`,
   `get_global_stats`, `analyze_change_impact`.
 - **`jsonb_repository.py`** — `JSONBRepository` reads `graph_data`
-  directly from PostgreSQL and traverses with BFS in Python. No Neo4j
-  required; the default in dev and the fallback when Neo4j is
-  unavailable.
+  directly from PostgreSQL and traverses with BFS in Python.
+  `GRAPH_REPOSITORY=postgres` disables graph events, the worker and
+  rebuild operations. `jsonb` (default) keeps graph events enabled for
+  existing installations. A Neo4j failure does not switch readers.
+  See the [deployment and recovery guide](../../../docs/deployment.md#postgresql-单存储模式).
 - **`neo4j_repository.py`** — `Neo4jRepository` issues Cypher against
   the projection. Requires the graph sync worker to have caught up.
+- **`change_impact.py`** — both repositories use the same bounded
+  breadth-first traversal and `GraphRisk` simulation. Neo4j supplies
+  the five-hop neighbourhood within one document, preserving edge order.
+  The traversal follows the allowed directions for each rating and
+  records a shortest path including the start. Scoring, persistence and
+  audit remain in `services/change_impact_service.py`.
 - **`neo4j_driver.py`** — async Neo4j driver singleton:
   `get_neo4j_driver`, `close_neo4j_driver`, and `ensure_constraints`
   (idempotent uniqueness constraints + indexes).
@@ -59,10 +65,24 @@ response shape.
 - **`product_line_code` is mandatory** on `find_similar_nodes` and
   `get_cross_fmea_stats`. `find_similar_nodes_advanced` accepts
   `product_line_codes=None` for global search; pass a list to restrict.
-- **AP recomputation flows through the state machine.** Both
-  implementations import `compute_ap` from
-  `state_machines/fmea_state` so JSONB and Neo4j produce identical
-  scores.
+- **Risk statistics** use `utils/fmea_graph` and the existing AP matrix.
+  Take the maximum resolved severity across all effects. Keep each
+  cause with its own first detection control, falling back to the mode
+  control only when that cause has none. Rank the resulting rows by RPN.
+  Both repositories use `repository.risk_statistics` for the summary.
+- **Existing Neo4j projections require a rebuild** before serving these
+  statistics. The worker stores the resolved `risk_severity` on each
+  effect without copying assessment evidence. Legacy projections lack
+  the decisions needed to distinguish pending and exempt ratings.
+  See the [rebuild instructions](../../../docs/modules/knowledge-graph.md).
+- **PostgreSQL search** expands JSONB nodes and returns only the fields
+  needed for the requested node type. Keyword search includes drafts.
+  A literal search without case conversion can stop at the SQL limit.
+  For case-sensitive alphabets and combining dot above, use Python
+  `lower()` before truncation to preserve Unicode matching across locales.
+  Similarity search scores all approved candidates in scope before
+  truncation, then loads product line names for the selected rows.
+  Equal scores have no guaranteed order across documents.
 - **Similarity is the shared utility.** Both repositories call
   `utils.similarity.compute_similarity`; do not inline a second
   scoring function in either backend.
@@ -87,4 +107,4 @@ response shape.
 
 JSONB remains authoritative: Function.characteristics is an optional embedded collection, not a new graph node or structural edge type. Missing/null legacy collections stay absent; explicit [] is confirmed empty and never falls back to legacy Function fields. Product/process kind and CC/SC classification are independent.
 
-`services/fmea_characteristics.validate_characteristics` validates actual unique HAS_FUNCTION ownership: PFMEA ProcessStep product / ProcessWorkElement process (same-step product references); DFMEA System/Subsystem/Component product even with shared Process*Function names. `services/graph_projection_service` serializes the collection for projection and hydration preserves it. This does not certify a live Neo4j deployment: pure projection tests are run separately because make check excludes that file. Projection/read does not migrate historical approved JSONB or snapshots.
+`services/fmea_characteristics.validate_characteristics` validates actual unique HAS_FUNCTION ownership: PFMEA ProcessStep product / ProcessWorkElement process (same-step product references); DFMEA System/Subsystem/Component product even with shared Process*Function names. `services/graph_projection_service` serializes the collection for projection and hydration preserves it. Backend checks include pure projection tests. Live Neo4j requires separate verification. Projection/read does not migrate historical approved JSONB or snapshots.

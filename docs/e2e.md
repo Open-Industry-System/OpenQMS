@@ -24,6 +24,8 @@ Compose 模块门禁可以在未配置 Agent 附件测试的情况下运行。�
 
 根工作区后端门禁使用已经迁移的独立库。先提供匹配的 `TEST_DATABASE_URL` 和 `OPENQMS_TEST_RESOURCE_FILE`，可用 `make check-test-db` 准备数据库。列出和收集用例无需数据库。Chromium 自动启动模块专用容器并加载对应种子，使用本地 E2E 端口 `5433`、`8001`、`5174`，运行后清除本次创建的容器和数据卷。
 
+用 `make check-module-gates MODULE=complaint-rma LAYER=browser` 验证[客诉与退货结案](../frontend/e2e/specs/m1-core/complaint-rma-gates.spec.ts)。CQ-06 检查仅回复的客诉禁用关闭按钮。CQ-14 填写相同的实收和处置数量及结论，留空两项凭证编号，确认两个字段均提示无效且未提交关闭请求。两项负例均通过新连接回读原状态和空结案时间。接口直接提交缺失凭证的拒绝行为由[后端 CQ-14 门禁](../backend/tests/complaint_rma_gates/test_rma_contract.py)验证。
+
 Agent 门禁默认从当前检出运行。Chromium 依赖经过归属核验的独立库，使用 `TEST_DATABASE_URL` 和 `OPENQMS_TEST_RESOURCE_FILE`。按需用 `AGENT_GATE_ROOT`、`AGENT_TEST_DATABASE_URL` 和 `AGENT_TEST_RESOURCE_FILE` 指定独立的运行时环境。 [Agent 门禁与验收结果](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)
 
 R6 合流后的 Agent Chromium 门禁沿用统一入口，旧试点的撤权检查并入 AG-11、AG-20、AG-22 的联合用例。撤权时清除已展示内容和已选任务，并验证员工直连原请求会被拒绝。R6 的切换、候选确认和兼容读取仍由专用浏览器与服务测试覆盖。
@@ -35,6 +37,28 @@ R6 员工入口位于报告的 D4 和 D5。点「AI 分析根因」或「AI 生�
 - CAPA D3／D6 使用现有草稿预览。验证确认后只写当前字段，点击「下一步」才推进。D6 草稿确认不生成正式效果验证记录。
 - PFMEA 验证批准或取消标题修订申请，原批准版本不变。SCAR 验证确认保存草稿，以及撤权被拒后仍无草稿。正式送审、审批和发单由各自的服务用例验证。
 - `python3 scripts/module_gates.py --layer frontend --module capa-8d --module pfmea --module scar` 可执行这些前端门禁。前端用例用合成 API 响应验证交互，尚无聊天入口的模块继续使用现有草稿界面。
+
+### 离线阅读人工门禁
+
+在仓库根目录执行 `make human-gates-html`，用 Pandoc 从同名 Markdown 生成通用门禁页（已验证 Pandoc 3.13）。输出在 `docs/user-stories/US-E2E-*/` 原目录，按需生成，普通开发和自动门禁无需安装 Pandoc。
+
+编辑 Markdown 后重新生成。生成页以首行标题命名浏览器标签，不额外标注确认状态。命令会更新带生成标记的本地页面，遇到同名无标记文件会停止，请先核对并备份个人改动。交付时保留相对路径及相关资料，接收方可直接打开 HTML。
+
+[DFMEA 交互案例](user-stories/US-E2E-02-fmea-lifecycle/dfmea-human-gates.html) 和[管理评审历史对照](user-stories/US-E2E-05-quality-governance/management-review-human-gates.html) 单独保留，不会被覆盖。当前门禁要求和验收记录请查同名 Markdown。IQC 和内审的旧版失败明细可查 Git 历史中的 `eefb7874b`。
+
+## Redis 专项
+
+`make e2e-up` 默认只启动 PostgreSQL、后端和前端。E2E 项目不向宿主机发布 Redis 端口。`make e2e-down` 也会清理同一测试项目中旧版或手动启动的 Redis。
+
+要从宿主机验证 Agent 短期记忆，先配置独立的后端测试库和测试环境，再从仓库根目录启动开发项目的 Redis。请确保本机 6379 端口可用。
+
+```bash
+docker compose up -d --wait redis
+(cd backend && REDIS_URL=redis://127.0.0.1:6379/0 python -m tests.ci.pytest_bootstrap -q -rs tests/services/agent/test_memory.py)
+docker compose stop redis
+```
+
+确认 `test_short_term_roundtrip` 通过。Redis 不可达时该项会跳过，不能计为通过。
 
 ## 专项 E2E
 
@@ -78,12 +102,23 @@ PostgreSQL 测试目标，普通层不设置 `E2E_MODE`，并显式清空 provid
 
 ### 本地受控入口
 
+后端回归统一使用下方的 Make 入口。旧脚本 `backend/run_tests.py` 已移除。安装依赖时使用 `backend/requirements.txt`，测试期间不自动安装包。
+
+只检查 FMEA 节点结构和 SPC 计算时，可从仓库根目录运行以下命令。它无需数据库，也不覆盖后端集成测试。
+
+```bash
+(cd backend && OPENQMS_CI_PURE=1 python -m tests.ci.pytest_bootstrap -q app/test_schema.py app/test_spc_engine.py)
+```
+
+[后端 CI](../.github/workflows/test.yml) 还会单独检查 8 个引擎的导入。应用路由在加载后端公共测试夹具时导入。
+
 在新鲜 source export 中先提供 `OPENQMS_TEST_RESOURCE_FILE` 和唯一的
 `TEST_DATABASE_URL`，再按层运行以下 Make 入口：
 
 ```bash
 make check             # check-backend + check-frontend；不包含 browser/live/scanner
 make check-backend     # 核验、建库/迁移同一测试目标，再运行 deterministic pytest
+make check-backend BACKEND_GROUPS=basic  # 快速检查登录审计、租户隔离和 CAPA 等，仍需独立测试库
 make check-browser     # 同一已核验目标上的 deterministic Chromium 保护层
 make check-live        # 仅显式授权的 live provider 层
 make agent-attachment-e2e  # 独立实际 ClamAV 过程＋host browser gate
