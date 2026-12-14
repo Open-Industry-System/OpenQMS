@@ -5,6 +5,7 @@
 
 ### 2026-12-14 — 共享预览演示账号与浏览器授权
 
+- [账号复用门禁](backend/tests/account_access_gates/test_shared_demo_accounts.py)纳入 `account-access`。隔离 PostgreSQL 上 110 项通过，另测登录与回执权限 1 项通过。临时副本额外插入一个不同名称的业务账号时，门禁按预期拒绝。独立 D4 门户身份仍与报告验收分开。
 - [新租约](docs/shared-test-queue.md#r6-报告聊天签收)复用演示身份，真实模型和业务写入须有独立浏览器授权。主机根据当前权限、任务和审计核验，保留人工签收。[部署与验证](deploy/r6-preview/README.md#浏览器授权)需在主线控制器同步后使用新租约进行。
 
 ### 2026-12-11 — 修复 R6 共享预览初始化的只读挂载

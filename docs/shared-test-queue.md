@@ -66,6 +66,7 @@ gh workflow run oracle-shared-test.yml --ref main -f retry_pr=45
 
 ## 测试账号与 D4 接入前提
 
+- 各模块、步骤和 PR 复用登录页的三种演示身份。新场景只增加合成业务数据。每个测试位在隔离库内初始化同名身份，重试时沿用原用户 ID。专用门户身份维持独立权限，不能用于共享报告。运行 `make check-module-gates MODULE=account-access LAYER=backend` 验证[账号清单与重试](../backend/tests/account_access_gates/test_shared_demo_accounts.py)。
 - 固定共享测试站的登录页显示 Viewer、Engineer 和 Manager 三种演示账号及一键填充。公开的 `demo-engineer` 和 `demo-manager` 体验同等业务角色，操作限于本轮独占合成数据库。请勿输入真实或个人数据。
 - 独立 D4 专用门户（`d4-deliver`、`d4-revoke`）的 `engineer` 和 `manager` 在每个测试位独立生成随机口令，由受信操作员通过既有私下渠道发放。安装控制器时确认 `/usr/bin/htpasswd` 可用，Ubuntu 上由 `apache2-utils` 提供。公开回执只含角色名。清理同步撤下路由、销毁独占库和移除本轮凭据文件。
 - 共享测试页眉为 Engineer 和 Manager 提供 D4 验收入口。门户复用当前测试位账号，逐项按验收计划分配角色，在独立 HTTPS 域名上校验身份。
