@@ -171,3 +171,55 @@ def test_verified_receipt_is_published_only_from_selected_worker(group_run, monk
     else:
         assert result == 1
         assert not output.exists()
+
+
+@pytest.mark.parametrize('defect', [None, 'missing-module', 'extra-test', 'skipped', 'wrong-count', 'wrong-sha'])
+def test_module_gate_receipt_requires_the_registered_selection(tmp_path, monkeypatch, defect):
+    monkeypatch.syspath_prepend(str(BACKEND.parent))
+    from scripts.module_gates import AGENT_BACKEND, MODULES, backend_paths, ci_backend_groups
+
+    groups = ci_backend_groups()
+    assert set(groups) == {*MODULES, 'agent'}
+    for name, files in groups.items():
+        paths = [AGENT_BACKEND] if name == 'agent' else backend_paths(MODULES[name])
+        assert files
+        assert all(any(Path(file).is_relative_to(target) for target in paths) for file in files)
+    targets = pytest_targets(groups)
+    assert not set(targets).intersection(BASIC)
+    assert set(targets) == set().union(*groups.values())
+    counts = {name: len(files) for name, files in groups.items()}
+    receipt = dict.fromkeys(COUNTS, 0) | {
+        'layer': 'api', 'status': 'PASSED', 'exit_code': 0, 'frozen_sha': SHA,
+        'selected': len(targets), 'passed': len(targets),
+        'command': ['python', *targets], 'backend_groups': counts,
+        'backend_selection_sha256': 'f' * 64,
+    }
+    if defect == 'missing-module':
+        del counts['agent']
+    elif defect == 'extra-test':
+        receipt['command'].append('tests/test_login_audit_log.py')
+    elif defect == 'skipped':
+        receipt.update(skipped=1, selected=len(targets) + 1)
+    elif defect == 'wrong-count':
+        counts['agent'] += 1
+    elif defect == 'wrong-sha':
+        receipt['frozen_sha'] = 'b' * 40
+    worker = tmp_path / 'backend-gates-evidence'
+    worker.mkdir()
+    (worker / 'api-receipt.json').write_text(json.dumps(receipt))
+    output = tmp_path / 'verified'
+    status = main(['module-gates', '--receipts', str(tmp_path), '--sha', SHA, '--output', str(output)])
+    assert status == (0 if defect is None else 1)
+    assert (output / 'api-receipt.json').exists() is (defect is None)
+
+
+@pytest.mark.parametrize('args', [
+    ['api', '--backend-shard', '0'], ['api', '--backend-groups', 'basic'],
+    ['api', '--pytest-target', 'tests'], ['api', '--pytest-arg=-k'], ['live'], ['browser'],
+])
+def test_module_gate_runner_rejects_ambiguous_or_partial_selection(monkeypatch, args):
+    from tests.e2e.capa_outcome_runner import main as run
+
+    monkeypatch.delenv('OPENQMS_AGENT_PRODUCT_FULL', raising=False)
+    with pytest.raises(ValueError, match='module gates own|requires full product coverage'):
+        run([*args, '--module-gates'])

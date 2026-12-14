@@ -127,6 +127,24 @@ def backend_paths(gate: ModuleGate) -> list[str]:
     return paths
 
 
+def ci_backend_groups() -> dict[str, tuple[str, ...]]:
+    """Expand the same module targets into files for the CI execution manifest."""
+    root = ROOT / "backend"
+    paths = {name: backend_paths(gate) for name, gate in MODULES.items()}
+    paths["agent"] = [AGENT_BACKEND]
+    groups = {}
+    for name, targets in paths.items():
+        files = set()
+        for target in targets:
+            path = root / target
+            matches = sorted(path.rglob("test_*.py")) if path.is_dir() else [path]
+            if not matches or not all(file.is_file() for file in matches):
+                raise ValueError(f"Empty backend module gate: {name}/{target}")
+            files.update(file.relative_to(root).as_posix() for file in matches)
+        groups[name] = tuple(sorted(files))
+    return groups
+
+
 def browser_args(gate: ModuleGate, collect: bool) -> list[str]:
     return [
         "npx", "--no-install", "playwright", "test", "--project=chromium", "--retries=0",
