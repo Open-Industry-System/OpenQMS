@@ -4,6 +4,7 @@ import { Form, Input, Button, Typography, App, Alert, Space } from "antd";
 import { UserOutlined, LockOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { useAuthStore } from "../../store/authStore";
+import { track } from "../../utils/a7s";
 import LanguageSwitcher from "../../components/LanguageSwitcher";
 import { getAdditionalDemoRole, getPublicDemoConfig } from "../../config/publicDemo";
 
@@ -34,6 +35,7 @@ export default function LoginPage() {
     setLoading(true);
     try {
       await login(values.username, values.password);
+      track("login_succeeded");
       message.success(t("loginSuccess"));
       navigate("/dashboard", { replace: true });
     } catch {

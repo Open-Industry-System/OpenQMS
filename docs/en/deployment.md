@@ -23,6 +23,14 @@ Caddy has the fixed production address `172.30.0.10`, and backend `--forwarded-a
 
 `/` is the one explicit exception to the route-protection convention and serves the public home page. `/login` remains the authentication entry. `/dashboard` and every quality/business route remain protected by `ProtectedRoute`, RBAC, factory scope, and product-line scope. A public home page does not expose business data. Access JWTs expire after 120 minutes; password reset revokes refresh sessions, but an already-issued stateless access JWT can remain valid until that original expiry.
 
+#### A7s on the public demo
+
+The [shared entry point](../../frontend/index.html) loads A7s only on `qms.smartindustry.world`. Caddy serves static HTML and FastAPI handles API requests. Collection runs in the browser only. The script tracks page views, scroll depth and outbound links. Keep `data-mask-paths` in sync with new dynamic routes and run the [masking test](../../frontend/src/utils/a7s.test.ts). Standard privacy retains selected UTM values. Keep personal and business data out of campaign links.
+
+The home page reports `system_entry_clicked` with only `position=nav` or `hero`, and `demo_clicked` without properties. Successful login and creation from the FMEA and 8D list pages report `login_succeeded`, `fmea_created` and `capa_created` without business fields.
+
+After deployment, sign in from the home page and check **Verify live site** in A7s. Confirm one page view per path change, masked identifiers on detail pages and no requests to A7s on previews. Review and save the [prefilled funnels](../deployment.md#公开演示站的-a7s-统计) subject to the site's funnel limit.
+
 ### 1.2 Environment files and the production wrapper
 
 Root `.env` / `.env.production` files are consumed by Compose. On first deployment, `init-production-env.sh` atomically creates a mode-`0600` `.env.production`. Never paste real generated values, DSNs, or private-key contents into documentation, tickets, or chat.

@@ -66,12 +66,23 @@ describe("PublicHomePage", () => {
     expect(screen.getAllByRole("link", { name: "Enter system" })[0]).toHaveAttribute("href", "/login");
   });
 
-  it("shows a Viewer demo CTA only for complete config", () => {
+  it("tracks both system entries and the configured demo links without account data", ({ onTestFinished }) => {
+    const tracker = vi.fn();
+    vi.stubGlobal("a7s", tracker);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     vi.stubEnv("VITE_PUBLIC_DEMO_ENABLED", "true");
     vi.stubEnv("VITE_PUBLIC_DEMO_USERNAME", "viewer");
     vi.stubEnv("VITE_PUBLIC_DEMO_PASSWORD", "demo-test-password");
     renderPage();
     expect(screen.getByRole("link", { name: "Online demo" })).toHaveAttribute("href", "/login?demo=viewer");
+    for (const link of screen.getAllByRole("link", { name: "Enter system" })) fireEvent.click(link);
+    for (const link of document.querySelectorAll('a[href="/login?demo=viewer"]')) fireEvent.click(link);
+    expect(tracker.mock.calls).toEqual([
+      ["system_entry_clicked", { position: "nav" }],
+      ["system_entry_clicked", { position: "hero" }],
+      ["demo_clicked"],
+      ["demo_clicked"],
+    ]);
   });
 
   it("keeps the Viewer route separate from the configured username", () => {

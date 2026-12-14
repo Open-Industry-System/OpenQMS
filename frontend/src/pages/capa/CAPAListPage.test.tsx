@@ -78,7 +78,10 @@ describe("CAPAListPage create form supplier select", () => {
     expect(capaApi.listCapaSupplierOptions).toHaveBeenCalled();
   });
 
-  it("includes supplier_id in create request when selected", async () => {
+  it("includes supplier_id in the create request but omits it from analytics", async ({ onTestFinished }) => {
+    const tracker = vi.fn();
+    vi.stubGlobal("a7s", tracker);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: /新建/ }));
 
@@ -101,6 +104,7 @@ describe("CAPAListPage create form supplier select", () => {
       expect(capaApi.createCAPA).toHaveBeenCalledWith(
         expect.objectContaining({ supplier_id: "sup-1" })
       );
+      expect(tracker.mock.calls).toEqual([["capa_created"]]);
     });
   });
 

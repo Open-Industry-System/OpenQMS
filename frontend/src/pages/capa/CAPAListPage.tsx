@@ -8,6 +8,7 @@ import type { CAPAReport } from "../../types";
 import { useProductLineStore } from "../../store/productLineStore";
 import { usePermission } from "../../hooks/usePermission";
 import { formatDateTime } from "../../utils/dateTime";
+import { track } from "../../utils/a7s";
 import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
@@ -142,6 +143,7 @@ export default function CAPAListPage() {
         } : {}),
       };
       const capa = await createCAPA(payload);
+      track("capa_created");
       message.success(tc("messages.operationSuccess", "8D 报告创建成功"));
       setModalOpen(false);
       form.resetFields();
