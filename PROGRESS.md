@@ -1,7 +1,12 @@
+### 2026-12-14 — 减少 PR 预览验收同步的 GitHub API 请求
+
+- [PR #78 的预览同步](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49246919388) 在重复查询共享发布记录时耗尽 GitHub API 配额，随后写入等待状态也失败。现按轮次复用共享发布和 D4 历史记录，保留逐 PR 核验，明确限流时[最多重试两次](docs/shared-test-queue.md#运行契约)。
+- 本地发布自动化测试 445 项和 29 个子测试通过。预览同步从受信主线检出脚本，合入后再核对线上请求量和状态更新。
+
 ### 2026-12-14 — Compose 浏览器门禁并行执行
 
 - [PR #78](https://github.com/Open-Industry-System/OpenQMS/pull/78) 的[串行通过记录](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49235457866/attempts/3)总计 19 分 07 秒，Compose 占 18 分 38 秒。前两轮分别出现 Agent 浏览器超时、依赖源 403 和 AUTH-03 菜单等待失败。
-- Compose 改用 4 台运行器并行，保留模块级隔离及失败拦截。[复跑说明](docs/e2e.md#模块门禁) 本地 155 项相关测试通过，四组分别收集 48、48、40、39 项，和串行的 175 项逐项一致。下一步核对并行 CI 的完成时间与累计运行器用时。
+- Compose 改用 4 台运行器并行，保留模块级隔离及失败拦截。[复跑说明](docs/e2e.md#模块门禁) 本地 155 项相关测试通过，四组分别收集 48、48、40、39 项，和串行的 175 项逐项一致。[并行 CI](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49246923764) 全部通过，用时 12 分 54 秒，Compose 耗时降至 7 分 25 秒，四组累计运行器用时升至 27 分 05 秒。
 
 ### 2026-12-14 — 自动 CI 收窄到模块门禁
 
