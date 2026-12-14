@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import LanguageSwitcher from "../../components/LanguageSwitcher";
 import { getPublicDemoConfig } from "../../config/publicDemo";
 import { useAuthStore } from "../../store/authStore";
+import { track } from "../../utils/a7s";
 import "./PublicHomePage.css";
 
 interface TranslatedMetric {
@@ -56,7 +57,8 @@ export default function PublicHomePage() {
 
           <div className="public-home__nav-actions">
             <LanguageSwitcher />
-            <Link className="public-home__nav-entry" to={systemPath}>
+            <Link className="public-home__nav-entry" to={systemPath}
+              onClick={() => track("system_entry_clicked", { position: "nav" })}>
               {t("nav.enterSystem")}
             </Link>
           </div>
@@ -73,11 +75,13 @@ export default function PublicHomePage() {
 
               <div className="public-home__actions">
                 {demoPath && (
-                  <Link className="public-home__button public-home__button--primary" to={demoPath}>
+                  <Link className="public-home__button public-home__button--primary" to={demoPath}
+                    onClick={() => track("demo_clicked")}>
                     {t("hero.demo")}
                   </Link>
                 )}
-                <Link className="public-home__button public-home__button--secondary" to={systemPath}>
+                <Link className="public-home__button public-home__button--secondary" to={systemPath}
+                  onClick={() => track("system_entry_clicked", { position: "hero" })}>
                   {t("hero.login")}
                 </Link>
                 <a
@@ -221,7 +225,7 @@ export default function PublicHomePage() {
               {t("openSource.docs")}
             </a>
             {demoPath && (
-              <Link className="public-home__text-link" to={demoPath}>
+              <Link className="public-home__text-link" to={demoPath} onClick={() => track("demo_clicked")}>
                 {t("openSource.demo")}
               </Link>
             )}

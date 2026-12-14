@@ -168,7 +168,10 @@ describe("FMEAListPage create error", () => {
     await i18n.changeLanguage("zh-CN");
   });
 
-  it("maps duplicate document_no error to a localized Chinese message", async () => {
+  it("maps duplicate document_no to a Chinese message without tracking creation", async ({ onTestFinished }) => {
+    const tracker = vi.fn();
+    vi.stubGlobal("a7s", tracker);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     // 后端在文档编号重复时返回 400 + 英文 detail，见 fmea_service.create_fmea
     const detail = "FMEA document number 'PFMEA-2026-001' already exists.";
     mocks.createFMEA.mockRejectedValueOnce({
@@ -195,6 +198,7 @@ describe("FMEAListPage create error", () => {
     await vi.waitFor(() => {
       expect(screen.getByText(/文档编号「PFMEA-2026-001」已存在/)).toBeInTheDocument();
     });
+    expect(tracker).not.toHaveBeenCalled();
   });
 });
 
@@ -234,7 +238,10 @@ describe("FMEAListPage create navigation", () => {
     await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/fmea/wizard/dfmea-1"));
   });
 
-  it("navigates to PFMEA wizard on create fmea_type=PFMEA", async () => {
+  it("tracks creation once and navigates to the PFMEA wizard", async ({ onTestFinished }) => {
+    const tracker = vi.fn();
+    vi.stubGlobal("a7s", tracker);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     mocks.createFMEA.mockResolvedValue({ fmea_id: "pfmea-1", fmea_type: "PFMEA" });
 
     renderAt("/fmea");
@@ -251,6 +258,7 @@ describe("FMEAListPage create navigation", () => {
 
     await vi.waitFor(() => expect(mocks.createFMEA).toHaveBeenCalled());
     await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/fmea/pfmea-wizard/pfmea-1"));
+    expect(tracker.mock.calls).toEqual([["fmea_created"]]);
   });
 });
 

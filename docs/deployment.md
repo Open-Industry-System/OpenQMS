@@ -23,6 +23,14 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 `/` 是路由保护约定的唯一显式公开例外；`/login` 是认证入口。`/dashboard` 与所有质量业务路由继续由 `ProtectedRoute`、RBAC、工厂和产品线范围保护。公开首页不等于公开业务数据。access JWT 有效期为 120 分钟；密码重置会撤销 refresh 会话，但已签发的无状态 access JWT 最长仍可能持续到原过期时间。
 
+#### 公开演示站的 A7s 统计
+
+[共享页面入口](../frontend/index.html) 仅在 `qms.smartindustry.world` 加载 A7s。Caddy 直接提供静态页面，FastAPI 只接收 API 请求，未启用服务端统计。页面浏览、滚动深度和外链由脚本自动记录。新增动态路由时同步更新 `data-mask-paths` 和[路由脱敏测试](../frontend/src/utils/a7s.test.ts)。标准隐私模式保留部分 UTM 参数，推广链接中不要包含个人或业务数据。
+
+首页系统入口上报 `system_entry_clicked`，仅带 `position=nav` 或 `hero`。演示入口上报 `demo_clicked`。登录、列表页创建 FMEA 和创建 8D 报告成功后分别上报 `login_succeeded`、`fmea_created`、`capa_created`，均不附带业务字段。
+
+部署后从首页登录，使用 A7s 的 **Verify live site** 核对新访问，再检查每次切换路径只有一次页面浏览、详情路径不含实际标识、预览站无统计请求。按站点可用额度审阅并保存[首页登录（30 分钟）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E9%A6%96%E9%A1%B5%E7%99%BB%E5%BD%95&step=page%3A%2F&step=page%3A%2Flogin&step=event%3Alogin_succeeded&step=page%3A%2Fdashboard&window=30m)、[创建 FMEA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20FMEA&step=event%3Alogin_succeeded&step=event%3Afmea_created&window=7d) 和[创建 CAPA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20CAPA&step=event%3Alogin_succeeded&step=event%3Acapa_created&window=7d)三个预填漏斗。
+
 ### 1.2 环境文件与生产包装器
 
 根目录 `.env` / `.env.production` 供 Compose 读取。服务器首次部署使用 `init-production-env.sh` 原子生成权限为 `0600` 的 `.env.production`，不要把真实生成值、DSN、私钥内容复制到文档、工单或聊天中。
