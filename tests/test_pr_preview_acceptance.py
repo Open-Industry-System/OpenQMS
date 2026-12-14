@@ -868,6 +868,7 @@ def test_r6_web_progress_requires_complete_current_evidence_then_human_signature
         env['r6_progress'] = dict(report_id=report, stage=stage)
         run, text = notice()
         assert hint in text and text.count(f'/capa/{report}') == 2
+        assert 'demo-engineer' in text and '私密链接' in text and 'r6-staff' not in text
         assert '受阻' not in text and '/preview-accept' not in text
         api.comments = [comment(body=body)]
         assert not m.verified_acceptance(api, api.pr, run, digest)

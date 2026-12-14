@@ -194,6 +194,8 @@ R4b D4 根因本地受控交付在默认关闭的独立 dev、真实回环 profi
 
 ### R6：CAPA 候选、正式材料与入口切换（当前实现，默认关闭）
 
+[共享站 R6 验收](shared-test-queue.md#r6-报告聊天签收)按租约隔离合成报告，复用演示账号及其业务角色。受信入口单独授权浏览器使用真实模型和写入数据。自动凭证关联员工 ID、当前权限、任务和审计，保留最后的人工签收。[控制器与入口](../deploy/r6-preview/README.md#浏览器授权)只适用于获批的新测试租约。
+
 登录后的应用主布局通过 [PageAssistantProvider](../frontend/src/components/agent/PageAssistant.tsx) 提供常驻的「AI 助手」。[对话窗口](../frontend/src/components/agent/AssistantChat.tsx)按[当前权限](permissions.md#ai-助手)提供两种问答方式。打开窗口或切换页面不会触发推理或创建任务。
 
 [登录和当前用户响应](../backend/app/api/auth.py)提供 `agent_task_runtime_enabled`，仅用于避免探测已关闭的任务服务。[任务上下文](../frontend/src/components/agent/AgentTaskContext.tsx)收到 `false` 时取消未完成的检查、清除所选任务并关闭任务抽屉，普通对话及知识问答仍按各自权限开放。收到 `true` 或旧版本未提供字段时，仍须通过 `GET /api/agent/tasks/availability` 才能显示任务入口。开关不授予任何权限，关闭时直接访问任务路由仍返回 404。

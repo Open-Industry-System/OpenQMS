@@ -10,7 +10,7 @@ const sharedOrigins = new Set([
   'https://test.preview.openqms.smartindustry.world',
 ]);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const employee = 'r6-staff';
+const privateToken = /^[A-Za-z0-9_-]{48}$/;
 let stage = '读取私有配置';
 let browser;
 
@@ -26,13 +26,15 @@ async function readInput(path, local) {
       && (entry.mode & 0o777) === 0o600 && entry.size <= 8192);
     const value = JSON.parse(await file.readFile('utf8'));
     const url = new URL(value.origin);
+    const credential = local ? value.employee_password : value.browser_grant;
+    requireValue(typeof credential === 'string' && privateToken.test(credential)
+      && !Object.hasOwn(value, local ? 'browser_grant' : 'employee_password'));
     const isLoopback = url.protocol === 'http:' && url.hostname === '127.0.0.1' && Number(url.port) >= 1024;
     requireValue(value.origin === url.origin && (local ? isLoopback : sharedOrigins.has(url.origin))
       && value.repository === repository && Number.isSafeInteger(value.pr) && value.pr > 0
       && /^[0-9a-f]{40}$/.test(value.head) && /^[0-9a-f]{40}$/.test(value.sha)
       && /^[0-9a-f]{64}$/.test(value.plan) && /^[0-9a-f]{32}$/.test(value.queue_lease)
       && uuid.test(value.report_id) && uuid.test(value.fmea_id)
-      && /^[A-Za-z0-9_-]{48}$/.test(value.employee_password)
       && typeof value.verification_result === 'string' && value.verification_result.trim().length > 0
       && value.verification_result.length <= 2000);
     return value;
@@ -59,22 +61,36 @@ async function main() {
   const [inputPath, outputPath] = args;
   const input = await readInput(inputPath, local);
   const { origin, pr, head, sha, plan, queue_lease, report_id, fmea_id } = input;
-  const tenant = `r6-${queue_lease}`;
+  const employee = local ? 'r6-staff' : 'demo-engineer';
+  const tenant = local ? `r6-${queue_lease}` : null;
   const reportPage = `/capa/${report_id}`;
   const capa = `/api${reportPage}`;
   stage = '确认共享站点版本';
   await checkRelease(origin, pr, sha, queue_lease, local);
   await mkdir(outputPath, { mode: 0o700 });
 
-  stage = '登录本轮合成员工';
+  stage = '启动验收浏览器';
   browser = await chromium.launch({ headless: local });
   const context = await browser.newContext({ baseURL: origin, locale: 'zh-CN', serviceWorkers: 'block' });
   await context.route('**/*', route => {
     const url = new URL(route.request().url());
     return url.origin === origin || url.protocol === 'data:' ? route.continue() : route.abort();
   });
+  if (!local) {
+    stage = '授权本轮共享浏览器';
+    // Only this request carries the grant. Playwright shares the response cookie with the page.
+    const authorization = await context.request.post('/__r6/authorize', {
+      headers: { 'X-R6-Browser-Grant': input.browser_grant },
+      maxRedirects: 0, timeout: 10_000,
+    });
+    requireValue(authorization.status() === 204);
+    const cookies = await context.cookies(origin);
+    requireValue(cookies.some(cookie => cookie.name === '__Host-OpenQMS-R6' && cookie.value
+      && cookie.path === '/' && cookie.secure && cookie.httpOnly && cookie.sameSite === 'Strict'));
+  }
+  stage = local ? '登录本机演练员工' : '登录共享演示质量工程师';
   await context.addInitScript(slug => {
-    localStorage.setItem('tenant_slug', slug);
+    if (slug) localStorage.setItem('tenant_slug', slug);
     localStorage.setItem('openqms_locale', 'zh-CN');
   }, tenant);
   const page = await context.newPage();
@@ -92,11 +108,20 @@ async function main() {
     return pending;
   };
   await page.goto('/login');
-  await page.locator('#username').fill(employee);
-  await page.locator('#password').fill(input.employee_password);
+  requireValue(new URL(page.url()).origin === origin);
+  if (local) {
+    await page.locator('#username').fill(employee);
+    await page.locator('#password').fill(input.employee_password);
+  } else {
+    await page.getByRole('button', { name: '使用 质量工程师 账号', exact: true }).click();
+    requireValue(await page.locator('#username').inputValue() === employee);
+  }
   const signedIn = response('POST', /^\/api\/auth\/login$/, 200);
   await page.locator('button[type="submit"]').click();
-  await signedIn;
+  const session = await (await signedIn).json();
+  requireValue(session.user.username === employee && session.user.role_key === 'field_qe'
+    && session.user.is_active === true && uuid.test(session.user.user_id)
+    && typeof session.access_token === 'string' && /^\S+$/.test(session.access_token));
   await page.waitForURL(/\/dashboard(?:\?|$)/);
   const initial = response('GET', new RegExp(`^${capa}$`), 200);
   await page.goto(reportPage);
@@ -104,19 +129,20 @@ async function main() {
   const report = await reportResponse.json();
   stage = '核对租约报告和员工角色';
   const headers = await reportResponse.request().allHeaders();
-  requireValue(/^Bearer \S+$/.test(headers.authorization)
+  requireValue(headers.authorization === `Bearer ${session.access_token}`
     && report.report_id === report_id && report.document_no === '8D-R6-ACCEPTANCE'
     && report.fmea_ref_id === fmea_id && report.status === 'D4_ROOT_CAUSE' && !report.d4_root_cause);
   const read = async path => page.evaluate(async ({ path, authorization, tenant }) => {
     const result = await fetch(path, {
-      headers: { Authorization: authorization, 'X-Tenant-ID': tenant },
+      headers: { Authorization: authorization, ...(tenant && { 'X-Tenant-ID': tenant }) },
       redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000),
     });
     if (!result.ok) throw new Error('R6 business read failed');
     return result.json();
   }, { path, authorization: headers.authorization, tenant });
   const actor = await read('/api/auth/me');
-  requireValue(actor.username === employee && actor.role_key === 'field_qe' && uuid.test(actor.user_id));
+  requireValue(actor.username === employee && actor.role_key === 'field_qe'
+    && actor.is_active === true && actor.user_id === session.user.user_id);
 
   async function completedTask(creation, profile) {
     const task = await creation.json();

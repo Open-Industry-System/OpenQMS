@@ -28,6 +28,8 @@ Agent 门禁默认从当前检出运行。Chromium 依赖经过归属核验的�
 
 R6 合流后的 Agent Chromium 门禁沿用统一入口，旧试点的撤权检查并入 AG-11、AG-20、AG-22 的联合用例。撤权时清除已展示内容和已选任务，并验证员工直连原请求会被拒绝。R6 的切换、候选确认和兼容读取仍由专用浏览器与服务测试覆盖。
 
+[R6 共享租约](shared-test-queue.md#r6-报告聊天签收)的账号和浏览器授权另有三组检查。根目录运行 `python3 -m pytest -q tests/test_r6_linux_preview.py tests/test_oracle_shared_test_remote.py tests/test_pr_preview_acceptance.py`，在已登记隔离库的 backend 目录运行 `python -m pytest -q tests/test_r6_preview_accounts.py`。安装 Playwright Chromium、OpenSSL 并在本机备好 `caddy:2-alpine` 后，根目录运行 `node frontend/e2e/r6-preview-access.mjs`。此项用临时 HTTPS 入口和回显服务检查公开登录、未授权拒绝、过期、退出及重新授权，不调用真实模型。网页操作与最终人工签收仍需在本轮真实租约验证。
+
 本地 Agent 后端使用 Node 22.19 或以上版本。先在仓库根目录执行 `npm ci --prefix backend/pi-agent --omit=dev --ignore-scripts`。在已登记的隔离测试环境从 backend 执行 `python -m pytest -q tests/services/agent/test_pi_agent.py tests/services/agent/test_harness_loop.py`，检查真实 Pi 进程的多工具顺序、等待、撤权和回执重试。移除 Pi 的反例使用临时空目录，必须在零模型调用时失败。受管 D4/D5 的浏览器场景使用真实 Pi 与合成模型，不能代替真实模型验收。
 
 登录后从任一主布局页面点击右下角「AI 助手」，应打开同一个右侧对话窗口。打开或切换页面不得自行请求模型。运行 `make check-module-gates MODULE=agent LAYER=frontend` 检查助手和任务侧栏。按[助手权限表](permissions.md#ai-助手)复核以下场景。
