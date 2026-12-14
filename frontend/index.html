@@ -5,6 +5,25 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>OpenQMS - 智能质量管理平台</title>
+    <!-- 同一份前端产物也用于预览和私有部署，仅在公开演示站启用统计。 -->
+    <template id="a7s-scripts">
+      <script>window.a7s=window.a7s||function(){(window.a7s.q=window.a7s.q||[]).push(arguments)};</script>
+      <script defer data-site="s_4zylmp4p" data-scroll-depth data-outbound-links data-url-privacy="standard" referrerpolicy="no-referrer" src="https://a7s.ai/js/a7s-privacy.js"
+        data-mask-paths="/fmea/wizard/:id,/fmea/pfmea-wizard/:id,/fmea/:id,
+          /capa/:id,/agent/shared-results/:shareId,/control-plans/:id,
+          /internal-audits/:id,/customer-audits/:id,/spc/:id,
+          /suppliers/:id,/suppliers/quality/:supplierId,/msa/gauges/:id,
+          /msa/studies/:type/:id,/special-characteristics/:id,/management-reviews/:id,
+          /iqc/inspections/:id,/iqc/aql-optimization/profiles/:supplierId/:materialId,/scars/:id,
+          /apqp/:id,/ppap/:id,/customer-quality/complaints/:id,
+          /customer-quality/rma/:id"></script>
+    </template>
+    <script>
+      if (location.hostname === "qms.smartindustry.world") {
+        const template = document.getElementById("a7s-scripts");
+        template.replaceWith(document.importNode(template.content, true));
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

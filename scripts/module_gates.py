@@ -135,6 +135,24 @@ def backend_paths(gate: ModuleGate) -> list[str]:
     return paths
 
 
+def ci_backend_groups() -> dict[str, tuple[str, ...]]:
+    """Expand the same module targets into files for the CI execution manifest."""
+    root = ROOT / "backend"
+    paths = {name: backend_paths(gate) for name, gate in MODULES.items()}
+    paths["agent"] = [AGENT_BACKEND]
+    groups = {}
+    for name, targets in paths.items():
+        files = set()
+        for target in targets:
+            path = root / target
+            matches = sorted(path.rglob("test_*.py")) if path.is_dir() else [path]
+            if not matches or not all(file.is_file() for file in matches):
+                raise ValueError(f"Empty backend module gate: {name}/{target}")
+            files.update(file.relative_to(root).as_posix() for file in matches)
+        groups[name] = tuple(sorted(files))
+    return groups
+
+
 def browser_args(gate: ModuleGate, collect: bool) -> list[str]:
     return [
         "npx", "--no-install", "playwright", "test", "--project=chromium", "--retries=0",
@@ -219,14 +237,26 @@ def main() -> int:
     parser.add_argument("--module", action="append", choices=(*MODULES, "agent"), help="repeat to select modules")
     parser.add_argument("--layer", choices=(*LAYERS, "all"), default="all")
     parser.add_argument("--compose-browser", action="store_true", help="run the modules that use the Compose browser environment")
+    parser.add_argument("--shard", metavar="INDEX/TOTAL", help="select a Compose browser shard, starting at 1")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--collect", action="store_true", help="collect cases only")
     mode.add_argument("--list", action="store_true", help="show the module and layer inventory")
     args = parser.parse_args()
+    if args.shard is not None and not args.compose_browser:
+        parser.error("--shard requires --compose-browser")
     if args.compose_browser:
         if args.module or args.layer != "all":
             parser.error("--compose-browser selects its own modules and layer")
         names, layers = tuple(MODULES), ("browser",)
+        if args.shard is not None:
+            try:
+                index, total = map(int, args.shard.split("/"))
+            except ValueError:
+                parser.error("--shard must be INDEX/TOTAL, e.g. 1/4")
+            if not 1 <= index <= total <= len(names):
+                parser.error(f"--shard requires 1 <= INDEX <= TOTAL <= {len(names)}")
+            # Keep each module's seed, tests and cleanup together on one runner.
+            names = tuple(sorted(names)[index - 1::total])
     else:
         names = tuple(dict.fromkeys(args.module or (*MODULES, "agent")))
         layers = LAYERS if args.layer == "all" else (args.layer,)

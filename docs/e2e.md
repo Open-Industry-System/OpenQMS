@@ -16,7 +16,23 @@ python3 scripts/module_gates.py --collect
 
 此前通用的账号、FMEA 和 CAPA 浏览器冒烟由对应模块门禁接管。账号导航和 PFMEA 建草稿、列表重开、推荐入口已纳入门禁。CAPA 真实阶段推进、AI 草稿和外部联动的独立验证沿用专项用例。
 
-GitHub Actions 使用同一批业务门禁。全量后端自动收集业务门禁，包括 Agent 的取数、草稿和任务生命周期用例。按模块路由的后端检查同时选择相关业务门禁和技术回归。前端检查在类型检查和构建后执行登记的 Vitest 门禁。浏览器保护在已核验的数据库中运行完整 Agent 门禁。其余模块由 `module-browser` 调用 `python3 scripts/module_gates.py --compose-browser`，每个模块使用独立的 Compose 测试数据。门禁失败会使对应检查失败。
+GitHub Actions 的业务测试以 [模块清单](../scripts/module_gates.py) 为准。对指向 `main` 的 PR 和 `main` 推送，`Test OpenQMS` 按以下方式执行。
+
+| 任务 | 自动执行内容 |
+|---|---|
+| `backend-gates` | 核验、迁移独占测试库，一次运行全部登记模块的后端用例。按文件核对收集和执行记录，拒绝空模块、漏跑、跳过和失败。 |
+| `frontend-checks` | 类型检查、生产构建和登记的 Vitest 用例。 |
+| `browser-protection` | 在独立测试库上运行完整 Agent Chromium 门禁，包含目标场景。 |
+| `module-browser` | 将 19 个 Compose 模块分给 4 台独立运行器并行执行，各组内逐模块重置测试数据。 |
+| `backend-tests` | 汇总后端与 Compose 结果，核对本次提交、模块列表、执行命令及计数，发布部署所需的 API 回执。 |
+
+Compose 按模块名排序后轮流分给各组，同一模块的种子、用例和清理始终在同一台运行器上执行。单组失败时，其余组继续执行，最终由 `backend-tests` 拦截失败。Agent 浏览器门禁独立运行。
+
+本地可用 `python3 scripts/module_gates.py --compose-browser --shard 1/4 --list` 查看第 1 组，去掉 `--list` 可复跑该组。省略 `--shard` 时仍按原顺序执行所有 Compose 模块。同一宿主上的各组共用固定端口，请依次运行。
+
+可信基线策略继续决定是否允许跳过。无需预览回执时，符合白名单的文档或展示改动可跳过后端，纯文档还可跳过 Compose。需要执行后端时，旧路由返回的技术分组仅作为分类信息。另保留分支保护及部署要求的 SDK 三版本、Oracle 自动化和 PR 文档检查。
+
+自动业务测试不再包含清单以外的技术回归。按改动另跑 `make check-backend`（含迁移、权限、并发和进程测试）及 `make check-browser`（含只读恢复、CAPA 与 D4 专项）。D8 发布前预检仍可单独运行 `make doc-gate-preflight`。[调整前的分支、用例与耗时盘点](development/ci-inventory-2026-12-14.md)
 
 Compose 模块门禁可以在未配置 Agent 附件测试的情况下运行。附件测试由其专项入口生成并传入专用随机值。
 
@@ -162,7 +178,7 @@ controller 已登记的 PG container、volume 与其他项目资源。
 
 ### GitHub 边界
 
-自动 workflow 在所有分支 push 与指向 `main` 的 PR 运行；fork PR 无密钥。真实 live
+自动 workflow 在 `main` push 与指向 `main` 的 PR 运行，fork PR 无密钥。真实 live
 和 scanner 仅为 `workflow_dispatch`，只允许 main：preflight 先冻结 main SHA，
 后续 job checkout 该 SHA。summary 验证实际 receipt 的 SHA、完整计数、命令、
 退出码和非空 log；scanner 还必须有两个 stage、实际 observations 与成功 cleanup；

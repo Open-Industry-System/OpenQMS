@@ -1,3 +1,29 @@
+### 2026-12-14 — R6 对齐主线模块门禁
+
+- [PR #46](https://github.com/Open-Industry-System/OpenQMS/pull/46) 同步主线 `920d3e71`，保留 20 个模块门禁和 4 组 Compose 浏览器任务。后端模块和 Agent 浏览器任务在运行前按锁文件安装 Pi，移除后端旧分片条件。[工作流测试](backend/tests/ci/test_workflow_contract.py)覆盖这两处安装顺序。
+- 本地通过 CI 契约和回执检查 157 项、预览验收脚本测试 88 项、主线涉及的前端测试 38 项。新提交的远端 CI 和人工预览签收另行核对。
+
+### 2026-12-14 — 减少 PR 预览验收同步的 GitHub API 请求
+
+- [PR #78 的预览同步](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49246919388) 在重复查询共享发布记录时耗尽 GitHub API 配额，随后写入等待状态也失败。现按轮次复用共享发布和 D4 历史记录，保留逐 PR 核验，明确限流时[最多重试两次](docs/shared-test-queue.md#运行契约)。
+- 本地发布自动化测试 445 项和 29 个子测试通过。预览同步从受信主线检出脚本，合入后再核对线上请求量和状态更新。
+
+### 2026-12-14 — Compose 浏览器门禁并行执行
+
+- [PR #78](https://github.com/Open-Industry-System/OpenQMS/pull/78) 的[串行通过记录](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49235457866/attempts/3)总计 19 分 07 秒，Compose 占 18 分 38 秒。前两轮分别出现 Agent 浏览器超时、依赖源 403 和 AUTH-03 菜单等待失败。
+- Compose 改用 4 台运行器并行，保留模块级隔离及失败拦截。[复跑说明](docs/e2e.md#模块门禁) 本地 155 项相关测试通过，四组分别收集 48、48、40、39 项，和串行的 175 项逐项一致。[并行 CI](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49246923764) 全部通过，用时 12 分 54 秒，Compose 耗时降至 7 分 25 秒，四组累计运行器用时升至 27 分 05 秒。
+
+### 2026-12-14 — 自动 CI 收窄到模块门禁
+
+- 已[盘点 57 个远端和 8 个本地分支](docs/development/ci-inventory-2026-12-14.md)。当前工作区的后端和浏览器自动测试使用[登记门禁](docs/e2e.md#模块门禁)。既有必需检查和部署回执保留，`backend-tests` 同时核对 Compose 门禁结果。完整技术回归仍可通过本地 Make 入口运行。
+- 本机独立 PostgreSQL 上后端 2,344 项全通过，回执汇总与清单逐项核对一致。前端 41 项、Agent 浏览器 8 项、客诉退货浏览器 10 项及 CI 和部署校验 442 项通过。主线 CQ-14 的连接中断本地未复现。其余 18 个 Compose 模块只做了收集检查。
+- [PR #78 的串行 CI](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49235457866/attempts/3) 全部通过，19 个 Compose 模块均完成。
+
+### 2026-12-14 — OpenQMS 公开演示站接入 A7s
+
+- 仅在 `qms.smartindustry.world` 加载一次隐私脚本。22 条动态路由配置路径脱敏，首页入口、演示入口、登录成功、创建 FMEA 和创建 8D 共 5 个事件。Caddy 静态页面没有匹配的服务端模板，未启用爬虫上报。
+- 类型检查和生产构建通过。隔离 Chromium 拦截统计请求，验证单次浏览、路径脱敏、主漏斗顺序及脚本被拦截时的导航。待部署后核验真实访问并按站点额度保存[三个预填漏斗](docs/deployment.md#公开演示站的-a7s-统计)。
+
 ### 2026-12-14 — R6 共享验收复用演示账号（本地验证）
 
 - [新租约](docs/shared-test-queue.md#r6-报告聊天签收)从登录页的同一份配置准备三个演示身份和独立合成 8D。工程师操作 D4/D5，经理核对 CAPA 审批，查看者验证只读边界。自动凭证按员工 ID、当前角色权限、工厂产线、报告与来源、任务及审计核验。最后由人签收。
