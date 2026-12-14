@@ -223,14 +223,26 @@ def main() -> int:
     parser.add_argument("--module", action="append", choices=(*MODULES, "agent"), help="repeat to select modules")
     parser.add_argument("--layer", choices=(*LAYERS, "all"), default="all")
     parser.add_argument("--compose-browser", action="store_true", help="run the modules that use the Compose browser environment")
+    parser.add_argument("--shard", metavar="INDEX/TOTAL", help="select a Compose browser shard, starting at 1")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--collect", action="store_true", help="collect cases only")
     mode.add_argument("--list", action="store_true", help="show the module and layer inventory")
     args = parser.parse_args()
+    if args.shard is not None and not args.compose_browser:
+        parser.error("--shard requires --compose-browser")
     if args.compose_browser:
         if args.module or args.layer != "all":
             parser.error("--compose-browser selects its own modules and layer")
         names, layers = tuple(MODULES), ("browser",)
+        if args.shard is not None:
+            try:
+                index, total = map(int, args.shard.split("/"))
+            except ValueError:
+                parser.error("--shard must be INDEX/TOTAL, e.g. 1/4")
+            if not 1 <= index <= total <= len(names):
+                parser.error(f"--shard requires 1 <= INDEX <= TOTAL <= {len(names)}")
+            # Keep each module's seed, tests and cleanup together on one runner.
+            names = tuple(sorted(names)[index - 1::total])
     else:
         names = tuple(dict.fromkeys(args.module or (*MODULES, "agent")))
         layers = LAYERS if args.layer == "all" else (args.layer,)

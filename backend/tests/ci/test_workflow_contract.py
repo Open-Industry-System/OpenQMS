@@ -6,6 +6,7 @@ import copy
 import os
 import subprocess
 import re
+import sys
 
 import pytest
 import yaml
@@ -215,7 +216,9 @@ def test_compose_browser_runs_registered_module_gates_without_attachment_profile
     job = _jobs(_load_workflow(AUTOMATIC_PATH))['module-browser']
     steps = _named_steps(job)
     run = steps['Run Compose browser module gates']
-    assert run['run'] == 'python3 scripts/module_gates.py --compose-browser'
+    assert run['run'] == 'python3 scripts/module_gates.py --compose-browser --shard "$COMPOSE_SHARD"'
+    assert run['env'] == {'COMPOSE_SHARD': '${{ matrix.shard }}'}
+    assert job['strategy']['fail-fast'] is False
     assert 'continue-on-error' not in job and 'continue-on-error' not in run
     assert '--profile e2e' in steps['Build module test images']['run']
     workbook_setup = steps['Install workbook verifier dependency']
@@ -225,6 +228,37 @@ def test_compose_browser_runs_registered_module_gates_without_attachment_profile
     assert 'AGENT_ATTACHMENT_BROWSER_NONCE: ${AGENT_ATTACHMENT_BROWSER_NONCE:-}' in (
         ROOT / 'docker-compose.yml'
     ).read_text()
+
+
+def test_compose_matrix_covers_each_registered_browser_module_once():
+    job = _jobs(_load_workflow(AUTOMATIC_PATH))['module-browser']
+    shards = job['strategy']['matrix']['shard']
+    assert shards == ['1/4', '2/4', '3/4', '4/4']
+
+    def inventory(*args):
+        return subprocess.check_output(
+            [sys.executable, 'scripts/module_gates.py', '--compose-browser', '--list', *args],
+            cwd=ROOT, text=True,
+        ).splitlines()
+
+    expected = inventory()
+    assert 'agent / browser' not in expected
+    groups = [inventory('--shard', shard) for shard in shards]
+    assert all(groups)
+    assert sorted(item for group in groups for item in group) == sorted(expected)
+
+
+@pytest.mark.parametrize('args', [
+    ['--shard', '1/4'], ['--compose-browser', '--shard', '0/4'],
+    ['--compose-browser', '--shard', '5/4'], ['--compose-browser', '--shard', '1/999'],
+    ['--compose-browser', '--shard', 'bad'], ['--compose-browser', '--shard', '1/4', '--module', 'iqc'],
+])
+def test_invalid_compose_shard_is_rejected(args):
+    result = subprocess.run(
+        [sys.executable, 'scripts/module_gates.py', '--list', *args], cwd=ROOT, capture_output=True,
+    )
+    assert result.returncode == 2
+    assert not result.stdout
 
 
 def test_docs_check_covers_test_infrastructure_and_keeps_the_pr_exception() -> None:
@@ -372,6 +406,11 @@ def _assert_safe_expressions(workflow: Mapping[str, object]) -> None:
         # Exempt only these two validated fields, never the rest of the workflow.
         setup['with']['python-version'] = '3.11'
         upload['with']['name'] = 'sdk-checks-3.11-evidence'
+    compose = _jobs(checked).get('module-browser')
+    if compose is not None:
+        run = _named_steps(compose)['Run Compose browser module gates']
+        assert run['env']['COMPOSE_SHARD'] == '${{ matrix.shard }}'
+        run['env']['COMPOSE_SHARD'] = '1/4'
     serialized = '\n'.join(_strings(checked))
     assert '/Users/' not in serialized
     expressions = re.findall(r'\$\{\{\s*([^}]+?)\s*}}', serialized)
@@ -384,6 +423,7 @@ def _assert_safe_expressions(workflow: Mapping[str, object]) -> None:
 @pytest.mark.parametrize('job_name, expression', [
     ('sdk-checks', '${{ matrix.foo }}'),
     ('sdk-checks', '${{ matrix.python-version }}'),
+    ('module-browser', '${{ matrix.shard }}'),
     ('backend-tests', '${{ matrix.python-version }}'),
     ('backend-tests', "${{ fromJSON('unsafe') }}"),
     ('backend-tests', '${{ malformed'),

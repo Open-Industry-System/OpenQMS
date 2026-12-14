@@ -1,8 +1,13 @@
+### 2026-12-14 — Compose 浏览器门禁并行执行
+
+- [PR #78](https://github.com/Open-Industry-System/OpenQMS/pull/78) 的[串行通过记录](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49235457866/attempts/3)总计 19 分 07 秒，Compose 占 18 分 38 秒。前两轮分别出现 Agent 浏览器超时、依赖源 403 和 AUTH-03 菜单等待失败。
+- Compose 改用 4 台运行器并行，保留模块级隔离及失败拦截。[复跑说明](docs/e2e.md#模块门禁) 本地 155 项相关测试通过，四组分别收集 48、48、40、39 项，和串行的 175 项逐项一致。下一步核对并行 CI 的完成时间与累计运行器用时。
+
 ### 2026-12-14 — 自动 CI 收窄到模块门禁
 
 - 已[盘点 57 个远端和 8 个本地分支](docs/development/ci-inventory-2026-12-14.md)。当前工作区的后端和浏览器自动测试使用[登记门禁](docs/e2e.md#模块门禁)。既有必需检查和部署回执保留，`backend-tests` 同时核对 Compose 门禁结果。完整技术回归仍可通过本地 Make 入口运行。
 - 本机独立 PostgreSQL 上后端 2,344 项全通过，回执汇总与清单逐项核对一致。前端 41 项、Agent 浏览器 8 项、客诉退货浏览器 10 项及 CI 和部署校验 442 项通过。主线 CQ-14 的连接中断本地未复现。其余 18 个 Compose 模块只做了收集检查。
-- 下一步在精简 CI 的 PR 上核对完整 Compose、GitHub 必需检查、部署回执和总耗时。
+- [PR #78 的串行 CI](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49235457866/attempts/3) 全部通过，19 个 Compose 模块均完成。
 
 ### 2026-12-11 — R6 共享站从网页操作自动生成验收凭证
 

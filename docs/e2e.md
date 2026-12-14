@@ -23,8 +23,12 @@ GitHub Actions 的业务测试以 [模块清单](../scripts/module_gates.py) 为
 | `backend-gates` | 核验、迁移独占测试库，一次运行全部登记模块的后端用例。按文件核对收集和执行记录，拒绝空模块、漏跑、跳过和失败。 |
 | `frontend-checks` | 类型检查、生产构建和登记的 Vitest 用例。 |
 | `browser-protection` | 在独立测试库上运行完整 Agent Chromium 门禁，包含目标场景。 |
-| `module-browser` | 通过 `--compose-browser` 运行其余模块的 Chromium 门禁，逐模块重置 Compose 数据。 |
+| `module-browser` | 将 19 个 Compose 模块分给 4 台独立运行器并行执行，各组内逐模块重置测试数据。 |
 | `backend-tests` | 汇总后端与 Compose 结果，核对本次提交、模块列表、执行命令及计数，发布部署所需的 API 回执。 |
+
+Compose 按模块名排序后轮流分给各组，同一模块的种子、用例和清理始终在同一台运行器上执行。单组失败时，其余组继续执行，最终由 `backend-tests` 拦截失败。Agent 浏览器门禁独立运行。
+
+本地可用 `python3 scripts/module_gates.py --compose-browser --shard 1/4 --list` 查看第 1 组，去掉 `--list` 可复跑该组。省略 `--shard` 时仍按原顺序执行所有 Compose 模块。同一宿主上的各组共用固定端口，请依次运行。
 
 可信基线策略继续决定是否允许跳过。无需预览回执时，符合白名单的文档或展示改动可跳过后端，纯文档还可跳过 Compose。需要执行后端时，旧路由返回的技术分组仅作为分类信息。另保留分支保护及部署要求的 SDK 三版本、Oracle 自动化和 PR 文档检查。
 

@@ -447,6 +447,10 @@ jobs:
     needs: [backend-route]
     if: needs.backend-route.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
     env:
       LLM_PROVIDER: ""
       LLM_API_KEY: ""
@@ -477,7 +481,9 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.e2e.yml --profile e2e \
             -p openqms-module-ci build --build-arg PIP_INDEX_URL=https://pypi.org/simple db backend frontend
       - name: Run Compose browser module gates
-        run: python3 scripts/module_gates.py --compose-browser
+        env:
+          COMPOSE_SHARD: ${{ matrix.shard }}
+        run: python3 scripts/module_gates.py --compose-browser --shard "$COMPOSE_SHARD"
 
   docs-check:
     runs-on: ubuntu-latest
