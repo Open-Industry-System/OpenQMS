@@ -335,8 +335,16 @@ async def execute_tool(db, identity, request):
 
 
 async def status(db, scope, task_id):
-    from app.services.agent_runtime import task_service
-    task=await task_service.get_task_for_view(db,scope,task_id)
+    from app.services.agent_runtime import plugin_registry, task_service
+    task = await task_service.get_task_for_view(db, scope, task_id)
+    if task.status == 'ready':
+        # finish_run locks INSTALL before TASK and RUN, then retires the run token.
+        # Wait in the same order and recheck access before choosing a live round.
+        installation_id = task.preferred_installation_id
+        await plugin_registry._plugin(db, installation_id, lock=True)
+        task = await task_service.get_task_for_view(db, scope, task_id)
+        if task.preferred_installation_id != installation_id:
+            raise PermissionError(UNAVAILABLE)
     # Task view and model binding each recheck current source/employee authority.
     await model_egress.task_deployment(db,task)
     from app.models.agent_task import AgentRun

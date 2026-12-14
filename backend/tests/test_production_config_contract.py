@@ -459,10 +459,10 @@ def test_backend_dockerignore_contract():
         ".venv",
         ".venv312",
         "venv",
-        "__pycache__",
+        "**/__pycache__",
         ".pytest_cache",
         "tests",
-        "*.pyc",
+        "**/*.pyc",
         "*.log",
         ".env*",
     ]
@@ -798,3 +798,27 @@ def test_local_compose_passes_optional_erp_policy_only_to_backend(tmp_path, poli
     services = json.loads(result.stdout)['services']
     assert services['backend']['environment']['ERP_ALLOWED_ORIGINS'] == (policy or '{}')
     assert 'ERP_ALLOWED_ORIGINS' not in services['graph-worker']['environment']
+
+
+@pytest.mark.skipif(not _compose_cli_available(), reason="Docker Compose is unavailable")
+@pytest.mark.parametrize("keep_credentials", [False, True])
+def test_postgres_compose_removes_neo4j_and_projection_secrets(tmp_path, keep_credentials):
+    repo, values = _temporary_render_repo(tmp_path)
+    shutil.copy2(ROOT / "docker-compose.postgres.yml", repo)
+    values["GRAPH_REPOSITORY"] = "postgres"
+    (repo / ".env.production").write_text("".join(
+        f"{key}={value}\n" for key, value in values.items()
+        if keep_credentials or not key.startswith("NEO4J_")
+    ))
+    result = subprocess.run(
+        [str(repo / "scripts" / PRODUCTION_COMPOSE_SCRIPT.name), "config", "--format", "json"],
+        env={**os.environ, "GRAPH_REPOSITORY": "neo4j", "NEO4J_PASSWORD": "ambient"},
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    rendered = json.loads(result.stdout)
+    assert set(rendered["services"]) == {"db", "redis", "backend", "web"}
+    assert "neo4j_data_prod" not in rendered["volumes"]
+    backend = rendered["services"]["backend"]
+    assert set(backend["depends_on"]) == {"db", "redis"}
+    assert backend["environment"]["GRAPH_REPOSITORY"] == "postgres"
+    assert not any(k.startswith("NEO4J_") for k in backend["environment"])

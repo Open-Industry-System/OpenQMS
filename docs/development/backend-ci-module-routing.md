@@ -19,7 +19,7 @@ PR #52 接入从 `e98e9c8c` 开始。该基线已合入 #50 的四慢文件模�
 
 ## PR 和 main
 
-保留工作流 `Test OpenQMS` 及 `backend-tests` 汇总。main push 始终通过两个独占 PostgreSQL 分片运行完整 API 套件，原 marker、ignore、手工检查、D8 预检、SDK、浏览器、前端、Oracle、文档和专用原生门禁继续走原入口。普通 PR 由可信 base 解析完整 Git diff，覆盖删除及重命名的两端。合入新可信分类器后，匹配的 PR 获得按组执行。任何公共基础文件、CI 规则、环境依赖或影响未知的路径都转入完整套件。
+保留工作流 `Test OpenQMS` 及 `backend-tests` 汇总。main push 始终通过两个独占 PostgreSQL 分片运行完整 API 套件，原 marker、手工检查、D8 预检、SDK、浏览器、前端、Oracle、文档和专用原生门禁继续走原入口。普通 PR 由可信 base 解析完整 Git diff，覆盖删除及重命名的两端。合入新可信分类器后，匹配的 PR 获得按组执行。任何公共基础文件、CI 规则、环境依赖或影响未知的路径都转入完整套件。
 
 无预览的纯文档及受限展示 PR 继续走原有快路径。预览已开启时，这些 PR 只执行基础组来产生同 SHA 的实际 API 收据。Oracle 仍验证唯一的 API 收据、运行 SHA、非零通过数和完整结果计数。其现有产物名称和必需检查来源不变。
 
@@ -30,7 +30,7 @@ PR #52 接入从 `e98e9c8c` 开始。该基线已合入 #50 的四慢文件模�
 | Agent 运行时 | 任务、消息、运行控制、授权、结果读取与共用事务。关联接收器及 CAPA 依赖。 |
 | CAPA D4/D5 | CAPA/8D、FMEA 与 IQC/SCAR 来源、可见性、员工操作、投影与审计。保留相关 D4/D5 的真实锁和撤权矩阵。 |
 | 租户与迁移 | public/tenant Alembic 路径和租户生命周期。已知领域模型与 D4/R5 迁移带上相应业务覆盖。共享模型或未知迁移、共用数据库会话、租户维护与准备脚本、PG 镜像触发全量。 |
-| 业务模块 | 显式映射 IQC/SCAR、FMEA、MSA、SPC、APQP、PPAP、控制计划和 ERP/MES/PLM。FMEA 与 IQC/SCAR 来源带上 CAPA，FMEA 协作、特性及权限带上控制计划与集成，CAPA 文档门禁带上控制计划，MES 写入带上 CAPA 和 SPC。 |
+| 业务模块 | 显式映射 IQC/SCAR、FMEA、MSA、SPC、APQP、PPAP、控制计划和 ERP/MES/PLM。FMEA 组按 `tests/test_graph_*.py` 选入图谱测试。FMEA 与 IQC/SCAR 来源带上 CAPA，FMEA 协作、特性及权限带上控制计划与集成，CAPA 文档门禁带上控制计划，MES 写入带上 CAPA 和 SPC。 |
 
 `backend-tests` 校验路由成功、选定 worker 成功、所选组与实际完成组相同。组失败、取消、漏跑或缺少收据均不满足门禁。文档跳过需有明确的文档路由、实际 skipped 状态和空执行结果。
 

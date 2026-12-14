@@ -118,6 +118,7 @@ def test_every_route_resolves_and_capable_bundles_include_mandatory_process_and_
     assert 'tests/migrations/test_d4_recovery_delta.py' in groups['tenant']
     assert 'tests/migrations/test_r5_d5_delta.py' in groups['tenant']
     assert {
+        'tests/test_graph_sync_worker.py', 'tests/test_graph_projection.py',
         'tests/test_characteristic_contract.py', 'tests/test_candidate_scope_stale_updates.py',
         'tests/test_recommended_action_status.py', 'tests/test_security_scope.py',
     } <= set(groups['fmea'])

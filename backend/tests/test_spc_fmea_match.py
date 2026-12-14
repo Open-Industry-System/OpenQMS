@@ -280,3 +280,26 @@ class TestMatchFMEAForAlarm:
         # DETECTED_BY edges, so controls are not yet discovered.  Until the
         # enrichment logic is enhanced, control_count is 0.
         assert rec["control_count"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_cached_matches_use_current_scoped_risk_without_rewriting_history(
+    db, alarm, ic_with_cp_binding, fmea_document, control_plan_with_binding,
+):
+    from app.services.spc_service import score_fmea_matches
+
+    cached = await match_fmea_for_alarm(db, alarm)
+    assert cached[0]["rpn"] == 144
+    data = fmea_document.graph_data
+    fmea_document.graph_data = {
+        "nodes": [*data["nodes"], {"id": "e2", "type": "FailureEffect", "severity": 4,
+                                   "severity_plant": 4, "severity_customer": 9, "severity_user": 3}],
+        "edges": [*data["edges"], {"type": "EFFECT_OF", "source": "fm_1", "target": "e2"}],
+    }
+    await db.flush()
+    current = await score_fmea_matches(db, ic_with_cp_binding, cached)
+    assert (current[0]["severity"], current[0]["rpn"]) == (9, 162)
+    assert alarm.fmea_recommendations[0]["rpn"] == 144
+    for factory, line in ((uuid.uuid4(), ic_with_cp_binding.product_line), (_DEFAULT_FACTORY_ID, "other")):
+        other = InspectionCharacteristic(factory_id=factory, product_line=line)
+        assert await score_fmea_matches(db, other, cached) == []

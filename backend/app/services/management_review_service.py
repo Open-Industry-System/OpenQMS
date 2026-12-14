@@ -79,7 +79,6 @@ async def list_reviews(
     shared_only: bool = False,
 ) -> tuple[list[ManagementReview], int]:
     query = select(ManagementReview).options(undefer("*"))
-    count_q = select(func.count()).select_from(ManagementReview)
     whole_factory = ManagementReview.product_line_code.is_(None)
     saved_lines = func.coalesce(
         ManagementReview.workflow_data["product_line_codes"],
@@ -88,28 +87,27 @@ async def list_reviews(
 
     if status:
         query = query.where(ManagementReview.status == status)
-        count_q = count_q.where(ManagementReview.status == status)
     if shared_only:
         conditions = (ManagementReview.status == "closed", ManagementReview.report_status == "final")
         query = query.where(*conditions)
-        count_q = count_q.where(*conditions)
     if product_line_code:
         selected = or_(ManagementReview.product_line_code == product_line_code,
                        and_(whole_factory, saved_lines.op("@>")(cast([product_line_code], JSONB))))
         query = query.where(selected)
-        count_q = count_q.where(selected)
     if allowed_product_line_codes is not None:
-        covered = or_(ManagementReview.product_line_code.in_(allowed_product_line_codes),
-                      and_(whole_factory, saved_lines.op("<@")(cast(allowed_product_line_codes, JSONB))))
-        query = query.where(covered)
-        count_q = count_q.where(covered)
+        # PostgreSQL treats [] as contained in every array. It proves no access.
+        query = query.where(or_(
+            ManagementReview.product_line_code.in_(allowed_product_line_codes),
+            and_(whole_factory, func.jsonb_typeof(saved_lines) == "array",
+                 saved_lines != cast([], JSONB),
+                 saved_lines.op("<@")(cast(allowed_product_line_codes, JSONB))),
+        ))
     if factory_id is not None:
         query = query.where(ManagementReview.factory_id == factory_id)
-        count_q = count_q.where(ManagementReview.factory_id == factory_id)
     if allowed_factory_ids is not None:
         query = query.where(ManagementReview.factory_id.in_(allowed_factory_ids))
-        count_q = count_q.where(ManagementReview.factory_id.in_(allowed_factory_ids))
 
+    count_q = query.with_only_columns(func.count(), maintain_column_froms=True)
     query = query.order_by(ManagementReview.created_at.desc())
     query = query.offset((page - 1) * page_size).limit(page_size)
 
@@ -146,6 +144,8 @@ async def create_review(
 ) -> ManagementReview:
     inputs.period_values(review_date, workflow_data or {})
     line_codes = [product_line_code] if product_line_code else (workflow_data or {}).get("product_line_codes")
+    if not line_codes:
+        raise ValueError("管理评审须至少包含一条产品线")
     await inputs.verify_people(db, factory_id, line_codes, chair_person_id, participants)
     doc_no = await _generate_doc_no(db)
     review = ManagementReview(
@@ -197,7 +197,9 @@ async def update_review(
         "meeting_minutes", "manual_inputs", "attachments",
     ]
     old_workflow = dict(review.workflow_data or {})
-    line_codes = fields.get("product_line_codes") or old_workflow.get("product_line_codes")
+    if "product_line_codes" in fields and not fields["product_line_codes"]:
+        raise ValueError("不能清空管理评审的产品线范围")
+    line_codes = fields.get("product_line_codes") or inputs.saved_scope(review)
     new_line = fields.get("product_line_code") or review.product_line_code
     if new_line:
         line_codes = [new_line]
@@ -441,6 +443,8 @@ async def _aggregate_data_package(
     period_end = period_end or saved_end or cutoff.date()
     inputs.period_values(review.review_date, {"period_start": period_from, "period_end": period_end, "as_of": cutoff})
     line_codes = await inputs.actual_scope(db, review, allowed_codes)
+    if not line_codes:
+        raise ValueError("须先明确管理评审的产品线范围")
     pkg = {
         "generated_at": now.isoformat(),
         "product_line_code": product_line_code,

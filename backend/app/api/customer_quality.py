@@ -31,15 +31,6 @@ def _check_factory_access(entity, scope: RequestScope):
         check_product_line_access(entity.product_line_code, scope)
 
 
-def _resolve_allowed_pls(scope: RequestScope) -> list[str] | None:
-    """Resolve allowed product line codes from scope. Returns None for ALL mode, empty list for NONE."""
-    if scope.pl_scope.mode == "NONE":
-        return []
-    elif scope.pl_scope.mode == "EXPLICIT":
-        return scope.pl_scope.codes
-    return None  # ALL mode — no restriction
-
-
 @router.get("/api/customers", response_model=schemas.customer_quality.CustomerListResponse)
 async def list_customers(
     page: int = Query(1, ge=1),
@@ -55,6 +46,7 @@ async def list_customers(
     items, total = await customer_quality_service.list_customers(
         db, page, page_size, q, segment,
         factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
     return schemas.customer_quality.CustomerListResponse(
         items=[schemas.customer_quality.CustomerResponse.model_validate(item) for item in items],
@@ -147,7 +139,7 @@ async def get_customer_summary(
     try:
         return await customer_quality_service.customer_summary(
             db, customer_id, product_line, date_from, date_to, shipment_qty,
-            allowed_product_lines=_resolve_allowed_pls(scope),
+            allowed_product_lines=scope.pl_scope.allowed_codes,
         )
     except ValueError as e:
         if str(e) == "customer not found":
@@ -175,26 +167,11 @@ async def list_complaints(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
 
-    allowed_pls = _resolve_allowed_pls(scope)
-    if allowed_pls is not None and not allowed_pls:
-        return schemas.customer_quality.ComplaintListResponse(
-            items=[], total=0, page=page, page_size=page_size,
-        )
-
-    # If user passed product_line, intersect with allowed_pls
-    if allowed_pls is not None:
-        if product_line and product_line not in allowed_pls:
-            return schemas.customer_quality.ComplaintListResponse(
-                items=[], total=0, page=page, page_size=page_size,
-            )
-        if not product_line:
-            # Apply scope restriction — pass None to let service use allowed_pls
-            pass
-
     items, total = await customer_quality_service.list_complaints(
         db, page, page_size, product_line, customer_id, status, severity, overdue, assignee_id,
-        allowed_product_line_codes=allowed_pls,
+        allowed_product_line_codes=scope.pl_scope.allowed_codes,
         factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
     return schemas.customer_quality.ComplaintListResponse(
         items=[schemas.customer_quality.ComplaintResponse.model_validate(item) for item in items],
@@ -599,16 +576,11 @@ async def list_rma_records(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
 
-    allowed_pls = _resolve_allowed_pls(scope)
-    if allowed_pls is not None and not allowed_pls:
-        return schemas.customer_quality.RMARecordListResponse(
-            items=[], total=0, page=page, page_size=page_size,
-        )
-
     items, total = await customer_quality_service.list_rma_records(
         db, page, page_size, product_line, customer_id, complaint_id, status, responsibility, assignee_id,
-        allowed_product_line_codes=allowed_pls,
+        allowed_product_line_codes=scope.pl_scope.allowed_codes,
         factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
     return schemas.customer_quality.RMARecordListResponse(
         items=[schemas.customer_quality.RMARecordResponse.model_validate(item) for item in items],
@@ -1067,7 +1039,7 @@ async def get_customer_quality_dashboard(
         return await customer_quality_service.dashboard(
             db, product_line, customer_id, date_from, date_to, shipment_qty,
             factory_id=scope.effective_factory_id,
-            allowed_product_lines=_resolve_allowed_pls(scope), allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+            allowed_product_lines=scope.pl_scope.allowed_codes, allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1099,7 +1071,7 @@ async def get_customer_trend(
         data = await customer_quality_service.dashboard(
             db, product_line, customer_id, date_from, date_to, shipment_qty,
             factory_id=scope.effective_factory_id,
-            allowed_product_lines=_resolve_allowed_pls(scope), allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+            allowed_product_lines=scope.pl_scope.allowed_codes, allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

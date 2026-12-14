@@ -966,7 +966,17 @@ export default function SPCDetailPage() {
       />
       {sampleDialog && id && (
         <SampleCorrectionDialog chartId={id} batchId={sampleDialog.batchId} canEdit={sampleDialog.edit}
-          onClose={() => setSampleDialog(null)} onSaved={() => { setSampleDialog(null); void fetchAll(); }} />
+          onClose={() => setSampleDialog(null)}
+          onSaved={(replacementId) => {
+            // Use the saved batch immediately while the server recalculates the chart.
+            setChartData(chart => chart && ({
+              ...chart,
+              data_points: chart.data_points.map(point => point.batch_id === sampleDialog.batchId
+                ? { ...point, batch_id: replacementId } : point),
+            }));
+            setSampleDialog(null);
+            void fetchAll();
+          }} />
       )}
       {reactionAlarmId && (
         <AlarmReactionDialog key={reactionAlarmId} alarmId={reactionAlarmId} canEdit={canEdit("spc")} canApprove={canApprove("spc")}

@@ -36,10 +36,17 @@ logic live here.
   `check_factory_access(entity_id, scope)`,
   `validate_factory_invariant`. The row-level enforcement primitive
   every service that mutates by id must call.
-- **`product_line_filter.py`** — the
-  `PRODUCT_LINE_FIELD_MAP` table mapping `Module` → ORM column name
-  (`product_line` vs `product_line_code`), plus
-  `get_user_product_line_codes` used by `auth.py` and scope resolution.
+  Use `scope.pl_scope.allowed_codes` when a service takes a list of
+  product line codes. `None` means all lines within the factory scope,
+  `[]` means no lines, and an explicit list retains its original order.
+  Check factory and module permissions separately.
+  `apply_scope_filter` uses this module's field map for scoped queries.
+  Its `get_user_product_line_codes` selects active lines and accepts the
+  user's authorized factories.
+- **`product_line_filter.py`** — CAPA drafts call `enforce_product_line_access`.
+  Lessons learned uses `get_user_product_line_codes` for recommendation context.
+  Both read raw assignments without checking active status or factory access.
+  Use `RequestScope` for authorization on new endpoints.
 - **`tenant_context.py`** — `TenantContextMiddleware`. Resolves the
   tenant from subdomain or `X-Tenant-ID` and stores it on
   `request.state.tenant`. Skipped entirely when

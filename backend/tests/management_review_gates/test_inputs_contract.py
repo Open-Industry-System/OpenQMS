@@ -41,6 +41,12 @@ def path(review):
     return f"{REVIEWS}/{review.review_id}"
 
 
+async def factory_review(mr, **overrides):
+    return await mr.add_review(
+        product_line_code=None, workflow_data={"product_line_codes": [mr.line, mr.other_line_code]}, **overrides,
+    )
+
+
 async def collect(case, review, *, action="collect-data", range_fields=None):
     return await case.api.post(f"{path(review)}/{action}", headers=case.manager, json=range_fields or RANGE)
 
@@ -252,7 +258,7 @@ async def test_mr04_named_line_collects_its_quality_goals_and_audit_rows_only(mr
 
 
 async def test_mr04_factory_level_audit_total_does_not_include_other_factories_or_categories(mr):
-    review = await mr.add_review(product_line_code=None)
+    review = await factory_review(mr)
     await audit_finding(mr)
     await audit_finding(mr, factory=mr.other_factory_id, line=mr.other_factory_line)
     await audit_finding(mr, category="customer")
@@ -291,7 +297,7 @@ async def test_mr05_collect_cannot_overwrite_an_active_review_package(mr):
 
 
 async def test_mr05_refresh_yields_new_snapshot_and_keeps_original_cutoff(mr):
-    review = await mr.add_review(product_line_code=None)
+    review = await factory_review(mr)
     _, known = await audit_finding(mr, closed_at=AFTER_CUTOFF)
     _, late = await audit_finding(mr, when=AFTER_CUTOFF)
     old = checked(await collect(mr, review))["data_package"]
@@ -343,7 +349,7 @@ async def test_mr06_input_snapshot_distinguishes_zero_missing_partial_and_inappl
                     "complete": False, "coverage": "仅 11 月第 1 周"},
         "not_applicable": {"applicable": False, "reason": "无适用保修合同", "decided_by": str(mr.manager_id)},
     }[state]
-    review = await mr.add_review(product_line_code=None, manual_inputs={"warranty_performance": warranty})
+    review = await factory_review(mr, manual_inputs={"warranty_performance": warranty})
     if state in {"unavailable", "partial"}:
         await shipment_sync(mr, "failed", checkpoint=IN_SCOPE if state == "partial" else None)
     snapshot = checked(await collect(mr, review))["data_package"]
@@ -416,7 +422,7 @@ async def test_mr08_native_output_list_keeps_pending_and_verified_distinct(mr):
 
 
 async def test_mr08_prior_action_aggregation_excludes_future_and_cross_factory_outputs(mr):
-    current = await mr.add_review(product_line_code=None)
+    current = await factory_review(mr)
     previous = await mr.add_review(status="closed", review_date=date(2026, 9, 13))
     open_action = await mr.add_output(previous, status="in_progress", due_date=date(2026, 11, 20), created_at=IN_SCOPE)
     await mr.add_output(previous, status="completed", created_at=IN_SCOPE)
@@ -453,7 +459,7 @@ async def test_mr08_postponing_prior_action_preserves_original_owner_and_due_dat
 async def test_mr08_refresh_keeps_same_source_action_without_copying_it(mr):
     previous = await mr.add_review(status="closed", review_date=date(2026, 9, 13))
     output = await mr.add_output(previous, status="in_progress", created_at=IN_SCOPE)
-    current = await mr.add_review(product_line_code=None)
+    current = await factory_review(mr)
     old = checked(await collect(mr, current))["data_package"]
     new = checked(await collect(mr, current, action="refresh-data"))["data_package"]
     for package in (old, new):

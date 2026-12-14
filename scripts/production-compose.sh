@@ -141,12 +141,29 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   printf -v "$value_var" '%s' "$value"
 done < "$ENV_FILE"
 
-for key in "${production_keys[@]}"; do
+# The overlay removes both projection services and their connection settings.
+case "${value_GRAPH_REPOSITORY:-}" in
+  postgres)
+    set -- -f "$REPO_ROOT/docker-compose.postgres.yml" "$@"
+    # Compose interpolates the base file before removing these settings.
+    export NEO4J_USER= NEO4J_PASSWORD= NEO4J_URI= NEO4J_DATABASE=
+    ;;
+  jsonb|neo4j|"") ;;
+  *) fail "error: invalid GRAPH_REPOSITORY" ;;
+esac
+
+for index in "${!production_keys[@]}"; do
+  key=${production_keys[$index]}
   seen_var="seen_${key}"
   if [[ "${!seen_var:-}" != "1" ]]; then
+    if [[ "${value_GRAPH_REPOSITORY:-}" == postgres && "$key" == NEO4J_* ]]; then
+      unset 'production_keys[index]'
+      continue
+    fi
     fail "error: production environment is incomplete"
   fi
 done
+unset index
 
 if [[ "$value_E2E_MODE" != "false" ]]; then
   fail "error: invalid E2E_MODE"
@@ -163,14 +180,13 @@ for key in "${production_keys[@]}"; do
   if ! allows_empty_value "$key" && [[ -z "${!value_var}" ]]; then
     fail "error: required production environment value is empty"
   fi
+  case "$key" in
+    POSTGRES_PASSWORD|REDIS_PASSWORD|NEO4J_PASSWORD)
+      [[ "${!value_var}" =~ ^[0-9a-f]{48}$ ]] || fail "error: invalid production secret"
+      ;;
+  esac
 done
 
-for key in POSTGRES_PASSWORD REDIS_PASSWORD NEO4J_PASSWORD; do
-  value_var="value_${key}"
-  if [[ ! "${!value_var}" =~ ^[0-9a-f]{48}$ ]]; then
-    fail "error: invalid production secret"
-  fi
-done
 if [[ ! "$value_SECRET_KEY" =~ ^[0-9a-f]{96}$ ]]; then
   fail "error: invalid production secret"
 fi

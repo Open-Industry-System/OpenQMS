@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import populate_factory_id, validate_factory_invariant
+from app.core.factory_scope import check_factory_access, check_product_line_access, is_factory_visible
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.graph.deps import get_graph_repository
@@ -18,15 +18,11 @@ from app.services.fmea_service import get_fmea
 router = APIRouter(prefix="/api/change-impact", tags=["change-impact"])
 
 
-def _check_factory_access(entity, scope: RequestScope):
-    """Raise 404 if entity's factory_id is not in the user's accessible factories."""
-    if not hasattr(entity, "factory_id") or entity.factory_id is None:
-        return
-    if scope.effective_factory_id and entity.factory_id != scope.effective_factory_id:
+def _check_access(entity, scope: RequestScope):
+    if not is_factory_visible(entity.factory_id, scope):
         raise HTTPException(status_code=404, detail="Analysis not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="Analysis not found")
+    check_factory_access(entity.factory_id, scope)
+    check_product_line_access(entity.product_line_code, scope)
 
 
 @router.post("/analyze", response_model=ChangeImpactAnalysisResponse)
@@ -43,7 +39,7 @@ async def analyze_change_impact(
     fmea = await get_fmea(db, req.fmea_id)
     if fmea is None:
         raise HTTPException(status_code=404, detail="FMEA not found")
-    _check_factory_access(fmea, scope)
+    _check_access(fmea, scope)
 
     # 从 FMEA 图中提取旧值（如果变更的是属性且有字段名）
     old_value = None
@@ -68,14 +64,6 @@ async def analyze_change_impact(
             old_value=old_value,
             user_id=scope.user.user_id,
         )
-        # Populate and validate factory_id on the new record
-        record = await db.execute(
-            select(ChangeImpactAnalysis).where(ChangeImpactAnalysis.id == result.id)
-        )
-        analysis_record = record.scalar_one_or_none()
-        if analysis_record:
-            await populate_factory_id(analysis_record, ChangeImpactAnalysis, db, scope=scope)
-            await validate_factory_invariant(analysis_record, db)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return result
@@ -96,7 +84,7 @@ async def list_change_impact_analyses(
     # Product line filtering via RequestScope
     if scope.pl_scope.mode == "NONE":
         return {"items": [], "total": 0, "page": page, "page_size": page_size}
-    allowed_pls = scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else None
+    allowed_pls = (scope.pl_scope.codes or []) if scope.pl_scope.mode == "EXPLICIT" else None
 
     if product_line_code:
         if allowed_pls is not None and product_line_code not in allowed_pls:
@@ -105,12 +93,16 @@ async def list_change_impact_analyses(
     else:
         filter_codes = allowed_pls
 
+    factories = scope.factory_scope.accessible_factory_ids
+    if scope.effective_factory_id:
+        check_factory_access(scope.effective_factory_id, scope)
+        factories = [scope.effective_factory_id]
     service = ChangeImpactService(db)
     items, total = await service.list_all(
         product_line_codes=filter_codes,
         page=page,
         page_size=page_size,
-        factory_id=scope.effective_factory_id,
+        factory_ids=factories,
     )
     return {
         "items": items,
@@ -135,7 +127,7 @@ async def list_change_impact_by_fmea(
     fmea = await get_fmea(db, fmea_id)
     if fmea is None:
         raise HTTPException(status_code=404, detail="FMEA not found")
-    _check_factory_access(fmea, scope)
+    _check_access(fmea, scope)
 
     service = ChangeImpactService(db)
     items, total = await service.list_by_fmea(fmea_id, page=page, page_size=page_size)
@@ -164,7 +156,7 @@ async def get_change_impact_analysis(
     record = result.scalar_one_or_none()
     if record is None:
         raise HTTPException(status_code=404, detail="Analysis not found")
-    _check_factory_access(record, scope)
+    _check_access(record, scope)
 
     # Use service for the response schema
     service = ChangeImpactService(db)

@@ -140,15 +140,26 @@ test.describe("工程师", () => {
     await expect(dialog.getByText(/请输入.*原因|理由.*必填|reason.*required/i)).toBeVisible();
     await cause.fill("检查量测原始记录后更正第一个读数");
     await dialog.getByRole("spinbutton", { name: "读数 1" }).fill("0.043");
+    // Let the user open the sample before the real chart refresh can finish.
+    const view = page.waitForRequest(request =>
+      request.method() === "GET" && request.url().includes(`/${chart.id}/samples/`));
+    await page.route(`**/${chart.id}/chart-data*`, async route => {
+      await view;
+      await route.continue();
+    }, { times: 1 });
     const [correction] = await Promise.all([
       page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/corrections")),
       dialog.getByRole("button", { name: /保\s*存/ }).click(),
     ]);
     expect(correction.ok(), await correction.text()).toBe(true);
-    expect(await correction.json()).toMatchObject({ values: [0.043, 0.05, 0.056] });
+    const saved = await correction.json();
+    expect(saved).toMatchObject({ values: [0.043, 0.05, 0.056] });
     await expect(dialog).toBeHidden();
     await sample.getByRole("button", { name: "查看样本" }).click();
-    await expect(page.getByRole("dialog").getByText(/上次读数 0.044/)).toBeVisible();
+    expect(new URL((await view).url()).pathname).toBe(`/api${basePath}/${chart.id}/samples/${saved.batch_id}`);
+    await expect(dialog.getByText(/SPC-G01 · 0\.043/)).toBeVisible();
+    await expect(dialog.getByText(/上次读数 0\.044/)).toBeVisible();
+    await expect(sample.getByRole("cell", { name: "0.013", exact: true })).toBeVisible();
   });
 
   test("SPC-07 工程师可以查看试算图，无权启用正式控制限", async ({ page, chart }) => {
