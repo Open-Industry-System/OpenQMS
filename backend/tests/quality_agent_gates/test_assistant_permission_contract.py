@@ -212,8 +212,17 @@ async def test_pi_composes_current_report_tools_without_knowledge_or_writing(
         await db.flush()
         assert (await admin_client.post(CHAT, json=body)).status_code == 403
         assert action not in {t["function"]["name"] for t in model.await_args.args[2]}
+        model.return_value = provider_adapter.AssistantTurn("", [CALL | {"name": "alternative_d4"}])
+        follow_up = body | {"question": "还有没有别的根因？"}
+        reply = await admin_client.post(CHAT, json=follow_up)
+        assert reply.status_code == 200 and reply.json()["actions"] == ["alternative_d4"]
+        assert "已确认的正式根因" not in str(model.await_args.args)
+        assert sample_capa.d4_root_cause == "已确认的正式根因"
+        assert (await admin_client.post(CHAT, json=follow_up | {"analysis_unavailable": True})).status_code == 403
         sample_capa.d4_root_cause = None
         await db.flush()
+        assert (await admin_client.post(CHAT, json=follow_up)).status_code == 403
+        model.return_value = provider_adapter.AssistantTurn("", [CALL | {"name": action}])
 
     # A stale plan cannot run after the installation/deployment binding changes.
     deployments.return_value = [{"profile": profile, "installation_id": "other"}]

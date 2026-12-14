@@ -1312,7 +1312,10 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
             {capa.status === "D4_ROOT_CAUSE" && (
               <>
                 <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d4"
-                    productLine={capa.product_line_code} linkedFmea={capa.fmea_ref_id} linkedNode={capa.fmea_node_id} canStart={!!(coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== "draining" && !localData.d4_root_cause?.trim())}
+                    productLine={capa.product_line_code} linkedFmea={capa.fmea_ref_id} linkedNode={capa.fmea_node_id}
+                    hasRoot={!!capa.d4_root_cause?.trim()}
+                    canStart={!!(coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== "draining"
+                      && !manualConflict && (localData.d4_root_cause ?? "") === (capa.d4_root_cause ?? ""))}
                     onWritten={() => refreshWrittenFields("d4")} />
                 <Form layout="vertical">
                   <Form.Item htmlFor="r6-d4-root-cause" label={t("fields.d4Label", "根因分析 (5Why / 鱼骨图)")}>

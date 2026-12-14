@@ -25,7 +25,7 @@ interface AssistantChatProps {
   report?: {
     id: string;
     history: ReactNode;
-    analysis?: { name: "analyze_d4" | "suggest_d5"; start: () => void };
+    analysis?: { name: "analyze_d4" | "alternative_d4" | "suggest_d5"; start: () => void };
   };
   onShowTasks?: () => void;
   revision?: Revision;
@@ -227,9 +227,11 @@ function ChatSession({
     const { name, start } = report.analysis;
     shortcuts.set(name, <Button onClick={() => {
       if (!credentialsCurrent()) return;
+      setHistoryOpen(false);
       if (scrollArea.current) scrollArea.current.scrollTop = 0;
       start();
-    }}>{name === "analyze_d4" ? "分析当前报告的根因" : "根据根因提出措施"}</Button>);
+    }}>{name === "alternative_d4" ? "分析其他可能根因" :
+      name === "analyze_d4" ? "分析当前报告的根因" : "根据根因提出措施"}</Button>);
   }
   if (active && report) {
     shortcuts.set("show_history", <Button type="link" style={{ paddingInline: 0 }} aria-expanded={historyOpen}
@@ -321,7 +323,8 @@ function ChatSession({
         </div>
       )}
       <div ref={scrollArea} style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "16px 16px 12px" }}>
-        {children ?? (
+        {/* Keep drafts mounted, but show only one copy of a result at a time. */}
+        {children ? <div hidden={historyOpen}>{children}</div> : (
           <div style={{ display: "flex", alignItems: "flex-start", gap: 10, lineHeight: 1.65 }}>
             <RobotOutlined aria-hidden style={{
               marginTop: 2, padding: 8, borderRadius: token.borderRadius, color: token.colorPrimary,
@@ -336,7 +339,9 @@ function ChatSession({
             </div>
           </div>
         )}
-        {[...shortcuts].map(([name, button]) => !suggested.includes(name) && <div key={name}>{button}</div>)}
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+          {[...shortcuts].map(([name, button]) => !suggested.includes(name) && <div key={name}>{button}</div>)}
+        </div>
         {/* Only the shortcut moves. Preserve unsaved edits when another answer suggests history. */}
         {active && historyOpen && <div ref={historyPanel}>{report?.history}</div>}
         <div role="log" aria-label="问答记录" style={{
@@ -375,8 +380,8 @@ function ChatSession({
         borderTop: "1px solid " + token.colorBorderSecondary,
       }}>
         <ChatControls
-          key={revision ? "revision-available" : "question-only"}
-          revision={revision}
+          key={revision && !historyOpen ? "revision-available" : "question-only"}
+          revision={historyOpen ? undefined : revision}
           busy={turns.length > 0 && !turns[turns.length - 1].reply}
           canAskAssistant={canAskAssistant}
           canAskKnowledge={canAskKnowledge}

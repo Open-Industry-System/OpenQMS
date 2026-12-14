@@ -449,3 +449,21 @@ it("keeps unsaved history edits when the shortcut moves next to an answer", asyn
   fireEvent.click(close);
   expect(screen.queryByLabelText("历史建议编辑")).toBeNull();
 });
+
+it("offers another D4 hypothesis on a saved report without opening history or starting a task", async () => {
+  allowChat();
+  post.mockResolvedValue({ data: { ...response, actions: ["alternative_d4"] } });
+  render(<PageAssistantProvider pageKey="saved">
+    <R6ReportAssistant reportId={first} reportLabel="8D-1" step="d4"
+      hasRoot canStart productLine="line" onWritten={vi.fn()} />
+  </PageAssistantProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "AI 助手" }));
+  submit("还有没有别的根因？");
+  const log = within(screen.getByRole("log"));
+  const action = await log.findByRole("button", { name: "分析其他可能根因" });
+  expect(post.mock.calls[0][1]).toEqual({ question: "还有没有别的根因？", report_id: first });
+  expect(screen.getByRole("button", { name: "查看报告历史建议" })).toHaveAttribute("aria-expanded", "false");
+  expect(listTaskInstallations).not.toHaveBeenCalled();
+  fireEvent.click(action);
+  await waitFor(() => expect(listTaskInstallations).toHaveBeenCalledTimes(1));
+});

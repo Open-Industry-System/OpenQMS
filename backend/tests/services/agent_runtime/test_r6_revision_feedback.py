@@ -84,6 +84,47 @@ async def test_d4_regenerates_from_authorized_inputs_in_a_new_task(d4_case):
         assert rows[c.task_id].original_text == new_text
 
 
+async def test_alternative_after_confirmation_keeps_formal_root_private_and_unchanged(d4_case):
+    from app.api.capa_r6 import router
+    from app.models.capa import CAPAEightD
+
+    c = d4_case
+    c.app.include_router(router)
+    await deliver(c)
+    saved = await save(c, 'original')
+    assert saved.status_code == 200
+    await acknowledge_start(c, D4_START)
+    finished = await c.client.post('/api/agent/runtime/finish', json={'status': 'completed'},
+        headers={'Authorization': 'Bearer ' + c.token})
+    assert finished.status_code == 200
+    url = f'/api/capa/{c.report_id}/d4-candidates'
+    item, = (await c.admin.get(url)).json()['items']
+    edited = '受限正式根因，员工修改后确认'
+    confirmation = await c.admin.post(f"{url}/{item['candidate_id']}/confirm", json={
+        'operation_key': 'confirm-first', 'final_text': edited,
+        'expected_candidate_version': item['version'], 'expected_material_version': item['material_version'],
+    })
+    assert confirmation.status_code == 200, confirmation.text
+    c.witness.a.bodies.clear()
+    revision = f'{D4_START}:revise:alternative'
+    c.create_body = dict(c.create_body, request_key=uuid4().hex, initial_text=revision)
+    await _managed_claim(c)
+    await acknowledge_start(c, revision)
+    hypothesis = '量具偏差是否导致读数偏大，需交叉复测'
+    scripted_model(c, [call('read_inputs'), call('save_candidate', {'text': hypothesis}, 'other'),
+                       {'content': 'done'}])
+    result = await c.client.post('/api/agent/runtime/model/infer', json={'operation': 'agent'},
+        headers={'Authorization': 'Bearer ' + c.token})
+    assert result.status_code == 200 and result.json()['status'] == 'completed', result.text
+    outbound = json.dumps(c.witness.a.bodies, ensure_ascii=False)
+    assert 'different causal mechanism' in outbound and '5Why' in outbound
+    assert edited not in outbound and item['original_text'] not in outbound
+    async with c.session() as db:
+        assert (await db.get(CAPAEightD, c.report_id)).d4_root_cause == edited
+        rows = await db.scalars(select(CapaD4Candidate).where(CapaD4Candidate.report_id == c.report_id))
+        assert {r.original_text: r.state for r in rows} == {item['original_text']: 'adopted', hypothesis: 'pending'}
+
+
 async def test_d5_binds_current_source_checks_confirmation_and_saves_two_proposals(r6_delivery):
     c = r6_delivery
     revision = f'{D5_START}:revise:actionable,prevention'

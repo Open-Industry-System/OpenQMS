@@ -11,6 +11,11 @@ START_MESSAGE = 'deliver_d4_root_cause_candidate_v1'
 D4_START_MESSAGE = 'analyze_d4_candidate_v1'
 
 _REVISION_PROFILES = {D4_START_MESSAGE: D4_PROFILE, START_MESSAGE: R6_PROFILE}
+_D4_ALTERNATIVE = (
+    'Look for a different causal mechanism, not a rewording. Compare plausible 6M branches using only '
+    'current evidence and identify a check that distinguishes them. No previous candidate is supplied. '
+    'If evidence cannot support an alternative, do not invent or save one. State what evidence is missing.'
+)
 _REVISION_INSTRUCTIONS = {
     'concise': 'Use concise wording and keep the essential details.',
     'detail': 'Explain relevant reasoning and practical details more fully.',
@@ -43,7 +48,10 @@ def revision_instructions(content, profile, *, sequence=1):
             or any(code not in _REVISION_INSTRUCTIONS for code in selected)
             or {'concise', 'detail'} <= set(selected)):
         raise ValueError('Revision intent unavailable')
-    return tuple(_REVISION_INSTRUCTIONS[code] for code in selected)
+    return tuple(
+        _D4_ALTERNATIVE if profile == D4_PROFILE and code == 'alternative' else _REVISION_INSTRUCTIONS[code]
+        for code in selected
+    )
 
 
 def _unique_object(pairs):

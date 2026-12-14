@@ -1,7 +1,7 @@
 """Discover employee tools for this page. A tool name never grants authority."""
 from dataclasses import dataclass
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 
 from app.config import settings
 from app.core.permissions import Module, PermissionLevel
@@ -27,6 +27,7 @@ SEARCH = PageTool("search_knowledge", "按员工原问题查内部质量记录�
 TASKS = PageTool("open_tasks", "打开本人任务，查看进度、调用记录或继续已有任务。", "打开 Agent 任务")
 PREPARE = PageTool("prepare_task", "以当前报告准备自定义调查，供员工选择安装和填写指令。", "前往 Agent 任务设置")
 HISTORY = PageTool("show_history", "核对本报告历史根因候选和措施建议。", "查看报告历史建议")
+ALTERNATIVE = PageTool("alternative_d4", "员工追问别的根因时，基于获准的 D2、D3 和 FMEA 另提待验证假设，保留已填根因。", "分析其他可能根因")
 ANALYSES = {
     "D4_ROOT_CAUSE": (model_egress.D4_PROFILE,
                       PageTool("analyze_d4", "根据当前报告的已授权事实和 FMEA 分析待验证根因。", "分析根因")),
@@ -56,13 +57,15 @@ async def available_tools(db, scope, levels, report_id, *, has_embedding, analys
     if analysis_unavailable or levels[Module.CAPA] < PermissionLevel.EDIT or not settings.R6_GENERATION_ENABLED:
         return tools
     # A browser can suppress a shortcut (unsaved edits or an active run).
-    # Independent of that hint, never offer D4 over an existing formal root.
-    status = await db.scalar(select(CAPAEightD.status).where(
-        CAPAEightD.report_id == report_id,
-        or_(CAPAEightD.status != "D4_ROOT_CAUSE", func.nullif(func.btrim(CAPAEightD.d4_root_cause), "").is_(None)),
-    ))
-    if status in ANALYSES:
-        profile, tool = ANALYSES[status]
+    # Only test presence. Neither the formal text nor a previous candidate
+    # belongs in the assistant catalog or the new D4 analysis inputs.
+    row = (await db.execute(select(
+        CAPAEightD.status, func.nullif(func.btrim(CAPAEightD.d4_root_cause), "").is_not(None).label("has_root"),
+    ).where(CAPAEightD.report_id == report_id))).one_or_none()
+    if row and row.status in ANALYSES:
+        profile, tool = ANALYSES[row.status]
+        if profile == model_egress.D4_PROFILE and row.has_root:
+            tool = ALTERNATIVE
         allowed = {str(item["installation_id"]) for item in installs["items"]}
         deployments = await model_egress.selectable_deployments(db, scope)
         if any(item["profile"] == profile and str(item["installation_id"]) in allowed for item in deployments):

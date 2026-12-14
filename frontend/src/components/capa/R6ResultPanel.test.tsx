@@ -37,6 +37,10 @@ it('keeps one editable conclusion, groups each evidence item and shows the origi
   render(<D4CandidatePanel capaId="report" taskId="task" />);
   const editor = await screen.findByLabelText('最终根因');
   expect(editor).toHaveValue(candidate.original_text);
+  const summary = screen.getByText('支持依据 2 项 · 反对依据 1 项 · 待补充 2 项');
+  expect(screen.getByText(candidate.supporting[0])).not.toBeVisible();
+  fireEvent.click(summary);
+  expect(screen.getByText(candidate.supporting[0])).toBeVisible();
   for (const [label, entries] of [
     ['支持依据', candidate.supporting], ['反对依据', candidate.opposing], ['待补充', candidate.missing_information],
   ] as const) {
@@ -56,6 +60,25 @@ it('keeps one editable conclusion, groups each evidence item and shows the origi
   expect(screen.queryByText(/D2 记录/)).toBeNull();
   expect(editor).toHaveValue('员工修订');
   expect(d4.confirmD4).not.toHaveBeenCalled();
+});
+
+it('refreshes after confirmation and still flags a later external material change', async () => {
+  const adopted = { ...candidate, state: 'adopted' as const, version: 'v2', can_confirm: false };
+  vi.mocked(d4.listD4Candidates)
+    .mockResolvedValueOnce({ page: 1, page_size: 20, items: [candidate] })
+    .mockResolvedValue({ page: 1, page_size: 20, items: [adopted] });
+  render(<D4CandidatePanel capaId="report" taskId="task" />);
+  fireEvent.click(await screen.findByRole('button', { name: '是，填入 D4' }));
+  expect(await screen.findByText('已填入 D4')).toBeVisible();
+  expect(screen.queryByText('操作已确认')).toBeNull();
+  expect(screen.queryByLabelText('最终根因')).toBeNull();
+  expect(screen.getByText(candidate.opposing[0])).not.toBeVisible();
+  expect(screen.queryByText(/材料已更新/)).toBeNull();
+  vi.mocked(d4.listD4Candidates).mockResolvedValue({
+    page: 1, page_size: 20, items: [{ ...adopted, state: 'superseded', material_version: 'm2' }],
+  });
+  expect(await screen.findByText('已替代', {}, { timeout: 3500 })).toBeVisible();
+  expect(screen.getByText(/材料已更新/)).toBeVisible();
 });
 
 it('requires rechecking a replacement if the employee changes the reviewed text', async () => {

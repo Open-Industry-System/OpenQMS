@@ -430,6 +430,10 @@ describe("R6 confirmed material in the report fields", () => {
     fireEvent.click(screen.getByRole("button", { name: "完成 D4 确认" }));
     await waitFor(() => expect(root).toHaveValue(written.d4_root_cause));
     expect(root.scrollIntoView).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "完成 D4 确认" })).toBeVisible();
+    fireEvent.change(root, { target: { value: "尚未保存的改写" } });
+    expect(screen.queryByRole("button", { name: "完成 D4 确认" })).toBeNull();
+    fireEvent.change(root, { target: { value: written.d4_root_cause } });
     expect(verificationCard).toHaveBeenLastCalledWith(expect.objectContaining({ currentRootCause: written.d4_root_cause }));
     expect(capaApi.updateCAPA).not.toHaveBeenCalled();
   });

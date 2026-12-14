@@ -120,6 +120,7 @@ R5_REQUIRED = {'api': {'tests.migrations.test_r5_responses_delta': [
 R5_REQUIRED['r5-api'].update({
     'tests.services.agent_runtime.test_r6_revision_feedback': [
         'test_d4_regenerates_from_authorized_inputs_in_a_new_task',
+        'test_alternative_after_confirmation_keeps_formal_root_private_and_unchanged',
         'test_d5_binds_current_source_checks_confirmation_and_saves_two_proposals',
         'test_task_creation_rejects_malformed_and_wrong_profile_revision_requests',
         'test_old_r5_model_cannot_use_r6_revision_protocol',

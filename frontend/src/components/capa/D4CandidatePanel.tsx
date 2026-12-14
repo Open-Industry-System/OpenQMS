@@ -7,7 +7,7 @@ import {boundedR6,useR6Resource} from './useR6Resource';
 import CapaSourceDetails from './CapaSourceDetails';
 import './R6ResultPanel.css';
 interface Props {capaId:string;taskId?:string;onChanged?:()=>void;onLockChange?:(locked:boolean)=>void;}
-const labels = {pending:'待确认',adopted:'已确认',withdrawn:'已撤回',superseded:'已替代'};
+const labels = {pending:'待确认',adopted:'已填入 D4',withdrawn:'已撤回',superseded:'已替代'};
 export default function D4CandidatePanel(props:Props){
  const {identity}=useCapaCredentialIdentity();return <Panel key={JSON.stringify([identity,props.capaId,props.taskId])} {...props}/>;
 }
@@ -15,7 +15,7 @@ function Panel({capaId,taskId,onChanged,onLockChange}:Props){
  const {t}=useTranslation('capa');
  const {token}=theme.useToken();
  const [page,setPage]=useState(1);
- const resource=useR6Resource(capaId,String(page),signal=>api.listD4Candidates(capaId,page,signal,taskId));
+ const resource=useR6Resource(capaId,String(page),signal=>api.listD4Candidates(capaId,page,signal,taskId),taskId?'':undefined);
  useEffect(()=>{onLockChange?.(resource.busy||!!resource.retry);},[onLockChange,resource.busy,resource.retry]);
  const editor=useRef<ComponentRef<typeof Input.TextArea>>(null);
  const selectedCandidate=useRef<string|null>(null);
@@ -72,8 +72,9 @@ function Panel({capaId,taskId,onChanged,onLockChange}:Props){
    <div className="r6-result-actions"><Button disabled={locked} onClick={resource.refresh}>刷新候选</Button></div>
   </>}
   {resource.data?.items.length===0&&<p>{taskId?'当前任务没有可见候选。':'当前没有可见的根因候选。'}</p>}
-  {(resource.data?.items??[]).map((item,index)=>{
+  {(resource.data?.items??[]).map((item,index,items)=>{
    const id=item.candidate_id;
+   const number=items.length>1||page>1?(page-1)*20+index+1:null;
    const confirmation=current?.candidate_id===id?current:null;
    const sourceOpen=source===id;
    const confirmDisabled=locked||!boundedR6(final)||(mode==='replace'&&!replace);
@@ -84,8 +85,14 @@ function Panel({capaId,taskId,onChanged,onLockChange}:Props){
    ].filter(group=>group.items.length);
    return <section key={id} className="r6-result-item">
     <div className="r6-result-heading">
-     <h3>根因候选 {(page-1)*20+index+1}</h3>
+     <h3>{item.state==='adopted'?'候选原文':'根因候选'} {number}</h3>
      <Tag color={item.state==='pending'?'gold':undefined}>{labels[item.state]}</Tag>
+     {item.can_confirm&&confirmation?.can_confirm!==false&&<Button size="small" type={confirmation?'link':'primary'}
+      aria-label={`核对并确认 ${id}`} disabled={locked} style={{color:locked||confirmation?undefined:token.colorBgContainer}}
+      onClick={()=>confirmation?editor.current?.focus():void open(item)}>{confirmation?'编辑':'核对并确认'}</Button>}
+     <Button size="small" type="link" aria-label={taskId?'查看依据':`依据详情 ${id}`} aria-expanded={sourceOpen} onClick={()=>setSource(sourceOpen?null:id)}>
+      {sourceOpen?'收起依据':'查看依据'}
+     </Button>
     </div>
     {confirmation
      ? <section className="r6-result-form" aria-label="根因确认表单">
@@ -95,7 +102,7 @@ function Panel({capaId,taskId,onChanged,onLockChange}:Props){
       </div>}
       <label className="r6-result-field">
        <Typography.Text strong>{mode==='replace'?'替换后全文':'最终根因'}</Typography.Text>
-       <Input.TextArea ref={editor} className="r6-result-editor" aria-label="最终根因" autoSize={{minRows:3,maxRows:12}}
+       <Input.TextArea ref={editor} className="r6-result-editor" aria-label="最终根因" autoSize={{minRows:2,maxRows:6}}
         value={final} disabled={locked||!confirmation.can_confirm} onChange={e=>{setFinal(e.target.value);setReplace(false);}}/>
       </label>
       {final!==item.original_text&&<details>
@@ -103,42 +110,38 @@ function Panel({capaId,taskId,onChanged,onLockChange}:Props){
        <p className="r6-result-text">{item.original_text}</p>
       </details>}
       <div className="r6-result-confirm">
-       <label className="r6-result-actions">
-        写入方式
-        <select className="r6-result-mode" aria-label="写入方式" value={mode} disabled={locked||!confirmation.can_confirm}
+       <div className="r6-result-actions">
+        <label className="r6-result-actions">
+         <select className="r6-result-mode" aria-label="写入方式" value={mode} disabled={locked||!confirmation.can_confirm}
          style={{background:token.colorBgContainer,color:token.colorText,borderColor:token.colorBorder}}
          onChange={e=>{setMode(e.target.value as typeof mode);setReplace(false);}}>
          <option value="append">追加</option>
          <option value="replace">替换全文</option>
-        </select>
-       </label>
-       {mode==='replace'&&<Checkbox aria-label="已核对全文替换差异" disabled={locked||!confirmation.can_confirm}
-        checked={replace} onChange={e=>setReplace(e.target.checked)}>已核对全文替换差异</Checkbox>}
-       <div className="r6-result-actions">
+         </select>
+        </label>
         {confirmation.can_confirm&&<Button type="primary" disabled={confirmDisabled}
          style={{color:confirmDisabled?undefined:token.colorBgContainer}}
          onClick={()=>confirm(confirmation)}>{taskId?'是，填入 D4':'确认正式根因'}</Button>}
         {taskId&&<Button disabled={locked} onClick={()=>{selectedCandidate.current=null;setContext(null);setFinal('');}}>暂不填入</Button>}
        </div>
+       {mode==='replace'&&<Checkbox aria-label="已核对全文替换差异" disabled={locked||!confirmation.can_confirm}
+        checked={replace} onChange={e=>setReplace(e.target.checked)}>已核对全文替换差异</Checkbox>}
        {!confirmation.can_confirm&&<Typography.Text type="secondary">当前材料或权限不允许填写此根因。</Typography.Text>}
-       {taskId&&confirmation.can_confirm&&<p>填写根因后，请在报告中独立录入验证。</p>}
+       {taskId&&confirmation.can_confirm&&<p>填入后仍需在报告中验证根因。</p>}
       </div>
      </section>
-     : <p className="r6-result-text">{item.original_text}</p>}
-    {evidenceGroups.length>0&&<div className="r6-result-evidence">
-     {evidenceGroups.map(group=><section key={group.label} aria-label={group.label}>
-      <h4>{group.label}</h4>
-      <ul>{group.items.map((entry,entryIndex)=><li key={entryIndex}>{entry}</li>)}</ul>
-     </section>)}
-    </div>}
-    <div className="r6-result-actions">
-     {item.can_confirm&&confirmation?.can_confirm!==false&&<Button type={confirmation?'default':'primary'}
-      aria-label={`核对并确认 ${id}`} disabled={locked} style={{color:locked||confirmation?undefined:token.colorBgContainer}}
-      onClick={()=>confirmation?editor.current?.focus():void open(item)}>{confirmation?'返回核对根因':'核对并确认'}</Button>}
-     <Button aria-label={taskId?'查看依据':`依据详情 ${id}`} aria-expanded={sourceOpen} onClick={()=>setSource(sourceOpen?null:id)}>
-      {sourceOpen?'收起依据':'查看依据'}
-     </Button>
-    </div>
+     : <Typography.Paragraph className="r6-result-text" style={{margin:0}}
+        ellipsis={{rows:3,expandable:true,symbol:'展开全文'}}>{item.original_text}</Typography.Paragraph>}
+    {!taskId&&item.state==='adopted'&&<Typography.Text type="secondary">请在报告中查看最终根因和验证记录。</Typography.Text>}
+    {evidenceGroups.length>0&&<details>
+     <summary>{evidenceGroups.map(group=>group.label+' '+group.items.length+' 项').join(' · ')}</summary>
+     <div className="r6-result-evidence">
+      {evidenceGroups.map(group=><section key={group.label} aria-label={group.label}>
+       <h4>{group.label}</h4>
+       <ul>{group.items.map((entry,entryIndex)=><li key={entryIndex}>{entry}</li>)}</ul>
+      </section>)}
+     </div>
+    </details>}
     {sourceOpen&&<CapaSourceDetails capaId={capaId} kind="d4-candidate" itemId={id} parentText={item.original_text}/>}
     {!taskId&&item.can_withdraw&&<>
      <label className="r6-result-field">撤回原因

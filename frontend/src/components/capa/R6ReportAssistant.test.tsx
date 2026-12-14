@@ -289,3 +289,50 @@ it.each([true, false])('reauthorizes the completed run after a denied in-flight 
   expect(agent.createTask).toHaveBeenCalledTimes(1);
   expect(agent.launchTask).toHaveBeenCalledTimes(1);
 });
+
+it('keeps one visible result and starts an independent alternative on follow-up after D4 confirmation', async () => {
+  configure('model_d4_candidate_v1');
+  vi.mocked(agent.createTask).mockResolvedValueOnce(modelTask('model_d4_candidate_v1'))
+    .mockResolvedValue({ ...modelTask('model_d4_candidate_v1'), task_id: 'other' });
+  vi.mocked(listFMEAs).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 });
+  vi.mocked(getFMEA).mockResolvedValue({ graph_data: { nodes: [{ id: 'cause', type: 'FailureCause' }] } } as Awaited<ReturnType<typeof getFMEA>>);
+  vi.mocked(d4.listD4Candidates).mockImplementation(async (_report, _page, _signal, taskId) => {
+    const adopted = taskId !== 'other' && vi.mocked(d4.confirmD4).mock.calls.length > 0;
+    return { page: 1, page_size: 20, items: [{
+      candidate_id: taskId ?? 'task', original_text: taskId === 'other' ? '第二个假设' : '第一个假设',
+      state: adopted ? 'adopted' : 'pending', version: 'v1', material_version: 'm1',
+      supporting: ['现场记录'], opposing: [], missing_information: [], can_confirm: !adopted, can_withdraw: false,
+    }] };
+  });
+  vi.mocked(d5.listD5Proposals).mockResolvedValue({ page: 1, page_size: 20, total: 0, items: [] });
+  vi.mocked(d4.getD4Confirmation).mockImplementation(async (_, id) => ({
+    candidate_id: id, current_root_text: id === 'other' ? '第一个假设' : '', material_version: 'm1', candidate_version: 'v1', can_confirm: true,
+  }));
+  const onWritten = vi.fn();
+  const tree = (hasRoot: boolean) => <PageAssistantProvider pageKey="report">
+    <R6ReportAssistant {...common} step="d4" linkedFmea="fmea" linkedNode="cause" hasRoot={hasRoot} onWritten={onWritten} />
+  </PageAssistantProvider>;
+  const view = render(tree(false));
+  fireEvent.click(screen.getByRole('button', { name: 'AI 分析根因' }));
+  const chat = within(await screen.findByRole('dialog'));
+  fireEvent.click(await chat.findByRole('button', { name: '是，填入 D4' }));
+  await chat.findByText('已填入 D4。请在报告中录入根因验证。');
+  view.rerender(tree(true));
+  await chat.findByText('第一个假设');
+  fireEvent.click(chat.getByRole('button', { name: '查看报告历史建议' }));
+  await chat.findByRole('button', { name: '刷新候选' });
+  await waitFor(() => expect(chat.getAllByText('第一个假设').filter(node => !node.closest('[hidden]'))).toHaveLength(1));
+  expect(d5.listD5Proposals).not.toHaveBeenCalled();
+  expect(chat.queryByRole('button', { name: '刷新建议' })).toBeNull();
+  fireEvent.click(chat.getByRole('button', { name: '收起历史建议' }));
+  const input = chat.getByLabelText('修改意见');
+  fireEvent.change(input, { target: { value: '还有没有别的根因？' } });
+  fireEvent.click(chat.getByRole('button', { name: '重新生成' }));
+  await waitFor(() => expect(chat.getByLabelText('最终根因')).toHaveValue('第二个假设'));
+  const [first, next] = vi.mocked(agent.createTask).mock.calls.map(([body]) => body);
+  expect(next.initial_text).toBe('analyze_d4_candidate_v1:revise:alternative');
+  expect(next.request_key).not.toBe(first.request_key);
+  expect(next.derived_source_scope).toEqual(first.derived_source_scope);
+  expect(d4.confirmD4).toHaveBeenCalledTimes(1);
+  expect(onWritten).toHaveBeenCalledTimes(1);
+});
