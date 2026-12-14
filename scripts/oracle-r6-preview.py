@@ -124,8 +124,8 @@ def prepare(release, active_prs):
         if relay.pw_uid in (0, 2002) or grp.getgrnam('openqms-r6-socket').gr_gid != 2002:
             raise ValueError('R6 relay identity conflicts with application')
         write_private(path / 'grant.json', json.dumps(candidate))
-        for filename in ('client','employee'):
-            write_private(path / filename, secrets.token_urlsafe(36))
+        write_private(path / 'client', secrets.token_urlsafe(36))
+        issue_browser_access(path)
         write_private(path / 'expires', str(candidate['expires_at']))
         write_private(path / 'address', candidate['upstream_address'])
         write_private(path / 'budget', '')
@@ -151,13 +151,43 @@ def grant(release):
     return root, approval
 
 
+def browser_link_prefix():
+    # The controller validates the host profile before preparing the release.
+    host = ('test-openqms.smartindustry.world' if Path('/etc/openqms/mac-shared-test').exists()
+            else 'test.preview.openqms.smartindustry.world')
+    return f'https://{host}/__r6/open#'
+
+
+def issue_browser_access(root):
+    write_private(root / 'browser-link', browser_link_prefix() + secrets.token_urlsafe(36))
+    write_private(root / 'browser-session', secrets.token_urlsafe(36))
+
+
+def browser_inputs(root, approval):
+    # Pre-upgrade releases retain their immutable overlay until cleanup.
+    if os.path.lexists(root / 'employee'):
+        if any(os.path.lexists(root / name) for name in ('browser-link', 'browser-session')):
+            raise ValueError('mixed R6 enrollment modes')
+        return {}
+    link = private_text(root / 'browser-link')
+    prefix = browser_link_prefix()
+    token = link.removeprefix(prefix)
+    session = private_text(root / 'browser-session')
+    if (not link.startswith(prefix) or token == session
+            or any(not re.fullmatch('[A-Za-z0-9_-]{48}', value) for value in (token, session))):
+        raise ValueError('invalid R6 browser authorization')
+    return dict(R6_BROWSER_GRANT=token, R6_BROWSER_SESSION=session,
+                R6_BROWSER_EXPIRES=str(approval['expires_at']))
+
+
 def compose_inputs(release):
     enrolled = grant(release)
     if not enrolled:
         return [], {}
-    root, _ = enrolled
+    root, approval = enrolled
     package = release.control / 'deploy/r6-preview'
     return ['-f', str(package / 'compose.yml')], dict(
+        **browser_inputs(root, approval),
         R6_DIRECTORY=str(root), R6_LEASE=release.shared_lease, R6_POLICY_ACCESS='ro',
         R6_CLIENT_TOKEN=private_text(root / 'client'), R6_CADDYFILE=str(package / 'Caddyfile'),
         R6_LOOPBACK_SOURCE=str(package / 'loopback.py'),
@@ -209,7 +239,7 @@ def enroll(release, expected, shared_passwords):
     if time.time() >= approval['expires_at']:
         raise ValueError('R6 model approval expired')
     payload = dict(lease=release.shared_lease, expires_at=approval['expires_at'],
-        employee_password=private_text(root / 'employee'), shared_passwords=shared_passwords,
+        shared_passwords=shared_passwords,
         model='gpt-6.1-terra', base_url='http://127.0.0.1:18563/v1', api_port=8000,
         artifacts={profile:approval['pins'] for profile in ('model_d4_candidate_v1','model_d5_proposal_r6_v1')})
     release.app_command(expected, 'python', '-IB', '-c',
@@ -229,6 +259,6 @@ def end_lease(lease):
     subprocess.run(['systemctl','stop',f'openqms-r6-relay@{lease}.service'], check=True, timeout=30)
     remove_stale_socket(root / 'socket' / 'responses.sock')
     # Preserve the non-secret receipt and grant. Application policy expires.
-    for name in ('client','employee'):
+    for name in ('client', 'browser-link', 'browser-session', 'employee'):
         path = root / name
         path.unlink(missing_ok=True)
