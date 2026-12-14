@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import time
 from typing import NamedTuple
 from uuid import NAMESPACE_URL, UUID, uuid5
 import zipfile
@@ -256,12 +258,47 @@ def accepted(comment, command, deployment_time, author, permission, independent=
     return confirmation_rejection(comment, command, deployment_time, author, permission, independent) is None
 
 
+class RateLimitExceeded(RuntimeError):
+    pass
+
+
+def gh_api(*args, payload=None):
+    # Retry only explicit refusals, never an ambiguous write failure.
+    for delay in (60, 120, None):
+        try:
+            return subprocess.run(
+                ['gh', 'api', *args], check=True, stderr=subprocess.PIPE,
+                input=json.dumps(payload).encode() if payload is not None else None,
+                stdout=subprocess.PIPE if payload is None else subprocess.DEVNULL,
+            )
+        except subprocess.CalledProcessError as error:
+            message = (error.stderr or b'').decode(errors='replace').strip()
+            print(message, file=sys.stderr, flush=True)
+            if not re.search(r'API rate limit exceeded|secondary rate limit|HTTP 429', message, re.I):
+                raise
+            if delay is None:
+                raise RateLimitExceeded('GitHub API rate limit persisted after two retries') from error
+            print(f'GitHub API rate limited, retrying in {delay}s', file=sys.stderr, flush=True)
+            time.sleep(delay)
+
+
 class API:
     def __init__(self):
         self.repo = os.environ['GITHUB_REPOSITORY']
+        self._shared_history = {}
+
+    def shared_get(self, path, raw=False):
+        # One reconciliation only. Live deployment, PR and permission checks use get().
+        key = (path, raw)
+        if key not in self._shared_history:
+            result = self.get(path, raw=raw)
+            if raw and len(result) > 8192:  # Receipts contain at most 4 KiB plus ZIP overhead.
+                return result
+            self._shared_history[key] = result
+        return self._shared_history[key]
 
     def get(self, path, raw=False):
-        result = subprocess.check_output(['gh', 'api', f'repos/{self.repo}{path}'])
+        result = gh_api(f'repos/{self.repo}{path}').stdout
         if len(result) > 4 * 1024 * 1024:
             raise ValueError('GitHub response too large')
         return result if raw else json.loads(result)
@@ -278,9 +315,7 @@ class API:
     def status(self, sha, context, state, message):
         payload = dict(state=state, context=context, description=message[:140],
                        target_url=os.environ['GITHUB_SERVER_URL']+'/'+self.repo+'/actions/runs/'+os.environ['GITHUB_RUN_ID'])
-        subprocess.run(['gh', 'api', '--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-'],
-                       input=json.dumps(payload).encode(), stdout=subprocess.DEVNULL, check=True)
-
+        gh_api('--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-', payload=payload)
 
     def notice(self, number, body, create=True, *, replace_if=None):
         comments = self.pages(f'/issues/{number}/comments')
@@ -296,8 +331,7 @@ class API:
             return
         path = f'/issues/comments/{owned[0]["id"]}' if owned else f'/issues/{number}/comments'
         method = 'PATCH' if owned else 'POST'
-        subprocess.run(['gh', 'api', '--method', method, f'repos/{self.repo}{path}', '--input', '-'],
-                       input=json.dumps(dict(body=body)).encode(), stdout=subprocess.DEVNULL, check=True)
+        gh_api('--method', method, f'repos/{self.repo}{path}', '--input', '-', payload=dict(body=body))
 
 
 def deployment_marker(sha, run_id):
@@ -411,8 +445,8 @@ def cleanup_notice(api, number, result):
     api.notice(number, f'{NOTICE}\n### {text}\n\n[清理记录]({run_url})')
 
 
-def publication_receipt(api, artifact, filename='preview-publication.json'):
-    data = api.get(f'/actions/artifacts/{artifact["id"]}/zip', raw=True)
+def publication_receipt(get, artifact, filename='preview-publication.json'):
+    data = get(f'/actions/artifacts/{artifact["id"]}/zip', raw=True)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         entries = archive.infolist()
         if len(entries) != 1 or entries[0].filename != filename or entries[0].file_size > 4096:
@@ -431,9 +465,9 @@ def receipt_matches(api, pr, receipt):
 
 
 def shared_artifacts(api, name):
-    default = api.get('')['default_branch']
+    default = api.shared_get('')['default_branch']
     for page in range(1, 11):
-        response = api.get(f'/actions/artifacts?name={name}&per_page=100&page={page}')
+        response = api.shared_get(f'/actions/artifacts?name={name}&per_page=100&page={page}')
         artifacts = response['artifacts']
         for artifact in artifacts:
             if artifact['name'] != name or artifact['expired']:
@@ -442,7 +476,7 @@ def shared_artifacts(api, name):
             run_id = reference.get('id')
             if (reference.get('head_branch') != default or type(run_id) is not int or run_id <= 0):
                 continue
-            run = api.get(f'/actions/runs/{run_id}')
+            run = api.shared_get(f'/actions/runs/{run_id}')
             if (accepts_workflow_source(run, SHARED_TEST_WORKFLOW) and run['head_branch'] == default
                     and run.get('conclusion') == 'success' and run.get('status') == 'completed'
                     and run.get('repository', {}).get('full_name') == api.repo):
@@ -523,7 +557,7 @@ def valid_d4_evidence(proofs):
 def shared_d4_evidence(api, receipt, deployment, required):
     identity = ('repository', 'pr', 'head', 'sha', 'queue_lease', 'plan', 'expires_at')
     for run, artifact in shared_artifacts(api, D4_ARTIFACT):
-        evidence = publication_receipt(api, artifact, 'd4-evidence.json')
+        evidence = publication_receipt(api.shared_get, artifact, 'd4-evidence.json')
         if (evidence.get('deployment_run') != deployment['id']
                 or any(evidence.get(key) != receipt[key] for key in identity)
                 or shared_test_url(evidence) != shared_test_url(receipt)):
@@ -547,7 +581,7 @@ def shared_publication(api, pr, queue_lease):
     # Successful polls without a deployment do not count toward discovery.
     plan = parse_plan(pr.get('body'))
     for run, artifact in shared_artifacts(api, SHARED_TEST_ARTIFACT):
-        receipt = publication_receipt(api, artifact)
+        receipt = publication_receipt(api.shared_get, artifact)
         if not receipt_matches(api, pr, receipt):
             continue
         lease = receipt.get('queue_lease')
@@ -602,7 +636,7 @@ def publication(api, pr, *, queue_lease=None, shared=None):
         if artifacts['total_count'] > 100:
             raise ValueError('Too many publication artifacts')
         matches = [a for a in artifacts['artifacts'] if a['name'] == 'preview-publication' and not a['expired']]
-        if len(matches) == 1 and receipt_matches(api, pr, publication_receipt(api, matches[0])):
+        if len(matches) == 1 and receipt_matches(api, pr, publication_receipt(api.get, matches[0])):
             return run
     return None
 
@@ -1032,6 +1066,8 @@ def main():
     for pr in api.pages('/pulls?state=open&base=main'):
         try:
             reconcile(api, pr, summary)
+        except RateLimitExceeded:
+            raise
         except Exception as error:
             api.status(pr['head']['sha'], ACCEPT, 'pending', '预览元数据检查异常，请查看工作流日志后重新核验')
             diagnostic = f'PR #{pr["number"]}: {type(error).__name__}: {error}'

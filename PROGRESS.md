@@ -1,3 +1,19 @@
+### 2026-12-14 — 减少 PR 预览验收同步的 GitHub API 请求
+
+- [PR #78 的预览同步](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49246919388) 在重复查询共享发布记录时耗尽 GitHub API 配额，随后写入等待状态也失败。现按轮次复用共享发布和 D4 历史记录，保留逐 PR 核验，明确限流时[最多重试两次](docs/shared-test-queue.md#运行契约)。
+- 本地发布自动化测试 445 项和 29 个子测试通过。预览同步从受信主线检出脚本，合入后再核对线上请求量和状态更新。
+
+### 2026-12-14 — Compose 浏览器门禁并行执行
+
+- [PR #78](https://github.com/Open-Industry-System/OpenQMS/pull/78) 的[串行通过记录](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49235457866/attempts/3)总计 19 分 07 秒，Compose 占 18 分 38 秒。前两轮分别出现 Agent 浏览器超时、依赖源 403 和 AUTH-03 菜单等待失败。
+- Compose 改用 4 台运行器并行，保留模块级隔离及失败拦截。[复跑说明](docs/e2e.md#模块门禁) 本地 155 项相关测试通过，四组分别收集 48、48、40、39 项，和串行的 175 项逐项一致。[并行 CI](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49246923764) 全部通过，用时 12 分 54 秒，Compose 耗时降至 7 分 25 秒，四组累计运行器用时升至 27 分 05 秒。
+
+### 2026-12-14 — 自动 CI 收窄到模块门禁
+
+- 已[盘点 57 个远端和 8 个本地分支](docs/development/ci-inventory-2026-12-14.md)。当前工作区的后端和浏览器自动测试使用[登记门禁](docs/e2e.md#模块门禁)。既有必需检查和部署回执保留，`backend-tests` 同时核对 Compose 门禁结果。完整技术回归仍可通过本地 Make 入口运行。
+- 本机独立 PostgreSQL 上后端 2,344 项全通过，回执汇总与清单逐项核对一致。前端 41 项、Agent 浏览器 8 项、客诉退货浏览器 10 项及 CI 和部署校验 442 项通过。主线 CQ-14 的连接中断本地未复现。其余 18 个 Compose 模块只做了收集检查。
+- [PR #78 的串行 CI](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49235457866/attempts/3) 全部通过，19 个 Compose 模块均完成。
+
 ### 2026-12-14 — OpenQMS 公开演示站接入 A7s
 
 - 仅在 `qms.smartindustry.world` 加载一次隐私脚本。22 条动态路由配置路径脱敏，首页入口、演示入口、登录成功、创建 FMEA 和创建 8D 共 5 个事件。Caddy 静态页面没有匹配的服务端模板，未启用爬虫上报。

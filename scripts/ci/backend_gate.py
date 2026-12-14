@@ -1,4 +1,4 @@
-"""Fail closed on backend routing and matrix results before receipt verification."""
+"""Require a valid base-policy decision and module gate result before receipt verification."""
 from __future__ import annotations
 
 import os
@@ -24,7 +24,7 @@ def require_backend_result(route_result: str, backend_required: str, route_reaso
         if (docs_only == 'true') != (route_reason == 'allowlisted_markdown_only'):
             raise ValueError('docs_only disagrees with the shortcut reason')
         if backend_result != 'skipped':
-            raise ValueError('every backend shard must be skipped for the shortcut')
+            raise ValueError('backend gates must be skipped for the shortcut')
         return False
     if backend_groups == 'basic':
         if docs_only != 'false' or route_reason.removeprefix('preview_basic_') not in FAST_REASONS or not route_reason.startswith('preview_basic_'):
@@ -35,7 +35,7 @@ def require_backend_result(route_result: str, backend_required: str, route_reaso
     elif backend_groups != 'full':
         raise ValueError('backend group route is missing or invalid')
     if backend_required != 'true' or backend_result != 'success':
-        raise ValueError('required backend workers failed, cancelled, skipped or are missing')
+        raise ValueError('required backend gates failed, cancelled, skipped or are missing')
     return True
 
 
@@ -48,7 +48,8 @@ def main() -> int:
     except ValueError as exc:
         print('Backend gate: ' + str(exc))
         return 1
-    message = f"Backend gate: route={fields['ROUTE_REASON']}; required={str(required).lower()}; groups={fields['BACKEND_GROUPS']}; matrix={fields['BACKEND_RESULT']}"
+    selection = 'all module gates' if required else 'skip'
+    message = f"Backend gate: route={fields['ROUTE_REASON']}, selection={selection}, result={fields['BACKEND_RESULT']}"
     print(message)
     if destination := os.environ.get('GITHUB_STEP_SUMMARY'):
         with Path(destination).open('a') as stream:

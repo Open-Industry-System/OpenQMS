@@ -1,4 +1,4 @@
-"""Backend routing, independent workers and the stable required check fail closed."""
+"""Backend routing and the required check must enforce the registered module gates."""
 import importlib.util
 import os
 from pathlib import Path
@@ -19,38 +19,34 @@ def jobs():
     return yaml.safe_load(WORKFLOW.read_text())['jobs']
 
 
-def test_matrix_keeps_two_independent_postgres_workers_and_one_required_check():
+def test_required_check_covers_backend_and_compose_module_gates():
     workflow = jobs()
-    worker = workflow['backend-full']
-    assert worker['name'] == 'backend-full (${{ matrix.shard }})'
-    assert worker['strategy']['fail-fast'] is False
-    workers = worker['strategy']['matrix']['include']
-    assert 'startsWith(needs.backend-route.outputs.backend_groups' in workers
-    assert '[{"shard":"selected","index":-1}]' in workers
-    assert '[{"shard":"runtime","index":0},{"shard":"remainder","index":1}]' in workers
+    worker = workflow['backend-gates']
+    assert 'strategy' not in worker
     assert worker['needs'] == ['backend-route']
-    assert worker['services']['postgres']['ports'] == ['5432/tcp']
-    assert 'openqms.ci.job=backend-full' in worker['services']['postgres']['options']
-    assert 'openqms.ci.shard=${{ matrix.shard }}' in worker['services']['postgres']['options']
-    assert worker['env']['OPENQMS_TEST_ARTIFACTS'].endswith('backend-shard-${{ matrix.shard }}')
+    assert worker['if'] == "needs.backend-route.outputs.backend_required != 'false'"
     steps = {step['name']: step for step in worker['steps'] if 'name' in step}
-    assert 'BACKEND_SHARD=${{ matrix.index }}' in steps['Run deterministic backend acceptance']['run']
-    assert steps['Run deterministic backend acceptance']['env']['GITHUB_JOB'] == 'backend-full'
-    for name in ('Run manual tests', 'D8 doc-gate preflight (against migrated test DB)',
-                 'Run engine import checks', 'Install SDK developer build tools'):
-        assert steps[name]['if'] == "matrix.shard != 'runtime'"
-    assert steps['Upload actual safe receipts and logs']['with']['name'] == 'backend-shard-${{ matrix.shard }}-evidence'
+    assert steps['Upload actual safe receipts and logs']['with']['name'] == 'backend-gates-evidence'
     required = workflow['backend-tests']
-    assert required['needs'] == ['backend-route', 'backend-full'] and required['if'] == 'always()'
+    assert required['needs'] == ['backend-route', 'backend-gates', 'module-browser']
+    assert required['if'] == 'always()'
     steps = {step['name']: step for step in required['steps'] if 'name' in step}
     assert steps['Require the selected backend result']['run'] == 'python scripts/ci/backend_gate.py'
-    assert steps['Download backend receipts']['with']['pattern'] == 'backend-shard-*-evidence'
-    assert 'tests.ci.backend_shards' in steps['Verify actual complete and disjoint execution']['run']
+    assert steps['Download backend receipts']['with']['pattern'] == 'backend-gates-evidence'
+    assert 'tests.ci.backend_groups module-gates' in steps['Verify module execution and receipt']['run']
     assert steps['Upload verified compatible API receipt']['with']['name'] == 'backend-tests-evidence'
-    verify_selected = steps['Verify selected group execution and receipt']
-    assert 'tests.ci.backend_groups "$ROUTED_GROUPS"' in verify_selected['run']
-    assert verify_selected['if'] == "startsWith(needs.backend-route.outputs.backend_groups, 'basic')"
-    assert 'pip install' not in str(required)
+
+
+@pytest.mark.parametrize('docs,result,accepted', [
+    ('false', 'success', True), ('true', 'skipped', True),
+    ('false', 'failure', False), ('false', 'cancelled', False), ('false', 'skipped', False),
+    ('true', 'failure', False), ('false', '', False),
+])
+def test_compose_result_blocks_required_check_unless_docs_only(docs, result, accepted):
+    step = next(step for step in jobs()['backend-tests']['steps'] if 'BROWSER_RESULT' in step.get('env', {}))
+    assert step['env']['BROWSER_RESULT'] == '${{ needs.module-browser.result }}'
+    completed = subprocess.run(['bash', '-e', '-c', step['run']], env={'DOCS_ONLY': docs, 'BROWSER_RESULT': result})
+    assert (completed.returncode == 0) is accepted
 
 
 @pytest.mark.parametrize('reason', sorted(gate.FAST_REASONS))
@@ -85,8 +81,8 @@ def test_missing_inconsistent_and_failed_results_never_pass(required, reason, do
 def test_required_success_still_requires_actual_receipt_verification():
     assert gate.require_backend_result('success', 'true', 'main_push', 'false', 'success', 'full') is True
     assert gate.require_backend_result('success', 'true', 'legacy_policy_full', 'true', 'success', 'full') is True
-    step = next(step for step in jobs()['backend-tests']['steps'] if step.get('name') == 'Verify actual complete and disjoint execution')
-    assert step['if'] == "needs.backend-route.outputs.backend_groups == 'full'"
+    step = next(step for step in jobs()['backend-tests']['steps'] if step.get('name') == 'Verify module execution and receipt')
+    assert step['if'] == "needs.backend-route.outputs.backend_required != 'false'"
 
 
 @pytest.mark.parametrize('event,preview,policy,expected', [
@@ -165,3 +161,6 @@ def test_real_gate_cli_uses_workflow_environment(tmp_path, required, reason, doc
             'BACKEND_RESULT': result, 'BACKEND_GROUPS': groups, 'GITHUB_STEP_SUMMARY': str(summary)})
     assert completed.returncode == exit_code
     assert summary.exists() is (exit_code == 0)
+    if exit_code == 0:
+        selection = 'skip' if required == 'false' else 'all module gates'
+        assert f'selection={selection},' in summary.read_text()
