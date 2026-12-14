@@ -38,6 +38,23 @@ beforeEach(async () => {
 });
 
 describe("LoginPage public demo", () => {
+  it("only tracks successful login and tolerates a broken tracker", async ({ onTestFinished }) => {
+    const tracker = vi.fn(() => { throw new Error("blocked"); });
+    vi.stubGlobal("a7s", tracker);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    login.mockRejectedValueOnce(new Error("denied")).mockResolvedValueOnce(undefined);
+    renderLogin("/login");
+    fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "viewer" } });
+    fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "sentinel" } });
+    const submit = screen.getByRole("button", { name: "Login" });
+    fireEvent.click(submit);
+    await screen.findByText("Invalid username or password");
+    expect(tracker).not.toHaveBeenCalled();
+    fireEvent.click(submit);
+    await screen.findByText("Login successful");
+    expect(tracker.mock.calls).toEqual([["login_succeeded"]]);
+  });
+
   it("shows no credentials when public demo is disabled", () => {
     renderLogin();
     expect(screen.queryByText("viewer-sentinel")).not.toBeInTheDocument();

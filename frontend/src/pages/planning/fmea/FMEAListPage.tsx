@@ -5,6 +5,7 @@ import { PlusOutlined, FileTextOutlined, DeleteOutlined } from "@ant-design/icon
 import { useTranslation } from "react-i18next";
 import { listFMEAs, createFMEA, deleteFMEA } from "../../../api/fmea";
 import { formatFMEAError } from "../../../utils/fmeaError";
+import { track } from "../../../utils/a7s";
 import type { FMEADocument } from "../../../types";
 import { useAuthStore } from "../../../store/authStore";
 import { usePermission } from "../../../hooks/usePermission";
@@ -125,6 +126,7 @@ export default function FMEAListPage() {
   const handleCreate = async (values: { title: string; document_no: string; fmea_type: string; problem_description?: string }) => {
     try {
       const fmea = await createFMEA(values);
+      track("fmea_created");
       message.success(t("messages.createSuccess"));
       setModalOpen(false);
       form.resetFields();
