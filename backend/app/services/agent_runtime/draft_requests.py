@@ -14,6 +14,7 @@ from app.schemas.capa_verification import VerificationCreate
 from app.services import capa_agent_projection, capa_verification_service
 from app.services.agent_runtime import readonly_delivery, task_service
 from app.services.capa_current_access import current_capa_actor_target
+from app.services.capa_d4_material import bump_material
 from app.services.capa_review_guard import lock_current_material_write
 
 
@@ -144,7 +145,7 @@ async def decide_draft(db: AsyncSession, scope: RequestScope, task_id: UUID,
         verification = await capa_verification_service.stage_verification(
             db, capa, VerificationCreate(root_cause_text=draft.proposed_text), scope.user.user_id,
         )
-        await db.flush()
+        await bump_material(db, capa.report_id)
         draft.verification_id = verification.verification_id
     draft.status = decided
     _audit(db, scope, task, draft, "SAVE_AGENT_D4_DRAFT" if request.decision == "save" else "CANCEL_AGENT_D4_DRAFT")

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import client from "./client";
+import { registerCapaRequest } from "./capaRequestOwnership";
 import type { StageRun, D4RecommendationResponse, AdoptRequest } from "../types";
 
 vi.mock("./client", () => ({
@@ -9,10 +10,28 @@ vi.mock("./client", () => ({
 import {
   adoptRecommendation, listVerifications, createVerification, updateVerification,
   recordD7Action, listD7Actions, autoFillD7, advanceCAPA, sinkKnowledge,
-  parseKnowledgeSinkError, formatCapaAdvanceError, getCapaOutcomeReview,
+  parseKnowledgeSinkError, formatCapaAdvanceError, getCapaOutcomeReview, downloadCapaEvidence,
 } from "./capa";
 
 beforeEach(() => vi.clearAllMocks());
+
+it("withdraws evidence download when the CAPA view changes before the file arrives", async () => {
+  const { signal } = new AbortController();
+  let current = true;
+  registerCapaRequest(signal, () => current);
+  vi.mocked(client.get).mockImplementationOnce(async () => {
+    current = false;
+    return { data: new Blob() };
+  });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click");
+  try {
+    await downloadCapaEvidence("c1", "8D-2026-001", signal);
+    expect(client.get).toHaveBeenCalledWith("/capa/c1/evidence-export", { responseType: "blob", signal });
+    expect(click).not.toHaveBeenCalled();
+  } finally {
+    click.mockRestore();
+  }
+});
 
 describe("capa verification/d7 api", () => {
   it("adoptRecommendation posts to adopt-recommendation", async () => {

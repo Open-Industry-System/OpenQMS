@@ -7,8 +7,8 @@ from alembic.script import ScriptDirectory
 
 from app.services import tenant_migrator, tenant_schema_diff
 
-PUBLIC_HEAD = "20261202_agent_scar_drafts"
-TENANT_HEAD = "tv016_agent_product_gates"
+PUBLIC_HEAD = "20261205_r6_main_merge"
+TENANT_HEAD = "tv025_r6_main_merge"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -17,6 +17,9 @@ def test_integrated_public_head_retains_both_existing_branches():
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     assert script.get_heads() == [PUBLIC_HEAD]
+    assert set(script.get_revision(PUBLIC_HEAD).down_revision) == {
+        "20261118_r6_security_merge", "20261202_agent_scar_drafts",
+    }
     revisions = {rev.revision for rev in script.walk_revisions()}
     assert {"20260929_agent_read_task", "20261009_agent_task_attachments"} <= revisions
     assert set(script.get_revision("20261114_r4b_main_merge").down_revision) == {
@@ -31,10 +34,19 @@ def test_integrated_tenant_head_is_reviewed_and_preserves_frozen_chain():
     cfg.set_main_option("script_location", str(ROOT / "alembic_tenant"))
     script = ScriptDirectory.from_config(cfg)
     assert script.get_heads() == [TENANT_HEAD]
+    assert set(script.get_revision(TENANT_HEAD).down_revision) == {
+        "tv024_r6_local_capa_sources", "tv016_agent_product_gates",
+    }
     assert REVIEWED_REVISIONS == (
         "tv001_business_snapshot", "tv002_agent_task_core", "tv003_agent_readonly_delivery",
         "tv004_agent_readonly_controls", "tv005_agent_task_attachments", "tv006_agent_read_tasks",
-        "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge", "tv010_refresh_sessions", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models", "tv013_r5_main_merge", "tv014_r5_responses", "tv015_module_gate_evidence", TENANT_HEAD,
+        "tv007_characteristic_refs", "tv007_d4_text_delivery", "tv008_d4_recovery", "tv009_r4b_main_merge",
+        "tv010_refresh_sessions", "tv010_r5_d5_proposals", "tv011_r5_d5_basis", "tv012_r5_models",
+        "tv013_r5_main_merge", "tv014_r5_responses",
+        "tv015_r6_entry_contracts", "tv016_r6_source_epoch", "tv017_r6_d4_inputs", "tv018_r6_d4_withdraw",
+        "tv019_r6_verify_origins", "tv020_r6_local_closure", "tv021_r6_manual_receipts",
+        "tv022_r6_local_snapshot", "tv023_r6_legacy_capture", "tv024_r6_local_capa_sources",
+        "tv015_module_gate_evidence", "tv016_agent_product_gates", TENANT_HEAD,
     )
     assert tenant_migrator.REVISION == TENANT_HEAD
 

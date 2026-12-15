@@ -11,7 +11,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import time
 from typing import NamedTuple
+from uuid import NAMESPACE_URL, UUID, uuid5
 import zipfile
 
 PLAN = 'PR test plan'
@@ -74,13 +77,15 @@ def epoch(value):
 LEGACY_HEADER = ('检查项', '操作步骤', '预期结果')
 ITEM_HEADER = ('编号', '检查项', '环境', '角色', '场景', '操作步骤', '预期结果')
 PUBLIC_SCENARIOS = {'read-only'}
-SHARED_SCENARIOS = {'write', 'd4-deliver', 'd4-revoke'}
 D4_SCENARIOS = {'d4-deliver', 'd4-revoke'}
+R6_CHAT_SCENARIOS = {'r6-chat-d4', 'r6-chat-d5'}
+SHARED_SCENARIOS = {'write'} | D4_SCENARIOS | R6_CHAT_SCENARIOS
 CHECKPOINT = re.compile(
     r'<!-- openqms-preview-checkpoint: ([a-z][a-z0-9-]{0,39}) (/[A-Za-z0-9/_-]{1,160}) -->'
 )
 FIXTURE_DECLARATION = re.compile(r'<!-- openqms-preview-fixture: (none|required) -->')
 RESULT_LINE = re.compile(r'([a-z][a-z0-9-]{0,39})\s*[:：]\s*(通过|失败|受阻)')
+REPORT_ID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 
 
 class AcceptanceItem(NamedTuple):
@@ -162,6 +167,10 @@ def parse_plan(body):
     d4 = [item.scenario for item in items if item.scenario in D4_SCENARIOS]
     if len(d4) != len(set(d4)):
         raise ValueError('每个 D4 场景须在验收计划中唯一声明')
+    r6_chat = [item for item in items if item.scenario in R6_CHAT_SCENARIOS]
+    if r6_chat and (len(r6_chat) != 2 or {item.scenario for item in r6_chat} != R6_CHAT_SCENARIOS
+                    or any(item.role != 'field_qe' or checkpoints.get(item.id) != '/capa' for item in r6_chat)):
+        raise ValueError('R6 D4 和 D5 聊天须各声明一次，并使用现场质量工程师和 /capa 检查点')
     return AcceptancePlan(digest, tuple(items), True, fixture_required, checkpoints)
 
 
@@ -249,12 +258,47 @@ def accepted(comment, command, deployment_time, author, permission, independent=
     return confirmation_rejection(comment, command, deployment_time, author, permission, independent) is None
 
 
+class RateLimitExceeded(RuntimeError):
+    pass
+
+
+def gh_api(*args, payload=None):
+    # Retry only explicit refusals, never an ambiguous write failure.
+    for delay in (60, 120, None):
+        try:
+            return subprocess.run(
+                ['gh', 'api', *args], check=True, stderr=subprocess.PIPE,
+                input=json.dumps(payload).encode() if payload is not None else None,
+                stdout=subprocess.PIPE if payload is None else subprocess.DEVNULL,
+            )
+        except subprocess.CalledProcessError as error:
+            message = (error.stderr or b'').decode(errors='replace').strip()
+            print(message, file=sys.stderr, flush=True)
+            if not re.search(r'API rate limit exceeded|secondary rate limit|HTTP 429', message, re.I):
+                raise
+            if delay is None:
+                raise RateLimitExceeded('GitHub API rate limit persisted after two retries') from error
+            print(f'GitHub API rate limited, retrying in {delay}s', file=sys.stderr, flush=True)
+            time.sleep(delay)
+
+
 class API:
     def __init__(self):
         self.repo = os.environ['GITHUB_REPOSITORY']
+        self._shared_history = {}
+
+    def shared_get(self, path, raw=False):
+        # One reconciliation only. Live deployment, PR and permission checks use get().
+        key = (path, raw)
+        if key not in self._shared_history:
+            result = self.get(path, raw=raw)
+            if raw and len(result) > 8192:  # Receipts contain at most 4 KiB plus ZIP overhead.
+                return result
+            self._shared_history[key] = result
+        return self._shared_history[key]
 
     def get(self, path, raw=False):
-        result = subprocess.check_output(['gh', 'api', f'repos/{self.repo}{path}'])
+        result = gh_api(f'repos/{self.repo}{path}').stdout
         if len(result) > 4 * 1024 * 1024:
             raise ValueError('GitHub response too large')
         return result if raw else json.loads(result)
@@ -271,9 +315,7 @@ class API:
     def status(self, sha, context, state, message):
         payload = dict(state=state, context=context, description=message[:140],
                        target_url=os.environ['GITHUB_SERVER_URL']+'/'+self.repo+'/actions/runs/'+os.environ['GITHUB_RUN_ID'])
-        subprocess.run(['gh', 'api', '--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-'],
-                       input=json.dumps(payload).encode(), stdout=subprocess.DEVNULL, check=True)
-
+        gh_api('--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-', payload=payload)
 
     def notice(self, number, body, create=True, *, replace_if=None):
         comments = self.pages(f'/issues/{number}/comments')
@@ -289,8 +331,7 @@ class API:
             return
         path = f'/issues/comments/{owned[0]["id"]}' if owned else f'/issues/{number}/comments'
         method = 'PATCH' if owned else 'POST'
-        subprocess.run(['gh', 'api', '--method', method, f'repos/{self.repo}{path}', '--input', '-'],
-                       input=json.dumps(dict(body=body)).encode(), stdout=subprocess.DEVNULL, check=True)
+        gh_api('--method', method, f'repos/{self.repo}{path}', '--input', '-', payload=dict(body=body))
 
 
 def deployment_marker(sha, run_id):
@@ -374,6 +415,8 @@ def ready_notice(pr, run, digest):
     template = acceptance_template(pr, run, digest)
     if shared:
         validity = f'共享测试位当前用于 PR #{number}，等待人工验收。\n\n'
+        if (shared.get('acceptance_environment') or {}).get('r6_chat'):
+            validity = f'PR #{number} 的 R6 聊天验收凭证已自动生成，等待人工签收。\n\n'
         ending = '验收后会清理测试资源并切换至下一项。'
         identity = shared_identity(sha, shared['sha'], digest, shared['queue_lease'])
         marker = f'<!-- openqms-shared-test-active:{identity} -->\n'
@@ -402,8 +445,8 @@ def cleanup_notice(api, number, result):
     api.notice(number, f'{NOTICE}\n### {text}\n\n[清理记录]({run_url})')
 
 
-def publication_receipt(api, artifact, filename='preview-publication.json'):
-    data = api.get(f'/actions/artifacts/{artifact["id"]}/zip', raw=True)
+def publication_receipt(get, artifact, filename='preview-publication.json'):
+    data = get(f'/actions/artifacts/{artifact["id"]}/zip', raw=True)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         entries = archive.infolist()
         if len(entries) != 1 or entries[0].filename != filename or entries[0].file_size > 4096:
@@ -422,9 +465,9 @@ def receipt_matches(api, pr, receipt):
 
 
 def shared_artifacts(api, name):
-    default = api.get('')['default_branch']
+    default = api.shared_get('')['default_branch']
     for page in range(1, 11):
-        response = api.get(f'/actions/artifacts?name={name}&per_page=100&page={page}')
+        response = api.shared_get(f'/actions/artifacts?name={name}&per_page=100&page={page}')
         artifacts = response['artifacts']
         for artifact in artifacts:
             if artifact['name'] != name or artifact['expired']:
@@ -433,7 +476,7 @@ def shared_artifacts(api, name):
             run_id = reference.get('id')
             if (reference.get('head_branch') != default or type(run_id) is not int or run_id <= 0):
                 continue
-            run = api.get(f'/actions/runs/{run_id}')
+            run = api.shared_get(f'/actions/runs/{run_id}')
             if (accepts_workflow_source(run, SHARED_TEST_WORKFLOW) and run['head_branch'] == default
                     and run.get('conclusion') == 'success' and run.get('status') == 'completed'
                     and run.get('repository', {}).get('full_name') == api.repo):
@@ -449,6 +492,45 @@ def d4_roles(plan):
 
 def d4_scenarios(plan):
     return set(d4_roles(plan))
+
+
+def r6_chat_required(plan):
+    return any(item.scenario in R6_CHAT_SCENARIOS for item in plan.items)
+
+
+def r6_report_id(lease):
+    return str(uuid5(NAMESPACE_URL, f'openqms.test/r6/r6-{lease}/8d'))
+
+
+R6_STEPS = {
+    'ready': ('点击「AI 分析根因」，核对候选并填入 D4', '等待 D4 根因确认和验证'),
+    'confirmed': ('已确认根因，请在报告中完成独立验证', '等待 D4 验证'),
+    'verified': ('已确认并验证根因', '进入 D5，点击「AI 生成措施」并采纳一项'),
+}
+
+
+def valid_r6_progress(progress):
+    return (isinstance(progress, dict) and set(progress) == {'report_id', 'stage'}
+            and isinstance(progress['stage'], str) and progress['stage'] in R6_STEPS
+            and isinstance(progress['report_id'], str) and bool(re.fullmatch(REPORT_ID, progress['report_id'])))
+
+
+def valid_r6_chat_evidence(evidence):
+    if (not isinstance(evidence, dict)
+            or set(evidence) != {'sha256', 'completed_at', 'report_id', 'model', 'protocol', 'egress'}
+            or evidence['model'] != 'gpt-6.1-terra' or evidence['protocol'] != 'responses'):
+        return False
+    egress = evidence['egress']
+    if (not isinstance(egress, dict) or set(egress) != {'d4', 'd5'}
+            or any(not isinstance(row, dict) or set(row) != {'attempt_id', 'delivered_id'}
+                   for row in egress.values())):
+        return False
+    ids = [evidence['report_id'], *egress['d4'].values(), *egress['d5'].values()]
+    return (all(isinstance(value, str) and re.fullmatch(REPORT_ID, value) and UUID(value).int for value in ids)
+            and len(set(ids)) == len(ids)
+            and isinstance(evidence['sha256'], str)
+            and re.fullmatch(r'[0-9a-f]{64}', evidence['sha256']) is not None
+            and type(evidence['completed_at']) is int and evidence['completed_at'] > 0)
 
 
 def valid_d4_preparation(d4, expected, origin):
@@ -475,7 +557,7 @@ def valid_d4_evidence(proofs):
 def shared_d4_evidence(api, receipt, deployment, required):
     identity = ('repository', 'pr', 'head', 'sha', 'queue_lease', 'plan', 'expires_at')
     for run, artifact in shared_artifacts(api, D4_ARTIFACT):
-        evidence = publication_receipt(api, artifact, 'd4-evidence.json')
+        evidence = publication_receipt(api.shared_get, artifact, 'd4-evidence.json')
         if (evidence.get('deployment_run') != deployment['id']
                 or any(evidence.get(key) != receipt[key] for key in identity)
                 or shared_test_url(evidence) != shared_test_url(receipt)):
@@ -499,7 +581,7 @@ def shared_publication(api, pr, queue_lease):
     # Successful polls without a deployment do not count toward discovery.
     plan = parse_plan(pr.get('body'))
     for run, artifact in shared_artifacts(api, SHARED_TEST_ARTIFACT):
-        receipt = publication_receipt(api, artifact)
+        receipt = publication_receipt(api.shared_get, artifact)
         if not receipt_matches(api, pr, receipt):
             continue
         lease = receipt.get('queue_lease')
@@ -512,10 +594,23 @@ def shared_publication(api, pr, queue_lease):
             if (environment := receipt.get('acceptance_environment')) is not None:
                 checkpoints = environment.get('checkpoints') if isinstance(environment, dict) else None
                 required = d4_scenarios(plan)
+                expected = {'checkpoints'} | ({'d4'} if required else set())
+                if r6_chat_required(plan) and isinstance(environment, dict):
+                    if 'r6_chat' in environment:
+                        expected.add('r6_chat')
+                        evidence = environment['r6_chat']
+                        if (not valid_r6_chat_evidence(evidence) or evidence['report_id'] != r6_report_id(lease)
+                                or evidence['completed_at'] > epoch(run['updated_at'])):
+                            raise ValueError('Invalid R6 chat evidence')
+                    elif 'r6_progress' in environment:
+                        expected.add('r6_progress')
+                        progress = environment['r6_progress']
+                        if not valid_r6_progress(progress) or progress['report_id'] != r6_report_id(lease):
+                            raise ValueError('Invalid R6 chat progress')
                 if (not isinstance(environment, dict) or not isinstance(checkpoints, list)
                         or any(not isinstance(item, str) or item not in plan.checkpoints for item in checkpoints)
                         or len(checkpoints) != len(set(checkpoints))
-                        or set(environment) != ({'checkpoints', 'd4'} if required else {'checkpoints'})
+                        or set(environment) != expected
                         or (required and not valid_d4_preparation(environment.get('d4'), required, origin))):
                     raise ValueError('Invalid shared acceptance environment receipt')
             # Proofs can only come from the separately named trusted workflow artifact.
@@ -541,7 +636,7 @@ def publication(api, pr, *, queue_lease=None, shared=None):
         if artifacts['total_count'] > 100:
             raise ValueError('Too many publication artifacts')
         matches = [a for a in artifacts['artifacts'] if a['name'] == 'preview-publication' and not a['expired']]
-        if len(matches) == 1 and receipt_matches(api, pr, publication_receipt(api, matches[0])):
+        if len(matches) == 1 and receipt_matches(api, pr, publication_receipt(api.get, matches[0])):
             return run
     return None
 
@@ -586,6 +681,7 @@ def acceptance_result(api, pr, run, digest, *, released_at=None):
             return None, '验收计划已更新，等待当前计划的发布回执'
         if blockers := shared_blockers(plan, shared, proofs):
             return None, '。'.join(blockers)
+        r6_chat = (shared.get('acceptance_environment') or {}).get('r6_chat') if r6_chat_required(plan) else None
         if not deployment_after_reopen(api, pr, run):
             return None, 'PR 已重新打开，等待本轮预览部署'
         items = plan.items
@@ -607,6 +703,9 @@ def acceptance_result(api, pr, run, digest, *, released_at=None):
             continue
         if shared:
             last_edit = epoch(comment.get('updated_at') or comment['created_at'])
+            if r6_chat and epoch(comment['created_at']) < r6_chat['completed_at']:
+                latest_rejection = latest_rejection or '评论必须在本轮 R6 聊天业务复核完成后提交'
+                continue
             if proofs and any(
                     epoch(comment['created_at']) < proof['completed_at'] or last_edit >= proof['expires_at']
                     for proof in proofs.values()):
@@ -644,12 +743,20 @@ def shared_preparation_blockers(plan, receipt, *, now=None):
         issued_roles = []
     environment = receipt.get('acceptance_environment') or {}
     d4 = environment.get('d4')
+    chat, progress = environment.get('r6_chat'), environment.get('r6_progress')
+    report = r6_report_id(receipt.get('queue_lease'))
+    valid_chat = ('r6_progress' not in environment and valid_r6_chat_evidence(chat)
+                  and chat['report_id'] == report)
+    valid_progress = ('r6_chat' not in environment and valid_r6_progress(progress)
+                      and progress['report_id'] == report)
     blockers = {}
     for item in plan.items:
         if item.environment == 'shared' and item.role not in issued_roles:
             blockers[item.id] = '需要发放本轮合成业务账号'
         elif item.id in plan.checkpoints and item.id not in environment.get('checkpoints', ()):
             blockers[item.id] = '本轮验收检查点尚未通过页面和版本检查'
+        elif item.scenario in R6_CHAT_SCENARIOS and not (valid_chat or valid_progress):
+            blockers[item.id] = '本轮报告或模型授权未通过复核，请检查共享站配置和租约'
         elif item.scenario in D4_SCENARIOS and d4:
             if d4['state'] == 'blocked':
                 blockers[item.id] = D4_BLOCKED[d4['reason']]
@@ -663,6 +770,10 @@ def shared_blockers(plan, receipt, proofs=None, *, now=None):
     proofs = proofs if proofs and valid_d4_evidence(proofs) else {}
     environment = receipt.get('acceptance_environment') or {}
     for item in plan.items:
+        if item.scenario in R6_CHAT_SCENARIOS and item.id not in blockers and 'r6_progress' in environment:
+            stage = environment['r6_progress']['stage']
+            if stage != 'verified' or item.scenario == 'r6-chat-d5':
+                blockers[item.id] = R6_STEPS[stage][0 if item.scenario == 'r6-chat-d4' else 1]
         if item.id in blockers or item.scenario not in D4_SCENARIOS:
             continue
         proof = proofs.get(item.scenario)
@@ -690,6 +801,14 @@ def shared_checkpoint_lines(plan, receipt, proofs=None, *, now):
         state = '可以开始验收'
         if item.scenario in (proofs or {}):
             state = '已收到操作回执'
+        if item.scenario in R6_CHAT_SCENARIOS:
+            record = environment.get('r6_chat') or environment['r6_progress']
+            url = f'{origin}/capa/{record["report_id"]}'
+            if 'r6_chat' in environment:
+                state = '已核验，等待人工签收'
+            else:
+                steps = R6_STEPS[record['stage']]
+                state = steps[0 if item.scenario == 'r6-chat-d4' else 1]
         lines.append(f'- [`{item.id}`]({url}) · `{item.role}` · {state}')
     return '\n'.join(lines)
 
@@ -709,14 +828,21 @@ def shared_test_ready_notice(api, pr, run, digest):
     proofs = run.get('d4_evidence')
     blockers = shared_blockers(plan, receipt, proofs, now=now)
     prepared = receipt.get('acceptance_environment')
-    notice = ready_notice(pr, run, digest)
-    if blockers:
+    if not blockers:
+        notice = ready_notice(pr, run, digest)
+    else:
         marker = shared_identity(receipt['head'], receipt['sha'], digest, receipt['queue_lease'])
         environment_blocked = shared_preparation_blockers(plan, receipt, now=now)
         waiting_for_browser = prepared and not environment_blocked
         title = '测试环境已就绪，等待验收操作' if waiting_for_browser else '测试站点已就绪，部分验收受阻'
-        details = ('完成专用网页上的操作后，机器人会补上本轮验收命令。'
-                   if waiting_for_browser else '\n'.join(f'- {blocker}' for blocker in blockers) if not prepared else '')
+        if waiting_for_browser and prepared.get('r6_progress'):
+            title = '🟢 可以开始验收' if prepared['r6_progress']['stage'] == 'ready' else '验收进行中'
+            details = ('先用本轮私密链接授权浏览器，再选择演示工程师 `demo-engineer`，在同一份报告中完成操作。'
+                       '共享站同步时会自动核验操作并生成凭证，随后请在此处人工签收。')
+        elif waiting_for_browser:
+            details = '完成专用网页上的操作后，机器人会补上本轮验收命令。'
+        else:
+            details = '' if prepared else '\n'.join(f'- {blocker}' for blocker in blockers)
         notice = (f'{NOTICE}\n{deployment_marker(receipt["head"], run["id"])}\n'
                   f'<!-- openqms-shared-test-active:{marker} -->\n'
                   f'### PR #{pr["number"]} {title}\n\n'
@@ -843,6 +969,11 @@ def reconcile(api, pr, summary):
             api.notice(pr['number'], waiting)
         return
     api.status(sha, PLAN, 'success', '验收计划齐全，专项种子文件（如需）已核对')
+    if not shared and r6_chat_required(parse_plan(pr.get('body'))):
+        reason = 'R6 聊天验收需要绑定租约的共享测试环境'
+        api.status(sha, ACCEPT, 'pending', reason)
+        summary.append(f'PR #{pr["number"]}: {reason}')
+        return
     if shared:
         invalidate_shared_notice(api, pr, digest, waiting)
     if shared and (released := shared_release_marker(api, pr, digest)):
@@ -898,7 +1029,7 @@ def reconcile(api, pr, summary):
     url = preview_url(pr['number'], receipt)
     summary.append(f'PR #{pr["number"]}: {url}\n\n逐项测试后填写并提交以下模板，附上实际测试说明或截图。\n\n```text\n{template}\n```')
     accepted_comment, reason = acceptance_result(api, pr, run, digest)
-    if accepted_comment and not run.get('d4_evidence'):
+    if accepted_comment and not run.get('d4_evidence') and not (receipt and r6_chat_required(plan)):
         api.status(sha, ACCEPT, 'success', '有写权限的人工已确认当前提交、部署和验收计划')
         return
     if accepted_comment:
@@ -935,6 +1066,8 @@ def main():
     for pr in api.pages('/pulls?state=open&base=main'):
         try:
             reconcile(api, pr, summary)
+        except RateLimitExceeded:
+            raise
         except Exception as error:
             api.status(pr['head']['sha'], ACCEPT, 'pending', '预览元数据检查异常，请查看工作流日志后重新核验')
             diagnostic = f'PR #{pr["number"]}: {type(error).__name__}: {error}'

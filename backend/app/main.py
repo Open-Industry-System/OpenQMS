@@ -24,6 +24,7 @@ from app.api.audit_program import router as audit_program_router
 from app.api.auditor import router as auditor_router
 from app.api.auth import router as auth_router
 from app.api.capa import router as capa_router
+from app.api.capa_r6 import router as capa_r6_router
 from app.api.capa_review_errors import register_capa_review_errors
 from app.api.change_impact import router as change_impact_router
 from app.api.collaboration import router as collaboration_router
@@ -121,8 +122,9 @@ async def lifespan(app: FastAPI):
         key=settings.SECRET_KEY.encode("utf-8"),
     )
     logger.info("%s", app.state.agent_d4_text_policy.diagnostic)
-    from app.services.agent_runtime.r5_executor import load_controlled_pilot, resolve_credential
-    app.state.r5_controlled_pilot = load_controlled_pilot(settings.AGENT_R5_CONTROLLED_POLICY_FILE,
+    from app.services.agent_runtime.controlled_policies import load_controlled_policies
+    from app.services.agent_runtime.r5_executor import resolve_credential
+    app.state.r5_controlled_pilot = load_controlled_policies(settings.AGENT_R5_CONTROLLED_POLICY_FILE,
         enabled=settings.AGENT_R5_CONTROLLED_ENABLED, runtime_enabled=settings.AGENT_TASK_RUNTIME_ENABLED,
         tenant_mode=settings.TENANT_MODE)
     app.state.r5_credential_resolver = resolve_credential
@@ -543,6 +545,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(fmea_router)
+app.include_router(capa_r6_router)
 app.include_router(capa_router)
 app.include_router(capa_d4_text_preview_router)
 app.include_router(dashboard_router)

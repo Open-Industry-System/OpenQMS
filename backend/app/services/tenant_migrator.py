@@ -19,9 +19,20 @@ from app.models.tenant import Tenant
 from app.schemas.platform import TenantCreateRequest
 from app.services.tenant_schema_diff import load_snapshot_manifest
 
-REVISION = "tv016_agent_product_gates"
+REVISION = "tv025_r6_main_merge"
+R6_HEAD_REVISION = "tv024_r6_local_capa_sources"
+AGENT_PRODUCT_HEAD_REVISION = "tv016_agent_product_gates"
 AGENT_PRODUCT_PREDECESSOR_REVISION = "tv015_module_gate_evidence"
-MODULE_GATE_PREDECESSOR_REVISION = "tv014_r5_responses"
+R6_CAPTURE_PREDECESSOR_REVISION = "tv023_r6_legacy_capture"
+R6_SNAPSHOT_PREDECESSOR_REVISION = "tv022_r6_local_snapshot"
+R6_RECEIPT_PREDECESSOR_REVISION = "tv021_r6_manual_receipts"
+R6_LOCAL_PREDECESSOR_REVISION = "tv020_r6_local_closure"
+R6_VERIFY_PREDECESSOR_REVISION = "tv019_r6_verify_origins"
+R6_WITHDRAW_PREDECESSOR_REVISION = "tv018_r6_d4_withdraw"
+R6_INPUT_PREDECESSOR_REVISION = "tv017_r6_d4_inputs"
+R6_EPOCH_PREDECESSOR_REVISION = "tv016_r6_source_epoch"
+R6_CONTRACT_PREDECESSOR_REVISION = "tv015_r6_entry_contracts"
+R5_RESPONSES_PREDECESSOR_REVISION = "tv014_r5_responses"
 R5_MERGE_PREDECESSOR_REVISION = "tv013_r5_main_merge"
 R5_HEAD_REVISION = "tv012_r5_models"
 REFRESH_HEAD_REVISION = "tv010_refresh_sessions"
@@ -37,6 +48,36 @@ PREDECESSOR_REVISION = "tv004_agent_readonly_controls"
 EARLIER_PREDECESSOR_REVISION = "tv003_agent_readonly_delivery"
 EARLIEST_PREDECESSOR_REVISION = "tv002_agent_task_core"
 ANCESTOR_REVISION = "tv001_business_snapshot"
+_PREDECESSOR_BY_STATE = {
+    "r6_head": R6_HEAD_REVISION,
+    "agent_product_head": AGENT_PRODUCT_HEAD_REVISION,
+    "agent_product_predecessor": AGENT_PRODUCT_PREDECESSOR_REVISION,
+    "r6_capture_predecessor": R6_CAPTURE_PREDECESSOR_REVISION,
+    "r6_snapshot_predecessor": R6_SNAPSHOT_PREDECESSOR_REVISION,
+    "r6_receipt_predecessor": R6_RECEIPT_PREDECESSOR_REVISION,
+    "r6_local_predecessor": R6_LOCAL_PREDECESSOR_REVISION,
+    "r6_verify_predecessor": R6_VERIFY_PREDECESSOR_REVISION,
+    "r6_withdraw_predecessor": R6_WITHDRAW_PREDECESSOR_REVISION,
+    "r6_input_predecessor": R6_INPUT_PREDECESSOR_REVISION,
+    "r6_epoch_predecessor": R6_EPOCH_PREDECESSOR_REVISION,
+    "r6_contract_predecessor": R6_CONTRACT_PREDECESSOR_REVISION,
+    "r5_responses_predecessor": R5_RESPONSES_PREDECESSOR_REVISION,
+    "r5_merge_predecessor": R5_MERGE_PREDECESSOR_REVISION,
+    "r5_head": R5_HEAD_REVISION,
+    "refresh_head": REFRESH_HEAD_REVISION,
+    "r5_model_predecessor": R5_MODEL_PREDECESSOR_REVISION,
+    "r5_basis_predecessor": R5_BASIS_PREDECESSOR_REVISION,
+    "r5_predecessor": R5_PREDECESSOR_REVISION,
+    "characteristic_predecessor": CHARACTERISTIC_PREDECESSOR_REVISION,
+    "recovery_head": RECOVERY_HEAD_REVISION,
+    "recovery_predecessor": RECOVERY_PREDECESSOR_REVISION,
+    "delivery_predecessor": DELIVERY_PREDECESSOR_REVISION,
+    "latest_predecessor": LATEST_PREDECESSOR_REVISION,
+    "predecessor": PREDECESSOR_REVISION,
+    "earlier_predecessor": EARLIER_PREDECESSOR_REVISION,
+    "earliest_predecessor": EARLIEST_PREDECESSOR_REVISION,
+}
+_STATE_BY_PREDECESSOR = {revision: state for state, revision in _PREDECESSOR_BY_STATE.items()}
 _PREVIOUSLY_ACTIVE_SEED_REASON = "previously active tenant seed unavailable; manual review required"
 _SAFE_FAILURE_REASONS = frozenset({
     "partial or unknown tenant schema; manual review required",
@@ -173,40 +214,10 @@ class MaintenanceContext:
                 f'SELECT version_num FROM "{schema}".tenant_schema_version'))).scalars().all()
             if versions == [REVISION]:
                 result = "current"
-            elif versions == [AGENT_PRODUCT_PREDECESSOR_REVISION]:
-                result = "agent_product_predecessor"
-            elif versions == [MODULE_GATE_PREDECESSOR_REVISION]:
-                result = "module_gate_predecessor"
-            elif versions == [R5_MERGE_PREDECESSOR_REVISION]:
-                result = "r5_merge_predecessor"
-            elif versions == [R5_HEAD_REVISION]:
-                result = "r5_head"
-            elif versions == [REFRESH_HEAD_REVISION]:
-                result = "refresh_head"
-            elif versions == [R5_MODEL_PREDECESSOR_REVISION]:
-                result = "r5_model_predecessor"
-            elif versions == [R5_BASIS_PREDECESSOR_REVISION]:
-                result = "r5_basis_predecessor"
-            elif versions == [R5_PREDECESSOR_REVISION]:
-                result = "r5_predecessor"
-            elif versions == [CHARACTERISTIC_PREDECESSOR_REVISION]:
-                result = "characteristic_predecessor"
-            elif versions == [RECOVERY_HEAD_REVISION]:
-                result = "recovery_head"
-            elif versions == [RECOVERY_PREDECESSOR_REVISION]:
-                result = "recovery_predecessor"
-            elif versions == [DELIVERY_PREDECESSOR_REVISION]:
-                result = "delivery_predecessor"
-            elif versions == [LATEST_PREDECESSOR_REVISION]:
-                result = "latest_predecessor"
-            elif versions == [PREDECESSOR_REVISION]:
-                result = "predecessor"
-            elif versions == [EARLIER_PREDECESSOR_REVISION]:
-                result = "earlier_predecessor"
-            elif versions == [EARLIEST_PREDECESSOR_REVISION]:
-                result = "earliest_predecessor"
             elif versions == [ANCESTOR_REVISION]:
                 result = "ancestor"
+            elif len(versions) == 1:
+                result = _STATE_BY_PREDECESSOR.get(versions[0], "unknown")
             elif not versions and set(rows) == {"tenant_schema_version"}:
                 result = "empty"
             else:
@@ -676,7 +687,7 @@ async def create_schema_if_absent(maintenance: MaintenanceContext, attempt: Main
     state = await maintenance.schema_state()
     if state == "absent":
         await maintenance.create_schema()
-    elif state not in {"empty", "current", "ancestor", "agent_product_predecessor", "module_gate_predecessor", "r5_merge_predecessor", "r5_head", "refresh_head", "r5_model_predecessor", "r5_basis_predecessor", "r5_predecessor", "characteristic_predecessor", "recovery_head", "recovery_predecessor", "delivery_predecessor", "latest_predecessor", "predecessor", "earlier_predecessor", "earliest_predecessor"}:
+    elif state not in {"empty", "current", "ancestor"} and state not in _PREDECESSOR_BY_STATE:
         raise TenantUnavailable("partial or unknown tenant schema; manual review required")
 
 
@@ -686,25 +697,8 @@ async def migrate_if_needed(maintenance: MaintenanceContext, attempt: Maintenanc
         if await maintenance.compare_schema("public", load_snapshot_manifest(), baseline_only=True):
             raise TenantUnavailable("partial or unknown tenant schema; manual review required")
         await maintenance.run_migration(REVISION)
-    elif state in {"agent_product_predecessor", "module_gate_predecessor", "r5_merge_predecessor", "r5_head", "refresh_head", "r5_model_predecessor", "r5_basis_predecessor", "r5_predecessor", "characteristic_predecessor", "recovery_head", "recovery_predecessor", "delivery_predecessor", "latest_predecessor", "predecessor", "earlier_predecessor", "earliest_predecessor"}:
-        predecessor = {
-            "agent_product_predecessor": AGENT_PRODUCT_PREDECESSOR_REVISION,
-            "module_gate_predecessor": MODULE_GATE_PREDECESSOR_REVISION,
-            "r5_merge_predecessor": R5_MERGE_PREDECESSOR_REVISION,
-            "r5_head": R5_HEAD_REVISION,
-            "refresh_head": REFRESH_HEAD_REVISION,
-            "r5_model_predecessor": R5_MODEL_PREDECESSOR_REVISION,
-            "r5_basis_predecessor": R5_BASIS_PREDECESSOR_REVISION,
-            "r5_predecessor": R5_PREDECESSOR_REVISION,
-            "characteristic_predecessor": CHARACTERISTIC_PREDECESSOR_REVISION,
-            "recovery_head": RECOVERY_HEAD_REVISION,
-            "recovery_predecessor": RECOVERY_PREDECESSOR_REVISION,
-            "delivery_predecessor": DELIVERY_PREDECESSOR_REVISION,
-            "latest_predecessor": LATEST_PREDECESSOR_REVISION,
-            "predecessor": PREDECESSOR_REVISION,
-            "earlier_predecessor": EARLIER_PREDECESSOR_REVISION,
-            "earliest_predecessor": EARLIEST_PREDECESSOR_REVISION,
-        }[state]
+    elif state in _PREDECESSOR_BY_STATE:
+        predecessor = _PREDECESSOR_BY_STATE[state]
         if await maintenance.compare_schema("public", load_snapshot_manifest(), predecessor=predecessor):
             raise TenantUnavailable("partial or unknown tenant schema; manual review required")
         await maintenance.run_migration(REVISION)

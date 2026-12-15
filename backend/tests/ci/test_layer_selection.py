@@ -33,7 +33,12 @@ TARGETS = (
     'tests/migrations/test_r5_responses_delta.py',
     'tests/e2e/test_r5_d5_ui.py',
     'tests/e2e/test_r5_d5_browser.py',
-
+    'tests/e2e/test_r6_entry_switch_browser.py',
+    'tests/services/agent_runtime/test_r6_d4_delivery.py',
+    'tests/capa/test_capa_reviewed_writes.py',
+    'tests/capa/test_r6_entry_switch.py',
+    'tests/capa/test_r6_legacy_capture.py',
+    'tests/services/agent_runtime/test_task_controls.py',
 )
 
 BROWSER_NODES = (
@@ -292,12 +297,12 @@ def test_make_marker_constants_match_the_receipted_runner_contract() -> None:
 def test_backend_workflow_uses_verified_prepare_and_deterministic_make_path() -> None:
     root = Path(__file__).resolve().parents[3]
     workflow = yaml.safe_load((root / '.github/workflows/test.yml').read_text())
-    backend = workflow['jobs']['backend-full']
+    backend = workflow['jobs']['backend-gates']
     options = backend['services']['postgres']['options']
     for label in (
         '--label openqms.ci.run=${{ github.run_id }}',
         '--label openqms.ci.attempt=${{ github.run_attempt }}',
-        '--label openqms.ci.job=backend-full',
+        '--label openqms.ci.job=backend-gates',
     ):
         assert label in options
 
@@ -306,13 +311,15 @@ def test_backend_workflow_uses_verified_prepare_and_deterministic_make_path() ->
         'PG15_CONTAINER': '${{ job.services.postgres.id }}',
         'GITHUB_RUN_ID': '${{ github.run_id }}',
         'GITHUB_RUN_ATTEMPT': '${{ github.run_attempt }}',
-        'GITHUB_JOB': 'backend-full',
+        'GITHUB_JOB': 'backend-gates',
         "TEST_DATABASE_URL": "postgresql+asyncpg://qms:qms_dev_2026@localhost:${{ job.services.postgres.ports['5432'] }}/qms_test",
     }
     assert 'Prepare verified test database' not in steps
-    assert 'check-backend: check-test-db' in (root / 'Makefile').read_text()
-    assert {key: steps['Run deterministic backend acceptance']['env'][key] for key in required_env} == required_env
-    assert 'make check-backend' in steps['Run deterministic backend acceptance']['run']
+    assert 'check-test-db:' in (root / 'Makefile').read_text()
+    assert {key: steps['Run backend module gates']['env'][key] for key in required_env} == required_env
+    commands = steps['Run backend module gates']['run'].splitlines()
+    assert commands[0] == 'make check-test-db'
+    assert commands[-1].endswith(' api --module-gates')
     assert all('alembic upgrade head' not in step.get('run', '') for step in backend['steps'])
     assert all('pytest tests/' not in step.get('run', '') for step in backend['steps'])
 
@@ -396,8 +403,10 @@ def test_fixed_r5_catalog_matches_collection_and_required_layer(collected_items)
     for mode,classes in R5_REQUIRED.items():
         for classname,names in classes.items():
             prefix=classname.replace('.','/')+'.py::'
-            assert _nodeids(collected_items,prefix)=={prefix+name for name in names}
-            for name in names:_assert_layer(collected_items,'backend' if mode=='api' else mode,prefix+name)
+            expected_layer = 'backend' if mode == 'api' else mode
+            selected = {item.nodeid for item in collected_items
+                        if item.nodeid.startswith(prefix) and layer(item) == expected_layer}
+            assert selected == {prefix + name for name in names}
 
 
 def test_r5_platform_credentials_and_pilot_configuration_never_enter_ordinary_children():

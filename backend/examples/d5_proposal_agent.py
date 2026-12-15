@@ -11,16 +11,25 @@ class RetryOriginal(Exception):
 
 
 def main():
-    config = json.load(sys.stdin)
-    origin = urlsplit(config['api_origin'])
+    exchange = globals().get('__openqms_exchange__')
+    if exchange is None:
+        config = json.load(sys.stdin)
+        origin = urlsplit(config['api_origin'])
+        headers = {'Content-Type':'application/json', 'Authorization':'Bearer '+config['token'],
+                   'X-Tenant-ID':config['tenant_slug']}
     deadline = time.monotonic() + 120
-    headers = {'Content-Type':'application/json', 'Authorization':'Bearer '+config['token'],
-               'X-Tenant-ID':config['tenant_slug']}
 
     def request(path, body):
         remaining = deadline-time.monotonic()
         if remaining <= 0:
             raise TimeoutError('Round expired')
+        if exchange is not None:
+            status, result = exchange(path, body)
+            if status == 409:
+                raise RetryOriginal('Retry original issued ID')
+            if status != 200:
+                raise RuntimeError('Runtime request rejected')
+            return result
         connection = http.client.HTTPConnection(origin.hostname, origin.port, timeout=min(30, remaining))
         try:
             connection.request('POST', '/api/agent/runtime/'+path, json.dumps(body), headers)
@@ -46,6 +55,8 @@ def main():
         response = request('model/infer', {'operation':'workflow', 'turn':turn})
         pending = response['tool_calls']
         if not pending:
+            if globals().get('__openqms_d4__') is True:
+                request('capa/d4/checkpoints', {})
             request('finish', {'status':'completed'})
             return
         for call in pending:

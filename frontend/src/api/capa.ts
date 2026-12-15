@@ -1,5 +1,6 @@
 import type { CapaOutcomeReview } from "../types/capaOutcomeReview";
 import client from "./client";
+import { capaRequestOwner } from "./capaRequestOwnership";
 import { message } from "antd";
 import type {
   CAPAReport, CAPAListResponse, D7RecommendationResponse, D4RecommendationResponse,
@@ -45,8 +46,9 @@ export async function listCapaParticipants(id: string): Promise<CapaParticipant[
   return response.data.items;
 }
 
-export async function downloadCapaEvidence(id: string, documentNo: string): Promise<void> {
-  const response = await client.get<Blob>(`/capa/${id}/evidence-export`, { responseType: "blob" });
+export async function downloadCapaEvidence(id: string, documentNo: string, signal?: AbortSignal): Promise<void> {
+  const response = await client.get<Blob>(`/capa/${id}/evidence-export`, { responseType: "blob", signal });
+  if (signal?.aborted || capaRequestOwner(signal)?.() === false) return;
   const url = URL.createObjectURL(response.data);
   const link = document.createElement("a");
   link.href = url;
@@ -303,8 +305,9 @@ export async function autoFillD7(capaId: string, req: D7AutoFillRequest, signal?
 export async function generatePpt(
   reportId: string,
   signal?: AbortSignal,
+  reviewMode: 'model'|'local' = 'model',
 ): Promise<{ reviewStatus: string; reviewRounds: number; exportId: string | null }> {
-  const resp = await client.post(`/capa/${reportId}/ppt-export`, {}, {
+  const resp = await client.post(`/capa/${reportId}/ppt-export`, reviewMode==='local'?{review_mode:'local'}:{}, {
     responseType: "blob",
     signal,
     timeout: 120000,

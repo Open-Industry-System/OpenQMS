@@ -166,7 +166,9 @@ def test_single_alembic_head():
     cfg = _cfg("postgresql+asyncpg://unused/metadata_only")
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert len(heads) == 1, f"expected a single migration head, got {heads}"
+    assert heads == ["20261205_r6_main_merge"], (
+        f"expected single head 20261205_r6_main_merge, got {heads}"
+    )
 
     ancestry = {revision.revision for revision in script.walk_revisions()}
     assert {"20261101_char_refs", "20261103_merge_agent_foundations",

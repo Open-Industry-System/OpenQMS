@@ -2390,6 +2390,7 @@ async def update_execution(
             table_name="capa_eightd",
             record_id=capa_id,
             action="D3_EXECUTION_UPDATED",
+            factory_id=capa_factory,
             changed_fields={
                 "execution_id": str(execution_id),
                 "old_result_status": old_status,

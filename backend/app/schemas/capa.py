@@ -2,20 +2,21 @@ import uuid
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.database_text import DatabaseTextInput
 from app.schemas.recommendation_stage import StageRunSchema
 from app.state_machines.eightd_state import EightDState
 
 
-class CAPAOrigin(BaseModel):
+class CAPAOrigin(DatabaseTextInput):
     kind: Literal["internal_incident", "iqc_inspection"]
     record_id: uuid.UUID | None = None
     document_no: str = Field(min_length=1, max_length=200)
     evidence_ref: str | None = Field(default=None, max_length=500)
 
 
-class CAPACreate(BaseModel):
+class CAPACreate(DatabaseTextInput):
     title: str
     document_no: str
     severity: str = "general"
@@ -28,7 +29,16 @@ class CAPACreate(BaseModel):
     lot_no: str | None = Field(default=None, max_length=100)
 
 
-class CAPAUpdate(BaseModel):
+class CAPAConfirmNoAffected(DatabaseTextInput):
+    # R6 passes the manual decision expectation as sibling fields.
+    model_config = ConfigDict(extra="allow")
+
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+class CAPAUpdate(DatabaseTextInput):
+    expected_entry_epoch: int | None = None
+    expected_material_version: str | None = None
     title: str | None = None
     d1_team: list[dict] | None = None
     d2_description: str | None = None
@@ -48,7 +58,7 @@ class CAPAUpdate(BaseModel):
     revision_reason: str | None = Field(default=None, max_length=2000)
 
 
-class CAPATriggerScarRequest(BaseModel):
+class CAPATriggerScarRequest(DatabaseTextInput):
     supplier_id: uuid.UUID
     description: str | None = None
     requested_action: str | None = None
@@ -84,6 +94,9 @@ class SupplierRiskInputProjection(BaseModel):
 
 
 class CAPAResponse(BaseModel):
+    entry_phase: str = "legacy"
+    entry_epoch: int = 0
+    material_version: str | None = None
     report_id: uuid.UUID
     document_no: str
     title: str
@@ -162,6 +175,7 @@ class D7RecommendationResponse(BaseModel):
 
 
 class D4Recommendation(BaseModel):
+    capture_id: uuid.UUID | None = None
     failure_cause_node_id: str | None = None
     failure_cause_name: str
     failure_cause_desc: str | None = None
@@ -193,6 +207,7 @@ class D4RecommendationResponse(BaseModel):
 
 
 class D5ExistingControl(BaseModel):
+    capture_id: uuid.UUID | None = None
     failure_mode_node_id: str | None = None
     failure_mode_name: str | None = None
     failure_cause_node_id: str | None = None
@@ -213,6 +228,7 @@ class D5ExistingControl(BaseModel):
 
 
 class D5GeneralSuggestion(BaseModel):
+    capture_id: uuid.UUID | None = None
     content: str
     category: str  # "预防措施" | "探测措施" | "纠正措施"
     basis: str

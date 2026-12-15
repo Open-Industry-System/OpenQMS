@@ -1,0 +1,277 @@
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Drawer, Select, Space, Typography } from 'antd';
+import { appendTaskMessage, createTask, getTaskWorkflow, launchTask, listModelDeployments, listTaskInstallations } from '../../api/agentTasks';
+import { getFMEA, listFMEAs } from '../../api/fmea';
+import type { AgentTask, ModelChoice, TaskCreate, TaskMessageCreate, TaskWorkflow } from '../../types/agentTask';
+import { modelInstallation } from '../agent/controlledModelChoices';
+import D4CandidatePanel from './D4CandidatePanel';
+import R6ChatD5Results from './R6ChatD5Results';
+import { useCapaChildRequests } from './useCapaViewRequests';
+
+type Step = 'd4' | 'd5';
+type Source = { fmeaId: string; causeId: string };
+interface Props {
+  reportId: string;
+  reportLabel: string;
+  step: Step;
+  productLine: string;
+  linkedFmea?: string | null;
+  linkedNode?: string | null;
+  canStart?: boolean;
+  onWritten: () => void;
+  onReview: () => void;
+}
+
+const terminal = new Set(['completed', 'failed', 'cancelled']);
+const profiles = { d4: 'model_d4_candidate_v1', d5: 'model_d5_proposal_r6_v1' } as const;
+const actions = { d4: 'AI 分析根因', d5: 'AI 生成措施' } as const;
+const httpStatus = (error: unknown) => (error as { response?: { status?: number } })?.response?.status;
+
+export default function R6ReportAssistant(props: Props) {
+  const [opened, setOpened] = useState(false);
+  const [session, setSession] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  return <>
+    <Button ref={button} type="primary" disabled={props.canStart === false && !session}
+      onClick={() => { setSession(true); setOpened(true); }}>{session ? '查看分析对话' : actions[props.step]}</Button>
+    {session && <Drawer title={`${props.step.toUpperCase()} · ${actions[props.step]}`} open={opened} mask={false}
+      width="min(520px, 100vw)" onClose={() => setOpened(false)} afterOpenChange={open => { if (!open) button.current?.focus(); }}>
+      <AssistantConversation {...props} open={opened} onReview={() => { setOpened(false); props.onReview(); }} />
+    </Drawer>}
+  </>;
+}
+
+function AssistantConversation({ reportId, reportLabel, step, productLine, linkedFmea, linkedNode, open, onWritten, onReview }: Props & { open: boolean }) {
+  const requests = useCapaChildRequests(reportId, step);
+  const [models, setModels] = useState<(ModelChoice & { installation_id: string })[]>();
+  const [modelId, setModelId] = useState('');
+  const [source, setSource] = useState<Source>();
+  const [task, setTask] = useState<AgentTask>();
+  const [workflow, setWorkflow] = useState<TaskWorkflow>();
+  const [notice, setNotice] = useState('正在准备当前报告的分析。');
+  const [written, setWritten] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [retryCreate, setRetryCreate] = useState<TaskCreate>();
+  const [sending, setSending] = useState(false);
+  const [asked, setAsked] = useState('');
+  const [retryMessage, setRetryMessage] = useState<{ question: string; body: TaskMessageCreate }>();
+  const createAttempt = useRef<TaskCreate>();
+  const busy = useRef(false);
+  const messageBusy = useRef(false);
+
+  useEffect(() => {
+    const request = requests.begin();
+    void Promise.all([listTaskInstallations(reportId, request.signal), listModelDeployments(request.signal)]).then(([plugins, models]) => {
+      if (!request.current()) return;
+      const matchingModels = models.items.filter(model => model.profile === profiles[step]).flatMap(model => {
+        const installation = modelInstallation(model, plugins.items);
+        return installation ? [{ ...model, installation_id: installation.installation_id }] : [];
+      });
+      setModels(matchingModels);
+      setModelId(matchingModels.length === 1 ? matchingModels[0].deployment_id : '');
+    }).catch(() => {
+      if (request.current()) setNotice('无法读取分析配置。请返回报告手工维护，或重新打开报告后再试。');
+    }).finally(request.finish);
+    return request.cancel;
+  }, [requests, reportId, step]);
+
+  const blocked = models?.length === 0;
+  const model = models?.find(item => item.deployment_id === modelId);
+  const installationId = model?.installation_id;
+  async function start(body: TaskCreate) {
+    if (busy.current) return;
+    const request = requests.begin();
+    if (!request.current()) return;
+    busy.current = true;
+    setCreating(true);
+    setNotice('正在创建当前步骤的分析。');
+    let created: AgentTask | undefined;
+    try {
+      const result = await createTask(body, request.signal);
+      if (!request.current()) return;
+      if (result.target_capa_id !== reportId || result.model_deployment?.deployment_id !== body.model_deployment_id ||
+          result.model_deployment?.profile !== profiles[step] || result.preferred_installation_id !== body.installation_id) {
+        setNotice('任务与当前报告或分析配置不符，请返回报告。');
+        setRetryCreate(undefined);
+        return;
+      }
+      created = result;
+      setTask(result);
+      setRetryCreate(undefined);
+      if (result.status !== 'ready') {
+        setNotice(result.status === 'completed' ? '分析已完成，请核对结果。' : '任务当前无法启动，请检查报告或手工维护。');
+        return;
+      }
+      setNotice('Agent 正在处理当前步骤。');
+      await launchTask(result.task_id, request.signal);
+      if (request.current()) setNotice('Agent 已结束处理，正在检查任务结果。');
+    } catch (error) {
+      if (!request.current()) return;
+      if (created) {
+        setNotice('启动尚未确认，正在读取原任务状态。请勿重复发起。');
+      } else if ([400, 401, 403, 404, 409, 422].includes(httpStatus(error) ?? 0)) {
+        setRetryCreate(undefined);
+        setNotice(step === 'd4' ? '当前根因、来源或权限不符合分析条件，请返回报告核对。' : '当前验证、来源或权限不符合分析条件，可返回报告手工维护 D5。');
+      } else {
+        setRetryCreate(body);
+        setNotice('未收到任务创建确认，可以重试同一次请求。');
+      }
+    } finally {
+      if (request.current()) { busy.current = false; setCreating(false); }
+      request.finish();
+    }
+  }
+
+  // A single approved configuration starts automatically. Ambiguous inputs
+  // remain an explicit choice inside this conversation.
+  useEffect(() => {
+    if (!open || !installationId || !modelId || (step === 'd4' && !source) || createAttempt.current) return;
+    const body: TaskCreate = {
+      report_id: reportId, installation_id: installationId, model_deployment_id: modelId,
+      request_key: crypto.randomUUID(), initial_text: step === 'd4' ? 'analyze_d4_candidate_v1' : 'deliver_d4_root_cause_candidate_v1',
+      ...(source && { derived_source_scope: { target_report_id: reportId, fmea_id: source.fmeaId, cause_node_id: source.causeId } }),
+    };
+    createAttempt.current = body;
+    void start(body);
+  }, [open, installationId, modelId, source, reportId, step]);
+
+  const taskId = task?.task_id;
+  useEffect(() => {
+    setWorkflow(undefined);
+    if (!open || !taskId) return;
+    const request = requests.begin();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      let again = true;
+      try {
+        const value = await getTaskWorkflow(taskId!, request.signal);
+        if (!request.current()) return;
+        setWorkflow(value);
+        again = !terminal.has(value.status);
+      } catch (error) {
+        if (!request.current()) return;
+        setWorkflow(undefined);
+        again = ![401, 403, 404].includes(httpStatus(error) ?? 0);
+        setNotice(again ? '暂时无法读取进度，正在重新连接。' : '当前任务不可访问，请返回报告核对权限或来源。');
+      } finally {
+        if (again && request.current()) timer = setTimeout(poll, 1000);
+      }
+    }
+    void poll();
+    return () => { clearTimeout(timer); request.cancel(); };
+  }, [open, requests, taskId]);
+
+  async function continueAnalysis(question: string, body: TaskMessageCreate) {
+    if (!taskId || messageBusy.current) return;
+    const request = requests.begin();
+    if (!request.current()) return;
+    messageBusy.current = true;
+    setSending(true);
+    try {
+      await appendTaskMessage(taskId, body, request.signal);
+      if (request.current()) { setAsked(question); setRetryMessage(undefined); }
+    } catch (error) {
+      if (!request.current()) return;
+      if ([400, 401, 403, 404, 409, 422].includes(httpStatus(error) ?? 0)) {
+        setRetryMessage(undefined);
+        setNotice('当前问题已变化或不可继续，请核对报告。');
+      } else {
+        setRetryMessage({ question, body });
+        setNotice('未收到回复确认，可以重试原回复。');
+      }
+    } finally {
+      if (request.current()) { messageBusy.current = false; setSending(false); }
+      request.finish();
+    }
+  }
+
+  const question = workflow?.status === 'waiting' && workflow.question ? workflow.question : null;
+  const questionKey = question ? JSON.stringify([workflow?.checkpoint_id, question]) : '';
+  const done = workflow?.status === 'completed';
+  const progress = done ? '分析已完成，等待你核对并确认结果。'
+    : workflow?.status === 'failed' || workflow?.status === 'cancelled' ? '分析已结束，没有可确认的结果。可返回报告手工维护。'
+    : workflow?.status === 'running' ? '正在分析当前报告的授权资料。'
+    : workflow?.status === 'unavailable' ? '分析进度暂不可用。请核对当前任务，或返回报告手工维护。'
+    : notice;
+  const confirmed = () => { setWritten(true); onWritten(); };
+
+  if (!open) return null;
+  return <Space direction="vertical" size="middle" style={{ display: 'flex' }}>
+    <Typography.Text type="secondary">8D 报告 {reportLabel}</Typography.Text>
+    <div style={{ alignSelf: 'end', background: 'var(--qf-green-dim, #eef5ef)', borderRadius: 12, padding: '8px 12px' }}>{actions[step]}</div>
+    {blocked && <Alert type="info" message="当前报告没有可用的批准配置，可继续手工维护。" />}
+    {models && !blocked && !task && !createAttempt.current && <>
+      {models.length > 1 && <label>选择获准的模型 <Select aria-label="选择获准的模型" style={{ width: '100%' }}
+        value={modelId || undefined} onChange={setModelId} options={models.map(item => ({ value: item.deployment_id, label: `${item.name} · ${item.version}` }))} /></label>}
+      {step === 'd4' && <D4SourceChoice reportId={reportId} productLine={productLine} linkedFmea={linkedFmea} linkedNode={linkedNode} onSelect={setSource} />}
+    </>}
+    {model && <Typography.Text type="secondary">本次分析使用 {model.name} · {model.version}</Typography.Text>}
+    {!blocked && <div role="status">{progress}</div>}
+    {retryCreate && <Button disabled={creating} onClick={() => void start(retryCreate)}>重试原任务</Button>}
+    {question && asked !== questionKey && <section aria-label="Agent 需要确认">
+      <p>{question}</p>
+      <Button type="primary" disabled={sending} onClick={() => void continueAnalysis(questionKey,
+        retryMessage?.question === questionKey ? retryMessage.body : {
+          content: JSON.stringify({ intent: step === 'd4' ? 'continue_d4' : 'continue_d5', additional_context: 'none' }),
+          idempotency_key: crypto.randomUUID(),
+        })}>{retryMessage?.question === questionKey ? '重试原回复' : '按现有资料继续'}</Button>
+      <p>如需使用新增事实，请先回报告维护资料。</p>
+    </section>}
+    {question && asked === questionKey && <p>已确认按现有资料继续。</p>}
+    {done && taskId && (step === 'd4'
+      ? <D4CandidatePanel capaId={reportId} taskId={taskId} onChanged={confirmed} />
+      : <R6ChatD5Results reportId={reportId} taskId={taskId} onWritten={confirmed} />)}
+    {written && <Alert type="success" message={step === 'd4' ? '已填入 D4。请在报告中录入根因验证。' : '已填入 D5。请在报告中审核已采纳的措施。'} />}
+    <Button onClick={onReview}>{written ? '返回报告审核' : '返回报告'}</Button>
+  </Space>;
+}
+
+function D4SourceChoice({ reportId, productLine, linkedFmea, linkedNode, onSelect }: Pick<Props, 'reportId' | 'productLine' | 'linkedFmea' | 'linkedNode'> & { onSelect: (source: Source) => void }) {
+  const requests = useCapaChildRequests(reportId, 'd4-source');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [choices, setChoices] = useState<{ value: string; label: string }[]>([]);
+  const [fmea, setFmea] = useState(linkedFmea ?? '');
+  const [causes, setCauses] = useState<{ value: string; label: string }[]>([]);
+  const [notice, setNotice] = useState('');
+  const [selected, setSelected] = useState(false);
+  useEffect(() => {
+    const request = requests.begin();
+    void listFMEAs({ page, page_size: 20, product_line: productLine }, request.signal).then(value => {
+      if (!request.current()) return;
+      setChoices(value.items.map(item => ({ value: item.fmea_id, label: `${item.document_no} · ${item.title}` })));
+      setTotal(value.total);
+    }).catch(() => { if (request.current()) setNotice('无法读取 FMEA 列表。'); }).finally(request.finish);
+    return request.cancel;
+  }, [page, productLine, requests]);
+  useEffect(() => {
+    setCauses([]);
+    if (!fmea) return;
+    const request = requests.begin();
+    void getFMEA(fmea, request.signal).then(doc => {
+      if (!request.current()) return;
+      const options = (doc.graph_data?.nodes ?? []).filter(node => node.type === 'FailureCause').map(node => ({ value: node.id, label: node.name ?? node.id }));
+      setCauses(options);
+      if (fmea === linkedFmea && linkedNode && options.some(item => item.value === linkedNode)) {
+        setSelected(true);
+        onSelect({ fmeaId: fmea, causeId: linkedNode });
+      } else if (options.length === 0) setNotice('此 FMEA 没有可用原因节点，请更换来源。');
+    }).catch(() => { if (request.current()) setNotice('此 FMEA 不可用，请更换来源或手工维护。'); }).finally(request.finish);
+    return request.cancel;
+  }, [fmea, linkedFmea, linkedNode, onSelect, requests]);
+  if (selected) return <p>已选定 D4 分析依据。</p>;
+  const options = fmea && !choices.some(item => item.value === fmea)
+    ? [{ value: fmea, label: fmea === linkedFmea ? '报告关联的 FMEA' : '已选 FMEA' }, ...choices] : choices;
+  return <section aria-label="选择 D4 分析依据">
+    <p>请选择本次分析使用的 FMEA 和原因节点。</p>
+    <Select aria-label="FMEA 来源" placeholder="选择 FMEA" style={{ width: '100%' }} options={options}
+      value={fmea || undefined} onChange={id => { setFmea(id); setNotice(''); setCauses([]); }} />
+    {(page > 1 || total > 20) && <Space>
+      <Button disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页 FMEA</Button>
+      <Button disabled={page * 20 >= total} onClick={() => setPage(page + 1)}>下一页 FMEA</Button>
+    </Space>}
+    <Select aria-label="原因节点" placeholder="选择原因节点" style={{ width: '100%', marginTop: 8 }} options={causes}
+      disabled={causes.length === 0} onChange={causeId => { setSelected(true); onSelect({ fmeaId: fmea, causeId }); }} />
+    {notice && <p role="status">{notice}</p>}
+  </section>;
+}

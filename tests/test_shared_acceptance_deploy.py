@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import runpy
+from uuid import uuid4
 
 import pytest
 
@@ -28,6 +29,12 @@ BODY = '''<!-- preview-test-plan:start -->
 <!-- preview-test-plan:end -->'''
 D4 = BODY.replace('<!-- openqms-preview-checkpoint', '''| body-deliver | 正常交付 | shared | field_qe | d4-deliver | 点击正常交付 | 记录数量增加 |
 | body-revoke | 撤权交付 | shared | manager | d4-revoke | 点击撤权交付 | 读取被拒绝 |
+<!-- openqms-preview-checkpoint''')
+REPORT_ID = ACCEPTANCE['r6_report_id'](LEASE)
+R6 = BODY.replace('<!-- openqms-preview-checkpoint', '''| chat-d4 | 聊天确认 | shared | field_qe | r6-chat-d4 | 分析根因 | 确认正式根因 |
+| chat-d5 | 聊天采纳 | shared | field_qe | r6-chat-d5 | 生成措施 | 采纳正式措施 |
+<!-- openqms-preview-checkpoint: chat-d4 /capa -->
+<!-- openqms-preview-checkpoint: chat-d5 /capa -->
 <!-- openqms-preview-checkpoint''')
 
 
@@ -149,6 +156,70 @@ def test_plain_checkpoint_does_not_trigger_d4_and_a_failed_probe_is_explicit(mon
     assert '检查点' in ACCEPTANCE['shared_preparation_blockers'](plan, receipt)['report-read']
 
 
+def test_r6_chat_pair_requires_capa_and_field_qe():
+    different = R6.replace('chat-d5 /capa', f'chat-d5 /capa/{REPORT_ID}')
+    for plan in (different, R6.replace('| r6-chat-d5 |', '| write |'),
+                 R6.replace('| field_qe | r6-chat-d5 |', '| manager | r6-chat-d5 |')):
+        with pytest.raises(ValueError, match='R6 D4 和 D5'):
+            ACCEPTANCE['parse_plan'](plan)
+
+
+def test_r6_shared_reconcile_rechecks_evidence_before_accepting(tmp_path, monkeypatch):
+    runner = RUNNER['reconcile'].__globals__
+    monkeypatch.setenv('ORACLE_PREVIEW_SSH_TRANSPORT', 'cloudflare')
+    monkeypatch.setitem(runner, 'published_endpoint', lambda *args, **kwargs: True)
+    plan = ACCEPTANCE['parse_plan'](R6)
+    identity = dict(pr=46, head=HEAD, merge=MERGE, plan=plan.digest)
+    pr = dict(number=46, body=R6)
+    slot = dict(identity, phase='testing', lease=LEASE, expires_at=None, test_roles=['field_qe'])
+    calls = {stage: dict(attempt_id=str(uuid4()), delivered_id=str(uuid4())) for stage in ('d4', 'd5')}
+    evidence = dict(sha256='e' * 64, completed_at=123, report_id=REPORT_ID, egress=calls,
+                    model='gpt-6.1-terra', protocol='responses')
+    checkpoints = sorted(plan.checkpoints)
+    receipt = dict(url=MAC, queue_lease=LEASE, test_roles=['field_qe'],
+                   acceptance_environment=dict(checkpoints=checkpoints, r6_chat=evidence))
+    assert ACCEPTANCE['shared_blockers'](plan, receipt) == []
+    pending = dict(receipt, acceptance_environment=dict(checkpoints=checkpoints))
+    assert all('复核' in reason for reason in ACCEPTANCE['shared_blockers'](plan, pending))
+    no_calls = dict(receipt, acceptance_environment=dict(checkpoints=checkpoints,
+                    r6_chat=dict(evidence, egress={})))
+    assert len(ACCEPTANCE['shared_blockers'](plan, no_calls)) == 2
+    current = {}
+    passed = []
+
+    class API:
+        repo = 'owner/repo'
+
+    def host(request):
+        if request['action'] == 'r6-chat-evidence':
+            return current
+        if request['action'] == 'r6-chat-passed':
+            passed.append(request)
+        return slot
+
+    monkeypatch.setitem(runner, 'ACCEPTANCE', {
+        **ACCEPTANCE, 'publication': lambda *args, **kwargs: dict(shared_test=receipt),
+        'verified_acceptance': lambda *args: True,
+        'shared_test_released_notice': lambda *args: None,
+        'shared_test_ready_notice': lambda *args: None,
+    })
+    publication = tmp_path / 'publication.json'
+
+    def reconcile():
+        RUNNER['reconcile'](API(), lambda: [(identity, 10, pr)], host,
+                            lambda *args: pytest.fail('unexpected deploy'), lambda *args: None, publication)
+
+    reconcile()
+    assert passed == []
+    assert json.loads(publication.read_text())['acceptance_environment'] == pending['acceptance_environment']
+    current = dict(evidence, sha256='f' * 64)
+    reconcile()
+    assert passed == []
+    current = evidence
+    reconcile()
+    assert passed == [dict(action='r6-chat-passed', lease=LEASE, eligible=[identity], evidence=evidence, proofs={})]
+
+
 def test_current_d4_portal_visible_before_browser_receipts_but_command_waits(monkeypatch):
     plan = ACCEPTANCE['parse_plan'](D4)
     now = int(datetime.now(timezone.utc).timestamp())
@@ -211,3 +282,40 @@ def test_portal_public_health_requires_current_lease_even_for_same_version(monke
 
     monkeypatch.setattr(runner['urllib'].request, 'build_opener', lambda *_: Opener())
     assert RUNNER['published_endpoint'](url, dict(pr=45, merge=MERGE, lease=LEASE), require_lease=True) is expected
+
+
+def test_r6_report_link_requires_exact_published_lease(monkeypatch):
+    from email.message import Message
+    from unittest.mock import MagicMock
+
+    runner = RUNNER['prepare_environment'].__globals__
+    monkeypatch.setenv('ORACLE_PREVIEW_SSH_TRANSPORT', 'cloudflare')
+    plan = ACCEPTANCE['parse_plan'](R6)
+    slot = dict(pr=72, merge=MERGE, lease=LEASE)
+    headers = Message()
+    headers['X-OpenQMS-Test-PR'] = '72'
+    headers['X-OpenQMS-Test-Version'] = MERGE
+    headers['Content-Type'] = 'text/html'
+    opener = MagicMock()
+
+    def respond(request, timeout):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.url, response.status, response.headers = request.full_url, 200, headers
+        return response
+
+    opener.open.side_effect = respond
+    monkeypatch.setattr(runner['urllib'].request, 'build_opener', lambda *args: opener)
+    progress = dict(stage='ready', report_id=REPORT_ID)
+
+    def read():
+        return RUNNER['prepare_environment'](lambda req: progress, slot, plan)
+
+    assert 'r6_progress' not in read()
+    headers['X-OpenQMS-R6-Lease'] = 'f' * 32
+    assert 'r6_progress' not in read()
+    headers.replace_header('X-OpenQMS-R6-Lease', LEASE)
+    assert read()['r6_progress'] == progress
+    assert opener.open.call_args.args[0].full_url == f'{MAC}/capa/{REPORT_ID}'
+    progress['report_id'] = str(uuid4())
+    assert 'r6_progress' not in read()

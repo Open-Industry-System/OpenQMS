@@ -138,7 +138,7 @@ async def test_ia18_review_cutoff_and_source_scope_exclude_unrelated_and_late_cl
 async def test_ia18_management_snapshot_stays_fixed_until_refreshed(ia_case):
     case = ia_case
     plan = await case.add_plan()
-    finding = await case.add_finding(plan, status="open")
+    finding = await case.add_finding(plan, status="open", created_at=datetime(2026, 11, 30, tzinfo=UTC))
     path = await seed_management_review(case)
     first = await review_snapshot(case, path)
     assert (first["total_findings"], first["closed_findings"]) == (1, 0)

@@ -1,0 +1,27 @@
+[Unit]
+Description=OpenQMS isolated R6 Responses relay for lease %i
+After=network-online.target
+
+[Service]
+User=openqms-r6-relay
+Group=openqms-r6-relay
+SupplementaryGroups=openqms-r6-socket
+UMask=0077
+RuntimeDirectory=openqms-r6-relay-%i
+RuntimeDirectoryMode=0700
+LoadCredential=upstream:/etc/openqms/r6-preview/openai-trial.key
+LoadCredential=client:/var/lib/openqms-shared-test/r6/%i/client
+LoadCredential=expires:/var/lib/openqms-shared-test/r6/%i/expires
+LoadCredential=address:/var/lib/openqms-shared-test/r6/%i/address
+BindPaths=/var/lib/openqms-shared-test/r6/%i/socket:/run/openqms-r6-relay-%i/socket
+BindPaths=/var/lib/openqms-shared-test/r6/%i/budget:/run/openqms-r6-relay-%i/budget
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/openqms/r6-preview/relay.py %d /run/openqms-r6-relay-%i/socket/responses.sock /run/openqms-r6-relay-%i/budget
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+LimitNOFILE=24
+MemoryMax=96M
+TasksMax=4
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

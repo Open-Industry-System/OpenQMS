@@ -1,9 +1,9 @@
-"""Darwin-only controlled pilot. Unsupported hosts and stale pins fail closed.
+"""Platform-controlled pilot. Unsupported hosts and stale pins fail closed.
 
 Approval is platform-owned; never construct it from a plugin HTTP assertion.
-The interpreter uses only stdlib; the artifact gets input on stdin, no platform
-credential files/environment. Exact loopback platform port is the sole network
-exception. This entry is deliberately separate from the R4b fixed launcher.
+The interpreter uses only stdlib, with no platform credential files or inherited
+environment. Darwin permits the fixed loopback port. Linux uses a pipe relay to
+that port. This entry is separate from the R4b fixed launcher.
 """
 from dataclasses import dataclass
 import hashlib
@@ -19,6 +19,19 @@ import tempfile
 def _sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
+LINUX_WORKER = Path(__file__).with_name('linux_worker.py')
+LINUX_BROKER = Path(__file__).with_name('linux_executor.py')
+
+
+def _linux_runtime():
+    if LINUX_WORKER.is_symlink() or LINUX_BROKER.is_symlink():
+        raise PermissionError('Controlled executor unavailable')
+    worker = LINUX_WORKER.read_bytes()
+    broker = LINUX_BROKER.read_bytes()
+    digest = hashlib.sha256(b'openqms-r6-linux-executor-v1\0'
+                            + hashlib.sha256(worker).digest() + hashlib.sha256(broker).digest()).hexdigest()
+    return worker, digest
+
 
 @dataclass(frozen=True)
 class ExecutorApproval:
@@ -27,20 +40,40 @@ class ExecutorApproval:
     interpreter: Path
     interpreter_sha256: str
     launcher_sha256: str
+    linux_runner_sha256: str | None = None
 
     @classmethod
     def approve(cls, artifact, interpreter):
         """Called only by platform admin enrollment, not by runtime payloads."""
         artifact, interpreter = Path(artifact).resolve(strict=True), Path(interpreter).resolve(strict=True)
-        return cls(artifact, _sha(artifact), interpreter, _sha(interpreter), _sha(__file__))
+        linux_runner_sha256 = None
+        if platform.system() == 'Linux':
+            _, linux_runner_sha256 = _linux_runtime()
+        return cls(artifact, _sha(artifact), interpreter, _sha(interpreter), _sha(__file__), linux_runner_sha256)
 
     def verify(self):
-        if (platform.system() != 'Darwin' or not Path('/usr/bin/sandbox-exec').is_file()
-                or self.artifact.is_symlink() or self.interpreter.is_symlink()
+        system = platform.system()
+        if system == 'Darwin':
+            if self.linux_runner_sha256 is not None or not Path('/usr/bin/sandbox-exec').is_file():
+                raise PermissionError('Controlled executor unavailable')
+        elif system == 'Linux':
+            if (self.linux_runner_sha256 is None or platform.machine() not in {'x86_64', 'aarch64'}
+                    or os.geteuid() == 0 or self.interpreter != Path(sys.executable).resolve(strict=True)):
+                raise PermissionError('Controlled executor unavailable')
+            self.linux_worker_source()
+        else:
+            raise PermissionError('Controlled executor unavailable')
+        if (self.artifact.is_symlink() or self.interpreter.is_symlink()
                 or _sha(self.artifact) != self.artifact_sha256
                 or _sha(self.interpreter) != self.interpreter_sha256
                 or _sha(__file__) != self.launcher_sha256):
             raise PermissionError('Controlled executor unavailable')
+
+    def linux_worker_source(self):
+        worker, digest = _linux_runtime()
+        if digest != self.linux_runner_sha256:
+            raise PermissionError('Controlled executor unavailable')
+        return worker
 
 
 def _literal(path):
@@ -65,6 +98,9 @@ def run_controlled(approval, *, platform_port, request, timeout=120):
     approval.verify()
     if type(request) is not bytes or len(request) > 1024 * 1024 or not 0 < timeout <= 120:
         raise PermissionError('Controlled executor unavailable')
+    if platform.system() == 'Linux':
+        from app.services.agent_runtime.linux_executor import run
+        return run(approval, approval.linux_worker_source(), platform_port=platform_port, request=request, timeout=timeout)
     policy = sandbox_policy(approval, platform_port)
     # Copy only verified bytes to an owned immutable-by-child location. Launch
     # and artifact pins are rechecked after copy; no caller cwd or environment.
@@ -93,16 +129,23 @@ class ControlledPilot:
     plugin_version: str
     platform_port: int
     expires_at: object
+    profile: str = 'model_d5_proposal_v1'
 
     def fingerprint(self):
         from dataclasses import asdict
         data=asdict(self)
+        if self.profile == 'model_d5_proposal_v1':
+            data.pop('profile')
+        if self.approval.linux_runner_sha256 is None:
+            data['approval'].pop('linux_runner_sha256')
         data['approval']={key:str(value) for key,value in data['approval'].items()}
         return hashlib.sha256(json.dumps(data,sort_keys=True,default=str,separators=(',',':')).encode()).hexdigest()
 
     def verify(self, binding, installation):
         from datetime import UTC, datetime
         from app.core.tenant_transaction import TenantBinding
+        if self.profile not in {'model_d5_proposal_v1', 'model_d5_proposal_r6_v1', 'model_d4_candidate_v1'}:
+            raise PermissionError('Controlled executor unavailable')
         self.approval.verify()
         if (not isinstance(binding, TenantBinding) or binding.mode != 'business'
                 or binding.tenant_id != self.tenant_id or binding.generation != self.tenant_generation
@@ -124,7 +167,7 @@ def require_managed_claim(db):
         raise PermissionError('Controlled executor required')
 
 
-async def _managed_run(db, scope, task_id, *, platform_origin):
+async def _managed_run(db, scope, task_id, *, platform_origin=None):
     """Employee-triggered platform launch. The run token is never returned.
 
     T7 supplies the approved artifact loop. No remote claim credential can
@@ -137,9 +180,9 @@ async def _managed_run(db, scope, task_id, *, platform_origin):
     task = await task_service.get_task_for_view(db, scope, task_id)
     row = await model_egress.task_deployment(db, task)
     actor_id = task.executor_user_id
-    pilot = db.info.get('r5_controlled_pilot')
-    if not isinstance(pilot, ControlledPilot):
-        raise PermissionError('Controlled executor unavailable')
+    pilot = model_egress.deployment_pilot(db, row, installation_id=task.preferred_installation_id)
+    if platform_origin is None:
+        platform_origin = f'http://127.0.0.1:{pilot.platform_port}'
     origin = urlsplit(platform_origin)
     if origin.scheme != 'http' or origin.hostname != '127.0.0.1' or origin.port != pilot.platform_port or origin.path not in {'','/'}:
         raise PermissionError('Controlled executor unavailable')
@@ -162,8 +205,7 @@ async def _managed_run(db, scope, task_id, *, platform_origin):
     try:
         current = await runtime_access.verify_runtime_identity(db,result.token,db.info['tenant_binding'])
         model_workflow.begin_round(current)
-        request = json.dumps(dict(api_origin=platform_origin, token=result.token,
-            task_id=str(task_id), deployment_id=str(row.deployment_id), tenant_slug=tenant_slug)).encode()
+        request = json.dumps(managed_launch_payload(row,result,platform_origin=platform_origin,tenant_slug=tenant_slug)).encode()
         await db.rollback()
         # Thread wait does not block runtime/message HTTP. subprocess.run kills
         # and waits for its own child on timeout before this cleanup executes.
@@ -185,17 +227,36 @@ def load_controlled_pilot(path, *, enabled, runtime_enabled, tenant_mode):
     The file contains only deployment/executable pins, never model credentials.
     No plugin manifest, header or employee request can install this policy.
     """
-    if not enabled or not runtime_enabled or tenant_mode != 'dev' or platform.system() != 'Darwin' or not path:
+    system = platform.system()
+    if not enabled or not runtime_enabled or tenant_mode != 'dev' or system not in {'Darwin', 'Linux'} or not path:
         return None
     try:
-        from datetime import UTC, datetime
-        from uuid import UUID
         from app.services.agent_runtime.local_d4_text_policy import _read_policy
         from app.services.agent_runtime.trial_policy import _unique_keys
-        data=json.loads(_read_policy(path),object_pairs_hook=_unique_keys)
+        return parse_controlled_pilot(json.loads(_read_policy(path), object_pairs_hook=_unique_keys))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def parse_controlled_pilot(data):
+    from datetime import UTC, datetime
+    from uuid import UUID
+    system = platform.system()
+    if system not in {'Darwin', 'Linux'} or not isinstance(data, dict):
+        return None
+    try:
         expected={'schema_version','artifact','artifact_sha256','interpreter','interpreter_sha256','launcher_sha256',
             'tenant_id','tenant_generation','installation_id','credential_epoch','plugin_version','platform_port','expires_at'}
-        if set(data)!=expected or type(data['schema_version']) is not int or data['schema_version']!=1:
+        version = data.get('schema_version')
+        if type(version) is not int:
+            return None
+        profile_fields = expected | {'profile'}
+        r6_profile = data.get('profile') in {'model_d5_proposal_r6_v1', 'model_d4_candidate_v1'}
+        if system == 'Darwin':
+            if not (version == 1 and set(data) == expected
+                    or version == 2 and set(data) == profile_fields and r6_profile):
+                return None
+        elif version != 3 or set(data) != profile_fields | {'linux_runner_sha256'} or not r6_profile:
             return None
         for name in ('tenant_generation','credential_epoch','platform_port'):
             if type(data[name]) is not int or data[name]<0: return None
@@ -204,11 +265,16 @@ def load_controlled_pilot(path, *, enabled, runtime_enabled, tenant_mode):
         expiry=datetime.fromisoformat(data['expires_at'])
         if expiry.tzinfo is None or expiry<=datetime.now(UTC):return None
         approval=ExecutorApproval(Path(data['artifact']).resolve(strict=True),data['artifact_sha256'],
-            Path(data['interpreter']).resolve(strict=True),data['interpreter_sha256'],data['launcher_sha256'])
+            Path(data['interpreter']).resolve(strict=True),data['interpreter_sha256'],data['launcher_sha256'],
+            data.get('linux_runner_sha256'))
         approval.verify()
+        if system == 'Linux':
+            from app.services.agent_runtime.linux_executor import verify_sandbox
+            verify_sandbox(approval, approval.linux_worker_source())
         return ControlledPilot(approval,UUID(data['tenant_id']),data['tenant_generation'],UUID(data['installation_id']),
-            data['credential_epoch'],data['plugin_version'],data['platform_port'],expiry)
-    except (OSError,ValueError,TypeError,KeyError,PermissionError):
+            data['credential_epoch'],data['plugin_version'],data['platform_port'],expiry,
+            profile=data.get('profile', 'model_d5_proposal_v1'))
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return None
 
 
@@ -227,7 +293,7 @@ def resolve_credential(reference):
 _launches = set()
 
 
-async def managed_run(db, scope, task_id, *, platform_origin):
+async def managed_run(db, scope, task_id, *, platform_origin=None):
     key = (db.info.get('tenant_binding').tenant_id, task_id)
     if key in _launches:
         raise ValueError('Model launch already active')
@@ -269,3 +335,14 @@ async def fail_claimed_run(db, *, task_id, run_id, lease_epoch, actor_id):
             failure_code='managed_child_failed')))
     await task_updates.append_update(db,task_id=task_id,kind='finish',object_id=run_id)
     await db.commit()
+
+
+def managed_launch_payload(row,claim,*,platform_origin,tenant_slug):
+    from app.services.agent_runtime import model_egress
+    payload=dict(api_origin=platform_origin,token=claim.token,task_id=str(claim.task_id),
+        deployment_id=str(row.deployment_id),tenant_slug=tenant_slug)
+    if model_egress.deployment_profile(row)==model_egress.D4_PROFILE:
+        payload.update(protocol='r6.d4.launch.v1',profile=model_egress.D4_PROFILE,run_id=str(claim.run_id),
+            lease_epoch=claim.lease_epoch,lease_expires_at=claim.lease_expires_at.isoformat(),
+            accepted_message_seq=claim.accepted_message_seq,has_resume_checkpoint=claim.has_resume_checkpoint)
+    return payload

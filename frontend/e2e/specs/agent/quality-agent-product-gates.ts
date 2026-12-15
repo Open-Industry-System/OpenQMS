@@ -332,16 +332,16 @@ test("AG-11 AG-20 AG-22 pause, checkpoint restart, plugin revocation and source 
     new URL(response.url()).pathname === `/api/agent/tasks/${taskId}/control` && response.status() === 403);
   await resume.click();
   await deniedResume;
+  await expect(chooser).toHaveValue("");
+  await expect(timeline).toHaveCount(0);
   await expect(chooser.locator(`option[value="${taskId}"]`)).toBeAttached();
   await chooser.selectOption(taskId);
   await expect(analysis).toBeVisible();
 
   try {
-    const deniedHistory = page.waitForResponse(response =>
-      new URL(response.url()).pathname === `/api/agent/tasks/${taskId}/activity` &&
-      [401, 403, 404].includes(response.status()));
     await fixture(page, "withdraw");
-    await deniedHistory;
+    const deniedHistory = await page.request.get(`${taskApi}/${taskId}/activity`, { headers: taskHeaders });
+    expect([403, 404]).toContain(deniedHistory.status());
     await expect(timeline).toHaveCount(0);
     await expect(page.getByTestId("agent-activity-window")).toHaveCount(0);
     await expect(analysis).toHaveCount(0);

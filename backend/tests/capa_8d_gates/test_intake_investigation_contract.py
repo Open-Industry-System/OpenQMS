@@ -478,4 +478,5 @@ async def test_8d07_changed_root_cause_requires_new_verification_preserving_old_
         AuditLog.record_id == report.report_id, AuditLog.action == "D4_VERIFICATION_PASSED",
     ))
     assert audit is not None and audit.operated_by == case.engineer_id
-    assert audit.changed_fields["root_cause_text"] == OCCURRENCE
+    assert audit.changed_fields["verification_id"] == first["verification_id"]
+    assert audit.changed_fields["root_cause_text"] == {"changed": True}

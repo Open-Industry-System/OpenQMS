@@ -54,7 +54,15 @@ def input_items(messages):
         if "_responses_output" in message:
             if role != "assistant":
                 raise ValueError(UNAVAILABLE)
-            result.extend(response_items(message["_responses_output"]))
+            # Replay the stateless wire contract. SDK output models may carry
+            # extra display/diagnostic fields that are not inputs to this call.
+            for item in response_items(message["_responses_output"]):
+                fields = {
+                    "reasoning": ("id", "type", "status", "summary", "encrypted_content"),
+                    "function_call": ("id", "type", "status", "call_id", "name", "arguments"),
+                    "message": ("id", "type", "status", "role", "content", "phase"),
+                }[item["type"]]
+                result.append({key: item[key] for key in fields if key in item})
         elif role == "tool":
             if not isinstance(message.get("content"), str) or not isinstance(message.get("tool_call_id"), str):
                 raise ValueError(UNAVAILABLE)

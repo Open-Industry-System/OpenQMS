@@ -6,6 +6,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 from sqlalchemy import select
 
+from app.core.permissions import Module
 from app.models.audit import AuditLog
 from app.models.capa import CapaRootCauseVerification
 from app.models.capa_d3 import CapaD3Execution, CapaD3ImpactReport, CapaD3ImportRun
@@ -14,6 +15,7 @@ from app.models.factory import Factory
 from app.models.fmea import FMEADocument
 from app.models.product_line import ProductLine
 from app.models.user import User
+from app.services.capa_current_access import current_capa_access, require_capa_source_access
 from app.services.capa_gate_evidence import records, require_effectiveness
 
 
@@ -30,7 +32,7 @@ HEADERS = {
 }
 
 
-async def build_workbook(db, capa) -> bytes:
+async def build_workbook(db, capa, *, scope) -> bytes:
     if capa.status not in {"D8_CLOSURE", "ARCHIVED"}:
         raise ValueError("正式证据包只适用于已结案的 8D")
     approval = await db.scalar(select(AuditLog).where(
@@ -122,12 +124,7 @@ async def build_workbook(db, capa) -> bytes:
          criteria["diameter_upper_mm"], lot["reference"])
         for lot in verification["lots"]
     ]
-    links = []
-    for doc in signed.get("documents", []):
-        is_plan = doc["doc_type"] == "control_plan"
-        parent = await db.get(ControlPlan if is_plan else FMEADocument, UUID(doc["doc_id"]))
-        if parent and parent.factory_id == capa.factory_id and parent.product_line_code == capa.product_line_code:
-            links.append(("控制计划" if is_plan else "FMEA", parent.document_no, doc["version_after_id"], "结案时已审核"))
+    links = await _approved_links(db, capa, scope, signed.get("documents", []))
 
     book = Workbook()
     book.remove(book.active)
@@ -149,4 +146,24 @@ async def build_workbook(db, capa) -> bytes:
     output = BytesIO()
     book.save(output)
     book.close()
+    if links != await _approved_links(db, capa, scope, signed.get("documents", [])):
+        raise PermissionError("Evidence export document scope changed")
     return output.getvalue()
+
+
+async def _approved_links(db, capa, scope, documents):
+    access = await current_capa_access(db, scope)
+    links = []
+    for doc in documents:
+        is_plan = doc["doc_type"] == "control_plan"
+        model, ident, module = (
+            (ControlPlan, ControlPlan.cp_id, Module.PLANNING)
+            if is_plan else (FMEADocument, FMEADocument.fmea_id, Module.FMEA)
+        )
+        parent = (await db.execute(select(model.factory_id, model.product_line_code, model.document_no)
+            .where(ident == UUID(doc["doc_id"])))).one_or_none()
+        require_capa_source_access(*access, module, parent, capa)
+        links.append(("控制计划" if is_plan else "FMEA", parent.document_no, doc["version_after_id"], "结案时已审核"))
+    if access != await current_capa_access(db, scope):
+        raise PermissionError("Evidence export authority changed")
+    return links
