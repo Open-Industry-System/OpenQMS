@@ -116,7 +116,7 @@ def resolve_targets(root: Path, names: list[str]) -> dict[str, tuple[str, ...]]:
 def pytest_targets(groups: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
     whole_files = {item for targets in groups.values() for item in targets if '::' not in item}
     # Explicit test IDs in basic can overlap a whole selected module.
-    basic_nodes = tuple(item for item in BASIC if item.split('::')[0] not in whole_files)
+    basic_nodes = tuple(item for item in groups.get('basic', ()) if item.split('::')[0] not in whole_files)
     return (*basic_nodes, *sorted(whole_files))
 
 
@@ -156,10 +156,10 @@ def require_group_execution(
     if any(outcomes[outcome] != summary[outcome] for outcome in ('passed', 'skipped', 'xfailed')):
         raise ValueError('routed backend outcomes disagree with JUnit and pytest counts')
 
-    basic = set(groups['basic'])
+    basic = set(groups.get('basic', ()))
     if missing := basic - passed:
         raise ValueError(f'mandatory basic backend tests did not pass: {sorted(missing)}')
-    counts = {'basic': len(basic)}
+    counts = {'basic': len(basic)} if 'basic' in groups else {}
     passed_files = Counter(node.split('::', 1)[0] for node in passed - basic)
     for name, targets in groups.items():
         if name != 'basic':
@@ -187,13 +187,24 @@ def verify_receipt(receipts: list[dict], expected: str, sha: str) -> None:
     command = receipt.get('command')
     if not isinstance(command, list) or not all(isinstance(arg, str) for arg in command):
         raise ValueError('backend API receipt has no actual command')
-    names = group_names(expected)
-    if (not isinstance(groups, dict) or set(names) != groups.keys()
+    if expected == 'module-gates':
+        from scripts.module_gates import ci_backend_groups
+
+        targets = ci_backend_groups()
+        if receipt['selected'] != receipt['passed'] or receipt['deselected']:
+            raise ValueError('all registered module gates must pass')
+    else:
+        targets = resolve_targets(Path.cwd(), group_names(expected))
+    if (not isinstance(groups, dict) or targets.keys() != groups.keys()
                 or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
-                or groups.get('basic') != len(BASIC)
+                or ('basic' in targets and groups.get('basic') != len(BASIC))
                 or any(type(count) is not int or not 0 < count <= receipt['passed'] for count in groups.values())
-                or not set(pytest_targets(resolve_targets(Path.cwd(), names))) <= set(command)):
+                or not set(pytest_targets(targets)) <= set(command)):
         raise ValueError('backend receipt does not match the selected test groups')
+    if expected == 'module-gates':
+        files = [arg for arg in command if arg.startswith('tests/')]
+        if files != list(pytest_targets(targets)) or sum(groups.values()) != receipt['passed']:
+            raise ValueError('module gate receipt has unexpected tests or counts')
     if 'backend_shard' in receipt:
         raise ValueError('routed backend receipt must be unsharded')
 
@@ -207,7 +218,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         paths = sorted(args.receipts.rglob('*-receipt.json'))
-        if len(paths) != 1 or paths[0].parent != args.receipts / 'backend-shard-selected-evidence':
+        artifact = 'backend-gates-evidence' if args.groups == 'module-gates' else 'backend-shard-selected-evidence'
+        if len(paths) != 1 or paths[0].parent != args.receipts / artifact:
             raise ValueError('selected worker must supply its unique API receipt')
         receipt = json.loads(paths[0].read_text())
         verify_receipt([receipt], args.groups, args.sha)

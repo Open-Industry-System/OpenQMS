@@ -104,7 +104,7 @@ R3 用户 control 和插件 finish 接口已验收：请求不携带客户端授
 
 配置后从仓库根目录执行 `python backend/examples/readonly_8d_plugin.py`。样例忽略代理环境并拒绝所有 HTTP 重定向，仅输出成功记录 UUID 和完成状态；失败输出固定信息，不输出密钥、token、消息或错误响应正文。事件、结果与检查点键在后续 epoch 加入轮次，首轮键保持兼容；同一活动 epoch 再次启动命令不等于恢复任意内部流水线状态。历史输入最多1000页，完成模式的新输入最多1000批；默认只领取一批。正式目录仍为 DENY，默认开关关闭；[原进程测试](../backend/tests/e2e/test_readonly_agent_process.py)和[恢复/浏览器测试](../backend/tests/e2e/test_agent_readonly_resume_process.py)只在完整的一次性租户内配置服务端合成声明，最终证据见[R3 计划](superpowers/plans/2026-10-01-agent-sidebar-readonly-controls.md)。
 
-浏览器验收由后端 pytest 夹具启动自己的后端、Vite 和插件子进程，使用分配的本地端口与[专用 Playwright 配置](../frontend/playwright.agent.config.ts)，不调用共享 E2E 初始化、重置或容器生命周期。须预先安装前端依赖、Playwright 与 Chromium；以 `OPENQMS_AGENT_BROWSER_EXECUTABLE` 指定已安装浏览器路径，缺失时明确失败，不自动安装或跳过。使用本节前述一次性库 runner，传入 `tests/e2e/test_agent_readonly_resume_process.py tests/e2e/test_readonly_agent_process.py -q -rs`；另在 frontend 执行 `node_modules/.bin/tsc -p tsconfig.e2e.json`。验收未配置模型凭据：既有 D4 推荐接口的“LLM 凭据未配置”422提示保留，验证记录接口要求200；不将该提示认定为只读 Agent 失败。
+浏览器验收由后端 pytest 夹具启动自己的后端、Vite 和插件子进程，使用分配的本地端口与[专用 Playwright 配置](../frontend/playwright.agent.config.ts)，不调用共享 E2E 初始化、重置或容器生命周期。须预先安装前端依赖、Playwright 与 Chromium；以 `OPENQMS_AGENT_BROWSER_EXECUTABLE` 指定已安装浏览器路径，缺失时明确失败，不自动安装或跳过。使用本节前述一次性库 runner，从 `backend/` 传入 `./tests/e2e/test_agent_readonly_resume_process.py ./tests/e2e/test_readonly_agent_process.py -q -rs`；另在 frontend 执行 `node_modules/.bin/tsc -p tsconfig.e2e.json`。验收未配置模型凭据：既有 D4 推荐接口的“LLM 凭据未配置”422提示保留，验证记录接口要求200；不将该提示认定为只读 Agent 失败。
 
 ### 1.7 正常配置的元数据本地试用
 
@@ -226,14 +226,13 @@ make check-frontend-build # 生产构建
 make check SDK_PYTHON_BIN=/absolute/path/to/developer-venv/bin/python # SDK + backend + tsc + build
 ```
 
-普通 main PR 的后端检查按 [模块路由](development/backend-ci-module-routing.md) 选择相关组。默认本地 `make check-backend` 和 main push 执行完整套件。
+指向 `main` 的 PR 和 `main` 推送使用[模块门禁](e2e.md#模块门禁)。本地 `make check-backend` 继续执行完整后端技术回归，`make check-browser` 可单独运行浏览器专项。
 
 SDK 的 `SDK_PYTHON_BIN` 默认 `python3`，与 backend 的 `PYTHON_BIN` 独立；须由调用者提供 Python ≥3.11、pytest、pip 与实际 setuptools==79.0.1，检查入口不会安装或放宽构建版本。`check-sdk-unit`、`check-sdk-loopback`、`check-sdk-wheel` 可独立执行，无数据库/backend requirements 依赖；`check-sdk` 聚合三层。backend 检查先离线构建当前源码 wheel，验证构建 JSON 返回的实际路径和 SHA256，再用专用 `OPENQMS_SDK_WHEEL` 传给真实 HTTP fixture；缺 wheel 不 skip。构建/安装与测试证据写入本次私有子目录，可通过 `SDK_ARTIFACT_ROOT` 指定父目录。详见[SDK 使用与安全边界](../sdk/python/README.md)。
 
 `make check` 不隐式运行 Chromium、真实 provider 或 ClamAV。后端层只允许 `not ci_browser and not ci_r5_native
 and not live_provider and not real_scanner`；graph worker/projection 的既有两项排除仍由
-Make 参数显式传递。可通过 `python scripts/check-ci-pure.py tests/ci/
-tests/e2e/test_capa_outcome_runner.py -q -rA` 运行 CI 基础设施纯测试。pure 模式要求
+Make 参数显式传递。可通过 `python scripts/check-ci-pure.py ./tests/ci/ ./tests/e2e/test_capa_outcome_runner.py -q -rA` 运行 CI 基础设施纯测试。pure 模式要求
 collection 不探测数据库，误用 DB fixture 明确失败而非转成 skip；导入前禁隐式 dotenv，
 并对 Python 网络及项目已知数据库入口设置拒绝保护，已知 pytest 子进程沿同一 bootstrap。
 这不是任意 shell、Node、原生代码或不可信程序的通用 OS 网络沙箱，不得据此执行未知外部程序。

@@ -91,13 +91,13 @@ jobs:
           REQUIRE_PREVIEW_RECEIPTS: ${{ vars.ORACLE_AUTODEPLOY_ENABLED == 'true' && vars.ORACLE_PREVIEW_ENABLED == 'true' }}
         run: |
           set -euo pipefail
-          # Main pushes always run the full backend; no PR policy is needed.
+          # Main pushes always run every backend module gate; no PR policy is needed.
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo 'docs_only=false' >> "$GITHUB_OUTPUT"
             echo 'backend_required=true' >> "$GITHUB_OUTPUT"
             echo 'backend_groups=full' >> "$GITHUB_OUTPUT"
             echo 'route_reason=main_push' >> "$GITHUB_OUTPUT"
-            echo 'Backend routing: full backend (main push).' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Backend routing: all module gates (main push).' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           git cat-file -e "$BASE_SHA^{commit}"
@@ -107,7 +107,7 @@ jobs:
             echo 'backend_required=true' >> "$GITHUB_OUTPUT"
             echo 'backend_groups=full' >> "$GITHUB_OUTPUT"
             echo 'route_reason=trusted_base_policy_unavailable' >> "$GITHUB_OUTPUT"
-            echo 'Backend routing: full backend (trusted base policy not available).' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Backend routing: all module gates (trusted base policy not available).' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           git show "$BASE_SHA:scripts/ci/backend_route.py" > "$RUNNER_TEMP/backend-route.py"
@@ -119,7 +119,7 @@ jobs:
           elif [ "${REQUIRE_PREVIEW_RECEIPTS:-false}" = true ]; then
             printf '%s\n' 'docs_only=false' 'backend_required=true' 'backend_groups=full' \
               'route_reason=preview_receipts_required' >> "$GITHUB_OUTPUT"
-            echo 'Backend routing: full backend (older base policy and preview requires a receipt).' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Backend routing: all module gates (older base policy and preview requires a receipt).' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if ! GITHUB_OUTPUT="$route_outputs" python "$RUNNER_TEMP/backend-route.py" classify; then
@@ -142,20 +142,12 @@ jobs:
           fi
           cat "$route_outputs" >> "$GITHUB_OUTPUT"
 
-  backend-full:
-    name: backend-full (${{ matrix.shard }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include: >-
-          ${{ fromJSON(needs.backend-route.result == 'success' && startsWith(needs.backend-route.outputs.backend_groups, 'basic')
-          && '[{"shard":"selected","index":-1}]'
-          || '[{"shard":"runtime","index":0},{"shard":"remainder","index":1}]') }}
+  backend-gates:
     needs: [backend-route]
-    if: ${{ always() && !cancelled() && (needs.backend-route.result != 'success' || needs.backend-route.outputs.backend_required != 'false') }}
+    if: needs.backend-route.outputs.backend_required != 'false'
     runs-on: ubuntu-latest
     env:
-      OPENQMS_TEST_ARTIFACTS: ${{ github.workspace }}/ci-safe/backend-shard-${{ matrix.shard }}
+      OPENQMS_TEST_ARTIFACTS: ${{ github.workspace }}/ci-safe/backend-gates
       OPENQMS_CI_SHA: ${{ github.sha }}
       LLM_PROVIDER: ""
       LLM_API_KEY: ""
@@ -176,8 +168,7 @@ jobs:
           --health-retries 5
           --label openqms.ci.run=${{ github.run_id }}
           --label openqms.ci.attempt=${{ github.run_attempt }}
-          --label openqms.ci.job=backend-full
-          --label openqms.ci.shard=${{ matrix.shard }}
+          --label openqms.ci.job=backend-gates
         ports:
           - 5432/tcp
 
@@ -193,8 +184,6 @@ jobs:
           cache: pip
           cache-dependency-path: |
             backend/requirements.txt
-            sdk/python/pyproject.toml
-            .github/workflows/test.yml
 
       - name: Install dependencies
         run: |
@@ -202,57 +191,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # Developer build tool, not a backend or SDK runtime dependency.
-      - name: Install SDK developer build tools
-        if: matrix.shard != 'runtime'
-        env:
-          LLM_PROVIDER: ""
-          LLM_API_KEY: ""
-          LLM_BASE_URL: ""
-          EMBEDDING_PROVIDER: ""
-          EMBEDDING_API_KEY: ""
-        run: python -m pip install setuptools==79.0.1
-
-      - name: Run manual tests
-        if: matrix.shard != 'runtime'
-        env:
-          SECRET_KEY: test-secret-key-for-ci-only
-        run: |
-          cd backend
-          PYTHONPATH=. python app/test_schema.py
-          PYTHONPATH=. python app/test_spc_engine.py
-
-      - name: Run deterministic backend acceptance
-        env:
-          BACKEND_WORKER: ${{ matrix.shard }}
-          ROUTED_GROUPS: ${{ needs.backend-route.outputs.backend_groups }}
-          SECRET_KEY: test-secret-key-for-ci-only
-          LLM_PROVIDER: ""
-          LLM_API_KEY: ""
-          LLM_BASE_URL: ""
-          EMBEDDING_PROVIDER: ""
-          EMBEDDING_API_KEY: ""
-          PG15_CONTAINER: ${{ job.services.postgres.id }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-          GITHUB_JOB: backend-full
-          TEST_DATABASE_URL: postgresql+asyncpg://qms:qms_dev_2026@localhost:${{ job.services.postgres.ports['5432'] }}/qms_test
-        run: |
-          set -euo pipefail
-          case "$BACKEND_WORKER" in
-            selected) BACKEND_GROUPS="$ROUTED_GROUPS" make check-backend SDK_PYTHON_BIN=python ;;
-            runtime|remainder)
-              unset BACKEND_GROUPS
-              make check-backend SDK_PYTHON_BIN=python BACKEND_SHARD=${{ matrix.index }}
-              ;;
-            *) exit 1 ;;
-          esac
-
-      - name: D8 doc-gate preflight (against migrated test DB)
-        if: matrix.shard != 'runtime'
-        # A clean migrated CI DB must report no broken CP lineage. Deployment
-        # gating remains the explicit target DATABASE_URL command documented in
-        # docs/deployment.md; this check never reads a local environment file.
+      - name: Run backend module gates
         env:
           SECRET_KEY: test-secret-key-for-ci-only
           LLM_PROVIDER: ""
@@ -263,41 +202,18 @@ jobs:
           PG15_CONTAINER: ${{ job.services.postgres.id }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-          GITHUB_JOB: backend-full
-          DATABASE_URL: postgresql+asyncpg://qms:qms_dev_2026@localhost:${{ job.services.postgres.ports['5432'] }}/qms_test
+          GITHUB_JOB: backend-gates
           TEST_DATABASE_URL: postgresql+asyncpg://qms:qms_dev_2026@localhost:${{ job.services.postgres.ports['5432'] }}/qms_test
         run: |
+          make check-test-db
           cd backend
-          PYTHONPATH=. python -m app.services.capa_doc_gate_preflight
-
-      - name: Run engine import checks
-        if: matrix.shard != 'runtime'
-        env:
-          SECRET_KEY: test-secret-key-for-ci-only
-        run: |
-          cd backend
-          PYTHONPATH=. python -c "
-          engines = [
-              'app.services.spc_calculation_engine',
-              'app.services.aql_engine',
-              'app.services.grr_engine',
-              'app.services.bias_engine',
-              'app.services.linearity_engine',
-              'app.services.stability_engine',
-              'app.services.attribute_engine',
-              'app.services.diff_engine',
-          ]
-          for m in engines:
-              __import__(m)
-              print(f'{m}: OK')
-          print('All engine modules imported successfully')
-          "
+          PYTHONPATH=.:.. python tests/e2e/capa_outcome_runner.py api --module-gates
 
       - name: Upload actual safe receipts and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backend-shard-${{ matrix.shard }}-evidence
+          name: backend-gates-evidence
           path: |
             ${{ env.OPENQMS_TEST_ARTIFACTS }}/*-receipt.json
             ${{ env.OPENQMS_TEST_ARTIFACTS }}/*.log
@@ -305,7 +221,7 @@ jobs:
 
   backend-tests:
     runs-on: ubuntu-latest
-    needs: [backend-route, backend-full]
+    needs: [backend-route, backend-gates, module-browser]
     if: always()
     env:
       OPENQMS_TEST_ARTIFACTS: ${{ github.workspace }}/ci-safe/backend-tests
@@ -325,30 +241,31 @@ jobs:
           BACKEND_REQUIRED: ${{ needs.backend-route.outputs.backend_required }}
           ROUTE_REASON: ${{ needs.backend-route.outputs.route_reason }}
           DOCS_ONLY: ${{ needs.backend-route.outputs.docs_only }}
-          BACKEND_RESULT: ${{ needs.backend-full.result }}
+          BACKEND_RESULT: ${{ needs.backend-gates.result }}
           BACKEND_GROUPS: ${{ needs.backend-route.outputs.backend_groups }}
         run: python scripts/ci/backend_gate.py
+      - name: Require Compose module gates unless explicitly skipped for docs
+        env:
+          DOCS_ONLY: ${{ needs.backend-route.outputs.docs_only }}
+          BROWSER_RESULT: ${{ needs.module-browser.result }}
+        run: |
+          if [ "$DOCS_ONLY" = true ]; then
+            test "$BROWSER_RESULT" = skipped
+          else
+            test "$BROWSER_RESULT" = success
+          fi
       - name: Download backend receipts
         if: needs.backend-route.outputs.backend_required != 'false'
         uses: actions/download-artifact@v4
         with:
-          pattern: backend-shard-*-evidence
-          path: ${{ github.workspace }}/ci-safe/backend-shards
-      - name: Verify actual complete and disjoint execution
-        if: needs.backend-route.outputs.backend_groups == 'full'
+          pattern: backend-gates-evidence
+          path: ${{ github.workspace }}/ci-safe/backend-gates
+      - name: Verify module execution and receipt
+        if: needs.backend-route.outputs.backend_required != 'false'
         run: |
           cd backend
-          PYTHONPATH=. python -m tests.ci.backend_shards \
-            --receipts "$GITHUB_WORKSPACE/ci-safe/backend-shards" --sha "$OPENQMS_CI_SHA" \
-            --output "$OPENQMS_TEST_ARTIFACTS"
-      - name: Verify selected group execution and receipt
-        if: startsWith(needs.backend-route.outputs.backend_groups, 'basic')
-        env:
-          ROUTED_GROUPS: ${{ needs.backend-route.outputs.backend_groups }}
-        run: |
-          cd backend
-          PYTHONPATH=. python -m tests.ci.backend_groups "$ROUTED_GROUPS" \
-            --receipts "$GITHUB_WORKSPACE/ci-safe/backend-shards" --sha "$OPENQMS_CI_SHA" \
+          PYTHONPATH=.:.. python -m tests.ci.backend_groups module-gates \
+            --receipts "$GITHUB_WORKSPACE/ci-safe/backend-gates" --sha "$OPENQMS_CI_SHA" \
             --output "$OPENQMS_TEST_ARTIFACTS"
       - name: Upload verified compatible API receipt
         if: always() && needs.backend-route.outputs.backend_required != 'false'
@@ -498,7 +415,7 @@ jobs:
           cd backend
           PYTHONPATH=. python -m tests.ci.prepare_database
 
-      - name: Run deterministic browser protection
+      - name: Run Agent browser module gate
         env:
           SECRET_KEY: test-secret-key-for-ci-only
           OPENQMS_AGENT_PRODUCT_FULL: "1"
@@ -512,7 +429,9 @@ jobs:
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
           GITHUB_JOB: browser-protection
           TEST_DATABASE_URL: postgresql+asyncpg://qms:qms_dev_2026@localhost:${{ job.services.postgres.ports['5432'] }}/qms_test
-        run: make check-browser
+        run: |
+          cd backend
+          PYTHONPATH=.:.. python tests/e2e/capa_outcome_runner.py browser --module-gates
 
       - name: Upload actual safe receipts and logs
         if: always()
@@ -528,6 +447,10 @@ jobs:
     needs: [backend-route]
     if: needs.backend-route.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
     env:
       LLM_PROVIDER: ""
       LLM_API_KEY: ""
@@ -558,7 +481,9 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.e2e.yml --profile e2e \
             -p openqms-module-ci build --build-arg PIP_INDEX_URL=https://pypi.org/simple db backend frontend
       - name: Run Compose browser module gates
-        run: python3 scripts/module_gates.py --compose-browser
+        env:
+          COMPOSE_SHARD: ${{ matrix.shard }}
+        run: python3 scripts/module_gates.py --compose-browser --shard "$COMPOSE_SHARD"
 
   docs-check:
     runs-on: ubuntu-latest

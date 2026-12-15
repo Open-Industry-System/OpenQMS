@@ -1,5 +1,7 @@
 # 后端双分片 CI
 
+> 这里记录历史双分片方案。自动 CI 已改用[模块门禁](../e2e.md#模块门禁)，本地仍可按分片执行技术回归。
+
 完整后端由两个独立的 PostgreSQL matrix job 执行：`backend-full (runtime)` 和
 `backend-full (remainder)`。必需检查仍叫 `backend-tests`，只有两片的真实执行
 收据都通过校验后才成功。前端、浏览器、main push 和整条 workflow 的取消策略保留。
