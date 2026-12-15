@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Row, Col, Table, Tag, DatePicker, Button, Input, Space, Spin } from "antd";
 import { DownloadOutlined } from "@ant-design/icons";
+import { GRADE_COLORS } from "../gradeColors";
 import { useTranslation } from "react-i18next";
 import { Line, Pie } from "@ant-design/charts";
 import { DataCard, StatusBadge } from "../../../components/design";
@@ -93,10 +94,7 @@ export default function DashboardView() {
       title: t("quality.column.grade"),
       dataIndex: "grade",
       key: "grade",
-      render: (grade: string) => {
-        const colors: Record<string, string> = { A: "#52c41a", B: "#1677ff", C: "#faad14", D: "#ff4d4f" };
-        return <Tag color={colors[grade]}>{grade}</Tag>;
-      },
+      render: (grade: string) => <Tag color={GRADE_COLORS[grade]}>{grade}</Tag>,
     },
     {
       title: "PPM",

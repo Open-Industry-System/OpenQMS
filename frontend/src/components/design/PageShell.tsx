@@ -28,7 +28,7 @@ export default function PageShell({
           <h1 className="qf-page__title">{title}</h1>
           {subtitle ? <div className="qf-page__subtitle">{subtitle}</div> : null}
         </div>
-        {actions ? <div style={{ display: "flex", gap: 8, alignItems: "center" }}>{actions}</div> : null}
+        {actions ? <div className="qf-page__actions">{actions}</div> : null}
       </div>
       <div className="qf-page__body">{children}</div>
     </div>

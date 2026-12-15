@@ -1,5 +1,15 @@
 {
   "title": "8D / CAPA",
+  "d3": {
+    "snapshotsTitle": "数据快照",
+    "recordCount": "记录数",
+    "snapshotType": {
+      "inventory": "库存",
+      "shipment": "发货",
+      "iqc": "来料检验",
+      "spc": "统计过程控制"
+    }
+  },
   "actions": {
     "create": "新建 8D",
     "back": "返回",

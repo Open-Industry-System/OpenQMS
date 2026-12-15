@@ -1,4 +1,4 @@
-import { expect, test as base, type APIResponse, type Locator, type Page } from "@playwright/test";
+import { expect, test as base, type APIResponse, type Locator, type Page } from "../../fixtures/contrast";
 import { accountPassword, getSeedState } from "../../fixtures/seed-state";
 
 // Fixture identifiers match tests.account_access_gates.seed_browser and its workbench data.
@@ -325,10 +325,10 @@ for (const { username, factoryIds } of [
   { username: "auth_e2e_empty", factoryIds: [] },
   { username: "auth_e2e_factory", factoryIds: [suzhou] },
 ]) {
-  test(`AUTH-09 ${username} 显示未分配产品线并返回空业务记录`, async ({ browser }) => {
+  test(`AUTH-09 ${username} 显示未分配产品线并返回空业务记录`, async ({ browser, watchContrast }) => {
     const context = await browser.newContext({ baseURL: "http://localhost:5174" });
     try {
-      const page = await context.newPage();
+      const page = await watchContrast(await context.newPage());
       await page.addInitScript(() => localStorage.setItem("openqms_locale", "zh-CN"));
       await page.goto("/login");
       await login(page, username, "viewer");
@@ -458,11 +458,11 @@ test("AUTH-14 同一浏览器实际退出 Admin、登录 Viewer 后清理旧厂�
   await expect.soft(page.getByText(inspection.pv.no, { exact: true }), "浏览器后退不会重新打开旧授权记录").toHaveCount(0, { timeout });
 });
 
-test("AUTH-20 授予与撤销宁波后，管理员设置和同一 Viewer 会话可以回查业务结果", async ({ page, browser }) => {
+test("AUTH-20 授予与撤销宁波后，管理员设置和同一 Viewer 会话可以回查业务结果", async ({ page, browser, watchContrast }) => {
   await page.goto("/admin/users");
   const context = await browser.newContext({ baseURL: "http://localhost:5174" });
   try {
-    const viewer = await context.newPage();
+    const viewer = await watchContrast(await context.newPage());
     await viewer.addInitScript(() => localStorage.setItem("openqms_locale", "zh-CN"));
     await viewer.goto("/login");
     await login(viewer, "auth_e2e_grant", "viewer");

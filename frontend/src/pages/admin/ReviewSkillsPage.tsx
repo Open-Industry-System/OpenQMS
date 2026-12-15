@@ -33,11 +33,11 @@ export default function ReviewSkillsPage() {
 
   return (
     <Card title={t("admin:reviewSkills.title")}>
-      <Table dataSource={skills} rowKey="skill_id" columns={[
+      <Table scroll={{ x: "max-content" }} dataSource={skills} rowKey="skill_id" columns={[
         { title: "name", dataIndex: "name" },
         { title: "version", dataIndex: "version" },
         { title: "tenant", dataIndex: "tenant_schema" },
-        { title: "action", render: (_, r) => <Button onClick={() => openEdit(r)}>{t("admin:reviewSkills.edit")}</Button> },
+        { title: "action", fixed: "right", width: 96, render: (_, r) => <Button onClick={() => openEdit(r)}>{t("admin:reviewSkills.edit")}</Button> },
       ]} />
       <Drawer open={editing !== null} onClose={() => setEditing(null)} title={t("admin:reviewSkills.edit")} width={600}
         extra={<Button type="primary" loading={saving} onClick={save}>{t("admin:reviewSkills.save")}</Button>}>

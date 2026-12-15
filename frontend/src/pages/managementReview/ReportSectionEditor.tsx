@@ -16,12 +16,12 @@ export default function ReportSectionEditor({ section, readOnly, onChange }: Pro
   return (
     <div>
       {section.source === "data_package" && (
-        <div style={{ marginBottom: 12, whiteSpace: "pre-wrap", color: "#666", fontSize: 13 }}>
+        <div style={{ marginBottom: 12, whiteSpace: "pre-wrap", color: "var(--qf-text-secondary)", fontSize: 13 }}>
           {section.base_text}
         </div>
       )}
       {section.ai_analysis && (
-        <div style={{ marginBottom: 12, color: "#333" }}>
+        <div style={{ marginBottom: 12, color: "var(--qf-text-primary)" }}>
           <strong>{t("sectionEditor.aiAnalysis")}</strong>
           <div>{section.ai_analysis}</div>
         </div>

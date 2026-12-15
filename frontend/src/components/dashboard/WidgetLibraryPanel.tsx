@@ -54,7 +54,7 @@ export default function WidgetLibraryPanel({ onAddWidget }: WidgetLibraryPanelPr
             block
             icon={<PlusOutlined />}
             onClick={() => onAddWidget(w.type)}
-            style={{ textAlign: "left" }}
+            style={{ minHeight: 32, height: "auto", whiteSpace: "normal", textAlign: "left" }}
           >
             {t(getWidgetNameKey(w.type))}
           </Button>
@@ -66,7 +66,7 @@ export default function WidgetLibraryPanel({ onAddWidget }: WidgetLibraryPanelPr
   return (
     <div
       style={{
-        width: 240,
+        flex: "0 0 240px",
         height: "100%",
         borderRight: `1px solid ${token.colorBorderSecondary}`,
         padding: 16,

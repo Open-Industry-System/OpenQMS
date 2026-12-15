@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
+import { expect, test as base, type Page, type TestInfo } from "../../fixtures/contrast";
 import { getSeedState } from "../../fixtures/seed-state";
 import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
 

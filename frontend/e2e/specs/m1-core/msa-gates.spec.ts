@@ -1,4 +1,4 @@
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "../../fixtures/contrast";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -78,7 +78,7 @@ test("MSA-08 工程师计算十次读数的偏倚并核对结果", async ({ page
   expect(data.upper_ci).toBeCloseTo(0.006847, 5);
 });
 
-test("MSA-12 工程师能提交研究，由质量负责人确认正式结论", async ({ page, study, browser, baseURL }) => {
+test("MSA-12 工程师能提交研究，由质量负责人确认正式结论", async ({ page, study, browser, watchContrast, baseURL }) => {
   await compute(page, study);
   await expect.soft(page.getByRole("button", { name: accepts }), "工程师无确认通过权限").toBeHidden();
   await expect.soft(page.getByRole("button", { name: rejects }), "工程师无确认不通过权限").toBeHidden();
@@ -90,7 +90,7 @@ test("MSA-12 工程师能提交研究，由质量负责人确认正式结论", a
   expect(forbidden.status).toBe(403);
   const managerContext = await browser.newContext({ baseURL, storageState: "e2e/.storage-state/manager.json" });
   try {
-    const reviewPage = await managerContext.newPage();
+    const reviewPage = await watchContrast(await managerContext.newPage());
     await reviewPage.goto(`/msa/studies/bias/${study.id}`);
     await reviewPage.getByRole("tab", { name: /分析结果|results/i }).click();
     await expect(reviewPage.getByRole("button", { name: accepts })).toBeDisabled();
@@ -104,7 +104,7 @@ test("MSA-12 工程师能提交研究，由质量负责人确认正式结论", a
   }
 });
 
-test("MSA-12 已计算的 GR&R 只允许质量负责人确认结论", async ({ page, browser, baseURL }) => {
+test("MSA-12 已计算的 GR&R 只允许质量负责人确认结论", async ({ page, browser, watchContrast, baseURL }) => {
   const engineer = await seededSession("engineer");
   const { data: charts } = await engineer.get("/spc/inspection-characteristics", {
     params: { product_line: productLine, page_size: 100 },
@@ -155,7 +155,7 @@ test("MSA-12 已计算的 GR&R 只允许质量负责人确认结论", async ({ p
 
     const managerContext = await browser.newContext({ baseURL, storageState: "e2e/.storage-state/manager.json" });
     try {
-      const managerResults = await results(await managerContext.newPage());
+      const managerResults = await results(await watchContrast(await managerContext.newPage()));
       await expect(managerResults.getByRole("button", { name: accepts })).toBeVisible();
       await expect(managerResults.getByRole("button", { name: rejectDecision })).toBeVisible();
     } finally {

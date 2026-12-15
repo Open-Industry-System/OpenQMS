@@ -1,4 +1,4 @@
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "../../fixtures/contrast";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -191,7 +191,7 @@ async function readPublishedDownload(page: Page) {
   return readFile(await download.path(), "utf8");
 }
 
-test("CP-10 修订与退回重提期间保留 V1，批准后才下载 V2", async ({ page, draft, openAsPlanner, browser, baseURL }) => {
+test("CP-10 修订与退回重提期间保留 V1，批准后才下载 V2", async ({ page, draft, openAsPlanner, browser, watchContrast, baseURL }) => {
   test.setTimeout(60_000);
   await preparePlan(draft);
   const manager = await seededSession("manager");
@@ -231,7 +231,7 @@ test("CP-10 修订与退回重提期间保留 V1，批准后才下载 V2", async
 
   const managerContext = await browser.newContext({ baseURL, storageState: "e2e/.storage-state/manager.json" });
   try {
-    const reviewPage = await managerContext.newPage();
+    const reviewPage = await watchContrast(await managerContext.newPage());
     await showLine(reviewPage, productLine);
     await openDraft(reviewPage, draft.id, draft.number);
     const returnLabel = /退回控制计划|return control plan/i;

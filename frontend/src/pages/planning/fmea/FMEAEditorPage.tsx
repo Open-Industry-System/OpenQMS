@@ -1701,7 +1701,7 @@ export default function FMEAEditorPage() {
             }}
           >
             <span style={{ color: "var(--qf-cyan)" }}>{fmea.document_no}</span>
-            <span style={{ color: "var(--qf-border-strong)" }}>·</span>
+            <span aria-hidden="true">·</span>
             <span>v{fmea.version}</span>
           </span>
         </div>

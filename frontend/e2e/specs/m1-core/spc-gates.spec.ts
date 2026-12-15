@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "../../fixtures/contrast";
 import { getSeedState } from "../../fixtures/seed-state";
 import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
 
@@ -221,7 +221,7 @@ test.describe("工程师", () => {
     await expect(page.getByText(/^(已确认|待处置|已接手)$/).first()).toBeVisible();
   });
 
-  test("SPC-12 告警提供反应计划和恢复证据入口", async ({ page, chart, browser, baseURL }) => {
+  test("SPC-12 告警提供反应计划和恢复证据入口", async ({ page, chart, browser, watchContrast, baseURL }) => {
     await chart.addMonitoringSamples();
     await openChart(page, chart);
     await page.getByRole("tab", { name: "告警记录", exact: true }).click();
@@ -248,7 +248,7 @@ test.describe("工程师", () => {
 
     const manager = await browser.newContext({ baseURL, storageState: "e2e/.storage-state/manager.json" });
     try {
-      const managerPage = await manager.newPage();
+      const managerPage = await watchContrast(await manager.newPage());
       await managerPage.addInitScript((line) => {
         localStorage.setItem("openqms_locale", "zh-CN");
         localStorage.setItem("openqms_product_line", line);

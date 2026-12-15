@@ -53,6 +53,7 @@ import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
 import SupplierDecisionModal, { type SupplierDecision } from "./components/SupplierDecisionModal";
 import dayjs from "dayjs";
+import { GRADE_COLORS } from "./gradeColors";
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -68,13 +69,6 @@ function useStatusMap(): Record<string, { label: string; color: string }> {
     suspended: { label: t("status.suspended"), color: "warning" },
   };
 }
-
-const GRADE_COLORS: Record<string, string> = {
-  A: "green",
-  B: "blue",
-  C: "orange",
-  D: "red",
-};
 
 function statusToStep(status: string): number {
   switch (status) {
@@ -425,7 +419,7 @@ export default function SupplierDetailPage() {
         const daysLeft = dayjs(v).diff(dayjs(), "day");
         const isExpiringSoon = daysLeft <= 30;
         return (
-          <span style={isExpiringSoon ? { color: "red", fontWeight: 500 } : {}}>
+          <span style={isExpiringSoon ? { color: "var(--qf-red)", fontWeight: 500 } : {}}>
             {dayjs(v).format("YYYY-MM-DD")}
             {isExpiringSoon && daysLeft >= 0 && (
               <span style={{ marginLeft: 4, fontSize: 12 }}>({t("messages.daysLeft", { days: daysLeft })})</span>
@@ -492,12 +486,12 @@ export default function SupplierDetailPage() {
           {supplier?.reject_reason && (
             <div
               style={{
-                background: "#fff2f0",
-                border: "1px solid #ffccc7",
+                background: "var(--qf-red-dim)",
+                border: "1px solid var(--qf-red)",
                 borderRadius: 6,
                 padding: "8px 12px",
                 marginBottom: 16,
-                color: "red",
+                color: "var(--qf-red)",
               }}
             >
               <strong>{t("messages.rejectReason")}：</strong>
@@ -694,7 +688,7 @@ export default function SupplierDetailPage() {
                 ? dayjs(record.expiry_date).diff(dayjs(), "day")
                 : null;
               return {
-                style: daysLeft !== null && daysLeft <= 30 ? { background: "#fff1f0" } : {},
+                style: daysLeft !== null && daysLeft <= 30 ? { background: "var(--qf-red-dim)" } : {},
               };
             }}
           />
@@ -725,7 +719,7 @@ export default function SupplierDetailPage() {
                         <Space>
                           <span>{ev.eval_period}</span>
                           <Tag color={GRADE_COLORS[ev.grade]}>{t("detail.grade", { grade: ev.grade })}</Tag>
-                          <span style={{ fontWeight: 400, color: "#666" }}>
+                          <span style={{ fontWeight: 400, color: "var(--qf-text-secondary)" }}>
                             {t("detail.totalScore", { score: ev.total_score })}
                           </span>
                           <Tag>{t(`form.${ev.eval_type}`)}</Tag>
@@ -885,8 +879,8 @@ export default function SupplierDetailPage() {
                   {evalPreview !== null && (
                     <div
                       style={{
-                        background: "#f6ffed",
-                        border: "1px solid #b7eb8f",
+                        background: "var(--qf-green-dim)",
+                        border: "1px solid var(--qf-green)",
                         borderRadius: 6,
                         padding: "10px 16px",
                         marginBottom: 12,

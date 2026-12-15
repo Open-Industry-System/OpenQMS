@@ -181,7 +181,7 @@ export default function TraceabilityPage() {
                     {chain.control_plan_items.length > 0 ? (
                       <div>
                         {chain.control_plan_items.map((item) => (
-                          <div key={item.item_id} style={{ marginBottom: 12, padding: 8, background: '#f6ffed', borderRadius: 4 }}>
+                          <div key={item.item_id} style={{ marginBottom: 12, padding: 8, background: 'var(--qf-green-dim)', borderRadius: 4 }}>
                             <Link to={`/control-plans/${item.cp_id}`}><Text strong>{item.cp_document_no}</Text></Link>
                             <Text type="secondary"> — {item.cp_title}</Text>
                             {item.requires_version_sync && <Alert type="warning" showIcon message={item.guidance || t('traceability.formalSync')} />}
@@ -220,7 +220,7 @@ export default function TraceabilityPage() {
                     {chain.spc_characteristics.length > 0 ? (
                       <div>
                         {chain.spc_characteristics.map((ic) => (
-                          <div key={ic.ic_id} style={{ marginBottom: 12, padding: 8, background: '#f9f0ff', borderRadius: 4 }}>
+                          <div key={ic.ic_id} style={{ marginBottom: 12, padding: 8, background: 'var(--qf-bg-elevated)', borderRadius: 4 }}>
                             <Text strong>{ic.characteristic_name}</Text>
                             <StatusBadge status="info" style={{ marginLeft: 8 }}>{ic.chart_type}</StatusBadge>
                             <div style={{ marginTop: 4 }}>

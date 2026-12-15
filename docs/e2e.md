@@ -14,6 +14,14 @@ python3 scripts/module_gates.py --collect
 
 `make check-module-gates` 按已登记模块运行后端、适用的前端单测和 Chromium。选中的门禁失败时命令返回非零，其余模块继续执行。用 `MODULE` 选一个模块或直接调用脚本，重复传入 `--module` 选多个。
 
+浏览器门禁从 [contrast.ts](../frontend/e2e/fixtures/contrast.ts) 导入 `test`。默认页面在点击、内容更新和颜色过渡结束后自动检查文字对比度，范围包括弹窗、抽屉和异步返回的数据。额外会话在首次导航前调用 `await watchContrast(await context.newPage())`。发现问题时，用例会报告元素标识、文字颜色、背景色与对比度。
+
+这项检查针对明显的文字不可读问题。它按层合成纯色和半透明背景，浅底（相对亮度大于 0.35）要求至少 4.5:1，其他背景至少 3:1。8D-04 另行检查导入后的四类快照、导入按钮和选中菜单，均要求至少 4.5:1。可用 `make check-module-gates MODULE=capa-8d LAYER=browser` 复查。检查只覆盖走到的界面和可见 DOM 文本，不判断禁用控件、图片、渐变背景、SVG、画布、文字遮挡或裁切。新增交互仍需编写实际点击和结果断言。
+
+同一套浏览器门禁还会运行[布局检查](../frontend/e2e/fixtures/layout.ts)。点击、调整窗口或内容更新后，等待布局稳定，检查页面横向溢出、当前弹窗或抽屉越界、可见操作控件和标题的文字溢出及中心点遮挡。弹窗打开时仅检查前景层。表格或表单内部滚动、主动省略的文字、下拉菜单覆盖及抽屉进出动画应与实际遮挡区分。检查使用 DOM 几何尺寸和点击命中结果，不覆盖任意像素重叠、图片或画布内部文字。
+
+复查时运行 `make check-module-gates MODULE=quality-workbench LAYER=browser` 和 `make check-module-gates MODULE=iqc LAYER=browser`。WB-01 在 390 像素宽的窗口中打开并关闭导航，在 1024 像素宽的窗口中添加组件后取消。IQC-01 在 1280×720 窗口中打开长表单，检查滚动前后的底部操作并取消。新增交互仍需验证关键内容和按钮可用，避免只断言弹窗存在。
+
 此前通用的账号、FMEA 和 CAPA 浏览器冒烟由对应模块门禁接管。账号导航和 PFMEA 建草稿、列表重开、推荐入口已纳入门禁。CAPA 真实阶段推进、AI 草稿和外部联动的独立验证沿用专项用例。
 
 GitHub Actions 使用同一批业务门禁。全量后端自动收集业务门禁，包括 Agent 的取数、草稿和任务生命周期用例。按模块路由的后端检查同时选择相关业务门禁和技术回归。前端检查在类型检查和构建后执行登记的 Vitest 门禁。浏览器保护在已核验的数据库中运行完整 Agent 门禁。其余模块由 `module-browser` 调用 `python3 scripts/module_gates.py --compose-browser`，每个模块使用独立的 Compose 测试数据。门禁失败会使对应检查失败。
@@ -54,7 +62,7 @@ R6 员工入口位于报告的 D4 和 D5。点「AI 分析根因」或「AI 生�
 
 ```bash
 docker compose up -d --wait redis
-(cd backend && REDIS_URL=redis://127.0.0.1:6379/0 python -m tests.ci.pytest_bootstrap -q -rs tests/services/agent/test_memory.py)
+(cd backend && REDIS_URL=redis://127.0.0.1:6379/0 python -m tests.ci.pytest_bootstrap -q -rs --pyargs tests.services.agent.test_memory)
 docker compose stop redis
 ```
 

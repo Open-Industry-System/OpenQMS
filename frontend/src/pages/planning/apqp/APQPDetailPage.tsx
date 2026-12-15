@@ -423,7 +423,7 @@ export default function APQPDetailPage() {
                     by {entry.user_name} · {entry.timestamp ? formatDateTime(entry.timestamp) : ""}
                   </span>
                   {entry.comments && (
-                    <div style={{ color: "#666", fontSize: 13, marginTop: 4 }}>
+                    <div style={{ color: "var(--qf-text-secondary)", fontSize: 13, marginTop: 4 }}>
                       {entry.comments}
                     </div>
                   )}

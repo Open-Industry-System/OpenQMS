@@ -477,7 +477,7 @@ export default function CustomerQualityPage() {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 12, marginBottom: 16 }}>
         <Card><Statistic title={t("kpi.customers", "客户数")} value={customers.length} /></Card>
         <Card><Statistic title={t("kpi.openComplaints", "开放客诉")} value={dashboard?.kpi.open_complaint_count || 0} /></Card>
-        <Card><Statistic title={t("kpi.overdueComplaints", "超期客诉")} value={dashboard?.kpi.overdue_count || 0} valueStyle={{ color: "#cf1322" }} /></Card>
+        <Card><Statistic title={t("kpi.overdueComplaints", "超期客诉")} value={dashboard?.kpi.overdue_count || 0} valueStyle={{ color: "var(--qf-red)" }} /></Card>
         <Card><Statistic title={t("kpi.rmaCount", "RMA 数")} value={dashboard?.kpi.rma_count || 0} /></Card>
         <Card><Statistic title={t("kpi.impactQty", "影响数量")} value={dashboard?.kpi.impact_qty || 0} /></Card>
       </div>
@@ -500,7 +500,7 @@ export default function CustomerQualityPage() {
             title={t("kpi.customerSatisfaction", "客户满意度")}
             value={dashboard?.avg_satisfaction ?? "-"}
             suffix="/ 10"
-            valueStyle={{ color: dashboard?.avg_satisfaction && dashboard.avg_satisfaction >= 8 ? "#3f8600" : dashboard?.avg_satisfaction && dashboard.avg_satisfaction < 6 ? "#cf1322" : undefined }}
+            valueStyle={{ color: dashboard?.avg_satisfaction && dashboard.avg_satisfaction >= 8 ? "var(--qf-green)" : dashboard?.avg_satisfaction && dashboard.avg_satisfaction < 6 ? "var(--qf-red)" : undefined }}
           />
         </Card>
         <Card size="small">

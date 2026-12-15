@@ -19,6 +19,8 @@ export const darkTheme: ThemeConfig = {
     colorError: "#ff4757",
     colorInfo: "#3b82f6",
     colorLink: "#00e5ff",
+    colorLinkHover: "#33ebff",
+    colorLinkActive: "#00b8d4",
 
     // 背景层级
     colorBgLayout: "#0b0d12",
@@ -29,7 +31,9 @@ export const darkTheme: ThemeConfig = {
     // 文本
     colorText: "#f0f2f5",
     colorTextSecondary: "#8b93a7",
-    colorTextTertiary: "#5c6477",
+    colorTextTertiary: "#858fa6",
+    colorTextPlaceholder: "#858fa6",
+    colorTextDisabled: "#747e93",
 
     // 边框
     colorBorder: "rgba(255, 255, 255, 0.08)",
@@ -67,6 +71,8 @@ export const darkTheme: ThemeConfig = {
       itemHoverBg: "#1c1f29",
       itemSelectedColor: "#00e5ff",
       itemSelectedBg: "rgba(0, 229, 255, 0.1)",
+      darkItemSelectedColor: "#00e5ff",
+      darkItemSelectedBg: "rgba(0, 229, 255, 0.1)",
       activeBarBorderWidth: 0,
       activeBarHeight: 0,
     },
@@ -86,9 +92,10 @@ export const darkTheme: ThemeConfig = {
       colorPrimary: "#00e5ff",
       colorPrimaryHover: "#33ebff",
       colorPrimaryActive: "#00b8d4",
-      colorPrimaryText: "#0b0d12",
-      colorPrimaryTextHover: "#0b0d12",
-      colorPrimaryTextActive: "#0b0d12",
+      primaryColor: "#0b0d12",
+      colorPrimaryText: "#00e5ff",
+      colorPrimaryTextHover: "#33ebff",
+      colorPrimaryTextActive: "#00b8d4",
       defaultBg: "#1c1f29",
       defaultBorderColor: "rgba(255, 255, 255, 0.14)",
       defaultColor: "#f0f2f5",
@@ -142,7 +149,19 @@ export const darkTheme: ThemeConfig = {
     Dropdown: {
       colorBgElevated: "#1c1f29",
     },
+    Steps: {
+      colorTextLightSolid: "#0b0d12",
+    },
+    Radio: {
+      buttonSolidCheckedColor: "#0b0d12",
+    },
+    Switch: {
+      colorTextLightSolid: "#0b0d12",
+      colorTextQuaternary: "#858fa6",
+      colorTextTertiary: "#8b93a7",
+    },
     DatePicker: {
+      colorTextLightSolid: "#0b0d12",
       colorBgContainer: "#11141a",
       colorBorder: "rgba(255, 255, 255, 0.08)",
       activeBorderColor: "#00e5ff",

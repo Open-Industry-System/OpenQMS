@@ -250,9 +250,9 @@ export default function DashboardPage() {
       actions={actions}
       fullHeight
     >
-      <div style={{ flex: 1, display: "flex", minWidth: 0 }}>
+      <div className={isEditing ? "qf-dashboard-editor" : undefined} style={{ flex: 1, display: "flex", minWidth: 0 }}>
         {isEditing && <WidgetLibraryPanel onAddWidget={handleAddWidget} />}
-        <div style={{ flex: 1, minWidth: isEditing ? 1200 : 0, paddingBottom: 24 }}>
+        <div style={{ flex: 1, minWidth: 0, overflowX: isEditing ? "auto" : undefined, paddingBottom: 24 }}>
           {!isEditing && <WorkbenchQualityData factoryId={factoryId} productLine={productLine} revision={refreshRevision} />}
           {!isEditing && Boolean(data.quality_goals?.length) && (
             <DataCard title={t("tasks.goalResults", "目标实绩")}>
@@ -331,17 +331,20 @@ export default function DashboardPage() {
             </section>
           )}
           {!isEditing && canSeeGroup && <WorkbenchGroupData factoryId={factoryId} productLine={productLine} revision={refreshRevision} />}
-          <DashboardGrid
-            layout={currentLayout}
-            data={data}
-            loading={loading}
-            isEditing={isEditing}
-            onLayoutChange={(newLayout) => {
-              if (isEditing) setEditLayout(newLayout);
-            }}
-            onRemoveWidget={handleRemoveWidget}
-            onRetry={() => setRefreshRevision((revision) => revision + 1)}
-          />
+          {/* Keep the 12-column editing canvas scrollable without shrinking the widget library. */}
+          <div style={{ minWidth: isEditing ? 1200 : 0 }}>
+            <DashboardGrid
+              layout={currentLayout}
+              data={data}
+              loading={loading}
+              isEditing={isEditing}
+              onLayoutChange={(newLayout) => {
+                if (isEditing) setEditLayout(newLayout);
+              }}
+              onRemoveWidget={handleRemoveWidget}
+              onRetry={() => setRefreshRevision((revision) => revision + 1)}
+            />
+          </div>
         </div>
       </div>
       <Modal title={t("tasks.goalFollowUp", "目标跟进")} open={Boolean(qualityTask)} onCancel={() => setQualityTask(undefined)} footer={null}>

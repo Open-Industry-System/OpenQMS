@@ -82,7 +82,7 @@ export default function SCMatrixPage() {
           size="small"
           onClick={() => navigate(`/special-characteristics/${record.sc_id}`)}
           style={{
-            backgroundColor: record.is_safety_related ? "#fff2f0" : undefined,
+            backgroundColor: record.is_safety_related ? "var(--qf-red-dim)" : undefined,
             padding: "2px 8px",
             borderRadius: 4,
           }}

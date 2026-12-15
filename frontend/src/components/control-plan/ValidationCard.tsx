@@ -46,7 +46,7 @@ export default function ValidationCard({ result, onReject, onResolve, onReopen, 
             {result.description}
           </Text>
           {result.suggestion && (
-            <div style={{ marginTop: 4, padding: 6, background: "#f6ffed", borderRadius: 4 }}>
+            <div style={{ marginTop: 4, padding: 6, background: "var(--qf-green-dim)", borderRadius: 4 }}>
               <Text type="success" style={{ fontSize: 12 }}>
                 {t("validation.suggestion")}: {result.suggestion}
               </Text>

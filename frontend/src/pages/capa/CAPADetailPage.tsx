@@ -1109,7 +1109,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       subtitle={subtitle}
       actions={actions}
     >
-      <Steps current={currentStep} items={stepItems} style={{ marginBottom: 24 }} />
+      <Steps current={currentStep} items={stepItems} labelPlacement="vertical" style={{ marginBottom: 24 }} />
 
       <Row gutter={16}>
         <Col xs={24} lg={16}>

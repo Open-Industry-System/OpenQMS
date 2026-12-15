@@ -14,6 +14,9 @@ import i18n from "./i18n";
 import App from "./App";
 import { darkTheme } from "./utils/darkTheme";
 
+// Static messages, notifications and confirmation dialogs mount outside the app provider.
+ConfigProvider.config({ theme: darkTheme });
+
 function updateHtmlLang(lang: string) {
   document.documentElement.lang = lang === "zh-CN" ? "zh-CN" : "en";
   document.title = i18n.t("app.title");

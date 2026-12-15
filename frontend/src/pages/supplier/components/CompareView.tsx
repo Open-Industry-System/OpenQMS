@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Select, Table, Tag, Row, Col, Empty, Spin } from "antd";
+import { GRADE_COLORS } from "../gradeColors";
 import { useTranslation } from "react-i18next";
 import { Radar } from "@ant-design/charts";
 import { DataCard, StatusBadge } from "../../../components/design";
@@ -28,8 +29,6 @@ export default function CompareView() {
       setLoading(false);
     }
   };
-
-  const gradeColors: Record<string, string> = { A: "#52c41a", B: "#1677ff", C: "#faad14", D: "#ff4d4f" };
 
   const radarConfig = compareData
     ? {
@@ -64,7 +63,7 @@ export default function CompareView() {
           key: "grade",
           metric: t("quality.column.grade"),
           ...Object.fromEntries(
-            compareData.suppliers.map((s) => [s.supplier_id, <Tag color={gradeColors[s.grade]} key={s.supplier_id}>{s.grade}</Tag>])
+            compareData.suppliers.map((s) => [s.supplier_id, <Tag color={GRADE_COLORS[s.grade]} key={s.supplier_id}>{s.grade}</Tag>])
           ),
         },
         {
