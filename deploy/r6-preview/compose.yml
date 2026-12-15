@@ -18,6 +18,9 @@ services:
   web:
     environment:
       R6_LEASE: ${R6_LEASE:?}
+      R6_BROWSER_GRANT: ${R6_BROWSER_GRANT:?}
+      R6_BROWSER_SESSION: ${R6_BROWSER_SESSION:?}
+      R6_BROWSER_EXPIRES: ${R6_BROWSER_EXPIRES:?}
       R6_TENANT: r6-${R6_LEASE:?}
     volumes:
       - ${R6_CADDYFILE:?}:/etc/caddy/Caddyfile:ro

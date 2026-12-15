@@ -407,6 +407,16 @@ class PreviewRelease:
         grant = r6.grant(self)
         if grant:
             backend, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'backend']
+            browser = r6.browser_inputs(*grant)
+            if browser:
+                web, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'web']
+                caddy = str(self.control / 'deploy/r6-preview/Caddyfile')
+                mounts = [m for m in web.get('Mounts', []) if m.get('Destination') == '/etc/caddy/Caddyfile']
+                expected_env = dict(browser, R6_LEASE=self.shared_lease, R6_TENANT='r6-' + self.shared_lease)
+                if (len(mounts) != 1 or mounts[0].get('Source') != caddy or mounts[0].get('Type') != 'bind'
+                        or mounts[0].get('RW') is not False
+                        or any(f'{key}={value}' not in web['Config'].get('Env', []) for key, value in expected_env.items())):
+                    raise ValueError('preview R6 browser gate missing or stale')
             policy_dir = str(grant[0] / 'policies')
             mounts = [m for m in backend.get('Mounts', [])
                       if m.get('Destination') == '/run/openqms-r6-acceptance' or m.get('Source') == policy_dir]

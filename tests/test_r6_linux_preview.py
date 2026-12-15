@@ -125,7 +125,8 @@ def test_only_one_off_enrollment_can_write_the_single_policy_mount(tmp_path, mon
     expected = dict(backend='backend-image', web='web-image')
     r6 = PREVIEW['r6']
     monkeypatch.setattr(r6, 'grant', lambda _: (tmp_path, dict(CANDIDATE, expires_at=2**32)))
-    monkeypatch.setattr(r6, 'private_text', lambda _: 'test-only')
+    r6.issue_browser_access(tmp_path)
+    monkeypatch.setattr(r6, 'private_text', lambda path: 'test-only' if path.name == 'client' else path.read_text())
     monkeypatch.setattr(r6, 'start_relay', Mock())
     monkeypatch.setenv('R6_POLICY_ACCESS', 'rw')
     calls = []
@@ -176,7 +177,15 @@ def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(m
     rows.append(forwarder)
     monkeypatch.setattr(globals_['helper'], 'resources', lambda *_: rows)
     monkeypatch.setattr(globals_['r6'], 'grant', lambda _: (Path('/lease'), {}))
-    release = SimpleNamespace(pr='46')
+    browser = dict(R6_BROWSER_GRANT='a'*48, R6_BROWSER_SESSION='b'*48, R6_BROWSER_EXPIRES='3600')
+    monkeypatch.setattr(globals_['r6'], 'browser_inputs', lambda *_: browser)
+    release = SimpleNamespace(pr='46', control=ROOT, shared_lease=NEW)
+    web = rows[2]
+    web['Mounts'] = [dict(Type='bind', Source=str(ROOT / 'deploy/r6-preview/Caddyfile'),
+                           Destination='/etc/caddy/Caddyfile', RW=False)]
+    with pytest.raises(ValueError, match='browser gate'):
+        verify(release, expected)
+    web['Config']['Env'] = [f'{k}={v}' for k,v in dict(browser, R6_LEASE=NEW, R6_TENANT='r6-'+NEW).items()]
     with pytest.raises(ValueError, match='loopback unavailable'):
         verify(release, expected)
     forwarder['State']['Health']['Status'] = 'healthy'
@@ -213,3 +222,71 @@ def test_relay_only_for_stateless_approved_model_with_local_tools():
 def test_rejects_unapproved_model_features_before_forwarding(changes):
     with pytest.raises(ValueError):
         RELAY['request_body'](dict(request(), **changes))
+
+
+def test_demo_credentials_match_login_build_and_old_employee_input_is_rejected(monkeypatch):
+    import sys
+    enroll = runpy.run_path(str(ROOT / 'deploy/r6-acceptance/enroll.py'))
+    initializer = str(ROOT / 'scripts/oracle-preview-initialize.py')
+    monkeypatch.setitem(enroll['demo_accounts'].__globals__, 'INITIALIZER', initializer)
+    public = runpy.run_path(initializer)
+    accounts = [public['PUBLIC_VIEWER'], *public['public_demo_accounts']()]
+    assert {a['username']: a['password'] for a in accounts} == {
+        key: pair[1] for key, pair in enroll['demo_accounts']().items()}
+    release = SimpleNamespace(shared_lease=NEW, app_command=Mock())
+    g = HOST['enroll'].__globals__
+    monkeypatch.setitem(g, 'grant', lambda _: (Path('/lease'), CANDIDATE))
+    monkeypatch.setitem(g, 'start_relay', Mock())
+    monkeypatch.setattr(g['time'], 'time', lambda: 1)
+    HOST['enroll'](release, {}, {'engineer': 'a'*48, 'manager': 'b'*48})
+    payload = json.loads(release.app_command.call_args.kwargs['input_data'])
+    assert not any('employee' in key or 'browser' in key for key in payload)
+    check = enroll['checked_request']
+    monkeypatch.setitem(check.__globals__, 'sys', SimpleNamespace(platform='linux', executable=sys.executable))
+    monkeypatch.setitem(check.__globals__, 'os', SimpleNamespace(getuid=lambda: 2002, getgid=lambda: 2002))
+    env = dict(OPENQMS_R6_ACCEPTANCE_LEASE=NEW, TENANT_MODE='dev',
+               AGENT_TASK_RUNTIME_ENABLED='true', AGENT_R5_CONTROLLED_ENABLED='true',
+               AGENT_R5_CONTROLLED_POLICY_FILE=str(enroll['POLICY']),
+               DATABASE_URL='postgresql+asyncpg://qms@db/qms_preview')
+    for pins in payload['artifacts'].values():
+        pins['interpreter'] = str(Path(sys.executable).resolve())
+    assert check(payload, env, now=1) == payload
+    with pytest.raises(ValueError):
+        check(dict(payload, employee_password='c'*48), env, now=1)
+    with pytest.raises(ValueError):
+        check(dict(payload, shared_passwords=dict.fromkeys(('engineer', 'manager'), 'a'*48)), env, now=1)
+
+
+def test_browser_approval_rotates_with_lease_and_only_reaches_web(tmp_path, monkeypatch):
+    issue = HOST['issue_browser_access']
+    g = issue.__globals__
+    monkeypatch.setitem(g, 'private_text', lambda p: p.read_text())
+    previous = None
+    for lease in (OLD, NEW):
+        root = tmp_path / lease
+        root.mkdir()
+        issue(root)
+        assert not (root / 'employee').exists()
+        assert (root / 'browser-link').stat().st_mode & 0o777 == 0o600
+        values = HOST['browser_inputs'](root, CANDIDATE)
+        assert values['R6_BROWSER_GRANT'] != previous
+        previous = values['R6_BROWSER_GRANT']
+        assert values['R6_BROWSER_SESSION'] != previous
+        assert (root / 'browser-link').read_text().endswith('/__r6/open#' + previous)
+        assert values['R6_BROWSER_EXPIRES'] == str(CANDIDATE['expires_at'])
+        services = yaml.safe_load((ROOT / 'deploy/r6-preview/compose.yml').read_text())['services']
+        for key in values:
+            assert [k for k, service in services.items() if key in str(service)] == ['web']
+        (root / 'browser-session').write_text(previous)
+        with pytest.raises(ValueError):
+            HOST['browser_inputs'](root, CANDIDATE)
+        (root / 'employee').touch()
+        with pytest.raises(ValueError, match='mixed'):
+            HOST['browser_inputs'](root, CANDIDATE)
+        monkeypatch.setitem(g, 'lease_dir', lambda _: root)
+        monkeypatch.setitem(g, 'private_dir', lambda _: None)
+        monkeypatch.setitem(g, 'remove_stale_socket', Mock())
+        monkeypatch.setitem(g, 'subprocess', Mock())
+        (root / 'grant.json').touch()
+        HOST['end_lease'](lease)
+        assert list(root.iterdir()) == [root / 'grant.json']
