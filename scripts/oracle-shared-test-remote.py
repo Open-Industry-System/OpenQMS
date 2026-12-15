@@ -513,6 +513,34 @@ def cleanup_d4(lease):
         raise ValueError('D4 allocation still requires trusted cleanup')
 
 
+def shared_image_tags(helper, slot):
+    # A failed build can leave zero or one image. Never infer the version
+    # from current-release.json, which may still describe a previous lease.
+    pr = helper.pr_number(str(slot['pr']))
+    merge = slot['merge']
+    if not re.fullmatch('[0-9a-f]{40}', merge):
+        raise ValueError('invalid shared-test image revision')
+    expected = {f'openqms-pr-{pr}-{kind}:{merge}' for kind in ('backend', 'web')}
+    present = helper.run('docker', 'image', 'ls', '--format', '{{.Repository}}:{{.Tag}}')
+    return sorted(expected.intersection(present.splitlines()))
+
+
+def cleanup_shared_images(helper, slot):
+    tags = shared_image_tags(helper, slot)
+    if not tags:
+        return
+    images = json.loads(helper.run('docker', 'image', 'inspect', *tags))
+    for tag, image in zip(tags, images, strict=True):
+        labels = image['Config'].get('Labels') or {}
+        if image['RepoTags'] != [tag] or labels.get('org.opencontainers.image.revision') != slot['merge']:
+            raise ValueError('shared-test image ownership mismatch')
+        if helper.run('docker', 'container', 'ls', '-aq', '--filter', 'ancestor=' + image['Id']):
+            raise ValueError('shared-test image still in use')
+    # Remove by exact name without force, after validating the entire inventory.
+    for tag in tags:
+        helper.run('docker', 'image', 'rm', tag)
+
+
 def run(request, preview, queue_type):
     """Reconcile a queue operation with both host deployment locks held."""
     database = state_database()
@@ -604,6 +632,7 @@ def run(request, preview, queue_type):
             cleanup_d4(lease)
         if exists(d4_allocation):
             raise ValueError('D4 allocation still requires trusted cleanup')
+        cleanup_shared_images(helper, slot)
         return slot
 
     # The notification may fail after physical cleanup. Keep the lease held
@@ -612,6 +641,6 @@ def run(request, preview, queue_type):
             or exists(preview.BASE / f'pr-{pr}' / 'preview.env')
             or exists(preview.shared_account_path(lease))
             or exists(d4_allocation)
-            or pr in helper.active_prs()):
+            or pr in helper.active_prs() or shared_image_tags(helper, slot)):
         raise ValueError('shared-test cleanup is not complete')
     return queue.acknowledge(lease, 'released')

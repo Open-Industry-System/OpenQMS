@@ -1,3 +1,9 @@
+### 2026-12-15 — 共享测试位释放时回收应用镜像
+
+- [PR #77 的部署](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49455919148)已完成 `416cc57c` 的前后端构建。宿主磁盘写满，Docker 健康检查无法写入临时文件。排查时根分区仅余 164 MiB，测试位空闲但仍有 52 个 PR 镜像标签。
+- 在双锁内清理 42 个已释放版本的旧镜像标签，保留 #77 镜像和数据卷。根分区使用率降至 60%。[原版本重试成功](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49474093584)，公网首页和健康检查均返回 200，版本标头与运行镜像一致。[普通预览待人工验收](https://github.com/Open-Industry-System/OpenQMS/pull/77#issuecomment-7693064021)。
+- [租约清理](docs/shared-test-queue.md#部署失败后重试)增加本轮 PR 和合并版本的镜像回收。发布自动化 450 项和 29 个子测试通过。本机 Docker 实测保留其他 PR 的镜像、拒绝删除停用容器引用的镜像并允许重复释放。待合入后同步受信宿主脚本。
+
 ### 2026-12-14 — 减少 PR 预览验收同步的 GitHub API 请求
 
 - [PR #78 的预览同步](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49246919388) 在重复查询共享发布记录时耗尽 GitHub API 配额，随后写入等待状态也失败。现按轮次复用共享发布和 D4 历史记录，保留逐 PR 核验，明确限流时[最多重试两次](docs/shared-test-queue.md#运行契约)。
