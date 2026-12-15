@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Table,
   Button,
@@ -47,6 +47,7 @@ export default function MsaStudyListPage() {
 
   const [studies, setStudies] = useState<MsaStudyOverview[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -77,31 +78,34 @@ export default function MsaStudyListPage() {
     return variantMap[key] || "draft";
   };
 
+  const latest = useRef(0);
   const fetchStudies = useCallback(async () => {
+    const request = ++latest.current;
     setLoading(true);
     try {
       const params: Record<string, unknown> = { page, page_size: pageSize };
-      if (filterType) params.type = filterType;
+      if (filterType) params.type = MSA_TYPE_KEY[filterType];
       if (filterStatus) params.status = filterStatus;
+      if (filterSearch.trim()) params.search = filterSearch.trim();
       const resp = await listMsaStudies(params);
-      let items = resp.items;
-      if (filterSearch) {
-        const s = filterSearch.toLowerCase();
-        items = items.filter(
-          (i) =>
-            i.study_no.toLowerCase().includes(s) ||
-            i.title.toLowerCase().includes(s) ||
-            (i.gauge_name && i.gauge_name.toLowerCase().includes(s))
-        );
-      }
-      setStudies(items);
+      if (request !== latest.current) return;
+      setLoadFailed(false);
+      setStudies(resp.items);
       setTotal(resp.total);
     } catch {
-      message.error(t("study.listLoadFailed"));
+      if (request !== latest.current) return;
+      setLoadFailed(true);
+      setStudies([]);
+      setTotal(0);
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
-  }, [page, pageSize, filterSearch, filterType, filterStatus, t]);
+  }, [page, pageSize, filterSearch, filterType, filterStatus]);
+
+  const search = () => {
+    if (page !== 1) setPage(1);
+    else if (!loading) void fetchStudies();
+  };
 
   useEffect(() => {
     fetchStudies();
@@ -255,7 +259,7 @@ export default function MsaStudyListPage() {
                 {t("study.new")}
               </Button>
             )}
-            <Button icon={<ReloadOutlined />} onClick={fetchStudies}>
+            <Button icon={<ReloadOutlined />} disabled={loading} onClick={fetchStudies}>
               {tc("actions.refresh")}
             </Button>
           </Space>
@@ -267,8 +271,8 @@ export default function MsaStudyListPage() {
             allowClear
             style={{ width: 220 }}
             value={filterSearch}
-            onChange={(e) => setFilterSearch(e.target.value)}
-            onPressEnter={() => setPage(1)}
+            onChange={(e) => { setFilterSearch(e.target.value); setPage(1); }}
+            onPressEnter={search}
           />
           <Select
             placeholder={t("study.columns.type")}
@@ -300,7 +304,7 @@ export default function MsaStudyListPage() {
             <Option value="ongoing">{t("study.status.ongoing")}</Option>
             <Option value="completed">{t("study.status.completed")}</Option>
           </Select>
-          <Button type="primary" onClick={() => setPage(1)}>
+          <Button type="primary" loading={loading} onClick={search}>
             {tc("actions.search")}
           </Button>
         </Space>
@@ -310,6 +314,7 @@ export default function MsaStudyListPage() {
           rowKey="study_id"
           columns={columns}
           dataSource={studies}
+          locale={loadFailed ? { emptyText: <span role="alert">{t("study.listLoadFailed")}</span> } : undefined}
           loading={loading}
           pagination={{
             current: page,

@@ -407,3 +407,25 @@ async def test_msa15_tenant_mismatch_denies_direct_calibration_history_access(db
     )
     assert response.status_code == 403, response.text
     assert "tenant mismatch" in response.text.lower()
+
+
+async def test_msa15_overview_search_filters_authorized_results_before_paging(db, request_as, make_gauge, actors):
+    engineer = actors["engineer"].user_id
+    gauge = await make_gauge("pump")
+    gauge.name = "PV42 独立量仪"
+    target = await seed_study(db, gauge, engineer)
+    target.title = "OP42 局部测量"
+    await seed_study(db, await make_gauge("pump"), engineer)
+    hidden = await seed_study(db, await make_gauge("other_line"), engineer)
+    hidden.title = target.title
+    await db.flush()
+
+    for keyword in [target.study_no.lower(), " op42 ", gauge.name]:
+        result = result_body(await request_as("viewer", "GET", "/msa/studies", params={
+            "search": keyword, "page_size": 1, "type": "grr",
+        }))
+        assert result["total"] == 1
+        assert [row["study_id"] for row in result["items"]] == [str(target.study_id)]
+
+    denied = result_body(await request_as("viewer", "GET", "/msa/studies", params={"search": hidden.study_no}))
+    assert denied["total"] == 0 and denied["items"] == []

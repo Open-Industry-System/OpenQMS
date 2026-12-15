@@ -22,6 +22,12 @@ python3 scripts/module_gates.py --collect
 
 复查时运行 `make check-module-gates MODULE=quality-workbench LAYER=browser` 和 `make check-module-gates MODULE=iqc LAYER=browser`。WB-01 在 390 像素宽的窗口中打开并关闭导航，在 1024 像素宽的窗口中添加组件后取消。IQC-01 在 1280×720 窗口中打开长表单，检查滚动前后的底部操作并取消。新增交互仍需验证关键内容和按钮可用，避免只断言弹窗存在。
 
+按钮交互通过模块用例验证。运行 `python3 scripts/module_gates.py --module quality-workbench --module account-access --module msa --layer browser`，按需保留对应模块。用例等待请求、控件状态和业务结果，分别检查以下行为。
+
+- [工作台](../frontend/e2e/specs/m1-core/quality-workbench-gates.spec.ts)延迟布局写入，双击「完成」或「恢复默认」只发一次 PUT。模拟写入失败后可重试，模拟组件刷新失败时能分辨布局已经保存。
+- [账号与集成](../frontend/e2e/specs/m1-core/account-access-gates.spec.ts)先模拟加载和保存失败，再通过隔离后端保存审查标准，重载页面核对草稿内容。ERP 批次追溯使用模拟响应检查空输入、连续回车、失败重试及修改批次后清空旧结果，不连接外部 ERP。
+- [MSA](../frontend/e2e/specs/m1-core/msa-gates.spec.ts)使用隔离库中的量具和研究，检查输入、搜索按钮、回车、请求失败与恢复，以及编辑和查看入口。运行 `make check-module-gates MODULE=msa LAYER=backend` 复核授权和分页。
+
 此前通用的账号、FMEA 和 CAPA 浏览器冒烟由对应模块门禁接管。账号导航和 PFMEA 建草稿、列表重开、推荐入口已纳入门禁。CAPA 真实阶段推进、AI 草稿和外部联动的独立验证沿用专项用例。
 
 GitHub Actions 使用同一批业务门禁。全量后端自动收集业务门禁，包括 Agent 的取数、草稿和任务生命周期用例。按模块路由的后端检查同时选择相关业务门禁和技术回归。前端检查在类型检查和构建后执行登记的 Vitest 门禁。浏览器保护在已核验的数据库中运行完整 Agent 门禁。其余模块由 `module-browser` 调用 `python3 scripts/module_gates.py --compose-browser`，每个模块使用独立的 Compose 测试数据。门禁失败会使对应检查失败。

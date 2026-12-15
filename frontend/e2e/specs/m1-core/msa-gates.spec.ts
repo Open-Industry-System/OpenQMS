@@ -68,6 +68,56 @@ async function compute(page: Page, study: { id: string; title: string }) {
   await expect(page.getByText(/^\+?0\.0050?(?:\s*mm)?$/)).toBeVisible();
 }
 
+test("MSA-15 台账和研究首页可按编号搜索并再次刷新", async ({ page, study }) => {
+  for (const [path, endpoint, keyword, failure] of [
+    ["/msa/gauges", "/api/gauges", study.gaugeNo, "加载量具列表失败"],
+    ["/msa/studies", "/api/msa/studies", study.number, "加载研究列表失败"],
+  ]) {
+    await page.goto(path);
+    const main = page.getByRole("main");
+    const input = main.getByRole("textbox").first();
+    const search = main.getByRole("button", { name: /搜\s*索/ });
+    for (const act of [() => input.fill(keyword), () => search.click(), () => input.press("Enter")]) {
+      const [response] = await Promise.all([
+        page.waitForResponse(r => {
+          const url = new URL(r.url());
+          return url.pathname === endpoint && url.searchParams.get("search") === keyword;
+        }),
+        act(),
+      ]);
+      expect(response.ok()).toBe(true);
+      await expect(search).not.toHaveClass(/ant-btn-loading/);
+      await expect(main.getByText(keyword, { exact: true })).toBeVisible();
+    }
+    await page.route(`**${endpoint}?*`, route => route.fulfill({ status: 500, json: {} }), { times: 1 });
+    await input.fill(keyword + "-missing");
+    await expect(main.getByRole("alert").filter({ hasText: failure })).toBeVisible();
+    await expect(main.getByText(keyword, { exact: true })).toBeHidden();
+    await input.fill(keyword);
+    await expect(main.getByText(keyword, { exact: true })).toBeVisible();
+    await expect(main.getByText(failure)).toBeHidden();
+  }
+});
+
+test("MSA-15 量具编辑直达已填表单，取消后查看仍是原值", async ({ page, study }) => {
+  const main = page.getByRole("main");
+  const row = main.getByRole("row").filter({ hasText: study.gaugeNo });
+  const number = main.getByRole("textbox", { name: "量具编号" });
+  await page.goto("/msa/gauges");
+  await main.getByRole("textbox").first().fill(study.gaugeNo);
+  await row.getByRole("button", { name: /编\s*辑/ }).click();
+  await expect(number).toHaveValue(study.gaugeNo);
+  await number.fill("未保存的修改");
+  await main.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(number).toBeHidden();
+  await expect(main.getByText(study.gaugeNo, { exact: true })).toBeVisible();
+  await main.getByRole("button", { name: /返\s*回/ }).click();
+  await main.getByRole("textbox").first().fill(study.gaugeNo);
+  await row.getByRole("button", { name: /查\s*看/ }).click();
+  await expect(main.getByText(study.gaugeNo, { exact: true })).toBeVisible();
+  await expect(number).toBeHidden();
+});
+
 test("MSA-08 工程师计算十次读数的偏倚并核对结果", async ({ page, study }) => {
   await compute(page, study);
   const engineer = await seededSession("engineer");

@@ -327,6 +327,47 @@ test.describe("工作台管理员", () => {
     await expect(add).toBeHidden();
   });
 
+  for (const action of ["完成", "恢复默认"]) {
+    test(`WB-01 ${action}双击只保存一次，区分写入与刷新失败`, async ({ page }) => {
+      const main = await openWorkbench(page);
+      await main.getByRole("button", { name: "编辑布局" }).click();
+      const button = main.getByRole("button", { name: action });
+      let writes = 0;
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/api/dashboard/layout*", async route => {
+        if (route.request().method() !== "PUT") return route.continue();
+        writes++;
+        await pending;
+        if (action === "完成" && writes === 1) return route.fulfill({ status: 500, json: {} });
+        await route.continue();
+      });
+      if (action === "恢复默认") {
+        await page.route("**/api/dashboard/widgets*", route => route.fulfill({ status: 500, json: {} }));
+      }
+      try {
+        await button.dblclick();
+        await expect.poll(() => writes).toBe(1);
+        await expect(button).toBeDisabled();
+        await expect(main.getByRole("button", { name: /取\s*消/ })).toBeDisabled();
+      } finally {
+        release();
+      }
+      if (action === "完成") {
+        await expect(page.getByText("保存失败", { exact: true })).toBeVisible();
+        await button.click();
+        await expect(page.getByText("布局已保存")).toBeVisible();
+        await expect(main.getByRole("button", { name: "编辑布局" })).toBeEnabled();
+        expect(writes).toBe(2);
+      } else {
+        await expect(page.getByText("已恢复默认布局")).toBeVisible();
+        await expect(page.getByText("仪表盘加载失败")).toBeVisible();
+        await expect(page.getByText("恢复失败", { exact: true })).toHaveCount(0);
+        expect(writes).toBe(1);
+      }
+    });
+  }
+
   test("WB-15 Admin 的同厂汇总可看到两条苏州授权产品线", async ({ page }) => {
     await openWorkbench(page);
     const response = await apiGet(page, "/group/dashboard");

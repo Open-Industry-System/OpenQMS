@@ -22,7 +22,7 @@ import {
   EditOutlined,
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useAuthStore } from "../../store/authStore";
 import { usePermission } from "../../hooks/usePermission";
 import type { Gauge, GaugeCalibration } from "../../types";
@@ -49,7 +49,14 @@ export default function GaugeDetailPage() {
 
   const [gauge, setGauge] = useState<Gauge | null>(null);
   const [loading, setLoading] = useState(true);
-  const [editing, setEditing] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const editing = canEdit("msa") && params.get("edit") === "1";
+  const setEditing = (open: boolean) => {
+    const next = new URLSearchParams(params);
+    if (open) next.set("edit", "1");
+    else next.delete("edit");
+    setParams(next, { replace: true });
+  };
   const [saving, setSaving] = useState(false);
   const [infoForm] = Form.useForm();
 
@@ -110,7 +117,7 @@ export default function GaugeDetailPage() {
   }, [gauge, editing, infoForm]);
 
   const handleSaveInfo = async () => {
-    if (!id) return;
+    if (!id || !editing || saving) return;
     try {
       const values = await infoForm.validateFields();
       setSaving(true);
@@ -215,7 +222,7 @@ export default function GaugeDetailPage() {
               <Space>
                 {editing ? (
                   <>
-                    <Button onClick={handleCancelEdit}>{tc("actions.cancel")}</Button>
+                    <Button disabled={saving} onClick={handleCancelEdit}>{tc("actions.cancel")}</Button>
                     <Button type="primary" loading={saving} onClick={handleSaveInfo}>
                       {tc("actions.save")}
                     </Button>
@@ -230,7 +237,7 @@ export default function GaugeDetailPage() {
           }
         >
           {editing ? (
-            <Form form={infoForm} layout="vertical">
+            <Form form={infoForm} layout="vertical" disabled={saving}>
               <Row gutter={16}>
                 <Col span={12}>
                   <Form.Item label={t("gauge.fields.gauge_no")} name="gauge_no" rules={[{ required: true }]}>

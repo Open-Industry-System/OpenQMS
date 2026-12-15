@@ -1,5 +1,9 @@
 {
   "reviewSkills": {
+    "saved": "Review standard saved",
+    "saveFailed": "Save failed. Your changes are still here. Please retry.",
+    "retry": "Retry",
+    "loadFailed": "Failed to load review standards",
     "title": "Review Skill Management",
     "edit": "Edit",
     "save": "Save",
