@@ -119,6 +119,7 @@ Admin 在业务模块下方找到「系统设置 → 用户管理」，查询账
 
 ## 可执行测试与实测结果
 
+- [共享测试账号复用](../../../backend/tests/account_access_gates/test_shared_demo_accounts.py)检查普通共享站和 R6 合成租户的完整账号清单。业务验收复用 viewer、demo-engineer、demo-manager，独立 D4 门户保留原有两种身份。新增专用业务账号、重试更换用户 ID 或改变报告创建人均会失败。
 - [账号、角色及厂线配置](../../../backend/tests/account_access_gates/test_admin_grants_contract.py)检查建档、停用与恢复、管理权限分工、工厂与产线交集、配置校验与原子保存。
 - [业务访问与撤权](../../../backend/tests/account_access_gates/test_business_scope_contract.py)检查真实接口和数据库结果，覆盖 IQC、CAPA、FMEA 历史、管理评审任务、搜索、证据引用和 Excel 导出。
 - [租户、审计与并发](../../../backend/tests/account_access_gates/test_audit_isolation_contract.py)检查租户内同名账号、记录和导出，验证旧表单冲突、审计写入失败后的事务回滚及授权变更回查。

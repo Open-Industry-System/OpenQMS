@@ -170,6 +170,7 @@
 <p>用授权前、增加宁波、撤销宁波三种状态重跑侧栏、选择器、任务、列表、直接详情、业务动作和集团计数。用管理员视角核对配置，切到陈岚核对实际范围。对照审计记录和业务响应，确认只影响目标账号及所改范围。</p>
 <h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
 <ul>
+<li><a href="../../../backend/tests/account_access_gates/test_shared_demo_accounts.py">共享测试账号复用</a>检查普通共享站和 R6 合成租户的完整账号清单。业务验收复用 viewer、demo-engineer、demo-manager，独立 D4 门户保留原有两种身份。新增专用业务账号、重试更换用户 ID 或改变报告创建人均会失败。</li>
 <li><a href="../../../backend/tests/account_access_gates/test_admin_grants_contract.py">账号、角色及厂线配置</a>检查建档、停用与恢复、管理权限分工、工厂与产线交集、配置校验与原子保存。</li>
 <li><a href="../../../backend/tests/account_access_gates/test_business_scope_contract.py">业务访问与撤权</a>检查真实接口和数据库结果，覆盖 IQC、CAPA、FMEA 历史、管理评审任务、搜索、证据引用和 Excel 导出。</li>
 <li><a href="../../../backend/tests/account_access_gates/test_audit_isolation_contract.py">租户、审计与并发</a>检查租户内同名账号、记录和导出，验证旧表单冲突、审计写入失败后的事务回滚及授权变更回查。</li>

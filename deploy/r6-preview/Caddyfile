@@ -11,8 +11,70 @@
 		max_size 10551296
 	}
 
+	# Public demo passwords are not permission to spend the trial budget.
+	# Keep both browser secrets out of the SPA, backend and request logs.
+	handle /__r6/open {
+		header Cache-Control no-store
+		header Content-Type "text/html; charset=utf-8"
+		header Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+		respond <<HTML
+		<!doctype html><meta charset="utf-8"><title>OpenQMS 共享验收</title>
+		<p>正在验证本轮验收链接…</p>
+		<script>
+		const grant = location.hash.slice(1);
+		history.replaceState(null, "", location.pathname);
+		async function authorize() {
+		  if (location.protocol !== "https:" || !/^[A-Za-z0-9_-]{48}$/.test(grant)) return false;
+		  const result = await fetch("/__r6/authorize", {
+		    method: "POST", headers: {"X-R6-Browser-Grant": grant}, redirect: "error"
+		  });
+		  return result.status === 204;
+		}
+		authorize().catch(() => false).then(ok => {
+		  if (ok) location.replace("/login");
+		  else document.querySelector("p").textContent = "验收链接无效或已过期。请向本轮验收负责人获取私密链接。";
+		});
+		</script>
+		HTML
+	}
+	handle /__r6/authorize {
+		@valid {
+			method POST
+			expression `int({time.now.unix}) < int({env.R6_BROWSER_EXPIRES}) && size({env.R6_BROWSER_GRANT}) == 48 && {http.request.header.X-R6-Browser-Grant} == {env.R6_BROWSER_GRANT}`
+		}
+		header Cache-Control no-store
+		header @valid Set-Cookie "__Host-OpenQMS-R6={env.R6_BROWSER_SESSION}; Path=/; HttpOnly; Secure; SameSite=Strict"
+		respond @valid 204
+		respond 403
+	}
 	handle /api/* {
+		# Permit ordinary demo sign-in and report reads. Some GET requests
+		# (e.g. semantic search) invoke providers, so opt in by route and verb.
+		@locked {
+			not {
+				method POST
+				path /api/auth/login /api/auth/refresh /api/auth/logout
+			}
+			not {
+				method GET HEAD
+				path /api/health /api/auth/me /api/auth/factories /api/dashboard /api/dashboard/kpi /api/dashboard/trends /api/dashboard/summary /api/dashboard/alerts /api/dashboard/tasks /api/dashboard/recent-actions /api/dashboard/layout /api/dashboard/widgets /api/capa /api/capa/capabilities /api/capa/supplier-options
+			}
+			not {
+				method GET HEAD
+				path_regexp report ^/api/capa/[0-9a-f-]{36}(/(d4-candidates|d5-proposals|d5-measures|root-cause-verifications|related-fmea|participants|local-closure|corrective-actions|effectiveness-verifications|outcome-review|draft/capabilities))?$
+			}
+			expression `int({time.now.unix}) >= int({env.R6_BROWSER_EXPIRES}) || size({env.R6_BROWSER_SESSION}) != 48 || {http.request.cookie.__Host-OpenQMS-R6} != {env.R6_BROWSER_SESSION}`
+		}
+		@signout {
+			method POST
+			path /api/auth/logout
+		}
+		header @signout Set-Cookie "__Host-OpenQMS-R6=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict"
+		header @locked Content-Type application/json
+		respond @locked `{"detail":"此操作需要本轮验收授权，请用当前浏览器打开私密验收链接。"}` 403
 		reverse_proxy backend:8000 {
+			header_up -Cookie
+			header_up -X-R6-Browser-Grant
 			header_up X-Tenant-ID {$R6_TENANT}
 		}
 	}
