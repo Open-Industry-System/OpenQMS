@@ -318,6 +318,8 @@ FMEA 草稿保存与正式送审各自独立。DFMEA 和 PFMEA 首次送审、�
 
 控制计划行保存量具与 SPC 控制图关联，校验和批准复用同一套量测证据匹配。发布快照保留量具、控制图、所用 GR&R 研究和计算结果标识。GR&R 正式确认需要 MSA 批准权限和有效校准记录，完成后冻结研究输入、读数及结果。 [量具与 MSA 使用说明](modules/spc-msa.md)
 
+五类 MSA 研究由[同一删除服务](../backend/app/services/msa_study_service.py)在行锁内复核范围和状态，仅允许删除草稿或进行中的研究。[量具删除](../backend/app/services/gauge_service.py)在删除前检查校准记录、计数型研究和控制计划行，防止数据库级联删除或将关联置空。其他受限外键继续由数据库保护。
+
 控制计划修订沿用文档标识，并从最后的批准快照恢复稿件。修订、退回、送审和批准各自保存版本与审计，批准前现场下载和下游查询继续使用上次批准快照。 [控制计划修订门禁](user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md)
 
 ---

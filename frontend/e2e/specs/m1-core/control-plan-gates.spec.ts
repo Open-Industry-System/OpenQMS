@@ -333,7 +333,13 @@ test("CP-14 从控制行关联同厂量具，保存并重开可追溯", async ({
     await openDraft(page, draft.id, draft.number);
     await page.getByRole("button", { name: "查看量测关联", exact: true }).click();
     await expect(dialog.getByRole("link", { name: gaugeNo, exact: true })).toHaveAttribute("href", `/msa/gauges/${gauge.gauge_id}`);
+
+    const deletion = await manager.delete(`/gauges/${gauge.gauge_id}`, { validateStatus: () => true });
+    expect(deletion.status).toBe(400);
+    const { data: preserved } = await manager.get(`${cpApi}/${draft.id}`);
+    expect(preserved.items[0].gauge_id).toBe(gauge.gauge_id);
   } finally {
+    await draft.writeData({ items: [{ ...items[1], gauge_id: null }] });
     await manager.delete(`/gauges/${gauge.gauge_id}`);
   }
 });

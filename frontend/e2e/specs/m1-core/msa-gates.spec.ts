@@ -44,12 +44,16 @@ const test = base.extend<{
         }, productLine);
         await run({ id, number: data.study_no, title, gaugeNo, factory: factory.name });
       } finally {
-        const { data: latest } = await engineer.get(entity);
-        retainedForReview = ["review", "completed"].includes(latest.status);
-        if (!retainedForReview) await engineer.delete(entity);
+        const latest = await engineer.get(entity, { validateStatus: status => status === 200 || status === 404 });
+        retainedForReview = ["review", "completed"].includes(latest.data.status);
+        if (latest.status === 200 && !retainedForReview) await engineer.delete(entity);
       }
     } finally {
-      if (!retainedForReview) await engineer.delete(`/gauges/${gauge.gauge_id}`);
+      if (!retainedForReview) {
+        const path = `/gauges/${gauge.gauge_id}`;
+        const remaining = await engineer.get(path, { validateStatus: status => status === 200 || status === 404 });
+        if (remaining.status === 200) await engineer.delete(path);
+      }
     }
   },
 });
@@ -118,6 +122,61 @@ test("MSA-15 量具编辑直达已填表单，取消后查看仍是原值", asyn
   await expect(number).toBeHidden();
 });
 
+test("MSA-01 已关联研究的量具删除失败，原记录保留且不显示数据库错误", async ({ page, study }) => {
+  const engineer = await seededSession("engineer");
+  const path = `/msa/bias/${study.id}`;
+  const { data: original } = await engineer.get(path);
+  await page.goto("/msa/gauges");
+  const main = page.getByRole("main");
+  await main.getByRole("textbox").first().fill(study.gaugeNo);
+  const row = main.getByRole("row").filter({ hasText: study.gaugeNo });
+  await row.getByRole("button", { name: /删\s*除/ }).click();
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === "DELETE" &&
+      new URL(r.url()).pathname === `/api/gauges/${original.gauge_id}`),
+    page.locator(".ant-popconfirm:visible").getByRole("button", { name: /删\s*除/ }).click(),
+  ]);
+  expect(response.status()).toBe(400);
+  await expect(page.getByText("量具仍有关联记录，无法删除", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: /删\s*除/ })).toBeEnabled();
+  expect((await engineer.get(path)).data.gauge_id).toBe(original.gauge_id);
+});
+
+test("MSA-15 删除研究和量具先确认编号，取消零写入，确认仅删除一次", async ({ page, study }) => {
+  const main = page.getByRole("main");
+  const engineer = await seededSession("engineer");
+  const { data: bias } = await engineer.get(`/msa/bias/${study.id}`);
+  for (const [path, number, endpoint] of [
+    ["/msa/studies", study.number, `/msa/bias/${study.id}`],
+    ["/msa/gauges", study.gaugeNo, `/gauges/${bias.gauge_id}`],
+  ]) {
+    await page.goto(path);
+    await main.getByRole("textbox").first().fill(number);
+    const row = main.getByRole("row").filter({ hasText: number });
+    const remove = row.getByRole("button", { name: /删\s*除/ });
+    const popup = page.locator(".ant-popconfirm:visible");
+    let deletes = 0;
+    page.on("request", req => {
+      if (req.method() === "DELETE" && new URL(req.url()).pathname === "/api" + endpoint) deletes++;
+    });
+    await remove.click();
+    await expect(popup).toContainText(number);
+    await popup.getByRole("button", { name: /取\s*消/ }).click();
+    await expect(popup).toBeHidden();
+    expect(deletes).toBe(0);
+    expect((await engineer.get(endpoint)).status).toBe(200);
+    await remove.click();
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === "DELETE" && new URL(r.url()).pathname === "/api" + endpoint),
+      popup.getByRole("button", { name: /删\s*除/ }).dblclick(),
+    ]);
+    expect(response.ok()).toBe(true);
+    await expect(row).toBeHidden();
+    expect(deletes).toBe(1);
+    expect((await engineer.get(endpoint, { validateStatus: () => true })).status).toBe(404);
+  }
+});
+
 test("MSA-08 工程师计算十次读数的偏倚并核对结果", async ({ page, study }) => {
   await compute(page, study);
   const engineer = await seededSession("engineer");
@@ -149,6 +208,12 @@ test("MSA-12 工程师能提交研究，由质量负责人确认正式结论", a
     await decline.click();
     await expect.poll(async () => (await engineer.get(endpoint)).data.status).toBe("completed");
     expect((await engineer.get(endpoint)).data.accepted_by).toBeNull();
+    await page.goto("/msa/studies");
+    const main = page.getByRole("main");
+    await main.getByRole("textbox").first().fill(study.number);
+    const row = main.getByRole("row").filter({ hasText: study.number });
+    await expect(row).toBeVisible();
+    await expect(row.getByRole("button", { name: /删\s*除/ })).toHaveCount(0);
   } finally {
     await managerContext.close();
   }

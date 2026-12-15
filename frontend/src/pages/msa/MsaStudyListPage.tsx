@@ -5,7 +5,8 @@ import {
   Space,
   Input,
   Select,
-  message,
+  App,
+  Popconfirm,
   Row,
   Col,
   Statistic,
@@ -41,6 +42,8 @@ const MSA_TYPE_KEY: Record<string, string> = {
 export default function MsaStudyListPage() {
   const navigate = useNavigate();
   const { t } = useTranslation("msa");
+  const { message } = App.useApp();
+  const [deleting, setDeleting] = useState(false);
   const { t: tc } = useTranslation("common");
   const _user = useAuthStore((s) => s.user);
   const { canEdit } = usePermission();
@@ -112,6 +115,8 @@ export default function MsaStudyListPage() {
   }, [fetchStudies]);
 
   const handleDelete = async (record: MsaStudyOverview) => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       const typeMap: Record<string, (id: string) => Promise<void>> = {
         GRR: deleteGrrStudy,
@@ -121,13 +126,15 @@ export default function MsaStudyListPage() {
         计数型: deleteAttributeStudy,
       };
       const fn = typeMap[record.type];
-      if (!fn) return;
+      if (!fn) throw new Error("Unknown MSA study type");
       await fn(record.study_id);
       message.success(t("study.deleteSuccess"));
-      fetchStudies();
+      await fetchStudies();
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } };
       message.error(err.response?.data?.detail || t("study.deleteFailed"));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -182,15 +189,18 @@ export default function MsaStudyListPage() {
           >
             {tc("actions.view")}
           </Button>
-          {canEdit('msa') && (
-            <Button
-              size="small"
-              danger
-              icon={<DeleteOutlined />}
-              onClick={() => handleDelete(record)}
+          {canEdit('msa') && ["draft", "ongoing"].includes(record.status) && (
+            <Popconfirm
+              title={t("study.confirmDelete", { number: record.study_no, name: record.title })}
+              okText={tc("actions.delete")}
+              okButtonProps={{ danger: true, loading: deleting }}
+              cancelButtonProps={{ disabled: deleting }}
+              onConfirm={() => handleDelete(record)}
             >
-              {tc("actions.delete")}
-            </Button>
+              <Button size="small" danger disabled={deleting} icon={<DeleteOutlined />}>
+                {tc("actions.delete")}
+              </Button>
+            </Popconfirm>
           )}
         </Space>
       ),

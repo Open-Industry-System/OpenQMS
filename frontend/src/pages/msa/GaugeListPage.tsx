@@ -5,7 +5,8 @@ import {
   Space,
   Input,
   Select,
-  message,
+  App,
+  Popconfirm,
   Row,
   Col,
   Statistic,
@@ -35,6 +36,8 @@ export default function GaugeListPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { t } = useTranslation("msa");
+  const { message } = App.useApp();
+  const [deleting, setDeleting] = useState(false);
   const { t: tc } = useTranslation("common");
   const { canEdit } = usePermission();
 
@@ -123,13 +126,17 @@ export default function GaugeListPage() {
   }, []);
 
   const handleDelete = async (id: string) => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await deleteGauge(id);
       message.success(t("gauge.deleteSuccess"));
-      fetchGauges();
+      await fetchGauges();
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } };
       message.error(err.response?.data?.detail || t("gauge.deleteFailed"));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -218,14 +225,17 @@ export default function GaugeListPage() {
               >
                 {tc("actions.edit")}
               </Button>
-              <Button
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                onClick={() => handleDelete(record.gauge_id)}
+              <Popconfirm
+                title={t("gauge.confirmDelete", { number: record.gauge_no, name: record.name })}
+                okText={tc("actions.delete")}
+                okButtonProps={{ danger: true, loading: deleting }}
+                cancelButtonProps={{ disabled: deleting }}
+                onConfirm={() => handleDelete(record.gauge_id)}
               >
-                {tc("actions.delete")}
-              </Button>
+                <Button size="small" danger disabled={deleting} icon={<DeleteOutlined />}>
+                  {tc("actions.delete")}
+                </Button>
+              </Popconfirm>
             </>
           )}
         </Space>

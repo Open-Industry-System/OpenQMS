@@ -13,7 +13,6 @@ import {
   Row,
   Col,
   Statistic,
-  Popconfirm,
   Tooltip,
 } from "antd";
 import {
@@ -82,6 +81,8 @@ function getProgressPercent(target: string, actual: string | null): number {
   return 0;
 }
 
+type GoalAction = "submit" | "withdraw" | "approve" | "reject" | "archive" | "delete";
+
 export default function QualityGoalListPage() {
   const { t } = useTranslation("qualityGoal");
   const { t: tc } = useTranslation("common");
@@ -104,8 +105,8 @@ export default function QualityGoalListPage() {
   const [activeTab, setActiveTab] = useState("all");
   const [modalOpen, setModalOpen] = useState(false);
   const [editingGoal, setEditingGoal] = useState<QualityGoal | null>(null);
-  const [rejectModalOpen, setRejectModalOpen] = useState(false);
-  const [rejectingGoalId, setRejectingGoalId] = useState<string | null>(null);
+  const [decision, setDecision] = useState<{ action: GoalAction; goal: QualityGoal } | null>(null);
+  const [saving, setSaving] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [users, setUsers] = useState<User[]>([]);
   const [parentGoals, setParentGoals] = useState<QualityGoal[]>([]);
@@ -147,6 +148,8 @@ export default function QualityGoalListPage() {
       setTotal(resp.total);
       setStats(s);
     } catch {
+      setGoals([]);
+      setTotal(0);
       message.error(t("messages.loadFailed", "加载数据失败"));
     } finally {
       setLoading(false);
@@ -187,6 +190,8 @@ export default function QualityGoalListPage() {
   };
 
   const handleSubmitForm = async (values: Record<string, unknown>) => {
+    if (saving) return;
+    setSaving(true);
     try {
       if (editingGoal) {
         await updateQualityGoal(editingGoal.goal_id, {
@@ -213,80 +218,46 @@ export default function QualityGoalListPage() {
         message.success(t("messages.createSuccess", "创建成功"));
       }
       setModalOpen(false);
-      fetchGoals();
+      await fetchGoals();
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed", "操作失败"));
+      message.error(err.response?.data?.detail || tc("messages.operationFailed"));
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
-    try {
-      await deleteQualityGoal(id);
-      message.success(t("messages.deleteSuccess", "删除成功"));
-      fetchGoals();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || t("messages.deleteFailed", "删除失败"));
-    }
+  const closeDecision = () => {
+    setDecision(null);
+    setRejectReason("");
   };
 
-  const handleSubmitForApproval = async (id: string) => {
+  const confirmDecision = async () => {
+    if (!decision || saving || (decision.action === "reject" && !rejectReason.trim())) return;
+    const { action, goal: { goal_id: id, version } } = decision;
+    setSaving(true);
     try {
-      await submitQualityGoal(id);
-      message.success(t("messages.submitSuccess", "已提交审批"));
-      fetchGoals();
+      switch (action) {
+        case "submit": await submitQualityGoal(id); break;
+        case "withdraw": await withdrawQualityGoal(id, version); break;
+        case "approve": await approveQualityGoal(id, version); break;
+        case "reject": await rejectQualityGoal(id, rejectReason.trim(), version); break;
+        case "archive": await archiveQualityGoal(id); break;
+        case "delete": await deleteQualityGoal(id); break;
+      }
+      message.success(t(`messages.${action}Success`));
+      closeDecision();
+      await fetchGoals();
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed", "提交失败"));
-    }
-  };
-
-  const handleWithdraw = async (id: string) => {
-    try {
-      await withdrawQualityGoal(id);
-      message.success(t("messages.withdrawSuccess", "已撤回"));
-      fetchGoals();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed", "撤回失败"));
-    }
-  };
-
-  const handleApprove = async (id: string, version?: number) => {
-    try {
-      await approveQualityGoal(id, version);
-      message.success(t("messages.approveSuccess", "审批通过"));
-      fetchGoals();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed", "审批失败"));
-    }
-  };
-
-  const handleReject = async () => {
-    if (!rejectingGoalId || !rejectReason.trim()) return;
-    try {
-      await rejectQualityGoal(rejectingGoalId, rejectReason);
-      message.success(t("messages.rejectSuccess", "已驳回"));
-      setRejectModalOpen(false);
-      setRejectReason("");
-      setRejectingGoalId(null);
-      fetchGoals();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed", "驳回失败"));
-    }
-  };
-
-  const handleArchive = async (id: string) => {
-    try {
-      await archiveQualityGoal(id);
-      message.success(t("messages.archiveSuccess", "已停用"));
-      fetchGoals();
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err.response?.data?.detail || tc("messages.operationFailed", "停用失败"));
+      const response = (e as { response?: { status: number; data?: { detail?: unknown } } }).response;
+      const detail = response?.data?.detail;
+      message.error(typeof detail === "string" ? detail : tc("messages.operationFailed"));
+      if (response && [400, 403, 404, 409].includes(response.status)) {
+        closeDecision();
+        await fetchGoals();
+      }
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -402,12 +373,10 @@ export default function QualityGoalListPage() {
                 <Button size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)}>
                   {tc("actions.edit", "编辑")}
                 </Button>
-                <Popconfirm title={tc("messages.confirmDelete", "确认删除？")} onConfirm={() => handleDelete(record.goal_id)}>
-                  <Button size="small" danger icon={<DeleteOutlined />}>
-                    {tc("actions.delete", "删除")}
-                  </Button>
-                </Popconfirm>
-                <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => handleSubmitForApproval(record.goal_id)}>
+                <Button size="small" danger icon={<DeleteOutlined />} onClick={() => setDecision({ action: "delete", goal: record })}>
+                  {tc("actions.delete")}
+                </Button>
+                <Button size="small" type="primary" icon={<SendOutlined />} onClick={() => setDecision({ action: "submit", goal: record })}>
                   {tc("actions.submit", "提交")}
                 </Button>
               </>
@@ -415,23 +384,20 @@ export default function QualityGoalListPage() {
             {record.status === "pending" && (
               <>
                 {canEdit('quality_goal') && isOwner && (
-                  <Button size="small" icon={<RollbackOutlined />} onClick={() => handleWithdraw(record.goal_id)}>
+                  <Button size="small" icon={<RollbackOutlined />} onClick={() => setDecision({ action: "withdraw", goal: record })}>
                     {t("actions.withdraw", "撤回")}
                   </Button>
                 )}
                 {canApprove('quality_goal') && (
                   <>
-                    <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => handleApprove(record.goal_id, record.version)}>
+                    <Button size="small" type="primary" icon={<CheckOutlined />} onClick={() => setDecision({ action: "approve", goal: record })}>
                       {tc("actions.approve", "通过")}
                     </Button>
                     <Button
                       size="small"
                       danger
                       icon={<CloseOutlined />}
-                      onClick={() => {
-                        setRejectingGoalId(record.goal_id);
-                        setRejectModalOpen(true);
-                      }}
+                      onClick={() => setDecision({ action: "reject", goal: record })}
                     >
                       {tc("actions.reject", "驳回")}
                     </Button>
@@ -456,11 +422,9 @@ export default function QualityGoalListPage() {
                   </Tooltip>
                 )}
                 {canApprove('quality_goal') && (
-                  <Popconfirm title={tc("messages.confirmDelete", "确认停用？")} onConfirm={() => handleArchive(record.goal_id)}>
-                    <Button size="small" icon={<InboxOutlined />}>
-                      {t("actions.archive", "停用")}
-                    </Button>
-                  </Popconfirm>
+                  <Button size="small" icon={<InboxOutlined />} onClick={() => setDecision({ action: "archive", goal: record })}>
+                    {t("actions.archive")}
+                  </Button>
                 )}
               </>
             )}
@@ -566,10 +530,15 @@ export default function QualityGoalListPage() {
         title={editingGoal ? t("modal.editGoal", "编辑质量目标") : t("modal.newGoal", "新建质量目标")}
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
+        confirmLoading={saving}
+        closable={!saving}
+        keyboard={!saving}
+        maskClosable={!saving}
+        cancelButtonProps={{ disabled: saving }}
         onOk={() => form.submit()}
         width={600}
       >
-        <Form form={form} layout="vertical" onFinish={handleSubmitForm}>
+        <Form form={form} disabled={saving} layout="vertical" onFinish={handleSubmitForm}>
           <Form.Item name="level" label={t("form.level", "层级")} rules={[{ required: true, message: t("validation.levelRequired", "请选择层级") }]}>
             <Select
               placeholder={t("placeholder.selectLevel", "选择层级")}
@@ -627,21 +596,37 @@ export default function QualityGoalListPage() {
       </Modal>
 
       <Modal
-        title={t("modal.rejectReason", "驳回理由")}
-        open={rejectModalOpen}
-        onCancel={() => {
-          setRejectModalOpen(false);
-          setRejectReason("");
-          setRejectingGoalId(null);
+        title={decision && t(`confirm.${decision.action}`)}
+        open={!!decision}
+        onCancel={closeDecision}
+        onOk={confirmDecision}
+        okText={tc("actions.confirm")}
+        confirmLoading={saving}
+        closable={!saving}
+        keyboard={!saving}
+        maskClosable={false}
+        cancelButtonProps={{ disabled: saving }}
+        okButtonProps={{
+          danger: !!decision && ["delete", "archive", "reject"].includes(decision.action),
+          disabled: decision?.action === "reject" && !rejectReason.trim(),
         }}
-        onOk={handleReject}
       >
-        <Input.TextArea
-          rows={4}
-          placeholder={t("placeholder.rejectReason", "请输入驳回理由")}
-          value={rejectReason}
-          onChange={(e) => setRejectReason(e.target.value)}
-        />
+        {decision && (
+          <p>
+            {decision.goal.doc_no} · {decision.goal.name} · {decision.goal.target_value}
+            {decision.goal.status === "pending" && ` · V${decision.goal.version}`}
+          </p>
+        )}
+        {decision?.action === "reject" && (
+          <Input.TextArea
+            rows={4}
+            disabled={saving}
+            aria-label={t("modal.rejectReason")}
+            placeholder={t("placeholder.rejectReason")}
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+          />
+        )}
       </Modal>
     </PageShell>
   );

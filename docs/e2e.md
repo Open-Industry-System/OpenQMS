@@ -28,6 +28,12 @@ python3 scripts/module_gates.py --collect
 - [账号与集成](../frontend/e2e/specs/m1-core/account-access-gates.spec.ts)先模拟加载和保存失败，再通过隔离后端保存审查标准，重载页面核对草稿内容。ERP 批次追溯使用模拟响应检查空输入、连续回车、失败重试及修改批次后清空旧结果，不连接外部 ERP。
 - [MSA](../frontend/e2e/specs/m1-core/msa-gates.spec.ts)使用隔离库中的量具和研究，检查输入、搜索按钮、回车、请求失败与恢复，以及编辑和查看入口。运行 `make check-module-gates MODULE=msa LAYER=backend` 复核授权和分页。
 
+业务写入门禁在隔离数据库中执行。用 `python3 scripts/module_gates.py --module quality-goal --module msa --module control-plan --layer browser` 复查操作，改用 `--layer backend` 核对权限、状态、审计与关联数据。
+
+- [质量目标](../frontend/e2e/specs/m1-core/quality-goal-gates.spec.ts)核对目标编号、版本、取消、重复确认和失败重试。延迟请求后放行真实写入，只有驳回重试场景的首次失败使用模拟响应。另一会话撤回重提后，旧弹窗不能驳回替代版本。
+- [MSA](../frontend/e2e/specs/m1-core/msa-gates.spec.ts)核对删除取消时没有请求、双击确认只删除一次，随后独立读取研究和量具。已完成的研究不提供删除按钮。删除受限时要显示可读原因并保留记录。
+- [控制计划](../frontend/e2e/specs/m1-core/control-plan-gates.spec.ts)在控制行关联量具后尝试删除，重读计划确认关联仍在。清理测试数据先解除草稿关联，再删除测试量具。
+
 此前通用的账号、FMEA 和 CAPA 浏览器冒烟由对应模块门禁接管。账号导航和 PFMEA 建草稿、列表重开、推荐入口已纳入门禁。CAPA 真实阶段推进、AI 草稿和外部联动的独立验证沿用专项用例。
 
 GitHub Actions 使用同一批业务门禁。全量后端自动收集业务门禁，包括 Agent 的取数、草稿和任务生命周期用例。按模块路由的后端检查同时选择相关业务门禁和技术回归。前端检查在类型检查和构建后执行登记的 Vitest 门禁。浏览器保护在已核验的数据库中运行完整 Agent 门禁。其余模块由 `module-browser` 调用 `python3 scripts/module_gates.py --compose-browser`，每个模块使用独立的 Compose 测试数据。门禁失败会使对应检查失败。

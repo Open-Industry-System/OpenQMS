@@ -18,6 +18,7 @@ from app.models.grr import GrrStudy
 from app.models.linearity import LinearityStudy
 from app.models.spc import InspectionCharacteristic
 from app.models.stability import StabilityStudy
+from app.services.msa_study_service import delete_study
 from app.services import (
     attribute_engine,
     attribute_service,
@@ -198,7 +199,7 @@ async def delete_grr(
         raise HTTPException(status_code=404, detail="GRR study not found")
     _check_factory_access(study, scope, "GRR study")
     try:
-        await grr_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "GRR study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -456,7 +457,7 @@ async def delete_bias(
         raise HTTPException(status_code=404, detail="bias study not found")
     _check_factory_access(study, scope, "Bias study")
     try:
-        await bias_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "bias study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -740,7 +741,7 @@ async def delete_linearity(
         raise HTTPException(status_code=404, detail="linearity study not found")
     _check_factory_access(study, scope, "Linearity study")
     try:
-        await linearity_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "linearity study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -985,7 +986,7 @@ async def delete_stability(
         raise HTTPException(status_code=404, detail="stability study not found")
     _check_factory_access(study, scope, "Stability study")
     try:
-        await stability_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "stability study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1231,7 +1232,7 @@ async def delete_attribute(
         raise HTTPException(status_code=404, detail="attribute study not found")
     _check_factory_access(study, scope, "Attribute study")
     try:
-        await attribute_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "attribute study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

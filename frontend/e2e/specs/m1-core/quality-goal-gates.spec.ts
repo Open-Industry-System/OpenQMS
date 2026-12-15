@@ -197,6 +197,36 @@ test.describe("质量目标编制者视角", () => {
   });
 });
 
+async function confirmOnce(page: Page, goal: Goal, action: string) {
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(goal.doc_no);
+  const confirm = control(dialog, /确\s*认/);
+  const endpoint = `/api/quality-goals/${goal.goal_id}/${action}`;
+  let writes = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const pattern = `**${endpoint}`;
+  await page.route(pattern, async route => {
+    writes++;
+    await pending;
+    await route.continue();
+  });
+  const result = page.waitForResponse(r => new URL(r.url()).pathname === endpoint && r.request().method() === "POST");
+  try {
+    await confirm.dblclick();
+    await expect.poll(() => writes).toBe(1);
+    await expect(control(dialog, /取\s*消/)).toBeDisabled();
+  } finally {
+    release();
+  }
+  const response = await result;
+  expect(response.ok()).toBeTruthy();
+  await expect(dialog).toBeHidden();
+  expect(writes).toBe(1);
+  await page.unroute(pattern);
+  return response.json() as Promise<Goal>;
+}
+
 test.describe("质量目标审批者视角", () => {
   test.use({ storageState: "e2e/.storage-state/manager.json" });
 
@@ -205,13 +235,21 @@ test.describe("质量目标审批者视角", () => {
     const pending = goalRow(main, goals.pending);
     await expect(pending.getByText("待审批", { exact: true })).toBeVisible();
 
-    const [response] = await Promise.all([
-      page.waitForResponse(result => result.request().method() === "POST"
-        && new URL(result.url()).pathname === `/api/quality-goals/${goals.pending.goal_id}/approve`),
-      control(pending, /批准|通过/).click(),
-    ]);
-    expect(response.ok()).toBeTruthy();
-    const approved: Goal = await response.json();
+    const approve = control(pending, /批准|通过/);
+    let attempts = 0;
+    page.on("request", request => {
+      if (request.url().endsWith(`/${goals.pending.goal_id}/approve`)) attempts++;
+    });
+    await approve.dblclick();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText(goals.pending.name);
+    await expect(dialog).toContainText("V1");
+    await control(dialog, /取\s*消/).click();
+    await expect(dialog).toBeHidden();
+    expect(attempts).toBe(0);
+    await approve.click();
+    const approved = await confirmOnce(page, goals.pending, "approve");
+    expect(attempts).toBe(1);
     const manager = await seededSession("manager");
     const { data: identity } = await manager.get<{ user_id: string }>("/auth/me");
     expect(approved.approved_by).toBe(identity.user_id);
@@ -219,6 +257,95 @@ test.describe("质量目标审批者视角", () => {
     await expect(pending.getByText("生效中", { exact: true })).toBeVisible();
     await page.reload();
     await expect(pending.getByText("生效中", { exact: true })).toBeVisible();
+  });
+
+  test("QG-04 提交、撤回、重提和驳回均只写一次，失败保留理由", async ({ page, goals }) => {
+    const goal = goals.draft;
+    const row = goalRow(await goalList(page), goal);
+    const dialog = page.getByRole("dialog");
+    const manager = await seededSession("manager");
+    const path = `/quality-goals/${goal.goal_id}`;
+    const submit = async () => {
+      await control(row, /提\s*交/).click();
+      await confirmOnce(page, goal, "submit");
+      await expect(row.getByText("待审批", { exact: true })).toBeVisible();
+    };
+    await submit();
+    await control(row, /撤\s*回/).click();
+    await confirmOnce(page, goal, "withdraw");
+    await expect(row.getByText("草稿", { exact: true })).toBeVisible();
+    await submit();
+    await control(row, /驳\s*回/).click();
+    await expect(dialog).toContainText("V2");
+    const reason = dialog.getByRole("textbox");
+    const confirm = control(dialog, /确\s*认/);
+    await reason.fill("   ");
+    await expect(confirm).toBeDisabled();
+    const text = "请补充抽样依据";
+    await reason.fill(text);
+    await page.route(`**/api${path}/reject`, route => route.fulfill({
+      status: 500, json: { detail: "暂时无法驳回" },
+    }), { times: 1 });
+    await confirm.click();
+    await expect(page.getByText("暂时无法驳回")).toBeVisible();
+    await expect(reason).toHaveValue(text);
+    expect((await manager.get(path)).data.status).toBe("pending");
+    await confirmOnce(page, goal, "reject");
+    await page.reload();
+    await expect(row.getByText("草稿", { exact: true })).toBeVisible();
+    expect((await manager.get(path)).data.reject_reason).toBe(text);
+  });
+
+  test("QG-04 旧弹窗不能驳回另一会话重提的新版本", async ({ page, goals }) => {
+    const manager = await seededSession("manager");
+    const path = `/quality-goals/${goals.draft.goal_id}`;
+    const { data: original } = await manager.post(path + "/submit");
+    const row = goalRow(await goalList(page), goals.draft);
+    const dialog = page.getByRole("dialog");
+    try {
+      await control(row, /驳\s*回/).click();
+      await expect(dialog).toContainText(`V${original.version}`);
+      await dialog.getByRole("textbox").fill("仅适用于旧版本");
+      await manager.post(path + "/withdraw", { version: original.version });
+      const { data: replacement } = await manager.post(path + "/submit");
+      expect(replacement.version).toBeGreaterThan(original.version);
+      await control(dialog, /确\s*认/).click();
+      await expect(page.getByText("送审版本已更新，请刷新后再操作")).toBeVisible();
+      await expect(dialog).toBeHidden();
+      const { data } = await manager.get(path);
+      expect(data.status).toBe("pending");
+      expect(data.version).toBe(replacement.version);
+      await control(row, /驳\s*回/).click();
+      await expect(dialog).toContainText(`V${replacement.version}`);
+      await expect(dialog.getByRole("textbox")).toHaveValue("");
+    } finally {
+      const { data } = await manager.get(path);
+      if (data.status === "pending") await manager.post(path + "/withdraw", { version: data.version });
+    }
+  });
+
+  test("QG-04 删除与停用分别提示目标和后果，取消不写入", async ({ page, goals }) => {
+    const main = await goalList(page);
+    const dialog = page.getByRole("dialog");
+    const writes: string[] = [];
+    page.on("request", request => {
+      if (request.url().includes("/api/quality-goals/") && ["POST", "DELETE"].includes(request.method())) {
+        writes.push(request.method());
+      }
+    });
+    for (const [goal, button, title] of [
+      [goals.draft, /删\s*除/, "永久删除此目标草稿？"],
+      [goals.active, /停\s*用/, "停用此目标？"],
+    ] as const) {
+      const row = goalRow(main, goal);
+      await control(row, button).click();
+      await expect(dialog).toContainText(title);
+      await expect(dialog).toContainText(goal.doc_no);
+      await control(dialog, /取\s*消/).click();
+      await expect(dialog).toBeHidden();
+      await expect(control(row, button)).toBeEnabled();
+    }
+    expect(writes).toEqual([]);
   });
 
   test("QG-18 Manager 下载正式 Excel，文件能离线复核目标和周期", async ({ page, goals }, info) => {
