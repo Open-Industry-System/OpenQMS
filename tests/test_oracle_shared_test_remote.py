@@ -92,6 +92,7 @@ def host(tmp_path, monkeypatch):
     helper.ROUTES = tmp_path / 'routes'
     helper.ROUTES.mkdir()
     helper.active_prs = Mock(return_value=set())
+    helper.run = Mock(return_value='')
     helper.validate = Mock()
     helper.reload = Mock()
     helper.cleanup = Mock(side_effect=lambda _: setattr(helper.active_prs, 'return_value', set()))
@@ -233,6 +234,65 @@ def test_failed_cleanup_preserves_slot_across_retries(host):
     run(host, 'release', lease=slot['lease'])
     run(host, 'released', lease=slot['lease'])
     assert run(host, 'tick', eligible=eligible)['pr'] == 46
+
+
+def preview_image(tag):
+    return {
+        'Id': 'sha256:' + ('1' if '-backend:' in tag else '2') * 64,
+        'RepoTags': [tag],
+        'Config': {'Labels': {'org.opencontainers.image.revision': tag.split(':')[1]}},
+    }
+
+
+@pytest.mark.parametrize('kinds', [('backend',), ('backend', 'web')])
+def test_failed_release_removes_only_built_images_and_allows_replay(host, kinds):
+    slot = run(host, 'tick', eligible=[identity(77)])
+    lease, merge = slot['lease'], slot['merge']
+    run(host, 'deploy-failed', lease=lease)
+    tags = [f'openqms-pr-77-{kind}:{merge}' for kind in kinds]
+    other = [f'openqms-pr-7-web:{merge}', 'openqms-pr-77-backend:' + 'a' * 40,
+             f'openqms-r6-verify:{merge}']
+    images = other + tags
+
+    def docker(command, resource, action, *args):
+        assert command == 'docker'
+        if (resource, action) == ('image', 'ls'):
+            return '\n'.join(images)
+        if (resource, action) == ('image', 'inspect'):
+            assert list(args) == tags
+            return json.dumps([preview_image(tag) for tag in tags])
+        if (resource, action) == ('container', 'ls'):
+            return ''
+        assert (resource, action) == ('image', 'rm')
+        tag, = args
+        images.remove(tag)
+
+    host[0].helper.run.side_effect = docker
+    with pytest.raises(ValueError, match='cleanup is not complete'):
+        run(host, 'released', lease=lease)
+    run(host, 'release', lease=lease)
+    run(host, 'release', lease=lease)
+    assert images == other
+    assert run(host, 'released', lease=lease)['phase'] == 'idle'
+
+
+@pytest.mark.parametrize('reason', ['revision', 'alias', 'container'])
+def test_unsafe_second_image_preserves_both_tags_and_lease(host, reason):
+    slot = run(host, 'tick', eligible=[identity(77)])
+    lease, merge = slot['lease'], slot['merge']
+    run(host, 'deploy-failed', lease=lease)
+    tags = [f'openqms-pr-77-{kind}:{merge}' for kind in ('backend', 'web')]
+    images = [preview_image(tag) for tag in tags]
+    if reason == 'revision':
+        images[1]['Config']['Labels']['org.opencontainers.image.revision'] = '0' * 40
+    if reason == 'alias':
+        images[1]['RepoTags'].append('other:latest')
+    docker = host[0].helper.run
+    docker.side_effect = ['\n'.join(tags), json.dumps(images), '', 'stopped-container']
+    with pytest.raises(ValueError, match='ownership mismatch|still in use'):
+        run(host, 'release', lease=lease)
+    assert not any('rm' in call.args for call in docker.call_args_list)
+    assert run(host, 'status')['phase'] == 'releasing'
 
 
 def test_current_deploying_lease_required_and_legacy_cleanup_rejected(host):
