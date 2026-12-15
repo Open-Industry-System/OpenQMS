@@ -197,11 +197,19 @@ WITH target AS (
     FROM capa_eightd r
     JOIN users employee ON employee.user_id = r.created_by
     JOIN role_definitions role ON role.id = employee.role_id
+    JOIN role_permissions edit ON edit.role_id = role.id AND edit.module = 'capa' AND edit.permission_level >= 3
+    JOIN role_permissions initiate ON initiate.role_id = role.id AND initiate.module = 'agent_task'
+        AND initiate.permission_level >= 2
+    JOIN role_permissions source ON source.role_id = role.id AND source.module = 'fmea' AND source.permission_level >= 1
+    JOIN fmea_documents basis ON basis.fmea_id = r.fmea_ref_id AND basis.factory_id = r.factory_id
+        AND basis.product_line_code = r.product_line_code
+    JOIN factories factory ON factory.id = r.factory_id AND factory.is_active
+    JOIN product_lines line ON line.code = r.product_line_code AND line.factory_id = factory.id AND line.is_active
     JOIN user_factories f ON f.user_id = employee.user_id AND f.factory_id = r.factory_id
     JOIN user_product_lines l ON l.user_id = employee.user_id AND l.product_line_code = r.product_line_code
     WHERE r.report_id = :'report_id' AND r.document_no = '8D-R6-ACCEPTANCE'
         AND r.fmea_ref_id = :'fmea_id' AND r.fmea_node_id = 'cause-a'
-        AND employee.username = 'r6-staff' AND role.role_key = 'field_qe' AND employee.is_active
+        AND employee.is_active AND role.role_key = 'field_qe' AND role.is_active AND NOT role.bypass_row_level_security
 ), approved AS (
     SELECT m.deployment_id, m.config_hmac, m.version, i.installation_id
     FROM target t CROSS JOIN agent_model_deployments m
