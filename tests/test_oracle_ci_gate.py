@@ -1,8 +1,13 @@
 import importlib.util
+import io
 import json
 import os
+import socket
 import subprocess
+from http.client import IncompleteRead
 from pathlib import Path
+from unittest.mock import Mock, call
+from urllib.error import HTTPError, URLError
 import pytest
 
 spec = importlib.util.spec_from_file_location('gate', Path(__file__).parents[1]/'scripts/oracle-ci-gate.py')
@@ -12,6 +17,88 @@ SHA='a'*40
 HEAD='b'*40
 BASE='c'*40
 REPO='owner/OpenQMS'
+
+
+@pytest.fixture
+def github_transport(monkeypatch):
+    monkeypatch.setenv('GH_TOKEN', 'test-token')
+    opener = Mock()
+    sleep = Mock()
+    monkeypatch.setattr(gate.urllib.request, 'build_opener', lambda handler: opener)
+    monkeypatch.setattr('time.sleep', sleep)
+    return opener.open, sleep
+
+
+def http_error(code, headers=None):
+    return HTTPError('https://example.org/?signature=private', code, 'error', headers or {}, io.BytesIO())
+
+
+def test_github_retries_503_before_reading_release_metadata(github_transport, capsys):
+    request, sleep = github_transport
+    request.side_effect = [http_error(503), io.BytesIO(b'{"default_branch":"main"}')]
+    assert gate.GitHub(REPO).get('') == {'default_branch': 'main'}
+    sleep.assert_called_once_with(2)
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert '503' in captured.err and 'private' not in captured.err and 'test-token' not in captured.err
+
+
+@pytest.mark.parametrize('failure', [
+    http_error(408), http_error(500), TimeoutError(), ConnectionResetError(),
+    URLError(socket.gaierror(socket.EAI_AGAIN, 'temporary lookup failure')),
+])
+def test_github_recovers_from_transient_failures(github_transport, failure):
+    request, sleep = github_transport
+    request.side_effect = [failure, io.BytesIO(b'{}')]
+    assert gate.GitHub(REPO).get('') == {}
+    sleep.assert_called_once_with(2)
+
+
+def test_github_restarts_artifact_download_after_interrupted_read(github_transport):
+    request, sleep = github_transport
+    partial = io.BytesIO()
+    partial.read = Mock(side_effect=IncompleteRead(b'partial'))
+    request.side_effect = [URLError(TimeoutError()), partial, io.BytesIO(b'complete')]
+    assert gate.GitHub(REPO).get('/actions/artifacts/7/zip', raw=True) == b'complete'
+    assert partial.closed
+    assert sleep.call_args_list == [call(2), call(4)]
+    for attempt in request.call_args_list:
+        assert attempt.args[0].full_url == f'https://api.github.com/repos/{REPO}/actions/artifacts/7/zip'
+        assert attempt.kwargs['timeout'] == 30
+
+
+def test_github_fails_after_two_retries(github_transport):
+    request, sleep = github_transport
+    request.side_effect = [http_error(502), http_error(503), http_error(504)]
+    with pytest.raises(HTTPError) as error:
+        gate.GitHub(REPO).get('')
+    assert error.value.code == 504
+    assert sleep.call_args_list == [call(2), call(4)]
+
+
+@pytest.mark.parametrize('code', [429, 503])
+def test_github_respects_retry_after(github_transport, code):
+    request, sleep = github_transport
+    request.side_effect = [http_error(code, {'Retry-After': '12'}), io.BytesIO(b'{}')]
+    assert gate.GitHub(REPO).get('') == {}
+    sleep.assert_called_once_with(12)
+
+
+@pytest.mark.parametrize('failure', [
+    http_error(401), http_error(403), http_error(404), http_error(429),
+    http_error(429, {'Retry-After': 'invalid'}),
+    http_error(503, {'Retry-After': '600'}), URLError('certificate verify failed'),
+    URLError(socket.gaierror(socket.EAI_NONAME, 'unknown host')),
+])
+def test_github_does_not_retry_permanent_errors_or_excessive_waits(github_transport, failure):
+    request, sleep = github_transport
+    request.side_effect = failure
+    with pytest.raises(URLError) as error:
+        gate.GitHub(REPO).get('')
+    assert error.value is failure
+    request.assert_called_once()
+    sleep.assert_not_called()
+
 
 def run(event='pull_request'):
     return dict(id=42, name='Test OpenQMS', path='.github/workflows/test.yml', status='completed', conclusion='success', event=event, head_sha=HEAD, head_branch='feature', repository={'full_name':REPO}, head_repository={'full_name':REPO}, pull_requests=[{'number':7}])
@@ -80,6 +167,25 @@ class API:
 
 def test_full_api_verification():
     assert gate.verify(API(),42,REPO)==dict(sha=SHA,kind='production',pr=0,run_id=42)
+
+
+def test_transient_failure_does_not_authorize_a_stale_release(github_transport):
+    request, sleep = github_transport
+    data = API().data
+    request.side_effect = [
+        io.BytesIO(json.dumps(data['']).encode()),
+        io.BytesIO(json.dumps(data['/actions/runs/42']).encode()),
+        http_error(503),
+        io.BytesIO(json.dumps({'object': {'sha': HEAD}}).encode()),
+    ]
+    with pytest.raises(ValueError, match='stale/nondefault push'):
+        gate.verify(gate.GitHub(REPO), 42, REPO)
+    sleep.assert_called_once_with(2)
+    assert [attempt.args[0].full_url for attempt in request.call_args_list] == [
+        f'https://api.github.com/repos/{REPO}{path}'
+        for path in ('', '/actions/runs/42', '/git/ref/heads/main', '/git/ref/heads/main')
+    ]
+
 
 @pytest.mark.parametrize('case',['unsafe_path','duplicate_artifact','expired','failed_job','wrong_attempt','empty_tests','skipped'])
 def test_evidence_fail_closed(case):
