@@ -837,7 +837,9 @@ def shared_test_ready_notice(api, pr, run, digest):
         title = '测试环境已就绪，等待验收操作' if waiting_for_browser else '测试站点已就绪，部分验收受阻'
         if waiting_for_browser and prepared.get('r6_progress'):
             title = '🟢 可以开始验收' if prepared['r6_progress']['stage'] == 'ready' else '验收进行中'
-            details = ('先用本轮私密链接授权浏览器，再选择演示工程师 `demo-engineer`，在同一份报告中完成操作。'
+            url = f'{shared_test_url(receipt).rstrip("/")}/capa/{prepared["r6_progress"]["report_id"]}'
+            details = (f'[打开 8D 报告，体验 AI 根因分析与措施生成]({url})。选择质量工程师 `demo-engineer` 登录，'
+                       '在同一份合成报告中完成操作。'
                        '共享站同步时会自动核验操作并生成凭证，随后请在此处人工签收。')
         elif waiting_for_browser:
             details = '完成专用网页上的操作后，机器人会补上本轮验收命令。'

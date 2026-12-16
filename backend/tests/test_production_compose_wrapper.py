@@ -435,6 +435,10 @@ def test_wrapper_requires_compose_subcommand(tmp_path):
 @pytest.mark.parametrize(
     ("env_text", "expected_error"),
     [
+        (
+            _env_text(overrides={"LLM_API_KEY": "must-stay-off-app"}),
+            "error: move direct AI settings to the protected model relay\n",
+        ),
         (_env_text(omit={"SECRET_KEY"}), "error: production environment is incomplete\n"),
         (
             _env_text(duplicate="SECRET_KEY"),
@@ -466,6 +470,7 @@ def test_wrapper_requires_compose_subcommand(tmp_path):
         ),
     ],
     ids=(
+        "direct-ai-credential",
         "missing-required-key",
         "duplicate-required-key",
         "empty-runtime-value",

@@ -217,6 +217,7 @@ class PreviewRelease:
             raise ValueError('unexpected preview settings')
         if values['PREVIEW_DB_PORT'] not in {'25432', '25433'} or any(not re.fullmatch('[0-9a-f]{64}', values[key]) for key in values if key != 'PREVIEW_DB_PORT'):
             raise ValueError('invalid preview settings values')
+        values['MODEL_RELAY_TOKEN'] = prod.model_token(values['SECRET_KEY'], 'preview')
         return values
 
     def provision(self):
@@ -254,6 +255,7 @@ class PreviewRelease:
     def compose_command(self, args, images=None):
         self.verify()
         env = {'PATH': os.environ['PATH'], **self.settings(), 'PR_NUMBER':self.pr, 'PREVIEW_INITIALIZER_PATH':str(self.control / 'scripts/oracle-preview-initialize.py'), 'PREVIEW_TUNNEL_PATH':str(self.control / 'scripts/oracle-preview-db-tunnel.py')}
+        env['MODEL_RELAY_PATH'] = str(self.control / 'deploy/model-relay.py')
         ids = images or self.tags()
         env.update(BACKEND_IMAGE=ids['backend'], WEB_IMAGE=ids['web'])
         extra, variables = r6.compose_inputs(self)
@@ -417,6 +419,20 @@ class PreviewRelease:
                         or mounts[0].get('RW') is not False
                         or any(f'{key}={value}' not in web['Config'].get('Env', []) for key, value in expected_env.items())):
                     raise ValueError('preview R6 browser gate missing or stale')
+                if 'R6_REPORT_ID' in browser:
+                    checks = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'r6-access']
+                    if len(checks) != 1:
+                        raise ValueError('R6 identity check missing')
+                    check = checks[0]
+                    source = str(self.control / 'deploy/r6-preview/access.py')
+                    if (not helper.owned(helper.labels(check, 'container'), self.pr)
+                            or check['Config'].get('Image') != r6.LOOPBACK_IMAGE
+                            or f'R6_TENANT=r6-{self.shared_lease}' not in check['Config'].get('Env', [])
+                            or check['State'].get('Health', {}).get('Status') != 'healthy'
+                            or set(check['NetworkSettings']['Networks']) != {f'openqms-pr-{self.pr}_private'}
+                            or not any(m.get('Source') == source and m.get('Destination') == '/run/r6-access.py'
+                                       and m.get('Type') == 'bind' and m.get('RW') is False for m in check.get('Mounts', []))):
+                        raise ValueError('R6 identity check unavailable or stale')
             policy_dir = str(grant[0] / 'policies')
             mounts = [m for m in backend.get('Mounts', [])
                       if m.get('Destination') == '/run/openqms-r6-acceptance' or m.get('Source') == policy_dir]

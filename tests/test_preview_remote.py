@@ -48,7 +48,8 @@ class PreviewRemoteTests(unittest.TestCase):
             values = obj.settings()
             self.assertIn(values['PREVIEW_DB_PORT'], {'25432','25433'})
             self.assertEqual((obj.project/'preview.env').stat().st_mode & 0o777,0o600)
-            self.assertEqual(len(set(values.values())),5)
+            self.assertEqual(len(set(values.values())), 6)
+            self.assertNotIn(values['MODEL_RELAY_TOKEN'], (obj.project / 'preview.env').read_text())
 
     def test_db_identity_rejects_foreign_project(self):
         obj = release()
