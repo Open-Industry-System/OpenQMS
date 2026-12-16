@@ -1,3 +1,19 @@
+### 2026-12-15 — 共享测试位释放时回收应用镜像
+
+- [PR #77 的部署](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49455919148)已完成 `416cc57c` 的前后端构建。宿主磁盘写满，Docker 健康检查无法写入临时文件。排查时根分区仅余 164 MiB，测试位空闲但仍有 52 个 PR 镜像标签。
+- 在双锁内清理 42 个已释放版本的旧镜像标签，保留 #77 镜像和数据卷。根分区使用率降至 60%。[原版本重试成功](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49474093584)，公网首页和健康检查均返回 200，版本标头与运行镜像一致。[普通预览待人工验收](https://github.com/Open-Industry-System/OpenQMS/pull/77#issuecomment-7693064021)。
+- [租约清理](docs/shared-test-queue.md#部署失败后重试)增加本轮 PR 和合并版本的镜像回收。发布自动化 450 项和 29 个子测试通过。本机 Docker 实测保留其他 PR 的镜像、拒绝删除停用容器引用的镜像并允许重复释放。待合入后同步受信宿主脚本。
+
+### 2026-12-15 — Oracle 发布门禁自动重试 GitHub 读取请求
+
+- [生产发布首次执行](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49315870582/attempts/1)在复查仓库信息时收到 HTTP 503。同一提交重跑成功。现对临时服务故障、连接中断及有明确等待时间的 429 [最多重试两次](docs/oracle-automation.md#发布身份与并发)，保留原有提交、权限和回执校验。
+- Python 3.12 发布自动化测试 464 项及 29 个子测试通过，Python 3.11 发布门禁 79 项通过。本地 HTTP 服务验证重定向下载遇到 503 后从原地址重试，403 立即停止。合入后在下一次发布中核对门禁结果。
+
+### 2026-12-16 — R6 同步共享预览控制器
+
+- [PR #46](https://github.com/Open-Industry-System/OpenQMS/pull/46) 同步主线 `22e3f526`，保留[演示账号复用门禁](backend/tests/account_access_gates/test_shared_demo_accounts.py)、共享测试位镜像回收和发布门禁重试。仅进度记录有冲突。
+- 本地首次运行继承了宿主 Git 环境变量，认证隔离用例失败。清洁环境中发布自动化 471 项和 29 个子测试通过。远端模块门禁及预览签收以本次提交为准。
+
 ### 2026-12-14 — R6 对齐主线模块门禁
 
 - [PR #46](https://github.com/Open-Industry-System/OpenQMS/pull/46) 同步主线 `920d3e71`，保留 20 个模块门禁和 4 组 Compose 浏览器任务。后端模块和 Agent 浏览器任务在运行前按锁文件安装 Pi，移除后端旧分片条件。[工作流测试](backend/tests/ci/test_workflow_contract.py)覆盖这两处安装顺序。
@@ -73,6 +89,11 @@
 
 - PR 评论区分可开始、待独立验证、待采纳、待人工签收及实际受阻。共享宿主只读核对同一合成报告的 D4 确认、验证证明和 D5 采纳，绑定两次模型交付审计。保留人工签收和释放前复核。[操作与限制](docs/shared-test-queue.md#r6-报告聊天签收)
 - 仓库发布回归 434 项和 29 个子测试通过。本机合成库只读复演 4 个正常阶段与 17 个拒绝场景。对 #72 共享版本 `6aede3e7` 只读核对得到可开始状态。待受信主线和共享宿主同步后，验证真实评论更新及人工签收。
+
+### 2026-12-14 — 共享预览演示账号与浏览器授权
+
+- [账号复用门禁](backend/tests/account_access_gates/test_shared_demo_accounts.py)纳入 `account-access`。隔离 PostgreSQL 上 110 项通过，另测登录与回执权限 1 项通过。临时副本额外插入一个不同名称的业务账号时，门禁按预期拒绝。独立 D4 门户身份仍与报告验收分开。
+- [新租约](docs/shared-test-queue.md#r6-报告聊天签收)复用演示身份，真实模型和业务写入须有独立浏览器授权。主机根据当前权限、任务和审计核验，保留人工签收。[部署与验证](deploy/r6-preview/README.md#浏览器授权)需在主线控制器同步后使用新租约进行。
 
 ### 2026-12-11 — 修复 R6 共享预览初始化的只读挂载
 

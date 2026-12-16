@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Trusted, read-only GitHub release eligibility. Artifact bytes are data only."""
 import argparse
+from http.client import IncompleteRead
 import io
 import json
 import os
 from pathlib import PurePosixPath
 import re
+import socket
 import stat
+import sys
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -84,11 +89,50 @@ def validate_receipts(receipts, sha):
     require(REQUIRED_RECEIPTS <= found, 'required receipts missing')
 
 
+def retry_delay(error, backoff):
+    if isinstance(error, urllib.error.HTTPError):
+        if error.code not in {408, 429, 500, 502, 503, 504}:
+            return None
+        retry_after = (error.headers or {}).get('Retry-After')
+        if retry_after is not None:
+            # Never retry earlier than requested or hold the release lock indefinitely.
+            if not re.fullmatch(r'[0-9]{1,2}', retry_after) or int(retry_after) > 60:
+                return None
+            return max(backoff, int(retry_after))
+        return None if error.code == 429 else backoff
+
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, (TimeoutError, ConnectionError, IncompleteRead)):
+        return backoff
+    if isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN:
+        return backoff
+    return None
+
+
 class GitHub:
     def __init__(self, repository):
         require(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository), 'invalid repository')
         self.base = 'https://api.github.com/repos/' + repository
+
     def get(self, path, raw=False):
+        for backoff in (2, 4, None):
+            try:
+                return self._get_once(path, raw)
+            except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+                if backoff is None:
+                    raise
+                delay = retry_delay(error, backoff)
+                if delay is None:
+                    raise
+                if isinstance(error, urllib.error.HTTPError):
+                    reason = f'HTTP {error.code}'
+                    error.close()
+                else:
+                    reason = type(error).__name__
+                print(f'GitHub GET failed ({reason}), retrying in {delay}s', file=sys.stderr, flush=True)
+                time.sleep(delay)
+
+    def _get_once(self, path, raw):
         # No caller-controlled origins; credentials never forwarded to redirect hosts.
         request = urllib.request.Request(self.base + path, headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'], 'Accept':'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28'})
         class Redirect(urllib.request.HTTPRedirectHandler):
