@@ -43,7 +43,8 @@ def normalize(path, data):
             raise ValueError
         return data
 
-    if (path != CHAT or data.keys() - {'model', 'messages', 'tools', 'response_format'}
+    if (path != CHAT or data.keys() - {'model', 'messages', 'tools', 'response_format', 'reasoning_effort'}
+            or data.get('reasoning_effort', 'none') != 'none'
             or data.get('model') != 'gpt-6.1-terra'):
         raise ValueError
     if 'response_format' in data and data['response_format'] != {'type': 'json_object'}:

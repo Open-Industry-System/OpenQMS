@@ -63,6 +63,15 @@ def test_scoped_relay_allows_sdk_payloads_and_reserves_attempts(gateway):
     assert upstream.call_count == 20
 
 
+def test_terra_tool_turn_accepts_only_the_pinned_reasoning_setting(gateway):
+    post, upstream = gateway
+    tools = [{'type': 'function', 'function': {'name': 'lookup'}}]
+    assert post(dict(CHAT, tools=tools, reasoning_effort='none'))[0] == 200
+    assert json.loads(upstream.call_args.args[1])['reasoning_effort'] == 'none'
+    assert post(dict(CHAT, tools=tools, reasoning_effort='high'))[0] == 400
+    upstream.assert_called_once()
+
+
 def test_bad_requests_and_missing_credentials_never_reach_provider(gateway, monkeypatch, capsys):
     post, upstream = gateway
     assert post(CHAT, token=b'wrong')[0] == 401
