@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-li
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as agent from '../../api/agentTasks';
+import client from '../../api/client';
 import * as d4 from '../../api/capaR6';
 import * as d5 from '../../api/d5Proposals';
 import { getFMEA, listFMEAs } from '../../api/fmea';
@@ -14,7 +15,8 @@ vi.mock('../../api/agentTasks', () => ({
   getTaskWorkflow: vi.fn(), appendTaskMessage: vi.fn(),
 }));
 vi.mock('../../api/fmea', () => ({ getFMEA: vi.fn(), listFMEAs: vi.fn() }));
-vi.mock('../../api/capaR6', () => ({ listD4Candidates: vi.fn(), getD4Confirmation: vi.fn(), confirmD4: vi.fn() }));
+vi.mock('../../api/client', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+vi.mock('../../api/capaR6', async importOriginal => ({ ...await importOriginal<typeof d4>(), listD4Candidates: vi.fn(), getD4Confirmation: vi.fn(), confirmD4: vi.fn() }));
 vi.mock('../../api/d5Proposals', () => ({ listTaskD5Proposals: vi.fn(), listD5Proposals: vi.fn(), adoptD5Proposal: vi.fn() }));
 
 const common = { reportId: 'report', reportLabel: '8D-123', productLine: 'line' };
@@ -335,4 +337,82 @@ it('keeps one visible result and starts an independent alternative on follow-up 
   expect(next.derived_source_scope).toEqual(first.derived_source_scope);
   expect(d4.confirmD4).toHaveBeenCalledTimes(1);
   expect(onWritten).toHaveBeenCalledTimes(1);
+});
+
+const sourceItem = {
+  verification_id: 'v1', token: 't1', root_cause_text: '夹具磨损', method: 'measurement',
+  result: '间隙超差', cause_node_id: 'node', cause_label: '夹具定位偏差',
+};
+function openSourceReview(state = 'confirmable', items = [sourceItem], onConfirmed = vi.fn()) {
+  configure('model_d5_proposal_r6_v1');
+  vi.mocked(agent.listTaskInstallations).mockResolvedValueOnce({ items: [] });
+  vi.mocked(client.get).mockResolvedValue({ data: { state, items } });
+  vi.mocked(d5.listTaskD5Proposals).mockResolvedValue({ page: 1, page_size: 20, total: 0, items: [] });
+  const view = render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step="d5" onSourceConfirmed={onConfirmed} onWritten={vi.fn()} /></PageAssistantProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'AI 生成措施' }));
+  return view;
+}
+
+it('requires an explicit selection and declaration, refreshes both configurations and launches D5 once', async () => {
+  const onConfirmed = vi.fn();
+  openSourceReview('confirmable', [sourceItem, { ...sourceItem, verification_id: 'v2', token: 't2', result: '复测超差' }], onConfirmed);
+  vi.mocked(client.post).mockResolvedValue({ data: { source_proof_issued: true } });
+  const confirm = await screen.findByRole('button', { name: '确认来源完整覆盖并继续生成' });
+  expect(client.get).toHaveBeenCalledWith('/capa/report/d5-source-confirmation', { signal: expect.any(AbortSignal) });
+  expect(screen.getByRole('region', { name: '核对 D5 来源' })).toHaveTextContent(/夹具磨损.*Measurement.*间隙超差.*夹具定位偏差.*复测超差/);
+  expect(confirm).toBeDisabled();
+  fireEvent.click(screen.getByRole('radio', { name: '验证 2' }));
+  expect(client.post).not.toHaveBeenCalled();
+  expect(agent.createTask).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(agent.launchTask).toHaveBeenCalledTimes(1));
+  expect(client.post).toHaveBeenCalledExactlyOnceWith('/capa/report/d5-source-confirmation', {
+    verification_id: 'v2', token: 't2', declares_complete_coverage: true,
+  }, { signal: expect.any(AbortSignal) });
+  expect(onConfirmed).toHaveBeenCalledTimes(1);
+  expect(agent.listTaskInstallations).toHaveBeenCalledTimes(2);
+  expect(agent.listModelDeployments).toHaveBeenCalledTimes(2);
+  expect(agent.createTask).toHaveBeenCalledTimes(1);
+});
+
+it.each([403, 409])('clears source details on rejected confirmation (%s)', async status => {
+  openSourceReview();
+  vi.mocked(client.post).mockRejectedValue({ response: { status } });
+  fireEvent.click(await screen.findByText('确认来源完整覆盖并继续生成'));
+  await screen.findByText(/未能确认来源/);
+  expect(screen.queryByText(/夹具磨损/)).toBeNull();
+  expect(agent.createTask).not.toHaveBeenCalled();
+});
+
+it('cancels a pending declaration on page exit and ignores its late success', async () => {
+  const view = openSourceReview();
+  let finish!: () => void;
+  vi.mocked(client.post).mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ data: { source_proof_issued: true } });
+  }));
+  fireEvent.click(await screen.findByText('确认来源完整覆盖并继续生成'));
+  view.unmount();
+  expect(vi.mocked(client.post).mock.calls[0][2]?.signal?.aborted).toBe(true);
+  finish();
+  await Promise.resolve();
+  expect(agent.listTaskInstallations).toHaveBeenCalledTimes(1);
+  expect(agent.createTask).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['missing_verification', /缺少通过的验证/], ['missing_source', /缺少 FMEA 来源/], ['unavailable', /FMEA 访问权限/],
+] as const)('explains %s and retains manual editing', async (state, message) => {
+  openSourceReview(state, []);
+  await screen.findByText(message);
+  fireEvent.click(screen.getByText('返回报告手工维护 D5'));
+  expect(client.post).not.toHaveBeenCalled();
+  expect(agent.createTask).not.toHaveBeenCalled();
+});
+
+it('does not request source details when the D5 model is absent', async () => {
+  vi.mocked(agent.listModelDeployments).mockResolvedValueOnce({ items: [] });
+  openSourceReview();
+  await screen.findByText(/没有可用的 D5 批准模型/);
+  expect(client.get).not.toHaveBeenCalled();
 });

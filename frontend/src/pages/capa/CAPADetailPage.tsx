@@ -1341,6 +1341,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
               <>
                 <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d5"
                     productLine={capa.product_line_code} canStart={!!(coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== "draining")}
+                    onSourceConfirmed={() => void refreshCapa().catch(() => {})}
                     onWritten={() => refreshWrittenFields("d5")} />
                 {d5Field}
                 <D5CorrectiveActions capaId={capa.report_id} canEdit={canEdit("capa")} />

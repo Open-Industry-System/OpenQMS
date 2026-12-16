@@ -9,6 +9,11 @@
 - [生产发布首次执行](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49315870582/attempts/1)在复查仓库信息时收到 HTTP 503。同一提交重跑成功。现对临时服务故障、连接中断及有明确等待时间的 429 [最多重试两次](docs/oracle-automation.md#发布身份与并发)，保留原有提交、权限和回执校验。
 - Python 3.12 发布自动化测试 464 项及 29 个子测试通过，Python 3.11 发布门禁 79 项通过。本地 HTTP 服务验证重定向下载遇到 503 后从原地址重试，403 立即停止。合入后在下一次发布中核对门禁结果。
 
+### 2026-12-16 — D5 助手补确认根因来源
+
+- [PR #46](https://github.com/Open-Industry-System/OpenQMS/pull/46) 修复先通过 D4 验证、后补关联 FMEA 导致 D5 助手误报配置不可用的问题。原验证人在助手中核对依据并明确确认后，服务端按[当前权限与来源](docs/permissions.md)签发证明，助手重新读取配置并续接生成。保留原验证和人工维护路径。
+- [回归场景](docs/e2e.md#模块门禁)覆盖确认前零交付、确认后生成保存、重复提交、撤权、来源和阶段变化、放弃确认后手工保存。前端模块门禁 126 项、后端模块及来源等检查 204＋54 项、预览脚本 165 项通过。原生隔离测试修正两例未结清历史假设的夹具后，28 项通过，包含单次签发和审计绑定。桌面和手机尺寸 Chromium 使用合成响应验证交互。新版共享站真实模型与人工验收待按[同一报告流程](docs/shared-test-queue.md#r6-报告聊天签收)复核。
+
 ### 2026-12-16 — R6 同步共享预览控制器
 
 - [PR #46](https://github.com/Open-Industry-System/OpenQMS/pull/46) 同步主线 `22e3f526`，保留[演示账号复用门禁](backend/tests/account_access_gates/test_shared_demo_accounts.py)、共享测试位镜像回收和发布门禁重试。仅进度记录有冲突。

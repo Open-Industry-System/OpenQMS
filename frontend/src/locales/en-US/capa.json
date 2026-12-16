@@ -211,6 +211,8 @@
     "verificationLoadFailed": "Failed to load verification records",
     "verificationFailed": "Verification submission failed",
     "declareSourceCoverage": "I reviewed the selected FMEA failure cause and confirm it fully supports this root cause verification",
+    "linkBeforeD5": "To generate measures with AI, link this verification to an FMEA failure cause before proceeding to D5. This is optional for manual entry.",
+    "confirmInD5": "If the source is unconfirmed, select AI Generate Actions in D5 to review and confirm it, or enter actions manually.",
     "sourceProofMissing": "Verification was saved without the source proof required for D5. Review the confirmed root cause and the verification record.",
     "needAtLeastOneDetail": "To pass verification, fill in at least one detail (method, result, or evidence)",
     "adopted": "Adopted",

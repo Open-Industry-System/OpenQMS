@@ -234,6 +234,10 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
                     </Tag>
                   )}
                 </Space>
+                {canEdit && canDeclareSource && rec.conclusion === "passed"
+                  && rec.root_cause_text === currentRootCause?.trim() && (
+                  <span>{t(causeNodeId ? "d4.confirmInD5" : "d4.linkBeforeD5")}</span>
+                )}
                 {rec.method && <span style={{ fontSize: 12 }}>{t("d4.method")}: {t(`verification.method.${rec.method}`)}</span>}
                 {rec.result && <span style={{ fontSize: 12 }}>{t("d4.result")}: {rec.result}</span>}
                 {rec.evidence_attachments?.length > 0 && (

@@ -71,6 +71,7 @@ from app.schemas.capa_d5_staff import D5Adopt, D5Withdraw
 from app.schemas.capa_outcome_review import CapaOutcomeReview
 from app.schemas.capa_ppt import PptExportDetailResponse
 from app.schemas.capa_verification import (
+    D5SourceConfirmation, D5SourceReview,
     AdoptRequest, AdoptResponse, D7AutoFillRequest, D7AutoFillResponse,
     D7NodeActionCreate, D7NodeActionResponse,
     VerificationCreate, VerificationCreatedResponse, VerificationResponse, VerificationUpdate,
@@ -105,13 +106,15 @@ class VerificationDeclarationRoute(APIRoute):
     """Only the new declaration branch suppresses validation input echoes."""
     def get_route_handler(self):
         original = super().get_route_handler()
-        if self.endpoint.__name__ != 'create_verification_ep':
+        if self.endpoint.__name__ not in {'create_verification_ep', 'confirm_d5_source'}:
             return original
 
         async def handle(request):
             try:
                 return await original(request)
             except RequestValidationError as exc:
+                if self.endpoint.__name__ == 'confirm_d5_source':
+                    raise HTTPException(422, 'Invalid source confirmation') from None
                 if isinstance(exc.body, dict) and 'source_declaration' in exc.body:
                     # Pydantic still owns declaration/request structure (422).
                     # Only a well-formed, present declaration with source_ref's
@@ -1613,6 +1616,31 @@ async def _verification_source_response(db,scope,report_id,rec,created=False):
         return response
     except PermissionError:
         raise HTTPException(403,'Verification source unavailable') from None
+
+@router.get("/{report_id}/d5-source-confirmation", response_model=D5SourceReview)
+async def review_d5_source(
+    report_id: uuid.UUID, request: Request, response: Response,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    from app.services.capa_d5_source_confirmation import review
+    response.headers['Cache-Control'] = 'no-store'
+    return await review(db, scope, report_id, request)
+
+
+@router.post("/{report_id}/d5-source-confirmation")
+async def confirm_d5_source(
+    report_id: uuid.UUID, req: D5SourceConfirmation, request: Request,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    from app.services.capa_d5_source_confirmation import confirm
+    from app.services.capa_review_guard import ReviewedContentLocked
+    try:
+        return await confirm(db, scope, report_id, request, req)
+    except (PermissionError, LookupError):
+        raise HTTPException(403, 'Source unavailable') from None
+    except (ValueError, ReviewedContentLocked):
+        raise HTTPException(409, 'Source confirmation changed') from None
+
 
 @router.post("/{report_id}/root-cause-verifications", response_model=VerificationCreatedSourceResponse)
 async def create_verification_ep(

@@ -214,3 +214,18 @@ it('does not restore an older authorized verification body after a newer poll re
  expect(screen.queryByText('revoked-old-root')).toBeNull();
  expect(screen.queryByText(/revoked-fmea/)).toBeNull();
 });
+
+it.each([
+  [null, /before proceeding to D5/],
+  [{ fmea_id: "f1", cause_node_id: "cause" }, /If the source is unconfirmed/],
+] as const)("guides the employee before D5 without declaring coverage (%j)", async (source, message) => {
+  vi.mocked(listVerifications).mockResolvedValue([{
+    verification_id: "v1", root_cause_text: "rc", conclusion: "passed",
+    capa_id: "c1", method: "measurement", result: "ok", is_verified: true, evidence_attachments: [],
+    verified_by: null, verified_at: null, created_at: "2026-07-03",
+    source_ref: source,
+  }]);
+  renderCard({ canDeclareSource: true });
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(updateVerification).not.toHaveBeenCalled();
+});

@@ -147,6 +147,13 @@ R5_REQUIRED['r5-api'].update({
         'test_original_r5_profile_preserves_pre_r6_unmarked_root_delivery',
         'test_history_and_human_adoption_survive_generation_off_and_recipient_revocation[controlled]',
         'test_history_and_human_adoption_survive_generation_off_and_recipient_revocation[legacy]',
+        'test_d5_source_confirmation_unlocks_delivery_without_repeating_verification[unconfirmed]',
+        'test_d5_source_confirmation_does_not_infer_source_or_reuse_old_pass[missing_source-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[result-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[fmea-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[phase-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[extra_origin-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[revoke-unconfirmed]',
     ],
     'tests.capa.test_capa_reviewed_writes': [
         'test_adoption_real_rollback_recovers_with_same_session_user[draining]',

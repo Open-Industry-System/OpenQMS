@@ -356,7 +356,7 @@ it.each(["d4", "d5"] as const)("binds Pi's %s action to the single existing repo
   expect(post.mock.calls[0][1]).toEqual({ question: "下一步呢？", report_id: first });
   expect(listTaskInstallations).not.toHaveBeenCalled();
   fireEvent.click(begin);
-  expect(await screen.findByText("当前报告没有可用的批准配置，可继续手工维护。")).toBeVisible();
+  expect(await screen.findByText(step === "d5" ? "没有可用的 D5 批准模型，可继续手工维护。" : "当前报告没有可用的批准配置，可继续手工维护。")).toBeVisible();
   expect(listTaskInstallations).toHaveBeenCalledExactlyOnceWith(first, expect.any(AbortSignal));
   expect(screen.queryByRole("button", { name })).toBeNull();
   submit("现在还能做什么？");

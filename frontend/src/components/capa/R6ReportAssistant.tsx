@@ -4,6 +4,7 @@ import { appendTaskMessage, createTask, getTaskWorkflow, launchTask, listModelDe
 import { getFMEA, listFMEAs } from '../../api/fmea';
 import type { AgentTask, ModelChoice, TaskCreate, TaskMessageCreate, TaskWorkflow } from '../../types/agentTask';
 import { modelInstallation } from '../agent/controlledModelChoices';
+import D5SourceReview from './D5SourceReview';
 import D4CandidatePanel from './D4CandidatePanel';
 import R6ChatD5Results from './R6ChatD5Results';
 import D5ProposalPanel from './D5ProposalPanel';
@@ -24,6 +25,7 @@ interface Props {
   canStart?: boolean;
   hasRoot?: boolean;
   onWritten: () => void;
+  onSourceConfirmed?: () => void;
   onReview?: () => void;
 }
 
@@ -89,10 +91,12 @@ function AssistantSession(props: Props & { chat: ReturnType<typeof usePageAssist
   </>;
 }
 
-function AssistantConversation({ reportId, step, productLine, linkedFmea, linkedNode, open, onWritten, onReview, canStart, hasRoot, started, begin, contextLabel, onShowTasks }:
+function AssistantConversation({ reportId, step, productLine, linkedFmea, linkedNode, open, onWritten, onReview, onSourceConfirmed, canStart, hasRoot, started, begin, contextLabel, onShowTasks }:
   Props & { open: boolean; started: boolean; begin: () => void; contextLabel: string; onShowTasks: () => void }) {
   const requests = useCapaChildRequests(reportId, step);
   const [models, setModels] = useState<(ModelChoice & { installation_id: string })[]>();
+  const [reviewSource, setReviewSource] = useState(false);
+  const [configRevision, setConfigRevision] = useState(0);
   const [modelId, setModelId] = useState('');
   const [source, setSource] = useState<Source>();
   const [task, setTask] = useState<AgentTask>();
@@ -122,17 +126,26 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
     const request = requests.begin();
     void Promise.all([listTaskInstallations(reportId, request.signal), listModelDeployments(request.signal)]).then(([plugins, models]) => {
       if (!request.current()) return;
-      const matchingModels = models.items.filter(model => model.profile === profiles[step]).flatMap(model => {
+      const approved = models.items.filter(model => model.profile === profiles[step]);
+      const matchingModels = approved.flatMap(model => {
         const installation = modelInstallation(model, plugins.items);
         return installation ? [{ ...model, installation_id: installation.installation_id }] : [];
       });
+      setReviewSource(step === 'd5' && approved.length > 0 && matchingModels.length === 0);
       setModels(matchingModels);
       setModelId(matchingModels.length === 1 ? matchingModels[0].deployment_id : '');
     }).catch(() => {
       if (request.current()) setNotice('无法读取分析配置。请返回报告手工维护，或重新打开报告后再试。');
     }).finally(request.finish);
     return request.cancel;
-  }, [requests, reportId, step, started]);
+  }, [requests, reportId, step, started, configRevision]);
+
+  function reloadConfiguration() {
+    setReviewSource(false);
+    setModels(undefined);
+    setNotice('正在重新核对当前报告的分析配置。');
+    setConfigRevision(value => value + 1);
+  }
 
   const blocked = models?.length === 0;
   const model = models?.find(item => item.deployment_id === modelId);
@@ -312,7 +325,10 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
     <div style={{ marginLeft: 'auto', width: 'fit-content', background: 'var(--qf-green-dim, #eef5ef)', borderRadius: 12, padding: '8px 12px' }}>
       {revision ? '重新生成 · ' + revision : actions[step]}
     </div>
-    {blocked && <Alert type="info" message="当前报告没有可用的批准配置，可继续手工维护。" />}
+    {blocked && (reviewSource && canStart !== false
+      ? <D5SourceReview reportId={reportId} reload={reloadConfiguration} onConfirmed={onSourceConfirmed} />
+      : <Alert type="info" message={canStart === false ? '当前阶段或权限不允许生成建议。'
+        : step === 'd5' ? '没有可用的 D5 批准模型，可继续手工维护。' : '当前报告没有可用的批准配置，可继续手工维护。'} />)}
     {models && !blocked && !task && !createAttempt.current && <>
       {models.length > 1 && <label>选择获准的模型 <Select aria-label="选择获准的模型" style={{ width: '100%' }}
         value={modelId || undefined} onChange={setModelId} options={models.map(item => ({ value: item.deployment_id, label: `${item.name} · ${item.version}` }))} /></label>}
@@ -351,7 +367,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
         : <R6ChatD5Results reportId={reportId} taskId={taskId} onWritten={confirmed} onLockChange={setResultLocked} />}
     </fieldset>}
     {written && <Alert type="success" message={step === 'd4' ? '已填入 D4。请在报告中录入根因验证。' : '已填入 D5。请在报告中审核已采纳的措施。'} />}
-    <Button onClick={onReview}>{written ? '返回报告审核' : '返回报告'}</Button>
+    <Button onClick={onReview}>{written ? '返回报告审核' : reviewSource ? '返回报告手工维护 D5' : '返回报告'}</Button>
     </Space>}
   </AssistantChat>;
 }

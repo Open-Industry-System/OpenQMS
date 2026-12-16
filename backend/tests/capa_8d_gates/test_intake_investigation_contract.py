@@ -480,3 +480,19 @@ async def test_8d07_changed_root_cause_requires_new_verification_preserving_old_
     assert audit is not None and audit.operated_by == case.engineer_id
     assert audit.changed_fields["verification_id"] == first["verification_id"]
     assert audit.changed_fields["root_cause_text"] == {"changed": True}
+
+
+async def test_8d07_manual_d5_stays_available_without_agent_source_confirmation(eightd_case):
+    case = eightd_case
+    url = report_url(await case.add_report(status="D4_ROOT_CAUSE", d4_root_cause=OCCURRENCE))
+    passed = read(await verify(case, url, OCCURRENCE, "passed"))
+    assert passed["source_proof_issued"] is False
+    assert read(await transition(case, url, "D5_CORRECTION"))["capa"]["status"] == "D5_CORRECTION"
+    response = await case.api.get(f"{url}/d5-source-confirmation", headers=case.engineer)
+    assert read(response) == {"state": "unavailable", "items": []}
+    assert await detail(case, f"{url}/root-cause-verifications") == [
+        {key: value for key, value in passed.items() if key != "source_proof_issued"}
+    ]
+    correction = "更换磨损的定位销，换模后复测首件外径。"
+    read(await case.api.put(url, headers=case.engineer, json={"d5_correction": correction}))
+    assert (await detail(case, url))["d5_correction"] == correction
