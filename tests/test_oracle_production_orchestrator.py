@@ -48,7 +48,35 @@ def test_failed_revalidation_never_executes_source_or_ssh(tmp_path, local_config
     result = subprocess.run([str(ROOT / 'scripts/deploy-oracle-release.sh')], env=env, capture_output=True, text=True)
     assert result.returncode == 1
     assert calls.read_text() == 'denied'
+    assert result.stderr.strip() == 'Oracle release stopped at runner initial CI revalidation'
     assert 'private fake key' not in result.stdout + result.stderr
+
+
+def test_pre_host_failure_keeps_safe_stage_when_test_cleanup_also_fails(local_config, monkeypatch, capsys):
+    local = module('deploy-oracle-release')
+    local_config['RELEASE_SHA'] = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    monkeypatch.setattr(local, 'validate', lambda _: local_config.copy())
+    monkeypatch.setattr(local, 'revalidate', lambda _: None)
+    original_run = local.run
+
+    def run(argv, **kwargs):
+        if argv[:3] == ['python3.11', '-m', 'venv'] or argv[1:4] == ['-m', 'pip', 'install']:
+            return b''
+        return original_run(argv, **kwargs)
+
+    def fail(*args):
+        raise RuntimeError('sensitive synthetic subprocess output')
+
+    monkeypatch.setattr(local, 'run', run)
+    monkeypatch.setattr(local, 'create_test_database', fail)
+    monkeypatch.setattr(local, 'cleanup_test', fail)
+    monkeypatch.setattr(local, 'wait_for_lease', lambda _: pytest.fail('must not reach the host'))
+    with pytest.raises(local.RunnerStepError) as raised:
+        local.deploy()
+    assert str(raised.value) == 'Oracle release stopped at runner isolated test database preparation'
+    assert raised.value.__suppress_context__
+    assert capsys.readouterr().err == 'Oracle release stopped at runner isolated test database cleanup (secondary failure)\n'
 
 
 def test_temporary_release_runner_imports_trusted_virtualenv_dependency(local_config, monkeypatch):

@@ -2,6 +2,7 @@
 """Trusted hosted-runner production deployment. Never log runtime secrets or execute PR deployment scripts."""
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -96,6 +97,19 @@ def remote_command(context, action):
 
 class RemoteStepError(RuntimeError):
     pass
+
+
+class RunnerStepError(RuntimeError):
+    pass
+
+
+@contextmanager
+def runner_step(stage):
+    try:
+        yield
+    except Exception:
+        # Subprocess output and exception messages may include credentials.
+        raise RunnerStepError(f'Oracle release stopped at runner {stage}') from None
 
 
 def remote(context, action, *, data=None):
@@ -256,53 +270,61 @@ def write_release_metadata(source, manifest, sha):
 
 
 def deploy():
-    context = validate(os.environ)
-    revalidate(context)  # No source material, target secrets or server mutation before eligibility.
+    with runner_step('configuration validation'):
+        context = validate(os.environ)
+    with runner_step('initial CI revalidation'):
+        revalidate(context)  # No source material, target secrets or server mutation before eligibility.
     with tempfile.TemporaryDirectory(prefix='openqms-production-') as directory:
         private = Path(directory)
         private.chmod(0o700)
-        source = private / 'source'
-        source.mkdir()
-        sha = context['RELEASE_SHA']
-        if run(['git', '-C', str(TRUSTED), 'rev-parse', sha + '^{commit}']).decode().strip() != sha:
-            raise ValueError('release commit unavailable')
-        archive = run(['git', '-C', str(TRUSTED), 'archive', '--format=tar', sha])
-        archive_path = private / 'source.tar'
-        archive_path.write_bytes(archive)
-        # Git archive entries are verified for regular paths/modes before extraction or transfer.
-        with tarfile.open(archive_path) as tar:
-            for entry in tar.getmembers():
-                parts = Path(entry.name).parts
-                if entry.name.startswith('/') or '..' in parts or not (entry.isdir() or entry.isfile()):
-                    raise ValueError('unsupported release archive member')
-            tar.extractall(source, filter='data')
-        paths = run(['git', '-C', str(TRUSTED), 'ls-tree', '-r', '-z', '--name-only', sha])
-        manifest = source / '.release-manifest'
-        manifest_data = run([sys.executable, str(TRUSTED / 'scripts/check-release-tree.py'), 'create',
-                             '--root', str(source)], data=paths)
-        write_release_metadata(source, manifest_data, sha)
-        context['manifest_hash'] = sha256(manifest)
-        context['manifest'] = str(manifest)
-        controller = ''.join(f'{sha256(TRUSTED / name)}  {name}\n' for name in sorted(CONTROLLER_FILES))
-        context['controller_hash'] = hashlib.sha256(controller.encode()).hexdigest()
-        context['source_root'] = str(source)
+        with runner_step('source archive verification'):
+            source = private / 'source'
+            source.mkdir()
+            sha = context['RELEASE_SHA']
+            if run(['git', '-C', str(TRUSTED), 'rev-parse', sha + '^{commit}']).decode().strip() != sha:
+                raise ValueError('release commit unavailable')
+            archive = run(['git', '-C', str(TRUSTED), 'archive', '--format=tar', sha])
+            archive_path = private / 'source.tar'
+            archive_path.write_bytes(archive)
+            # Git archive entries are verified for regular paths/modes before extraction or transfer.
+            with tarfile.open(archive_path) as tar:
+                for entry in tar.getmembers():
+                    parts = Path(entry.name).parts
+                    if entry.name.startswith('/') or '..' in parts or not (entry.isdir() or entry.isfile()):
+                        raise ValueError('unsupported release archive member')
+                tar.extractall(source, filter='data')
+            paths = run(['git', '-C', str(TRUSTED), 'ls-tree', '-r', '-z', '--name-only', sha])
+            manifest = source / '.release-manifest'
+            manifest_data = run([sys.executable, str(TRUSTED / 'scripts/check-release-tree.py'), 'create',
+                                 '--root', str(source)], data=paths)
+            write_release_metadata(source, manifest_data, sha)
+            context['manifest_hash'] = sha256(manifest)
+            context['manifest'] = str(manifest)
+            controller = ''.join(f'{sha256(TRUSTED / name)}  {name}\n' for name in sorted(CONTROLLER_FILES))
+            context['controller_hash'] = hashlib.sha256(controller.encode()).hexdigest()
+            context['source_root'] = str(source)
         # Only trusted default-branch requirements/controllers execute on the
         # credentialed runner. Source archive is data for the isolated builder.
         context['test_root'] = str(TRUSTED)
-        run(['python3.11', '-m', 'venv', str(private / 'trusted-venv')])
-        context['python'] = str(private / 'trusted-venv/bin/python')
-        run([context['python'], '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-r', str(TRUSTED / 'backend/requirements.txt'), '--index-url', 'https://pypi.org/simple'])
+        with runner_step('trusted Python setup'):
+            run(['python3.11', '-m', 'venv', str(private / 'trusted-venv')])
+            context['python'] = str(private / 'trusted-venv/bin/python')
+            run([context['python'], '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-r', str(TRUSTED / 'backend/requirements.txt'), '--index-url', 'https://pypi.org/simple'])
         tunnel = None
         lease = None
         try:
-            create_test_database(context, private)  # Must succeed before any target schema mutation.
-            revalidate(context)
-            payload = private / 'release.tar'
-            with tarfile.open(payload, 'w') as tar:
-                for path in sorted(source.rglob('*')):
-                    if path.is_file():
-                        tar.add(path, arcname=path.relative_to(source), recursive=False)
-            lease = wait_for_lease(context)
+            with runner_step('isolated test database preparation'):
+                create_test_database(context, private)  # Must succeed before any target schema mutation.
+            with runner_step('pre-lock CI revalidation'):
+                revalidate(context)
+            with runner_step('release archive packaging'):
+                payload = private / 'release.tar'
+                with tarfile.open(payload, 'w') as tar:
+                    for path in sorted(source.rglob('*')):
+                        if path.is_file():
+                            tar.add(path, arcname=path.relative_to(source), recursive=False)
+            with runner_step('host lock handshake'):
+                lease = wait_for_lease(context)
             if os.environ.get('ORACLE_WAIT_FOR_DEPLOY_LEASE') == 'true':
                 revalidate(context)
             remote(context, 'stage', data=payload.read_bytes())
@@ -354,6 +376,7 @@ def deploy():
             run(['make', '--silent', '-f', str(makefile), '-C', str(runner), 'deploy-release'], env=env)
             print('Oracle release completed')
         finally:
+            release_failed = sys.exc_info()[0] is not None
             if tunnel is not None:
                 tunnel.terminate()
                 try:
@@ -368,7 +391,13 @@ def deploy():
                 except subprocess.TimeoutExpired:
                     lease.terminate()
                     lease.wait(timeout=10)
-            cleanup_test(context)
+            try:
+                with runner_step('isolated test database cleanup'):
+                    cleanup_test(context)
+            except RunnerStepError as error:
+                if not release_failed:
+                    raise
+                print(f'{error} (secondary failure)', file=sys.stderr)
 
 
 def main():
@@ -389,9 +418,9 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except RemoteStepError as error:
+    except (RunnerStepError, RemoteStepError) as error:
         print(error, file=sys.stderr)
         raise SystemExit(1)
     except Exception:
-        print('Oracle release failed; inspect private runner evidence', file=sys.stderr)
+        print('Oracle release failed outside a named stage', file=sys.stderr)
         raise SystemExit(1)
