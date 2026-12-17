@@ -1,22 +1,23 @@
 // Local-only HTTPS check for the trusted R6 overlay. No shared site, tenant or model.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 
-const token = () => randomBytes(36).toString('base64url');
+const reportId = randomUUID();
 const directory = mkdtempSync(join(tmpdir(), 'r6-browser-'));
 const config = readFileSync(new URL('../../deploy/r6-preview/Caddyfile', import.meta.url), 'utf8');
 const proxy = config.replace(':8080 {', 'https://localhost:8080 {\n tls /test/cert /test/key')
-  .replace('backend:8000', '127.0.0.1:8888');
+  .replace('backend:8000', '127.0.0.1:8888')
+  .replace('r6-access:18565', '127.0.0.1:8889');
 assert.ok(proxy.includes('127.0.0.1:8888'));
 
 async function check(browser, expires, expired) {
   const env = {
-    R6_BROWSER_GRANT: token(), R6_BROWSER_SESSION: token(), R6_BROWSER_EXPIRES: String(expires),
+    R6_REPORT_ID: reportId, R6_BROWSER_EXPIRES: String(expires),
     R6_LEASE: 'a'.repeat(32), R6_TENANT: 'r6-test',
   };
   const docker = (...args) => execFileSync('docker', args, {
@@ -30,35 +31,41 @@ async function check(browser, expires, expired) {
     const baseURL = 'https://localhost:' + port;
     const context = await browser.newContext({ ignoreHTTPSErrors: true, baseURL });
     const request = context.request;
-    const task = () => request.post('/api/agent/tasks', { headers: { 'X-Tenant-ID': 'other' } });
-    const authorize = value => request.post('/__r6/authorize', { headers: { 'X-R6-Browser-Grant': value } });
-    const report = '/api/capa/' + randomUUID();
+    const headers = { Authorization: 'Bearer engineer', 'X-Tenant-ID': 'other',
+      Cookie: 'untrusted=value', 'X-R6-Browser-Grant': 'stale' };
+    const report = '/api/capa/' + reportId;
     const page = await context.newPage();
-    page.setDefaultTimeout(5000);
-    await page.goto('/api/health');
+    page.setDefaultTimeout(8000);
+    async function waitForCaddy() {
+      for (let i = 0; i < 40; i++) {
+        if ((await request.get('/api/health').catch(() => null))?.ok()) return;
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+      throw new Error('Caddy did not start');
+    }
+    await waitForCaddy();
     assert.equal((await request.post('/api/auth/login')).status(), 200);
     assert.equal((await request.get(report)).status(), 200);
+    assert.equal((await request.get('/api/product-lines')).status(), 200);
+    assert.equal((await request.post('/api/product-lines', { headers })).status(), 403);
+    assert.equal((await request.get('/api/agent/tasks/installations?report_id=' + reportId,
+      { headers })).status(), expired ? 403 : 200);
     assert.equal((await request.put(report)).status(), 403);
-    assert.equal((await request.get('/api/search/semantic')).status(), 403);
-    assert.equal((await task()).status(), 403);
-    assert.equal((await authorize(token())).status(), 403);
-    assert.equal((await context.cookies()).length, 0);
-    if (expired) {
-      assert.equal((await authorize(env.R6_BROWSER_GRANT)).status(), 403);
-      await context.addCookies([{ name: '__Host-OpenQMS-R6', value: env.R6_BROWSER_SESSION,
-        url: baseURL, secure: true, httpOnly: true, sameSite: 'Strict' }]);
-      assert.equal((await task()).status(), 403);
-    } else {
-      await page.goto('/__r6/open#' + env.R6_BROWSER_GRANT);
-      await page.waitForURL('**/login');
-      const [cookie] = await context.cookies();
-      assert.ok(cookie.secure && cookie.httpOnly && cookie.sameSite === 'Strict');
-      assert.equal(await (await task()).text(), 'r6-test||');
-      await request.post('/api/auth/logout');
-      await request.post('/api/auth/login');
-      assert.equal((await task()).status(), 403);
-      assert.equal((await authorize(env.R6_BROWSER_GRANT)).status(), 204);
-      assert.equal((await task()).status(), 200);
+    assert.equal((await request.get('/api/search/semantic', { headers })).status(), 403);
+    assert.equal((await request.post('/__r6/authorize', { headers })).status(), 404);
+    assert.equal((await request.post('/api/capa/' + randomUUID() + '/advance', { headers })).status(), 403);
+    for (const actor of ['', 'Bearer viewer', 'Bearer manager']) {
+      assert.equal((await request.post('/api/agent/tasks', { headers: { Authorization: actor } })).status(), 403);
+    }
+    for (const path of ['/api/agent/tasks', report + '/advance']) {
+      const res = await request.post(path, { headers, data: { test: true } });
+      assert.equal(res.status(), expired ? 403 : 200);
+      if (!expired) assert.equal(await res.text(), 'r6-test||');
+    }
+    if (!expired) {
+      await page.goto('/capa/' + reportId);
+      await page.frameLocator('iframe').getByRole('button').click();
+      await page.waitForURL(baseURL + '/capa/' + reportId + '?r6=1');
     }
     await context.close();
   } finally {
@@ -69,8 +76,11 @@ async function check(browser, expires, expired) {
 let browser;
 try {
   // Echo only at a loopback upstream in this disposable container.
-  writeFileSync(join(directory, 'Caddyfile'), proxy + '\n:8888 {\n'
-    + ' respond "{http.request.header.X-Tenant-ID}|{http.request.header.Cookie}|{http.request.header.X-R6-Browser-Grant}"\n}\n');
+  writeFileSync(join(directory, 'Caddyfile'), proxy.replace('root * /srv', 'root * /test/site') + '\n:8888 {\n'
+    + ' respond "{http.request.header.X-Tenant-ID}|{http.request.header.Cookie}|{http.request.header.X-R6-Browser-Grant}"\n}\n'
+    + ':8889 {\n @ok header Authorization "Bearer engineer"\n respond @ok 204\n respond 403\n}\n');
+  execFileSync('mkdir', [join(directory, 'site')]);
+  writeFileSync(join(directory, 'site/index.html'), '<button onclick="history.pushState(null,&quot;&quot;,&quot;/dashboard&quot;)">Sign in</button>');
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'key',
     '-out', 'cert', '-subj', '/CN=localhost', '-days', '1'], { cwd: directory, stdio: 'ignore' });
   browser = await chromium.launch();

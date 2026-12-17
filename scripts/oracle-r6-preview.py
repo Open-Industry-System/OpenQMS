@@ -13,6 +13,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from uuid import NAMESPACE_URL, uuid5
 
 QUEUE = Path('/var/lib/openqms-shared-test')
 CANDIDATES = Path('/etc/openqms/r6-preview/candidates')
@@ -125,7 +126,6 @@ def prepare(release, active_prs):
             raise ValueError('R6 relay identity conflicts with application')
         write_private(path / 'grant.json', json.dumps(candidate))
         write_private(path / 'client', secrets.token_urlsafe(36))
-        issue_browser_access(path)
         write_private(path / 'expires', str(candidate['expires_at']))
         write_private(path / 'address', candidate['upstream_address'])
         write_private(path / 'budget', '')
@@ -151,33 +151,28 @@ def grant(release):
     return root, approval
 
 
-def browser_link_prefix():
-    # The controller validates the host profile before preparing the release.
-    host = ('test-openqms.smartindustry.world' if Path('/etc/openqms/mac-shared-test').exists()
-            else 'test.preview.openqms.smartindustry.world')
-    return f'https://{host}/__r6/open#'
-
-
-def issue_browser_access(root):
-    write_private(root / 'browser-link', browser_link_prefix() + secrets.token_urlsafe(36))
-    write_private(root / 'browser-session', secrets.token_urlsafe(36))
-
-
 def browser_inputs(root, approval):
-    # Pre-upgrade releases retain their immutable overlay until cleanup.
+    # Keep pre-upgrade leases on their own pinned overlay until release.
+    old = [os.path.lexists(root / name) for name in ('browser-link', 'browser-session')]
     if os.path.lexists(root / 'employee'):
-        if any(os.path.lexists(root / name) for name in ('browser-link', 'browser-session')):
+        if any(old):
             raise ValueError('mixed R6 enrollment modes')
         return {}
+    expires = str(approval['expires_at'])
+    if not any(old):
+        report = uuid5(NAMESPACE_URL, f'openqms.test/r6/r6-{root.name}/8d')
+        return dict(R6_REPORT_ID=str(report), R6_BROWSER_EXPIRES=expires)
+    host = ('test-openqms.smartindustry.world' if Path('/etc/openqms/mac-shared-test').exists()
+            else 'test.preview.openqms.smartindustry.world')
+    prefix = f'https://{host}/__r6/open#'
     link = private_text(root / 'browser-link')
-    prefix = browser_link_prefix()
     token = link.removeprefix(prefix)
     session = private_text(root / 'browser-session')
     if (not link.startswith(prefix) or token == session
             or any(not re.fullmatch('[A-Za-z0-9_-]{48}', value) for value in (token, session))):
         raise ValueError('invalid R6 browser authorization')
     return dict(R6_BROWSER_GRANT=token, R6_BROWSER_SESSION=session,
-                R6_BROWSER_EXPIRES=str(approval['expires_at']))
+                R6_BROWSER_EXPIRES=expires)
 
 
 def compose_inputs(release):
@@ -189,6 +184,7 @@ def compose_inputs(release):
     return ['-f', str(package / 'compose.yml')], dict(
         **browser_inputs(root, approval),
         R6_DIRECTORY=str(root), R6_LEASE=release.shared_lease, R6_POLICY_ACCESS='ro',
+        R6_ACCESS_SOURCE=str(package / 'access.py'),
         R6_CLIENT_TOKEN=private_text(root / 'client'), R6_CADDYFILE=str(package / 'Caddyfile'),
         R6_LOOPBACK_SOURCE=str(package / 'loopback.py'),
         R6_ENROLL_SOURCE=str(release.control / 'deploy/r6-acceptance/enroll.py'))
