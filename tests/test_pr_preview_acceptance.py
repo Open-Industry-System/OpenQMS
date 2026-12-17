@@ -968,8 +968,9 @@ def test_r6_web_progress_requires_complete_current_evidence_then_human_signature
     for stage, hint in [('ready', '🟢 可以开始验收'), ('confirmed', '完成独立验证'), ('verified', 'AI 生成措施')]:
         env['r6_progress'] = dict(report_id=report, stage=stage)
         run, text = notice()
-        assert hint in text and text.count(f'/capa/{report}') == 2
-        assert 'demo-engineer' in text and '私密链接' in text and 'r6-staff' not in text
+        assert hint in text and text.count(f'/capa/{report}') == 3
+        assert 'demo-engineer' in text and '私密链接' not in text and 'r6-staff' not in text
+        assert f'[打开 8D 报告，体验 AI 根因分析与措施生成]({m.MAC_SHARED_TEST_URL}/capa/{report})' in text
         assert '受阻' not in text and '/preview-accept' not in text
         api.comments = [comment(body=body)]
         assert not m.verified_acceptance(api, api.pr, run, digest)

@@ -100,13 +100,43 @@ services:
       interval: 10s
       timeout: 10s
       retries: 30
+  model-relay:
+    <<: *bounded
+    image: python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
+    read_only: true
+    cpus: 0.25
+    mem_limit: 128m
+    pids_limit: 32
+    networks: [model, model_egress]
+    entrypoint: [python, -I, -B, /run/model-relay.py]
+    environment:
+      MODEL_RELAY_TOKEN: ${MODEL_RELAY_TOKEN:?}
+    volumes:
+      - ${MODEL_RELAY_PATH:?}:/run/model-relay.py:ro
+      - /etc/openqms/model-relay/preview:/run/model-credentials:ro
+    healthcheck:
+      test: [CMD, python, -IB, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18564/healthz', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
   backend:
     <<: *bounded
     image: ${BACKEND_IMAGE:?immutable image ID required}
-    environment: *app-env
+    networks: [private, model]
+    environment:
+      <<: *app-env
+      LLM_PROVIDER: openai
+      LLM_API_KEY: ${MODEL_RELAY_TOKEN:?}
+      LLM_MODEL: gpt-6.1-terra
+      LLM_BASE_URL: http://model-relay:18564/v1
+      EMBEDDING_PROVIDER: openai
+      EMBEDDING_API_KEY: ${MODEL_RELAY_TOKEN:?}
+      EMBEDDING_MODEL: text-embedding-3-small
+      EMBEDDING_BASE_URL: http://model-relay:18564/v1
     volumes: ["${PREVIEW_INITIALIZER_PATH:?}:/run/openqms-preview-initialize.py:ro"]
     command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, '8000', --no-proxy-headers]
     depends_on:
+      model-relay: {condition: service_healthy}
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
       neo4j: {condition: service_healthy}
@@ -134,6 +164,11 @@ services:
     depends_on:
       backend: {condition: service_healthy}
 networks:
+  model:
+    internal: true
+    labels: *labels
+  model_egress:
+    labels: *labels
   private:
     internal: true
     labels: *labels

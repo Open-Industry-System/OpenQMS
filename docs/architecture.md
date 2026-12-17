@@ -21,7 +21,7 @@ R6 当前实现事实核对日期为 2026-11-18（Asia/Shanghai）；实际验�
 | 数据库 | PostgreSQL 15 | JSONB 图模型存储，GIN 索引 |
 | 缓存 | Redis 7 | 已配置，暂未实现缓存逻辑 |
 | 知识图谱 | Neo4j 5 Community | FMEA/CP 关联可视化与智能推荐 |
-| AI | Ollama | 本地 LLM 推理，用于推荐引擎 |
+| AI | OpenAI / Ollama | 生产和共享预览默认经[内网中继](deployment.md#43-ai-推荐不可用)调用聊天与向量模型。R6 使用[租约专用中继](../deploy/r6-preview/README.md)。本地支持 Ollama |
 | 前端 | React 18 / TypeScript 5.6 | 单页应用 |
 | 构建 | Vite 5.4 | 开发服务器 + 代理 |
 | UI 框架 | Ant Design 5.21 | 中文本地化 |

@@ -236,13 +236,14 @@ def test_success_checks_live_images_before_atomic_current_pointer(host):
     args = [json.loads(line)['args'] for line in log.read_text().splitlines()]
     assert any('preview-edge.override.yml' in part for call in args for part in call)
 
-@pytest.mark.parametrize('mutation', ['unknown_key', 'missing_redis', 'placeholder_algorithm', 'wrong_redis_secret'])
+@pytest.mark.parametrize('mutation', ['unknown_key', 'missing_redis', 'placeholder_algorithm', 'wrong_redis_secret', 'direct_ai'])
 def test_production_env_contract_rejects_unsafe_compose_inputs(host, mutation):
     _, release, source, control, log, state = host
     envfile = release.root.parents[1] / '.env.production'
     text = envfile.read_text()
     if mutation == 'unknown_key': text += 'COMPOSE_FILE=/hostile.yml\n'
     elif mutation == 'missing_redis': text = '\n'.join(line for line in text.splitlines() if not line.startswith('REDIS_PASSWORD=')) + '\n'
+    elif mutation == 'direct_ai': text = text.replace('EMBEDDING_API_KEY=', 'EMBEDDING_API_KEY=must-stay-off-app')
     elif mutation == 'placeholder_algorithm': text = text.replace('ALGORITHM=HS256', 'ALGORITHM=none')
     else: text = text.replace('REDIS_URL=redis://:', 'REDIS_URL=redis://:wrong')
     envfile.write_text(text)

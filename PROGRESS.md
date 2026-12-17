@@ -1,8 +1,14 @@
+### 2026-12-16 — 共享测试模型与 PR #46 验收
+
+- [#80](https://github.com/Open-Industry-System/OpenQMS/pull/80) 已合入，测试机已安装镜像回收逻辑。[#46 新租约](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49711465860)已部署 `a97ceffe`。两项 Linux 沙箱测试、D4/D5 合成调用、工程师查看报告和退出撤权通过。[员工验收与签收](https://github.com/Open-Industry-System/OpenQMS/pull/46#issuecomment-6966518607)待完成。
+- [#46 评论中的 AI 报告入口](https://github.com/Open-Industry-System/OpenQMS/pull/46#issuecomment-7761445079)已切换为工程师登录直达。仅本轮更新网页入口和内网身份检查，保留原应用镜像、租约、报告及已用额度。公网验证首次登录、再次打开及 AI 助手配置加载，未创建验收任务。Viewer 和经理的模型请求被拒绝。发布自动化 470 项和 29 个子测试通过。后续租约的评论模板和控制器更新待合入。
+- 生产和共享预览默认连接[受信模型中继](docs/deployment.md#43-ai-推荐不可用)。临时中继实测聊天 JSON 和 1536 维向量，隔离容器验证缺失、过宽权限及符号链接均拒绝。待合入并更新受信控制器，分别供应生产与测试凭据，核验新部署。
+
 ### 2026-12-15 — 共享测试位释放时回收应用镜像
 
 - [PR #77 的部署](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49455919148)已完成 `416cc57c` 的前后端构建。宿主磁盘写满，Docker 健康检查无法写入临时文件。排查时根分区仅余 164 MiB，测试位空闲但仍有 52 个 PR 镜像标签。
 - 在双锁内清理 42 个已释放版本的旧镜像标签，保留 #77 镜像和数据卷。根分区使用率降至 60%。[原版本重试成功](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49474093584)，公网首页和健康检查均返回 200，版本标头与运行镜像一致。[普通预览待人工验收](https://github.com/Open-Industry-System/OpenQMS/pull/77#issuecomment-7693064021)。
-- [租约清理](docs/shared-test-queue.md#部署失败后重试)增加本轮 PR 和合并版本的镜像回收。发布自动化 450 项和 29 个子测试通过。本机 Docker 实测保留其他 PR 的镜像、拒绝删除停用容器引用的镜像并允许重复释放。待合入后同步受信宿主脚本。
+- [租约清理](docs/shared-test-queue.md#部署失败后重试)增加本轮 PR 和合并版本的镜像回收。发布自动化 450 项和 29 个子测试通过。本机 Docker 实测保留其他 PR 的镜像、拒绝删除停用容器引用的镜像并允许重复释放。已随 #80 同步至测试宿主。
 
 ### 2026-12-15 — Oracle 发布门禁自动重试 GitHub 读取请求
 

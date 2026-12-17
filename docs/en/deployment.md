@@ -17,7 +17,7 @@ This guide separates the Oracle ARM64 production runbook from local development.
 | Public edge | Namecheap BasicDNS `qms` A → `150.230.197.45` → Caddy on `80/443` |
 | Data services | PostgreSQL 15, Redis 7, Neo4j 5 |
 | Application services | backend, graph-worker, web/Caddy |
-| AI | No Ollama in the initial stack; do not configure real LLM/embedding API keys on this publicly writable demo instance |
+| AI | Production omits Ollama. Chat and embeddings default to a private model relay. Keep upstream keys out of the public demo application. |
 
 Caddy has the fixed production address `172.30.0.10`, and backend `--forwarded-allow-ips` trusts only that address. This is the trusted-proxy boundary used for source-IP handling and login rate limiting. Do not change `172.30.0.0/24`, the Caddy address, or the allowlist without rerunning the proxy probe.
 
@@ -456,7 +456,9 @@ In production, never run migration separately from the identity gate and serial 
 
 ### 4.3 AI recommendation unavailable
 
-The production stack intentionally omits Ollama. Accept the core quality workflows first, then configure an external provider in the admin AI page. Never place an API key in this guide.
+Install the trusted controller with the [model relay](../../deploy/model-relay.py). Provision separate root-owned files at `/etc/openqms/model-relay/production/openai.key` and `/etc/openqms/model-relay/preview/openai.key` from the respective secret stores. Use mode 0700 on each dedicated directory and 0400 or 0600 on the regular file. Only the relay gets the read-only directory. Keep all eight legacy LLM and embedding fields blank in the production environment file. Migrate any direct credentials before upgrading and check database overrides. Never enter a provider key in the demo UI.
+
+The backend receives a private relay token. Each relay allows 20 attempts per rolling minute for Terra chat and small embeddings. Set separate provider budgets for shared accounts. R6 has its own lease and spending limits. Inside the relay, check `http://127.0.0.1:18564/healthz` for process health and `/readyz` for credential file checks. Missing or unsafe credentials cause model requests to return 503. Verify provider access separately with synthetic inputs.
 
 ### 4.4 Timer did not run
 

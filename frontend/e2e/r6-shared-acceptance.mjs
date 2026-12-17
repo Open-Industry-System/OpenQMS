@@ -26,9 +26,9 @@ async function readInput(path, local) {
       && (entry.mode & 0o777) === 0o600 && entry.size <= 8192);
     const value = JSON.parse(await file.readFile('utf8'));
     const url = new URL(value.origin);
-    const credential = local ? value.employee_password : value.browser_grant;
-    requireValue(typeof credential === 'string' && privateToken.test(credential)
-      && !Object.hasOwn(value, local ? 'browser_grant' : 'employee_password'));
+    requireValue(!Object.hasOwn(value, 'browser_grant'));
+    requireValue(local ? typeof value.employee_password === 'string' && privateToken.test(value.employee_password)
+      : !Object.hasOwn(value, 'employee_password'));
     const isLoopback = url.protocol === 'http:' && url.hostname === '127.0.0.1' && Number(url.port) >= 1024;
     requireValue(value.origin === url.origin && (local ? isLoopback : sharedOrigins.has(url.origin))
       && value.repository === repository && Number.isSafeInteger(value.pr) && value.pr > 0
@@ -76,18 +76,6 @@ async function main() {
     const url = new URL(route.request().url());
     return url.origin === origin || url.protocol === 'data:' ? route.continue() : route.abort();
   });
-  if (!local) {
-    stage = '授权本轮共享浏览器';
-    // Only this request carries the grant. Playwright shares the response cookie with the page.
-    const authorization = await context.request.post('/__r6/authorize', {
-      headers: { 'X-R6-Browser-Grant': input.browser_grant },
-      maxRedirects: 0, timeout: 10_000,
-    });
-    requireValue(authorization.status() === 204);
-    const cookies = await context.cookies(origin);
-    requireValue(cookies.some(cookie => cookie.name === '__Host-OpenQMS-R6' && cookie.value
-      && cookie.path === '/' && cookie.secure && cookie.httpOnly && cookie.sameSite === 'Strict'));
-  }
   stage = local ? '登录本机演练员工' : '登录共享演示质量工程师';
   await context.addInitScript(slug => {
     if (slug) localStorage.setItem('tenant_slug', slug);
@@ -107,24 +95,29 @@ async function main() {
     pending.catch(() => {});
     return pending;
   };
-  await page.goto('/login');
+  await page.goto(local ? '/login' : reportPage);
+  const login = local ? page : page.frameLocator('iframe');
   requireValue(new URL(page.url()).origin === origin);
   if (local) {
     await page.locator('#username').fill(employee);
     await page.locator('#password').fill(input.employee_password);
   } else {
-    await page.getByRole('button', { name: '使用 质量工程师 账号', exact: true }).click();
-    requireValue(await page.locator('#username').inputValue() === employee);
+    await login.getByRole('button', { name: '使用 质量工程师 账号', exact: true }).click();
+    requireValue(await login.locator('#username').inputValue() === employee);
   }
   const signedIn = response('POST', /^\/api\/auth\/login$/, 200);
-  await page.locator('button[type="submit"]').click();
+  const initial = response('GET', new RegExp(`^${capa}$`), 200);
+  await login.locator('button[type="submit"]').click();
   const session = await (await signedIn).json();
   requireValue(session.user.username === employee && session.user.role_key === 'field_qe'
     && session.user.is_active === true && uuid.test(session.user.user_id)
     && typeof session.access_token === 'string' && /^\S+$/.test(session.access_token));
-  await page.waitForURL(/\/dashboard(?:\?|$)/);
-  const initial = response('GET', new RegExp(`^${capa}$`), 200);
-  await page.goto(reportPage);
+  if (local) {
+    await page.waitForURL(/\/dashboard(?:\?|$)/);
+    await page.goto(reportPage);
+  } else {
+    await page.waitForURL(url => url.origin === origin && url.pathname === reportPage && url.searchParams.get('r6') === '1');
+  }
   const reportResponse = await initial;
   const report = await reportResponse.json();
   stage = '核对租约报告和员工角色';

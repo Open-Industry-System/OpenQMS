@@ -79,6 +79,31 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  model-relay:
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    image: python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
+    read_only: true
+    cpus: 0.25
+    mem_limit: 128m
+    pids_limit: 32
+    networks: [model, model_egress]
+    entrypoint: [python, -I, -B, /run/model-relay.py]
+    environment:
+      MODEL_RELAY_TOKEN: ${MODEL_RELAY_TOKEN:?}
+    volumes:
+      - ${MODEL_RELAY_PATH:?}:/run/model-relay.py:ro
+      - /etc/openqms/model-relay/production:/run/model-credentials:ro
+    healthcheck:
+      test: [CMD, python, -IB, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18564/healthz', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   backend:
     image: openqms-backend:prod
     build:
@@ -111,16 +136,18 @@ services:
       GRAPH_REPOSITORY: ${GRAPH_REPOSITORY}
       TENANT_MODE: ${TENANT_MODE}
       E2E_MODE: ${E2E_MODE}
-      LLM_PROVIDER: ${LLM_PROVIDER}
-      LLM_API_KEY: ${LLM_API_KEY}
-      LLM_MODEL: ${LLM_MODEL}
-      LLM_BASE_URL: ${LLM_BASE_URL}
-      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER}
-      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL}
-      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL}
+      LLM_PROVIDER: openai
+      LLM_API_KEY: ${MODEL_RELAY_TOKEN:?}
+      LLM_MODEL: gpt-6.1-terra
+      LLM_BASE_URL: http://model-relay:18564/v1
+      EMBEDDING_PROVIDER: openai
+      EMBEDDING_API_KEY: ${MODEL_RELAY_TOKEN:?}
+      EMBEDDING_MODEL: text-embedding-3-small
+      EMBEDDING_BASE_URL: http://model-relay:18564/v1
       ERP_ALLOWED_ORIGINS: ${ERP_ALLOWED_ORIGINS}
     depends_on:
+      model-relay:
+        condition: service_healthy
       db:
         condition: service_healthy
       redis:
@@ -133,6 +160,7 @@ services:
       timeout: 5s
       retries: 5
     networks:
+      model: {}
       openqms_internal:
         ipv4_address: 172.30.0.20
     logging:
@@ -211,6 +239,9 @@ services:
         max-file: "3"
 
 networks:
+  model:
+    internal: true
+  model_egress: {}
   openqms_internal:
     driver: bridge
     ipam:
