@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {listFMEAs,getFMEA} from '../../api/fmea';
 import { Button, Drawer } from "antd";
+import { taskOutcome } from './taskOutcome';
 import { appendTaskMessage, controlTask, createTask, listTaskInstallations, listTasks, listModelDeployments, launchTask, getTaskWorkflow, listTaskD5Checkpoints } from "../../api/agentTasks";
 import type { D5CheckpointReference } from "../../api/agentTasks";
 import type { AgentTask, ModelChoice, TaskWorkflow, InstallationChoice, TaskAction, TaskControl, TaskCreate, TaskMessageCreate } from "../../types/agentTask";
@@ -63,6 +64,7 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
   const [models, setModels] = useState<ModelChoice[]>([]);
   const [modelId, setModelId] = useState("");
   const [workflow, setWorkflow] = useState<TaskWorkflow | null>(null);
+  const outcome = taskOutcome(workflow);
   const [launchPending, setLaunchPending] = useState(false);
   const [launchNotice, setLaunchNotice] = useState("");
   const launchController = useRef<AbortController | null>(null);
@@ -404,7 +406,9 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
           <Button disabled={pending || retry !== null || correctionPage*20>=correctionTotal} onClick={()=>setCorrectionPage(p=>p+1)}>下一页待更正建议</Button>
           <Button disabled={pending || retry !== null || !corrections.some(item=>item.proposal_id===correctionId) || ['completed','failed','cancelled'].includes(page?.task_status ?? '')} onClick={()=>send(JSON.stringify({intent:'replace_d5',predecessor_id:correctionId}))}>明确更正选中建议</Button>
           <p>更正意图只指定前版；并列备选保留原建议。自由聊天含未界定资料时不能保存共享建议。</p></>}
-          {workflow?.question && <p>{workflow.question}</p>}
+          {workflow?.status === 'waiting' && workflow.question && <p>{workflow.question}</p>}
+          {outcome && 'notice' in outcome && <strong>{outcome.notice}</strong>}
+          {outcome?.message && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{outcome.message}</p>}
           {workflow?.status && <p>模型状态：{workflow.status}</p>}
           {!boundD4&&<><label>选择处理范围检查点<select aria-label="选择处理范围检查点" value={selectedCheckpoint?.checkpoint_id??''} onChange={e=>setSelectedCheckpoint(checkpoints.find(cp=>cp.checkpoint_id===e.target.value)??null)}>
             <option value="">请选择实际任务检查点</option>

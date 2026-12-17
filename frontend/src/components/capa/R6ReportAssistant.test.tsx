@@ -43,10 +43,73 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it('launches D4 using the linked cause and only writes the edited root after confirmation', async () => {
+function configureD4() {
   configure('model_d4_candidate_v1');
   vi.mocked(listFMEAs).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 });
   vi.mocked(getFMEA).mockResolvedValue({ graph_data: { nodes: [{ id: 'cause', type: 'FailureCause', name: '原因' }], edges: [] } } as unknown as Awaited<ReturnType<typeof getFMEA>>);
+}
+
+it('delivers a D4 answer as text and checks only the new proposal after changing angle', async () => {
+  configureD4();
+  const answer = '<b>已保存两条建议</b>';
+  const completed = { status: 'completed', question: null, checkpoint_id: null };
+  vi.mocked(agent.getTaskWorkflow).mockImplementation(async taskId => ({
+    ...completed, delivery: taskId === 'task' ? { kind: 'answer', message: answer } : { kind: 'proposal' },
+  }));
+  vi.mocked(d4.listD4Candidates).mockResolvedValue({ page: 1, page_size: 20, items: [] });
+  render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step="d4" linkedFmea="fmea" linkedNode="cause" onWritten={vi.fn()} /></PageAssistantProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'AI 分析根因' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(await dialog.findByText(answer)).toBeVisible();
+  expect(dialog.getByText('本轮未保存建议。')).toBeVisible();
+  expect(d4.listD4Candidates).not.toHaveBeenCalled();
+  vi.mocked(agent.createTask).mockResolvedValue({ ...modelTask('model_d4_candidate_v1'), task_id: 'second' });
+  fireEvent.click(await dialog.findByRole('button', { name: '换个角度' }));
+  fireEvent.click(dialog.getByRole('button', { name: '重新生成' }));
+  expect(await dialog.findByText('当前任务没有可见候选。')).toBeVisible();
+  expect(dialog.queryByText(answer)).toBeNull();
+  expect(agent.createTask).toHaveBeenLastCalledWith(expect.objectContaining({
+    initial_text: 'analyze_d4_candidate_v1:revise:alternative',
+  }), expect.any(AbortSignal));
+  expect(d4.listD4Candidates).toHaveBeenCalledWith('report', 1, expect.any(AbortSignal), 'second');
+  expect(d4.confirmD4).not.toHaveBeenCalled();
+});
+
+it('clears a terminal explanation when source access is revoked', async () => {
+  configureD4();
+  const message = '受限回答：交叉复测量具';
+  vi.mocked(agent.getTaskWorkflow).mockResolvedValue({
+    status: 'completed', question: null, checkpoint_id: null, delivery: { kind: 'no_result', message },
+  });
+  render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step="d4" linkedFmea="fmea" linkedNode="cause" onWritten={vi.fn()} /></PageAssistantProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'AI 分析根因' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(await dialog.findByText(message)).toBeVisible();
+  vi.mocked(agent.getTaskWorkflow).mockRejectedValue({ response: { status: 403 } });
+  await waitFor(() => expect(dialog.queryByText(message)).toBeNull(), { timeout: 3000 });
+  expect(dialog.queryByRole('button', { name: '换个角度再试' })).toBeNull();
+  expect(d4.listD4Candidates).not.toHaveBeenCalled();
+});
+
+it.each(['no_result', 'answer', 'failed'] as const)('offers another D5 attempt for %s without assuming a proposal', async kind => {
+  configure('model_d5_proposal_r6_v1');
+  vi.mocked(agent.getTaskWorkflow).mockResolvedValue({
+    status: kind === 'failed' ? 'failed' : 'completed', question: null, checkpoint_id: null,
+    delivery: { kind, message: ' ' },
+  });
+  render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step="d5" onWritten={vi.fn()} /></PageAssistantProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'AI 生成措施' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(await dialog.findByText(kind === 'failed' ? '分析失败。' : '本次分析没有返回可用结果。')).toBeVisible();
+  expect(d5.listTaskD5Proposals).not.toHaveBeenCalled();
+  expect(dialog.getByRole('button', { name: '查看报告历史建议' })).toBeEnabled();
+  fireEvent.click(await dialog.findByRole('button', { name: '换个角度再试' }));
+  await waitFor(() => expect(agent.createTask).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(agent.createTask).mock.calls[1][0].request_key).not.toEqual(vi.mocked(agent.createTask).mock.calls[0][0].request_key);
+});
+
+it('launches D4 using the linked cause and only writes the edited root after confirmation', async () => {
+  configureD4();
   vi.mocked(d4.listD4Candidates).mockResolvedValue({ page: 1, page_size: 20, items: [{
     candidate_id: 'candidate', state: 'pending', version: 'v1', material_version: 'm1', original_text: '候选根因',
     supporting: [], opposing: [], missing_information: [], can_confirm: true, can_withdraw: true,
@@ -251,7 +314,7 @@ it('offers the current step in the same global assistant without starting a task
 });
 
 it.each([
-  ['failed', '分析失败，没有可确认的结果。可返回报告手工维护。', '分析失败'],
+  ['failed', '分析失败。', '分析失败'],
   ['cancelled', '分析已取消。可返回报告手工维护。', '分析已取消'],
   ['unavailable', '分析进度暂不可用。请核对当前任务，或返回报告手工维护。', '进度暂不可用'],
 ])('leaves %s visible with a return action and no result', async (status, message, observed) => {

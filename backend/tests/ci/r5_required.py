@@ -119,6 +119,8 @@ R5_REQUIRED = {'api': {'tests.migrations.test_r5_responses_delta': [
 # loopback PostgreSQL resource for the real cutover CLI.
 R5_REQUIRED['r5-api'].update({
     'tests.services.agent_runtime.test_r6_revision_feedback': [
+        'test_d4_explanation_requires_current_sources',
+        'test_d5_explanation_requires_current_sources',
         'test_d4_regenerates_from_authorized_inputs_in_a_new_task',
         'test_alternative_after_confirmation_keeps_formal_root_private_and_unchanged',
         'test_d5_binds_current_source_checks_confirmation_and_saves_two_proposals',

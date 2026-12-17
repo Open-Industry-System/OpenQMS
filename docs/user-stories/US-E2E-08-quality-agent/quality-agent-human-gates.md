@@ -150,6 +150,10 @@ D4 填入后继续问「还有没有别的根因」。在 AI 对话中核对另�
 
 回查 `QAT-0042` 的调用、范围、执行身份、插件版本、草稿批准、拒绝、业务提交和正式审批。任务时间线可定位相关证据和源单据，审计记录能对应实际动作、角色、时间和写入版本。普通共享接收者只能看到授权的业务结果。
 
+### AG-25 从执行到员工可核对的结果
+
+对通用对话、工具会话、D4 和 D5 分别模拟空答复、有效答复和真实工具动作。空结束不能记作成功，已有待确认动作应保留。D4 首轮和换角度均要在对应工具回复中交付获准证据。D4/D5 用相同输入序列覆盖说明、证据缺口、声称已保存、真实保存和空结束。核对记录前禁止显示采纳按钮。员工等待补充时沿用原检查点，撤权后不能重读已展示的说明。真实模型验收另记模型与审计次数、业务记录和重启后的实测情况。
+
 ## 门禁落地顺序
 
 先验收侧栏、取数和授权边界，完成只读调查与证据回查。再验收三种草稿模式、人员交接、跨模块草稿、版本和幂等。最后验证回滚与插件接续。现有 8D 试点的内部投影可以作为基础样本，能力登记、外发及运行接线按相应门禁验收。
@@ -160,6 +164,8 @@ D4 填入后继续问「还有没有别的根因」。在 AI 对话中核对另�
 
 | 测试文件 | 验收范围 |
 |---|---|
+| `backend/tests/quality_agent_gates/test_chat_delivery.py`、`test_pi_delivery.py` | AG-25 通用会话、页面问答及 D4/D5 交付，真实 Pi 和合成回复 |
+| `backend/tests/services/agent_runtime/test_r6_revision_feedback.py` | 原生运行时验证签收不能代替交付、受限说明持久化和来源撤权 |
 | `backend/tests/quality_agent_gates/test_assistant_permission_contract.py` | AI 对话与知识问答权限分离、Pi 工具组合、撤权、禁止自动写入及 Pi 不可用时停止 |
 | `frontend/src/components/agent/AssistantChat.test.tsx`、`AgentSidebar.test.tsx` | 聊天模式、操作建议、任务创建与页面切换 |
 | `backend/tests/quality_agent_gates/test_assistant_source_access.py` | 检索后撤销来源模块或产品线权限，阻止外发或返回引用及派生回答 |

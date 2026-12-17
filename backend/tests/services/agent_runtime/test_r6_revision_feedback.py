@@ -220,3 +220,60 @@ async def test_old_r5_model_cannot_use_r6_revision_protocol(r5_case):
     assert revision.status_code == 409, revision.text
     ordinary = await c.client.post('/api/agent/tasks', json=c.create_body)
     assert ordinary.status_code == 201 and ordinary.json()['status'] == 'ready', ordinary.text
+
+
+async def test_d4_explanation_requires_current_sources(d4_case):  # noqa: F811 (imported pytest fixture)
+    await _check_explanation('d4', d4_case)
+
+
+async def test_d5_explanation_requires_current_sources(r6_delivery):  # noqa: F811 (imported pytest fixture)
+    await _check_explanation('d5', r6_delivery)
+
+
+async def _check_explanation(profile, c):
+    from sqlalchemy import update
+    from app.models.agent_runtime_event import AgentResult
+    from app.models.audit import AuditLog
+    from app.models.role import RolePermission
+    from app.services.agent_runtime import model_workflow
+
+    marker = D4_START if profile == 'd4' else D5_START
+    c.create_body = dict(c.create_body, initial_text=marker)
+    await _managed_claim(c)
+    await acknowledge_start(c, marker)
+    headers = {'Authorization': 'Bearer ' + c.token}
+    finish = '/api/agent/runtime/finish'
+    # Just acknowledging a request cannot fulfil it.
+    premature = await c.client.post(finish, json={'status': 'completed'}, headers=headers)
+    assert premature.status_code == 409
+    explanation = '请交叉复测量具并核对定位销磨损记录'
+    expected = {'kind': 'no_result' if profile == 'd4' else 'answer', 'message': explanation}
+    scripted_model(c, [
+        call('read_inputs' if profile == 'd4' else 'read_d4'),
+        {'content': json.dumps(expected, ensure_ascii=False) if profile == 'd4' else explanation},
+    ])
+    inferred = await c.client.post('/api/agent/runtime/model/infer', json={'operation': 'agent'}, headers=headers)
+    assert inferred.json() == {'status': 'completed'}
+    finished = await c.client.post(finish, json={'status': 'completed'}, headers=headers)
+    assert finished.status_code == 200, finished.text
+    for key in list(model_workflow._rounds):
+        if key[1] == c.run_id:
+            model_workflow._expire(key)
+    url = f'/api/agent/tasks/{c.task_id}/workflow'
+    answer = await c.client.get(url)
+    assert answer.status_code == 200 and answer.json()['delivery'] == expected, answer.text
+    assert answer.headers['cache-control'] == 'no-store'
+    async with c.session() as db:
+        assert not await db.scalar(select(CapaD4Candidate).where(CapaD4Candidate.task_id == c.task_id))
+        assert not await db.scalar(select(CapaD5Proposal).where(CapaD5Proposal.task_id == c.task_id))
+        result = await db.scalar(select(AgentResult).where(AgentResult.task_id == c.task_id))
+        assert result.data_class == 'restricted'
+        audit = await db.scalar(select(AuditLog).where(AuditLog.action == 'FINISH_AGENT_RUN',
+                                                       AuditLog.record_id == result.run_id))
+        assert audit.changed_fields['delivery_kind'] == expected['kind']
+        assert explanation not in str(audit.changed_fields)
+        await db.execute(update(RolePermission).where(RolePermission.role_id == c.role_id,
+                         RolePermission.module == 'fmea').values(permission_level=0))
+        await db.commit()
+    denied = await c.client.get(url)
+    assert denied.status_code == 403 and explanation not in denied.text

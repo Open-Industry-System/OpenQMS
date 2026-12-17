@@ -283,3 +283,11 @@
 - **背景**：受管 D4/D5 与通用 Agent 会话曾分别在 Python 中循环调用模型和工具。两条链路的授权、来源与写入要求仍须在 OpenQMS 内独立执行。
 - **决策**：两条标准入口均使用 [Pi Agent Core](https://github.com/earendil-works/pi/tree/main/packages/agent) 驱动模型回合和工具执行。OpenQMS 用自定义模型适配器接入已授权的模型，保留受控出口、业务工具、消息和审计。普通知识检索继续单独提供。Pi 故障时停止该轮，不回退到自写循环。
 - **影响**：后端增加 Node 运行依赖。每轮独立进程只接收不含正文的工具调用编号和状态。上线前按新工件重新登记受控部署，复核两种操作系统的运行边界和员工操作。见 [运行时说明](../backend/app/services/agent_runtime/README.md#pi-agent-core)。
+
+## ADR-0022 — Agent 执行与结果交付
+
+- 2026-12-17 已接受，延续 [ADR-0021](#adr-0021--后端-agent-统一使用-pi-agent-core) 的执行边界。
+- Pi 正常结束时，模型可能只说明证据缺口。过去丢弃这段答复后，员工只能看到空列表，无法判断是否需要补充资料。
+- [公共执行层](../backend/app/services/agent/delivery.py)区分回答、建议、等待补充、无结果和失败。平台凭同一运行的业务保存记录确认建议。受限说明由任务侧按当前授权交付，业务写入仍须员工确认。
+- 按问题措辞强迫保存会在依据不足时产生误导。只保留进程内答复会在重启后丢失结果。采用[受限记录与来源复核](../backend/app/services/agent_runtime/task_delivery.py)会增加读取检查，来源失效后停止交付。
+- 新模块若需多人共享说明或在同一任务交付多种独立产物，重新评估授权与结果结构，保留[结果门禁](../backend/tests/quality_agent_gates/test_pi_delivery.py)。

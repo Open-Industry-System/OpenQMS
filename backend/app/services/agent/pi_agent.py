@@ -8,6 +8,8 @@ from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
 
+from app.services.agent.delivery import Delivery
+
 # The image installs Pi outside /app, which is bind-mounted in development.
 _LOCAL = Path(__file__).resolve().parents[3] / 'pi-agent'
 ROOT = Path('/opt/openqms-pi') if Path('/app/pi-agent') == _LOCAL else _LOCAL
@@ -20,14 +22,16 @@ class PiUnavailable(RuntimeError):
 
 async def run_agent(
     tools: Sequence[str],
-    infer: Callable[[int], Awaitable[list[dict]]],
+    infer: Callable[[int], Awaitable[list[dict] | Delivery]],
     execute: Callable[[dict], Awaitable[bool]],
     *,
     max_turns: int,
     timeout: float,
-) -> None:
+) -> Delivery:
     """Only Pi requests turns and dispatches tools. True means still waiting.
 
+    Every adapter must return an explicit Delivery on its final turn. It
+    stays in Python and is released only after Pi confirms a clean stop.
     Call handles are single-use, ordered and scoped to this invocation. Neither
     user text nor model arguments, results, provider IDs or secrets cross stdio.
     """
@@ -43,7 +47,7 @@ async def run_agent(
                 stderr=asyncio.subprocess.DEVNULL,
             )
             try:
-                await _serve(process, tools, infer, execute, max_turns)
+                return await _serve(process, tools, infer, execute, max_turns)
             finally:
                 if process.returncode is None:
                     with suppress(ProcessLookupError):
@@ -66,24 +70,32 @@ async def _serve(process, tools, infer, execute, max_turns):
     await send({'tools': tools})
     pending = deque()
     turns = 0
-    finished = False
+    delivery = None
     while True:
         event = json.loads(await process.stdout.readline())
-        if event == {'event': 'done'} and finished:
+        if event == {'event': 'done'} and delivery is not None:
             process.stdin.close()
             if await process.wait() != 0:
                 raise PiUnavailable()
-            return
-        if finished:
+            return delivery
+        if delivery is not None:
             raise PiUnavailable()
         if event == {'event': 'infer'} and not pending and turns < max_turns:
-            calls = await infer(turns)
+            step = await infer(turns)
             turns += 1
+            if isinstance(step, Delivery):
+                if not step.valid:
+                    raise PiUnavailable()
+                delivery = step
+                await send({'calls': []})
+                continue
+            if not isinstance(step, list) or not step:
+                raise PiUnavailable()
+            calls = step
             for call in calls:
                 if call['name'] not in tools:
                     raise PiUnavailable()
                 pending.append(({'id': uuid4().hex, 'name': call['name']}, call))
-            finished = not pending
             await send({'calls': [handle for handle, _ in pending]})
         elif pending and event == {'event': 'tool', **pending[0][0]}:
             waiting = await execute(pending[0][1])

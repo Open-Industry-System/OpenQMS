@@ -500,13 +500,17 @@ it('discards late model options after changing the creation report',async()=>{
   expect(screen.queryByText(/迟到旧模型/)).toBeNull();
   expect(screen.getByRole('button',{name:'用 所选模型 开始新任务（自由对话）'})).toBeDisabled();
 });
-it('clears an old model question on workflow denial without switching recipients',async()=>{
+it.each([
+  {status:'waiting',question:'受限旧问题',checkpoint_id:null,delivery:{kind:'needs_input'}},
+  {status:'completed',question:null,checkpoint_id:null,delivery:{kind:'answer',message:'<em>受限旧回答</em>'}},
+] as const)('clears restricted $status content on workflow denial without switching recipients',async workflow=>{
+  const text = workflow.question ?? workflow.delivery.message;
   vi.mocked(api.listTasks).mockResolvedValue({items:[{...task,model_deployment:{deployment_id:a,name:'模型甲',version:'1'}}],total:1,page:1,page_size:20});
-  vi.mocked(api.getTaskWorkflow).mockResolvedValueOnce({status:'waiting',question:'受限旧问题',checkpoint_id:null}).mockRejectedValue({response:{status:403}});
+  vi.mocked(api.getTaskWorkflow).mockResolvedValueOnce(workflow).mockRejectedValue({response:{status:403}});
   render(<Harness />);await select();
   fireEvent.change(screen.getByLabelText('选择任务'),{target:{value:a}});
-  await screen.findByText('受限旧问题');
-  await waitFor(()=>expect(screen.queryByText('受限旧问题')).toBeNull(),{timeout:2500});
+  await screen.findByText(text);
+  await waitFor(()=>expect(screen.queryByText(text)).toBeNull(),{timeout:2500});
   expect(screen.getByText('当前接收方：模型甲 · 1')).toBeInTheDocument();
   expect(api.launchTask).not.toHaveBeenCalled();
 });

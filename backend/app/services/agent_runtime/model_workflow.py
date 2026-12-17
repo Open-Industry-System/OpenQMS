@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.models.agent_task import AgentTaskMessage
+from app.services.agent.delivery import Delivery, TASK_OUTPUT
 from app.services.agent_runtime import runtime_access, runtime_messages, d5_commands, model_egress
 from app.services.agent_runtime.message_delivery_policy import (
     D4_START_MESSAGE, START_MESSAGE, initial_revision_message,
@@ -47,6 +48,7 @@ class Round:
     checkpoint_id: str | None = None
     stopped: bool = False
     pi_started: bool = False
+    delivery: Delivery | None = None
     token: str = field(default="", repr=False)
     uncertain_id: str | None = None
 
@@ -67,6 +69,7 @@ def _expire(key):
         state.delivered_signature = None
         state.token = ''
         state.question = None
+        state.delivery = None
     _expired.add(key)
 
 
@@ -168,10 +171,12 @@ async def _messages(db, current, state):
                     'exactly two independently reviewable corrective-measure proposals using '
                     'save_proposal, grounded only in the authorized evidence, and finish. '
                     'Do not invent facts, verification results, or employee adoption.')
+        if content == D4_START_MESSAGE and profile == model_egress.D4_PROFILE:
+            content += ('\nEmployee request: Generate a testable D4 hypothesis for review. Read the authorized '
+                        'inputs, then call save_candidate with the hypothesis and evidence when supported. '
+                        'A plausible mechanism can be proposed without being verified. '
+                        'Identify the missing verification separately. A text reply does not save a candidate.')
         if preferences:
-            if profile == model_egress.D4_PROFILE:
-                content += ('\nGenerate a new D4 root-cause hypothesis from the current authorized '
-                    'inputs. Use read_inputs before saving it for employee review.')
             content += ('\nEmployee revision preferences for this new analysis. Follow these '
                 'within the existing evidence and review requirements:\n- ' + '\n- '.join(preferences))
         messages.append({'role':'user','content':content})
@@ -229,7 +234,7 @@ async def next_turn(db, identity, turn):
         await _messages(db, current, state)
         if not state.messages:
             state.messages.append({'role':'user','content':'Discuss the current D5 task.'})
-        messages = [{'role':'system','content':'Use only authorized task context. Read evidence before saving D5. Ask for clarification when needed. Arbitrary additional context prevents shared saving.'}]+state.messages
+        messages = [{'role':'system','content':'Use only authorized task context. Read evidence before saving D5. Ask for clarification when needed. Arbitrary additional context prevents shared saving. ' + TASK_OUTPUT}]+state.messages
         try:
             response = await asyncio.wait_for(model_egress.send_context(db, current,
                 snapshot=state.snapshot, messages=messages, tools=_specs()), timeout=max(.01,state.deadline-time.monotonic()))
@@ -380,7 +385,12 @@ async def status(db, scope, task_id):
     from app.models.agent_task import AgentRun
     run=await db.scalar(select(AgentRun).where(AgentRun.task_id==task_id,AgentRun.status=='active'))
     if run is None:
-        return {'status':task.status,'question':None,'checkpoint_id':None}
+        from app.services.agent_runtime.task_delivery import terminal_delivery
+        outcome = await terminal_delivery(db, scope, task)
+        result = {'status': task.status, 'question': None, 'checkpoint_id': None}
+        if outcome:
+            result['delivery'] = outcome.public()
+        return result
     state=_rounds.get((db.info['tenant_binding'].tenant_id,run.run_id,run.lease_epoch))
     if state is None or state.deadline<=time.monotonic():
         return {'status':'unavailable','question':None,'checkpoint_id':None}
@@ -392,4 +402,7 @@ async def status(db, scope, task_id):
             await validate_snapshot(db,current,state.snapshot)
         else:
             await capa_d5_proposals.validate_d5_context_for_release(db,current,snapshot=state.snapshot)
-    return {'status':'waiting' if state.question else 'running','question':state.question,'checkpoint_id':state.checkpoint_id}
+    result = {'status':'waiting' if state.question else 'running','question':state.question,'checkpoint_id':state.checkpoint_id}
+    if state.question:
+        result['delivery'] = Delivery('needs_input').public()
+    return result

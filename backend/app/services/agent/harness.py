@@ -12,6 +12,7 @@ from app.models.agent import AgentMessage, AgentSession
 from app.models.user import User
 from app.services.agent import gateway, guardrails, pi_agent, provider_adapter
 from app.services.agent.audit import write_audit
+from app.services.agent.delivery import chat_delivery
 from app.services.agent.registry import TOOL_REGISTRY, AgentContext
 
 
@@ -55,22 +56,18 @@ async def run_message(db, session, user, redis, user_message: str) -> RunResult:
     messages = [{"role": "system", "content": _SYSTEM_PROMPT},
                 {"role": "user", "content": user_message}]
 
-    assistant_text = ""
     pending = []
     anthropic_results = []
 
     async def infer(index):
-        nonlocal assistant_text
         if index == _MAX_ITER:
-            assistant_text = "（已达到最大工具调用轮数）"
-            return []
+            return chat_delivery(None, pending=bool(pending))
         if anthropic_results:
             messages.append({"role": "user", "content": list(anthropic_results)})
             anthropic_results.clear()
         turn = await provider_adapter.chat_with_tools(pc, messages, tools)
         if not turn.tool_calls:
-            assistant_text = turn.content or ""
-            return []
+            return chat_delivery(turn.content, pending=bool(pending))
         if pc.provider == "openai":
             messages.append({
                 "role": "assistant", "content": turn.content or "",
@@ -103,16 +100,15 @@ async def run_message(db, session, user, redis, user_message: str) -> RunResult:
             anthropic_results.append({"type": "tool_result", "tool_use_id": call["id"], "content": content})
         return False
 
-    await pi_agent.run_agent(["invoke"], infer, execute, max_turns=_MAX_ITER + 1, timeout=120)
+    delivery = await pi_agent.run_agent(["invoke"], infer, execute, max_turns=_MAX_ITER + 1, timeout=120)
 
     # guardrails: output (sanitize before persisting/returning)
-    if isinstance(assistant_text, str):
-        assistant_text = guardrails._redact(assistant_text, ctx.factory_id)
+    assistant_text = guardrails._redact(delivery.message, ctx.factory_id)
 
     db.add(AgentMessage(message_id=uuid.uuid4(), session_id=session.session_id,
-                        factory_id=session.factory_id, role="assistant", content=str(assistant_text)))
+                        factory_id=session.factory_id, role="assistant", content=assistant_text))
     await db.flush()
-    return RunResult(assistant_text=str(assistant_text), pending_action_ids=pending)
+    return RunResult(assistant_text=assistant_text, pending_action_ids=pending)
 
 
 async def create_session(

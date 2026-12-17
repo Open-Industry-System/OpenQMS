@@ -54,6 +54,8 @@ LIVE_NODES = (
 BACKEND_NODES = (
     'tests/quality_agent_gates/test_assistant_permission_contract.py::',
     'tests/quality_agent_gates/test_assistant_source_access.py::',
+    'tests/quality_agent_gates/test_chat_delivery.py::',
+    'tests/quality_agent_gates/test_pi_delivery.py::',
     'tests/quality_agent_gates/test_draft_contract.py::',
     'tests/quality_agent_gates/test_evidence_contract.py::',
     'tests/quality_agent_gates/test_runtime_guard_contract.py::',

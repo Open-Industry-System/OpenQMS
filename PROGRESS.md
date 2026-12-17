@@ -1,3 +1,9 @@
+### 2026-12-17 — PR #46 Agent 结果交付
+
+- 基于 `8dccf976`。共享站两次 D4 执行均有推理和读取回执，未保存候选。隔离环境复现时，模型报告读取仅得到准备状态。现将授权证据放回模型所见的工具回复，执行器仍只收确认。按 [ADR-0022](docs/DECISIONS.md#adr-0022--agent-执行与结果交付) 统一对话与受管任务交付，明确区分建议、解释、待补充、无结果和失败。旧任务丢失的说明无法恢复。
+- 独占 Linux 合成租户、真实 Pi 与 `gpt-6.1-terra`，沿员工 HTTP 接口验收同一报告 `c9f152cd`。D4 任务 `e2b5db8a` 生成一条待审候选，确认前正式根因空。工程师确认、独立验证并取得证明后，D5 任务 `5a79d36e` 等待补充，继续后保存两条建议。重启后工程师读回内容摘要一致，Viewer 两次 403，正式措施仍为零。中继与审计均为 9 次，读取未新增推理。
+- [跨模块门禁](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-25-从执行到员工可核对的结果) 通过。Agent 与 CAPA 后端分别通过 105 和 112 项，补入首次与重新分析的工具回复检查后专项通过 23 项。原生运行时 13 项、CI 收集 2 项通过。前端 9 个文件 143 项通过，新增撤权反例后助手文件 25 项通过，类型检查通过。浏览器 Agent 1 项、CAPA 15 项通过，D5 报告首次加载曾超时，原断言开启追踪整套复跑通过。下一步核对 PR CI 与共享站新版本，真实网页及最终人工签收待验。
+
 ### 2026-12-16 — 共享测试模型与 PR #46 验收
 
 - [#80](https://github.com/Open-Industry-System/OpenQMS/pull/80) 已合入，测试机已安装镜像回收逻辑。[#46 新租约](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49711465860)已部署 `a97ceffe`。两项 Linux 沙箱测试、D4/D5 合成调用、工程师查看报告和退出撤权通过。[员工验收与签收](https://github.com/Open-Industry-System/OpenQMS/pull/46#issuecomment-6966518607)待完成。

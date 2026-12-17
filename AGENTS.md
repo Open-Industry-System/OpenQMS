@@ -81,6 +81,7 @@
 - OpenQMS 负责模型出口、凭据、身份与完整来源校验、业务写入和审计。不得向 Pi 进程传递密钥、运行令牌或业务正文。D4/D5 建议仍须员工确认后才能写入正式报告。
 - 常驻助手由后端按[当前权限与页面状态](docs/permissions.md#ai-助手)限定工具，Pi 可直接回答或组合调用获准工具。知识检索单独授权，报告操作由员工发起。涉及助手和 8D 的跨模块改动同时验证 `agent` 与 `capa-8d`，区分合成模型回归和真实模型验收。
 - 维护 8D 页面时保留 [8D-07 浏览器门禁](frontend/e2e/specs/m1-core/capa-8d-gates.spec.ts)。验证区正常轮询不闪烁，撤权后清除证据。不要靠停掉轮询、忽略控制台错误或开放已关闭的任务和预览接口通过检查。
+- 新模块复用[统一结果交付](backend/app/services/agent/delivery.py)。Pi 停止、消息签收或模型自述都不能证明已保存。工具回执须对应业务记录，未保存时明确返回说明、待补充、无结果或失败，并覆盖[跨模块门禁](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)。
 - 修改执行链时，用真实 Pi 进程验证正常执行、撤权停止和 Pi 不可用时零模型调用。参见[项目笔记](NOTE.md)和 [ADR-0021](docs/DECISIONS.md#adr-0021--后端-agent-统一使用-pi-agent-core)。
 
 ## 权限、审计与数据同步

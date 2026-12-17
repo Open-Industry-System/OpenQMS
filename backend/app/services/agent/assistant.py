@@ -9,6 +9,7 @@ from app.schemas.search import QARequest
 from app.services.agent import guardrails, pi_agent, provider_adapter
 from app.services.agent.assistant_tools import SEARCH, available_tools
 from app.services.agent.audit import write_audit_raw
+from app.services.agent.delivery import chat_delivery
 from app.services.capa_current_access import current_module_access
 from app.services.egress_guard import with_delivery_guard
 from app.services.search_service import SearchService
@@ -45,11 +46,12 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
     page = "8D 报告" if body.report_id else body.page or "通用对话"
 
     async def infer(index):
-        nonlocal result
         # Pi dispatches the entire plan sequentially. Answers and citations
         # return directly to the employee, never back into the generic model.
         if index:
-            return []
+            labels = "、".join(catalog[name].label for name in selected if catalog[name].label)
+            text = result.answer if result else (f"建议下一步{labels}。请选择要执行的操作。" if labels else None)
+            return chat_delivery(text, pending=bool(labels))
         client = await provider_adapter.build_client(db)
         tools = provider_adapter.tools_schema_for(client, catalog.values())
         messages = [{"role": "system", "content": _PROMPT + "当前页面类型：" + page},
@@ -61,11 +63,7 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
                     or len(set(names)) != len(names) or any(call.get("arguments") != {} for call in turn.tool_calls)):
                 raise PermissionError
             return [{"name": name} for name in names]
-        if not turn.content.strip():
-            raise pi_agent.PiUnavailable()
-        result = AssistantReply(answer=guardrails._redact(turn.content, scope.effective_factory_id), sources=[],
-                                llm_available=True, query_time_ms=0)
-        return []
+        return chat_delivery(turn.content)
 
     async def execute(call):
         nonlocal result
@@ -80,14 +78,13 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
         selected.append(name)
         return False
 
-    await pi_agent.run_agent(list(catalog), infer, execute, max_turns=2, timeout=120)
+    delivery = await pi_agent.run_agent(list(catalog), infer, execute, max_turns=2, timeout=120)
     actions = [name for name in selected if catalog[name].label]
     if result is None:
-        if not actions:
-            raise pi_agent.PiUnavailable()
-        labels = "、".join(catalog[name].label for name in actions)
-        result = AssistantReply(answer=f"建议下一步{labels}。请选择要执行的操作。", sources=[],
-                                llm_available=True, query_time_ms=0)
+        result = AssistantReply(answer=guardrails._redact(delivery.message, scope.effective_factory_id),
+                                sources=[], llm_available=True, query_time_ms=0)
+    else:
+        result.answer = delivery.message
     await write_audit_raw(db, user_id=scope.user.user_id, factory_id=scope.effective_factory_id,
                           tenant_schema=tenant, table_name="agent_assistant", record_id=uuid4(),
                           action="assistant_reply", new_values={"tools": selected})

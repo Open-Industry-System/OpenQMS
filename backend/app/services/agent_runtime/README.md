@@ -8,6 +8,14 @@
 
 本机后端使用 Node 22.19 以上版本。从仓库根目录执行 `npm ci --prefix backend/pi-agent --omit=dev --ignore-scripts`。容器构建锁定依赖并将 Node 和 Pi 安装到后端镜像，开发时挂载 /app 不会覆盖 /opt/openqms-pi。发布新构建须重新确认执行工件和 Linux 转发模块摘要，重新登记策略和不可变模型部署。旧策略不自动升级。
 
+## 结果交付
+
+[共用适配器](../agent/pi_agent.py)只在 Pi 正常退出后交付最后一轮结果。无工具、无有效文本、无已保存建议或待确认操作的空结束必须失败。D4 的 `read_inputs` 将获准的 D2、D3 和 FMEA 投影绑定到模型所见的对应工具回复，执行器只收到 `prepared`。模型正文留在服务端。
+
+[工作流](model_workflow.py)的 `status` 与 `delivery` 分开读取。等待时 `needs_input` 复用原来的问题和检查点。完成时[结算逻辑](task_delivery.py)按本任务、运行和报告核对 CAPA 候选或措施记录，存在时返回 `proposal`，详情仍从业务接口取。单纯 ACK 无法完成 R6。旧版 R5 只读客户端有实际依据回执时可返回无建议说明。失败返回 `failed`，已保存的记录仍可查。
+
+受管任务的 `answer` 和 `no_result` 在结束事务内写入受限 AgentResult。完整性签名绑定租户与代次、执行人、任务、运行、报告、配置、租约和来源回执。重读要求任务所有者通过报告、来源及版本复核。无来源回执时仅给出平台固定提示。旧任务缺少交付记录时提示重新分析。完成审计只增记结果类型，说明不进入共享投影。详见[跨模块门禁](../../../tests/quality_agent_gates/test_pi_delivery.py)。
+
 ## Controlled attachments
 
 `attachment_storage.py` is a private filesystem primitive for scan-gated task attachments. It accepts only validated, server-generated namespaces and attachment UUIDs; it never accepts or returns filenames, storage keys, or paths. The storage root and namespace directories are `0700`, staging files are `0600`, symlinks are rejected, and `promote`/`open_clean` revalidate the caller-provided SHA-256 and size.

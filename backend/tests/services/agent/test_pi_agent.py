@@ -5,6 +5,7 @@ import json
 import pytest
 
 from app.services.agent import pi_agent
+from app.services.agent.delivery import Delivery
 
 pytestmark = pytest.mark.asyncio
 
@@ -32,13 +33,14 @@ async def test_real_pi_dispatches_ordered_calls_and_waits_without_receiving_prov
 
     async def infer(index):
         events.append(index)
-        return calls if index == 0 else []
+        return calls if index == 0 else Delivery('answer', 'private-reply')
 
     async def execute(call):
         events.append(call['id'])
         return len(events) == 2
 
-    await pi_agent.run_agent(['ask', 'save'], infer, execute, max_turns=2, timeout=10)
+    result = await pi_agent.run_agent(['ask', 'save'], infer, execute, max_turns=2, timeout=10)
+    assert result == Delivery('answer', 'private-reply')
     assert events == [0, 'private-id', 'private-id', 'private-write', 1]
     assert 'private' not in json.dumps(frames)
     assert [item['name'] for item in frames[1]['calls']] == ['ask', 'save']

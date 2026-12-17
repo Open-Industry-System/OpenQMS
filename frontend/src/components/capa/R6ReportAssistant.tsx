@@ -3,6 +3,7 @@ import { Alert, Button, Select, Space, Typography } from 'antd';
 import { appendTaskMessage, createTask, getTaskWorkflow, launchTask, listModelDeployments, listTaskInstallations } from '../../api/agentTasks';
 import { getFMEA, listFMEAs } from '../../api/fmea';
 import type { AgentTask, ModelChoice, TaskCreate, TaskMessageCreate, TaskWorkflow } from '../../types/agentTask';
+import { taskOutcome } from '../agent/taskOutcome';
 import { modelInstallation } from '../agent/controlledModelChoices';
 import D5SourceReview from './D5SourceReview';
 import D4CandidatePanel from './D4CandidatePanel';
@@ -34,8 +35,8 @@ const workflowProgress = new Map([
   ['ready', { label: '任务已就绪', message: '任务已就绪。' }],
   ['running', { label: '分析授权资料', message: '正在分析当前报告的授权资料。' }],
   ['waiting', { label: '等待员工确认', message: '分析正在等待你的确认。' }],
-  ['completed', { label: '分析完成', message: '分析已完成，等待你核对并确认结果。' }],
-  ['failed', { label: '分析失败', message: '分析失败，没有可确认的结果。可返回报告手工维护。' }],
+  ['completed', { label: '分析完成', message: '分析已结束。' }],
+  ['failed', { label: '分析失败', message: '分析失败。' }],
   ['cancelled', { label: '分析已取消', message: '分析已取消。可返回报告手工维护。' }],
   ['paused', { label: '分析已暂停', message: '分析已暂停。请核对当前任务，或返回报告手工维护。' }],
   ['blocked_capability', { label: '分析受阻', message: '当前任务缺少可用的分析能力。可返回报告手工维护。' }],
@@ -182,7 +183,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
       setTask(result);
       setRetryCreate(undefined);
       if (result.status !== 'ready') {
-        setNotice(result.status === 'completed' ? '分析已完成，请核对结果。' : '任务当前无法启动，请检查报告或手工维护。');
+        setNotice(result.status === 'completed' ? '正在检查任务结果。' : '任务当前无法启动，请检查报告或手工维护。');
         return;
       }
       setNotice('正在启动当前步骤的受控分析。');
@@ -240,7 +241,9 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
         if (workflowProgress.has(value.status)) {
           setObservedProgress(previous => previous[previous.length - 1] === value.status ? previous : [...previous, value.status]);
         }
-        again = !terminal.has(value.status);
+        // A terminal explanation still derives from protected report inputs.
+        // Revalidate while visible, just as the proposal panels do.
+        again = !terminal.has(value.status) || value.delivery?.kind === 'answer' || value.delivery?.kind === 'no_result';
       } catch (error) {
         if (!request.current()) return;
         setWorkflow(undefined);
@@ -283,13 +286,14 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
   const question = workflow?.status === 'waiting' && workflow.question ? workflow.question : null;
   const questionKey = question ? JSON.stringify([workflow?.checkpoint_id, question]) : '';
   const done = workflow?.status === 'completed';
+  const outcome = taskOutcome(workflow);
   const currentProgress = workflow && workflowProgress.get(workflow.status);
   const workflowMessage = workflow?.status === 'ready' ? notice : currentProgress?.message;
   const progress = progressError || workflowMessage || notice;
-  const showProgress = !done || (step === 'd5' && !written);
+  const showProgress = !outcome;
   const processExpanded = !done || expandedTask === taskId;
   const confirmed = () => { setWritten(true); onWritten(); };
-  const canRevise = done && !creating && !resultLocked && !retryCreate && canStart !== false;
+  const canRevise = !!outcome && !creating && !resultLocked && !retryCreate && canStart !== false;
   const offerAlternative = step === 'd4' && (written || alternative);
   const analysis = (!started && canStart !== false) || (canRevise && offerAlternative)
     ? { name: offerAlternative ? alternativeAction.name : analysisNames[step],
@@ -342,7 +346,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
       </Button>}
       {!done && <Typography.Text strong>分析过程</Typography.Text>}
       {processExpanded && step === 'd4' && <p>按鱼骨图的六个方向（人、机、料、法、环、测）筛查，用 5Why 追问。证据不足时列出待验证项。</p>}
-      {processExpanded && revision && <p>上一轮结果已保留，可在历史建议中核对。</p>}
+      {processExpanded && revision && <p>已保存的建议可在历史建议中核对。</p>}
       {processExpanded && model && <div><Typography.Text type="secondary">{model.name} · {model.version}</Typography.Text></div>}
       {processExpanded && <ol style={{ marginBlock: 0, paddingInlineStart: 22 }}>
         {observedProgress.map((status, index) => <li key={index}>{workflowProgress.get(status)?.label}</li>)}
@@ -361,7 +365,13 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
     </section>}
     {question && replyNotice?.question === questionKey && <Alert type="warning" message={replyNotice.text} />}
     {question && asked === questionKey && <p>已确认按现有资料继续。</p>}
-    {taskId && done && <fieldset disabled={creating} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+    {outcome?.message && <section aria-label="分析结果">
+      {'notice' in outcome && <strong>{outcome.notice}</strong>}
+      <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{outcome.message}</p>
+      {outcome.kind === 'failed' && <p>如有已保存的建议，可在历史建议中核对。</p>}
+      {canRevise && <Button onClick={() => regenerate('换个角度')}>换个角度再试</Button>}
+    </section>}
+    {taskId && outcome?.kind === 'proposal' && <fieldset disabled={creating} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       {step === 'd4'
         ? <D4CandidatePanel capaId={reportId} taskId={taskId} onChanged={confirmed} onLockChange={setResultLocked} />
         : <R6ChatD5Results reportId={reportId} taskId={taskId} onWritten={confirmed} onLockChange={setResultLocked} />}
