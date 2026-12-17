@@ -1,3 +1,8 @@
+### 2026-12-17 — 发布时同步受信控制器
+
+- [#81](https://github.com/Open-Industry-System/OpenQMS/pull/81) 合入后，测试机仍使用 16 项旧清单，核验主线的 18 项清单时拒绝发布。升级后 [#46 新版本](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49988776612) 已就绪，真实聊天、向量、R6 和角色检查通过。
+- [自动同步](docs/shared-test-queue.md#自动同步控制器)在持锁的发布阶段检查主线摘要。Linux 临时目录实测 12 项通过，覆盖原子切换、旧版保留和异常拒绝。合入后在测试机升级接收器，核对活动租约和发布版本。生产宿主需单独升级。
+
 ### 2026-12-16 — 共享测试模型与 PR #46 验收
 
 - [#80](https://github.com/Open-Industry-System/OpenQMS/pull/80) 已合入，测试机已安装镜像回收逻辑。[#46 新租约](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49711465860)已部署 `a97ceffe`。两项 Linux 沙箱测试、D4/D5 合成调用、工程师查看报告和退出撤权通过。[员工验收与签收](https://github.com/Open-Industry-System/OpenQMS/pull/46#issuecomment-6966518607)待完成。

@@ -15,7 +15,32 @@ Production credentials go only in the production GitHub Environment; the preview
 
 The key fixes its production or preview role; the receiver rejects a command for the other role before loading any controller. Preview cleanup is only `preview cleanup N`, with the same host lock and two fresh local closed-PR checks around a READY/CLEANUP handshake. Do not add unrestricted keys to this dedicated account.
 
-The receiver accepts only `production|preview` plus the fixed lock/stage/verify/backup/build/identity/credentials/initialize/rollout verbs and exact SHA/hash/PR arguments. Stage is a regular-file tar stream, never SCP, rsync or an arbitrary shell. Root-installed code supplies all deployment commands, Compose configuration and initializers. Uploaded candidate deployment scripts are never executed on the host. Controller file hashes must match the installed version; deployment-control changes require this deliberate administrator reinstall, business-code releases do not.
+The receiver accepts only `production|preview` plus the fixed lock/stage/verify/backup/build/identity/credentials/initialize/rollout verbs and exact SHA/hash/PR arguments. Stage is a regular-file tar stream, never SCP, rsync or an arbitrary shell. Root-installed code supplies all deployment commands, Compose configuration and initializers. Uploaded candidate deployment scripts are never executed on the host. Controller file hashes must match the protected workflow version.
+
+## Controller updates
+
+Existing Linux hosts need a one-time receiver upgrade from reviewed, merged main. With deployments idle, take both locks in deployment order and atomically install only the receiver. Run from that checkout as an administrator. Require `/usr/bin/git`, HTTPS access to GitHub and Linux directory exchange support.
+
+```bash
+sudo bash -eu <<'SH'
+exec 9>/run/lock/openqms-deploy.lock
+flock -xn 9
+exec 8>/run/lock/openqms-operation.lock
+flock -xn 8
+target=/usr/local/sbin/openqms-deploy-receiver
+tmp=$(mktemp /usr/local/sbin/.receiver.XXXXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+install -m 0755 -o root -g root scripts/oracle-deploy-receiver.py "$tmp"
+cp -p "$target" "$target.previous.$(date -u +%Y%m%dT%H%M%SZ)"
+mv -T "$tmp" "$target"
+SH
+```
+
+On each authorized stage, matching bundles require no network. For a different digest the host fetches only the fixed repository's main branch in a fresh bare repository, reads the [file list](../scripts/oracle-controller-files.txt) and regular blobs from the same commit and checks the workflow digest. Both controllers must load and the lease must still be held before atomic exchange. Failed checks stop the release. A newer main with a different digest requires a fresh workflow. To roll back, revert the bundle changes on main and deploy again. The old directory remains under `oracle-production.previous.*`.
+
+The receiver, queue helpers, live edge configuration, SSH configuration and secrets remain administrator-managed. Update matching external Caddy files separately when they change. No workflow key can upload privileged code.
+
+## Release snapshots
 
 Candidates and trusted controller snapshots live outside the running source: production uses `/var/lib/openqms-releases/releases/<SHA>/{source,control}`, preview uses `/var/lib/openqms-previews/pr-N/releases/<SHA>/{source,control}`. `/opt/openqms` remains intact. The only shared production inputs are its existing mode0600 dotenv file and reserved `backups/postgres` directory. A successful production rollout atomically changes `/var/lib/openqms-releases/current-release`; a failed rollout keeps that pointer and restores the previously running pinned application image IDs. Database migrations are not automatically reversed. Old source directories and Docker images are retained for administrator review; no prune, volume reset or production seed occurs.
 

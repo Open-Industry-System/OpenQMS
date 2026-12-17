@@ -21,13 +21,15 @@ from urllib.parse import quote
 
 TRUSTED = Path(__file__).resolve().parents[1]
 MAC_PREVIEW_SSH_HOST = 'ssh-test-openqms.smartindustry.world'
-CONTROLLER_FILES = ('scripts/oracle-production-remote.py', 'scripts/check-release-tree.py', 'docker-compose.prod.yml', 'deploy/preview-edge.override.yml', 'deploy/production-edge-Caddyfile', 'compose.preview.yml', 'scripts/oracle-preview-remote.py', 'scripts/oracle-preview.py', 'scripts/oracle-preview-initialize.py', 'scripts/oracle-preview-db-tunnel.py', 'deploy/preview-Caddyfile', 'scripts/oracle-r6-preview.py', 'deploy/r6-preview/compose.yml', 'deploy/r6-preview/Caddyfile', 'deploy/r6-preview/access.py', 'deploy/r6-preview/loopback.py', 'deploy/r6-acceptance/enroll.py', 'deploy/model-relay.py')
+CONTROLLER_FILES = (TRUSTED / 'scripts/oracle-controller-files.txt').read_text().splitlines()
 
 
 def run(argv, *, env=None, cwd=None, data=None):
     result = subprocess.run(argv, input=data, capture_output=True, env=env, cwd=cwd)
     if result.returncode:
         # Subprocess output can contain DSNs/production dotenv values. Never relay it.
+        if argv[0] == 'ssh' and b'trusted controller sync failed' in result.stderr.splitlines():
+            raise RemoteStepError('Oracle release stopped at trusted controller sync')
         raise RuntimeError('deployment subprocess failed: ' + Path(argv[0]).name)
     return result.stdout
 
@@ -104,6 +106,8 @@ def remote(context, action, *, data=None):
         command.append(json.dumps(context['images'], separators=(',', ':')))
     try:
         return run(ssh_args(context) + [context['ORACLE_SSH_TARGET'], shlex.join(command)], data=data)
+    except RemoteStepError:
+        raise
     except RuntimeError as error:
         raise RemoteStepError(f'Oracle release stopped at remote {action}') from error
 
