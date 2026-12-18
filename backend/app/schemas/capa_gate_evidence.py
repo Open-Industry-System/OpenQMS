@@ -2,7 +2,7 @@ import uuid
 from datetime import date
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints
+from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints, model_validator
 
 
 EvidenceText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
@@ -10,11 +10,22 @@ EvidenceText = Annotated[str, StringConstraints(strip_whitespace=True, min_lengt
 
 class CorrectiveAction(BaseModel):
     verification_id: uuid.UUID
-    description: EvidenceText
+    description: EvidenceText | None = None
+    measure_id: uuid.UUID | None = None
+    expected_measure_version: str | None = Field(default=None, min_length=1, max_length=128)
     owner_id: uuid.UUID
     planned_date: date
     process_step: EvidenceText
     verification_method: EvidenceText
+
+    @model_validator(mode="after")
+    def check_action_body(self):
+        if self.measure_id is None:
+            if self.description is None or self.expected_measure_version is not None:
+                raise ValueError("手工措施须填写正文")
+        elif self.description is not None or self.expected_measure_version is None:
+            raise ValueError("关联正式措施须提交版本且不能重复提交正文")
+        return self
 
 
 class EffectivenessCriteria(BaseModel):

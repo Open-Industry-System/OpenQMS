@@ -41,12 +41,15 @@ export async function withdrawCheckpointProposals(taskId:string,checkpointId:str
   return v as D5BatchResult[];
 }
 
-export interface D5Measure {measure_id:string;proposal_id:string;final_text:string;adopted_by:string;adopted_at:string;}
+export interface D5Measure {measure_id:string;verification_id?:string;current_version?:string;proposal_id:string;final_text:string;adopted_by:string;adopted_at:string;}
 export interface D5MeasurePage {legacy_text:string|null;items:D5Measure[];total:number;page:number;page_size:number;}
 export async function listD5Measures(reportId:string,page=1,signal?:AbortSignal):Promise<D5MeasurePage>{
   const value:unknown=(await client.get(`/capa/${reportId}/d5-measures`,{params:{page,page_size:20},signal})).data;
   if(!record(value) || !(value.legacy_text===null || typeof value.legacy_text==='string') || !Array.isArray(value.items) || value.items.length>20
-    || !value.items.every(item=>record(item) && typeof item.measure_id==='string' && typeof item.proposal_id==='string' && typeof item.final_text==='string' && new TextEncoder().encode(item.final_text).length<=16384 && typeof item.adopted_by==='string' && typeof item.adopted_at==='string' && Number.isFinite(Date.parse(item.adopted_at)))
+    || !value.items.every(item=>record(item) && typeof item.measure_id==='string'
+        && (item.verification_id===undefined || typeof item.verification_id==='string')
+        && (item.current_version===undefined || typeof item.current_version==='string')
+        && typeof item.proposal_id==='string' && typeof item.final_text==='string' && new TextEncoder().encode(item.final_text).length<=16384 && typeof item.adopted_by==='string' && typeof item.adopted_at==='string' && Number.isFinite(Date.parse(item.adopted_at)))
     || !Number.isSafeInteger(value.total) || Number(value.total)<0 || value.page!==page || value.page_size!==20)throw new Error('Invalid D5 measure page');
   return value as unknown as D5MeasurePage;
 }

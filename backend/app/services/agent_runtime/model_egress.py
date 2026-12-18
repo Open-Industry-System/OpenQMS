@@ -43,7 +43,7 @@ class InferenceRequest(BaseModel):
     # Only operation/turn cursors cross this API. Sources and conversation
     # always come from current server-owned task/run state.
     model_config = ConfigDict(extra='forbid', frozen=True)
-    operation: Literal['propose_d5', 'propose_d4', 'workflow'] = 'propose_d5'
+    operation: Literal['propose_d5', 'propose_d4', 'workflow', 'agent'] = 'propose_d5'
     turn: int = Field(default=0, ge=0, le=8, strict=True)
 
 
@@ -255,7 +255,17 @@ async def infer(db, identity, request):
     from app.services import capa_d5_proposals
     from app.services.agent import provider_adapter
     request = InferenceRequest.model_validate(request)
-    if identity.trial is not None and identity.trial.profile == D4_PROFILE:
+    profile = None if identity.trial is None else identity.trial.profile
+    if request.operation == 'agent':
+        from app.services.agent_runtime import pi_workflow
+        if request.turn != 0 or profile not in {D4_PROFILE, R5_PROFILE, R6_PROFILE}:
+            raise PermissionError(UNAVAILABLE)
+        return await pi_workflow.run(db, identity)
+    if request.operation != 'workflow' and profile in {D4_PROFILE, R6_PROFILE}:
+        from app.services.agent_runtime.message_delivery_policy import initial_revision_message
+        if await initial_revision_message(db, identity.task.task_id) is not None:
+            raise PermissionError(UNAVAILABLE)
+    if profile == D4_PROFILE:
         from app.services.agent_runtime import d4_candidate_workflow
         if request.operation == 'workflow':
             return await d4_candidate_workflow.next_turn(db, identity, request.turn)

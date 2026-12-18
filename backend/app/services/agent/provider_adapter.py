@@ -15,12 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.schemas.ai_config import AIConfigOut
 from app.services.agent.llm_json import MAX_RESPONSE_BYTES, extract_json
 from app.services.ai_config_service import get_raw_ai_config  # raw (unmasked) keys
+from app.services.egress_guard import _delivery_guard, run_sdk_operation
+from app.services.egress_guard import before_physical_request as _before_physical_request
+from app.services.egress_guard import with_delivery_guard as with_delivery_guard
 
 logger = logging.getLogger(__name__)
-
-
-from app.services.egress_guard import (with_delivery_guard, run_sdk_operation,
-    before_physical_request as _before_physical_request, _delivery_guard)
 
 
 @dataclass
@@ -122,9 +121,14 @@ async def chat_with_tools(
     if pc.provider == "local":
         raise ProviderNotConfiguredError("local provider does not support tool-calling")
     if pc.provider == "openai":
-        resp = await pc.client.chat.completions.create(
-            model=pc.model, messages=messages, tools=tools
-        )
+        options = {"tools": tools} if tools else {}
+        # Terra's Chat Completions endpoint disallows function tools with
+        # reasoning enabled. Controlled Responses deployments use their own adapter.
+        if tools and pc.model == "gpt-6.1-terra":
+            options["reasoning_effort"] = "none"
+        resp = await run_sdk_operation(pc.client, lambda client: client.chat.completions.create(
+            model=pc.model, messages=messages, **options
+        ))
         msg = resp.choices[0].message
         calls = []
         for tc in msg.tool_calls or []:
@@ -144,13 +148,13 @@ async def chat_with_tools(
             system_text += m.get("content", "")
         else:
             convo.append(m)
-    resp = await pc.client.messages.create(
+    resp = await run_sdk_operation(pc.client, lambda client: client.messages.create(
         model=pc.model,
         system=system_text or None,
         messages=convo,
-        tools=tools,
         max_tokens=1024,
-    )
+        **({"tools": tools} if tools else {}),
+    ))
     text_parts, calls = [], []
     for block in resp.content:
         if block.type == "text":

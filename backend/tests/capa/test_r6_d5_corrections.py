@@ -598,3 +598,96 @@ async def test_document_projection_preserves_empty_arrays_and_history_alias(corr
         await db.commit()
         expected=set() if empty else {('fmea',str(c.docs[0].fmea_id)),('planning',str(plan.cp_id))}
         assert await _current_document_keys(db,c.report.report_id)==expected
+
+
+@pytest.mark.asyncio
+async def test_action_links_current_measure_without_copying_restricted_text(correction_case):
+    from uuid import uuid4
+
+    from sqlalchemy import update
+
+    from app.models.audit import AuditLog
+    from app.models.capa import CAPAEightD, CapaRootCauseVerification
+    from app.models.role import RolePermission
+
+    c = correction_case
+    report_id = c.report.report_id
+    endpoint = f'/api/capa/{report_id}/corrective-actions'
+    item = (await c.client.get(c.url)).json()
+    body = dict(verification_id=item['verification_id'], owner_id=str(c.scope.user.user_id),
+                planned_date='2026-12-21', process_step='OP20', verification_method='复核点检记录',
+                measure_id=str(c.measure_id), expected_measure_version=item['current_version'])
+    assert (await c.client.post(endpoint, json=dict(body, description='copy'))).status_code == 422
+    assert (await c.client.post(endpoint, json=body)).status_code == 400  # no named verifier
+    async with c.factory(binding=c.binding) as db:
+        await db.execute(update(CapaRootCauseVerification).where(
+            CapaRootCauseVerification.capa_id == report_id).values(
+                verified_by=c.actors[1].user.user_id, updated_at=CapaRootCauseVerification.updated_at))
+        other = CapaRootCauseVerification(capa_id=report_id, factory_id=c.report.factory_id,
+            root_cause_text='second', conclusion='passed', is_verified=True, verified_by=c.actors[1].user.user_id)
+        db.add(other)
+        await db.commit()
+        other_id = str(other.verification_id)
+
+    assert (await c.client.post(endpoint, json=dict(body, verification_id=other_id))).status_code == 400
+    assert (await c.client.post(endpoint, json=dict(body, measure_id=str(uuid4())))).status_code == 403
+    assert (await c.client.post(endpoint, json=dict(body, expected_measure_version='stale'))).status_code == 400
+    saved = await c.client.post(endpoint, json=body)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['measure_id'] == str(c.measure_id)
+    assert not {'description', 'cause', 'expected_measure_version'} & saved.json().keys()
+    assert (await c.client.post(endpoint, json=body)).status_code == 400
+    item = (await c.client.get(c.url)).json()
+    corrected = await c.client.post(c.url+'/corrections', json=dict(operation_key='correct-after-link',
+        expected_measure_version=item['current_version'], expected_material_version=item['material_version'],
+        final_text='restricted revision', reason='inspection'))
+    assert corrected.status_code == 200, corrected.text
+    assert (await c.client.get(c.url)).json()['final_text'] == 'restricted revision'
+    assert (await c.client.get(endpoint)).json()['items'] == [saved.json()]
+    advance = f'/api/capa/{report_id}/advance'
+    assert (await c.client.post(advance, json={'target_state': 'D6_VERIFICATION'})).status_code == 400
+    manual = {k: v for k, v in body.items() if k not in {'measure_id', 'expected_measure_version'}}
+    manual.update(verification_id=other_id, description='manual action')
+    assert (await c.client.post(endpoint, json=manual)).status_code == 200
+    advanced = await c.client.post(advance, json={'target_state': 'D6_VERIFICATION'})
+    assert advanced.status_code == 200, advanced.text
+    assert (await c.client.post(endpoint, json=manual)).status_code == 400
+    async with c.factory(binding=c.binding) as db:
+        evidence = (await db.get(CAPAEightD, report_id)).gate_evidence
+        audits = list(await db.scalars(select(AuditLog.changed_fields).where(AuditLog.action == 'D5_ACTION_RECORDED')))
+        assert len(audits) == 2 and any(a.get('measure_id') == str(c.measure_id) for a in audits)
+        for secret in ('employee final', 'restricted revision'):
+            assert secret not in str(evidence) and secret not in str(audits)
+        await db.execute(update(RolePermission).where(RolePermission.role_id == c.scope.role_id,
+            RolePermission.module == 'fmea').values(permission_level=0))
+        await db.commit()
+    revoked = await c.client.get(endpoint)
+    assert revoked.status_code in {200, 403} and str(c.measure_id) not in revoked.text
+
+
+@pytest.mark.asyncio
+async def test_action_requires_all_measure_sources_even_when_verification_is_visible(correction_case):
+    from sqlalchemy import update
+
+    from app.models.capa import CapaRootCauseVerification
+
+    c = correction_case
+    root = f'/api/capa/{c.report.report_id}'
+    async with c.factory(binding=c.binding) as db:
+        await db.execute(update(CapaRootCauseVerification).where(
+            CapaRootCauseVerification.capa_id == c.report.report_id).values(
+                verified_by=c.actors[1].user.user_id, updated_at=CapaRootCauseVerification.updated_at))
+        await db.commit()
+    adopted = await c.client.post(f'{root}/d5-proposals/{c.proposals[1]}/adopt',
+        json=dict(operation_key='secondary-source', final_text='secondary source measure'))
+    assert adopted.status_code == 200, adopted.text
+    measure = (await c.client.get(f"{root}/d5-measures/{adopted.json()['measure_id']}")).json()
+    body = dict(verification_id=measure['verification_id'], owner_id=str(c.scope.user.user_id),
+                planned_date='2026-12-21', process_step='OP20', verification_method='复核点检记录',
+                measure_id=measure['measure_id'], expected_measure_version=measure['current_version'])
+    endpoint = f'{root}/corrective-actions'
+    assert (await c.other_client.post(endpoint, json=body)).status_code == 403
+    saved = await c.client.post(endpoint, json=body)
+    assert saved.status_code == 200, saved.text
+    assert (await c.client.get(endpoint)).json()['items'] == [saved.json()]
+    assert (await c.other_client.get(endpoint)).json()['items'] == []

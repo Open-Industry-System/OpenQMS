@@ -12,6 +12,7 @@ from app.core.factory_scope import check_factory_access
 from app.models.agent import AgentSession
 from app.schemas.agent import MessageCreate, MessageOut
 from app.services.agent import harness
+from app.services.agent.pi_agent import PiUnavailable
 
 router = APIRouter(prefix="/sessions", tags=["agent-messages"])
 
@@ -32,9 +33,13 @@ async def post_message(
     check_factory_access(session.factory_id, scope)
     if session.user_id != scope.user.user_id:
         raise HTTPException(status_code=403, detail="无权操作他人会话")
-    run_result = await harness.run_message(
-        db, session, scope.user, redis=None, user_message=req.content
-    )
+    try:
+        run_result = await harness.run_message(
+            db, session, scope.user, redis=None, user_message=req.content
+        )
+    except PiUnavailable:
+        await db.rollback()
+        raise HTTPException(status_code=503, detail="AI 助手暂不可用") from None
     return MessageOut(
         assistant_text=run_result.assistant_text,
         blocked=run_result.blocked,

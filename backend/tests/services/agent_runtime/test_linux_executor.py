@@ -17,6 +17,9 @@ from app.services.agent_runtime import linux_executor, r5_executor
 
 
 def test_linux_relay_rejects_unapproved_origin_and_route():
+    for request in (b'["model/infer", {"operation":"workflow"}]', b'["model/tools", {"call_id":"legacy"}]'):
+        with pytest.raises(PermissionError):
+            linux_executor._forward(request, 8000, {}, 0)
     with pytest.raises(PermissionError):
         linux_executor._config(b'{"api_origin":"http://localhost:8000"}', 8000)
     with pytest.raises(PermissionError):
@@ -36,7 +39,7 @@ def relay_witness():
             calls.append((self.path, self.headers['Authorization'], self.headers['X-Tenant-ID'], body))
             self.send_response(200)
             self.end_headers()
-            reply = {'messages/claim': {'messages': []}, 'model/infer': {'tool_calls': []}}.get(
+            reply = {'messages/claim': {'messages': []}, 'model/infer': {'status': 'completed'}}.get(
                 self.path.removeprefix('/api/agent/runtime/'), {})
             self.wfile.write(json.dumps(reply).encode())
 
@@ -95,6 +98,7 @@ def test_real_linux_worker_permissions_and_platform_relay(tmp_path, relay_witnes
         r5_executor.run_controlled(r5_executor_approval, platform_port=port, request=request)
 
     assert run(pinned_worker).returncode == 0
+    assert calls[1][-1] == {'operation': 'agent'}
     assert [call[0] for call in calls] == ['/api/agent/runtime/' + route
                                          for route in ('messages/claim', 'model/infer', 'finish')]
     assert all(call[1:3] == ('Bearer synthetic-platform-token', 'synthetic-tenant') for call in calls)
