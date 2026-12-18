@@ -347,6 +347,9 @@ describe("R6 server entry phase", () => {
 
     renderPage();
     const input = await screen.findByRole("textbox", { name: label });
+    // The editor mounts before its saved value is hydrated. D4 blocks
+    // analysis while the local and saved roots differ.
+    await waitFor(() => expect(input).toHaveValue("存量正文"));
     expect(input).toBeEnabled();
     expect(screen.getByRole("button", { name: `完成 ${step} 确认` })).toBeEnabled();
     fireEvent.change(input, { target: { value: "manual" } });
