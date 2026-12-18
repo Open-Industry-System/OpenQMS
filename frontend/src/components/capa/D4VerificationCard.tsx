@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Card, List, Tag, Button, Checkbox, Form, Input, Space, App, Empty, Spin, Upload, Select } from "antd";
+import { Card, List, Tag, Button, Checkbox, Form, Input, Space, App, Typography, Spin, Upload, Select } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -7,6 +7,8 @@ import { listVerifications, createVerification, updateVerification } from "../..
 import { getFMEA } from "../../api/fmea";
 import { useCapaChildRequests } from "./useCapaViewRequests";
 import type { Verification, VerificationConclusion } from "../../types";
+
+import "./D4VerificationCard.css";
 
 const { Option } = Select;
 
@@ -27,7 +29,7 @@ interface CauseOption {
 
 export default function D4VerificationCard({ capaId, canEdit, currentRootCause, rootPending, fmeaRefId, processStep, canDeclareSource }: Props) {
   const { t } = useTranslation("capa");
-  const requests = useCapaChildRequests(capaId, [canEdit, fmeaRefId, currentRootCause, canDeclareSource]);
+  const requests = useCapaChildRequests(capaId, [canEdit, fmeaRefId, currentRootCause, canDeclareSource, processStep]);
   const { message } = App.useApp();
   const navigate = useNavigate();
   const reloadRequest=useRef<{cancel:()=>void}|null>(null);
@@ -35,10 +37,13 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
   const [items, setItems] = useState<Verification[]>([]);
   const [loading, setLoading] = useState(false);
   const [showForm, setShowForm] = useState(false);
+  const [draftId, setDraftId] = useState<string>();
+  const draft = items.find(row => row.verification_id === draftId && row.conclusion === "pending");
   const [otherRoot, setOtherRoot] = useState(false);
-  const savedRoot = currentRootCause?.trim();
+  const savedRoot = (draft?.root_cause_text ?? currentRootCause)?.trim();
   const useSavedRoot = !!savedRoot && !otherRoot;
   const [form] = Form.useForm();
+  const hasReference = !!Form.useWatch("evidence_reference", form)?.trim();
   const [causeOptions, setCauseOptions] = useState<CauseOption[]>([]);
   const [selectedCause, setSelectedCause] = useState<string | undefined>(undefined);
   const [declaresSourceCoverage, setDeclaresSourceCoverage] = useState(false);
@@ -47,7 +52,14 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
   const [editCauseValue, setEditCauseValue] = useState<string | undefined>(undefined);
 
   useEffect(() => {
-    setItems([]); setShowForm(false); setSelectedCause(undefined);
+    if (draftId && !draft) {
+      setShowForm(false);
+      setDraftId(undefined);
+    }
+  }, [draftId, draft]);
+
+  useEffect(() => {
+    setItems([]); setDraftId(undefined); setShowForm(false); setSelectedCause(undefined);
     setDeclaresSourceCoverage(false);
     setEditingCauseVid(null); setEditCauseValue(undefined);
   }, [requests]);
@@ -100,52 +112,72 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
     return request.cancel;
   }, [fmeaRefId, requests]);
 
-  const hasAtLeastOneDetail = (v: any): boolean =>
-    !!(v.method?.trim() || v.result?.trim() || v.evidence_reference?.trim() || (v.evidence || []).length);
+  const hasProcessEvidence = (item: Verification) => !!processStep && item.evidence_attachments.some(entry =>
+    entry.process_step === processStep && String(entry.reference || entry.url || "").trim()
+    && (entry.cause_type === "occurrence" || entry.cause_type === "escape"));
+  const needsProcessEvidence = !!processStep && !(draft && hasProcessEvidence(draft));
+  const needsDetails = (item: Verification, conclusion: VerificationConclusion) =>
+    !item.method || !item.result?.trim() || (conclusion === "passed" && !!processStep && !hasProcessEvidence(item));
 
-  const submitCreate = async (conclusion: VerificationConclusion, requireDetail: boolean) => {
-    if (!canEdit || rootPending) return;
+  function openForm(record?: Verification) {
+    setDraftId(record?.verification_id);
+    setSelectedCause(undefined);
+    setDeclaresSourceCoverage(false);
+    setOtherRoot(false);
+    setShowForm(true);
+  }
+
+  const submitVerification = async (conclusion: VerificationConclusion) => {
+    if (!canEdit || rootPending || (draftId && !draft)) return;
     const values = form.getFieldsValue();
     const root = useSavedRoot ? savedRoot : values.root_cause_text?.trim();
-    if (!root) {
-      message.error(t("d4.rootRequired"));
-      return;
-    }
-    if (requireDetail && !hasAtLeastOneDetail(values)) {
-      message.error(t("d4.needAtLeastOneDetail"));
-      return;
-    }
     const reference = values.evidence_reference?.trim();
-    if (conclusion === "passed" && processStep && (!reference || !values.evidence_step?.trim() || !values.cause_type)) {
-      message.error(t("d4.needProcessEvidence", "请填写根因类型、取证工序和原始凭据"));
+    const errors: { name: string; errors: string[] }[] = [];
+    if (!root) errors.push({ name: "root_cause_text", errors: [t("d4.rootRequired")] });
+    if (conclusion !== "pending") {
+      if (!values.method) errors.push({ name: "method", errors: [t("d4.chooseMethod")] });
+      if (!values.result?.trim()) errors.push({ name: "result", errors: [t("d4.enterResult")] });
+    }
+    if (values.cause_type && !reference && !(conclusion === "passed" && needsProcessEvidence)) {
+      errors.push({ name: "evidence_reference", errors: [t("d4.typeNeedsReference")] });
+    }
+    if (conclusion === "passed" && needsProcessEvidence) {
+      if (!values.cause_type) errors.push({ name: "cause_type", errors: [t("d4.chooseType")] });
+      if (!reference) errors.push({ name: "evidence_reference", errors: [t("d4.needReference")] });
+    }
+    if (errors.length) {
+      form.setFields(errors);
+      form.getFieldInstance(errors[0].name)?.focus();
       return;
     }
     const request = requests.begin();
     if (!request.current()) return;
     const evidence: Record<string, unknown>[] = (values.evidence || []).map((f: any) => ({ filename: f.name, size: f.size }));
-    if (reference) evidence.push({ reference, process_step: values.evidence_step?.trim(), cause_type: values.cause_type });
+    if (reference) evidence.push({ reference, process_step: processStep || values.evidence_step?.trim(), cause_type: values.cause_type });
     const source_ref =
       fmeaRefId && selectedCause
         ? { fmea_id: fmeaRefId, cause_node_id: selectedCause }
         : null;
-    const declareSource = canDeclareSource && declaresSourceCoverage && source_ref && useSavedRoot
+    const declareSource = !draft && canDeclareSource && declaresSourceCoverage && source_ref && useSavedRoot
       && conclusion === "passed";
     try {
-      const verification = await createVerification(capaId, {
-        root_cause_text: root,
-        method: values.method,
-        result: values.result,
-        conclusion,
-        evidence_attachments: evidence,
-        source_ref,
-        ...(declareSource ? { source_declaration: { declares_complete_coverage: true } } : {}),
-      }, request.signal);
+      const details = { method: values.method, result: values.result, conclusion };
+      const verification = draft
+        ? await updateVerification(capaId, draft.verification_id, {
+            ...details,
+            ...(evidence.length ? { evidence_attachments: [...draft.evidence_attachments, ...evidence] } : {}),
+          }, request.signal)
+        : await createVerification(capaId, {
+            ...details, root_cause_text: root, evidence_attachments: evidence, source_ref,
+            ...(declareSource ? { source_declaration: { declares_complete_coverage: true } } : {}),
+          }, request.signal);
       if (!request.current()) return;
       message.success(t("d4.verificationSaved"));
       if (declareSource && !verification.source_proof_issued) message.warning(t("d4.sourceProofMissing"));
       setSelectedCause(undefined);
       setDeclaresSourceCoverage(false);
       setShowForm(false);
+      setDraftId(undefined);
       await reload();
       if (!request.current()) return;
     } catch (e: any) {
@@ -155,7 +187,11 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
   };
 
   const patchConclusion = async (rec: Verification, conclusion: VerificationConclusion) => {
-    if (!canEdit) return;
+    if (!canEdit || rootPending) return;
+    if (needsDetails(rec, conclusion)) {
+      openForm(rec);
+      return;
+    }
     const request = requests.begin();
     if (!request.current()) return;
     try {
@@ -205,11 +241,21 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
     } finally { request.finish(); }
   };
 
+  const fieldLabel = (field: string, requiredToPass = false) => (
+    <>{t(`d4.${field}`)}<span className={requiredToPass ? "d4-mark d4-condition" : "d4-mark"}>
+      {t(requiredToPass ? "d4.forPass" : "d4.optional")}
+    </span></>
+  );
+
   return (
     <Card size="small" title={t("d4.verificationTitle")} data-e2e="d4-verification-card" style={{ marginTop: 16 }}>
-      {loading ? <Spin size="small" /> : items.length === 0 && !showForm ? (
-        <Empty description={t("d4.noVerification")} image={Empty.PRESENTED_IMAGE_SIMPLE} />
-      ) : (
+      {loading && !showForm && <Spin size="small" />}
+      {!loading && items.length === 0 && !showForm && !rootPending && (
+        <Typography.Text type="secondary" className="d4-empty">
+          {t(canEdit ? "d4.emptyHint" : "d4.noVerification")}
+        </Typography.Text>
+      )}
+      {items.length > 0 && (
         <List size="small" dataSource={items} renderItem={(rec, i) => {
           const sourceRef =
             rec.source_ref && typeof rec.source_ref === "object"
@@ -252,13 +298,18 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
                 {rec.evidence_attachments?.length > 0 && (
                   <span style={{ fontSize: 12 }}>{t("d4.evidence")}: {rec.evidence_attachments.map((e: any) => e.filename || e.reference || e.url).filter(Boolean).join(", ")}</span>
                 )}
-                {canEdit && rec.conclusion === "pending" && (
-                  <Space>
-                    <Button size="small" data-e2e={`verify-pass-${i}`}
-                      onClick={() => patchConclusion(rec, "passed")}>{t("verification.conclusion.passed")}</Button>
-                    <Button size="small" data-e2e={`verify-fail-${i}`}
-                      onClick={() => patchConclusion(rec, "failed")}>{t("verification.conclusion.failed")}</Button>
-                  </Space>
+                {canEdit && !showForm && rec.conclusion === "pending" && (
+                  needsDetails(rec, "failed") ? (
+                    <Button size="small" disabled={rootPending} data-e2e={`verification-complete-${i}`}
+                      onClick={() => openForm(rec)}>{t("d4.completeDraft")}</Button>
+                  ) : (
+                    <Space>
+                      <Button size="small" disabled={rootPending} data-e2e={`verify-pass-${i}`}
+                        onClick={() => patchConclusion(rec, "passed")}>{t("verification.conclusion.passed")}</Button>
+                      <Button size="small" disabled={rootPending} data-e2e={`verify-fail-${i}`}
+                        onClick={() => patchConclusion(rec, "failed")}>{t("verification.conclusion.failed")}</Button>
+                    </Space>
+                  )
                 )}
                 {canEdit && isEditingCause && (
                   <Space data-e2e={`d4-cause-edit-${i}`} wrap>
@@ -312,87 +363,100 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
       {canEdit && rootPending && <p>{t("d4.saveRootFirst")}</p>}
       {canEdit && !showForm && (
         <Button disabled={rootPending} data-e2e="d4-verification-new" icon={<PlusOutlined />} size="small"
-          onClick={() => {
-            setSelectedCause(undefined);
-            setDeclaresSourceCoverage(false);
-            setOtherRoot(false);
-            setShowForm(true);
-          }}>
+          onClick={() => openForm()}>
           {t("d4.newVerification")}
         </Button>
       )}
-      {showForm && (
-        <Form form={form} clearOnDestroy disabled={rootPending}
-          layout="vertical" size="small" style={{ marginTop: 12 }}>
+      {canEdit && showForm && (!draftId || draft) && (
+        <Form form={form} clearOnDestroy disabled={rootPending} className="d4-verification-form"
+          initialValues={{ method: draft?.method, result: draft?.result }}
+          layout="vertical">
           {savedRoot && (
-            <Form.Item label={t("d4.verificationTarget")}>
+            <section className="d4-target">
+              <div className="d4-target-heading">
+                <Typography.Text strong>{t("d4.verificationTarget")}</Typography.Text>
+                {!draft && <Checkbox data-e2e="verification-other-root" checked={otherRoot} onChange={event => {
+                  setOtherRoot(event.target.checked);
+                  setSelectedCause(undefined);
+                  form.resetFields(["cause_node_id"]);
+                  setDeclaresSourceCoverage(false);
+                }}>{t("d4.verifyOtherRoot")}</Checkbox>}
+              </div>
               {useSavedRoot && (
                 <div data-e2e="verification-current-root" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                   {savedRoot}
                 </div>
               )}
-              <Checkbox data-e2e="verification-other-root" checked={otherRoot} onChange={event => {
-                setOtherRoot(event.target.checked);
-                setSelectedCause(undefined);
-                form.resetFields(["cause_node_id"]);
-                setDeclaresSourceCoverage(false);
-              }}>{t("d4.verifyOtherRoot")}</Checkbox>
-            </Form.Item>
+            </section>
           )}
+          <Typography.Text type="secondary" className="d4-form-note">
+            {t(draft ? "d4.draftHint" : "d4.requirements")}
+          </Typography.Text>
           {!useSavedRoot && (
-            <Form.Item name="root_cause_text" label={t("d4.rootCause")} data-e2e="verification-root-cause"
+            <Form.Item required name="root_cause_text" label={t("d4.rootCause")} data-e2e="verification-root-cause"
               extra={t("d4.verificationOnly")}>
-              <Input.TextArea rows={2} />
+              <Input.TextArea rows={2} aria-required="true" />
             </Form.Item>
           )}
-          <Form.Item name="method" label={t("d4.method")} data-e2e="verification-method">
-            <Select placeholder={t("d4.method")}>
-              <Option value="measurement">{t("verification.method.measurement")}</Option>
-              <Option value="observation">{t("verification.method.observation")}</Option>
-              <Option value="reproduction">{t("verification.method.reproduction")}</Option>
-            </Select>
-          </Form.Item>
-          <Form.Item name="result" label={t("d4.result")} data-e2e="verification-result">
-            <Input.TextArea rows={2} />
-          </Form.Item>
-          <Form.Item name="cause_type" label={t("d4.causeType", "根因类型")}>
-            <Select options={[
-              { value: "occurrence", label: t("d4.occurrenceCause", "发生原因") },
-              { value: "escape", label: t("d4.escapeCause", "漏检原因") },
-            ]} />
-          </Form.Item>
-          <Form.Item name="evidence_step" initialValue={processStep} label={t("d4.evidenceProcess", "取证工序")}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="evidence_reference" label={t("d4.evidenceReference", "原始凭据编号或链接")}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="evidence" label={t("d4.evidence")} data-e2e="verification-evidence"
-            valuePropName="fileList" getValueFromEvent={(e) => Array.isArray(e) ? e : e?.fileList ?? []}>
-            <Upload beforeUpload={() => false} multiple>
-              <Button size="small">{t("d4.addEvidence")}</Button>
-            </Upload>
-          </Form.Item>
-          <Form.Item name="cause_node_id" label={t("d4.cause", "FMEA Cause")} data-e2e="d4-cause-select">
-            <Select
-              allowClear
-              placeholder={
-                fmeaRefId
-                  ? t("d4.selectCause", "选择失效原因")
-                  : t("d4.linkFmeaFirst", "请先关联 FMEA")
-              }
-              disabled={!fmeaRefId}
-              onChange={(v) => {
-                setSelectedCause(v);
-                setDeclaresSourceCoverage(false);
-              }}
-            >
-              {causeOptions.map((c) => (
-                <Option key={c.id} value={c.id}>{c.name}</Option>
-              ))}
-            </Select>
-          </Form.Item>
-          {canDeclareSource && selectedCause && useSavedRoot && (
+          <div className="d4-fields">
+            <Form.Item required name="method" label={t("d4.method")} data-e2e="verification-method">
+              <Select aria-required="true" placeholder={t("d4.chooseMethod")}>
+                <Option value="measurement">{t("verification.method.measurement")}</Option>
+                <Option value="observation">{t("verification.method.observation")}</Option>
+                <Option value="reproduction">{t("verification.method.reproduction")}</Option>
+              </Select>
+            </Form.Item>
+            <Form.Item required name="result" label={t("d4.result")} data-e2e="verification-result">
+              <Input.TextArea aria-required="true" autoSize={{ minRows: 2, maxRows: 6 }} placeholder={t("d4.resultPlaceholder")} />
+            </Form.Item>
+          </div>
+          <div className="d4-fields">
+            <Form.Item name="evidence_reference" data-e2e="verification-reference" label={fieldLabel("evidenceReference", needsProcessEvidence)}>
+              <Input />
+            </Form.Item>
+            {(processStep || hasReference) && <>
+              <Form.Item name="evidence_step" initialValue={processStep} preserve={false}
+                label={processStep ? <>{t("d4.evidenceProcess")}<span className="d4-mark">{t("d4.fromD2")}</span></> : fieldLabel("evidenceProcess")}>
+                <Input readOnly={!!processStep} />
+              </Form.Item>
+              <Form.Item name="cause_type" data-e2e="verification-cause-type" preserve={false} label={fieldLabel("causeType", needsProcessEvidence)}>
+                <Select allowClear options={[
+                  { value: "occurrence", label: t("d4.occurrenceCause") },
+                  { value: "escape", label: t("d4.escapeCause") },
+                ]} />
+              </Form.Item>
+            </>}
+          </div>
+          <div className="d4-fields">
+            <Form.Item name="evidence" label={fieldLabel("evidence")} data-e2e="verification-evidence"
+              extra={t("d4.evidenceNote")}
+              valuePropName="fileList" getValueFromEvent={(e) => Array.isArray(e) ? e : e?.fileList ?? []}>
+              <Upload beforeUpload={() => false} multiple>
+                <Button>{t("d4.addEvidence")}</Button>
+              </Upload>
+            </Form.Item>
+            {!draft && <Form.Item name="cause_node_id" label={fieldLabel("cause")} data-e2e="d4-cause-select"
+              extra={t("d4.causeHint")}>
+              <Select
+                allowClear
+                placeholder={
+                  fmeaRefId
+                    ? t("d4.selectCause", "选择失效原因")
+                    : t("d4.linkFmeaFirst", "请先关联 FMEA")
+                }
+                disabled={!fmeaRefId}
+                onChange={(v) => {
+                  setSelectedCause(v);
+                  setDeclaresSourceCoverage(false);
+                }}
+              >
+                {causeOptions.map((c) => (
+                  <Option key={c.id} value={c.id}>{c.name}</Option>
+                ))}
+              </Select>
+            </Form.Item>}
+          </div>
+          {!draft && canDeclareSource && selectedCause && useSavedRoot && (
             <Form.Item>
               <Checkbox checked={declaresSourceCoverage} onChange={event => setDeclaresSourceCoverage(event.target.checked)}
                 data-e2e="d4-source-coverage">
@@ -400,11 +464,11 @@ export default function D4VerificationCard({ capaId, canEdit, currentRootCause, 
               </Checkbox>
             </Form.Item>
           )}
-          <Space>
-            <Button data-e2e="verify-pass" onClick={() => submitCreate("passed", true)}>{t("verification.conclusion.passed")}</Button>
-            <Button data-e2e="verify-fail" onClick={() => submitCreate("failed", false)}>{t("verification.conclusion.failed")}</Button>
-            <Button data-e2e="verify-save-draft" onClick={() => submitCreate("pending", false)}>{t("verification.conclusion.saveDraft")}</Button>
-            <Button onClick={() => setShowForm(false)}>{t("d4.cancel")}</Button>
+          <Space wrap>
+            <Button type="primary" data-e2e="verify-pass" onClick={() => submitVerification("passed")}>{t("verification.conclusion.passed")}</Button>
+            <Button data-e2e="verify-fail" onClick={() => submitVerification("failed")}>{t("verification.conclusion.failed")}</Button>
+            {!draft && <Button data-e2e="verify-save-draft" onClick={() => submitVerification("pending")}>{t("verification.conclusion.saveDraft")}</Button>}
+            <Button onClick={() => { setShowForm(false); setDraftId(undefined); }}>{t("d4.cancel")}</Button>
           </Space>
         </Form>
       )}

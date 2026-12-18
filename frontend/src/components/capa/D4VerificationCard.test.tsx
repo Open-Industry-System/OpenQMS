@@ -77,13 +77,92 @@ describe("D4VerificationCard", () => {
     await waitFor(() => expect(updateVerification).toHaveBeenCalledWith("c1", "v1", { conclusion: "passed" }, expect.any(AbortSignal)));
   });
 
-  it("passed submit blocked when all details empty (cross-field validator)", async () => {
-    (listVerifications as any).mockResolvedValue([]);
-    (createVerification as any).mockResolvedValue({ verification_id: "v2", conclusion: "passed" });
+  it.each(["pass", "fail"])("requires method and nonblank result for %s, even with evidence", async decision => {
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    const user = userEvent.setup();
     renderCard();
     fireEvent.click(screen.getByTestId("d4-verification-new"));
+    fireEvent.change(screen.getByTestId("verification-reference").querySelector("input")!, { target: { value: "M1" } });
+    const result = screen.getByTestId("verification-result").querySelector("textarea")!;
+    fireEvent.change(result, { target: { value: "Measured" } });
+    fireEvent.click(screen.getByTestId(`verify-${decision}`));
+    await waitFor(() => expect(screen.getByTestId("verification-method").querySelector("input")).toHaveAttribute("aria-invalid", "true"));
+    expect(createVerification).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("verification-method").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Measurement"));
+    fireEvent.change(result, { target: { value: "   " } });
+    fireEvent.click(screen.getByTestId(`verify-${decision}`));
+    expect(await screen.findByText("Enter the verification result")).toBeInTheDocument();
+    expect(createVerification).not.toHaveBeenCalled();
+  });
+
+  it("uses the D2 process and requires a reference and cause type to pass", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    renderCard({ processStep: "OP20" });
+    fireEvent.click(screen.getByTestId("d4-verification-new"));
+    expect(screen.getByDisplayValue("OP20")).toHaveAttribute("readonly");
+    expect(screen.getAllByText("Required to pass")).toHaveLength(2);
+    await user.click(screen.getByTestId("verification-method").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Observation"));
+    fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, { target: { value: "Observed" } });
     fireEvent.click(screen.getByTestId("verify-pass"));
-    await waitFor(() => expect(createVerification).not.toHaveBeenCalled());
+    expect(await screen.findByText("Select occurrence or escape")).toBeInTheDocument();
+    expect(await screen.findByText("Enter the original evidence ID or link for this operation")).toBeInTheDocument();
+    expect(createVerification).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("verification-cause-type").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Occurrence"));
+    fireEvent.change(screen.getByTestId("verification-reference").querySelector("input")!, { target: { value: " M1 " } });
+    fireEvent.click(screen.getByTestId("verify-pass"));
+    expect(createVerification).toHaveBeenCalledWith("c1", expect.objectContaining({
+      conclusion: "passed", evidence_attachments: [{ process_step: "OP20", cause_type: "occurrence", reference: "M1" }],
+    }), expect.any(AbortSignal));
+  });
+
+  it("allows a failed investigation without D2 proof but never drops a selected type silently", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    renderCard({ processStep: "OP20" });
+    fireEvent.click(screen.getByTestId("d4-verification-new"));
+    await user.click(screen.getByTestId("verification-method").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Observation"));
+    fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, { target: { value: "No match" } });
+    await user.click(screen.getByTestId("verification-cause-type").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Escape"));
+    fireEvent.click(screen.getByTestId("verify-fail"));
+    expect(await screen.findByText(/or clear the type/)).toBeInTheDocument();
+    expect(createVerification).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByTestId("verification-cause-type").querySelector(".ant-select-clear")!);
+    fireEvent.click(screen.getByTestId("verify-fail"));
+    expect(createVerification).toHaveBeenCalledWith("c1", expect.objectContaining({
+      conclusion: "failed", evidence_attachments: [],
+    }), expect.any(AbortSignal));
+  });
+
+  it("completes the original draft without changing its target, source or past evidence", async () => {
+    const user = userEvent.setup();
+    const prior = { filename: "m.jpg", size: 31 };
+    vi.mocked(listVerifications).mockResolvedValue([{
+      verification_id: "v1", capa_id: "c1", root_cause_text: "independent", method: null, result: null,
+      conclusion: "pending", is_verified: false, evidence_attachments: [prior],
+      source_ref: { fmea_id: "f1", cause_node_id: "n1" }, verified_by: null, verified_at: null, created_at: "2026-07-03",
+    }]);
+    renderCard();
+    fireEvent.click(await screen.findByTestId("verification-complete-0"));
+    expect(screen.getByTestId("verification-current-root")).toHaveTextContent("independent");
+    expect(screen.queryByTestId("d4-cause-select")).toBeNull();
+    fireEvent.click(screen.getByTestId("verify-fail"));
+    expect(updateVerification).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("verification-method").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Reproduction"));
+    fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, { target: { value: "Not reproduced" } });
+    fireEvent.change(screen.getByTestId("verification-reference").querySelector("input")!, { target: { value: "R2" } });
+    fireEvent.click(screen.getByTestId("verify-fail"));
+    expect(updateVerification).toHaveBeenCalledWith("c1", "v1", {
+      method: "reproduction", result: "Not reproduced", conclusion: "failed",
+      evidence_attachments: [prior, { reference: "R2" }],
+    }, expect.any(AbortSignal));
+    expect(createVerification).not.toHaveBeenCalled();
   });
 
   it("renders conclusion three-state tag (draft/passed/failed), not 2-state is_verified", async () => {

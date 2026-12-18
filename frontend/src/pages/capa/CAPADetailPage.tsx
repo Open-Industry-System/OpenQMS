@@ -1329,10 +1329,11 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                       && !manualConflict && (localData.d4_root_cause ?? "") === (capa.d4_root_cause ?? ""))}
                     onWritten={() => refreshWrittenFields("d4")} />
                 <Form layout="vertical">
-                  <Form.Item htmlFor="r6-d4-root-cause" label={t("fields.d4Label", "根因分析 (5Why / 鱼骨图)")}>
+                  <Form.Item required htmlFor="r6-d4-root-cause" extra={t("d4.advanceHint")} label={t("fields.d4Label", "根因分析 (5Why / 鱼骨图)")}>
                     <TextArea
                       id="r6-d4-root-cause"
-                      rows={6}
+                      aria-required="true"
+                      autoSize={{ minRows: 3, maxRows: 8 }}
                       disabled={!coreEditable}
                       aria-label={t("fields.d4Label", "根因分析 (5Why / 鱼骨图)")}
                       value={localData.d4_root_cause || ""}

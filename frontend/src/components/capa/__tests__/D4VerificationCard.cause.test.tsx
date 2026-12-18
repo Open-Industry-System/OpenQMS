@@ -116,6 +116,8 @@ describe("D4VerificationCard cause selector", () => {
     fireEvent.click(screen.getByTestId("d4-verification-new"));
     await user.click(screen.getByTestId("d4-cause-select").querySelector(".ant-select-selector")!);
     await user.click(await screen.findByText("Solder void"));
+    await user.click(screen.getByTestId("verification-method").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Measurement"));
     fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, {
       target: { value: "Independent synthetic measurement supports the finding." },
     });

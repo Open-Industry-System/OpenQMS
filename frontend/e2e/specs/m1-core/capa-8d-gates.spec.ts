@@ -180,7 +180,7 @@ test.describe("8D 工程师视角", () => {
       await expect(chat).toContainText(report.document_no);
       await expect(chat).toContainText("D4 根因分析");
       const card = byGate(page, "d4-verification-card");
-      const content = state === "analysis" ? card.getByText("暂无验证记录") : byGate(page, "verification-item-0");
+      const content = state === "analysis" ? card.getByText("新增验证，记录现场如何核实根因。") : byGate(page, "verification-item-0");
       await expect(content).toBeVisible();
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
@@ -216,6 +216,42 @@ test.describe("8D 工程师视角", () => {
       expect(errors).toEqual([]);
     });
   }
+
+  test("8D-07 空记录直接进入验证，提交结论前提示必填项", async ({ page, cases }) => {
+    await openReport(page, cases.reports.analysis, "D4_ROOT_CAUSE");
+    const card = byGate(page, "d4-verification-card");
+    const root = page.locator("#r6-d4-root-cause");
+    await expect(root).toHaveAttribute("aria-required", "true");
+    const text = "定位销磨损可能导致该批次部分孔径测量结果偏大。";
+    await root.fill(text);
+    await root.blur();
+    await expect(byGate(page, "d4-verification-new")).toBeEnabled();
+    await expect(card.getByText("新增验证，记录现场如何核实根因。")).toBeVisible();
+    await expect(card.locator(".ant-empty")).toHaveCount(0);
+    await byGate(page, "d4-verification-new").click();
+    await expect(card.getByText("暂无数据")).toHaveCount(0);
+    await expect(card.locator(".ant-empty")).toHaveCount(0);
+    await expect(card.getByText(/保存草稿只需验证对象/)).toBeVisible();
+    await expect(byGate(page, "verification-current-root")).toHaveText(text);
+    await byGate(page, "verify-pass").click();
+    await expect(byGate(page, "verification-method").getByRole("combobox")).toHaveAttribute("aria-invalid", "true");
+    await expect(byGate(page, "verification-method").locator(".ant-form-item-explain-error")).toHaveText("请选择验证方法");
+    await expect(byGate(page, "verification-result").getByRole("textbox")).toHaveAttribute("aria-invalid", "true");
+    await expect(card.getByText("请填写现场验证结果")).toBeVisible();
+    await expect(byGate(page, "verification-item-0")).toHaveCount(0);
+
+    // The same target can be saved as a draft, then completed without creating a second row.
+    await byGate(page, "verify-save-draft").click();
+    await byGate(page, "verification-complete-0").click();
+    await expect(byGate(page, "verification-current-root")).toHaveText(text);
+    await byGate(page, "verification-method").getByRole("combobox").click();
+    await page.locator(".ant-select-item-option-content").filter({ hasText: /^测量$/ }).click();
+    await byGate(page, "verification-result").getByRole("textbox").fill("复测定位销尺寸在公差范围内，未发现磨损。");
+    await byGate(page, "verify-fail").click();
+    await expect(byGate(page, "verification-conclusion-0")).toContainText("不通过");
+    await expect(card.locator('[data-e2e^="verification-item-"]')).toHaveCount(1);
+    await expect(root).toHaveValue(text);
+  });
 
   test("8D-07 新建验证沿用正式根因，只有切换到其他根因才显示输入框", async ({ page, cases }) => {
     await openReport(page, cases.reports.verified, "D4_ROOT_CAUSE");
