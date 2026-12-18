@@ -110,6 +110,8 @@ async def require_current_root_use(db, identity):
             for receipt in receipts:
                 await validate_root_delivery_binding(db, receipt, identity.binding.tenant_id,
                     scope=identity.scope, identity=identity, target=target, proof=proof)
+        return target, proof
+    return None
 
 
 async def require_root_delivery(db, identity, target, proof):

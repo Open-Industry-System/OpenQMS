@@ -377,6 +377,18 @@ async def execute_tool(db, identity, request):
         return result
 
 
+async def _check_running(db, current, snapshot):
+    # The provider holds release locks across the network call. A poll must not
+    # join write admission, wait for those locks or authorize any later release.
+    from app.services.capa_current_access import require_business_namespace
+    await require_business_namespace(db)
+    if current.trial is not None and current.trial.profile == model_egress.D4_PROFILE:
+        from app.services.capa_d4_candidates import check_progress_inputs
+        await check_progress_inputs(db, current, snapshot)
+    else:
+        await capa_d5_proposals.check_progress_inputs(db, current, snapshot)
+
+
 async def status(db, scope, task_id):
     from app.services.agent_runtime import task_service
     task=await task_service.get_task_for_view(db,scope,task_id)
@@ -395,14 +407,21 @@ async def status(db, scope, task_id):
     if state is None or state.deadline<=time.monotonic():
         return {'status':'unavailable','question':None,'checkpoint_id':None}
     current=await runtime_access.verify_runtime_identity(db,state.token,db.info['tenant_binding'])
-    current=await _current(db,current)
-    if state.snapshot is not None:
-        if current.trial is not None and current.trial.profile == model_egress.D4_PROFILE:
-            from app.services.capa_d4_candidates import validate_snapshot
-            await validate_snapshot(db,current,state.snapshot)
-        else:
-            await capa_d5_proposals.validate_d5_context_for_release(db,current,snapshot=state.snapshot)
-    result = {'status':'waiting' if state.question else 'running','question':state.question,'checkpoint_id':state.checkpoint_id}
     if state.question:
-        result['delivery'] = Delivery('needs_input').public()
-    return result
+        # Serialize only question delivery with the tool accepting the reply.
+        # If it has already advanced, do not queue behind the next model call.
+        async with state.lock:
+            if state.question:
+                current = await _current(db, current)
+                if state.snapshot is not None:
+                    if current.trial is not None and current.trial.profile == model_egress.D4_PROFILE:
+                        from app.services.capa_d4_candidates import validate_snapshot
+                        await validate_snapshot(db, current, state.snapshot)
+                    else:
+                        await capa_d5_proposals.validate_d5_context_for_release(db, current, snapshot=state.snapshot)
+                if state.question and not state.stopped and state.deadline > time.monotonic():
+                    return {'status': 'waiting', 'question': state.question, 'checkpoint_id': state.checkpoint_id,
+                            'delivery': Delivery('needs_input').public()}
+    await _check_running(db, current, state.snapshot)
+    # Questions arriving during a read require a subsequent authorized poll.
+    return {'status': 'running', 'question': None, 'checkpoint_id': None}

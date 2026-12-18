@@ -10,6 +10,7 @@ import type { QAResponse } from "../../api/search";
 import { PermissionLevel, usePermission } from "../../hooks/usePermission";
 import { useAuthStore } from "../../store/authStore";
 import { useCapaCredentialIdentity } from "../capa/useCapaViewRequests";
+import ElapsedTime from "./ElapsedTime";
 import { useAgentTaskContext } from "./AgentTaskContext";
 
 interface Revision {
@@ -361,7 +362,7 @@ function ChatSession({
               }}>
                 {!reply && (
                   <Typography.Text type="secondary">
-                    {mode === "assistant" ? "AI 助手正在回答…" : "正在查找资料…"}
+                    {mode === "assistant" ? "AI 助手正在回答…" : "正在查找资料…"} <ElapsedTime />
                   </Typography.Text>
                 )}
                 {reply && ("answer" in reply

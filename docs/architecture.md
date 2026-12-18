@@ -205,6 +205,8 @@ R4b D4 根因本地受控交付在默认关闭的独立 dev、真实回环 profi
 
 手动创建调查从「Agent 任务」中的「以本报告创建任务」进入。切换报告会清除创建表单，已经选中的任务仍绑定原报告。8D 详情按阶段提供分析快捷操作。员工主动发起后，[R6ReportAssistant](../frontend/src/components/capa/R6ReportAssistant.tsx) 经任务 API 发起分析。[受管 Python 客户端](../backend/examples/d5_proposal_agent.py) 领取消息后一次启动 [Pi Agent Core](../backend/pi-agent/agent.mjs)。Pi 负责发起各轮推理、顺序执行工具、等待补充及结束。平台通过 [CAPA 适配器](../backend/app/services/agent_runtime/pi_workflow.py) 在每次交付前复核执行身份、部署与来源。模型消息、工具实参及调用回执留在 Python 服务。通用 Agent 会话也使用同一 Pi 入口，保留工具网关、审批和脱敏。详见 [ADR-0021](DECISIONS.md#adr-0021--后端-agent-统一使用-pi-agent-core)。
 
+受管任务的[工作流进度](../backend/app/services/agent_runtime/model_workflow.py)在模型推理期间通过普通读取复核员工、任务、运行和完整来源，只返回执行状态。模型调用、员工问题和正式结果仍各自按交付权限校验。助手显示本次等待时间，查询超时继续轮询原任务，恢复后自动展示获准结果。撤权时清除结果并停止轮询。见[跨模块进度门禁](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-26-长推理进度与撤权)。
+
 [Pi 适配器](../backend/app/services/agent/pi_agent.py)要求每个推理回合返回工具调用或[明确结果](../backend/app/services/agent/delivery.py)。任务状态描述执行进度，工作流的 `delivery` 单独描述交付。等待员工输入时继续用原检查点，结束时由[平台](../backend/app/services/agent_runtime/task_delivery.py)在任务锁内核对业务记录。右侧助手和任务侧栏只对已保存的建议展示业务操作。受限说明通过工作流按当前授权重读，不能用历史完成状态绕过来源检查。见 [ADR-0022](DECISIONS.md#adr-0022--agent-执行与结果交付)。
 
 右侧在运行中展示已观察到的分析步骤，完成后默认折叠过程。D4 分列支持依据、反对依据和待补充信息，D5 按条展示措施，员工可逐项查看依据。员工可在对话底部请求重新分析。前端 [r6Feedback](../frontend/src/components/capa/r6Feedback.ts) 在本地识别并预览修改方向。新任务沿用同一报告、安装、模型和 D4 来源选择，使用新的幂等键。首条消息为原始启动标记加 `:revise:` 和一至四个互异的方向代码。[消息策略](../backend/app/services/agent_runtime/message_delivery_policy.py)限定对应 R6 流程、首条位置和指令集，模型只收到服务端确定的修改要求。每次重新获取获准资料，D5 重新绑定当前证明并要求员工确认。既有建议不会自动被替换、撤回或采纳。输入原文和上一轮建议均不作为新来源。

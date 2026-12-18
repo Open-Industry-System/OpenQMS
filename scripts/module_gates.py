@@ -21,7 +21,11 @@ COLLECTION_DB = "postgresql+asyncpg://qms:collection@127.0.0.1:1/openqms_collect
 LAYERS = ("backend", "frontend", "browser")
 AGENT_BROWSER = "tests/e2e/test_quality_agent_product_browser.py"
 AGENT_BACKEND = "tests/quality_agent_gates"
-AGENT_FRONTEND = ("src/components/agent/AssistantChat.test.tsx", "src/components/agent/AgentSidebar.test.tsx")
+AGENT_FRONTEND = (
+    "src/components/agent/AssistantChat.test.tsx",
+    "src/components/agent/AgentSidebar.test.tsx",
+    "src/components/capa/R6ReportAssistant.test.tsx",
+)
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as agent from '../../api/agentTasks';
@@ -48,6 +48,100 @@ function configureD4() {
   vi.mocked(listFMEAs).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 });
   vi.mocked(getFMEA).mockResolvedValue({ graph_data: { nodes: [{ id: 'cause', type: 'FailureCause', name: '原因' }], edges: [] } } as unknown as Awaited<ReturnType<typeof getFMEA>>);
 }
+
+function mockPendingSuggestions() {
+  vi.mocked(d4.listD4Candidates).mockImplementation(async (_report, _page, _signal, taskId) => ({
+    page: 1, page_size: 20, items: [{
+      candidate_id: taskId!, state: 'pending', version: '1', material_version: 'm1', original_text: '根因 ' + taskId,
+      supporting: [], opposing: [], missing_information: [], can_confirm: false, can_withdraw: false,
+    }],
+  }));
+  vi.mocked(d5.listTaskD5Proposals).mockImplementation(async (_report, taskId) => ({
+    page: 1, page_size: 20, total: 1, items: [{
+      proposal_id: taskId, task_id: taskId, original_text: '措施 ' + taskId, state: 'pending',
+      basis_current: true, can_adopt: true, can_withdraw: true, created_at: '2026-12-12',
+    }],
+  }));
+}
+
+it.each(['d4', 'd5'] as const)('opens the current %s proposal automatically after long inference', async step => {
+  if (step === 'd4') configureD4();
+  else configure('model_d5_proposal_r6_v1');
+  mockPendingSuggestions();
+  let finish!: () => void;
+  vi.mocked(agent.launchTask).mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ task_id: 'task', status: 'executed' });
+  }));
+  const poll = vi.mocked(agent.getTaskWorkflow);
+  poll.mockResolvedValue({ status: 'running', checkpoint_id: null, question: null });
+  const written = vi.fn();
+  vi.useFakeTimers();
+  try {
+    render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step={step} linkedFmea="fmea" linkedNode="cause" onWritten={written} /></PageAssistantProvider>);
+    fireEvent.click(screen.getByRole('button', { name: step === 'd4' ? 'AI 分析根因' : 'AI 生成措施' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(d4.listD4Candidates).not.toHaveBeenCalled();
+    expect(d5.listTaskD5Proposals).not.toHaveBeenCalled();
+    poll.mockResolvedValue({ status: 'completed', checkpoint_id: null, question: null, delivery: { kind: 'proposal' } });
+    await act(async () => { finish(); });
+    expect(screen.getByText(step === 'd4' ? '根因 task' : '措施 task')).toBeVisible();
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(agent.launchTask).toHaveBeenCalledOnce();
+    expect(written).not.toHaveBeenCalled();
+    expect(d4.confirmD4).not.toHaveBeenCalled();
+    expect(d5.adoptD5Proposal).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['d4', 'd5'] as const)('keeps %s waiting through slow polls and automatically shows the authorized result', async step => {
+  if (step === 'd4') configureD4();
+  else configure('model_d5_proposal_r6_v1');
+  vi.mocked(agent.launchTask).mockImplementation(() => new Promise(() => {}));
+  const poll = vi.mocked(agent.getTaskWorkflow);
+  const running = { status: 'running', checkpoint_id: null, question: null };
+  poll.mockResolvedValue(running);
+  vi.useFakeTimers();
+  try {
+    render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step={step} linkedFmea="fmea" linkedNode="cause" onWritten={vi.fn()} /></PageAssistantProvider>);
+    const advance = async (seconds: number) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(seconds * 1000); });
+    };
+    fireEvent.click(screen.getByRole('button', { name: step === 'd4' ? 'AI 分析根因' : 'AI 生成措施' }));
+    await advance(0);
+    const timer = screen.getByRole('timer');
+    await advance(30);
+    expect(timer).toHaveTextContent('已用 30 秒');
+    poll.mockRejectedValueOnce({ code: 'ECONNABORTED' });
+    await advance(1);
+    expect(screen.queryByText(/正在重新连接/)).toBeNull();
+    expect(screen.getByText('分析授权资料')).toBeVisible();
+    await advance(29);
+    expect(screen.getByRole('timer')).toBe(timer);
+    expect(timer).toHaveTextContent('已用 60 秒');
+    poll.mockRejectedValueOnce({ code: 'ERR_NETWORK' });
+    await advance(1);
+    expect(screen.getByText(/正在重新连接/)).toBeVisible();
+    poll.mockResolvedValue({ ...running, status: 'completed', delivery: { kind: 'answer', message: '核对试验记录' } });
+    await advance(1);
+    expect(screen.getByText('核对试验记录')).toBeVisible();
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.queryByText(/正在重新连接/)).toBeNull();
+    poll.mockRejectedValue({ response: { status: 403 } });
+    await advance(1);
+    expect(screen.queryByText('核对试验记录')).toBeNull();
+    expect(screen.getByText(/当前任务不可访问/)).toBeVisible();
+    poll.mockClear();
+    await advance(10);
+    expect(poll).not.toHaveBeenCalled();
+    expect(agent.createTask).toHaveBeenCalledOnce();
+    expect(agent.launchTask).toHaveBeenCalledOnce();
+    expect(agent.appendTaskMessage).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('delivers a D4 answer as text and checks only the new proposal after changing angle', async () => {
   configureD4();
@@ -231,18 +325,7 @@ it.each(['d4', 'd5'] as const)('regenerates %s from authorized inputs and never 
   vi.mocked(agent.createTask).mockResolvedValueOnce(modelTask(profile))
     .mockRejectedValueOnce(new Error('response lost'))
     .mockResolvedValue({ ...modelTask(profile), task_id: 'second' });
-  vi.mocked(d4.listD4Candidates).mockImplementation(async (_report, _page, _signal, taskId) => ({
-    page: 1, page_size: 20, items: [{
-      candidate_id: taskId!, state: 'pending', version: '1', material_version: 'm1', original_text: '根因 ' + taskId,
-      supporting: [], opposing: [], missing_information: [], can_confirm: false, can_withdraw: false,
-    }],
-  }));
-  vi.mocked(d5.listTaskD5Proposals).mockImplementation(async (_report, taskId) => ({
-    page: 1, page_size: 20, total: 1, items: [{
-      proposal_id: taskId, task_id: taskId, original_text: '措施 ' + taskId, state: 'pending',
-      basis_current: true, can_adopt: true, can_withdraw: true, created_at: '2026-12-12',
-    }],
-  }));
+  mockPendingSuggestions();
   const written = vi.fn();
   render(<PageAssistantProvider pageKey="report"><R6ReportAssistant {...common} step={step} linkedFmea="fmea" linkedNode="cause" onWritten={written} /></PageAssistantProvider>);
   fireEvent.click(screen.getByRole('button', { name: step === 'd4' ? 'AI 分析根因' : 'AI 生成措施' }));

@@ -9,6 +9,7 @@ import D5SourceReview from './D5SourceReview';
 import D4CandidatePanel from './D4CandidatePanel';
 import R6ChatD5Results from './R6ChatD5Results';
 import D5ProposalPanel from './D5ProposalPanel';
+import ElapsedTime from '../agent/ElapsedTime';
 import AssistantChat from '../agent/AssistantChat';
 import { usePageAssistant } from '../agent/PageAssistant';
 import { interpretFeedback } from './r6Feedback';
@@ -30,6 +31,11 @@ interface Props {
   onReview?: () => void;
 }
 
+const progressErrors = {
+  timeout: '正在等待分析进度更新。',
+  disconnected: '暂时无法读取进度，正在重新连接。',
+  denied: '当前任务不可访问，请返回报告核对权限或来源。',
+};
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 const workflowProgress = new Map([
   ['ready', { label: '任务已就绪', message: '任务已就绪。' }],
@@ -104,7 +110,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
   const [workflow, setWorkflow] = useState<TaskWorkflow>();
   const [observedProgress, setObservedProgress] = useState<string[]>([]);
   const [expandedTask, setExpandedTask] = useState<string>();
-  const [progressError, setProgressError] = useState('');
+  const [progressError, setProgressError] = useState<keyof typeof progressErrors>();
   const [finishedLaunch, setFinishedLaunch] = useState<string>();
   const [notice, setNotice] = useState('正在准备当前报告的分析。');
   const [written, setWritten] = useState(false);
@@ -173,7 +179,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
       setWorkflow(undefined);
       setObservedProgress([]);
       setExpandedTask(undefined);
-      setProgressError('');
+      setProgressError(undefined);
       setAsked('');
       setReplyNotice(undefined);
       setRetryMessage(undefined);
@@ -227,8 +233,10 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
 
   const taskId = task?.task_id;
   useEffect(() => {
-    setWorkflow(undefined);
-    if (!open || !taskId) return;
+    if (!open || !taskId) {
+      setWorkflow(undefined);
+      return;
+    }
     const request = requests.begin();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -237,7 +245,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
         const value = await getTaskWorkflow(taskId!, request.signal);
         if (!request.current()) return;
         setWorkflow(value);
-        setProgressError('');
+        setProgressError(undefined);
         if (workflowProgress.has(value.status)) {
           setObservedProgress(previous => previous[previous.length - 1] === value.status ? previous : [...previous, value.status]);
         }
@@ -246,10 +254,15 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
         again = !terminal.has(value.status) || value.delivery?.kind === 'answer' || value.delivery?.kind === 'no_result';
       } catch (error) {
         if (!request.current()) return;
-        setWorkflow(undefined);
-        again = ![401, 403, 404].includes(httpStatus(error) ?? 0);
+        const status = httpStatus(error);
+        const code = (error as { code?: string })?.code;
+        const timeout = !status && (code === 'ECONNABORTED' || code === 'ETIMEDOUT');
+        again = ![401, 403, 404].includes(status ?? 0);
         if (!again) setObservedProgress([]);
-        setProgressError(again ? '暂时无法读取进度，正在重新连接。' : '当前任务不可访问，请返回报告核对权限或来源。');
+        // Only the public running marker can survive a slow read, never a question or result.
+        setWorkflow(previous => timeout && previous?.status === 'running'
+          ? { status: 'running', checkpoint_id: null, question: null } : undefined);
+        setProgressError(!again ? 'denied' : timeout ? 'timeout' : 'disconnected');
       } finally {
         if (again && request.current()) timer = setTimeout(poll, 1000);
       }
@@ -289,8 +302,10 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
   const outcome = taskOutcome(workflow);
   const currentProgress = workflow && workflowProgress.get(workflow.status);
   const workflowMessage = workflow?.status === 'ready' ? notice : currentProgress?.message;
-  const progress = progressError || workflowMessage || notice;
+  const progress = progressError ? progressErrors[progressError] : workflowMessage || notice;
   const showProgress = !outcome;
+  const timing = taskId && (progressError ? progressError === 'timeout'
+    : !workflow || workflow.status === 'running' || (workflow.status === 'ready' && creating));
   const processExpanded = !done || expandedTask === taskId;
   const confirmed = () => { setWritten(true); onWritten(); };
   const canRevise = !!outcome && !creating && !resultLocked && !retryCreate && canStart !== false;
@@ -338,7 +353,7 @@ function AssistantConversation({ reportId, step, productLine, linkedFmea, linked
         value={modelId || undefined} onChange={setModelId} options={models.map(item => ({ value: item.deployment_id, label: `${item.name} · ${item.version}` }))} /></label>}
       {step === 'd4' && <D4SourceChoice reportId={reportId} productLine={productLine} linkedFmea={linkedFmea} linkedNode={linkedNode} onSelect={setSource} />}
     </>}
-    {showProgress && !blocked && !startError && <div role="status">{progress}</div>}
+    {showProgress && !blocked && !startError && <div role="status">{progress} {timing && <ElapsedTime key={taskId} />}</div>}
     {currentProgress && observedProgress.length > 0 && <section aria-label="分析过程">
       {done && <Button type="link" style={{ paddingInline: 0 }} aria-expanded={processExpanded}
         onClick={() => setExpandedTask(processExpanded ? undefined : taskId)}>

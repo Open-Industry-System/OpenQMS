@@ -50,6 +50,8 @@ R6 合流后的 Agent Chromium 门禁沿用统一入口，旧试点的撤权检�
 
 在上述隔离环境从根目录执行 `python scripts/module_gates.py --module agent --module capa-8d --layer backend`，并分别运行 `--layer frontend` 和 `--layer browser`。[AG-25](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-25-从执行到员工可核对的结果) 用真实 Pi 与合成回复测试公共交付。真实模型另在独占环境用同一份合成 8D 完成 D4 候选、工程师确认、独立验证和来源证明，D5 等待补充后继续。逐项核对工作流、业务记录、重启后读回、无权账号拒绝和模型审计。禁止以推理次数或任务结束替代员工可见结果。
 
+[AG-26](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-26-长推理进度与撤权) 在模型持锁时并发读取进度，并在首次可撤权时验证拒绝交付。前端用虚拟时钟覆盖 60 秒等待、超时、断网、恢复和自动展示。真实模型验收应同时轮询原任务，记录请求耗时，区分等待员工补充和实际连接故障。
+
 登录后从任一主布局页面点击右下角「AI 助手」，应打开同一个右侧对话窗口。打开或切换页面不得自行请求模型。运行 `make check-module-gates MODULE=agent LAYER=frontend` 检查助手和任务侧栏。按[助手权限表](permissions.md#ai-助手)复核以下场景。
 
 - 仅有 `agent_task CREATE` 时可询问一般方法，不能检索内部案例。仅有 `knowledge_graph VIEW` 时可直接使用知识问答。两项都有时可切换模式，两项都没有时常规问答输入框禁用。撤权后不得交付受限回答或操作。

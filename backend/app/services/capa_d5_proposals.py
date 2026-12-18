@@ -232,24 +232,38 @@ def _digest_node(node):
         hashlib.sha256).hexdigest()
 
 
-async def validate_d5_context_for_release(db, identity, *, snapshot):
-    from app.services.capa_entry_switch import require_generation_enabled
-    require_generation_enabled()
-    from app.services.capa_entry_switch import admit
-    await admit(db, "current")
-    """Lock and revalidate the EXACT signed snapshot; this creates no receipt.
-
-    The model egress uses it immediately before outbound under current source,
-    installation, task, run and ACL fences. A control attempt is not basis.
-    """
-    from app.services.agent_runtime import d5_commands, runtime_access
-    from app.services.agent_runtime.d4_text_delivery import _lock_authority_inputs
-    from app.models.fmea import FMEADocument
+def _signed_payload(snapshot):
     if not isinstance(snapshot, D5ContextSnapshot):
         raise PermissionError(UNAVAILABLE)
     payload = json.loads(snapshot.payload_json)
     if not hmac.compare_digest(snapshot.signature, _digest('openqms.d5.context-snapshot.v1', payload)):
         raise PermissionError(UNAVAILABLE)
+    return payload
+
+
+async def check_progress_inputs(db, current, snapshot):
+    """Use this poll's freshly verified identity and proof only within the poll."""
+    from app.services.agent_runtime import d5_commands, model_egress
+    from app.services.capa_entry_switch import require_generation_enabled
+    from app.services.capa_r6_delivery import require_current_root_use
+    d5_commands.require_r5_admission(current)
+    await model_egress.task_deployment(db, current.task)
+    basis = await require_current_root_use(db, current)
+    if snapshot is not None:
+        require_generation_enabled()
+        payload = _signed_payload(snapshot)
+        await _check_context(db, current, payload, basis or await _current_basis(db, current))
+
+
+async def validate_d5_context_for_release(db, identity, *, snapshot):
+    """Lock and revalidate the exact signed snapshot before egress or receipt."""
+    from app.services.capa_entry_switch import admit, require_generation_enabled
+    from app.services.agent_runtime import d5_commands, runtime_access
+    from app.services.agent_runtime.d4_text_delivery import _lock_authority_inputs
+    from app.models.fmea import FMEADocument
+    require_generation_enabled()
+    await admit(db, "current")
+    payload = _signed_payload(snapshot)
     current = await runtime_access.lock_runtime_identity(db, identity)
     d5_commands.require_r5_admission(current)
     await db.scalar(select(CAPAEightD.report_id).where(
@@ -260,7 +274,11 @@ async def validate_d5_context_for_release(db, identity, *, snapshot):
     await _lock_authority_inputs(db, current)
     current = await runtime_access.refresh_runtime_identity(db, current)
     d5_commands.require_r5_admission(current)
-    target, proof = await _current_basis(db, current)
+    return await _check_context(db, current, payload, await _current_basis(db, current))
+
+
+async def _check_context(db, current, payload, basis):
+    target, proof = basis
     from app.services.capa_r6_delivery import require_root_delivery, complete_root_input_binding, validate_context_source_epochs
     from app.services.agent_runtime.model_egress import R6_PROFILE
     epochs = payload.get('context_source_epochs')

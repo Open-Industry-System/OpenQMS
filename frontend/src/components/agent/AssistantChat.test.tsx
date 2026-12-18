@@ -220,12 +220,14 @@ it("drops the AI conversation and its draft on revocation while keeping authoriz
   await input.type(screen.getByRole("textbox", { name: "输入问题" }), "撤权前的普通问题{Enter}");
   const signal = post.mock.calls[0][2]?.signal;
   expect(screen.getByText("AI 助手正在回答…")).toBeVisible();
+  expect(screen.getByRole("timer")).toBeVisible();
   await input.type(screen.getByRole("textbox", { name: "输入问题" }), "未发出的普通草稿");
 
   act(() => useAuthStore.setState({ user }));
   expect(signal?.aborted).toBe(true);
   expect(screen.getByRole("textbox", { name: "输入问题" })).toHaveValue("");
   expect(screen.queryByText("撤权前的普通问题")).not.toBeInTheDocument();
+  expect(screen.queryByRole("timer")).toBeNull();
   await act(async () => finish({ data: response }));
   expect(screen.queryByText(response.answer)).not.toBeInTheDocument();
   expect(ask).not.toHaveBeenCalled();
