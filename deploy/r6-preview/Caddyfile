@@ -72,6 +72,10 @@
 				@expired expression `int({time.now.unix}) >= int({env.R6_BROWSER_EXPIRES})`
 				respond @expired "本轮验收已到期" 403
 				@outside {
+					not {
+						method POST
+						path /api/agent/assistant
+					}
 					not path /api/agent/tasks /api/agent/tasks/* /api/agent/models /api/capa/{$R6_REPORT_ID} /api/capa/{$R6_REPORT_ID}/*
 					not {
 						method GET HEAD

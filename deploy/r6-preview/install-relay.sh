@@ -12,7 +12,7 @@ if ! id openqms-r6-relay >/dev/null 2>&1; then
   useradd --system --user-group --no-create-home --shell /usr/sbin/nologin openqms-r6-relay
 fi
 [[ $(id -u openqms-r6-relay) != 0 && $(id -u openqms-r6-relay) != 2002 ]]
-install -d -m 0700 /etc/openqms/r6-preview /etc/openqms/r6-preview/candidates
+install -d -m 0700 /etc/openqms/r6-preview /etc/openqms/r6-preview/candidates /etc/openqms/r6-preview/policies
 install -d -m 0755 /usr/local/lib/openqms/r6-preview
 install -o root -g root -m 0644 "$src/relay.py" /usr/local/lib/openqms/r6-preview/relay.py
 install -o root -g root -m 0644 "$src/openqms-r6-relay@.service" /etc/systemd/system/openqms-r6-relay@.service
