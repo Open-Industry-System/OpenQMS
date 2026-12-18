@@ -67,9 +67,8 @@ function D5Panel({
   const rows = actions.data ?? [];
   const manual = rows.filter(item => !item.measure_id);
   const linked = new Map(rows.filter(item => item.measure_id).map(item => [item.measure_id, item]));
-  const count = measures.length + manual.length + (legacy ? 1 : 0);
-  const first = !count && !measuresLoading && !!actions.data;
-  const editingManual = canEdit && (editor?.kind === "manual" || (!editor && first));
+  const empty = !legacy && !measuresLoading && !measureNotice && !measures.length && actions.data?.length === 0;
+  const editingManual = canEdit && editor?.kind === "manual";
   const active = editor?.kind === "adopted"
     ? measures.find(m => m.measure_id === editor.id && m.current_version === editor.version && !linked.has(editor.id))
     : undefined;
@@ -103,10 +102,7 @@ function D5Panel({
       measure={measure} owners={owners ?? []} causes={causes}
       loadingChoices={owners === undefined || !verified.data}
       choiceError={choiceError || (!verified.data && !!verified.notice)}
-      enabled={!!actions.data} cancelable={!first || dirty} onDirty={() => {
-        setDirty(true);
-        if (!measure && !editor) setEditor({ kind: "manual" });
-      }} onFinish={finish} />;
+      enabled={!!actions.data} onDirty={() => setDirty(true)} onFinish={finish} />;
   }
 
   function item(index: number, text: ReactNode, action?: CorrectiveActionRecord, measure?: D5Measure) {
@@ -149,7 +145,7 @@ function D5Panel({
       <Typography.Text strong>{label ?? "永久纠正措施"}</Typography.Text>
       <Space wrap>
         {assistant}
-        {canEdit && !!count && !editor && <Button icon={<PlusOutlined aria-hidden="true" />} onClick={() => {
+        {canEdit && !editor && <Button icon={<PlusOutlined aria-hidden="true" />} onClick={() => {
           setEditor({ kind: "manual" });
           setNotice("");
         }}>新增措施</Button>}
@@ -164,7 +160,7 @@ function D5Panel({
     {measures.map((measure, index) => item(index, measure.final_text, linked.get(measure.measure_id), measure))}
     {manual.map((action, index) => item(measures.length + index, action.description, action))}
     {editingManual && <article className="d5-item">{form()}</article>}
-    {!canEdit && first && <Typography.Text type="secondary">暂无永久纠正措施</Typography.Text>}
+    {empty && !editingManual && <Typography.Text type="secondary">暂无永久纠正措施</Typography.Text>}
   </section>;
 }
 
@@ -176,16 +172,14 @@ interface ActionFormProps {
   loadingChoices: boolean;
   choiceError: boolean;
   enabled: boolean;
-  cancelable: boolean;
   onDirty: () => void;
   onFinish: (record?: CorrectiveActionRecord) => void;
 }
 
-function ActionForm({ capaId, measure, owners, causes, loadingChoices, choiceError, enabled, cancelable, onDirty, onFinish }: ActionFormProps) {
+function ActionForm({ capaId, measure, owners, causes, loadingChoices, choiceError, enabled, onDirty, onFinish }: ActionFormProps) {
   const requests = useCapaChildRequests(capaId, [measure?.measure_id, measure?.current_version]);
   const [saveError, setSaveError] = useState<string>();
   const [saving, setSaving] = useState(false);
-  const [form] = Form.useForm();
   const cause = causes.find(entry => entry.verification_id === measure?.verification_id);
   const save = async (values: CorrectiveActionInput) => {
     if (saving || !enabled || !owners.length || choiceError || loadingChoices) return;
@@ -214,7 +208,7 @@ function ActionForm({ capaId, measure, owners, causes, loadingChoices, choiceErr
       request.finish();
     }
   };
-  return <Form form={form} layout="vertical" onFinish={save} disabled={saving} onValuesChange={onDirty}>
+  return <Form layout="vertical" onFinish={save} disabled={saving} onValuesChange={onDirty}>
     {choiceError && <Alert type="error" message="无法读取已确认根因或可选责任人，请刷新后重试。" />}
     {!choiceError && !loadingChoices && !owners.length &&
       <Alert type="warning" message="当前厂线没有可选责任人，请联系管理员核对人员授权。" />}
@@ -244,7 +238,7 @@ function ActionForm({ capaId, measure, owners, causes, loadingChoices, choiceErr
       <Button type="primary" htmlType="submit" loading={saving} disabled={!enabled || !owners.length || (measure ? !cause : !causes.length)}>
         {measure ? "保存执行信息" : "保存措施"}
       </Button>
-      {cancelable && <Button onClick={() => { form.resetFields(); onFinish(); }}>取消</Button>}
+      <Button onClick={() => onFinish()}>取消</Button>
     </Space>
   </Form>;
 }

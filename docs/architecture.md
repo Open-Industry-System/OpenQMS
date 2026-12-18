@@ -215,7 +215,7 @@ R6 将 D4 Agent 候选持久化、员工正式确认、现场验证和来源证�
 
 D4 仍可编辑且已有根因时，[助手工具目录](../backend/app/services/agent/assistant_tools.py)只查询正式根因是否存在，改为提供 `alternative_d4`。员工明确发起后，沿用 [D4 受控工作流](../backend/app/services/agent_runtime/d4_candidate_workflow.py)和固定的 `revise:alternative` 指令。每轮独立授权和保存。模型按鱼骨图 6M 筛查方向，用 5Why 核对原因与现象之间的证据，缺证时停止，列出验证办法。该要求通过模型指令传达，不能据此推定已完成现场验证或排除全部其他原因。
 
-[D4 现场验证](../frontend/src/components/capa/D4VerificationCard.tsx)默认引用已保存的正式根因，员工可以另选其他验证对象。候选确认、现场验证和证明签发各自留痕。[D5 措施区](../frontend/src/components/capa/D5CorrectiveActions.tsx)将每项正文与执行信息放在一起。手工新增时正文归结构化措施，既有 `d5_correction` 留作历史正文。已采纳措施沿用独立来源权限和更正历史。[执行登记](../backend/app/services/capa_gate_evidence.py)锁后核验条目版本、来源、根因和重复关联，只保存措施引用与执行信息，避免复制正文后更正不同步或绕过来源权限。更正保留关联，执行信息读取复核权限。Excel 在没有历史摘要时从手工项生成摘要，仍拒绝受限材料。PPT 按完整授权读取当前文本。见[验收场景](user-stories/US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md)。
+[D4 现场验证](../frontend/src/components/capa/D4VerificationCard.tsx)默认引用已保存的正式根因，员工可以另选其他验证对象。候选确认、现场验证和证明签发各自留痕。[D5 措施区](../frontend/src/components/capa/D5CorrectiveActions.tsx)将每项正文与执行信息放在一起。「新增措施」由报告编辑权和当前编辑状态决定，不依赖 AI 或已有措施数量。手工新增时正文归结构化措施，既有 `d5_correction` 留作历史正文。已采纳措施沿用独立来源权限和更正历史。[执行登记](../backend/app/services/capa_gate_evidence.py)锁后核验条目版本、来源、根因和重复关联，只保存措施引用与执行信息，避免复制正文后更正不同步或绕过来源权限。更正保留关联，执行信息读取复核权限。Excel 在没有历史摘要时从手工项生成摘要，仍拒绝受限材料。PPT 按完整授权读取当前文本。见[验收场景](user-stories/US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md)。
 
 `capa_d5_corrections` 保留原始采纳事实及不可变更正历史，当前措施解析最新正式文本。员工更正绑定条目与整份材料版本；相同版本并发只有一份生效。旧批准材料保持 v1 身份，含正式措施的新材料使用 v2；正文读取、审核、历史、PPT、派生和模型出口各自核验当前完整来源，内部版本 HMAC 不授权读取。CAPA 本地来源保留原对象身份及创建时间，不把 CAPA 当作 FMEA、来源证明或候选目录。
 

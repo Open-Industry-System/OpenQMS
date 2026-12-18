@@ -196,6 +196,7 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
 
     // Step 6: D5 永久措施
     const d5 = page.locator('[data-e2e="d5-corrective-actions"]');
+    await d5.getByRole("button", { name: "新增措施" }).click();
     await pickOption(page, d5.getByRole("combobox", { name: "已确认根因" }), /定位销磨损/);
     await pickOption(page, d5.getByRole("combobox", { name: "责任人" }), ownerName);
     await d5.getByLabel("纠正措施", { exact: true }).fill("更换定位销并校准孔径加工夹具");

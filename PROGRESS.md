@@ -1,3 +1,8 @@
+### PR #46 — 空白 D5 的手工新增入口
+
+- 基于 `ef96ffe5`。旧页面只在已有措施时显示「新增措施」，第一条自动展开表单。现在有编辑权的员工从第一条起都点同一按钮，尚无 AI 建议也可使用。未填写时可以取消，保存仍核对已确认根因和责任人。
+- [8D-08](docs/user-stories/US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md#永久措施验证与关闭) 增补组件、报告页和 Chromium 门禁。修复前两个新增断言复现入口缺失。修复后 CAPA 前端 101 项、Agent 前端 84 项、类型检查和 Chromium 的两条手工措施登记场景通过。同步更新 8D 闭环脚本。上一轮独立复验 Agent 后端 111 项、CAPA 后端 161 项和 Agent 浏览器 9 个场景均已通过。
+
 ### PR #46 — Agent 长推理进度与结果展示
 
 - 基于 `ca26d5564`。D4、D5 在模型请求期间查询进度会等待执行器安装记录的写锁。进度改用独立读取复核执行身份、授权和输入快照，只返回运行标记。问题和结果另行鉴权。助手计时等待，区分查询超时与断网，恢复后读取原任务，撤权则清除结果。见[工作流说明](backend/app/services/agent_runtime/README.md#结果交付)和 [AG-26](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-26-长推理进度与撤权)。

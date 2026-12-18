@@ -37,7 +37,30 @@ describe("CAPA 正式阶段证据", () => {
     expect(listEffectivenessVerifications).toHaveBeenCalledWith(reportId);
     expect(listCapaParticipants).not.toHaveBeenCalled();
     expect(listVerifications).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "新增措施" })).toBeNull();
     expect(screen.queryByRole("button", { name: /登记/ })).not.toBeInTheDocument();
+  });
+
+  it("D5 不依赖 AI 或已有措施，首次新增可取消，切到只读后不能再写", async () => {
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    vi.mocked(listCapaParticipants).mockResolvedValue([]);
+    const page = render(<D5CorrectiveActions capaId={reportId} canEdit measuresLoading />);
+    const add = () => screen.getByRole("button", { name: "新增措施" });
+    expect(add()).toBeEnabled();
+    expect(screen.queryByLabelText("纠正措施")).toBeNull();
+    fireEvent.click(add());
+    expect(screen.getAllByLabelText("纠正措施")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /取\s*消/ }));
+    expect(screen.queryByLabelText("纠正措施")).toBeNull();
+    page.rerender(<D5CorrectiveActions capaId={reportId} canEdit />);
+    await screen.findByText("暂无永久纠正措施");
+    fireEvent.click(add());
+    expect(screen.getByLabelText("纠正措施")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "保存措施" })).toBeDisabled();
+    page.rerender(<D5CorrectiveActions capaId={reportId} canEdit={false} />);
+    expect(screen.queryByLabelText("纠正措施")).toBeNull();
+    expect(screen.queryByRole("button", { name: "新增措施" })).toBeNull();
+    expect(recordCorrectiveAction).not.toHaveBeenCalled();
   });
 
   it("D5 只能选择通过的根因并保存选定责任人", async () => {
@@ -58,6 +81,7 @@ describe("CAPA 正式阶段证据", () => {
     });
 
     render(<D5CorrectiveActions capaId={reportId} canEdit />);
+    fireEvent.click(screen.getByRole("button", { name: "新增措施" }));
     const save = await screen.findByRole("button", { name: "保存措施" });
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "已确认根因" }));
@@ -89,6 +113,7 @@ describe("CAPA 正式阶段证据", () => {
       verified_by: "reviewer", verified_at: timestamp, created_at: timestamp,
     }]).mockRejectedValue(new Error("403"));
     render(<D5CorrectiveActions capaId={reportId} canEdit />);
+    fireEvent.click(screen.getByRole("button", { name: "新增措施" }));
     const field = await screen.findByLabelText("纠正措施");
     fireEvent.change(field, { target: { value: "手工草稿" } });
     fireEvent.mouseDown(await screen.findByRole("combobox", { name: "已确认根因" }));

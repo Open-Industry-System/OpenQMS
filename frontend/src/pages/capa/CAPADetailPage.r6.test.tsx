@@ -460,7 +460,15 @@ describe("R6 confirmed material in the report fields", () => {
     });
     renderPage();
     const stage = within(await screen.findByTestId("d5-corrective-actions"));
-    expect(await stage.findByLabelText("纠正措施")).toHaveValue("");
+    expect(await stage.findByText("暂无永久纠正措施")).toBeVisible();
+    expect(stage.queryByLabelText("纠正措施")).toBeNull();
+    const add = () => stage.getByRole("button", { name: "新增措施" });
+    expect(add()).toBeEnabled();
+    fireEvent.click(add());
+    expect(stage.getByLabelText("纠正措施")).toHaveValue("");
+    fireEvent.click(stage.getByRole("button", { name: /取\s*消/ }));
+    expect(add()).toBeEnabled();
+    expect(evidenceApi.recordCorrectiveAction).not.toHaveBeenCalled();
     vi.mocked(d5Api.listD5Measures).mockResolvedValue({ ...emptyMeasures, items: [item], total: 1 });
     fireEvent.click(stage.getByRole("button", { name: "完成 D5 确认" }));
     expect(await stage.findByText(item.final_text)).toBeVisible();

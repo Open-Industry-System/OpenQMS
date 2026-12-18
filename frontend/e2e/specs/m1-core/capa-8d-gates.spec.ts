@@ -239,7 +239,13 @@ test.describe("8D 工程师视角", () => {
     await openReport(page, report, "D5_CORRECTION");
     const stage = byGate(page, "d5-corrective-actions");
     const description = stage.getByLabel("纠正措施", { exact: true });
+    const add = stage.getByRole("button", { name: "新增措施" });
+    await expect(add).toBeEnabled();
+    await expect(description).toHaveCount(0);
+    await add.click();
     await expect(description).toBeVisible();
+    await stage.getByRole("button", { name: /取\s*消/ }).click();
+    await expect(description).toHaveCount(0);
     await expect(page.locator("#r6-d5-correction")).toHaveCount(0);
     await expect(page.getByText(/^(手工措施|永久纠正措施记录)$/)).toHaveCount(0);
     const scope = { params: { factory_id: cases.factoryId } };
@@ -261,7 +267,8 @@ test.describe("8D 工程师视角", () => {
     };
     const savedActionIds: string[] = [];
     for (const [index, action] of actions.entries()) {
-      if (index > 0) await stage.getByRole("button", { name: "新增措施" }).click();
+      await add.click();
+      await expect(description).toHaveCount(1);
       await expect(description).toHaveValue("");
       await choose("已确认根因", action.cause);
       await choose("责任人", owner.display_name || owner.username);
