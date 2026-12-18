@@ -258,7 +258,7 @@ class PreviewRelease:
         env['MODEL_RELAY_PATH'] = str(self.control / 'deploy/model-relay.py')
         ids = images or self.tags()
         env.update(BACKEND_IMAGE=ids['backend'], WEB_IMAGE=ids['web'])
-        extra, variables = r6.compose_inputs(self)
+        extra, variables = r6.compose_inputs(self, images and images['backend'])
         env.update(variables)
         return ['docker','compose','--project-name','openqms-pr-'+self.pr,'--project-directory',str(self.source),'--env-file',str(self.project / 'preview.env'),'-f',str(self.control / 'compose.preview.yml'),*extra,*args], env
 
@@ -292,6 +292,7 @@ class PreviewRelease:
                 build_args = shared_demo_web_build_args()
             prod.run(['docker','buildx','build','--builder','openqms-preview-builder','--load','--label','org.opencontainers.image.revision='+self.sha,'--build-arg','RELEASE_SHA='+self.sha,*build_args,'-t',self.tags()[kind],'-f',str(self.source / dockerfile),str(self.source / context)])
         ids = self.image_ids()
+        r6.verify_image(self, ids['backend'])
         self.compose('up','-d','--wait','--wait-timeout','240','db','redis','neo4j','db-tunnel',images=ids)
         return ids
 
@@ -451,6 +452,48 @@ class PreviewRelease:
                     or not forwarder['State']['Running']
                     or forwarder['State'].get('Health', {}).get('Status') != 'healthy'):
                 raise ValueError('preview R6 loopback unavailable')
+            if r6.required(self):
+                self.assert_r6_runtime(*grant, backend, forwarder, rows)
+
+    def assert_r6_runtime(self, root, approval, backend, forwarder, rows):
+        r6.check_policies(root, approval)
+        token = self.settings()['MODEL_RELAY_TOKEN']
+        env = dict(TENANT_MODE='dev', AGENT_TASK_RUNTIME_ENABLED='true', AGENT_R5_CONTROLLED_ENABLED='true',
+                   R6_GENERATION_ENABLED='true', OPENQMS_R6_ACCEPTANCE_LEASE=self.shared_lease,
+                   AGENT_R5_CONTROLLED_POLICY_FILE='/run/openqms-r6-acceptance/policies.json',
+                   R5_MODEL_CREDENTIAL_R6_ACCEPTANCE=r6.private_text(root / 'client'),
+                   LLM_MODEL='gpt-6.1-terra', EMBEDDING_MODEL='text-embedding-3-small')
+        for service in ('LLM', 'EMBEDDING'):
+            env[service + '_PROVIDER'] = 'openai'
+            env[service + '_API_KEY'] = token
+            env[service + '_BASE_URL'] = 'http://model-relay:18564/v1'
+        if (backend['Config'].get('User') != '2002:2002'
+                or any(f'{key}={value}' not in backend['Config']['Env'] for key, value in env.items())
+                or backend['Image'] != r6.private_text(root / 'verified-backend')):
+            raise ValueError('R6 backend model configuration changed')
+
+        def mounted(container, source, destination):
+            return any(m.get('Source') == str(source) and m.get('Destination') == destination
+                       and m.get('Type') == 'bind' and m.get('RW') is False for m in container.get('Mounts', []))
+
+        if (not mounted(forwarder, root / 'socket', '/run/r6-socket')
+                or not mounted(forwarder, self.control / 'deploy/r6-preview/loopback.py', '/run/loopback.py')
+                or not r6.relay_available(root / 'socket/responses.sock')):
+            raise ValueError('R6 lease relay unavailable')
+        relay, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'model-relay']
+        if (not helper.owned(helper.labels(relay, 'container'), self.pr)
+                or relay['Config'].get('Image') != r6.LOOPBACK_IMAGE
+                or relay['State'].get('Health', {}).get('Status') != 'healthy'
+                or 'MODEL_RELAY_TOKEN=' + token not in relay['Config']['Env']
+                or not mounted(relay, self.control / 'deploy/model-relay.py', '/run/model-relay.py')
+                or not mounted(relay, '/etc/openqms/model-relay/preview', '/run/model-credentials')):
+            raise ValueError('preview model relay missing or stale')
+        # /healthz only reports liveness. /readyz also checks the relay's
+        # protected upstream credential without exposing it to the candidate.
+        subprocess.run(['docker', 'exec', relay['Id'], 'python', '-IB', '-c',
+                        "import urllib.request;urllib.request.urlopen('http://127.0.0.1:18564/readyz',timeout=2).close()"],
+                       check=True, capture_output=True, timeout=10)
+
     def rollout(self, expected, *, publish_route=True):
         self.verify()
         self.assert_images(expected)

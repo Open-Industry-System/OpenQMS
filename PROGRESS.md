@@ -1,3 +1,8 @@
+### 2026-12-17 — 恢复 #46 共享报告并补充 R6 部署门禁
+
+- [#46 本轮部署](https://github.com/Open-Industry-System/OpenQMS/actions/runs/50014623814)对应 head `167833a7` 和合并提交 `9c056327`。旧租约已备份并试恢复。为本轮单独发放授权，修复本轮网关拒绝助手 POST 的问题。两组真实 Responses 探测通过，公网 Chromium 以演示工程师确认 D4 入口和右侧助手回答。留空报告供[员工验收](https://github.com/Open-Industry-System/OpenQMS/pull/46#issuecomment-6966518607)，D5 待 D4 确认和验证。
+- [自动授权与初始化](deploy/r6-preview/README.md#部署门禁)待受信主线合入和宿主同步。共享机已单独预置 #46 的限期策略。在隔离目录演练两次新版本发放和重试，复核实际运行镜像、Linux 沙箱、只读策略及租户、代次、安装 ID 不匹配时的拒绝。公网探测要求两项安装 ID 与宿主核验的策略逐项一致，摘要不写入公开回执。发布自动化 566 项及 29 个子测试、账号复用 2 项、员工登录与权限撤销 1 项和浏览器入口门禁通过。待下一次合格推送验证完整的自动换版流程。
+
 ### 2026-12-16 — 共享测试模型与 PR #46 验收
 
 - [#80](https://github.com/Open-Industry-System/OpenQMS/pull/80) 已合入，测试机已安装镜像回收逻辑。[#46 新租约](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49711465860)已部署 `a97ceffe`。两项 Linux 沙箱测试、D4/D5 合成调用、工程师查看报告和退出撤权通过。[员工验收与签收](https://github.com/Open-Industry-System/OpenQMS/pull/46#issuecomment-6966518607)待完成。

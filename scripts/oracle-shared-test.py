@@ -2,6 +2,7 @@
 """Reconcile Oracle's shared test slot using the trusted default branch."""
 import argparse
 import base64
+import http.client
 import json
 import os
 from pathlib import Path
@@ -131,7 +132,8 @@ def public_health(slot):
                 if (response.url != health_url
                         or response.headers.get('X-OpenQMS-Test-PR') != str(slot['pr'])
                         or response.headers.get('X-OpenQMS-Test-Version') != slot['merge']
-                        or json.loads(response.read(4096)).get('status') != 'ok'):
+                        or not isinstance(body := json.loads(response.read(4096)), dict)
+                        or body.get('status') != 'ok'):
                     raise RuntimeError('fixed test URL health verification failed')
                 return
         except (urllib.error.URLError, TimeoutError) as error:
@@ -163,11 +165,7 @@ def published_endpoint(url, slot, *, html=False, require_lease=False, r6_report=
         return False
 
 
-def prepare_environment(host, slot, plan):
-    roles = ACCEPTANCE['d4_roles'](plan)
-    if not roles and not plan.checkpoints:
-        return None
-
+def probe_checkpoints(slot, plan, evidence):
     origin = shared_origin()
     available = {
         path for path in set(plan.checkpoints.values())
@@ -175,16 +173,42 @@ def prepare_environment(host, slot, plan):
     }
     environment = {'checkpoints': sorted(item for item, path in plan.checkpoints.items() if path in available)}
     if ACCEPTANCE['r6_chat_required'](plan):
-        try:
-            evidence = host(dict(action='r6-chat-evidence', lease=slot['lease']))
-        except (RuntimeError, subprocess.TimeoutExpired):
-            evidence = {}
         complete = ACCEPTANCE['valid_r6_chat_evidence'](evidence)
         if ((complete or ACCEPTANCE['valid_r6_progress'](evidence))
                 and evidence['report_id'] == ACCEPTANCE['r6_report_id'](slot['lease'])
                 and published_endpoint(f'{origin}/capa/{evidence["report_id"]}', slot, html=True, r6_report=True)):
             environment['r6_chat' if complete else 'r6_progress'] = evidence
+    return environment
+
+
+def require_r6_checks(plan, environment):
+    required = {item.id for item in plan.items if item.scenario in ACCEPTANCE['R6_CHAT_SCENARIOS']}
+    if (not required.issubset(environment['checkpoints'])
+            or not (environment.get('r6_progress') or environment.get('r6_chat'))):
+        raise RuntimeError('R6 report or checkpoint failed public verification')
+
+
+def check_r6_assistant(slot, report_id, installations_sha256):
+    check = runpy.run_path(str(ROOT / 'scripts/check-r6-assistant.py'))['check']
+    check(shared_origin(), slot, report_id, installations_sha256)
+
+
+def prepare_environment(host, slot, plan, *, checked=None):
+    roles = ACCEPTANCE['d4_roles'](plan)
+    if not roles and not plan.checkpoints:
+        return None
+
+    environment = checked
+    if environment is None:
+        evidence = {}
+        if ACCEPTANCE['r6_chat_required'](plan):
+            try:
+                evidence = host(dict(action='r6-chat-evidence', lease=slot['lease']))
+            except (RuntimeError, subprocess.TimeoutExpired):
+                pass
+        environment = probe_checkpoints(slot, plan, evidence)
     if roles:
+        origin = shared_origin()
         try:
             d4 = host(dict(action='prepare-d4', lease=slot['lease'], roles=roles))
         except RuntimeError:
@@ -216,6 +240,9 @@ def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_fi
         host(dict(action='release', lease=slot['lease']))
         ACCEPTANCE['shared_test_released_notice'](api, slot)
         host(dict(action='released', lease=slot['lease']))
+
+    def deployment_failed(slot):
+        release(host(dict(action='deploy-failed', lease=slot['lease'])))
 
     # Prefer a valid human receipt before tick considers switching the lease.
     current = host(dict(action='status'))
@@ -254,33 +281,72 @@ def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_fi
         # Host refuses to change this lease until any in-flight deploy releases its lock.
         if slot['phase'] != 'deploying':
             raise RuntimeError('shared test lease lost eligibility')
-        result = host(dict(action='deploy-failed', lease=slot['lease']))
-        release(result)
+        deployment_failed(slot)
         return
 
     _, run_id, pr = selected
+    plan = ACCEPTANCE['parse_plan'](pr.get('body'))
+    if plan.digest != slot['plan']:
+        raise ValueError('shared test plan changed after eligibility check')
+    r6 = ACCEPTANCE['r6_chat_required'](plan)
+    checked = None
     if slot['phase'] == 'deploying':
         ACCEPTANCE['deployment_notice'](api, slot['pr'], slot['merge'], 'started', shared=True)
         try:
-            deploy_release(slot, run_id)
-        except subprocess.CalledProcessError:
-            result = host(dict(action='deploy-failed', lease=slot['lease']))
-            release(result)
+            staged = False
+            if r6:
+                result = host(dict(action='require-r6', lease=slot['lease'], eligible=versions))
+                if not isinstance(result, dict) or type(result.get('staged')) is not bool:
+                    raise ValueError('invalid R6 deployment intent acknowledgement')
+                staged = result['staged']
+            if not staged:
+                deploy_release(slot, run_id)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            deployment_failed(slot)
             raise RuntimeError('shared test deployment failed; test resources were released') from None
         latest_versions = [entry[0] for entry in get_eligible()]
         if selected[0] not in latest_versions:
-            result = host(dict(action='deploy-failed', lease=slot['lease']))
-            release(result)
+            deployment_failed(slot)
             return
-        slot = host(dict(action='ready', lease=slot['lease'], eligible=latest_versions))
+        request = dict(lease=slot['lease'], eligible=latest_versions)
+        if r6:
+            try:
+                step = 'report and model authorization'
+                stage = host(dict(action='stage-r6', **request))
+                if (not isinstance(stage, dict) or not isinstance(stage.get('evidence'), dict)
+                        or not re.fullmatch('[a-f0-9]{64}', str(stage.get('installations_sha256')))):
+                    raise ValueError('missing R6 installation binding')
+                evidence = stage['evidence']
+                step = 'public health'
+                check_health(slot)
+                step = 'public report and checkpoints'
+                checked = probe_checkpoints(slot, plan, evidence)
+                require_r6_checks(plan, checked)
+                step = 'R6 assistant'
+                check_r6_assistant(slot, evidence['report_id'], stage['installations_sha256'])
+                step = 'final eligibility'
+                request['eligible'] = [entry[0] for entry in get_eligible()]
+                if selected[0] not in request['eligible']:
+                    raise RuntimeError('candidate changed during R6 probes')
+                step = 'final host verification'
+                slot = host(dict(action='ready', **request))
+            except (OSError, RuntimeError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
+                deployment_failed(slot)
+                raise RuntimeError(f'R6 readiness failed during {step}; test resources were released') from None
+        else:
+            slot = host(dict(action='ready', **request))
 
     if slot['phase'] != 'testing':
         raise RuntimeError('unexpected Oracle shared test phase')
-    check_health(slot)
+    if checked is None:
+        check_health(slot)
     published = ACCEPTANCE['publication'](api, pr, queue_lease=slot['lease'])
     prior = published['shared_test'] if published else {}
-    plan = ACCEPTANCE['parse_plan'](pr.get('body'))
-    environment = prepare_environment(host, slot, plan)
+    environment = prepare_environment(host, slot, plan, checked=checked)
+    if published is None and r6 and checked is None:
+        # An initial publication must have both checks. Later polls must still
+        # invalidate a prior acceptance receipt if it loses its evidence.
+        require_r6_checks(plan, environment)
     if published is None or prior.get('acceptance_environment') != environment:
         if 'test_roles' not in slot:
             slot = host(dict(action='ready', lease=slot['lease'], eligible=versions))
