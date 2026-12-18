@@ -213,6 +213,8 @@ R6 将 D4 Agent 候选持久化、员工正式确认、现场验证和来源证�
 
 D4 仍可编辑且已有根因时，[助手工具目录](../backend/app/services/agent/assistant_tools.py)只查询正式根因是否存在，改为提供 `alternative_d4`。员工明确发起后，沿用 [D4 受控工作流](../backend/app/services/agent_runtime/d4_candidate_workflow.py)和固定的 `revise:alternative` 指令。每轮独立授权和保存。模型按鱼骨图 6M 筛查方向，用 5Why 核对原因与现象之间的证据，缺证时停止，列出验证办法。该要求通过模型指令传达，不能据此推定已完成现场验证或排除全部其他原因。
 
+[D4 现场验证](../frontend/src/components/capa/D4VerificationCard.tsx)默认引用已保存的正式根因，员工可以另选其他验证对象。候选确认、现场验证和证明签发各自留痕。[D5 措施区](../frontend/src/components/capa/D5CorrectiveActions.tsx)将每项正文与执行信息放在一起。手工新增时正文归结构化措施，既有 `d5_correction` 留作历史正文。已采纳措施沿用独立来源权限和更正历史。[执行登记](../backend/app/services/capa_gate_evidence.py)锁后核验条目版本、来源、根因和重复关联，只保存措施引用与执行信息，避免复制正文后更正不同步或绕过来源权限。更正保留关联，执行信息读取复核权限。Excel 在没有历史摘要时从手工项生成摘要，仍拒绝受限材料。PPT 按完整授权读取当前文本。见[验收场景](user-stories/US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md)。
+
 `capa_d5_corrections` 保留原始采纳事实及不可变更正历史，当前措施解析最新正式文本。员工更正绑定条目与整份材料版本；相同版本并发只有一份生效。旧批准材料保持 v1 身份，含正式措施的新材料使用 v2；正文读取、审核、历史、PPT、派生和模型出口各自核验当前完整来源，内部版本 HMAC 不授权读取。CAPA 本地来源保留原对象身份及创建时间，不把 CAPA 当作 FMEA、来源证明或候选目录。
 
 受限材料通过 `capa_r6_local_closure` 完成 CAPA 本地人工预防与真实人工文档影响分析。延期阻塞，豁免沿用既有权限与精确范围；无影响必须有明确分析及员工理由。关闭前明确记录经验提取、知识沉淀、横向传播、供应商风险四通道 `NOT_EXECUTED`，不写下游正文、队列或假完成。跨模块正文传播不在 R6 准入范围。
@@ -298,7 +300,8 @@ D1_TEAM → D2_DESCRIPTION → D3_INTERIM → D4_ROOT_CAUSE → D5_CORRECTION
 [CAPA 详情页](../frontend/src/pages/capa/CAPADetailPage.tsx)仅在 `GET /api/capa/capabilities` 明确返回 `d4_text_preview_enabled: true` 时请求该报告的 `d4-text-preview/availability`，通过权限检查后才显示[正文脱敏预览](development/capa-d4-text-preview.md)。开关关闭、字段缺失或能力查询失败时跳过检查。服务端关闭预览时，直接访问预览接口仍返回 404。此开关独立于 AI 草稿和现场验证轮询。
 
 **关键门控**：
-- `D4_ROOT_CAUSE → D5_CORRECTION`：至少存在一条 `is_verified=true` 的根因验证记录；
+- 从 D4 推进到 D5 要求当前正式根因最新验证通过，其他根因不能仍有待调查的最新结论。
+- 从 D5 推进到 D6 按[现有推进规则](../backend/app/services/capa_service.py)检查每项已确认根因的执行记录。仅当报告没有来源记录、D2 结构化事实或执行记录且已有有效的正式采纳措施时，沿用简化路径。
 - `D7_PREVENTION → D7_COMPLETED`：所有 D7 node-action 已处理（confirmed / skipped / auto_filled）；
 - `D7_COMPLETED → D8_GATE_PENDING → D8_APPROVAL_PENDING`：由 01.7 文档更新门禁衔接；
 - `D8_APPROVAL_PENDING → D8_CLOSURE`：需审批权限并写审计；驳回回退时记录 `reject_reason`。

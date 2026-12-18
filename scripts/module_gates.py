@@ -67,11 +67,13 @@ MODULES = {
     "complaint-rma": module("complaint-rma", "complaint_rma_gates", seed=True),
     "customer-audit": module("customer-audit", "customer_audit_gates", seed=True),
     "capa-8d": ModuleGate(
-        ("tests/capa_8d_gates", "tests/test_capa_draft_api.py"),
+        ("tests/capa_8d_gates", "tests/test_capa_draft_api.py", "tests/capa/test_r6_d5_corrections.py"),
         ("capa-8d-gates.spec.ts",),
         (
             "src/pages/capa/CAPADetailPage.r6.test.tsx", "src/components/capa/R6ReportAssistant.test.tsx",
             "src/components/capa/R6ResultPanel.test.tsx", "src/components/capa/D4VerificationCard.test.tsx",
+            "src/components/capa/__tests__/D4VerificationCard.cause.test.tsx",
+            "src/components/capa/CapaStageEvidence.test.tsx", "src/components/capa/D5MeasureCorrection.test.tsx",
             "src/components/capa/D4TextRedactionPreview.test.tsx", "src/api/capaD4TextPreview.test.ts",
         ),
         "tests.capa_8d_gates.seed_browser",

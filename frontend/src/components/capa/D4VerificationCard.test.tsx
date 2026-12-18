@@ -31,7 +31,9 @@ describe("D4VerificationCard", () => {
     (createVerification as any).mockResolvedValue({ verification_id: "v2", conclusion: "passed" });
     renderCard();
     fireEvent.click(screen.getByTestId("d4-verification-new"));
-    fireEvent.change(screen.getByTestId("verification-root-cause").querySelector("textarea")!, { target: { value: "rc1" } });
+    expect(screen.queryByTestId("verification-root-cause")).toBeNull();
+    expect(screen.getByTestId("verification-current-root")).toHaveTextContent("rc");
+    expect(createVerification).not.toHaveBeenCalled();
     const methodSelect = screen.getByTestId("verification-method").querySelector(".ant-select-selector")!;
     await user.click(methodSelect);
     await waitFor(() => expect(screen.getByText("Measurement")).toBeInTheDocument());
@@ -39,7 +41,7 @@ describe("D4VerificationCard", () => {
     fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, { target: { value: "ok" } });
     fireEvent.click(screen.getByTestId("verify-pass"));
     await waitFor(() => expect(createVerification).toHaveBeenCalledWith("c1", {
-      root_cause_text: "rc1",
+      root_cause_text: "rc",
       method: "measurement",
       result: "ok",
       conclusion: "passed",
@@ -109,6 +111,7 @@ describe("D4VerificationCard", () => {
     (createVerification as any).mockResolvedValue({ verification_id: "v2", conclusion: "pending" });
     renderCard();
     fireEvent.click(screen.getByTestId("d4-verification-new"));
+    fireEvent.click(screen.getByTestId("verification-other-root"));
     fireEvent.change(screen.getByTestId("verification-root-cause").querySelector("textarea")!, { target: { value: "rc1" } });
     fireEvent.click(screen.getByTestId("verify-save-draft"));
     await waitFor(() => expect(createVerification).toHaveBeenCalledWith("c1", {
@@ -119,6 +122,27 @@ describe("D4VerificationCard", () => {
       evidence_attachments: [],
       source_ref: null,
     }, expect.any(AbortSignal)));
+  });
+
+  it("blocks verification until the official text is saved", async () => {
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    renderCard({ rootPending: true });
+    expect(await screen.findByTestId("d4-verification-new")).toBeDisabled();
+  });
+
+  it("requires a nonblank independent cause when D4 has no official text", async () => {
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    renderCard({ currentRootCause: null });
+    fireEvent.click(screen.getByTestId("d4-verification-new"));
+    expect(screen.queryByTestId("verification-other-root")).toBeNull();
+    const field = screen.getByTestId("verification-root-cause").querySelector("textarea")!;
+    fireEvent.change(field, { target: { value: "  " } });
+    fireEvent.click(screen.getByTestId("verify-save-draft"));
+    expect(createVerification).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: "independent" } });
+    fireEvent.click(screen.getByTestId("verify-save-draft"));
+    await waitFor(() => expect(createVerification).toHaveBeenCalledWith("c1",
+      expect.objectContaining({ root_cause_text: "independent", conclusion: "pending" }), expect.any(AbortSignal)));
   });
 
   it("renders method Select with three options", async () => {
@@ -156,7 +180,7 @@ it("preserves a draft during refresh and discards it after access is denied", as
     const result = () => screen.getByTestId("verification-result").querySelector("textarea")!;
     const tick = () => act(async () => { vi.advanceTimersByTime(2000); });
     open();
-    expect(screen.getByDisplayValue("rc")).toBeInTheDocument();
+    expect(screen.getByTestId("verification-current-root")).toHaveTextContent("rc");
     fireEvent.change(result(), { target: { value: "unfinished evidence" } });
     await tick();
     expect(result()).toHaveValue("unfinished evidence");
@@ -165,7 +189,7 @@ it("preserves a draft during refresh and discards it after access is denied", as
     await tick();
     open();
     expect(result()).toHaveValue("");
-    expect(screen.getByDisplayValue("rc")).toBeInTheDocument();
+    expect(screen.getByTestId("verification-current-root")).toHaveTextContent("rc");
   } finally {
     vi.useRealTimers();
   }

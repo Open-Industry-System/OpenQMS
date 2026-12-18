@@ -33,7 +33,7 @@ describe("CAPA 正式阶段证据", () => {
       <D5CorrectiveActions capaId={reportId} canEdit={false} />
       <D6EffectivenessVerifications capaId={reportId} canEdit={false} />
     </>);
-    await waitFor(() => expect(listCorrectiveActions).toHaveBeenCalledWith(reportId));
+    await waitFor(() => expect(listCorrectiveActions).toHaveBeenCalledWith(reportId, expect.any(AbortSignal)));
     expect(listEffectivenessVerifications).toHaveBeenCalledWith(reportId);
     expect(listCapaParticipants).not.toHaveBeenCalled();
     expect(listVerifications).not.toHaveBeenCalled();
@@ -51,12 +51,14 @@ describe("CAPA 正式阶段证据", () => {
       { ...verifiedCause, verification_id: "denied-root", root_cause_text: "未经验证的假设", conclusion: "failed" },
     ]);
     vi.mocked(listCapaParticipants).mockResolvedValue([{ user_id: "owner", display_name: "林艳", username: "lin" }]);
-    vi.mocked(recordCorrectiveAction).mockImplementation(async (_, data) => ({
-      ...data, action_id: "action", cause: verifiedCause.root_cause_text, created_at: timestamp,
-    }));
+    vi.mocked(recordCorrectiveAction).mockImplementation(async (_, data) => {
+      const record = { ...data, action_id: "action", cause: verifiedCause.root_cause_text, created_at: timestamp };
+      vi.mocked(listCorrectiveActions).mockResolvedValue([record]);
+      return record;
+    });
 
     render(<D5CorrectiveActions capaId={reportId} canEdit />);
-    const save = screen.getByRole("button", { name: "登记永久纠正措施" });
+    const save = await screen.findByRole("button", { name: "保存措施" });
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "已确认根因" }));
     expect(screen.queryByText("未经验证的假设")).not.toBeInTheDocument();
@@ -72,8 +74,30 @@ describe("CAPA 正式阶段证据", () => {
     await waitFor(() => expect(recordCorrectiveAction).toHaveBeenCalledWith(reportId, {
       verification_id: "verified-root", owner_id: "owner", description: "更换磨损定位销",
       planned_date: "2026-12-12", process_step: "换模工序", verification_method: "量测换模后首件直径",
-    }));
-    expect(await screen.findByText("更换磨损定位销", { selector: "strong" })).toBeVisible();
+    }, expect.any(AbortSignal)));
+    expect(await screen.findByText("更换磨损定位销")).toBeVisible();
+    expect(screen.queryByLabelText("纠正措施")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "新增措施" }));
+    expect(screen.getByLabelText("纠正措施")).toHaveValue("");
+  });
+
+  it("D5 失去验证读取权后移除根因，保留手工草稿并禁止提交", async () => {
+    vi.mocked(listCapaParticipants).mockResolvedValue([{ user_id: "owner", display_name: "林艳", username: "lin" }]);
+    vi.mocked(listVerifications).mockResolvedValueOnce([{
+      verification_id: "verified-root", capa_id: reportId, root_cause_text: "定位销磨损", method: null,
+      result: null, is_verified: true, conclusion: "passed", evidence_attachments: [], source_ref: null,
+      verified_by: "reviewer", verified_at: timestamp, created_at: timestamp,
+    }]).mockRejectedValue(new Error("403"));
+    render(<D5CorrectiveActions capaId={reportId} canEdit />);
+    const field = await screen.findByLabelText("纠正措施");
+    fireEvent.change(field, { target: { value: "手工草稿" } });
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "已确认根因" }));
+    fireEvent.click(await screen.findByText("定位销磨损", { selector: ".ant-select-item-option-content" }));
+    await screen.findByText(/无法读取已确认根因/, {}, { timeout: 4000 });
+    expect(screen.queryByText("定位销磨损")).toBeNull();
+    expect(screen.getByLabelText("纠正措施")).toHaveValue("手工草稿");
+    expect(screen.getByRole("button", { name: "保存措施" })).toBeDisabled();
+    expect(recordCorrectiveAction).not.toHaveBeenCalled();
   });
 
   it("D6 保存独立实测批次、实施出处和本地时间，展示后端判定", async () => {

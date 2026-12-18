@@ -25,7 +25,6 @@ import D4TextRedactionPreview from "../../components/capa/D4TextRedactionPreview
 import R6ReportAssistant, { R6SuggestionHistory } from '../../components/capa/R6ReportAssistant';
 import CapaLocalClosure from '../../components/capa/CapaLocalClosure';
 import D5CorrectionField from "../../components/capa/D5CorrectionField";
-import D5CorrectiveActions from "../../components/capa/D5CorrectiveActions";
 import D6EffectivenessVerifications from "../../components/capa/D6EffectivenessVerifications";
 import CapaProblemFactPanel from "../../components/capa/CapaProblemFactPanel";
 import D7RecPanel, { type D7UnconfirmedItem } from "../../components/capa/D7RecPanel";
@@ -116,6 +115,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const entryPhase = laterEntryPhase(observedEntryPhase, capa?.entry_phase);
   const [loading, setLoading] = useState(true);
   const agentTasks = useAgentTaskContext(loading ? undefined : capa?.report_id);
+  const [d5DraftPending, setD5DraftPending] = useState(false);
   const [d5MeasuresRevision, setD5MeasuresRevision] = useState(0);
   const [_saving, setSaving] = useState(false);
   const [fmeas, setFmeas] = useState<FMEADocument[]>([]);
@@ -764,6 +764,10 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const handleAdvance = async () => {
     if (!id || !credentialsCurrent() || !coreEditable || capa?.status === "D8_APPROVAL_PENDING") return;
     if(capa?.status==="D7_PREVENTION"&&(localClosureOwnerRef.current!==localClosureOwner||localClosureEligible===null))return;
+    if (capa?.status === "D5_CORRECTION" && (d5DraftPending || manualConflict || _saving)) {
+      message.warning("请先保存或取消正在编辑的措施");
+      return;
+    }
     // D7_PREVENTION 未全确认 → skip 对话框
     if (capa?.status === "D7_PREVENTION" && localClosureEligible===false && !allD7Confirmed) {
       const intent={};d7SkipIntentRef.current=intent;setD7SkipIntent(intent);
@@ -1059,7 +1063,14 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     label={d5Label}
     fieldName={d5Label}
     revision={d5MeasuresRevision}
+    onPendingChange={setD5DraftPending}
+    requiresExecution={!!(capa.sources?.length || capa.d2_fact)}
+    assistant={capa.status === "D5_CORRECTION" && <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d5"
+      productLine={capa.product_line_code} canStart={!!(coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== "draining")}
+      onSourceConfirmed={() => void refreshCapa().catch(() => {})}
+      onWritten={() => refreshWrittenFields("d5")} />}
     editor={capa.status === "D5_CORRECTION" ? {
+      hasLegacy: !!capa.d5_correction,
       value: localData.d5_correction ?? capa.d5_correction ?? "",
       disabled: !coreEditable,
       onChange: value => setLocalData(data => ({ ...data, d5_correction: value })),
@@ -1331,22 +1342,14 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                   </Form.Item>
                 </Form>
                 {capabilities?.d4_text_preview_enabled === true && <D4TextRedactionPreview reportId={id!} />}
-                <div id="r6-d4-review"><D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={localData.d4_root_cause}
+                <div id="r6-d4-review"><D4VerificationCard capaId={id!} canEdit={coreEditable} currentRootCause={capa.d4_root_cause ?? null}
+                  rootPending={!!manualConflict || (localData.d4_root_cause ?? "") !== (capa.d4_root_cause ?? "")}
                   canDeclareSource={agentTasks?.available && agentTasks.canStart && entryPhase !== 'draining'}
                   fmeaRefId={capa.fmea_ref_id ?? null} processStep={capa.d2_fact?.process_step} /></div>
               </>
             )}
 
-            {capa.status === "D5_CORRECTION" && (
-              <>
-                <R6ReportAssistant reportId={capa.report_id} reportLabel={capa.document_no} step="d5"
-                    productLine={capa.product_line_code} canStart={!!(coreEditable && agentTasks?.available && agentTasks.canStart && entryPhase !== "draining")}
-                    onSourceConfirmed={() => void refreshCapa().catch(() => {})}
-                    onWritten={() => refreshWrittenFields("d5")} />
-                {d5Field}
-                <D5CorrectiveActions capaId={capa.report_id} canEdit={canEdit("capa")} />
-              </>
-            )}
+            {capa.status === "D5_CORRECTION" && d5Field}
 
             {capa.status === "D6_VERIFICATION" && (
               <>

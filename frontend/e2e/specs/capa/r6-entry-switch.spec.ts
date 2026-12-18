@@ -204,12 +204,20 @@ test('R6 normal employee source review, correction and local approval', async ({
     await page.getByLabel(`采纳 ${details.proposal}`,{exact:true}).click();await expect.poll(()=>!!lost).toBe(true);
     await mkdir(artifacts,{recursive:true});await writeFile(path.join(artifacts,'adoption-response-loss.json'),JSON.stringify(lost),{mode:0o600});
     await page.unroute(`**/api/capa/${report}/d5-proposals/${details.proposal}/adopt`);await page.reload();
+    const stage = page.locator('[data-e2e="d5-corrective-actions"]');
     await expect(page.locator('#r6-d5-formal-measures')).toContainText(details.adopted_text);
+    await expect(page.locator('#r6-d5-correction')).toHaveCount(0);
+    await expect(page.getByText(/^(手工措施|永久纠正措施记录)$/)).toHaveCount(0);
+    await expect(stage.locator('textarea')).toHaveCount(0);
+    await stage.getByRole('button',{name:'补充执行信息'}).click();
+    await expect(stage.getByLabel('验证方法',{exact:true})).toBeVisible();
+    await expect(stage.getByLabel('纠正措施',{exact:true})).toHaveCount(0);
+    await expect(stage.getByText(details.adopted_text,{exact:true})).toHaveCount(1);
     await suggestions();
-    await expect(page.getByText('已采纳',{exact:true})).toBeVisible();
+    await expect(page.getByRole('dialog',{name:'AI 助手'}).getByText('已采纳',{exact:true})).toBeVisible();
     await expect(page.getByLabel(`最终措施 ${details.proposal}`,{exact:true})).toHaveCount(0);
   }else if(details.phase==='manual'){
-    const field=page.locator('.ant-form-item').filter({hasText:'永久纠正措施'}).locator('textarea');
+    const field=page.locator('#r6-d5-correction');
     await field.fill(details.manual_text);const saved=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith(`/capa/${report}`)&&r.request().method()==='PUT');await field.press('Tab');
     const response=await saved;expect(response.status()).toBe(200);
     expect(response.request().postDataJSON()).toMatchObject({d5_correction:details.manual_text,expected_entry_epoch:details.entry_epoch});expect(response.request().postDataJSON().expected_material_version).toBeTruthy();

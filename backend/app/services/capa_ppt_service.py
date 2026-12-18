@@ -69,9 +69,9 @@ async def generate_content(db: AsyncSession, capa_id: uuid.UUID, *, scope=None) 
     if capa is None:
         raise ValueError("CAPA 不存在")
 
-    from app.services.capa_d5_measures import full_d5_material, complete_d5_text
+    from app.services.capa_d5_measures import complete_d5_text, full_d5_material, manual_d5_text
     material = await full_d5_material(db, capa, scope=scope)
-    d5_text = complete_d5_text(capa.d5_correction, material)
+    d5_text = complete_d5_text(manual_d5_text(capa) or None, material)
     from app.services.capa_r6_local_closure import prevention_text
     d7_text = capa.d7_prevention if scope is None else await prevention_text(db,scope.user.user_id,capa_id,capa.d7_prevention)
 

@@ -217,11 +217,31 @@ test.describe("8D 工程师视角", () => {
     });
   }
 
+  test("8D-07 新建验证沿用正式根因，只有切换到其他根因才显示输入框", async ({ page, cases }) => {
+    await openReport(page, cases.reports.verified, "D4_ROOT_CAUSE");
+    await byGate(page, "d4-verification-new").click();
+    const root = "定位销磨损造成错模，换模后漏做首件外径检查。";
+    const current = byGate(page, "verification-current-root");
+    const other = byGate(page, "verification-other-root");
+    const input = byGate(page, "verification-root-cause").locator("textarea");
+    await expect(current).toHaveText(root);
+    await expect(input).toHaveCount(0);
+    await other.click();
+    await input.fill("另行验证的根因");
+    await other.click();
+    await expect(current).toHaveText(root);
+    await expect(input).toHaveCount(0);
+    await expect(page.locator("#r6-d4-root-cause")).toHaveValue(root);
+  });
+
   test("8D-08 工程师为两项已验证根因分别登记永久措施后才能推进 D6", async ({ page, cases }) => {
     const report = cases.reports.corrective;
     await openReport(page, report, "D5_CORRECTION");
     const stage = byGate(page, "d5-corrective-actions");
-    await expect(stage.getByText("尚未登记永久纠正措施", { exact: true })).toBeVisible();
+    const description = stage.getByLabel("纠正措施", { exact: true });
+    await expect(description).toBeVisible();
+    await expect(page.locator("#r6-d5-correction")).toHaveCount(0);
+    await expect(page.getByText(/^(手工措施|永久纠正措施记录)$/)).toHaveCount(0);
     const scope = { params: { factory_id: cases.factoryId } };
     const { data: participants } = await cases.admin.get<{ items: { user_id: string; username: string; display_name?: string }[] }>(
       `/capa/${report.report_id}/participants`, scope,
@@ -241,23 +261,28 @@ test.describe("8D 工程师视角", () => {
     };
     const savedActionIds: string[] = [];
     for (const [index, action] of actions.entries()) {
+      if (index > 0) await stage.getByRole("button", { name: "新增措施" }).click();
+      await expect(description).toHaveValue("");
       await choose("已确认根因", action.cause);
       await choose("责任人", owner.display_name || owner.username);
-      await stage.getByLabel("纠正措施", { exact: true }).fill(action.description);
+      await description.fill(action.description);
       await stage.getByLabel("计划完成日期", { exact: true }).fill("2026-11-18");
       await stage.getByLabel("实施工序或范围").fill("OP20 换模");
       await stage.getByLabel("验证方法").fill(action.verification_method);
       const saved = await postFromPage<CorrectiveActionRecord>(
-        page, report, "corrective-actions", stage.getByRole("button", { name: "登记永久纠正措施" }),
+        page, report, "corrective-actions", stage.getByRole("button", { name: "保存措施" }),
       );
       expect(saved).toMatchObject({ ...action, owner_id: owner.user_id, planned_date: "2026-11-18", process_step: "OP20 换模" });
       savedActionIds.push(saved.action_id);
       await expect(stage.getByText(action.description, { exact: true })).toBeVisible();
+      await expect(description).toHaveCount(0);
+      await expect(page.locator("#r6-d5-correction")).toHaveCount(0);
       if (index === 0) await expectAdvanceBlocked(page, cases, report, "D5_CORRECTION");
     }
     await openReport(page, report, "D5_CORRECTION");
     for (const action of actions) {
-      const row = stage.getByRole("listitem").filter({ hasText: action.description });
+      const row = stage.getByRole("article").filter({ hasText: action.description });
+      await row.getByRole("button", { name: "查看执行信息" }).click();
       await expect(row).toContainText(action.cause);
       await expect(row).toContainText(action.verification_method);
     }

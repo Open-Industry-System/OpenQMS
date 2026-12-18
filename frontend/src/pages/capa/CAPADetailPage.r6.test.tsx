@@ -83,6 +83,7 @@ vi.mock("../../api/capaStageEvidence", async () => ({
   ...await vi.importActual<typeof import("../../api/capaStageEvidence")>("../../api/capaStageEvidence"),
   listCorrectiveActions: vi.fn().mockResolvedValue([]),
   listEffectivenessVerifications: vi.fn().mockResolvedValue([]),
+  recordCorrectiveAction: vi.fn(),
   recordEffectivenessVerification: vi.fn(),
 }));
 vi.mock("../../api/capaR6", async () => ({
@@ -337,7 +338,7 @@ describe("R6 server entry phase", () => {
     ["D5_CORRECTION", "d5_correction", "switched", "D5", /Permanent Corrective Action|永久纠正措施/],
   ] as const)("keeps %s %s editable in %s without loading the retired recommendations", async (status, field, entry_phase, step, label) => {
     agentContext.value = { available: true, canStart: true };
-    const report = { ...mockCapa, status, entry_phase, entry_epoch: 2, material_version: "v2" };
+    const report = { ...mockCapa, status, entry_phase, entry_epoch: 2, material_version: "v2", [field]: "存量正文" };
     vi.mocked(capaApi.getCAPA).mockResolvedValue(report as any);
     vi.mocked(capaApi.updateCAPA).mockResolvedValue({ ...report, [field]: "manual", material_version: "v3" } as any);
     const unavailable = new capaApi.RecommendationBlockedError({ blocked: true, reason: "LLM unavailable", stages: [] });
@@ -433,9 +434,63 @@ describe("R6 confirmed material in the report fields", () => {
     expect(screen.getByRole("button", { name: "完成 D4 确认" })).toBeVisible();
     fireEvent.change(root, { target: { value: "尚未保存的改写" } });
     expect(screen.queryByRole("button", { name: "完成 D4 确认" })).toBeNull();
+    expect(verificationCard).toHaveBeenLastCalledWith(expect.objectContaining({
+      currentRootCause: written.d4_root_cause, rootPending: true,
+    }));
     fireEvent.change(root, { target: { value: written.d4_root_cause } });
     expect(verificationCard).toHaveBeenLastCalledWith(expect.objectContaining({ currentRootCause: written.d4_root_cause }));
     expect(capaApi.updateCAPA).not.toHaveBeenCalled();
+  });
+
+  it("D5 确认后只有一个正文，执行信息绑定该版本，手工新增独立且未保存时不能推进", async () => {
+    const item = { ...measure(1), verification_id: "verified", current_version: "version-1" };
+    const report = { ...mockCapa, status: "D5_CORRECTION", entry_phase: "switched", entry_epoch: 2 };
+    vi.mocked(capaApi.getCAPA).mockResolvedValue(report as any);
+    vi.mocked(capaApi.listCapaParticipants).mockResolvedValue([{ user_id: "u1", display_name: "王工", username: "qe" }]);
+    vi.mocked(capaApi.listVerifications).mockResolvedValue([
+      { verification_id: "verified", conclusion: "passed", root_cause_text: "定位销磨损", verified_by: "user" } as any,
+    ]);
+    vi.mocked(evidenceApi.recordCorrectiveAction).mockImplementation(async (_, body) => {
+      const result = { ...body, action_id: "action-1", created_at: item.adopted_at };
+      vi.mocked(evidenceApi.listCorrectiveActions).mockResolvedValue([result]);
+      return result;
+    });
+    renderPage();
+    const stage = within(await screen.findByTestId("d5-corrective-actions"));
+    expect(await stage.findByLabelText("纠正措施")).toHaveValue("");
+    vi.mocked(d5Api.listD5Measures).mockResolvedValue({ ...emptyMeasures, items: [item], total: 1 });
+    fireEvent.click(stage.getByRole("button", { name: "完成 D5 确认" }));
+    expect(await stage.findByText(item.final_text)).toBeVisible();
+    expect(stage.queryByText(/^(手工措施|永久纠正措施记录)$/)).toBeNull();
+    expect(stage.queryByRole("textbox")).toBeNull();
+    fireEvent.click(stage.getByRole("button", { name: "补充执行信息" }));
+    expect(stage.getByText("定位销磨损")).toBeVisible();
+    expect(stage.queryByLabelText("纠正措施")).toBeNull();
+    fireEvent.mouseDown(stage.getByRole("combobox", { name: "责任人" }));
+    fireEvent.click(await screen.findByText("王工", { selector: ".ant-select-item-option-content" }));
+    const details = { planned_date: "2026-12-28", process_step: "OP20", verification_method: "首件实测" };
+    fireEvent.change(stage.getByLabelText("计划完成日期"), { target: { value: details.planned_date } });
+    fireEvent.change(stage.getByLabelText("实施工序或范围"), { target: { value: details.process_step } });
+    fireEvent.change(stage.getByLabelText("验证方法"), { target: { value: details.verification_method } });
+    fireEvent.click(stage.getByRole("button", { name: "保存执行信息" }));
+    expect(await stage.findByText(details.verification_method, { selector: "dd" })).toBeVisible();
+    expect(evidenceApi.recordCorrectiveAction).toHaveBeenCalledExactlyOnceWith(route.id, {
+      ...details, verification_id: "verified", owner_id: "u1", measure_id: "measure-1", expected_measure_version: "version-1",
+    }, expect.any(AbortSignal));
+    expect(stage.getAllByText(item.final_text)).toHaveLength(1);
+    expect(stage.queryByText("补充执行信息")).toBeNull();
+    fireEvent.click(stage.getByRole("button", { name: "新增措施" }));
+    const manual = stage.getByLabelText("纠正措施");
+    expect(manual).toHaveValue("");
+    fireEvent.change(manual, { target: { value: "手工内容" } });
+    fireEvent.blur(manual);
+    fireEvent.click(screen.getByTestId("capa-advance"));
+    expect(capaApi.advanceCAPA).not.toHaveBeenCalled();
+    expect(capaApi.updateCAPA).not.toHaveBeenCalled();
+    fireEvent.click(stage.getByRole("button", { name: /取\s*消/ }));
+    expect(stage.queryByLabelText("纠正措施")).toBeNull();
+    expect(stage.getByText(item.final_text)).toBeVisible();
+    vi.mocked(evidenceApi.listCorrectiveActions).mockResolvedValue([]);
   });
 
   it("reloads every visible formal D5 measure into the permanent field and saves only the manual input", async () => {
@@ -486,8 +541,7 @@ describe("R6 confirmed material in the report fields", () => {
     fireEvent.change(await screen.findByLabelText("更正后全文"), { target: { value: "更正后的正式全文" } });
     fireEvent.change(screen.getByLabelText("更正理由"), { target: { value: "执行标准更新" } });
     fireEvent.click(screen.getByRole("button", { name: "提交更正" }));
-    const box = screen.getByRole("textbox", { name: /Permanent Corrective Action|永久纠正措施/ })
-      .closest("#r6-d5-formal-measures") as HTMLElement;
+    const box = screen.getByTestId("d5-corrective-actions");
     expect(await within(box).findByText("更正后的正式全文")).toBeInTheDocument();
     expect(within(box).queryByText(adopted.final_text)).not.toBeInTheDocument();
     expect(r6Api.correctD5).toHaveBeenCalledWith("test-report-id", "measure-1", {

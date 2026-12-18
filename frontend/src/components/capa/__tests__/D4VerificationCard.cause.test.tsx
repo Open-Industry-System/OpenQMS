@@ -82,6 +82,7 @@ describe("D4VerificationCard cause selector", () => {
 
     await waitFor(() => expect(getFMEA).toHaveBeenCalledWith("f1", expect.any(AbortSignal)));
 
+    fireEvent.click(screen.getByTestId("verification-other-root"));
     const causeSelect = screen.getByTestId("d4-cause-select").querySelector(".ant-select-selector")!;
     await user.click(causeSelect);
     await waitFor(() => expect(screen.getByText("Solder void")).toBeInTheDocument());
@@ -118,6 +119,14 @@ describe("D4VerificationCard cause selector", () => {
     fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, {
       target: { value: "Independent synthetic measurement supports the finding." },
     });
+    expect(screen.getByTestId("d4-source-coverage")).not.toBeChecked();
+    await user.click(screen.getByTestId("d4-source-coverage"));
+    await user.click(screen.getByTestId("verification-other-root"));
+    expect(screen.queryByTestId("d4-source-coverage")).toBeNull();
+    await user.click(screen.getByTestId("verification-other-root"));
+    expect(screen.queryByTestId("d4-source-coverage")).toBeNull();
+    await user.click(screen.getByTestId("d4-cause-select").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Solder void"));
     expect(screen.getByTestId("d4-source-coverage")).not.toBeChecked();
     await user.click(screen.getByTestId("d4-source-coverage"));
     fireEvent.click(screen.getByTestId("verify-pass"));

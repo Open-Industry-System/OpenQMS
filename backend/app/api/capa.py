@@ -960,16 +960,12 @@ async def list_corrective_actions(
     report_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     from app.services.capa_d4_material import material_version
-    from app.services.capa_verification_sources import authorize_verifications
 
     await _authorize_capa_root(db, scope, report_id)
     before = await material_version(db, report_id)
     report = await _evidence_capa(db, report_id, scope, PermissionLevel.VIEW)
-    actions = capa_gate_evidence.records(report, "corrective_actions")
     try:
-        for verification_id in {row["verification_id"] for row in actions}:
-            await authorize_verifications(db, report_id, actor_id=scope.user.user_id,
-                verification_id=uuid.UUID(verification_id))
+        actions = await capa_gate_evidence.visible_actions(db, report, scope)
         await _authorize_capa_root(db, scope, report_id)
         if before != await material_version(db, report_id):
             raise HTTPException(409, "CAPA_MATERIAL_CHANGED", headers={"Cache-Control": "no-store"})
@@ -983,6 +979,9 @@ async def record_corrective_action(
     report_id: uuid.UUID, body: CorrectiveAction,
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
+    if body.measure_id:
+        from app.services.capa_entry_switch import admit
+        await admit(db, "current")
     report = await _evidence_capa(db, report_id, scope, PermissionLevel.EDIT)
     try:
         return await capa_gate_evidence.add_action(db, report, body, scope.user.user_id)

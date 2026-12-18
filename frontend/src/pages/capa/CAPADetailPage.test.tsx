@@ -1193,7 +1193,7 @@ describe("Task 5 reviewed outcome integration", () => {
     ["D5_CORRECTION", "d5_correction", /Permanent Corrective Action|永久纠正措施/],
     ["D6_VERIFICATION", "d6_verification", /Effect Verification|^效果验证$/],
   ])("%s stays writable without per-step approval", async (status, key, label) => {
-    vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status } as any);
+    vi.mocked(capaApi.getCAPA).mockResolvedValue({ ...mockCapa, status, [key]: "存量正文" } as any);
     renderPage();
     const field = await screen.findByRole("textbox", { name: label });
     fireEvent.change(field, { target: { value: "现场实施材料" } }); fireEvent.blur(field);

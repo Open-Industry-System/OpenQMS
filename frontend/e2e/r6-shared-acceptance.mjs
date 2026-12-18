@@ -198,6 +198,10 @@ async function main() {
   stage = '在报告登记独立根因验证';
   if (local) console.error('正在通过报告页登记合成根因验证。');
   await page.locator('[data-e2e="d4-verification-new"]').click();
+  const currentRoot = page.locator('[data-e2e="verification-current-root"]');
+  await currentRoot.waitFor();
+  requireValue(await currentRoot.textContent() === rootText
+    && await page.locator('[data-e2e="verification-root-cause"] textarea').count() === 0);
   await page.locator('[data-e2e="verification-result"] textarea').fill(input.verification_result);
   const verification = response('POST', new RegExp(`^${capa}/root-cause-verifications$`), 200, 600_000);
   if (local) {
