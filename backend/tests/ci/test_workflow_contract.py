@@ -139,6 +139,23 @@ def test_automatic_workflow_is_secretless_on_main_pushes_and_main_pull_requests(
             assert env.get(key) == ''
 
 
+@pytest.mark.parametrize(('job_name', 'consumer'), [
+    ('backend-gates', 'Run backend module gates'),
+    ('browser-protection', 'Run Agent browser module gate'),
+])
+def test_pi_runtime_is_installed_before_agent_tests(job_name: str, consumer: str) -> None:
+    steps = _named_steps(_jobs(_load_workflow(AUTOMATIC_PATH))[job_name])
+    node = steps['Set up Node.js']
+    pi = steps['Install locked Pi Agent dependencies']
+    assert node['with']['node-version'] == '22.23.2'
+    assert 'backend/pi-agent/package-lock.json' in node['with']['cache-dependency-path'].splitlines()
+    assert 'if' not in node and 'if' not in pi
+    assert pi['working-directory'] == 'backend/pi-agent'
+    assert 'npm ci --omit=dev --ignore-scripts' in pi['run']
+    order = list(steps)
+    assert order.index('Set up Node.js') < order.index('Install locked Pi Agent dependencies') < order.index(consumer)
+
+
 def test_backend_uses_a_verified_random_port_database_before_every_database_consumer() -> None:
     backend = _jobs(_load_workflow(AUTOMATIC_PATH))['backend-gates']
     _postgres_environment(backend, 'backend-gates')

@@ -33,6 +33,7 @@ export interface User {
   role_key: string;
   legacy_role?: string | null;
   permissions: Record<string, number>;
+  agent_task_runtime_enabled?: boolean;
   product_lines: { product_line_code: string; name?: string; factory_id?: string }[];
   bypass_row_level_security: boolean;
   is_active: boolean;
@@ -2554,6 +2555,7 @@ export interface DraftResponse {
 }
 
 export interface AIDraftCapabilitiesResponse {
+  d4_text_preview_enabled?: boolean;
   ai_draft_enabled: boolean;
   llm_provider: string | null;
 }

@@ -71,6 +71,7 @@ class UserResponse(BaseModel):
     role_key: str = ""
     legacy_role: str | None = None
     permissions: dict[str, int] = Field(default_factory=dict)
+    agent_task_runtime_enabled: bool = False
     product_lines: list[dict] = Field(default_factory=list)
     bypass_row_level_security: bool = False
     auditor_info: dict | None = None

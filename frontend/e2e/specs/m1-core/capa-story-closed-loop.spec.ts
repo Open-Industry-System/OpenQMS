@@ -196,6 +196,7 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
 
     // Step 6: D5 永久措施
     const d5 = page.locator('[data-e2e="d5-corrective-actions"]');
+    await d5.getByRole("button", { name: "新增措施" }).click();
     await pickOption(page, d5.getByRole("combobox", { name: "已确认根因" }), /定位销磨损/);
     await pickOption(page, d5.getByRole("combobox", { name: "责任人" }), ownerName);
     await d5.getByLabel("纠正措施", { exact: true }).fill("更换定位销并校准孔径加工夹具");
@@ -203,7 +204,7 @@ test.describe("US-E2E-01 CAPA 8D closed-loop story", () => {
     await d5.getByLabel("实施工序或范围", { exact: true }).fill("孔径加工");
     await d5.getByLabel("验证方法", { exact: true }).fill("连续三批各抽检 5 件，并记录首件孔径");
     const action = await capaWrite(page, capId, "/corrective-actions",
-      () => d5.getByRole("button", { name: "登记永久纠正措施" }).click());
+      () => d5.getByRole("button", { name: "保存措施" }).click());
     expect(await action.json()).toMatchObject({ owner_id: ownerId, cause: expect.stringContaining("定位销磨损") });
     await expect(d5.getByText("更换定位销并校准孔径加工夹具", { exact: true })).toBeVisible();
     await capaWrite(page, capId, "/advance", () => page.locator('[data-e2e="capa-advance"]').click());
