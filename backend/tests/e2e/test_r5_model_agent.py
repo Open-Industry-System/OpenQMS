@@ -320,6 +320,11 @@ async def test_workflow_poll_during_finish_returns_completed_without_question(r5
     c = r5_case
     await _managed_claim(c)
     await accept_initial(c)
+    answer = '请复核定位销磨损记录。'
+    scripted_model(c, [call('read_d4'), {'content': answer}])
+    inferred = await c.client.post('/api/agent/runtime/model/infer', json={'operation': 'agent'},
+        headers={'Authorization': 'Bearer ' + c.token})
+    assert inferred.status_code == 200 and inferred.json() == {'status': 'completed'}, inferred.text
     async with c.session() as db:
         await c.session_info(db)
         identity = await runtime_access.verify_runtime_identity(db, c.token, c.binding)
@@ -341,7 +346,10 @@ async def test_workflow_poll_during_finish_returns_completed_without_question(r5
                 poll.cancel()
                 await asyncio.gather(poll, return_exceptions=True)
     assert response.status_code == 200, response.text
-    assert response.json() == {'status': 'completed', 'question': None, 'checkpoint_id': None}
+    assert response.json() == {
+        'status': 'completed', 'question': None, 'checkpoint_id': None,
+        'delivery': {'kind': 'answer', 'message': answer},
+    }
 
 
 @pytest.mark.asyncio

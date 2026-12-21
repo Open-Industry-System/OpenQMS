@@ -6,6 +6,7 @@
 
 - PR #75 同步主线 [`488d8d2d0`](https://github.com/Open-Industry-System/OpenQMS/blob/488d8d2d05c00cb2cf647eafc1cd49cb42eb96e3/PROGRESS.md)，链接保留本轮主线的完整验收记录。自动 CI 按 [20 个模块门禁](docs/e2e.md#模块门禁)执行。下方 12 月 15 日及之前的结果仅适用于各自基准。
 - [#46 人工验收](https://github.com/Open-Industry-System/OpenQMS/actions/runs/50745484048)已通过并合入，原测试位已释放。主线已加入受保护的模型中继和 [#83 共享预览回执](https://github.com/Open-Industry-System/OpenQMS/pull/83)。切换前仍需核对[宿主凭据和同步服务](deploy/r6-preview/README.md#网页验收通知)，用新租约验证网页操作、机器人回执与人工签收。
+- 合并后在隔离库复现 D4 进度读取等待插件安装锁。Pi 推理期间按现有只读授权检查返回进度，交付后锁定并复核活动轮次。用真实 Pi 和合成回复验证 [D4/D5 在途查询与撤权](backend/tests/quality_agent_gates/test_workflow_progress.py)、[结束并发与问题权限](backend/tests/e2e/test_r5_model_agent.py)，6 项通过。合并时 CAPA 后端 161 项、前端 105 项、Chromium 18 项及 Agent 前端 84 项通过。最终提交的完整门禁和共享预览签收以 PR 记录为准。
 
 ## 业务写入保护 · 2026-12-15
 
