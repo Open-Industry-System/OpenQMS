@@ -16,4 +16,14 @@ install -d -m 0700 /etc/openqms/r6-preview /etc/openqms/r6-preview/candidates /e
 install -d -m 0755 /usr/local/lib/openqms/r6-preview
 install -o root -g root -m 0644 "$src/relay.py" /usr/local/lib/openqms/r6-preview/relay.py
 install -o root -g root -m 0644 "$src/openqms-r6-relay@.service" /etc/systemd/system/openqms-r6-relay@.service
+install -o root -g root -m 0644 "$src/sync.py" /usr/local/lib/openqms/r6-preview/sync.py
+install -o root -g root -m 0644 "$src/openqms-r6-sync.service" /etc/systemd/system/openqms-r6-sync.service
 systemctl daemon-reload
+token=/etc/openqms/r6-preview/github-dispatch.token
+if [[ -e $token ]]; then
+  [[ -f $token && ! -L $token && -s $token && $(stat -c '%u:%a:%h' "$token") == 0:600:1 ]]
+  systemctl enable openqms-r6-sync.service
+  systemctl restart openqms-r6-sync.service
+else
+  echo 'R6 notification credential missing. New R6 deployments will fail readiness.' >&2
+fi

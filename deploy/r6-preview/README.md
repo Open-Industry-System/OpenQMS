@@ -48,6 +48,15 @@
 
 应用的签名模型部署指向回环 18563，固定模型为 `gpt-6.1-terra`。无特权转发器仅可访问本轮 Unix socket。发布前控制器确认转发器与后台共用网络命名空间，且中继实际响应健康探测。凭据独立的宿主中继通过固定地址、TLS/SNI 向 OpenAI 发送 `POST /v1/responses`。函数工具限于 D4/D5 程序需要的集合，每次调用计入落盘的租约额度，过期后停止受理。正式材料和模型来源权限由当前报告的业务事务复核。
 
+## 网页验收通知
+
+在默认分支合入并更新受信控制器后，仅在共享预览 Linux 宿主安装 [同步服务](openqms-r6-sync.service)。新 R6 部署在发布路由和转入验收前都检查服务是否运行。原有租约不改挂载，旧版入口按定时复核同步。
+
+1. 运维通过密钥管理渠道将独立、限本仓库的 GitHub 凭据置于 `/etc/openqms/r6-preview/github-dispatch.token`，root 所有，普通文件，0600。需能[触发工作流](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)和查询运行状态，使用细粒度 Actions 写权限。宿主须能验证并访问 `https://api.github.com`。不得复制开发者个人登录凭据或复用模型密钥。凭据只通过 systemd LoadCredential 提供给受信宿主进程，候选、浏览器和工作流均不接收。工作流沿用仓库机器人身份编辑评论。
+2. 从已复审版本运行 `sudo bash deploy/r6-preview/install-relay.sh`。同步控制器或轮换凭据后重新运行安装脚本。用 `systemctl is-active openqms-r6-sync.service` 和 `journalctl -u openqms-r6-sync.service -n 30` 核对服务与运行编号。不要输出凭据。若反复失败，核对令牌有效期、Actions 权限、主线工作流和网络。
+3. 用新的独立合成租约完成[网页验收](../../docs/shared-test-queue.md#r6-报告聊天签收)。检查没有手工触发时，原评论随操作更新，用户签收前测试位未释放。签收后检查控制器清理记录与最终人工验收检查。部署时检测进程存活不能代替本项实测。
+4. 如需暂停，停止 `openqms-r6-sync.service`。原有定时调度及手工同步仍可复核，恢复前新 R6 发布不会通过就绪检查。每轮只在宿主该租约目录保存 `sync.json`，内容为事件摘要、运行编号及重试状态。
+
 ## 员工验收和退场
 
 在 PR 验收计划中声明成对的 `r6-chat-d4` 和 `r6-chat-d5`，检查点均为 `/capa`。发布后从该版本的员工页面用同一份报告完成 D4 候选确认、独立验证和 D5 采纳，刷新核对正式结果。共享队列自动读取本轮业务记录与模型审计，在 PR 评论更新操作进度并生成验收凭证。无需手工上传文件，最后仍由验收人提交本轮签收评论。测试站、CI 或通用模型探针单独通过时，员工聊天仍待验收。[网页操作和签收](../../docs/shared-test-queue.md#r6-报告聊天签收)

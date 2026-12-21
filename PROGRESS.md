@@ -1,3 +1,9 @@
+### 2026-12-21 — #46 签收结果与共享预览自动回执
+
+- #46 的人工评论已被识别，原队列只监听切换命令，签收仍须等待调度器复核和清理。共享机备份经隔离恢复，确认报告在 D6，D4 已填写，D5 有两条措施。[手动同步](https://github.com/Open-Industry-System/OpenQMS/actions/runs/50745127702)已将 #46 记为通过并释放，随后 #82 部署失败。[人工验收复核](https://github.com/Open-Industry-System/OpenQMS/actions/runs/50745484048)通过后，GitHub 按已启用的自动合并设置合入 `b779659a`。仅计划释放时须先核对[自动合并状态](docs/pr-preview-acceptance.md#r6-共享报告)。
+- [网页操作与回执同步](docs/shared-test-queue.md#自动更新与排障)已在控制器分支本地实现。写入提示只唤醒复查，受信任务重新读取已提交证据并更新原评论。签收仍由人工提交，签收事件只处理匹配的测试位，后续部署另行调度。
+- 控制器分支与包含 `b779659a` 的隔离副本分别通过发布自动化 588 项和 29 个子测试。另用隔离网关核对授权写入和拒绝路径，在 #46 释放前只读复核两次，未发送自动通知。待解决 #83 文档冲突、复审合入、配置[宿主凭据和同步服务](deploy/r6-preview/README.md#网页验收通知)，再用新租约实测网页操作、真实机器人更新和人工签收。
+
 ### 2026-12-17 — 恢复 #46 共享报告并补充 R6 部署门禁
 
 - [#46 本轮部署](https://github.com/Open-Industry-System/OpenQMS/actions/runs/50014623814)对应 head `167833a7` 和合并提交 `9c056327`。旧租约已备份并试恢复。为本轮单独发放授权，修复本轮网关拒绝助手 POST 的问题。两组真实 Responses 探测通过，公网 Chromium 以演示工程师确认 D4 入口和右侧助手回答。留空报告供[员工验收](https://github.com/Open-Industry-System/OpenQMS/pull/46#issuecomment-6966518607)，D5 待 D4 确认和验证。

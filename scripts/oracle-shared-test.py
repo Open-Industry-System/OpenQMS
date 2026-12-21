@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+r6_event = runpy.run_path(str(ROOT / 'deploy/r6-preview/sync.py'))['r6_event']
 GATE = runpy.run_path(str(ROOT / 'scripts/oracle-ci-gate.py'))
 ACCEPTANCE = runpy.run_path(str(ROOT / 'scripts/pr-preview-acceptance.py'))
 RELEASE = runpy.run_path(str(ROOT / 'scripts/deploy-oracle-release.py'))
@@ -22,10 +23,13 @@ ORACLE_TEST_URL = ACCEPTANCE['SHARED_TEST_URL']
 MAC_TEST_URL = ACCEPTANCE['MAC_SHARED_TEST_URL']
 
 
-def eligible_releases(api, gate_api):
+def eligible_releases(api, gate_api, *, only_pr=None):
     default = api.get('')['default_branch']
     eligible = []
-    for row in api.pages(f'/pulls?state=open&base={default}'):
+    rows = api.pages(f'/pulls?state=open&base={default}')
+    for row in rows:
+        if only_pr is not None and row['number'] != only_pr:
+            continue
         pr = api.get(f'/pulls/{row["number"]}')
         head = pr['head']['sha']
         if pr['state'] != 'open' or pr['head']['repo']['full_name'] != api.repo:
@@ -232,7 +236,48 @@ def publication_receipt(api, slot):
                 expires_at=slot['expires_at'], test_roles=slot['test_roles'], url=shared_origin())
 
 
-def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_file, d4_file=None):
+def refresh_r6(api, get_eligible, host, check_health, evidence_file, expected):
+    """Refresh one existing publication. Never tick, deploy, sign or release the queue."""
+    slot = host(dict(action='status'))
+    if slot['phase'] != 'testing':
+        raise ValueError('R6 test slot is no longer active')
+    row = next((row for row in get_eligible(slot['pr'])
+                if all(slot.get(key) == value for key, value in row[0].items())), None)
+    if not row:
+        raise ValueError('R6 release no longer eligible')
+    identity, _, pr = row
+    plan = ACCEPTANCE['parse_plan'](pr.get('body'))
+    if plan.digest != slot['plan'] or not ACCEPTANCE['r6_chat_required'](plan):
+        raise ValueError('R6 plan mismatch')
+    published = ACCEPTANCE['publication'](api, pr, queue_lease=slot['lease'])
+    if not published:
+        raise ValueError('R6 refresh requires an existing publication')
+    check_health(slot)
+    evidence = host(dict(action='r6-chat-evidence', lease=slot['lease']))
+    if r6_event(slot, evidence) != expected:
+        raise ValueError('R6 evidence changed before refresh')
+    checked = probe_checkpoints(slot, plan, evidence)
+    if evidence:
+        require_r6_checks(plan, checked)
+    # An R6 notification must never provision an independent D4 portal.
+    prior = published['shared_test']
+    environment = checked
+    if ACCEPTANCE['d4_roles'](plan):
+        environment['d4'] = prior['acceptance_environment']['d4']
+    # On a testing slot ready only rechecks the deployment and roles.
+    verified = host(dict(action='ready', lease=slot['lease'], eligible=[identity]))
+    if verified['phase'] != 'testing' or verified['lease'] != slot['lease']:
+        raise ValueError('R6 test slot changed during refresh')
+    receipt = publication_receipt(api, verified)
+    receipt['acceptance_environment'] = environment
+    if prior.get('acceptance_environment') == environment and prior['test_roles'] == verified['test_roles']:
+        if not ACCEPTANCE['shared_test_ready_notice'](api, pr, published, plan.digest):
+            raise ValueError('R6 refresh notification no longer matches this publication')
+    else:
+        evidence_file.write_text(json.dumps(receipt))
+
+
+def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_file, d4_file=None, *, signoff=None):
     eligible = get_eligible()
     versions = [entry[0] for entry in eligible]
 
@@ -246,11 +291,14 @@ def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_fi
 
     # Prefer a valid human receipt before tick considers switching the lease.
     current = host(dict(action='status'))
+    if signoff and (current['phase'] != 'testing' or current['pr'] != signoff[0]):
+        return
     if current['phase'] == 'testing':
         row = next((row for row in eligible if row[0]['pr'] == current['pr']), None)
         if row and all(row[0][key] == current[key] for key in row[0]):
             run = ACCEPTANCE['publication'](api, row[2], queue_lease=current['lease'])
-            if run and ACCEPTANCE['verified_acceptance'](api, row[2], run, current['plan']):
+            accepted = run and ACCEPTANCE['verified_acceptance'](api, row[2], run, current['plan'])
+            if accepted and (not signoff or accepted.get('id') == signoff[1]):
                 check_health(current)
                 proofs = run.get('d4_evidence')
                 request = dict(action='passed', lease=current['lease'], eligible=versions)
@@ -266,6 +314,10 @@ def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_fi
                 else:
                     release(host(request))
 
+    # A comment may only settle its own active lease. Queue advancement stays
+    # with the scheduler so the acceptance check need not wait for a new build.
+    if signoff:
+        return
     slot = host(dict(action='tick', eligible=versions))
     if slot['phase'] == 'releasing':
         release(slot)
@@ -393,8 +445,30 @@ def main():
         return
     if args.receipt is None:
         parser.error('--receipt is required when running the queue')
+    if event := os.environ.get('R6_REFRESH'):
+        if (os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch' or args.retry_pr
+                or not re.fullmatch('[0-9a-f]{64}', event)):
+            parser.error('invalid R6 refresh')
+
+        def current_release(number):
+            return eligible_releases(api, gate, only_pr=number)
+
+        return refresh_r6(api, current_release, queue_call, public_health, args.receipt, event)
     if os.environ.get('GITHUB_EVENT_NAME') == 'issue_comment':
-        number, comment_id = switch_comment(api, json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()))
+        event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+        comment = event.get('comment') or {}
+        if ACCEPTANCE['confirmation_commands']((comment.get('body') or '').splitlines()):
+            issue = event.get('issue') or {}
+            number, comment_id = issue.get('number'), comment.get('id')
+            if (event.get('action') not in ('created', 'edited') or not issue.get('pull_request')
+                    or type(number) is not int or number <= 0 or type(comment_id) is not int or comment_id <= 0
+                    or (comment.get('user') or {}).get('type') != 'User'):
+                return
+            return reconcile(api, lambda: eligible_releases(api, gate, only_pr=number),
+                             queue_call, deploy, public_health, args.receipt, signoff=(number, comment_id))
+        if (comment.get('body') or '').strip() != '/test-switch':
+            return
+        number, comment_id = switch_comment(api, event)
         releases = [row[0] for row in get_eligible()]
         target = next((release for release in releases if release['pr'] == number), None)
         if target is None:

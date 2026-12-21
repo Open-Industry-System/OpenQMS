@@ -772,7 +772,7 @@ def test_r6_intent_requires_exact_deploying_lease_and_is_atomic(r6_host, tmp_pat
 
 @pytest.mark.parametrize('failure', [
     None, 'interrupted', 'intent', 'build', 'no-grant', 'wrong-lease', 'mixed-grant', 'expired', 'no-role', 'no-report',
-    'public-health', 'public-checkpoint', 'public-report', 'assistant', 'revoked', 'changed-head',
+    'public-health', 'public-checkpoint', 'public-report', 'assistant', 'revoked', 'changed-head', 'no-sync',
 ])
 def test_r6_deployment_must_pass_local_and_public_checks_before_testing(
         r6_host, tmp_path, monkeypatch, failure):
@@ -790,7 +790,12 @@ def test_r6_deployment_must_pass_local_and_public_checks_before_testing(
     actions = []
     published = None
     result = SimpleNamespace(returncode=0, stdout=json.dumps(dict(stage='ready')))
-    monkeypatch.setattr(remote.subprocess, 'run', Mock(return_value=result))
+    def process(argv, **kwargs):
+        if argv == ['systemctl', 'is-active', '--quiet', 'openqms-r6-sync.service']:
+            return SimpleNamespace(returncode=3 if failure == 'no-sync' else 0)
+        return result
+
+    monkeypatch.setattr(remote.subprocess, 'run', Mock(side_effect=process))
     monkeypatch.setitem(acceptance, 'publication', lambda *args, **kwargs: published)
     for name in ('deployment_notice', 'shared_test_released_notice', 'shared_test_ready_notice'):
         monkeypatch.setitem(acceptance, name, Mock())
