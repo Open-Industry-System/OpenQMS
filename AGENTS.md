@@ -43,6 +43,7 @@
 - 测试应验证有意义的行为及失败分支；低影响、可逆且测试只会复述实现的改动无需新增测试，不把 TDD 作为所有任务的固定门槛。
 - 共享测试站的业务验收复用登录页的 `viewer`、`demo-engineer` 和 `demo-manager`，禁止按模块、步骤或 PR 另建验收账号。新场景扩展合成数据，受控操作沿用浏览器授权和角色权限。改动测试位初始化或账号配置时运行 [账号复用门禁](backend/tests/account_access_gates/test_shared_demo_accounts.py)。
 - 相关检查通过且改动未再变化后，继续完成交付；仅在新改动、失败或未解决疑虑出现时扩大或重复验证。区分已有基线失败与本次回归，无法验证的部分明确记录。
+- 成对声明 R6 报告聊天的 PR 必须通过[共享测试部署门禁](deploy/r6-preview/README.md#部署门禁)。授权只来自受信宿主。核验当前版本、Linux 执行器、D4/D5 模型与来源、工程师公网对话后才能发布验收入口。自动探测保留空白报告和最后的人工签收。
 - 任务改变项目进度时，同步更新 `PROGRESS.md` 的相关条目与下一步；交接给出验证证据和剩余限制。
 - 按本次授权提交相关改动，避免无条件提交整个工作区。
 
@@ -57,6 +58,7 @@
 | 模块门禁验收 | `make check-module-gates MODULE=<模块>` |
 | 查看门禁模块和测试层 | `make list-module-gates` |
 | Agent 完整产品门禁 | `make check-module-gates MODULE=agent` |
+| CAPA / 8D 模块门禁 | `make check-module-gates MODULE=capa-8d` |
 | 前端类型检查 | `make check-frontend-tsc` |
 | 前端构建 | `make check-frontend-build` |
 | 后端测试＋前端类型检查与构建 | `make check` |
@@ -73,6 +75,16 @@
 - 服务层沿用既有异常约定（如 `ValueError`），由 API 映射为适当响应；列表沿用 `{ items, total, page, page_size }`。
 - 前端 API 调用、页面、共享组件、状态和业务类型各归其位；遵循现有中文 UI 和单据编号约定。
 - 不通过通用更新或直接数据库写入绕过状态机、审批与证据要求。目标目录结构按设计逐步落实，不因读到文档就全仓搬迁。
+
+## 后端 Agent 执行框架
+
+- 新增或修改后端 Agent 工作流时，统一复用 [Pi Agent Core 入口](backend/pi-agent/agent.mjs)，由 Pi 驱动推理回合、工具执行和等待续接。禁止另写执行循环或在 Pi 不可用时回退到自研框架。
+- OpenQMS 负责模型出口、凭据、身份与完整来源校验、业务写入和审计。不得向 Pi 进程传递密钥、运行令牌或业务正文。D4/D5 建议仍须员工确认后才能写入正式报告。
+- 常驻助手由后端按[当前权限与页面状态](docs/permissions.md#ai-助手)限定工具，Pi 可直接回答或组合调用获准工具。知识检索单独授权，报告操作由员工发起。涉及助手和 8D 的跨模块改动同时验证 `agent` 与 `capa-8d`，区分合成模型回归和真实模型验收。
+- 维护 8D 页面时保留 [8D-07 浏览器门禁](frontend/e2e/specs/m1-core/capa-8d-gates.spec.ts)。验证区正常轮询不闪烁，撤权后清除证据。不要靠停掉轮询、忽略控制台错误或开放已关闭的任务和预览接口通过检查。
+- 新模块复用[统一结果交付](backend/app/services/agent/delivery.py)。Pi 停止、消息签收或模型自述都不能证明已保存。工具回执须对应业务记录，未保存时明确返回说明、待补充、无结果或失败，并覆盖[跨模块门禁](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)。
+- 受管任务的纯进度查询须复核当前权限，不得等待推理持有的写锁。敏感问题和结果单独鉴权。长推理、撤权和自动展示按 [AG-26](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-26-长推理进度与撤权) 验收。
+- 修改执行链时，用真实 Pi 进程验证正常执行、撤权停止和 Pi 不可用时零模型调用。参见[项目笔记](NOTE.md)和 [ADR-0021](docs/DECISIONS.md#adr-0021--后端-agent-统一使用-pi-agent-core)。
 
 ## 权限、审计与数据同步
 

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.agent_d4_text import SourceDeclaration
 
@@ -126,3 +126,32 @@ class VerificationSourceResponse(VerificationResponse):
 
 class VerificationCreatedSourceResponse(VerificationSourceResponse):
     source_proof_issued: bool = False
+
+
+class D5SourceConfirmation(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    verification_id: uuid.UUID
+    token: str = Field(pattern=r'^[0-9a-f]{64}$')
+    declares_complete_coverage: Literal[True]
+
+    @field_validator('declares_complete_coverage', mode='before')
+    @classmethod
+    def explicit_declaration(cls, value):
+        if value is not True:
+            raise ValueError('Explicit source declaration required')
+        return value
+
+
+class D5SourceItem(BaseModel):
+    verification_id: uuid.UUID
+    token: str
+    root_cause_text: str
+    method: str
+    result: str
+    cause_node_id: str
+    cause_label: str
+
+
+class D5SourceReview(BaseModel):
+    state: Literal['confirmable', 'missing_source', 'missing_verification', 'unavailable']
+    items: list[D5SourceItem]

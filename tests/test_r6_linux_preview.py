@@ -1,4 +1,5 @@
 """A healthy generic preview cannot enroll an old lease or broaden model access."""
+from io import BytesIO
 import json
 from pathlib import Path
 import runpy
@@ -332,3 +333,51 @@ def test_report_auth_uses_only_current_active_demo_engineer(monkeypatch, user, r
     connection.return_value.request.assert_called_once_with(
         'GET', '/api/auth/me', headers={'Authorization': 'Bearer synthetic', 'X-Tenant-ID': 'r6-' + NEW})
     connection.return_value.close.assert_called_once()
+
+
+REPORT_PATH = '/api/capa/12345678-1234-1234-1234-123456789abc'
+
+
+def check_forward_auth(monkeypatch, method, uri, *, allowed=True, output_error=None):
+    access = runpy.run_path(str(ROOT / 'deploy/r6-preview/access.py'))
+    handler = access['Check']
+    monkeypatch.setitem(handler.do_GET.__globals__, 'engineer', Mock(return_value=allowed))
+    output = Mock()
+    output.flush.side_effect = output_error
+    monkeypatch.setitem(handler.do_GET.__globals__, 'sys', SimpleNamespace(stdout=output))
+    request = Mock()
+    request.makefile.return_value = BytesIO((
+        'GET /engineer HTTP/1.0\r\nAuthorization: Bearer synthetic\r\n'
+        f'X-Forwarded-Method: {method}\r\nX-Forwarded-Uri: {uri}\r\n\r\n'
+    ).encode())
+    handler(request, ('127.0.0.1', 12345), SimpleNamespace(tenant='r6-' + NEW))
+    assert request.sendall.call_args.args[0].startswith(b'HTTP/1.0 204' if allowed else b'HTTP/1.0 403')
+    return output
+
+
+@pytest.mark.parametrize('method,suffix', [
+    ('POST', '/d4-candidates?secret=hidden'), ('PUT', ''), ('PATCH', '?key=private'),
+    ('DELETE', '/d5-measures/42'),
+])
+def test_forward_auth_emits_only_fixed_write_hint(monkeypatch, capsys, method, suffix):
+    output = check_forward_auth(monkeypatch, method, REPORT_PATH + suffix)
+    output.write.assert_called_once_with('openqms-r6-write\n')
+    output.flush.assert_called_once_with()
+    assert capsys.readouterr() == ('', '')
+
+
+@pytest.mark.parametrize('method,uri,allowed', [
+    ('POST', REPORT_PATH, False), ('GET', REPORT_PATH, True), ('HEAD', REPORT_PATH, True),
+    ('POST', '/api/agent/assistant', True), ('POST', '/api/capa', True),
+    ('PUT', '/api/capa/' + '-' * 36, True), ('DELETE', REPORT_PATH + 'extra', True),
+    ('POST', REPORT_PATH + '\r\nX-Forwarded-Uri: /other', True),
+])
+def test_forward_auth_silent_without_authorized_report_write(monkeypatch, capsys, method, uri, allowed):
+    output = check_forward_auth(monkeypatch, method, uri, allowed=allowed)
+    output.write.assert_not_called()
+    assert capsys.readouterr() == ('', '')
+
+
+def test_forward_auth_survives_broken_write_hint_stream(monkeypatch):
+    output = check_forward_auth(monkeypatch, 'POST', REPORT_PATH, output_error=BrokenPipeError())
+    output.flush.assert_called_once_with()

@@ -7,3 +7,4 @@ tests
 *.pyc
 *.log
 .env*
+pi-agent/node_modules

@@ -690,3 +690,236 @@ def test_d4_preparer_validates_and_keeps_blocker_details_private(host, monkeypat
     assert remote.invoke_d4_preparer(lease, roles, remote.D4_MAC_URL) == {
         'state': 'blocked', 'reason': 'provider-failed',
     }
+
+
+R6_PLAN = '''<!-- preview-test-plan:start -->
+### 影响范围
+同一报告上的根因分析与措施采纳。
+### 验收步骤
+| 编号 | 检查项 | 环境 | 角色 | 场景 | 操作步骤 | 预期结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| root | 根因分析 | shared | field_qe | r6-chat-d4 | 分析根因 | 确认正式根因 |
+| measure | 措施采纳 | shared | field_qe | r6-chat-d5 | 生成措施 | 采纳正式措施 |
+<!-- openqms-preview-checkpoint: root /capa -->
+<!-- openqms-preview-checkpoint: measure /capa -->
+### 权限与回归
+未获授权时不能修改报告。
+<!-- preview-test-plan:end -->'''
+
+
+@pytest.fixture
+def r6_host(host, monkeypatch, tmp_path):
+    preview, release = host
+    preview.r6 = load('oracle-r6-preview')
+    preview.r6.end_lease = Mock()
+    tenant = str(uuid4())
+    preview.r6.check_policies = Mock(return_value={
+        version: dict(tenant_id=tenant, tenant_generation=7, installation_id=str(uuid4()))
+        for version in preview.r6.PROFILES.values()
+    })
+    # The local test workspace is not root-owned. Exercise actual writes and modes.
+    monkeypatch.setattr(remote, 'MODE', tmp_path)
+    monkeypatch.setattr(preview.r6, 'private_dir', Mock())
+    monkeypatch.setattr(remote, 'private_file', lambda path: path.read_bytes())
+    release.compose_command = Mock(side_effect=lambda args: (args, {}))
+    return host
+
+
+def test_r6_intent_requires_exact_deploying_lease_and_is_atomic(r6_host, tmp_path, monkeypatch):
+    host = r6_host
+    version = identity(46)
+    slot = run(host, 'tick', eligible=[version])
+    lease = slot['lease']
+    marker = tmp_path / 'r6-required' / f'{lease}.json'
+    request = dict(action='require-r6', lease=lease, eligible=[version])
+    assert remote.read_request(io.BytesIO(json.dumps(request).encode())) == request
+    with pytest.raises(ValueError, match='fields'):
+        remote.read_request(io.BytesIO(json.dumps(dict(request, pins={})).encode()))
+    for patch in (dict(lease='0' * 32), dict(eligible=[dict(version, head='e' * 40)]),
+                  dict(eligible=[dict(version, plan='d' * 64)]), dict(eligible=[version, version])):
+        with pytest.raises(ValueError):
+            run(host, **{**request, **patch})
+    assert not marker.exists()
+
+    def interrupted(path, data):
+        path.write_text(data[:10])
+        raise OSError('write failed')
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(host[0].r6, 'write_private', interrupted)
+        with pytest.raises(OSError, match='write failed'):
+            run(host, **request)
+        assert not marker.exists()
+    assert run(host, **request) == {'staged': False}
+    assert marker.parent.stat().st_mode & 0o777 == 0o700
+    assert marker.stat().st_mode & 0o777 == 0o600
+    assert json.loads(marker.read_text()) == dict(version, lease=lease)
+    original = marker.stat()
+    assert run(host, **request) == {'staged': False}
+    assert marker.stat().st_ino == original.st_ino
+    marker.write_text(json.dumps(dict(version, plan='d' * 64, lease=lease)))
+    with pytest.raises(ValueError, match='requirement'):
+        run(host, **request)
+    assert json.loads(marker.read_text())['plan'] == 'd' * 64
+    run(host, 'deploy-failed', lease=lease)
+    with pytest.raises(ValueError, match='phase'):
+        run(host, **request)
+    with pytest.raises(ValueError, match='cleanup'):
+        run(host, 'released', lease=lease)
+    run(host, 'release', lease=lease)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize('failure', [
+    None, 'interrupted', 'intent', 'build', 'no-grant', 'wrong-lease', 'mixed-grant', 'expired', 'no-role', 'no-report',
+    'public-health', 'public-checkpoint', 'public-report', 'assistant', 'revoked', 'changed-head', 'no-sync',
+])
+def test_r6_deployment_must_pass_local_and_public_checks_before_testing(
+        r6_host, tmp_path, monkeypatch, failure):
+    host = r6_host
+    preview, _ = host
+    runner = load('oracle-shared-test')
+    acceptance = runner.ACCEPTANCE
+    pr = dict(number=46, body=R6_PLAN)
+    version = dict(identity(46), plan=acceptance['test_plan'](pr['body']))
+    lease = run(host, 'tick', eligible=[version])['lease']
+    marker = tmp_path / 'r6-required' / f'{lease}.json'
+    route = preview.helper.ROUTES / 'shared-test.caddy'
+    output = tmp_path / 'publication.json'
+    report = acceptance['r6_report_id'](lease)
+    actions = []
+    published = None
+    result = SimpleNamespace(returncode=0, stdout=json.dumps(dict(stage='ready')))
+    def process(argv, **kwargs):
+        if argv == ['systemctl', 'is-active', '--quiet', 'openqms-r6-sync.service']:
+            return SimpleNamespace(returncode=3 if failure == 'no-sync' else 0)
+        return result
+
+    monkeypatch.setattr(remote.subprocess, 'run', Mock(side_effect=process))
+    monkeypatch.setitem(acceptance, 'publication', lambda *args, **kwargs: published)
+    for name in ('deployment_notice', 'shared_test_released_notice', 'shared_test_ready_notice'):
+        monkeypatch.setitem(acceptance, name, Mock())
+    monkeypatch.setitem(acceptance, 'verified_acceptance', lambda *args: False)
+
+    def request(payload):
+        actions.append(payload['action'])
+        if failure == 'intent' and payload['action'] == 'require-r6':
+            return {}
+        return run(host, **payload)
+
+    def deploy(slot, run_id):
+        assert run_id == 10
+        assert json.loads(marker.read_text()) == dict(version, lease=lease)
+        if failure == 'build':
+            raise remote.subprocess.CalledProcessError(1, 'deploy')
+        stage_runtime(host, slot)
+        if failure == 'no-grant':
+            return
+        grant = dict(pr=46, head=version['head'], sha=version['merge'], plan=version['plan'],
+                     lease=lease, expires_at=200)
+        if failure == 'wrong-lease':
+            grant['lease'] = 'e' * 32
+        if failure == 'mixed-grant':
+            grant['previous_lease'] = 'e' * 32
+        if failure == 'expired':
+            grant['expires_at'] = 100
+        if failure == 'no-role':
+            preview.shared_account_roles.return_value = ['manager']
+        if failure == 'no-report':
+            result.stdout = ''
+        path = tmp_path / 'r6' / lease / 'grant.json'
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(grant))
+
+    def health(slot):
+        assert route.exists()
+        assert run(host, 'status')['phase'] == slot['phase']
+        if failure == 'public-health':
+            raise RuntimeError('wrong version')
+
+    def probe(url, slot, **options):
+        assert route.exists()
+        assert run(host, 'status')['phase'] == slot['phase']
+        if options.get('r6_report'):
+            assert url == runner.shared_origin() + '/capa/' + report
+            if failure == 'revoked':
+                result.stdout = ''
+            return failure != 'public-report'
+        assert url == runner.shared_origin() + '/capa'
+        return failure != 'public-checkpoint'
+
+    def check_assistant(slot, report_id, installations_sha256):
+        entries = preview.r6.check_policies.return_value
+        ids = {version: entry['installation_id'] for version, entry in entries.items()}
+        assert installations_sha256 == remote.sha256(json.dumps(ids, sort_keys=True).encode()).hexdigest()
+        assert slot['phase'] == 'deploying' and slot['lease'] == lease
+        assert report_id == report and route.exists()
+        if failure == 'assistant':
+            raise ValueError('model unavailable')
+
+    assistant = Mock(side_effect=check_assistant)
+    monkeypatch.setattr(runner, 'check_r6_assistant', assistant)
+    monkeypatch.setattr(runner, 'published_endpoint', probe)
+
+    def reconcile():
+        def eligible():
+            if failure == 'changed-head' and assistant.called:
+                return [(dict(version, head='f' * 40), 11, pr)]
+            return [(version, 10, pr)]
+
+        runner.reconcile(SimpleNamespace(repo='owner/repo'), eligible,
+                         request, deploy, health, output)
+
+    if failure == 'interrupted':
+        run(host, 'require-r6', lease=lease, eligible=[version])
+        deploy(run(host, 'status'), 10)
+        with pytest.raises(ValueError, match='staged route'):
+            run(host, 'ready', lease=lease, eligible=[version])
+        assert not route.exists()
+        run(host, 'stage-r6', lease=lease, eligible=[version])
+        assert route.exists() and run(host, 'status')['phase'] == 'deploying'
+    elif failure:
+        message = 'deployment failed' if failure in {'intent', 'build'} else 'R6 readiness failed'
+        with pytest.raises(RuntimeError, match=message):
+            reconcile()
+        assert not output.exists() and not route.exists() and not marker.exists()
+        if failure not in {'assistant', 'revoked', 'changed-head'}:
+            assistant.assert_not_called()
+        assert actions[-3:] == ['deploy-failed', 'release', 'released']
+        assert run(host, 'status') == {'phase': 'idle'}
+        if failure not in {'intent', 'build', 'no-grant'}:
+            preview.r6.end_lease.assert_called_once_with(lease)
+        assert run(host, 'tick', eligible=[version]) == {'phase': 'idle'}
+        run(host, 'retry', release=version)
+        assert run(host, 'tick', eligible=[version])['lease'] != lease
+        return
+
+    reconcile()
+    assert actions[-3:] == ['require-r6', 'stage-r6', 'ready']
+    argv = remote.subprocess.run.call_args.args[0]
+    bindings = json.loads(next(v.split('=', 1)[1] for v in argv if v.startswith('bindings=')))
+    entries = preview.r6.check_policies.return_value
+    assert bindings == dict(tenant=entries['r6-d4-acceptance']['tenant_id'], generation=7,
+                            installations={v: entry['installation_id'] for v, entry in entries.items()})
+    assert run(host, 'status')['phase'] == 'testing'
+    receipt = json.loads(output.read_text())
+    assert receipt['acceptance_environment'] == dict(
+        checkpoints=['measure', 'root'], r6_progress=dict(stage='ready', report_id=report))
+    published = dict(id=10, shared_test=receipt)
+    with pytest.raises(ValueError, match='phase'):
+        run(host, 'require-r6', lease=lease, eligible=[version])
+    output.unlink()
+    actions.clear()
+    reconcile()
+    assert actions == ['status', 'tick', 'r6-chat-evidence']
+    assert not output.exists()
+    assert run(host, 'status')['lease'] == lease
+    # Even with a lost receipt and missing evidence, do not reset a live report.
+    published = None
+    result.stdout = ''
+    with pytest.raises(RuntimeError, match='R6 report'):
+        reconcile()
+    assert not output.exists()
+    assert run(host, 'status')['lease'] == lease
+    preview.helper.cleanup.assert_not_called()
+    assistant.assert_called_once()

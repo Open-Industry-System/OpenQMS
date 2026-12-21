@@ -840,7 +840,7 @@ def shared_test_ready_notice(api, pr, run, digest):
             url = f'{shared_test_url(receipt).rstrip("/")}/capa/{prepared["r6_progress"]["report_id"]}'
             details = (f'[打开 8D 报告，体验 AI 根因分析与措施生成]({url})。选择质量工程师 `demo-engineer` 登录，'
                        '在同一份合成报告中完成操作。'
-                       '共享站同步时会自动核验操作并生成凭证，随后请在此处人工签收。')
+                       '以下是上次核验的进度。确认并验证 D4 根因、采纳 D5 措施后，系统会自动核验并在本评论补上签收指令。')
         elif waiting_for_browser:
             details = '完成专用网页上的操作后，机器人会补上本轮验收命令。'
         else:
@@ -854,6 +854,7 @@ def shared_test_ready_notice(api, pr, run, digest):
     if plan.classified and (prepared or not blockers):
         notice += '\n\n' + shared_checkpoint_lines(plan, receipt, proofs, now=now)
     api.notice(pr['number'], notice)
+    return True
 
 
 def shared_publication_notice(api, receipt):
@@ -867,7 +868,9 @@ def shared_publication_notice(api, receipt):
             or run['repository']['full_name'] != api.repo):
         raise ValueError('Invalid shared test publication notification source')
     pr = api.get(f'/pulls/{receipt["pr"]}')
-    shared_test_ready_notice(api, pr, dict(run, shared_test=receipt), receipt['plan'])
+    updated = shared_test_ready_notice(api, pr, dict(run, shared_test=receipt), receipt['plan'])
+    if os.environ.get('R6_REFRESH') and not updated:
+        raise ValueError('R6 refresh notification no longer matches this publication')
 
 
 def shared_test_released_notice(api, slot):

@@ -1,0 +1,22 @@
+[Unit]
+Description=OpenQMS shared R6 acceptance notification
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+UMask=0077
+LoadCredential=dispatch:/etc/openqms/r6-preview/github-dispatch.token
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/openqms/r6-preview/sync.py
+Restart=always
+RestartSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/openqms-shared-test
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

@@ -1,17 +1,23 @@
 import client from "./client";
 
-export interface CorrectiveActionInput {
+interface ExecutionDetails {
   verification_id: string;
-  description: string;
   owner_id: string;
   planned_date: string;
   process_step: string;
   verification_method: string;
 }
 
-export interface CorrectiveActionRecord extends CorrectiveActionInput {
+export type CorrectiveActionInput = ExecutionDetails & (
+  | { description: string; measure_id?: never; expected_measure_version?: never }
+  | { measure_id: string; expected_measure_version: string; description?: never }
+);
+
+export interface CorrectiveActionRecord extends ExecutionDetails {
+  description?: string;
+  measure_id?: string;
   action_id: string;
-  cause: string;
+  cause?: string;
   created_at: string;
 }
 
@@ -52,11 +58,11 @@ export interface EffectivenessVerificationRecord extends EffectivenessVerificati
   recorded_at: string;
 }
 
-export const listCorrectiveActions = async (capaId: string) =>
-  (await client.get<{ items: CorrectiveActionRecord[] }>(`/capa/${capaId}/corrective-actions`)).data.items;
+export const listCorrectiveActions = async (capaId: string, signal?: AbortSignal) =>
+  (await client.get<{ items: CorrectiveActionRecord[] }>(`/capa/${capaId}/corrective-actions`, { signal })).data.items;
 
-export const recordCorrectiveAction = async (capaId: string, input: CorrectiveActionInput) =>
-  (await client.post<CorrectiveActionRecord>(`/capa/${capaId}/corrective-actions`, input)).data;
+export const recordCorrectiveAction = async (capaId: string, input: CorrectiveActionInput, signal?: AbortSignal) =>
+  (await client.post<CorrectiveActionRecord>(`/capa/${capaId}/corrective-actions`, input, { signal })).data;
 
 export const listEffectivenessVerifications = async (capaId: string) =>
   (await client.get<{ items: EffectivenessVerificationRecord[] }>(`/capa/${capaId}/effectiveness-verifications`)).data.items;

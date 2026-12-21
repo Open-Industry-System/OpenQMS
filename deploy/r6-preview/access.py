@@ -3,6 +3,27 @@ from http import client, server
 import json
 import os
 import re
+import sys
+
+
+REPORT_PATH = re.compile(
+    r'/api/capa/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?:/.*)?'
+)
+
+
+def notify_report_write(headers):
+    # Caddy forward_auth runs before the backend write. This only wakes the verifier.
+    methods = headers.get_all('X-Forwarded-Method', [])
+    uris = headers.get_all('X-Forwarded-Uri', [])
+    if len(methods) != 1 or methods[0] not in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        return
+    if len(uris) != 1 or not REPORT_PATH.fullmatch(uris[0].partition('?')[0]):
+        return
+    try:
+        sys.stdout.write('openqms-r6-write\n')
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass  # A broken or closed output stream must not change the auth response.
 
 
 def engineer(authorization, tenant):
@@ -36,6 +57,7 @@ class Check(server.BaseHTTPRequestHandler):
             try:
                 if len(supplied) == 1 and engineer(supplied[0], self.server.tenant):
                     status = 204
+                    notify_report_write(self.headers)
             except (ValueError, OSError, client.HTTPException, RecursionError):
                 status = 503
         self.send_response(status)

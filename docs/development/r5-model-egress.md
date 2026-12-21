@@ -69,7 +69,11 @@ R5 runtime checkpoint 在 active epoch 固定首次命令水位。暂停端返�
 
 迁移为 `20261114_r5_models` / `tv012_r5_models`，前驱分别是实际 T4 heads `20261114_r5_d5_basis` / `tv011_r5_d5_basis`。数据库约束与触发器固定部署版本及唯一任务绑定；任何非空部署/绑定都拒绝降级。
 
-## T7 受控插件循环与员工启动（候选）
+## 当前标准执行入口
+
+员工启动的 D4/D5 工作流由 [Pi Agent Core](../../backend/pi-agent/agent.mjs) 驱动。标准客户端只调用一次 `model/infer` 的 `operation=agent`，由平台在已登记的 run/epoch 内运行 Pi，成功仅返回完成状态。旧 SDK 的逐回合入口保留用于独立协议验证，标准客户端不会在故障时回退。跨平台安装、沙箱和权限边界见 [运行时说明](../../backend/app/services/agent_runtime/README.md#pi-agent-core)。
+
+## T7 受控插件循环与员工启动（历史协议）
 
 `backend/examples/d5_proposal_agent.py` 是实际试点执行物，只依赖 Python 标准库，由既有 `sandbox-exec` 执行器校验哈希、复制并以 `-I -S` 启动；必须用这份实际文件重新登记私有策略和模型部署版本。默认关闭、Darwin/dev 限制、唯一平台回环网络例外和模型批准接收方均沿用 T6，普通 claim 不开放。
 

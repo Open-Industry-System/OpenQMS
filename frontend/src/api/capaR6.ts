@@ -50,3 +50,36 @@ export interface D4Confirmation {candidate_id:string;current_root_text:string|nu
 export async function getD4Confirmation(report:string,id:string,signal?:AbortSignal){const v=(await client.get(`/capa/${report}/d4-candidates/${id}/confirmation-context`,{signal})).data;return requireValue<D4Confirmation>(v,obj(v)&&v.candidate_id===id&&(v.current_root_text===null||str(v.current_root_text))&&str(v.material_version)&&str(v.candidate_version)&&typeof v.can_confirm==='boolean');}
 export interface ManualCandidate {doc_id:string;doc_type:'fmea'|'control_plan';doc_name:string;baseline_version:unknown;existing_targets:{target_key:string;allowed_fields:string[]}[];add_anchors:{parent_node_id:string;node_type:string}[];}
 export async function getManualCatalog(report:string,signal?:AbortSignal){const v=(await client.get(`/capa/${report}/manual-doc-catalog`,{signal})).data;return requireValue<{material_version:string;items:ManualCandidate[]}>(v,obj(v)&&str(v.material_version)&&Array.isArray(v.items)&&v.items.length<=1000&&v.items.every((c:unknown)=>obj(c)&&str(c.doc_id)&&['fmea','control_plan'].includes(c.doc_type)&&str(c.doc_name)&&Array.isArray(c.existing_targets)&&Array.isArray(c.add_anchors)));}
+
+export interface D5SourceItem {
+  verification_id: string;
+  token: string;
+  root_cause_text: string;
+  method: string;
+  result: string;
+  cause_node_id: string;
+  cause_label: string;
+}
+
+export interface D5SourceConfirmation {
+  state: 'confirmable' | 'missing_source' | 'missing_verification' | 'unavailable';
+  items: D5SourceItem[];
+}
+
+export async function getD5SourceConfirmation(report: string, signal: AbortSignal) {
+  const { data } = await client.get(`/capa/${report}/d5-source-confirmation`, { signal });
+  return requireValue<D5SourceConfirmation>(data, obj(data) && Array.isArray(data.items) &&
+    (data.state === 'confirmable'
+      ? data.items.length > 0 && data.items.every((item: unknown) => obj(item) &&
+          ['verification_id', 'token', 'root_cause_text', 'cause_node_id', 'cause_label'].every(key => str(item[key]) && item[key].trim()) &&
+          str(item.method) && str(item.result)) &&
+        new Set(data.items.map((item: D5SourceItem) => item.verification_id)).size === data.items.length
+      : ['missing_source', 'missing_verification', 'unavailable'].includes(data.state) && data.items.length === 0));
+}
+
+export async function confirmD5Source(report: string, { verification_id, token }: D5SourceItem, signal: AbortSignal) {
+  const { data } = await client.post(`/capa/${report}/d5-source-confirmation`, {
+    verification_id, token, declares_complete_coverage: true,
+  }, { signal });
+  if (data?.source_proof_issued !== true) throw new Error('D5 source proof missing');
+}
