@@ -472,6 +472,7 @@ def test_backend_dockerignore_contract():
         "*.pyc",
         "*.log",
         ".env*",
+        "pi-agent/node_modules",
     ]
 
 

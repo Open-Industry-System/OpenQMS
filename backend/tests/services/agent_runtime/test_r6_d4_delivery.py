@@ -160,6 +160,8 @@ async def r6_delivery(r5_case, request):
         await record_root_revision(db, report_id=c.report_id, actor_id=c.user_id,
             write_path='r6:test-delivery', added_source_ids=ids)
         await db.commit()
+    if getattr(request, 'param', None) == 'unconfirmed':
+        return c
     proof = await c.client.post(f'/api/capa/{c.report_id}/root-cause-verifications', json=dict(
         root_cause_text='定位销磨损导致孔径超差', method='measurement', conclusion='passed',
         source_ref={'fmea_id': str(c.fmea_id), 'cause_node_id': 'cause-A'},
@@ -716,12 +718,24 @@ async def test_original_r5_profile_preserves_pre_r6_unmarked_root_delivery(r5_ca
     assert 'context_source_epochs' not in json.dumps(c.witness.a.bodies)
 
 
+async def _resolve_trial_hypothesis(c):
+    checks = f'/api/capa/{c.report_id}/root-cause-verifications'
+    # The base trial seeds a pending hypothesis. Close it before the D4 transition.
+    history = await c.client.get(checks)
+    assert history.status_code == 200, history.text
+    for row in history.json():
+        if row['conclusion'] == 'pending':
+            closed = await c.client.patch(f"{checks}/{row['verification_id']}", json={'conclusion': 'failed'})
+            assert closed.status_code == 200, closed.text
+
+
 @pytest.mark.ci_r5_native
 @pytest.mark.requires_db
 @pytest.mark.asyncio
 @pytest.mark.parametrize('r6_delivery', ['controlled', 'legacy'], indirect=True)
 async def test_history_and_human_adoption_survive_generation_off_and_recipient_revocation(r6_delivery):
     c = r6_delivery
+    await _resolve_trial_hypothesis(c)
     await _managed_claim(c)
     headers = {'Authorization': 'Bearer ' + c.token}
     delivered = await c.client.post('/api/agent/runtime/model/infer', json={}, headers=headers)
@@ -746,3 +760,151 @@ async def test_history_and_human_adoption_survive_generation_off_and_recipient_r
     denied = await c.client.post('/api/agent/runtime/model/infer', json={}, headers=headers)
     assert denied.status_code in {401, 403}, denied.text
     assert len(c.witness.a.bodies) == 1 and c.witness.b.bodies == []
+
+
+@pytest_asyncio.fixture
+async def unconfirmed_d5(r6_delivery, request):
+    """Keep the older, unrelated verification and use the normal D4 employee APIs."""
+    c = r6_delivery
+    url = f'/api/capa/{c.report_id}'
+    c.checks = f'{url}/root-cause-verifications'
+    c.confirm = f'{url}/d5-source-confirmation'
+    await _resolve_trial_hypothesis(c)
+    created = await c.client.post(c.checks, json=dict(
+        root_cause_text='定位销磨损导致孔径超差', method='reproduction',
+        result='更换定位销后复测合格', conclusion='passed'))
+    assert created.status_code == 200 and created.json()['source_proof_issued'] is False, created.text
+    c.vid = created.json()['verification_id']
+    if getattr(request, 'param', None) != 'missing_source':
+        patched = await c.client.patch(f'{c.checks}/{c.vid}', json=dict(
+            source_ref=dict(fmea_id=str(c.fmea_id), cause_node_id='cause-A')))
+        assert patched.status_code == 200, patched.text
+    advanced = await c.client.post(f'{url}/advance', json={'target_state': 'D5_CORRECTION'})
+    assert advanced.status_code == 200, advanced.text
+    return c
+
+
+async def _confirmation_request(c):
+    response = await c.client.get(c.confirm)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['state'] == 'confirmable', data
+    item, = data['items']
+    token = item.pop('token')
+    assert isinstance(token, str) and token
+    assert item == dict(verification_id=c.vid, root_cause_text='定位销磨损导致孔径超差',
+                        method='reproduction', result='更换定位销后复测合格',
+                        cause_node_id='cause-A', cause_label='定位销磨损导致孔径超差')
+    return dict(verification_id=c.vid, token=token, declares_complete_coverage=True)
+
+
+@pytest.mark.ci_r5_native
+@pytest.mark.requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize('r6_delivery', ['unconfirmed'], indirect=True)
+async def test_d5_source_confirmation_unlocks_delivery_without_repeating_verification(unconfirmed_d5):
+    from app.services.agent_runtime.message_delivery_policy import START_MESSAGE
+    c = unconfirmed_d5
+    before = await c.client.get(c.checks)
+    assert before.status_code == 200, before.text
+    assert [row['verification_id'] for row in before.json()
+            if row['root_cause_text'] == '定位销磨损导致孔径超差'] == [c.vid]
+    body = await _confirmation_request(c)
+    blocked = await c.client.post('/api/agent/tasks', json=dict(c.create_body,
+        request_key='before-confirmation', initial_text=START_MESSAGE + ':revise:concise'))
+    assert blocked.status_code == 403, blocked.text
+    assert c.witness.a.bodies == c.witness.b.bodies == []
+    for invalid in (dict(body, declares_complete_coverage=False), dict(body, token='0' * 64),
+                    dict(body, verification_id=next(row['verification_id'] for row in before.json()
+                                                     if row['verification_id'] != c.vid))):
+        rejected = await c.client.post(c.confirm, json=invalid)
+        assert rejected.status_code in {400, 403, 409, 422}, rejected.text
+    confirmed = await c.client.post(c.confirm, json=body)
+    assert confirmed.status_code == 200 and confirmed.json() == {'source_proof_issued': True}, confirmed.text
+    replay = await c.client.post(c.confirm, json=body)
+    assert replay.status_code in {400, 403, 409}, replay.text
+    assert (await c.client.get(c.checks)).json() == before.json()
+    from sqlalchemy import select
+    from app.models.audit import AuditLog
+    async with c.session() as db:
+        issued, = (await db.scalars(select(AuditLog).where(
+            AuditLog.record_id == c.report_id, AuditLog.action == 'D4_SOURCE_PROOF_ISSUED',
+            AuditLog.changed_fields['verification_id'].astext == c.vid,
+        ))).all()
+        assert issued.operated_by == c.user_id
+    await _managed_claim(c)
+    headers = {'Authorization': 'Bearer ' + c.token}
+    delivered = await c.client.post('/api/agent/runtime/model/infer', json={}, headers=headers)
+    assert delivered.status_code == 200, delivered.text
+    assert len(c.witness.a.bodies) == 1 and c.witness.b.bodies == []
+    saved = await c.client.post('/api/agent/runtime/capa/d5/proposals', headers=headers,
+        json=dict(command_key='confirmed-source', text='增加定位销定期点检'))
+    assert saved.status_code == 200, saved.text
+
+
+@pytest.mark.ci_r5_native
+@pytest.mark.requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize('r6_delivery', ['unconfirmed'], indirect=True)
+@pytest.mark.parametrize('unconfirmed_d5', ['missing_source'], indirect=True)
+async def test_d5_source_confirmation_does_not_infer_source_or_reuse_old_pass(unconfirmed_d5):
+    c = unconfirmed_d5
+    assert (await c.client.get(c.confirm)).json() == {'state': 'missing_source', 'items': []}
+    changed = await c.client.patch(f'{c.checks}/{c.vid}', json={'conclusion': 'failed'})
+    assert changed.status_code == 200, changed.text
+    assert (await c.client.get(c.confirm)).json() == {'state': 'missing_verification', 'items': []}
+
+
+@pytest.mark.ci_r5_native
+@pytest.mark.requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize('r6_delivery', ['unconfirmed'], indirect=True)
+@pytest.mark.parametrize('change', ['result', 'fmea', 'phase', 'extra_origin', 'revoke'])
+async def test_d5_source_confirmation_rechecks_evidence_and_authority(unconfirmed_d5, change):
+    from sqlalchemy import select, update
+    from app.models.capa import CAPAEightD
+    from app.models.capa_d4_delivery import CapaD4RootCauseSourceProof
+    from app.models.fmea import FMEADocument
+    from app.models.role import RolePermission
+    from app.services.capa_d4_material import capture_fmea_origin
+    from app.services.capa_d4_provenance import record_root_revision
+
+    c = unconfirmed_d5
+    body = await _confirmation_request(c)
+    if change == 'result':
+        patched = await c.client.patch(f'{c.checks}/{c.vid}', json={'result': '重新测量后记录已更新'})
+        assert patched.status_code == 200, patched.text
+    elif change == 'fmea':
+        async with c.session() as db:
+            graph = (await db.get(FMEADocument, c.fmea_id)).graph_data
+        graph['nodes'][0]['name'] = '定位销安装位置偏移'
+        changed = await c.admin.put(f'/api/fmea/{c.fmea_id}', json={'graph_data': graph})
+        assert changed.status_code == 200, changed.text
+    else:
+        async with c.session() as db:
+            if change == 'phase':
+                report = await db.get(CAPAEightD, c.report_id)
+                report.status = 'D6_VERIFICATION'
+            elif change == 'revoke':
+                await db.execute(update(RolePermission).where(RolePermission.role_id == c.role_id,
+                    RolePermission.module == 'fmea').values(permission_level=0))
+            else:
+                doc = FMEADocument(document_no='D5-B', title='External B', factory_id=c.factory_id,
+                    product_line_code=c.line, graph_data={'nodes': [
+                        {'id': 'cause-B', 'type': 'FailureCause', 'name': '定位销磨损'}], 'edges': []})
+                db.add(doc)
+                await db.flush()
+                origin = await capture_fmea_origin(db, c.user_id, c.report_id, doc.fmea_id, 'cause-B')
+                await record_root_revision(db, report_id=c.report_id, actor_id=c.user_id,
+                    write_path='r6:test-extra-origin', added_source_ids=[origin.source_id])
+            await db.commit()
+    denied = await c.client.post(c.confirm, json=body)
+    assert denied.status_code in {400, 403, 404, 409}, denied.text
+    assert '定位销' not in denied.text and body['token'] not in denied.text
+    if change != 'result':
+        hidden = await c.client.get(c.confirm)
+        assert hidden.status_code in {403, 404} or hidden.json() == {'state': 'unavailable', 'items': []}
+        assert '定位销' not in hidden.text
+    async with c.session() as db:
+        assert await db.scalar(select(CapaD4RootCauseSourceProof.proof_id).where(
+            CapaD4RootCauseSourceProof.verification_id == UUID(c.vid))) is None

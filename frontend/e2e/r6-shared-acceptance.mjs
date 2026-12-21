@@ -161,7 +161,7 @@ async function main() {
   const d4Created = response('POST', /^\/api\/agent\/tasks$/, 201, 600_000);
   const d4Confirmed = response('POST', new RegExp(`^${capa}/d4-candidates/[^/]+/confirm$`), 200, 600_000);
   await page.getByRole('button', { name: 'AI 分析根因', exact: true }).click();
-  const d4Dialog = page.getByRole('dialog', { name: 'D4 · AI 分析根因' });
+  const d4Dialog = page.getByRole('dialog', { name: 'AI 助手' });
   await d4Dialog.waitFor();
   if (local) {
     if (report.fmea_node_id === 'cause-a') {
@@ -198,6 +198,10 @@ async function main() {
   stage = '在报告登记独立根因验证';
   if (local) console.error('正在通过报告页登记合成根因验证。');
   await page.locator('[data-e2e="d4-verification-new"]').click();
+  const currentRoot = page.locator('[data-e2e="verification-current-root"]');
+  await currentRoot.waitFor();
+  requireValue(await currentRoot.textContent() === rootText
+    && await page.locator('[data-e2e="verification-root-cause"] textarea').count() === 0);
   await page.locator('[data-e2e="verification-result"] textarea').fill(input.verification_result);
   const verification = response('POST', new RegExp(`^${capa}/root-cause-verifications$`), 200, 600_000);
   if (local) {
@@ -227,7 +231,7 @@ async function main() {
   const d5Created = response('POST', /^\/api\/agent\/tasks$/, 201, 600_000);
   const d5Adopted = response('POST', new RegExp(`^${capa}/d5-proposals/[^/]+/adopt$`), 200, 600_000);
   await page.getByRole('button', { name: 'AI 生成措施', exact: true }).click();
-  const d5Dialog = page.getByRole('dialog', { name: 'D5 · AI 生成措施' });
+  const d5Dialog = page.getByRole('dialog', { name: 'AI 助手' });
   await d5Dialog.waitFor();
   if (local) {
     const proposal = d5Dialog.getByRole('checkbox', { name: '措施建议 1', exact: true });

@@ -360,6 +360,7 @@ async def _require_confirmed_inputs(db: AsyncSession, task_id: UUID, accepted: i
 
 async def finish_run(db: AsyncSession, identity: RuntimeIdentity, status: str) -> RuntimeFinishOut:
     request = RuntimeFinish(status=status)
+    delivery = None
     current = await runtime_access.lock_runtime_identity(db, identity)
     # The lock helper refreshes the full runtime identity: active Run, ready Task,
     # actual executor/target/grants, lease and generation. Recheck after reads.
@@ -370,6 +371,8 @@ async def finish_run(db: AsyncSession, identity: RuntimeIdentity, status: str) -
         # This last actual-message query occurs after final authority and under
         # TASK FOR UPDATE. ACK means received, and never proves plugin execution.
         await _require_confirmed_inputs(db, current.task.task_id, current.run.accepted_message_seq)
+        from app.services.agent_runtime.task_delivery import prepare_finish
+        delivery = await prepare_finish(db, current)
         # User/role/grants do not share TASK's lock. A revocation committed during
         # the last input query must be observed before any terminal writes.
         current = await runtime_access.refresh_runtime_identity(db, current)
@@ -381,6 +384,8 @@ async def finish_run(db: AsyncSession, identity: RuntimeIdentity, status: str) -
         current.run.claim_key = None
         fields = {"task_id": str(current.task.task_id), "run_id": str(current.run.run_id),
             "status": request.status, "lease_epoch": current.run.lease_epoch}
+        if delivery:
+            fields["delivery_kind"] = delivery.kind
         if request.status == "failed":
             fields["failure_code"] = "plugin_failure"
         db.add(AuditLog(table_name="agent_runs", record_id=current.run.run_id,

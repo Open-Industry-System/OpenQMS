@@ -24,6 +24,17 @@ def logical_origin_groups(sources):
     return tuple(tuple(group) for group in grouped.values())
 
 
+def controlled_root_inputs(sources):
+    """Both employee confirmation and delivery must cover the same complete root."""
+    logical = [group[0] for group in logical_origin_groups(sources)]
+    external = [s for s in logical if s.kind == 'fmea_projection']
+    inputs = [s for s in logical if s.kind == 'report_snapshot']
+    if (len(external) != 1 or len(inputs) != 2 or len(logical) != 3
+            or {s.projection_id for s in inputs} != {'capa.d2.snapshot.v1', 'capa.d3.snapshot.v1'}):
+        raise PermissionError(UNAVAILABLE)
+    return external[0], inputs
+
+
 async def task_requires_r6_sidecar(db, task_id):
     """Classify immutable approved pins without requiring an enabled recipient."""
     from app.models.agent_model_deployment import AgentTaskModelBinding, AgentModelDeployment
@@ -99,6 +110,8 @@ async def require_current_root_use(db, identity):
             for receipt in receipts:
                 await validate_root_delivery_binding(db, receipt, identity.binding.tenant_id,
                     scope=identity.scope, identity=identity, target=target, proof=proof)
+        return target, proof
+    return None
 
 
 async def require_root_delivery(db, identity, target, proof):
@@ -138,14 +151,8 @@ async def require_root_delivery(db, identity, target, proof):
         return dict(mode='legacy_root', report_id=str(target.report_id), revision_id=str(revision.revision_id),
             origin_digest=origin_digest(()), source_ids=[], material_version=await material_version(db, target.report_id),
             input_bindings=[metadata])
-    logical = [group[0] for group in logical_origin_groups(sources)]
-    external = [s for s in logical if s.kind == 'fmea_projection']
-    inputs = [s for s in logical if s.kind == 'report_snapshot']
-    if (len(external) != 1 or len(inputs) != 2 or len(logical) != 3
-            or {s.projection_id for s in inputs} != {'capa.d2.snapshot.v1', 'capa.d3.snapshot.v1'}):
-        raise PermissionError(UNAVAILABLE)
-    source = external[0]
-    if (source.fmea_id, source.node_id, source.version, source.projection_id) != (
+    external_source, inputs = controlled_root_inputs(sources)
+    if (external_source.fmea_id, external_source.node_id, external_source.version, external_source.projection_id) != (
             proof.fmea_id, proof.cause_node_id, proof.node_hmac, proof.source_projection_id):
         raise PermissionError(UNAVAILABLE)
     # Re-running canonical task authority checks the original plugin AND task
@@ -178,8 +185,8 @@ async def require_root_delivery(db, identity, target, proof):
             digest=hashlib.sha256(snapshot.body.encode()).hexdigest(),
             executor_id=str(identity.task.executor_user_id), installation_id=str(identity.installation.installation_id),
             task_id=str(identity.task.task_id), recipient_id=str(recipient.deployment_id),
-            recipient_hmac=recipient.config_hmac, external_source_id=str(external[0].source_id),
-            source_version_counter=external[0].source_version_counter))
+            recipient_hmac=recipient.config_hmac, external_source_id=str(external_source.source_id),
+            source_version_counter=external_source.source_version_counter))
     return dict(report_id=str(target.report_id), revision_id=str(revision.revision_id),
         origin_digest=origin_digest(s.source_id for s in sources),
         source_ids=sorted(str(s.source_id) for s in sources),

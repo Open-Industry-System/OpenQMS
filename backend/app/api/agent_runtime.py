@@ -17,7 +17,7 @@ from app.schemas.agent_runtime import EvidenceCapabilityID, EvidenceQuery, Reado
 from app.schemas.agent_runtime import MessageAck, MessageAckOut, MessageBatch, MessageClaim, RunClaim, RunClaimOut, RuntimeCapabilities, CapaContextQuery, RuntimeEventCreate, RuntimeEventOut, RuntimeResultCreate, RuntimeResultOut
 from app.services.agent_runtime import run_dispatch, runtime_access, runtime_messages, readonly_delivery, task_controls, checkpoint_service, d4_text_delivery
 
-from app.services.agent_runtime import model_egress
+from app.services.agent_runtime import model_egress, model_workflow
 
 router = APIRouter(prefix="/api/agent/runtime", tags=["agent-runtime"],
     dependencies=[Depends(require_task_runtime)])
@@ -206,18 +206,17 @@ async def save_d5_checkpoint(body: D5CheckpointCreate, identity=Depends(get_runt
 @router.post('/model/infer')
 async def model_inference(body: model_egress.InferenceRequest, identity=Depends(get_runtime_identity), db: AsyncSession = Depends(get_db)):
     try:
+        model_workflow.require_external_turn_access(identity)
         return await model_egress.infer(db, identity, body)
-    except (PermissionError, LookupError, ValueError):
+    except (PermissionError, LookupError, ValueError, ReviewedContentLocked):
         await db.rollback()
         raise HTTPException(status_code=403, detail='Model deployment unavailable') from None
-
-
-from app.services.agent_runtime import model_workflow
 
 
 @router.post('/model/tools')
 async def model_tool(body: model_workflow.ToolRequest, identity=Depends(get_runtime_identity), db: AsyncSession=Depends(get_db)):
     try:
+        model_workflow.require_external_turn_access(identity)
         result = await model_workflow.execute_tool(db, identity, body)
         return JSONResponse(jsonable_encoder(result), headers={'Cache-Control':'no-store'})
     except (PermissionError, LookupError, ValueError, ReviewedContentLocked):

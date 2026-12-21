@@ -12,6 +12,8 @@
 
 ## 批准候选和新租约
 
+Pi Agent 版本使用后端镜像自带的 Node 和 `/opt/openqms-pi`。验收时从实际候选镜像重新核对受管启动客户端和 Linux 转发模块摘要，重新登记策略及不可变模型部署。旧租约、旧工件摘要和以往的模型调用结果不能证明本版已运行 Pi。不要向 Pi 进程注入中继密钥或运行令牌。见[执行边界与本地检查](../../backend/app/services/agent_runtime/README.md#pi-agent-core)。
+
 ### 自动授权
 
 共享测试宿主的运维人员先核对同仓开放 PR、受信验收计划、实际镜像内的执行器与 Linux 沙箱，再为该 PR 单独写入 `/etc/openqms/r6-preview/policies/<PR 编号>.json`。目录和文件分别由 root 持有，权限为 0700 与 0600。文件只允许以下五个字段，禁止附带密钥或由 PR 提供执行器摘要。
