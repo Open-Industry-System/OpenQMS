@@ -52,12 +52,16 @@ async function check(browser, expires, expired) {
       { headers })).status(), expired ? 403 : 200);
     assert.equal((await request.put(report)).status(), 403);
     assert.equal((await request.get('/api/search/semantic', { headers })).status(), 403);
+    assert.equal((await request.get('/api/agent/assistant', { headers })).status(), 403);
+    assert.equal((await request.post('/api/agent/assistant/extra', { headers })).status(), 403);
     assert.equal((await request.post('/__r6/authorize', { headers })).status(), 404);
     assert.equal((await request.post('/api/capa/' + randomUUID() + '/advance', { headers })).status(), 403);
     for (const actor of ['', 'Bearer viewer', 'Bearer manager']) {
-      assert.equal((await request.post('/api/agent/tasks', { headers: { Authorization: actor } })).status(), 403);
+      for (const path of ['/api/agent/tasks', '/api/agent/assistant']) {
+        assert.equal((await request.post(path, { headers: { Authorization: actor } })).status(), 403);
+      }
     }
-    for (const path of ['/api/agent/tasks', report + '/advance']) {
+    for (const path of ['/api/agent/tasks', '/api/agent/assistant', report + '/advance']) {
       const res = await request.post(path, { headers, data: { test: true } });
       assert.equal(res.status(), expired ? 403 : 200);
       if (!expired) assert.equal(await res.text(), 'r6-test||');
