@@ -1,5 +1,6 @@
 """Shared preview gate, using a private slot and an in-process Actions transport."""
 import json
+import os
 from pathlib import Path
 import re
 import runpy
@@ -40,7 +41,12 @@ def test_approved_write_wakes_verifier_without_sending_business_data(tmp_path, m
     assert observe(remote, QUEUE, preview) == 46
     request.assert_not_called()  # The write might have rolled back.
     evidence.update(stage='confirmed')
-    assert observe(remote, QUEUE, preview) == 46
+    # File protection must not depend on the service manager's umask.
+    previous = os.umask(0o022)
+    try:
+        assert observe(remote, QUEUE, preview) == 46
+    finally:
+        os.umask(previous)
     event = RUNNER['r6_event'](slot, evidence)
     request.assert_called_once_with('workflows/oracle-shared-test.yml/dispatches',
                                     {'ref': 'main', 'inputs': {'r6_refresh': event}})

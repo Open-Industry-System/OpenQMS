@@ -46,7 +46,8 @@ def github(path, payload=None):
 def save(path, state):
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         pending = Path(directory) / 'pending'
-        pending.write_text(json.dumps(state))
+        with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
+            json.dump(state, stream)
         pending.replace(path)
 
 
