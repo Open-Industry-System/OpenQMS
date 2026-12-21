@@ -206,3 +206,19 @@ async def test_8d20_product_excel_export_matches_formal_closure(eightd_case, for
     assert evidence["结案"][0]["产品线"] in {LINE, case.product_line_code}
     assert evidence["遏制"][0]["隔离量"] == 500
     assert len(evidence["验证"]) == 3
+
+
+@pytest.mark.requires_db
+async def test_8d20_manual_actions_supply_d5_without_retyping_summary(eightd_case, formal_workbook_evidence):
+    from app.services.capa_ppt_service import generate_content
+
+    case, report = eightd_case, formal_workbook_evidence
+    report.d5_correction = None
+    await case.db.flush()
+    response = await case.api.get(f"/api/capa/{report.report_id}/evidence-export", headers=case.engineer)
+    assert response.status_code == 200, response.text
+    evidence = check_workbook(BytesIO(response.content), report_number=NUMBER, lot=LOT, closure_version=CLOSURE_VERSION)
+    summary = next(row["摘要"] for row in evidence["阶段"] if row["阶段"] == "D5")
+    content = await generate_content(case.db, report.report_id)
+    assert content.pages[5].sections[0]["value"] == summary
+    assert summary.splitlines() == [row["措施"] for row in evidence["措施"]]

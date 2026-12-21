@@ -329,7 +329,11 @@ export async function launchTask(taskId: string, signal?: AbortSignal): Promise<
   return value;
 }
 export async function getTaskWorkflow(taskId:string, signal?:AbortSignal):Promise<TaskWorkflow> {
-  return parse((await client.get(`${base}/${taskId}/workflow`,{signal})).data,object({status:str(100),question:nullable(str(2000)),checkpoint_id:nullable(uuid)}));
+  const fields = { status: str(100), question: nullable(str(2000)), checkpoint_id: nullable(uuid) };
+  const kind = lit('answer', 'proposal', 'needs_input', 'no_result', 'failed');
+  const delivery = nullable(value => object({ kind })(value) || object({ kind, message: nullable(str(4000)) })(value));
+  return parse((await client.get(`${base}/${taskId}/workflow`, { signal })).data,
+    value => object({ ...fields, delivery })(value) || object(fields)(value));
 }
 
 export interface D5CheckpointReference {checkpoint_id:string;run_id:string;created_at:string;}

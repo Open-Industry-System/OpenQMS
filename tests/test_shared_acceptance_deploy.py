@@ -2,6 +2,7 @@ import base64
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import sys
 import runpy
 from uuid import uuid4
 
@@ -319,3 +320,168 @@ def test_r6_report_link_requires_exact_published_lease(monkeypatch):
     assert opener.open.call_args.args[0].full_url == f'{MAC}/capa/{REPORT_ID}'
     progress['report_id'] = str(uuid4())
     assert 'r6_progress' not in read()
+
+
+def test_r6_refresh_updates_original_notice_and_waits_for_human(tmp_path, monkeypatch):
+    monkeypatch.setenv('ORACLE_PREVIEW_SSH_TRANSPORT', 'cloudflare')
+    runner = RUNNER['reconcile'].__globals__
+    monkeypatch.setitem(runner, 'published_endpoint', lambda *args, **kwargs: True)
+    plan = ACCEPTANCE['parse_plan'](R6)
+    identity = dict(pr=46, head=HEAD, merge=MERGE, plan=plan.digest)
+    slot = dict(identity, phase='testing', lease=LEASE, expires_at=None, test_roles=['field_qe'])
+    pr = dict(number=46, state='open', head=dict(sha=HEAD, repo=dict(full_name='owner/repo')),
+              merge_commit_sha=MERGE, body=R6, user=dict(login='alice'))
+    run = dict(id=100, event='workflow_dispatch', head_branch='main', status='in_progress',
+               path='.github/workflows/oracle-shared-test.yml', repository=dict(full_name='owner/repo'),
+               updated_at='2026-12-17T01:00:00Z')
+    bot = dict(id=77, user=dict(login='github-actions[bot]', type='Bot'), body=ACCEPTANCE['NOTICE'])
+    comments = [bot]
+    updates = []
+
+    class API:
+        repo = 'owner/repo'
+        notice = ACCEPTANCE['API'].notice
+
+        def get(self, path):
+            return {'': dict(default_branch='main'), '/pulls/46': pr,
+                    f'/actions/runs/{run["id"]}': run, '/collaborators/bob/permission': dict(permission='write')}[path]
+
+        def pages(self, path):
+            return {'/issues/46/comments': comments, '/issues/46/timeline': []}[path]
+
+    def patch(*args, payload):
+        assert args == ('--method', 'PATCH', 'repos/owner/repo/issues/comments/77', '--input', '-')
+        bot.update(payload)
+        updates.append(bot['body'])
+
+    def host(request):
+        if request['action'] == 'status':
+            return slot.copy()
+        assert request['lease'] == LEASE
+        if request['action'] == 'ready':
+            return slot.copy()
+        assert request['action'] == 'r6-chat-evidence'
+        return evidence
+
+    def publication(api, pull, *, queue_lease):
+        assert pull == pr and queue_lease == LEASE
+        return published
+
+    def publish(receipt):
+        monkeypatch.setenv('GITHUB_RUN_ID', str(run['id']))
+        ACCEPTANCE['shared_publication_notice'](api, receipt)
+        return dict(run, status='completed', conclusion='success', shared_test=receipt)
+
+    def refresh(event):
+        RUNNER['refresh_r6'](api, lambda number: [(identity, 10, pr)], host, lambda *args: None, output, event)
+
+    api = API()
+    monkeypatch.setitem(API.notice.__globals__, 'gh_api', patch)
+    monkeypatch.setitem(runner, 'ACCEPTANCE', dict(ACCEPTANCE, publication=publication))
+    output = tmp_path / 'preview-publication.json'
+    monkeypatch.setattr(sys, 'argv', ['oracle-shared-test.py', '--receipt', str(output)])
+    monkeypatch.setitem(runner, 'GATE', {'GitHub': lambda repo: None})
+    monkeypatch.setitem(runner, 'eligible_releases', lambda api, gate, only_pr: [(identity, 10, pr)])
+    monkeypatch.setitem(runner, 'public_health', lambda slot: None)
+    monkeypatch.setitem(runner, 'queue_call', host)
+    monkeypatch.setitem(runner['ACCEPTANCE'], 'API', lambda: api)
+    sync = runpy.run_path(str(ROOT / 'deploy/r6-preview/sync.py'))
+
+    def request(path, payload=None):
+        if payload is None:
+            assert path == f'runs/{published["id"]}'
+            return dict(published, repository=dict(full_name=sync['REPO']))
+        assert path == 'workflows/oracle-shared-test.yml/dispatches'
+        assert payload == {'ref': 'main', 'inputs': {'r6_refresh': event}}
+        monkeypatch.setenv('R6_REFRESH', payload['inputs']['r6_refresh'])
+        monkeypatch.setenv('GITHUB_EVENT_NAME', 'workflow_dispatch')
+        RUNNER['main']()
+        return dict(workflow_run_id=run['id'])
+
+    evidence = dict(report_id=REPORT_ID, stage='ready')
+    published = publish(dict(RUNNER['publication_receipt'](api, slot),
+                             acceptance_environment=RUNNER['prepare_environment'](host, slot, plan)))
+    assert '可以开始验收' in bot['body'] and '/preview-accept' not in bot['body']
+    event = RUNNER['r6_event'](slot, evidence)
+    refresh(event)
+    assert not output.exists()
+    calls = {stage: dict(attempt_id=str(uuid4()), delivered_id=str(uuid4())) for stage in ('d4', 'd5')}
+    complete = dict(report_id=REPORT_ID, sha256='e' * 64, model='gpt-6.1-terra', protocol='responses',
+                    completed_at=ACCEPTANCE['epoch'](run['updated_at']) - 5, egress=calls)
+    for evidence, hint in [(dict(report_id=REPORT_ID, stage='confirmed'), '完成独立验证'),
+                           (dict(report_id=REPORT_ID, stage='verified'), 'AI 生成措施'),
+                           (complete, '凭证已自动生成')]:
+        run['id'] += 1
+        with pytest.raises((ValueError, RuntimeError)):
+            refresh(event)
+        assert not output.exists()
+        event = RUNNER['r6_event'](slot, evidence)
+        sync['deliver'](tmp_path / 'sync.json', event, run['id'] * 100, request)
+        receipt = json.loads(output.read_text())
+        output.unlink()
+        key = 'r6_chat' if evidence == complete else 'r6_progress'
+        assert receipt['acceptance_environment'] == {'checkpoints': sorted(plan.checkpoints), key: evidence}
+        published = publish(receipt)
+        assert hint in bot['body']
+        assert ('/preview-accept' in bot['body']) == (evidence == complete)
+        refresh(event)
+        assert not output.exists()
+
+    assert len(updates) == 4
+    command = f'/preview-accept {HEAD} 103 {plan.digest} {LEASE}'
+    assert command in bot['body']
+    assert not ACCEPTANCE['verified_acceptance'](api, pr, published, plan.digest)
+    comments.append(dict(id=88, user=dict(login='bob', type='User'), created_at='2026-12-17T01:01:00Z',
+                         body=command + '\nreport-read: 通过\nchat-d4: 通过\nchat-d5: 通过\n已刷新并核对正式根因和措施。'))
+    assert ACCEPTANCE['verified_acceptance'](api, pr, published, plan.digest) == comments[-1]
+
+    # Exercise the actual comment entry point. Only the live matching human
+    # comment can settle this lease, and only after fresh business checks.
+    event_file = tmp_path / 'event.json'
+    monkeypatch.setenv('GITHUB_EVENT_NAME', 'issue_comment')
+    monkeypatch.setenv('GITHUB_EVENT_PATH', str(event_file))
+    monkeypatch.delenv('R6_REFRESH')
+    monkeypatch.setitem(runner, 'deploy', lambda *a: pytest.fail('comment must not deploy'))
+    settled = []
+
+    def signoff_host(request):
+        action = request['action']
+        if action in ('status', 'r6-chat-evidence'):
+            return host(request)
+        assert action in ('r6-chat-passed', 'release', 'released')
+        assert request['lease'] == LEASE
+        if action == 'r6-chat-passed':
+            assert request['evidence'] == complete
+        settled.append(action)
+        return dict(slot, phase='releasing', outcome='passed')
+
+    monkeypatch.setitem(runner, 'queue_call', signoff_host)
+    monkeypatch.setitem(runner['ACCEPTANCE'], 'shared_test_released_notice', lambda *a: settled.append('notice'))
+
+    def signoff(action='created', number=46, **changes):
+        event_file.write_text(json.dumps(dict(action=action, issue=dict(number=number, pull_request={'id': 1}),
+                                              comment=dict(comments[-1], **changes))))
+        RUNNER['main']()
+
+    signoff(id=89)
+    signoff(number=47)
+    signoff(user=dict(login='bot', type='Bot'))
+    signoff(action='deleted')
+    valid = comments[-1]['body']
+    comments[-1]['body'] = valid.replace('chat-d5: 通过', 'chat-d5: 受阻')
+    signoff()
+    comments[-1]['body'] = valid
+    evidence = dict(complete, sha256='a' * 64)
+    signoff()
+    assert not settled
+    evidence = complete
+    signoff(action='edited')
+    assert settled == ['r6-chat-passed', 'release', 'notice', 'released']
+
+    # If the host can no longer verify the records, withdraw the command and invalidate the prior signature.
+    evidence = {}
+    run['id'] += 1
+    refresh(RUNNER['r6_event'](slot, evidence))
+    published = publish(json.loads(output.read_text()))
+    assert '部分验收受阻' in bot['body'] and '/preview-accept' not in bot['body']
+    assert not ACCEPTANCE['verified_acceptance'](api, pr, published, plan.digest)

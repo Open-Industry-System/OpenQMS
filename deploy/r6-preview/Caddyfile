@@ -11,9 +11,83 @@
 		max_size 10551296
 	}
 
+	# A report deep link must survive the candidate SPA's fixed login redirect.
+	# The query marker affects navigation only. API access always checks the actor.
+	handle /__r6/* {
+		respond 404
+	}
+	@entry {
+		method GET
+		path /capa/{$R6_REPORT_ID}
+		not query r6=1
+	}
+	handle @entry {
+		header Cache-Control no-store
+		header Content-Type "text/html; charset=utf-8"
+		header Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'"
+		respond <<HTML
+		<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>OpenQMS · 8D 报告验收</title>
+		<style>body{margin:0}iframe{display:block;width:100%;height:100dvh;border:0}</style>
+		<body><script>
+		const report = '/capa/{$R6_REPORT_ID}?r6=1';
+		if (localStorage.getItem('access_token')) {
+		  location.replace(report);
+		} else {
+		  const login = document.createElement('iframe');
+		  login.title = '登录 OpenQMS';
+		  login.src = '/login';
+		  document.body.append(login);
+		  const watch = setInterval(() => {
+		    if (login.contentWindow.location.pathname === '/dashboard') {
+		      clearInterval(watch);
+		      location.replace(report);
+		    }
+		  }, 150);
+		}
+		</script></body></html>
+		HTML
+	}
 	handle /api/* {
-		reverse_proxy backend:8000 {
-			header_up X-Tenant-ID {$R6_TENANT}
+		@protected {
+			not {
+				method POST
+				path /api/auth/login /api/auth/refresh /api/auth/logout
+			}
+			not {
+				method GET HEAD
+				path /api/health /api/auth/me /api/auth/factories /api/product-lines /api/dashboard /api/dashboard/kpi /api/dashboard/trends /api/dashboard/summary /api/dashboard/alerts /api/dashboard/tasks /api/dashboard/recent-actions /api/dashboard/layout /api/dashboard/widgets /api/capa /api/capa/capabilities /api/capa/supplier-options
+			}
+			not {
+				method GET HEAD
+				path_regexp report ^/api/capa/[0-9a-f-]{36}(/(d4-candidates|d5-proposals|d5-measures|root-cause-verifications|related-fmea|participants|local-closure|corrective-actions|effectiveness-verifications|outcome-review|draft/capabilities))?$
+			}
+		}
+		route {
+			request_header -Cookie
+			request_header -X-R6-Browser-Grant
+			request_header X-Tenant-ID {$R6_TENANT}
+			handle @protected {
+				@expired expression `int({time.now.unix}) >= int({env.R6_BROWSER_EXPIRES})`
+				respond @expired "本轮验收已到期" 403
+				@outside {
+					not {
+						method POST
+						path /api/agent/assistant
+					}
+					not path /api/agent/tasks /api/agent/tasks/* /api/agent/models /api/capa/{$R6_REPORT_ID} /api/capa/{$R6_REPORT_ID}/*
+					not {
+						method GET HEAD
+						path /api/fmea /api/fmea/*
+					}
+				}
+				respond @outside 403
+				forward_auth r6-access:18565 {
+					uri /engineer
+				}
+			}
+			reverse_proxy backend:8000
 		}
 	}
 	handle {

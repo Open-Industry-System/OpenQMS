@@ -10,6 +10,8 @@ const prefix = "8D-E2E-PV42-";
 const reportNumbers = {
   draft: `${prefix}D1`,
   containment: `${prefix}D3`,
+  analysis: `${prefix}D4`,
+  verified: `${prefix}D4-VERIFIED`,
   corrective: `${prefix}D5`,
   effectiveness: `${prefix}D6`,
   pending: `${prefix}PENDING`,
@@ -106,6 +108,33 @@ function reportPython() {
 test.describe("8D 工程师视角", () => {
   test.use({ storageState: "e2e/.storage-state/engineer.json" });
 
+  test("全站 AI 助手跟随当前页面，打开窗口不提交报告或启动任务", async ({ page, cases }) => {
+    const submissions: string[] = [];
+    page.on("request", request => {
+      const pathname = new URL(request.url()).pathname;
+      if (/\/d[45]-fmea-recommendations$/.test(pathname) ||
+          (request.method() === "POST" && ["/api/agent/tasks", "/api/agent/assistant", "/api/search/ask"].includes(pathname))) {
+        submissions.push(pathname);
+      }
+    });
+    const launcher = page.getByRole("button", { name: "AI 助手", exact: true });
+    const chat = page.getByRole("dialog", { name: "AI 助手", exact: true });
+    await page.goto("/dashboard");
+    await launcher.click();
+    await expect(chat).toBeInViewport({ ratio: 1 });
+    await expect(chat.getByRole("textbox")).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(chat).toBeHidden();
+    await openReport(page, cases.reports.corrective, "D5_CORRECTION");
+    await launcher.click();
+    await expect(chat).toBeInViewport({ ratio: 1 });
+    await expect(chat).toContainText(cases.reports.corrective.document_no);
+    await expect(chat).toContainText("D5 永久纠正措施");
+    await expect(chat.getByRole("tab")).toHaveCount(0);
+    await expect(chat.getByRole("textbox")).toBeEnabled();
+    expect(submissions).toEqual([]);
+  });
+
   test("8D-02 空团队草稿不能推进到问题描述", async ({ page, cases }) => {
     const report = cases.reports.draft;
     await openReport(page, report, "D1_TEAM");
@@ -141,11 +170,142 @@ test.describe("8D 工程师视角", () => {
     }
   });
 
+  for (const state of ["analysis", "verified"] as const) {
+    test(`8D-07 右侧助手打开时现场验证静默刷新，关闭预览时无探测或报错（${state === "analysis" ? "空记录" : "已有记录"}）`, async ({ page, cases }) => {
+      const report = cases.reports[state];
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.name));
+      page.on("console", message => {
+        if (message.type() === "error") {
+          const { url, lineNumber } = message.location();
+          errors.push(`console.error ${url.startsWith("http") ? new URL(url).pathname : "page"}:${lineNumber}`);
+        }
+      });
+      page.on("response", response => {
+        if (response.status() >= 400) errors.push(`HTTP ${response.status()} ${new URL(response.url()).pathname}`);
+      });
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (path === "/api/agent/tasks/availability" || path.includes("/d4-text-preview/") || /\/d[45]-fmea-recommendations$/.test(path)
+            || (path.startsWith("/api/") && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method()))) {
+          errors.push(`${request.method()} ${path}`);
+        }
+      });
+      const [capabilities] = await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname === "/api/capa/capabilities"),
+        openReport(page, report, "D4_ROOT_CAUSE"),
+      ]);
+      expect(capabilities.status()).toBe(200);
+      expect((await capabilities.json()).d4_text_preview_enabled).toBe(false);
+      await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+      const chat = page.getByRole("dialog", { name: "AI 助手", exact: true });
+      await expect(chat).toContainText(report.document_no);
+      await expect(chat).toContainText("D4 根因分析");
+      const card = byGate(page, "d4-verification-card");
+      const content = state === "analysis" ? card.getByText("新增验证，记录现场如何核实根因。") : byGate(page, "verification-item-0");
+      await expect(content).toBeVisible();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      // Observe the whole interval. A spinner can appear and disappear between two assertions.
+      const observation = await content.evaluateHandle(node => {
+        const card = node.closest('[data-e2e="d4-verification-card"]')!;
+        const height = card.getBoundingClientRect().height;
+        let resized = false;
+        let loading = false;
+        const resize = new ResizeObserver(() => {
+          if (Math.abs(card.getBoundingClientRect().height - height) > 1) resized = true;
+        });
+        const changes = new MutationObserver(() => {
+          if (card.querySelector(".ant-spin")) loading = true;
+        });
+        resize.observe(card);
+        changes.observe(card, { childList: true, subtree: true });
+        return () => {
+          resize.disconnect();
+          changes.disconnect();
+          return { retained: node.isConnected, resized, loading };
+        };
+      });
+      for (let poll = 0; poll < 2; poll++) {
+        const read = await page.waitForResponse(response => response.request().method() === "GET"
+          && new URL(response.url()).pathname === `/api/capa/${report.report_id}/root-cause-verifications`,
+          { timeout: 8000 });
+        expect(read.status()).toBe(200);
+        expect(await read.finished()).toBeNull();
+      }
+      await expect(content).toBeVisible();
+      expect(await observation.evaluate(finish => finish())).toEqual({ retained: true, resized: false, loading: false });
+      expect(errors).toEqual([]);
+    });
+  }
+
+  test("8D-07 空记录直接进入验证，提交结论前提示必填项", async ({ page, cases }) => {
+    await openReport(page, cases.reports.analysis, "D4_ROOT_CAUSE");
+    const card = byGate(page, "d4-verification-card");
+    const root = page.locator("#r6-d4-root-cause");
+    await expect(root).toHaveAttribute("aria-required", "true");
+    const text = "定位销磨损可能导致该批次部分孔径测量结果偏大。";
+    await root.fill(text);
+    await root.blur();
+    await expect(byGate(page, "d4-verification-new")).toBeEnabled();
+    await expect(card.getByText("新增验证，记录现场如何核实根因。")).toBeVisible();
+    await expect(card.locator(".ant-empty")).toHaveCount(0);
+    await byGate(page, "d4-verification-new").click();
+    await expect(card.getByText("暂无数据")).toHaveCount(0);
+    await expect(card.locator(".ant-empty")).toHaveCount(0);
+    await expect(card.getByText(/保存草稿只需验证对象/)).toBeVisible();
+    await expect(byGate(page, "verification-current-root")).toHaveText(text);
+    await byGate(page, "verify-pass").click();
+    await expect(byGate(page, "verification-method").getByRole("combobox")).toHaveAttribute("aria-invalid", "true");
+    await expect(byGate(page, "verification-method").locator(".ant-form-item-explain-error")).toHaveText("请选择验证方法");
+    await expect(byGate(page, "verification-result").getByRole("textbox")).toHaveAttribute("aria-invalid", "true");
+    await expect(card.getByText("请填写现场验证结果")).toBeVisible();
+    await expect(byGate(page, "verification-item-0")).toHaveCount(0);
+
+    // The same target can be saved as a draft, then completed without creating a second row.
+    await byGate(page, "verify-save-draft").click();
+    await byGate(page, "verification-complete-0").click();
+    await expect(byGate(page, "verification-current-root")).toHaveText(text);
+    await byGate(page, "verification-method").getByRole("combobox").click();
+    await page.locator(".ant-select-item-option-content").filter({ hasText: /^测量$/ }).click();
+    await byGate(page, "verification-result").getByRole("textbox").fill("复测定位销尺寸在公差范围内，未发现磨损。");
+    await byGate(page, "verify-fail").click();
+    await expect(byGate(page, "verification-conclusion-0")).toContainText("不通过");
+    await expect(card.locator('[data-e2e^="verification-item-"]')).toHaveCount(1);
+    await expect(root).toHaveValue(text);
+  });
+
+  test("8D-07 新建验证沿用正式根因，只有切换到其他根因才显示输入框", async ({ page, cases }) => {
+    await openReport(page, cases.reports.verified, "D4_ROOT_CAUSE");
+    await byGate(page, "d4-verification-new").click();
+    const root = "定位销磨损造成错模，换模后漏做首件外径检查。";
+    const current = byGate(page, "verification-current-root");
+    const other = byGate(page, "verification-other-root");
+    const input = byGate(page, "verification-root-cause").locator("textarea");
+    await expect(current).toHaveText(root);
+    await expect(input).toHaveCount(0);
+    await other.click();
+    await input.fill("另行验证的根因");
+    await other.click();
+    await expect(current).toHaveText(root);
+    await expect(input).toHaveCount(0);
+    await expect(page.locator("#r6-d4-root-cause")).toHaveValue(root);
+  });
+
   test("8D-08 工程师为两项已验证根因分别登记永久措施后才能推进 D6", async ({ page, cases }) => {
     const report = cases.reports.corrective;
     await openReport(page, report, "D5_CORRECTION");
     const stage = byGate(page, "d5-corrective-actions");
-    await expect(stage.getByText("尚未登记永久纠正措施", { exact: true })).toBeVisible();
+    const description = stage.getByLabel("纠正措施", { exact: true });
+    const add = stage.getByRole("button", { name: "新增措施" });
+    await expect(add).toBeEnabled();
+    await expect(description).toHaveCount(0);
+    await add.click();
+    await expect(description).toBeVisible();
+    await stage.getByRole("button", { name: /取\s*消/ }).click();
+    await expect(description).toHaveCount(0);
+    await expect(page.locator("#r6-d5-correction")).toHaveCount(0);
+    await expect(page.getByText(/^(手工措施|永久纠正措施记录)$/)).toHaveCount(0);
     const scope = { params: { factory_id: cases.factoryId } };
     const { data: participants } = await cases.admin.get<{ items: { user_id: string; username: string; display_name?: string }[] }>(
       `/capa/${report.report_id}/participants`, scope,
@@ -165,23 +325,29 @@ test.describe("8D 工程师视角", () => {
     };
     const savedActionIds: string[] = [];
     for (const [index, action] of actions.entries()) {
+      await add.click();
+      await expect(description).toHaveCount(1);
+      await expect(description).toHaveValue("");
       await choose("已确认根因", action.cause);
       await choose("责任人", owner.display_name || owner.username);
-      await stage.getByLabel("纠正措施", { exact: true }).fill(action.description);
+      await description.fill(action.description);
       await stage.getByLabel("计划完成日期", { exact: true }).fill("2026-11-18");
       await stage.getByLabel("实施工序或范围").fill("OP20 换模");
       await stage.getByLabel("验证方法").fill(action.verification_method);
       const saved = await postFromPage<CorrectiveActionRecord>(
-        page, report, "corrective-actions", stage.getByRole("button", { name: "登记永久纠正措施" }),
+        page, report, "corrective-actions", stage.getByRole("button", { name: "保存措施" }),
       );
       expect(saved).toMatchObject({ ...action, owner_id: owner.user_id, planned_date: "2026-11-18", process_step: "OP20 换模" });
       savedActionIds.push(saved.action_id);
       await expect(stage.getByText(action.description, { exact: true })).toBeVisible();
+      await expect(description).toHaveCount(0);
+      await expect(page.locator("#r6-d5-correction")).toHaveCount(0);
       if (index === 0) await expectAdvanceBlocked(page, cases, report, "D5_CORRECTION");
     }
     await openReport(page, report, "D5_CORRECTION");
     for (const action of actions) {
-      const row = stage.getByRole("listitem").filter({ hasText: action.description });
+      const row = stage.getByRole("article").filter({ hasText: action.description });
+      await row.getByRole("button", { name: "查看执行信息" }).click();
       await expect(row).toContainText(action.cause);
       await expect(row).toContainText(action.verification_method);
     }

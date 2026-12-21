@@ -119,6 +119,15 @@ R5_REQUIRED = {'api': {'tests.migrations.test_r5_responses_delta': [
 # R6 cases that need the managed runtime or an independently registered
 # loopback PostgreSQL resource for the real cutover CLI.
 R5_REQUIRED['r5-api'].update({
+    'tests.services.agent_runtime.test_r6_revision_feedback': [
+        'test_d4_explanation_requires_current_sources',
+        'test_d5_explanation_requires_current_sources',
+        'test_d4_regenerates_from_authorized_inputs_in_a_new_task',
+        'test_alternative_after_confirmation_keeps_formal_root_private_and_unchanged',
+        'test_d5_binds_current_source_checks_confirmation_and_saves_two_proposals',
+        'test_task_creation_rejects_malformed_and_wrong_profile_revision_requests',
+        'test_old_r5_model_cannot_use_r6_revision_protocol',
+    ],
     'tests.services.agent_runtime.test_r6_d4_delivery': [
         'test_supported_report_inputs_and_single_external_source_deliver',
         'test_zero_epoch_round_trips_real_input_binding_signature_and_save[True]',
@@ -141,6 +150,13 @@ R5_REQUIRED['r5-api'].update({
         'test_original_r5_profile_preserves_pre_r6_unmarked_root_delivery',
         'test_history_and_human_adoption_survive_generation_off_and_recipient_revocation[controlled]',
         'test_history_and_human_adoption_survive_generation_off_and_recipient_revocation[legacy]',
+        'test_d5_source_confirmation_unlocks_delivery_without_repeating_verification[unconfirmed]',
+        'test_d5_source_confirmation_does_not_infer_source_or_reuse_old_pass[missing_source-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[result-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[fmea-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[phase-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[extra_origin-unconfirmed]',
+        'test_d5_source_confirmation_rechecks_evidence_and_authority[revoke-unconfirmed]',
     ],
     'tests.capa.test_capa_reviewed_writes': [
         'test_adoption_real_rollback_recovers_with_same_session_user[draining]',

@@ -200,6 +200,16 @@ if [[ "$value_REDIS_URL" != "$expected_redis_url" ]]; then
   fail "error: invalid internal Redis URL"
 fi
 
+# Only the relay reads the upstream credential. Never pass a key via argv.
+for key in LLM_PROVIDER LLM_API_KEY LLM_MODEL LLM_BASE_URL EMBEDDING_PROVIDER EMBEDDING_API_KEY EMBEDDING_MODEL EMBEDDING_BASE_URL; do
+  value_var="value_$key"
+  if [[ -n "${!value_var}" ]]; then
+    fail "error: move direct AI settings to the protected model relay"
+  fi
+done
+MODEL_RELAY_TOKEN=$(printf '%s' "$value_SECRET_KEY" | python3 -I -c 'import hmac,sys; print(hmac.digest(sys.stdin.buffer.read(), b"openqms/model-relay/production", "sha256").hex())')
+export MODEL_RELAY_TOKEN MODEL_RELAY_PATH="$REPO_ROOT/deploy/model-relay.py"
+
 erp_allowed_origins='{}'
 if [[ "${seen_ERP_ALLOWED_ORIGINS:-}" == "1" && -n "${value_ERP_ALLOWED_ORIGINS:-}" ]]; then
   erp_allowed_origins=$value_ERP_ALLOWED_ORIGINS

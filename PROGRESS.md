@@ -1,6 +1,11 @@
 # OpenQMS 当前进度
 
-更新于 2026-12-15，架构验收的主线基准为 [`e2904f8f5`](https://github.com/Open-Industry-System/OpenQMS/commit/e2904f8f5c93092c1fd0dbdb50a850e694ff88ad)。**暂缓放行。完整检查在供应商复评 SUP-13 失败，主线与候选都能复现。** 架构改动已提交 [PR #75](https://github.com/Open-Industry-System/OpenQMS/pull/75)。本轮界面修复基于 `5146cd8f`，仅在本地隔离环境验证。
+更新于 2026-12-21，架构验收的主线基准为 [`e2904f8f5`](https://github.com/Open-Industry-System/OpenQMS/commit/e2904f8f5c93092c1fd0dbdb50a850e694ff88ad)。**暂缓放行。完整检查在供应商复评 SUP-13 失败，主线与候选都能复现。** 架构改动已提交 [PR #75](https://github.com/Open-Industry-System/OpenQMS/pull/75)。本轮界面修复基于 `5146cd8f`，仅在本地隔离环境验证。
+
+## 主线同步 · 2026-12-21
+
+- PR #75 同步主线 [`488d8d2d0`](https://github.com/Open-Industry-System/OpenQMS/blob/488d8d2d05c00cb2cf647eafc1cd49cb42eb96e3/PROGRESS.md)，链接保留本轮主线的完整验收记录。自动 CI 按 [20 个模块门禁](docs/e2e.md#模块门禁)执行。下方 12 月 15 日及之前的结果仅适用于各自基准。
+- [#46 人工验收](https://github.com/Open-Industry-System/OpenQMS/actions/runs/50745484048)已通过并合入，原测试位已释放。主线已加入受保护的模型中继和 [#83 共享预览回执](https://github.com/Open-Industry-System/OpenQMS/pull/83)。切换前仍需核对[宿主凭据和同步服务](deploy/r6-preview/README.md#网页验收通知)，用新租约验证网页操作、机器人回执与人工签收。
 
 ## 业务写入保护 · 2026-12-15
 
@@ -28,7 +33,7 @@
 - 生产构建额外走查 56 个入口，其中 2 个为跳转别名。54 个页面共执行 124 次点击，38 次出现对话框，未检出同类问题。走查阻止写请求，未穷举全部角色、数据状态和操作。新增弹窗或异步结果时，继续补充对应的真实点击和结果断言。
 - 类型检查、生产构建、Vitest 1,031 项、前端门禁 5 组 41 项、Compose 浏览器 19 组 176 项、Agent 浏览器 8 项通过。排查期间出现过 SCAR 接口 400 和客诉导航超时，最终整批均通过。本轮未改后端，未重跑全量后端检查。
 
-## 主线与放行状态
+## 主线与放行状态 · 2026-12-15
 
 - **主线 CI**　[本次运行](https://github.com/Open-Industry-System/OpenQMS/actions/runs/48974556478)的后端、前端和 SDK 检查通过。模块浏览器门禁通过 18/19 组。[CQ-14 日志](https://github.com/Open-Industry-System/OpenQMS/actions/runs/48974556478/job/150632859112)显示，用例检查缺少凭证时能否阻止结案，在[回读退货单](frontend/e2e/specs/m1-core/complaint-rma-gates.spec.ts#L96)时遇到 `socket hang up`，未能确认状态仍为 `action_pending`。远端日志未记录连接复用情况。
 - **R6 人工验收**　PR #72 候选 `4734e14eb` 的 [D4、D5 已签收](https://github.com/Open-Industry-System/OpenQMS/pull/72#issuecomment-7651436036)，[共享测试位已清理](https://github.com/Open-Industry-System/OpenQMS/pull/72#issuecomment-7584860775)。归档中该轮的“待签收”已过期。后续版本按[共享站流程](docs/shared-test-queue.md#r6-报告聊天签收)重新绑定验收凭证。

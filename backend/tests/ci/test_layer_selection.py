@@ -35,6 +35,7 @@ TARGETS = (
     'tests/e2e/test_r5_d5_browser.py',
     'tests/e2e/test_r6_entry_switch_browser.py',
     'tests/services/agent_runtime/test_r6_d4_delivery.py',
+    'tests/services/agent_runtime/test_r6_revision_feedback.py',
     'tests/capa/test_capa_reviewed_writes.py',
     'tests/capa/test_r6_entry_switch.py',
     'tests/capa/test_r6_legacy_capture.py',
@@ -51,6 +52,10 @@ LIVE_NODES = (
     'tests/e2e/test_capa_outcome_review_browser.py::test_live_employee_http_provider_chromium_outcome_review',
 )
 BACKEND_NODES = (
+    'tests/quality_agent_gates/test_assistant_permission_contract.py::',
+    'tests/quality_agent_gates/test_assistant_source_access.py::',
+    'tests/quality_agent_gates/test_chat_delivery.py::',
+    'tests/quality_agent_gates/test_pi_delivery.py::',
     'tests/quality_agent_gates/test_draft_contract.py::',
     'tests/quality_agent_gates/test_evidence_contract.py::',
     'tests/quality_agent_gates/test_runtime_guard_contract.py::',
@@ -296,12 +301,12 @@ def test_make_marker_constants_match_the_receipted_runner_contract() -> None:
 def test_backend_workflow_uses_verified_prepare_and_deterministic_make_path() -> None:
     root = Path(__file__).resolve().parents[3]
     workflow = yaml.safe_load((root / '.github/workflows/test.yml').read_text())
-    backend = workflow['jobs']['backend-full']
+    backend = workflow['jobs']['backend-gates']
     options = backend['services']['postgres']['options']
     for label in (
         '--label openqms.ci.run=${{ github.run_id }}',
         '--label openqms.ci.attempt=${{ github.run_attempt }}',
-        '--label openqms.ci.job=backend-full',
+        '--label openqms.ci.job=backend-gates',
     ):
         assert label in options
 
@@ -310,13 +315,15 @@ def test_backend_workflow_uses_verified_prepare_and_deterministic_make_path() ->
         'PG15_CONTAINER': '${{ job.services.postgres.id }}',
         'GITHUB_RUN_ID': '${{ github.run_id }}',
         'GITHUB_RUN_ATTEMPT': '${{ github.run_attempt }}',
-        'GITHUB_JOB': 'backend-full',
+        'GITHUB_JOB': 'backend-gates',
         "TEST_DATABASE_URL": "postgresql+asyncpg://qms:qms_dev_2026@localhost:${{ job.services.postgres.ports['5432'] }}/qms_test",
     }
     assert 'Prepare verified test database' not in steps
-    assert 'check-backend: check-test-db' in (root / 'Makefile').read_text()
-    assert {key: steps['Run deterministic backend acceptance']['env'][key] for key in required_env} == required_env
-    assert 'make check-backend' in steps['Run deterministic backend acceptance']['run']
+    assert 'check-test-db:' in (root / 'Makefile').read_text()
+    assert {key: steps['Run backend module gates']['env'][key] for key in required_env} == required_env
+    commands = steps['Run backend module gates']['run'].splitlines()
+    assert commands[0] == 'make check-test-db'
+    assert commands[-1].endswith(' api --module-gates')
     assert all('alembic upgrade head' not in step.get('run', '') for step in backend['steps'])
     assert all('pytest tests/' not in step.get('run', '') for step in backend['steps'])
 

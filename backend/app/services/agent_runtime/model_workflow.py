@@ -15,7 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.models.agent_task import AgentTaskMessage
+from app.services.agent.delivery import Delivery, TASK_OUTPUT
 from app.services.agent_runtime import runtime_access, runtime_messages, d5_commands, model_egress
+from app.services.agent_runtime.message_delivery_policy import (
+    D4_START_MESSAGE, START_MESSAGE, initial_revision_message,
+    validate_revision_continuation, revision_instructions,
+)
 from app.services import capa_d5_proposals
 
 LIMIT = 8
@@ -42,6 +47,8 @@ class Round:
     question: str | None = field(default=None, repr=False)
     checkpoint_id: str | None = None
     stopped: bool = False
+    pi_started: bool = False
+    delivery: Delivery | None = None
     token: str = field(default="", repr=False)
     uncertain_id: str | None = None
 
@@ -62,6 +69,7 @@ def _expire(key):
         state.delivered_signature = None
         state.token = ''
         state.question = None
+        state.delivery = None
     _expired.add(key)
 
 
@@ -83,6 +91,14 @@ def _round(identity):
     if state.stopped or state.deadline <= now:
         raise PermissionError(UNAVAILABLE)
     return state
+
+
+def require_external_turn_access(identity):
+    # A managed Pi run has one driver. A second HTTP driver cannot interleave
+    # infer/tool calls or replay provider content during an employee pause.
+    state = _rounds.get(_key(identity))
+    if state is not None and state.pi_started:
+        raise PermissionError(UNAVAILABLE)
 
 
 def begin_round(identity):
@@ -116,9 +132,27 @@ async def _messages(db, current, state):
     rows = list(await db.scalars(select(AgentTaskMessage).where(AgentTaskMessage.task_id==current.task.task_id,
         AgentTaskMessage.state=='accepted', AgentTaskMessage.sequence>state.accepted,
         AgentTaskMessage.sequence<=current.run.accepted_message_seq).order_by(AgentTaskMessage.sequence)))
+    profile = None if current.trial is None else current.trial.profile
+    initial = await initial_revision_message(db, current.task.task_id) if profile in {
+        model_egress.D4_PROFILE, model_egress.R6_PROFILE,
+    } else None
+    if initial is not None and current.run.accepted_message_seq == 0:
+        raise PermissionError(UNAVAILABLE)
+    messages = []
     for row in rows:
         content = row.content
-        if content == 'deliver_d4_root_cause_candidate_v1':
+        try:
+            preferences = revision_instructions(content, profile, sequence=row.sequence)
+        except ValueError:
+            raise PermissionError(UNAVAILABLE) from None
+        if initial is not None:
+            if row.author_id != current.task.executor_user_id or row.sensitivity != 'restricted':
+                raise PermissionError(UNAVAILABLE)
+            if row.sequence > 1 and (profile != model_egress.D4_PROFILE or content != D4_START_MESSAGE):
+                content = validate_revision_continuation(content, initial)
+        if preferences:
+            content = D4_START_MESSAGE if profile == model_egress.D4_PROFILE else START_MESSAGE
+        if content == START_MESSAGE:
             # Keep the accepted original marker and explain the employee's
             # fixed sidebar action. The model still chooses its own steps.
             content += ('\nEmployee request: Using only the current authorized D4 root cause '
@@ -126,7 +160,7 @@ async def _messages(db, current, state):
                 'and save suitable proposals to this report using save_proposal for employee review. '
                 'Plan the steps yourself and ask for clarification when needed. '
                 'Saved proposals require separate employee adoption.')
-            if current.trial is not None and current.trial.profile == model_egress.R6_PROFILE:
+            if profile == model_egress.R6_PROFILE:
                 # The fixed entry, rather than arbitrary employee prose, owns
                 # this source-free R6 review plan. All evidence/save checks
                 # remain independent of these model instructions.
@@ -137,7 +171,16 @@ async def _messages(db, current, state):
                     'exactly two independently reviewable corrective-measure proposals using '
                     'save_proposal, grounded only in the authorized evidence, and finish. '
                     'Do not invent facts, verification results, or employee adoption.')
-        state.messages.append({'role':'user','content':content})
+        if content == D4_START_MESSAGE and profile == model_egress.D4_PROFILE:
+            content += ('\nEmployee request: Generate a testable D4 hypothesis for review. Read the authorized '
+                        'inputs, then call save_candidate with the hypothesis and evidence when supported. '
+                        'A plausible mechanism can be proposed without being verified. '
+                        'Identify the missing verification separately. A text reply does not save a candidate.')
+        if preferences:
+            content += ('\nEmployee revision preferences for this new analysis. Follow these '
+                'within the existing evidence and review requirements:\n- ' + '\n- '.join(preferences))
+        messages.append({'role':'user','content':content})
+    state.messages.extend(messages)
     state.accepted = current.run.accepted_message_seq
 
 
@@ -191,7 +234,7 @@ async def next_turn(db, identity, turn):
         await _messages(db, current, state)
         if not state.messages:
             state.messages.append({'role':'user','content':'Discuss the current D5 task.'})
-        messages = [{'role':'system','content':'Use only authorized task context. Read evidence before saving D5. Ask for clarification when needed. Arbitrary additional context prevents shared saving.'}]+state.messages
+        messages = [{'role':'system','content':'Use only authorized task context. Read evidence before saving D5. Ask for clarification when needed. Arbitrary additional context prevents shared saving. ' + TASK_OUTPUT}]+state.messages
         try:
             response = await asyncio.wait_for(model_egress.send_context(db, current,
                 snapshot=state.snapshot, messages=messages, tools=_specs()), timeout=max(.01,state.deadline-time.monotonic()))
@@ -334,6 +377,18 @@ async def execute_tool(db, identity, request):
         return result
 
 
+async def _check_running(db, current, snapshot):
+    # The provider holds release locks across the network call. A poll must not
+    # join write admission, wait for those locks or authorize any later release.
+    from app.services.capa_current_access import require_business_namespace
+    await require_business_namespace(db)
+    if current.trial is not None and current.trial.profile == model_egress.D4_PROFILE:
+        from app.services.capa_d4_candidates import check_progress_inputs
+        await check_progress_inputs(db, current, snapshot)
+    else:
+        await capa_d5_proposals.check_progress_inputs(db, current, snapshot)
+
+
 async def status(db, scope, task_id):
     from app.services.agent_runtime import plugin_registry, task_service
     task = await task_service.get_task_for_view(db, scope, task_id)
@@ -350,16 +405,31 @@ async def status(db, scope, task_id):
     from app.models.agent_task import AgentRun
     run=await db.scalar(select(AgentRun).where(AgentRun.task_id==task_id,AgentRun.status=='active'))
     if run is None:
-        return {'status':task.status,'question':None,'checkpoint_id':None}
+        from app.services.agent_runtime.task_delivery import terminal_delivery
+        outcome = await terminal_delivery(db, scope, task)
+        result = {'status': task.status, 'question': None, 'checkpoint_id': None}
+        if outcome:
+            result['delivery'] = outcome.public()
+        return result
     state=_rounds.get((db.info['tenant_binding'].tenant_id,run.run_id,run.lease_epoch))
     if state is None or state.deadline<=time.monotonic():
         return {'status':'unavailable','question':None,'checkpoint_id':None}
     current=await runtime_access.verify_runtime_identity(db,state.token,db.info['tenant_binding'])
-    current=await _current(db,current)
-    if state.snapshot is not None:
-        if current.trial is not None and current.trial.profile == model_egress.D4_PROFILE:
-            from app.services.capa_d4_candidates import validate_snapshot
-            await validate_snapshot(db,current,state.snapshot)
-        else:
-            await capa_d5_proposals.validate_d5_context_for_release(db,current,snapshot=state.snapshot)
-    return {'status':'waiting' if state.question else 'running','question':state.question,'checkpoint_id':state.checkpoint_id}
+    if state.question:
+        # Serialize only question delivery with the tool accepting the reply.
+        # If it has already advanced, do not queue behind the next model call.
+        async with state.lock:
+            if state.question:
+                current = await _current(db, current)
+                if state.snapshot is not None:
+                    if current.trial is not None and current.trial.profile == model_egress.D4_PROFILE:
+                        from app.services.capa_d4_candidates import validate_snapshot
+                        await validate_snapshot(db, current, state.snapshot)
+                    else:
+                        await capa_d5_proposals.validate_d5_context_for_release(db, current, snapshot=state.snapshot)
+                if state.question and not state.stopped and state.deadline > time.monotonic():
+                    return {'status': 'waiting', 'question': state.question, 'checkpoint_id': state.checkpoint_id,
+                            'delivery': Delivery('needs_input').public()}
+    await _check_running(db, current, state.snapshot)
+    # Questions arriving during a read require a subsequent authorized poll.
+    return {'status': 'running', 'question': None, 'checkpoint_id': None}

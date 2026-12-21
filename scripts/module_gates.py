@@ -21,6 +21,11 @@ COLLECTION_DB = "postgresql+asyncpg://qms:collection@127.0.0.1:1/openqms_collect
 LAYERS = ("backend", "frontend", "browser")
 AGENT_BROWSER = "tests/e2e/test_quality_agent_product_browser.py"
 AGENT_BACKEND = "tests/quality_agent_gates"
+AGENT_FRONTEND = (
+    "src/components/agent/AssistantChat.test.tsx",
+    "src/components/agent/AgentSidebar.test.tsx",
+    "src/components/capa/R6ReportAssistant.test.tsx",
+)
 
 
 @dataclass(frozen=True)
@@ -65,9 +70,18 @@ MODULES = {
     "scar": module("scar", "scar_gates", frontend=("src/components/agent/AgentSCARDrafts.gate.test.tsx",)),
     "complaint-rma": module("complaint-rma", "complaint_rma_gates", seed=True),
     "customer-audit": module("customer-audit", "customer_audit_gates", seed=True),
-    "capa-8d": module("capa-8d", "capa_8d_gates", seed=True, frontend=(
-        "src/pages/capa/CAPADetailPage.r6.test.tsx", "src/components/capa/R6ReportAssistant.test.tsx",
-    )),
+    "capa-8d": ModuleGate(
+        ("tests/capa_8d_gates", "tests/test_capa_draft_api.py", "tests/capa/test_r6_d5_corrections.py"),
+        ("capa-8d-gates.spec.ts",),
+        (
+            "src/pages/capa/CAPADetailPage.r6.test.tsx", "src/components/capa/R6ReportAssistant.test.tsx",
+            "src/components/capa/R6ResultPanel.test.tsx", "src/components/capa/D4VerificationCard.test.tsx",
+            "src/components/capa/__tests__/D4VerificationCard.cause.test.tsx",
+            "src/components/capa/CapaStageEvidence.test.tsx", "src/components/capa/D5MeasureCorrection.test.tsx",
+            "src/components/capa/D4TextRedactionPreview.test.tsx", "src/api/capaD4TextPreview.test.ts",
+        ),
+        "tests.capa_8d_gates.seed_browser",
+    ),
     "internal-audit": module("internal-audit", "internal_audit_gates", seed=True),
     "quality-goal": module("quality-goal", "quality_goal_gates", seed=True),
     "management-review": module("management-review", "management_review_gates", seed=True),
@@ -127,6 +141,24 @@ def backend_paths(gate: ModuleGate) -> list[str]:
     return paths
 
 
+def ci_backend_groups() -> dict[str, tuple[str, ...]]:
+    """Expand the same module targets into files for the CI execution manifest."""
+    root = ROOT / "backend"
+    paths = {name: backend_paths(gate) for name, gate in MODULES.items()}
+    paths["agent"] = [AGENT_BACKEND]
+    groups = {}
+    for name, targets in paths.items():
+        files = set()
+        for target in targets:
+            path = root / target
+            matches = sorted(path.rglob("test_*.py")) if path.is_dir() else [path]
+            if not matches or not all(file.is_file() for file in matches):
+                raise ValueError(f"Empty backend module gate: {name}/{target}")
+            files.update(file.relative_to(root).as_posix() for file in matches)
+        groups[name] = tuple(sorted(files))
+    return groups
+
+
 def browser_args(gate: ModuleGate, collect: bool) -> list[str]:
     return [
         "npx", "--no-install", "playwright", "test", "--project=chromium", "--retries=0",
@@ -174,6 +206,8 @@ def run_browser(gate: ModuleGate, collect: bool, project: str) -> int:
 
 def run_agent(layer: str, collect: bool) -> int:
     root = Path(os.environ.get("AGENT_GATE_ROOT", str(AGENT_ROOT))).expanduser().resolve()
+    if layer == "frontend":
+        return run_frontend(root, AGENT_FRONTEND, collect)
     key = "AGENT_TEST_DATABASE_URL" if os.environ.get("AGENT_TEST_DATABASE_URL") else "TEST_DATABASE_URL"
     resource = os.environ.get("AGENT_TEST_RESOURCE_FILE") or os.environ.get("OPENQMS_TEST_RESOURCE_FILE")
     env = database_environment(key, collect, backend=root / "backend", resource=resource)
@@ -186,6 +220,11 @@ def run_agent(layer: str, collect: bool) -> int:
                root / "backend", env)
 
 
+def run_frontend(root: Path, paths: tuple[str, ...], collect: bool) -> int:
+    args = ["npx", "--no-install", "vitest", "list" if collect else "run", *paths]
+    return run(args, root / "frontend", test_environment())
+
+
 def run_module(name: str, layer: str, collect: bool, browser_project: str) -> int:
     if name == "agent":
         return run_agent(layer, collect)
@@ -193,8 +232,7 @@ def run_module(name: str, layer: str, collect: bool, browser_project: str) -> in
     if layer == "browser":
         return run_browser(gate, collect, browser_project)
     if layer == "frontend":
-        args = ["npx", "--no-install", "vitest", "list" if collect else "run", *gate.frontend]
-        return run(args, ROOT / "frontend", test_environment())
+        return run_frontend(ROOT, gate.frontend, collect)
     env = database_environment("TEST_DATABASE_URL", collect)
     args = [sys.executable, "-m", "pytest", "-q", *(["--collect-only"] if collect else []), *backend_paths(gate)]
     return run(args, ROOT / "backend", env)
@@ -205,14 +243,26 @@ def main() -> int:
     parser.add_argument("--module", action="append", choices=(*MODULES, "agent"), help="repeat to select modules")
     parser.add_argument("--layer", choices=(*LAYERS, "all"), default="all")
     parser.add_argument("--compose-browser", action="store_true", help="run the modules that use the Compose browser environment")
+    parser.add_argument("--shard", metavar="INDEX/TOTAL", help="select a Compose browser shard, starting at 1")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--collect", action="store_true", help="collect cases only")
     mode.add_argument("--list", action="store_true", help="show the module and layer inventory")
     args = parser.parse_args()
+    if args.shard is not None and not args.compose_browser:
+        parser.error("--shard requires --compose-browser")
     if args.compose_browser:
         if args.module or args.layer != "all":
             parser.error("--compose-browser selects its own modules and layer")
         names, layers = tuple(MODULES), ("browser",)
+        if args.shard is not None:
+            try:
+                index, total = map(int, args.shard.split("/"))
+            except ValueError:
+                parser.error("--shard must be INDEX/TOTAL, e.g. 1/4")
+            if not 1 <= index <= total <= len(names):
+                parser.error(f"--shard requires 1 <= INDEX <= TOTAL <= {len(names)}")
+            # Keep each module's seed, tests and cleanup together on one runner.
+            names = tuple(sorted(names)[index - 1::total])
     else:
         names = tuple(dict.fromkeys(args.module or (*MODULES, "agent")))
         layers = LAYERS if args.layer == "all" else (args.layer,)
@@ -220,7 +270,7 @@ def main() -> int:
         (name, layer)
         for name in names
         for layer in layers
-        if layer != "frontend" or (name in MODULES and MODULES[name].frontend)
+        if layer != "frontend" or name == "agent" or MODULES[name].frontend
     ]
     if not selected:
         parser.error("No gate test layer matches the selected modules")

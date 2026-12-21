@@ -325,6 +325,9 @@ def shared_receipt_api():
             self.notices = []
             self.statuses = []
 
+        def shared_get(self, path, raw=False):
+            return self.get(path, raw)
+
         def get(self, path, raw=False):
             if path == '':
                 return {'default_branch': 'main'}
@@ -365,6 +368,104 @@ def shared_receipt_api():
             self.statuses.append((context, state))
 
     return Fake()
+
+
+def test_shared_history_reused_across_prs_but_not_across_runs(monkeypatch, shared_receipt_api):
+    from collections import Counter
+
+    source = shared_receipt_api
+    monkeypatch.setenv('GITHUB_REPOSITORY', source.repo)
+    calls = Counter()
+
+    def get(path, raw=False):
+        calls[path] += 1
+        return source.get(path, raw)
+
+    api = m.API()
+    monkeypatch.setattr(api, 'get', get)
+    lease = source.receipt['queue_lease']
+    listing = '/actions/artifacts?name=shared-test-publication&per_page=100&page=1'
+    other = dict(source.pr, number=46)
+    assert m.publication(api, other, queue_lease=lease) is None
+    assert m.publication(api, source.pr, queue_lease=lease)['shared_test'] == source.receipt
+    assert m.publication(api, source.pr, queue_lease='d' * 32) is None
+    changed = dict(source.pr, body=SHARED_BODY.replace('刷新后', '重新登录后'))
+    assert m.publication(api, changed, queue_lease=lease) is None
+    assert calls == Counter(['', listing, '/actions/runs/42', '/actions/artifacts/9/zip'])
+
+    # A live deployment check must still query GitHub even for a known run ID.
+    monkeypatch.setenv('ORACLE_SHARED_TEST_ENABLED', 'true')
+    marker = m.deployment_marker(source.pr['head']['sha'], 42)
+    monkeypatch.setattr(m, 'bot_notices', lambda *_: [marker])
+    assert m.latest_notified_deployment(api, source.pr)['id'] == 42
+    assert calls['/actions/runs/42'] == 2
+
+    fresh = m.API()
+    monkeypatch.setattr(fresh, 'get', get)
+    source.receipt['queue_lease'] = 'd' * 32
+    assert m.publication(fresh, source.pr, queue_lease=lease) is None
+    assert calls[listing] == calls['/actions/artifacts/9/zip'] == 2
+
+
+def test_shared_history_does_not_retain_failed_or_oversized_downloads(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'owner/repo')
+    api = m.API()
+    path = '/actions/artifacts/9/zip'
+    get = Mock(side_effect=[OSError('download failed'), b'x' * 9000, b'retried'])
+    monkeypatch.setattr(api, 'get', get)
+    with pytest.raises(OSError):
+        api.shared_get(path, raw=True)
+    assert len(api.shared_get(path, raw=True)) == 9000
+    assert api.shared_get(path, raw=True) == b'retried'
+
+
+def test_rate_limit_retries_only_rejected_requests(monkeypatch):
+    import subprocess
+    import time
+    from unittest.mock import Mock
+
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'owner/repo')
+    monkeypatch.setenv('GITHUB_SERVER_URL', 'https://github.com')
+    monkeypatch.setenv('GITHUB_RUN_ID', '123')
+    limited = subprocess.CalledProcessError(1, 'gh', stderr=b'gh: API rate limit exceeded for installation. (HTTP 403)')
+    denied = subprocess.CalledProcessError(1, 'gh', stderr=b'gh: Resource not accessible (HTTP 403)')
+    run = Mock(side_effect=[limited, subprocess.CompletedProcess([], 0, b'{}'), limited, None, denied])
+    sleep = Mock()
+    monkeypatch.setattr(subprocess, 'run', run)
+    monkeypatch.setattr(time, 'sleep', sleep)
+    api = m.API()
+    assert api.get('/pulls/45') == {}
+    api.status('a' * 40, m.ACCEPT, 'pending', '检查中')
+    assert run.call_args_list[2] == run.call_args_list[3]
+    with pytest.raises(subprocess.CalledProcessError):
+        api.get('/pulls/46')
+    assert run.call_count == 5
+    assert sleep.call_count == 2
+
+
+def test_persistent_rate_limit_stops_reconciliation(monkeypatch):
+    import subprocess
+    import sys
+    import time
+    from unittest.mock import Mock
+
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'owner/repo')
+    monkeypatch.setattr(sys, 'argv', ['pr-preview-acceptance.py'])
+    monkeypatch.setattr(m.API, 'pages', lambda *_: [dict(number=n, head={'sha': 'a' * 40}) for n in (45, 46)])
+    status = Mock()
+    monkeypatch.setattr(m.API, 'status', status)
+    monkeypatch.setattr(m, 'reconcile', lambda api, pr, summary: api.get('/actions/runs/42'))
+    run = Mock(side_effect=subprocess.CalledProcessError(1, 'gh', stderr=b'gh: Too Many Requests (HTTP 429)'))
+    sleep = Mock()
+    monkeypatch.setattr(subprocess, 'run', run)
+    monkeypatch.setattr(time, 'sleep', sleep)
+    with pytest.raises(m.RateLimitExceeded):
+        m.main()
+    assert run.call_count == 3
+    assert [args[0] for args, _ in sleep.call_args_list] == [60, 120]
+    status.assert_not_called()
 
 
 @pytest.mark.parametrize('event', ['schedule', 'workflow_dispatch', 'workflow_run'])
@@ -867,7 +968,9 @@ def test_r6_web_progress_requires_complete_current_evidence_then_human_signature
     for stage, hint in [('ready', '🟢 可以开始验收'), ('confirmed', '完成独立验证'), ('verified', 'AI 生成措施')]:
         env['r6_progress'] = dict(report_id=report, stage=stage)
         run, text = notice()
-        assert hint in text and text.count(f'/capa/{report}') == 2
+        assert hint in text and text.count(f'/capa/{report}') == 3
+        assert 'demo-engineer' in text and '私密链接' not in text and 'r6-staff' not in text
+        assert f'[打开 8D 报告，体验 AI 根因分析与措施生成]({m.MAC_SHARED_TEST_URL}/capa/{report})' in text
         assert '受阻' not in text and '/preview-accept' not in text
         api.comments = [comment(body=body)]
         assert not m.verified_acceptance(api, api.pr, run, digest)

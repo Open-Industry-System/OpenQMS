@@ -36,7 +36,23 @@ python3 scripts/module_gates.py --collect
 
 此前通用的账号、FMEA 和 CAPA 浏览器冒烟由对应模块门禁接管。账号导航和 PFMEA 建草稿、列表重开、推荐入口已纳入门禁。CAPA 真实阶段推进、AI 草稿和外部联动的独立验证沿用专项用例。
 
-GitHub Actions 使用同一批业务门禁。全量后端自动收集业务门禁，包括 Agent 的取数、草稿和任务生命周期用例。按模块路由的后端检查同时选择相关业务门禁和技术回归。前端检查在类型检查和构建后执行登记的 Vitest 门禁。浏览器保护在已核验的数据库中运行完整 Agent 门禁。其余模块由 `module-browser` 调用 `python3 scripts/module_gates.py --compose-browser`，每个模块使用独立的 Compose 测试数据。门禁失败会使对应检查失败。
+GitHub Actions 的业务测试以 [模块清单](../scripts/module_gates.py) 为准。对指向 `main` 的 PR 和 `main` 推送，`Test OpenQMS` 按以下方式执行。
+
+| 任务 | 自动执行内容 |
+|---|---|
+| `backend-gates` | 核验、迁移独占测试库，一次运行全部登记模块的后端用例。按文件核对收集和执行记录，拒绝空模块、漏跑、跳过和失败。 |
+| `frontend-checks` | 类型检查、生产构建和登记的 Vitest 用例。 |
+| `browser-protection` | 在独立测试库上运行完整 Agent Chromium 门禁，包含目标场景。 |
+| `module-browser` | 将 19 个 Compose 模块分给 4 台独立运行器并行执行，各组内逐模块重置测试数据。 |
+| `backend-tests` | 汇总后端与 Compose 结果，核对本次提交、模块列表、执行命令及计数，发布部署所需的 API 回执。 |
+
+Compose 按模块名排序后轮流分给各组，同一模块的种子、用例和清理始终在同一台运行器上执行。单组失败时，其余组继续执行，最终由 `backend-tests` 拦截失败。Agent 浏览器门禁独立运行。
+
+本地可用 `python3 scripts/module_gates.py --compose-browser --shard 1/4 --list` 查看第 1 组，去掉 `--list` 可复跑该组。省略 `--shard` 时仍按原顺序执行所有 Compose 模块。同一宿主上的各组共用固定端口，请依次运行。
+
+可信基线策略继续决定是否允许跳过。无需预览回执时，符合白名单的文档或展示改动可跳过后端，纯文档还可跳过 Compose。需要执行后端时，旧路由返回的技术分组仅作为分类信息。另保留分支保护及部署要求的 SDK 三版本、Oracle 自动化和 PR 文档检查。
+
+自动业务测试不再包含清单以外的技术回归。按改动另跑 `make check-backend`（含迁移、权限、并发和进程测试）及 `make check-browser`（含只读恢复、CAPA 与 D4 专项）。D8 发布前预检仍可单独运行 `make doc-gate-preflight`。[调整前的分支、用例与耗时盘点](development/ci-inventory-2026-12-14.md)
 
 Compose 模块门禁可以在未配置 Agent 附件测试的情况下运行。附件测试由其专项入口生成并传入专用随机值。
 
@@ -50,7 +66,34 @@ Agent 门禁默认从当前检出运行。Chromium 依赖经过归属核验的�
 
 R6 合流后的 Agent Chromium 门禁沿用统一入口，旧试点的撤权检查并入 AG-11、AG-20、AG-22 的联合用例。撤权时清除已展示内容和已选任务，并验证员工直连原请求会被拒绝。R6 的切换、候选确认和兼容读取仍由专用浏览器与服务测试覆盖。
 
-R6 员工入口位于报告的 D4 和 D5。点「AI 分析根因」或「AI 生成措施」后，在右侧查看进度、回答 Agent 的确认问题，并核对当前任务的结果。验收时应确认点击「是，填入 D4」或「是，填入 D5」前报告没有写入，写入后仍停留在当前步骤。D4 须独立录入验证，D5 可从报告核对实际采纳的措施。员工最终审核后在报告上点击「下一步」。原生合成浏览器的 `question-d4` 场景覆盖新发起入口、Agent 提问以及当前任务结果卡，服务测试继续覆盖写入权限和版本校验。
+[R6 共享租约](shared-test-queue.md#r6-报告聊天签收)的账号和浏览器授权另有三组检查。根目录运行 `python3 -m pytest -q tests/test_r6_linux_preview.py tests/test_oracle_shared_test_remote.py tests/test_pr_preview_acceptance.py`，在已登记隔离库的 backend 目录运行 `python -m pytest -q tests/test_r6_preview_accounts.py`。安装 Playwright Chromium、OpenSSL 并在本机备好 `caddy:2-alpine` 后，根目录运行 `node frontend/e2e/r6-preview-access.mjs`。此项用临时 HTTPS 入口和回显服务检查公开登录、未授权拒绝、过期、退出及重新授权，不调用真实模型。网页操作与最终人工签收仍需在本轮真实租约验证。
+
+本地 Agent 后端使用 Node 22.19 或以上版本。先在仓库根目录执行 `npm ci --prefix backend/pi-agent --omit=dev --ignore-scripts`。在已登记的隔离测试环境从 backend 执行 `python -m pytest -q tests/services/agent/test_pi_agent.py tests/services/agent/test_harness_loop.py`，检查真实 Pi 进程的多工具顺序、等待、撤权和回执重试。移除 Pi 的反例使用临时空目录，必须在零模型调用时失败。受管 D4/D5 的浏览器场景使用真实 Pi 与合成模型，不能代替真实模型验收。
+
+在上述隔离环境从根目录执行 `python scripts/module_gates.py --module agent --module capa-8d --layer backend`，并分别运行 `--layer frontend` 和 `--layer browser`。[AG-25](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-25-从执行到员工可核对的结果) 用真实 Pi 与合成回复测试公共交付。真实模型另在独占环境用同一份合成 8D 完成 D4 候选、工程师确认、独立验证和来源证明，D5 等待补充后继续。逐项核对工作流、业务记录、重启后读回、无权账号拒绝和模型审计。禁止以推理次数或任务结束替代员工可见结果。
+
+[AG-26](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-26-长推理进度与撤权) 在模型持锁时并发读取进度，并在首次可撤权时验证拒绝交付。前端用虚拟时钟覆盖 60 秒等待、超时、断网、恢复和自动展示。真实模型验收应同时轮询原任务，记录请求耗时，区分等待员工补充和实际连接故障。
+
+登录后从任一主布局页面点击右下角「AI 助手」，应打开同一个右侧对话窗口。打开或切换页面不得自行请求模型。运行 `make check-module-gates MODULE=agent LAYER=frontend` 检查助手和任务侧栏。按[助手权限表](permissions.md#ai-助手)复核以下场景。
+
+- 仅有 `agent_task CREATE` 时可询问一般方法，不能检索内部案例。仅有 `knowledge_graph VIEW` 时可直接使用知识问答。两项都有时可切换模式，两项都没有时常规问答输入框禁用。撤权后不得交付受限回答或操作。
+- 在有可用安装的 8D 报告同时要求查看历史和准备调查。核对 Pi 可组合操作，点击「前往 Agent 任务设置」与「Agent 任务」中的「以本报告创建任务」进入同一表单。提交前不得创建任务。切换报告后创建表单清空，已选任务仍绑定原报告。
+
+进入 8D 时应显示当前单号和相应阶段的操作，离开后不再显示这份报告的信息。D4 和 D5 保留快捷入口，旧 DAG 推荐和旧 AI 草稿入口在 `legacy` 下也不应出现。点「AI 分析根因」或「AI 生成措施」后，在右侧查看进度、回答 Agent 的确认问题，并核对当前任务的结果。完成后分析过程应默认收起，点「查看分析过程」可回看。D4 分组核对支持依据、反对依据和待补充信息，全文替换时改动最终根因后必须重新核对差异。D5 展开单条依据不应自动选中措施。验收时应确认点击「是，填入 D4」或「是，填入 D5」前报告没有写入，写入后仍停留在当前步骤。D4 须独立录入验证，D5 可从报告核对实际采纳的措施。员工最终审核后在报告上点击「下一步」。原生合成浏览器的 `question-d4` 场景覆盖新发起入口、Agent 提问以及当前任务结果卡，服务测试继续覆盖写入权限和版本校验。
+
+在已登记的隔离环境从根目录运行 `python3 scripts/module_gates.py --module agent --module capa-8d`。只复验 D4 浏览器交互可运行 `make check-module-gates MODULE=capa-8d LAYER=browser`。[8D-07](../frontend/e2e/specs/m1-core/capa-8d-gates.spec.ts) 使用两份 [PV-42 合成报告](../backend/tests/capa_8d_gates/seed_browser.py)。
+
+- 工程师分别打开空记录与已有验证记录的 D4 报告，展开右侧助手。核对单号和阶段。等待至少两次验证列表 GET 成功，期间检查内容节点保留、卡片高度稳定、没有加载动画。禁用轮询也会失败。打开助手不应请求旧推荐或写业务数据。
+- 任务运行时关闭时，页面不得请求 `/api/agent/tasks/availability`。关闭[正文脱敏候选预览](development/capa-d4-text-preview.md)时，能力接口应明确返回关闭，页面不请求报告级预览，全程检查控制台及 HTTP 错误。前端门禁另测旧服务缺少开关、启用后按报告授权、撤权清空和迟到响应不能恢复证据。后端门禁检查预览开关与模型配置相互独立。直接访问关闭的接口仍应返回 404，专项用例见 [预览 API](../backend/tests/api/test_d4_text_preview.py)。
+
+R6 还应复核以下交互。运行 `python3 scripts/module_gates.py --layer frontend --module capa-8d`，并在已登记的隔离库中从 backend 运行 `python -m pytest -q tests/services/agent_runtime/test_r6_revision_feedback.py`。后者使用合成模型接收请求，验证处理流程、权限和保存结果。真实模型的措辞质量及共享站签收需另验。
+
+1. 在抽屉底部输入“请精简，补充验证方法”，核对界面识别的方向，再点「重新生成」。也可按 Enter 发送，Shift+Enter 换行。只发送显示的修改方向，未识别或互相矛盾的要求不能提交。新增事实先在报告或 FMEA 维护。新一轮使用新任务，丢失创建响应后用原请求重试。D5 必须再次确认按现有资料继续。
+2. 在同一个聊天窗口展开「查看报告历史建议」，核对各轮根因候选、措施建议、状态和来源。刷新报告后仍可从常驻入口查看，无需再次调用模型。撤销权限后旧内容应清除。
+3. D4 确认后在「根因分析」核对正文，新增验证默认引用该正文。D5 空白报告应直接显示「新增措施」，不调用 AI 也能新建、取消和保存首条。之后在「永久纠正措施」统一查看采纳项和手工项。采纳后点「补充执行信息」，只传措施引用、版本及执行信息。点「新增措施」才手写新正文。两者均提交到 `corrective-actions`。更正后仍可在同一条查看执行信息。另用有历史正文的报告验证版本化 PUT 不含受限措施。见 [8D-07 与 8D-08](user-stories/US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md)。
+4. 填入 D4 后保持当前阶段，在「修改建议」输入「还有没有别的根因」，点击「重新生成」。核对新任务只发送固定方向和获准资料，已有根因及其确认记录不变，新假设待确认。重新打开已保存报告，在「AI 对话」提出相同问题，模型可建议「分析其他可能根因」。点击前没有新任务。未保存编辑、撤权或切换阶段不得沿用旧入口。
+5. 核对单条假设、依据数量和折叠的分析过程。展开依据核对鱼骨图方向、5Why 的证据缺口及可证伪的检查，缺资料时不得编造。查看历史时当前结果不重复显示，D5 历史按需展开。确认成功后的首次刷新不应误报冲突，之后外部修改仍须重新核对。
+6. 在 D4 先提交「通过」，再给这条验证补关联 FMEA 原因。进入 D5 后点击「AI 生成措施」，应在助手中核对来源。首次确认前不创建任务。确认后验证记录不变，只新增一份证明，重新读取批准配置并启动一次生成。重复点击、切换页面、撤权、材料或来源变化时不得沿用旧确认。放弃确认仍能手工维护。无批准模型时不请求验证详情。在已登记的原生隔离环境中从 backend 执行 `python -m pytest -q tests/services/agent_runtime/test_r6_d4_delivery.py -k d5_source_confirmation` 验证拒绝路径、合成模型交付与建议保存。
 
 其他已有 AI 草稿入口的模块可复用 `frontend/src/test-support/assistantHandoffGate.ts` 验证人工交接。用例提供真实页面或组件的操作，并从受测边界读取记录快照。通用断言检查预览期间未写入、决定只产生对应的写入或取消效果，以及阶段推进须经独立操作。
 
@@ -195,7 +238,7 @@ controller 已登记的 PG container、volume 与其他项目资源。
 
 ### GitHub 边界
 
-自动 workflow 在所有分支 push 与指向 `main` 的 PR 运行；fork PR 无密钥。真实 live
+自动 workflow 在 `main` push 与指向 `main` 的 PR 运行，fork PR 无密钥。真实 live
 和 scanner 仅为 `workflow_dispatch`，只允许 main：preflight 先冻结 main SHA，
 后续 job checkout 该 SHA。summary 验证实际 receipt 的 SHA、完整计数、命令、
 退出码和非空 log；scanner 还必须有两个 stage、实际 observations 与成功 cleanup；

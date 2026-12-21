@@ -16,6 +16,10 @@
 
 初次授权发现受信 PR 的 base 已落后于默认分支时，运行摘要会记录 `superseded` 并跳过部署。部署前复查仍会拒绝期间失效的候选提交。回执的 SHA、状态或退出码不合格时，门禁按对应字段报告失败。
 
+[发布门禁](../scripts/oracle-ci-gate.py)读取 GitHub 元数据或下载回执时，遇到 HTTP 408、500、502、503、504、超时、连接中断、临时 DNS 故障或响应读取中断，最多重试两次，默认分别等待 2 秒和 4 秒。若响应带有 `Retry-After`，至少等待指定秒数。只接受 0 至 60 秒的整数值，超出范围或格式无效时直接失败。HTTP 429 仅在带有效 `Retry-After` 时重试。
+
+重试只重新发起当前 GET 请求，保留每次请求的 30 秒超时。重试提示写入标准错误，标准输出仍供工作流读取 JSON。权限不足、回执不符、提交过期或重试耗尽都会阻止发布。此机制不会重复执行迁移或上线操作。
+
 控制器在 stage 前与 rollout/publish 前重复授权，等待队列后也重新检查。GitHub concurrency 禁止取消迁移中的发布；主机 flock 进一步约束所有生产与预览操作。GitHub concurrency 队列只保留有限 pending 运行，因此此设计发布最新有效提交，不保证逐个发布所有中间提交。
 
 生产保留 [生产部署串行门禁](deployment.md)：不可变 archive、tracked path/hash/mode manifest、image revision/ID、目标运行时数据库身份、独立 GitHub runner 测试库、目标 SSH tunnel，以及 `make deploy-release` 的迁移→检查→preflight→rollout 顺序。测试库必须按照资源注册/标签协议创建，不能复用业务数据库。自动化 `CHECK_CMD` 是受信的实时 CI attestation：必须验证当前成功运行的三个 SDK matrix job，以及 api/browser/frontend 完整 receipts 与精确 SHA。候选分支的 pip/npm/hooks/Makefile/tests 不在持有 SSH 凭据的 runner 上执行；迁移、初始化、preflight 在受限目标应用容器内运行，仅拥有对应数据库凭据，不挂载部署密钥、Docker socket 或控制器源码。人工 `make deploy-release` 的默认 CHECK_CMD 仍是全量 make check。

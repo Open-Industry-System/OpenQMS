@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import stat
 import sys
@@ -17,7 +18,6 @@ from urllib.parse import urlsplit
 PRIVATE = Path('/run/openqms-r6-acceptance')
 POLICY = PRIVATE / 'policies.json'
 ADMIN_EMAIL = 'r6-enrollment@example.test'
-EMPLOYEE = 'r6-staff'
 DB_NAME = 'qms_preview'
 CREDENTIAL_REF = 'r5-env:R5_MODEL_CREDENTIAL_R6_ACCEPTANCE'
 PROFILES = {
@@ -28,16 +28,26 @@ PIN_FIELDS = {'artifact', 'artifact_sha256', 'interpreter', 'interpreter_sha256'
               'launcher_sha256', 'linux_runner_sha256'}
 ISSUANCE_RECORD = 'issuance.sha256'
 SHARED_ROLES = {'engineer': 'field_qe', 'manager': 'manager'}
-PUBLIC_DEMO = {
-    'viewer': ('viewer', 'Viewer@2026'),
-    'demo-engineer': ('field_qe', 'DemoEngineer@2026'),
-    'demo-manager': ('manager', 'DemoManager@2026'),
-}
+INITIALIZER = '/run/openqms-preview-initialize.py'
+
+
+def demo_accounts():
+    # The same trusted, read-only initializer supplies the login page build.
+    public = runpy.run_path(INITIALIZER)
+    viewer = public['PUBLIC_VIEWER']
+    accounts = {viewer['username']: ('viewer', viewer['password'])}
+    for name, (source, _, password) in public['PUBLIC_DEMO_USERS'].items():
+        accounts[name] = (SHARED_ROLES[source], password)
+    if {name: role for name, (role, _) in accounts.items()} != {
+        'viewer': 'viewer', 'demo-engineer': 'field_qe', 'demo-manager': 'manager',
+    }:
+        raise ValueError('unexpected public demo roles')
+    return accounts
 
 
 def checked_request(data, env, *, now):
     if not isinstance(data, dict) or set(data) != {
-        'lease', 'expires_at', 'employee_password', 'shared_passwords', 'model', 'base_url', 'api_port', 'artifacts'
+        'lease', 'expires_at', 'shared_passwords', 'model', 'base_url', 'api_port', 'artifacts'
     }:
         raise ValueError('invalid R6 enrollment input')
     lease = data['lease']
@@ -53,8 +63,6 @@ def checked_request(data, env, *, now):
             or sys.platform != 'linux' or os.getuid() != 2002 or os.getgid() != 2002):
         raise ValueError('R6 enrollment requires the isolated shared preview')
     if (type(data['expires_at']) is not int or not now < data['expires_at'] <= now + 72 * 3600
-            or not isinstance(data['employee_password'], str)
-            or not re.fullmatch('[A-Za-z0-9_-]{48}', data['employee_password'])
             or not isinstance(data['model'], str) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9._:-]{0,99}', data['model'])
             or data['base_url'] != 'http://127.0.0.1:18563/v1'
             or type(data['api_port']) is not int or data['api_port'] != 8000):
@@ -63,7 +71,7 @@ def checked_request(data, env, *, now):
     if (not isinstance(passwords, dict) or set(passwords) != set(SHARED_ROLES)
             or not all(isinstance(value, str) and re.fullmatch('[A-Za-z0-9_-]{48}', value)
                        for value in passwords.values())
-            or len({data['employee_password'], *passwords.values()}) != 3):
+            or len(set(passwords.values())) != len(SHARED_ROLES)):
         raise ValueError('invalid R6 shared credentials')
     artifacts = data['artifacts']
     if not isinstance(artifacts, dict) or set(artifacts) != set(PROFILES):
@@ -94,7 +102,7 @@ def issuance_digest(data):
 
 
 def bind_issuance(directory, digest):
-    # Root chooses this exact lease and its password. Store only the request digest
+    # Root chooses this lease and the private shared credentials. Store only the request digest
     # so concurrent retries cannot replace accounts, approvals, or the test window.
     digest = digest.encode()
     try:
@@ -191,21 +199,27 @@ async def prepare_fixture(db, tenant, data):
     db.add_all([UserFactory(user_id=admin.user_id, factory_id=line.factory_id),
         UserProductLine(user_id=admin.user_id, product_line_code=line.code)])
 
-    accounts = PUBLIC_DEMO | {name: (role, data['shared_passwords'][name])
+    demo = demo_accounts()
+    accounts = demo | {name: (role, data['shared_passwords'][name])
                               for name, role in SHARED_ROLES.items()}
+    users = {}
     for name, (role, password) in accounts.items():
+        # Public demo roles keep their ordinary scope. The R6 sample is the
+        # initial factory only for those roles, never for the private D4 pair.
+        lines = (line, default_line) if name in demo else (default_line,)
         user = User(username=name, display_name=name, password_hash=hash_password(password),
-            role_id=roles[role], legacy_role=role, factory_id=default_line.factory_id, is_active=True)
+            role_id=roles[role], legacy_role=role, factory_id=lines[0].factory_id,
+            factory_grants_registered=True, is_active=True)
         db.add(user)
         await db.flush()
-        db.add_all([UserFactory(user_id=user.user_id, factory_id=default_line.factory_id),
-            UserProductLine(user_id=user.user_id, product_line_code=default_line.code)])
-    user = User(username=EMPLOYEE, display_name='R6 验收质量工程师', password_hash=hash_password(data['employee_password']),
-        role_id=roles['field_qe'], legacy_role='field_qe', factory_id=line.factory_id, is_active=True)
+        users[name] = user.user_id
+        for scope in lines:
+            db.add_all([UserFactory(user_id=user.user_id, factory_id=scope.factory_id),
+                UserProductLine(user_id=user.user_id, product_line_code=scope.code)])
     fmea = FMEADocument(fmea_id=fmea_id, document_no='R6-ACCEPTANCE-FMEA', title='验收用 FMEA（合成数据）',
         fmea_type='PFMEA', factory_id=line.factory_id, product_line_code=line.code, created_by=admin.user_id,
         graph_data={'nodes': [{'id': CAUSE, 'type': 'FailureCause', 'name': '定位销磨损，模拟量测孔径偏大'}], 'edges': []})
-    db.add_all([user, fmea])
+    db.add(fmea)
     await db.flush()
     # Start the isolated synthetic report at D4. No root, verification, source
     # proof, candidate, task, or measure is seeded. Employees exercise all
@@ -215,9 +229,8 @@ async def prepare_fixture(db, tenant, data):
         d2_description='样件批次 LOT-SYN-R6，抽测 10 件中 2 件孔径超过 10.05 mm 的图纸上限。',
         d3_interim='已隔离模拟批次，登记复测结果并暂缓移交下一工序。',
         factory_id=line.factory_id, product_line_code=line.code, fmea_ref_id=fmea_id, fmea_node_id=CAUSE,
-        created_by=user.user_id)
-    db.add_all([report, UserFactory(user_id=user.user_id, factory_id=line.factory_id),
-        UserProductLine(user_id=user.user_id, product_line_code=line.code),
+        created_by=users['demo-engineer'])
+    db.add_all([report,
         AuditLog(table_name='capa_eightd', record_id=report_id, action='SEED_R6_ACCEPTANCE',
             operated_by=admin.user_id, factory_id=line.factory_id, changed_fields={'synthetic': True})])
     await db.flush()

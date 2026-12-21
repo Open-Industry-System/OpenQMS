@@ -4,13 +4,13 @@ import logging
 import time
 import uuid
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.models.user import User
-from app.schemas.search import QAResponse, QASource, SearchResultItem, SemanticSearchResponse
+from app.schemas.search import QARequest, QAResponse, QASource, SearchResultItem, SemanticSearchResponse
 from app.services.capa_d4_material import ordinary_capa_predicate
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,47 @@ class SearchService:
     def __init__(self, db: AsyncSession, embedding_provider=None):
         self.db = db
         self.embedding = embedding_provider
+        # Request-local coordinates survive the commit without exposing product
+        # lines on the public QASource schema.
+        self._qa_sources: set[tuple[str, str | None]] = set()
+
+    async def require_knowledge(self, scope):
+        from app.services.capa_current_access import current_module_access
+
+        levels, factories, lines = await current_module_access(
+            self.db, scope, Module.KNOWLEDGE_GRAPH, PermissionLevel.VIEW,
+        )
+        # Never use the ORM identity's stale role for search filtering after a reassignment.
+        if await self.db.scalar(select(User.role_id).where(User.user_id == scope.user.user_id)) != scope.user.role_id:
+            raise PermissionError
+
+        if not self._qa_sources:
+            return
+        for entity_type, _ in self._qa_sources:
+            module = ENTITY_MODULE_MAP.get(entity_type)
+            if module is None or levels.get(module, 0) < PermissionLevel.VIEW:
+                raise PermissionError
+        factory_ids = factories.accessible_factory_ids
+        if lines.mode == "ALL" and factory_ids is None:
+            return
+        from app.models.product_line import ProductLine
+
+        required = {code for _, code in self._qa_sources}
+        if None in required or (lines.mode != "ALL" and not required.issubset(lines.codes or [])):
+            raise PermissionError
+        query = select(ProductLine.code).where(ProductLine.code.in_(required), ProductLine.is_active.is_(True))
+        if factory_ids is not None:
+            query = query.where(ProductLine.factory_id.in_(factory_ids))
+        if required != set(await self.db.scalars(query)):
+            raise PermissionError
+
+    async def authorized_ask(self, body: QARequest, scope, tenant_schema: str) -> QAResponse:
+        from app.services.egress_guard import with_delivery_guard
+
+        self._qa_sources.clear()
+        return await with_delivery_guard(lambda: self.require_knowledge(scope), lambda: self.ask(
+            **body.model_dump(), user=scope.user, tenant_schema=tenant_schema,
+        ))
 
     async def require_current_capa_sources(self, user, sources):
         from app.services.capa_d4_material import legacy_capa_read_binding
@@ -50,7 +91,6 @@ class SearchService:
 
     async def _get_user_product_lines(self, user: User) -> list[str] | None:
         """Resolve active lines and factory grants for the current request."""
-        from sqlalchemy import select
 
         from app.core.factory_scope import get_user_factory_ids, get_user_product_line_codes, resolve_factory_scope
         from app.models.product_line import ProductLine
@@ -130,7 +170,6 @@ class SearchService:
 
         if product_type_code:
             from app.models.product_line import ProductLine
-            from sqlalchemy import select
 
             type_pls = await self.db.execute(
                 select(ProductLine.code).where(
@@ -290,6 +329,8 @@ class SearchService:
                 query_time_ms=elapsed,
             )
 
+        self._qa_sources = {(r.entity_type, r.product_line_code) for r in search_result.results
+                            if r.entity_type != "capa"}
         sources = []
         for r in search_result.results:
             sources.append(QASource(

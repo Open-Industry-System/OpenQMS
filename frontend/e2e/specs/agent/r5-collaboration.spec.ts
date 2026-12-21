@@ -10,6 +10,10 @@ async function login(page:Page,context:BrowserContext,credentials:{username:stri
   await page.locator('button[type=submit]').click();await expect(page).toHaveURL(/dashboard/);
   await page.goto(`/capa/${report}`);
 }
+async function suggestions(page:Page){
+  await page.getByRole('button',{name:'AI 助手',exact:true}).click();
+  await page.getByRole('button',{name:'查看报告历史建议',exact:true}).click();
+}
 test('two roles collaborate on R5 proposals with immutable sidebar recipients',async({page,context,browser})=>{
   await login(page,context,details);
   await page.getByRole('button',{name:'Agent 任务',exact:true}).click();
@@ -17,8 +21,7 @@ test('two roles collaborate on R5 proposals with immutable sidebar recipients',a
   await expect(page.getByText('当前接收方：synthetic A · 1',{exact:true})).toBeVisible();
   await page.getByLabel('选择处理范围检查点',{exact:true}).selectOption(details.checkpoint);
   await expect(page.getByRole('region',{name:'检查点部分撤回'})).toBeVisible();
-  await page.getByRole('button',{name:'关闭任务侧栏',exact:true}).click();
-  await page.getByRole('button',{name:'以本报告创建任务',exact:true}).click();
+  await page.getByRole('dialog',{name:'Agent 任务'}).getByRole('button',{name:'以本报告创建任务',exact:true}).click();
   await page.getByLabel('插件安装',{exact:true}).selectOption(details.installation);
   await expect(page.getByLabel('新任务类型',{exact:true})).toHaveValue('d5');
   const picker=page.getByLabel('新任务模型',{exact:true});
@@ -42,6 +45,7 @@ test('two roles collaborate on R5 proposals with immutable sidebar recipients',a
   const second=await browser.newContext();const coworker=await second.newPage();
   try{
     await login(coworker,second,colleague);
+    await suggestions(coworker);
     const panel=coworker.getByText('Agent D5 建议',{exact:true});await expect(panel).toBeVisible();
     await expect(coworker.locator('p').filter({hasText:/^T8 Agent 原文$/})).toBeVisible();
     await coworker.getByLabel(`最终措施 ${details.proposal}`,{exact:true}).fill('T8 同事确认最终措施');
@@ -52,9 +56,11 @@ test('two roles collaborate on R5 proposals with immutable sidebar recipients',a
     await expect(coworker.getByText(new RegExp(`采纳人 ${colleague.user_id}`))).toBeVisible();
     await coworker.reload();
     await expect(coworker.getByText('T8 同事确认最终措施',{exact:true})).toBeVisible();
+    await suggestions(coworker);
     await expect(coworker.locator('p').filter({hasText:/^T8 Agent 原文$/})).toBeVisible();
     await page.getByRole('button',{name:'关闭任务侧栏',exact:true}).click();
     await expect(page.getByRole('button',{name:'关闭任务侧栏',exact:true})).toBeHidden();
+    await suggestions(page);
     await page.getByRole('button',{name:'刷新建议',exact:true}).click();
     await expect(page.getByText('已采纳',{exact:true})).toBeVisible();
     await expect(page.getByText('T8 同事确认最终措施',{exact:true})).toBeVisible();

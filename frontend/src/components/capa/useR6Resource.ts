@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {useCapaChildRequests} from './useCapaViewRequests';
 /** Current view ownership covers reads, mutations, retries and their reloads. */
-export function useR6Resource<T>(report:string,selection:string,read:(signal:AbortSignal)=>Promise<T>){
+export function useR6Resource<T>(report:string,selection:string,read:(signal:AbortSignal)=>Promise<T>,successNotice='操作已确认'){
  const requests=useCapaChildRequests(report,selection);
  const reader=useRef(read);reader.current=read;
  const fingerprint=useRef<{owner:typeof requests;value:string}|null>(null);
@@ -34,7 +34,14 @@ export function useR6Resource<T>(report:string,selection:string,read:(signal:Abo
   if(busyRef.current||snapshot?.owner!==requests)return;
   const request=requests.begin();if(!request.current())return;
   busyRef.current=true;setBusy(true);setNotice('提交中');
-  try{await run(request.signal);if(request.current()){clear();setNotice('操作已确认');setRevision(v=>v+1);}}
+  try{
+   await run(request.signal);
+   if(request.current()){
+    // The mandatory read after our own write establishes the next polling baseline.
+    fingerprint.current=null;
+    clear();setNotice(successNotice);setRevision(v=>v+1);
+   }
+  }
   catch(error){if(!request.current())return;
    const status=(error as {response?:{status?:number}})?.response?.status;
    if(status&&[400,401,403,404,409,413,422].includes(status)){clear();setNotice('权限或材料已变化，请刷新后重新核对。');setRevision(v=>v+1);}

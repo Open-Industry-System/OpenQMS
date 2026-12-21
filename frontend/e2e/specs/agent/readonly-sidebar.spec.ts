@@ -220,8 +220,7 @@ test(`actual readonly sidebar ${scenario}`, async ({ page, context }) => {
   await expect(page.getByRole('combobox', { name: '选择任务' })).toHaveValue(taskId);
   await expect(page.getByRole('link', { name: `目标报告 ${report}` })).toBeVisible();
   expect((await fixture(page, 'state')).tasks).toHaveLength(1);
-  await page.getByRole('button', { name: '关闭任务侧栏' }).click();
-  await page.getByRole('button', { name: '以本报告创建任务' }).click();
+  await page.getByRole('dialog', { name: 'Agent 任务' }).getByRole('button', { name: '以本报告创建任务' }).click();
   await page.getByRole('textbox', { name: '初始指令' }).fill('显式为报告 B 创建任务');
   const create = page.waitForResponse(r => r.request().method()==='POST' && new URL(r.url()).pathname==='/api/agent/tasks');
   await page.getByRole('button', { name: '创建任务', exact: true }).click();
@@ -277,7 +276,9 @@ test(`actual readonly sidebar ${scenario}`, async ({ page, context }) => {
   expect(resumed.code).toBe(0);
   expect(resumed.history).toEqual([[1,2,3]]);
   expect(resumed.output.run_id).toBe(first.output.run_id);
-  await expect(activity.getByText(`只读检查点 ${resumed.output.checkpoint_id}`, { exact: true })).toBeVisible();
+  // A poll can read the resumed result before its checkpoint is committed.
+  // Allow the next activity request to finish, including the 5 s retry interval.
+  await expect(activity.getByText(`只读检查点 ${resumed.output.checkpoint_id}`, { exact: true })).toBeVisible({ timeout: 10000 });
   await page.getByRole('button', { name: '暂停', exact: true }).click();
   await expect(activity.getByText('任务状态 paused', { exact: true })).toBeVisible();
   await fixture(page, 'edit');

@@ -217,6 +217,7 @@ class PreviewRelease:
             raise ValueError('unexpected preview settings')
         if values['PREVIEW_DB_PORT'] not in {'25432', '25433'} or any(not re.fullmatch('[0-9a-f]{64}', values[key]) for key in values if key != 'PREVIEW_DB_PORT'):
             raise ValueError('invalid preview settings values')
+        values['MODEL_RELAY_TOKEN'] = prod.model_token(values['SECRET_KEY'], 'preview')
         return values
 
     def provision(self):
@@ -254,9 +255,10 @@ class PreviewRelease:
     def compose_command(self, args, images=None):
         self.verify()
         env = {'PATH': os.environ['PATH'], **self.settings(), 'PR_NUMBER':self.pr, 'PREVIEW_INITIALIZER_PATH':str(self.control / 'scripts/oracle-preview-initialize.py'), 'PREVIEW_TUNNEL_PATH':str(self.control / 'scripts/oracle-preview-db-tunnel.py')}
+        env['MODEL_RELAY_PATH'] = str(self.control / 'deploy/model-relay.py')
         ids = images or self.tags()
         env.update(BACKEND_IMAGE=ids['backend'], WEB_IMAGE=ids['web'])
-        extra, variables = r6.compose_inputs(self)
+        extra, variables = r6.compose_inputs(self, images and images['backend'])
         env.update(variables)
         return ['docker','compose','--project-name','openqms-pr-'+self.pr,'--project-directory',str(self.source),'--env-file',str(self.project / 'preview.env'),'-f',str(self.control / 'compose.preview.yml'),*extra,*args], env
 
@@ -290,6 +292,7 @@ class PreviewRelease:
                 build_args = shared_demo_web_build_args()
             prod.run(['docker','buildx','build','--builder','openqms-preview-builder','--load','--label','org.opencontainers.image.revision='+self.sha,'--build-arg','RELEASE_SHA='+self.sha,*build_args,'-t',self.tags()[kind],'-f',str(self.source / dockerfile),str(self.source / context)])
         ids = self.image_ids()
+        r6.verify_image(self, ids['backend'])
         self.compose('up','-d','--wait','--wait-timeout','240','db','redis','neo4j','db-tunnel',images=ids)
         return ids
 
@@ -407,6 +410,30 @@ class PreviewRelease:
         grant = r6.grant(self)
         if grant:
             backend, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'backend']
+            browser = r6.browser_inputs(*grant)
+            if browser:
+                web, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'web']
+                caddy = str(self.control / 'deploy/r6-preview/Caddyfile')
+                mounts = [m for m in web.get('Mounts', []) if m.get('Destination') == '/etc/caddy/Caddyfile']
+                expected_env = dict(browser, R6_LEASE=self.shared_lease, R6_TENANT='r6-' + self.shared_lease)
+                if (len(mounts) != 1 or mounts[0].get('Source') != caddy or mounts[0].get('Type') != 'bind'
+                        or mounts[0].get('RW') is not False
+                        or any(f'{key}={value}' not in web['Config'].get('Env', []) for key, value in expected_env.items())):
+                    raise ValueError('preview R6 browser gate missing or stale')
+                if 'R6_REPORT_ID' in browser:
+                    checks = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'r6-access']
+                    if len(checks) != 1:
+                        raise ValueError('R6 identity check missing')
+                    check = checks[0]
+                    source = str(self.control / 'deploy/r6-preview/access.py')
+                    if (not helper.owned(helper.labels(check, 'container'), self.pr)
+                            or check['Config'].get('Image') != r6.LOOPBACK_IMAGE
+                            or f'R6_TENANT=r6-{self.shared_lease}' not in check['Config'].get('Env', [])
+                            or check['State'].get('Health', {}).get('Status') != 'healthy'
+                            or set(check['NetworkSettings']['Networks']) != {f'openqms-pr-{self.pr}_private'}
+                            or not any(m.get('Source') == source and m.get('Destination') == '/run/r6-access.py'
+                                       and m.get('Type') == 'bind' and m.get('RW') is False for m in check.get('Mounts', []))):
+                        raise ValueError('R6 identity check unavailable or stale')
             policy_dir = str(grant[0] / 'policies')
             mounts = [m for m in backend.get('Mounts', [])
                       if m.get('Destination') == '/run/openqms-r6-acceptance' or m.get('Source') == policy_dir]
@@ -425,6 +452,48 @@ class PreviewRelease:
                     or not forwarder['State']['Running']
                     or forwarder['State'].get('Health', {}).get('Status') != 'healthy'):
                 raise ValueError('preview R6 loopback unavailable')
+            if r6.required(self):
+                self.assert_r6_runtime(*grant, backend, forwarder, rows)
+
+    def assert_r6_runtime(self, root, approval, backend, forwarder, rows):
+        r6.check_policies(root, approval)
+        token = self.settings()['MODEL_RELAY_TOKEN']
+        env = dict(TENANT_MODE='dev', AGENT_TASK_RUNTIME_ENABLED='true', AGENT_R5_CONTROLLED_ENABLED='true',
+                   R6_GENERATION_ENABLED='true', OPENQMS_R6_ACCEPTANCE_LEASE=self.shared_lease,
+                   AGENT_R5_CONTROLLED_POLICY_FILE='/run/openqms-r6-acceptance/policies.json',
+                   R5_MODEL_CREDENTIAL_R6_ACCEPTANCE=r6.private_text(root / 'client'),
+                   LLM_MODEL='gpt-6.1-terra', EMBEDDING_MODEL='text-embedding-3-small')
+        for service in ('LLM', 'EMBEDDING'):
+            env[service + '_PROVIDER'] = 'openai'
+            env[service + '_API_KEY'] = token
+            env[service + '_BASE_URL'] = 'http://model-relay:18564/v1'
+        if (backend['Config'].get('User') != '2002:2002'
+                or any(f'{key}={value}' not in backend['Config']['Env'] for key, value in env.items())
+                or backend['Image'] != r6.private_text(root / 'verified-backend')):
+            raise ValueError('R6 backend model configuration changed')
+
+        def mounted(container, source, destination):
+            return any(m.get('Source') == str(source) and m.get('Destination') == destination
+                       and m.get('Type') == 'bind' and m.get('RW') is False for m in container.get('Mounts', []))
+
+        if (not mounted(forwarder, root / 'socket', '/run/r6-socket')
+                or not mounted(forwarder, self.control / 'deploy/r6-preview/loopback.py', '/run/loopback.py')
+                or not r6.relay_available(root / 'socket/responses.sock')):
+            raise ValueError('R6 lease relay unavailable')
+        relay, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'model-relay']
+        if (not helper.owned(helper.labels(relay, 'container'), self.pr)
+                or relay['Config'].get('Image') != r6.LOOPBACK_IMAGE
+                or relay['State'].get('Health', {}).get('Status') != 'healthy'
+                or 'MODEL_RELAY_TOKEN=' + token not in relay['Config']['Env']
+                or not mounted(relay, self.control / 'deploy/model-relay.py', '/run/model-relay.py')
+                or not mounted(relay, '/etc/openqms/model-relay/preview', '/run/model-credentials')):
+            raise ValueError('preview model relay missing or stale')
+        # /healthz only reports liveness. /readyz also checks the relay's
+        # protected upstream credential without exposing it to the candidate.
+        subprocess.run(['docker', 'exec', relay['Id'], 'python', '-IB', '-c',
+                        "import urllib.request;urllib.request.urlopen('http://127.0.0.1:18564/readyz',timeout=2).close()"],
+                       check=True, capture_output=True, timeout=10)
+
     def rollout(self, expected, *, publish_route=True):
         self.verify()
         self.assert_images(expected)

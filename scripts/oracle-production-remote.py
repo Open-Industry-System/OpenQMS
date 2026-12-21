@@ -3,6 +3,7 @@
 from __future__ import annotations
 import argparse
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,11 @@ def digest(path):
     return hashlib.sha256(regular(path).read_bytes()).hexdigest()
 
 
+def model_token(secret, scope):
+    # Domain separation keeps the signing key out of the model relay.
+    return hmac.digest(secret.encode(), b'openqms/model-relay/' + scope.encode(), 'sha256').hex()
+
+
 def settings():
     """Do not source dotenv or permit Compose interpolation/ambient overrides."""
     path = regular(APP / '.env.production')
@@ -57,6 +63,8 @@ def settings():
     empty = {key for key in required if key.startswith(('LLM_', 'EMBEDDING_'))}
     if values.keys() - required - {'VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS', 'ERP_ALLOWED_ORIGINS'} or any(not values.get(key) for key in required - empty):
         raise ValueError('unknown or empty production setting')
+    if any(values.get(key) for key in empty):
+        raise ValueError('move direct AI settings to the protected model relay')
     if values.get('ALGORITHM') != 'HS256' or not all(re.fullmatch(r'[0-9a-f]{48}', values.get(key, '')) for key in ('REDIS_PASSWORD', 'NEO4J_PASSWORD') if key in required):
         raise ValueError('production configuration contract failed')
     if values.get('REDIS_URL') != 'redis://:' + values.get('REDIS_PASSWORD', '') + '@redis:6379/0':
@@ -119,6 +127,8 @@ class Release:
         env['RELEASE_SHA'] = self.sha
         values = settings()
         env['ERP_ALLOWED_ORIGINS'] = values['ERP_ALLOWED_ORIGINS']
+        env['MODEL_RELAY_TOKEN'] = model_token(values['SECRET_KEY'], 'production')
+        env['MODEL_RELAY_PATH'] = str(self.control / 'deploy/model-relay.py')
         command = ['docker', 'compose', '--project-name', 'openqms', '--project-directory', str(self.source), '--env-file', str(APP / '.env.production'), '-f', str(self.control / 'docker-compose.prod.yml'), '-f', str(self.control / 'deploy/preview-edge.override.yml')]
         if values['GRAPH_REPOSITORY'] == 'postgres':
             command += ['-f', str(self.control / 'docker-compose.postgres.yml')]

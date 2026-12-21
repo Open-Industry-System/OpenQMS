@@ -1,5 +1,7 @@
 # 后端 CI 按模块运行
 
+> 以下为历史技术分组与性能记录。当前自动 CI 只沿用跳过条件，后端执行范围见[模块门禁](../e2e.md#模块门禁)。
+
 本轮基线是远端 main 的 `48f87156b0362900913d7c1fba9071108487b6d5`。候选保存在独立 worktree 的 `codex/backend-ci-module-routing`，基线另有只读对照 worktree。历史 [Actions 44445156751](https://github.com/Open-Industry-System/OpenQMS/actions/runs/44445156751) 和 `/private/tmp/openqms-backend-ci-398-files.csv` 用来定位热点。四个最慢文件的准备优化已在 `943bec27` 做过，当前 main 尚无这批改动，本轮移植并重测。main 已包含 #37 的通用模板支持、#39 的测试精简和 #41 的 CAPA 文档门禁精简。
 
 PR #52 接入从 `e98e9c8c` 开始。该基线已合入 #50 的四慢文件模板、完整后端双分片和展示快路径，因此集成保留这些既有行为。以下 11 月 21 日耗时及行数是上述旧基线的受控本地工程对照。集成请求另有聚焦验证，远端双分片等待与累计耗时仍需从当前 Actions 读取。
@@ -86,19 +88,19 @@ BACKEND_GROUPS=basic,msa make check-backend PYTHON_BIN=/path/to/venv/bin/python 
 专项复跑可用私有证据目录的 `bench.py`。脚本用一个新的样本名创建独占 PostgreSQL。慢组复用当前相同版本的 Python，按下列顺序选择基线目标，候选另加两个迁出的合同文件。
 
 ```sh
-PYTHON=/Users/sam/Documents/Code/OpenQMS/backend/.venv/bin/python
+PYTHON="$(git rev-parse --show-toplevel)/backend/.venv/bin/python"
 EVIDENCE=/private/tmp/openqms-backend-ci-module-evidence
 BASE=/private/tmp/openqms-backend-ci-module-baseline
 CANDIDATE=/private/tmp/openqms-backend-ci-module-routing
-set -- tests/services/agent_runtime/test_d5_commands.py \
-  tests/services/agent_runtime/test_d4_recovery_restart.py \
-  tests/services/agent_runtime/test_d4_text_delivery.py \
-  tests/services/agent_runtime/test_d4_stop_final_fence.py \
-  tests/api/test_d4_recovery_checkpoint.py
+set -- ./tests/services/agent_runtime/test_d5_commands.py \
+  ./tests/services/agent_runtime/test_d4_recovery_restart.py \
+  ./tests/services/agent_runtime/test_d4_text_delivery.py \
+  ./tests/services/agent_runtime/test_d4_stop_final_fence.py \
+  ./tests/api/test_d4_recovery_checkpoint.py
 "$PYTHON" "$EVIDENCE/bench.py" baseline-slow-repeat "$BASE" slow "$@"
 "$PYTHON" "$EVIDENCE/bench.py" candidate-slow-repeat "$CANDIDATE" slow "$@" \
-  tests/services/agent_runtime/test_d4_text_delivery_contracts.py \
-  tests/services/agent_runtime/test_d5_command_contracts.py
+  ./tests/services/agent_runtime/test_d4_text_delivery_contracts.py \
+  ./tests/services/agent_runtime/test_d5_command_contracts.py
 "$PYTHON" "$EVIDENCE/bench.py" baseline-full-repeat "$BASE" full
 "$PYTHON" "$EVIDENCE/bench.py" candidate-full-repeat "$CANDIDATE" full
 "$PYTHON" "$EVIDENCE/bench.py" candidate-msa-repeat "$CANDIDATE" module basic,msa

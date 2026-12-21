@@ -55,11 +55,19 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d db bac
 | 公网入口 | Namecheap BasicDNS `qms` A → `150.230.197.45` → Caddy `80/443` |
 | 数据服务 | PostgreSQL 15、Redis 7、Neo4j 5 |
 | 应用服务 | backend、graph-worker、web/Caddy |
-| AI | 初始不部署 Ollama；此公开可写演示实例不得配置真实 LLM/Embedding API 密钥 |
+| AI | 生产栈不安装 Ollama，默认通过独立的 model-relay 调用聊天和向量模型，公开演示应用禁止录入上游密钥 |
 
 Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-allow-ips` 只信任这个地址。这是登录限流与来源 IP 判断的 trusted-proxy 边界。不要随意改变 `172.30.0.0/24`、Caddy 地址或信任列表；若确需调整，必须重新运行代理探针。
 
 `/` 是路由保护约定的唯一显式公开例外；`/login` 是认证入口。`/dashboard` 与所有质量业务路由继续由 `ProtectedRoute`、RBAC、工厂和产品线范围保护。公开首页不等于公开业务数据。access JWT 有效期为 120 分钟；密码重置会撤销 refresh 会话，但已签发的无状态 access JWT 最长仍可能持续到原过期时间。
+
+#### 公开演示站的 A7s 统计
+
+[共享页面入口](../frontend/index.html) 仅在 `qms.smartindustry.world` 加载 A7s。Caddy 直接提供静态页面，FastAPI 只接收 API 请求，未启用服务端统计。页面浏览、滚动深度和外链由脚本自动记录。新增动态路由时同步更新 `data-mask-paths` 和[路由脱敏测试](../frontend/src/utils/a7s.test.ts)。标准隐私模式保留部分 UTM 参数，推广链接中不要包含个人或业务数据。
+
+首页系统入口上报 `system_entry_clicked`，仅带 `position=nav` 或 `hero`。演示入口上报 `demo_clicked`。登录、列表页创建 FMEA 和创建 8D 报告成功后分别上报 `login_succeeded`、`fmea_created`、`capa_created`，均不附带业务字段。
+
+部署后从首页登录，使用 A7s 的 **Verify live site** 核对新访问，再检查每次切换路径只有一次页面浏览、详情路径不含实际标识、预览站无统计请求。按站点可用额度审阅并保存[首页登录（30 分钟）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E9%A6%96%E9%A1%B5%E7%99%BB%E5%BD%95&step=page%3A%2F&step=page%3A%2Flogin&step=event%3Alogin_succeeded&step=page%3A%2Fdashboard&window=30m)、[创建 FMEA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20FMEA&step=event%3Alogin_succeeded&step=event%3Afmea_created&window=7d) 和[创建 CAPA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20CAPA&step=event%3Alogin_succeeded&step=event%3Acapa_created&window=7d)三个预填漏斗。
 
 ### 1.2 环境文件与生产包装器
 
@@ -487,7 +495,13 @@ alembic upgrade head
 
 ### 4.3 AI 推荐不可用
 
-生产栈有意省略 Ollama。先确认核心质量流程正常，再由管理员在 AI 配置页填写外部提供商；不要把 API key 写入本文档。
+生产和共享预览的 backend 默认经内部网络调用[受信中继](../deploy/model-relay.py)。部署时先同步包含中继的受信控制器。生产用 `/etc/openqms/model-relay/production/openai.key`，测试用 `/etc/openqms/model-relay/preview/openai.key`。从各环境密钥库分别供应，专用目录由 root 持有，权限 0700。文件须为 root 所有的独立普通文件，权限 0400 或 0600。只读目录仅挂到对应中继，可原子替换文件轮换密钥。
+
+生产 `.env.production` 的八项 `LLM_*` 和 `EMBEDDING_*` 保留空值。两个部署入口拒绝非空直连设置。升级前迁出旧凭据，核对数据库中优先于环境默认值的旧 AI 配置，勿把上游密钥填入管理页面。应用只接收内网令牌。不要输出完整 Compose 配置、容器环境或请求头。
+
+中继不发布宿主端口，只向固定的 OpenAI HTTPS 地址提交 `gpt-6.1-terra` 聊天和 `text-embedding-3-small` 向量请求。每个实例每分钟最多 20 次上游尝试，重启后重新计数。共享账号可在业务权限内消耗额度，应在供应商侧设置环境预算。R6 的版本审核、浏览器授权和额度独立生效。
+
+排查时在中继容器内检查回环地址 `http://127.0.0.1:18564/healthz` 和 `/readyz`。前者检查进程，后者校验凭据文件。缺少文件或权限不符时模型请求返回 503，其他服务仍能启动。就绪后用合成输入核对结果，见[共享预览模型验收](shared-test-queue.md#pr-换版与模型验收)。
 
 ### 4.4 Timer 未执行
 

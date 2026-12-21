@@ -15,9 +15,36 @@ services:
     volumes:
       - ${R6_DIRECTORY:?}/policies:/run/openqms-r6-acceptance:${R6_POLICY_ACCESS:-ro}
       - ${R6_ENROLL_SOURCE:?}:/run/r6-enroll.py:ro
+  r6-access:
+    image: python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
+    user: '65534:65534'
+    read_only: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 0.25
+    mem_limit: 64m
+    pids_limit: 32
+    networks: [private]
+    labels:
+      openqms.preview.pr: ${PR_NUMBER}
+    environment:
+      R6_TENANT: r6-${R6_LEASE:?}
+    volumes:
+      - ${R6_ACCESS_SOURCE:?}:/run/r6-access.py:ro
+    command: [python, -IB, /run/r6-access.py]
+    healthcheck:
+      test: [CMD, python, -IB, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18565/healthz', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
   web:
+    depends_on:
+      r6-access: {condition: service_healthy}
     environment:
       R6_LEASE: ${R6_LEASE:?}
+      R6_REPORT_ID: ${R6_REPORT_ID:?}
+      R6_BROWSER_EXPIRES: ${R6_BROWSER_EXPIRES:?}
       R6_TENANT: r6-${R6_LEASE:?}
     volumes:
       - ${R6_CADDYFILE:?}:/etc/caddy/Caddyfile:ro

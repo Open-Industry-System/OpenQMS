@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import re
@@ -49,7 +50,7 @@ REQUIRED_ENV_KEYS = {
     "VITE_PUBLIC_DEMO_PASSWORD",
     "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS",
 }
-EXPECTED_SERVICES = {"db", "redis", "neo4j", "backend", "graph-worker", "web"}
+EXPECTED_SERVICES = {"db", "redis", "neo4j", "backend", "graph-worker", "web", "model-relay"}
 EXPECTED_IPS = {
     "web": "172.30.0.10",
     "backend": "172.30.0.20",
@@ -321,6 +322,19 @@ def test_production_images_require_release_revision_build_arg_and_label():
     assert "image: openqms-backend:prod" in graph_worker_block
 
 
+def _relay_settings(token):
+    return {
+        "LLM_PROVIDER": "openai",
+        "LLM_MODEL": "gpt-6.1-terra",
+        "EMBEDDING_PROVIDER": "openai",
+        "EMBEDDING_MODEL": "text-embedding-3-small",
+        "LLM_API_KEY": token,
+        "EMBEDDING_API_KEY": token,
+        "LLM_BASE_URL": "http://model-relay:18564/v1",
+        "EMBEDDING_BASE_URL": "http://model-relay:18564/v1",
+    }
+
+
 def test_static_production_stack_contract():
     compose = COMPOSE_PATH.read_text()
 
@@ -376,17 +390,9 @@ def test_static_production_stack_contract():
                 "GRAPH_REPOSITORY",
                 "TENANT_MODE",
                 "E2E_MODE",
-                "LLM_PROVIDER",
-                "LLM_API_KEY",
-                "LLM_MODEL",
-                "LLM_BASE_URL",
-                "EMBEDDING_PROVIDER",
-                "EMBEDDING_API_KEY",
-                "EMBEDDING_MODEL",
-                "EMBEDDING_BASE_URL",
                 "ERP_ALLOWED_ORIGINS",
             )
-        },
+        } | _relay_settings("${MODEL_RELAY_TOKEN:?}"),
     )
     _assert_exact_environment(
         _mapping_block(graph_worker, "environment"),
@@ -413,6 +419,7 @@ def test_static_production_stack_contract():
         },
     )
     assert _depends_on_conditions(backend) == {
+        "model-relay": "service_healthy",
         "db": "service_healthy",
         "redis": "service_healthy",
         "neo4j": "service_healthy",
@@ -465,6 +472,7 @@ def test_backend_dockerignore_contract():
         "**/*.pyc",
         "*.log",
         ".env*",
+        "pi-agent/node_modules",
     ]
 
 
@@ -608,19 +616,19 @@ def test_rendered_production_compose_contract(tmp_path):
         "GRAPH_REPOSITORY",
         "TENANT_MODE",
         "E2E_MODE",
-        "LLM_PROVIDER",
-        "LLM_API_KEY",
-        "LLM_MODEL",
-        "LLM_BASE_URL",
-        "EMBEDDING_PROVIDER",
-        "EMBEDDING_API_KEY",
-        "EMBEDDING_MODEL",
-        "EMBEDDING_BASE_URL",
         "ERP_ALLOWED_ORIGINS",
     )
+    token = hmac.digest(example["SECRET_KEY"].encode(), b"openqms/model-relay/production", "sha256").hex()
+    relay = services["model-relay"]
+    assert relay["environment"] == {"MODEL_RELAY_TOKEN": token}
+    assert set(relay["networks"]) == {"model", "model_egress"}
+    assert rendered["networks"]["model"]["internal"]
+    assert {m["source"] for m in relay["volumes"] if m["read_only"]} == {
+        str(render_root / "deploy/model-relay.py"), "/etc/openqms/model-relay/production"
+    }
     _assert_exact_environment(
         services["backend"]["environment"],
-        {key: example[key] for key in backend_environment_keys},
+        {key: example[key] for key in backend_environment_keys} | _relay_settings(token),
     )
     worker_environment_keys = (
         "DATABASE_URL",
@@ -643,7 +651,7 @@ def test_rendered_production_compose_contract(tmp_path):
     assert services["graph-worker"]["environment"]["E2E_MODE"] == "false"
     assert services["graph-worker"]["environment"]["TENANT_MODE"] == "single"
     _assert_healthy_dependencies(
-        services["backend"]["depends_on"], {"db", "redis", "neo4j"}
+        services["backend"]["depends_on"], {"db", "redis", "neo4j", "model-relay"}
     )
     _assert_healthy_dependencies(
         services["graph-worker"]["depends_on"], {"db", "neo4j"}
@@ -816,9 +824,9 @@ def test_postgres_compose_removes_neo4j_and_projection_secrets(tmp_path, keep_cr
         capture_output=True, text=True, check=True, timeout=30,
     )
     rendered = json.loads(result.stdout)
-    assert set(rendered["services"]) == {"db", "redis", "backend", "web"}
+    assert set(rendered["services"]) == {"db", "redis", "model-relay", "backend", "web"}
     assert "neo4j_data_prod" not in rendered["volumes"]
     backend = rendered["services"]["backend"]
-    assert set(backend["depends_on"]) == {"db", "redis"}
+    assert set(backend["depends_on"]) == {"db", "redis", "model-relay"}
     assert backend["environment"]["GRAPH_REPOSITORY"] == "postgres"
     assert not any(k.startswith("NEO4J_") for k in backend["environment"])

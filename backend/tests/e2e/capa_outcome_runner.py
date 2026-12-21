@@ -454,6 +454,10 @@ def run_pytest_layer(
                     if backend_groups is not None:
                         from tests.ci.backend_groups import require_group_execution
 
+                        if 'basic' not in backend_groups:
+                            require_gate_success(summary, exit_code)
+                            if summary['deselected']:
+                                raise ValueError('module gate tests were deselected')
                         if summary['xpassed']:
                             raise ValueError('routed backend run has XPASS')
                         groups, selection_sha = require_group_execution(backend_groups, private_hooks, summary)
@@ -511,6 +515,7 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('api', 'browser', 'r5-api', 'r5-browser', 'live', 'acceptance'))
     parser.add_argument('--backend-groups', help='comma-separated routed API groups')
+    parser.add_argument('--module-gates', action='store_true', help='run registered API or Agent browser gates')
     parser.add_argument('--backend-shard', type=int, choices=(0, 1), help='whole-module partition of the full ordinary backend suite')
     parser.add_argument('--test-profile', type=Path, help='explicit non-interpolated live provider profile')
     parser.add_argument('--pytest-target', action='append', dest='targets', help='override default target; repeatable')
@@ -521,6 +526,21 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _arguments(argv)
     backend_groups = None
+    if args.module_gates:
+        if (args.mode not in {'api', 'browser'} or args.targets or args.pytest_args
+                or args.backend_groups is not None or args.backend_shard is not None):
+            raise ValueError('module gates own the complete API or browser selection')
+        from scripts.module_gates import AGENT_BROWSER, ci_backend_groups
+
+        if args.mode == 'api':
+            from tests.ci.backend_groups import pytest_targets
+
+            backend_groups = ci_backend_groups()
+            args.targets = pytest_targets(backend_groups)
+        else:
+            if os.environ.get('OPENQMS_AGENT_PRODUCT_FULL') != '1':
+                raise ValueError('the Agent browser gate requires full product coverage')
+            args.targets = [AGENT_BROWSER]
     if args.backend_groups is not None:
         from tests.ci.backend_groups import group_names, pytest_targets, resolve_targets
 
