@@ -27,12 +27,7 @@ ERP_ALLOWED_ORIGINS={"https://erp.factory.example:443":["10.20.30.15/32"],"http:
 Preview 的 `preview.env` 继续只包含其原有五个独立值；受信 `compose.preview.yml`
 为 backend/graph-worker 明确写死 `ERP_ALLOWED_ORIGINS: '{}'`，不继承生产 ERP 目标。
 
-**Oracle 升级需要有意重新安装受信 controller。** controller 的 Python loader、
-生产/preview Compose 和 edge Caddy 配置是 root 安装的独立副本，普通代码发布不会
-更新它们。运维应在审查后的可信 checkout 中，按既有安装流程显式执行
-`sudo bash scripts/install-oracle-controller.sh`，再恢复自动发布；该安装使用部署锁并
-重新生成 controller 校验清单。只更新应用镜像会遗漏新的 env 契约和 edge body cap。
-本次代码修复没有执行安装或部署，也没有读取或更改真实 `.env.production`。
+Oracle 宿主[升级接收器](../oracle-production-setup.md#controller-updates)后，发布时自动同步主线受信清单内的 Python loader 和 Compose。运维仍须单独维护实际生效的 edge Caddy 配置及环境文件，并核对请求体限制。
 
 后端负责 ERP 定时同步；graph-worker 不执行 ERP 出口请求。直接运行 Python 后端
 时可在其受控环境或 `.env` 中设置；开发 Compose 将 `.env`/受控 shell 中的该 JSON

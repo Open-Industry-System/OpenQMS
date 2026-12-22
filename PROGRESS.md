@@ -2,6 +2,11 @@
 
 更新于 2026-12-22，架构验收的主线基准为 [`e2904f8f5`](https://github.com/Open-Industry-System/OpenQMS/commit/e2904f8f5c93092c1fd0dbdb50a850e694ff88ad)。**暂缓放行。完整检查在供应商复评 SUP-13 失败，主线与候选都能复现。** 架构改动已提交 [PR #75](https://github.com/Open-Industry-System/OpenQMS/pull/75)。12 月 15 日的界面修复基于 `5146cd8f`，仅在本地隔离环境验证。
 
+## PR #75 同步部署控制器 · 2026-12-22
+
+- 合入 [#82 的控制器同步改动](https://github.com/Open-Industry-System/OpenQMS/blob/ed1c189e92ee3cc59a1c61fe01865e556bf62d1e/PROGRESS.md)。发布脚本和安装脚本共用[受信清单](scripts/oracle-controller-files.txt)，加入 PostgreSQL 单存储配置后共 19 项。
+- [自动同步](docs/shared-test-queue.md#自动同步控制器)只从受保护的主线取文件。共享测试机和生产机需分别升级接收器，核对活动租约和发布版本。共享测试仍需配置[回执同步凭据](deploy/r6-preview/README.md#网页验收通知)并完成新版本验收。
+
 ## PR #75 浏览器门禁 · 2026-12-22
 
 - [四个浏览器分片](https://github.com/Open-Industry-System/OpenQMS/actions/runs/50770209126)失败，后端模块门禁通过。隔离复现用户管理「删除」、客户审核「完成审核」和工作台「重试」被悬浮入口遮挡，将「AI 助手」移入顶部工具栏。内审只读结果在悬停时对比度为 2.89∶1，调亮禁用下拉框文字并在 IA-03 中检查悬停后的对比度。

@@ -27,7 +27,7 @@ install -d -m 0755 /usr/local/lib/openqms
 controller=$(mktemp -d /usr/local/lib/openqms/.oracle-production.XXXXXXXX)
 trap 'if [[ -n "${controller:-}" && -d "$controller" ]]; then rm -rf -- "$controller"; fi' EXIT
 install -d -m 0755 "$controller/scripts" "$controller/deploy" "$controller/deploy/r6-preview" "$controller/deploy/r6-acceptance"
-files=(scripts/oracle-production-remote.py scripts/check-release-tree.py docker-compose.prod.yml docker-compose.postgres.yml deploy/preview-edge.override.yml deploy/production-edge-Caddyfile compose.preview.yml scripts/oracle-preview-remote.py scripts/oracle-preview.py scripts/oracle-preview-initialize.py scripts/oracle-preview-db-tunnel.py deploy/preview-Caddyfile scripts/oracle-r6-preview.py deploy/r6-preview/compose.yml deploy/r6-preview/Caddyfile deploy/r6-preview/access.py deploy/r6-preview/loopback.py deploy/r6-acceptance/enroll.py deploy/model-relay.py)
+mapfile -t files < "$repo/scripts/oracle-controller-files.txt"
 for name in "${files[@]}"; do
   [[ -f "$repo/$name" && ! -L "$repo/$name" ]] || { echo 'trusted controller file unavailable' >&2; exit 1; }
   install -m 0644 "$repo/$name" "$controller/$name"
@@ -35,7 +35,7 @@ done
 python3 - "$controller" <<'PY'
 import hashlib,pathlib,sys
 root=pathlib.Path(sys.argv[1])
-manifest=''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(root)}\n' for path in sorted(root.rglob('*')) if path.is_file() and path.name!='controller.sha256')
+manifest=''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(root)}\n' for path in sorted(root.rglob('*'), key=lambda p:p.relative_to(root).as_posix()) if path.is_file() and path.name!='controller.sha256')
 (root/'controller.sha256').write_text(manifest)
 PY
 chown -R root:root "$controller"
