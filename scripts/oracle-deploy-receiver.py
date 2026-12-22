@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Root-installed receiver for a dedicated forced-command production SSH key."""
 from contextlib import contextmanager
+import ctypes
 import fcntl
 import json
 import hashlib
@@ -13,6 +14,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -97,17 +99,109 @@ def require_lease(identity):
         raise ValueError('active deployment lease required')
 
 
-def installed(kind):
-    if INSTALLED.is_symlink() or not INSTALLED.is_dir():
+def check_ownership(root):
+    if root.is_symlink() or not root.is_dir():
         raise ValueError('controller installation missing')
-    for path in [INSTALLED, *INSTALLED.rglob('*')]:
+    for path in [root, *root.rglob('*')]:
         if path.is_symlink() or path.stat().st_uid != 0 or path.stat().st_mode & 0o022:
             raise ValueError('controller must be root-owned and immutable to deployment account')
+
+
+def installed(kind, root=None):
+    root = INSTALLED if root is None else root
+    check_ownership(root)
     filename = 'oracle-production-remote.py' if kind == 'production' else 'oracle-preview-remote.py'
-    spec = importlib.util.spec_from_file_location('trusted_oracle_remote', INSTALLED / 'scripts' / filename)
+    spec = importlib.util.spec_from_file_location('trusted_oracle_remote', root / 'scripts' / filename)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def fetch_controller(repo, target):
+    # Only the host chooses the repository and ref. Never check out the PR,
+    # inherit Git configuration, follow redirects, or run repository hooks.
+    def git(*args):
+        return subprocess.check_output(
+            ['/usr/bin/git', '-c', 'http.followRedirects=false', *args],
+            cwd=repo, env={'PATH': '/usr/bin:/bin', 'HOME': str(repo),
+                           'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0'},
+            stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=90)
+
+    git('init', '--bare', '--template=')
+    git('fetch', '--no-tags', '--depth=1', '--no-recurse-submodules',
+        'https://github.com/Open-Industry-System/OpenQMS.git', 'refs/heads/main')
+    tree = {}
+    for row in git('ls-tree', '-rz', 'FETCH_HEAD').split(b'\0'):
+        if row:
+            meta, path = row.split(b'\t', 1)
+            tree[path] = meta.split()
+
+    def blob(name):
+        mode, kind, oid = tree[name.encode()]
+        if mode not in (b'100644', b'100755') or kind != b'blob':
+            raise ValueError('regular controller file required')
+        return git('cat-file', 'blob', oid)
+
+    names = blob('scripts/oracle-controller-files.txt').decode('ascii').splitlines()
+    if not names or names != sorted(set(names)):
+        raise ValueError('invalid controller file list')
+    for name in names:
+        if name == 'controller.sha256' or not all(
+                re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*', part) for part in name.split('/')):
+            raise ValueError('invalid controller path')
+        data = blob(name)
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o644)
+    (target / 'controller.sha256').write_bytes(controller_manifest(target))
+
+
+def exchange_controller(staged):
+    # Both directories are on the same Linux filesystem. Keep the previous
+    # bundle at the staging path even if the SSH connection drops at commit.
+    libc = ctypes.CDLL(None, use_errno=True)
+    at_fdcwd, rename_exchange = -100, 2
+    if libc.renameat2(at_fdcwd, os.fsencode(staged), at_fdcwd, os.fsencode(INSTALLED), rename_exchange):
+        raise OSError(ctypes.get_errno(), 'controller exchange failed')
+
+
+def controller_manifest(root):
+    manifest = root / 'controller.sha256'
+    files = sorted(p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file() and p != manifest)
+    return ''.join(f'{hashlib.sha256((root / name).read_bytes()).hexdigest()}  {name}\n' for name in files).encode()
+
+
+def controller_digest(root):
+    check_ownership(root)
+    contents = controller_manifest(root)
+    if not contents or contents != (root / 'controller.sha256').read_bytes():
+        raise ValueError('installed controller integrity check failed')
+    return hashlib.sha256(contents).hexdigest()
+
+
+def synchronize_controller(expected, identity):
+    if controller_digest(INSTALLED) == expected:
+        return
+    parent = INSTALLED.parent
+    staged = Path(tempfile.mkdtemp(prefix='oracle-production.previous.', dir=parent))
+    try:
+        with tempfile.TemporaryDirectory(dir=parent) as repo:
+            fetch_controller(repo, staged)
+        if controller_digest(staged) != expected:
+            raise ValueError('controller does not match current main')
+        # Resolve imports from the new tree before committing either role.
+        installed('preview', staged)
+        installed('production', staged)
+        require_lease(identity)
+    except Exception:
+        shutil.rmtree(staged)
+        raise
+    try:
+        exchange_controller(staged)
+    except OSError:
+        shutil.rmtree(staged)
+        raise
 
 
 def stage(parts, factory, base):
@@ -257,6 +351,12 @@ def main():
         require_lease(identity)
         if authorize is not None:
             authorize()
+        if parts[0] == 'stage':
+            try:
+                synchronize_controller(parts[3], identity)
+            except Exception:
+                print('trusted controller sync failed', file=sys.stderr)
+                raise
         dispatch(kind, pr, parts, shared_lease=lease)
 
 
