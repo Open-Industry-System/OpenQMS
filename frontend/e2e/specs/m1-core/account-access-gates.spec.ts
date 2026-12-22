@@ -565,6 +565,7 @@ test("AUTH-03 审查标准加载和保存失败可重试，保留草稿并验证
   await expect(drawer).toBeHidden();
   await page.reload();
   await edit.click();
+  await expect(drawer).toBeInViewport({ ratio: 1 });
   await expect(field).toHaveValue(draft);
   expect(errors).toEqual([]);
 });
