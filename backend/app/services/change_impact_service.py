@@ -3,6 +3,9 @@ import uuid
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope
+from app.core.factory_scope import apply_scope_filter, validate_factory_invariant
+from app.core.permissions import Module
 from app.graph.repository import FMEAGraphRepository
 from app.models.audit import AuditLog
 from app.models.change_impact import ChangeImpactAnalysis
@@ -93,6 +96,7 @@ class ChangeImpactService:
         record = ChangeImpactAnalysis(
             fmea_id=fmea_id,
             product_line_code=product_line_code,
+            factory_id=fmea.factory_id,
             node_id=node_id,
             node_type=node_type,
             node_name=node_name,
@@ -106,6 +110,7 @@ class ChangeImpactService:
             impact_result=result.model_dump(),
             created_by=user_id,
         )
+        await validate_factory_invariant(record, self._db)
         self._db.add(record)
         await self._db.flush()
         await self._db.refresh(record)
@@ -132,79 +137,39 @@ class ChangeImpactService:
 
         return ChangeImpactAnalysisResponse.model_validate(record)
 
-    async def list_by_fmea(
-        self, fmea_id: uuid.UUID, page: int = 1, page_size: int = 20
-    ) -> tuple[list[ChangeImpactAnalysisResponse], int]:
-        """按 FMEA 查询历史分析记录。"""
-        count_result = await self._db.execute(
-            select(func.count())
-            .select_from(ChangeImpactAnalysis)
-            .where(ChangeImpactAnalysis.fmea_id == fmea_id)
+    def _visible_analyses(self, scope: RequestScope):
+        # Require both the historical analysis and its current parent to be visible.
+        query = select(ChangeImpactAnalysis).join(
+            FMEADocument, FMEADocument.fmea_id == ChangeImpactAnalysis.fmea_id,
         )
-        total = count_result.scalar() or 0
-
-        query = (
-            select(ChangeImpactAnalysis)
-            .where(ChangeImpactAnalysis.fmea_id == fmea_id)
-            .order_by(desc(ChangeImpactAnalysis.created_at))
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
-        result = await self._db.execute(query)
-        items = list(result.scalars().all())
-
-        responses = [ChangeImpactAnalysisResponse.model_validate(i) for i in items]
-        return responses, total
+        for model in (FMEADocument, ChangeImpactAnalysis):
+            query = apply_scope_filter(
+                query, model, Module.FMEA, scope.factory_scope,
+                scope.effective_factory_id, scope.pl_scope, scope.user, self._db,
+            )
+        return query
 
     async def list_all(
-        self,
-        product_line_codes: list[str] | None = None,
-        page: int = 1,
-        page_size: int = 20,
-        factory_id: uuid.UUID | None = None,
+        self, scope: RequestScope, *, product_line_code: str | None = None,
+        fmea_id: uuid.UUID | None = None, page: int = 1, page_size: int = 20,
     ) -> tuple[list[ChangeImpactAnalysisResponse], int]:
-        """查询所有分析记录，支持按产品线和工厂过滤（None = 不过滤）。"""
-        count_stmt = select(func.count()).select_from(ChangeImpactAnalysis)
-        query = select(ChangeImpactAnalysis)
-
-        if product_line_codes is not None:
-            count_stmt = count_stmt.where(
-                ChangeImpactAnalysis.product_line_code.in_(product_line_codes)
-            )
-            query = query.where(
-                ChangeImpactAnalysis.product_line_code.in_(product_line_codes)
-            )
-
-        if factory_id is not None:
-            count_stmt = count_stmt.where(
-                ChangeImpactAnalysis.factory_id == factory_id
-            )
-            query = query.where(
-                ChangeImpactAnalysis.factory_id == factory_id
-            )
-
-        count_result = await self._db.execute(count_stmt)
-        total = count_result.scalar() or 0
-
-        query = (
+        query = self._visible_analyses(scope)
+        if product_line_code:
+            query = query.where(ChangeImpactAnalysis.product_line_code == product_line_code)
+        if fmea_id is not None:
+            query = query.where(ChangeImpactAnalysis.fmea_id == fmea_id)
+        total = await self._db.scalar(select(func.count()).select_from(query.subquery()))
+        items = await self._db.scalars(
             query.order_by(desc(ChangeImpactAnalysis.created_at))
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
-        result = await self._db.execute(query)
-        items = list(result.scalars().all())
-
-        responses = [ChangeImpactAnalysisResponse.model_validate(i) for i in items]
-        return responses, total
+        return [ChangeImpactAnalysisResponse.model_validate(i) for i in items], total or 0
 
     async def get_by_id(
-        self, analysis_id: uuid.UUID
+        self, analysis_id: uuid.UUID, scope: RequestScope,
     ) -> ChangeImpactAnalysisResponse | None:
-        """按 ID 查询分析详情。"""
-        result = await self._db.execute(
-            select(ChangeImpactAnalysis).where(ChangeImpactAnalysis.id == analysis_id)
+        record = await self._db.scalar(
+            self._visible_analyses(scope).where(ChangeImpactAnalysis.id == analysis_id)
         )
-        record = result.scalar_one_or_none()
-        if not record:
-            return None
-        return ChangeImpactAnalysisResponse.model_validate(record)
+        return ChangeImpactAnalysisResponse.model_validate(record) if record else None

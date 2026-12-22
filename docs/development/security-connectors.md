@@ -1,8 +1,11 @@
 # 外部连接器的凭据与出口边界
 
-2026-11-16 安全修复适用于 MES REST、ERP REST 和管理端 AI 配置测试。
+2026-12-22 安全修复适用于 MES REST、ERP REST 和管理端 AI 配置测试。
 
 ## ERP REST 出口配置
+
+MES 与 ERP 分别使用 `MES_ALLOWED_ORIGINS` 和 `ERP_ALLOWED_ORIGINS`，两份策略独立生效。
+同一主机用于两个系统时，须分别批准。两者均执行下述地址校验、DNS 解析及重试策略。
 
 ERP APPROVE 权限只授权管理业务连接，不授权任意使用后端网络。后端执行
 ERP 测试和定时同步前，使用部署配置 `ERP_ALLOWED_ORIGINS` 检查精确 HTTP(S)
@@ -12,6 +15,7 @@ ERP 数据接口不受影响。后端可以正常启动，不会因未配置 RES
 生产部署在 `.env.production` 中添加一行**不加外层引号**的 JSON，例如：
 
 ```dotenv
+MES_ALLOWED_ORIGINS={"https://mes.factory.example":["10.20.31.15/32"]}
 ERP_ALLOWED_ORIGINS={"https://erp.factory.example:443":["10.20.30.15/32"],"http://erp-gateway.internal:8080":["192.168.40.0/24"]}
 ```
 
@@ -20,12 +24,12 @@ ERP_ALLOWED_ORIGINS={"https://erp.factory.example:443":["10.20.30.15/32"],"http:
 主机名和有效端口；省略默认端口等价，主机名不区分大小写。origin 条目不应包含
 业务路径。CIDR 必须规范书写，不允许带主机位的网络地址。
 
-`production-compose.sh` 只从固定 `.env.production` 接收这个可选设置，忽略 shell
+`production-compose.sh` 只从固定 `.env.production` 接收这两项可选设置，忽略 shell
 中的同名值；旧 env 文件缺少该项时注入 `{}`。新初始化文件和示例默认也是 `{}`。
 `oracle-production-remote.py` 的受信 controller 同样接受该可选项，并从固定文件
 导出实际策略；旧文件缺项或留空时导出 `{}`，不接收调用者的同名 ambient 环境值。
 Preview 的 `preview.env` 继续只包含其原有五个独立值；受信 `compose.preview.yml`
-为 backend/graph-worker 明确写死 `ERP_ALLOWED_ORIGINS: '{}'`，不继承生产 ERP 目标。
+为 backend/graph-worker 明确写死 `ERP_ALLOWED_ORIGINS: '{}'` 和 `MES_ALLOWED_ORIGINS: '{}'`，不继承生产目标。
 
 Oracle 宿主[升级接收器](../oracle-production-setup.md#controller-updates)后，发布时自动同步主线受信清单内的 Python loader 和 Compose。运维仍须单独维护实际生效的 edge Caddy 配置及环境文件，并核对请求体限制。
 
@@ -53,6 +57,8 @@ URL 凭据的连接，在批准 origin 下重新录入凭据并移除 URL 中的
 URL 复制到日志或工单中。修复不会自动解密或迁移真实外部凭据。
 
 ## MES 的目标绑定
+
+升级前先配置实际使用的 MES REST 目标。未配置时，测试连接、拉取和回写都会在读取凭据及发起请求前被拒绝。Mock 和入站采集不受出站策略影响。只支持 GET、POST。正式发布后应使用已批准的测试目标验证连接。
 
 MES 更新比较规范化 origin、connector 类型和 auth 类型。跨越这些边界时，
 丢弃保留的 auth_config，只接受本次显式重输的明文凭据，不复用客户端提交的

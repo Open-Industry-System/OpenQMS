@@ -2,6 +2,8 @@
 
 本文档分为 Oracle ARM64 生产部署与本地开发。生产环境命令以仓库当前脚本为唯一准则；本地开发才可直接使用普通 Docker Compose。
 
+升级前请检查[连接器配置](development/security-connectors.md)。MES REST 出口默认关闭，需在生产环境文件中单独配置 `MES_ALLOWED_ORIGINS`。同步两种部署方式对应的 Caddy 配置后，公网 HTTPS 响应将启用一年期 HSTS。请先确认域名证书可以持续续期，浏览器在有效期内会自动使用 HTTPS。策略仅覆盖当前主机。
+
 ---
 
 ## 1. Oracle ARM64 生产部署
@@ -396,11 +398,16 @@ git checkout '<previous-release-tag>'
 
 ```bash
 export DEMO_ACCOUNT_MODE=public  # isolated demo only
+python3 scripts/init-dev-env.py  # fresh checkout only
 docker compose up -d
 docker compose exec backend alembic upgrade head
 docker compose exec backend python -m app.seed
 docker compose ps
 ```
+
+首次从仓库根目录运行初始化脚本，生成仅供本机 Compose 使用的四项随机凭据。脚本拒绝覆盖已有的 `.env`。请保管好该文件，勿提交或共享。所有发布端口绑定到 `127.0.0.1`。
+
+已有环境先备份数据库和配置。请在空目录运行同一脚本，将生成的四个 `OPENQMS_DEV_*` 键安全合并到仓库根目录的 `.env`。已有 PostgreSQL 和 Neo4j 卷不会随环境变量更新密码，须先在数据库中轮换为对应新密码，或暂时填入现有密码后再轮换。使用十六进制随机值以便直接放入连接地址。若已有加密数据，先保留原签名密钥并按应用密钥轮换流程处理。宿主直接运行后端时同步更新连接地址、Redis 密码和应用密钥。
 
 停止开发栈可运行 `docker compose down`。需要重置开发数据时，应先确认命名卷并采取显式、可审计的删除操作；不要把生产回滚方法用于开发重置，反之亦然。
 

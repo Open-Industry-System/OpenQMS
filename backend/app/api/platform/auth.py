@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 
+from app.core.password_checks import VerificationBusy, check_password
 from app.core.security import (
     create_platform_admin_token,
     verify_password,
@@ -23,7 +24,11 @@ async def platform_login(request: PlatformLoginRequest, http_request: Request, d
         select(PlatformAdminUser).where(PlatformAdminUser.email == request.email)
     )
     admin = result.scalar_one_or_none()
-    if not admin or not verify_password(request.password, admin.password_hash):
+    try:
+        valid = await check_password(request.password, admin.password_hash if admin else None, verify_password)
+    except VerificationBusy:
+        raise HTTPException(429, "Too many login attempts", headers={"Retry-After": "1"}) from None
+    if not valid or admin is None:
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not admin.is_active:
         raise HTTPException(status_code=403, detail="Account deactivated")

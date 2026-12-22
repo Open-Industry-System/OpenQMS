@@ -35,9 +35,13 @@ The permission model uses a **ModuleKey × PermissionLevel × Role** three-tier 
 |------|----------------------|
 | View list/details | VIEW (1) |
 | Create/edit/status transition | CREATE (2) |
+| Create or edit a shipment | EDIT (3) |
+| Delete a shipment | APPROVE (4) |
 | Close complaint / Close RMA | APPROVE (4) |
 | SCAR verify (verify) / close (close) | APPROVE (4) |
 | SCAR start (start) / respond (respond) | CREATE (2) |
+
+Customer lists include only authorized factories, even when no factory is selected. Viewing a shipment also requires access to its product line. Select an active line in the customer’s factory before adding a shipment. The editor preserves the original line. API changes require access to both lines in that same factory.
 
 > Note: The `supplier_qe` role has NONE (0) permission for `customer_quality` and `customer_audit` modules, meaning they cannot see these modules' menus and data; `customer_qe` has only VIEW permission for `scar` and cannot directly operate on SCAR.
 

@@ -70,7 +70,7 @@ async def resolve_document_scope(
 async def resolve_document_factory_id(
     db: AsyncSession, document_type: str, document_id: uuid.UUID
 ) -> uuid.UUID:
-    """Keep the existing factory-only resolver contract for FMEA admission."""
+    """Factory metadata only. Use resolve_document_scope for authorization."""
     return (await resolve_document_scope(db, document_type, document_id))[0]
 
 

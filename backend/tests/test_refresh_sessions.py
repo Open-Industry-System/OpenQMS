@@ -487,8 +487,10 @@ async def test_wrong_password_login_does_not_wait_on_user_lock(sessionmaker, mon
     verify_called = asyncio.Event()
     login_task = None
 
+    loop = asyncio.get_running_loop()
+
     def wrong_password(_password, _hash):
-        verify_called.set()
+        loop.call_soon_threadsafe(verify_called.set)
         return False
 
     monkeypatch.setattr(auth_api, "verify_password", wrong_password)

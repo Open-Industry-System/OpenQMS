@@ -586,6 +586,8 @@ The heatmap is the core visualization component of the risk map, displaying the 
 | `purchase_amount_pct` | percent | `neutral_exposure` | Purchase percentage |
 | `open_scar_count` | count | `higher_is_risk` | Open SCAR count |
 
+For product line snapshots, unverified historical SCAR counts and their changes appear as missing and export as blank. Each recalculation is checked independently. Original snapshots are preserved.
+
 Each cell contains:
 - `value`: Raw value
 - `risk_index`: Normalized risk index (0–100)

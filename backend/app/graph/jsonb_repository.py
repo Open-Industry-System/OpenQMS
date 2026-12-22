@@ -8,8 +8,9 @@ from collections import deque
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.graph.repository import FMEAGraphRepository
+from app.graph.repository import FMEAGraphRepository, scoped_documents
 from app.models.fmea import FMEADocument
+from app.models.product_line import ProductLine
 from app.schemas.change_impact import AffectedNode, ChangeImpactResult, ImpactSummary
 from app.state_machines.fmea_state import compute_ap
 from app.utils.similarity import compute_similarity
@@ -34,7 +35,7 @@ class JSONBRepository(FMEAGraphRepository):
     async def find_similar_nodes(
         self, node_type: str, name_keyword: str, product_line_code: str, limit: int = 20
     ) -> list[dict]:
-        query = select(FMEADocument).where(FMEADocument.product_line_code == product_line_code)
+        query = scoped_documents([product_line_code])
         result = await self._db.execute(query)
         fmeas = result.scalars().all()
 
@@ -198,13 +199,13 @@ class JSONBRepository(FMEAGraphRepository):
         }
 
     async def get_cross_fmea_stats(self, product_line_code: str) -> dict:
-        query = select(FMEADocument).where(FMEADocument.product_line_code == product_line_code)
+        query = scoped_documents([product_line_code])
         result = await self._db.execute(query)
         fmeas = result.scalars().all()
         return self._aggregate_stats(fmeas)
 
-    async def get_global_stats(self) -> dict:
-        query = select(FMEADocument)
+    async def get_global_stats(self, product_line_codes: list[str] | None = None) -> dict:
+        query = scoped_documents(product_line_codes)
         result = await self._db.execute(query)
         fmeas = result.scalars().all()
         return self._aggregate_stats(fmeas)
@@ -215,7 +216,6 @@ class JSONBRepository(FMEAGraphRepository):
             return {}
         from sqlalchemy import select as sa_select
 
-        from app.models.product_line import ProductLine
         result = await self._db.execute(
             sa_select(ProductLine.code, ProductLine.name).where(ProductLine.code.in_(codes))
         )
@@ -229,14 +229,10 @@ class JSONBRepository(FMEAGraphRepository):
         limit: int = 10,
         min_similarity: float = 0.3,
     ) -> list[dict]:
-        from sqlalchemy import select as sa_select
-
-        query = sa_select(FMEADocument).where(
+        query = scoped_documents(product_line_codes).where(
             FMEADocument.status == "approved",
             FMEADocument.graph_data.isnot(None),
         )
-        if product_line_codes is not None:
-            query = query.where(FMEADocument.product_line_code.in_(product_line_codes))
         result = await self._db.execute(query)
         fmeas = result.scalars().all()
 

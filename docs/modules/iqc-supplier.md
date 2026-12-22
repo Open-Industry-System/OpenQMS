@@ -609,6 +609,8 @@ SCAR (Supplier Corrective Action Request) 用于向供应商发起纠正措施�
 | `purchase_amount_pct` | percent | `neutral_exposure` | 采购占比 |
 | `open_scar_count` | count | `higher_is_risk` | 开放 SCAR 数 |
 
+产品线历史快照若无法确认开放 SCAR 数的产品线归属，该指标及相关差值显示为缺失，导出留空。原快照保留，每次重算结果单独核对。
+
 每个单元格包含：
 - `value`：原始值
 - `risk_index`：归一化风险指数（0–100）

@@ -483,6 +483,8 @@ draft ──submit──→ under_review ──approve──→ approved
 
 The Special Characteristics management module is responsible for identifying, classifying, and tracing CC (Critical Characteristic) and SC (Special Characteristic), ensuring complete coverage from FMEA to Control Plan to MSA.
 
+Viewing control plan synchronization status requires planning and special characteristic VIEW permissions. A linked FMEA also requires FMEA VIEW access and must belong to the same authorized factory and product line. Safety submission receipts are stored separately to preserve the original audit event.
+
 ### 7.2 Special Characteristic Types
 
 | Type | Abbreviation | Description |

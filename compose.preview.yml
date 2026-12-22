@@ -31,6 +31,7 @@ x-app-env: &app-env
   EMBEDDING_API_KEY: ''
   # Preview never inherits production manufacturing destinations.
   ERP_ALLOWED_ORIGINS: '{}'
+  MES_ALLOWED_ORIGINS: '{}'
 services:
   db:
     <<: *bounded

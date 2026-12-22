@@ -35,9 +35,13 @@
 |------|----------------------|
 | 查看列表/详情 | VIEW (1) |
 | 新建/编辑/状态流转 | CREATE (2) |
+| 新建或编辑发运记录 | EDIT (3) |
+| 删除发运记录 | APPROVE (4) |
 | 关闭客诉/关闭 RMA | APPROVE (4) |
 | SCAR 验证 (verify) / 关闭 (close) | APPROVE (4) |
 | SCAR 开始 (start) / 回复 (respond) | CREATE (2) |
+
+客户按工厂授权。未指定工厂时，列表只汇总获授权的工厂。查看发运记录还需具备对应产品线权限。新增发运前请选择客户所属工厂的有效产品线。编辑时保留原产品线，接口改线要求同时有原线、目标线的访问权，且两条线须属于该客户的工厂。
 
 > 注意：`supplier_qe` 角色对 `customer_quality` 和 `customer_audit` 模块权限为 NONE (0)，即看不到这两个模块的菜单和数据；`customer_qe` 对 `scar` 仅有 VIEW 权限，无法直接操作 SCAR。
 

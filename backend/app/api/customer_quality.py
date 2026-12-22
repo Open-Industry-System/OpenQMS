@@ -53,8 +53,7 @@ async def list_customers(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
     items, total = await customer_quality_service.list_customers(
-        db, page, page_size, q, segment,
-        factory_id=scope.effective_factory_id,
+        db, page, page_size, q, segment, scope=scope,
     )
     return schemas.customer_quality.CustomerListResponse(
         items=[schemas.customer_quality.CustomerResponse.model_validate(item) for item in items],

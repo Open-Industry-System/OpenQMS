@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.deps import RequestScope, get_current_user, get_request_scope
 from app.core.factory_scope import get_user_product_line_codes
+from app.core.password_checks import VerificationBusy, check_password
 from app.core.permissions import Module, PermissionLevel, require_permission
 from app.core.security import (
     blocked_public_password,
@@ -134,7 +135,11 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     result = await db.execute(select(User).where(User.username == req.username))
     user = result.scalar_one_or_none()
     verified_password_hash = user.password_hash if user is not None else None
-    if user is None or not verify_password(req.password, verified_password_hash):
+    try:
+        valid = await check_password(req.password, verified_password_hash, verify_password)
+    except VerificationBusy:
+        raise HTTPException(429, "登录请求繁忙，请稍后重试", headers={"Retry-After": "1"}) from None
+    if not valid or user is None:
         logger.warning("AUTH_LOGIN_FAILED username=%s ip=%s ua=%s", req.username, client_ip, user_agent[:200])
         db.add(LoginAuditLog(
             username=req.username, user_id=None, success=False,

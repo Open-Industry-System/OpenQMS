@@ -171,6 +171,7 @@ Path(os.environ["DOCKER_CAPTURE"]).write_text(json.dumps({
     "docker_host": os.environ.get("DOCKER_HOST"),
     "release_sha": os.environ.get("RELEASE_SHA"),
     "erp_allowed_origins": os.environ.get("ERP_ALLOWED_ORIGINS"),
+    "mes_allowed_origins": os.environ.get("MES_ALLOWED_ORIGINS"),
 }))
 """
     )
@@ -664,10 +665,11 @@ def test_wrapper_disables_inherited_xtrace_before_parsing_values(tmp_path):
 def test_optional_erp_policy_is_file_controlled_with_closed_legacy_default(tmp_path, policy):
     text = _env_text()
     if policy is not None:
-        text += f"ERP_ALLOWED_ORIGINS={policy}\n"
-    result, capture, _ = _run_wrapper(tmp_path, text, "config", extra_env={"ERP_ALLOWED_ORIGINS": POISON})
+        text += f"ERP_ALLOWED_ORIGINS={policy}\nMES_ALLOWED_ORIGINS={policy}\n"
+    result, capture, _ = _run_wrapper(tmp_path, text, "config", extra_env={"ERP_ALLOWED_ORIGINS": POISON, "MES_ALLOWED_ORIGINS": POISON})
     assert result.returncode == 0
     recorded = json.loads(capture.read_text())
     assert recorded["erp_allowed_origins"] == (policy if policy is not None else "{}")
+    assert recorded["mes_allowed_origins"] == (policy if policy is not None else "{}")
     assert recorded["poison_present"] is False
     assert result.stdout == result.stderr == ""

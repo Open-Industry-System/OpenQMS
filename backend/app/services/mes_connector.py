@@ -25,7 +25,7 @@ from app.schemas.mes import (
     MESIngestScrapRecord,
 )
 from app.services.mes_crypto import decrypt_bound_credential
-from app.services.connector_security import credential_context, canonical_origin, validate_endpoint_path
+from app.services.connector_security import credential_context, pinned_mes_destination
 
 # ---------------------------------------------------------------------------
 # Schema mapping for validation
@@ -225,7 +225,7 @@ class RESTMESConnector(MESConnector):
         self._field_mapping = config.get("field_mapping", {})
         self._auth_type = config.get("auth_type", "none")
         self._auth_config = config.get("auth_config", {})
-        self._client = httpx.AsyncClient(timeout=self._timeout)
+        self._client = httpx.AsyncClient(timeout=self._timeout, trust_env=False, follow_redirects=False)
 
     # -- Auth helpers --
 
@@ -311,10 +311,11 @@ class RESTMESConnector(MESConnector):
         json_body: dict | None = None,
     ) -> dict:
         """Execute HTTP request with retry logic."""
-        canonical_origin(self._base_url)
-        validate_endpoint_path(path)
-        url = f"{self._base_url}{path}"
+        if method not in {"GET", "POST"}:
+            raise ValueError("MES endpoint method must be GET or POST")
+        url, host_header, tls_host = await pinned_mes_destination(self._base_url, path)
         headers = self._resolve_auth()
+        headers["Host"] = host_header
         auth = self._auth_for_httpx()
 
         max_retries = self._retry.get("max_retries", 3)
@@ -330,6 +331,7 @@ class RESTMESConnector(MESConnector):
                     headers=headers,
                     auth=auth,
                     follow_redirects=False,
+                    extensions={"sni_hostname": tls_host},
                 )
                 resp.raise_for_status()
                 return resp.json()

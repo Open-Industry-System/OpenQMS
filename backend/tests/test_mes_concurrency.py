@@ -66,7 +66,7 @@ from app.schemas import mes as mes_schemas
 def _make_rest_config(**overrides: Any) -> dict:
     """Build a valid REST config dict for tests."""
     cfg = {
-        "base_url": "http://localhost:8080",
+        "base_url": "http://10.20.0.10:8080",
         "endpoints": {
             "production_orders": {
                 "path": "/api/orders",
@@ -347,6 +347,7 @@ async def test_ic(db: AsyncSession, admin_user: User, mes_session_factory):
 @pytest_asyncio.fixture
 async def mes_rest_transport(monkeypatch):
     """Keep real MES/REST logic; replace only external HTTP in single-tenant mode."""
+    monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {"http://10.20.0.10:8080": ["10.20.0.10/32"]})
     original_factory = mes_service.get_mes_connector_by_config
     clients = []
 

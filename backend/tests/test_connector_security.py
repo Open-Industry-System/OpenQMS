@@ -8,6 +8,7 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
+from app.config import settings
 from app.schemas.erp import RESTConfig, RESTEndpointConfig
 from app.schemas.ai_config import AIConfigUpdate
 from app.services import ai_config_service, mes_crypto
@@ -56,6 +57,10 @@ async def test_mes_rejects_credential_ciphertext_moved_to_another_origin(monkeyp
     config = {'base_url':'https://mes.example', 'auth_type':auth_type, 'auth_config':{field:'synthetic', 'username':'operator'}}
     mes._process_credentials(config)
     config['base_url'] = 'https://evil.example'
+    monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {"https://evil.example": ["10.20.0.10/32"]})
+    import asyncio
+    lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.0.10", 443))])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
     connector = RESTMESConnector(config)
     await connector._client.aclose()
     connector._client = AsyncMock()
@@ -159,6 +164,10 @@ async def test_erp_does_not_follow_redirect_to_unapproved_destination(monkeypatc
 @pytest.mark.parametrize('auth_type,field',[('bearer','token'),('api_key','outbound_api_key'),('basic','password')])
 async def test_mes_bound_secret_can_be_used_at_its_original_origin(monkeypatch, auth_type, field):
     monkeypatch.setattr(mes_crypto,'_fernet',Fernet(Fernet.generate_key()))
+    monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {"https://mes.example": ["10.20.0.10/32"]})
+    lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.0.10", 443))])
+    import asyncio
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
     config = {'base_url':'https://MES.example:443', 'auth_type':auth_type,'auth_config':{field:'synthetic','username':'operator'}}
     mes._process_credentials(config)
     config['base_url'] = 'https://mes.example'
@@ -333,3 +342,53 @@ async def test_ai_saved_embedding_whitespace_key_is_sent_verbatim_without_hidden
             await app_state.llm_provider.client.close()
         if getattr(app_state,'embedding_provider',None):
             await app_state.embedding_provider.aclose()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "[::1]", "169.254.169.254", "0.0.0.0", "[::ffff:127.0.0.1]"])
+async def test_mes_never_dials_unsafe_destinations(monkeypatch, host):
+    url = f"http://{host}"
+    monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {url: ["0.0.0.0/0", "::/0"]})
+    connector = RESTMESConnector({"base_url": url})
+    try:
+        send = AsyncMock()
+        monkeypatch.setattr(connector._client, "request", send)
+        with pytest.raises(ValueError, match="unsafe"):
+            await connector._request("GET", "/items")
+        send.assert_not_awaited()
+    finally:
+        await connector.close()
+
+
+async def test_mes_enforces_its_own_policy_and_pins_retries(monkeypatch):
+    import asyncio
+
+    origin = "https://mes.example"
+    policy = {origin: ["10.20.0.10/32"]}
+    monkeypatch.setattr(settings, "ERP_ALLOWED_ORIGINS", policy)
+    monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {})
+    connector = RESTMESConnector({"base_url": origin + "/v1", "retry": {"max_retries": 1, "backoff_seconds": [0]}})
+    response = httpx.Response(200, json={"ok": True}, request=httpx.Request("GET", origin))
+    send = AsyncMock(side_effect=[httpx.ConnectError("synthetic"), response])
+    monkeypatch.setattr(connector._client, "request", send)
+    good = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.0.10", 443))
+    bad = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.0.11", 443))
+    lookup = AsyncMock(side_effect=[[good, bad], [good]])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    try:
+        with pytest.raises(ValueError, match="MES origin"):
+            await connector._request("GET", "/items")
+        monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", policy)
+        with pytest.raises(ValueError, match="method"):
+            await connector._request("DELETE", "/items")
+        with pytest.raises(ValueError, match="networks"):
+            await connector._request("GET", "/items")
+        send.assert_not_awaited()
+        assert await connector._request("GET", "/items") == {"ok": True}
+        assert lookup.await_count == 2 and send.await_count == 2
+        for call in send.await_args_list:
+            assert call.kwargs["url"] == "https://10.20.0.10/v1/items"
+            assert call.kwargs["headers"]["Host"] == "mes.example"
+            assert call.kwargs["extensions"]["sni_hostname"] == "mes.example"
+            assert call.kwargs["follow_redirects"] is False
+    finally:
+        await connector.close()

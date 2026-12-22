@@ -79,7 +79,7 @@ class RESTRetryConfig(BaseModel):
 class RESTEndpointConfig(BaseModel):
     path: str = Field(..., min_length=1)
     cursor_field: Optional[str] = None
-    method: str = "GET"
+    method: Literal["GET", "POST"] = "GET"
     pagination: Optional[RESTPaginationConfig] = None
     response_path: Optional[str] = None
 

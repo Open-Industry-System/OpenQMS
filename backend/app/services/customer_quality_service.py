@@ -3,19 +3,26 @@ from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from unicodedata import normalize
 
+from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope
+from app.core.factory_scope import apply_scope_filter, check_product_line_access
+from app.core.permissions import Module
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer, CustomerComplaint, RMARecord, ShipmentRecord, WarrantyRecord
 from app.models.fmea import FMEADocument
+from app.models.product_line import ProductLine
 from app.models.supplier import SupplierSCAR
 from app.schemas.complaint_evidence import (
     ApprovedFMEAReference, ComplaintCancellationRequest, ComplaintCloseRequest, ComplaintReopenRequest, ComplaintWorkflow,
 )
-from app.schemas.customer_quality import ComplaintCreate, RMACancellationRequest, RMAClosureRequest, RMARecordCreate
+from app.schemas.customer_quality import (
+    ComplaintCreate, RMACancellationRequest, RMAClosureRequest, RMARecordCreate, ShipmentRecordCreate, ShipmentRecordUpdate,
+)
 from app.schemas.rma_evidence import RMAFormalClosureRequest, RMAWorkflow
 from app.schemas.scar import SCARDraftFacts, SCARIssuanceHistory
 from app.services import complaint_evidence_service, rma_evidence_service, scar_service
@@ -351,7 +358,7 @@ async def list_customers(
     page_size: int = 20,
     q: str | None = None,
     segment: str | None = None,
-    factory_id: uuid.UUID | None = None,
+    *, scope: RequestScope,
 ) -> tuple[list[Customer], int]:
     conditions = []
     if q:
@@ -359,15 +366,12 @@ async def list_customers(
         conditions.append(or_(Customer.customer_code.ilike(pattern), Customer.name.ilike(pattern)))
     if segment:
         conditions.append(Customer.segment == segment)
-    if factory_id is not None:
-        conditions.append(Customer.factory_id == factory_id)
-
-    query = select(Customer)
-    count_query = select(func.count()).select_from(Customer)
-    if conditions:
-        query = query.where(*conditions)
-        count_query = count_query.where(*conditions)
-
+    # Customer master data belongs to a factory and has no product-line column.
+    query = apply_scope_filter(
+        select(Customer).where(*conditions), Customer, Module.CUSTOMER_QUALITY,
+        scope.factory_scope, scope.effective_factory_id, scope.pl_scope, scope.user, db,
+    )
+    count_query = select(func.count()).select_from(query.subquery())
     query = query.order_by(Customer.created_at.desc())
     query = query.offset((page - 1) * page_size).limit(page_size)
 
@@ -1857,45 +1861,85 @@ async def get_complaints_by_supplier(
 
 # ─── Shipment Records CRUD ───
 
-async def list_shipments(db: AsyncSession, customer_id: uuid.UUID, page: int = 1, page_size: int = 20, factory_id: uuid.UUID | None = None):
-    query = select(ShipmentRecord).where(ShipmentRecord.customer_id == customer_id).order_by(ShipmentRecord.shipment_date.desc())
-    count_query = select(func.count()).select_from(ShipmentRecord).where(ShipmentRecord.customer_id == customer_id)
-    if factory_id:
-        query = query.where(ShipmentRecord.factory_id == factory_id)
-        count_query = count_query.where(ShipmentRecord.factory_id == factory_id)
-    result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
-    count_result = await db.execute(count_query)
-    return result.scalars().all(), count_result.scalar_one()
+def _shipment_query(db: AsyncSession, customer: Customer, scope: RequestScope):
+    # A historical row inconsistent with its parent or line is never a valid target.
+    valid_line = select(ProductLine.code).where(
+        ProductLine.code == ShipmentRecord.product_line_code, ProductLine.factory_id == customer.factory_id,
+    ).exists()
+    return apply_scope_filter(
+        select(ShipmentRecord).where(
+            ShipmentRecord.customer_id == customer.customer_id, ShipmentRecord.factory_id == customer.factory_id,
+            or_(ShipmentRecord.product_line_code.is_(None), valid_line),
+        ),
+        ShipmentRecord, Module.CUSTOMER_QUALITY, scope.factory_scope, scope.effective_factory_id,
+        scope.pl_scope, scope.user, db,
+    )
 
-async def create_shipment(db: AsyncSession, customer_id: uuid.UUID, data: dict, user_id: uuid.UUID, *, factory_id: uuid.UUID | None = None):
-    shipment = ShipmentRecord(shipment_id=uuid.uuid4(), customer_id=customer_id, **data, created_by=user_id, factory_id=factory_id)
+
+async def list_shipments(db, customer, page, page_size, *, scope):
+    query = _shipment_query(db, customer, scope)
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    items = await db.scalars(query.order_by(ShipmentRecord.shipment_date.desc(), ShipmentRecord.shipment_id)
+                             .offset((page - 1) * page_size).limit(page_size))
+    return items.all(), total
+
+
+async def _locked_shipment(db, customer, shipment_id, scope):
+    query = _shipment_query(db, customer, scope).where(ShipmentRecord.shipment_id == shipment_id)
+    shipment = await db.scalar(query.with_for_update().execution_options(populate_existing=True))
+    if shipment is None:
+        raise HTTPException(404, "发运记录不存在")
+    return shipment
+
+
+async def _require_shipment_line(db, scope, customer, code):
+    check_product_line_access(code, scope)
+    if not code or not await db.scalar(select(ProductLine.code).where(
+        ProductLine.code == code, ProductLine.factory_id == customer.factory_id, ProductLine.is_active.is_(True),
+    ).with_for_update(read=True)):
+        raise HTTPException(400, "请选择客户所属工厂的有效产品线")
+
+
+async def _commit_shipment(db, shipment, scope, action, changes=None):
+    db.add(AuditLog(
+        table_name="shipment_records", record_id=shipment.shipment_id, action=action, changed_fields=changes,
+        operated_by=scope.user.user_id, factory_id=shipment.factory_id,
+    ))
+    if action != "DELETE":
+        await db.flush()
+        await db.refresh(shipment)
+    await db.commit()
+
+
+async def create_shipment(db, customer, req: ShipmentRecordCreate, *, scope):
+    await _require_shipment_line(db, scope, customer, req.product_line_code)
+    shipment = ShipmentRecord(
+        shipment_id=uuid.uuid4(), customer_id=customer.customer_id, factory_id=customer.factory_id,
+        created_by=scope.user.user_id, **req.model_dump(),
+    )
     db.add(shipment)
-    audit = AuditLog(table_name="shipment_records", record_id=shipment.shipment_id, action="CREATE", changed_fields=data, operated_by=user_id)
-    db.add(audit)
-    await db.commit()
+    await _commit_shipment(db, shipment, scope, "CREATE", req.model_dump(mode="json"))
     return shipment
 
-async def update_shipment(db: AsyncSession, customer_id: uuid.UUID, shipment_id: uuid.UUID, data: dict, user_id: uuid.UUID):
-    result = await db.execute(select(ShipmentRecord).where(ShipmentRecord.shipment_id == shipment_id, ShipmentRecord.customer_id == customer_id))
-    shipment = result.scalar_one_or_none()
-    if not shipment:
-        raise ValueError("发运记录不存在")
-    for key, value in data.items():
+
+async def update_shipment(db, customer, shipment_id, req: ShipmentRecordUpdate, *, scope):
+    shipment = await _locked_shipment(db, customer, shipment_id, scope)
+    updates = req.model_dump(exclude_unset=True)
+    if "product_line_code" in updates:
+        await _require_shipment_line(db, scope, customer, req.product_line_code)
+    if any(updates[key] is None for key in ("quantity", "shipment_date") if key in updates):
+        raise HTTPException(400, "发运日期和数量不能为空")
+    for key, value in updates.items():
         setattr(shipment, key, value)
-    audit = AuditLog(table_name="shipment_records", record_id=shipment_id, action="UPDATE", changed_fields=data, operated_by=user_id)
-    db.add(audit)
-    await db.commit()
+    await _commit_shipment(db, shipment, scope, "UPDATE", req.model_dump(mode="json", exclude_unset=True))
     return shipment
 
-async def delete_shipment(db: AsyncSession, customer_id: uuid.UUID, shipment_id: uuid.UUID, user_id: uuid.UUID):
-    result = await db.execute(select(ShipmentRecord).where(ShipmentRecord.shipment_id == shipment_id, ShipmentRecord.customer_id == customer_id))
-    shipment = result.scalar_one_or_none()
-    if not shipment:
-        raise ValueError("发运记录不存在")
+
+async def delete_shipment(db, customer, shipment_id, *, scope):
+    shipment = await _locked_shipment(db, customer, shipment_id, scope)
     await db.delete(shipment)
-    audit = AuditLog(table_name="shipment_records", record_id=shipment_id, action="DELETE", operated_by=user_id)
-    db.add(audit)
-    await db.commit()
+    await _commit_shipment(db, shipment, scope, "DELETE")
+
 
 # ─── PPM 发运量查询 ───
 

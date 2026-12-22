@@ -25,7 +25,7 @@ The knowledge graph module uses independent ModuleKey permission control:
 
 | Role | PermissionLevel | Description |
 |------|:---------------:|-------------|
-| admin | 1 (VIEW) | Can view cross-product-line global statistics (masked) |
+| admin | 1 (VIEW) | Global statistics require a separate ADMIN grant |
 | manager | 1 (VIEW) | Can view statistics and similar node searches for their product line |
 | quality_engineer | No permission row | No access by default (requires admin to assign permissions) |
 | field_qe / planning_qe / supplier_qe / customer_qe | No permission row | No access by default |
@@ -37,13 +37,15 @@ The knowledge graph module uses independent ModuleKey permission control:
 
 | API Endpoint | Minimum Permission | Description |
 |-------------|-------------------|-------------|
-| `GET /api/graph/stats` | Login only | Cross-FMEA aggregated statistics (by product line) |
+| `GET /api/graph/stats` | VIEW | Cross-FMEA aggregated statistics (by product line) |
 | `GET /api/graph/global-stats` | ADMIN | Cross-product-line global statistics (data masked) |
-| `GET /api/graph/similar` | Login only | Keyword search for similar nodes (by product line) |
+| `GET /api/graph/similar` | VIEW | Keyword search for similar nodes (by product line) |
 | `POST /api/graph/similar-nodes` | Login only (auto-downgrades scope when no KNOWLEDGE_GRAPH VIEW) | Semantic similarity search |
-| `GET /api/graph/fmea/{id}/impact/{node}` | Login only | Downstream impact chain |
-| `GET /api/graph/fmea/{id}/cause/{node}` | Login only | Upstream cause chain |
+| `GET /api/graph/fmea/{id}/impact/{node}` | VIEW | Downstream impact chain |
+| `GET /api/graph/fmea/{id}/cause/{node}` | VIEW | Upstream cause chain |
 | `POST /api/graph/rebuild` | ADMIN | Trigger Neo4j full rebuild |
+
+Search and statistics use the intersection of granted factories, the selected factory and permitted product lines. An empty intersection gives no results. Impact and cause chains require access to the current FMEA document.
 
 ### 2.2 Change Impact Analysis (`change-impact`)
 
@@ -55,7 +57,7 @@ The change impact analysis module does not use an independent ModuleKey permissi
 | View analysis history | FMEA VIEW (1) | Requires FMEA view permission |
 | View analysis details | FMEA VIEW (1) | Requires FMEA view permission |
 
-> **Note:** The frontend route `/change-impact` does not check module permissions — it only checks login status. The API layer controls access via FMEA module permissions. Additionally, factory scope (factory scope) also applies to change impact analysis: users can only see data from their assigned factories.
+> **Note:** The frontend route `/change-impact` does not check module permissions — it only checks login status. The API layer controls access via FMEA module permissions. Analysis details and history require access to both the factory and product line of the saved analysis and its current parent FMEA.
 
 ---
 
@@ -134,7 +136,7 @@ The Semantic Search tab (`SemanticSearchTab` component) provides intelligent sea
 **Search Scope:**
 
 - **Current Product Line (`current_product_line`):** Search only approved FMEA nodes within the user's assigned product line
-- **Global (`global`):** Search approved FMEA nodes across all product lines. If the user lacks `knowledge_graph` VIEW permission, the system automatically downgrades global requests to `current_product_line`
+- **Global (`global`):** Search approved FMEA nodes across authorized product lines. If the user lacks `knowledge_graph` VIEW permission, the system automatically downgrades global requests to `current_product_line`
 
 **Similarity Mechanism:** The system calculates a similarity score (0.0–1.0) between the query text and node names via the `compute_similarity()` function. Results below `min_similarity` (default 0.3) are filtered out.
 
@@ -156,7 +158,7 @@ The Semantic Search tab (`SemanticSearchTab` component) provides intelligent sea
 
 ### 3.5 Global Statistics (Admin Only)
 
-Admin role can access the `GET /api/graph/global-stats` endpoint to view aggregated statistics across all product lines. This endpoint:
+Admin role can access the `GET /api/graph/global-stats` endpoint to view aggregated statistics across authorized product lines. This endpoint:
 
 - Does not accept a `product_line_code` parameter (passing one returns a 400 error)
 - Returns data that has been rebuilt from a whitelist with name masking (via the `mask_name()` function)

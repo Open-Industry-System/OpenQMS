@@ -93,6 +93,8 @@ async def cp_sync_status(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    if await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db) < PermissionLevel.VIEW:
+        raise HTTPException(403, "需要特殊特性模块的 VIEW 权限")
     try:
         return await sc_svc.check_cp_sync_status(db, cp_id, scope=scope)
     except ValueError as e:
@@ -371,8 +373,10 @@ async def mark_audit_log_read(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    if await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db) < PermissionLevel.VIEW:
+        raise HTTPException(403, "需要特殊特性模块的 VIEW 权限")
     try:
-        log = await sc_svc.mark_audit_log_read(db, log_id, scope.user.user_id, scope.user.username or scope.user.display_name or "")
-        return {"detail": "marked as read", "log_id": str(log.log_id)}
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+        await sc_svc.mark_audit_log_read(db, log_id, scope=scope)
+    except LookupError as exc:
+        raise HTTPException(404, "安全特性通知不存在") from exc
+    return {"detail": "marked as read", "log_id": str(log_id)}

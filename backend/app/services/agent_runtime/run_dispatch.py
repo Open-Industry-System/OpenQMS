@@ -3,6 +3,7 @@
 A new-key reclaim replaces the prior key; this is a current-lease idempotency
 fence, not a permanent history of every installation request key.
 """
+import hmac
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -15,7 +16,14 @@ from app.models.agent_plugin import AgentPluginInstallation
 from app.models.agent_task import AgentRun, AgentTask
 from app.models.audit import AuditLog
 from app.schemas.agent_runtime import RunClaim, RunClaimOut
-from app.services.agent_runtime import plugin_registry, run_auth, runtime_access, task_service, task_updates
+from app.services.agent_runtime import (
+    claim_limits,
+    plugin_registry,
+    run_auth,
+    runtime_access,
+    task_service,
+    task_updates,
+)
 
 
 async def claim_run(db: AsyncSession, binding: TenantBinding | None, installation_id: UUID,
@@ -26,18 +34,35 @@ async def claim_run(db: AsyncSession, binding: TenantBinding | None, installatio
     await task_service._require_namespace(db)
     if binding != db.info.get("tenant_binding"):
         raise PermissionError(run_auth.INVALID_TOKEN)
-    # All mutating runtime paths lock INSTALL→TASK→RUN. Install lock also
-    # serializes selection/idempotency across several pending tasks.
+    from app.services.agent_runtime import model_egress, r5_executor
+
+    # Snapshot scalar values without a row lock or a mutable ORM identity.
+    with db.no_autoflush:
+        snapshot = (await db.execute(select(
+            AgentPluginInstallation.plugin_key, AgentPluginInstallation.plugin_version,
+            AgentPluginInstallation.enabled, AgentPluginInstallation.credential_epoch,
+            AgentPluginInstallation.secret_hash,
+        ).where(AgentPluginInstallation.installation_id == request.installation_id))).one_or_none()
+    if snapshot is not None and snapshot.plugin_key == model_egress.R5_PLUGIN_KEY:
+        r5_executor.require_managed_claim(db)
+        if not snapshot.enabled:
+            raise PermissionError(run_auth.INVALID_TOKEN)
+    else:
+        key = request.installation_id if snapshot is not None else None
+        async with claim_limits.credential_attempt(db.bind, binding, key):
+            await plugin_registry.check_plugin_secret(request.secret, snapshot.secret_hash if snapshot else None)
+            if snapshot is None or not snapshot.enabled:
+                raise PermissionError(run_auth.INVALID_TOKEN)
+
+    # Only verified claimants reach INSTALL → TASK → RUN. A disable or
+    # rotation while checking credentials or waiting on the lock fences us.
     with db.no_autoflush:
         plugin = await db.scalar(select(AgentPluginInstallation).where(
             AgentPluginInstallation.installation_id == request.installation_id)
             .with_for_update().execution_options(populate_existing=True))
-    from app.services.agent_runtime import r5_executor, model_egress
-    if plugin is not None and plugin.plugin_key == model_egress.R5_PLUGIN_KEY:
-        r5_executor.require_managed_claim(db)
-    else:
-        plugin = await plugin_registry.verify_plugin_secret(db, request.installation_id, request.secret)
-    if not plugin.enabled:
+    if (not plugin or not plugin.enabled or plugin.credential_epoch != snapshot.credential_epoch
+            or plugin.plugin_key != snapshot.plugin_key or plugin.plugin_version != snapshot.plugin_version
+            or not hmac.compare_digest(plugin.secret_hash, snapshot.secret_hash)):
         raise PermissionError(run_auth.INVALID_TOKEN)
     await task_service._require_namespace(db)  # recheck after an installation-lock wait
     now = datetime.now(UTC)

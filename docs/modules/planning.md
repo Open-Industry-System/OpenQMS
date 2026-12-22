@@ -483,6 +483,8 @@ draft ──submit──→ under_review ──approve──→ approved
 
 特殊特性管理模块负责识别、分类和追溯 CC（Critical Characteristic，关键特性）和 SC（Special Characteristic，重要特性），确保从 FMEA 到控制计划到 MSA 的完整覆盖。
 
+查看控制计划与特殊特性的同步状态，需同时有策划、特殊特性的查看权限。有关联 FMEA 时还需有 FMEA 查看权限，且两份文件须属于同一获授权工厂和产品线。安全特性提交通知的已读回执作为独立记录保存，保留原始审计内容。
+
 ### 7.2 特殊特性类型
 
 | 类型 | 缩写 | 说明 |

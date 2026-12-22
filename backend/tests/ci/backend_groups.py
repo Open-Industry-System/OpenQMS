@@ -69,7 +69,7 @@ GROUPS = {
         'tests/test_dfmea*.py',
         'tests/test_pfmea*.py',
         'tests/test_delete_fmea_embeddings.py',
-        'tests/test_graph_api.py',
+        'tests/test_graph_api.py', 'tests/test_graph_document_scope.py',
         'tests/test_graph_repository*.py',
         'tests/test_characteristic_consumers.py',
         'tests/test_characteristic_contract.py',
@@ -80,7 +80,8 @@ GROUPS = {
         'tests/test_collaboration_api_scope.py',
     ),
     'msa': ('tests/msa/test_*.py', 'tests/test_msa_service.py'),
-    'spc': ('tests/spc/test_*.py', 'tests/test_spc*.py', 'tests/test_customer_quality.py', 'tests/test_quality_trend*.py'),
+    'spc': ('tests/spc/test_*.py', 'tests/test_spc*.py', 'tests/test_customer_quality.py',
+        'tests/test_business_object_scope.py', 'tests/test_quality_trend*.py'),
     'apqp': ('tests/apqp/test_*.py', 'tests/test_apqp_service.py'),
     'ppap': ('tests/ppap/test_*.py', 'tests/test_ppap_service.py'),
     'control_plan': (

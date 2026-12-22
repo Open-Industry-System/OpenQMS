@@ -656,22 +656,16 @@ async def refresh_msa_status(
     return _to_response(sc)
 
 
-async def check_cp_sync_status(db: AsyncSession, cp_id: uuid.UUID, *, scope=None) -> CPSyncStatusResponse:
+async def check_cp_sync_status(db: AsyncSession, cp_id: uuid.UUID, *, scope) -> CPSyncStatusResponse:
     """Check CP items vs FMEA FailureMode classifications (edge-based mapping)."""
-    cp_result = await db.execute(select(ControlPlan).where(ControlPlan.cp_id == cp_id))
-    cp = cp_result.scalar_one_or_none()
-    if cp is None:
-        raise ValueError("Control plan not found")
-    _require_scope(cp, scope)
+    from app.core.factory_scope import authorize_object
+    from app.core.permissions import Module
+
+    cp = await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
     if not cp.fmea_ref_id:
         return CPSyncStatusResponse(items=[], total_out_of_sync=0)
 
-    fmea_result = await db.execute(select(FMEADocument).where(FMEADocument.fmea_id == cp.fmea_ref_id))
-    fmea = fmea_result.scalar_one_or_none()
-    if not fmea:
-        return CPSyncStatusResponse(items=[], total_out_of_sync=0)
-
-    _require_scope(fmea, scope)
+    fmea = await authorize_object(db, scope, FMEADocument, cp.fmea_ref_id, Module.FMEA)
     if fmea.factory_id != cp.factory_id or fmea.product_line_code != cp.product_line_code:
         raise ValueError("FMEA与控制计划范围不一致")
     graph = fmea.graph_data if isinstance(fmea.graph_data, dict) else {}
@@ -688,14 +682,20 @@ async def check_cp_sync_status(db: AsyncSession, cp_id: uuid.UUID, *, scope=None
                     step_to_fms.setdefault(step_node_id, []).append(fm_node_id)
 
     scs_result = await db.execute(
-        select(SpecialCharacteristic).where(SpecialCharacteristic.source_fmea_id == cp.fmea_ref_id)
+        select(SpecialCharacteristic).where(
+            SpecialCharacteristic.source_fmea_id == cp.fmea_ref_id,
+            SpecialCharacteristic.factory_id == cp.factory_id,
+            SpecialCharacteristic.product_line_code == cp.product_line_code,
+        )
     )
     all_scs = list(scs_result.scalars().all())
     sc_map = {sc.source_node_id: sc for sc in all_scs if sc.source_characteristic_id is None
               and sc.factory_id == cp.factory_id and sc.product_line_code == cp.product_line_code}
     records = _characteristic_records(fmea)
 
-    items_result = await db.execute(select(ControlPlanItem).where(ControlPlanItem.cp_id == cp_id))
+    items_result = await db.execute(select(ControlPlanItem).where(
+        ControlPlanItem.cp_id == cp_id, ControlPlanItem.factory_id == cp.factory_id,
+    ))
     items = items_result.scalars().all()
 
     sync_items = []
@@ -1040,29 +1040,34 @@ async def safety_cancel(
     return _to_response(sc)
 
 
-async def mark_audit_log_read(
-    db: AsyncSession, log_id: uuid.UUID, user_id: uuid.UUID, username: str
-) -> AuditLog:
-    result = await db.execute(select(AuditLog).where(AuditLog.log_id == log_id))
-    log = result.scalar_one_or_none()
-    if not log:
-        raise ValueError("Audit log not found")
-    changed = log.changed_fields or {}
-    read_by = changed.get("read_by_users", [])
-    if any(r["user_id"] == str(user_id) for r in read_by):
-        return log
-    read_by.append({
-        "user_id": str(user_id),
-        "username": username,
-        "read_at": datetime.utcnow().isoformat(),
-    })
-    changed["read_by_users"] = read_by
-    log.changed_fields = changed
-    # SQLAlchemy JSONB 原位修改陷阱：必须显式标记字段已变，否则 commit 不会触发 UPDATE
-    flag_modified(log, "changed_fields")
-    await db.commit()
-    await db.refresh(log)
-    return log
+async def mark_audit_log_read(db: AsyncSession, log_id: uuid.UUID, *, scope) -> None:
+    """Append a single receipt per recipient, leaving the source audit event immutable."""
+    from app.core.factory_scope import authorize_object
+    from app.core.permissions import Module
+
+    source = await db.scalar(select(AuditLog).where(
+        AuditLog.log_id == log_id, AuditLog.table_name == SpecialCharacteristic.__tablename__,
+        AuditLog.action == "SAFETY_SUBMIT",
+        AuditLog.changed_fields["notification_type"].astext == "safety_circular",
+    ))
+    if source is None:
+        raise LookupError
+    sc = await authorize_object(db, scope, SpecialCharacteristic, source.record_id, Module.SPECIAL_CHARACTERISTIC, lock=True)
+    if source.factory_id is not None and source.factory_id != sc.factory_id:
+        raise LookupError
+    user_id = scope.user.user_id
+    if any(row.get("user_id") == str(user_id) for row in source.changed_fields.get("read_by_users", [])):
+        return
+    receipt = await db.scalar(select(AuditLog.log_id).where(
+        AuditLog.table_name == source.table_name, AuditLog.record_id == sc.sc_id, AuditLog.action == "SAFETY_READ",
+        AuditLog.operated_by == user_id, AuditLog.changed_fields["source_log_id"].astext == str(log_id),
+    ))
+    if receipt is None:
+        db.add(AuditLog(
+            table_name=source.table_name, record_id=sc.sc_id, factory_id=sc.factory_id, action="SAFETY_READ",
+            operated_by=user_id, changed_fields={"source_log_id": str(log_id)},
+        ))
+        await db.commit()
 
 
 async def _create_audit(db: AsyncSession, action: str, record_id: uuid.UUID, user_id: uuid.UUID, detail: dict):

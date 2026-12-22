@@ -54,18 +54,21 @@ OpenQMS 是面向制造业的模块化质量管理平台，覆盖 FMEA 风险分
 
 ## 本地开发快速开始（非生产）
 
-本节普通 `docker compose` 命令仅用于本地开发；修改演示密码不会把该栈变成生产配置。生产部署必须使用 `production-compose.sh` 和下方 Oracle 流程，完整步骤见 [部署指南](docs/deployment.md)。
+本节普通 `docker compose` 仅将服务端口绑定到 `127.0.0.1`，仅用于本地开发；修改演示密码不会把该栈变成生产配置。生产部署必须使用 `production-compose.sh` 和下方 Oracle 流程，完整步骤见 [部署指南](docs/deployment.md)。
 
 ### 前提条件
 
 - [Docker](https://www.docker.com/get-started) 与 Docker Compose
 - 4 GB+ 可用内存（PostgreSQL + Redis + Neo4j + 应用服务）
 
+新开发环境需要 Python 3 生成凭据。已有环境先看[升级说明](docs/deployment.md#22-docker-开发栈)。
+
 ### 1. 启动服务
 
 ```bash
 git clone https://github.com/your-org/OpenQMS.git
 cd OpenQMS
+python3 scripts/init-dev-env.py  # fresh checkout only
 # 仅用于隔离的本地演示，在首次导入前明确开启
 export DEMO_ACCOUNT_MODE=public
 docker compose up -d

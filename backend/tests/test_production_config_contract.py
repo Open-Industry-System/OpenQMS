@@ -45,6 +45,7 @@ REQUIRED_ENV_KEYS = {
     "EMBEDDING_MODEL",
     "EMBEDDING_BASE_URL",
     "ERP_ALLOWED_ORIGINS",
+    "MES_ALLOWED_ORIGINS",
     "DEMO_ACCOUNT_MODE",
     "VITE_PUBLIC_DEMO_ENABLED",
     "VITE_PUBLIC_DEMO_USERNAME",
@@ -392,6 +393,7 @@ def test_static_production_stack_contract():
                 "TENANT_MODE",
                 "E2E_MODE",
                 "ERP_ALLOWED_ORIGINS",
+                "MES_ALLOWED_ORIGINS",
             )
         } | {"DEMO_ACCOUNT_MODE": "${DEMO_ACCOUNT_MODE:-disabled}"} | _relay_settings("${MODEL_RELAY_TOKEN:?}"),
     )
@@ -495,6 +497,7 @@ def test_production_env_example_and_gitignore_contract():
     assert values["LLM_PROVIDER"] == ""
     assert values["EMBEDDING_PROVIDER"] == ""
     assert values["ERP_ALLOWED_ORIGINS"] == "{}"
+    assert values["MES_ALLOWED_ORIGINS"] == "{}"
     assert values["DEMO_ACCOUNT_MODE"] == "disabled"
     assert values["VITE_PUBLIC_DEMO_ENABLED"] == "false"
     assert values["VITE_PUBLIC_DEMO_USERNAME"] == ""
@@ -623,6 +626,7 @@ def test_rendered_production_compose_contract(tmp_path):
         "E2E_MODE",
         "DEMO_ACCOUNT_MODE",
         "ERP_ALLOWED_ORIGINS",
+        "MES_ALLOWED_ORIGINS",
     )
     token = hmac.digest(example["SECRET_KEY"].encode(), b"openqms/model-relay/production", "sha256").hex()
     relay = services["model-relay"]
@@ -802,7 +806,7 @@ def test_rendered_compose_ignores_ambient_test_credentials(tmp_path, monkeypatch
 @pytest.mark.parametrize('policy', [None, '', '{"https://erp.factory.example":["10.20.30.15/32"]}'])
 def test_local_compose_passes_optional_erp_policy_only_to_backend(tmp_path, policy):
     envfile = tmp_path / 'synthetic.env'
-    envfile.write_text('' if policy is None else f'ERP_ALLOWED_ORIGINS={policy}\n')
+    envfile.write_text('' if policy is None else f'ERP_ALLOWED_ORIGINS={policy}\nMES_ALLOWED_ORIGINS={policy}\n')
     environment = {key: value for key,value in os.environ.items() if key in ('PATH','HOME','DOCKER_HOST','DOCKER_CONTEXT')}
     environment['AGENT_ATTACHMENT_BROWSER_NONCE'] = 'synthetic-config-only-nonce'
     result = subprocess.run(['docker','compose','--project-directory',str(ROOT),'--env-file',str(envfile),
@@ -812,3 +816,55 @@ def test_local_compose_passes_optional_erp_policy_only_to_backend(tmp_path, poli
     services = json.loads(result.stdout)['services']
     assert services['backend']['environment']['ERP_ALLOWED_ORIGINS'] == (policy or '{}')
     assert 'ERP_ALLOWED_ORIGINS' not in services['graph-worker']['environment']
+    assert services['backend']['environment']['MES_ALLOWED_ORIGINS'] == (policy or '{}')
+    assert 'MES_ALLOWED_ORIGINS' not in services['graph-worker']['environment']
+    for name in ('db', 'redis', 'neo4j', 'ollama', 'backend', 'frontend'):
+        for port in services[name].get('ports', []):
+            assert port['host_ip'] == '127.0.0.1'
+
+
+@pytest.mark.skipif(not _compose_cli_available(), reason="Docker Compose CLI unavailable")
+def test_development_credentials_are_private_unique_and_isolated_from_e2e(tmp_path):
+    import sys
+
+    init = [sys.executable, str(ROOT / "scripts/init-dev-env.py")]
+    env_file = tmp_path / ".env"
+    subprocess.run(init, cwd=tmp_path, check=True)
+    original = env_file.read_text()
+    assert env_file.stat().st_mode & 0o077 == 0
+    assert subprocess.run(init, cwd=tmp_path).returncode != 0
+    assert env_file.read_text() == original
+    values = dict(item.split("=", 1) for item in original.splitlines())
+    assert len(set(values.values())) == 4
+    assert all(re.fullmatch("[a-f0-9]{64}", v) for v in values.values())
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(init, cwd=other, check=True)
+    assert all(v not in (other / ".env").read_text() for v in values.values())
+
+    def services(*extra):
+        result = subprocess.run([
+            "docker", "compose", "--env-file", str(env_file), "-f", str(ROOT / "docker-compose.yml"),
+            *extra, "config", "--format", "json",
+        ], env={k: os.environ[k] for k in ("HOME", "PATH") if k in os.environ},
+            capture_output=True, text=True, timeout=15, check=True)
+        return json.loads(result.stdout)["services"]
+
+    dev = services()
+    db = values["OPENQMS_DEV_POSTGRES_PASSWORD"]
+    neo = values["OPENQMS_DEV_NEO4J_PASSWORD"]
+    redis = values["OPENQMS_DEV_REDIS_PASSWORD"]
+    assert dev["db"]["environment"]["POSTGRES_PASSWORD"] == db
+    assert dev["neo4j"]["environment"]["NEO4J_AUTH"] == f"neo4j/{neo}"
+    assert dev["redis"]["environment"]["REDISCLI_AUTH"] == redis
+    assert "--requirepass" in dev["redis"]["command"][-1]
+    assert dev["backend"]["environment"]["REDIS_URL"] == f"redis://:{redis}@redis:6379/0"
+    for name in ("backend", "graph-worker"):
+        cfg = dev[name]["environment"]
+        assert cfg["SECRET_KEY"] == values["OPENQMS_DEV_SECRET_KEY"]
+        assert cfg["DATABASE_URL"] == f"postgresql+asyncpg://qms:{db}@db:5432/qms"
+        assert cfg["NEO4J_PASSWORD"] == neo
+    e2e = services("-f", str(ROOT / "docker-compose.e2e.yml"), "--profile", "e2e")
+    assert e2e["db"]["environment"]["POSTGRES_PASSWORD"] in e2e["backend"]["environment"]["DATABASE_URL"]
+    assert "REDISCLI_AUTH" not in e2e["redis"].get("environment", {})
+    assert all(v not in json.dumps(e2e) for v in values.values())

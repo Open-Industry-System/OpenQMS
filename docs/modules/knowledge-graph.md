@@ -25,7 +25,7 @@
 
 | 角色 | PermissionLevel | 说明 |
 |------|:---------------:|------|
-| admin | 1 (VIEW) | 可查看跨产品线全局统计（已脱敏） |
+| admin | 1 (VIEW) | 全局统计须另有 ADMIN 权限 |
 | manager | 1 (VIEW) | 可查看所属产品线的统计数据和相似节点搜索 |
 | quality_engineer | 无权限行 | 默认不可访问（需 admin 手动赋权） |
 | field_qe / planning_qe / supplier_qe / customer_qe | 无权限行 | 默认不可访问 |
@@ -37,13 +37,15 @@
 
 | API 端点 | 最低权限 | 说明 |
 |----------|----------|------|
-| `GET /api/graph/stats` | 仅登录 | 跨 FMEA 聚合统计（按产品线） |
+| `GET /api/graph/stats` | VIEW | 跨 FMEA 聚合统计（按产品线） |
 | `GET /api/graph/global-stats` | ADMIN | 跨产品线全局统计（数据脱敏） |
-| `GET /api/graph/similar` | 仅登录 | 关键词搜索相似节点（按产品线） |
+| `GET /api/graph/similar` | VIEW | 关键词搜索相似节点（按产品线） |
 | `POST /api/graph/similar-nodes` | 仅登录（无 KNOWLEDGE_GRAPH VIEW 时 scope 自动降级） | 语义相似搜索 |
-| `GET /api/graph/fmea/{id}/impact/{node}` | 仅登录 | 下游影响链 |
-| `GET /api/graph/fmea/{id}/cause/{node}` | 仅登录 | 上游原因链 |
+| `GET /api/graph/fmea/{id}/impact/{node}` | VIEW | 下游影响链 |
+| `GET /api/graph/fmea/{id}/cause/{node}` | VIEW | 上游原因链 |
 | `POST /api/graph/rebuild` | ADMIN | 触发 Neo4j 全量重建 |
+
+搜索和统计取可访问工厂、当前选定工厂与授权产品线的交集。交集为空时不返回数据。查看影响链和原因链须有权访问当前 FMEA 所在的工厂和产品线。
 
 ### 2.2 变更影响分析 (`change-impact`)
 
@@ -55,7 +57,7 @@
 | 查看分析历史 | FMEA VIEW (1) | 需要 FMEA 查看权限 |
 | 查看分析详情 | FMEA VIEW (1) | 需要 FMEA 查看权限 |
 
-> **注意：** 前端路由 `/change-impact` 不检查模块权限，仅检查登录状态。API 层通过 FMEA 模块权限控制访问。此外，工厂隔离（factory scope）同样适用于变更影响分析：用户只能看到所属工厂的数据。
+> **注意：** 前端路由 `/change-impact` 不检查模块权限，仅检查登录状态。API 层通过 FMEA 模块权限控制访问。查看分析详情或历史时，历史分析记录和当前 FMEA 所属的工厂、产品线都必须在授权范围内。
 
 ---
 
@@ -134,7 +136,7 @@
 **搜索范围：**
 
 - **当前产品线 (`current_product_line`)：** 仅搜索用户所属产品线的已审批 FMEA 节点
-- **全局 (`global`)：** 搜索所有产品线的已审批 FMEA 节点。若无 `knowledge_graph` VIEW 权限，系统自动将 global 请求降级为 `current_product_line`
+- **全局 (`global`)：** 搜索授权范围内的已审批 FMEA 节点。若无 `knowledge_graph` VIEW 权限，系统自动将 global 请求降级为 `current_product_line`
 
 **相似度机制：** 系统通过 `compute_similarity()` 函数计算查询文本与节点名称的相似度评分（0.0–1.0），低于 `min_similarity`（默认 0.3）的结果被过滤。
 
@@ -156,7 +158,7 @@
 
 ### 3.5 全局统计（Admin Only）
 
-Admin 角色可访问 `GET /api/graph/global-stats` 端点，查看跨所有产品线的聚合统计。该端点：
+Admin 角色可访问 `GET /api/graph/global-stats` 端点，查看授权范围内的跨产品线聚合统计。该端点：
 
 - 不接受 `product_line_code` 参数（传入则返回 400 错误）
 - 返回数据经过白名单重建和名称脱敏处理（`mask_name()` 函数）

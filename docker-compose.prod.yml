@@ -150,6 +150,7 @@ services:
       EMBEDDING_MODEL: text-embedding-3-small
       EMBEDDING_BASE_URL: http://model-relay:18564/v1
       ERP_ALLOWED_ORIGINS: ${ERP_ALLOWED_ORIGINS}
+      MES_ALLOWED_ORIGINS: ${MES_ALLOWED_ORIGINS}
     depends_on:
       model-relay:
         condition: service_healthy

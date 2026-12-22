@@ -57,8 +57,12 @@ response shape.
   `settings.GRAPH_REPOSITORY`; they always Depends-inject and accept
   whatever `get_graph_repository` returns.
 - **`product_line_code` is mandatory** on `find_similar_nodes` and
-  `get_cross_fmea_stats`. `find_similar_nodes_advanced` accepts
-  `product_line_codes=None` for global search; pass a list to restrict.
+  `get_cross_fmea_stats`. Advanced search and global statistics intersect
+  the selected factory, accessible factories and product-line grants
+  before querying. Pass `[]` for no results. Only a caller with unrestricted
+  access and no factory selection can use `None`. For scoped graph API
+  queries, Neo4j also checks live PostgreSQL document IDs and lines to
+  exclude outdated projections after reassignment or deletion.
 - **AP recomputation flows through the state machine.** Both
   implementations import `compute_ap` from
   `state_machines/fmea_state` so JSONB and Neo4j produce identical
