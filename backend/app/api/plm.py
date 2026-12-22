@@ -12,6 +12,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import apply_integration_scope, check_product_line_access, check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.fmea_limits import check_graph_limits
 from app.core.permissions import (
     Module,
     PermissionLevel,
@@ -1108,7 +1109,7 @@ async def import_bom_to_fmea(
         )
 
     # Build FMEA graph nodes and edges from BOM tree
-    graph = {"nodes": [], "edges": []} if req.overwrite else existing_graph
+    graph = {} if req.overwrite else dict(existing_graph)
     existing_node_ids: set[str] = {n["id"] for n in graph.get("nodes", [])}
     existing_edge_ids: set[str] = {e["id"] for e in graph.get("edges", []) if e.get("id")}
     new_nodes: list[dict] = []
@@ -1153,8 +1154,12 @@ async def import_bom_to_fmea(
             })
 
     # Merge into graph
-    graph.setdefault("nodes", []).extend(new_nodes)
-    graph.setdefault("edges", []).extend(new_edges)
+    graph["nodes"] = [*graph.get("nodes", []), *new_nodes]
+    graph["edges"] = [*graph.get("edges", []), *new_edges]
+    try:
+        check_graph_limits(graph)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     fmea.graph_data = graph
     flag_modified(fmea, "graph_data")
 

@@ -126,9 +126,12 @@ The `.env.production` container DSN uses the Compose hostname `db:5432`. Host-si
 
 ### 1.3 Public demo accounts and standalone Vite
 
-The production web build exposes only Viewer by default:
+Keep `DEMO_ACCOUNT_MODE=disabled` in production (also the default if omitted), set `VITE_PUBLIC_DEMO_ENABLED=false`, and clear all three frontend credential inputs. Initial seed assigns independent random passwords to disabled engineer, manager and viewer records. On upgrade the single-tenant backend disables legacy business seed accounts with published passwords, revokes refresh sessions and records the change. Login, refresh and access-token checks also reject these credentials. On upgrade, wait for previously issued access tokens to expire before reactivating these accounts. Initialize privileged passwords privately before launch and rotate previously published passwords on upgrade. In a private terminal run `./scripts/production-compose.sh run --rm --no-deps backend python -m app.cli.bootstrap_admin --username admin --replace-existing`. In user management, reset each required business account privately and review its role and grants before activation. Never pass business usernames to the admin command, which grants administrator access.
+
+Synchronize trusted host scripts and Compose templates before rollout. Isolated previews use `preview` in the trusted `compose.preview.yml` for the shared identities. Only on disposable synthetic data, configure the following read-only mode before initial seed. For two extra writable accounts use `public` and the JSON below. Frontend flags cannot enable backend login. Re-running seed does not reset existing users.
 
 ```env
+DEMO_ACCOUNT_MODE=viewer
 VITE_PUBLIC_DEMO_ENABLED=true
 VITE_PUBLIC_DEMO_USERNAME=viewer
 VITE_PUBLIC_DEMO_PASSWORD=Viewer@2026
@@ -260,7 +263,7 @@ Release test database ownership: provision a dedicated pgvector/pgvector:pg15 Do
 
 `deploy-release.sh` runs: distinct-DB guard → target identity → migrate → tenant migrate (when configured) → check → initialize → preflight → rollout. Any failure stops the sequence.
 
-On first deployment, `INITIALIZE_CMD` seeds data. The release script runs initialization before preflight. `--no-print-credentials` keeps privileged demo passwords out of logs. Omit `INITIALIZE_CMD` on later releases once data is initialized. `deploy-release.sh` evaluates command strings on the Mac operator host, so initializer and rollout must explicitly SSH to Oracle, change to `/opt/openqms`, and invoke the remote wrapper; they must not invoke Compose on the Mac.
+On first deployment, `INITIALIZE_CMD` seeds data. The release script runs initialization before preflight. `--no-print-credentials` only controls output. The backend mode controls account policy. Omit `INITIALIZE_CMD` on later releases once data is initialized. `deploy-release.sh` evaluates command strings on the Mac operator host, so initializer and rollout must explicitly SSH to Oracle, change to `/opt/openqms`, and invoke the remote wrapper; they must not invoke Compose on the Mac.
 
 Continue inside `RELEASE_STAGE`. `TARGET_IDENTITY_CMD` first revalidates the Oracle manifest/tree/modes, marker, and backend/web image IDs, then runs database identity; image or source drift therefore blocks before migrate. Initializer and rollout repeat every remote gate before invoking the wrapper:
 
@@ -281,7 +284,7 @@ Do not split migrate, check, preflight, and rollout into parallel commands. `dep
 #### D. Private acceptance, shared demo accounts, proxy probe, and public launch
 
 1. Use the Tailscale endpoint to accept `/`, `/login`, admin login, business permissions, and health.
-2. The public login lists only `viewer`, `engineer`, and `manager`. Keep `admin` and `groupadmin` private because both use the admin role and can change other account passwords; never include them in `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS`. Engineer has no user-management permission and Manager has view-only access, but both can still modify shared quality records. There is no automatic reset; never enter real data or real API keys.
+2. Steps 2 and 3 apply only to disposable demos. The public login lists only `viewer`, `engineer`, and `manager`. Keep `admin` and `groupadmin` private because both use the admin role and can change other account passwords; never include them in `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS`. Engineer has no user-management permission and Manager has view-only access, but both can still modify shared quality records. There is no automatic reset; never enter real data or real API keys.
 3. On the **Oracle host**, run the proxy/rate-limit probe with the public Viewer password and explicitly target the Tailnet `http://100.84.141.70` site. The script itself uses the fixed production wrapper and checks independent-client quotas plus forged `X-Forwarded-For` behavior. Do not probe the public hostname with default HTTP before certificate issuance: Caddy's 308 HTTPS redirect breaks the expected 401 assertions.
 4. Namecheap BasicDNS has a `qms` A record pointing to `150.230.197.45`; Caddy obtains and terminates HTTPS directly, without a Cloudflare proxy.
 5. Accept `https://qms.smartindustry.world/`, `/login`, API health, and permissions over the public path. If the proxy probe is rerun against the public hostname, set `SITE_SCHEME=https` explicitly.
@@ -392,6 +395,7 @@ The following commands are development-only and are not production instructions.
 ### 2.2 Docker development stack
 
 ```bash
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
 docker compose up -d
 docker compose exec backend alembic upgrade head
 docker compose exec backend python -m app.seed
@@ -405,6 +409,7 @@ Stop the development stack with `docker compose down`. For a development reset, 
 ```bash
 cd backend
 pip install -r requirements.txt
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
 alembic upgrade head
 python -m app.seed
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload

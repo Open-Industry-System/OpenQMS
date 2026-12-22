@@ -1,7 +1,7 @@
 from typing import List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlalchemy import select as sa_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -601,18 +601,16 @@ async def activate_snapshot(
 
 @router.post("/spc-data-ingestion")
 async def ingest_data(
-    request: Request,
     data: schemas.spc.ExternalDataIngestion,
     db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
 ):
-    # API key auth — NOT JWT, so no RequestScope here
-    api_key = request.headers.get("X-API-Key")
-    # Simple API key validation (in production, use a proper key store)
-    if not api_key or api_key != "spc-ingestion-key":
-        raise HTTPException(status_code=401, detail="Invalid API key")
-
+    if await get_user_permission(scope.user, Module.SPC, db) < PermissionLevel.EDIT:
+        raise HTTPException(403, "需要 SPC 模块的 EDIT 权限")
     try:
-        batch = await spc_service.ingest_external_data(db, data.model_dump())
+        batch = await spc_service.ingest_external_data(db, scope, data)
         return {"batch_id": batch.batch_id, "message": "Data ingested successfully"}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except LookupError as exc:
+        raise HTTPException(404, "检验特性不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc

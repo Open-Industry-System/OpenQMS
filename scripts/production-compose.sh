@@ -5,6 +5,7 @@ set -euo pipefail
 unset SCRIPT_DIR REPO_ROOT ENV_FILE RELEASE_MARKER RELEASE_SHA release_line_count
 unset production_keys expected_database_url expected_redis_url
 unset line key value seen_var value_var
+unset DEMO_ACCOUNT_MODE seen_DEMO_ACCOUNT_MODE value_DEMO_ACCOUNT_MODE
 unset VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS seen_VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS value_VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS
 
 fail() {
@@ -96,7 +97,7 @@ is_production_key() {
     GRAPH_REPOSITORY|TENANT_MODE|E2E_MODE|LLM_PROVIDER|LLM_API_KEY|LLM_MODEL|\
     LLM_BASE_URL|EMBEDDING_PROVIDER|EMBEDDING_API_KEY|EMBEDDING_MODEL|\
     EMBEDDING_BASE_URL|VITE_PUBLIC_DEMO_ENABLED|VITE_PUBLIC_DEMO_USERNAME|\
-    VITE_PUBLIC_DEMO_PASSWORD|VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS|ERP_ALLOWED_ORIGINS)
+    VITE_PUBLIC_DEMO_PASSWORD|VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS|DEMO_ACCOUNT_MODE|ERP_ALLOWED_ORIGINS)
       return 0
       ;;
     *)
@@ -108,7 +109,7 @@ is_production_key() {
 allows_empty_value() {
   case "$1" in
     LLM_PROVIDER|LLM_API_KEY|LLM_MODEL|LLM_BASE_URL|EMBEDDING_PROVIDER|\
-    EMBEDDING_API_KEY|EMBEDDING_MODEL|EMBEDDING_BASE_URL)
+    EMBEDDING_API_KEY|EMBEDDING_MODEL|EMBEDDING_BASE_URL|VITE_PUBLIC_DEMO_USERNAME|VITE_PUBLIC_DEMO_PASSWORD)
       return 0
       ;;
     *)
@@ -148,6 +149,10 @@ for key in "${production_keys[@]}"; do
   fi
 done
 
+case "${value_DEMO_ACCOUNT_MODE-disabled}" in
+  disabled|viewer|public) ;;
+  *) fail "error: invalid DEMO_ACCOUNT_MODE" ;;
+esac
 if [[ "$value_E2E_MODE" != "false" ]]; then
   fail "error: invalid E2E_MODE"
 fi
@@ -205,6 +210,7 @@ for key in "${production_keys[@]}"; do
 done
 unset production_keys expected_database_url expected_redis_url
 unset line key value seen_var value_var
+unset DEMO_ACCOUNT_MODE seen_DEMO_ACCOUNT_MODE value_DEMO_ACCOUNT_MODE
 unset VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS seen_VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS value_VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS
 unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME OPENQMS_ENV_FILE
 unset RELEASE_MARKER

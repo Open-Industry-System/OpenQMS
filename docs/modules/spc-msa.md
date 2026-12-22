@@ -112,6 +112,10 @@ POST /api/spc/inspection-characteristics/{ic_id}/samples/import
 Content-Type: multipart/form-data
 ```
 
+外部采集端调用 `POST /api/spc/spc-data-ingestion` 时，请使用独立采集账号的 Bearer 访问令牌。旧的 `X-API-Key` 不再生效。账号需要 SPC 编辑权限及目标工厂、产品线的授权。审计记录保留实际调用者。
+
+请求包含 `ic_code`、`batch_no`、`sampled_at` 和 `values`（每组 1 至 10 个符合图型要求的量测值）。建议每组携带唯一的 `sample_record_id`，重试时沿用原标识。同一标识对应不同数据时系统拒绝写入。省略标识时，同一控制图中内容完全相同的采样只保存一次。
+
 ### 3.4 过程能力指数
 
 系统在请求能力数据时自动计算：

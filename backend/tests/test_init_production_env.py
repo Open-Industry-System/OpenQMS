@@ -46,6 +46,7 @@ REQUIRED_KEYS = (
     "EMBEDDING_MODEL",
     "EMBEDDING_BASE_URL",
     "ERP_ALLOWED_ORIGINS",
+    "DEMO_ACCOUNT_MODE",
     "VITE_PUBLIC_DEMO_ENABLED",
     "VITE_PUBLIC_DEMO_USERNAME",
     "VITE_PUBLIC_DEMO_PASSWORD",
@@ -91,6 +92,10 @@ def _require(condition: bool, fixed_message: str) -> None:
 
 
 def _assert_generated_content(values: dict[str, str]) -> None:
+    _require(values["DEMO_ACCOUNT_MODE"] == "disabled", "backend demo logins must be disabled")
+    _require(values["VITE_PUBLIC_DEMO_ENABLED"] == "false", "public demo must be disabled")
+    _require(not any(values["VITE_PUBLIC_DEMO_" + key] for key in ("USERNAME", "PASSWORD", "ADDITIONAL_ACCOUNTS")),
+             "public demo inputs must be blank")
     password_keys = ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "NEO4J_PASSWORD")
     for key in password_keys:
         _require(

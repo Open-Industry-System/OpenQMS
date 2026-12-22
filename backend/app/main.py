@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
@@ -65,7 +66,7 @@ from app.api.supplier_risk import router as supplier_risk_router
 from app.api.supply_chain_risk_map import router as supply_chain_risk_map_router
 from app.api.version import router as version_router
 from app.config import settings
-from app.core.import_body_limit import ImportBodyLimitMiddleware
+from app.core.import_body_limit import ImportBodyLimitMiddleware, bounded_validation_error
 from app.core.logging_handler import DBLogHandler, start_log_drainer
 from app.core.tenant_context import TenantContextMiddleware
 from app.database import async_session, get_tenant_aware_session, run_for_each_tenant, tenant_async_session
@@ -132,6 +133,15 @@ async def lifespan(app: FastAPI):
     await initialize_attachment_runtime(app)
     # Accounts are created only by the host-invoked private bootstrap CLI or
     # explicit demo seeding. Startup must never publish an installation secret.
+
+    if settings.TENANT_MODE == "single" and not settings.E2E_MODE:
+        from app.services.user_service import disable_legacy_demo_logins
+
+        async with async_session() as db:
+            disabled = await disable_legacy_demo_logins(db)
+            await db.commit()
+        if disabled:
+            logger.warning("Disabled %d legacy demo logins. Reset privately before reactivation.", disabled)
 
     # Initialize LLM + embedding providers from the persisted AI config (DB),
     # falling back to env defaults. This way a provider configured via the AI
@@ -528,6 +538,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="OpenQMS API", version="0.1.0", lifespan=lifespan)
 register_capa_review_errors(app)
+app.add_exception_handler(RequestValidationError, bounded_validation_error)
 
 # Expose tenant domain for subdomain-based tenant resolution
 app.state.tenant_domain = settings.TENANT_DOMAIN

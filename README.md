@@ -66,6 +66,8 @@ OpenQMS 是面向制造业的模块化质量管理平台，覆盖 FMEA 风险分
 ```bash
 git clone https://github.com/your-org/OpenQMS.git
 cd OpenQMS
+# 仅用于隔离的本地演示，在首次导入前明确开启
+export DEMO_ACCOUNT_MODE=public
 docker compose up -d
 ```
 
@@ -201,7 +203,7 @@ SITE_ADDRESS=qms.smartindustry.world \
 ./scripts/production-compose.sh ps
 ```
 
-浏览器可见的 Viewer 值是有意提供的只读演示凭据；默认构建仅公开 Viewer。本实例额外公开 `engineer` 与 `manager` 作为**共享可写**演示账号：只有在可选 `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS` 配置为完整两账号 JSON 时，正常 `/login` 与 `?demo=viewer` 才展示三个账号；按钮只填表，不自动登录。`admin` 与同为管理员角色的 `groupadmin` 保持私密，绝不进入浏览器 bundle。Engineer 没有用户管理权限，Manager 只有查看权限，均不能修改其他账号密码。其他访客仍可能改动共享质量数据；此配置是公开构建输入，不是 secret，不得输入真实数据或真实 API 密钥。关闭演示时必须同时清空所有凭据变量。
+正式部署默认关闭演示登录（`DEMO_ACCOUNT_MODE=disabled`），三个业务种子账号使用独立随机口令并停用。升级时旧公开口令的业务账号在启动时停用，由管理员在用户管理中重置密码、核对授权后启用。仅在隔离演示库初始化前设置 `DEMO_ACCOUNT_MODE=viewer`（只读）或 `public`（含可写账号），并按[部署指南](docs/deployment.md#13-公开演示账号与独立-vite)设置浏览器可见的演示凭据。本实例额外公开 `engineer` 与 `manager` 作为**共享可写**演示账号：只有在可选 `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS` 配置为完整两账号 JSON 时，正常 `/login` 与 `?demo=viewer` 才展示三个账号；按钮只填表，不自动登录。`admin` 与同为管理员角色的 `groupadmin` 保持私密，绝不进入浏览器 bundle。Engineer 没有用户管理权限，Manager 只有查看权限，均不能修改其他账号密码。其他访客仍可能改动共享质量数据；此配置是公开构建输入，不是 secret，不得输入真实数据或真实 API 密钥。关闭演示时必须同时清空所有凭据变量。
 
 ```env
 # 仅本实例：替换已有空值；仅当旧文件缺少该键才追加到 mode 0600 的 .env.production

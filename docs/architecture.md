@@ -1,5 +1,21 @@
 # 架构概览
 
+> 2026-12-22 更新。正式初始化默认禁用演示账号，升级注意事项见[部署说明](deployment.md#13-公开演示账号与独立-vite)。[SPC 外部采集](modules/spc-msa.md)沿用登录身份、SPC 编辑权限和工厂、产品线范围。[FMEA 图](../backend/app/graph/README.md)在保存、导入和投影时受资源限制。
+
+### HTTP 请求体与批量采集
+
+Caddy 在所有 API 路径设置绝对上限。后端 [ASGI 中间件](../backend/app/core/import_body_limit.py)先检查声明长度，再累加实际到达的分块，超限返回 413。以下为后端完整请求体上限，文件还须通过各模块的类型和大小校验。
+
+| 请求 | 总上限 |
+|---|---|
+| 常规 API | 2 MiB |
+| ERP、MES | 1 MiB |
+| FMEA 文档更新 | 3 MiB，紧凑图数据最多 2 MiB |
+| Excel 导入、PPAP 证据 | 10 MiB 加 64 KiB 表单开销 |
+| 受控任务附件 | 20 MiB 加 64 KiB 表单开销，模块可进一步收紧 |
+
+ERP 每批最多 500 条，MES 每次最多 4096 个量测值。连接器输入最多 12 层、32768 个值，每段文本最多 8192 字符，单个配置或原始数据对象最多 64 KiB。超限时拆批发送。正式后端容器限制为 2 GiB 内存、256 个进程或线程和 256 MiB 临时文件系统。部署时同步受信的 Caddy 配置和 Compose 模板。
+
 > 2026-11-16 安全边界：管理员通过私密终端初始化，公开特权口令在普通认证与刷新时拒绝；refresh 前驱重放撤销家族，退出调用服务端撤销。平台登录限流状态仅保存在 `public.platform_login_attempts`；FMEA/控制计划/特殊特性/历史版本及 ERP/PLM 使用当前模块、工厂和产品线范围。外部连接器凭据绑定目标，ERP REST 使用运维批准的源/CIDR；导入在 multipart 之前限量，导出按文本处理公式前缀。逐项行为、升级要求与验证见[安全修复记录](development/2026-11-16-security-scan-fixes.md)。
 
 > R4b-2 受控任务附件采用单节点私有卷、先有界私有暂存、再以本地流交付 ClamAV 与无直链下载；拓扑和未批准的生产边界见[操作指南](development/agent-task-attachments.md)。

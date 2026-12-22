@@ -45,6 +45,7 @@ REQUIRED_ENV_KEYS = {
     "EMBEDDING_MODEL",
     "EMBEDDING_BASE_URL",
     "ERP_ALLOWED_ORIGINS",
+    "DEMO_ACCOUNT_MODE",
     "VITE_PUBLIC_DEMO_ENABLED",
     "VITE_PUBLIC_DEMO_USERNAME",
     "VITE_PUBLIC_DEMO_PASSWORD",
@@ -392,7 +393,7 @@ def test_static_production_stack_contract():
                 "E2E_MODE",
                 "ERP_ALLOWED_ORIGINS",
             )
-        } | _relay_settings("${MODEL_RELAY_TOKEN:?}"),
+        } | {"DEMO_ACCOUNT_MODE": "${DEMO_ACCOUNT_MODE:-disabled}"} | _relay_settings("${MODEL_RELAY_TOKEN:?}"),
     )
     _assert_exact_environment(
         _mapping_block(graph_worker, "environment"),
@@ -494,9 +495,10 @@ def test_production_env_example_and_gitignore_contract():
     assert values["LLM_PROVIDER"] == ""
     assert values["EMBEDDING_PROVIDER"] == ""
     assert values["ERP_ALLOWED_ORIGINS"] == "{}"
-    assert values["VITE_PUBLIC_DEMO_ENABLED"] == "true"
-    assert values["VITE_PUBLIC_DEMO_USERNAME"] == "viewer"
-    assert values["VITE_PUBLIC_DEMO_PASSWORD"] == "Viewer@2026"
+    assert values["DEMO_ACCOUNT_MODE"] == "disabled"
+    assert values["VITE_PUBLIC_DEMO_ENABLED"] == "false"
+    assert values["VITE_PUBLIC_DEMO_USERNAME"] == ""
+    assert values["VITE_PUBLIC_DEMO_PASSWORD"] == ""
     assert values["VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS"] == ""
     assert "qms_dev_2026" not in ENV_EXAMPLE_PATH.read_text()
 
@@ -544,6 +546,9 @@ def test_rendered_production_compose_contract(tmp_path):
         {"subnet": "172.30.0.0/24"}
     ]
 
+    assert services["backend"]["mem_limit"] == "2147483648"
+    assert services["backend"]["pids_limit"] == 256
+    assert services["backend"]["tmpfs"] == ["/tmp:size=268435456,mode=1777,nosuid,nodev"]
     assert services["backend"]["command"] == [
         "uvicorn",
         "app.main:app",
@@ -571,9 +576,9 @@ def test_rendered_production_compose_contract(tmp_path):
     assert services["web"]["build"]["dockerfile"] == "frontend/Dockerfile.prod"
     assert services["web"]["build"]["args"] == {
         "RELEASE_SHA": RELEASE_SHA,
-        "VITE_PUBLIC_DEMO_ENABLED": "true",
-        "VITE_PUBLIC_DEMO_PASSWORD": "Viewer@2026",
-        "VITE_PUBLIC_DEMO_USERNAME": "viewer",
+        "VITE_PUBLIC_DEMO_ENABLED": "false",
+        "VITE_PUBLIC_DEMO_PASSWORD": "",
+        "VITE_PUBLIC_DEMO_USERNAME": "",
         "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS": "",
     }
     assert services["web"]["environment"] == {
@@ -616,6 +621,7 @@ def test_rendered_production_compose_contract(tmp_path):
         "GRAPH_REPOSITORY",
         "TENANT_MODE",
         "E2E_MODE",
+        "DEMO_ACCOUNT_MODE",
         "ERP_ALLOWED_ORIGINS",
     )
     token = hmac.digest(example["SECRET_KEY"].encode(), b"openqms/model-relay/production", "sha256").hex()

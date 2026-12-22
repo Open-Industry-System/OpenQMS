@@ -24,7 +24,7 @@ from app.services.user_service import update_user
 
 pytestmark = pytest.mark.requires_db
 
-VALID_PASSWORD = "Viewer@2026"
+VALID_PASSWORD = "SessionTest!2026"
 
 
 @pytest.fixture(autouse=True)

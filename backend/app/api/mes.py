@@ -56,7 +56,7 @@ def _validate_rest_config(connector_type: str, config: dict) -> dict:
     try:
         validated = schemas.RESTConfig.model_validate(config)
     except ValidationError as e:
-        errors = e.errors()
+        errors = e.errors(include_input=False, include_context=False)[:16]
         detail = errors[0]["msg"] if len(errors) == 1 else errors
         raise HTTPException(status_code=400, detail=detail)
     return validated.model_dump(exclude_none=True)
@@ -477,7 +477,7 @@ async def ingest_data(
     try:
         validated = adapter.validate_python(body)
     except ValidationError as e:
-        errors = e.errors()
+        errors = e.errors(include_input=False, include_context=False)[:16]
         detail = errors[0]["msg"] if len(errors) == 1 else errors
         raise HTTPException(status_code=400, detail=detail)
 

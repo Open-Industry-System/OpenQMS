@@ -12,6 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
+from app.core.deps import RequestScope
+from app.core.factory_scope import apply_scope_filter
+from app.core.permissions import Module
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.control_plan_version import ControlPlanVersion
@@ -27,9 +30,14 @@ from app.models.spc import (
     SampleValue,
     SPCAlarm,
 )
-from app.schemas.spc import ControlLimitSnapshotOut, SPCAlarmReview, SPCReactionOut, SPCReactionRequest
+from app.schemas.spc import (
+    ControlLimitSnapshotOut,
+    ExternalDataIngestion,
+    SPCAlarmReview,
+    SPCReactionOut,
+    SPCReactionRequest,
+)
 from app.services.control_plan_measurement_service import specification_unit
-from app.services.version_service import list_control_plan_versions_in_use
 from app.services.gauge_service import validate_gauge_for_use
 from app.services.grr_service import ACCEPTABLE_CONCLUSIONS
 from app.services.spc_calculation_engine import (
@@ -43,6 +51,7 @@ from app.services.spc_calculation_engine import (
     calculate_xbar_r_limits,
     evaluate_western_electric,
 )
+from app.services.version_service import list_control_plan_versions_in_use
 from app.state_machines.fmea_state import compute_ap
 
 # ─── FMEA Match Helpers ───
@@ -1029,6 +1038,10 @@ async def _create_sample_batch_inner(
         "sample_record_id": record_id, "unit": unit, "equipment": data.get("equipment"),
         "source": data.get("source", "manual"), "reason": data.get("reason"),
     }
+    if trace["source"] == "external" and not record_id:
+        # Older collectors send no record ID. Deduplicate identical normalized observations.
+        fingerprint = hashlib.sha256(json.dumps(trace, sort_keys=True).encode()).hexdigest()
+        record_id = trace["sample_record_id"] = f"external:{fingerprint}"
     digest = hashlib.sha256(json.dumps(trace, sort_keys=True).encode()).hexdigest()
     replaces = data.get("replaces_batch_id")
     existing = None
@@ -1841,19 +1854,24 @@ async def create_capa_from_alarm(
     return capa
 
 
-async def ingest_external_data(db: AsyncSession, data: dict) -> SampleBatch:
-    ic_code = data["ic_code"]
-    result = await db.execute(
-        select(InspectionCharacteristic).where(InspectionCharacteristic.ic_code == ic_code)
+async def ingest_external_data(
+    db: AsyncSession, scope: RequestScope, data: ExternalDataIngestion,
+) -> SampleBatch:
+    # Lock the authorized chart through the sample, alarm and outbox transaction.
+    query = apply_scope_filter(
+        select(InspectionCharacteristic.ic_id).where(InspectionCharacteristic.ic_code == data.ic_code),
+        InspectionCharacteristic, Module.SPC, scope.factory_scope, scope.effective_factory_id,
+        scope.pl_scope, scope.user, db,
     )
-    ic = result.scalar_one_or_none()
-    if not ic:
-        raise ValueError(f"Inspection characteristic with code '{ic_code}' not found")
+    ic_id = await db.scalar(query.with_for_update())
+    if ic_id is None:
+        raise LookupError("检验特性不存在")
 
-    return await add_sample_batch(db, ic.created_by_id, ic.ic_id, {
-        "batch_no": data["batch_no"],
-        "sampled_at": data["sampled_at"],
-        "values": data["values"],
+    return await add_sample_batch(db, scope.user.user_id, ic_id, {
+        "batch_no": data.batch_no,
+        "sampled_at": data.sampled_at,
+        "sample_record_id": data.sample_record_id,
+        "values": data.values,
         "source": "external",
     })
 

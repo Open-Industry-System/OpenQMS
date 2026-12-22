@@ -4,20 +4,21 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.schemas.connector_input import ConnectorInput
 from app.schemas.integration_health import ConnectionHealth
 
 # ---------------------------------------------------------------------------
 # Connection schemas
 # ---------------------------------------------------------------------------
 
-class MESConnectionCreate(BaseModel):
+class MESConnectionCreate(ConnectorInput):
     name: str = Field(..., min_length=1, max_length=100)
     connector_type: str = Field(..., pattern=r"^(mock|rest)$")
     config: dict = Field(default_factory=dict)
     product_line_code: str = Field(..., min_length=1)
 
 
-class MESConnectionUpdate(BaseModel):
+class MESConnectionUpdate(ConnectorInput):
     name: Optional[str] = Field(default=None, min_length=1, max_length=100)
     connector_type: Optional[str] = Field(default=None, pattern=r"^(mock|rest)$")
     config: Optional[dict] = None
@@ -266,7 +267,7 @@ class MESScrapRecordListResponse(BaseModel):
 # Ingestion request schemas
 # ---------------------------------------------------------------------------
 
-class MESIngestBase(BaseModel):
+class MESIngestBase(ConnectorInput):
     raw_data: Optional[dict] = None
 
 
@@ -275,7 +276,7 @@ class MESIngestMeasurement(MESIngestBase):
     external_id: str
     order_no: Optional[str] = None
     ic_code: str
-    values: list[float]
+    values: list[float] = Field(max_length=4096)
     sampled_at: datetime
     source_updated_at: Optional[datetime] = None
     batch_no: Optional[str] = None

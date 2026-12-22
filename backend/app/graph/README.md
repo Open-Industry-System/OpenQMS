@@ -88,3 +88,22 @@ response shape.
 JSONB remains authoritative: Function.characteristics is an optional embedded collection, not a new graph node or structural edge type. Missing/null legacy collections stay absent; explicit [] is confirmed empty and never falls back to legacy Function fields. Product/process kind and CC/SC classification are independent.
 
 `services/fmea_characteristics.validate_characteristics` validates actual unique HAS_FUNCTION ownership: PFMEA ProcessStep product / ProcessWorkElement process (same-step product references); DFMEA System/Subsystem/Component product even with shared Process*Function names. `services/graph_projection_service` serializes the collection for projection and hydration preserves it. This does not certify a live Neo4j deployment: pure projection tests are run separately because make check excludes that file. Projection/read does not migrate historical approved JSONB or snapshots.
+
+## FMEA graph write limits
+
+The update endpoint accepts a request of at most 3 MiB. The graph itself must
+fit in 2 MiB of compact UTF-8 JSON, with at most 2,000 unique nodes, 5,000 edges
+and 256 incident edge ends per node. IDs and field names are limited to 256
+characters, individual text values to 8,192 characters, nested collections to
+256 entries, nesting to 12 levels and the graph to 120,000 values. The same
+graph checks cover service updates, BOM imports, rollback and projection.
+Oversize historical graphs remain readable in PostgreSQL. Split or reduce
+them before saving or projecting again. Never silently truncate them.
+
+Step 6 indexes relationships in a single pass. Update audits keep counts and a
+SHA-256 digest of the normalized graph (sorted keys, compact UTF-8 JSON).
+The graph worker groups allowlisted labels and relationships into batches of
+up to 250 rows, retaining the original edge index in a single transaction
+with a 30-second timeout. Check the write and batching contracts with
+`tests/fmea/test_graph_limits.py`, `tests/fmea/test_fmea_step6_gates.py`
+and `tests/test_graph_projection.py`.

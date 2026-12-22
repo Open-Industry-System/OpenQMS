@@ -33,6 +33,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
 CHARTS = "/api/spc/inspection-characteristics"
 ALARMS = "/api/spc/alarms"
+INGEST = "/api/spc/spc-data-ingestion"
 PROCESS = "OP20 密封圈装配"
 FEATURE = "PC-20 导向套定位间隙"
 METHOD = "位移量仪测量"
@@ -67,6 +68,7 @@ async def actors(db, lines):
     actors = {}
     for label, level, line in (
         ("engineer", PermissionLevel.EDIT, "pump"),
+        ("creator", PermissionLevel.CREATE, "pump"),
         ("manager", PermissionLevel.APPROVE, "pump"),
         ("viewer", PermissionLevel.VIEW, "pump"),
         ("other_line_owner", PermissionLevel.APPROVE, "same_factory_other_line"),
@@ -593,6 +595,46 @@ def scoped_records(db, request_as, make_chart, lines):
     return setup
 
 
+async def test_spc16_external_ingestion_requires_scoped_editor(db, request_as, make_chart, actors):
+    path = await make_chart(actor="manager")
+    chart = await db.get(InspectionCharacteristic, UUID(path.split("/")[-1]))
+    data = sample_payload(ic_code=chart.ic_code, values=VALID_VALUES)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://spc-test") as client:
+        for headers in ({}, {"X-API-Key": "unused"}):
+            denied = await client.post(INGEST, headers=headers, json=data)
+            assert denied.status_code == 401 and denied.headers["www-authenticate"] == "Bearer"
+    for actor, status in (
+        ("viewer", 403), ("creator", 403), ("other_line_owner", 404), ("other_factory_owner", 404),
+    ):
+        denied = await request_as(actor, "POST", INGEST, json=data)
+        assert denied.status_code == status, denied.text
+    for invalid in ([True, 0.05, 0.06], [0.05] * 11):
+        rejected = await request_as("engineer", "POST", INGEST, json=data | {"values": invalid})
+        assert rejected.status_code == 422
+    assert not await batch_ids(db, path)
+
+    first = response_json(await request_as("engineer", "POST", INGEST, json=data))
+    retry = response_json(await request_as("engineer", "POST", INGEST, json=data))
+    assert retry == first
+    assert await batch_ids(db, path) == {UUID(first["batch_id"])}
+    audit, = await audit_for(db, first["batch_id"])
+    assert audit.operated_by == actors["engineer"].user_id != chart.created_by_id
+    assert audit.factory_id == chart.factory_id
+    assert audit.changed_fields["source"] == "external"
+
+
+async def test_spc04_external_record_identity_prevents_conflicting_retries(db, request_as, make_chart):
+    path = await make_chart()
+    chart = await db.get(InspectionCharacteristic, UUID(path.split("/")[-1]))
+    data = sample_payload(ic_code=chart.ic_code, values=VALID_VALUES, sample_record_id="OP20-G01")
+    first = response_json(await request_as("engineer", "POST", INGEST, json=data))
+    retry = await request_as("engineer", "POST", INGEST, json=data | {"values": [0.05] * 3})
+    assert retry.status_code == 400
+    assert await batch_ids(db, path) == {UUID(first["batch_id"])}
+    assert (await audit_for(db, first["batch_id"]))[0].changed_fields["values"] == VALID_VALUES
+
+
 async def test_spc16_viewer_list_only_contains_authorized_product_line(request_as, make_chart):
     own = await make_chart()
     await make_chart("other_line_owner", "same_factory_other_line")
@@ -745,6 +787,11 @@ async def test_spc16_tenant_scoped_requests_cannot_read_or_change_neighboring_te
             own_chart + "/samples", headers=b_headers, json=sample_payload("attempt", TIMES[1], values=[0.052])
         )
         wrong_tenant = await client.get(own_chart, headers=headers(tenant_a, user_a, requested_tenant=tenant_b))
+        denied_ingest = await client.post(
+            INGEST, headers=headers(tenant_b, user_b, requested_tenant=tenant_a),
+            json=sample_payload(ic_code=chart_a.ic_code, values=[0.052]),
+        )
+        assert denied_ingest.status_code == 403
         after = response_json(await client.get(own_chart + "/chart-data", headers=a_headers))
         assert (denied_read.status_code, denied_write.status_code, wrong_tenant.status_code) == (404, 404, 403)
         assert after == before and after["total_batches"] == 1

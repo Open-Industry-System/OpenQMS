@@ -5,6 +5,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.schemas.connector_input import ConnectorInput
 from app.schemas.integration_health import ConnectionHealth
 from app.services.connector_security import canonical_origin, validate_endpoint_path
 
@@ -12,14 +13,14 @@ from app.services.connector_security import canonical_origin, validate_endpoint_
 # Connection schemas
 # ---------------------------------------------------------------------------
 
-class ERPConnectionCreate(BaseModel):
+class ERPConnectionCreate(ConnectorInput):
     name: str = Field(..., min_length=1, max_length=100)
     connector_type: str = Field(..., pattern=r"^(mock|rest)$")
     config: dict = Field(default_factory=dict)
     product_line_code: Optional[str] = Field(default=None, min_length=1)
 
 
-class ERPConnectionUpdate(BaseModel):
+class ERPConnectionUpdate(ConnectorInput):
     name: Optional[str] = Field(default=None, min_length=1, max_length=100)
     connector_type: Optional[str] = Field(default=None, pattern=r"^(mock|rest)$")
     config: Optional[dict] = None
@@ -136,10 +137,10 @@ class RESTConfig(BaseModel):
 # Ingest schemas (for push endpoint)
 # ---------------------------------------------------------------------------
 
-class ERPIngestRequest(BaseModel):
+class ERPIngestRequest(ConnectorInput):
     data_type: str = Field(..., pattern=r"^(suppliers|customers|materials|locations|purchase_orders|sales_orders|inventory_balances|shipments|cost_records)$")
     connection_id: str
-    items: list[dict]
+    items: list[dict] = Field(max_length=500)
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
+import asyncio
 import uuid
-from functools import lru_cache
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 
 import bcrypt
 from jose import JWTError, jwt
@@ -123,21 +124,55 @@ TENANT_AUDIENCE = "openqms-tenant"
 PLATFORM_AUDIENCE = "openqms-platform"
 
 
+# Public credentials are allowed only for the matching identity and role
+# on a deliberately disposable installation. Never infer this from a Vite flag.
+DEMO_IDENTITIES = {
+    "viewer": ("viewer", "Viewer@2026"),
+    "engineer": ("field_qe", "Engineer@2026"),
+    "manager": ("manager", "Manager@2026"),
+    "demo-engineer": ("field_qe", "DemoEngineer@2026"),
+    "demo-manager": ("manager", "DemoManager@2026"),
+}
 PUBLISHED_DEMO_PASSWORDS = frozenset({
-    "Admin@2026", "GroupAdmin@2026", "Engineer@2026", "Manager@2026", "Viewer@2026",
+    "Admin@2026", "GroupAdmin@2026", *(password for _, password in DEMO_IDENTITIES.values()),
 })
 
 
+def demo_password(username: str, role_key: str) -> str | None:
+    if settings.TENANT_MODE == "production":
+        return None
+    allowed = {
+        "viewer": {"viewer"},
+        "public": {"viewer", "engineer", "manager"},
+        "preview": {"viewer", "demo-engineer", "demo-manager"},
+    }.get(settings.DEMO_ACCOUNT_MODE, ())
+    if username in allowed and DEMO_IDENTITIES[username][0] == role_key:
+        return DEMO_IDENTITIES[username][1]
+    return None
+
+
 @lru_cache(maxsize=128)
-def _published_password_hash(password_hash: str) -> bool:
+def _published_password_hash(password_hash: str) -> str | None:
     """Bind the bounded cache to the salted hash; resets naturally miss it."""
     try:
-        return any(verify_password(password, password_hash) for password in PUBLISHED_DEMO_PASSWORDS)
+        return next((p for p in PUBLISHED_DEMO_PASSWORDS if verify_password(p, password_hash)), None)
     except ValueError:
-        return True  # A malformed privileged password hash cannot authorize access.
+        return ""  # Malformed hashes cannot authorize access.
 
 
-def has_published_admin_password(user) -> bool:
-    return (not settings.E2E_MODE
-            and user.role_definition.bypass_row_level_security is True
-            and _published_password_hash(user.password_hash))
+async def blocked_public_password(user, password: str | None = None) -> bool:
+    if settings.E2E_MODE:
+        return False
+    role = user.role_definition
+    privileged = role.bypass_row_level_security is True
+    if password is None:
+        # Login checks every plaintext. Old tokens need a hash check for
+        # privileged identities and every name ever provisioned by seed.
+        if not privileged and user.username not in DEMO_IDENTITIES:
+            return False
+        password = await asyncio.to_thread(_published_password_hash, user.password_hash)
+        if password is None:
+            return False
+    elif password not in PUBLISHED_DEMO_PASSWORDS:
+        return False
+    return privileged or password != demo_password(user.username, role.role_key)

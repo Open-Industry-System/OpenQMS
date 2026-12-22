@@ -126,9 +126,12 @@ SITE_ADDRESS=qms.smartindustry.world \
 
 ### 1.3 公开演示账号与独立 Vite
 
-生产 web 构建默认只公开 Viewer：
+正式环境保持 `DEMO_ACCOUNT_MODE=disabled`（旧配置省略时也关闭），设置 `VITE_PUBLIC_DEMO_ENABLED=false`，清空三项前端凭据。首次 seed 为工程师、经理和只读账号分别生成不输出的随机密码并停用。升级时单租户后端自动停用仍使用公开口令的业务种子账号、撤销刷新会话并写入审计。新登录、刷新和旧访问令牌也会检查公开口令。从旧版升级时，等原访问令牌最长有效期过去后再重新启用这些账号，避免重置后旧令牌在过期前恢复可用。首次上线前在私密终端初始化特权账号密码，升级时轮换曾公开的密码。管理员执行 `./scripts/production-compose.sh run --rm --no-deps backend python -m app.cli.bootstrap_admin --username admin --replace-existing`，再到「用户管理」为必要的业务账号单独重设密码、核对角色和厂线后启用。禁止用管理员初始化命令激活业务账号，该命令会赋予管理员权限。
+
+升级前同步受信部署脚本与 Compose 模板。隔离预览由受信的 `compose.preview.yml` 指定 `preview` 模式，保留共享站的独立身份。仅在使用合成数据的演示实例中，在首次 seed 前配置以下只读模式。需要额外两个可写账号时，将后端模式改为 `public` 并配置下文的 JSON。前端开关不会开启后端登录，重复 seed 不会重设已有账号。
 
 ```env
+DEMO_ACCOUNT_MODE=viewer
 VITE_PUBLIC_DEMO_ENABLED=true
 VITE_PUBLIC_DEMO_USERNAME=viewer
 VITE_PUBLIC_DEMO_PASSWORD=Viewer@2026
@@ -260,7 +263,7 @@ Release test database ownership: provision a dedicated pgvector/pgvector:pg15 Do
 
 `deploy-release.sh` 的固定顺序是：distinct DB guard → target identity → migrate → tenant migrate（若配置）→ check → initialize → preflight → rollout。任一步失败即停止。
 
-首次部署通过 `INITIALIZE_CMD` seed；release 脚本保证 initializer 在 preflight 前执行。`--no-print-credentials` 防止 privileged 演示密码出现在日志。后续发布若数据已初始化，可省略 `INITIALIZE_CMD`。`deploy-release.sh` 在 Mac 运维机求值命令字符串，因此 initializer 与 rollout 必须显式 SSH 到 Oracle、切换到 `/opt/openqms` 并调用远端包装器，不能调用 Mac 本地 Compose。
+首次部署通过 `INITIALIZE_CMD` seed；release 脚本保证 initializer 在 preflight 前执行。`--no-print-credentials` 仅控制输出，账号策略由后端模式决定。后续发布若数据已初始化，可省略 `INITIALIZE_CMD`。`deploy-release.sh` 在 Mac 运维机求值命令字符串，因此 initializer 与 rollout 必须显式 SSH 到 Oracle、切换到 `/opt/openqms` 并调用远端包装器，不能调用 Mac 本地 Compose。
 
 继续在 `RELEASE_STAGE` 中执行。`TARGET_IDENTITY_CMD` 会先在 Oracle 复验 manifest/tree/mode、marker 与 backend/web image ID，再运行数据库 identity，因而镜像或源码漂移会在 migrate 前阻断。initializer 与 rollout 同样先重复全部远端门禁，最后才调用包装器：
 
@@ -281,7 +284,7 @@ trap - EXIT HUP INT TERM QUIT
 #### D. 私网验收、共享演示账号、代理探针与公网
 
 1. 先经 Tailscale 地址验收 `/`、`/login`、管理员登录、业务权限和 health。
-2. 公开登录页只展示 `viewer`、`engineer`、`manager`。`admin` 与同为管理员角色的 `groupadmin` 保持私密，防止访客进入用户管理并修改其他账号密码；不得将其凭据写入 `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS`。Engineer 没有用户管理权限，Manager 只有查看权限，但两者仍能修改共享质量业务数据；没有自动重置，不得输入真实数据或真实 API 密钥。
+2. 以下第 2、3 步仅用于隔离演示站。公开登录页只展示 `viewer`、`engineer`、`manager`。`admin` 与同为管理员角色的 `groupadmin` 保持私密，防止访客进入用户管理并修改其他账号密码；不得将其凭据写入 `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS`。Engineer 没有用户管理权限，Manager 只有查看权限，但两者仍能修改共享质量业务数据；没有自动重置，不得输入真实数据或真实 API 密钥。
 3. 在 **Oracle 主机**用当前公开 Viewer 密码运行代理/限流探针，明确命中 Tailnet `http://100.84.141.70` site。脚本内部使用固定生产包装器，并验证独立客户端配额与伪造 `X-Forwarded-For` 场景。不要在证书签发前用公网域名的默认 HTTP 探针，否则 Caddy 的 308 HTTPS 重定向会让 401 断言失败。
 4. Namecheap BasicDNS 的 `qms` A 记录指向 `150.230.197.45`；由 Caddy 直接申请和终止 HTTPS，不使用 Cloudflare 代理。
 5. 验收公网 `https://qms.smartindustry.world/`、`/login`、API health 与权限；若对公网域名重跑代理探针，必须设置 `SITE_SCHEME=https`。
@@ -392,6 +395,7 @@ git checkout '<previous-release-tag>'
 ### 2.2 Docker 开发栈
 
 ```bash
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
 docker compose up -d
 docker compose exec backend alembic upgrade head
 docker compose exec backend python -m app.seed
@@ -405,6 +409,7 @@ docker compose ps
 ```bash
 cd backend
 pip install -r requirements.txt
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
 alembic upgrade head
 python -m app.seed
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload

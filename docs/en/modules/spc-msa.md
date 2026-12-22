@@ -110,6 +110,10 @@ POST /api/spc/inspection-characteristics/{ic_id}/samples/import
 Content-Type: multipart/form-data
 ```
 
+External collectors calling `POST /api/spc/spc-data-ingestion` must use a Bearer access token for a dedicated account with SPC EDIT access to the target factory and product line. The legacy `X-API-Key` no longer grants access. The audit trail records the authenticated caller.
+
+Send `ic_code`, `batch_no`, `sampled_at`, and `values` (1–10 measurements matching the chart type). Use a unique `sample_record_id` per subgroup and reuse it for retries. A conflicting submission with the same ID is rejected. Without an ID, identical observations on the same chart are stored once.
+
 ### 3.4 Process Capability Indices
 
 The system automatically calculates when capability data is requested:

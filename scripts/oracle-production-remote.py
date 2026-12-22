@@ -57,7 +57,11 @@ def settings():
         values[key] = value
     required = set("SITE_ADDRESS TAILSCALE_IP POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB DATABASE_URL REDIS_PASSWORD REDIS_URL NEO4J_USER NEO4J_PASSWORD NEO4J_URI NEO4J_DATABASE SECRET_KEY ACCESS_TOKEN_EXPIRE_MINUTES REFRESH_TOKEN_EXPIRE_DAYS ALGORITHM GRAPH_REPOSITORY TENANT_MODE E2E_MODE LLM_PROVIDER LLM_API_KEY LLM_MODEL LLM_BASE_URL EMBEDDING_PROVIDER EMBEDDING_API_KEY EMBEDDING_MODEL EMBEDDING_BASE_URL VITE_PUBLIC_DEMO_ENABLED VITE_PUBLIC_DEMO_USERNAME VITE_PUBLIC_DEMO_PASSWORD".split())
     empty = {key for key in required if key.startswith(('LLM_', 'EMBEDDING_'))}
-    if values.keys() - required - {'VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS', 'ERP_ALLOWED_ORIGINS'} or any(not values.get(key) for key in required - empty):
+    if values.get('DEMO_ACCOUNT_MODE', 'disabled') not in {'disabled', 'viewer', 'public'}:
+        raise ValueError('invalid DEMO_ACCOUNT_MODE')
+    optional = {'VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS', 'ERP_ALLOWED_ORIGINS', 'DEMO_ACCOUNT_MODE'}
+    allow_blank = empty | {'VITE_PUBLIC_DEMO_USERNAME', 'VITE_PUBLIC_DEMO_PASSWORD'}
+    if values.keys() - required - optional or any(not values.get(key) for key in required - allow_blank):
         raise ValueError('unknown or empty production setting')
     if any(values.get(key) for key in empty):
         raise ValueError('move direct AI settings to the protected model relay')

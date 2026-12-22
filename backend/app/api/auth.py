@@ -14,9 +14,8 @@ from app.core.deps import RequestScope, get_current_user, get_request_scope
 from app.core.factory_scope import get_user_product_line_codes
 from app.core.permissions import Module, PermissionLevel, require_permission
 from app.core.security import (
+    blocked_public_password,
     create_access_token,
-    PUBLISHED_DEMO_PASSWORDS,
-    has_published_admin_password,
     decode_refresh_token,
     verify_password,
 )
@@ -37,8 +36,8 @@ from app.services import factory_service, user_service
 from app.services.permission_service import get_role_permissions
 from app.services.refresh_session_service import (
     issue_refresh_session,
-    rotate_refresh_session,
     revoke_refresh_session,
+    rotate_refresh_session,
     upgrade_legacy_refresh_token,
 )
 
@@ -169,11 +168,10 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         ))
         await db.commit()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account deactivated")
-    if (not settings.E2E_MODE and user.role_definition.bypass_row_level_security
-            and req.password in PUBLISHED_DEMO_PASSWORDS):
+    if await blocked_public_password(user, req.password):
         db.add(LoginAuditLog(
             username=user.username, user_id=user.user_id, success=False,
-            failure_reason="Published administrator password requires private reset",
+            failure_reason="Published password requires private reset",
             ip_address=client_ip, user_agent=user_agent,
         ))
         # Invalidate existing refresh families as well as denying a new login.
@@ -182,7 +180,7 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         user.refresh_token = None
         user.refresh_token_expires = None
         await db.commit()
-        raise HTTPException(status_code=403, detail="管理员密码须通过私密初始化命令更换")
+        raise HTTPException(status_code=403, detail="公开演示密码不可用，请通过私密渠道重置")
     # Build JWT payload — include tenant_id when request has a resolved tenant
     tenant = getattr(request.state, "tenant", None)
     token_data = {
@@ -357,7 +355,7 @@ async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSes
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account deactivated")
 
-    if has_published_admin_password(user):
+    if await blocked_public_password(user):
         from app.services.refresh_session_service import revoke_all_refresh_sessions
         await revoke_all_refresh_sessions(db, user.user_id)
         user.refresh_token = None

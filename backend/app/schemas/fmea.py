@@ -2,8 +2,9 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.core.fmea_limits import MAX_EDGES, MAX_NODES, MAX_TEXT, check_graph_limits
 from app.schemas.characteristic import Characteristic
 
 # DFMEA 专用节点类型（语义标识，字段与现有 Function 节点相同）
@@ -15,11 +16,11 @@ RecommendedActionStatus = Literal["open", "in_progress", "completed", "not_execu
 
 
 class RecommendationAdoption(BaseModel):
-    field_id: str
-    recommendation_id: str
-    source: str
+    field_id: str = Field(max_length=256)
+    recommendation_id: str = Field(max_length=256)
+    source: str = Field(max_length=128)
     stage_index: int
-    adopted_text: str
+    adopted_text: str = Field(max_length=MAX_TEXT)
 
 
 class GraphNodeSchema(BaseModel):
@@ -108,8 +109,14 @@ class WizardScopeSchema(BaseModel):
 
 
 class GraphDataSchema(BaseModel):
-    nodes: list[GraphNodeSchema] = []
-    edges: list[GraphEdgeSchema] = []
+    @model_validator(mode="before")
+    @classmethod
+    def validate_budget(cls, value):
+        check_graph_limits(value)
+        return value
+
+    nodes: list[GraphNodeSchema] = Field(default_factory=list, max_length=MAX_NODES)
+    edges: list[GraphEdgeSchema] = Field(default_factory=list, max_length=MAX_EDGES)
     wizardScope: WizardScopeSchema | None = None
     result: str | None = None
 
@@ -127,7 +134,7 @@ class FMEAUpdate(BaseModel):
     product_line_code: str | None = None
     lock_version: int | None = None
     confirmed_latest_lock_version: int | None = None
-    adoptions: list[RecommendationAdoption] | None = None
+    adoptions: list[RecommendationAdoption] | None = Field(default=None, max_length=100)
 
 
 class FMEAResponse(BaseModel):

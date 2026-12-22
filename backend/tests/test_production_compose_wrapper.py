@@ -191,6 +191,7 @@ def _run_wrapper(
     checked_keys = (
         *ENV_KEYS,
         "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS",
+        "DEMO_ACCOUNT_MODE",
         "COMPOSE_FILE",
         "COMPOSE_ENV_FILES",
         "COMPOSE_PROJECT_NAME",
@@ -291,7 +292,7 @@ def test_optional_public_demo_accounts_come_only_from_file(tmp_path):
         tmp_path,
         _env_text() + f"{optional_key}={public_value}\n",
         "config",
-        extra_env={optional_key: POISON},
+        extra_env={optional_key: POISON, "DEMO_ACCOUNT_MODE": "public"},
     )
 
     _require(result.returncode == 0, "optional public demo config was rejected")
@@ -299,6 +300,12 @@ def test_optional_public_demo_accounts_come_only_from_file(tmp_path):
     _require(recorded["present_keys"] == [], "optional demo value leaked as ambient env")
     _require(recorded["poison_present"] is False, "ambient demo value reached Docker")
     _require(public_value not in result.stdout + result.stderr, "public demo value printed")
+
+
+def test_production_cannot_opt_into_preview_accounts(tmp_path):
+    result, capture, _repo = _run_wrapper(tmp_path, _env_text() + "DEMO_ACCOUNT_MODE=preview\n", "config")
+    _require(result.returncode != 0, "preview account mode accepted")
+    _require(not capture.exists(), "Docker called after invalid demo mode")
 
 
 def test_optional_public_demo_accounts_reject_duplicate_key(tmp_path):

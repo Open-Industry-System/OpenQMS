@@ -1,4 +1,5 @@
 import uuid
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
@@ -63,6 +64,8 @@ class Settings(BaseSettings):
 
     # E2E test mode: enables /api/e2e/* endpoints. NEVER true in production.
     E2E_MODE: bool = False
+    # Independent of frontend display flags and seed output suppression.
+    DEMO_ACCOUNT_MODE: Literal["disabled", "viewer", "public", "preview"] = "disabled"
 
     # Multi-tenant mode: "single" (default, no tenant resolution),
     # "dev" (X-Tenant-ID header enabled), "production" (subdomain + JWT only)

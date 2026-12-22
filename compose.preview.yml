@@ -24,6 +24,7 @@ x-app-env: &app-env
   GRAPH_REPOSITORY: neo4j
   TENANT_MODE: single
   E2E_MODE: 'false'
+  DEMO_ACCOUNT_MODE: preview
   LLM_PROVIDER: ''
   LLM_API_KEY: ''
   EMBEDDING_PROVIDER: ''
