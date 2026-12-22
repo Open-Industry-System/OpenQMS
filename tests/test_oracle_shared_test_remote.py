@@ -772,7 +772,7 @@ def test_r6_intent_requires_exact_deploying_lease_and_is_atomic(r6_host, tmp_pat
 
 @pytest.mark.parametrize('failure', [
     None, 'interrupted', 'intent', 'build', 'no-grant', 'wrong-lease', 'mixed-grant', 'expired', 'no-role', 'no-report',
-    'public-health', 'public-checkpoint', 'public-report', 'assistant', 'revoked', 'changed-head', 'no-sync',
+    'public-health', 'public-checkpoint', 'public-report', 'assistant', 'revoked', 'changed-head',
 ])
 def test_r6_deployment_must_pass_local_and_public_checks_before_testing(
         r6_host, tmp_path, monkeypatch, failure):
@@ -790,9 +790,10 @@ def test_r6_deployment_must_pass_local_and_public_checks_before_testing(
     actions = []
     published = None
     result = SimpleNamespace(returncode=0, stdout=json.dumps(dict(stage='ready')))
+
     def process(argv, **kwargs):
-        if argv == ['systemctl', 'is-active', '--quiet', 'openqms-r6-sync.service']:
-            return SimpleNamespace(returncode=3 if failure == 'no-sync' else 0)
+        # Only the database is available. No host notification service or token.
+        assert argv[:3] == ['exec', '-T', 'db']
         return result
 
     monkeypatch.setattr(remote.subprocess, 'run', Mock(side_effect=process))
@@ -914,9 +915,20 @@ def test_r6_deployment_must_pass_local_and_public_checks_before_testing(
     assert actions == ['status', 'tick', 'r6-chat-evidence']
     assert not output.exists()
     assert run(host, 'status')['lease'] == lease
+    # Regular queue reconciliation republishes changed progress without a dispatch.
+    result.stdout = json.dumps(dict(stage='confirmed'))
+    reconcile()
+    updated = json.loads(output.read_text())
+    assert updated['queue_lease'] == lease
+    assert updated['acceptance_environment']['r6_progress'] == dict(stage='confirmed', report_id=report)
+    output.unlink()
+    published = dict(id=11, shared_test=updated)
+    result.stdout = ''
+    reconcile()
+    assert json.loads(output.read_text())['acceptance_environment'] == dict(checkpoints=['measure', 'root'])
+    output.unlink()
     # Even with a lost receipt and missing evidence, do not reset a live report.
     published = None
-    result.stdout = ''
     with pytest.raises(RuntimeError, match='R6 report'):
         reconcile()
     assert not output.exists()
