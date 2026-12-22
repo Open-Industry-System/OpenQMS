@@ -3,10 +3,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 
 from app.models.system_setting import SystemSetting
 from app.schemas.ai_config import AIConfigUpdate
-from app.services import ai_config_service, embedding_provider, llm_provider
+from app.services import ai_config_service, ai_credentials, embedding_provider, llm_provider
 
 
 @pytest.fixture
@@ -24,6 +26,9 @@ def saved_config(monkeypatch):
         "embedding_base_url": "https://vectors.example/v1",
         "embedding_api_key": "synthetic-vector-key",
     }
+    monkeypatch.setattr(ai_config_service.settings, "AI_CONFIG_ENCRYPTION_KEY", SecretStr(Fernet.generate_key().decode()))
+    for key in ai_credentials.SECRET_FIELDS:
+        values[key] = ai_credentials.seal(key, values[key])
     rows = {key: SystemSetting(key=key, value=value) for key, value in values.items()}
 
     def add(row):

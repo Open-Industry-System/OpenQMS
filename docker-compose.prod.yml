@@ -142,6 +142,7 @@ services:
       E2E_MODE: ${E2E_MODE}
       DEMO_ACCOUNT_MODE: ${DEMO_ACCOUNT_MODE:-disabled}
       LLM_PROVIDER: openai
+      AI_RELAY_ONLY: 'true'
       LLM_API_KEY: ${MODEL_RELAY_TOKEN:?}
       LLM_MODEL: gpt-6.1-terra
       LLM_BASE_URL: http://model-relay:18564/v1

@@ -6,7 +6,6 @@ Provides:
 - RESTMESConnector: full HTTP implementation with retry, pagination, auth
 """
 
-import asyncio
 import random
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
@@ -18,14 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_tenant_aware_session
 from app.models.spc import InspectionCharacteristic
+from app.schemas.connector_input import RESTTiming
 from app.schemas.mes import (
     MESIngestEquipmentStatus,
     MESIngestMeasurement,
     MESIngestProductionOrder,
     MESIngestScrapRecord,
 )
-from app.services.mes_crypto import decrypt_bound_credential
+from app.services.connector_retry import request_json, run_connector_io
 from app.services.connector_security import credential_context, pinned_mes_destination
+from app.services.mes_crypto import decrypt_bound_credential
 
 # ---------------------------------------------------------------------------
 # Schema mapping for validation
@@ -219,13 +220,13 @@ class RESTMESConnector(MESConnector):
     def __init__(self, config: dict) -> None:
         self._config = config
         self._base_url = config["base_url"].rstrip("/")
-        self._timeout = config.get("timeout", 30)
-        self._retry = config.get("retry", {"max_retries": 3, "backoff_seconds": [1, 2, 4]})
+        self._timing = RESTTiming.from_stored(config)
+        self._probe = False
         self._endpoints = config.get("endpoints", {})
         self._field_mapping = config.get("field_mapping", {})
         self._auth_type = config.get("auth_type", "none")
         self._auth_config = config.get("auth_config", {})
-        self._client = httpx.AsyncClient(timeout=self._timeout, trust_env=False, follow_redirects=False)
+        self._client = httpx.AsyncClient(timeout=self._timing.timeout, trust_env=False, follow_redirects=False)
 
     # -- Auth helpers --
 
@@ -318,42 +319,11 @@ class RESTMESConnector(MESConnector):
         headers["Host"] = host_header
         auth = self._auth_for_httpx()
 
-        max_retries = self._retry.get("max_retries", 3)
-        backoff = self._retry.get("backoff_seconds", [1, 2, 4])
-
-        for attempt in range(max_retries + 1):
-            try:
-                resp = await self._client.request(
-                    method=method,
-                    url=url,
-                    params=params,
-                    json=json_body,
-                    headers=headers,
-                    auth=auth,
-                    follow_redirects=False,
-                    extensions={"sni_hostname": tls_host},
-                )
-                resp.raise_for_status()
-                return resp.json()
-            except httpx.HTTPStatusError as e:
-                status = e.response.status_code
-                if status in (408, 429) or status >= 500:
-                    if attempt < max_retries:
-                        retry_after = e.response.headers.get("Retry-After")
-                        if retry_after and str(retry_after).isdigit():
-                            await asyncio.sleep(int(retry_after))
-                        else:
-                            await asyncio.sleep(backoff[min(attempt, len(backoff) - 1)])
-                        continue
-                raise
-            except (httpx.ConnectError, httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout):
-                if attempt < max_retries:
-                    await asyncio.sleep(backoff[min(attempt, len(backoff) - 1)])
-                    continue
-                raise
-
-        # Should never reach here, but satisfy type checker
-        raise RuntimeError("Unexpected end of retry loop")
+        return await request_json(
+            self._client, self._timing.retry, method=method, url=url, params=params,
+            json=json_body, headers=headers, auth=auth, follow_redirects=False,
+            extensions={"sni_hostname": tls_host},
+        )
 
     # -- Pagination --
 
@@ -398,6 +368,8 @@ class RESTMESConnector(MESConnector):
                 break
 
             all_items.extend(items)
+            if self._probe:
+                break
 
             if pag_type == "none":
                 break
@@ -511,10 +483,12 @@ async def test_mes_connection(
     connection, db: AsyncSession | None = None
 ) -> dict:
     """Lightweight connectivity test: fetch one production order."""
-    connector = get_mes_connector(connection, db)
+    connector = None
     try:
+        connector = get_mes_connector(connection, db)
         if isinstance(connector, RESTMESConnector):
             # Temporarily reduce page size to 1 for a lightweight test
+            connector._probe = True
             connector._endpoints = dict(connector._endpoints)
             po_ep = connector._endpoints.get("production_orders", {})
             if po_ep:
@@ -523,7 +497,7 @@ async def test_mes_connection(
                 pag["size"] = 1
                 po_ep["pagination"] = pag
                 connector._endpoints["production_orders"] = po_ep
-        await connector.fetch_production_orders(datetime.now(UTC))
+        await run_connector_io(connector.fetch_production_orders(datetime.now(UTC)), probe=True)
         return {"ok": True, "error": None}
     except Exception as e:
         return {"ok": False, "error": str(e)}

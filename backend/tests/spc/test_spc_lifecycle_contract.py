@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.deps import get_db
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.database import Base
 from app.main import app
 from app.models.audit import AuditLog
@@ -26,6 +25,7 @@ from app.models.spc import ControlLimitSnapshot, SPCAlarm
 from app.models.user import User
 from app.services import gauge_service, spc_service
 from app.services.version_service import create_cp_version, create_fmea_version
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -73,6 +73,7 @@ async def lifecycle_actors(db, default_factory):
             ]
         )
         await db.flush()
+        await seed_employee_session(db, user)
         db.add(UserProductLine(user_id=user.user_id, product_line_code=line.code))
         actors[role_key] = user
     await db.flush()
@@ -88,7 +89,7 @@ async def lifecycle_request(db, lifecycle_actors, monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(
                 method,
                 path,

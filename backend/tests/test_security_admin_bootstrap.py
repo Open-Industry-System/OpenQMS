@@ -115,11 +115,12 @@ async def test_preupgrade_public_admin_access_token_is_rejected(db, admin_user, 
     from fastapi import HTTPException
     from fastapi.security import HTTPAuthorizationCredentials
     from app.core.permissions import get_current_user
-    from app.core.security import create_access_token
+    from tests.session_tokens import employee_token, seed_employee_session
     monkeypatch.setattr(settings, "E2E_MODE", False)
     admin_user.password_hash = hash_password("Admin@2026")
     await db.flush()
-    access = create_access_token({"sub": str(admin_user.user_id), "role_id": str(admin_user.role_id)})
+    await seed_employee_session(db, admin_user)
+    access = employee_token({"sub": str(admin_user.user_id), "role_id": str(admin_user.role_id)})
     with pytest.raises(HTTPException) as error:
         await get_current_user(request=None, credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials=access), db=db)
     assert error.value.status_code == 401

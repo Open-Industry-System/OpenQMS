@@ -2,6 +2,7 @@
   "title": "AI Model Configuration",
   "subtitle": "Configure runtime parameters for LLM and embedding providers",
   "notice": {
+    "relayOnly": "The deployment manages providers, addresses and credentials through a private relay. Direct connection tests are disabled.",
     "title": "Configuration Note",
     "description": "Settings on this page are persisted in the database and take effect immediately. Empty fields will use environment variable (.env) defaults."
   },

@@ -4,7 +4,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.schemas.connector_input import ConnectorInput
+from app.schemas.connector_input import ConnectorInput, RESTTiming
+from app.schemas.connector_input import RESTRetryConfig as RESTRetryConfig
 from app.schemas.integration_health import ConnectionHealth
 
 # ---------------------------------------------------------------------------
@@ -64,18 +65,6 @@ class RESTPaginationConfig(BaseModel):
     size: int = Field(default=100, ge=1)
 
 
-class RESTRetryConfig(BaseModel):
-    max_retries: int = Field(default=3, ge=0)
-    backoff_seconds: list[float] = Field(default=[1, 2, 4], min_length=1)
-
-    @field_validator("backoff_seconds")
-    @classmethod
-    def validate_backoff_non_negative(cls, v: list[float]) -> list[float]:
-        if any(b < 0 for b in v):
-            raise ValueError("backoff_seconds must all be >= 0")
-        return v
-
-
 class RESTEndpointConfig(BaseModel):
     path: str = Field(..., min_length=1)
     cursor_field: Optional[str] = None
@@ -110,14 +99,12 @@ class MESRetentionConfig(BaseModel):
     closed_order_days: int = Field(default=730, ge=1)
 
 
-class RESTConfig(BaseModel):
+class RESTConfig(RESTTiming):
     base_url: str = Field(..., pattern=r"^https?://")
     endpoints: dict[str, RESTEndpointConfig]
     field_mapping: dict[str, str]
     auth_type: Literal["none", "basic", "bearer", "api_key"] = "none"
     auth_config: Optional[RESTAuthConfig] = None
-    timeout: int = Field(default=30, ge=1)
-    retry: Optional[RESTRetryConfig] = None
     retention: Optional[MESRetentionConfig] = None
     push_enabled: bool = False
 

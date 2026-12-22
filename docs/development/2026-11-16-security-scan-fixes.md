@@ -49,7 +49,7 @@ FMEA/控制计划等通过范围约束查询的 UUID 不可见对象返回404，
 2. 管理员不再有公开默认口令。首次安装按迁移和所需的显式种子流程完成后，使用私密交互终端运行 `python -m app.cli.bootstrap_admin --username admin`；已有账号加 `--replace-existing`。Docker 使用 `docker compose exec backend`，生产使用已有 `production-compose.sh exec backend` 包装器。密码不通过参数/日志/默认环境变量传递；至少14字符、最多72 UTF-8字节并满足现有复杂度规则。重置撤销全部 refresh 家族及遗留 refresh 字段。多租户沿用租户开通/迁移的私密管理员流程。
 3. 已保存的 MES REST 密文没有目标绑定时必须在确认目标后重新输入凭据；不自动为旧密文背书。AI 测试需要重新输入 API Key。详见[连接器安全约定](security-connectors.md)。
 4. ERP REST 默认拒绝外发；生产根安装的控制器必须先按既有安装流程更新以认可新配置，不能直接执行候选部署代码或只更新应用镜像；运维需在受控 dotenv 文件中明确配置 `ERP_ALLOWED_ORIGINS` 源/CIDR 策略，生产包装器不继承 ambient 覆盖。允许显式批准的制造内网，拒绝回环、链路本地和多播地址。URL 中的凭据改放认证配置；端点仅使用无查询参数的静态相对路径。
-5. 登录拒绝已知公开管理员口令之外，旧 access JWT 在普通退出后仍遵循其既有截止时间；refresh 退出/重放撤销不宣称通用即时 access-token 吊销。使用公开口令的特权账号现有 access 认证也被拒绝。E2E 专用模式保留其显式测试账号语义，生产必须保持 `E2E_MODE=false`。
+5. 2026-12-22 更新。业务 access JWT 已与浏览器会话绑定，退出或重放刷新凭据撤销对应会话。使用公开口令的特权账号现有 access 认证也被拒绝。E2E 专用模式保留其显式测试账号语义，生产必须保持 `E2E_MODE=false`。
 
 ## 验证边界与证据
 

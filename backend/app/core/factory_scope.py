@@ -513,6 +513,7 @@ def apply_integration_scope(query, model, parent, scope):
         query = query.where(model.factory_id == scope.effective_factory_id)
     elif scope.factory_scope.accessible_factory_ids is not None:
         query = query.where(model.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    if scope.pl_scope.mode == "EXPLICIT":
+    # Sync jobs have no line column. Their parent has already been scoped above.
+    if scope.pl_scope.mode == "EXPLICIT" and hasattr(model, "product_line_code"):
         query = query.where(func.coalesce(model.product_line_code, parent.product_line_code).in_(scope.pl_scope.codes or []))
     return query

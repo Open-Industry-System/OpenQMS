@@ -369,9 +369,14 @@ async def mes_rest_transport(monkeypatch):
             await client.aclose()
 
 @pytest_asyncio.fixture(scope="function")
-async def auth_client(admin_user: User):
+async def auth_client(admin_user: User, db):
     """Return an httpx.AsyncClient with JWT auth header."""
-    token = create_access_token({"sub": str(admin_user.user_id)})
+    from app.services.refresh_session_service import issue_refresh_session
+    from uuid import uuid4
+    sid = uuid4()
+    await issue_refresh_session(db, admin_user.user_id, session_id=sid)
+    await db.commit()
+    token = create_access_token({"sub": str(admin_user.user_id), "sid": str(sid)})
     transport = ASGITransport(app=app)
     client = httpx.AsyncClient(transport=transport, base_url="http://test")
     client.headers["Authorization"] = f"Bearer {token}"
@@ -1402,3 +1407,66 @@ class TestConfigNormalization:
 
         await db.execute(delete(MESConnection).where(MESConnection.connection_id == conn.connection_id))
         await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_mes_deadline_does_not_advance_checkpoint_or_block_later_job(
+    db, test_connection, mes_session_factory, mes_rest_transport, monkeypatch,
+):
+    from datetime import UTC
+
+    from app.services import connector_retry
+
+    monkeypatch.setattr(connector_retry, "SYNC_SECONDS", 0.15)
+    test_connection.connector_type = "rest"
+    test_connection.config = _make_rest_config(auth_type="none", auth_config={})
+    checkpoint = datetime(2026, 1, 1, tzinfo=UTC)
+    jobs = [
+        MESSyncJob(
+            connection_id=test_connection.connection_id, factory_id=test_connection.factory_id,
+            data_type=kind, status="pending", next_run_at=checkpoint + timedelta(seconds=i),
+            checkpoint=checkpoint,
+        )
+        for i, kind in enumerate(["production_orders", "equipment_status"])
+    ]
+    db.add_all(jobs)
+    await db.commit()
+    paths = []
+
+    async def respond(request):
+        paths.append(request.url.path)
+        if request.url.path == "/api/orders":
+            await asyncio.Event().wait()
+        return httpx.Response(200, json=[])
+
+    mes_rest_transport(respond)
+    await asyncio.wait_for(MESSyncService.run_sync_round(db, test_connection.connection_id), 5)
+    async with mes_session_factory() as observer:
+        failed = await observer.get(MESSyncJob, jobs[0].job_id)
+        ok = await observer.get(MESSyncJob, jobs[1].job_id)
+        assert failed.status == "failed" and failed.checkpoint == checkpoint
+        assert "timed out" in failed.error_message and failed.claim_token is None
+        assert ok.status == "completed" and ok.claim_token is None
+        assert paths == ["/api/orders", "/api/equipment"]
+        assert not await MESSyncService.claim_jobs(observer, test_connection.connection_id)
+
+
+@pytest.mark.asyncio
+async def test_mes_connections_progress_independently_and_preserve_local_order():
+    from types import SimpleNamespace
+
+    from app.services.mes_service import _process_by_connection
+
+    second_ready = asyncio.Event()
+    completed = []
+
+    async def process(item):
+        if item.connection_id == "a":
+            await second_ready.wait()
+        else:
+            second_ready.set()
+        completed.append(item.name)
+
+    items = [SimpleNamespace(connection_id=k[0], name=k) for k in ("a1", "a2", "b1")]
+    await asyncio.wait_for(_process_by_connection(items, process), timeout=2)
+    assert completed == ["b1", "a1", "a2"]

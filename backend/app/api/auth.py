@@ -15,6 +15,8 @@ from app.core.factory_scope import get_user_product_line_codes
 from app.core.password_checks import VerificationBusy, check_password
 from app.core.permissions import Module, PermissionLevel, require_permission
 from app.core.security import (
+    TENANT_AUDIENCE,
+    TENANT_ISSUER,
     blocked_public_password,
     create_access_token,
     decode_refresh_token,
@@ -37,6 +39,7 @@ from app.services import factory_service, user_service
 from app.services.permission_service import get_role_permissions
 from app.services.refresh_session_service import (
     issue_refresh_session,
+    legacy_session_id,
     revoke_refresh_session,
     rotate_refresh_session,
     upgrade_legacy_refresh_token,
@@ -186,21 +189,13 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         user.refresh_token_expires = None
         await db.commit()
         raise HTTPException(status_code=403, detail="公开演示密码不可用，请通过私密渠道重置")
-    # Build JWT payload — include tenant_id when request has a resolved tenant
     tenant = getattr(request.state, "tenant", None)
-    token_data = {
-        "sub": str(user.user_id),
-        "role_id": str(user.role_id),
-        "factory_id": str(user.factory_id) if user.factory_id else None,
-    }
-    if tenant:
-        token_data["tenant_id"] = str(tenant.id)
-    token = create_access_token(data=token_data)
+    tenant_id = str(tenant.id) if tenant else None
+    session_id = uuid.uuid4()
     refresh_token, _refresh_expires = await issue_refresh_session(
-        db,
-        user.user_id,
-        tenant_id=str(tenant.id) if tenant else None,
+        db, user.user_id, tenant_id=tenant_id, session_id=session_id,
     )
+    token = _session_access(user, session_id, tenant_id)
     db.add(LoginAuditLog(
         username=user.username, user_id=user.user_id, success=True,
         failure_reason=None, ip_address=client_ip, user_agent=user_agent,
@@ -343,10 +338,36 @@ async def me(user: User = Depends(get_current_user), db: AsyncSession = Depends(
     return await build_user_response(user, db)
 
 
+def _session_access(user: User, session_id: uuid.UUID, tenant_id: str | None) -> str:
+    claims = {
+        "sub": str(user.user_id),
+        "sid": str(session_id),
+        "role_id": str(user.role_id),
+        "factory_id": str(user.factory_id) if user.factory_id else None,
+    }
+    if tenant_id:
+        claims["tenant_id"] = tenant_id
+    return create_access_token(data=claims)
+
+
+def _verified_refresh(request: Request, raw_token: str) -> dict | None:
+    payload = decode_refresh_token(raw_token)
+    if payload is None:
+        return None
+    tenant = getattr(request.state, "tenant", None)
+    if tenant is None:
+        return None if payload.get("tenant_id") or payload.get("aud") or payload.get("iss") else payload
+    if payload.get("tenant_id") != str(tenant.id):
+        return None
+    if payload.get("iss") != TENANT_ISSUER or payload.get("aud") != TENANT_AUDIENCE:
+        return None
+    return payload
+
+
 @router.post("/refresh", response_model=RefreshTokenResponse)
 async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSession = Depends(get_db)):
     client_ip = request.client.host if request.client else "unknown"
-    payload = decode_refresh_token(req.refresh_token)
+    payload = _verified_refresh(request, req.refresh_token)
     if payload is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     user_id = payload.get("sub")
@@ -368,10 +389,7 @@ async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSes
         await db.commit()
         raise HTTPException(status_code=401, detail="Invalid refresh token")
 
-    # Preserve multi-tenant claims in refreshed tokens. Prefer the signed claim;
-    # request-resolved tenant is only needed while upgrading legacy tokens.
-    tenant = getattr(request.state, "tenant", None)
-    tenant_id = payload.get("tenant_id") or (str(tenant.id) if tenant else None)
+    tenant_id = payload.get("tenant_id")
     if "sid" in payload:
         rotated = await rotate_refresh_session(db, user, req.refresh_token, payload)
     else:
@@ -388,22 +406,16 @@ async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSes
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     new_refresh, _new_expires = rotated
 
-    token_data = {
-        "sub": str(user.user_id),
-        "role_id": str(user.role_id),
-        "factory_id": str(user.factory_id) if user.factory_id else None,
-    }
-    if tenant_id:
-        token_data["tenant_id"] = tenant_id
-    new_access = create_access_token(data=token_data)
+    session_id = uuid.UUID(payload["sid"]) if "sid" in payload else legacy_session_id(req.refresh_token)
+    new_access = _session_access(user, session_id, tenant_id)
     await db.commit()
     logger.info("AUTH_REFRESH_SUCCESS user_id=%s ip=%s", user.user_id, client_ip)
     return RefreshTokenResponse(access_token=new_access, refresh_token=new_refresh)
 
 
 @router.post("/logout", status_code=204)
-async def logout(req: RefreshTokenRequest, db: AsyncSession = Depends(get_db)):
-    payload = decode_refresh_token(req.refresh_token)
+async def logout(req: RefreshTokenRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    payload = _verified_refresh(request, req.refresh_token)
     if payload is not None:
         await revoke_refresh_session(db, req.refresh_token, payload)
         await db.commit()

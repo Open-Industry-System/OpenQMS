@@ -27,7 +27,9 @@ from app.models.erp import (
     ERPSyncJob,
 )
 from app.models.mes import MESProductionOrder
+from app.models.product_line import ProductLine
 from app.models.supplier import Supplier
+from app.services.connector_retry import run_connector_io
 from app.services.erp_connector import get_erp_connector
 
 # ---------------------------------------------------------------------------
@@ -140,6 +142,23 @@ class ERPIngestionService:
         return {"external_id": item["external_id"]}
 
     @staticmethod
+    async def connection_scope(db: AsyncSession, connection_id: uuid.UUID, factory_id: uuid.UUID | None):
+        """Bind customer and shipment links to a live, stable integration scope."""
+        connection = await db.scalar(
+            select(ERPConnection).where(
+                ERPConnection.connection_id == connection_id,
+                ERPConnection.factory_id == factory_id,
+                or_(ERPConnection.product_line_code.is_(None), select(ProductLine.code).where(
+                    ProductLine.code == ERPConnection.product_line_code,
+                    ProductLine.factory_id == ERPConnection.factory_id,
+                ).exists()),
+            ).with_for_update(read=True).execution_options(populate_existing=True)
+        )
+        if connection is None:
+            raise ValueError("Invalid ERP connection scope")
+        return connection
+
+    @staticmethod
     async def _ingest_customers(db: AsyncSession, connection_id: uuid.UUID, item: dict, factory_id: uuid.UUID | None = None) -> dict:
         values = {
             "connection_id": connection_id,
@@ -153,23 +172,31 @@ class ERPIngestionService:
             "source_updated_at": datetime.now(UTC),
             "erp_raw_data": item,
         }
-        if factory_id is not None:
-            values["factory_id"] = factory_id
-        customer_result = await db.execute(
-            select(Customer).where(Customer.customer_code == item["customer_code"])
-        )
-        customer = customer_result.scalar_one_or_none()
-        if customer:
-            values["openqms_customer_id"] = customer.customer_id
-            values["link_status"] = "linked"
-        else:
-            values["link_status"] = "pending"
+        connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
+        values["factory_id"] = connection.factory_id
+        # Keep a previous manual mapping only while its target is still local.
+        previous = select(ERPCustomer.openqms_customer_id).where(
+            ERPCustomer.connection_id == connection_id,
+            ERPCustomer.factory_id == connection.factory_id,
+            ERPCustomer.customer_code == item["customer_code"],
+        ).scalar_subquery()
+        local = Customer.customer_code == item["customer_code"]
+        customer_id = await db.scalar(select(Customer.customer_id).where(
+            Customer.factory_id == connection.factory_id,
+            or_(local, Customer.customer_id == previous),
+        ).order_by(local.desc()).limit(1).with_for_update(read=True))
+        values["openqms_customer_id"] = customer_id
+        values["link_status"] = "linked" if customer_id else "pending"
 
         stmt = pg_insert(ERPCustomer).values(**values).on_conflict_do_update(
             index_elements=["connection_id", "customer_code"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "customer_code")}
+            set_={k: v for k, v in values.items() if k not in ("connection_id", "customer_code")},
+            where=(ERPCustomer.factory_id == connection.factory_id) & or_(
+                ERPCustomer.product_line_code.is_(None), ERPCustomer.product_line_code == connection.product_line_code,
+            ),
         )
-        await db.execute(stmt)
+        if not (await db.execute(stmt)).rowcount:
+            raise ValueError("Invalid ERP customer scope")
         return {"external_id": item["external_id"]}
 
     @staticmethod
@@ -328,34 +355,41 @@ class ERPIngestionService:
             "link_status": "pending",
             "erp_raw_data": item,
         }
-        if factory_id is not None:
-            values["factory_id"] = factory_id
+        connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
+        values.update(factory_id=connection.factory_id, product_line_code=connection.product_line_code,
+                      openqms_shipment_id=None)
         stmt = pg_insert(ERPShipment).values(**values).on_conflict_do_update(
             index_elements=["connection_id", "shipment_number", "line_number"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "shipment_number", "line_number")}
+            set_={k: v for k, v in values.items() if k not in ("connection_id", "shipment_number", "line_number")},
+            where=(ERPShipment.factory_id == connection.factory_id) & or_(
+                ERPShipment.product_line_code.is_(None), ERPShipment.product_line_code == connection.product_line_code,
+            ),
         )
-        await db.execute(stmt)
-
-        # After ingestion, try to link to shipment_records
-        await ERPIngestionService._link_shipment(db, connection_id, item)
+        if not (await db.execute(stmt)).rowcount:
+            raise ValueError("Invalid ERP shipment scope")
+        await ERPIngestionService._link_shipment(db, connection, item)
         return {"external_id": item["external_id"]}
 
     @staticmethod
-    async def _link_shipment(db: AsyncSession, connection_id: uuid.UUID, item: dict) -> None:
-        """Link erp_shipments to shipment_records."""
+    async def _link_shipment(db: AsyncSession, connection: ERPConnection, item: dict) -> None:
+        """Recheck both sides of historical/manual mappings before every write."""
         if not item.get("customer_code"):
             return
-
-        # Find erp_customer
-        cust_result = await db.execute(select(ERPCustomer).where(
-            ERPCustomer.connection_id == connection_id,
-            ERPCustomer.customer_code == item["customer_code"]
-        ))
-        erp_customer = cust_result.scalar_one_or_none()
-        if not erp_customer or not erp_customer.openqms_customer_id:
+        connection_id = connection.connection_id
+        factory_id = connection.factory_id
+        code = connection.product_line_code
+        customer_id = await db.scalar(
+            select(Customer.customer_id).join(ERPCustomer, ERPCustomer.openqms_customer_id == Customer.customer_id)
+            .where(
+                Customer.factory_id == factory_id,
+                ERPCustomer.factory_id == factory_id,
+                ERPCustomer.connection_id == connection_id,
+                ERPCustomer.customer_code == item["customer_code"],
+                or_(ERPCustomer.product_line_code.is_(None), ERPCustomer.product_line_code == code),
+            ).with_for_update(read=True)
+        )
+        if customer_id is None:
             return
-
-        customer_id = erp_customer.openqms_customer_id
         lot_no = item.get("lot_no")
         shipment_date = ERPIngestionService._coerce_date(item.get("shipment_date"))
 
@@ -365,18 +399,22 @@ class ERPIngestionService:
         # Find existing ShipmentRecord
         record_result = await db.execute(select(ShipmentRecord).where(
             ShipmentRecord.customer_id == customer_id,
+            ShipmentRecord.factory_id == factory_id,
+            ShipmentRecord.product_line_code == code,
             ShipmentRecord.batch_no == lot_no,
             ShipmentRecord.shipment_date == shipment_date,
-        ))
+        ).with_for_update().execution_options(populate_existing=True))
         record = record_result.scalar_one_or_none()
 
         # Find all erp_shipment lines for this customer/lot/date
         lines_result = await db.execute(select(ERPShipment).where(
             ERPShipment.connection_id == connection_id,
+            ERPShipment.factory_id == factory_id,
+            or_(ERPShipment.product_line_code.is_(None), ERPShipment.product_line_code == code),
             ERPShipment.customer_code == item["customer_code"],
             ERPShipment.lot_no == lot_no,
             ERPShipment.shipment_date == shipment_date,
-        ))
+        ).execution_options(populate_existing=True))
         lines = lines_result.scalars().all()
         total_qty = sum(int(line.quantity or 0) for line in lines)
         line_refs = ",".join([f"{line.shipment_number}-{line.line_number}" for line in lines])
@@ -394,10 +432,10 @@ class ERPIngestionService:
                 shipment_date=shipment_date,
                 quantity=total_qty,
                 batch_no=lot_no,
-                product_line_code=lines[0].product_line_code if lines else None,
+                product_line_code=code,
                 notes=f"ERP auto-import: {line_refs}",
                 created_by=SYSTEM_USER_ID,
-                factory_id=lines[0].factory_id if lines else None,
+                factory_id=factory_id,
             )
             db.add(new_record)
             await db.flush()
@@ -485,6 +523,10 @@ class ERPSyncService:
             WHERE data_type = :data_type
               AND status IN ('pending', 'failed')
               AND next_run_at <= NOW()
+              AND EXISTS (
+                  SELECT 1 FROM erp_connections AS c
+                  WHERE c.connection_id = erp_sync_jobs.connection_id AND c.is_active
+              )
             ORDER BY next_run_at
             FOR UPDATE SKIP LOCKED
             LIMIT 1
@@ -523,7 +565,7 @@ class ERPSyncService:
             UPDATE erp_sync_jobs
             SET status = 'running', started_at = NOW()
             WHERE job_id = :job_id
-        """).bindparams(job_id=str(job_id)))
+        """).bindparams(job_id=job_id))
         await db.commit()
 
         # Execute sync
@@ -538,8 +580,15 @@ class ERPSyncService:
             connector = get_erp_connector(connection)
             since = checkpoint or datetime(2000, 1, 1, tzinfo=UTC)
 
-            fetch_method = getattr(connector, f"fetch_{data_type}")
-            items = await fetch_method(since)
+            try:
+                # Finish the config read before doing external I/O. The claim
+                # is already committed and the ingest starts a new transaction.
+                await db.commit()
+                fetch_method = getattr(connector, f"fetch_{data_type}")
+                items = await run_connector_io(fetch_method(since))
+            finally:
+                if hasattr(connector, "close"):
+                    await connector.close()
 
             # Ingest items
             for item in items:
@@ -552,7 +601,7 @@ class ERPSyncService:
                     next_run_at = NOW() + INTERVAL '5 minutes',
                     consecutive_failures = 0
                 WHERE job_id = :job_id
-            """).bindparams(job_id=str(job_id)))
+            """).bindparams(job_id=job_id))
             await db.commit()
             return {"data_type": data_type, "status": "completed", "items": len(items)}
 
@@ -561,19 +610,20 @@ class ERPSyncService:
             await db.execute(sa_text("""
                 UPDATE erp_sync_jobs
                 SET status = 'failed', error_message = :error,
+                    next_run_at = NOW() + INTERVAL '60 seconds',
                     consecutive_failures = consecutive_failures + 1
                 WHERE job_id = :job_id
-            """).bindparams(job_id=str(job_id), error=str(e)[:500]))
+            """).bindparams(job_id=job_id, error=str(e)[:500]))
             await db.commit()
 
             # Deactivate connection after 3 failures
             fail_result = await db.execute(sa_text("""
                 SELECT consecutive_failures FROM erp_sync_jobs WHERE job_id = :job_id
-            """).bindparams(job_id=str(job_id)))
+            """).bindparams(job_id=job_id))
             if fail_result.scalar() >= 3:
                 await db.execute(sa_text("""
                     UPDATE erp_connections SET is_active = FALSE WHERE connection_id = :conn_id
-                """).bindparams(conn_id=str(connection_id)))
+                """).bindparams(conn_id=connection_id))
                 await db.commit()
             return {"data_type": data_type, "status": "failed", "error": str(e)}
 

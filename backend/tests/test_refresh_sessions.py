@@ -292,6 +292,12 @@ async def test_password_reset_revokes_all_target_tokens_after_commit(sessionmake
             async with AsyncClient(
                 transport=ASGITransport(app=app), base_url="http://test"
             ) as client:
+                from app.core.security import create_access_token
+                for token in target_tokens:
+                    claims = {"sub": str(target_id), "sid": decode_refresh_token(token)["sid"]}
+                    assert await _me(client, create_access_token(claims)) == 401
+                other = {"sub": str(other_id), "sid": decode_refresh_token(other_token)["sid"]}
+                assert await _me(client, create_access_token(other)) == 200
                 target_responses = [
                     await client.post("/api/auth/refresh", json={"refresh_token": token})
                     for token in target_tokens
@@ -883,3 +889,77 @@ async def test_legacy_upgrade_keeps_absolute_expiry_and_family_revocation(admin_
     assert predecessor.status_code == (401 if operation == "replay" else 204)
     final = await admin_client.post("/api/auth/refresh", json={"refresh_token": successor})
     assert final.status_code == 401
+
+
+@pytest.fixture
+async def browser(db, monkeypatch):
+    """Exercise the actual bearer dependency, including server-side state."""
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield client
+
+
+async def _login_browser(browser, user):
+    response = await browser.post(
+        "/api/auth/login", json={"username": user.username, "password": VALID_PASSWORD}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _me(browser, access_token):
+    return (await browser.get("/api/auth/me", headers={"Authorization": "Bearer " + access_token})).status_code
+
+
+@pytest.mark.parametrize("operation", ["logout", "replay"])
+async def test_access_session_revokes_one_device_and_its_rotations(browser, db, default_factory, operation):
+    user = await make_loginable_viewer(db, default_factory, f"browser_{uuid.uuid4().hex[:8]}")
+    first = await _login_browser(browser, user)
+    other = await _login_browser(browser, user)
+    predecessor = {"refresh_token": first["refresh_token"]}
+    rotated = (await browser.post("/api/auth/refresh", json=predecessor)).json()
+    assert await _me(browser, first["access_token"]) == 200
+    assert await _me(browser, rotated["access_token"]) == 200
+    if operation == "logout":
+        assert (await browser.post("/api/auth/logout", json=predecessor)).status_code == 204
+    else:
+        assert (await browser.post("/api/auth/refresh", json=predecessor)).status_code == 401
+    assert await _me(browser, first["access_token"]) == 401
+    assert await _me(browser, rotated["access_token"]) == 401
+    assert await _me(browser, other["access_token"]) == 200
+    assert (await browser.post("/api/auth/refresh", json={"refresh_token": rotated["refresh_token"]})).status_code == 401
+
+
+async def test_access_requires_matching_live_session(browser, db, default_factory):
+    from app.core.security import create_access_token, verify_token
+
+    user = await make_loginable_viewer(db, default_factory, f"expired_{uuid.uuid4().hex[:8]}")
+    peer = await make_loginable_viewer(db, default_factory, f"peer_{uuid.uuid4().hex[:8]}")
+    pair = await _login_browser(browser, user)
+    sid = verify_token(pair["access_token"])["sid"]
+    assert sid == decode_refresh_token(pair["refresh_token"])["sid"]
+    for invalid in (
+        {"sub": str(user.user_id)},
+        {"sub": str(user.user_id), "sid": "invalid"},
+        {"sub": str(peer.user_id), "sid": sid},
+        {"sub": str(user.user_id), "sid": str(uuid.uuid4())},
+        {"sub": str(user.user_id), "sid": sid, "tenant_id": str(uuid.uuid4())},
+    ):
+        assert await _me(browser, create_access_token(invalid)) == 401
+
+    row = await db.get(UserRefreshSession, uuid.UUID(sid))
+    row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await db.flush()
+    assert await _me(browser, pair["access_token"]) == 401
+
+
+async def test_legacy_upgrade_issues_revocable_access(browser, db, default_factory):
+    user = await make_loginable_viewer(db, default_factory, f"upgrade_{uuid.uuid4().hex[:8]}")
+    legacy, expiry = create_refresh_token(str(user.user_id))
+    user.refresh_token = legacy
+    user.refresh_token_expires = expiry
+    await db.flush()
+    pair = (await browser.post("/api/auth/refresh", json={"refresh_token": legacy})).json()
+    assert await _me(browser, pair["access_token"]) == 200
+    assert (await browser.post("/api/auth/logout", json={"refresh_token": legacy})).status_code == 204
+    assert await _me(browser, pair["access_token"]) == 401

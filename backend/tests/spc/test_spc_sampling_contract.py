@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
@@ -27,7 +26,9 @@ from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.spc import ControlLimitSnapshot, InspectionCharacteristic, SampleBatch, SampleValue, SPCAlarm
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
 from app.services.version_service import create_cp_version
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -88,6 +89,7 @@ async def actors(db, lines):
         )
         db.add_all([RolePermission(role_id=role.id, module="spc", permission_level=level), actor])
         await db.flush()
+        await seed_employee_session(db, actor)
         db.add_all([
             UserFactory(user_id=actor.user_id, factory_id=lines[line].factory_id),
             UserProductLine(user_id=actor.user_id, product_line_code=lines[line].code),
@@ -112,7 +114,7 @@ async def request_as(db, actors, monkeypatch):
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://spc-test") as client:
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(method, path, headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send
@@ -705,7 +707,7 @@ async def tenant_charts(sessionmaker, monkeypatch):
     monkeypatch.setattr(settings, "TENANT_MODE", "dev")
     monkeypatch.setattr(tenant_context, "async_session", sessionmaker)
     models = (
-        Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine,
+        Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory, UserProductLine,
         InspectionCharacteristic, SampleBatch, SampleValue, ControlLimitSnapshot, SPCAlarm, AuditLog, CAPAEightD,
     )
     factory_id = uuid4()
@@ -735,6 +737,7 @@ async def tenant_charts(sessionmaker, monkeypatch):
             )
             setup.add_all([user, RolePermission(role_id=role.id, module="spc", permission_level=PermissionLevel.APPROVE)])
             await setup.flush()
+            await seed_employee_session(setup, user)
             chart = InspectionCharacteristic(
                 **chart_payload(line, chart_type="imr", subgroup_size=1),
                 ic_code="PV42-OP20-PC20", factory_id=factory_id, created_by_id=user.user_id,
@@ -771,7 +774,7 @@ async def test_spc16_tenant_scoped_requests_cannot_read_or_change_neighboring_te
     tenant_b, user_b, chart_b = tenant_charts["b"]
 
     def headers(tenant, user, *, requested_tenant=None):
-        token = create_tenant_user_token(str(user.user_id), str(tenant.id), str(user.role_id))
+        token = tenant_employee_token(str(user.user_id), str(tenant.id), str(user.role_id))
         return {"Authorization": f"Bearer {token}", "X-Tenant-ID": (requested_tenant or tenant).slug}
 
     own_chart = f"{CHARTS}/{chart_a.ic_id}"

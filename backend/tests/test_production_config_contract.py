@@ -395,7 +395,7 @@ def test_static_production_stack_contract():
                 "ERP_ALLOWED_ORIGINS",
                 "MES_ALLOWED_ORIGINS",
             )
-        } | {"DEMO_ACCOUNT_MODE": "${DEMO_ACCOUNT_MODE:-disabled}"} | _relay_settings("${MODEL_RELAY_TOKEN:?}"),
+        } | {"DEMO_ACCOUNT_MODE": "${DEMO_ACCOUNT_MODE:-disabled}", "AI_RELAY_ONLY": "'true'"} | _relay_settings("${MODEL_RELAY_TOKEN:?}"),
     )
     _assert_exact_environment(
         _mapping_block(graph_worker, "environment"),
@@ -638,7 +638,7 @@ def test_rendered_production_compose_contract(tmp_path):
     }
     _assert_exact_environment(
         services["backend"]["environment"],
-        {key: example[key] for key in backend_environment_keys} | _relay_settings(token),
+        {key: example[key] for key in backend_environment_keys} | {"AI_RELAY_ONLY": "true"} | _relay_settings(token),
     )
     worker_environment_keys = (
         "DATABASE_URL",

@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
@@ -24,6 +23,8 @@ from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier, SupplierSCAR
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 
 async def add_actor(db, name, level, line):
@@ -53,6 +54,7 @@ async def add_actor(db, name, level, line):
         for module, access in permissions.items()
     ])
     await db.flush()
+    await seed_employee_session(db, actor)
     db.add(UserFactory(user_id=actor.user_id, factory_id=line.factory_id))
     db.add(UserProductLine(user_id=actor.user_id, product_line_code=line.code))
     await db.flush()
@@ -61,9 +63,9 @@ async def add_actor(db, name, level, line):
 
 def auth(actor, tenant):
     if tenant:
-        token = create_tenant_user_token(str(actor.user_id), str(tenant.id), str(actor.role_id))
+        token = tenant_employee_token(str(actor.user_id), str(tenant.id), str(actor.role_id))
         return {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant.slug}
-    return {"Authorization": f"Bearer {create_access_token({'sub': str(actor.user_id)})}"}
+    return {"Authorization": f"Bearer {employee_token({'sub': str(actor.user_id)})}"}
 
 
 @dataclass
@@ -203,7 +205,7 @@ async def cq_case(db, monkeypatch):
 async def create_cq_schema(sessionmaker):
     schemas = []
     models = (
-        Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine,
+        Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory, UserProductLine,
         Customer, CustomerComplaint, RMARecord, ShipmentRecord, AuditLog,
         Supplier, SupplierSCAR, CAPAEightD, EmbeddingSyncOutbox,
     )

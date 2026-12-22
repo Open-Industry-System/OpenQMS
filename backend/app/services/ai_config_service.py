@@ -18,11 +18,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.services.connector_security import canonical_origin
 from app.core.tenant_transaction import require_single_tenant_global_feature
 from app.models.audit import AuditLog
 from app.models.system_setting import SystemSetting
 from app.schemas.ai_config import AIConfigOut, AIConfigUpdate
+from app.services.ai_credentials import SECRET_FIELDS, seal, unseal
+from app.services.connector_security import canonical_origin
 
 logger = logging.getLogger(__name__)
 
@@ -75,44 +76,39 @@ def _env_default(key: str) -> Any:
     return getattr(settings, key.upper(), "")
 
 
-async def get_ai_config(db: AsyncSession) -> AIConfigOut:
-    """Load AI config from DB, falling back to env defaults."""
-    result = await db.execute(select(SystemSetting).where(SystemSetting.key.in_(AI_CONFIG_KEYS)))
-    rows = {row.key: row.value for row in result.scalars().all()}
+# The trusted relay owns both endpoints and their credentials as one unit.
+_RELAY_FIELDS = {*SECRET_FIELDS, "llm_provider", "embedding_provider", "llm_base_url", "embedding_base_url"}
 
-    values: dict[str, Any] = {}
+
+def _effective(rows: dict, *, reveal: bool = False) -> AIConfigOut:
+    values = {}
     for key in AI_CONFIG_KEYS:
-        raw = rows.get(key)
-        coerced = _coerce(key, raw)
-        if coerced is None or coerced == "":
-            coerced = _env_default(key)
-        values[key] = coerced
+        stored = None if settings.AI_RELAY_ONLY and key in _RELAY_FIELDS else rows.get(key)
+        value = _coerce(key, stored)
+        if value in (None, ""):
+            value = _env_default(key)
+        if key in SECRET_FIELDS and value:
+            if not reveal:
+                value = MASKED_VALUE
+            elif stored:
+                value = unseal(key, stored)
+        values[key] = value
+    return AIConfigOut(**values, relay_only=settings.AI_RELAY_ONLY)
 
-    # Never expose the real API keys to the frontend.
-    if values.get("llm_api_key"):
-        values["llm_api_key"] = MASKED_VALUE
-    if values.get("embedding_api_key"):
-        values["embedding_api_key"] = MASKED_VALUE
 
-    return AIConfigOut(**values)
+async def _load_config(db: AsyncSession, *, reveal: bool) -> AIConfigOut:
+    result = await db.execute(select(SystemSetting).where(SystemSetting.key.in_(AI_CONFIG_KEYS)))
+    return _effective({row.key: row.value for row in result.scalars().all()}, reveal=reveal)
+
+
+async def get_ai_config(db: AsyncSession) -> AIConfigOut:
+    """The public read path never decrypts a stored credential."""
+    return await _load_config(db, reveal=False)
 
 
 async def get_raw_ai_config(db: AsyncSession) -> AIConfigOut:
-    """Like get_ai_config but returns the REAL api keys (backend-internal use only).
-
-    Never return this to the frontend. Used by provider_adapter to construct
-    openai/anthropic clients with the actual credential.
-    """
-    result = await db.execute(select(SystemSetting).where(SystemSetting.key.in_(AI_CONFIG_KEYS)))
-    rows = {row.key: row.value for row in result.scalars().all()}
-    values: dict[str, Any] = {}
-    for key in AI_CONFIG_KEYS:
-        raw = rows.get(key)
-        coerced = _coerce(key, raw)
-        if coerced is None or coerced == "":
-            coerced = _env_default(key)
-        values[key] = coerced
-    return AIConfigOut(**values)  # NO masking here
+    """Only for the provider factories and the internal agent adapter."""
+    return await _load_config(db, reveal=True)
 
 
 async def update_ai_config(
@@ -129,19 +125,20 @@ async def update_ai_config(
 
     # API keys are security-sensitive: never persist the raw key value to the
     # AuditLog. For these keys we only record whether the value changed.
-    _KEYS_NEVER_LOGGED = ("llm_api_key", "embedding_api_key")
     changed_fields: dict[str, Any] = {}
 
-    payload = update.model_dump()
+    payload = update.model_dump(include=set(AI_CONFIG_KEYS))
     # Match the provider factories' URL/provider/key fallback rules before any
     # write. An empty DB value falls back to env; masked keys retain DB/env.
-    current = {key: _coerce(key, existing[key].value) if key in existing else None
-               for key in AI_CONFIG_KEYS}
-    current = {key: value if value not in (None, "") else _env_default(key)
-               for key, value in current.items()}
+    current = _effective({key: row.value for key, row in existing.items()}).model_dump()
+    if settings.AI_RELAY_ONLY:
+        for key in _RELAY_FIELDS:
+            if payload[key] not in ("", current[key]):
+                raise ValueError("AI provider addresses and credentials are managed by the relay")
+            payload[key] = current[key]
     proposed = {}
     for key, value in payload.items():
-        if key in _KEYS_NEVER_LOGGED and value == MASKED_VALUE:
+        if key in SECRET_FIELDS and value == MASKED_VALUE:
             proposed[key] = current[key]
         else:
             proposed[key] = value if value not in (None, "") else _env_default(key)
@@ -179,12 +176,12 @@ async def update_ai_config(
     old_destinations, new_destinations = destinations(current), destinations(proposed)
     current_key_sources = {
         key: (key, "db" if key in existing and existing[key].value else "env")
-        for key in _KEYS_NEVER_LOGGED
+        for key in SECRET_FIELDS
     }
     proposed_key_sources = {
         key: current_key_sources[key] if payload[key] == MASKED_VALUE
         else (key, "env" if payload[key] in (None, "") else "request")
-        for key in _KEYS_NEVER_LOGGED
+        for key in SECRET_FIELDS
     }
 
     def effective_key(values, prefix):
@@ -212,11 +209,23 @@ async def update_ai_config(
                 and ((old_destination != new_destination and old_destination[0] in key_consumers[prefix])
                      or hidden_binding not in old_bindings)):
             raise ValueError("Changing an AI provider origin or credential source requires explicit API key re-entry")
+    # Check every retained credential and protect both new values before any
+    # mutation. Missing or corrupt keys must never enable provider fallback.
+    if not settings.AI_RELAY_ONLY:
+        for key in SECRET_FIELDS:
+            if payload[key] == MASKED_VALUE:
+                if key in existing and existing[key].value:
+                    unseal(key, existing[key].value)
+            elif payload[key]:
+                payload[key] = seal(key, payload[key])
+
     for key in AI_CONFIG_KEYS:
+        if settings.AI_RELAY_ONLY and key in _RELAY_FIELDS:
+            continue
         value = payload.get(key)
 
         # Keep existing API key when UI sends the masked sentinel.
-        if key in _KEYS_NEVER_LOGGED and value == MASKED_VALUE:
+        if key in SECRET_FIELDS and value == MASKED_VALUE:
             continue
 
         str_value = "" if value is None else str(value)
@@ -235,7 +244,7 @@ async def update_ai_config(
 
         # Record what changed (masked for secrets). A row is "changed" when its
         # stored value differs from the new value, or when newly created.
-        if key in _KEYS_NEVER_LOGGED:
+        if key in SECRET_FIELDS:
             if row.value != old_value:
                 changed_fields[key] = "<changed>"
             else:
@@ -268,7 +277,7 @@ def _build_snapshot(values: dict[str, Any]) -> Any:
     pydantic BaseSettings instances do not reliably accept runtime attribute
     assignment, which silently left provider fields empty.
     """
-    base = settings.model_dump()
+    base = settings.model_dump(exclude={"AI_CONFIG_ENCRYPTION_KEY"})
     snapshot = SimpleNamespace(**base)
     for key, value in values.items():
         setattr(snapshot, key.upper(), value)
@@ -278,27 +287,8 @@ def _build_snapshot(values: dict[str, Any]) -> Any:
 async def _rebuild_providers(db: AsyncSession, app_state: Any) -> None:
     """Recreate LLM and embedding providers from the latest settings."""
     require_single_tenant_global_feature("global AI provider")
-    config = await get_ai_config(db)
+    config = await get_raw_ai_config(db)
     snapshot = _build_snapshot(config.model_dump())
-
-    # get_ai_config() masks API keys ("********") before returning, but the
-    # providers need the *real* key. Re-read the raw stored values and put them
-    # back on the snapshot — otherwise every rebuilt provider authenticates with
-    # the literal string "********" and the gateway returns 401
-    # ("The API key format is incorrect"), silently forcing recommend() back to
-    # the rule engine. Env defaults still win when the DB value is empty.
-    result = await db.execute(
-        select(SystemSetting).where(
-            SystemSetting.key.in_(("llm_api_key", "embedding_api_key"))
-        )
-    )
-    raw_keys = {row.key: row.value for row in result.scalars().all()}
-    for key, attr in (("llm_api_key", "LLM_API_KEY"), ("embedding_api_key", "EMBEDDING_API_KEY")):
-        raw = raw_keys.get(key)
-        if raw:  # non-empty DB value overrides the masked placeholder
-            setattr(snapshot, attr, raw)
-        else:
-            setattr(snapshot, attr, _env_default(key) or "")
 
     # Close existing providers gracefully.
     old_llm = getattr(app_state, "llm_provider", None)
@@ -315,8 +305,8 @@ async def _rebuild_providers(db: AsyncSession, app_state: Any) -> None:
             logger.warning("Error closing old embedding provider: %s", e)
 
     # Recreate.
-    from app.services.llm_provider import create_llm_provider
     from app.services.embedding_provider import create_embedding_provider
+    from app.services.llm_provider import create_llm_provider
 
     try:
         app_state.llm_provider = create_llm_provider(snapshot)
@@ -389,9 +379,12 @@ async def test_ai_config(
     Nothing is persisted. Returns per-provider ok/latency/error.
     """
     require_single_tenant_global_feature("global AI provider test")
-    from app.services.llm_provider import create_llm_provider
     from app.services.embedding_provider import create_embedding_provider
+    from app.services.llm_provider import create_llm_provider
 
+    if settings.AI_RELAY_ONLY:
+        disabled = ProviderTestResult(ok=False, detail="AI provider tests are managed by the relay")
+        return AIConfigTestResult(llm=disabled, embedding=disabled)
     snapshot = await _build_effective_snapshot(db, update)
     timeout = int(getattr(snapshot, "LLM_TIMEOUT", 5) or 5)
 

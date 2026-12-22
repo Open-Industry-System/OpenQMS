@@ -61,13 +61,12 @@ async def _update_program_status(db: AsyncSession, program: AuditProgram) -> Non
     )
     plan_statuses = [row[0] for row in result.all()]
 
-    if not plan_statuses:
-        return
-
-    if all(s in ("completed", "cancelled") for s in plan_statuses):
+    if plan_statuses and all(s in ("completed", "cancelled") for s in plan_statuses):
         program.status = "completed"
     elif any(s in ("in_progress", "completed") for s in plan_statuses):
         program.status = "active"
+    else:
+        program.status = "planned"
 
 
 # ───────────────────────────────────────────────
@@ -181,7 +180,6 @@ async def update_audit_program(
     audit_type: str | None,
     scope: str | None,
     criteria: str | None,
-    status: str | None,
     user_id: uuid.UUID,
 ) -> AuditProgram:
     changed = {}
@@ -198,9 +196,6 @@ async def update_audit_program(
     if criteria is not None and criteria != program.criteria:
         changed["criteria"] = {"before": program.criteria, "after": criteria}
         program.criteria = criteria
-    if status is not None and status != program.status:
-        changed["status"] = {"before": program.status, "after": status}
-        program.status = status
 
     if not changed:
         return program

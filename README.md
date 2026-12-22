@@ -121,7 +121,7 @@ docker compose exec backend python -m app.seed
 
 生产目标为 `qms.smartindustry.world`：Oracle Cloud ARM64 单机、`TENANT_MODE=single`、`E2E_MODE=false`，Tailscale 用于管理和私网验收，Namecheap BasicDNS 的 `qms` A 记录直指 `150.230.197.45`，由 Caddy 终止 HTTPS。生产 Compose 包含 PostgreSQL、Redis、Neo4j、backend、graph-worker 和 Caddy web；**不部署 Ollama**，此公开可写演示实例不得配置真实 LLM/Embedding API 密钥。
 
-`/` 是唯一显式公开的路由保护例外，`/login` 是认证入口；仪表盘和全部业务路由仍由 `ProtectedRoute` 与模块权限保护。access JWT 有效期为 120 分钟；密码重置会撤销 refresh 会话，但已签发的无状态 access JWT 最长仍可有效到原过期时间。Caddy 固定为 `172.30.0.10`，backend 仅信任该代理地址；不要在未重跑代理探针时改变生产子网或 trusted-proxy 边界。
+`/` 是唯一显式公开的路由保护例外，`/login` 是认证入口；仪表盘和全部业务路由仍由 `ProtectedRoute` 与模块权限保护。业务用户的 access JWT 最长有效 120 分钟。每次请求核对当前浏览器的服务端会话。退出登录撤销本次会话，重置密码或停用账号撤销该用户的全部会话，提交后旧令牌不能再访问业务接口。Caddy 固定为 `172.30.0.10`，backend 仅信任该代理地址；不要在未重跑代理探针时改变生产子网或 trusted-proxy 边界。
 
 ### 生产环境与 Compose 包装器
 

@@ -1,6 +1,6 @@
 # ERP / MES / PLM Integration Module — User Manual
 
-> Last updated: 2026-06-13 | Applicable version: OpenQMS v1.0
+> Last updated: 2026-12-22 | Applicable version: OpenQMS v1.0
 
 ---
 
@@ -113,6 +113,8 @@ The system uses a 6-level permission model: NONE(0) / VIEW(1) / CREATE(2) / EDIT
 
 ## 3. ERP Integration
 
+The dashboard filters connections, jobs, link rates, total quality cost and the monthly breakdown by factory and granted product lines. A child record without its own line inherits the connection’s line. Users without line access see an empty dashboard.
+
 ### 3.1 Dashboard
 
 The ERP Dashboard (`/erp`) provides the following overview information:
@@ -150,7 +152,9 @@ When creating a REST connector, the following parameters need to be configured:
 | `product_line_code` | Product line code | "DC-DC-100" |
 | `config.base_url` | ERP system API base URL | `https://erp.example.com/api/v1` |
 | `config.timeout` | Request timeout (seconds) | 30 |
-| `config.retry` | Retry configuration | `{"max_retries": 3, "backoff_factor": 1.0}` |
+| `config.retry` | Retry configuration | `{"max_retries": 3, "backoff_seconds": [1, 2, 4]}` |
+
+Both ERP and MES REST connections accept a timeout of 1–30 seconds, 0–3 retries, and 1–3 backoff values of 0.1–10 seconds each. The last value is reused if needed. A numeric `Retry-After` can extend a delay up to 10 seconds. Correct out-of-range legacy settings before synchronizing. Each fetch or push has a 30-second deadline including DNS, pagination and retries. Connection tests have a 10-second deadline and share a limit of 5 per user and 20 per tenant per minute. Wait one minute after HTTP 429 before testing again.
 
 **Authentication Configuration (`config.auth_type`):**
 
@@ -237,6 +241,8 @@ Each supplier/customer record has a `link_status` field with the following value
 | `unlinked` | Link has been removed |
 
 Linking is done via `/api/erp/suppliers/{id}/link` and `/api/erp/customers/{id}/link` endpoints (requires EDIT permission), establishing a bidirectional reference between the external ERP supplier and the OpenQMS `suppliers` table.
+
+Automatic customer matching is confined to the connection’s factory. Manual links also require Customer Quality view permission on the target. Each shipment import rechecks existing links and merges records only within the same factory, product line, customer, batch and date. Review legacy cross-factory links before retrying imports.
 
 ### 3.4 Supply Chain
 
@@ -353,9 +359,9 @@ Similar to ERP, MES also uses the `SELECT ... FOR UPDATE SKIP LOCKED` claim_toke
 |-----------|-------|-------------|
 | Sync interval | 5 minutes | `SYNC_INTERVAL_MINUTES` |
 | Overlap window | 300 seconds | `OVERLAP_WINDOW_SECONDS` |
-| Timeout | 10 minutes | `TIMEOUT_MINUTES` |
+| Recovery threshold for stalled jobs | 10 minutes | `TIMEOUT_MINUTES` |
 | Max failures | 3 | `MAX_FAILURES` |
-| Batch size | 100 records | `BATCH_SIZE` |
+| Claim batch size | 16 records | `BATCH_SIZE` |
 
 #### 4.2.4 Data Lifecycle Management
 

@@ -1,6 +1,6 @@
 # ERP / MES / PLM 集成模块 — 用户手册
 
-> 最后更新: 2026-06-13 | 适用版本: OpenQMS v1.0
+> 最后更新: 2026-12-22 | 适用版本: OpenQMS v1.0
 
 ---
 
@@ -113,6 +113,8 @@ OpenQMS 提供 ERP、MES、PLM 三大外部系统集成模块，以 **连接器 
 
 ## 3. ERP 集成
 
+ERP 仪表盘的连接数、任务状态、关联率、质量成本总计及本月明细均按当前工厂与授权产品线筛选。子记录未单列产品线时沿用所属连接。无产品线权限时看板为空。
+
 ### 3.1 仪表盘
 
 ERP 仪表盘（`/erp`）提供以下概览信息：
@@ -150,7 +152,9 @@ ERP 仪表盘（`/erp`）提供以下概览信息：
 | `product_line_code` | 产品线编码 | "DC-DC-100" |
 | `config.base_url` | ERP 系统 API 基地址 | `https://erp.example.com/api/v1` |
 | `config.timeout` | 请求超时（秒） | 30 |
-| `config.retry` | 重试配置 | `{"max_retries": 3, "backoff_factor": 1.0}` |
+| `config.retry` | 重试配置 | `{"max_retries": 3, "backoff_seconds": [1, 2, 4]}` |
+
+ERP 和 MES 的 REST 连接均允许设置 1–30 秒的超时和 0–3 次重试。退避时间填写 1–3 个值，每个 0.1–10 秒，不足时沿用最后一个。数字形式的 `Retry-After` 最多可将等待延长至 10 秒。旧配置超限时，请先修正再同步。每次拉取或推送共用 30 秒时限，涵盖 DNS、分页和重试。测试连接限时 10 秒，ERP 和 MES 共用每分钟每用户 5 次、每租户 20 次的额度。遇到 HTTP 429 时请等待一分钟再测。
 
 **认证配置 (`config.auth_type`)：**
 
@@ -237,6 +241,8 @@ ERP 同步采用 **4 阶段 DAG 调度**：
 | `unlinked` | 已取消关联 |
 
 关联操作通过 `/api/erp/suppliers/{id}/link` 和 `/api/erp/customers/{id}/link` 接口完成（需 EDIT 权限），将外部 ERP 供应商与 OpenQMS `suppliers` 表建立双向引用。
+
+客户自动关联仅匹配连接所属工厂。手工关联还需要目标客户的客户质量查看权限。发运导入会重新核对历史关联，仅合并同一工厂、产品线、客户、批次及日期的发运记录。跨工厂的旧关联不会写入目标客户的发运数据，需重新核对关联。
 
 ### 3.4 供应链
 
@@ -353,9 +359,9 @@ MES 仪表盘（`/mes/dashboard`）提供以下概览信息：
 |------|---|------|
 | 同步间隔 | 5 分钟 | `SYNC_INTERVAL_MINUTES` |
 | 重叠窗口 | 300 秒 | `OVERLAP_WINDOW_SECONDS` |
-| 超时 | 10 分钟 | `TIMEOUT_MINUTES` |
+| 卡住任务的回收阈值 | 10 分钟 | `TIMEOUT_MINUTES` |
 | 最大失败次数 | 3 次 | `MAX_FAILURES` |
-| 批次大小 | 100 条 | `BATCH_SIZE` |
+| 每次领取的任务数 | 16 条 | `BATCH_SIZE` |
 
 #### 4.2.4 数据生命周期管理
 

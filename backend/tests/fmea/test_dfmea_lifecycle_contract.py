@@ -10,7 +10,6 @@ from sqlalchemy import select
 
 from app.core.deps import get_db
 from app.core.permissions import PermissionLevel
-from app.core.security import create_access_token
 from app.main import app
 from app.models.audit import AuditLog
 from app.models.cp_sync_outbox import CPSyncOutbox
@@ -23,6 +22,7 @@ from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.user import User
 from app.services.version_service import create_fmea_version
 from tests.fmea.dfmea_contract_data import node, pump_graph
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = pytest.mark.requires_db
 
@@ -70,6 +70,7 @@ async def actors(db, lines):
         )
         db.add(user)
         await db.flush()
+        await seed_employee_session(db, user)
         db.add(UserProductLine(user_id=user.user_id, product_line_code=line.code))
         actors[name] = user
     await db.flush()
@@ -82,7 +83,7 @@ async def request_as(db, actors, monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(
                 method, f"/api/fmea{path}", headers={"Authorization": f"Bearer {token}"}, **kwargs
             )

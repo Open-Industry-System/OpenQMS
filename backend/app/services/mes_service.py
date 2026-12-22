@@ -4,6 +4,7 @@ All methods receive an AsyncSession and do NOT commit or rollback.
 The caller is responsible for transaction boundaries.
 """
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +26,7 @@ from app.models.mes import (
     MESSyncJob,
 )
 from app.models.spc import InspectionCharacteristic, SampleBatch
+from app.services.connector_retry import run_connector_io
 from app.services.mes_connector import get_mes_connector_by_config
 from app.services.spc_service import _create_sample_batch_inner, _reevaluate_alarms_no_commit
 
@@ -377,6 +379,27 @@ class MESIngestionService:
         return {"status": "success", "scrap_id": str(scrap_id), "order_id": str(order_id) if order_id else None}
 
 
+async def _process_by_connection(items, process):
+    # A connection's own events remain ordered. Other connections can
+    # progress during retries, each with its own tenant-aware sessions.
+    groups = {}
+    for item in items:
+        groups.setdefault(item.connection_id, []).append(item)
+    workers = asyncio.Semaphore(4)
+
+    async def run_group(group):
+        async with workers:
+            for item in group:
+                await process(item)
+
+    async with asyncio.TaskGroup() as tasks:
+        pending = [tasks.create_task(run_group(group)) for group in groups.values()]
+    # TaskGroup suppresses child cancellation. A crashed worker must still
+    # signal cancellation so a claimed event is recovered, never acknowledged.
+    for task in pending:
+        task.result()
+
+
 class MESSyncService:
     """MES sync service. 3-phase short transactions to avoid long locks."""
 
@@ -384,7 +407,7 @@ class MESSyncService:
     OVERLAP_WINDOW_SECONDS = 300
     TIMEOUT_MINUTES = 10
     MAX_FAILURES = 3
-    BATCH_SIZE = 100
+    BATCH_SIZE = 16  # At 30s per call even one serial group fits the 10-minute lease.
 
     CHECKPOINT_FIELDS = {
         "production_orders": ["source_updated_at"],
@@ -445,7 +468,7 @@ class MESSyncService:
         """Phase 1: SELECT FOR UPDATE SKIP LOCKED.
 
         - Join mes_connections, filter is_active=True
-        - Filter: status in (pending, failed) OR (status=completed AND next_run_at <= now())
+        - Filter: pending or a failed/completed job due for its next run
         - Optional connection_id filter (for testing/manual sync)
         - Limit BATCH_SIZE
         - Set status=running, started_at=now(), claim_token=str(uuid.uuid4())
@@ -461,9 +484,9 @@ class MESSyncService:
             .where(
                 MESConnection.is_active == True,  # noqa: E712
                 (
-                    (MESSyncJob.status.in_(["pending", "failed"]))
+                    (MESSyncJob.status == "pending")
                     | (
-                        (MESSyncJob.status == "completed")
+                        (MESSyncJob.status.in_(["completed", "failed"]))
                         & (MESSyncJob.next_run_at <= now)
                     )
                 ),
@@ -549,19 +572,21 @@ class MESSyncService:
         connector = get_mes_connector_by_config(connector_type, config)
         checkpoint = job.checkpoint
 
-        if job.data_type == "production_orders":
-            items = await connector.fetch_production_orders(checkpoint)
-        elif job.data_type == "equipment_status":
-            items = await connector.fetch_equipment_status()
-        elif job.data_type == "scrap_records":
-            items = await connector.fetch_scrap_records(checkpoint)
-        elif job.data_type == "measurements":
-            items = await connector.fetch_measurements(checkpoint)
-        else:
-            raise ValueError(f"Unsupported data_type: {job.data_type}")
-
-        if hasattr(connector, "close"):
-            await connector.close()
+        try:
+            if job.data_type == "production_orders":
+                fetch = connector.fetch_production_orders(checkpoint)
+            elif job.data_type == "equipment_status":
+                fetch = connector.fetch_equipment_status()
+            elif job.data_type == "scrap_records":
+                fetch = connector.fetch_scrap_records(checkpoint)
+            elif job.data_type == "measurements":
+                fetch = connector.fetch_measurements(checkpoint)
+            else:
+                raise ValueError(f"Unsupported data_type: {job.data_type}")
+            items = await run_connector_io(fetch)
+        finally:
+            if hasattr(connector, "close"):
+                await connector.close()
 
         # Phase 3: Write results in short tx (using provided db session)
         # Refresh job AND verify claim_token ownership
@@ -627,8 +652,7 @@ class MESSyncService:
         if jobs:
             await db.commit()
 
-        # For each job: try/except, call _sync_single_job
-        for job in jobs:
+        async def process(job):
             try:
                 # Each job gets its own short write session
                 async with get_tenant_aware_session() as job_session:
@@ -647,9 +671,10 @@ class MESSyncService:
                     if failed_job.claim_token != job.claim_token:
                         # Job was stolen, skip
                         await fail_session.rollback()
-                        continue
+                        return
 
                     failed_job.status = "failed"
+                    failed_job.next_run_at = datetime.now(UTC) + timedelta(seconds=60)
                     failed_job.error_message = str(e)
                     failed_job.claim_token = None
                     failed_job.consecutive_failures += 1
@@ -679,6 +704,8 @@ class MESSyncService:
                         fail_session.add(audit)
 
                     await fail_session.commit()
+
+        await _process_by_connection(jobs, process)
 
     @staticmethod
     async def manual_sync(
@@ -719,7 +746,7 @@ class MESPushService:
     """MES reverse push service (outbox pattern). 3-phase short transactions."""
 
     OUTBOX_TIMEOUT_MINUTES = 10
-    BATCH_SIZE = 100
+    BATCH_SIZE = 16  # At 30s per call even one serial group fits the 10-minute lease.
 
     @staticmethod
     async def push_event(
@@ -829,8 +856,7 @@ class MESPushService:
             return
         await db.commit()
 
-        # Step 3: process each item independently
-        for item in items:
+        async def process(item):
             try:
                 await MESPushService._process_single_item(item)
             except Exception as e:
@@ -846,7 +872,7 @@ class MESPushService:
                     if failed_item is None or failed_item.claim_token != item.claim_token:
                         # Item was stolen or deleted, skip
                         await fail_session.rollback()
-                        continue
+                        return
 
                     failed_item.retry_count += 1
                     failed_item.last_error = str(e)
@@ -863,6 +889,8 @@ class MESPushService:
                         failed_item.claim_token = None
 
                     await fail_session.commit()
+
+        await _process_by_connection(items, process)
 
     @staticmethod
     async def _process_single_item(item: MESPushOutbox) -> None:
@@ -893,11 +921,11 @@ class MESPushService:
         # 3b: HTTP push (NO transaction)
         connector = get_mes_connector_by_config(connector_type, config)
         try:
-            await connector.push_quality_event(
+            await run_connector_io(connector.push_quality_event(
                 item.event_type,
                 item.payload,
                 event_id=str(item.outbox_id),
-            )
+            ))
             push_success = True
             error_msg = None
         except Exception as e:

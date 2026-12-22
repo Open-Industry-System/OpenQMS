@@ -5,13 +5,14 @@ from enum import IntEnum, StrEnum
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import TENANT_AUDIENCE, TENANT_ISSUER, blocked_public_password, verify_token
 from app.database import get_db
 from app.models.role import RolePermission
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -100,14 +101,31 @@ async def get_current_user(
         if jwt_tenant_id != str(request.state.tenant.id):
             raise HTTPException(status_code=403, detail="Token tenant mismatch")
 
-    user_id = payload.get("sub")
-    if user_id is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    elif payload.get("tenant_id") or payload.get("is_platform_admin"):
+        raise HTTPException(status_code=401, detail="Invalid token domain")
+
+    # Never accept an unbound access token, including one issued before the
+    # rollout. A live refresh credential can still upgrade the browser session.
     try:
-        user_uuid = uuid.UUID(user_id)
-    except (ValueError, AttributeError):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
-    result = await db.execute(select(User).where(User.user_id == user_uuid))
+        user_uuid = uuid.UUID(payload["sub"])
+        session_uuid = uuid.UUID(payload["sid"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise HTTPException(status_code=401, detail="Invalid token") from None
+    # Resolve user and active browser family in one tenant-local statement.
+    # Normal refresh rotates the hash, not the sid. Revocation takes effect on
+    # the next request on every instance, including after account reactivation.
+    result = await db.execute(
+        select(User)
+        .join(UserRefreshSession, UserRefreshSession.user_id == User.user_id)
+        .where(
+            User.user_id == user_uuid,
+            User.is_active.is_(True),
+            UserRefreshSession.session_id == session_uuid,
+            UserRefreshSession.revoked_at.is_(None),
+            UserRefreshSession.expires_at > func.statement_timestamp(),
+        )
+        .execution_options(populate_existing=True)
+    )
     user = result.scalar_one_or_none()
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")

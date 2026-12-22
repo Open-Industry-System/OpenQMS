@@ -9,7 +9,6 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.bias import BiasStudy
@@ -25,6 +24,7 @@ from app.models.spc import ControlLimitSnapshot, InspectionCharacteristic, Sampl
 from app.models.supplier import Supplier, SupplierPPAPElement, SupplierPPAPSubmission
 from app.models.user import User
 from app.services.version_service import create_cp_version, create_fmea_version
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -62,6 +62,7 @@ async def pump(db):
         )
         db.add_all([user, RolePermission(role_id=role.id, module=Module.PPAP.value, permission_level=permission)])
         await db.flush()
+        await seed_employee_session(db, user)
         db.add_all([
             UserFactory(user_id=user.user_id, factory_id=factory.id),
             UserProductLine(user_id=user.user_id, product_line_code=line.code),
@@ -93,7 +94,7 @@ async def ppap_request(db, pump, monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, get_db, request_session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(method, path, headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send

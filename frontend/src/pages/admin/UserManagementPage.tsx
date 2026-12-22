@@ -7,7 +7,7 @@ import {
   listUsers, registerUser, updateUser, deleteUser, listAssignableRoles, listFactories,
 } from "../../api/auth";
 import { useAuthStore } from "../../store/authStore";
-import { listProductLines } from "../../api/productLine";
+import { listAssignmentCandidates } from "../../api/productLine";
 import type { User, AssignableRoleOption, RegisterRequest, UserUpdateRequest, Factory, ProductLine } from "../../types";
 
 /**
@@ -56,7 +56,7 @@ export default function UserManagementPage() {
     try {
       const activeFactories = (await listFactories()).filter((factory) => factory.is_active);
       setFactories(activeFactories);
-      const scopes = await Promise.allSettled(activeFactories.map((factory) => listProductLines(true, factory.id)));
+      const scopes = await Promise.allSettled(activeFactories.map((factory) => listAssignmentCandidates(factory.id)));
       setProductLines(scopes.flatMap((result) => result.status === "fulfilled" ? result.value : []));
     } catch { /* ignore */ }
   }, []);

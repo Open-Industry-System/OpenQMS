@@ -5,7 +5,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.connector_input import ConnectorInput
+from app.schemas.connector_input import ConnectorInput, RESTTiming
+from app.schemas.connector_input import RESTRetryConfig as RESTRetryConfig
 from app.schemas.integration_health import ConnectionHealth
 from app.services.connector_security import canonical_origin, validate_endpoint_path
 
@@ -76,18 +77,6 @@ class RESTPaginationConfig(BaseModel):
     size: int = Field(default=100, ge=1)
 
 
-class RESTRetryConfig(BaseModel):
-    max_retries: int = Field(default=3, ge=0)
-    backoff_seconds: list[float] = Field(default=[1, 2, 4], min_length=1)
-
-    @field_validator("backoff_seconds")
-    @classmethod
-    def validate_backoff(cls, v: list[float]) -> list[float]:
-        if any(b < 0 for b in v):
-            raise ValueError("backoff_seconds must all be >= 0")
-        return v
-
-
 class RESTEndpointConfig(BaseModel):
     path: str = Field(..., min_length=1)
     cursor_field: Optional[str] = None
@@ -101,10 +90,8 @@ class RESTEndpointConfig(BaseModel):
     response_path: Optional[str] = None
 
 
-class RESTConfig(BaseModel):
+class RESTConfig(RESTTiming):
     base_url: str = Field(..., pattern=r"^https?://")
-    timeout: int = Field(default=30, ge=1)
-    retry: Optional[RESTRetryConfig] = Field(default=None)
     auth_type: Literal["none", "basic", "bearer", "api_key"] = "none"
     auth_config: Optional[dict] = Field(default=None)
     endpoints: dict[str, RESTEndpointConfig] = Field(default_factory=dict)

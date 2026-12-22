@@ -216,3 +216,130 @@ async def test_safety_receipts_only_for_authorized_notifications_and_preserve_so
     for log in logs:
         await db.refresh(log)
         assert log.changed_fields == initial
+
+
+@pytest.fixture
+async def integrations(db, access):
+    from app.models.erp import ERPConnection
+
+    scope, lines = access
+    connections = [ERPConnection(
+        name=line.code, connector_type="mock", config={}, product_line_code=line.code,
+        factory_id=line.factory_id, created_by=scope.user.user_id,
+    ) for line in lines]
+    db.add_all(connections)
+    await db.flush()
+    return connections
+
+
+async def test_dashboard_scopes_connections_jobs_links_and_costs(db, access, integrations, admin_client):
+    from sqlalchemy import func
+
+    from app.models.erp import ERPCostRecord, ERPCustomer, ERPSupplier, ERPSyncJob
+
+    scope, lines = access
+    categories = ["prevention", "appraisal", "internal_failure", "external_failure"]
+    for i, conn in enumerate(integrations):
+        base = dict(connection_id=conn.connection_id, factory_id=conn.factory_id)
+        db.add(ERPSyncJob(**base, data_type=conn.name, status="completed" if i == 0 else "failed"))
+        # Child rows inherit the connection when their own line is absent.
+        for suffix, code in [("local", None), ("outside", lines[2].code)]:
+            child = dict(**base, external_id=suffix, product_line_code=code)
+            db.add(ERPCustomer(**child, name=suffix, customer_code=suffix, link_status="linked"))
+            db.add(ERPSupplier(**child, name=suffix, supplier_code=suffix))
+            db.add(ERPCostRecord(
+                **child, cost_category=categories[i], amount=10 ** i, cost_type="test",
+                record_type="detail", cost_date=func.current_date(),
+            ))
+    await db.flush()
+
+    async def dashboard():
+        resp = await admin_client.get("/api/erp/dashboard")
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    result = await dashboard()
+    assert {r["data_type"] for r in result["sync_health"]} == {lines[0].code, lines[1].code}
+    assert result["coq_summary"] == {"prevention": 1, "appraisal": 10}
+    assert [k["value"] for k in result["kpis"]] == ["2/2", "1 成功 / 1 失败", "0/2", "2/2", "¥11.00"]
+    scope.effective_factory_id = lines[0].factory_id
+    assert (await dashboard())["coq_summary"] == {"prevention": 1}
+    scope.pl_scope = ProductLineScope("NONE", None)
+    result = await dashboard()
+    assert not result["kpis"] and not result["sync_health"] and not result["coq_summary"]
+    scope.pl_scope = ProductLineScope("ALL", None)
+    assert set((await dashboard())["coq_summary"]) == {"prevention", "internal_failure"}
+    scope.effective_factory_id = None
+    scope.factory_scope = FactoryScope([], None)
+    assert not (await dashboard())["coq_summary"]
+
+
+async def test_erp_customer_link_requires_matching_factory_and_customer_view(
+    db, access, integrations, admin_client, deliveries,
+):
+    from app.models.erp import ERPCustomer
+    from app.services.erp_service import ERPIngestionService
+
+    scope, lines = access
+    _, rows = deliveries
+    conn = integrations[0]
+    foreign = await db.scalar(select(Customer).where(Customer.factory_id == lines[1].factory_id))
+    local = await db.get(Customer, rows[0].customer_id)
+    item = {"external_id": "ext", "customer_code": foreign.customer_code, "name": "name"}
+    await ERPIngestionService._ingest_customers(db, conn.connection_id, item, factory_id=conn.factory_id)
+    cust = await db.scalar(select(ERPCustomer).where(ERPCustomer.connection_id == conn.connection_id))
+    assert not cust.openqms_customer_id and cust.link_status == "pending"
+    path = f"/api/erp/customers/{cust.erp_customer_id}/link"
+    # Both factories are accessible, but their data cannot be cross-linked.
+    assert (await admin_client.post(path, json={"customer_id": str(foreign.customer_id)})).status_code == 404
+    payload = {"customer_id": str(local.customer_id)}
+    await permission(db, scope, Module.CUSTOMER_QUALITY, PermissionLevel.NONE)
+    assert (await admin_client.post(path, json=payload)).status_code == 403
+    await permission(db, scope, Module.CUSTOMER_QUALITY, PermissionLevel.VIEW)
+    scope.pl_scope = ProductLineScope("EXPLICIT", [lines[2].code])
+    assert (await admin_client.post(path, json=payload)).status_code == 404
+    scope.pl_scope = ProductLineScope("EXPLICIT", [lines[0].code])
+    assert (await admin_client.post(path, json=payload)).status_code == 200
+    await db.refresh(cust)
+    assert cust.openqms_customer_id == local.customer_id
+
+
+async def test_erp_shipment_rechecks_legacy_links_and_matches_only_same_factory_and_line(
+    db, access, integrations, deliveries, monkeypatch,
+):
+    from app.models.erp import ERPCustomer, ERPShipment
+    from app.services import erp_service
+
+    scope, lines = access
+    monkeypatch.setattr(erp_service, "SYSTEM_USER_ID", scope.user.user_id)
+    conn = integrations[0]
+    _, rows = deliveries
+    for row in rows:
+        row.batch_no = "common"
+    foreign = await db.scalar(select(Customer).where(Customer.factory_id == lines[1].factory_id))
+    cust = ERPCustomer(
+        connection_id=conn.connection_id, factory_id=conn.factory_id, external_id="ext",
+        customer_code="code", name="name", openqms_customer_id=foreign.customer_id,
+    )
+    db.add(cust)
+    await db.flush()
+    ingest = erp_service.ERPIngestionService._ingest_shipments
+    item = dict(external_id="line", customer_code="code", lot_no="common", shipment_number="DN",
+                quantity=7, shipment_date=date.today().isoformat())
+    await ingest(db, conn.connection_id, item, factory_id=conn.factory_id)
+    erp_row = await db.scalar(select(ERPShipment).where(ERPShipment.connection_id == conn.connection_id))
+    assert erp_row.openqms_shipment_id is None
+    assert not await db.scalar(select(ShipmentRecord).where(ShipmentRecord.customer_id == foreign.customer_id))
+    cust.openqms_customer_id = rows[0].customer_id
+    await db.flush()
+    await ingest(db, conn.connection_id, item, factory_id=conn.factory_id)
+    await db.flush()
+    for row in rows:
+        await db.refresh(row)
+    assert [row.quantity for row in rows] == [7, 2, 2, 2]
+    assert erp_row.openqms_shipment_id == rows[0].shipment_id
+    with pytest.raises(ValueError, match="connection scope"):
+        await ingest(db, conn.connection_id, item, factory_id=lines[1].factory_id)
+    await ingest(db, conn.connection_id, dict(item, lot_no="new", shipment_number="DN2"), factory_id=conn.factory_id)
+    created = await db.scalar(select(ShipmentRecord).where(ShipmentRecord.batch_no == "new"))
+    assert (created.factory_id, created.product_line_code) == (conn.factory_id, conn.product_line_code)

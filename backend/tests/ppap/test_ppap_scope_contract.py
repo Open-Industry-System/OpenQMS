@@ -12,7 +12,6 @@ from app import database
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
@@ -23,6 +22,8 @@ from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier, SupplierPPAPElement, SupplierPPAPSubmission
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -42,6 +43,7 @@ async def add_actor(db, name, permission, line, *, assigned=True):
     )
     db.add_all([user, RolePermission(role_id=role.id, module=Module.PPAP, permission_level=permission)])
     await db.flush()
+    await seed_employee_session(db, user)
     db.add(UserFactory(user_id=user.user_id, factory_id=line.factory_id))
     if assigned:
         db.add(UserProductLine(user_id=user.user_id, product_line_code=line.code))
@@ -101,7 +103,7 @@ async def scope(db):
 
 
 def auth(user):
-    return {"Authorization": f"Bearer {create_access_token({'sub': str(user.user_id)})}"}
+    return {"Authorization": f"Bearer {employee_token({'sub': str(user.user_id)})}"}
 
 
 @pytest.fixture
@@ -429,7 +431,7 @@ async def tenant_submissions(sessionmaker, monkeypatch):
     monkeypatch.setattr(tenant_context, "async_session", sessionmaker)
     monkeypatch.setattr(database, "async_session", sessionmaker)
     tables = (
-        Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine,
+        Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory, UserProductLine,
         Supplier, SupplierPPAPSubmission, SupplierPPAPElement, AuditLog,
     )
     tenants = []
@@ -475,7 +477,7 @@ async def test_ppap16_tenant_boundary_applies_to_listing_details_and_attachment_
     (tenant_a, user_a, submission_a, evidence_a), (tenant_b, user_b, submission_b, _) = tenant_submissions
 
     def tenant_headers(tenant, user, *, requested=None):
-        token = create_tenant_user_token(str(user.user_id), str(tenant.id), str(user.role_id))
+        token = tenant_employee_token(str(user.user_id), str(tenant.id), str(user.role_id))
         return {"Authorization": f"Bearer {token}", "X-Tenant-ID": (requested or tenant).slug}
 
     url = f"{PATH}/{submission_a.submission_id}"

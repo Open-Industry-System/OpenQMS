@@ -22,6 +22,7 @@ from app.models.mes import (
     MESSyncJob,
 )
 from app.schemas import mes as schemas
+from app.services.connector_retry import allow_probe
 from app.services.integration_health import read_connection_health
 from app.services.mes_connector import get_mes_connector_by_config, test_mes_connection
 from app.services.mes_crypto import encrypt_credential, encrypt_bound_credential, hash_api_key, sanitize_config
@@ -434,6 +435,9 @@ async def test_connection(
             return {"ok": False, "error": "Missing base_url in config"}
         if not config.get("endpoints"):
             return {"ok": False, "error": "Missing endpoints in config"}
+
+    if not await allow_probe(db, scope.user.user_id):
+        raise HTTPException(status_code=429, detail="连接测试过于频繁", headers={"Retry-After": "60"})
 
     # Lightweight HTTP probe
     result = await test_mes_connection(conn, db)

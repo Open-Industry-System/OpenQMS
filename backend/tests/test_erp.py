@@ -532,3 +532,63 @@ class TestDAGGating:
             erp_db, "purchase_orders"
         )
         assert result["status"] != "deferred"
+
+
+@pytest.mark.asyncio
+async def test_erp_deadline_yields_to_next_connection(erp_db, erp_admin, monkeypatch):
+    import asyncio
+    from datetime import UTC
+
+    from app.services import connector_retry, erp_service
+
+    monkeypatch.setattr(connector_retry, "SYNC_SECONDS", 0.05)
+    slow = await _create_connection(erp_db, erp_admin, "slow")
+    normal = await _create_connection(erp_db, erp_admin, "normal")
+    checkpoint = datetime(2026, 1, 1, tzinfo=UTC)
+    jobs = [
+        ERPSyncJob(connection_id=c.connection_id, data_type="suppliers", status="pending",
+                   checkpoint=checkpoint, next_run_at=checkpoint + timedelta(seconds=i), factory_id=c.factory_id)
+        for i, c in enumerate((slow, normal))
+    ]
+    erp_db.add_all(jobs)
+    await erp_db.flush()
+    closed = []
+
+    class TestConnector:
+        def __init__(self, connection):
+            self.name = connection.name
+
+        async def fetch_suppliers(self, since):
+            if self.name == "slow":
+                await asyncio.Event().wait()
+            return []
+
+        async def close(self):
+            closed.append(self.name)
+
+    monkeypatch.setattr(erp_service, "get_erp_connector", TestConnector)
+    async with AsyncSession(bind=erp_db.bind, expire_on_commit=False, join_transaction_mode="create_savepoint") as db:
+        failed = await asyncio.wait_for(ERPSyncService._run_single_sync_job(db, "suppliers"), 3)
+        assert failed["status"] == "failed" and "timed out" in failed["error"]
+        assert (await db.get(ERPSyncJob, jobs[0].job_id)).checkpoint == checkpoint
+        ok = await ERPSyncService._run_single_sync_job(db, "suppliers")
+        assert ok["status"] == "completed" and closed == ["slow", "normal"]
+
+
+@pytest.mark.asyncio
+async def test_connection_probes_share_user_and_tenant_quota(erp_db):
+    from types import SimpleNamespace
+
+    from app.services.connector_retry import allow_probe
+
+    user = uuid.uuid4()
+    async with AsyncSession(bind=erp_db.bind, expire_on_commit=False, join_transaction_mode="create_savepoint") as db:
+        db.info["tenant_binding"] = SimpleNamespace(tenant_id=uuid.uuid4())
+        for _ in range(5):
+            assert await allow_probe(db, user)
+        assert not await allow_probe(db, user)
+        for _ in range(15):
+            assert await allow_probe(db, uuid.uuid4())
+        assert not await allow_probe(db, uuid.uuid4())
+        db.info["tenant_binding"] = SimpleNamespace(tenant_id=uuid.uuid4())
+        assert await allow_probe(db, user)

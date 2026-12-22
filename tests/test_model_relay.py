@@ -137,6 +137,8 @@ def test_only_trusted_relay_can_read_environment_key(file, scope):
     assert {n for n, svc in services.items() if '/etc/openqms/model-relay/' in str(svc)} == {'model-relay'}
     assert {n for n, svc in services.items() if 'MODEL_RELAY_TOKEN' in str(svc)} == {'backend', 'model-relay'}
     app = services['backend']['environment']
+    assert app['AI_RELAY_ONLY'] == 'true'
+    assert 'AI_CONFIG_ENCRYPTION_KEY' not in app
     assert app['LLM_BASE_URL'] == app['EMBEDDING_BASE_URL'] == 'http://model-relay:18564/v1'
     assert app['LLM_API_KEY'] == app['EMBEDDING_API_KEY'] == relay['environment']['MODEL_RELAY_TOKEN']
     if scope == 'preview':

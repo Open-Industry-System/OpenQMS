@@ -1,8 +1,8 @@
 """Shared structural limits for inbound ERP and MES payloads."""
 import json
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 
 class ConnectorInput(BaseModel):
@@ -39,3 +39,27 @@ class ConnectorInput(BaseModel):
                     if len(raw.encode("utf-8")) > 64 * 1024:
                         raise ValueError(f"{key} exceeds 64 KiB")
         return payload
+
+
+MAX_BACKOFF = 10
+
+
+class RESTRetryConfig(BaseModel):
+    max_retries: int = Field(default=3, ge=0, le=3, strict=True)
+    backoff_seconds: list[Annotated[float, Field(ge=0.1, le=MAX_BACKOFF, allow_inf_nan=False, strict=True)]] = Field(
+        default=[1, 2, 4], min_length=1, max_length=3,
+    )
+
+
+class RESTTiming(BaseModel):
+    timeout: int = Field(default=30, ge=1, le=30, strict=True)
+    retry: RESTRetryConfig | None = None
+
+    @classmethod
+    def from_stored(cls, config: dict) -> "RESTTiming":
+        # A database row may predate the API guards. Validate only timing
+        # fields here so malformed data can't disclose auth_config in errors.
+        try:
+            return cls.model_validate({k: config[k] for k in ("timeout", "retry") if k in config})
+        except ValidationError:
+            raise ValueError("Invalid connector timeout or retry settings. Update the connection.") from None

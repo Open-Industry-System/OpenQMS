@@ -1,4 +1,5 @@
 """Connector trust-boundary regressions; no provider/network/database access."""
+import asyncio
 import socket
 from importlib import import_module
 from types import SimpleNamespace
@@ -95,8 +96,8 @@ async def test_erp_pins_approved_internal_dns_for_every_retry(monkeypatch):
     from app.config import settings
     monkeypatch.setattr(settings,'ERP_ALLOWED_ORIGINS',{'https://erp.internal:443':['10.20.0.10/32']})
     lookup = AsyncMock(return_value=[(socket.AF_INET,socket.SOCK_STREAM,6,'',('10.20.0.10',443))])
-    monkeypatch.setattr('asyncio.get_running_loop', lambda: SimpleNamespace(getaddrinfo=lookup))
-    connector = RESTERPConnector({'base_url':'https://erp.internal/api','auth_type':'none','retry':{'max_retries':1,'backoff_seconds':[0]}})
+    monkeypatch.setattr(asyncio.get_running_loop(), 'getaddrinfo', lookup)
+    connector = RESTERPConnector({'base_url':'https://erp.internal/api','auth_type':'none','retry':{'max_retries':1,'backoff_seconds':[0.1]}})
     response = httpx.Response(200,json={'items':[]},request=httpx.Request('GET','https://10.20.0.10/api/items'))
     connector._client = SimpleNamespace(is_closed=False,request=AsyncMock(side_effect=[httpx.ConnectError('synthetic'),response]))
     assert await connector._request('GET','/items') == {'items':[]}
@@ -112,7 +113,7 @@ async def test_erp_rejects_dns_answer_outside_approved_network(monkeypatch):
     from app.config import settings
     monkeypatch.setattr(settings,'ERP_ALLOWED_ORIGINS',{'https://erp.internal:443':['10.20.0.10/32']})
     lookup = AsyncMock(return_value=[(socket.AF_INET,socket.SOCK_STREAM,6,'',('169.254.169.254',443))])
-    monkeypatch.setattr('asyncio.get_running_loop', lambda: SimpleNamespace(getaddrinfo=lookup))
+    monkeypatch.setattr(asyncio.get_running_loop(), 'getaddrinfo', lookup)
     connector = RESTERPConnector({'base_url':'https://erp.internal','auth_type':'none'})
     connector._client = SimpleNamespace(is_closed=False, request=AsyncMock())
     with pytest.raises(ValueError, match='address|network'):
@@ -306,11 +307,17 @@ async def test_ai_save_normalizes_embedding_provider_like_factory_before_secret_
 @pytest.mark.parametrize('explicit_key', [' ', '\t\n', ' ******** '])
 async def test_ai_saved_embedding_whitespace_key_is_sent_verbatim_without_hidden_fallback(monkeypatch, explicit_key):
     """Consumer boundary: only provider names are stripped, never secret values."""
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from app.services import ai_credentials
+    monkeypatch.setattr(ai_config_service.settings, "AI_CONFIG_ENCRYPTION_KEY", SecretStr(Fernet.generate_key().decode()))
     from app.models.system_setting import SystemSetting
     http = _openai_http_module()
     current = {'llm_provider':'openai', 'llm_base_url':'https://trusted.example', 'llm_api_key':'synthetic-stored-llm',
                'embedding_provider':'openai', 'embedding_base_url':'https://trusted-embedding.example',
                'embedding_api_key':'synthetic-stored-embedding'}
+    for key in ai_credentials.SECRET_FIELDS:
+        current[key] = ai_credentials.seal(key, current[key])
     rows = [SimpleNamespace(key=key,value=value) for key,value in current.items()]
     def add(row):
         if isinstance(row, SystemSetting):
@@ -366,7 +373,7 @@ async def test_mes_enforces_its_own_policy_and_pins_retries(monkeypatch):
     policy = {origin: ["10.20.0.10/32"]}
     monkeypatch.setattr(settings, "ERP_ALLOWED_ORIGINS", policy)
     monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {})
-    connector = RESTMESConnector({"base_url": origin + "/v1", "retry": {"max_retries": 1, "backoff_seconds": [0]}})
+    connector = RESTMESConnector({"base_url": origin + "/v1", "retry": {"max_retries": 1, "backoff_seconds": [0.1]}})
     response = httpx.Response(200, json={"ok": True}, request=httpx.Request("GET", origin))
     send = AsyncMock(side_effect=[httpx.ConnectError("synthetic"), response])
     monkeypatch.setattr(connector._client, "request", send)
@@ -392,3 +399,124 @@ async def test_mes_enforces_its_own_policy_and_pins_retries(monkeypatch):
             assert call.kwargs["follow_redirects"] is False
     finally:
         await connector.close()
+
+
+@pytest.mark.parametrize("bad", [
+    {"timeout": 0},
+    {"timeout": 31},
+    {"retry": {"max_retries": 4}},
+    {"retry": {"max_retries": True}},
+    {"retry": {"backoff_seconds": []}},
+    {"retry": {"backoff_seconds": [0]}},
+    {"retry": {"backoff_seconds": [11]}},
+    {"retry": {"backoff_seconds": [float("nan")]}},
+    {"retry": {"backoff_seconds": [1, 2, 3, 4]}},
+])
+@pytest.mark.parametrize("kind", ["erp", "mes"])
+def test_connector_timing_invalid_on_write_and_legacy_read(kind, bad):
+    from fastapi import HTTPException
+
+    from app.api import erp
+
+    config = {"base_url": "https://factory.example", **bad}
+    if kind == "mes":
+        config["endpoints"] = {
+            endpoint: {"path": "/items", "cursor_field": "since"}
+            for endpoint in ("production_orders", "scrap_records", "measurements", "equipment_status")
+        }
+        config["field_mapping"] = {"source_updated_at": "when"}
+    api, adapter = (erp, RESTERPConnector) if kind == "erp" else (mes, RESTMESConnector)
+    assert api._validate_rest_config("rest", {**config, "retry": None, "timeout": 30})["timeout"] == 30
+    with pytest.raises(HTTPException) as exc:
+        api._validate_rest_config("rest", config)
+    assert exc.value.status_code == 400
+    with pytest.raises(ValueError, match="Invalid connector"):
+        adapter(config)
+
+
+@pytest.mark.parametrize("adapter,policy", [
+    (RESTERPConnector, "ERP_ALLOWED_ORIGINS"), (RESTMESConnector, "MES_ALLOWED_ORIGINS"),
+])
+async def test_retry_after_and_attempts_are_bounded(monkeypatch, adapter, policy):
+    origin = "https://10.20.0.10"
+    monkeypatch.setattr(settings, policy, {origin: ["10.20.0.10/32"]})
+    sent = []
+    delays = []
+
+    async def retry(request):
+        sent.append(request)
+        return httpx.Response(429, headers={"Retry-After": "999999" if len(sent) == 1 else "0"})
+
+    async def pause(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    connector = adapter({"base_url": origin, "retry": None})
+    await connector.close()
+    connector._client = httpx.AsyncClient(transport=httpx.MockTransport(retry))
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            await connector._request("GET", "/items")
+        assert len(sent) == 4
+        assert delays == [10, 2, 4]
+    finally:
+        await connector.close()
+
+
+@pytest.mark.parametrize("kind", ["erp", "mes"])
+async def test_connection_probe_cancels_and_closes_stalled_io(monkeypatch, kind):
+    from app.services import connector_retry, erp_connector, mes_connector
+
+    monkeypatch.setattr(connector_retry, "PROBE_SECONDS", 0.05)
+    stopped = asyncio.Event()
+
+    async def stall(*args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    config = {"base_url": "https://factory.example"}
+    if kind == "erp":
+        connector = RESTERPConnector(config)
+        monkeypatch.setattr(erp_connector, "get_erp_connector_by_config", lambda *_: connector)
+        monkeypatch.setattr(connector, "fetch_suppliers", stall)
+        run = erp_connector.test_erp_connection("rest", config)
+    else:
+        connector = RESTMESConnector(config)
+        monkeypatch.setattr(mes_connector, "get_mes_connector", lambda *_: connector)
+        monkeypatch.setattr(connector, "fetch_production_orders", stall)
+        run = mes_connector.test_mes_connection(None)
+    closed = AsyncMock(wraps=connector.close)
+    monkeypatch.setattr(connector, "close", closed)
+    result = await asyncio.wait_for(run, 2)
+    assert result.get("ok", result.get("success")) is False
+    assert "timed out" in result.get("message", result.get("error"))
+    assert stopped.is_set()
+    closed.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", ["erp", "mes"])
+async def test_probe_limit_returns_429_before_any_outbound_call(monkeypatch, kind):
+    from fastapi import HTTPException
+
+    from app.api import erp
+    from app.core.permissions import PermissionLevel
+
+    api = erp if kind == "erp" else mes
+    conn = SimpleNamespace(
+        connection_id="scoped", is_active=True, factory_id=None, product_line_code="line",
+        connector_type="rest", config={"base_url": "https://factory.example", "endpoints": {"orders": {}}},
+    )
+    db = SimpleNamespace(get=AsyncMock(return_value=conn))
+    scope = SimpleNamespace(user=SimpleNamespace(user_id="test"), pl_scope=SimpleNamespace(mode="ALL"))
+    monkeypatch.setattr(api, "get_user_permission", AsyncMock(return_value=PermissionLevel.APPROVE))
+    if kind == "erp":
+        monkeypatch.setattr(api, "_check_factory_access", AsyncMock())
+    probe = AsyncMock()
+    monkeypatch.setattr(api, f"test_{kind}_connection", probe)
+    monkeypatch.setattr(api, "allow_probe", AsyncMock(return_value=False))
+    with pytest.raises(HTTPException) as denied:
+        await api.test_connection(conn.connection_id, db, scope)
+    assert denied.value.status_code == 429 and denied.value.headers["Retry-After"] == "60"
+    probe.assert_not_awaited()

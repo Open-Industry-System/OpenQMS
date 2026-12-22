@@ -81,6 +81,7 @@ async def _committed_runtime(monkeypatch):
     from app.schemas.platform import TenantCreateRequest
     from app.services import tenant_migrator
     from app.services.agent_runtime.plugin_registry import register_plugin
+    from tests.session_tokens import seed_employee_session
 
     url = os.environ["TEST_DATABASE_URL"]
     assert url.rsplit("/", 1)[-1].endswith("_test"), "isolated test database required"
@@ -104,6 +105,7 @@ async def _committed_runtime(monkeypatch):
         async with factory(binding=binding) as db:
             user = await db.scalar(select(User).where(User.email == "runtime@example.test"))
             assert user is not None
+            await seed_employee_session(db, user)
             plugin, secret = await register_plugin(db, user, "owned", "1.0.0", {"protocol_versions": ["1"]})
             plugin.enabled = True
             line = await db.scalar(select(ProductLine))

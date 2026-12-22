@@ -1,7 +1,7 @@
 import uuid
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings
 
 SYSTEM_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     GRAPH_REPOSITORY: str = "jsonb"  # "jsonb" or "neo4j"
 
     # LLM 推荐（可选，未设置则纯规则引擎模式）
+    AI_RELAY_ONLY: bool = False
+    AI_CONFIG_ENCRYPTION_KEY: SecretStr = SecretStr("")
     LLM_PROVIDER: str = ""       # claude | openai | local | 留空=纯规则
     LLM_API_KEY: str = ""
     LLM_MODEL: str = ""          # 各 provider 有内部默认值

@@ -328,10 +328,11 @@ async def update_user(
         user.legacy_role = new_role_key
     if new_password is not None:
         user.password_hash = hash_password(new_password)
+        changes["password"] = "[reset]"
+    if new_password is not None or will_deactivate:
         await revoke_all_refresh_sessions(db, user.user_id)
         user.refresh_token = None
         user.refresh_token_expires = None
-        changes["password"] = "[reset]"
 
     # 9. 默认工厂 + 工厂集合
     if explicit_default:

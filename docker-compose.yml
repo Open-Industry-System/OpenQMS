@@ -38,6 +38,7 @@ services:
     volumes:
       - ./backend:/app
     environment:
+      AI_CONFIG_ENCRYPTION_KEY: ${AI_CONFIG_ENCRYPTION_KEY:-}
       ERP_ALLOWED_ORIGINS: ${ERP_ALLOWED_ORIGINS:-{}}
       MES_ALLOWED_ORIGINS: ${MES_ALLOWED_ORIGINS:-{}}
       DEMO_ACCOUNT_MODE: ${DEMO_ACCOUNT_MODE:-disabled}
