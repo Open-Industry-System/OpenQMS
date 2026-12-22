@@ -117,7 +117,7 @@ test.describe("8D 工程师视角", () => {
         submissions.push(pathname);
       }
     });
-    const launcher = page.getByRole("button", { name: "AI 助手", exact: true });
+    const launcher = page.locator("header").getByRole("button", { name: "AI 助手", exact: true });
     const chat = page.getByRole("dialog", { name: "AI 助手", exact: true });
     await page.goto("/dashboard");
     await launcher.click();

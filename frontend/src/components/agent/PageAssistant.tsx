@@ -17,19 +17,21 @@ const PageContext = createContext<PageChat | null>(null);
 
 // The layout owns the window. A page can supply a conversation without
 // copying report data, credentials or action callbacks into a global store.
-export function PageAssistantProvider({ children, pageKey, menu }: {
+export function PageAssistantProvider({ children, pageKey, menu, launcherHost }: {
   children: ReactNode;
   pageKey: string;
   menu?: { key: string; label: string };
+  launcherHost?: HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
   const [contextual, setContextual] = useState(false);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const { identity } = useCapaCredentialIdentity();
+  const launcher = <Button shape="round" type="primary"
+    icon={<CommentOutlined aria-hidden="true" />} onClick={() => setOpen(true)}>AI 助手</Button>;
   return <PageContext.Provider value={{ pageKey, open, setOpen, host, setContextual }}>
     <div className={open ? 'page-assistant-visible' : undefined}>{children}</div>
-    {!open && <Button className="page-assistant-launch" shape="round" type="primary" size="large"
-      icon={<CommentOutlined aria-hidden="true" />} onClick={() => setOpen(true)}>AI 助手</Button>}
+    {!open && (launcherHost ? createPortal(launcher, launcherHost) : launcher)}
     <Drawer title={<Space><CommentOutlined aria-hidden="true" />AI 助手</Space>} open={open} mask={false}
       width="min(456px, 100vw)" styles={{ body: { padding: 0, overflow: 'hidden' } }}
       onClose={() => setOpen(false)}>

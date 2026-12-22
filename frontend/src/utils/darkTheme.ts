@@ -110,6 +110,7 @@ export const darkTheme: ThemeConfig = {
     },
     Select: {
       colorBgContainer: "#11141a",
+      colorTextDisabled: "#a4aec2",
       colorBorder: "rgba(255, 255, 255, 0.08)",
       hoverBorderColor: "#00e5ff",
       activeBorderColor: "#00e5ff",

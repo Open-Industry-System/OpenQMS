@@ -362,6 +362,7 @@ export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const narrow = Grid.useBreakpoint().lg === false;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null);
   const [showAccount, setShowAccount] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -564,6 +565,7 @@ export default function AppLayout() {
               roleKey={user?.is_active ? user.role_key : undefined}
               hostname={window.location.hostname}
             />
+            <div ref={setAssistantHost} />
             <LanguageSwitcher />
             <Dropdown
               trigger={["hover", "click"]}
@@ -607,7 +609,7 @@ export default function AppLayout() {
         </Header>
         <Content style={{ padding: narrow ? 8 : 24, background: "var(--qf-bg-base)", minWidth: 0 }}>
           <AgentTaskProvider>
-            <PageAssistantProvider pageKey={location.key} menu={pageKey ? findMenuItem(visibleMenuItems, pageKey) : undefined}>
+            <PageAssistantProvider launcherHost={assistantHost} pageKey={location.key} menu={pageKey ? findMenuItem(visibleMenuItems, pageKey) : undefined}>
               <AgentSidebar />
               <Outlet />
             </PageAssistantProvider>

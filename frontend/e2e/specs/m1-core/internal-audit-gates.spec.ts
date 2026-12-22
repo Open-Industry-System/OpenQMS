@@ -127,6 +127,12 @@ test.describe("内审只读视角", () => {
 
     const day = main.getByRole("row").filter({ hasText: "OP20 白班首件和交接班抽查" });
     const night = main.getByRole("row").filter({ hasText: "OP20 夜班换模首件补审" });
+    const result = day.locator(".ant-select-selection-item");
+    await result.hover();
+    await day.evaluate(row => Promise.allSettled(row.getAnimations({ subtree: true })
+      .filter(animation => animation instanceof CSSTransition)
+      .map(animation => animation.finished)).then(() => undefined));
+    expect(await result.evaluate(el => window.checkTextContrast(el, 4.5))).toEqual([]);
     await expect(day.getByPlaceholder("输入证据")).toHaveValue("DAY-OP20-01");
     await expect(day.getByPlaceholder("输入证据")).toBeDisabled();
     await expect(night.getByPlaceholder("输入证据")).toHaveValue("");
