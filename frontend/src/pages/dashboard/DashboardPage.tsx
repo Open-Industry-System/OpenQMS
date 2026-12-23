@@ -23,6 +23,7 @@ import { useAuthStore } from "../../store/authStore";
 import { useProductLineStore } from "../../store/productLineStore";
 import { usePermission } from "../../hooks/usePermission";
 import { DataCard, PageShell } from "../../components/design";
+import { isConfiguredWritableDemoAccount } from "../../config/publicDemo";
 import type {
   WidgetLayoutItem,
   DashboardLayoutConfig,
@@ -91,8 +92,10 @@ export default function DashboardPage() {
   const productLine = useProductLineStore((s) => s.selected);
   const factoryId = useAuthStore((s) => s.currentFactoryId);
   const userId = useAuthStore((s) => s.user?.user_id);
+  const username = useAuthStore((s) => s.user?.username);
   const { canEdit, canView, canApprove } = usePermission();
   const canEditDashboard = canEdit("dashboard");
+  const canStartDemoFmea = canEdit("fmea") && isConfiguredWritableDemoAccount(username);
   const canSeeGroup = canView("group") && (canApprove("group") || canApprove("dashboard"));
 
   const [layout, setLayout] = useState<WidgetLayoutItem[]>(() =>
@@ -253,6 +256,14 @@ export default function DashboardPage() {
       <div style={{ flex: 1, display: "flex", minWidth: 0 }}>
         {isEditing && <WidgetLibraryPanel onAddWidget={handleAddWidget} />}
         <div style={{ flex: 1, minWidth: isEditing ? 1200 : 0, paddingBottom: 24 }}>
+          {!isEditing && canStartDemoFmea && (
+            <DataCard title={t("demoFmea.title")}>
+              <Space wrap>
+                <span>{t("demoFmea.description")}</span>
+                <Link to="/fmea" state={{ startDemoFmea: true }}>{t("demoFmea.action")}</Link>
+              </Space>
+            </DataCard>
+          )}
           {!isEditing && <WorkbenchQualityData factoryId={factoryId} productLine={productLine} revision={refreshRevision} />}
           {!isEditing && Boolean(data.quality_goals?.length) && (
             <DataCard title={t("tasks.goalResults", "目标实绩")}>

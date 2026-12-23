@@ -28,6 +28,11 @@
     "title": "Quality Dashboard",
     "subtitle": "Global Quality Status · KPI · Alerts · Recent Activity"
   },
+  "demoFmea": {
+    "title": "Try your first FMEA",
+    "description": "Create a PFMEA draft using sample data.",
+    "action": "Create a demo PFMEA"
+  },
   "actions": {
     "editLayout": "Edit Layout",
     "done": "Done",

@@ -1,9 +1,9 @@
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import LanguageSwitcher from "../../components/LanguageSwitcher";
 import { getPublicDemoConfig } from "../../config/publicDemo";
 import { useAuthStore } from "../../store/authStore";
-import { track } from "../../utils/a7s";
+import { a7sLoginPath, track } from "../../utils/a7s";
 import "./PublicHomePage.css";
 
 interface TranslatedMetric {
@@ -26,8 +26,9 @@ export default function PublicHomePage() {
   const { t } = useTranslation("home");
   const token = useAuthStore((state) => state.token);
   const user = useAuthStore((state) => state.user);
+  const [landingParams] = useSearchParams();
   const demoConfig = getPublicDemoConfig();
-  const systemPath = token && user ? "/dashboard" : "/login";
+  const systemPath = token && user ? "/dashboard" : a7sLoginPath(landingParams);
   const githubUrl = "https://github.com/Open-Industry-System/OpenQMS";
   const docsUrl = `${githubUrl}/tree/main/docs`;
 
@@ -38,7 +39,7 @@ export default function PublicHomePage() {
   const trustLabels = t("ai.trust", { returnObjects: true }) as string[];
   const capabilities = t("capabilities.items", { returnObjects: true }) as TranslatedContent[];
   const stack = t("architecture.stack", { returnObjects: true }) as string[];
-  const demoPath = demoConfig ? "/login?demo=viewer" : null;
+  const demoPath = demoConfig ? a7sLoginPath(landingParams, true) : null;
 
   return (
     <div className="public-home">
