@@ -106,7 +106,7 @@ export default function AqlConfigPage() {
           <Form form={form} layout="vertical">
             <Row gutter={16}>
               {configs.map((c) => (
-                <Col span={8} key={c.config_key}>
+                <Col xs={24} lg={8} key={c.config_key}>
                   <Form.Item
                     name={c.config_key}
                     label={

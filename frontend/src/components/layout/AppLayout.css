@@ -1,0 +1,139 @@
+.qf-app,
+.qf-app .qf-app__main {
+  background: var(--qf-bg-base);
+  min-width: 0;
+}
+
+.qf-app {
+  min-height: 100vh;
+}
+
+.qf-app .qf-app__sider {
+  background: var(--qf-bg-panel);
+  border-right: 1px solid var(--qf-border);
+  box-shadow: var(--qf-shadow-md);
+  z-index: 10;
+}
+
+.qf-app__brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 64px;
+  border-bottom: 1px solid var(--qf-border);
+  font-family: var(--qf-font-display);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.qf-app__mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, var(--qf-cyan), #00b8d4);
+  color: #0b0d12;
+  font: 700 14px var(--qf-font-mono);
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.35);
+}
+
+nav > .qf-menu.ant-menu {
+  border-inline-end: 0;
+  padding: 8px 0;
+  background: transparent;
+}
+
+.qf-app .qf-app__header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  position: sticky;
+  top: 0;
+  z-index: 9;
+  height: auto;
+  min-height: 64px;
+  line-height: normal;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--qf-border);
+  background: var(--qf-bg-panel);
+}
+
+.qf-app .qf-app__navigation {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--qf-text-secondary);
+}
+
+.qf-app__scope {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-width: 0;
+}
+
+.qf-app__scope .ant-select {
+  width: 200px;
+  max-width: 100%;
+}
+
+.qf-app .qf-app__account-button {
+  height: auto;
+  padding: 4px 8px;
+}
+
+.qf-app__account-name {
+  color: var(--qf-text-primary);
+  font-weight: 500;
+}
+
+.qf-app .qf-app__content {
+  min-width: 0;
+  padding: 24px;
+}
+
+@media (max-width: 767px) {
+  .qf-app .qf-app__sider {
+    display: none;
+  }
+
+  .qf-app .qf-app__header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    min-height: 0;
+    gap: 8px;
+    padding: 6px 12px 10px;
+  }
+
+  .qf-app__account {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .qf-app__account-name {
+    display: none;
+  }
+
+  .qf-app__scope {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .qf-app__scope .ant-select {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
+  .qf-app .qf-app__content {
+    padding: 12px;
+  }
+}

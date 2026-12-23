@@ -49,32 +49,32 @@ export default function GroupDashboardPage() {
     <PageShell title={t("dashboard.title")}>
       {/* Totals row */}
       <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
-        <Col span={4}>
+        <Col xs={12} sm={8} lg={4}>
           <DataCard title={null}>
             <Statistic title={t("dashboard.openFMEA")} value={data.totals.open_fmea_count} prefix={<SafetyCertificateOutlined />} />
           </DataCard>
         </Col>
-        <Col span={4}>
+        <Col xs={12} sm={8} lg={4}>
           <DataCard title={null}>
             <Statistic title={t("dashboard.openCAPA")} value={data.totals.open_capa_count ?? "—"} prefix={<WarningOutlined />} />
           </DataCard>
         </Col>
-        <Col span={4}>
+        <Col xs={12} sm={8} lg={4}>
           <DataCard title={null}>
             <Statistic title={t("dashboard.overdueCAPA")} value={data.totals.overdue_capa_count} prefix={<ClockCircleOutlined />} valueStyle={{ color: data.totals.overdue_capa_count > 0 ? "#cf1322" : undefined }} />
           </DataCard>
         </Col>
-        <Col span={4}>
+        <Col xs={12} sm={8} lg={4}>
           <DataCard title={null}>
             <Statistic title={t("dashboard.spcAlarms")} value={data.totals.active_spc_alarms} prefix={<WarningOutlined />} />
           </DataCard>
         </Col>
-        <Col span={4}>
+        <Col xs={12} sm={8} lg={4}>
           <DataCard title={null}>
             <Statistic title={t("dashboard.pendingIQC")} value={data.totals.pending_iqc_inspections} prefix={<ClockCircleOutlined />} />
           </DataCard>
         </Col>
-        <Col span={4}>
+        <Col xs={12} sm={8} lg={4}>
           <DataCard title={null}>
             <Statistic title={t("dashboard.openSCAR")} value={data.totals.open_scars ?? "—"} prefix={<CheckCircleOutlined />} />
           </DataCard>
@@ -85,15 +85,15 @@ export default function GroupDashboardPage() {
       <Title level={4}>{t("dashboard.factoryData")}</Title>
       <Row gutter={[16, 16]}>
         {data.factories.map((f) => (
-          <Col key={f.factory_id} span={8}>
+          <Col key={f.factory_id} xs={24} md={12} lg={8}>
             <DataCard title={`${f.factory_code} - ${f.factory_name}`}>
               <Row gutter={[8, 8]}>
-                <Col span={8}><Statistic title="FMEA" value={f.open_fmea_count} /></Col>
-                <Col span={8}><Statistic title="CAPA" value={f.open_capa_count ?? "—"} /></Col>
-                <Col span={8}><Statistic title={t("dashboard.overdueCAPA")} value={f.overdue_capa_count} valueStyle={{ color: f.overdue_capa_count > 0 ? "#cf1322" : undefined }} /></Col>
-                <Col span={8}><Statistic title="SPC" value={f.active_spc_alarms} /></Col>
-                <Col span={8}><Statistic title="IQC" value={f.pending_iqc_inspections} /></Col>
-                <Col span={8}><Statistic title="SCAR" value={f.open_scars ?? "—"} /></Col>
+                <Col xs={12} sm={8}><Statistic title="FMEA" value={f.open_fmea_count} /></Col>
+                <Col xs={12} sm={8}><Statistic title="CAPA" value={f.open_capa_count ?? "—"} /></Col>
+                <Col xs={12} sm={8}><Statistic title={t("dashboard.overdueCAPA")} value={f.overdue_capa_count} valueStyle={{ color: f.overdue_capa_count > 0 ? "#cf1322" : undefined }} /></Col>
+                <Col xs={12} sm={8}><Statistic title="SPC" value={f.active_spc_alarms} /></Col>
+                <Col xs={12} sm={8}><Statistic title="IQC" value={f.pending_iqc_inspections} /></Col>
+                <Col xs={12} sm={8}><Statistic title="SCAR" value={f.open_scars ?? "—"} /></Col>
               </Row>
             </DataCard>
           </Col>

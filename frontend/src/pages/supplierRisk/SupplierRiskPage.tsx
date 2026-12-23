@@ -55,8 +55,8 @@ const SupplierRiskPage: React.FC = () => {
         </Button>
       )}
     >
-      <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col span={6}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+        <Col xs={12} lg={6}>
           <DataCard title={null}>
             <Statistic
               title={t("page.highRiskSuppliers")}
@@ -66,7 +66,7 @@ const SupplierRiskPage: React.FC = () => {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={null}>
             <Statistic
               title={t("page.criticalRisk")}
@@ -76,12 +76,12 @@ const SupplierRiskPage: React.FC = () => {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={null}>
             <Statistic title={t("page.openAlerts")} value={dashboard?.open_alert_count ?? 0} />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={null}>
             <Statistic title={t("page.avgRiskScore")} value={dashboard?.avg_risk_score ?? 0} precision={1} />
           </DataCard>

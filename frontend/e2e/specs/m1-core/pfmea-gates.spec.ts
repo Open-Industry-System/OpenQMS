@@ -123,6 +123,25 @@ async function openResult(page: Page, id: string, number: string) {
   await expect(page.getByRole("button", { name: /完成创建|Finish/i })).toBeVisible();
 }
 
+test.describe("手机视口", () => {
+  test.use({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true });
+
+  test("PF-01 窄屏可阅读并移动向导步骤", async ({ page, pump }) => {
+    await page.goto(`/fmea/pfmea-wizard/${pump.id}`);
+    await expect(page.getByRole("heading").filter({ hasText: pump.number })).toBeVisible();
+    const steps = page.getByRole("combobox", { name: "步骤", exact: true });
+    await expect(steps).toBeVisible();
+    await expect(steps).toHaveValue("0");
+    await expect(steps.locator('option[value="6"]')).toBeDisabled();
+    await page.getByRole("button", { name: "下一步", exact: true }).click();
+    await expect(steps).toHaveValue("1");
+    await steps.selectOption("0");
+    await expect(steps).toHaveValue("0");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    expect((await pump.engineer.get(pump.endpoint)).data.status).toBe("draft");
+  });
+});
+
 async function submit(page: Page, name: RegExp) {
   await page.getByRole("button", { name }).click();
   await page.locator(".ant-popconfirm").getByRole("button", { name: /^确\s*[认定]$|^OK$|^Yes$/i }).click();

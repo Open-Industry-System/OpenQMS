@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Typography, Select, Space, Timeline, Empty, Spin, Alert } from 'antd';
+import { Typography, Select, Flex, Space, Timeline, Empty, Spin, Alert } from 'antd';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -97,10 +97,10 @@ export default function TraceabilityPage() {
   return (
     <PageShell title={t('pageTitle.scTraceability')}>
       <DataCard title={null} style={{ marginBottom: 24 }}>
-        <Space>
+        <Flex wrap align="center" gap="small">
           <Text strong>{t('traceability.selectSC')}：</Text>
           <Select
-            style={{ width: 360 }}
+            style={{ width: 360, maxWidth: "100%" }}
             placeholder={t('traceability.placeholder')}
             allowClear
             value={selectedId}
@@ -112,7 +112,7 @@ export default function TraceabilityPage() {
               label: `${sc.sc_code} - ${sc.sc_name} (${sc.sc_type})`,
             }))}
           />
-        </Space>
+        </Flex>
       </DataCard>
 
       {loading && <Spin size="large" style={{ display: 'block', margin: '40px auto' }} />}

@@ -222,8 +222,8 @@ export default function GaugeListPage() {
 
   return (
     <PageShell title={t("gauge.title")} subtitle={t("title")}>
-      <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col span={6}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("gauge.total")} noPadding>
             <Statistic
               value={total}
@@ -231,7 +231,7 @@ export default function GaugeListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("gauge.active")} noPadding>
             <Statistic
               value={activeCount}
@@ -239,7 +239,7 @@ export default function GaugeListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("gauge.inactiveOrOther")} noPadding>
             <Statistic
               value={total - activeCount}
@@ -247,7 +247,7 @@ export default function GaugeListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard
             title={t("gauge.expiring30Days")}
             noPadding

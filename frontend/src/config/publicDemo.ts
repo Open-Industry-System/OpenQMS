@@ -87,3 +87,7 @@ export function getPublicDemoConfig(
 
   return { ...config, additionalAccounts };
 }
+
+export function isConfiguredWritableDemoAccount(username: string | undefined): boolean {
+  return getPublicDemoConfig()?.additionalAccounts?.some((account) => account.username === username) ?? false;
+}
