@@ -267,6 +267,12 @@ body {
   margin-top: 2px;
 }
 
+.qf-page__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .qf-page__body {
   flex: 1;
   min-height: 0;
@@ -316,6 +322,57 @@ body {
 
 .qf-card__body {
   padding: var(--qf-space-lg);
+}
+
+@media (max-width: 767px) {
+  .qf-app__content .qf-page {
+    min-width: 0;
+    padding: 0;
+  }
+
+  .qf-app__content .qf-page__header {
+    flex-direction: column;
+    align-items: stretch;
+    margin-bottom: 12px;
+    padding-bottom: 12px;
+    gap: 10px;
+  }
+
+  .qf-page__heading,
+  .qf-page__actions {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .qf-page__actions,
+  .qf-page__actions > .ant-space,
+  .qf-card__header {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .qf-app__content .qf-page__body > .ant-row {
+    /* Ant Row puts half of its gutter on each side as a negative inline margin. */
+    margin-inline: 0 !important;
+  }
+
+  .qf-card__header,
+  .qf-card__body {
+    padding: 12px;
+  }
+
+  .qf-card__header {
+    gap: 8px;
+  }
+
+  :is(.qf-app__content, .ant-modal-body, .ant-drawer-body) .ant-table-content {
+    overflow-x: auto;
+  }
+
+  :is(.qf-app__content, .ant-modal-body, .ant-drawer-body)
+    .ant-table-content > table:has(> .ant-table-thead th:nth-child(4)) {
+    min-width: max(100%, 36rem);
+  }
 }
 
 /* 表格强化 */

@@ -35,6 +35,7 @@
   },
   "actions": {
     "editLayout": "编辑布局",
+    "moveWidget": "拖动组件",
     "done": "完成",
     "resetDefault": "恢复默认"
   },

@@ -148,7 +148,7 @@ export default function AIConfigPage() {
             <Input placeholder={t("fields.llm_base_url.placeholder")} />
           </Form.Item>
 
-          <Space style={{ width: "100%" }} size="large">
+          <Space wrap style={{ width: "100%" }} size="large">
             <Form.Item name="llm_timeout" label={t("fields.llm_timeout.label")}>
               <InputNumber min={1} max={120} style={{ width: 140 }} />
             </Form.Item>
@@ -211,7 +211,7 @@ export default function AIConfigPage() {
         </Card>
 
         <Card title={t("sections.search")}>
-          <Space style={{ width: "100%" }}>
+          <Space wrap style={{ width: "100%" }}>
             <Form.Item
               name="search_vector_weight"
               label={t("fields.search_vector_weight.label")}
@@ -229,7 +229,7 @@ export default function AIConfigPage() {
           </Space>
         </Card>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 12, marginTop: 24 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 12, marginTop: 24 }}>
           <Button icon={<ReloadOutlined />} onClick={loadConfig} disabled={loading}>
             {t("actions.reload")}
           </Button>

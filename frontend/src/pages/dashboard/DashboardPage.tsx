@@ -37,6 +37,7 @@ import {
 } from "../../components/dashboard/dashboardLayoutUtils";
 import WorkbenchGroupData from "./WorkbenchGroupData";
 import WorkbenchQualityData from "./WorkbenchQualityData";
+import "./DashboardPage.css";
 
 const DEFAULT_LAYOUT: DashboardLayoutConfig = {
   lg: [
@@ -222,7 +223,7 @@ export default function DashboardPage() {
   const currentLayout = isEditing && editLayout ? editLayout : layout;
 
   const actions = isEditing ? (
-    <Space>
+    <Space wrap>
       <Button icon={<CheckOutlined />} type="primary" onClick={handleSave}>
         {t("actions.done", "完成")}
       </Button>
@@ -234,7 +235,7 @@ export default function DashboardPage() {
       </Button>
     </Space>
   ) : (
-    <Space>
+    <Space wrap>
       <Button icon={<ReloadOutlined />} onClick={() => setRefreshRevision((revision) => revision + 1)} loading={loading}>
         {tc("actions.refresh", "刷新")}
       </Button>
@@ -253,9 +254,14 @@ export default function DashboardPage() {
       actions={actions}
       fullHeight
     >
-      <div style={{ flex: 1, display: "flex", minWidth: 0 }}>
+      <div className={isEditing ? "dashboard-workspace dashboard-workspace--editing" : "dashboard-workspace"}>
         {isEditing && <WidgetLibraryPanel onAddWidget={handleAddWidget} />}
-        <div style={{ flex: 1, minWidth: isEditing ? 1200 : 0, paddingBottom: 24 }}>
+        <div
+          className="dashboard-workspace__content"
+          role={isEditing ? "region" : undefined}
+          aria-label={isEditing ? t("actions.editLayout", "编辑布局") : undefined}
+          tabIndex={isEditing ? 0 : undefined}
+        >
           {!isEditing && canStartDemoFmea && (
             <DataCard title={t("demoFmea.title")}>
               <Space wrap>
@@ -273,7 +279,7 @@ export default function DashboardPage() {
               {showQualityGoals && data.quality_goals?.map((goal) => (
                 <section key={goal.goal_id} aria-label={goal.name} style={{ marginTop: 12 }}>
                   <strong>{goal.name}</strong> · {goal.period}
-                  <Descriptions size="small" column={3}>
+                  <Descriptions size="small" column={{ xs: 1, sm: 2, md: 3 }}>
                     <Descriptions.Item label={t("tasks.target", "目标")}>{goal.target_value}</Descriptions.Item>
                     <Descriptions.Item label={t("tasks.actual", "实际")}>
                       {goal.actual_value == null ? "—" : `${goal.actual_value}${goal.unit}`}
@@ -294,14 +300,18 @@ export default function DashboardPage() {
                 <h3 className="qf-card__title" id="workbench-personal-tasks">{t("tasks.personal", "我的任务")}</h3>
               </div>
               <div className="qf-card__body">
-              <Segmented<"mine" | WorkbenchTaskView> value={activeTaskView} onChange={(selected) => setTaskView(selected)}
-                style={{ maxWidth: "100%", marginBottom: 10 }}
-                options={[
-                  { label: t("workbench.mine"), value: "mine" },
-                  { label: t("workbench.shared"), value: "shared" },
-                  ...(canApprove("dashboard") ? [{ label: t("workbench.team"), value: "team" as const }] : []),
-                  { label: t("workbench.history"), value: "history" },
-                ]} />
+              <div className="dashboard-task-views">
+                <Segmented<"mine" | WorkbenchTaskView>
+                  value={activeTaskView}
+                  onChange={(selected) => setTaskView(selected)}
+                  options={[
+                    { label: t("workbench.mine"), value: "mine" },
+                    { label: t("workbench.shared"), value: "shared" },
+                    ...(canApprove("dashboard") ? [{ label: t("workbench.team"), value: "team" as const }] : []),
+                    { label: t("workbench.history"), value: "history" },
+                  ]}
+                />
+              </div>
               {activeTaskView === "mine" ? <List dataSource={data.my_tasks ?? []}
                 locale={{ emptyText: t("workbench.noTasks") }} rowKey={task => task.task_kind ? task.task_id : task.scar_id} renderItem={task => (
                 <List.Item>

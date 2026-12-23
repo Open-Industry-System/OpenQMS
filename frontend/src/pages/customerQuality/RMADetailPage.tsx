@@ -19,6 +19,7 @@ import {
 import type { RMADetail, RMARecord } from "../../types";
 import { usePermission } from "../../hooks/usePermission";
 import { DataCard, PageShell, StatusBadge } from "../../components/design";
+import "./customerQuality.css";
 import RMAReceiptPanel from "./RMAReceiptPanel";
 import RMAWorkflowPanel from "./RMAWorkflowPanel";
 import CloseoutDownloadButton from "./CloseoutDownloadButton";
@@ -152,7 +153,7 @@ export default function RMADetailPage() {
   return (
     <PageShell
       title={
-        <Space>
+        <Space wrap>
           <Button onClick={() => navigate("/customer-quality")}>{tc("actions.back", "返回")}</Button>
           <span>{data?.rma_no || t("page.rmaDetailTitle", "RMA详情")}</span>
           {data && <StatusBadge status={rmaStatusVariant(data.status)}>{t(`status.rma.${data.status}`, data.status)}</StatusBadge>}
@@ -162,7 +163,7 @@ export default function RMADetailPage() {
         data?.status === "closed" ? (
           <CloseoutDownloadButton collection="rma-records" id={data.rma_id} number={data.rma_no} />
         ) : canEdit('customer_quality') && data ? (
-          <Space>
+          <Space wrap>
             <Button onClick={() => runAction(() => startRMAAnalysis(data.rma_id), t("messages.analysisStarted", "已进入分析"))}>{t("actions.analyze", "分析")}</Button>
             <Button onClick={() => runAction(() => markRMAActionPending(data.rma_id), t("messages.markedActionPending", "已标记等待措施"))}>{t("actions.markActionPending", "等待措施")}</Button>
             {canApprove('customer_quality') && !data.received_date && ["open", "analysis"].includes(data.status) && (
@@ -175,10 +176,10 @@ export default function RMADetailPage() {
         ) : null
       }
     >
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 360px", gap: 16 }}>
+      <div className="customer-quality-record">
         <DataCard title={t("form.rma.rmaNo", "RMA 信息")}>
           <Form form={form} layout="vertical" onFinish={save} disabled={!canEdit('customer_quality')}>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+            <div className="customer-quality-fields">
               <Form.Item name="product_id" label={t("form.rma.productId", "产品号")}><Input disabled={!!(data?.authorization || data?.received_date)} /></Form.Item>
               <Form.Item name="batch_no" label={t("form.rma.batchNo", "批次号")}><Input disabled={!!(data?.authorization || data?.received_date)} /></Form.Item>
               <Form.Item name="serial_number" label={t("form.rma.serialNumber", "序列号")}><Input disabled={!!(data?.authorization || data?.received_date)} /></Form.Item>
@@ -202,7 +203,7 @@ export default function RMADetailPage() {
             <Form.Item name="fmea_ref_id" label={t("form.links.fmeaRefId", "关联 FMEA ID")}><Input /></Form.Item>
             {canEdit('customer_quality') && <Button type="primary" htmlType="submit">{t("actions.updateLinks", "更新关联")}</Button>}
           </Form>
-          <pre style={{ marginTop: 16, whiteSpace: "pre-wrap" }}>
+          <pre style={{ marginTop: 16, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
             {JSON.stringify(data?.attachments || [], null, 2)}
           </pre>
         </DataCard>

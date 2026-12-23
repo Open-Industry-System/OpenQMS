@@ -1,0 +1,35 @@
+.knowledge-search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.knowledge-search-filters > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.knowledge-query {
+  margin-bottom: 16px;
+}
+
+.knowledge-query > .ant-input {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 479px) {
+  .knowledge-query {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .knowledge-query > .ant-input {
+    flex: 0 0 100%;
+  }
+
+  .knowledge-query > .ant-space-compact-item {
+    border-radius: var(--ant-border-radius-lg, 8px);
+  }
+}

@@ -72,6 +72,7 @@ import { diffGraphs } from "../../../utils/graphDiff";
 import type { ConflictInfo } from "../../../types/collaboration";
 import type { GraphDiff } from "../../../utils/graphDiff";
 import { PageShell, DataCard, StatusBadge } from "../../../components/design";
+import "./FMEALayout.css";
 
 const { Text } = Typography;
 
@@ -1664,7 +1665,7 @@ export default function FMEAEditorPage() {
   return (
     <PageShell
       title={
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/fmea")}>{tc("actions.back")}</Button>
           <span className="qf-display" style={{ fontSize: 20 }}>{fmea.title}</span>
         </div>
@@ -1774,9 +1775,9 @@ export default function FMEAEditorPage() {
         { key: "editor", label: t("tabs.editor"), children: <>
           <Tabs activeKey={activeTab} onChange={setActiveTab} style={{ marginBottom: 16 }} items={[
             { key: "failure", label: t("tabs.failureAnalysis"), children: <>
-          <Row gutter={16}>
+          <Row gutter={[{ xs: 0, md: 16 }, 16]}>
             {/* Left: Structure/Function Tree */}
-            <Col span={6}>
+            <Col xs={24} md={6}>
           <DataCard
             title={isDFMEA ? t("tabs.structureFunction") : t("tabs.processFunction")}
             extra={
@@ -1830,7 +1831,7 @@ export default function FMEAEditorPage() {
                 );
               };
               return (
-                <div style={{ maxHeight: "calc(100vh - 700px)", overflowY: "auto", minHeight: 0, paddingRight: 4 }}>
+                <div className="qf-fmea-editor__tree">
                 <DndContext
                   sensors={sensors} collisionDetection={closestCenter}
                   onDragStart={handleDragStart} onDragOver={handleDragOver}
@@ -1873,7 +1874,7 @@ export default function FMEAEditorPage() {
         </Col>
 
         {/* Right: FMEA Table */}
-        <Col span={18}>
+        <Col xs={24} md={18}>
           <DataCard
             title={
               <span style={{ fontSize: 14 }}>
@@ -1896,7 +1897,7 @@ export default function FMEAEditorPage() {
                 rowKey="key"
                 size="small"
                 pagination={false}
-                scroll={{ x: 2400, y: "calc(100vh - 700px)" }}
+                scroll={{ x: 2400, y: "max(16rem, calc(100vh - 700px))" }}
                 bordered
                 className="qf-table fmea-editor-table"
                 style={{ fontSize: 13 }}
@@ -1919,8 +1920,8 @@ export default function FMEAEditorPage() {
       </Row>
         </>},
             ...(isDFMEA ? [{ key: "structure", label: t("tabs.structureAnalysis"), children: <>
-          <Row gutter={16}>
-            <Col span={8}>
+          <Row gutter={[{ xs: 0, md: 16 }, 16]}>
+            <Col xs={24} md={8}>
               <DataCard title={t("tabs.structureTree")}>
                 <StructureTree
                   nodes={nodes}
@@ -1932,7 +1933,7 @@ export default function FMEAEditorPage() {
                 />
               </DataCard>
             </Col>
-            <Col span={16}>
+            <Col xs={24} md={16}>
               <DataCard title={t("tabs.nodeDetails")}>
                 <ParameterDiagram
                   node={selectedStructureNode}
@@ -1990,8 +1991,8 @@ export default function FMEAEditorPage() {
       </Text>
         </>},
         { key: "graph", label: t("tabs.graph"), children: <>
-          <div style={{ display: "flex", gap: 16, height: "calc(100vh - 240px)" }}>
-            <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div className="qf-fmea-editor__graph">
+            <div className="qf-fmea-editor__graph-main">
               <GraphToolbar
                 layout={graphLayout}
                 direction={graphDirection}
@@ -2054,7 +2055,7 @@ export default function FMEAEditorPage() {
                 <Empty description={t("messages.noGraphData")} style={{ flex: 1 }} />
               )}
             </div>
-            <div style={{ width: 220, display: "flex", flexDirection: "column", gap: 16 }}>
+            <div className="qf-fmea-editor__graph-details">
               <GraphLegend fmeaType={fmeaType} />
               {highlightNodes.length > 0 && (
                 <Button

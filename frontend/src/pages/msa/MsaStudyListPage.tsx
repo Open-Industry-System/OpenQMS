@@ -203,8 +203,8 @@ export default function MsaStudyListPage() {
 
   return (
     <PageShell title={t("study.title")} subtitle={t("title")}>
-      <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col span={4}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+        <Col xs={12} lg={4}>
           <DataCard title={t("study.counts.grr")} noPadding>
             <Statistic
               value={counts.grr}
@@ -212,7 +212,7 @@ export default function MsaStudyListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={5}>
+        <Col xs={12} lg={5}>
           <DataCard title={t("study.counts.bias")} noPadding>
             <Statistic
               value={counts.bias}
@@ -220,7 +220,7 @@ export default function MsaStudyListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={5}>
+        <Col xs={12} lg={5}>
           <DataCard title={t("study.counts.linearity")} noPadding>
             <Statistic
               value={counts.linearity}
@@ -228,7 +228,7 @@ export default function MsaStudyListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={5}>
+        <Col xs={12} lg={5}>
           <DataCard title={t("study.counts.stability")} noPadding>
             <Statistic
               value={counts.stability}
@@ -236,7 +236,7 @@ export default function MsaStudyListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={5}>
+        <Col xs={12} lg={5}>
           <DataCard title={t("study.counts.attribute")} noPadding>
             <Statistic
               value={counts.attribute}

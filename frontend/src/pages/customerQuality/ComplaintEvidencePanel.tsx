@@ -113,7 +113,7 @@ export default function ComplaintEvidencePanel({ complaint, canEdit, canApprove,
     .map(reply => ({ value: reply.version, label: `V${reply.version} ${t(`evidence.stages.${reply.stage}`)}` }));
   return <DataCard title={t("evidence.title")}>
     {(complaint.customer_site || complaint.customer_case_no || complaint.product_revision || complaint.sources.length > 0) && (
-      <Descriptions size="small" bordered column={2}>
+      <Descriptions size="small" bordered column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }}>
         <Descriptions.Item label={t("evidence.site")}>{complaint.customer_site || "—"}</Descriptions.Item>
         <Descriptions.Item label={t("evidence.customerCase")}>{complaint.customer_case_no || "—"}</Descriptions.Item>
         <Descriptions.Item label={t("evidence.partRevision")}>{complaint.product_revision || "—"}</Descriptions.Item>

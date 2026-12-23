@@ -160,23 +160,23 @@ export default function AqlOptimizationPage() {
         </Button>
       }
     >
-      <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col span={6}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+        <Col xs={12} lg={6}>
           <DataCard title="">
             <Statistic title={t('stats.pendingApproval')} value={pendingCount} valueStyle={{ color: '#faad14' }} />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title="">
             <Statistic title={t('stats.generatedToday')} value={todayCount} />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title="">
             <Statistic title={t('stats.approvedCount')} value={approvedCount} valueStyle={{ color: '#52c41a' }} />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title="">
             <Statistic title={t('stats.rejectedCountRec')} value={rejectedCount} valueStyle={{ color: '#ff4d4f' }} />
           </DataCard>

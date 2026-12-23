@@ -483,29 +483,29 @@ export default function InternalAuditDetailPage() {
         {infoEditing ? (
           <Form form={infoForm} layout="vertical" onFinish={handleUpdateInfo}>
             <Row gutter={16}>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Form.Item name="audit_scope" label={t("form.scope", "审核范围")} rules={[{ required: true }]}>
                   <TextArea rows={2} />
                 </Form.Item>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Form.Item name="audit_criteria" label={t("form.criteria", "审核准则")} rules={[{ required: true }]}>
                   <TextArea rows={2} />
                 </Form.Item>
               </Col>
             </Row>
             <Row gutter={16}>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item name="planned_date" label={t("form.plannedDate", "计划日期")}>
                   <DatePicker style={{ width: "100%" }} />
                 </Form.Item>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item name="actual_date" label={t("form.actualDate", "实际日期")}>
                   <DatePicker style={{ width: "100%" }} />
                 </Form.Item>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item name="lead_auditor" label={t("form.leadAuditor", "审核组长")}>
                   <Select placeholder={t("placeholder.leadAuditor", "选择审核组长")} allowClear>
                     {users.map((u) => (
@@ -533,23 +533,23 @@ export default function InternalAuditDetailPage() {
           </Form>
         ) : (
           <Row gutter={24}>
-            <Col span={6}>
+            <Col xs={24} lg={6}>
               <Text type="secondary">{t("form.scope", "审核范围")}</Text>
               <div>{plan.audit_scope}</div>
             </Col>
-            <Col span={6}>
+            <Col xs={24} lg={6}>
               <Text type="secondary">{t("form.criteria", "审核准则")}</Text>
               <div>{plan.audit_criteria}</div>
             </Col>
-            <Col span={4}>
+            <Col xs={24} lg={4}>
               <Text type="secondary">{t("form.plannedDate", "计划日期")}</Text>
               <div>{plan.planned_date}</div>
             </Col>
-            <Col span={4}>
+            <Col xs={24} lg={4}>
               <Text type="secondary">{t("form.actualDate", "实际日期")}</Text>
               <div>{plan.actual_date ? formatDateTime(plan.actual_date) : "—"}</div>
             </Col>
-            <Col span={4}>
+            <Col xs={24} lg={4}>
               <Text type="secondary">{t("form.leadAuditor", "审核组长")}</Text>
               <div>
                 {plan.lead_auditor
@@ -760,34 +760,34 @@ export default function InternalAuditDetailPage() {
                   canEdit={canEdit("audit")} canSign={canEdit("audit") && user?.user_id === plan.lead_auditor}
                   onSaved={fetchReports}
                 />
-                <Space style={{ marginBottom: 16 }}>
+                <Space wrap style={{ marginBottom: 16 }}>
                   <Button icon={<PrinterOutlined />} onClick={handlePrint}>
                     {t("actions.printReport", "打印报告")}
                   </Button>
                 </Space>
 
                 <Row gutter={16} style={{ marginBottom: 24 }}>
-                  <Col span={4}>
+                  <Col xs={24} lg={4}>
                     <Card>
                       <Statistic title={t("stats.totalFindings", "发现项总数")} value={findings.length} />
                     </Card>
                   </Col>
-                  <Col span={5}>
+                  <Col xs={24} lg={5}>
                     <Card>
                       <Statistic title={t("stats.majorNc", "严重不符合")} value={majorCount} valueStyle={{ color: "#ff4d4f" }} />
                     </Card>
                   </Col>
-                  <Col span={5}>
+                  <Col xs={24} lg={5}>
                     <Card>
                       <Statistic title={t("stats.minorNc", "一般不符合")} value={minorCount} valueStyle={{ color: "#faad14" }} />
                     </Card>
                   </Col>
-                  <Col span={5}>
+                  <Col xs={24} lg={5}>
                     <Card>
                       <Statistic title={t("stats.ofi", "改进机会")} value={ofiCount} valueStyle={{ color: "#1890ff" }} />
                     </Card>
                   </Col>
-                  <Col span={5}>
+                  <Col xs={24} lg={5}>
                     <Card>
                       <Statistic title={t("stats.unclosed", "未关闭")} value={openCount} valueStyle={{ color: openCount > 0 ? "#ff4d4f" : "#52c41a" }} />
                     </Card>
@@ -795,12 +795,12 @@ export default function InternalAuditDetailPage() {
                 </Row>
 
                 <Row gutter={24}>
-                  <Col span={12}>
+                  <Col xs={24} lg={12}>
                     <Card title={t("report.findingDistribution", "发现项分布")}>
                       <div ref={chartRef} style={{ width: "100%", height: 300 }} />
                     </Card>
                   </Col>
-                  <Col span={12}>
+                  <Col xs={24} lg={12}>
                     <Card title={t("report.findingList", "发现项清单")}>
                       {findings.length === 0 ? (
                         <Text type="secondary">{t("report.noFindings", "暂无发现项")}</Text>

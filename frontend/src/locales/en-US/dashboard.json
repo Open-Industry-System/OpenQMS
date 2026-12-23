@@ -35,6 +35,7 @@
   },
   "actions": {
     "editLayout": "Edit Layout",
+    "moveWidget": "Move widget",
     "done": "Done",
     "resetDefault": "Reset Default"
   },

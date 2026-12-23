@@ -21,6 +21,7 @@ import { usePermission } from "../../hooks/usePermission";
 import SupplierBadge from "../../components/cross-links/SupplierBadge";
 import RelatedFMEALink from "../../components/cross-links/RelatedFMEALink";
 import { DataCard, PageShell, StatusBadge } from "../../components/design";
+import "./customerQuality.css";
 import ComplaintEvidencePanel from "./ComplaintEvidencePanel";
 import CloseoutDownloadButton from "./CloseoutDownloadButton";
 import ComplaintImpactPanel from "./ComplaintImpactPanel";
@@ -155,7 +156,7 @@ export default function ComplaintDetailPage() {
   return (
     <PageShell
       title={
-        <Space>
+        <Space wrap>
           <Button onClick={() => navigate("/customer-quality")}>{tc("actions.back", "返回")}</Button>
           <span>{data?.complaint_no || t("page.complaintDetailTitle", "客诉详情")}</span>
           {data && <StatusBadge status={severityVariant(data.severity)}>{data.severity}</StatusBadge>}
@@ -166,12 +167,12 @@ export default function ComplaintDetailPage() {
       }
       actions={
         data?.status === "closed" ? (
-          <Space>
+          <Space wrap>
             {canApprove("customer_quality") && <Button onClick={() => setDecision("reopen")}>{t("evidence.reopenComplaint")}</Button>}
             <CloseoutDownloadButton collection="customer-complaints" id={data.complaint_id} number={data.complaint_no} />
           </Space>
         ) : canEdit('customer_quality') && data ? (
-          <Space>
+          <Space wrap>
             <Button onClick={() => runAction(() => startComplaintInvestigation(data.complaint_id), t("messages.investigationStarted", "已进入调查"))}>{t("actions.investigate", "调查")}</Button>
             {canApprove('customer_quality') && data.status === "investigating" && <Button
               onClick={() => runAction(() => markComplaintResponded(data.complaint_id), t("messages.markedResponded", "已标记回复"))}>{t("actions.markResponded", "已回复")}</Button>}
@@ -196,11 +197,11 @@ export default function ComplaintDetailPage() {
           {data.previous_closures.map((row) => <p key={row.closed_at}>{t("evidence.previousClosure")} · {new Date(row.closed_at).toLocaleString()}</p>)}
         </DataCard>
       )}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 360px", gap: 16 }}>
+      <div className="customer-quality-record">
         <DataCard title={t("form.complaint.complaintNo", "投诉信息")}>
           <Spin spinning={loading}>
             <Form form={form} layout="vertical" onFinish={save} disabled={!canEdit('customer_quality')}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+              <div className="customer-quality-fields">
                 <Form.Item name="category" label={t("form.complaint.category", "分类")}><Select options={[
                   { value: "safety", label: t("category.safety", "安全") },
                   { value: "function", label: t("category.function", "功能") },
@@ -238,7 +239,7 @@ export default function ComplaintDetailPage() {
             <Form.Item name="capa_document_no" label={t("form.links.eightDNo", "新建 8D 编号")}><Input placeholder={t("form.links.eightDPlaceholder", "如 8D-2026-010")} /></Form.Item>
             {canEdit('customer_quality') && <Button type="primary" htmlType="submit">{t("actions.updateLinks", "更新关联")}</Button>}
           </Form>
-          <pre style={{ marginTop: 16, whiteSpace: "pre-wrap" }}>
+          <pre style={{ marginTop: 16, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
             {JSON.stringify(data?.attachments || [], null, 2)}
           </pre>
         </DataCard>

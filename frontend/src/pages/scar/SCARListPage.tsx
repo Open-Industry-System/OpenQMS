@@ -180,9 +180,10 @@ export default function SCARListPage() {
       )}
     >
       <DataCard title={t("card.list", "SCAR 清单")}>
-        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 16 }}>
-          <Tabs activeKey={activeTab} onChange={setActiveTab} items={STATUS_TABS.map(tab => ({ ...tab, label: t(`tabs.${tab.key}`, tab.label) }))} />
-          <Space>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between", marginBottom: 16 }}>
+          <Tabs style={{ minWidth: 0, maxWidth: "100%" }} activeKey={activeTab} onChange={setActiveTab}
+            items={STATUS_TABS.map(tab => ({ ...tab, label: t(`tabs.${tab.key}`, tab.label) }))} />
+          <Space wrap>
             <Select
               allowClear
               showSearch

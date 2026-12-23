@@ -76,6 +76,7 @@ export default function GroupAuditsPage() {
             dataSource={audits}
             rowKey="program_id"
             pagination={{ pageSize: 20 }}
+            scroll={{ x: "max-content" }}
             className="qf-table"
           />
         )}

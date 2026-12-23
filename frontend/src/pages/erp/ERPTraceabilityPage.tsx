@@ -43,13 +43,13 @@ export default function ERPTraceabilityPage() {
   return (
     <PageShell title={t("traceability.title", "批次追溯")}>
       <DataCard title={t("traceability.cardTitle", "追溯查询")}>
-        <div style={{ display: "flex", gap: 16, marginBottom: 16, alignItems: "center" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 16, marginBottom: 16, alignItems: "center" }}>
           <Input
             placeholder={t("traceability.searchPlaceholder", "输入批次号")}
             value={lotNo}
             onChange={(e) => setLotNo(e.target.value)}
             onPressEnter={handleSearch}
-            style={{ width: 300 }}
+            style={{ width: 300, maxWidth: "100%" }}
           />
           <Radio.Group
             value={direction}
