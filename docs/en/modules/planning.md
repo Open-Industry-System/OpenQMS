@@ -475,6 +475,20 @@ draft ──submit──→ under_review ──approve──→ approved
 
 > **Approval rule**: During approval, the system automatically checks that all `required=True` elements have status `approved`; if not met, approval is rejected.
 
+### Evidence links and capacity
+
+Use files under `/controlled/`, `/evidence/` or `/pv42/`. External links require the same comma-separated HTTPS origins without paths or trailing slashes in `PPAP_EVIDENCE_ALLOWED_ORIGINS` and the frontend build variable `VITE_PPAP_EVIDENCE_ALLOWED_ORIGINS`. External links are disabled by default. Unsafe historical references are hidden and must be corrected before review.
+
+Drafts and prior revisions count towards both file and MiB limits. Each PPAP can hold 100 files and 100 MiB. The corresponding limits are 250 each per uploader, 500 per factory and 1,000 per tenant. Existing files without uploader metadata count against the submission creator. The database reserves 64,000 files and 64,000 MiB across the public schema and the first 63 registered tenants, including suspended tenants. Additional tenants cannot upload. Check legacy usage, log and backup capacity before provisioning. Replacements count at their new size. All successful writes count toward rolling hourly limits of 120 writes and 500 MiB per uploader and 2,000 MiB per tenant. Excess writes are rejected and logged. No evidence is automatically deleted.
+
+### Evidence inspection
+
+Upload UTF-8 plain text (`.txt`, `text/plain`), Markdown (`.md`, `text/markdown`) or static PDF with a conventional cross-reference table (`.pdf`, `application/pdf`). Each file must match the declared media type and stay within 10 MiB. Export encrypted PDFs and documents with scripts, embedded files or object streams as static files first.
+
+The server stages bytes in request memory and persists evidence with a SHA-256 digest only after format validation and a clean ClamAV scan. Downloads, material reviews, submission, approval, customer submission registration and exports rescan the relevant files. Legacy files without a recorded digest undergo format validation and scanning on demand. A failed check, altered file or unavailable scanner blocks the action. Replace invalid evidence in an editable revision. Historical records remain intact.
+
+Configure `AGENT_TASK_ATTACHMENT_CLAMAV_HOST`, `AGENT_TASK_ATTACHMENT_CLAMAV_PORT` (default 3310) and `AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS`. Keep signatures current and use a private ClamAV endpoint with INSTREAM support and a 10 MiB or higher stream limit. The Agent attachment feature flag does not disable PPAP inspection.
+
 ---
 
 ## 7. Special Characteristics

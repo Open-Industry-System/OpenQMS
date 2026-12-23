@@ -162,8 +162,14 @@ async def prepare_tenant(data, *, digest, first):
     return await resume_tenant(existing.id, bootstrap_request=request)
 
 
+def approved_recipient(data):
+    return dict(kind='cloud', provider='openai', api_protocol='responses', model=data['model'],
+        base_url=data['base_url'], allowed_addresses=['127.0.0.1'], credential_ref=CREDENTIAL_REF)
+
+
 def policy_entry(data, binding, installation, profile):
     return dict(data['artifacts'][profile], schema_version=3, profile=profile,
+        model_recipients=[approved_recipient(data)],
         tenant_id=str(binding.tenant_id), tenant_generation=binding.generation,
         installation_id=str(installation.installation_id), credential_epoch=0,
         plugin_version=installation.plugin_version, platform_port=data['api_port'],
@@ -291,9 +297,7 @@ async def enroll(data, directory):
                             expires_at=expiry, enabled=True, derived_source_scope=scope))
                 await plugin_registry.set_plugin_enabled(db, admin, installation.installation_id, True)
                 model = await model_egress.register_deployment(db, admin, model_egress.DeploymentCreate(
-                    name=name, version=version, kind='cloud', provider='openai', api_protocol='responses',
-                    model=data['model'], base_url=data['base_url'], allowed_addresses=['127.0.0.1'],
-                    credential_ref=CREDENTIAL_REF), installation_id=installation.installation_id)
+                    name=name, version=version, **approved_recipient(data)), installation_id=installation.installation_id)
             else:
                 deployment_id = (await db.scalars(select(AgentModelDeployment.deployment_id).where(
                     AgentModelDeployment.name == name, AgentModelDeployment.version == version))).one()

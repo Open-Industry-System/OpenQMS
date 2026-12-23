@@ -35,7 +35,7 @@ from app.schemas.auth import (
     UserResponse,
     UserUpdateRequest,
 )
-from app.services import factory_service, user_service
+from app.services import factory_service, preview_login_limiter, user_service
 from app.services.permission_service import get_role_permissions
 from app.services.refresh_session_service import (
     issue_refresh_session,
@@ -133,7 +133,13 @@ async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
 @router.post("/login", response_model=TokenResponse)
 async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     client_ip = request.client.host if request.client else "unknown"
-    _check_login_rate_limit(client_ip)
+    reservations = []
+    if settings.PREVIEW_LOGIN_PROXY_TOKEN or settings.DEMO_ACCOUNT_MODE == "preview":
+        client_ip = preview_login_limiter.client_source(request)
+        tenant = getattr(request.state, "tenant", None)
+        reservations = await preview_login_limiter.reserve(db, req.username, client_ip, str(getattr(tenant, "id", "")))
+    else:
+        _check_login_rate_limit(client_ip)
     user_agent = request.headers.get("user-agent", "")
     result = await db.execute(select(User).where(User.username == req.username))
     user = result.scalar_one_or_none()
@@ -141,6 +147,9 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     try:
         valid = await check_password(req.password, verified_password_hash, verify_password)
     except VerificationBusy:
+        if reservations:
+            await preview_login_limiter.refund(db, reservations)
+            await db.commit()
         raise HTTPException(429, "登录请求繁忙，请稍后重试", headers={"Retry-After": "1"}) from None
     if not valid or user is None:
         logger.warning("AUTH_LOGIN_FAILED username=%s ip=%s ua=%s", req.username, client_ip, user_agent[:200])
@@ -200,6 +209,7 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         username=user.username, user_id=user.user_id, success=True,
         failure_reason=None, ip_address=client_ip, user_agent=user_agent,
     ))
+    await preview_login_limiter.refund(db, reservations)
     await db.commit()
     await db.refresh(user, ["updated_at"])
     logger.info("AUTH_LOGIN_SUCCESS user_id=%s username=%s role=%s ip=%s", user.user_id, user.username, user.role_definition.role_key, client_ip)

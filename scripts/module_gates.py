@@ -189,7 +189,7 @@ def run_browser(gate: ModuleGate, collect: bool, project: str) -> int:
         return run(browser_args(gate, collect=True), frontend, env)
 
     env["E2E_API_BASE_URL"] = "http://127.0.0.1:8001/api"
-    make = ["make", f"E2E_PROJECT={project}"]
+    make = ["make", f"E2E_PROJECT={project}", f"E2E_PPAP_SCAN={int(gate == MODULES['ppap'])}"]
     result = 1
     try:
         result = run([*make, "e2e-up"], ROOT, env)

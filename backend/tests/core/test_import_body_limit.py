@@ -242,3 +242,110 @@ async def test_complete_middleware_stack_rejects_streamed_body(monkeypatch):
         response = await client.post("/api/auth/login", content=chunks(), headers={"Content-Type": "application/json"})
     assert response.status_code == 413
     assert response.json() == {"detail": "REQUEST_BODY_LIMIT"}
+
+
+@pytest.mark.parametrize(("method", "path", "module"), [
+    ("POST", PATHS[0], "supplier"),
+    ("POST", PATHS[1], "iqc"),
+    ("POST", PATHS[2], "spc"),
+    ("PUT", "/api/ppap/5b032ecd-41ce-4914-a3d4-443ccf01cbe0/elements/5b032ecd-41ce-4914-a3d4-443ccf01cbe1/evidence", "ppap"),
+])
+async def test_upload_routes_authorize_before_first_read(monkeypatch, method, path, module):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.core.deps import get_request_scope
+    from app.main import app as main
+
+    app = FastAPI()
+    route = next(r for r in main.routes if method in getattr(r, "methods", ()) and r.path_regex.fullmatch(path))
+    app.router.routes.append(route)
+    assert route.body_field is None
+    assert "multipart/form-data" in app.openapi()["paths"][route.path][method.lower()]["requestBody"]["content"]
+
+    async def deny(*args):
+        return 1  # VIEW
+
+    headers = [(b"content-type", b"multipart/form-data; boundary=test")]
+    for status in (401, 403):
+        if status == 403:
+            monkeypatch.setitem(main.dependency_overrides, get_request_scope, lambda: SimpleNamespace(user=SimpleNamespace(user_id=uuid4())))
+            monkeypatch.setattr(f"app.api.{module}.get_user_permission", deny)
+        result, consumed = await request(app, path, [b"unread"], method=method, headers=headers)
+        assert result[0]["status"] == status
+        assert not consumed
+
+
+async def test_upload_slots_are_shared_nonqueueing_and_released_on_cancel(monkeypatch):
+    import asyncio
+    from contextlib import aclosing
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+
+    from app.core import authorized_upload as uploads
+
+    monkeypatch.setattr(uploads, "_MAX_UPLOADS", 2)
+    a, b, c = [SimpleNamespace(user=SimpleNamespace(user_id=uuid4())) for _ in range(3)]
+    entered = asyncio.Event()
+
+    async def pending():
+        async with aclosing(uploads.reserve_upload(a)) as slot:
+            await anext(slot)
+            entered.set()
+            await asyncio.Future()
+
+    task = asyncio.create_task(pending())
+    await entered.wait()
+    try:
+        with pytest.raises(HTTPException) as busy:
+            await anext(uploads.reserve_upload(a))
+        assert busy.value.status_code == 429
+        async with aclosing(uploads.reserve_upload(b)) as slot:
+            await anext(slot)
+            with pytest.raises(HTTPException) as full:
+                await anext(uploads.reserve_upload(c))
+            assert full.value.status_code == 429
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not uploads._active
+
+
+async def test_upload_bounded_single_file_and_deadlines(monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException, Request
+
+    from app.core import authorized_upload as uploads
+
+    prefix = b'--part\r\nContent-Disposition: form-data; name="file"; filename="a.xlsx"\r\nContent-Type: text/plain\r\n\r\n'
+    suffix = b"\r\n--part--\r\n"
+
+    async def read(*chunks):
+        it = iter(chunks)
+
+        async def receive():
+            item = next(it, None)
+            if item is None:
+                await asyncio.Future()
+            return {"type": "http.request", "body": item, "more_body": item != b""}
+
+        headers = [(b"content-type", b'multipart/form-data; boundary="part"')]
+        return await uploads.read_authorized_upload(Request({"type": "http", "headers": headers}, receive))
+
+    monkeypatch.setattr(uploads, "MAX_UPLOAD_BYTES", 4)
+    assert await read(prefix[:18], prefix[18:], b"data", suffix, b"") == uploads.AuthorizedUpload("a.xlsx", "text/plain", b"data")
+    for payload, status in [(b"extra" + suffix, 413), (b"a", 422), (b"a\r\n" + prefix + suffix, 422),
+                            (suffix + b"more", 422), (suffix + suffix, 422)]:
+        with pytest.raises(HTTPException) as error:
+            await read(prefix, payload, b"")
+        assert error.value.status_code == status
+    for attr in ("_GRACE_SECONDS", "_MAX_SECONDS"):
+        with monkeypatch.context() as patch:
+            patch.setattr(uploads, attr, 0.01)
+            with pytest.raises(HTTPException) as error:
+                await asyncio.wait_for(read(prefix), 1)
+            assert error.value.status_code == 408

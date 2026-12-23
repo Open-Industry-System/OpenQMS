@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Built-in preview host operations for the shared guarded release pipeline."""
 import hashlib
+import hmac
+import ipaddress
 import importlib.util
 import json
 import os
@@ -218,6 +220,8 @@ class PreviewRelease:
         if values['PREVIEW_DB_PORT'] not in {'25432', '25433'} or any(not re.fullmatch('[0-9a-f]{64}', values[key]) for key in values if key != 'PREVIEW_DB_PORT'):
             raise ValueError('invalid preview settings values')
         values['MODEL_RELAY_TOKEN'] = prod.model_token(values['SECRET_KEY'], 'preview')
+        values['PREVIEW_LOGIN_PROXY_TOKEN'] = hmac.digest(
+            values['SECRET_KEY'].encode(), b'openqms/preview/login-proxy', 'sha256').hex()
         return values
 
     def provision(self):
@@ -255,6 +259,14 @@ class PreviewRelease:
     def compose_command(self, args, images=None):
         self.verify()
         env = {'PATH': os.environ['PATH'], **self.settings(), 'PR_NUMBER':self.pr, 'PREVIEW_INITIALIZER_PATH':str(self.control / 'scripts/oracle-preview-initialize.py'), 'PREVIEW_TUNNEL_PATH':str(self.control / 'scripts/oracle-preview-db-tunnel.py')}
+        # Pin the single running trusted edge, never a shared Docker subnet.
+        if 'PREVIEW_LOGIN_PROXY_TOKEN' in env:
+            edge, = json.loads(prod.run(['docker', 'inspect', helper.CADDY]).stdout)
+            if not edge['State']['Running'] or edge['Name'] != '/' + helper.CADDY:
+                raise ValueError('unexpected preview edge')
+            address = edge['NetworkSettings']['Networks']['openqms-preview-edge']['IPAddress']
+            env['PREVIEW_EDGE_IP'] = str(ipaddress.IPv4Address(address))
+        env['CLAMD_CONFIG_PATH'] = str(self.control / 'docker/clamav/clamd.conf')
         env['MODEL_RELAY_PATH'] = str(self.control / 'deploy/model-relay.py')
         ids = images or self.tags()
         env.update(BACKEND_IMAGE=ids['backend'], WEB_IMAGE=ids['web'])

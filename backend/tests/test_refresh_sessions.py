@@ -963,3 +963,22 @@ async def test_legacy_upgrade_issues_revocable_access(browser, db, default_facto
     assert await _me(browser, pair["access_token"]) == 200
     assert (await browser.post("/api/auth/logout", json={"refresh_token": legacy})).status_code == 204
     assert await _me(browser, pair["access_token"]) == 401
+
+
+async def test_preview_success_refunds_and_failed_source_does_not_block_other_visitors(
+    admin_client, db, default_factory, monkeypatch,
+):
+    from app.services import preview_login_limiter
+
+    monkeypatch.setattr(settings, "PREVIEW_LOGIN_PROXY_TOKEN", "test-edge-only")
+    monkeypatch.setattr(preview_login_limiter, "SOURCE_MAX", 1)
+    user = await make_loginable_viewer(db, default_factory, f"preview_{uuid.uuid4().hex[:8]}")
+    credentials = {"username": user.username, "password": VALID_PASSWORD}
+    headers = {"X-OpenQMS-Proxy": "test-edge-only", "X-OpenQMS-Client": "192.0.2.37"}
+    for _ in range(2):
+        assert (await admin_client.post("/api/auth/login", json=credentials, headers=headers)).status_code == 200
+    failed = {**credentials, "password": "wrong"}
+    assert (await admin_client.post("/api/auth/login", json=failed, headers=headers)).status_code == 401
+    other = {**headers, "X-OpenQMS-Client": "192.0.2.38"}
+    assert (await admin_client.post("/api/auth/login", json=credentials, headers=other)).status_code == 200
+    assert (await admin_client.post("/api/auth/login", json=credentials, headers=headers)).status_code == 429

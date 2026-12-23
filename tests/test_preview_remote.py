@@ -48,7 +48,18 @@ class PreviewRemoteTests(unittest.TestCase):
             values = obj.settings()
             self.assertIn(values['PREVIEW_DB_PORT'], {'25432','25433'})
             self.assertEqual((obj.project/'preview.env').stat().st_mode & 0o777,0o600)
-            self.assertEqual(len(set(values.values())), 6)
+            self.assertEqual(len(set(values.values())), 7)
+            self.assertNotIn(values['PREVIEW_LOGIN_PROXY_TOKEN'], (obj.project / 'preview.env').read_text())
+            edge = {'Name': '/' + m.helper.CADDY, 'State': {'Running': True},
+                    'NetworkSettings': {'Networks': {'openqms-preview-edge': {'IPAddress': '172.25.0.8'}}}}
+            with patch.object(obj, 'verify'), patch.object(m.prod, 'run', return_value=Mock(stdout=json.dumps([edge]))):
+                _, env = obj.compose_command(['config'])
+                self.assertEqual(env['PREVIEW_EDGE_IP'], '172.25.0.8')
+                self.assertEqual(env['PREVIEW_LOGIN_PROXY_TOKEN'], values['PREVIEW_LOGIN_PROXY_TOKEN'])
+            edge['State']['Running'] = False
+            with patch.object(obj, 'verify'), patch.object(m.prod, 'run', return_value=Mock(stdout=json.dumps([edge]))):
+                with self.assertRaises(ValueError):
+                    obj.compose_command(['config'])
             self.assertNotIn(values['MODEL_RELAY_TOKEN'], (obj.project / 'preview.env').read_text())
 
     def test_db_identity_rejects_foreign_project(self):

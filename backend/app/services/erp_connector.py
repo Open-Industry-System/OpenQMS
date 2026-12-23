@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from app.schemas.connector_input import RESTTiming
-from app.services.connector_retry import request_json, run_connector_io
+from app.services.connector_retry import ResponseBudget, request_json, run_connector_io
 from app.services.connector_security import pinned_erp_destination
 from app.services.erp_crypto import decrypt_credential
 
@@ -390,12 +390,16 @@ class RESTERPConnector(ERPConnector):
         if ep.get("cursor_field"):
             params[ep["cursor_field"]] = since.isoformat()
 
-        data = await self._request(method, path, params=params)
+        budget = ResponseBudget()
+        data = await self._request(method, path, params=params, budget=budget)
         response_path = ep.get("response_path", "")
         if response_path:
             for part in response_path.split("."):
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid ERP response path")
                 data = data.get(part, {})
-        items = data if isinstance(data, list) else data.get("items", [])
+        items = data.get("items", []) if isinstance(data, dict) else data
+        budget.check_items(items)
         return [self._map_fields(item) for item in items]
 
     async def fetch_suppliers(self, since: datetime) -> list[dict]:

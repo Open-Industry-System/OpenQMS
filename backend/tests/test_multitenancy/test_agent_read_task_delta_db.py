@@ -19,7 +19,7 @@ from app.services.tenant_schema_diff import load_snapshot_manifest
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("predecessor", [None, "tv005_agent_task_attachments", "tv009_r4b_main_merge"], ids=["fresh", "tv005-existing", "tv009-existing"])
+@pytest.mark.parametrize("predecessor", [None, "tv005_agent_task_attachments", "tv009_r4b_main_merge", "tv025_r6_main_merge"], ids=["fresh", "tv005-existing", "tv009-existing", "tv025-existing"])
 async def test_read_task_delta_owned_tenant_paths(mig_db_url, monkeypatch, predecessor):
     existing = predecessor is not None
     root = Path(__file__).resolve().parents[2]
@@ -28,6 +28,7 @@ async def test_read_task_delta_owned_tenant_paths(mig_db_url, monkeypatch, prede
     config.set_main_option("sqlalchemy.url", mig_db_url)
     await asyncio.to_thread(command.upgrade, config,
                             ({"tv005_agent_task_attachments": "20261009_agent_task_attachments",
+                              "tv025_r6_main_merge": "20261205_r6_main_merge",
                               "tv009_r4b_main_merge": "20261114_r4b_main_merge"}.get(predecessor, "head")))
     engine = create_async_engine(mig_db_url, poolclass=NullPool)
     monkeypatch.setattr(tenant_migrator, "engine", engine)
@@ -45,7 +46,7 @@ async def test_read_task_delta_owned_tenant_paths(mig_db_url, monkeypatch, prede
                 f'SELECT to_jsonb(u) - \'factory_grants_registered\' FROM "{schema}".users u ORDER BY user_id'
             ))).scalars().all()
             assert bool(await connection.scalar(text("SELECT to_regclass(:name)"),
-                                               {"name": f"{schema}.user_refresh_sessions"})) is not existing
+                                               {"name": f"{schema}.user_refresh_sessions"})) is (predecessor in {None, "tv025_r6_main_merge"})
         if existing:
             generation = tenant.generation
             await asyncio.to_thread(command.upgrade, config, "head")

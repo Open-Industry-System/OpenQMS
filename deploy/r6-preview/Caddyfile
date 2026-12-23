@@ -1,4 +1,14 @@
 {
+	servers {
+		trusted_proxies static {$PREVIEW_EDGE_IP:127.0.0.1}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+		timeouts {
+			read_header 10s
+			read_body 130s
+			idle 2m
+		}
+	}
 	admin off
 	auto_https off
 }
@@ -105,7 +115,10 @@
 					uri /engineer
 				}
 			}
-			reverse_proxy backend:8000
+			reverse_proxy backend:8000 {
+				header_up X-OpenQMS-Proxy {env.PREVIEW_LOGIN_PROXY_TOKEN}
+				header_up X-OpenQMS-Client {client_ip}
+			}
 		}
 	}
 	handle {

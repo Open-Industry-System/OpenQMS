@@ -174,6 +174,8 @@ When out-of-control rules are triggered:
 
 ## 4. MSA Measurement Systems Analysis
 
+Linearity, stability and attribute studies use factory and product-line permissions for details, measurements, results and changes. When creating a study, the system checks that the gauge and SPC characteristic match the factory and product line. A single authorized line can be inferred automatically. If you have limited access to several lines, specify a line or select a gauge or characteristic that identifies one. Historical studies without a line are visible only to users with access to all lines in that factory.
+
 ### 4.1 Gauge Management and Calibration
 
 **Gauge** is the measurement device foundation for MSA studies.

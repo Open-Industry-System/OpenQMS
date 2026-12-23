@@ -121,29 +121,38 @@ class ERPIngestionService:
             "source_updated_at": datetime.now(UTC),
             "erp_raw_data": item,
         }
-        if factory_id is not None:
-            values["factory_id"] = factory_id
-        # Try to auto-link
-        supplier_result = await db.execute(
-            select(Supplier).where(Supplier.supplier_no == item["supplier_code"])
-        )
-        supplier = supplier_result.scalar_one_or_none()
-        if supplier:
-            values["openqms_supplier_id"] = supplier.supplier_id
-            values["link_status"] = "linked"
-        else:
-            values["link_status"] = "pending"
-
+        connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
+        line = connection.product_line_code
+        values.update(factory_id=connection.factory_id, product_line_code=line)
+        # Ignore ownership and target IDs supplied in the payload. Preserve a
+        # valid manual mapping when there is no same-scope number match.
+        previous = select(ERPSupplier.openqms_supplier_id).where(
+            ERPSupplier.connection_id == connection_id,
+            ERPSupplier.factory_id == connection.factory_id,
+            ERPSupplier.supplier_code == item["supplier_code"],
+            or_(ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == line),
+        ).scalar_subquery()
+        local = Supplier.supplier_no == item["supplier_code"]
+        supplier_id = await db.scalar(select(Supplier.supplier_id).where(
+            Supplier.factory_id == connection.factory_id,
+            Supplier.product_scope.is_not_distinct_from(line),
+            or_(local, Supplier.supplier_id == previous),
+        ).order_by(local.desc()).limit(1).with_for_update(read=True))
+        values.update(openqms_supplier_id=supplier_id, link_status="linked" if supplier_id else "pending")
         stmt = pg_insert(ERPSupplier).values(**values).on_conflict_do_update(
             index_elements=["connection_id", "supplier_code"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "supplier_code")}
+            set_={k: v for k, v in values.items() if k not in ("connection_id", "supplier_code")},
+            where=(ERPSupplier.factory_id == connection.factory_id) & or_(
+                ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == line,
+            ),
         )
-        await db.execute(stmt)
+        if not (await db.execute(stmt)).rowcount:
+            raise ValueError("Invalid ERP supplier scope")
         return {"external_id": item["external_id"]}
 
     @staticmethod
     async def connection_scope(db: AsyncSession, connection_id: uuid.UUID, factory_id: uuid.UUID | None):
-        """Bind customer and shipment links to a live, stable integration scope."""
+        """Bind supplier, customer and shipment links to a live, stable integration scope."""
         connection = await db.scalar(
             select(ERPConnection).where(
                 ERPConnection.connection_id == connection_id,

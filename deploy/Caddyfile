@@ -1,4 +1,11 @@
 {
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 130s
+			idle 2m
+		}
+	}
 	admin off
 }
 

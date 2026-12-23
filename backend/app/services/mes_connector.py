@@ -24,7 +24,7 @@ from app.schemas.mes import (
     MESIngestProductionOrder,
     MESIngestScrapRecord,
 )
-from app.services.connector_retry import request_json, run_connector_io
+from app.services.connector_retry import ResponseBudget, request_json, run_connector_io
 from app.services.connector_security import credential_context, pinned_mes_destination
 from app.services.mes_crypto import decrypt_bound_credential
 
@@ -310,6 +310,8 @@ class RESTMESConnector(MESConnector):
         path: str,
         params: dict | None = None,
         json_body: dict | None = None,
+        *,
+        budget: ResponseBudget | None = None,
     ) -> dict:
         """Execute HTTP request with retry logic."""
         if method not in {"GET", "POST"}:
@@ -321,7 +323,7 @@ class RESTMESConnector(MESConnector):
 
         return await request_json(
             self._client, self._timing.retry, method=method, url=url, params=params,
-            json=json_body, headers=headers, auth=auth, follow_redirects=False,
+            json=json_body, headers=headers, auth=auth, follow_redirects=False, budget=budget,
             extensions={"sni_hostname": tls_host},
         )
 
@@ -346,6 +348,7 @@ class RESTMESConnector(MESConnector):
         if since is not None and cursor_field:
             params[cursor_field] = since.isoformat()
 
+        budget = ResponseBudget()
         all_items: list[dict] = []
         page_count = 0
         max_pages = 100
@@ -361,12 +364,13 @@ class RESTMESConnector(MESConnector):
             elif pag_type == "cursor" and next_cursor is not None:
                 params[pagination["cursor_param"]] = next_cursor
 
-            resp_json = await self._request(method, path, params=params)
+            resp_json = await self._request(method, path, params=params, budget=budget)
             items = self._get_response_data(resp_json, endpoint_name)
 
             if not items:
                 break
 
+            budget.check_items(items)
             all_items.extend(items)
             if self._probe:
                 break

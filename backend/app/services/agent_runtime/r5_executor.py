@@ -5,7 +5,7 @@ The interpreter uses only stdlib, with no platform credential files or inherited
 environment. Darwin permits the fixed loopback port. Linux uses a pipe relay to
 that port. This entry is separate from the R4b fixed launcher.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -14,6 +14,9 @@ import platform
 import subprocess
 import sys
 import tempfile
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def _sha(path):
@@ -119,6 +122,25 @@ def run_controlled(approval, *, platform_port, request, timeout=120):
             env={'LANG': 'C', 'LC_ALL': 'C'}, close_fds=True, timeout=timeout, check=False)
 
 
+class ApprovedRecipient(BaseModel):
+    """One complete credential/target pair in the host's private pilot file."""
+    model_config = ConfigDict(extra='forbid', frozen=True)
+    credential_ref: str = Field(pattern=r'^r5-env:R5_MODEL_CREDENTIAL_[A-Z0-9_]{1,64}$', repr=False)
+    kind: Literal['cloud', 'local']
+    provider: Literal['openai']
+    api_protocol: Literal['chat_completions', 'responses']
+    model: str = Field(min_length=1, max_length=100)
+    base_url: str = Field(min_length=1, repr=False)
+    allowed_addresses: tuple[str, ...] = Field(min_length=1, max_length=10, repr=False)
+
+    @field_validator('allowed_addresses')
+    @classmethod
+    def ordered_pins(cls, addresses):
+        if len(set(addresses)) != len(addresses):
+            raise ValueError('Duplicate model address')
+        return tuple(sorted(addresses))
+
+
 @dataclass(frozen=True)
 class ControlledPilot:
     approval: ExecutorApproval
@@ -131,9 +153,14 @@ class ControlledPilot:
     expires_at: object
     profile: str = 'model_d5_proposal_v1'
 
+    model_recipients: tuple[ApprovedRecipient, ...] = field(default=(), repr=False)
+
     def fingerprint(self):
         from dataclasses import asdict
         data=asdict(self)
+        # Preserve the executor fingerprint. The deployment HMAC binds the
+        # exact recipient separately, and its host approval is checked live.
+        data.pop('model_recipients')
         if self.profile == 'model_d5_proposal_v1':
             data.pop('profile')
         if self.approval.linux_runner_sha256 is None:
@@ -247,6 +274,12 @@ def parse_controlled_pilot(data):
     try:
         expected={'schema_version','artifact','artifact_sha256','interpreter','interpreter_sha256','launcher_sha256',
             'tenant_id','tenant_generation','installation_id','credential_epoch','plugin_version','platform_port','expires_at'}
+        recipients = data.get('model_recipients', [])
+        if not isinstance(recipients, list):
+            return None
+        if 'model_recipients' in data:
+            expected.add('model_recipients')
+        approved = tuple(ApprovedRecipient.model_validate(item) for item in recipients)
         version = data.get('schema_version')
         if type(version) is not int:
             return None
@@ -273,17 +306,16 @@ def parse_controlled_pilot(data):
             verify_sandbox(approval, approval.linux_worker_source())
         return ControlledPilot(approval,UUID(data['tenant_id']),data['tenant_generation'],UUID(data['installation_id']),
             data['credential_epoch'],data['plugin_version'],data['platform_port'],expiry,
-            profile=data.get('profile', 'model_d5_proposal_v1'))
+            profile=data.get('profile', 'model_d5_proposal_v1'), model_recipients=approved)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return None
 
 
-def resolve_credential(reference):
+def resolve_credential(recipient: ApprovedRecipient):
     """Platform-only environment namespace; never copy this env to a plugin."""
-    import re
-    if not isinstance(reference,str) or re.fullmatch(r'r5-env:R5_MODEL_CREDENTIAL_[A-Z0-9_]{1,64}',reference) is None:
+    if not isinstance(recipient, ApprovedRecipient):
         raise PermissionError('Model credential unavailable')
-    value=os.environ.get(reference.removeprefix('r5-env:'))
+    value=os.environ.get(recipient.credential_ref.removeprefix('r5-env:'))
     if not value: raise PermissionError('Model credential unavailable')
     return value
 

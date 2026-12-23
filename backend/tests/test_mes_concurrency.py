@@ -1410,8 +1410,9 @@ class TestConfigNormalization:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["timed out", "byte limit"])
 async def test_mes_deadline_does_not_advance_checkpoint_or_block_later_job(
-    db, test_connection, mes_session_factory, mes_rest_transport, monkeypatch,
+    db, test_connection, mes_session_factory, mes_rest_transport, monkeypatch, error,
 ):
     from datetime import UTC
 
@@ -1436,6 +1437,8 @@ async def test_mes_deadline_does_not_advance_checkpoint_or_block_later_job(
     async def respond(request):
         paths.append(request.url.path)
         if request.url.path == "/api/orders":
+            if error == "byte limit":
+                return httpx.Response(200, headers={"Content-Length": str(connector_retry.MAX_PAGE_BYTES + 1)})
             await asyncio.Event().wait()
         return httpx.Response(200, json=[])
 
@@ -1445,7 +1448,8 @@ async def test_mes_deadline_does_not_advance_checkpoint_or_block_later_job(
         failed = await observer.get(MESSyncJob, jobs[0].job_id)
         ok = await observer.get(MESSyncJob, jobs[1].job_id)
         assert failed.status == "failed" and failed.checkpoint == checkpoint
-        assert "timed out" in failed.error_message and failed.claim_token is None
+        assert error in failed.error_message and failed.claim_token is None
+        assert failed.consecutive_failures == 1 and failed.next_run_at > datetime.now(UTC)
         assert ok.status == "completed" and ok.claim_token is None
         assert paths == ["/api/orders", "/api/equipment"]
         assert not await MESSyncService.claim_jobs(observer, test_connection.connection_id)

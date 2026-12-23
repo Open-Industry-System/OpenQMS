@@ -52,7 +52,7 @@ REQUIRED_ENV_KEYS = {
     "VITE_PUBLIC_DEMO_PASSWORD",
     "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS",
 }
-EXPECTED_SERVICES = {"db", "redis", "neo4j", "backend", "graph-worker", "web", "model-relay"}
+EXPECTED_SERVICES = {"db", "redis", "neo4j", "backend", "graph-worker", "web", "model-relay", "clamav"}
 EXPECTED_IPS = {
     "web": "172.30.0.10",
     "backend": "172.30.0.20",
@@ -395,7 +395,7 @@ def test_static_production_stack_contract():
                 "ERP_ALLOWED_ORIGINS",
                 "MES_ALLOWED_ORIGINS",
             )
-        } | {"DEMO_ACCOUNT_MODE": "${DEMO_ACCOUNT_MODE:-disabled}", "AI_RELAY_ONLY": "'true'"} | _relay_settings("${MODEL_RELAY_TOKEN:?}"),
+        } | {"AGENT_TASK_ATTACHMENT_CLAMAV_HOST": "clamav", "DEMO_ACCOUNT_MODE": "${DEMO_ACCOUNT_MODE:-disabled}", "AI_RELAY_ONLY": "'true'"} | _relay_settings("${MODEL_RELAY_TOKEN:?}"),
     )
     _assert_exact_environment(
         _mapping_block(graph_worker, "environment"),
@@ -422,6 +422,7 @@ def test_static_production_stack_contract():
         },
     )
     assert _depends_on_conditions(backend) == {
+        "clamav": "service_started",
         "model-relay": "service_healthy",
         "db": "service_healthy",
         "redis": "service_healthy",
@@ -540,6 +541,7 @@ def test_rendered_production_compose_contract(tmp_path):
     assert rendered["name"] == "openqms"
     assert set(services) == EXPECTED_SERVICES
     assert set(rendered["volumes"]) == {
+        "clamav_definitions",
         "pgdata_prod",
         "neo4j_data_prod",
         "caddy_data",
@@ -559,6 +561,7 @@ def test_rendered_production_compose_contract(tmp_path):
         "0.0.0.0",
         "--port",
         "8000",
+        "--limit-concurrency=128",
         "--proxy-headers",
         "--forwarded-allow-ips=172.30.0.10",
     ]
@@ -638,7 +641,7 @@ def test_rendered_production_compose_contract(tmp_path):
     }
     _assert_exact_environment(
         services["backend"]["environment"],
-        {key: example[key] for key in backend_environment_keys} | {"AI_RELAY_ONLY": "true"} | _relay_settings(token),
+        {key: example[key] for key in backend_environment_keys} | {"AI_RELAY_ONLY": "true", "AGENT_TASK_ATTACHMENT_CLAMAV_HOST": "clamav"} | _relay_settings(token),
     )
     worker_environment_keys = (
         "DATABASE_URL",
@@ -661,8 +664,13 @@ def test_rendered_production_compose_contract(tmp_path):
     assert services["graph-worker"]["environment"]["E2E_MODE"] == "false"
     assert services["graph-worker"]["environment"]["TENANT_MODE"] == "single"
     _assert_healthy_dependencies(
-        services["backend"]["depends_on"], {"db", "redis", "neo4j", "model-relay"}
+        {k: v for k, v in services["backend"]["depends_on"].items() if k != "clamav"},
+        {"db", "redis", "neo4j", "model-relay"}
     )
+    assert services["backend"]["depends_on"]["clamav"]["condition"] == "service_started"
+    assert rendered["networks"]["scan"]["internal"]
+    assert {name for name, svc in services.items() if "scan" in svc["networks"]} == {"backend", "clamav"}
+    assert set(services["clamav"]["networks"]) == {"scan", "scan_updates"}
     _assert_healthy_dependencies(
         services["graph-worker"]["depends_on"], {"db", "neo4j"}
     )

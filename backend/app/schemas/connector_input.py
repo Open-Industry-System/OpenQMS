@@ -6,9 +6,9 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 
 class ConnectorInput(BaseModel):
-    @model_validator(mode="before")
-    @classmethod
-    def check_structure(cls, payload: Any) -> Any:
+    @staticmethod
+    def validate_and_count(payload: Any) -> int:
+        """Apply the shared limits and return the number of JSON values."""
         remaining = 32_768
 
         def visit(value: Any, depth: int) -> None:
@@ -32,6 +32,12 @@ class ConnectorInput(BaseModel):
                     visit(item, depth + 1)
 
         visit(payload, 0)
+        return 32_768 - remaining
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_structure(cls, payload: Any) -> Any:
+        cls.validate_and_count(payload)
         if isinstance(payload, dict):
             for key in ("raw_data", "config"):
                 if isinstance(payload.get(key), dict):

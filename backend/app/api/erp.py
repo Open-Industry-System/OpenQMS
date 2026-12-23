@@ -4,7 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.erp_deps import require_erp_api_key
@@ -19,6 +19,7 @@ from app.core.factory_scope import (
 )
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
+from app.models.audit import AuditLog
 from app.models.customer_quality import Customer
 from app.models.erp import (
     ERPConnection,
@@ -33,6 +34,7 @@ from app.models.erp import (
     ERPSupplier,
     ERPSyncJob,
 )
+from app.models.supplier import Supplier
 from app.schemas import erp as schemas
 from app.services.connector_retry import allow_probe
 from app.services.erp_connector import test_erp_connection
@@ -391,12 +393,69 @@ async def ingest_data(
 # Data queries
 # ---------------------------------------------------------------------------
 
+def _supplier_scope(query, *, check_target=True):
+    """Apply to a scoped ERP connection join. Quarantine invalid legacy links."""
+    query = query.where(
+        ERPSupplier.factory_id == ERPConnection.factory_id,
+        or_(ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == ERPConnection.product_line_code),
+    )
+    if check_target:
+        query = query.where(or_(
+            ERPSupplier.openqms_supplier_id.is_(None),
+            select(Supplier.supplier_id).where(
+                Supplier.supplier_id == ERPSupplier.openqms_supplier_id,
+                Supplier.factory_id == ERPSupplier.factory_id,
+                Supplier.product_scope.is_not_distinct_from(ERPConnection.product_line_code),
+            ).exists(),
+        ))
+    return query
+
+
+async def _supplier_record(db, scope, supplier_id, *, write=False, target_id=None):
+    source = _supplier_scope(
+        apply_integration_scope(select(ERPSupplier), ERPSupplier, ERPConnection, scope),
+        check_target=not write,
+    ).where(ERPSupplier.erp_supplier_id == supplier_id).execution_options(populate_existing=True)
+    supplier = await db.scalar(source)
+    if supplier is None:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    if not write:
+        return supplier
+
+    # Match import lock order: connection, optional target, ERP mapping.
+    try:
+        parent = await ERPIngestionService.connection_scope(db, supplier.connection_id, supplier.factory_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Supplier not found") from exc
+    if target_id is not None:
+        target = await authorize_object(db, scope, Supplier, target_id, Module.SUPPLIER, lock=True)
+        check_product_line_access(target.product_scope, scope)
+        if target.factory_id != parent.factory_id or target.product_scope != parent.product_line_code:
+            raise HTTPException(status_code=404, detail="Supplier not found")
+    supplier = await db.scalar(source.where(
+        ERPSupplier.connection_id == parent.connection_id,
+    ).with_for_update(of=ERPSupplier))
+    if supplier is None:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    supplier.openqms_supplier_id = target_id
+    supplier.link_status = "linked" if target_id else "unlinked"
+    db.add(AuditLog(
+        table_name="erp_suppliers", record_id=supplier_id, factory_id=supplier.factory_id,
+        action="ERP_SUPPLIER_LINK" if target_id else "ERP_SUPPLIER_UNLINK",
+        new_values={"supplier_id": str(target_id) if target_id else None}, operated_by=scope.user.user_id,
+    ))
+    await db.commit()
+    return supplier
+
+
 async def _list_entities(
     db: AsyncSession, scope: RequestScope, model, out_schema,
     page: int, page_size: int,
     filters: dict = None,
 ):
     query = apply_integration_scope(select(model), model, ERPConnection, scope)
+    if model is ERPSupplier:
+        query = _supplier_scope(query.execution_options(populate_existing=True))
 
     if filters:
         for field, value in filters.items():
@@ -439,10 +498,7 @@ async def get_supplier(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="权限不足")
 
-    sup = await db.get(ERPSupplier, supplier_id)
-    if not sup:
-        raise HTTPException(status_code=404, detail="Supplier not found")
-    await _check_factory_access(sup, scope, db)
+    sup = await _supplier_record(db, scope, supplier_id)
     perm = await get_user_permission(scope.user, Module.ERP, db)
     return schemas.SupplierOut.model_validate(_mask_entity(sup, perm.value))
 
@@ -458,13 +514,7 @@ async def link_supplier(
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="权限不足")
 
-    sup = await db.get(ERPSupplier, supplier_id)
-    if not sup:
-        raise HTTPException(status_code=404, detail="Supplier not found")
-    await _check_factory_access(sup, scope, db)
-    sup.openqms_supplier_id = data.supplier_id
-    sup.link_status = "linked"
-    await db.commit()
+    sup = await _supplier_record(db, scope, supplier_id, write=True, target_id=data.supplier_id)
     perm = await get_user_permission(scope.user, Module.ERP, db)
     return schemas.SupplierOut.model_validate(_mask_entity(sup, perm.value))
 
@@ -479,13 +529,7 @@ async def unlink_supplier(
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="权限不足")
 
-    sup = await db.get(ERPSupplier, supplier_id)
-    if not sup:
-        raise HTTPException(status_code=404, detail="Supplier not found")
-    await _check_factory_access(sup, scope, db)
-    sup.openqms_supplier_id = None
-    sup.link_status = "unlinked"
-    await db.commit()
+    sup = await _supplier_record(db, scope, supplier_id, write=True)
     perm = await get_user_permission(scope.user, Module.ERP, db)
     return schemas.SupplierOut.model_validate(_mask_entity(sup, perm.value))
 
@@ -696,6 +740,8 @@ async def get_dashboard(
         query = apply_integration_scope(select(*columns).select_from(model), model, ERPConnection, scope)
         if model is not ERPConnection:
             query = query.where(model.factory_id == ERPConnection.factory_id)
+        if model is ERPSupplier:
+            query = _supplier_scope(query)
         return query
 
     conn_active, conn_total = (await db.execute(scoped(

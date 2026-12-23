@@ -6,7 +6,7 @@ import pytest
 from app.core.tenant_transaction import TenantUnavailable
 from app.services import tenant_migrator, tenant_schema_diff
 
-TARGET = "tv025_r6_main_merge"
+TARGET = "tv026_security_scope"
 
 
 def test_read_tasks_are_reviewed_current_target():
@@ -26,6 +26,7 @@ def test_read_tasks_are_reviewed_current_target():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state,predecessor", [
+    ("r6_merged_head", "tv025_r6_main_merge"),
     ("empty", None),
     ("agent_product_predecessor", "tv015_module_gate_evidence"),
     ("agent_product_head", "tv016_agent_product_gates"),

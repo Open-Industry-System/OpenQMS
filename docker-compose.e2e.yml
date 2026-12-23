@@ -26,6 +26,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       SECRET_KEY: openqms-isolated-e2e-only-signing-key
       NEO4J_PASSWORD: ""
+      AGENT_TASK_ATTACHMENT_CLAMAV_HOST: clamav
       E2E_MODE: "1"
       TENANT_MODE: single
       LLM_PROVIDER: ${LLM_PROVIDER:-}

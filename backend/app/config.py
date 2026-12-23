@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = "dev-secret-key-change-in-production"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    PPAP_EVIDENCE_ALLOWED_ORIGINS: str = ""
     CAPA_D4_TEXT_PREVIEW_ENABLED: bool = False
     AGENT_TASK_RUNTIME_ENABLED: bool = False
     AGENT_TASK_ATTACHMENTS_ENABLED: bool = False
@@ -68,6 +69,7 @@ class Settings(BaseSettings):
     # E2E test mode: enables /api/e2e/* endpoints. NEVER true in production.
     E2E_MODE: bool = False
     # Independent of frontend display flags and seed output suppression.
+    PREVIEW_LOGIN_PROXY_TOKEN: str = ""
     DEMO_ACCOUNT_MODE: Literal["disabled", "viewer", "public", "preview"] = "disabled"
 
     # Multi-tenant mode: "single" (default, no tenant resolution),

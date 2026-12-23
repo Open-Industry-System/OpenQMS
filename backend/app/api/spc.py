@@ -1,11 +1,12 @@
 from typing import List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select as sa_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
+from app.core.authorized_upload import UPLOAD_SCHEMA, read_authorized_upload, reserve_upload
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import (
     check_factory_access,
@@ -267,18 +268,18 @@ async def correct_sample(
     return await _sample_out(db, batch)
 
 
-@router.post("/inspection-characteristics/{ic_id}/samples/import")
+@router.post("/inspection-characteristics/{ic_id}/samples/import", openapi_extra=UPLOAD_SCHEMA)
 async def import_samples(
     ic_id: UUID,
-    file: UploadFile = File(...),
+    request: Request,
     db: AsyncSession = Depends(get_db),
-    scope: RequestScope = Depends(get_request_scope),
+    scope: RequestScope = Depends(reserve_upload),
 ):
     from dataclasses import asdict
 
     from fastapi.responses import JSONResponse
 
-    from app.utils.excel import ExcelParseError, parse_upload, read_upload_bounded
+    from app.utils.excel import ExcelParseError, parse_upload
 
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
@@ -289,7 +290,7 @@ async def import_samples(
         raise HTTPException(status_code=404, detail="inspection characteristic not found")
     _check_factory_access(ic, scope)
 
-    raw = await read_upload_bounded(file)
+    raw = (await read_authorized_upload(request)).data
 
     if ic.chart_type in ("p", "np", "c", "u"):
         header_mapping = {"批次号*": "batch_no", "采样时间*": "sampled_at", "检验数": "inspected_count", "缺陷数": "defect_count"}

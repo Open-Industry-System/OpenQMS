@@ -156,6 +156,10 @@ When creating a REST connector, the following parameters need to be configured:
 
 Both ERP and MES REST connections accept a timeout of 1–30 seconds, 0–3 retries, and 1–3 backoff values of 0.1–10 seconds each. The last value is reused if needed. A numeric `Retry-After` can extend a delay up to 10 seconds. Correct out-of-range legacy settings before synchronizing. Each fetch or push has a 30-second deadline including DNS, pagination and retries. Connection tests have a 10-second deadline and share a limit of 5 per user and 20 per tenant per minute. Wait one minute after HTTP 429 before testing again.
 
+ERP and MES REST endpoints must return uncompressed UTF-8 JSON. The connector requests `Accept-Encoding: identity`, rejects compressed responses and excessive declared lengths before reading, and checks the actual length while streaming. Each page allows up to 1 MiB, 1,000 records, 32,768 JSON values and 12 nesting levels. Each fetch allows up to 4 MiB, 4,096 records and 65,536 JSON values across pages. Bytes read before a retry count toward this limit. Reduce page sizes or sync windows upstream and disable forced compression.
+
+Each backend worker runs up to four connector operations concurrently. Queue time counts toward the deadline. On a limit violation, the connector closes the stream without retrying the request. The sync job records a failure and keeps its checkpoint. Automatic retries wait at least 60 seconds. Three consecutive failures of the same job deactivate the connection.
+
 **Authentication Configuration (`config.auth_type`):**
 
 | Type | Description | Additional Parameters |
@@ -241,6 +245,8 @@ Each supplier/customer record has a `link_status` field with the following value
 | `unlinked` | Link has been removed |
 
 Linking is done via `/api/erp/suppliers/{id}/link` and `/api/erp/customers/{id}/link` endpoints (requires EDIT permission), establishing a bidirectional reference between the external ERP supplier and the OpenQMS `suppliers` table.
+
+Automatic supplier links require a matching factory, supplier number and supply product line. Connections without a product line can only link to suppliers without one. Manual links also require view permission on the target supplier. The supplier list, link rates and risk metrics exclude conflicting legacy links. The upgrade flags these mappings as `ERP_SUPPLIER_SCOPE_REVIEW` in the audit log and preserves existing records. Administrators can review each ERP supplier ID in the log before unlinking or correcting the mapping.
 
 Automatic customer matching is confined to the connection’s factory. Manual links also require Customer Quality view permission on the target. Each shipment import rechecks existing links and merges records only within the same factory, product line, customer, batch and date. Review legacy cross-factory links before retrying imports.
 

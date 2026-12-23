@@ -216,14 +216,16 @@ class TestIngestion:
     """Supplier auto-link, PO reference error, shipment creates ShipmentRecord."""
 
     @pytest.mark.asyncio
-    async def test_supplier_auto_link(self, erp_db: AsyncSession, erp_admin: User):
-        """Supplier ingestion should auto-link when supplier_no matches."""
+    @pytest.mark.parametrize("line", ["DC-DC-100", None])
+    async def test_supplier_auto_link(self, erp_db: AsyncSession, erp_admin: User, line):
+        """A matching number alone never overrides missing product scope."""
         suffix = uuid.uuid4().hex[:8]
         supplier_no = f"SUP-{suffix}"
 
         # Create an OpenQMS supplier
         supplier = Supplier(
             supplier_no=supplier_no,
+            product_scope=line,
             name="Test Supplier",
             short_name="TS",
             status="approved",
@@ -253,8 +255,10 @@ class TestIngestion:
             )
         )
         erp_sup = result.scalar_one()
-        assert erp_sup.link_status == "linked"
-        assert erp_sup.openqms_supplier_id == supplier.supplier_id
+        if line is None:
+            assert erp_sup.link_status == "pending" and erp_sup.openqms_supplier_id is None
+        else:
+            assert erp_sup.link_status == "linked" and erp_sup.openqms_supplier_id == supplier.supplier_id
 
     @pytest.mark.asyncio
     async def test_po_reference_error_when_supplier_not_found(
@@ -535,7 +539,8 @@ class TestDAGGating:
 
 
 @pytest.mark.asyncio
-async def test_erp_deadline_yields_to_next_connection(erp_db, erp_admin, monkeypatch):
+@pytest.mark.parametrize("error", ["timed out", "byte limit"])
+async def test_erp_deadline_yields_to_next_connection(erp_db, erp_admin, monkeypatch, error):
     import asyncio
     from datetime import UTC
 
@@ -560,6 +565,14 @@ async def test_erp_deadline_yields_to_next_connection(erp_db, erp_admin, monkeyp
 
         async def fetch_suppliers(self, since):
             if self.name == "slow":
+                if error == "byte limit":
+                    import httpx
+
+                    def respond(request):
+                        return httpx.Response(200, headers={"Content-Length": str(connector_retry.MAX_PAGE_BYTES + 1)})
+
+                    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                        return await connector_retry.request_json(client, None, "GET", "https://erp.example")
                 await asyncio.Event().wait()
             return []
 
@@ -569,8 +582,10 @@ async def test_erp_deadline_yields_to_next_connection(erp_db, erp_admin, monkeyp
     monkeypatch.setattr(erp_service, "get_erp_connector", TestConnector)
     async with AsyncSession(bind=erp_db.bind, expire_on_commit=False, join_transaction_mode="create_savepoint") as db:
         failed = await asyncio.wait_for(ERPSyncService._run_single_sync_job(db, "suppliers"), 3)
-        assert failed["status"] == "failed" and "timed out" in failed["error"]
-        assert (await db.get(ERPSyncJob, jobs[0].job_id)).checkpoint == checkpoint
+        assert failed["status"] == "failed" and error in failed["error"]
+        saved = await db.get(ERPSyncJob, jobs[0].job_id)
+        assert saved.checkpoint == checkpoint
+        assert saved.consecutive_failures == 1 and saved.next_run_at > datetime.now(UTC)
         ok = await ERPSyncService._run_single_sync_job(db, "suppliers")
         assert ok["status"] == "completed" and closed == ["slow", "normal"]
 

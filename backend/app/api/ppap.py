@@ -2,9 +2,10 @@ import re
 import uuid
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.authorized_upload import UPLOAD_SCHEMA, read_authorized_upload, reserve_upload
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import check_product_line_access, is_factory_visible, resolve_create_factory_id
 from app.core.permissions import Module, PermissionLevel, get_user_permission
@@ -139,6 +140,7 @@ async def download_customer_package(
     return Response(content, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="{filename}-V{revision}-customer.zip"',
         "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
     })
 
 
@@ -222,13 +224,13 @@ async def update_ppap_element(
         raise HTTPException(400, str(e))
 
 
-@router.put("/{ppap_id}/elements/{element_id}/evidence", response_model=ppap_schemas.PPAPElementResponse)
+@router.put("/{ppap_id}/elements/{element_id}/evidence", response_model=ppap_schemas.PPAPElementResponse, openapi_extra=UPLOAD_SCHEMA)
 async def upload_ppap_evidence(
     ppap_id: uuid.UUID,
     element_id: uuid.UUID,
-    file: UploadFile = File(...),
+    request: Request,
     db: AsyncSession = Depends(get_db),
-    scope: RequestScope = Depends(get_request_scope),
+    scope: RequestScope = Depends(reserve_upload),
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
     if level < PermissionLevel.CREATE:
@@ -237,9 +239,12 @@ async def upload_ppap_evidence(
     element = next((item for item in ppap.current_elements if item.element_id == element_id), None)
     if element is None:
         raise HTTPException(404, "PPAP element not found")
-    data = await file.read(ppap_package_service.MAX_EVIDENCE_BYTES + 1)
+    file = await read_authorized_upload(request)
+    data = file.data
     try:
-        element = await ppap_package_service.store_evidence(db, element, file.filename or "", data, scope.user.user_id)
+        element = await ppap_package_service.store_evidence(
+            db, element, file.filename or "", data, scope.user.user_id, content_type=file.content_type,
+        )
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
     return ppap_schemas.PPAPElementResponse.model_validate(element)
@@ -259,13 +264,17 @@ async def download_ppap_evidence(
     element = next((item for item in ppap.elements if item.element_id == element_id), None)
     if element is None:
         raise HTTPException(404, "PPAP evidence not found")
-    evidence = await ppap_package_service.read_evidence(db, element)
+    try:
+        evidence = await ppap_package_service.read_evidence(db, element)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     if evidence is None:
         raise HTTPException(404, "PPAP evidence not found")
     filename, content = evidence
     return Response(content, media_type="application/octet-stream", headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
         "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
     })
 
 

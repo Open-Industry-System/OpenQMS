@@ -107,6 +107,18 @@ def deployment_pilot(db, row, *, installation_id=None):
     return pilot
 
 
+def _approved_recipient(pilot, row):
+    from app.services.agent_runtime.r5_executor import ApprovedRecipient
+    try:
+        target = ApprovedRecipient.model_validate(row, from_attributes=True)
+    except ValueError:
+        raise PermissionError(UNAVAILABLE) from None
+    matches = [entry for entry in pilot.model_recipients if entry == target]
+    if len(matches) != 1:
+        raise PermissionError(UNAVAILABLE)
+    return matches[0]
+
+
 def deployment_profile(row):
     profile = row.executor_pins.get('profile', R5_PROFILE)
     if profile not in {R5_PROFILE, R6_PROFILE, D4_PROFILE}:
@@ -120,13 +132,13 @@ async def register_deployment(db, actor, request, *, installation_id=None):
     request = DeploymentCreate.model_validate(request)
     if request.kind not in {'local','cloud'} or request.provider != 'openai':
         raise ValueError(UNAVAILABLE)
-    addresses = _addresses(request.base_url)
-    if addresses != sorted(set(request.allowed_addresses)):
-        raise ValueError(UNAVAILABLE)
     pilot = select_controlled_pilot(db, installation_id=installation_id)
     if pilot is None:
         raise PermissionError(UNAVAILABLE)
     pilot.approval.verify()
+    _approved_recipient(pilot, request)
+    if _addresses(request.base_url) != sorted(request.allowed_addresses):
+        raise ValueError(UNAVAILABLE)
     row = AgentModelDeployment(deployment_id=uuid4(), **request.model_dump(),
         tenant_generation=_namespace(db).generation, executor_pins=_pins(pilot), created_by=actor.user_id,
         enabled=True)
@@ -161,7 +173,8 @@ async def deployment(db, deployment_id, *, lock=False, installation_id=None):
         raise PermissionError(UNAVAILABLE)
     if not hmac.compare_digest(row.config_hmac, _digest(db, row)):
         raise PermissionError(UNAVAILABLE)
-    deployment_pilot(db, row, installation_id=installation_id)
+    pilot = deployment_pilot(db, row, installation_id=installation_id)
+    _approved_recipient(pilot, row)
     try:
         addresses = _addresses(row.base_url)
     except (OSError,ValueError):
@@ -293,6 +306,24 @@ async def infer(db, identity, request):
     return result
 
 
+async def delivery_client(db, task, deployment_id):
+    """Reacquire the original binding after committing the control attempt."""
+    from app.services.agent import provider_adapter
+    row = await task_deployment(db, task, lock=True)
+    if row.deployment_id != deployment_id:
+        raise PermissionError(UNAVAILABLE)
+    pilot = deployment_pilot(db, row, installation_id=task.preferred_installation_id)
+    recipient = _approved_recipient(pilot, row)
+    resolver = db.info.get('r5_credential_resolver')
+    if not callable(resolver): raise PermissionError(UNAVAILABLE)
+    secret = resolver(recipient)
+    if not isinstance(secret, str) or not secret: raise PermissionError(UNAVAILABLE)
+    options = {'transport': PinnedTransport(row)}
+    if _api_protocol(row) == 'responses':
+        options['api_protocol'] = 'responses'
+    return provider_adapter.build_deployment_client(recipient.provider, recipient.model, recipient.base_url, secret, **options)
+
+
 async def send_context(db, identity, *, snapshot, messages, tools):
     from app.services.agent_runtime import runtime_access, d5_commands
     from app.services import capa_d5_proposals
@@ -302,14 +333,7 @@ async def send_context(db, identity, *, snapshot, messages, tools):
     d5_commands.require_r5_admission(current)
     await require_current_root_use(db, current)
     row = await task_deployment(db, current.task, lock=True)
-    resolver = db.info.get('r5_credential_resolver')
-    if not callable(resolver): raise PermissionError(UNAVAILABLE)
-    secret = resolver(row.credential_ref)
-    if not isinstance(secret, str) or not secret: raise PermissionError(UNAVAILABLE)
-    options = {'transport': PinnedTransport(row)}
-    if _api_protocol(row) == 'responses':
-        options['api_protocol'] = 'responses'
-    client = provider_adapter.build_deployment_client(row.provider, row.model, row.base_url, secret, **options)
+    client = None
     try:
         # The durable control attempt is separate from usable delivered basis.
         # A crash/unknown response can leave an attempt, never a source grant.
@@ -329,7 +353,7 @@ async def send_context(db, identity, *, snapshot, messages, tools):
         await require_current_root_use(db, current)
         if snapshot is not None:
             current, _, _ = await capa_d5_proposals.validate_d5_context_for_release(db, current, snapshot=snapshot)
-        await task_deployment(db, current.task, lock=True)
+        client = await delivery_client(db, current.task, deployment_id)
         from app.services.egress_guard import suppress_sdk_payload_logs
         with suppress_sdk_payload_logs():
             turn = await provider_adapter.chat_with_tools(client, messages, tools)
@@ -346,7 +370,8 @@ async def send_context(db, identity, *, snapshot, messages, tools):
         await db.rollback()
         raise PermissionError(UNAVAILABLE) from None
     finally:
-        await client.client.close()
+        if client is not None:
+            await client.client.close()
     # Closing an actual transport is an await too. Historical delivery remains
     # committed, while a revoked employee receives no derived response.
     current = await runtime_access.refresh_runtime_identity(db, current)

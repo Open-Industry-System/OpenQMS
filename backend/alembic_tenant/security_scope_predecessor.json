@@ -1,0 +1,32 @@
+{
+  "added": [
+    [
+      "constraint",
+      "erp_suppliers.fk_erp_supplier_factory_target"
+    ],
+    [
+      "constraint",
+      "iqc_aql_configs.ck_iqc_aql_config_scope"
+    ],
+    [
+      "constraint",
+      "suppliers.uq_supplier_factory_id"
+    ],
+    [
+      "index",
+      "suppliers.uq_supplier_factory_id"
+    ]
+  ],
+  "replaced": [
+    [
+      "column",
+      "iqc_aql_configs.factory_id",
+      "uuid|true|||"
+    ],
+    [
+      "index",
+      "iqc_aql_configs.uq_config_key_product_line",
+      "CREATE UNIQUE INDEX uq_config_key_product_line ON iqc_aql_configs USING btree (config_key, product_line_code) WHERE (product_line_code IS NOT NULL)|true|true"
+    ]
+  ]
+}

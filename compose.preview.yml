@@ -121,12 +121,32 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+  clamav:
+    image: clamav/clamav:1.4.3_base@sha256:be37f82c9cccf6c2559a44b8fb537e6f11e8547b37988650b169c4540c2f298c
+    labels: *labels
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 3g
+    pids_limit: 96
+    security_opt: [no-new-privileges:true]
+    networks: [scan, scan_updates]
+    volumes:
+      - clamav_definitions:/var/lib/clamav
+      - ${CLAMD_CONFIG_PATH:?}:/etc/clamav/clamd.conf:ro
+    # The application checks every verdict. Cold definition downloads must
+    # not prevent unrelated services from starting.
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
   backend:
     <<: *bounded
     image: ${BACKEND_IMAGE:?immutable image ID required}
-    networks: [private, model]
+    networks: [private, model, scan]
     environment:
       <<: *app-env
+      AGENT_TASK_ATTACHMENT_CLAMAV_HOST: clamav
+      PREVIEW_LOGIN_PROXY_TOKEN: ${PREVIEW_LOGIN_PROXY_TOKEN:?}
       LLM_PROVIDER: openai
       AI_RELAY_ONLY: 'true'
       LLM_API_KEY: ${MODEL_RELAY_TOKEN:?}
@@ -137,8 +157,9 @@ services:
       EMBEDDING_MODEL: text-embedding-3-small
       EMBEDDING_BASE_URL: http://model-relay:18564/v1
     volumes: ["${PREVIEW_INITIALIZER_PATH:?}:/run/openqms-preview-initialize.py:ro"]
-    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, '8000', --no-proxy-headers]
+    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, '8000', --limit-concurrency=128, --no-proxy-headers]
     depends_on:
+      clamav: {condition: service_started}
       model-relay: {condition: service_healthy}
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -158,6 +179,9 @@ services:
   web:
     <<: *bounded
     image: ${WEB_IMAGE:?immutable image ID required}
+    environment:
+      PREVIEW_EDGE_IP: ${PREVIEW_EDGE_IP:?}
+      PREVIEW_LOGIN_PROXY_TOKEN: ${PREVIEW_LOGIN_PROXY_TOKEN:?}
     volumes:
       - /etc/openqms/preview-Caddyfile:/etc/caddy/Caddyfile:ro
     networks:
@@ -167,6 +191,11 @@ services:
     depends_on:
       backend: {condition: service_healthy}
 networks:
+  scan:
+    internal: true
+    labels: *labels
+  scan_updates:
+    labels: *labels
   model:
     internal: true
     labels: *labels
@@ -179,6 +208,8 @@ networks:
     external: true
     name: openqms-preview-edge
 volumes:
+  clamav_definitions:
+    labels: *labels
   pgdata:
     labels: *labels
   neo4jdata:

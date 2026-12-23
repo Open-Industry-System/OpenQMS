@@ -1,16 +1,22 @@
 import uuid
-from datetime import date as date_type, datetime
+from datetime import date as date_type
+from datetime import datetime
 from io import BytesIO
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
+from app.core.authorized_upload import UPLOAD_SCHEMA, read_authorized_upload, reserve_upload
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import (
-    check_factory_access, check_product_line_access, is_factory_visible, resolve_create_factory_id, validate_factory_invariant,
+    check_factory_access,
+    check_product_line_access,
+    is_factory_visible,
+    resolve_create_factory_id,
+    validate_factory_invariant,
 )
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
@@ -102,11 +108,11 @@ async def export_suppliers(
 
 
 # Import MUST be before "/{supplier_id}"
-@router.post("/import")
+@router.post("/import", openapi_extra=UPLOAD_SCHEMA)
 async def import_suppliers(
-    file: UploadFile = File(...),
+    request: Request,
     db: AsyncSession = Depends(get_db),
-    scope: RequestScope = Depends(get_request_scope),
+    scope: RequestScope = Depends(reserve_upload),
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.CREATE:
@@ -115,10 +121,15 @@ async def import_suppliers(
 
     from fastapi.responses import JSONResponse
 
-    from app.utils.excel import ExcelParseError, parse_upload, read_upload_bounded
+    from app.utils.excel import ExcelParseError, parse_upload
     from app.utils.excel import ImportError as ExcelImportError
 
-    raw = await read_upload_bounded(file)
+    try:
+        factory_id = await resolve_create_factory_id(db, scope)
+        check_factory_access(factory_id, scope)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    raw = (await read_authorized_upload(request)).data
 
     header_mapping = {
         "名称*": "name", "简称*": "short_name",
@@ -131,11 +142,6 @@ async def import_suppliers(
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 
-    try:
-        factory_id = await resolve_create_factory_id(db, scope)
-        check_factory_access(factory_id, scope)
-    except ValueError as error:
-        raise HTTPException(400, str(error)) from error
     errors = []
     valid_rows = []
     for row in rows:

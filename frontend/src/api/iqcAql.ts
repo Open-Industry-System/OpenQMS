@@ -131,8 +131,10 @@ export async function listAqlConfigs(productLineCode?: string) {
   return data as AqlConfig[];
 }
 
-export async function updateAqlConfig(configKey: string, payload: { config_value: string }) {
-  const { data } = await client.put(`/api/iqc/aql-config/${configKey}`, payload);
+export async function updateAqlConfig(configKey: string, payload: { config_value: string }, productLineCode?: string) {
+  const { data } = await client.put(`/iqc/aql-config/${encodeURIComponent(configKey)}`, payload, {
+    params: { product_line_code: productLineCode },
+  });
   return data as AqlConfig;
 }
 

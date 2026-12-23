@@ -162,6 +162,16 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     strict_tenant_search_path_sql(tenant_schema)
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
+    # Compare the prior catalog strictly, including the old non-null column
+    # and index definitions. Never filter the tenant side of the comparison.
+    if (baseline_only or predecessor is not None) and ("constraint", "iqc_aql_configs.ck_iqc_aql_config_scope") in reference:
+        delta = json.loads((MANIFEST_PATH.parents[1] / "security_scope_predecessor.json").read_text())
+        for kind, key in delta["added"]:
+            reference.pop((kind, key), None)
+        for kind, key, definition in delta["replaced"]:
+            reference[(kind, key)] = definition
+    if predecessor == "tv025_r6_main_merge":
+        predecessor = None
     # Project the two migration branches independently. Historical tenants
     # can have either branch, and their own catalog must stay unfiltered.
     if baseline_only or (predecessor is not None and predecessor != "tv016_agent_product_gates"):

@@ -9,6 +9,7 @@ deploy/r6-preview/access.py
 deploy/r6-preview/compose.yml
 deploy/r6-preview/loopback.py
 docker-compose.prod.yml
+docker/clamav/clamd.conf
 scripts/check-release-tree.py
 scripts/oracle-preview-db-tunnel.py
 scripts/oracle-preview-initialize.py

@@ -60,6 +60,10 @@ Failed or unknown model sends leave control audit attempts, not usable D5 basis.
 See [R5 model egress](../../../../docs/development/r5-model-egress.md) for approval,
 credential references, exact network isolation and checkpoint compatibility.
 
+## 模型凭据与接收方
+
+宿主在私有执行策略的每个 pilot 内配置 `model_recipients`。每条记录将一个凭据引用绑定到类别、厂商、协议、模型、完整服务地址和 IP 集合。租户管理员只能登记当前租户及安装已获宿主批准的组合。旧策略未配置时拒绝模型登记和出站。D4、D5 都在审计提交后重新锁定原任务部署，复核批准后才解析凭据。变更私有策略后需重启所有后端进程，升级时还需重新核准启动器摘要并登记新部署版本。配置示例见 [R5 模型出站说明](../../../../docs/development/r5-model-egress.md)。
+
 ## R6 当前受控路径
 
 任务运行总开关与受控执行总开关默认关闭；`R6_GENERATION_ENABLED` 默认 true，仅在全部总准入满足后允许新生成，置 false 用于兼容停生成。启用须同时满足固定安装/能力、当前执行身份及全部来源、平台批准不可变模型部署、受管工件和受控 profile。`model_d4_candidate_v1` 从当前 D2/D3 与完整授权来源生成待验证候选；`model_d5_proposal_r6_v1` 仅从员工已确认且独立验证的正式根因及完整证明生成待采纳建议。旧任务按原身份处理，不自动转换为新 profile。`source_discovery.py` 以实际当前报告、来源、安装和部署推导入口，前端不提供授权事实。

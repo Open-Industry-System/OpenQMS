@@ -26,7 +26,7 @@ from app.models.user import User
 from app.services.version_service import create_cp_version, create_fmea_version
 from tests.session_tokens import employee_token, seed_employee_session
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
+pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db, pytest.mark.usefixtures("evidence_origins")]
 
 PPAP = "/api/ppap"
 TRIAL = "PV42-TR01"

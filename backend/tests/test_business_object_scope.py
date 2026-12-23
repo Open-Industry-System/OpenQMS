@@ -343,3 +343,108 @@ async def test_erp_shipment_rechecks_legacy_links_and_matches_only_same_factory_
     await ingest(db, conn.connection_id, dict(item, lot_no="new", shipment_number="DN2"), factory_id=conn.factory_id)
     created = await db.scalar(select(ShipmentRecord).where(ShipmentRecord.batch_no == "new"))
     assert (created.factory_id, created.product_line_code) == (conn.factory_id, conn.product_line_code)
+
+
+async def test_erp_supplier_scope_auto_manual_and_link_audits(db, access, integrations, admin_client):
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models.audit import AuditLog
+    from app.models.erp import ERPSupplier
+    from app.models.supplier import Supplier
+    from app.services.erp_service import ERPIngestionService
+
+    scope, lines = access
+    conn = integrations[0]
+    code = uuid4().hex[:8]
+    local, foreign, outside = [
+        Supplier(factory_id=line.factory_id, product_scope=line.code, supplier_no=number,
+                 short_name="test", name="test", created_by=scope.user.user_id)
+        for line, number in zip(lines[:3], [code, code, code + "x"], strict=True)
+    ]
+    db.add_all([local, foreign, outside])
+    await db.flush()
+
+    async def ingest(number):
+        await ERPIngestionService._ingest_suppliers(
+            db, conn.connection_id, {
+                "external_id": number, "supplier_code": number, "name": "name",
+                "factory_id": str(foreign.factory_id), "product_line_code": outside.product_scope,
+                "openqms_supplier_id": str(foreign.supplier_id),
+            }, factory_id=conn.factory_id,
+        )
+        return await db.scalar(select(ERPSupplier).where(
+            ERPSupplier.connection_id == conn.connection_id, ERPSupplier.supplier_code == number,
+        ).execution_options(populate_existing=True))
+
+    auto = await ingest(code)
+    assert auto.openqms_supplier_id == local.supplier_id and auto.product_line_code == lines[0].code
+    pending = await ingest(outside.supplier_no)
+    assert pending.openqms_supplier_id is None and pending.link_status == "pending"
+    with pytest.raises(ValueError, match="Invalid ERP connection scope"):
+        await ERPIngestionService._ingest_suppliers(
+            db, conn.connection_id, {"external_id": code, "supplier_code": code, "name": "name"},
+            factory_id=foreign.factory_id,
+        )
+    path = f"/api/erp/suppliers/{pending.erp_supplier_id}"
+
+    async def link(target):
+        return await admin_client.post(path + "/link", json={"supplier_id": str(target.supplier_id)})
+
+    assert (await link(foreign)).status_code == 404
+    assert (await link(outside)).status_code == 403
+    await permission(db, scope, Module.SUPPLIER, PermissionLevel.NONE)
+    assert (await link(local)).status_code == 403
+    await permission(db, scope, Module.SUPPLIER, PermissionLevel.VIEW)
+    assert (await link(local)).status_code == 200
+    assert (await ingest(outside.supplier_no)).openqms_supplier_id == local.supplier_id
+    assert (await admin_client.post(path + "/unlink")).status_code == 200
+    assert set(await db.scalars(select(AuditLog.action).where(
+        AuditLog.table_name == "erp_suppliers", AuditLog.record_id == pending.erp_supplier_id,
+        AuditLog.operated_by == scope.user.user_id, AuditLog.factory_id == conn.factory_id,
+    ))) == {"ERP_SUPPLIER_LINK", "ERP_SUPPLIER_UNLINK"}
+    with pytest.raises(IntegrityError, match="fk_erp_supplier_factory_target"):
+        async with db.begin_nested():
+            await db.execute(update(ERPSupplier).where(
+                ERPSupplier.erp_supplier_id == pending.erp_supplier_id,
+            ).values(openqms_supplier_id=foreign.supplier_id))
+
+
+async def test_erp_legacy_links_do_not_contribute_to_risk_or_dashboard(db, access, integrations, admin_client):
+    from app.models.erp import ERPPurchaseOrder, ERPSupplier
+    from app.models.supplier import Supplier
+    from app.services.supply_chain_risk_map.aggregator import aggregate_supply_chain_metrics
+
+    scope, lines = access
+    conn = integrations[0]
+    target = Supplier(factory_id=conn.factory_id, product_scope=conn.product_line_code, supplier_no=uuid4().hex[:8],
+                      short_name="test", name="test", created_by=scope.user.user_id)
+    db.add(target)
+    await db.flush()
+    mapping = ERPSupplier(connection_id=conn.connection_id, factory_id=conn.factory_id,
+                          external_id="mapping", supplier_code="mapping", name="mapping", link_status="linked",
+                          openqms_supplier_id=target.supplier_id)
+    db.add(mapping)
+    for i, line in enumerate(lines[:3]):
+        db.add(ERPPurchaseOrder(
+            connection_id=conn.connection_id, factory_id=line.factory_id, product_line_code=line.code,
+            external_id=str(i), po_number=str(i), line_number="1", supplier_code="mapping", quantity=100,
+            unit_price=10, delivery_date=date(2026, 6, 1), actual_delivery_date=date(2026, 6, 1 + i),
+        ))
+    await db.flush()
+
+    async def metrics():
+        values = await aggregate_supply_chain_metrics(db, [target.supplier_id], None, "2026-06")
+        return values[target.supplier_id]
+
+    url = f"/api/erp/suppliers/{mapping.erp_supplier_id}"
+    assert (await metrics())["erp_on_time_rate"] == 100
+    assert (await admin_client.get(url)).status_code == 200
+    target.product_scope = lines[2].code
+    await db.flush()
+    result = await metrics()
+    assert result["erp_on_time_rate"] is None and result["purchase_amount_pct"] is None
+    assert (await admin_client.get(url)).status_code == 404
+    assert (await admin_client.get("/api/erp/suppliers")).json()["total"] == 0
+    assert (await admin_client.get("/api/erp/dashboard")).json()["kpis"][2]["value"] == "0/0"
+    assert (await admin_client.post(url + "/unlink")).status_code == 200
+    assert (await admin_client.get(url)).json()["openqms_supplier_id"] is None

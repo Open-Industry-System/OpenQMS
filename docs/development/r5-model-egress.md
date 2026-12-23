@@ -35,7 +35,7 @@ Terra沿用medium推理与medium文字详略的普通设置，其他显式Respon
 
 ## 管理和员工接口
 
-`POST /api/agent/models` 只允许当期租户管理员批准一个新部署版本。字段为 name、version、kind（local/cloud）、provider（openai）、model、base_url、allowed_addresses、credential_ref。地址与当前解析结果必须精确相同；HTTP 只允许数字回环解析结果，其他地址使用 HTTPS 和正常证书验证。name/version 唯一；重复返回 409。版本、接收方地址、凭据引用、租户 generation 与执行环境指纹不可更改。撤销后不能重新启用；改配置必须批准新版本。
+`POST /api/agent/models` 只允许当期租户管理员批准一个新部署版本。字段为 name、version、kind（local/cloud）、provider（openai）、api_protocol（默认 chat_completions）、model、base_url、allowed_addresses、credential_ref。地址与当前解析结果必须精确相同；HTTP 只允许数字回环解析结果，其他地址使用 HTTPS 和正常证书验证。name/version 唯一；重复返回 409。版本、接收方地址、凭据引用、租户 generation 与执行环境指纹不可更改。撤销后不能重新启用；改配置必须批准新版本。
 
 `GET /api/agent/models` 返回当前员工可选的有效版本，只有 ID、显示名、版本和类别。`POST /api/agent/models/{id}/revoke` 需要当期租户管理员权限。跨租户 ID 不会定位其他租户部署。凭据值只在出站时通过平台解析引用取得，不存入部署、命令、审计或插件环境。
 
@@ -47,9 +47,31 @@ T6 基础入口 `POST /api/agent/runtime/model/infer` 接受严格的 `operation
 
 macOS试点的原生API/Chromium验收现使用独立手动工作流 `r5-native.yml`，只接受main的workflow_dispatch；常规Linux PR检查继续验证通用迁移、权限和服务行为。操作与runner要求见[验收说明](../e2e.md)。此CI分层调整不新增Linux受控沙箱能力，macOS试点启用前仍需取得真实原生验收成功证据。
 
-`AGENT_R5_CONTROLLED_ENABLED=false` 为默认值。启用仍要求 dev 租户模式、任务 runtime、Darwin 的 `/usr/bin/sandbox-exec` 和平台私有 `AGENT_R5_CONTROLLED_POLICY_FILE` 全部合格。Linux 等其他主机当前不支持，不回退到普通 Python 进程、旧 R4b 启动器或远程插件声明。
+`AGENT_R5_CONTROLLED_ENABLED=false` 为默认值。启用仍要求 dev 租户模式、任务 runtime、受支持的执行环境和平台私有 `AGENT_R5_CONTROLLED_POLICY_FILE`。Darwin 依赖 `/usr/bin/sandbox-exec`。Linux 只允许 R6 的受控 profile，具体要求见[运行模块说明](../../backend/app/services/agent_runtime/README.md)。
 
-私有策略目录必须 0700，文件为当前平台进程所有的 0400/0600 普通文件；路径组件拒绝符号链接。策略 JSON 精确包含：schema_version=1、artifact、artifact_sha256、interpreter、interpreter_sha256、launcher_sha256、tenant_id、tenant_generation、installation_id、credential_epoch、plugin_version、platform_port、expires_at。哈希由管理员核对实际执行物、解释器与本版 `r5_executor.py` 后登记。策略不含模型凭据；改执行物、解释器、启动器、租户 generation、安装凭据轮次或策略都会拒绝旧准入。完整策略指纹被批准的模型版本和 run token 共同固定。
+私有策略目录权限为 0700，文件为当前平台进程所有的 0400/0600 普通文件，路径组件拒绝符号链接。Darwin R5 的执行字段包括 schema_version=1、artifact、artifact_sha256、interpreter、interpreter_sha256、launcher_sha256、tenant_id、tenant_generation、installation_id、credential_epoch、plugin_version、platform_port、expires_at。宿主管理员核对实际执行物、解释器与本版 `r5_executor.py` 后登记。执行策略指纹固定租户、代次、安装和执行环境。部署 HMAC 另行固定该指纹和接收方。
+
+宿主在对应 pilot 内加入 `model_recipients` 数组。双 profile 策略需要在各自的 `entries` 条目内配置。下例仅展示本地合成服务的接收方字段。
+
+```json
+{
+  "model_recipients": [
+    {
+      "kind": "local",
+      "provider": "openai",
+      "api_protocol": "chat_completions",
+      "model": "synthetic",
+      "base_url": "http://127.0.0.1:18563/v1",
+      "allowed_addresses": ["127.0.0.1"],
+      "credential_ref": "r5-env:R5_MODEL_CREDENTIAL_SYNTHETIC"
+    }
+  ]
+}
+```
+
+登记时先在当前租户的 pilot 内精确匹配一条记录，再检查 DNS。完整 URL 包括协议、主机、端口和路径，IP 集合忽略排列顺序。缺少批准、重复匹配、目标或凭据引用不符都会拒绝登记和出站。发送 D4 或 D5 请求前，平台在审计提交后重新锁定原任务部署、检查批准及 DNS，再读取匹配记录对应的凭据。
+
+策略在后端启动时加载。升级时须复核新的启动器摘要和接收方清单，重启所有实例并登记新部署版本。撤回批准时可先通过撤销接口停用部署，再从私有文件移除记录并重启所有实例。旧任务不能自动改绑。
 
 平台凭据解析器只读取 `r5-env:R5_MODEL_CREDENTIAL_<名称>` 引用对应的专用平台环境变量，不向子进程继承该环境。没有配置真实凭据时保持不可用，不使用默认 AI 配置。
 

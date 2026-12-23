@@ -1,9 +1,10 @@
 """Connector trust-boundary regressions; no provider/network/database access."""
 import asyncio
 import socket
+from contextlib import nullcontext
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -67,7 +68,7 @@ async def test_mes_rejects_credential_ciphertext_moved_to_another_origin(monkeyp
     connector._client = AsyncMock()
     with pytest.raises(ValueError, match='origin|binding'):
         await connector._request('GET','/items')
-    connector._client.request.assert_not_awaited()
+    connector._client.stream.assert_not_called()
 
 
 @pytest.mark.parametrize('key', ['', '********'])
@@ -89,7 +90,7 @@ async def test_erp_unconfigured_allowlist_blocks_before_http(monkeypatch):
     connector._client = AsyncMock(is_closed=False)
     with pytest.raises(ValueError, match='approved|allowlist'):
         await connector._request('GET','/items')
-    connector._client.request.assert_not_awaited()
+    connector._client.stream.assert_not_called()
 
 
 async def test_erp_pins_approved_internal_dns_for_every_retry(monkeypatch):
@@ -99,10 +100,12 @@ async def test_erp_pins_approved_internal_dns_for_every_retry(monkeypatch):
     monkeypatch.setattr(asyncio.get_running_loop(), 'getaddrinfo', lookup)
     connector = RESTERPConnector({'base_url':'https://erp.internal/api','auth_type':'none','retry':{'max_retries':1,'backoff_seconds':[0.1]}})
     response = httpx.Response(200,json={'items':[]},request=httpx.Request('GET','https://10.20.0.10/api/items'))
-    connector._client = SimpleNamespace(is_closed=False,request=AsyncMock(side_effect=[httpx.ConnectError('synthetic'),response]))
+    stream = Mock(side_effect=[httpx.ConnectError('synthetic'), nullcontext(response)])
+    connector._client = SimpleNamespace(is_closed=False, stream=stream)
     assert await connector._request('GET','/items') == {'items':[]}
     assert lookup.await_count == 1
-    for call in connector._client.request.await_args_list:
+    assert stream.call_count == 2
+    for call in stream.call_args_list:
         assert str(call.args[1]) == 'https://10.20.0.10/api/items'
         assert call.kwargs['headers']['Host'] == 'erp.internal'
         assert call.kwargs['extensions']['sni_hostname'] == 'erp.internal'
@@ -115,10 +118,10 @@ async def test_erp_rejects_dns_answer_outside_approved_network(monkeypatch):
     lookup = AsyncMock(return_value=[(socket.AF_INET,socket.SOCK_STREAM,6,'',('169.254.169.254',443))])
     monkeypatch.setattr(asyncio.get_running_loop(), 'getaddrinfo', lookup)
     connector = RESTERPConnector({'base_url':'https://erp.internal','auth_type':'none'})
-    connector._client = SimpleNamespace(is_closed=False, request=AsyncMock())
+    connector._client = SimpleNamespace(is_closed=False, stream=Mock())
     with pytest.raises(ValueError, match='address|network'):
         await connector._request('GET','/items')
-    connector._client.request.assert_not_awaited()
+    connector._client.stream.assert_not_called()
 
 
 @pytest.mark.parametrize('url', ['http://127.0.0.1', 'http://[::1]', 'http://169.254.169.254', 'http://[::ffff:127.0.0.1]'])
@@ -126,19 +129,19 @@ async def test_erp_rejects_infrastructure_destinations_even_with_broad_allowlist
     from app.config import settings
     monkeypatch.setattr(settings, 'ERP_ALLOWED_ORIGINS', {url:['0.0.0.0/0','::/0']})
     connector = RESTERPConnector({'base_url':url, 'auth_type':'none'})
-    connector._client = SimpleNamespace(is_closed=False,request=AsyncMock())
+    connector._client = SimpleNamespace(is_closed=False,stream=Mock())
     with pytest.raises(ValueError):
         await connector._request('GET','/items')
-    connector._client.request.assert_not_awaited()
+    connector._client.stream.assert_not_called()
 
 
 @pytest.mark.parametrize('method', ['DELETE','PUT','PATCH','CONNECT','TRACE'])
 async def test_erp_runtime_rejects_unsafe_methods_before_network(method):
     connector = RESTERPConnector({'base_url':'https://erp.internal','auth_type':'none'})
-    connector._client = SimpleNamespace(is_closed=False,request=AsyncMock())
+    connector._client = SimpleNamespace(is_closed=False,stream=Mock())
     with pytest.raises(ValueError, match='method'):
         await connector._request(method,'/items')
-    connector._client.request.assert_not_awaited()
+    connector._client.stream.assert_not_called()
 
 
 async def test_erp_does_not_follow_redirect_to_unapproved_destination(monkeypatch):
@@ -357,11 +360,11 @@ async def test_mes_never_dials_unsafe_destinations(monkeypatch, host):
     monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {url: ["0.0.0.0/0", "::/0"]})
     connector = RESTMESConnector({"base_url": url})
     try:
-        send = AsyncMock()
-        monkeypatch.setattr(connector._client, "request", send)
+        send = Mock()
+        monkeypatch.setattr(connector._client, "stream", send)
         with pytest.raises(ValueError, match="unsafe"):
             await connector._request("GET", "/items")
-        send.assert_not_awaited()
+        send.assert_not_called()
     finally:
         await connector.close()
 
@@ -375,8 +378,8 @@ async def test_mes_enforces_its_own_policy_and_pins_retries(monkeypatch):
     monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {})
     connector = RESTMESConnector({"base_url": origin + "/v1", "retry": {"max_retries": 1, "backoff_seconds": [0.1]}})
     response = httpx.Response(200, json={"ok": True}, request=httpx.Request("GET", origin))
-    send = AsyncMock(side_effect=[httpx.ConnectError("synthetic"), response])
-    monkeypatch.setattr(connector._client, "request", send)
+    send = Mock(side_effect=[httpx.ConnectError("synthetic"), nullcontext(response)])
+    monkeypatch.setattr(connector._client, "stream", send)
     good = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.0.10", 443))
     bad = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.0.11", 443))
     lookup = AsyncMock(side_effect=[[good, bad], [good]])
@@ -389,10 +392,10 @@ async def test_mes_enforces_its_own_policy_and_pins_retries(monkeypatch):
             await connector._request("DELETE", "/items")
         with pytest.raises(ValueError, match="networks"):
             await connector._request("GET", "/items")
-        send.assert_not_awaited()
+        send.assert_not_called()
         assert await connector._request("GET", "/items") == {"ok": True}
-        assert lookup.await_count == 2 and send.await_count == 2
-        for call in send.await_args_list:
+        assert lookup.await_count == 2 and send.call_count == 2
+        for call in send.call_args_list:
             assert call.kwargs["url"] == "https://10.20.0.10/v1/items"
             assert call.kwargs["headers"]["Host"] == "mes.example"
             assert call.kwargs["extensions"]["sni_hostname"] == "mes.example"
@@ -520,3 +523,178 @@ async def test_probe_limit_returns_429_before_any_outbound_call(monkeypatch, kin
         await api.test_connection(conn.connection_id, db, scope)
     assert denied.value.status_code == 429 and denied.value.headers["Retry-After"] == "60"
     probe.assert_not_awaited()
+
+
+class _TrackedStream(httpx.AsyncByteStream):
+    def __init__(self, *chunks):
+        self.chunks = chunks
+        self.reads = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.reads += 1
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("headers,chunks,reads", [
+    ({"Content-Length": "9"}, [b"[]"], 0),
+    ({"Content-Length": "2, 2"}, [b"[]"], 0),
+    ({"Content-Length": "-1"}, [b"[]"], 0),
+    ({"Content-Length": "3"}, [b"[]"], 1),
+    ({"Content-Length": "1"}, [b"[]", b"unused"], 1),
+    ({"Content-Encoding": "gzip"}, [b"unused"], 0),
+    ({"Content-Encoding": "identity, br"}, [b"unused"], 0),
+    ({}, [b"[", b" " * 8, b"]"], 2),
+])
+async def test_connector_rejects_unsafe_stream_and_closes_without_retry(monkeypatch, headers, chunks, reads):
+    from app.services import connector_retry
+
+    monkeypatch.setattr(connector_retry, "MAX_PAGE_BYTES", 8)
+    stream = _TrackedStream(*chunks)
+    send = Mock(return_value=httpx.Response(200, headers=headers, stream=stream))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
+        with pytest.raises(ValueError):
+            await connector_retry.request_json(client, None, "GET", "https://erp.example")
+    assert send.call_count == 1 and stream.closed and stream.reads == reads
+
+
+async def test_connector_exact_boundary_and_error_body_not_read(monkeypatch):
+    from app.services import connector_retry
+
+    monkeypatch.setattr(connector_retry, "MAX_PAGE_BYTES", 4)
+    busy = _TrackedStream(b"not needed")
+    success = _TrackedStream(b"[", b"{}", b"]")
+
+    async def respond(request):
+        assert request.headers["Accept-Encoding"] == "identity"
+        if not busy.closed:
+            return httpx.Response(503, stream=busy)
+        return httpx.Response(200, headers={"Content-Length": "4"}, stream=success)
+
+    retry = connector_retry.RESTRetryConfig(max_retries=1, backoff_seconds=[0.1])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        assert await connector_retry.request_json(client, retry, "GET", "https://erp.example") == [{}]
+    assert busy.closed and busy.reads == 0
+    assert success.closed and success.reads == 3
+
+
+@pytest.mark.parametrize("body", [
+    b"not-json", b"null", b"[NaN]", b"[1e999]", b'["\xff"]',
+    b"[" * 14 + b"]" * 14, b"[" + b"0," * 4096 + b"0]",
+    b'["' + b"a" * 8193 + b'"]',
+])
+async def test_connector_rejects_invalid_or_complex_json(body):
+    from app.services.connector_retry import request_json
+
+    stream = _TrackedStream(body)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=stream))) as client:
+        with pytest.raises(ValueError, match="^Invalid or excessively complex connector JSON$"):
+            await request_json(client, None, "GET", "https://mes.example")
+    assert stream.closed
+
+
+@pytest.mark.parametrize("limit,maximum,error", [
+    ("MAX_PAGE_ITEMS", 1, "item limit"),
+    ("MAX_SYNC_ITEMS", 3, "item limit"),
+    ("MAX_SYNC_BYTES", 15, "byte limit"),
+    ("MAX_SYNC_VALUES", 5, "complex"),
+    ("MAX_SYNC_BYTES", 18, None),
+])
+async def test_mes_enforces_budgets_across_pages(monkeypatch, limit, maximum, error):
+    from app.services import connector_retry
+
+    monkeypatch.setattr(connector_retry, limit, maximum)
+    origin = "https://10.20.0.10"
+    monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {origin: ["10.20.0.10/32"]})
+    ep = {"path": "/items", "pagination": {"type": "offset", "size": 2, "page_param": "p", "size_param": "n"}}
+    connector = RESTMESConnector({"base_url": origin, "endpoints": {"equipment_status": ep}})
+    await connector.close()
+    streams = []
+
+    async def respond(request):
+        stream = _TrackedStream(b"[{},{}] " if len(streams) < 2 else b"[]")
+        streams.append(stream)
+        return httpx.Response(200, stream=stream)
+
+    connector._client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    try:
+        if error:
+            with pytest.raises(ValueError, match=error):
+                await connector._fetch_paginated("equipment_status")
+            assert len(streams) == (1 if limit == "MAX_PAGE_ITEMS" else 2)
+        else:
+            assert await connector._fetch_paginated("equipment_status") == [{}] * 4
+            assert len(streams) == 3
+        assert all(stream.closed for stream in streams)
+    finally:
+        await connector.close()
+
+
+async def test_erp_rejects_excess_rows_before_mapping(monkeypatch):
+    from app.services import connector_retry
+
+    monkeypatch.setattr(connector_retry, "MAX_PAGE_ITEMS", 1)
+    origin = "https://10.20.0.10"
+    monkeypatch.setattr(settings, "ERP_ALLOWED_ORIGINS", {origin: ["10.20.0.10/32"]})
+    connector = RESTERPConnector({"base_url": origin, "endpoints": {"suppliers": {"path": "/items"}}})
+    connector._map_fields = Mock()
+    stream = _TrackedStream(b'{"items":[{},{}]}')
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=stream))) as client:
+        connector._client = client
+        with pytest.raises(ValueError, match="item limit"):
+            await connector.fetch_suppliers(None)
+    connector._map_fields.assert_not_called()
+    assert stream.closed
+
+
+async def test_connector_io_shares_slots_and_releases_after_cancellation(monkeypatch):
+    from app.services import connector_retry
+
+    monkeypatch.setattr(connector_retry, "_IO_SLOTS", asyncio.BoundedSemaphore(1))
+    started = asyncio.Event()
+    queued = asyncio.Event()
+
+    async def hold():
+        started.set()
+        await asyncio.Event().wait()
+
+    async def probe():
+        queued.set()
+
+    first = asyncio.create_task(connector_retry.run_connector_io(hold()))
+    await asyncio.wait_for(started.wait(), 1)
+    second = asyncio.create_task(connector_retry.run_connector_io(probe(), probe=True))
+    await asyncio.sleep(0)
+    assert not queued.is_set()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await asyncio.wait_for(second, 1)
+    assert queued.is_set()
+
+
+async def test_connector_partial_read_before_retry_counts_toward_total(monkeypatch):
+    from app.services import connector_retry
+
+    monkeypatch.setattr(connector_retry, "MAX_SYNC_BYTES", 5)
+
+    class Interrupted(_TrackedStream):
+        async def __aiter__(self):
+            yield b"    "
+            raise httpx.ReadTimeout("interrupted")
+
+    first = Interrupted()
+    last = _TrackedStream(b"[]", b"unused")
+
+    async def respond(request):
+        return httpx.Response(200, stream=last if first.closed else first)
+
+    retry = connector_retry.RESTRetryConfig(max_retries=2, backoff_seconds=[0.1])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(ValueError, match="byte limit"):
+            await connector_retry.request_json(client, retry, "GET", "https://erp.example")
+    assert first.closed and last.closed and last.reads == 1
