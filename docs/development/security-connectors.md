@@ -2,6 +2,12 @@
 
 2026-12-22 安全修复适用于 MES REST、ERP REST 和管理端 AI 配置测试。
 
+## PLM BOM 导入
+
+前后端应同步升级。调用 `POST /api/plm/connections/{connection_id}/boms/{part_number}/import-to-fmea` 前，读取目标 FMEA 详情，向操作者展示文档、状态与版本。提交 `fmea_id`、确认时的非负整数 `lock_version` 和可选的 `overwrite`。缺少版本返回 422。覆盖已有图需要明确选择覆盖，成功后响应包含新版本。
+
+连接和目标均需编辑权限，工厂及产品线须一致。仅草稿和退回修改状态可写。收到 409 时重新加载并由操作者确认，禁止自动用最新版本重试。即使图内容相同，重新导入也会重建自动关联并推进一次版本。
+
 ## ERP REST 出口配置
 
 MES 与 ERP 分别使用 `MES_ALLOWED_ORIGINS` 和 `ERP_ALLOWED_ORIGINS`，两份策略独立生效。

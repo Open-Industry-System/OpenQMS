@@ -1,41 +1,88 @@
 """Authenticated employee R6 review endpoints."""
+import asyncio
+from contextlib import asynccontextmanager
+from threading import BoundedSemaphore
 from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
-from starlette.responses import JSONResponse
-from sqlalchemy.exc import DBAPIError
-from app.core.deps import get_request_scope, RequestScope
-from app.database import get_db
-from app.schemas.capa_r6 import D4Confirm, D5Correct
-from app.schemas.capa_d5_staff import D5Withdraw
-from app.services import capa_sources_view as sources_service
-from app.services.capa_review_guard import ReviewedContentLocked
-from app.services import capa_d4_confirmation as service
-from app.services.agent_runtime.control_authority_fence import ControlFenceBusy
-
-from fastapi.routing import APIRoute
 from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from sqlalchemy.exc import DBAPIError
+from starlette.requests import ClientDisconnect
+from starlette.responses import JSONResponse
+
+from app.core.deps import RequestScope, get_request_scope
+from app.core.permissions import bearer_scheme, get_current_user
+from app.database import get_db
+from app.schemas.capa_d5_staff import D5Withdraw
+from app.schemas.capa_r6 import D4Confirm, D5Correct, LocalPrevention, LocalReason, ManualDocAnalysis
+from app.services import capa_d4_confirmation as service
+from app.services import capa_sources_view as sources_service
+from app.services.agent_runtime.control_authority_fence import ControlFenceBusy
+from app.services.capa_review_guard import ReviewedContentLocked
+
+_BODY_BYTES = 64 * 1024
+_RECEIVE_SECONDS = 5
+_INPUT_SLOTS = BoundedSemaphore(8)
+
+
+async def _read_employee_command(request: Request) -> bytes:
+    # FastAPI parses typed bodies before solving endpoint dependencies. Check
+    # the live employee session first, without holding a DB connection during
+    # input. Normal dependencies check it again after the body has arrived.
+    if not _INPUT_SLOTS.acquire(blocking=False):
+        raise HTTPException(429, "R6 input busy", headers={"Retry-After": "5"})
+    try:
+        credentials = await bearer_scheme(request)
+        async with asynccontextmanager(get_db)(request) as db:
+            await get_current_user(request, credentials, db)
+
+        lengths = request.headers.getlist("content-length")
+        if lengths and (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit()
+                        or len(lengths[0]) > 20 or int(lengths[0]) > _BODY_BYTES):
+            raise HTTPException(413, "R6 input limit")
+
+        raw = bytearray()
+        try:
+            deadline = asyncio.get_running_loop().time() + _RECEIVE_SECONDS
+            async with asyncio.timeout_at(deadline):
+                async for chunk in request.stream():
+                    # An immediate receive need not yield to the timeout callback.
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise TimeoutError
+                    if len(raw) + len(chunk) > _BODY_BYTES:
+                        raise HTTPException(413, "R6 input limit")
+                    raw.extend(chunk)
+        except TimeoutError:
+            raise HTTPException(408, "R6 input timeout") from None
+        except ClientDisconnect:
+            raise HTTPException(400, "R6 input interrupted") from None
+        return bytes(raw)
+    finally:
+        _INPUT_SLOTS.release()
+
 
 class ContentSafeR6Route(APIRoute):
     def get_route_handler(self):
-        handler=super().get_route_handler()
-        async def guarded(request:Request):
+        handler = super().get_route_handler()
+
+        async def guarded(request: Request):
             try:
-                raw=bytearray()
-                async for chunk in request.stream():
-                    if len(raw)+len(chunk)>65536:
-                        return JSONResponse({'detail':'R6 input limit'},status_code=413,headers={'Cache-Control':'no-store'})
-                    raw.extend(chunk)
-                request._body=bytes(raw)
-                response=await handler(request)
-                response.headers['Cache-Control']='no-store'
+                if request.method not in ("GET", "HEAD") and self.body_field is not None:
+                    request._body = await _read_employee_command(request)
+                response = await handler(request)
+                response.headers["Cache-Control"] = "no-store"
                 return response
             except HTTPException as error:
-                error.headers={**(error.headers or {}),'Cache-Control':'no-store'}
+                error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
                 raise
             except RequestValidationError:
-                return JSONResponse({'detail':'R6 input invalid'},status_code=422,headers={'Cache-Control':'no-store'})
+                return JSONResponse({"detail": "R6 input invalid"}, status_code=422,
+                                    headers={"Cache-Control": "no-store"})
+
         return guarded
+
 
 router=APIRouter(prefix='/api/capa/{report_id}',tags=['capa-r6'],route_class=ContentSafeR6Route)
 
@@ -99,7 +146,6 @@ async def local_closure(report_id:UUID,scope:RequestScope=Depends(get_request_sc
     from app.services.capa_r6_local_closure import read
     return await call(db,read,scope,report_id)
 
-from app.schemas.capa_r6 import LocalPrevention, LocalReason, ManualDocAnalysis
 
 @router.post('/local-prevention')
 async def local_prevention(report_id:UUID,body:LocalPrevention,scope:RequestScope=Depends(get_request_scope),db=Depends(get_db)):

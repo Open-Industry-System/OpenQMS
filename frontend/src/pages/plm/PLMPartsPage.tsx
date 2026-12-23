@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   Table,
   Input,
@@ -20,6 +20,9 @@ import {
   importBOMToFMEA,
   confirmPLMPartSC,
 } from "../../api/plm";
+import { getFMEA } from "../../api/fmea";
+import { useAuthStore } from "../../store/authStore";
+import type { FMEADocument } from "../../types";
 import { usePermission } from "../../hooks/usePermission";
 import { useProductLineStore } from "../../store/productLineStore";
 import { PageShell, DataCard, StatusBadge } from "../../components/design";
@@ -29,12 +32,19 @@ import type {
   PLMPartConfirmSCRequest,
 } from "../../types/plm";
 
+type ImportTarget = Pick<FMEADocument, "fmea_id" | "document_no" | "title" | "status" | "lock_version">;
+
 export default function PLMPartsPage() {
   const { t } = useTranslation("plm");
   const { t: tc } = useTranslation("common");
   const { message } = App.useApp();
   const { canEdit, canCreate } = usePermission();
   const canEditPlm = canEdit("plm");
+  const canImport = canEditPlm && canEdit("fmea");
+  const factoryId = useAuthStore((s) => s.currentFactoryId);
+  const userId = useAuthStore((s) => s.user?.user_id);
+  const [target, setTarget] = useState<ImportTarget | null>(null);
+  const targetLookup = useRef<AbortController | null>(null);
   const canCreateSc = canCreate("special_characteristic");
   const productLine = useProductLineStore((s) => s.selected);
   const [data, setData] = useState<PLMPart[]>([]);
@@ -84,6 +94,18 @@ export default function PLMPartsPage() {
   const getPendingScLinks = (part: PLMPart) =>
     (part.sc_links || []).filter((link) => link.status === "pending");
 
+  const clearTarget = useCallback(() => {
+    targetLookup.current?.abort();
+    targetLookup.current = null;
+    setTarget(null);
+  }, []);
+
+  useEffect(() => {
+    clearTarget();
+    setBomPart(null);
+    return () => targetLookup.current?.abort();
+  }, [clearTarget, canImport, factoryId, userId, productLine]);
+
   const openBomModal = (part: PLMPart) => {
     const revision = part.revision || "A";
     setBomPart(part);
@@ -115,22 +137,56 @@ export default function PLMPartsPage() {
     }
   };
 
+  const loadTarget = async () => {
+    if (!bomPart || !canImport) return;
+    clearTarget();
+    const id = bomImportForm.getFieldValue("fmea_id")?.trim().toLowerCase();
+    if (!id || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
+      message.error(t("parts.bom.import.invalidId"));
+      return;
+    }
+    const lookup = new AbortController();
+    targetLookup.current = lookup;
+    try {
+      const doc = await getFMEA(id, lookup.signal);
+      if (lookup.signal.aborted) return;
+      if (doc.fmea_id !== id || !["draft", "rework"].includes(doc.status)
+          || !Number.isSafeInteger(doc.lock_version) || doc.lock_version < 0
+          || (bomPart.product_line_code && doc.product_line_code !== bomPart.product_line_code)
+          || (factoryId && doc.factory_id !== factoryId)) {
+        message.error(t("parts.bom.import.ineligible"));
+        return;
+      }
+      const { fmea_id, document_no, title, status, lock_version } = doc;
+      setTarget({ fmea_id, document_no, title, status, lock_version });
+    } catch {
+      if (!lookup.signal.aborted) message.error(t("parts.bom.import.loadFailed"));
+    }
+  };
+
   const handleImportBom = async () => {
-    if (!bomPart) return;
+    if (!bomPart || !canImport || !target) return;
+    const lookup = targetLookup.current;
     const queryValues = await bomQueryForm.validateFields(["revision", "bom_revision"]);
     const importValues = await bomImportForm.validateFields();
+    if (!lookup || lookup.signal.aborted || importValues.fmea_id.trim().toLowerCase() !== target.fmea_id) return;
     setBomLoading(true);
     try {
       await importBOMToFMEA(
         bomPart.connection_id,
         bomPart.part_number,
-        { fmea_id: importValues.fmea_id, overwrite: importValues.overwrite },
+        { fmea_id: target.fmea_id, lock_version: target.lock_version, overwrite: importValues.overwrite },
         { revision: queryValues.revision, bom_revision: queryValues.bom_revision },
       );
+      if (lookup.signal.aborted) return;
+      clearTarget();
       message.success(t("parts.messages.importFMEASuccess"));
       setBomPart(null);
-    } catch {
-      message.error(t("parts.messages.importFMEAFailed"));
+    } catch (error) {
+      if (lookup.signal.aborted) return;
+      clearTarget();
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      message.error(t(status === 409 ? "parts.bom.import.conflict" : "parts.messages.importFMEAFailed"));
     } finally {
       setBomLoading(false);
     }
@@ -199,7 +255,7 @@ export default function PLMPartsPage() {
           <Space size={4}>
             <Button type="link" size="small" onClick={() => setDrawerPart(record)}>{tc("actions.detail")}</Button>
             <Button type="link" size="small" onClick={() => openBomModal(record)}>BOM</Button>
-            {canEditPlm && (
+            {canImport && (
               <Button type="link" size="small" onClick={() => openBomModal(record)}>{t("parts.actions.importFMEA")}</Button>
             )}
             {canEditPlm && canCreateSc && hasPendingScLink && (
@@ -288,7 +344,7 @@ export default function PLMPartsPage() {
       <Modal
         title={t("parts.bom.modalTitle", { partNumber: bomPart?.part_number ?? "" })}
         open={!!bomPart}
-        onCancel={() => setBomPart(null)}
+        onCancel={() => { clearTarget(); setBomPart(null); }}
         footer={null}
         width={900}
       >
@@ -311,17 +367,29 @@ export default function PLMPartsPage() {
           pagination={false}
           size="small"
         />
-        {canEditPlm && (
-          <Form form={bomImportForm} layout="inline" style={{ marginTop: 16 }}>
+        {canImport && (
+          <Form form={bomImportForm} layout="inline" style={{ marginTop: 16 }} disabled={bomLoading}
+            onValuesChange={(changed) => { if ("fmea_id" in changed) clearTarget(); }}>
             <Form.Item name="fmea_id" label={t("parts.bom.import.fmeaId")} rules={[{ required: true, message: t("parts.bom.import.fmeaIdRequired") }]}>
               <Input style={{ width: 260 }} />
+            </Form.Item>
+            <Form.Item>
+              <Button onClick={loadTarget}>{t("parts.bom.import.load")}</Button>
             </Form.Item>
             <Form.Item name="overwrite" valuePropName="checked">
               <Checkbox>{t("parts.bom.import.overwrite")}</Checkbox>
             </Form.Item>
             <Form.Item>
-              <Button type="primary" onClick={handleImportBom} loading={bomLoading}>{t("parts.bom.import.import")}</Button>
+              <Button type="primary" onClick={handleImportBom} disabled={!target || bomLoading} loading={bomLoading}>{t("parts.bom.import.import")}</Button>
             </Form.Item>
+            {target && (
+              <div role="status" style={{ width: "100%", marginTop: 12 }}>
+                {t("parts.bom.import.target", {
+                  number: target.document_no, title: target.title,
+                  status: t(`fmea:status.${target.status}`), version: target.lock_version,
+                })}
+              </div>
+            )}
           </Form>
         )}
       </Modal>

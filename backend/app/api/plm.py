@@ -5,14 +5,12 @@ from collections import defaultdict, deque
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import apply_integration_scope, check_product_line_access, check_factory_access, resolve_create_factory_id, validate_factory_invariant
-from app.core.fmea_limits import check_graph_limits
 from app.core.permissions import (
     Module,
     PermissionLevel,
@@ -33,6 +31,7 @@ from app.schemas import plm as schemas
 from app.schemas import special_characteristic as schemas_special_characteristic
 from app.services.fmea_service import get_fmea
 from app.services.integration_health import read_connection_health
+from app.services.plm_bom_import import import_bom_graph
 from app.services.plm_connector import test_plm_connection
 from app.services.plm_service import PLMSyncService
 from app.services.special_characteristic_service import (
@@ -1021,194 +1020,4 @@ async def import_bom_to_fmea(
     revision: str = Query("A"),
     bom_revision: str = Query("A"),
 ):
-    """Import a multi-level BOM tree into an FMEA graph.
-
-    Validates that the connection's product line matches the FMEA's product line,
-    verifies the root part exists in the BOM tree, then performs multi-level BFS
-    to build real parent-child HAS_CHILD edges in the FMEA graph.
-    """
-    level = await get_user_permission(scope.user, Module.PLM, db)
-    if level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 plm 模块的 EDIT 权限")
-
-    # Verify connection
-    conn_result = await db.execute(
-        select(PLMConnection).where(PLMConnection.connection_id == connection_id)
-    )
-    conn = conn_result.scalar_one_or_none()
-    if conn is None:
-        raise HTTPException(status_code=404, detail="PLM connection not found")
-    await _check_factory_access(conn, scope, db, detail="PLM connection not found")
-
-    # Verify FMEA
-    fmea = await get_fmea(db, req.fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    await _check_factory_access(fmea, scope, db, detail="FMEA not found")
-
-    # Product line match: connection vs FMEA
-    if conn.product_line_code != fmea.product_line_code:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Product line mismatch: connection '{conn.product_line_code}' "
-                f"vs FMEA '{fmea.product_line_code}'"
-            ),
-        )
-
-    # Fetch all BOM rows for this connection
-    bom_result = await db.execute(
-        select(PLMBOM).where(
-            PLMBOM.connection_id == connection_id,
-            PLMBOM.bom_revision == bom_revision,
-        )
-    )
-    all_boms = [
-        bom for bom in bom_result.scalars().all()
-        if bom.bom_revision == bom_revision
-    ]
-
-    # Build adjacency: parent -> list of child BOM rows
-    children_map: dict[tuple[str, str], list[PLMBOM]] = defaultdict(list)
-    all_part_keys: set[tuple[str, str]] = set()
-    for bom in all_boms:
-        parent_key = (bom.parent_part_number, bom.parent_revision)
-        child_key = (bom.child_part_number, bom.child_revision)
-        children_map[parent_key].append(bom)
-        all_part_keys.add(parent_key)
-        all_part_keys.add(child_key)
-
-    # Validate root part exists in BOM tree
-    root_key = (part_number, revision)
-    if root_key not in all_part_keys:
-        raise HTTPException(
-            status_code=404,
-            detail=(
-                f"Part '{part_number}' revision '{revision}' not found in "
-                f"BOM revision '{bom_revision}' for this connection"
-            ),
-        )
-
-    # Multi-level BFS to collect BOM edges
-    visited: set[tuple[str, str]] = set()
-    queue: deque[tuple[str, str]] = deque([root_key])
-    bom_edges: list[PLMBOM] = []
-
-    while queue:
-        current = queue.popleft()
-        if current in visited:
-            continue
-        visited.add(current)
-
-        for bom in children_map.get(current, []):
-            child_key = (bom.child_part_number, bom.child_revision)
-            bom_edges.append(bom)
-            if child_key not in visited:
-                queue.append(child_key)
-
-    existing_graph = fmea.graph_data or {"nodes": [], "edges": []}
-    existing_nodes = existing_graph.get("nodes", [])
-    existing_edges = existing_graph.get("edges", [])
-    has_existing_graph = len(existing_nodes) > 1 or len(existing_edges) > 0
-    if has_existing_graph and not req.overwrite:
-        raise HTTPException(
-            status_code=400,
-            detail="FMEA already has graph data; use overwrite=true to replace",
-        )
-
-    # Build FMEA graph nodes and edges from BOM tree
-    graph = {} if req.overwrite else dict(existing_graph)
-    existing_node_ids: set[str] = {n["id"] for n in graph.get("nodes", [])}
-    existing_edge_ids: set[str] = {e["id"] for e in graph.get("edges", []) if e.get("id")}
-    new_nodes: list[dict] = []
-    new_edges: list[dict] = []
-
-    # Collect all unique parts from the BOM tree for node creation and links.
-    tree_parts: dict[tuple[str, str], int] = {}
-    for bom in bom_edges:
-        parent_key = (bom.parent_part_number, bom.parent_revision)
-        child_key = (bom.child_part_number, bom.child_revision)
-        tree_parts[parent_key] = min(tree_parts.get(parent_key, bom.level - 1), bom.level - 1)
-        tree_parts[child_key] = min(tree_parts.get(child_key, bom.level), bom.level)
-
-    # Create nodes for parts not yet in the graph
-    node_meta: list[tuple[str, str, str]] = []
-    for (pn, rev), level in sorted(tree_parts.items(), key=lambda item: (item[1], item[0][0], item[0][1])):
-        node_id = f"plm:{pn}:{rev}"
-        node_meta.append((node_id, pn, rev))
-        if node_id not in existing_node_ids:
-            node_type = "System" if level <= 0 else "Subsystem" if level == 1 else "Component"
-            new_nodes.append({
-                "id": node_id,
-                "type": node_type,
-                "name": pn,
-                "revision": rev,
-                "source": "plm_import",
-            })
-
-    # Create HAS_CHILD edges for each BOM relationship
-    for bom in bom_edges:
-        edge_id = (
-            f"has_child:{bom.parent_part_number}:{bom.parent_revision}:"
-            f"{bom.child_part_number}:{bom.child_revision}:{bom.bom_revision}"
-        )
-        if edge_id not in existing_edge_ids:
-            new_edges.append({
-                "id": edge_id,
-                "source": f"plm:{bom.parent_part_number}:{bom.parent_revision}",
-                "target": f"plm:{bom.child_part_number}:{bom.child_revision}",
-                "type": "HAS_CHILD",
-                "quantity": float(bom.quantity),
-            })
-
-    # Merge into graph
-    graph["nodes"] = [*graph.get("nodes", []), *new_nodes]
-    graph["edges"] = [*graph.get("edges", []), *new_edges]
-    try:
-        check_graph_limits(graph)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    fmea.graph_data = graph
-    flag_modified(fmea, "graph_data")
-
-    # Keep PLM -> FMEA traceability in sync for ECN impact analysis.
-    await db.execute(
-        delete(PLMPartFMEALink).where(
-            PLMPartFMEALink.fmea_id == req.fmea_id,
-            PLMPartFMEALink.link_type == "auto_import",
-        )
-    )
-    for node_id, pn, rev in node_meta:
-        part_result = await db.execute(
-            select(PLMPart).where(
-                PLMPart.connection_id == connection_id,
-                PLMPart.part_number == pn,
-                PLMPart.revision == rev,
-            )
-        )
-        part = part_result.scalar_one_or_none()
-        if part is not None:
-            await db.execute(
-                pg_insert(PLMPartFMEALink)
-                .values(
-                    link_id=uuid.uuid4(),
-                    part_id=part.part_id,
-                    fmea_id=req.fmea_id,
-                    node_id=node_id,
-                    link_type="auto_import",
-                )
-                .on_conflict_do_update(
-                    index_elements=["part_id", "fmea_id", "node_id"],
-                    set_={"link_type": "auto_import"},
-                )
-            )
-    await db.commit()
-
-    return {
-        "imported_nodes": len(new_nodes),
-        "imported_edges": len(new_edges),
-        "root": part_number,
-        "revision": revision,
-        "bom_revision": bom_revision,
-        "fmea_id": str(req.fmea_id),
-    }
+    return await import_bom_graph(db, scope, connection_id, part_number, req, revision, bom_revision)

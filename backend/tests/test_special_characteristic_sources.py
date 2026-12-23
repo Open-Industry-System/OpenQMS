@@ -217,3 +217,59 @@ async def test_trace_projects_only_independently_permitted_modules(db, admin_cli
     assert bool(detail["msa_study_id"]) == (revoked != Module.MSA)
     assert bool(detail["cp_item_id"]) == (revoked != Module.PLANNING)
     assert bool(detail["source_fmea_id"]) == (revoked != Module.FMEA)
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("create", 403), ("edit", 200), ("line", 404), ("tenant", 404),
+    ("submitted", 409), ("approved", 409), ("referenced", 409),
+])
+async def test_delete_policy_and_audit(db, admin_client, admin_user, other_admin_user, default_factory, case, expected):
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.core.deps import get_request_scope
+    from app.core.tenant_utils import set_search_path_sql
+    from app.database import get_db
+    from app.main import app
+    from tests.conftest import _scope_for
+
+    def characteristic(**kwargs):
+        return SpecialCharacteristic(
+            sc_code=uuid.uuid4().hex, sc_name="Gauge", sc_type="CC", source_type="PFMEA",
+            source_node_id="", product_line_code="DC-DC-100", factory_id=default_factory.id,
+            created_by=other_admin_user.user_id, **kwargs,
+        )
+
+    frozen = case in ("submitted", "approved")
+    item = characteristic(is_safety_related=frozen, safety_approval_status=case if frozen else None)
+    db.add(item)
+    await db.flush()
+    key = item.sc_id
+    if case == "referenced":
+        child = characteristic(parent_sc_id=key)
+        db.add(child)
+    await permission(db, admin_user, Module.SPECIAL_CHARACTERISTIC,
+                     PermissionLevel.CREATE if case == "create" else PermissionLevel.EDIT)
+    await db.flush()
+    if case == "line":
+        scope = _scope_for(admin_user, default_factory, [default_factory.id], "EXPLICIT", ["OTHER"])
+        app.dependency_overrides[get_request_scope] = lambda: scope
+    if case == "tenant":
+        await db.execute(text("CREATE SCHEMA tenant_sc_restricted"))
+        await db.execute(text("CREATE TABLE tenant_sc_restricted.special_characteristics (LIKE public.special_characteristics)"))
+        await db.execute(text(set_search_path_sql("tenant_sc_restricted")))
+    async with AsyncSession(bind=await db.connection(), join_transaction_mode="create_savepoint") as session:
+        app.dependency_overrides[get_db] = lambda: session
+        response = await admin_client.delete(f"{BASE}/{key}")
+        assert response.status_code == expected, response.text
+    if case == "tenant":
+        await db.execute(text("SET LOCAL search_path TO public"))
+    remains = await db.scalar(select(SpecialCharacteristic.sc_id).where(SpecialCharacteristic.sc_id == key))
+    assert remains == (None if case == "edit" else key)
+    actors = await db.scalars(select(AuditLog.operated_by).where(
+        AuditLog.record_id == key, AuditLog.action == "DELETE", AuditLog.table_name == "special_characteristics",
+    ))
+    assert actors.all() == ([admin_user.user_id] if case == "edit" else [])
+    if case == "referenced":
+        await db.refresh(child)
+        assert child.parent_sc_id == key

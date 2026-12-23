@@ -454,6 +454,30 @@ async def test_run_sync_round_can_be_scoped_to_one_connection():
     assert "plm_sync_jobs.connection_id" in compiled
 
 
+def _mock_import_edit(monkeypatch, conn, fmea):
+    from app.services import plm_bom_import
+
+    fmea.status, fmea.lock_version = "draft", 0
+    changes = []
+
+    async def authorize(db, scope, model, identity, module, level, *, lock):
+        assert level == PermissionLevel.EDIT and lock
+        if model is PLMConnection:
+            assert module == Module.PLM and identity == conn.connection_id
+            return conn
+        assert module == Module.FMEA and identity == fmea.fmea_id
+        return fmea
+
+    async def apply(db, document, title, graph, actor, *, lock_version, scope, plm_import):
+        assert actor == scope.user.user_id and plm_import
+        changes.append((document, graph, lock_version))
+        document.graph_data = graph
+
+    monkeypatch.setattr(plm_bom_import, "authorize_object", authorize)
+    monkeypatch.setattr(plm_bom_import, "_apply_fmea_update", apply)
+    return changes
+
+
 @pytest.mark.asyncio
 async def test_bom_import_uses_valid_fmea_nodes_and_creates_part_links(monkeypatch):
     connection_id = uuid.uuid4()
@@ -476,21 +500,17 @@ async def test_bom_import_uses_valid_fmea_nodes_and_creates_part_links(monkeypat
         bom_revision="R1",
         level=1,
     )
-    db = _FakeDb([conn, [bom], root_part, child_part])
+    db = _FakeDb([[bom], [root_part, child_part]])
     scope = _make_scope()
 
-    async def fake_get_fmea(_db, requested_fmea_id):
-        assert requested_fmea_id == fmea_id
-        return fmea
+    _mock_import_edit(monkeypatch, conn, fmea)
 
     monkeypatch.setattr(plm_api, "get_user_permission", _allow_permissions)
-    monkeypatch.setattr(plm_api, "get_fmea", fake_get_fmea)
-    monkeypatch.setattr(plm_api, "flag_modified", lambda *_args: None)
 
     result = await plm_api.import_bom_to_fmea(
         connection_id,
         "ROOT",
-        plm_schemas.BOMImportRequest(fmea_id=fmea_id, overwrite=False),
+        plm_schemas.BOMImportRequest(fmea_id=fmea_id, lock_version=0, overwrite=False),
         db,
         scope,
         revision="A",
@@ -500,7 +520,8 @@ async def test_bom_import_uses_valid_fmea_nodes_and_creates_part_links(monkeypat
     assert result["imported_nodes"] == 2
     assert {node["type"] for node in fmea.graph_data["nodes"]} == {"System", "Subsystem"}
     assert {node["name"] for node in fmea.graph_data["nodes"]} == {"ROOT", "CHILD"}
-    assert len([stmt for stmt in db.executed if isinstance(stmt, PGInsert)]) == 2
+    insert, = [stmt for stmt in db.executed if isinstance(stmt, PGInsert)]
+    assert len([k for k in insert.compile().params if k.startswith("part_id_")]) == 2
     assert not [item for item in db.added if isinstance(item, PLMPartFMEALink)]
 
 
@@ -530,20 +551,17 @@ async def test_bom_import_rejects_existing_graph_without_overwrite(monkeypatch):
         bom_revision="R1",
         level=1,
     )
-    db = _FakeDb([conn, [bom]])
+    db = _FakeDb([[bom]])
 
-    async def fake_get_fmea(_db, requested_fmea_id):
-        assert requested_fmea_id == fmea_id
-        return fmea
+    _mock_import_edit(monkeypatch, conn, fmea)
 
-    monkeypatch.setattr(plm_api, "get_fmea", fake_get_fmea)
     monkeypatch.setattr(plm_api, "get_user_permission", _allow_permissions)
 
     with pytest.raises(HTTPException) as exc:
         await plm_api.import_bom_to_fmea(
             connection_id,
             "ROOT",
-            plm_schemas.BOMImportRequest(fmea_id=fmea_id, overwrite=False),
+            plm_schemas.BOMImportRequest(fmea_id=fmea_id, lock_version=0, overwrite=False),
             db,
             _make_scope(),
             revision="A",
@@ -578,7 +596,7 @@ async def test_bom_import_upserts_auto_links_for_idempotent_reimport(monkeypatch
         bom_revision="R1",
         level=1,
     )
-    db = _FakeDb([conn, [bom], root_part, child_part])
+    db = _FakeDb([[bom], [root_part, child_part]])
     executed = []
 
     async def capture_execute(stmt):
@@ -587,31 +605,28 @@ async def test_bom_import_upserts_auto_links_for_idempotent_reimport(monkeypatch
             return _ScalarResult(None)
         return await _FakeDb.execute(db, stmt)
 
-    async def fake_get_fmea(_db, requested_fmea_id):
-        assert requested_fmea_id == fmea_id
-        return fmea
+    _mock_import_edit(monkeypatch, conn, fmea)
 
     monkeypatch.setattr(db, "execute", capture_execute)
-    monkeypatch.setattr(plm_api, "get_fmea", fake_get_fmea)
     monkeypatch.setattr(plm_api, "get_user_permission", _allow_permissions)
-    monkeypatch.setattr(plm_api, "flag_modified", lambda *_args: None)
 
     await plm_api.import_bom_to_fmea(
         connection_id,
         "ROOT",
-        plm_schemas.BOMImportRequest(fmea_id=fmea_id, overwrite=False),
+        plm_schemas.BOMImportRequest(fmea_id=fmea_id, lock_version=0, overwrite=False),
         db,
         _make_scope(),
         revision="A",
         bom_revision="R1",
     )
 
-    assert len(executed) == 2
+    assert len(executed) == 1
+    assert "ON CONFLICT" in str(executed[0].compile())
     assert not [item for item in db.added if isinstance(item, PLMPartFMEALink)]
 
 
 @pytest.mark.asyncio
-async def test_bom_import_flags_graph_data_modified(monkeypatch):
+async def test_bom_import_uses_normal_edit_with_expected_version(monkeypatch):
     connection_id = uuid.uuid4()
     fmea_id = uuid.uuid4()
     conn = SimpleNamespace(connection_id=connection_id, product_line_code="DC-DC-100", factory_id=None)
@@ -632,31 +647,24 @@ async def test_bom_import_flags_graph_data_modified(monkeypatch):
         bom_revision="R1",
         level=1,
     )
-    db = _FakeDb([conn, [bom], root_part, child_part])
-    flagged = []
+    db = _FakeDb([[bom], [root_part, child_part]])
 
-    async def fake_get_fmea(_db, requested_fmea_id):
-        assert requested_fmea_id == fmea_id
-        return fmea
+    changes = _mock_import_edit(monkeypatch, conn, fmea)
 
-    def fake_flag_modified(obj, key):
-        flagged.append((obj, key))
 
-    monkeypatch.setattr(plm_api, "get_fmea", fake_get_fmea)
     monkeypatch.setattr(plm_api, "get_user_permission", _allow_permissions)
-    monkeypatch.setattr(plm_api, "flag_modified", fake_flag_modified, raising=False)
 
     await plm_api.import_bom_to_fmea(
         connection_id,
         "ROOT",
-        plm_schemas.BOMImportRequest(fmea_id=fmea_id, overwrite=False),
+        plm_schemas.BOMImportRequest(fmea_id=fmea_id, lock_version=0, overwrite=False),
         db,
         _make_scope(),
         revision="A",
         bom_revision="R1",
     )
 
-    assert flagged == [(fmea, "graph_data")]
+    assert changes == [(fmea, fmea.graph_data, 0)]
 
 
 @pytest.mark.asyncio
@@ -730,20 +738,16 @@ async def test_bom_import_filters_by_revision_and_bom_revision(monkeypatch):
     )
     root_part = SimpleNamespace(part_id=uuid.uuid4(), part_number="ROOT", revision="A")
     child_part = SimpleNamespace(part_id=uuid.uuid4(), part_number="CHILD-A", revision="A")
-    db = _FakeDb([conn, [bom_a, bom_b], root_part, child_part])
+    db = _FakeDb([[bom_a, bom_b], [root_part, child_part]])
 
-    async def fake_get_fmea(_db, requested_fmea_id):
-        assert requested_fmea_id == fmea_id
-        return fmea
+    _mock_import_edit(monkeypatch, conn, fmea)
 
-    monkeypatch.setattr(plm_api, "get_fmea", fake_get_fmea)
     monkeypatch.setattr(plm_api, "get_user_permission", _allow_permissions)
-    monkeypatch.setattr(plm_api, "flag_modified", lambda *_args: None)
 
     await plm_api.import_bom_to_fmea(
         connection_id,
         "ROOT",
-        plm_schemas.BOMImportRequest(fmea_id=fmea_id, overwrite=False),
+        plm_schemas.BOMImportRequest(fmea_id=fmea_id, lock_version=0, overwrite=False),
         db,
         _make_scope(),
         revision="A",

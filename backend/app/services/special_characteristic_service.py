@@ -4,6 +4,7 @@ from enum import Enum
 
 from fastapi import HTTPException
 from sqlalchemy import func, select, text, union_all
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope
@@ -236,11 +237,19 @@ async def delete_special_characteristic(
     # Only the FMEA editor owns classification changes. Never load or edit a
     # linked graph here, even for historical rows with inconsistent sources.
     item = await authorize_object(
-        db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.CREATE, lock=True,
+        db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.EDIT, lock=True,
     )
-    await _create_audit(db, "DELETE", sc_id, user_id, {"sc_code": item.sc_code})
-    await db.delete(item)
-    await db.commit()
+    if _frozen_safety(item):
+        raise HTTPException(409, "Safety review in progress or approved")
+    try:
+        await _create_audit(db, "DELETE", sc_id, user_id, {"sc_code": item.sc_code})
+        await db.delete(item)
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if getattr(exc.orig, "sqlstate", None) == "23503":
+            raise HTTPException(409, "Special characteristic is still referenced") from None
+        raise
     return True
 
 

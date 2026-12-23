@@ -289,6 +289,7 @@ async def _apply_fmea_update(
     lock_version: int | None = None,
     confirmed_latest_lock_version: int | None = None,
     scope=None,
+    *, plm_import: bool = False,
 ) -> FMEADocument:
     """无提交核心：执行 update_fmea 的全部副作用但不 commit/refresh，供 auto_fill_d7 单事务复用。"""
     if graph_data is not None:
@@ -349,7 +350,8 @@ async def _apply_fmea_update(
                 if normalized is not None:
                     node["status"] = normalized
         _validate_step6_optimization(graph_data)
-        if graph_data != fmea.graph_data:
+        # A BOM reimport also replaces trace links, even when the JSON is unchanged.
+        if plm_import or graph_data != fmea.graph_data:
             canonical = json.dumps(graph_data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
             if len(canonical) > MAX_GRAPH_BYTES:  # Normalization can expand legacy status strings.
                 raise ValueError("FMEA 图超过 2 MiB")
