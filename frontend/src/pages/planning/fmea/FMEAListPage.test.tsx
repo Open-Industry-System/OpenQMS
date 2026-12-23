@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
-import { App } from "antd";
+import { MemoryRouter, Route, Routes, parsePath } from "react-router-dom";
+import { App, ConfigProvider } from "antd";
 import FMEAListPage from "./FMEAListPage";
 import i18n from "../../../i18n";
 
@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   listFMEAs: vi.fn(),
   createFMEA: vi.fn(),
   deleteFMEA: vi.fn(),
+  username: "employee",
+  canEdit: true,
 }));
 
 vi.mock("../../../api/fmea", () => ({
@@ -21,11 +23,11 @@ vi.mock("../../../api/fmea", () => ({
 // store 以 selector 方式调用，mock 必须执行 selector
 vi.mock("../../../store/authStore", () => ({
   useAuthStore: (selector: (s: { user: unknown }) => unknown) =>
-    selector({ user: { user_id: "u1", role: "admin" } }),
+    selector({ user: { user_id: "u1", username: mocks.username } }),
 }));
 
 vi.mock("../../../hooks/usePermission", () => ({
-  usePermission: () => ({ canEdit: () => true }),
+  usePermission: () => ({ canEdit: () => mocks.canEdit }),
 }));
 
 vi.mock("../../../store/productLineStore", () => ({
@@ -39,20 +41,25 @@ vi.mock("react-router-dom", async () => {
   return { ...actual, useNavigate: () => navigate };
 });
 
-function renderAt(path: string) {
+function renderAt(path: string, state?: { startDemoFmea: boolean }) {
+  const entry = state ? { ...parsePath(path), state } : path;
   return render(
-    <App>
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route path="/fmea" element={<FMEAListPage />} />
-        </Routes>
-      </MemoryRouter>
-    </App>
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <App>
+        <MemoryRouter initialEntries={[entry]}>
+          <Routes>
+            <Route path="/fmea" element={<FMEAListPage />} />
+          </Routes>
+        </MemoryRouter>
+      </App>
+    </ConfigProvider>
   );
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.username = "employee";
+  mocks.canEdit = true;
   mocks.listFMEAs.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 });
 });
 
@@ -259,6 +266,77 @@ describe("FMEAListPage create navigation", () => {
     await vi.waitFor(() => expect(mocks.createFMEA).toHaveBeenCalled());
     await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/fmea/pfmea-wizard/pfmea-1"));
     expect(tracker.mock.calls).toEqual([["fmea_created"]]);
+  });
+});
+
+describe("FMEAListPage dashboard demo entry", () => {
+  beforeEach(async ({ onTestFinished }) => {
+    vi.stubEnv("VITE_PUBLIC_DEMO_ENABLED", "true");
+    vi.stubEnv("VITE_PUBLIC_DEMO_USERNAME", "viewer");
+    vi.stubEnv("VITE_PUBLIC_DEMO_PASSWORD", "placeholder");
+    vi.stubEnv("VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS", JSON.stringify([
+      { username: "demo-engineer", password: "placeholder" },
+      { username: "demo-manager", password: "placeholder" },
+    ]));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    });
+    await i18n.changeLanguage("zh-CN");
+  });
+
+  it("opens the existing form, then creates and tracks only after confirmation", async () => {
+    mocks.username = "demo-engineer";
+    mocks.createFMEA.mockResolvedValue({ fmea_id: "demo-1", fmea_type: "PFMEA" });
+    const tracker = vi.fn();
+    vi.stubGlobal("a7s", tracker);
+    renderAt("/fmea", { startDemoFmea: true });
+
+    await vi.waitFor(() => expect(screen.getByText("合成演示样例")).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: /^ok$/i }));
+    expect(await screen.findByText("请输入文档编号")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "填入示例" }));
+    const title = await screen.findByDisplayValue("演示：PV-42 泵体密封圈装配 PFMEA");
+    expect(title).toBeVisible();
+    expect(mocks.createFMEA).not.toHaveBeenCalled();
+    expect(tracker).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /^ok$/i }));
+    await vi.waitFor(() => expect(mocks.createFMEA).toHaveBeenCalledTimes(1));
+    expect(mocks.createFMEA).toHaveBeenCalledWith(expect.objectContaining({
+      fmea_type: "PFMEA",
+      title: "演示：PV-42 泵体密封圈装配 PFMEA",
+      document_no: expect.stringMatching(/^DEMO-PFMEA-[a-f0-9-]{36}$/),
+    }));
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/fmea/pfmea-wizard/demo-1"));
+    expect(tracker.mock.calls).toEqual([["fmea_created"]]);
+  });
+
+  it("cancels a filled example without creating a record or prefilling the standard form", async () => {
+    mocks.username = "demo-manager";
+    renderAt("/fmea", { startDemoFmea: true });
+    fireEvent.click(await screen.findByRole("button", { name: "填入示例" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(mocks.createFMEA).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /新建 FMEA$/ }));
+    const title = await screen.findByPlaceholderText(/SMT/i);
+    expect(title).toHaveValue("");
+    expect(screen.queryByText("合成演示样例")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { username: "viewer", canEdit: false },
+    { username: "demo-engineer", canEdit: false },
+    { username: "employee", canEdit: true },
+  ])("does not open via demo navigation for $username with edit=$canEdit", async ({ username, canEdit }) => {
+    mocks.username = username;
+    mocks.canEdit = canEdit;
+    renderAt("/fmea", { startDemoFmea: true });
+    await vi.waitFor(() => expect(mocks.listFMEAs).toHaveBeenCalled());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mocks.createFMEA).not.toHaveBeenCalled();
   });
 });
 

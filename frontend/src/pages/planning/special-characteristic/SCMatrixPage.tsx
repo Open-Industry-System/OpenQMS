@@ -209,11 +209,11 @@ export default function SCMatrixPage() {
         <Title level={5} style={{ marginBottom: 16 }}>
           {t("coverage.statsTitle")}
         </Title>
-        <Row gutter={16}>
-          <Col span={4}>
+        <Row gutter={[16, 16]}>
+          <Col xs={12} lg={4}>
             <Statistic title={t("coverage.total")} value={total} />
           </Col>
-          <Col span={4}>
+          <Col xs={12} lg={4}>
             <Statistic
               title={t("coverage.dfmea")}
               value={pct(dfmeaCount)}
@@ -223,7 +223,7 @@ export default function SCMatrixPage() {
               }}
             />
           </Col>
-          <Col span={4}>
+          <Col xs={12} lg={4}>
             <Statistic
               title={t("coverage.pfmea")}
               value={pct(pfmeaCount)}
@@ -233,7 +233,7 @@ export default function SCMatrixPage() {
               }}
             />
           </Col>
-          <Col span={4}>
+          <Col xs={12} lg={4}>
             <Statistic
               title={t("coverage.cp")}
               value={pct(cpCount)}
@@ -243,7 +243,7 @@ export default function SCMatrixPage() {
               }}
             />
           </Col>
-          <Col span={4}>
+          <Col xs={12} lg={4}>
             <Statistic
               title={t("coverage.msa")}
               value={pct(msaPassCount)}
@@ -253,7 +253,7 @@ export default function SCMatrixPage() {
               }}
             />
           </Col>
-          <Col span={4}>
+          <Col xs={12} lg={4}>
             <Statistic
               title={t("coverage.sop")}
               value={pct(sopCount)}

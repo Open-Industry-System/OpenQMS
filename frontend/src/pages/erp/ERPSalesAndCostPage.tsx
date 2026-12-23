@@ -355,7 +355,7 @@ function CostRecordsTab() {
     <DataCard title={t("salesAndCost.costRecords.cardTitle", "成本记录")}>
       <Row gutter={16} style={{ marginBottom: 16 }}>
         {Object.entries(coqSummary).map(([cat, amount]) => (
-          <Col key={cat} span={6}>
+          <Col key={cat} xs={12} lg={6}>
             <Statistic
               title={costCategoryLabels[cat] || cat}
               value={amount}

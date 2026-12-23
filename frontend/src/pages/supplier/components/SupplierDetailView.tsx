@@ -105,12 +105,12 @@ export default function SupplierDetailView() {
       </DataCard>
 
       <Row gutter={16} style={{ marginBottom: 16 }}>
-        <Col span={12}>
+        <Col xs={24} lg={12}>
           <DataCard title={t("quality.charts.ppmTrendMonthly")}>
             <Line {...ppmTrendConfig} />
           </DataCard>
         </Col>
-        <Col span={12}>
+        <Col xs={24} lg={12}>
           <DataCard title={t("quality.charts.acceptanceTrend")}>
             <Line {...acceptanceTrendConfig} />
           </DataCard>
@@ -125,32 +125,32 @@ export default function SupplierDetailView() {
               label: t("quality.tabs.stats"),
               children: (
                 <Row gutter={[16, 16]}>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.ppm")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>
                       {data.stats.ppm?.toLocaleString(undefined, { maximumFractionDigits: 0 }) ?? t("quality.missingEvidence")}
                     </div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.batchAcceptanceRate")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>
                       {data.stats.batch_acceptance_rate === null ? t("quality.missingEvidence")
                         : `${(data.stats.batch_acceptance_rate * 100).toFixed(1)}%`}
                     </div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.totalInspections")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>{data.stats.total_inspections}</div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.acceptedCount")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>{data.stats.accepted_count}</div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.scarCount")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>{data.stats.scar_count}</div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.openScar")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600, color: data.stats.open_scar_count > 0 ? "#ff4d4f" : undefined }}>
                       {data.stats.open_scar_count}

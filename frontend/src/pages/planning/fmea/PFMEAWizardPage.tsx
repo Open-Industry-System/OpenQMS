@@ -26,6 +26,7 @@ import { orderStructureNodes } from '../../../utils/wizardStructureOrder';
 import RiskTable from '../../../components/pfmea/RiskTable';
 import { createWizardFailureChain, ensureCauseControls } from '../../../utils/wizardGraphNormalize';
 import { usePfmeaRules } from '../../../utils/pfmeaRules';
+import './FMEALayout.css';
 
 const { Title } = Typography;
 
@@ -375,13 +376,13 @@ export default function PFMEAWizardPage() {
 
     return (
       <div>
-        <Space style={{ marginBottom: 12 }}>
+        <Space wrap style={{ marginBottom: 12 }}>
           <Button size="small" icon={<PlusOutlined />} onClick={() => handleAddNode('ProcessItem')}>{t('wizard.structure.addProcessItem')}</Button>
         </Space>
         {structureNodes.length === 0 && <Empty description={t('wizard.structure.empty')} />}
         {orderedStructureNodes.map(node => (
           <Card key={node.id} size="small" style={{ marginBottom: 8, marginLeft: depthOf(node.id) * 20 }}>
-            <Space>
+            <Space wrap>
               <Tag color={TYPE_COLORS[node.type]}>{typeLabel(node.type)}</Tag>
               <Input size="small" value={node.name} style={{ width: 200 }}
                 onChange={e => handleRenameNode(node.id, e.target.value)} />
@@ -651,12 +652,12 @@ export default function PFMEAWizardPage() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 16px', borderBottom: '1px solid var(--qf-border)' }}>
+    <div className="qf-fmea-wizard">
+      <div className="qf-fmea-wizard__header">
         <Title level={4} style={{ margin: 0 }}>
           {t('wizard.page.title')} — {fmea?.document_no}
         </Title>
-        <Space>
+        <Space wrap>
           <span aria-live="polite">{saveStatusLabel[saveStatus]}</span>
           <Button onClick={handleBackToList} icon={<ArrowLeftOutlined />}>{t('wizard.page.backToList')}</Button>
           <Button type="primary" onClick={() => {
@@ -668,8 +669,8 @@ export default function PFMEAWizardPage() {
         </Space>
       </div>
 
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        <div style={{ width: 280, flexShrink: 0, overflow: 'auto', background: 'var(--qf-bg-panel)' }}>
+      <div className="qf-fmea-wizard__body">
+        <div className="qf-fmea-wizard__sidebar">
           <WizardSidebar
             currentStep={currentStep}
             onStepClick={goToStep}
@@ -681,14 +682,14 @@ export default function PFMEAWizardPage() {
           />
         </div>
 
-        <div style={{ flex: 1, overflow: 'auto', padding: '16px 24px' }}>
+        <div className="qf-fmea-wizard__main">
           <WizardGuidanceCard stepIndex={currentStep} />
 
           <div style={{ minHeight: 300 }}>
             {STEP_RENDERERS[currentStep]?.() || <div />}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 24, paddingTop: 16, borderTop: '1px solid var(--qf-border)' }}>
+          <div className="qf-fmea-wizard__footer">
             {currentStep > 0 && (
               <Button onClick={() => goToStep(currentStep - 1)}>{t('wizard.page.prevStep')}</Button>
             )}

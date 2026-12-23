@@ -76,7 +76,13 @@
     "titleRequired": "Please enter a title",
     "titlePlaceholder": "e.g. SMT Soldering PFMEA",
     "problemDescription": "Problem Description (optional)",
-    "problemDescriptionPlaceholder": "Briefly describe the process step or focus (optional, used for smart recommendations)"
+    "problemDescriptionPlaceholder": "Briefly describe the process step or focus (optional, used for smart recommendations)",
+    "demo": {
+      "label": "Synthetic example",
+      "description": "In the PFMEA wizard, use PV-42 pump assembly as the process item and analyze an improperly seated seal in OP20, seal installation.",
+      "exampleTitle": "Demo: PV-42 pump seal installation PFMEA",
+      "fill": "Fill in example"
+    }
   },
   "editor": {
     "title": "Editor",

@@ -248,11 +248,11 @@ export default function SCARDetailPage() {
       actions={<Space>{actionButtons()}</Space>}
     >
       <DataCard title={t("card.scarInfo", "SCAR 信息")}>
-        <Descriptions column={2} bordered size="small">
+        <Descriptions column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }} bordered size="small">
           <Descriptions.Item label={t("descriptions.supplier", "供应商")}>{scar.supplier_name || scar.supplier_id}</Descriptions.Item>
           <Descriptions.Item label={t("descriptions.source", "来源")}>{SOURCE_LABELS[scar.source_type] || scar.source_type}</Descriptions.Item>
           {scar.process_scope && <Descriptions.Item label={t("issuance.processScope")}>{scar.process_scope}</Descriptions.Item>}
-          {!!scar.sources?.length && <Descriptions.Item label={t("issuance.sourceReferences")} span={2}>
+          {!!scar.sources?.length && <Descriptions.Item label={t("issuance.sourceReferences")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>
             <Space direction="vertical" size="small">
               {scar.sources.map(source => <span key={`${source.type}:${source.id}`}>{SOURCE_LABELS[source.type] || source.type} · {source.id}</span>)}
             </Space>
@@ -261,8 +261,8 @@ export default function SCARDetailPage() {
           <Descriptions.Item label={t("descriptions.issuedDate", "发出日期")}>{scar.issued_date || "-"}</Descriptions.Item>
           <Descriptions.Item label={t("descriptions.dueDate", "到期日")}>{scar.due_date || "-"}</Descriptions.Item>
           <Descriptions.Item label={t("descriptions.closedDate", "关闭日期")}>{scar.closed_date || "-"}</Descriptions.Item>
-          <Descriptions.Item label={t("descriptions.description", "问题描述")} span={2}>{scar.description}</Descriptions.Item>
-          <Descriptions.Item label={t("descriptions.requestedAction", "要求措施")} span={2}>{scar.requested_action || "-"}</Descriptions.Item>
+          <Descriptions.Item label={t("descriptions.description", "问题描述")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>{scar.description}</Descriptions.Item>
+          <Descriptions.Item label={t("descriptions.requestedAction", "要求措施")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>{scar.requested_action || "-"}</Descriptions.Item>
         </Descriptions>
       </DataCard>
 
@@ -281,8 +281,8 @@ export default function SCARDetailPage() {
         {latestReply ? (
           <Space direction="vertical" size="middle" style={{ width: "100%" }}>
             {[...replies].reverse().map(reply => (
-              <Descriptions key={reply.version} title={t("reply.version", { version: reply.version })} column={2} bordered size="small">
-                <Descriptions.Item label={t("reply.content")} span={2}>
+              <Descriptions key={reply.version} title={t("reply.version", { version: reply.version })} column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }} bordered size="small">
+                <Descriptions.Item label={t("reply.content")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>
                   <div style={{ whiteSpace: "pre-wrap" }}>{reply.content}</div>
                 </Descriptions.Item>
                 {reply.provenance === "manual_record" ? (
@@ -291,13 +291,13 @@ export default function SCARDetailPage() {
                     <Descriptions.Item label={t("reply.site")}>{reply.manufacturing_site}</Descriptions.Item>
                     <Descriptions.Item label={t("reply.receivedAt")}>{reply.received_at && formatDateTime(reply.received_at)}</Descriptions.Item>
                     <Descriptions.Item label={t("reply.channel")}>{reply.channel}</Descriptions.Item>
-                    <Descriptions.Item label={t("reply.sourceMessageId")} span={2}>{reply.source_message_id}</Descriptions.Item>
-                    <Descriptions.Item label={t("reply.evidenceRefs")} span={2}>
+                    <Descriptions.Item label={t("reply.sourceMessageId")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>{reply.source_message_id}</Descriptions.Item>
+                    <Descriptions.Item label={t("reply.evidenceRefs")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>
                       {reply.evidence_refs.map(ref => typeof ref === "string" ? ref : ref.file).join("、")}
                     </Descriptions.Item>
                   </>
                 ) : (
-                  <Descriptions.Item label={t("reply.provenance")} span={2}>{t(`reply.${reply.provenance}`)}</Descriptions.Item>
+                  <Descriptions.Item label={t("reply.provenance")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>{t(`reply.${reply.provenance}`)}</Descriptions.Item>
                 )}
                 {reply.recorded_by_name && (
                   <Descriptions.Item label={t("reply.recordedBy")}>{reply.recorded_by_name}</Descriptions.Item>
@@ -307,7 +307,7 @@ export default function SCARDetailPage() {
                 )}
                 {reply.review_feedback && (
                   <>
-                    <Descriptions.Item label={t("reply.returnReason")} span={2}>{reply.review_feedback.reason}</Descriptions.Item>
+                    <Descriptions.Item label={t("reply.returnReason")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>{reply.review_feedback.reason}</Descriptions.Item>
                     <Descriptions.Item label={t("reply.resubmissionDueAt")}>{formatDateTime(reply.review_feedback.resubmission_due_at)}</Descriptions.Item>
                     <Descriptions.Item label={t("reply.responsibleUser")}>{reply.review_feedback.responsible_user_name}</Descriptions.Item>
                   </>

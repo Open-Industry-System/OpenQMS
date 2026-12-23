@@ -43,6 +43,7 @@ import { usePermission } from "../../hooks/usePermission";
 import { useProductLineStore } from "../../store/productLineStore";
 import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
+import "./customerQuality.css";
 import StatusBadge from "../../components/design/StatusBadge";
 
 const { Title, Text } = Typography;
@@ -466,7 +467,7 @@ export default function CustomerQualityPage() {
       title={t("page.title", "客户质量")}
       subtitle={t("page.subtitle", "客诉、RMA 与客户档案")}
       actions={
-        <Space>
+        <Space wrap>
           <Text>{t("actions.myTodos", "我的待办")}</Text>
           <Switch checked={mineOnly} onChange={setMineOnly} />
           <Button icon={<ReloadOutlined />} onClick={loadData}>{tc("actions.refresh", "刷新")}</Button>
@@ -474,14 +475,14 @@ export default function CustomerQualityPage() {
         </Space>
       }
     >
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 12, marginBottom: 16 }}>
+      <div className="customer-quality-kpis">
         <Card><Statistic title={t("kpi.customers", "客户数")} value={customers.length} /></Card>
         <Card><Statistic title={t("kpi.openComplaints", "开放客诉")} value={dashboard?.kpi.open_complaint_count || 0} /></Card>
         <Card><Statistic title={t("kpi.overdueComplaints", "超期客诉")} value={dashboard?.kpi.overdue_count || 0} valueStyle={{ color: "#cf1322" }} /></Card>
         <Card><Statistic title={t("kpi.rmaCount", "RMA 数")} value={dashboard?.kpi.rma_count || 0} /></Card>
         <Card><Statistic title={t("kpi.impactQty", "影响数量")} value={dashboard?.kpi.impact_qty || 0} /></Card>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 12, marginBottom: 16 }}>
+      <div className="customer-quality-kpis customer-quality-kpis--secondary">
         <Card size="small">
           <Statistic
             title={t("kpi.spcCpk", "SPC CPK")}
@@ -516,7 +517,7 @@ export default function CustomerQualityPage() {
       </div>
 
       <DataCard title={t("page.workbenchTitle", "客户质量工作台")}>
-        <div style={{ display: "grid", gridTemplateColumns: "360px 1fr", gap: 16 }}>
+        <div className="customer-quality-workbench">
           <Card styles={{ body: { padding: 0 } }}>
             <Table
               className="qf-table"

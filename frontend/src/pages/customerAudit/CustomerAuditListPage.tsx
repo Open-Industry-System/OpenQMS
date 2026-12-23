@@ -166,14 +166,14 @@ export default function CustomerAuditListPage() {
       }
     >
       <Row gutter={16} style={{ marginBottom: 16 }}>
-        <Col span={3}><Card><Statistic title={t("kpi.total", "总计")} value={stats?.total_customer_audits ?? 0} /></Card></Col>
-        <Col span={3}><Card><Statistic title={t("kpi.planned", "已计划")} value={stats?.planned ?? 0} valueStyle={{ color: "#1890ff" }} /></Card></Col>
-        <Col span={3}><Card><Statistic title={t("kpi.inProgress", "进行中")} value={stats?.in_progress ?? 0} valueStyle={{ color: "#faad14" }} /></Card></Col>
-        <Col span={3}><Card><Statistic title={t("kpi.completed", "已完成")} value={stats?.completed ?? 0} valueStyle={{ color: "#52c41a" }} /></Card></Col>
-        <Col span={3}><Card><Statistic title={t("kpi.openFindings", "未关闭发现项")} value={stats?.open_findings ?? 0} valueStyle={{ color: "#ff4d4f" }} /></Card></Col>
-        <Col span={3}><Card><Statistic title={t("kpi.majorNc", "严重不符合")} value={stats?.major_nc_count ?? 0} valueStyle={{ color: "#ff4d4f" }} /></Card></Col>
-        <Col span={3}><Card><Statistic title={t("kpi.confirmed", "已确认")} value={stats?.customer_confirmed_count ?? 0} valueStyle={{ color: "#52c41a" }} /></Card></Col>
-        <Col span={3}><Card><Statistic title={
+        <Col xs={24} lg={3}><Card><Statistic title={t("kpi.total", "总计")} value={stats?.total_customer_audits ?? 0} /></Card></Col>
+        <Col xs={24} lg={3}><Card><Statistic title={t("kpi.planned", "已计划")} value={stats?.planned ?? 0} valueStyle={{ color: "#1890ff" }} /></Card></Col>
+        <Col xs={24} lg={3}><Card><Statistic title={t("kpi.inProgress", "进行中")} value={stats?.in_progress ?? 0} valueStyle={{ color: "#faad14" }} /></Card></Col>
+        <Col xs={24} lg={3}><Card><Statistic title={t("kpi.completed", "已完成")} value={stats?.completed ?? 0} valueStyle={{ color: "#52c41a" }} /></Card></Col>
+        <Col xs={24} lg={3}><Card><Statistic title={t("kpi.openFindings", "未关闭发现项")} value={stats?.open_findings ?? 0} valueStyle={{ color: "#ff4d4f" }} /></Card></Col>
+        <Col xs={24} lg={3}><Card><Statistic title={t("kpi.majorNc", "严重不符合")} value={stats?.major_nc_count ?? 0} valueStyle={{ color: "#ff4d4f" }} /></Card></Col>
+        <Col xs={24} lg={3}><Card><Statistic title={t("kpi.confirmed", "已确认")} value={stats?.customer_confirmed_count ?? 0} valueStyle={{ color: "#52c41a" }} /></Card></Col>
+        <Col xs={24} lg={3}><Card><Statistic title={
           <Button type="link" size="small" aria-pressed={pendingOnly} onClick={() => {
             setPage(1);
             setPendingOnly((current) => !current);
