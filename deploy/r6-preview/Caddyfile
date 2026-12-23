@@ -84,7 +84,7 @@
 				}
 				respond @outside 403
 				forward_auth r6-access:18565 {
-					uri /engineer
+					uri /authorize
 				}
 			}
 			reverse_proxy backend:8000
