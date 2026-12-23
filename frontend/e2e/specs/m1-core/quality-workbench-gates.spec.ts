@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { expect, test as base, type Locator, type Page, type Request, type Response } from "@playwright/test";
+import { expect, test as base, type BrowserContext, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 // These IDs are the UUIDv5 fixtures in tests.quality_workbench_gates.seed_browser.
 const factory = {
@@ -316,16 +316,24 @@ test.describe("工作台管理员", () => {
   test("WB-18 同一浏览器从 Admin 切到 Viewer 后旧厂线与集团权限失效", async ({ page }) => {
     await openWorkbench(page);
     expect((await apiGet(page, "/group/dashboard")).ok()).toBe(true);
-    const viewer = JSON.parse(await readFile("e2e/.storage-state/viewer.json", "utf8")) as {
-      origins: { origin: string; localStorage: { name: string; value: string }[] }[];
-    };
-    const session = viewer.origins.find(origin => origin.origin === new URL(page.url()).origin)?.localStorage
-      .filter(entry => ["access_token", "refresh_token"].includes(entry.name));
-    expect(session?.length).toBe(2);
-    await page.evaluate(({ session, obsoleteLine }) => {
-      for (const entry of session) localStorage.setItem(entry.name, entry.value);
+    const viewer = JSON.parse(await readFile("e2e/.storage-state/viewer.json", "utf8")) as
+      Awaited<ReturnType<BrowserContext["storageState"]>>;
+    const storage = viewer.origins.find(origin => origin.origin === new URL(page.url()).origin)?.localStorage ?? [];
+    const access = storage.find(entry => entry.name === "access_token");
+    expect(Boolean(access?.value)).toBe(true);
+    expect(storage.some(entry => entry.name === "refresh_token")).toBe(false);
+    const cookies = viewer.cookies.filter(cookie => cookie.name.startsWith("oq_refresh_"));
+    expect(cookies.length).toBe(1);
+    expect(cookies[0].httpOnly).toBe(true);
+    expect(cookies[0].path).toBe("/api/auth");
+    expect(cookies[0].sameSite).toBe("Strict");
+    // Switch the session through the browser context. Keep the stale admin line for the scope check.
+    await page.context().clearCookies();
+    await page.context().addCookies(cookies);
+    await page.evaluate(({ token, obsoleteLine }) => {
+      localStorage.setItem("access_token", token);
       localStorage.setItem("openqms_product_line", obsoleteLine);
-    }, { session: session!, obsoleteLine: lines.pv });
+    }, { token: access!.value, obsoleteLine: lines.pv });
     await page.reload();
     await expect(section(workbench(page), /^(质量仪表盘|质量工作台)$/)).toBeVisible();
     const current = await apiGet(page, "/auth/me");
