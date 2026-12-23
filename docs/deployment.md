@@ -23,6 +23,14 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 `/` 是路由保护约定的唯一显式公开例外；`/login` 是认证入口。`/dashboard` 与所有质量业务路由继续由 `ProtectedRoute`、RBAC、工厂和产品线范围保护。公开首页不等于公开业务数据。access JWT 有效期为 120 分钟；密码重置会撤销 refresh 会话，但已签发的无状态 access JWT 最长仍可能持续到原过期时间。
 
+#### 公开首页的搜索收录
+
+`qms.smartindustry.world` 的 `/robots.txt` 和 `/sitemap.xml` 由 Caddy 在 SPA 回退前直接提供。站点地图只列出公网首页。首页通过 HTTP `Link` 响应头声明规范 URL `https://qms.smartindustry.world/`，带 UTM 的首页也使用相同规范 URL。首页标题、摘要和分享元数据在[网页入口](../frontend/index.html)中维护。
+
+登录和业务页面的 HTML 返回 `X-Robots-Tag: noindex`。私网和普通 PR 预览返回禁止抓取的 `robots.txt`，`/sitemap.xml` 返回 404，HTML 返回 `noindex`。
+
+合并后先按[受信控制器安装流程](oracle-production-setup.md)同步生产与预览 Caddy 配置，再按正常发布流程更新 Web 容器。发布后确认两个搜索文件分别返回纯文本和 XML，带 UTM 的首页仍声明同一规范 URL，登录页返回 `noindex`，再在 Search Console 提交站点地图。
+
 #### 公开演示站的 A7s 统计
 
 [共享页面入口](../frontend/index.html) 仅在 `qms.smartindustry.world` 加载 A7s。Caddy 直接提供静态页面，FastAPI 只接收 API 请求，未启用服务端统计。页面浏览、滚动深度和外链由脚本自动记录。新增动态路由时同步更新 `data-mask-paths` 和[路由脱敏测试](../frontend/src/utils/a7s.test.ts)。标准隐私模式保留部分 UTM 参数，推广链接中不要包含个人或业务数据。
