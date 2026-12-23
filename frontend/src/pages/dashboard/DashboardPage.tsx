@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { Button, Descriptions, Empty, List, Modal, Segmented, Space, Tag, App } from "antd";
 import {
   EditOutlined,
@@ -124,6 +124,7 @@ export default function DashboardPage() {
         loadedLayout = DEFAULT_LAYOUT.lg.map((item) => ({ ...item }));
       }
       if (requestNumber.current !== request) return null;
+      loadedLayout = filterLayoutByPermission(loadedLayout, canView);
       setLayout(loadedLayout);
 
       const widgetTypes = [...new Set(loadedLayout.map((w) => w.type))];
@@ -131,12 +132,15 @@ export default function DashboardPage() {
       return requestNumber.current === request ? widgetsResp : null;
     } catch (e) {
       console.error("Dashboard fetch error:", e);
-      if (requestNumber.current === request) message.error(t("messages.loadFailed", "仪表盘加载失败"));
+      if (requestNumber.current === request) {
+        setData(createEmptyData());
+        message.error(t("messages.loadFailed", "仪表盘加载失败"));
+      }
       return null;
     } finally {
       if (requestNumber.current === request) setLoading(false);
     }
-  }, [productLine, factoryId, userId, t, message]);
+  }, [productLine, factoryId, userId, canView, t, message]);
 
   useEffect(() => {
     let cancelled = false;
@@ -216,7 +220,10 @@ export default function DashboardPage() {
     setEditLayout(editLayout.filter((w) => w.i !== i));
   };
 
-  const currentLayout = isEditing && editLayout ? editLayout : layout;
+  const currentLayout = useMemo(
+    () => filterLayoutByPermission(isEditing && editLayout ? editLayout : layout, canView),
+    [isEditing, editLayout, layout, canView],
+  );
 
   const actions = isEditing ? (
     <Space>

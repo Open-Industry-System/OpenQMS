@@ -5,7 +5,7 @@ os.environ.setdefault("SECRET_KEY", "test-non-default-secret-key")
 import pytest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
-from app.services.dashboard_service import get_recent_actions
+from app.services.dashboard_service import DashboardAccess, get_recent_actions
 
 
 @pytest.mark.anyio
@@ -35,7 +35,7 @@ async def test_recent_actions_filters_ai_trend_interpret():
     db.execute.return_value = mock_result
     db.scalar.return_value = "FMEA-2026-001"
 
-    actions = await get_recent_actions(db, user_id="u1", limit=5)
+    actions = await get_recent_actions(db, user_id="u1", limit=5, access=DashboardAccess(frozenset({"fmea"}), None))
 
     # Verify the query passed to db.execute has the filter clauses.
     # Since we mock db.execute, we verify by inspecting the call argument.

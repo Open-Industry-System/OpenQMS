@@ -27,6 +27,8 @@ services:
       SECRET_KEY: openqms-isolated-e2e-only-signing-key
       NEO4J_PASSWORD: ""
       AGENT_TASK_ATTACHMENT_CLAMAV_HOST: clamav
+      OPENQMS_PROFILE: e2e
+      OPENQMS_E2E_TOKEN: ${OPENQMS_E2E_TOKEN:-}
       E2E_MODE: "1"
       TENANT_MODE: single
       LLM_PROVIDER: ${LLM_PROVIDER:-}

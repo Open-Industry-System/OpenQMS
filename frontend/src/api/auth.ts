@@ -2,12 +2,14 @@ import client from "./client";
 import type { LoginRequest, TokenResponse, User, RegisterRequest, UserUpdateRequest, AssignableRoleOption, Factory } from "../types";
 
 export async function login(data: LoginRequest): Promise<TokenResponse> {
-  const resp = await client.post("/auth/login", data);
+  const resp = await client.post("/auth/login", data, { headers: { "X-OpenQMS-Browser": "login" } });
   return resp.data;
 }
 
-export async function refreshToken(refresh_token: string, signal?: AbortSignal): Promise<{ access_token: string; refresh_token: string }> {
-  const resp = await client.post("/auth/refresh", { refresh_token }, ...(signal ? [{ signal }] as const : [] as const));
+export async function refreshToken(sessionId: string, signal?: AbortSignal): Promise<{ access_token: string }> {
+  const resp = await client.post("/auth/refresh", null, {
+    headers: { "X-OpenQMS-Browser": sessionId }, signal,
+  });
   return resp.data;
 }
 

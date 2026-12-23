@@ -31,3 +31,9 @@ export function getTokenSubject(token: string | null): string | null {
   const sub = decodePayload(token)?.sub;
   return typeof sub === "string" && sub.length > 0 ? sub : null;
 }
+
+// Public session selector only. Authentication requires the matching HttpOnly cookie.
+export function getSessionId(token: string | null): string | null {
+  const sid = token && decodePayload(token)?.sid;
+  return typeof sid === "string" && sid.length > 0 ? sid : null;
+}

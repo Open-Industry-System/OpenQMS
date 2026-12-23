@@ -27,7 +27,7 @@ jobs:
     # Darwin pilot acceptance. Runner hook must provision a NEW dedicated
     # PG15 resource and owner-only job-bound bundle for every job (see docs/e2e).
     # No runner or missing bundle leaves this trial unavailable/failed, not green.
-    runs-on: [self-hosted, macOS, openqms-r5-sandbox]
+    runs-on: [self-hosted, macOS, openqms-r5-sandbox, "r5-${{ github.run_id }}-${{ github.run_attempt }}"]
     timeout-minutes: 45
     env:
       OPENQMS_TEST_ARTIFACTS: ${{ github.workspace }}/ci-safe/r5-native
@@ -37,12 +37,22 @@ jobs:
       EMBEDDING_PROVIDER: ""
       EMBEDDING_API_KEY: ""
     steps:
-      - uses: actions/checkout@v4
+      - name: Require a fresh job-bound Darwin host
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Written once by the VM provisioner, never by the runner account.
+          proof=/private/var/db/openqms-r5-ephemeral
+          test -f "$proof" && test ! -L "$proof" || exit 1
+          test "$(/usr/bin/stat -f '%u:%Lp' "$proof")" = 0:444
+          test "$(/bin/cat "$proof")" = "$GITHUB_REPOSITORY:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_JOB:$RUNNER_NAME:$GITHUB_SHA"
+          test -z "$(ls -A "$GITHUB_WORKSPACE")"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.preflight.outputs.frozen_sha }}
           persist-credentials: false
       - name: Set up backend Pi Agent runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22.23.2"
           cache: npm
@@ -57,7 +67,7 @@ jobs:
           python3 -B -m tests.ci.r5_native_gate "$RUNNER_TEMP/openqms-r5-native-job.json"
       - name: Upload native safe receipts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: r5-native-evidence
           path: |

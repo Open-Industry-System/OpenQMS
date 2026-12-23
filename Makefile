@@ -182,6 +182,7 @@ E2E_ENV := $(shell test -f .env.e2e && echo --env-file .env.e2e)
 
 .PHONY: e2e e2e-up e2e-seed e2e-down e2e-reset e2e-run agent-attachment-e2e
 
+e2e-up: export OPENQMS_E2E_TOKEN := $(or $(OPENQMS_E2E_TOKEN),$(shell $(PYTHON_BIN) -c "import secrets; print(secrets.token_hex(32))"))
 e2e-up:
 	$(DC_E2E) $(E2E_ENV) up -d db redis
 ifeq ($(E2E_PPAP_SCAN),1)
@@ -203,7 +204,8 @@ endif
 
 ifneq ($(strip $(TEST_ARGS)),)
 e2e-run:
-	cd $(FRONTEND_DIR) && if [ -f ../.env.e2e ]; then set -a && . ../.env.e2e && set +a; fi; npx playwright test $(TEST_ARGS)
+	@token="$$($(DC_E2E) exec -T backend printenv OPENQMS_E2E_TOKEN)" && test -n "$$token" && \
+	  cd $(FRONTEND_DIR) && { if [ -f ../.env.e2e ]; then set -a && . ../.env.e2e && set +a; fi; OPENQMS_E2E_TOKEN="$$token" npx playwright test $(TEST_ARGS); }
 else
 e2e-run: e2e
 endif

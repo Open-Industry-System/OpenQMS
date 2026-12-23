@@ -1,8 +1,12 @@
 import hmac
 import logging
+import re
 import uuid
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -108,8 +112,72 @@ async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
     )
 
 
+_COOKIE_PATH = "/api/auth"
+_COOKIE_PREFIX = "oq_refresh_"
+
+
+def _browser_session(request: Request, *, login: bool = False) -> str | None:
+    """Only a same-origin browser with a non-simple header may use a cookie."""
+    headers = request.headers
+    marker = headers.get("x-openqms-browser")
+    origin = headers.get("origin")
+    site = headers.get("sec-fetch-site")
+    if marker is None and site is None and origin is None:
+        return None  # Native clients must supply their own JSON credential.
+    host = headers.get("host")
+    if (not marker or not host or site not in (None, "same-origin")
+            or origin not in (f"https://{host}", f"http://{host}")
+            or (request.url.scheme == "https" and not origin.startswith("https://"))):
+        raise HTTPException(status_code=403, detail="Same-origin browser request required")
+    if login:
+        if marker != "login":
+            raise HTTPException(status_code=403, detail="Invalid browser login")
+    else:
+        try:
+            if str(uuid.UUID(marker)) != marker:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=401, detail="Invalid browser session") from None
+    return marker
+
+
+def _secure_cookie(request: Request) -> bool:
+    return (getattr(settings, "OPENQMS_PROFILE", None) == "production"
+            or request.url.scheme == "https" or request.headers.get("origin", "").startswith("https://"))
+
+
+def _browser_response(request: Request, session_id: uuid.UUID, expires: datetime,
+                      result: TokenResponse | RefreshTokenResponse) -> Response:
+    response = JSONResponse(jsonable_encoder(result, exclude={"refresh_token"}),
+                            headers={"Cache-Control": "no-store"})
+    # Session-specific names isolate late rotation and logout responses from a new login.
+    name = _COOKIE_PREFIX + str(session_id)
+    secure = _secure_cookie(request)
+    if isinstance(result, TokenResponse):
+        for old in request.cookies:
+            if old != name and re.fullmatch(_COOKIE_PREFIX + r"[0-9a-f-]{36}", old):
+                response.delete_cookie(old, path=_COOKIE_PATH, secure=secure, httponly=True, samesite="strict")
+    response.set_cookie(name, result.refresh_token, expires=expires, path=_COOKIE_PATH,
+                        secure=secure, httponly=True, samesite="strict")
+    return response
+
+
+def _refresh_credential(request: Request, req: RefreshTokenRequest | None) -> tuple[str, str | None, dict | None]:
+    sid = _browser_session(request)
+    if sid is None:
+        if req is None:
+            raise HTTPException(status_code=401, detail="Missing refresh token")
+        return req.refresh_token, None, _verified_refresh(request, req.refresh_token)
+    token = request.cookies.get(_COOKIE_PREFIX + sid)
+    claims = _verified_refresh(request, token) if token else None
+    if req is not None or not claims or claims.get("sid") != sid:
+        raise HTTPException(status_code=401, detail="Invalid browser session")
+    return token, sid, claims
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    browser = _browser_session(request, login=True)
     client_ip = preview_login_limiter.client_source(request)
     tenant = getattr(request.state, "tenant", None)
     tenant_id = str(tenant.id) if tenant else None
@@ -185,7 +253,8 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     await db.refresh(user, ["updated_at"])
     logger.info("AUTH_LOGIN_SUCCESS user_id=%s username=%s role=%s ip=%s", user.user_id, user.username, user.role_definition.role_key, client_ip)
     user_resp = await build_user_response(user, db)
-    return TokenResponse(access_token=token, refresh_token=refresh_token, user=user_resp)
+    result = TokenResponse(access_token=token, refresh_token=refresh_token, user=user_resp)
+    return _browser_response(request, session_id, _refresh_expires, result) if browser else result
 
 
 @router.post("/register", response_model=UserResponse)
@@ -323,6 +392,7 @@ def _session_access(user: User, session_id: uuid.UUID, tenant_id: str | None) ->
     claims = {
         "sub": str(user.user_id),
         "sid": str(session_id),
+        "jti": str(uuid.uuid4()),
         "role_id": str(user.role_id),
         "factory_id": str(user.factory_id) if user.factory_id else None,
     }
@@ -346,9 +416,9 @@ def _verified_refresh(request: Request, raw_token: str) -> dict | None:
 
 
 @router.post("/refresh", response_model=RefreshTokenResponse)
-async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSession = Depends(get_db)):
+async def refresh_token(request: Request, req: RefreshTokenRequest | None = None, db: AsyncSession = Depends(get_db)):
+    raw_token, browser_sid, payload = _refresh_credential(request, req)
     client_ip = request.client.host if request.client else "unknown"
-    payload = _verified_refresh(request, req.refresh_token)
     if payload is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     user_id = payload.get("sub")
@@ -372,12 +442,12 @@ async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSes
 
     tenant_id = payload.get("tenant_id")
     if "sid" in payload:
-        rotated = await rotate_refresh_session(db, user, req.refresh_token, payload)
+        rotated = await rotate_refresh_session(db, user, raw_token, payload)
     else:
         rotated = await upgrade_legacy_refresh_token(
             db,
             user,
-            req.refresh_token,
+            raw_token,
             tenant_id=tenant_id,
         )
     if rotated is None:
@@ -387,17 +457,22 @@ async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSes
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     new_refresh, _new_expires = rotated
 
-    session_id = uuid.UUID(payload["sid"]) if "sid" in payload else legacy_session_id(req.refresh_token)
+    session_id = uuid.UUID(payload["sid"]) if "sid" in payload else legacy_session_id(raw_token)
     new_access = _session_access(user, session_id, tenant_id)
     await db.commit()
     logger.info("AUTH_REFRESH_SUCCESS user_id=%s ip=%s", user.user_id, client_ip)
-    return RefreshTokenResponse(access_token=new_access, refresh_token=new_refresh)
+    response = RefreshTokenResponse(access_token=new_access, refresh_token=new_refresh)
+    return _browser_response(request, session_id, _new_expires, response) if browser_sid else response
 
 
 @router.post("/logout", status_code=204)
-async def logout(req: RefreshTokenRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    payload = _verified_refresh(request, req.refresh_token)
+async def logout(request: Request, req: RefreshTokenRequest | None = None, db: AsyncSession = Depends(get_db)):
+    raw_token, browser_sid, payload = _refresh_credential(request, req)
     if payload is not None:
-        await revoke_refresh_session(db, req.refresh_token, payload)
+        await revoke_refresh_session(db, raw_token, payload)
         await db.commit()
-    return Response(status_code=204)
+    response = Response(status_code=204)
+    if browser_sid:
+        response.delete_cookie(_COOKIE_PREFIX + browser_sid, path=_COOKIE_PATH,
+                               secure=_secure_cookie(request), httponly=True, samesite="strict")
+    return response

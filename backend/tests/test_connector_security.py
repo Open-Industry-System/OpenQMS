@@ -1,8 +1,8 @@
 """Connector trust-boundary regressions; no provider/network/database access."""
 import asyncio
+import json
 import socket
 from contextlib import nullcontext
-from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -20,10 +20,10 @@ from app.services.erp_crypto import sanitize_config
 from app.api import mes
 
 
-def _openai_http_module():
-    # Match the SDK's own client: SDK 2 uses httpx, SDK 3 defaults to httpx2.
-    from openai import DefaultAsyncHttpxClient
-    return import_module(DefaultAsyncHttpxClient.__bases__[0].__module__.split('.')[0])
+def _streamed_provider_response(payload):
+    # Simulate only the network. Exercise the SDK and its bounded HTTPX
+    # transport, including the original Authorization header and raw bytes.
+    return httpx.Response(200, stream=httpx.ByteStream(json.dumps(payload).encode()))
 
 
 @pytest.mark.parametrize('url', ['https://user:password@erp.example', 'https://erp.example?token=secret', 'https://erp.example/#secret'])
@@ -213,30 +213,18 @@ async def test_ai_save_rejects_reusing_embedding_secret_when_fallback_origin_cha
 
 @pytest.mark.parametrize('key', ['', '********', 'explicit-synthetic-key'])
 async def test_ai_probe_real_provider_http_boundary_only_receives_explicit_keys(monkeypatch, key):
-    from app.services import llm_provider, embedding_provider
-    http = _openai_http_module()
     rows = [SimpleNamespace(key='llm_api_key',value='stored-secret'),SimpleNamespace(key='embedding_api_key',value='stored-secret')]
     db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalars=lambda:SimpleNamespace(all=lambda:rows))))
     for attr in ('LLM_API_KEY','EMBEDDING_API_KEY'):
         monkeypatch.setattr(ai_config_service.settings,attr,'env-secret')
     seen = []
-    async def respond(request):
+    async def respond(_transport, request):
         seen.append(request)
         assert request.headers['authorization'] == 'Bearer explicit-synthetic-key'
         if request.url.path.endswith('/embeddings'):
-            return http.Response(200,json={'data':[{'embedding':[0.1,0.2], 'index':0}], 'model':'synthetic', 'object':'list'})
-        return http.Response(200,json={'id':'synthetic','choices':[{'message':{'role':'assistant','content':'{"ok":true}'},'finish_reason':'stop','index':0}], 'model':'synthetic','object':'chat.completion'})
-    def intercept(factory):
-        def create(snapshot):
-            provider = factory(snapshot)
-            if provider:
-                sdk = getattr(provider, "client", None) or provider._client
-                sdk._client._transport = http.MockTransport(respond)
-                sdk._client._mounts = {}
-            return provider
-        return create
-    monkeypatch.setattr(llm_provider,'create_llm_provider',intercept(llm_provider.create_llm_provider))
-    monkeypatch.setattr(embedding_provider,'create_embedding_provider',intercept(embedding_provider.create_embedding_provider))
+            return _streamed_provider_response({'data':[{'embedding':[0.1,0.2], 'index':0}], 'model':'synthetic', 'object':'list'})
+        return _streamed_provider_response({'id':'synthetic','choices':[{'message':{'role':'assistant','content':'{"ok":true}'},'finish_reason':'stop','index':0}], 'model':'synthetic','object':'chat.completion'})
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
     result = await ai_config_service.test_ai_config(db, AIConfigUpdate(llm_provider='openai',llm_model='synthetic',llm_base_url='https://changed.example/v1',llm_api_key=key,embedding_provider='openai',embedding_model='synthetic',embedding_base_url='https://changed.example/v1',embedding_api_key=key,embedding_dimensions=2))
     if key == 'explicit-synthetic-key':
         assert result.llm.ok, result.llm.detail
@@ -315,7 +303,6 @@ async def test_ai_saved_embedding_whitespace_key_is_sent_verbatim_without_hidden
     from app.services import ai_credentials
     monkeypatch.setattr(ai_config_service.settings, "AI_CONFIG_ENCRYPTION_KEY", SecretStr(Fernet.generate_key().decode()))
     from app.models.system_setting import SystemSetting
-    http = _openai_http_module()
     current = {'llm_provider':'openai', 'llm_base_url':'https://trusted.example', 'llm_api_key':'synthetic-stored-llm',
                'embedding_provider':'openai', 'embedding_base_url':'https://trusted-embedding.example',
                'embedding_api_key':'synthetic-stored-embedding'}
@@ -337,11 +324,10 @@ async def test_ai_saved_embedding_whitespace_key_is_sent_verbatim_without_hidden
         provider = app_state.embedding_provider
         assert provider._client.api_key == explicit_key
         seen = []
-        async def respond(request):
+        async def respond(_transport, request):
             seen.append(request)
-            return http.Response(200,json={'data':[{'embedding':[0.1,0.2],'index':0}], 'model':'synthetic','object':'list'})
-        provider._client._client._transport = http.MockTransport(respond)
-        provider._client._client._mounts = {}
+            return _streamed_provider_response({'data':[{'embedding':[0.1] * provider.dimensions,'index':0}], 'model':'synthetic','object':'list'})
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
         await provider.embed(['synthetic'])
         assert len(seen) == 1
         assert seen[0].headers['authorization'] == 'Bearer ' + explicit_key

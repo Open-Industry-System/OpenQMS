@@ -30,6 +30,7 @@ async def build_quality_trend_summary(
     scope_description: str,
     selected_product_line: str | None,
     scope_hash: str = "",
+    factory_ids: tuple[uuid_mod.UUID, ...] | None = None,
 ) -> QualityTrendSummary:
     now = datetime.now(UTC)
     current_start = now - timedelta(days=WINDOW_DAYS)
@@ -41,13 +42,18 @@ async def build_quality_trend_summary(
     effective_modules = set()
 
     if "spc" in allowed_modules:
-        current_q = select(func.count()).where(SPCAlarm.triggered_at >= current_start)
-        previous_q = select(func.count()).where(SPCAlarm.triggered_at >= previous_start, SPCAlarm.triggered_at < current_start)
-        open_q = select(func.count()).where(SPCAlarm.status == "open", SPCAlarm.acknowledged_at.is_(None))
+        alarms = select(func.count()).select_from(SPCAlarm)
         if filter_codes:
-            current_q = current_q.join(InspectionCharacteristic, SPCAlarm.ic_id == InspectionCharacteristic.ic_id).where(InspectionCharacteristic.product_line.in_(filter_codes))
-            previous_q = previous_q.join(InspectionCharacteristic, SPCAlarm.ic_id == InspectionCharacteristic.ic_id).where(InspectionCharacteristic.product_line.in_(filter_codes))
-            open_q = open_q.join(InspectionCharacteristic, SPCAlarm.ic_id == InspectionCharacteristic.ic_id).where(InspectionCharacteristic.product_line.in_(filter_codes))
+            alarms = alarms.join(
+                InspectionCharacteristic,
+                (SPCAlarm.ic_id == InspectionCharacteristic.ic_id)
+                & (SPCAlarm.factory_id == InspectionCharacteristic.factory_id),
+            ).where(InspectionCharacteristic.product_line.in_(filter_codes))
+        if factory_ids is not None:
+            alarms = alarms.where(SPCAlarm.factory_id.in_(factory_ids))
+        current_q = alarms.where(SPCAlarm.triggered_at >= current_start)
+        previous_q = alarms.where(SPCAlarm.triggered_at >= previous_start, SPCAlarm.triggered_at < current_start)
+        open_q = alarms.where(SPCAlarm.status == "open", SPCAlarm.acknowledged_at.is_(None))
         current_count = await db.scalar(current_q) or 0
         previous_count = await db.scalar(previous_q) or 0
         open_count = await db.scalar(open_q) or 0
@@ -66,6 +72,9 @@ async def build_quality_trend_summary(
         if filter_codes:
             open_capa_q = open_capa_q.where(CAPAEightD.product_line_code.in_(filter_codes))
             overdue_capa_q = overdue_capa_q.where(CAPAEightD.product_line_code.in_(filter_codes))
+        if factory_ids is not None:
+            open_capa_q = open_capa_q.where(CAPAEightD.factory_id.in_(factory_ids))
+            overdue_capa_q = overdue_capa_q.where(CAPAEightD.factory_id.in_(factory_ids))
         open_capa = await db.scalar(open_capa_q) or 0
         overdue_capa = await db.scalar(overdue_capa_q) or 0
         if open_capa or overdue_capa:
@@ -80,6 +89,8 @@ async def build_quality_trend_summary(
         fmea_q = select(FMEADocument.fmea_id, FMEADocument.graph_data)
         if filter_codes:
             fmea_q = fmea_q.where(FMEADocument.product_line_code.in_(filter_codes))
+        if factory_ids is not None:
+            fmea_q = fmea_q.where(FMEADocument.factory_id.in_(factory_ids))
         result = await db.execute(fmea_q)
         rows = result.all()
         high_rpn = 0
@@ -206,6 +217,7 @@ async def interpret_quality_trend(
     scope_description: str,
     selected_product_line: str | None,
     scope_hash: str,
+    accessible_factory_ids: list[uuid_mod.UUID] | None = None,
 ) -> QualityTrendInterpretation:
     try:
         _enforce_rate_limit(user_id)
@@ -216,7 +228,12 @@ async def interpret_quality_trend(
         }, factory_id, tenant_schema, scope_hash)
         raise
 
-    summary = await build_quality_trend_summary(db, filter_codes, allowed_modules, scope_description, selected_product_line)
+    factories = tuple(sorted(accessible_factory_ids)) if accessible_factory_ids is not None else None
+    if factory_id is not None:
+        factories = (factory_id,)
+    summary = await build_quality_trend_summary(
+        db, filter_codes, allowed_modules, scope_description, selected_product_line, factory_ids=factories,
+    )
     audit_context = {
         "scope_hash": scope_hash,
         "evidence_hash": summary.evidence_hash,
@@ -238,7 +255,7 @@ async def interpret_quality_trend(
         await _write_interpret_audit(db, user_id, "llm_not_configured", audit_context, factory_id, tenant_schema, scope_hash)
         raise LLMNotConfiguredError("LLM 未配置") from exc
 
-    cache_key = f"{scope_hash}:{summary.data_window_days}:{summary.evidence_hash}"
+    cache_key = f"{tenant_schema}:{factories}:{sorted(allowed_modules)}:{scope_hash}:{summary.data_window_days}:{summary.evidence_hash}"
     cached = _get_cached_interpretation(cache_key)
     if cached:
         await _write_interpret_audit(db, user_id, "cache_hit", audit_context, factory_id, tenant_schema, scope_hash)

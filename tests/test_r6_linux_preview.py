@@ -21,6 +21,15 @@ CANDIDATE = dict(pr=46,sha=SHA,head=HEAD,plan=PLAN,previous_lease=OLD,
 SLOT = dict(pr=46,phase='deploying',lease=NEW,head=HEAD,merge=SHA,plan=PLAN)
 
 
+def test_managed_preview_keeps_backend_bounds_even_without_attachments():
+    config = yaml.safe_load((ROOT / 'deploy/r6-preview/compose.yml').read_text())
+    backend = config['services']['backend']
+    assert backend['environment']['AGENT_TASK_RUNTIME_ENABLED'] == 'true'
+    assert backend['environment'].get('AGENT_TASK_ATTACHMENTS_ENABLED', 'false') == 'false'
+    assert backend['mem_limit'] == '512m'
+    assert backend['pids_limit'] == 128
+
+
 def test_only_new_exact_candidate_may_enroll():
     HOST['validate'](CANDIDATE, SLOT, 46, SHA, NEW, 1)
 

@@ -132,6 +132,7 @@ services:
       dockerfile: Dockerfile
       args:
         RELEASE_SHA: ${RELEASE_SHA}
+        OPENQMS_BUILD_PROFILE: production
         PIP_INDEX_URL: https://pypi.org/simple
     restart: unless-stopped
     command:
@@ -157,11 +158,13 @@ services:
       NEO4J_DATABASE: ${NEO4J_DATABASE}
       GRAPH_REPOSITORY: ${GRAPH_REPOSITORY}
       TENANT_MODE: ${TENANT_MODE}
-      E2E_MODE: ${E2E_MODE}
+      OPENQMS_PROFILE: production
+      E2E_MODE: ${E2E_MODE:?}
       DEMO_ACCOUNT_MODE: ${DEMO_ACCOUNT_MODE:-disabled}
       LLM_PROVIDER: openai
       AI_RELAY_ONLY: 'true'
       AGENT_TASK_ATTACHMENT_CLAMAV_HOST: clamav
+      RISK_ENCRYPTION_KEY: ${RISK_ENCRYPTION_KEY:-}
       LLM_API_KEY: ${MODEL_RELAY_TOKEN:?}
       LLM_MODEL: gpt-6.1-terra
       LLM_BASE_URL: http://model-relay:18564/v1
@@ -214,7 +217,8 @@ services:
       NEO4J_DATABASE: ${NEO4J_DATABASE}
       GRAPH_REPOSITORY: ${GRAPH_REPOSITORY}
       TENANT_MODE: ${TENANT_MODE}
-      E2E_MODE: ${E2E_MODE}
+      OPENQMS_PROFILE: production
+      E2E_MODE: ${E2E_MODE:?}
     depends_on:
       db:
         condition: service_healthy

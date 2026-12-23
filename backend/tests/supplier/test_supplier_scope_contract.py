@@ -445,6 +445,14 @@ async def test_sup13_review_triggers_appear_in_workbench_without_automatic_suppl
         ))
         await db.flush()
         alerts = response_json(await send("manager", "GET", "/api/dashboard/alerts"))
+        assert alerts["high_ppm_suppliers"] == []
+        # Supplier approval alone does not grant inspection or customer-target visibility.
+        db.add(RolePermission(role_id=manager.role_id, module=Module.IQC, permission_level=PermissionLevel.VIEW))
+        await db.flush()
+        assert response_json(await send("manager", "GET", "/api/dashboard/alerts"))["high_ppm_suppliers"] == []
+        db.add(RolePermission(role_id=manager.role_id, module=Module.CUSTOMER_QUALITY, permission_level=PermissionLevel.VIEW))
+        await db.flush()
+        alerts = response_json(await send("manager", "GET", "/api/dashboard/alerts"))
         assert any(item["supplier_id"] == str(supplier.supplier_id) for item in alerts["high_ppm_suppliers"])
     else:
         await add_cert(db, supplier, expiry_date=date.today() - timedelta(days=1))

@@ -5,6 +5,7 @@ The interpreter uses only stdlib, with no platform credential files or inherited
 environment. Darwin permits the fixed loopback port. Linux uses a pipe relay to
 that port. This entry is separate from the R4b fixed launcher.
 """
+import asyncio
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -194,13 +195,39 @@ def require_managed_claim(db):
         raise PermissionError('Controlled executor required')
 
 
+async def _execute_and_reap(approval, platform_port, request, key, state):
+    from app.services.agent_runtime import model_workflow
+    try:
+        return await asyncio.to_thread(run_controlled, approval, platform_port=platform_port, request=request)
+    finally:
+        # Stop late HTTP drivers before waiting for the existing Pi callback.
+        model_workflow._expire(key)
+        if state.pi_finished is not None:
+            await state.pi_finished.wait()
+
+
+async def _wait_for_workers(coro):
+    # Cancelling to_thread cannot stop its subprocess. Keep admission until
+    # the bounded worker and its independent Pi callback have actually exited.
+    workers = asyncio.create_task(coro)
+    cancelled = False
+    while not workers.done():
+        try:
+            await asyncio.shield(workers)
+        except asyncio.CancelledError:
+            cancelled = True
+    result = workers.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
+
+
 async def _managed_run(db, scope, task_id, *, platform_origin=None):
     """Employee-triggered platform launch. The run token is never returned.
 
     T7 supplies the approved artifact loop. No remote claim credential can
     release restricted R5 context to an unconstrained plugin process.
     """
-    import asyncio
     from urllib.parse import urlsplit
     from uuid import uuid4
     from app.services.agent_runtime import task_service, model_egress, run_dispatch
@@ -231,19 +258,19 @@ async def _managed_run(db, scope, task_id, *, platform_origin=None):
     key = (db.info['tenant_binding'].tenant_id, result.run_id, result.lease_epoch)
     try:
         current = await runtime_access.verify_runtime_identity(db,result.token,db.info['tenant_binding'])
-        model_workflow.begin_round(current)
+        state = model_workflow.begin_round(current)
         request = json.dumps(managed_launch_payload(row,result,platform_origin=platform_origin,tenant_slug=tenant_slug)).encode()
         await db.rollback()
-        # Thread wait does not block runtime/message HTTP. subprocess.run kills
-        # and waits for its own child on timeout before this cleanup executes.
-        process = await asyncio.to_thread(run_controlled, pilot.approval,
-            platform_port=pilot.platform_port, request=request)
+        process = await _wait_for_workers(_execute_and_reap(
+            pilot.approval, pilot.platform_port, request, key, state))
         if process.returncode != 0:
             raise PermissionError('Controlled executor failed')
-    except Exception:
+    except (Exception, asyncio.CancelledError) as exc:
         model_workflow._expire(key)
         await fail_claimed_run(db,task_id=task_id,run_id=result.run_id,
             lease_epoch=result.lease_epoch,actor_id=actor_id)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise PermissionError('Controlled executor failed') from None
     return dict(task_id=task_id, status='executed')
 
@@ -326,14 +353,22 @@ _launches = set()
 
 
 async def managed_run(db, scope, task_id, *, platform_origin=None):
-    key = (db.info.get('tenant_binding').tenant_id, task_id)
-    if key in _launches:
-        raise ValueError('Model launch already active')
-    _launches.add(key)
-    try:
-        return await _managed_run(db, scope, task_id, platform_origin=platform_origin)
-    finally:
-        _launches.discard(key)
+    from app.services.agent.assistant_capacity import inference_slot
+
+    binding = db.info.get('tenant_binding')
+    if binding is None or binding.mode != 'business':
+        raise PermissionError('Controlled executor unavailable')
+    key = (binding.tenant_id, task_id)
+    # Share the page assistant's budgets, across workers and independent of
+    # attachment settings. No task claim or child starts before all slots fit.
+    async with inference_slot(db.bind, binding.schema_name, scope.user.user_id):
+        if key in _launches:
+            raise ValueError('Model launch already active')
+        _launches.add(key)
+        try:
+            return await _managed_run(db, scope, task_id, platform_origin=platform_origin)
+        finally:
+            _launches.discard(key)
 
 
 async def fail_claimed_run(db, *, task_id, run_id, lease_epoch, actor_id):

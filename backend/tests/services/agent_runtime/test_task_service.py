@@ -444,3 +444,15 @@ async def test_attachment_task_creation_limit_preserves_idempotency(db, scope, s
     assert retry.task_id == first.task_id
     with pytest.raises(service().TaskCreationLimit):
         await create(db, scope, sample_capa, enabled_plugin)
+
+
+@pytest.mark.asyncio
+async def test_runtime_creation_budget_without_attachments(db, scope, sample_capa, enabled_plugin, monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_TASK_RUNTIME_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENTS_ENABLED", False)
+    for _ in range(60):
+        last = await create(db, scope, sample_capa, enabled_plugin)
+    retry = await create(db, scope, sample_capa, enabled_plugin, key=last.request_key)
+    assert retry.task_id == last.task_id
+    with pytest.raises(service().TaskCreationLimit):
+        await create(db, scope, sample_capa, enabled_plugin)

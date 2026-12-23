@@ -975,3 +975,68 @@ async def test_preview_success_refunds_and_failed_source_does_not_block_other_vi
     other = {**headers, "X-OpenQMS-Client": "192.0.2.38"}
     assert (await admin_client.post("/api/auth/login", json=credentials, headers=other)).status_code == 200
     assert (await admin_client.post("/api/auth/login", json=credentials, headers=headers)).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_browser_cookie_rotation_csrf_and_logout(admin_client, db, default_factory):
+    user = await make_loginable_viewer(db, default_factory, f"browser_{uuid.uuid4().hex[:8]}")
+    credentials = {"username": user.username, "password": VALID_PASSWORD}
+    base = "https://qms.example.test/api/auth"
+    headers = {"Origin": "https://qms.example.test", "Sec-Fetch-Site": "same-origin",
+               "X-OpenQMS-Browser": "login"}
+    # Browsers cannot select the SDK's JSON-token response by dropping the marker.
+    denied = await admin_client.post(base + "/login", headers={"Origin": headers["Origin"]}, json=credentials)
+    assert denied.status_code == 403 and "set-cookie" not in denied.headers
+    login = await admin_client.post(base + "/login", headers=headers, json=credentials)
+    assert login.status_code == 200
+    assert "refresh_token" not in login.json()
+    assert login.headers["cache-control"] == "no-store"
+    sid = jwt.get_unverified_claims(login.json()["access_token"])["sid"]
+    headers["X-OpenQMS-Browser"] = sid
+    cookie = "oq_refresh_" + sid
+    raw = login.cookies[cookie]
+    for attr in ("HttpOnly", "Secure", "Path=/api/auth", "SameSite=strict"):
+        assert attr in login.headers["set-cookie"]
+    assert "domain=" not in login.headers["set-cookie"].lower()
+
+    for route in ("/refresh", "/logout"):
+        for rejected in (
+            {}, {"Origin": headers["Origin"]},
+            {**headers, "Sec-Fetch-Site": "same-site"},
+            {**headers, "Origin": "https://foreign.test"},
+            {**headers, "Origin": "http://qms.example.test"},
+            {**headers, "X-OpenQMS-Browser": str(uuid.uuid4())},
+        ):
+            result = await admin_client.post(base + route, headers=rejected)
+            assert result.status_code in (401, 403) and "set-cookie" not in result.headers
+        mixed = await admin_client.post(base + route, headers=headers, json={"refresh_token": raw})
+        assert mixed.status_code == 401
+    refreshed = await admin_client.post(base + "/refresh", headers=headers)
+    assert refreshed.status_code == 200
+    assert "refresh_token" not in refreshed.json() and refreshed.cookies[cookie] != raw
+    assert jwt.get_unverified_claims(refreshed.json()["access_token"])["sid"] == sid
+    assert refreshed.headers["cache-control"] == "no-store"
+
+    logout = await admin_client.post(base + "/logout", headers=headers)
+    assert logout.status_code == 204 and "Max-Age=0" in logout.headers["set-cookie"]
+    assert cookie not in admin_client.cookies
+    assert (await admin_client.post(base + "/refresh", headers=headers)).status_code == 401
+    replay = await admin_client.post(base + "/refresh", json={"refresh_token": refreshed.cookies[cookie]})
+    assert replay.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_browser_old_logout_cannot_revoke_new_login(admin_client, db, default_factory):
+    user = await make_loginable_viewer(db, default_factory, f"tabs_{uuid.uuid4().hex[:8]}")
+    headers = {"Origin": "http://test", "X-OpenQMS-Browser": "login"}
+    credentials = {"username": user.username, "password": VALID_PASSWORD}
+    first = await admin_client.post("/api/auth/login", headers=headers, json=credentials)
+    second = await admin_client.post("/api/auth/login", headers=headers, json=credentials)
+    first_sid, second_sid = (jwt.get_unverified_claims(r.json()["access_token"])["sid"]
+                             for r in (first, second))
+    assert first_sid != second_sid
+    assert "oq_refresh_" + first_sid not in admin_client.cookies
+    headers["X-OpenQMS-Browser"] = first_sid
+    assert (await admin_client.post("/api/auth/logout", headers=headers)).status_code == 401
+    headers["X-OpenQMS-Browser"] = second_sid
+    assert (await admin_client.post("/api/auth/refresh", headers=headers)).status_code == 200

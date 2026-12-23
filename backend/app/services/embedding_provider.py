@@ -4,10 +4,9 @@ import logging
 import math
 from typing import Protocol
 
-import httpx
-
 from app.config import settings as app_settings
-from app.services.egress_guard import run_sdk_operation, run_http_operation
+from app.services.bounded_http import EMBEDDING_BYTES, bounded_client
+from app.services.egress_guard import run_http_operation, run_sdk_operation
 
 logger = logging.getLogger(__name__)
 
@@ -68,21 +67,42 @@ class HashEmbeddingProvider:
         return None
 
 
+def _validated_vector(vector: object, dimensions: int) -> list[float]:
+    if (not isinstance(vector, list) or len(vector) != dimensions
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in vector)):
+        raise ValueError("Invalid embedding vector")
+    return vector
+
+
 class OpenAIEmbeddingProvider:
     def __init__(self, api_key: str, model: str = "text-embedding-3-small", base_url: str = "", dimensions: int = 1536):
         from openai import AsyncOpenAI
         # base_url lets OpenAI-compatible endpoints (an Ollama OpenAI shim, a
         # proxy, etc.) override the default api.openai.com target.
-        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url or None)
+        self._client = AsyncOpenAI(
+            api_key=api_key, base_url=base_url or None, max_retries=0,
+            http_client=bounded_client(limit=EMBEDDING_BYTES),
+        )
         self._model = model
         # dimensions is a reported property (used by the vector/storage layer);
         # it must match the model's actual output dimensionality, not be hardcoded.
         self._dimensions = dimensions
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
-        response = await run_sdk_operation(self._client, lambda client: client.embeddings.create(
-            model=self._model, input=texts))
-        return [item.embedding for item in response.data]
+        # Keep even a batch of 2000-dimensional float vectors below the wire
+        # limit. Recheck delivery authority for each physical request.
+        results = []
+        for start in range(0, len(texts), 32):
+            batch = texts[start:start + 32]
+            response = await run_sdk_operation(self._client, lambda client, batch=batch: client.embeddings.create(
+                model=self._model, input=batch, encoding_format="float"))
+            if not isinstance(response.data, list) or len(response.data) != len(batch):
+                raise ValueError("Invalid embedding count")
+            for index, item in enumerate(response.data):
+                if item.index != index:
+                    raise ValueError("Invalid embedding order")
+                results.append(_validated_vector(item.embedding, self.dimensions))
+        return results
 
     @property
     def model_name(self) -> str:
@@ -105,7 +125,7 @@ class OllamaEmbeddingProvider:
     ):
         self._base_url = base_url.rstrip("/")
         self._model = model
-        self._client = httpx.AsyncClient(base_url=self._base_url, timeout=30.0)
+        self._client = bounded_client(base_url=self._base_url)
         # Unlike OpenAI, Ollama's /api/embeddings endpoint has no `dimensions`
         # parameter — a model always emits a fixed output dimensionality. dim_map
         # mirrors each model's known output dim so the reported `dimensions`
@@ -129,12 +149,12 @@ class OllamaEmbeddingProvider:
     async def embed(self, texts: list[str]) -> list[list[float]]:
         results = []
         for text in texts:
-            resp = await run_http_operation(self._client, lambda: self._client.post("/api/embeddings", json={
+            resp = await run_http_operation(self._client, lambda text=text: self._client.post("/api/embeddings", json={
                 "model": self._model,
                 "prompt": text,
             }))
             resp.raise_for_status()
-            results.append(resp.json()["embedding"])
+            results.append(_validated_vector(resp.json()["embedding"], self.dimensions))
         return results
 
     @property

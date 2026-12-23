@@ -416,8 +416,8 @@ def _assert_safe_expressions(workflow: Mapping[str, object]) -> None:
         steps = _named_steps(sdk)
         setup = steps['Set up SDK Python']
         upload = steps['Upload SDK safe receipts']
-        assert setup['uses'] == 'actions/setup-python@v5'
-        assert upload['uses'] == 'actions/upload-artifact@v4'
+        assert setup['uses'] == 'actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065'
+        assert upload['uses'] == 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
         assert setup['with']['python-version'] == '${{ matrix.python-version }}'
         assert upload['with']['name'] == 'sdk-checks-${{ matrix.python-version }}-evidence'
         # Exempt only these two validated fields, never the rest of the workflow.
@@ -591,7 +591,7 @@ def test_r5_native_trial_is_manual_and_separate_from_portable_pr_checks() -> Non
     native = _jobs(workflow)['r5-native']
     assert native['needs'] == ['preflight']
     assert 'if' not in native and 'continue-on-error' not in native
-    assert native['runs-on'] == ['self-hosted', 'macOS', 'openqms-r5-sandbox']
+    assert native['runs-on'] == ['self-hosted', 'macOS', 'openqms-r5-sandbox', 'r5-${{ github.run_id }}-${{ github.run_attempt }}']
     checkout = next(step for step in _steps(native) if str(step.get('uses', '')).startswith('actions/checkout@'))
     assert checkout['with']['ref'] == '${{ needs.preflight.outputs.frozen_sha }}'
     _assert_secretless(native)

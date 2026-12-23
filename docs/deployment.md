@@ -25,13 +25,13 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 `/` 是路由保护约定的唯一显式公开例外；`/login` 是认证入口。`/dashboard` 与所有质量业务路由继续由 `ProtectedRoute`、RBAC、工厂和产品线范围保护。公开首页不等于公开业务数据。业务用户的 access JWT 最长有效 120 分钟。每次请求核对当前浏览器的服务端会话。退出登录撤销本次会话，重置密码或停用账号撤销该用户的全部会话，提交后旧令牌不能再访问业务接口。升级须同步更新所有 API 实例。旧版缺少 `sid` 的访问令牌会收到 401，有效的刷新令牌可换取新版令牌，否则需重新登录。
 
-#### 公开演示站的 A7s 统计
+#### 浏览器会话与第三方脚本
 
-[共享页面入口](../frontend/index.html) 仅在 `qms.smartindustry.world` 加载 A7s。Caddy 直接提供静态页面，FastAPI 只接收 API 请求，未启用服务端统计。页面浏览、滚动深度和外链由脚本自动记录。新增动态路由时同步更新 `data-mask-paths` 和[路由脱敏测试](../frontend/src/utils/a7s.test.ts)。标准隐私模式保留部分 UTM 参数，推广链接中不要包含个人或业务数据。
+公开站、预览和私有部署共用的 [SPA 入口](../frontend/index.html) 已停用 A7s 外部脚本，原统计和漏斗不再采集。生产 Caddy 和边缘 Caddy 仅允许执行同源脚本。更新静态文件时应同步更新代理配置并清理旧入口缓存。后续如需恢复统计，应使用独立的未登录来源，禁止该来源访问应用存储。
 
-首页系统入口上报 `system_entry_clicked`，仅带 `position=nav` 或 `hero`。演示入口上报 `demo_clicked`。登录、列表页创建 FMEA 和创建 8D 报告成功后分别上报 `login_succeeded`、`fmea_created`、`capa_created`，均不附带业务字段。
+浏览器通过 HTTPS 同源登录，需保留原始 Host、Origin 和自定义请求头。登录请求使用 `X-OpenQMS-Browser: login`，刷新和退出请求携带当前访问 JWT 的公开 `sid` 作为该请求头。服务端核验来源和签名会话，刷新凭据只放在会话专属、无 Domain、路径为 `/api/auth` 的 HttpOnly、SameSite=Strict Cookie 中，生产与 HTTPS 强制 Secure。HTTP 测试入口不支持生产会话续期。跨标签页访问 JWT 继续使用 Bearer 鉴权以及本地代次检查，禁止将 API 响应、请求头和 Cookie 写入日志。
 
-部署后从首页登录，使用 A7s 的 **Verify live site** 核对新访问，再检查每次切换路径只有一次页面浏览、详情路径不含实际标识、预览站无统计请求。按站点可用额度审阅并保存[首页登录（30 分钟）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E9%A6%96%E9%A1%B5%E7%99%BB%E5%BD%95&step=page%3A%2F&step=page%3A%2Flogin&step=event%3Alogin_succeeded&step=page%3A%2Fdashboard&window=30m)、[创建 FMEA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20FMEA&step=event%3Alogin_succeeded&step=event%3Afmea_created&window=7d) 和[创建 CAPA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20CAPA&step=event%3Alogin_succeeded&step=event%3Acapa_created&window=7d)三个预填漏斗。
+本次升级需同时更新后端、前端及代理。前端启动时清除旧版可读的刷新令牌，原会话最迟在访问令牌到期时需重新登录。非浏览器 SDK 继续使用原 JSON 刷新协议，不携带浏览器专用头或 Origin。
 
 ### 1.2 环境文件与生产包装器
 

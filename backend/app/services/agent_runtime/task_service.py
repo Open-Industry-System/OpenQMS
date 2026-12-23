@@ -292,23 +292,26 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
                                                  scope.user.user_id, request)
     elif request.derived_source_scope is not None:
         raise ValueError('Source scope unsupported')
-    if settings.AGENT_TASK_ATTACHMENTS_ENABLED:
-        # Serialize creation per tenant/principal, then honor idempotent retries
-        # before charging a new task. The caller already owns the transaction.
-        await db.execute(text(
-            "SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || '/agent-create/' || :actor, 0))"
-        ), {"actor": str(scope.user.user_id)})
-    existing = await _existing(db, scope.user.user_id, request.request_key,
-        request.report_id, request.installation_id, request.initial_text, fingerprint, request.model_deployment_id, request.approval_mode)
+    # Even attachment-free launches create durable state. Avoid waiting for a
+    # concurrent creation on ordinary retries, then recheck under the lock so
+    # two simultaneous requests for the last slot remain idempotent.
+    lookup = (db, scope.user.user_id, request.request_key, request.report_id, request.installation_id,
+              request.initial_text, fingerprint, request.model_deployment_id, request.approval_mode)
+    existing = await _existing(*lookup)
     if existing is not None:
         return existing
-    if settings.AGENT_TASK_ATTACHMENTS_ENABLED:
-        count = await db.scalar(select(func.count()).select_from(AgentTask).where(
-            AgentTask.initiator_id == scope.user.user_id,
-            AgentTask.created_at >= func.statement_timestamp() - timedelta(hours=1),
-        ))
-        if count >= TASKS_PER_HOUR:
-            raise TaskCreationLimit("task creation capacity reached")
+    await db.execute(text(
+        "SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || '/agent-create/' || :actor, 0))"
+    ), {"actor": str(scope.user.user_id)})
+    existing = await _existing(*lookup)
+    if existing is not None:
+        return existing
+    count = await db.scalar(select(func.count()).select_from(AgentTask).where(
+        AgentTask.initiator_id == scope.user.user_id,
+        AgentTask.created_at >= func.statement_timestamp() - timedelta(hours=1),
+    ))
+    if count >= TASKS_PER_HOUR:
+        raise TaskCreationLimit("task creation capacity reached")
     if is_r5:
         from app.services.capa_entry_switch import admit, require_generation_enabled
         await admit(db, "current")

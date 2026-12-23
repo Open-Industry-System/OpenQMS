@@ -1,7 +1,8 @@
 import uuid
+from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 SYSTEM_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -67,7 +68,23 @@ class Settings(BaseSettings):
     MES_ALLOWED_ORIGINS: dict[str, list[str]] = Field(default_factory=dict)
 
     # E2E test mode: enables /api/e2e/* endpoints. NEVER true in production.
+    OPENQMS_PROFILE: Literal["standard", "production", "e2e"] = "standard"
     E2E_MODE: bool = False
+    OPENQMS_E2E_TOKEN: SecretStr = SecretStr("")
+
+    @model_validator(mode="after")
+    def verify_runtime_profile(self):
+        if Path("/etc/openqms-production").exists():
+            self.OPENQMS_PROFILE = "production"
+        if self.OPENQMS_PROFILE == "production" or self.TENANT_MODE == "production":
+            if self.E2E_MODE or self.OPENQMS_PROFILE == "e2e" or self.OPENQMS_E2E_TOKEN:
+                raise ValueError("E2E features are forbidden in production")
+        if self.OPENQMS_PROFILE == "e2e" and self.E2E_MODE:
+            token = self.OPENQMS_E2E_TOKEN.get_secret_value()
+            if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
+                raise ValueError("Missing or invalid isolated test capability")
+        return self
+
     # Independent of frontend display flags and seed output suppression.
     PREVIEW_LOGIN_PROXY_TOKEN: str = ""
     DEMO_ACCOUNT_MODE: Literal["disabled", "viewer", "public", "preview"] = "disabled"
@@ -77,7 +94,7 @@ class Settings(BaseSettings):
     TENANT_MODE: str = "single"
     TENANT_DOMAIN: str = ""  # e.g., "openqms.com" — used for subdomain tenant resolution
 
-    model_config = {"env_file": ".env"}
+    model_config = {"env_file": ".env", "hide_input_in_errors": True}
 
     @field_validator("SECRET_KEY")
     @classmethod

@@ -160,3 +160,45 @@ async def test_cp_validation_parent_covers_every_read_and_write(admin_client, db
     finding = await db.get(CPValidationFinding, uuid.UUID(finding_id), populate_existing=True)
     assert finding.status == "open" and finding.resolved_by is None
     assert await db.scalar(select(func.count()).select_from(CPValidationRun).where(CPValidationRun.cp_id == cp.cp_id)) == 1
+
+
+@pytest.mark.parametrize("backend", ["jsonb", "neo4j"])
+async def test_graph_sources_checked_before_repository_after_role_revocation(
+    admin_client, db, documents, monkeypatch, backend,
+):
+    from app.config import settings
+    from app.graph.deps import get_graph_repository
+
+    scope, docs = documents
+    monkeypatch.setattr(settings, "GRAPH_REPOSITORY", backend)
+    line = docs[0].product_line_code
+    query = {"node_type": "FailureMode", "query_text": "fault", "product_line_code": line}
+
+    async def set_level(module, value):
+        await db.execute(update(RolePermission).where(
+            RolePermission.role_id == scope.user.role_id, RolePermission.module == module,
+        ).values(permission_level=value))
+
+    if backend == "jsonb":
+        assert (await admin_client.post("/api/graph/similar-nodes", json=query)).status_code == 200
+    await set_level("fmea", 0)
+
+    async def forbidden_repo():
+        pytest.fail("repository must not be selected without FMEA VIEW")
+
+    app.dependency_overrides[get_graph_repository] = forbidden_repo
+    try:
+        for kg in (0, 1, 5):
+            await set_level("knowledge_graph", kg)
+            assert (await admin_client.post("/api/graph/similar-nodes", json=query)).status_code == 403
+            for name in ["similar?node_type=FailureMode&name_keyword=fault&product_line_code=" + line,
+                         "stats?product_line_code=" + line, "global-stats"]:
+                assert (await admin_client.get("/api/graph/" + name)).status_code == 403
+            for state in ("draft", "rework", "approved"):
+                docs[0].status = state
+                await db.flush()
+                for direction in ("impact", "cause"):
+                    url = f"/api/graph/fmea/{docs[0].fmea_id}/{direction}/fm"
+                    assert (await admin_client.get(url)).status_code == 403
+    finally:
+        app.dependency_overrides.pop(get_graph_repository, None)

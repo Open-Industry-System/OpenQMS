@@ -6,6 +6,7 @@ and model tool arguments never enter control logs, checkpoints or security audit
 """
 import asyncio
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 import json
 import time
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from app.config import settings
 from app.models.agent_task import AgentTaskMessage
 from app.services.agent.delivery import Delivery, TASK_OUTPUT
 from app.services.agent_runtime import runtime_access, runtime_messages, d5_commands, model_egress
@@ -48,13 +50,26 @@ class Round:
     checkpoint_id: str | None = None
     stopped: bool = False
     pi_started: bool = False
+    pi_finished: asyncio.Event | None = field(default=None, repr=False)
+    timer: asyncio.TimerHandle | None = field(default=None, repr=False)
     delivery: Delivery | None = None
     token: str = field(default="", repr=False)
     uncertain_id: str | None = None
 
 
 _rounds = {}
-_expired = set()
+# Keep tombstones for a full token lifetime after completion. Reserve space
+# when starting and fail closed rather than evicting a still-replayable key.
+MAX_ROUND_KEYS = 4096
+_expired: dict[tuple, float] = {}
+
+
+def _prune_expired(now):
+    while _expired:
+        key = next(iter(_expired))
+        if _expired[key] > now:
+            break
+        del _expired[key]
 
 
 def _expire(key):
@@ -70,7 +85,9 @@ def _expire(key):
         state.token = ''
         state.question = None
         state.delivery = None
-    _expired.add(key)
+        if state.timer is not None:
+            state.timer.cancel()
+        _expired[key] = time.monotonic() + settings.AGENT_RUN_TOKEN_TTL_MINUTES * 60
 
 
 def _key(identity):
@@ -108,10 +125,14 @@ def begin_round(identity):
     managed run/epoch, so process restart cannot reset an old round's budget.
     """
     key = _key(identity)
-    if key in _rounds or key in _expired:
+    _prune_expired(time.monotonic())
+    if (key in _rounds or key in _expired or len(_rounds) + len(_expired) >= MAX_ROUND_KEYS
+            or identity.run.lease_expires_at is None or identity.run.lease_expires_at <= datetime.now(UTC)):
         raise PermissionError(UNAVAILABLE)
-    _rounds[key] = Round(token=identity._token)
-    asyncio.get_running_loop().call_later(SECONDS, _expire, key)
+    state = Round(token=identity._token)
+    state.timer = asyncio.get_running_loop().call_later(SECONDS, _expire, key)
+    _rounds[key] = state
+    return state
 
 
 async def _current(db, identity, *, lock=True):

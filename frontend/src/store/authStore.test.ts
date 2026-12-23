@@ -38,7 +38,7 @@ function resetStore() {
 beforeEach(() => { vi.clearAllMocks(); resetStore(); });
 
 describe("tryRefreshToken", () => {
-  it("rotates both stored tokens and the Zustand access token on success", async () => {
+  it("keeps only the new access token and purges legacy refresh material on success", async () => {
     const oldAccessToken = jwt({ sub: "alice", exp: 9999999999 });
     const newAccessToken = jwt({ sub: "alice", exp: 9999999999 });
     localStorage.setItem("access_token", oldAccessToken);
@@ -49,7 +49,7 @@ describe("tryRefreshToken", () => {
     await expect(useAuthStore.getState().tryRefreshToken()).resolves.toBe(newAccessToken);
 
     expect(localStorage.getItem("access_token")).toBe(newAccessToken);
-    expect(localStorage.getItem("refresh_token")).toBe("new-refresh");
+    expect(localStorage.getItem("refresh_token")).toBeNull();
     expect(useAuthStore.getState().token).toBe(newAccessToken);
     expect(useAuthStore.getState().user).toBe(oldUser);
   });
@@ -354,15 +354,16 @@ describe("server-side logout", () => {
   it("revokes the captured refresh session while clearing local state immediately", async () => {
     const fetchRequest = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchRequest);
-    localStorage.setItem("access_token", "logout-access");
+    const access = jwt({ sid: "logout-session", sub: "alice", exp: 0 });
+    localStorage.setItem("access_token", access);
     localStorage.setItem("refresh_token", "logout-refresh");
-    useAuthStore.setState({ token: "logout-access", user: oldUser });
+    useAuthStore.setState({ token: access, user: oldUser });
     useAuthStore.getState().logout();
     expect(localStorage.getItem("refresh_token")).toBeNull();
     expect(useAuthStore.getState().token).toBeNull();
     expect(fetchRequest).toHaveBeenCalledWith("/api/auth/logout", expect.objectContaining({
-      method: "POST", body: JSON.stringify({ refresh_token: "logout-refresh" }),
-      headers: expect.objectContaining({ Authorization: "Bearer logout-refresh" }),
+      method: "POST", credentials: "same-origin",
+      headers: { "X-OpenQMS-Browser": "logout-session" },
     }));
   });
 
@@ -377,5 +378,41 @@ describe("server-side logout", () => {
     pending.reject(new Error("offline"));
     await Promise.resolve();
     expect(useAuthStore.getState().token).toBe("new-access");
+  });
+});
+
+describe("browser session isolation", () => {
+  it("never stores a refresh credential from a login response", async () => {
+    const access = jwt({ sub: oldUser.user_id, sid: "first", exp: 9999999999 });
+    localStorage.setItem("refresh_token", "legacy");
+    api.login.mockResolvedValue({ user: oldUser, access_token: access, refresh_token: "ignored" });
+    await useAuthStore.getState().login(oldUser.username, "example");
+    expect(localStorage.getItem("access_token")).toBe(access);
+    expect(localStorage.getItem("refresh_token")).toBeNull();
+  });
+
+  it("rejects rotation to another session of the same account", async () => {
+    const access = jwt({ sub: oldUser.user_id, sid: "first", exp: 9999999999 });
+    const other = jwt({ sub: oldUser.user_id, sid: "other", exp: 9999999999 });
+    localStorage.setItem("access_token", access);
+    useAuthStore.setState({ token: access, user: oldUser });
+    api.refreshToken.mockResolvedValue({ access_token: other });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+    await expect(useAuthStore.getState().tryRefreshToken()).resolves.toBeNull();
+    expect(api.refreshToken).toHaveBeenCalledWith("first", undefined);
+    expect(localStorage.getItem("access_token")).toBeNull();
+  });
+
+  it("adopts the winning tab while waiting for a rotation lock", async () => {
+    const access = jwt({ sub: "alice", sid: "first", exp: 9999999999 });
+    const winner = jwt({ sub: "alice", sid: "first", exp: 9999999999, jti: "new" });
+    localStorage.setItem("access_token", access);
+    useAuthStore.setState({ token: access, user: oldUser });
+    vi.stubGlobal("navigator", { locks: { request: async (_name: string, rotate: () => Promise<string | null>) => {
+      localStorage.setItem("access_token", winner);
+      return rotate();
+    } } });
+    await expect(useAuthStore.getState().tryRefreshToken()).resolves.toBe(winner);
+    expect(api.refreshToken).not.toHaveBeenCalled();
   });
 });

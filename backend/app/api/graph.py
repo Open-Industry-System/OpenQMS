@@ -104,7 +104,16 @@ def _sanitize_global_stats(raw: dict) -> dict:
         "top_failure_modes": [_mask_node(n) for n in raw.get("top_failure_modes", [])],
     }
 
-router = APIRouter(prefix="/api/graph", tags=["graph"])
+async def require_fmea_view(
+    scope: RequestScope = Depends(get_request_scope),
+    db: AsyncSession = Depends(get_db),
+):
+    # Gate both graph backends before repository selection, including advanced search.
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
+
+
+router = APIRouter(prefix="/api/graph", tags=["graph"], dependencies=[Depends(require_fmea_view)])
 
 
 @router.get("/fmea/{fmea_id}/impact/{node_id}")
@@ -116,7 +125,9 @@ async def impact_chain(
     db: AsyncSession = Depends(get_db),
 ):
     """下游影响链：从指定节点出发追踪失效效应和控制措施。"""
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.KNOWLEDGE_GRAPH)
+    if await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     return await repo.get_impact_chain(fmea_id, node_id)
 
 
@@ -129,7 +140,9 @@ async def cause_chain(
     db: AsyncSession = Depends(get_db),
 ):
     """上游原因链：从指定节点出发追踪失效原因。"""
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.KNOWLEDGE_GRAPH)
+    if await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     return await repo.get_cause_chain(fmea_id, node_id)
 
 
