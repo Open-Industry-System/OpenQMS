@@ -352,7 +352,8 @@ def browser_inputs(root, approval):
     expires = str(approval['expires_at'])
     if not any(old):
         report = uuid5(NAMESPACE_URL, f'openqms.test/r6/r6-{root.name}/8d')
-        return dict(R6_REPORT_ID=str(report), R6_BROWSER_EXPIRES=expires)
+        fmea = uuid5(NAMESPACE_URL, f'openqms.test/r6/r6-{root.name}/fmea')
+        return dict(R6_REPORT_ID=str(report), R6_FMEA_ID=str(fmea), R6_BROWSER_EXPIRES=expires)
     host = ('test-openqms.smartindustry.world' if Path('/etc/openqms/mac-shared-test').exists()
             else 'test.preview.openqms.smartindustry.world')
     prefix = f'https://{host}/__r6/open#'

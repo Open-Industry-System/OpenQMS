@@ -50,14 +50,42 @@
 		HTML
 	}
 	handle /api/* {
-		@protected {
+		# Ordinary business requests use the same backend permissions as a regular
+		# preview. Keep the public lease out of privileged and model services.
+		@expired {
+			not path /api/health /api/auth/logout
+			expression `int({time.now.unix}) >= int({env.R6_BROWSER_EXPIRES})`
+		}
+		@restricted {
+			path /api/admin* /api/platform* /api/e2e* /api/erp* /api/mes* /api/plm*
+			path /api/search* /api/graph/rebuild* /api/graph/similar*
+			path /api/dashboard/widgets/quality-trend/interpret* /api/management-reviews/*/report/generate*
+			path /api/fmea/*/recommend* /api/fmea/*/lessons-learned*
+		}
+		@accountAdmin {
+			path /api/auth*
+			not path /api/auth/login /api/auth/refresh /api/auth/logout /api/auth/me /api/auth/factories
+		}
+		# The host provisions the lease's factory and line.
+		@tenantSetup {
+			not method GET HEAD
+			path /api/product-lines* /api/group/factories*
+		}
+		# The leased report's evidence stays read-only. Only canonical document
+		# URLs may mutate other FMEAs, to avoid alternate UUID spellings.
+		@sourceWrite {
+			not method GET HEAD
+			path /api/fmea/*
 			not {
-				method POST
-				path /api/auth/login /api/auth/refresh /api/auth/logout
+				path_regexp document ^/api/fmea/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(/.*)?$
+				not path /api/fmea/{$R6_FMEA_ID} /api/fmea/{$R6_FMEA_ID}/*
 			}
+		}
+		@controlled {
+			path /api/agent* /api/capa*
 			not {
 				method GET HEAD
-				path /api/health /api/auth/me /api/auth/factories /api/product-lines /api/dashboard /api/dashboard/kpi /api/dashboard/trends /api/dashboard/summary /api/dashboard/alerts /api/dashboard/tasks /api/dashboard/recent-actions /api/dashboard/layout /api/dashboard/widgets /api/capa /api/capa/capabilities /api/capa/supplier-options
+				path /api/capa /api/capa/capabilities /api/capa/supplier-options
 			}
 			not {
 				method GET HEAD
@@ -68,19 +96,18 @@
 			request_header -Cookie
 			request_header -X-R6-Browser-Grant
 			request_header X-Tenant-ID {$R6_TENANT}
-			handle @protected {
-				@expired expression `int({time.now.unix}) >= int({env.R6_BROWSER_EXPIRES})`
-				respond @expired "本轮验收已到期" 403
+			respond @expired "本轮验收已到期" 403
+			respond @restricted 403
+			respond @accountAdmin 403
+			respond @tenantSetup 403
+			respond @sourceWrite 403
+			route @controlled {
 				@outside {
 					not {
 						method POST
 						path /api/agent/assistant
 					}
 					not path /api/agent/tasks /api/agent/tasks/* /api/agent/models /api/capa/{$R6_REPORT_ID} /api/capa/{$R6_REPORT_ID}/*
-					not {
-						method GET HEAD
-						path /api/fmea /api/fmea/*
-					}
 				}
 				respond @outside 403
 				forward_auth r6-access:18565 {

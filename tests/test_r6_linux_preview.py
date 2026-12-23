@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 import yaml
@@ -177,7 +178,7 @@ def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(m
     rows.append(forwarder)
     monkeypatch.setattr(globals_['helper'], 'resources', lambda *_: rows)
     monkeypatch.setattr(globals_['r6'], 'grant', lambda _: (Path('/lease'), {}))
-    browser = dict(R6_REPORT_ID='report', R6_BROWSER_EXPIRES='3600')
+    browser = dict(R6_REPORT_ID='report', R6_FMEA_ID='source', R6_BROWSER_EXPIRES='3600')
     monkeypatch.setattr(globals_['r6'], 'browser_inputs', lambda *_: browser)
     release = SimpleNamespace(pr='46', control=ROOT, shared_lease=NEW)
     web = rows[2]
@@ -277,6 +278,7 @@ def test_browser_approval_rotates_with_lease_and_only_reaches_web(tmp_path, monk
         root.mkdir()
         current = HOST['browser_inputs'](root, CANDIDATE)
         assert current == {'R6_REPORT_ID': runpy.run_path(str(ROOT / 'scripts/pr-preview-acceptance.py'))['r6_report_id'](lease),
+                           'R6_FMEA_ID': str(uuid5(NAMESPACE_URL, f'openqms.test/r6/r6-{lease}/fmea')),
                            'R6_BROWSER_EXPIRES': str(CANDIDATE['expires_at'])}
         assert not list(root.iterdir())
         # Existing leases can still be verified and cleaned up without reissuing them.
@@ -311,67 +313,41 @@ def test_browser_approval_rotates_with_lease_and_only_reaches_web(tmp_path, monk
         assert list(root.iterdir()) == [root / 'grant.json']
 
 
-@pytest.mark.parametrize('user,role,active,status,engineer,fmea_reader', [
-    ('demo-engineer', 'field_qe', True, 200, True, True),
-    ('viewer', 'viewer', True, 200, False, True),
-    ('viewer', 'viewer', False, 200, False, False),
-    ('viewer', 'viewer', True, 401, False, False),
-    ('viewer', 'field_qe', True, 200, False, False),
-    ('other', 'viewer', True, 200, False, False),
-    ('demo-manager', 'manager', True, 200, False, False),
-    ('engineer', 'field_qe', True, 200, False, False),
-    ('demo-engineer', 'manager', True, 200, False, False),
-    ('demo-engineer', 'field_qe', False, 200, False, False),
-    ('demo-engineer', 'field_qe', True, 401, False, False),
+@pytest.mark.parametrize('user,role,active,status,allowed', [
+    ('demo-engineer', 'field_qe', True, 200, True),
+    ('viewer', 'viewer', True, 200, False),
+    ('demo-manager', 'manager', True, 200, False),
+    ('engineer', 'field_qe', True, 200, False),
+    ('demo-engineer', 'manager', True, 200, False),
+    ('demo-engineer', 'field_qe', False, 200, False),
+    ('demo-engineer', 'field_qe', True, 401, False),
 ])
-@pytest.mark.parametrize('viewer_read', [False, True])
-def test_access_requires_current_demo_identity(monkeypatch, user, role, active, status,
-                                               engineer, fmea_reader, viewer_read):
+def test_report_access_requires_current_demo_engineer(monkeypatch, user, role, active, status, allowed):
     access = runpy.run_path(str(ROOT / 'deploy/r6-preview/access.py'))
     connection = MagicMock()
     monkeypatch.setattr(access['client'], 'HTTPConnection', connection)
-    assert not access['authorized']('', 'r6-' + NEW, viewer_read=viewer_read)
+    assert not access['authorized']('', 'r6-' + NEW)
     connection.assert_not_called()
     response = connection.return_value.getresponse.return_value.__enter__.return_value
     response.status = status
     response.read.return_value = json.dumps(dict(username=user, role_key=role, is_active=active))
-    allowed = fmea_reader if viewer_read else engineer
-    assert access['authorized']('Bearer synthetic', 'r6-' + NEW, viewer_read=viewer_read) is allowed
+    assert access['authorized']('Bearer synthetic', 'r6-' + NEW) is allowed
     connection.return_value.request.assert_called_once_with(
         'GET', '/api/auth/me', headers={'Authorization': 'Bearer synthetic', 'X-Tenant-ID': 'r6-' + NEW})
     connection.return_value.close.assert_called_once()
 
 
 REPORT_PATH = '/api/capa/12345678-1234-1234-1234-123456789abc'
-FMEA_PATH = REPORT_PATH.replace('/capa/', '/fmea/')
 
 
-@pytest.mark.parametrize('method,uri,allowed', [
-    ('GET', '/api/fmea?page=1&page_size=20', True),
-    ('GET', FMEA_PATH, True),
-    ('GET', FMEA_PATH + '/severity-warnings', True),
-    ('GET', FMEA_PATH + '/versions', False),
-    ('GET', '/api/fmea/other', False),
-    ('GET', '/api/agent/tasks?next=/api/fmea', False),
-    ('POST', '/api/agent/assistant', False),
-    ('PUT', FMEA_PATH, False),
-    ('POST', REPORT_PATH + '/d4-candidates', False),
-    ('GET', '/api/fmea\r\nX-Forwarded-Uri: /api/agent/tasks', False),
-])
-def test_viewer_only_reads_fmea_table(monkeypatch, method, uri, allowed):
-    output = check_forward_auth(monkeypatch, method, uri, allowed=allowed, viewer=True)
-    output.write.assert_not_called()
-
-
-def check_forward_auth(monkeypatch, method, uri, *, allowed=True, output_error=None, viewer=False):
+def check_forward_auth(monkeypatch, method, uri, *, allowed=True, output_error=None):
     access = runpy.run_path(str(ROOT / 'deploy/r6-preview/access.py'))
     handler = access['Check']
     connection = MagicMock()
     monkeypatch.setattr(access['client'], 'HTTPConnection', connection)
     response = connection.return_value.getresponse.return_value.__enter__.return_value
-    response.status = 200 if viewer or allowed else 401
-    username, role = ('viewer', 'viewer') if viewer else ('demo-engineer', 'field_qe')
-    response.read.return_value = json.dumps(dict(username=username, role_key=role, is_active=True))
+    response.status = 200 if allowed else 401
+    response.read.return_value = json.dumps(dict(username='demo-engineer', role_key='field_qe', is_active=True))
     output = Mock()
     output.flush.side_effect = output_error
     monkeypatch.setitem(handler.do_GET.__globals__, 'sys', SimpleNamespace(stdout=output))
