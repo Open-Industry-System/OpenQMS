@@ -1,5 +1,9 @@
 """Regression tests for evidence links and transactional storage limits."""
 # ruff: noqa: F811  (fixtures imported from test_ppap_scope_contract)
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from app.config import settings
@@ -129,3 +133,13 @@ async def test_two_concurrent_writers_share_one_reserved_slot(tenant_submissions
         reserve(first_parent, first), reserve(second_parent, second),
     ), timeout=10)
     assert sorted(writes) == [False, True]
+
+
+def test_schema_only_worker_starts_without_server_configuration(tmp_path):
+    # Run outside the checkout to avoid inheriting a developer's .env file.
+    result = subprocess.run(
+        [sys.executable, "-m", "app.cli.agent_local_trial", "--help"],
+        cwd=tmp_path, env={"PYTHONPATH": str(Path(__file__).resolve().parents[2]), "LANG": "C"},
+        capture_output=True, timeout=20,
+    )
+    assert result.returncode == 0 and b"usage:" in result.stdout

@@ -3,8 +3,6 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
-from app.config import settings
-
 
 def safe_evidence_url(value: object) -> str | None:
     if not isinstance(value, str) or not value or len(value) > 500:
@@ -14,6 +12,10 @@ def safe_evidence_url(value: object) -> str | None:
     if value.startswith(("/controlled/", "/evidence/", "/pv42/")):
         path = value
     elif re.match(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?/", value, re.IGNORECASE | re.ASCII):
+        # Schema-only clients (including the isolated worker CLI) have no
+        # server configuration. Only an external link needs the server policy.
+        from app.config import settings
+
         url = urlsplit(value)
         try:
             port = url.port
