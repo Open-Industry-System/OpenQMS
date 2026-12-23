@@ -7,7 +7,7 @@ from alembic.script import ScriptDirectory
 
 from app.services import tenant_migrator, tenant_schema_diff
 
-PUBLIC_HEAD = "20261223_erp_supplier_scope"
+PUBLIC_HEAD = "20261223_attachment_budget"
 TENANT_HEAD = "tv026_security_scope"
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -17,7 +17,8 @@ def test_integrated_public_head_retains_both_existing_branches():
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     assert script.get_heads() == [PUBLIC_HEAD]
-    assert script.get_revision(PUBLIC_HEAD).down_revision == "20261223_iqc_aql_scope"
+    assert script.get_revision(PUBLIC_HEAD).down_revision == "20261223_erp_supplier_scope"
+    assert script.get_revision("20261223_erp_supplier_scope").down_revision == "20261223_iqc_aql_scope"
     assert script.get_revision("20261223_iqc_aql_scope").down_revision == "20261205_r6_main_merge"
     assert set(script.get_revision("20261205_r6_main_merge").down_revision) == {
         "20261118_r6_security_merge", "20261202_agent_scar_drafts",

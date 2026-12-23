@@ -433,3 +433,14 @@ async def test_pending_unrelated_failure_is_not_translated_as_task_conflict(
     db.add(Factory(id=uuid.uuid4(), code='TEST', name='Duplicate'))
     with pytest.raises(IntegrityError):
         await create(db, scope, sample_capa, enabled_plugin)
+
+
+@pytest.mark.asyncio
+async def test_attachment_task_creation_limit_preserves_idempotency(db, scope, sample_capa, enabled_plugin, monkeypatch):
+    monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENTS_ENABLED", True)
+    monkeypatch.setattr(service(), "TASKS_PER_HOUR", 1)
+    first = await create(db, scope, sample_capa, enabled_plugin)
+    retry = await create(db, scope, sample_capa, enabled_plugin, key=first.request_key)
+    assert retry.task_id == first.task_id
+    with pytest.raises(service().TaskCreationLimit):
+        await create(db, scope, sample_capa, enabled_plugin)

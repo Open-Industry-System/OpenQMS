@@ -1,10 +1,13 @@
 """Platform-owned R5 recipient resolution; plugins cannot choose body or URL."""
+import asyncio
 from datetime import UTC, datetime, timedelta
 import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import socket
+from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from typing import Literal
@@ -234,9 +237,53 @@ async def is_r5_task(db, task):
     return pinned is not None or key == R5_PLUGIN_KEY
 
 
+# This cap covers the entire JSON envelope, including fields the SDK will
+# discard. The existing 256 KiB limit for retained Responses items still applies.
+_MODEL_RESPONSE_BYTES = 512 * 1024
+_MODEL_TIMEOUT_SECONDS = 30
+_MODEL_SLOTS = BoundedSemaphore(4)
+_JSON_CONTENT_TYPE = re.compile(r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?', re.I | re.ASCII)
+
+
+async def _bounded_response(response: httpx.Response) -> httpx.Response:
+    """Consume the raw stream before httpx or an SDK can decode or buffer it."""
+    headers = response.headers
+    lengths = headers.get_list('content-length')
+    transfer = headers.get('transfer-encoding', '').strip().lower()
+    if (response.status_code != 200
+            or not _JSON_CONTENT_TYPE.fullmatch(headers.get('content-type', '').strip())
+            or headers.get('content-encoding', 'identity').strip().lower() != 'identity'
+            or transfer not in {'', 'chunked'} or (transfer and lengths)):
+        raise PermissionError(UNAVAILABLE)
+    declared = None
+    if lengths:
+        if len(lengths) != 1 or not re.fullmatch('[0-9]{1,20}', lengths[0]):
+            raise PermissionError(UNAVAILABLE)
+        declared = int(lengths[0])
+        if not 0 < declared <= _MODEL_RESPONSE_BYTES:
+            raise PermissionError(UNAVAILABLE)
+
+    limit = declared if declared is not None else _MODEL_RESPONSE_BYTES
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        if len(body) + len(chunk) > limit:
+            raise PermissionError(UNAVAILABLE)
+        body.extend(chunk)
+    if not body or (declared is not None and declared != len(body)) or b'\0' in body:
+        raise PermissionError(UNAVAILABLE)
+    try:
+        body.decode('utf-8')
+    except UnicodeDecodeError:
+        raise PermissionError(UNAVAILABLE) from None
+    # Only the checked identity bytes cross this boundary. Do not replay peer
+    # compression, cookies, transfer framing or SDK retry instructions.
+    return httpx.Response(200, headers={'Content-Type': 'application/json'}, content=bytes(body))
+
+
 class PinnedTransport(httpx.AsyncBaseTransport):
     """No DNS at connect time, redirects, proxies, retries or alternate host."""
     def __init__(self, row):
+        self._sent = False
         self.origin = httpx.URL(row.base_url)
         protocol = _api_protocol(row)
         suffix = '/responses' if protocol == 'responses' else ('/chat/completions' if row.provider == 'openai' else '/messages')
@@ -249,15 +296,26 @@ class PinnedTransport(httpx.AsyncBaseTransport):
                 or request.url.host != self.origin.host or request.url.port != self.origin.port
                 or request.url.path != self.endpoint or request.url.query):
             raise PermissionError(UNAVAILABLE)
-        request.headers['Host'] = self.origin.netloc.decode()
-        request.extensions['sni_hostname'] = self.origin.host
-        pinned = request.url.copy_with(host=self.address)
-        request.url = pinned
-        response = await self.transport.handle_async_request(request)
-        if 300 <= response.status_code < 400:
-            await response.aclose()
+        # One approved delivery attempt owns this transport. Reject excess
+        # requests immediately instead of queuing while holding business locks.
+        if self._sent or not _MODEL_SLOTS.acquire(blocking=False):
             raise PermissionError(UNAVAILABLE)
-        return response
+        self._sent = True
+        try:
+            request.headers['Host'] = self.origin.netloc.decode()
+            request.headers['Accept-Encoding'] = 'identity'
+            request.extensions['sni_hostname'] = self.origin.host
+            request.url = request.url.copy_with(host=self.address)
+            async with asyncio.timeout(_MODEL_TIMEOUT_SECONDS):
+                response = await self.transport.handle_async_request(request)
+                try:
+                    return await _bounded_response(response)
+                finally:
+                    await response.aclose()
+        except TimeoutError:
+            raise PermissionError(UNAVAILABLE) from None
+        finally:
+            _MODEL_SLOTS.release()
 
     async def aclose(self):
         await self.transport.aclose()

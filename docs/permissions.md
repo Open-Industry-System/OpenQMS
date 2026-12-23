@@ -2,7 +2,7 @@
 
 > R4b-2 任务私有附件始终重查当前任务/CAPA VIEW、本人任务身份与工厂/产品线范围；下载不产生直链，操作约束见[附件指南](development/agent-task-attachments.md)。
 
-> 最后更新: 2026-11-18（Asia/Shanghai；R6 当前来源继承、正式更正与本地人工闭环权限） | 基于代码库权限模型（ModuleKey × PermissionLevel × Role）
+> 最后更新: 2026-12-23（Asia/Shanghai，员工登录限流） | 基于代码库权限模型（ModuleKey × PermissionLevel × Role）
 
 ---
 
@@ -189,6 +189,8 @@ const { canView, canCreate, canEdit, canApprove, canAdmin, isAdmin, roleKey } = 
 
 ## 四、后端权限检查
 
+正式与共享预览的员工登录使用 PostgreSQL 跨进程计数。每个 5 分钟固定窗口最多允许同一来源 10 次、同一租户内同名账号 20 次、整套环境 1000 次失败或在途请求。后端在验证密码前先检查总量，再检查来源与账号，任何一项超限均返回 HTTP 429。成功登录或密码验证繁忙时退还本次额度，过期记录由后续请求分批清理。计数器不可用时拒绝登录。平台管理员和预览实例使用独立计数键。
+
 ### 4.1 装饰器式检查
 
 ```python
@@ -248,7 +250,7 @@ if target_status == "approved" and user.role_definition.role_key not in ("admin"
 | 2026-06-13 | 前端侧边栏：菜单项添加独立 `module` 属性，递归过滤子菜单 |
 | 2026-06-13 | 移除废弃的 `require_engineer_or_admin` 函数 |
 | 2026-06-13 | 前端自动 refresh token：存储 refresh_token，401 时自动尝试刷新，并发请求排队等待 |
-| 2026-06-13 | 登录速率限制：同一 IP 5 分钟内最多 10 次登录尝试，超限返回 429 |
+| 2026-12-23 | 员工登录统一使用数据库限制失败和在途请求，替换按来源保留的进程内计数。 |
 | 2026-06-13 | 认证审计日志：登录成功/失败/账户停用/注册/refresh 成功/失败均输出结构化日志 |
 
 > **US-E2E-01.1 D3 遏制（2026-07-12）**：D3 相关端点复用 `capa` 模块现有权限模型，未新增权限点或角色。

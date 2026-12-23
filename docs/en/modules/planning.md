@@ -489,6 +489,10 @@ The server stages bytes in request memory and persists evidence with a SHA-256 d
 
 Configure `AGENT_TASK_ATTACHMENT_CLAMAV_HOST`, `AGENT_TASK_ATTACHMENT_CLAMAV_PORT` (default 3310) and `AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS`. Keep signatures current and use a private ClamAV endpoint with INSTREAM support and a 10 MiB or higher stream limit. The Agent attachment feature flag does not disable PPAP inspection.
 
+Before reading uploads or evidence bytes, each backend worker admits at most 1 concurrent PPAP inspection request per user, 2 per tenant and 3 per worker. The corresponding limits per rolling 60 seconds are 100, 240 and 480 admitted requests, including failures. Users can download 10 files, export 4 packages, upload 30 files, review 60 items and make 12 transitions requiring inspection per minute. A concurrent request from the same user or a rate limit returns 429. Tenant or worker saturation and scanner contention return 503. Wait the number of seconds in `Retry-After` before retrying.
+
+Inspections cover at most 19 files per revision. PPAP and Agent each have two slots including the active scan. The scanner processes one file at a time in arrival order, with a one-second queue deadline. Limits reset on restart and multiply across workers and replicas. Before scaling out, dedicate a scanner to each worker or coordinate access to the shared scanner centrally.
+
 ---
 
 ## 7. Special Characteristics

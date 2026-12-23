@@ -1,8 +1,6 @@
 import hmac
 import logging
-import time
 import uuid
-from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
@@ -35,7 +33,7 @@ from app.schemas.auth import (
     UserResponse,
     UserUpdateRequest,
 )
-from app.services import factory_service, preview_login_limiter, user_service
+from app.services import employee_login_limiter, factory_service, preview_login_limiter, user_service
 from app.services.permission_service import get_role_permissions
 from app.services.refresh_session_service import (
     issue_refresh_session,
@@ -48,26 +46,6 @@ from app.services.refresh_session_service import (
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 logger = logging.getLogger("app.auth")
-
-# --- Login rate limiting (in-memory, per-IP) ---
-_LOGIN_RATE_LIMIT = 10       # max attempts
-_LOGIN_RATE_WINDOW = 300     # 5-minute window
-_login_attempts: dict[str, list[float]] = defaultdict(list)
-
-
-def _check_login_rate_limit(client_ip: str) -> None:
-    """Raise 429 if client_ip exceeds login rate limit."""
-    now = time.time()
-    cutoff = now - _LOGIN_RATE_WINDOW
-    attempts = _login_attempts[client_ip]
-    # Purge expired entries
-    _login_attempts[client_ip] = [t for t in attempts if t > cutoff]
-    if len(_login_attempts[client_ip]) >= _LOGIN_RATE_LIMIT:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="登录尝试过于频繁，请 5 分钟后再试",
-        )
-    _login_attempts[client_ip].append(now)
 
 
 async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
@@ -132,14 +110,10 @@ async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
 
 @router.post("/login", response_model=TokenResponse)
 async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    client_ip = request.client.host if request.client else "unknown"
-    reservations = []
-    if settings.PREVIEW_LOGIN_PROXY_TOKEN or settings.DEMO_ACCOUNT_MODE == "preview":
-        client_ip = preview_login_limiter.client_source(request)
-        tenant = getattr(request.state, "tenant", None)
-        reservations = await preview_login_limiter.reserve(db, req.username, client_ip, str(getattr(tenant, "id", "")))
-    else:
-        _check_login_rate_limit(client_ip)
+    client_ip = preview_login_limiter.client_source(request)
+    tenant = getattr(request.state, "tenant", None)
+    tenant_id = str(tenant.id) if tenant else None
+    reservations = await employee_login_limiter.reserve(db, req.username, client_ip, tenant_id or "")
     user_agent = request.headers.get("user-agent", "")
     result = await db.execute(select(User).where(User.username == req.username))
     user = result.scalar_one_or_none()
@@ -147,9 +121,8 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     try:
         valid = await check_password(req.password, verified_password_hash, verify_password)
     except VerificationBusy:
-        if reservations:
-            await preview_login_limiter.refund(db, reservations)
-            await db.commit()
+        await employee_login_limiter.refund(db, reservations)
+        await db.commit()
         raise HTTPException(429, "登录请求繁忙，请稍后重试", headers={"Retry-After": "1"}) from None
     if not valid or user is None:
         logger.warning("AUTH_LOGIN_FAILED username=%s ip=%s ua=%s", req.username, client_ip, user_agent[:200])
@@ -198,8 +171,6 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         user.refresh_token_expires = None
         await db.commit()
         raise HTTPException(status_code=403, detail="公开演示密码不可用，请通过私密渠道重置")
-    tenant = getattr(request.state, "tenant", None)
-    tenant_id = str(tenant.id) if tenant else None
     session_id = uuid.uuid4()
     refresh_token, _refresh_expires = await issue_refresh_session(
         db, user.user_id, tenant_id=tenant_id, session_id=session_id,
@@ -209,7 +180,7 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         username=user.username, user_id=user.user_id, success=True,
         failure_reason=None, ip_address=client_ip, user_agent=user_agent,
     ))
-    await preview_login_limiter.refund(db, reservations)
+    await employee_login_limiter.refund(db, reservations)
     await db.commit()
     await db.refresh(user, ["updated_at"])
     logger.info("AUTH_LOGIN_SUCCESS user_id=%s username=%s role=%s ip=%s", user.user_id, user.username, user.role_definition.role_key, client_ip)

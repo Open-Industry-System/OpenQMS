@@ -1,6 +1,5 @@
 """Real account guards and isolated tenant data for the account access gates."""
 
-from collections import defaultdict
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -13,7 +12,6 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import database
-from app.api import auth as auth_routes
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
@@ -178,7 +176,6 @@ async def seed_case(db, api, tenant=None):
 @pytest.fixture
 async def auth_case(db, monkeypatch):
     monkeypatch.setattr(settings, "TENANT_MODE", "single")
-    monkeypatch.setattr(auth_routes, "_login_attempts", defaultdict(list))
     connection = await db.connection()
 
     async def request_db():

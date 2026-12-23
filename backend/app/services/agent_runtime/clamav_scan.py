@@ -4,9 +4,9 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
-
 
 _VERSION_REPLY = re.compile(rb"ClamAV [0-9]+(?:\.[0-9]+)+/[0-9]+(?:/[^\r\n\0]{1,200})?")
 _COMMANDS_REPLY = re.compile(rb"COMMANDS: [A-Z][A-Z_]*(?: [A-Z][A-Z_]*){0,255}")
@@ -17,6 +17,42 @@ class ScanResult:
     outcome: Literal["clean", "found", "unavailable"]
     scanner_version: str | None
     failure_code: str | None
+
+
+class ScannerBusy(Exception):
+    """No scanner turn is available within the short admission deadline."""
+
+
+# The shared clamd has one thread. A single FIFO lock protects both the probe
+# and the INSTREAM exchange. Per-source bounds include the active turn, so a
+# queued Agent request cannot be displaced by a batch of PPAP files.
+_turn = asyncio.Lock()
+_admitted = {"ppap": 0, "agent": 0}
+_QUEUE_WAIT_SECONDS = 1.0
+
+
+def has_capacity(source: Literal["ppap", "agent"]) -> bool:
+    """Cheap preflight. Always recheck before opening a scanner connection."""
+    return _admitted[source] < 2
+
+
+@asynccontextmanager
+async def _scanner_turn(source: Literal["ppap", "agent"]):
+    if not has_capacity(source):
+        raise ScannerBusy
+    _admitted[source] += 1
+    try:
+        try:
+            async with asyncio.timeout(_QUEUE_WAIT_SECONDS):
+                await _turn.acquire()
+        except TimeoutError as exc:
+            raise ScannerBusy from exc
+        try:
+            yield
+        finally:
+            _turn.release()
+    finally:
+        _admitted[source] -= 1
 
 
 class _ReaderValueError(Exception):
@@ -36,15 +72,16 @@ async def probe_health(*, host: str, port: int, timeout_seconds: int) -> bool:
     if not host or not 0 < port <= 65535 or not 0 < timeout_seconds <= 60:
         return False
     try:
-        async with asyncio.timeout(timeout_seconds):
+        async with asyncio.timeout(timeout_seconds), _scanner_turn("agent"):
             await _scanner_version(host, port)
         return True
-    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError):
+    except (TimeoutError, ScannerBusy, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError):
         return False
 
 
 async def scan_stream(
-    reader: AsyncIterator[bytes], *, host: str, port: int, timeout_seconds: int
+    reader: AsyncIterator[bytes], *, host: str, port: int, timeout_seconds: int,
+    source: Literal["ppap", "agent"] = "agent",
 ) -> ScanResult:
     """Scan a byte stream over one bounded, strict ClamAV exchange."""
     if not host or not 0 < port <= 65535 or not 0 < timeout_seconds <= 60:
@@ -52,7 +89,7 @@ async def scan_stream(
 
     writer: asyncio.StreamWriter | None = None
     try:
-        async with asyncio.timeout(timeout_seconds):
+        async with asyncio.timeout(timeout_seconds), _scanner_turn(source):
             version = await _scanner_version(host, port)
             stream_reader, writer = await asyncio.open_connection(host, port)
             writer.write(b"nINSTREAM\n")
@@ -71,9 +108,13 @@ async def scan_stream(
             if outcome is not None:
                 return ScanResult(outcome, version, None)
             return ScanResult("unavailable", None, "scanner_unavailable")
+    except ScannerBusy:
+        if source == "ppap":
+            raise
+        return ScanResult("unavailable", None, "scanner_busy")
     except _ReaderValueError as exc:
         raise exc.__cause__ from None
-    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError, TypeError, OverflowError):
+    except (TimeoutError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError, TypeError, OverflowError):
         return ScanResult("unavailable", None, "scanner_unavailable")
     finally:
         if writer is not None:

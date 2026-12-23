@@ -211,5 +211,11 @@ volumes:
   ollama_data:
   agent_attachment_e2e_db:
   agent_attachment_e2e_storage:
+    # Disposable E2E only. Keep private bytes off the host's unbounded data volume.
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=512m,mode=0700"
   agent_attachment_e2e_runtime:
   agent_attachment_clamav_definitions:

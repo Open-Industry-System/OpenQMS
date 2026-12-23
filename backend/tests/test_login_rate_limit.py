@@ -1,44 +1,22 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import auth
-
-
-def setup_function():
-    auth._login_attempts.clear()
-
-
-def test_different_clients_have_independent_login_budgets():
-    for _ in range(auth._LOGIN_RATE_LIMIT):
-        auth._check_login_rate_limit("198.51.100.10")
-
-    with pytest.raises(HTTPException) as exc:
-        auth._check_login_rate_limit("198.51.100.10")
-    assert exc.value.status_code == 429
-
-    auth._check_login_rate_limit("198.51.100.11")
-    assert len(auth._login_attempts["198.51.100.11"]) == 1
-
-
-def test_login_attempts_expire_after_rate_limit_window(monkeypatch):
-    monkeypatch.setattr(auth.time, "time", lambda: 1_000.0)
-    for _ in range(auth._LOGIN_RATE_LIMIT):
-        auth._check_login_rate_limit("198.51.100.10")
-
-    monkeypatch.setattr(
-        auth.time, "time", lambda: 1_000.0 + auth._LOGIN_RATE_WINDOW
-    )
-    auth._check_login_rate_limit("198.51.100.10")
-
-    assert len(auth._login_attempts["198.51.100.10"]) == 1
+from app.config import settings
+from app.schemas.auth import LoginRequest
+from app.services import employee_login_limiter as limiter
+from app.services.platform_login_limiter import login_key
+from app.services.preview_login_limiter import client_source
 
 
 def test_preview_only_accepts_private_web_source(monkeypatch):
-    from fastapi import Request
-
-    from app.config import settings
-    from app.services.preview_login_limiter import client_source
-
     def source(*headers):
         return client_source(Request({"type": "http", "client": ("172.22.0.7", 1234), "headers": list(headers)}))
 
@@ -56,27 +34,41 @@ def test_preview_only_accepts_private_web_source(monkeypatch):
     assert source(proxy, ip) == "172.22.0.7"
 
 
-async def test_preview_login_atomic_and_independent(sessionmaker, monkeypatch):
-    import asyncio
-    from uuid import uuid4
+@pytest.fixture
+async def isolated_limits(sessionmaker, monkeypatch):
+    # Scope all keys, including the deployment bucket, to this test case.
+    # Never reset unrelated limiter state in a shared test database.
+    tag = uuid4().hex
+    digests = set()
 
-    from sqlalchemy import text
+    def key(value):
+        result = login_key(tag + value)
+        digests.add(result)
+        return result
 
-    from app.services import preview_login_limiter as limiter
-    from app.services.platform_login_limiter import login_key
+    monkeypatch.setattr(limiter, "login_key", key)
+    monkeypatch.setattr(settings, "PREVIEW_LOGIN_PROXY_TOKEN", "")
+    monkeypatch.setattr(settings, "DEMO_ACCOUNT_MODE", "disabled")
+    try:
+        yield digests
+    finally:
+        async with sessionmaker() as session:
+            await session.execute(text("DELETE FROM public.platform_login_attempts WHERE key_hash=ANY(:keys)"),
+                                  {"keys": list(digests)})
+            await session.commit()
 
-    monkeypatch.setattr(limiter, 'SOURCE_MAX', 3)
-    monkeypatch.setattr(limiter, 'ACCOUNT_MAX', 4)
-    monkeypatch.setattr(limiter, 'GLOBAL_MAX', 6)
-    name = uuid4().hex
-    users = [name, name + "1", name + "2"]
-    ips = [f"{name}-{i}" for i in range(4)]
-    keys = [login_key(s) for s in ips + ["test:" + u for u in users] + ["all"]]
 
-    async def attempt(user, source, success=False):
+@pytest.mark.parametrize("mode", ["disabled", "preview"])
+async def test_login_atomic_and_independent(sessionmaker, monkeypatch, isolated_limits, mode):
+    monkeypatch.setattr(settings, "DEMO_ACCOUNT_MODE", mode)
+    monkeypatch.setattr(limiter, "SOURCE_MAX", 3)
+    monkeypatch.setattr(limiter, "ACCOUNT_MAX", 4)
+    monkeypatch.setattr(limiter, "GLOBAL_MAX", 6)
+
+    async def attempt(user, source, tenant="left", success=False):
         async with sessionmaker() as session:
             try:
-                slot = await limiter.reserve(session, user, source, "test")
+                slot = await limiter.reserve(session, user, source, tenant)
             except HTTPException as exc:
                 assert exc.status_code == 429
                 return False
@@ -85,24 +77,85 @@ async def test_preview_login_atomic_and_independent(sessionmaker, monkeypatch):
                 await session.commit()
             return True
 
-    try:
-        results = await asyncio.gather(*[attempt(name, ips[0]) for _ in range(7)])
-        assert results.count(True) == 3
-        assert not await attempt(users[1], ips[0])
-        for _ in range(6):
-            assert await attempt(name, ips[1], success=True)
-        assert await attempt(name, ips[1])
-        assert not await attempt(name.upper(), ips[2])
-        assert await attempt(users[1], ips[2])
-        assert await attempt(users[2], ips[3])
-        assert not await attempt(users[2], ips[2])
-        async with sessionmaker() as session:
-            await session.execute(text("UPDATE public.platform_login_attempts SET expires_at = now() - interval '1 second' "
-                                       "WHERE key_hash=ANY(:keys) AND key_kind LIKE 'preview%'"), {"keys": keys})
-            await session.commit()
-        assert await attempt(name, ips[0])
-    finally:
-        async with sessionmaker() as session:
-            await session.execute(text("DELETE FROM public.platform_login_attempts "
-                                       "WHERE key_hash=ANY(:keys) AND key_kind LIKE 'preview%'"), {"keys": keys})
-            await session.commit()
+    results = await asyncio.gather(*[attempt("alice", "source0") for _ in range(7)])
+    assert results.count(True) == 3
+    assert not await attempt("other", "source0")
+    for _ in range(6):
+        assert await attempt("alice", "source1", success=True)
+    assert await attempt("alice", "source1")
+    assert not await attempt(" ALICE ", "source2")
+    assert await attempt("alice", "source2", tenant="right")
+    assert await attempt("bob", "source3")
+    # Once full, even brand-new sources and names cannot allocate a row.
+    before = set(isolated_limits)
+    for i in range(5):
+        assert not await attempt(f"fresh{i}", f"rotated{i}")
+    assert isolated_limits == before
+    async with sessionmaker() as session:
+        rows = await session.execute(text("""
+            SELECT key_kind, sum(attempts), count(*)
+            FROM public.platform_login_attempts WHERE key_hash=ANY(:keys)
+            GROUP BY key_kind
+        """), {"keys": list(isolated_limits)})
+        prefix = "preview" if mode == "preview" else "login"
+        assert {k: (n, c) for k, n, c in rows} == {
+            prefix: (6, 1), prefix + "_ip": (6, 4), prefix + "_id": (6, 3),
+        }
+
+
+async def test_expired_rows_are_deleted_and_late_success_cannot_refund_new_window(sessionmaker, isolated_limits):
+    async with sessionmaker() as session:
+        old = await limiter.reserve(session, "bob", "old-source", "team")
+        await session.execute(text("UPDATE public.platform_login_attempts SET expires_at = now() - interval '1 second' "
+                                   "WHERE key_hash=ANY(:keys)"), {"keys": list(isolated_limits)})
+        await session.commit()
+        new = await limiter.reserve(session, "bob", "new-source", "team")
+        await limiter.refund(session, old)
+        await session.commit()
+        query = text("SELECT key_hash, attempts FROM public.platform_login_attempts WHERE key_hash=ANY(:keys)")
+        assert dict((await session.execute(query, {"keys": list(isolated_limits)})).all()) == {
+            key["digest"]: 1 for key in new
+        }
+        await limiter.refund(session, new)
+        await session.commit()
+        assert not (await session.execute(query, {"keys": list(isolated_limits)})).all()
+
+
+@pytest.mark.parametrize("error", [SQLAlchemyError("unavailable"), TimeoutError()])
+async def test_limiter_failure_blocks_login_before_verification(monkeypatch, error):
+    db = SimpleNamespace(execute=AsyncMock(side_effect=error), rollback=AsyncMock())
+    check = AsyncMock()
+    monkeypatch.setattr(auth, "check_password", check)
+    request = Request({"type": "http", "headers": [], "client": ("192.0.2.10", 1234)})
+    with pytest.raises(HTTPException) as exc:
+        await auth.login(LoginRequest(username="test", password="example"), request, db)
+    assert exc.value.status_code == 503
+    check.assert_not_awaited()
+    db.rollback.assert_awaited_once()
+
+
+@pytest.mark.requires_db
+async def test_production_login_refunds_busy_rejects_rotating_sources_before_bcrypt(admin_client, monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+
+    from app.core.password_checks import VerificationBusy
+    from app.main import app
+
+    monkeypatch.setattr(settings, "DEMO_ACCOUNT_MODE", "disabled")
+    monkeypatch.setattr(settings, "PREVIEW_LOGIN_PROXY_TOKEN", "")
+    monkeypatch.setattr(limiter, "GLOBAL_MAX", 1)
+    # Isolate the global key from committed failures made by other test cases.
+    tag = uuid4().hex
+    monkeypatch.setattr(limiter, "login_key", lambda value: login_key(tag + value))
+    check = AsyncMock(side_effect=[VerificationBusy(), False])
+    monkeypatch.setattr(auth, "check_password", check)
+    path = "/api/auth/login"
+    credentials = {"username": "missing-" + tag, "password": "test-login"}
+    busy = await admin_client.post(path, json=credentials)
+    assert busy.status_code == 429 and busy.headers["Retry-After"] == "1"
+    assert (await admin_client.post(path, json=credentials)).status_code == 401
+    transport = ASGITransport(app=app, client=("192.0.2.99", 1234))
+    async with AsyncClient(transport=transport, base_url="http://test") as other:
+        rejected = await other.post(path, json={**credentials, "username": "other-" + tag})
+    assert rejected.status_code == 429 and rejected.headers["Retry-After"] == "300"
+    assert check.await_count == 2

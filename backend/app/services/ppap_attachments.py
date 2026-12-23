@@ -13,6 +13,7 @@ from app.models.supplier import SupplierPPAPSubmission
 from app.services.agent_runtime import clamav_scan
 
 MAX_EVIDENCE_BYTES = 10 * 1024 * 1024
+MAX_REVISION_FILES = 19  # 18 standard elements plus the master sample.
 MIME_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".pdf": "application/pdf"}
 _ACTIVE_PDF = re.compile(
     rb"/(?:JS|JavaScript|Launch|AA|OpenAction|EmbeddedFiles?|RichMedia|XFA|Encrypt|ObjStm)\b|/[A-Za-z]{0,64}#[a-f0-9]{2}",
@@ -72,7 +73,7 @@ async def scan_evidence(
             yield content[offset:offset + 65536]
 
     result = await clamav_scan.scan_stream(
-        chunks(), host=settings.AGENT_TASK_ATTACHMENT_CLAMAV_HOST,
+        chunks(), source="ppap", host=settings.AGENT_TASK_ATTACHMENT_CLAMAV_HOST,
         port=settings.AGENT_TASK_ATTACHMENT_CLAMAV_PORT,
         timeout_seconds=settings.AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS,
     )
@@ -112,11 +113,13 @@ async def read_clean_evidence(db: AsyncSession, element_id: UUID) -> tuple[str, 
 
 async def check_revision_evidence(db: AsyncSession, parent: SupplierPPAPSubmission) -> None:
     # Includes optional and retained files. The caller holds the submission lock.
-    ids = await db.scalars(select(Element.element_id).where(
+    ids = (await db.scalars(select(Element.element_id).where(
         Element.submission_id == parent.submission_id,
         Element.document_revision == parent.revision,
         Element.evidence_filename.is_not(None) | Element.evidence_content.is_not(None),
-    ))
+    ).limit(MAX_REVISION_FILES + 1))).all()
+    if len(ids) > MAX_REVISION_FILES:
+        raise ValueError("此版本的证据数量超出允许范围")
     for element_id in ids:
         if not await read_clean_evidence(db, element_id):
             raise ValueError("证据文件缺失")

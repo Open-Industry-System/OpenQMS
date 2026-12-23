@@ -130,7 +130,7 @@ async def lifespan(app: FastAPI):
         tenant_mode=settings.TENANT_MODE)
     app.state.r5_credential_resolver = resolve_credential
     logger.info('R5_CONTROLLED_READY' if app.state.r5_controlled_pilot else 'R5_CONTROLLED_DISABLED')
-    await initialize_attachment_runtime(app)
+    attachments_ready = await initialize_attachment_runtime(app)
     # Accounts are created only by the host-invoked private bootstrap CLI or
     # explicit demo seeding. Startup must never publish an installation secret.
 
@@ -448,7 +448,16 @@ async def lifespan(app: FastAPI):
     _log_handler = DBLogHandler(_log_queue, asyncio.get_running_loop())
     logging.getLogger().addHandler(_log_handler)
 
-    yield
+    retention = None
+    if attachments_ready:
+        from app.services.agent_runtime.attachment_recovery import retention_loop
+        retention = asyncio.create_task(retention_loop(), name="agent-attachment-retention")
+    try:
+        yield
+    finally:
+        if retention is not None:
+            retention.cancel()
+            await asyncio.gather(retention, return_exceptions=True)
 
     if _log_handler is not None:
         logging.getLogger().removeHandler(_log_handler)

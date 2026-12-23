@@ -12,7 +12,7 @@ from app.models.audit import AuditLog
 from app.models.factory import Factory
 from app.models.product_line import ProductLine
 from app.models.supplier import SupplierPPAPElement, SupplierPPAPSubmission
-from app.services.ppap_attachments import read_clean_evidence, scan_evidence, valid_filename
+from app.services.ppap_attachments import MAX_REVISION_FILES, read_clean_evidence, scan_evidence, valid_filename
 from app.services.ppap_quota import check_evidence_quota
 from app.services.ppap_service import PPAP_ELEMENTS, lock_editable_submission
 
@@ -111,6 +111,8 @@ async def build_customer_package(db: AsyncSession, ppap: SupplierPPAPSubmission,
         raise ValueError("请核对所有必填材料的提交或留存分类")
 
     elements = [element for element in ppap.current_elements if element.disposition == "submit"]
+    if len(elements) > MAX_REVISION_FILES:
+        raise ValueError("对客资料包的附件数量超出允许范围")
     if not any(element.element_no == 17 for element in elements):
         raise ValueError("对客资料包缺少零件提交保证书（PSW）")
     filenames = set()

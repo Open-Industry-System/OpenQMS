@@ -12,7 +12,7 @@ from app.core.tenant_sql_tokens import rewrite_qualifiers, scan_sql
 
 MANIFEST_PATH = Path(__file__).resolve().parents[2] / "alembic_tenant/snapshot/manifest.json"
 MODULE_GATE_PREDECESSOR_PATH = MANIFEST_PATH.parents[1] / "module_gate_predecessor.json"
-EXCLUDED = frozenset({"tenants", "tenant_migrations", "tenant_attachment_storage_disposals", "platform_login_attempts", "platform_admin_users", "reference_templates",
+EXCLUDED = frozenset({"tenants", "tenant_migrations", "tenant_attachment_storage_disposals", "platform_login_attempts", "agent_attachment_retained", "platform_admin_users", "reference_templates",
                       "alembic_version", "tenant_schema_version"})
 _AGENT_PRODUCT_TABLES = frozenset({
     "agent_draft_requests", "agent_result_shares", "agent_pfmea_revision_drafts", "agent_scar_drafts",

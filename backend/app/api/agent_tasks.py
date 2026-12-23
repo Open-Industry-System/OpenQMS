@@ -50,6 +50,8 @@ def require_task_runtime() -> None:
 
 def runtime_error(exc: Exception) -> HTTPException:
     """Translate business errors without echoing database/driver details."""
+    if isinstance(exc, task_service.TaskCreationLimit):
+        return HTTPException(status_code=429, detail="TASK_CREATION_LIMIT")
     if isinstance(exc, PermissionError):
         return HTTPException(status_code=403, detail="Access denied")
     if isinstance(exc, LookupError):

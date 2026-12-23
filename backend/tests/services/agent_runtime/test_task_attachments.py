@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from app.config import settings
 from app.core.deps import RequestScope
@@ -847,3 +847,128 @@ async def test_publication_and_same_user_reservation_do_not_deadlock(
             await asyncio.gather(*operations, return_exceptions=True)
             if second is not None:
                 await service.abandon_upload(second)
+
+
+async def _charge(db, attachment_id):
+    return (await db.execute(text(
+        "SELECT reserved_bytes, pending FROM public.agent_attachment_retained WHERE attachment_id = :id"
+    ), {"id": attachment_id})).one_or_none()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["USER_LIMIT", "TENANT_LIMIT"])
+@pytest.mark.parametrize("by_size", [True, False])
+async def test_retained_files_count_across_tasks(owned_task, attachment_settings, monkeypatch, limit, by_size):
+    service = attachment_service()
+    owned = owned_task
+    await seed_attachment(owned, status="available")
+    other = AgentTask(initiator_id=owned.scope.user.user_id, executor_user_id=owned.scope.user.user_id,
+                      preferred_installation_id=owned.plugin_id, target_capa_id=owned.target_capa_id,
+                      factory_id=owned.factory_id, request_key=uuid.uuid4().hex, status="ready")
+    owned.db.add(other)
+    await owned.db.flush()
+    maximum = settings.AGENT_TASK_ATTACHMENT_MAX_BYTES
+    monkeypatch.setattr(service.attachment_budget, limit, (2, maximum + 4) if by_size else (1, maximum + 5))
+    with pytest.raises(service.AttachmentCapacityError):
+        await service.reserve_upload(owned.db, owned.scope, other.task_id)
+    assert not (attachment_settings / "attachments").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [False, True])
+async def test_retained_charge_follows_bytes_until_removal(owned_task, attachment_settings, monkeypatch, expire):
+    from app.services.agent_runtime import attachment_recovery
+
+    service = attachment_service()
+    db = owned_task.db
+    reservation = await service.reserve_upload(db, owned_task.scope, owned_task.task_id)
+    key = reservation.attachment_id
+    assert await _charge(db, key) == (settings.AGENT_TASK_ATTACHMENT_MAX_BYTES, True)
+
+    async def clean_scan(reader, **kwargs):
+        async for _ in reader:
+            pass
+        return service.clamav_scan.ScanResult("clean", "test", None)
+
+    monkeypatch.setattr(service.clamav_scan, "scan_stream", clean_scan)
+    await service.receive_and_scan(reservation, chunks([b"clean"]))
+    assert await _charge(db, key) == (5, False)
+    if expire:
+        row = await db.get(AgentTaskAttachment, key)
+        ns = service._namespace(row)
+        now = datetime.now(UTC)
+        await attachment_recovery.reconcile_live_namespace(db, ns, service._storage(), now=now, due_only=True)
+        assert await _charge(db, key) == (5, False)
+        row.expires_at = now - timedelta(seconds=1)
+        await db.flush()
+        stats = await attachment_recovery.reconcile_live_namespace(db, ns, service._storage(), now=now, due_only=True)
+        assert stats.purged == 1
+    else:
+        await service.purge_for_owner(db, owned_task.scope, owned_task.task_id, key)
+    assert await _charge(db, key) is None
+
+
+@pytest.mark.asyncio
+async def test_failed_unlink_keeps_charge_for_periodic_recovery(owned_task, attachment_settings, monkeypatch):
+    from app.services.agent_runtime import attachment_recovery
+
+    service = attachment_service()
+    db = owned_task.db
+    reservation = await service.reserve_upload(db, owned_task.scope, owned_task.task_id)
+    key = reservation.attachment_id
+
+    def unavailable(*args):
+        raise OSError("unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.attachment_storage.PrivateAttachmentStorage, "remove", unavailable)
+        await service.abandon_upload(reservation)
+    row = await db.get(AgentTaskAttachment, key)
+    assert row.status == "purging"
+    assert await _charge(db, key) == (settings.AGENT_TASK_ATTACHMENT_MAX_BYTES, True)
+    await attachment_recovery.reconcile_live_namespace(
+        db, service._namespace(row), service._storage(), now=datetime.now(UTC), due_only=True,
+    )
+    assert await _charge(db, key) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resource", ["bytes", "files", "disk"])
+async def test_atomic_deployment_limit_across_tenants(
+    committed_runtime, second_committed_runtime, attachment_settings, monkeypatch, resource,
+):
+    from contextlib import AsyncExitStack
+
+    service = attachment_service()
+    budget = service.attachment_budget
+    maximum = settings.AGENT_TASK_ATTACHMENT_MAX_BYTES
+    async with AsyncExitStack() as stack:
+        async def reserve(owned):
+            db = await stack.enter_async_context(owned.factory(binding=owned.binding))
+            user = await db.get(User, owned.user_id)
+            scope = RequestScope(FactoryScope([], None), None, ProductLineScope("NONE", None), user)
+            return await service.reserve_upload(db, scope, owned.task_id)
+
+        async with committed_runtime.factory(binding=committed_runtime.binding) as db:
+            files, used, pending = (await db.execute(text("""
+                SELECT count(*), coalesce(sum(reserved_bytes), 0),
+                       coalesce(sum(reserved_bytes) FILTER (WHERE pending), 0)
+                FROM public.agent_attachment_retained
+            """))).one()
+        if resource == "disk":
+            free = budget.MIN_FREE + pending + maximum
+            monkeypatch.setattr(budget, "disk_usage", lambda root: SimpleNamespace(free=free))
+        elif resource == "files":
+            monkeypatch.setattr(budget, "DEPLOYMENT_LIMIT", (files + 1, used + 2 * maximum))
+        else:
+            monkeypatch.setattr(budget, "DEPLOYMENT_LIMIT", (files + 2, used + maximum))
+        results = await asyncio.wait_for(asyncio.gather(
+            reserve(committed_runtime), reserve(second_committed_runtime), return_exceptions=True,
+        ), 10)
+        accepted = [item for item in results if isinstance(item, service.ReservedAttachment)]
+        try:
+            assert len(accepted) == 1, results
+            assert sum(isinstance(item, service.AttachmentCapacityError) for item in results) == 1, results
+        finally:
+            for item in accepted:
+                await service.abandon_upload(item)

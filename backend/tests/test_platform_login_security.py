@@ -82,7 +82,8 @@ async def test_missing_identity_has_same_cost_and_failure_as_wrong_password(monk
     db = MagicMock()
     db.commit = AsyncMock()
     db.execute = AsyncMock()
-    request = SimpleNamespace(client=SimpleNamespace(host="192.0.2.9"), headers={})
+    db.scalar = AsyncMock(return_value=object())
+    request = SimpleNamespace(client=SimpleNamespace(host="192.0.2.9"), headers={}, state=SimpleNamespace())
     checker_threads = []
     costs = []
     subject = SimpleNamespace(password_hash=hash_password("synthetic-private-login"))

@@ -24,7 +24,7 @@ def test_single_head_preserves_both_published_parents(directory, head, parents):
     config = Config()
     config.set_main_option("script_location", str(ROOT / directory))
     graph = ScriptDirectory.from_config(config)
-    assert graph.get_heads() == ["20261223_erp_supplier_scope" if directory == "alembic" else "tv026_security_scope"]
+    assert graph.get_heads() == ["20261223_attachment_budget" if directory == "alembic" else "tv026_security_scope"]
     assert set(graph.get_revision(head).down_revision) == parents
     assert parents <= {revision.revision for revision in graph.walk_revisions()}
 

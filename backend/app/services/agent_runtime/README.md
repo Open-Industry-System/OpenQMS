@@ -32,6 +32,14 @@
 
 `task_attachments.py` commits per-task and per-user inflight quotas before receiving client input. Bounded staging owns no scanner slot; the scanner slot is acquired only after the complete local staging descriptor can be rewound. A separate short metadata lock coordinates staging creation with recovery snapshots and orphan sweeps. Recovery preserves live reservations and expired reservations cannot resume into publication. Busy scanner admission removes staged bytes and releases quota rather than retaining an unbounded queue.
 
+`attachment_budget.py` reserves capacity across tasks before staging. Tenant
+tables account for owners and tenants, and public.agent_attachment_retained
+accounts for all registered namespaces in the deployment. Keep a pending
+charge until promotion settles the verified size. Only release quota after
+physical deletion. The lifespan worker retries incomplete transitions and
+expired attachments every five minutes in batches of 64 per namespace. It
+does not sweep orphans from a partial list.
+
 `attachment_recovery.py` is platform/maintenance-only reconciliation. It serializes
 with the attachment pipeline, finishes only durable `promoting`, expired
 `scanning`, and `purging` metadata states in the exact current live namespace,

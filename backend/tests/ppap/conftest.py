@@ -1,6 +1,9 @@
+from collections import deque
+
 import pytest
 
 from app.config import settings
+from app.core import ppap_scan_limits
 
 
 @pytest.fixture
@@ -19,3 +22,12 @@ def ppap_scanner(monkeypatch):
     scanned = []
     monkeypatch.setattr(clamav_scan, "scan_stream", scan)
     return scanned
+
+
+@pytest.fixture(autouse=True)
+def isolated_scan_window(monkeypatch):
+    # Independent transactions have independent traffic histories in these
+    # tests. Every request within a case uses the real shared admission logic.
+    monkeypatch.setattr(ppap_scan_limits, "_recent", deque())
+    yield
+    assert not ppap_scan_limits._active

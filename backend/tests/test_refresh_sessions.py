@@ -27,13 +27,6 @@ pytestmark = pytest.mark.requires_db
 VALID_PASSWORD = "SessionTest!2026"
 
 
-@pytest.fixture(autouse=True)
-def clear_login_rate_limiter():
-    auth_api._login_attempts.clear()
-    yield
-    auth_api._login_attempts.clear()
-
-
 async def make_loginable_viewer(db, default_factory, username: str) -> User:
     role = (
         await db.execute(
@@ -352,7 +345,7 @@ async def test_password_reset_between_login_phases_rejects_old_credentials(
 
         async def execute(self, statement, *args, **kwargs):
             is_locked = getattr(statement, "_for_update_arg", None) is not None
-            if not is_locked and not phase_one_read.is_set():
+            if getattr(statement, "is_select", False) and not is_locked and not phase_one_read.is_set():
                 phase_one_read.set()
             elif (
                 is_locked
@@ -968,10 +961,10 @@ async def test_legacy_upgrade_issues_revocable_access(browser, db, default_facto
 async def test_preview_success_refunds_and_failed_source_does_not_block_other_visitors(
     admin_client, db, default_factory, monkeypatch,
 ):
-    from app.services import preview_login_limiter
+    from app.services import employee_login_limiter
 
     monkeypatch.setattr(settings, "PREVIEW_LOGIN_PROXY_TOKEN", "test-edge-only")
-    monkeypatch.setattr(preview_login_limiter, "SOURCE_MAX", 1)
+    monkeypatch.setattr(employee_login_limiter, "SOURCE_MAX", 1)
     user = await make_loginable_viewer(db, default_factory, f"preview_{uuid.uuid4().hex[:8]}")
     credentials = {"username": user.username, "password": VALID_PASSWORD}
     headers = {"X-OpenQMS-Proxy": "test-edge-only", "X-OpenQMS-Client": "192.0.2.37"}

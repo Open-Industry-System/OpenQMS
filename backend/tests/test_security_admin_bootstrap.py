@@ -138,14 +138,12 @@ async def test_legacy_seed_login_and_sessions_require_private_reset(
     from fastapi import HTTPException
     from fastapi.security import HTTPAuthorizationCredentials
 
-    from app.api.auth import _login_attempts
     from app.core.permissions import get_current_user
     from app.models.audit import AuditLog
     from app.models.role import RoleDefinition
     from app.schemas.auth import validate_password_complexity
     from app.services.user_service import disable_legacy_demo_logins
 
-    _login_attempts.clear()
     monkeypatch.setattr(settings, "E2E_MODE", False)
     monkeypatch.setattr(settings, "TENANT_MODE", "single")
     monkeypatch.setattr(settings, "DEMO_ACCOUNT_MODE", "public")
@@ -188,4 +186,3 @@ async def test_legacy_seed_login_and_sessions_require_private_reset(
     await db.flush()
     assert await disable_legacy_demo_logins(db) == 0
     assert identity.is_active
-    _login_attempts.clear()

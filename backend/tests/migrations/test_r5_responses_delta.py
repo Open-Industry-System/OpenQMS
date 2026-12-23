@@ -63,7 +63,7 @@ def test_paired_protocol_deltas_preserve_published_parents_and_single_heads():
     for directory in ('alembic', 'alembic_tenant'):
         config = Config(); config.set_main_option('script_location', str(root / directory))
         assert ScriptDirectory.from_config(config).get_heads() == [
-            '20261223_erp_supplier_scope' if directory == 'alembic' else 'tv026_security_scope']
+            '20261223_attachment_budget' if directory == 'alembic' else 'tv026_security_scope']
 
 
 @pytest.mark.asyncio
