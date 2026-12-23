@@ -1,11 +1,16 @@
 # OpenQMS 当前进度
 
-更新于 2026-12-22，架构验收的主线基准为 [`e2904f8f5`](https://github.com/Open-Industry-System/OpenQMS/commit/e2904f8f5c93092c1fd0dbdb50a850e694ff88ad)。**暂缓放行。完整检查在供应商复评 SUP-13 失败，主线与候选都能复现。** 架构改动已提交 [PR #75](https://github.com/Open-Industry-System/OpenQMS/pull/75)。12 月 15 日的界面修复基于 `5146cd8f`，仅在本地隔离环境验证。
+更新于 2026-12-23，架构验收的主线基准为 [`e2904f8f5`](https://github.com/Open-Industry-System/OpenQMS/commit/e2904f8f5c93092c1fd0dbdb50a850e694ff88ad)。**暂缓放行。完整检查在供应商复评 SUP-13 失败，主线与候选都能复现。** 架构改动已提交 [PR #75](https://github.com/Open-Industry-System/OpenQMS/pull/75)。12 月 15 日的界面修复基于 `5146cd8f`，仅在本地隔离环境验证。
+
+## PR #75 共享验收回执 · 2026-12-23
+
+- 同步已合入主线的 [#85](https://github.com/Open-Industry-System/OpenQMS/pull/85)。共享测试机可不配置 GitHub [即时通知凭据](deploy/r6-preview/README.md#网页验收通知)，改用[定时或手动复核](docs/shared-test-queue.md#自动更新与排障)。R6 租约、工程师权限、模型与来源、报告和公网验证仍须通过。
+- [隔离验证记录](https://github.com/Open-Industry-System/OpenQMS/blob/e743d6db87eb2fe2f58f6182348a1a2f8de11767/PROGRESS.md)包含无通知服务时的部署、进度更新与失效证据撤回。#75 仍需按本次合并版本部署并独立完成人工签收。
 
 ## PR #75 同步部署控制器 · 2026-12-22
 
 - 合入 [#82 的控制器同步改动](https://github.com/Open-Industry-System/OpenQMS/blob/ed1c189e92ee3cc59a1c61fe01865e556bf62d1e/PROGRESS.md)。发布脚本和安装脚本共用[受信清单](scripts/oracle-controller-files.txt)，加入 PostgreSQL 单存储配置后共 19 项。
-- [自动同步](docs/shared-test-queue.md#自动同步控制器)只从受保护的主线取文件。共享测试机和生产机需分别升级接收器，核对活动租约和发布版本。共享测试仍需配置[回执同步凭据](deploy/r6-preview/README.md#网页验收通知)并完成新版本验收。
+- [自动同步](docs/shared-test-queue.md#自动同步控制器)只从受保护的主线取文件。共享测试机和生产机需分别升级接收器，核对活动租约和发布版本。
 
 ## PR #75 浏览器门禁 · 2026-12-22
 

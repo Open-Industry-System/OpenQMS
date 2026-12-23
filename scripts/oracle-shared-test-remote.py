@@ -661,9 +661,6 @@ def run(request, preview, queue_type):
             return dict(slot, test_roles=roles)
         if action == 'stage-r6' or exists(intent):
             verify_r6_intent(intent, binding)
-            if subprocess.run(['systemctl', 'is-active', '--quiet', 'openqms-r6-sync.service'],
-                              timeout=10).returncode:
-                raise ValueError('R6 receipt notification service unavailable')
             evidence = r6_chat_evidence(preview, slot, int(time.time()), rollout=rollout)
             if 'field_qe' not in roles or not evidence:
                 raise ValueError('R6 report or D4/D5 authorization unavailable')

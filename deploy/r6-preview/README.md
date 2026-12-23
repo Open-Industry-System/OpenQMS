@@ -52,12 +52,14 @@ Pi Agent 版本使用后端镜像自带的 Node 和 `/opt/openqms-pi`。验收�
 
 ## 网页验收通知
 
-在默认分支合入并更新受信控制器后，仅在共享预览 Linux 宿主安装 [同步服务](openqms-r6-sync.service)。新 R6 部署在发布路由和转入验收前都检查服务是否运行。原有租约不改挂载，旧版入口按定时复核同步。
+默认由 [Oracle shared test](../../.github/workflows/oracle-shared-test.yml) 定时复核，也可[手动同步](../../docs/shared-test-queue.md#手动同步验收状态)。工作流使用 GitHub Actions 自带的令牌。共享测试机无需保存 GitHub 凭据，仍须安装模型中继并配置 R6 授权。旧宿主需从已合入的主线更新[共享队列程序](../../scripts/oracle-shared-test-remote.py)，[控制器自动同步](../../docs/shared-test-queue.md#自动同步控制器)不包含该程序。
+
+如需在报告写入后尽快更新评论，可在共享预览 Linux 宿主启用[即时通知](openqms-r6-sync.service)。
 
 1. 运维通过密钥管理渠道将独立、限本仓库的 GitHub 凭据置于 `/etc/openqms/r6-preview/github-dispatch.token`，root 所有，普通文件，0600。需能[触发工作流](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)和查询运行状态，使用细粒度 Actions 写权限。宿主须能验证并访问 `https://api.github.com`。不得复制开发者个人登录凭据或复用模型密钥。凭据只通过 systemd LoadCredential 提供给受信宿主进程，候选、浏览器和工作流均不接收。工作流沿用仓库机器人身份编辑评论。
 2. 从已复审版本运行 `sudo bash deploy/r6-preview/install-relay.sh`。同步控制器或轮换凭据后重新运行安装脚本。用 `systemctl is-active openqms-r6-sync.service` 和 `journalctl -u openqms-r6-sync.service -n 30` 核对服务与运行编号。不要输出凭据。若反复失败，核对令牌有效期、Actions 权限、主线工作流和网络。
 3. 用新的独立合成租约完成[网页验收](../../docs/shared-test-queue.md#r6-报告聊天签收)。检查没有手工触发时，原评论随操作更新，用户签收前测试位未释放。签收后检查控制器清理记录与最终人工验收检查。部署时检测进程存活不能代替本项实测。
-4. 如需暂停，停止 `openqms-r6-sync.service`。原有定时调度及手工同步仍可复核，恢复前新 R6 发布不会通过就绪检查。每轮只在宿主该租约目录保存 `sync.json`，内容为事件摘要、运行编号及重试状态。
+4. 如需停用即时通知，执行 `sudo systemctl disable --now openqms-r6-sync.service`，再移除专用凭据。定时和手动同步继续生效。每轮只在宿主该租约目录保存 `sync.json`，内容为事件摘要、运行编号及重试状态。
 
 ## 员工验收和退场
 

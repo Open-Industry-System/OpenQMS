@@ -25,5 +25,5 @@ if [[ -e $token ]]; then
   systemctl enable openqms-r6-sync.service
   systemctl restart openqms-r6-sync.service
 else
-  echo 'R6 notification credential missing. New R6 deployments will fail readiness.' >&2
+  echo 'R6 instant notifications not enabled. Scheduled and manual reconciliation remain available.'
 fi
