@@ -259,17 +259,20 @@ def test_switch_command_revalidates_live_comment_and_author(permission, comment_
             if path == '/issues/comments/81':
                 return dict({'id': 81, 'body': '/test-switch',
                              'issue_url': 'https://api.github.com/repos/owner/OpenQMS/issues/48',
-                             'user': {'login': 'reviewer', 'type': 'User'}}, **comment_patch)
+                             'user': {'id': 12, 'login': 'reviewer', 'type': 'User'},
+                             'created_at': '2026-12-23T00:00:00Z', 'updated_at': '2026-12-23T00:00:00Z'}, **comment_patch)
             assert path == '/collaborators/reviewer/permission'
             return {'permission': permission}
 
     event = {'action': 'created', 'issue': {'number': 48, 'pull_request': {'url': 'PR'}},
-             'comment': {'id': 81, 'body': '/test-switch'}}
+             'sender': {'id': 12, 'login': 'reviewer', 'type': 'User'},
+             'comment': {'id': 81, 'body': '/test-switch', 'user': {'id': 12, 'login': 'reviewer', 'type': 'User'},
+                         'created_at': '2026-12-23T00:00:00Z', 'updated_at': '2026-12-23T00:00:00Z'}}
     if allowed:
-        assert client['switch_comment'](GitHub(), event) == (48, 81)
+        assert client['authorize_comment'](GitHub(), event) == (48, 81, True)
     else:
         with pytest.raises(ValueError):
-            client['switch_comment'](GitHub(), event)
+            client['authorize_comment'](GitHub(), event)
 
 
 def test_new_merge_of_same_pr_releases_old_lease_before_publishing(tmp_path, monkeypatch):

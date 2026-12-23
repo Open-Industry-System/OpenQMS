@@ -650,3 +650,5 @@ API 使用 `GET /api/scars/{id}/report?format=xlsx`。历史已关单缺少正�
 | GET | `/api/customer-quality/dashboard` | VIEW |
 | GET | `/api/customer-quality/customers/{id}/trend` | VIEW |
 | GET | `/api/customer-complaints/by-supplier/{supplier_id}` | VIEW |
+
+仅返回当前工厂范围内、与供应商同厂且产品线可见的客诉。供应商不可见或不存在时返回 404，没有可见产品线时返回空数组。 `page` 1–2147483647, `page_size` 1–100 (默认 20)。

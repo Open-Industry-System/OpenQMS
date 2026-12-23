@@ -597,3 +597,5 @@ If all three are unavailable, PPM returns `null`.
 | GET | `/api/customer-quality/dashboard` | VIEW |
 | GET | `/api/customer-quality/customers/{id}/trend` | VIEW |
 | GET | `/api/customer-complaints/by-supplier/{supplier_id}` | VIEW |
+
+Returns only complaints in the supplier’s factory and the caller’s factory and product-line scope. An unknown or inaccessible supplier returns 404. No visible product lines yields an empty array. `page` 1–2147483647, `page_size` 1–100 (default 20).

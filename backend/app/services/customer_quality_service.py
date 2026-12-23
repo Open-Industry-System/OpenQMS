@@ -16,7 +16,7 @@ from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer, CustomerComplaint, RMARecord, ShipmentRecord, WarrantyRecord
 from app.models.fmea import FMEADocument
 from app.models.product_line import ProductLine
-from app.models.supplier import SupplierSCAR
+from app.models.supplier import Supplier, SupplierSCAR
 from app.schemas.complaint_evidence import (
     ApprovedFMEAReference, ComplaintCancellationRequest, ComplaintCloseRequest, ComplaintReopenRequest, ComplaintWorkflow,
 )
@@ -1835,12 +1835,32 @@ async def dashboard(
 
 
 async def get_complaints_by_supplier(
-    db: AsyncSession, supplier_id: str
+    db: AsyncSession, supplier_id: uuid.UUID, *, scope: RequestScope, page: int, page_size: int,
 ) -> list[dict]:
-    q = select(CustomerComplaint).where(
-        CustomerComplaint.supplier_id == supplier_id
+    # Supplier master data is factory-scoped. Do not disclose whether an
+    # out-of-scope supplier exists, even when it has no complaints.
+    supplier = select(Supplier.factory_id).where(Supplier.supplier_id == supplier_id)
+    accessible = scope.factory_scope.accessible_factory_ids
+    if accessible is not None:
+        supplier = supplier.where(Supplier.factory_id.in_(accessible))
+    if scope.effective_factory_id is not None:
+        supplier = supplier.where(Supplier.factory_id == scope.effective_factory_id)
+    factory_id = await db.scalar(supplier)
+    if factory_id is None:
+        raise HTTPException(404, "供应商不存在")
+
+    # Historical links can point to a supplier in another factory. Match
+    # both keys and apply the live line grants before ordering and paging.
+    query = apply_scope_filter(
+        select(CustomerComplaint).where(
+            CustomerComplaint.supplier_id == supplier_id, CustomerComplaint.factory_id == factory_id,
+        ),
+        CustomerComplaint, Module.CUSTOMER_QUALITY, scope.factory_scope, scope.effective_factory_id,
+        scope.pl_scope, scope.user, db,
     )
-    result = await db.execute(q)
+    result = await db.execute(query.order_by(
+        CustomerComplaint.created_at.desc(), CustomerComplaint.complaint_id.desc(),
+    ).offset((page - 1) * page_size).limit(page_size))
     return [
         {
             "complaint_id": str(c.complaint_id),

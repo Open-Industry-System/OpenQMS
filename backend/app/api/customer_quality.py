@@ -229,13 +229,17 @@ async def create_complaint(
 @router.get("/api/customer-complaints/by-supplier/{supplier_id}")
 async def get_complaints_by_supplier(
     supplier_id: uuid.UUID,
+    page: int = Query(1, ge=1, le=2_147_483_647),
+    page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
-    return await customer_quality_service.get_complaints_by_supplier(db, supplier_id)
+    return await customer_quality_service.get_complaints_by_supplier(
+        db, supplier_id, scope=scope, page=page, page_size=page_size,
+    )
 
 
 @router.get(

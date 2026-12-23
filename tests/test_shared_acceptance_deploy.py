@@ -343,6 +343,8 @@ def test_r6_refresh_updates_original_notice_and_waits_for_human(tmp_path, monkey
         notice = ACCEPTANCE['API'].notice
 
         def get(self, path):
+            if path.startswith('/issues/comments/'):
+                return comments[-1]
             return {'': dict(default_branch='main'), '/pulls/46': pr,
                     f'/actions/runs/{run["id"]}': run, '/collaborators/bob/permission': dict(permission='write')}[path]
 
@@ -431,7 +433,8 @@ def test_r6_refresh_updates_original_notice_and_waits_for_human(tmp_path, monkey
     command = f'/preview-accept {HEAD} 103 {plan.digest} {LEASE}'
     assert command in bot['body']
     assert not ACCEPTANCE['verified_acceptance'](api, pr, published, plan.digest)
-    comments.append(dict(id=88, user=dict(login='bob', type='User'), created_at='2026-12-17T01:01:00Z',
+    comments.append(dict(id=88, user=dict(id=53, login='bob', type='User'), created_at='2026-12-17T01:01:00Z',
+                         updated_at='2026-12-17T01:01:00Z', issue_url='https://api.github.com/repos/owner/repo/issues/46',
                          body=command + '\nreport-read: 通过\nchat-d4: 通过\nchat-d5: 通过\n已刷新并核对正式根因和措施。'))
     assert ACCEPTANCE['verified_acceptance'](api, pr, published, plan.digest) == comments[-1]
 
@@ -460,13 +463,17 @@ def test_r6_refresh_updates_original_notice_and_waits_for_human(tmp_path, monkey
 
     def signoff(action='created', number=46, **changes):
         event_file.write_text(json.dumps(dict(action=action, issue=dict(number=number, pull_request={'id': 1}),
-                                              comment=dict(comments[-1], **changes))))
+                                              sender=comments[-1]['user'], comment=dict(comments[-1], **changes))))
         RUNNER['main']()
 
-    signoff(id=89)
-    signoff(number=47)
-    signoff(user=dict(login='bot', type='Bot'))
-    signoff(action='deleted')
+    with pytest.raises(ValueError):
+        signoff(id=89)
+    with pytest.raises(ValueError):
+        signoff(number=47)
+    with pytest.raises(ValueError):
+        signoff(user=dict(login='bot', type='Bot'))
+    with pytest.raises(ValueError):
+        signoff(action='deleted')
     valid = comments[-1]['body']
     comments[-1]['body'] = valid.replace('chat-d5: 通过', 'chat-d5: 受阻')
     signoff()
