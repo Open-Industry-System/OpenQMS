@@ -198,7 +198,7 @@ export default function SCDetailPage() {
       <Row gutter={16}>
         {/* Left: Read-only info (edit mode only) */}
         {!isNew && (
-          <Col span={10}>
+          <Col xs={24} lg={10}>
             <DataCard title={t("basicInfo.title")} style={{ marginBottom: 16 }}>
               <Descriptions column={1} size="small">
                 <Descriptions.Item label={t("basicInfo.scCode")}>
@@ -283,7 +283,7 @@ export default function SCDetailPage() {
         )}
 
         {/* Right: Editable form */}
-        <Col span={isNew ? 24 : 14}>
+        <Col xs={24} lg={isNew ? 24 : 14}>
           <DataCard title={isNew ? t("createInfo.title") : t("editInfo.title")}>
             <Form
               form={form}
@@ -313,7 +313,7 @@ export default function SCDetailPage() {
               </Form.Item>
 
               <Row gutter={16}>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item name="sc_category" label={t("form.category")}>
                     <Select placeholder={t("form.selectPlaceholder")} allowClear>
                       <Select.Option value="product">{t("category.product")}</Select.Option>
@@ -321,7 +321,7 @@ export default function SCDetailPage() {
                     </Select>
                   </Form.Item>
                 </Col>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item name="customer_symbol" label={t("form.customerSymbol")}>
                     <Input placeholder={t("form.customerSymbolPlaceholder")} />
                   </Form.Item>
@@ -337,7 +337,7 @@ export default function SCDetailPage() {
               </Form.Item>
 
               <Row gutter={16}>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item
                     name="is_supplier_shared"
                     label={t("form.supplierShared")}
@@ -346,7 +346,7 @@ export default function SCDetailPage() {
                     <Switch />
                   </Form.Item>
                 </Col>
-                <Col span={16}>
+                <Col xs={24} lg={16}>
                   <Form.Item name="supplier_code" label={t("form.supplierCode")}>
                     <Input placeholder={t("form.supplierCodePlaceholder")} />
                   </Form.Item>

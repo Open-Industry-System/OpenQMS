@@ -48,8 +48,9 @@ import { useAuthStore } from "../../store/authStore";
 import { usePermission } from "../../hooks/usePermission";
 import { useAgentTaskContext } from "../../components/agent/AgentTaskContext";
 import { PageShell, StatusBadge, DataCard } from "../../components/design";
+import "./CAPADetailPage.css";
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 const { TextArea } = Input;
 
 const draftFields: Record<string, string> = {
@@ -1080,7 +1081,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   />;
 
   const actions = (
-    <Space>
+    <Space wrap>
       {!["D4_ROOT_CAUSE", "D5_CORRECTION"].includes(capa.status) &&
         <R6SuggestionHistory key={capa.status} capaId={capa.report_id} reportLabel={capa.document_no}
           stepLabel={stepItems[currentStep].title} onChanged={() => refreshWrittenFields()} />}
@@ -1137,7 +1138,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   );
 
   const subtitle = (
-    <Space size="middle">
+    <Space wrap size="middle">
       <span style={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-text-secondary)" }}>{capa.document_no}</span>
       <StatusBadge status={severityMap[capa.severity] || "warning"}>{capa.severity}</StatusBadge>
     </Space>
@@ -1145,13 +1146,23 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
 
   return (
     <PageShell
-      title={<Space><Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/capa")}>{tc("actions.back", "返回")}</Button><Title level={4} style={{ margin: 0, color: "var(--qf-text-primary)" }}>{capa.title}</Title></Space>}
+      title={
+        <Space wrap>
+          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/capa")}>{tc("actions.back", "返回")}</Button>
+          <span style={{ fontSize: 20 }}>{capa.title}</span>
+        </Space>
+      }
       subtitle={subtitle}
       actions={actions}
     >
-      <Steps current={currentStep} items={stepItems} labelPlacement="vertical" style={{ marginBottom: 24 }} />
+      <div className="qf-capa-steps">
+        <div className="qf-capa-steps__current">{t("fields.currentStep", "当前步骤")} · {stepItems[currentStep].title}</div>
+        <div className="qf-capa-steps__viewport" tabIndex={0} role="region" aria-label={t("fields.currentStep", "当前步骤")}>
+          <Steps className="qf-capa-steps__track" current={currentStep} items={stepItems} labelPlacement="vertical" responsive={false} />
+        </div>
+      </div>
 
-      <Row gutter={16}>
+      <Row gutter={[{ xs: 0, md: 16 }, 16]}>
         <Col xs={24} lg={16}>
           {["D8_APPROVAL_PENDING", "D8_CLOSURE", "ARCHIVED"].includes(capa.status) && (
             outcomeWithdrawn ? <DataCard title={t("outcome.title")}>
@@ -1441,7 +1452,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                   allowClear
                   showSearch
                   filterOption={false}
-                  style={{ minWidth: 220 }}
+                  style={{ width: 220, maxWidth: "100%" }}
                   size="small"
                   placeholder={t("fields.supplierPlaceholder", "请选择供应商")}
                   value={capa.supplier_id || undefined}

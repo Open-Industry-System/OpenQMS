@@ -271,7 +271,7 @@ export default function APQPDetailPage() {
     >
       {/* Project Info */}
       <DataCard title={t("card.projectInfo")} style={{ marginBottom: 16 }}>
-        <Descriptions column={2} bordered size="small">
+        <Descriptions column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }} bordered size="small">
           <Descriptions.Item label={t("label.projectCode")}>{project.project_code}</Descriptions.Item>
           <Descriptions.Item label={t("label.projectName")}>{project.project_name}</Descriptions.Item>
           <Descriptions.Item label={t("label.product")}>{project.product_name}</Descriptions.Item>
@@ -291,7 +291,7 @@ export default function APQPDetailPage() {
           <Descriptions.Item label={t("label.targetSOP")}>{project.target_sop_date || "-"}</Descriptions.Item>
           <Descriptions.Item label={t("label.createdBy")}>{project.created_by_name}</Descriptions.Item>
           <Descriptions.Item label={t("label.createdAt")}>{project.created_at ? formatDateTime(project.created_at) : "-"}</Descriptions.Item>
-          <Descriptions.Item label={t("label.description")} span={2}>{project.description || "-"}</Descriptions.Item>
+          <Descriptions.Item label={t("label.description")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>{project.description || "-"}</Descriptions.Item>
         </Descriptions>
       </DataCard>
 

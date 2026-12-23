@@ -50,7 +50,7 @@ export default function ERPTraceabilityPage() {
             disabled={loading}
             onChange={(e) => { setLotNo(e.target.value); setResult(null); }}
             onPressEnter={handleSearch}
-            style={{ width: 300 }}
+            style={{ width: 300, maxWidth: "100%" }}
           />
           <Radio.Group
             value={direction}

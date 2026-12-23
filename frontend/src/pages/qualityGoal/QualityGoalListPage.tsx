@@ -457,8 +457,8 @@ export default function QualityGoalListPage() {
         ) : null
       }
     >
-      <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col span={6}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("stats.totalGoals", "目标总数")} noPadding>
             <Statistic
               value={total}
@@ -466,7 +466,7 @@ export default function QualityGoalListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("stats.active", "生效中")} noPadding>
             <Statistic
               value={activeCount}
@@ -474,7 +474,7 @@ export default function QualityGoalListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("stats.pendingApproval", "待审批")} noPadding>
             <Statistic
               value={pendingCount}
@@ -482,7 +482,7 @@ export default function QualityGoalListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("stats.achievementRate", "达成率")} noPadding>
             <Statistic
               value={`${achievementRate}%`}

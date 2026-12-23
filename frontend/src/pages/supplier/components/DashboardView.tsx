@@ -136,7 +136,7 @@ export default function DashboardView() {
         </Button>
       </div>
 
-      <Row gutter={[16, 16]}>
+      <Row gutter={[{ xs: 0, sm: 0, md: 16 }, 16]}>
         <Col xs={24} sm={12} lg={6}>
           <DataCard title={null}>
             <div style={{ fontSize: 14, color: "#888" }}>{t("quality.kpi.totalSuppliers")}</div>
@@ -172,7 +172,7 @@ export default function DashboardView() {
         </Col>
       </Row>
 
-      <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
+      <Row gutter={[{ xs: 0, sm: 0, md: 16 }, 16]} style={{ marginTop: 16 }}>
         <Col xs={24} lg={12}>
           <DataCard title={t("quality.charts.ppmTrend")}>
             {data.ppm_trend.length > 0 ? (

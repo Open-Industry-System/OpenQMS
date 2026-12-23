@@ -107,6 +107,7 @@ export default function FactoryManagementPage() {
           rowKey="id"
           loading={loading}
           pagination={false}
+          scroll={{ x: "max-content" }}
           className="qf-table"
         />
       </DataCard>

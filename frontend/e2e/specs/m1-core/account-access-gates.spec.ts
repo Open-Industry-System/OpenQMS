@@ -148,6 +148,41 @@ async function inspectDetail(page: Page, id: string, factoryId: string) {
   return apiGet(page, `/iqc/inspections/${id}`, { factory_id: factoryId });
 }
 
+test.describe("手机端导航", () => {
+  test.use({ role: "viewer", viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true });
+
+  test("窄屏使用抽屉导航并保留产品线和账号菜单", async ({ page }) => {
+    await dashboard(page);
+    await expect(page.getByRole("heading", { name: title })).toBeInViewport();
+    await expect(lineSelector(page)).toBeInViewport();
+
+    const navigation = page.getByRole("button", { name: "导航菜单" });
+    await expect(navigation).toHaveAttribute("aria-expanded", "false");
+    await navigation.tap();
+    const menu = page.getByRole("dialog", { name: "导航菜单" });
+    await expect(menu).toBeVisible();
+    await menu.locator('[data-e2e="menu-grp:planning"]').tap();
+    await menu.locator('[data-e2e="menu-fmea"]').tap();
+    await expect(page).toHaveURL(/\/fmea$/);
+    await expect(menu).toBeHidden();
+    await expect(navigation).toHaveAttribute("aria-expanded", "false");
+
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(page.getByRole("heading", { name: /FMEA 管理/ })).toBeInViewport();
+    await expect(lineSelector(page)).toBeInViewport();
+    await expect.poll(() => page.evaluate(() =>
+      document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )).toBeLessThanOrEqual(1);
+    const assistant = page.getByRole("button", { name: "AI 助手", exact: true });
+    await expect(assistant).toBeInViewport({ ratio: 1 });
+    const size = await assistant.evaluate(button => ({ width: button.clientWidth, height: button.clientHeight }));
+    await assistant.tap({ trial: true, position: { x: size.width - 8, y: size.height / 2 } });
+    await page.getByRole("button", { name: "账号菜单" }).tap();
+    await expect(page.getByRole("menuitem", { name: "我的权限" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "退出登录" })).toBeVisible();
+  });
+});
+
 test("AUTH-01 业务模块下方从系统设置打开用户管理并编辑范围", async ({ page }) => {
   await dashboard(page);
   const settings = page.getByRole("menuitem", { name: /系统设置$/ });

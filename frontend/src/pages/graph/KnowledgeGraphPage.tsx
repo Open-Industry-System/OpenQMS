@@ -10,6 +10,7 @@ import type { SimilarNode, CrossFmeaStats } from "../../api/graph";
 import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
+import "./KnowledgeGraphPage.css";
 
 export default function KnowledgeGraphPage() {
   const { t } = useTranslation("graph");
@@ -131,14 +132,14 @@ export default function KnowledgeGraphPage() {
         <Spin size="large" style={{ display: "block", margin: "60px auto" }} />
       ) : stats ? (
         <Space direction="vertical" size="large" style={{ width: "100%" }}>
-          <Row gutter={16}>
-            <Col span={6}>
+          <Row gutter={[16, 16]}>
+            <Col xs={12} md={6}>
               <DataCard title={null}><Statistic title={t("overview.totalFmeas", "FMEA 总数")} value={stats.total_fmeas} /></DataCard>
             </Col>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <DataCard title={null}><Statistic title={t("overview.totalNodes", "节点总数")} value={stats.total_nodes} /></DataCard>
             </Col>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <DataCard title={null}>
                 <Statistic
                   title={t("overview.highApNodes", "高优先级失效模式 (AP=H)")}
@@ -147,12 +148,12 @@ export default function KnowledgeGraphPage() {
                 />
               </DataCard>
             </Col>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <DataCard title={null}><Statistic title={t("overview.avgRpn", "平均 RPN")} value={stats.avg_rpn || 0} precision={1} /></DataCard>
             </Col>
           </Row>
           <DataCard title={t("overview.apDistribution", "AP 分布")}>
-            <Space size="large">
+            <Space wrap size="large">
               <StatusBadge status="error">{t("nodeDetail.apHigh", "高 (H)")}: {stats.ap_distribution?.H || 0}</StatusBadge>
               <StatusBadge status="info">{t("nodeDetail.apMedium", "中 (M)")}: {stats.ap_distribution?.M || 0}</StatusBadge>
               <StatusBadge status="success">{t("nodeDetail.apLow", "低 (L)")}: {stats.ap_distribution?.L || 0}</StatusBadge>
@@ -169,6 +170,7 @@ export default function KnowledgeGraphPage() {
               rowKey={(r) => `${r.fmea_id}-${r.node_id}`}
               pagination={false}
               size="small"
+              scroll={{ x: "max-content" }}
             />
           </DataCard>
           <DataCard title={t("overview.nodeTypeDistribution", "节点类型分布")}>
@@ -188,7 +190,7 @@ export default function KnowledgeGraphPage() {
       label: <span><SearchOutlined /> {t("page.keywordSearch", "历史关键词搜索")}</span>,
       children: (
         <>
-          <Space style={{ marginBottom: 16 }}>
+          <div className="knowledge-search-filters">
             <Select value={searchType} onChange={setSearchType} options={typeOptions} style={{ width: 140 }} />
             <Input.Search
               placeholder={t("search.placeholder", "输入关键词搜索...")}
@@ -198,7 +200,7 @@ export default function KnowledgeGraphPage() {
               loading={searchLoading}
               style={{ width: 300 }}
             />
-          </Space>
+          </div>
           {searchResults.length > 0 && (
             <Table
               className="qf-table"
@@ -206,6 +208,7 @@ export default function KnowledgeGraphPage() {
               columns={searchColumns}
               rowKey={(r) => `${r.fmea_id}-${r.node_id}`}
               size="small"
+              scroll={{ x: "max-content" }}
             />
           )}
         </>

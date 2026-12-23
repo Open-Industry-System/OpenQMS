@@ -2,6 +2,11 @@
 
 更新于 2026-12-23，架构验收的主线基准为 [`e2904f8f5`](https://github.com/Open-Industry-System/OpenQMS/commit/e2904f8f5c93092c1fd0dbdb50a850e694ff88ad)。**暂缓放行。完整检查在供应商复评 SUP-13 失败，主线与候选都能复现。** 架构改动已提交 [PR #75](https://github.com/Open-Industry-System/OpenQMS/pull/75)。12 月 15 日的界面修复基于 `5146cd8f`，仅在本地隔离环境验证。
 
+## PR #75 同步移动端与演示入口 · 2026-12-23
+
+- 合入 [#86](https://github.com/Open-Industry-System/OpenQMS/pull/86) 的窄屏导航、工作台触控编辑、演示登录及 PFMEA 建档入口。保留页头 AI 助手、工作台防重复保存、取消还原和 8D 步骤展示。两套[浏览器门禁](docs/e2e.md#登录后窄屏)一并保留。
+- 首页收录、推广归因及原始验证结果见[主线记录](https://github.com/Open-Industry-System/OpenQMS/blob/eed3f11832d25febf0bc41ef14a386ae4e9ed787/PROGRESS.md)。[此前共享站部署失败](https://github.com/Open-Industry-System/OpenQMS/actions/runs/51285504999)，仍需新版本部署与人工签收。
+
 ## PR #75 共享验收回执 · 2026-12-23
 
 - 同步已合入主线的 [#85](https://github.com/Open-Industry-System/OpenQMS/pull/85)。共享测试机可不配置 GitHub [即时通知凭据](deploy/r6-preview/README.md#网页验收通知)，改用[定时或手动复核](docs/shared-test-queue.md#自动更新与排障)。R6 租约、工程师权限、模型与来源、报告和公网验证仍须通过。

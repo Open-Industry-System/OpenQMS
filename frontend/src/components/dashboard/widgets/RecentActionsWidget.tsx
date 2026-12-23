@@ -66,7 +66,7 @@ export default function RecentActionsWidget({ data, loading, error, onRetry }: W
           dataSource={items}
           rowKey="log_id"
           pagination={false}
-          scroll={{ y: 200 }}
+          scroll={{ x: "max-content", y: 200 }}
         />
       )}
     </Card>

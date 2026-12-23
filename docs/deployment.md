@@ -61,6 +61,14 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 `/` 是路由保护约定的唯一显式公开例外；`/login` 是认证入口。`/dashboard` 与所有质量业务路由继续由 `ProtectedRoute`、RBAC、工厂和产品线范围保护。公开首页不等于公开业务数据。access JWT 有效期为 120 分钟；密码重置会撤销 refresh 会话，但已签发的无状态 access JWT 最长仍可能持续到原过期时间。
 
+#### 公开首页的搜索收录
+
+`qms.smartindustry.world` 的 `/robots.txt` 和 `/sitemap.xml` 由 Caddy 在 SPA 回退前直接提供。站点地图只列出公网首页。首页通过 HTTP `Link` 响应头声明规范 URL `https://qms.smartindustry.world/`，带 UTM 的首页也使用相同规范 URL。首页标题、摘要和分享元数据在[网页入口](../frontend/index.html)中维护。
+
+登录和业务页面的 HTML 返回 `X-Robots-Tag: noindex`。私网和普通 PR 预览返回禁止抓取的 `robots.txt`，`/sitemap.xml` 返回 404，HTML 返回 `noindex`。
+
+合并后先按[受信控制器安装流程](oracle-production-setup.md)同步生产与预览 Caddy 配置，再按正常发布流程更新 Web 容器。发布后确认两个搜索文件分别返回纯文本和 XML，带 UTM 的首页仍声明同一规范 URL，登录页返回 `noindex`，再在 Search Console 提交站点地图。
+
 #### 公开演示站的 A7s 统计
 
 [共享页面入口](../frontend/index.html) 仅在 `qms.smartindustry.world` 加载 A7s。Caddy 直接提供静态页面，FastAPI 只接收 API 请求，未启用服务端统计。页面浏览、滚动深度和外链由脚本自动记录。新增动态路由时同步更新 `data-mask-paths` 和[路由脱敏测试](../frontend/src/utils/a7s.test.ts)。标准隐私模式保留部分 UTM 参数，推广链接中不要包含个人或业务数据。
@@ -68,6 +76,23 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 首页系统入口上报 `system_entry_clicked`，仅带 `position=nav` 或 `hero`。演示入口上报 `demo_clicked`。登录、列表页创建 FMEA 和创建 8D 报告成功后分别上报 `login_succeeded`、`fmea_created`、`capa_created`，均不附带业务字段。
 
 部署后从首页登录，使用 A7s 的 **Verify live site** 核对新访问，再检查每次切换路径只有一次页面浏览、详情路径不含实际标识、预览站无统计请求。按站点可用额度审阅并保存[首页登录（30 分钟）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E9%A6%96%E9%A1%B5%E7%99%BB%E5%BD%95&step=page%3A%2F&step=page%3A%2Flogin&step=event%3Alogin_succeeded&step=page%3A%2Fdashboard&window=30m)、[创建 FMEA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20FMEA&step=event%3Alogin_succeeded&step=event%3Afmea_created&window=7d) 和[创建 CAPA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20CAPA&step=event%3Alogin_succeeded&step=event%3Acapa_created&window=7d)三个预填漏斗。
+
+2026-12-23 已在 [A7s 生产站](https://a7s.ai/dashboard/sites/jCI4hCB4zbFSg6VcYRAc9jsgeRNlWpYA#funnels)保存「首页登录」并回读验证。当前套餐每站限保存一个漏斗，因此 FMEA 和 CAPA 仍使用上面的预填链接。
+
+##### 推广归因与验收
+
+对外分享时使用以下首页链接。第一轮推广统一用 `utm_campaign=openqms_demo`，按分发渠道使用表中的来源和媒介。后续活动可换活动名，来源和媒介沿用现有值。登录页只接收由 1 到 64 个小写字母、数字或下划线组成的标签值。推广参数使用表中的通用命名，避免加入联系人、公司、单据或口令。
+
+| 用途 | 可复制链接 |
+|------|-----------|
+| 团队转发 | `https://qms.smartindustry.world/?utm_source=openqms_team&utm_medium=share&utm_campaign=openqms_demo` |
+| 合作伙伴 | `https://qms.smartindustry.world/?utm_source=partner&utm_medium=referral&utm_campaign=openqms_demo` |
+| 社群 | `https://qms.smartindustry.world/?utm_source=community&utm_medium=social&utm_campaign=openqms_demo` |
+| 内部验收 | `https://qms.smartindustry.world/?utm_source=internal_qa&utm_medium=internal&utm_campaign=openqms_demo_qa` |
+
+1. 发布前在独立浏览器会话验证内部验收链接。隔离测试中拦截 A7s 请求，核对首页 `pageview`、登录页 `pageview` 和 `login_succeeded` 带三项 UTM，整个流程沿用同一浏览器访客 ID。首页将标签带到登录页，脚本若在登录页才加载，仍能采集标签。登录后的 `/dashboard` 使用干净地址。部署后获准做公网核验时，用内部验收链接复用登录页上已有的演示账号走一次，再查 A7s。 [A7s 统计维度](https://a7s.ai/docs/api#filters--dimensions)
+2. 在 A7s 选同一日期范围和真人口径，以 `utm_source` 查看各来源的去重访客。用只读 `get_breakdown`（`dimension=utm_source`、`lens=human`）读取访客，再叠加 `event is login_succeeded` 读取各来源的登录成功访客。公网核验应能在两次查询里找到 `internal_qa`。如果只出现在访客查询，先核对登录事件、日期和落地归因，再使用来源转化数据。 [A7s MCP 工具](https://a7s.ai/docs/mcp)
+3. 推广报表将两次查询都限定为 `campaign is openqms_demo`，按来源并列报告访客和登录成功访客。内部验收单独查看，跨来源汇总使用站点的去重查询。
 
 ### 1.2 环境文件与生产包装器
 

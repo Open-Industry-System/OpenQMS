@@ -220,8 +220,8 @@ export default function SPCListPage() {
   return (
     <PageShell title={t("list.title")} subtitle={t("list.title")} actions={actions}>
       {/* KPI Cards */}
-      <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col span={6}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("list.totalCharacteristics")} noPadding>
             <Statistic
               value={totalCount}
@@ -230,7 +230,7 @@ export default function SPCListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("list.lockedLimits")} noPadding>
             <Statistic
               value={lockedCount}
@@ -239,7 +239,7 @@ export default function SPCListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("list.unlockedLimits")} noPadding>
             <Statistic
               value={totalCount - lockedCount}
@@ -248,7 +248,7 @@ export default function SPCListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("list.newBatchesThisWeek")} noPadding>
             <Statistic
               value="-"
@@ -259,7 +259,7 @@ export default function SPCListPage() {
         </Col>
       </Row>
 
-      <Space style={{ marginBottom: 16 }}>
+      <Space wrap style={{ marginBottom: 16 }}>
         <Input.Search
           placeholder={t("list.searchPlaceholder")}
           allowClear
@@ -350,7 +350,7 @@ export default function SPCListPage() {
             </Form.Item>
           )}
           <Row gutter={16}>
-            <Col span={8}>
+            <Col xs={24} lg={8}>
               <Form.Item
                 name="spec_lower"
                 label={t("list.form.spec_lower")}
@@ -358,7 +358,7 @@ export default function SPCListPage() {
                 <InputNumber step={0.01} />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} lg={8}>
               <Form.Item
                 name="spec_upper"
                 label={t("list.form.spec_upper")}
@@ -366,7 +366,7 @@ export default function SPCListPage() {
                 <InputNumber step={0.01} />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} lg={8}>
               <Form.Item
                 name="target_value"
                 label={t("list.form.target_value")}
@@ -376,8 +376,8 @@ export default function SPCListPage() {
             </Col>
           </Row>
           <Row gutter={16}>
-            <Col span={12}><Form.Item name="unit" label={t("workflow.unit")}><Input maxLength={32} /></Form.Item></Col>
-            <Col span={12}><Form.Item name="product_no" label={t("workflow.productNumber")}><Input maxLength={100} /></Form.Item></Col>
+            <Col xs={24} lg={12}><Form.Item name="unit" label={t("workflow.unit")}><Input maxLength={32} /></Form.Item></Col>
+            <Col xs={24} lg={12}><Form.Item name="product_no" label={t("workflow.productNumber")}><Input maxLength={100} /></Form.Item></Col>
           </Row>
           {!["c", "u"].includes(createChartType) && (
             <>
@@ -389,10 +389,10 @@ export default function SPCListPage() {
                   </Form.Item>
                   {!["p", "np"].includes(createChartType) && (
                     <Row gutter={16}>
-                      <Col span={12}><Form.Item name={["capability_criterion", "index"]} label={t("workflow.criterionIndex")} rules={[{ required: true }]}>
+                      <Col xs={24} lg={12}><Form.Item name={["capability_criterion", "index"]} label={t("workflow.criterionIndex")} rules={[{ required: true }]}>
                         <Select options={capabilityIndices.map((index) => ({ value: index, label: index.toUpperCase() }))} />
                       </Form.Item></Col>
-                      <Col span={12}><Form.Item name={["capability_criterion", "threshold"]} label={t("workflow.criterionThreshold")} rules={[{ required: true, type: "number", min: 0.001 }]}>
+                      <Col xs={24} lg={12}><Form.Item name={["capability_criterion", "threshold"]} label={t("workflow.criterionThreshold")} rules={[{ required: true, type: "number", min: 0.001 }]}>
                         <InputNumber min={0.001} step={0.01} />
                       </Form.Item></Col>
                     </Row>

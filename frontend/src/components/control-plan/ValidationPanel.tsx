@@ -118,8 +118,8 @@ export default function ValidationPanel({ cpId }: Props) {
   return (
     <Card
       title={
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <span style={{ whiteSpace: "normal" }}>
             {t("validation.title")}
             {errorCount > 0 && <Badge count={errorCount} style={{ backgroundColor: "var(--qf-red)", color: "var(--qf-bg-base)", marginLeft: 8 }} />}
             {errorCount === 0 && warningCount > 0 && <Badge count={warningCount} style={{ backgroundColor: "var(--qf-amber)", color: "var(--qf-bg-base)", marginLeft: 8 }} />}
@@ -136,7 +136,7 @@ export default function ValidationPanel({ cpId }: Props) {
         </div>
       }
       size="small"
-      style={{ width: 360 }}
+      style={{ width: 360, maxWidth: "100%" }}
     >
       {error && <Alert message={error} type="error" showIcon style={{ marginBottom: 12 }} />}
 

@@ -204,8 +204,8 @@ export default function IqcInspectionListPage() {
 
   return (
     <PageShell title={t("pageTitle.inspectionList")} subtitle={t("subtitle.inspectionList")}>
-      <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col span={6}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("stats.totalInspections")} noPadding>
             <Statistic
               value={stats.total_inspections}
@@ -213,7 +213,7 @@ export default function IqcInspectionListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("stats.acceptedCount")} noPadding>
             <Statistic
               value={stats.accepted_count}
@@ -221,7 +221,7 @@ export default function IqcInspectionListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("stats.rejectedCount")} noPadding>
             <Statistic
               value={stats.rejected_count}
@@ -229,7 +229,7 @@ export default function IqcInspectionListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={t("stats.acceptanceRate")} noPadding>
             <Statistic
               value={stats.acceptance_rate}

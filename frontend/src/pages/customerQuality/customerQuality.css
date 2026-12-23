@@ -1,0 +1,45 @@
+.customer-quality-kpis,
+.customer-quality-workbench,
+.customer-quality-record,
+.customer-quality-fields {
+  display: grid;
+  gap: 16px;
+}
+
+.customer-quality-kpis {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.customer-quality-kpis--secondary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.customer-quality-workbench {
+  grid-template-columns: 360px minmax(0, 1fr);
+}
+
+.customer-quality-record {
+  grid-template-columns: minmax(0, 1fr) 360px;
+}
+
+.customer-quality-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1199px) {
+  .customer-quality-kpis {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+  }
+
+  .customer-quality-workbench,
+  .customer-quality-record {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .customer-quality-fields {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  }
+}

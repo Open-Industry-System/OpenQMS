@@ -132,13 +132,13 @@ export default function CompareView() {
       {loading ? (
         <div style={{ textAlign: "center", padding: "60px 0" }}><Spin size="large" /></div>
       ) : compareData ? (
-        <Row gutter={16}>
-          <Col span={12}>
+        <Row gutter={[16, 16]}>
+          <Col xs={24} lg={12}>
             <DataCard title={t("quality.compare.radarTitle")}>
               <Radar {...radarConfig!} />
             </DataCard>
           </Col>
-          <Col span={12}>
+          <Col xs={24} lg={12}>
             <DataCard title={t("quality.compare.tableTitle")}>
               <Table
                 className="qf-table"

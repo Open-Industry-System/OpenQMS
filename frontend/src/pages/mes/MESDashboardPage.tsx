@@ -149,6 +149,7 @@ export default function MESDashboardPage() {
           rowKey={(r: MESEquipmentSummary) => `${r.connection_id}:${r.equipment_code}`}
           loading={loading}
           pagination={false}
+          scroll={{ x: "max-content" }}
           size="small"
           className="qf-table"
         />

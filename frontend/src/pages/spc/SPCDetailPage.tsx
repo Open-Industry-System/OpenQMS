@@ -578,7 +578,7 @@ export default function SPCDetailPage() {
   return (
     <PageShell
       title={
-        <Space>
+        <Space wrap>
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/spc")}>{tc("actions.back")}</Button>
           <Title level={4} style={{ margin: 0, color: "var(--qf-text-primary)" }}>{ic.characteristic_name}</Title>
         </Space>
@@ -598,8 +598,8 @@ export default function SPCDetailPage() {
             key: "chart",
             label: t("detail.tabs.chart"),
             children: (
-              <Row gutter={16}>
-                <Col span={18}>
+              <Row gutter={[{ xs: 0, sm: 0, md: 16 }, 16]}>
+                <Col xs={24} lg={18}>
                   <Card loading={refreshing}>
                     <div ref={mainChartRef} style={{ width: "100%", height: 320 }} />
                   </Card>
@@ -607,7 +607,7 @@ export default function SPCDetailPage() {
                     <div ref={subChartRef} style={{ width: "100%", height: 280 }} />
                   </Card>
                 </Col>
-                <Col span={6}>
+                <Col xs={24} lg={6}>
                   <Card title={t("detail.basicInfo.title")} size="small">
                     <p>
                       <Text type="secondary">{t("detail.basicInfo.process_name")}:</Text> {ic.process_name}
@@ -685,42 +685,42 @@ export default function SPCDetailPage() {
                     </Col>
                   </Row>
                   <Row gutter={[16, 16]}>
-                    <Col span={6}>
+                    <Col xs={12} lg={6}>
                       <Card>
                         <Statistic title={t("detail.capability.cp")} value={capability.cp ?? "—"} precision={3} />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={12} lg={6}>
                       <Card>
                         <Statistic title={t("detail.capability.cpk")} value={capability.cpk ?? "—"} precision={3} />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={12} lg={6}>
                       <Card>
                         <Statistic title={t("detail.capability.pp")} value={capability.pp ?? "—"} precision={3} />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={12} lg={6}>
                       <Card>
                         <Statistic title={t("detail.capability.ppk")} value={capability.ppk ?? "—"} precision={3} />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={12} lg={6}>
                       <Card>
                         <Statistic title="CPU" value={capability.cpu ?? "—"} precision={3} />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={12} lg={6}>
                       <Card>
                         <Statistic title="CPL" value={capability.cpl ?? "—"} precision={3} />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={12} lg={6}>
                       <Card>
                         <Statistic title={t("detail.capability.theoretical_ppm")} value={capability.theoretical_ppm ?? "—"} precision={2} />
                       </Card>
                     </Col>
-                    <Col span={6}>
+                    <Col xs={12} lg={6}>
                       <Card>
                         <Statistic title={t("detail.capability.actual_ppm")} value={capability.actual_ppm ?? "—"} precision={2} />
                       </Card>
@@ -759,7 +759,7 @@ export default function SPCDetailPage() {
                     children: (
                       <Card title={t("detail.dataEntry.single")}>
                         <Row gutter={16} style={{ marginBottom: 16 }}>
-                          <Col span={8}>
+                          <Col xs={24} lg={8}>
                             <Text type="secondary">{t("detail.dataEntry.batchNo")}</Text>
                             <Input
                               value={batchNo}
@@ -767,7 +767,7 @@ export default function SPCDetailPage() {
                               placeholder={t("detail.dataEntry.batchPlaceholder")}
                             />
                           </Col>
-                          <Col span={8}>
+                          <Col xs={24} lg={8}>
                             <Text type="secondary">{t("detail.dataEntry.sampledAt")}</Text>
                             <DatePicker
                               showTime
@@ -781,7 +781,7 @@ export default function SPCDetailPage() {
                           <>
                             <Divider orientation="left">{t("detail.dataEntry.attributeEntry")}</Divider>
                             <Row gutter={[8, 8]}>
-                              <Col span={6}>
+                              <Col xs={12} lg={6}>
                                 <Input
                                   type="number"
                                   min={1}
@@ -791,7 +791,7 @@ export default function SPCDetailPage() {
                                   addonBefore={t("detail.dataEntry.inspectedCount")}
                                 />
                               </Col>
-                              <Col span={6}>
+                              <Col xs={12} lg={6}>
                                 <Input
                                   type="number"
                                   min={0}
@@ -810,7 +810,7 @@ export default function SPCDetailPage() {
                             </Divider>
                             <Row gutter={[8, 8]}>
                               {sampleValues.map((val, idx) => (
-                                <Col span={4} key={idx}>
+                                <Col xs={12} lg={4} key={idx}>
                                   <Input
                                     type="number"
                                     step="0.01"
