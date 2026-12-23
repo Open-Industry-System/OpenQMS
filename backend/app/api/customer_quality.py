@@ -547,11 +547,14 @@ async def create_capa_from_complaint(
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.CREATE:
+        raise HTTPException(status_code=403, detail="需要 CAPA 模块的 CREATE 权限")
     complaint = await _get_complaint_or_404(db, complaint_id, scope)
     try:
-        await customer_quality_service.create_capa_from_complaint(
-            db, complaint, document_no, scope.user.user_id
-        )
+        await customer_quality_service.create_capa_from_complaint(db, complaint, document_no, scope)
+    except PermissionError as exc:
+        await db.rollback()
+        raise HTTPException(403, "需要当前工厂和产品线的客诉及 CAPA 创建权限") from exc
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     refreshed = await customer_quality_service.get_complaint(db, complaint_id)

@@ -651,10 +651,15 @@ async def test_spc16_viewer_list_only_contains_authorized_product_line(request_a
 )
 @pytest.mark.parametrize("resource", ["record", "chart-data", "capability", "alarms", "snapshots", "fmea-recommendations", "report"])
 async def test_spc16_known_record_identifier_does_not_expand_viewers_scope(
-    request_as, scoped_records, line, owner, resource,
+    db, actors, request_as, scoped_records, line, owner, resource,
 ):
     path, alarm, _ = await scoped_records(line, owner)
     if resource == "fmea-recommendations":
+        # Both actors can view FMEA. Object scope alone must still deny the second reader.
+        db.add_all(RolePermission(
+            role_id=actors[key].role_id, module="fmea", permission_level=PermissionLevel.VIEW,
+        ) for key in (owner, "viewer"))
+        await db.flush()
         path = f"{ALARMS}/{alarm.alarm_id}/fmea-recommendations"
     elif resource != "record":
         if resource == "report":

@@ -130,7 +130,7 @@ When closing a complaint, the system automatically records the `closed_at` times
 | Operation | API | Description |
 |------|-----|------|
 | Link CAPA | `POST /api/customer-complaints/{id}/link-capa?capa_ref_id=…` | Link an existing 8D/CAPA report to the complaint |
-| Create CAPA from complaint | `POST /api/customer-complaints/{id}/create-capa?document_no=…` | Automatically create an 8D report and link it to the complaint; complaint status changes to `investigating` |
+| Create CAPA from complaint | `POST /api/customer-complaints/{id}/create-capa?document_no=…` | Requires CREATE for both Customer Quality and CAPA. Links a new 8D and sets the complaint to `investigating`. Retrying with the same number reuses the report. |
 | Link FMEA | `POST /api/customer-complaints/{id}/link-fmea?fmea_ref_id=…` | Link an FMEA document to the complaint |
 | Create SCAR from complaint | `POST /api/customer-complaints/{id}/create-scar` | Prerequisite: `supplier_responsibility=true` and no existing SCAR link |
 
@@ -546,7 +546,7 @@ If all three are unavailable, PPM returns `null`.
 | POST | `/api/customer-complaints/{id}/close` | APPROVE |
 | POST | `/api/customer-complaints/{id}/cancel` | CREATE |
 | POST | `/api/customer-complaints/{id}/link-capa` | CREATE |
-| POST | `/api/customer-complaints/{id}/create-capa` | CREATE |
+| POST | `/api/customer-complaints/{id}/create-capa` | Customer Quality CREATE + CAPA CREATE |
 | POST | `/api/customer-complaints/{id}/link-fmea` | CREATE |
 | POST | `/api/customer-complaints/{id}/create-scar` | CREATE |
 

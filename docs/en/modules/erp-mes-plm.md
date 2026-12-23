@@ -369,6 +369,10 @@ Similar to ERP, MES also uses the `SELECT ... FOR UPDATE SKIP LOCKED` claim_toke
 | Max failures | 3 | `MAX_FAILURES` |
 | Claim batch size | 16 records | `BATCH_SIZE` |
 
+Measurement pushes and polling share the same limits. Each connection may write one transaction at a time, with up to four writers per deployment database. A connection has a fixed one-minute budget of 120 requests and 4096 measurement batches. A polling job reserves its entire result before writing. Rejected pushes return HTTP 429. Retry after 60 seconds with the same external ID. Busy jobs retain the last checkpoint and retry without counting as connection failures.
+
+For a measurement written via push or pull, the sample creation audit uses the authenticated MES connection. In the audit viewer, filter the operator with `MES:<connection UUID>`. Details include the external measurement ID, the connection ID and whether this was a push or pull. The employee who configured the chart receives no attribution. Earlier sample creation records marked with MES as the source display as `MES:legacy` when no connection ID was recorded. The original audit rows remain unchanged.
+
 #### 4.2.4 Data Lifecycle Management
 
 The MES module has built-in data lifecycle cleanup:

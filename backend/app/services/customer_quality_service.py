@@ -9,8 +9,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope
-from app.core.factory_scope import apply_scope_filter, check_product_line_access
-from app.core.permissions import Module
+from app.core.factory_scope import apply_scope_filter, check_product_line_access, is_factory_visible
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer, CustomerComplaint, RMARecord, ShipmentRecord, WarrantyRecord
@@ -1018,13 +1018,33 @@ async def link_complaint_fmea(
     return complaint
 
 
+async def _require_complaint_capa_access(db, scope: RequestScope, complaint: CustomerComplaint):
+    from app.services.capa_current_access import current_module_access
+
+    levels, factories, lines = await current_module_access(
+        db, scope, Module.CUSTOMER_QUALITY, PermissionLevel.CREATE,
+    )
+    if (levels.get(Module.CAPA, PermissionLevel.NONE) < PermissionLevel.CREATE
+            or not is_factory_visible(complaint.factory_id, scope)
+            or (factories.accessible_factory_ids is not None and complaint.factory_id not in factories.accessible_factory_ids)
+            or (lines.mode != "ALL" and complaint.product_line_code not in (lines.codes or []))):
+        raise PermissionError("Complaint or CAPA creation unavailable")
+    check_product_line_access(complaint.product_line_code, scope)
+
+
 async def create_capa_from_complaint(
     db: AsyncSession,
     complaint: CustomerComplaint,
     document_no: str,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ):
+    from app.services.capa_service import _create_capa_without_commit
+
+    user_id = scope.user.user_id
     await db.refresh(complaint, with_for_update=True)
+    # The request may have waited behind another writer. Re-read both grants
+    # before creating or returning an existing investigation.
+    await _require_complaint_capa_access(db, scope, complaint)
     if complaint.capa_ref_id is not None:
         linked = await _ensure_capa(db, complaint.capa_ref_id, complaint.factory_id, complaint.product_line_code)
         if linked.document_no == document_no:
@@ -1032,40 +1052,12 @@ async def create_capa_from_complaint(
         raise ValueError("本客诉已有整改报告，请核对已关联单据")
     if complaint.status not in {"open", "investigating", "responded"}:
         raise ValueError("已结束的客诉不能新建 8D")
-    await validate_product_line(db, complaint.product_line_code)
-    existing = await db.execute(select(CAPAEightD).where(CAPAEightD.document_no == document_no))
-    if existing.scalar_one_or_none():
-        raise ValueError(f"CAPA report number '{document_no}' already exists.")
-
     summary = " ".join(complaint.defect_desc.split())[:80]
-    title = f"{complaint.complaint_no} {summary}".strip()
-    capa = CAPAEightD(
-        report_id=uuid.uuid4(),
-        title=title,
-        document_no=document_no,
-        status="D1_TEAM",
-        severity=complaint.severity,
-        due_date=complaint.due_date,
-        product_line_code=complaint.product_line_code,
-        factory_id=complaint.factory_id,
-        created_by=user_id,
-    )
-    db.add(capa)
-    await _audit(
-        db,
-        "capa_eightd",
-        capa.report_id,
-        "CREATE",
-        user_id,
-        {
-            "title": title,
-            "document_no": document_no,
-            "severity": complaint.severity,
-            "due_date": _jsonable(complaint.due_date),
-            "product_line_code": complaint.product_line_code,
-            "status": capa.status,
-            "source_complaint_id": _jsonable(complaint.complaint_id),
-        },
+    capa = await _create_capa_without_commit(
+        db, title=f"{complaint.complaint_no} {summary}".strip(), document_no=document_no,
+        severity=complaint.severity, due_date=complaint.due_date, user_id=user_id,
+        product_line_code=complaint.product_line_code, factory_id=complaint.factory_id,
+        source_complaint_id=complaint.complaint_id,
     )
     old_capa_ref_id = complaint.capa_ref_id
     old_status = complaint.status
@@ -1085,6 +1077,8 @@ async def create_capa_from_complaint(
             "status": {"before": old_status, "after": complaint.status},
         },
     )
+    await enqueue_embedding(db, "capa", capa.report_id, capa.product_line_code, capa.factory_id)
+    await _require_complaint_capa_access(db, scope, complaint)
     try:
         await db.commit()
     except IntegrityError:

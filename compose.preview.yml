@@ -141,6 +141,8 @@ services:
 
   backend:
     <<: *bounded
+    # PR code must start through the guarded release controller after a reboot.
+    restart: 'no'
     image: ${BACKEND_IMAGE:?immutable image ID required}
     networks: [private, model, scan]
     environment:
@@ -171,6 +173,8 @@ services:
       retries: 20
   graph-worker:
     <<: *bounded
+    # PR code must start through the guarded release controller after a reboot.
+    restart: 'no'
     image: ${BACKEND_IMAGE:?immutable image ID required}
     environment: *app-env
     command: [python, -m, app.services.graph_sync_worker]
@@ -178,6 +182,8 @@ services:
       backend: {condition: service_healthy}
   web:
     <<: *bounded
+    # PR code must start through the guarded release controller after a reboot.
+    restart: 'no'
     image: ${WEB_IMAGE:?immutable image ID required}
     environment:
       PREVIEW_EDGE_IP: ${PREVIEW_EDGE_IP:?}
@@ -193,16 +199,25 @@ services:
 networks:
   scan:
     internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: "oqp-s${PR_NUMBER:?}"
     labels: *labels
   scan_updates:
     labels: *labels
   model:
     internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: "oqp-m${PR_NUMBER:?}"
     labels: *labels
   model_egress:
     labels: *labels
   private:
     internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: "oqp-p${PR_NUMBER:?}"
     labels: *labels
   edge:
     external: true

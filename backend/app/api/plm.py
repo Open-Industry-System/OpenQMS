@@ -818,6 +818,9 @@ async def confirm_part_sc(
     if sc_level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 special_characteristic 模块的 CREATE 权限")
 
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail="需要 FMEA 模块的 VIEW 权限")
+
     if len(req.node_id) > _MAX_NODE_ID_LENGTH:
         raise HTTPException(
             status_code=400,
@@ -848,6 +851,9 @@ async def confirm_part_sc(
     if fmea is None:
         raise HTTPException(status_code=404, detail="FMEA not found")
     await _check_factory_access(fmea, scope, db, detail="FMEA not found")
+
+    if part.factory_id != fmea.factory_id:
+        raise HTTPException(404, "FMEA not found")
 
     # Enforce PL access on FMEA
     if scope.pl_scope.mode == "EXPLICIT" and fmea.product_line_code and fmea.product_line_code not in scope.pl_scope.codes:
@@ -913,7 +919,9 @@ async def confirm_part_sc(
         product_line_code=product_line_code,
     )
 
-    sc = await prepare_special_characteristic(db, sc_create, scope.user.user_id)
+    sc = await prepare_special_characteristic(
+        db, sc_create, scope.user.user_id, scope=scope, factory_id=part.factory_id,
+    )
     if req.characteristic_type == "safety":
         sc.is_safety_related = True
         sc.safety_approval_status = SafetyApprovalStatus.PENDING.value

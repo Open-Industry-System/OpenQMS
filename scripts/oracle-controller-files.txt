@@ -2,6 +2,7 @@ compose.preview.yml
 deploy/model-relay.py
 deploy/preview-Caddyfile
 deploy/preview-edge.override.yml
+deploy/preview-network.nft
 deploy/production-edge-Caddyfile
 deploy/r6-acceptance/enroll.py
 deploy/r6-preview/Caddyfile

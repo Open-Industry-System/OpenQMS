@@ -78,6 +78,12 @@ OpenQMS 使用**角色 + 模块权限等级 + 工厂/产品线范围**三级权�
 
 ---
 
+### 跨模块读写
+
+- 从客诉新建 8D 需要客户质量和 CAPA 各自的 CREATE 权限，锁定后和提交前重新核对。权限不足时不创建报告、不更改客诉，也不写入关联审计和同步队列。
+- 特殊特性导入 FMEA 信息需要 FMEA VIEW，同步到控制计划需要 PLANNING EDIT。追溯信息按各来源模块和厂线范围授权。
+- CAPA 和 SPC 读取、推荐或关联 FMEA 时需要 FMEA VIEW，并校验相应文档和节点。已缓存的推荐也要重新检查访问权限。
+
 ## AI 助手
 
 「AI 对话」使用 `POST /api/agent/assistant`，要求当前账号具备 `agent_task CREATE` 且能访问当前工厂。携带报告 ID 时还要能查看该报告。任务运行时关闭时仍可进行一般对话。独立「知识问答」使用 `POST /api/search/ask`，要求 `knowledge_graph VIEW` 和已配置的向量检索服务。两项权限分别判断。

@@ -50,7 +50,7 @@ PermissionLevel 含义：0 = NONE（不可见）、1 = VIEW（只读）、2 = CR
 | 推进 D1–D6 步骤 | EDIT (3) | field_qe 及以上 |
 | 推进 D7 → D8 | APPROVE (4) | manager、admin |
 | 推进 D8 → 归档 | APPROVE (4) | manager、admin |
-| 关联/更换 FMEA | EDIT (3) | field_qe 及以上 |
+| 关联/更换 FMEA | CAPA EDIT (3) + FMEA VIEW (1) | 另校验目标范围 |
 | AI 草稿生成 | EDIT (3) | field_qe 及以上 |
 | D4/D5/D7 AI 推荐 | VIEW (1) + FMEA VIEW | 需同时拥有 CAPA VIEW 和 FMEA VIEW |
 
@@ -336,8 +336,8 @@ D1_TEAM ──→ D2_DESCRIPTION ──→ D3_INTERIM ──→ D4_ROOT_CAUSE
 **后端 API：**
 
 - 关联：`POST /api/capa/{report_id}/link-fmea?fmea_id={fmea_id}&fmea_node_id={node_id}`
-  - 需要 CAPA EDIT 权限
-  - 目标 FMEA 必须存在于用户可访问的工厂范围内
+  - 关联需要 CAPA EDIT 和 FMEA VIEW，双向查询需要两个模块的 VIEW。
+  - 目标 FMEA 必须与报告同工厂、同产品线，指定的节点必须存在于目标文档内。普通报告编辑也执行相同校验。
   - 关联操作记录 `LINK_FMEA` 审计日志
 - 查询关联：`GET /api/capa/{report_id}/related-fmea`
   - 返回 `fmea_id`、`document_no`、`fmea_node_id`

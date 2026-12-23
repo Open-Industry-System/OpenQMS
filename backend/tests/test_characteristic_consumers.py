@@ -50,8 +50,13 @@ async def source(db, admin_user, default_factory):
     return doc
 
 
+def _scope(user, source):
+    return RequestScope(FactoryScope([source.factory_id], source.factory_id), source.factory_id,
+                        ProductLineScope('ALL', None), user)
+
+
 async def extract(db, source, user):
-    return await svc.sync_from_fmea(db, source.fmea_id, user.user_id)
+    return await svc.sync_from_fmea(db, source.fmea_id, user.user_id, scope=_scope(user, source))
 
 
 async def sc_rows(db, source):
@@ -290,7 +295,7 @@ async def test_same_uuid_other_document_factory_and_wrong_product_line_are_not_t
     await setup_cp(db, foreign, ref(source))
     cp, _ = await setup_cp(db, source, ref(source))
     cp.product_line_code = pl.code; await db.flush()
-    chain = await svc.get_traceability_chain(db, original.sc_id)
+    chain = await svc.get_traceability_chain(db, original.sc_id, scope=_scope(admin_user, original))
     assert chain['control_plan_items'] == []
 
 
@@ -333,7 +338,7 @@ async def test_automatic_cp_consumer_never_rebinds_protected_sc_even_with_multip
     await db.refresh(sc)
     assert sc.cp_item_id is None and sc.safety_approval_status == state
     assert first.special_class == 'MANUAL' and second.special_class == 'SC'
-    assert len((await svc.get_traceability_chain(db, sc.sc_id))['control_plan_items']) == 2
+    assert len((await svc.get_traceability_chain(db, sc.sc_id, scope=_scope(admin_user, sc)))['control_plan_items']) == 2
 
 
 async def test_existing_legacy_link_lock_and_scope_check_remain_real(db, source, admin_user, admin_client):
@@ -365,7 +370,7 @@ async def test_readonly_trace_does_not_match_spc_by_name_and_no_permission_canno
         chart_type='Xbar-R', created_by_id=admin_user.user_id)
     db.add(ic); await db.flush()
     cp, row = await setup_cp(db, source, ref(source))
-    assert (await svc.get_traceability_chain(db, sc.sc_id))['spc_characteristics'] == []
+    assert (await svc.get_traceability_chain(db, sc.sc_id, scope=_scope(admin_user, sc)))['spc_characteristics'] == []
     scope = RequestScope(user=viewer_user, effective_factory_id=source.factory_id,
         factory_scope=FactoryScope(accessible_factory_ids=[source.factory_id], default_factory_id=source.factory_id),
         pl_scope=ProductLineScope(mode='ALL', codes=None))
@@ -413,7 +418,7 @@ async def test_msa_trace_requires_actual_scoped_study_and_result_not_cached_pass
             db.add(BiasResult(study_id=study.study_id, factory_id=sc.factory_id,
                 mean=10, bias=0, std_dev=0.1, t_statistic=0, p_value=1, conclusion='acceptable'))
     await db.flush()
-    chain = await svc.get_traceability_chain(db, sc.sc_id)
+    chain = await svc.get_traceability_chain(db, sc.sc_id, scope=_scope(admin_user, sc))
     assert chain['msa_status'] == ('acceptable' if evidence == 'measured' else 'PENDING')
     assert chain['msa_study_id'] == (str(sc.msa_study_id) if evidence in ('study_only', 'measured') else None)
     assert sc.msa_status == 'PASS'  # read-only adapter does not rewrite stored history
@@ -432,7 +437,7 @@ async def test_protected_source_change_is_reviewable_even_when_cp_class_already_
     response = await admin_client.post(f'/api/special-characteristics/sync-to-cp/{cp.cp_id}')
     assert response.status_code == 200
     assert response.json()['requires_version_sync_count'] == 1
-    chain = await svc.get_traceability_chain(db, sc.sc_id)
+    chain = await svc.get_traceability_chain(db, sc.sc_id, scope=_scope(admin_user, sc))
     assert chain['review_required'] is True
     assert chain['control_plan_items'][0]['requires_version_sync'] is True
     assert sc.sc_name == '孔距' and sc.sc_type == 'CC' and sc.cp_item_id is None
@@ -621,7 +626,7 @@ async def test_accepted_coverage_survives_working_graph_divergence_with_real_exe
     assert await db.scalar(select(func.count()).select_from(AuditLog)) == audit_count
     # Actual absence, not working-graph absence, removes derived coverage/evidence.
     await db.delete(controls[1]); await db.flush()
-    chain = await svc.get_traceability_chain(db, sc.sc_id)
+    chain = await svc.get_traceability_chain(db, sc.sc_id, scope=_scope(admin_user, sc))
     assert [r['item_id'] for r in chain['control_plan_items']] == [str(controls[0].item_id)]
     assert [r['ic_id'] for r in chain['spc_characteristics']] == [str(controls[0].spc_chart_id)]
 
@@ -678,7 +683,7 @@ async def test_untrusted_accepted_refs_cannot_fall_back_to_matching_current_grap
         if bad == 'hash':
             approved.sha256_hash = 'untrustworthy-hash'
         try:
-            chain = await svc.get_traceability_chain(db, sc.sc_id)
+            chain = await svc.get_traceability_chain(db, sc.sc_id, scope=_scope(admin_user, sc))
             expected = set() if bad == 'hash' else {str(valid_row.item_id)}
             assert {r['item_id'] for r in chain['control_plan_items']} == expected
             assert {r['ic_id'] for r in chain['spc_characteristics']} == (
@@ -699,7 +704,7 @@ async def test_each_control_uses_its_own_accepted_snapshot_not_document_version_
     controls[1].source_characteristic_ref = {**controls[1].source_characteristic_ref,
         'function_id': 'sf-new', 'accepted_source_version_id': str(second_version.version_id)}
     source.graph_data = {'nodes': [], 'edges': []}; await db.flush()
-    chain = await svc.get_traceability_chain(db, sc.sc_id)
+    chain = await svc.get_traceability_chain(db, sc.sc_id, scope=_scope(admin_user, sc))
     assert {r['item_id'] for r in chain['control_plan_items']} == {str(r.item_id) for r in controls}
     assert len(chain['spc_characteristics']) == 2 and chain['review_required'] is True
     assert cp.source_fmea_version_id == first_version.version_id
@@ -709,7 +714,7 @@ async def test_each_control_uses_its_own_accepted_snapshot_not_document_version_
     controls[1].source_characteristic_ref = {**controls[1].source_characteristic_ref,
         'accepted_source_version_id': str(first_version.version_id)}
     await db.flush()
-    chain = await svc.get_traceability_chain(db, sc.sc_id)
+    chain = await svc.get_traceability_chain(db, sc.sc_id, scope=_scope(admin_user, sc))
     assert [r['item_id'] for r in chain['control_plan_items']] == [str(controls[0].item_id)]
 
 

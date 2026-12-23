@@ -75,6 +75,12 @@ The backend `Module` enum and frontend `ModuleKey` type correspond one-to-one:
 
 ---
 
+### Cross-module access
+
+- Creating an 8D from a complaint requires CREATE in Customer Quality and CAPA. The service rechecks access after locking and before committing.
+- Importing FMEA information requires FMEA VIEW. Updating a control plan from special characteristics requires PLANNING EDIT. Traceability respects the source modules and the current factory and product line.
+- CAPA and SPC require FMEA VIEW and current object access for FMEA reads, suggestions and links. Cached recommendations are checked again.
+
 ## 2. Default Permission Matrix
 
 > Data source: `028_permission_matrix` migration + `029`–`035` migrations + `seed.py`

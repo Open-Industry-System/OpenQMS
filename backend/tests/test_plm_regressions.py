@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql.dml import Insert as PGInsert
 from app.api import plm as plm_api
 from app.core.deps import get_request_scope
 from app.core.factory_scope import FactoryScope, ProductLineScope
-from app.core.permissions import PermissionLevel, Module, get_user_permission
+from app.core.permissions import Module, PermissionLevel
 from app.models.plm import PLMConnection, PLMPartFMEALink
 from app.models.special_characteristic import SpecialCharacteristic as SpecialCharacteristicModel
 from app.models.special_characteristic_link import SpecialCharacteristicLink
@@ -869,7 +869,8 @@ async def test_confirm_sc_creates_safety_sc_and_confirms_link(monkeypatch):
         assert requested_fmea_id == fmea_id
         return fmea
 
-    async def fake_prepare_special_characteristic(_db, data, user_id_arg):
+    async def fake_prepare_special_characteristic(_db, data, user_id_arg, *, scope, factory_id):
+        assert factory_id == part.factory_id
         prepared.append((data, user_id_arg))
         return created_sc
 
@@ -931,7 +932,8 @@ async def test_confirm_sc_creates_key_characteristic_sc(monkeypatch):
         assert requested_fmea_id == fmea_id
         return fmea
 
-    async def fake_prepare_special_characteristic(_db, data, _user_id):
+    async def fake_prepare_special_characteristic(_db, data, _user_id, *, scope, factory_id):
+        assert factory_id == part.factory_id
         prepared.append(data)
         return created_sc
 
@@ -1043,7 +1045,8 @@ async def test_confirm_sc_rejects_unlinked_fmea_node(monkeypatch):
         assert requested_fmea_id == fmea_id
         return fmea
 
-    async def fake_prepare_special_characteristic(_db, data, _user_id):
+    async def fake_prepare_special_characteristic(_db, data, _user_id, *, scope, factory_id):
+        assert factory_id == part.factory_id
         prepared.append(data)
         return SimpleNamespace(sc_id=uuid.uuid4())
 
@@ -1439,7 +1442,8 @@ async def test_confirm_sc_locks_pending_link_row(monkeypatch):
         assert requested_fmea_id == fmea_id
         return fmea
 
-    async def fake_prepare_special_characteristic(_db, _data, _user_id):
+    async def fake_prepare_special_characteristic(_db, _data, _user_id, *, scope, factory_id):
+        assert factory_id == part.factory_id
         return created_sc
 
     monkeypatch.setattr(plm_api, "get_fmea", fake_get_fmea)
@@ -1495,3 +1499,42 @@ def test_special_characteristic_source_node_id_allows_long_node_ids():
 def test_special_characteristic_link_source_item_id_allows_long_node_ids():
     col = SpecialCharacteristicLink.__table__.c["source_item_id"]
     assert col.type.length >= 128
+
+
+@pytest.mark.asyncio
+async def test_confirm_sc_requires_fmea_view_before_reading_source(monkeypatch):
+    async def permissions(user, module, db):
+        return PermissionLevel.NONE if module == Module.FMEA else PermissionLevel.ADMIN
+
+    monkeypatch.setattr(plm_api, "get_user_permission", permissions)
+    db = _FakeDb([])
+    with pytest.raises(HTTPException) as exc:
+        await plm_api.confirm_part_sc(
+            uuid.uuid4(), plm_schemas.PLMPartConfirmSCRequest(
+                fmea_id=uuid.uuid4(), node_id="node-1", characteristic_type="safety",
+            ), db, _make_scope(),
+        )
+    assert exc.value.status_code == 403
+    assert db.executed == []
+    assert db.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_confirm_sc_rejects_distinct_factories_even_for_group_admin(monkeypatch):
+    part = _part(factory_id=uuid.uuid4(), product_line_code="DC-DC-100", is_safety_related=True)
+    fmea = SimpleNamespace(factory_id=uuid.uuid4(), product_line_code="DC-DC-100")
+
+    async def get_fmea(db, fmea_id):
+        return fmea
+
+    monkeypatch.setattr(plm_api, "get_user_permission", _allow_permissions)
+    monkeypatch.setattr(plm_api, "get_fmea", get_fmea)
+    db = _FakeDb([part])
+    with pytest.raises(HTTPException) as exc:
+        await plm_api.confirm_part_sc(
+            part.part_id, plm_schemas.PLMPartConfirmSCRequest(
+                fmea_id=uuid.uuid4(), node_id="node-1", characteristic_type="safety",
+            ), db, _make_scope(),
+        )
+    assert exc.value.status_code == 404
+    assert db.commits == 0

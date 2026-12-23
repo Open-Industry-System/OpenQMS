@@ -17,7 +17,7 @@ import asyncio
 import json
 import os
 import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timezone, timedelta
 from typing import Any
 
 import httpx
@@ -633,8 +633,8 @@ class TestMeasurementAtomicity:
         reevaluate = mes_service._reevaluate_alarms_no_commit
         batch_ids = []
 
-        async def fail_after_spc(session, characteristic):
-            await reevaluate(session, characteristic)
+        async def fail_after_spc(session, characteristic, changed_ids):
+            await reevaluate(session, characteristic, changed_ids)
             batch_ids.extend((await session.scalars(select(SampleBatch.batch_id).where(
                 SampleBatch.ic_id == ic_id, SampleBatch.batch_no == external_id,
             ))).all())
@@ -694,6 +694,11 @@ class TestMeasurementAtomicity:
             result2 = await MESIngestionService.ingest(db2, data)
             assert result2["status"] == "skipped"
             assert result2["reason"] == "duplicate"
+            logs = (await db2.scalars(select(AuditLog).where(
+                AuditLog.record_id == uuid.UUID(result1["batch_id"]), AuditLog.table_name == "sample_batches",
+            ))).all()
+            assert len(logs) == 1 and logs[0].operated_by is None
+            assert logs[0].changed_fields["actor_id"] == str(test_connection.connection_id)
 # ---------------------------------------------------------------------------
 # TestIdempotentRedelivery
 # ---------------------------------------------------------------------------
@@ -1474,3 +1479,156 @@ async def test_mes_connections_progress_independently_and_preserve_local_order()
     items = [SimpleNamespace(connection_id=k[0], name=k) for k in ("a1", "a2", "b1")]
     await asyncio.wait_for(_process_by_connection(items, process), timeout=2)
     assert completed == ["b1", "a1", "a2"]
+
+
+@pytest.mark.asyncio
+async def test_measurement_reservation_limits_requests_and_survives_business_rollback(
+    api_key_client, test_ic, test_connection, db, monkeypatch,
+):
+    from app.services import mes_measurement_budget as budget
+
+    monkeypatch.setattr(budget, "REQUESTS_PER_MINUTE", 2)
+    payload = dict(data_type="measurement", ic_code=test_ic.ic_code, values=[1, 2, 3, 4, 5],
+                   sampled_at=datetime.now(UTC).isoformat(), external_id="measurement-1",
+                   connection_id=str(uuid.uuid4()), product_line_code="untrusted",
+                   actor_id="spoof", actor_type="employee", source="manual",
+                   raw_data={"source": "manual", "actor_id": "spoof"})
+    invalid = await api_key_client.post("/api/mes/ingest", json=payload | {"values": [1]})
+    assert invalid.status_code == 400, invalid.text
+    accepted = await api_key_client.post("/api/mes/ingest", json=payload)
+    assert accepted.status_code == 200, accepted.text
+    denied = await api_key_client.post("/api/mes/ingest", json=payload | {"external_id": "measurement-2"})
+    assert denied.status_code == 429 and denied.headers["retry-after"] == "60"
+    ingestions = (await db.scalars(select(MESMeasurementIngestion).where(
+        MESMeasurementIngestion.connection_id == test_connection.connection_id,
+    ))).all()
+    assert [(row.external_id, row.product_line_code) for row in ingestions] == [("measurement-1", "DC-DC-100")]
+    assert str(ingestions[0].batch_id) == accepted.json()["batch_id"]
+    audit = (await db.scalars(select(AuditLog).where(AuditLog.record_id == ingestions[0].batch_id))).one()
+    assert audit.operated_by is None
+    assert audit.changed_fields.items() >= {
+        "actor_type": "mes_connection", "actor_id": str(test_connection.connection_id),
+        "external_id": "measurement-1", "source": "mes", "ingestion_path": "push",
+    }.items()
+    assert "spoof" not in str(audit.changed_fields)
+    assert test_connection.config["auth_config"]["api_key_hash"] not in str(audit.changed_fields)
+
+
+@pytest.mark.asyncio
+async def test_measurement_one_connection_writer_and_shared_ceiling(mes_session_factory, monkeypatch):
+    from app.services import mes_measurement_budget as budget
+
+    monkeypatch.setattr(budget, "DEPLOYMENT_SLOTS", 2)
+    key = uuid.uuid4()
+    async with mes_session_factory() as first, mes_session_factory() as second, mes_session_factory() as third:
+        await budget.reserve_measurements(first, key, 1)
+        with pytest.raises(budget.MeasurementBusy, match="ingestion is busy"):
+            await budget.reserve_measurements(second, key, 1)
+        await budget.reserve_measurements(second, uuid.uuid4(), 1)
+        with pytest.raises(budget.MeasurementBusy, match="workers busy"):
+            await budget.reserve_measurements(third, uuid.uuid4(), 1)
+        await third.rollback()
+        await first.rollback()
+        await budget.reserve_measurements(third, key, 1)
+
+
+@pytest.mark.asyncio
+async def test_measurement_work_budget_reserves_entire_fetch_before_writing(
+    db, test_connection, test_ic, monkeypatch,
+):
+    from app.services import mes_measurement_budget as budget
+
+    monkeypatch.setattr(budget, "POINTS_PER_MINUTE", 2)
+    monkeypatch.setattr("app.services.spc_service.ALARM_GROUP_SIZE", 1)
+    job = MESSyncJob(connection_id=test_connection.connection_id, factory_id=test_connection.factory_id,
+                     data_type="measurements", status="running", claim_token=str(uuid.uuid4()))
+    db.add(job)
+    await db.commit()
+    source = datetime.now(UTC)
+
+    class Feed:
+        async def fetch_measurements(self, checkpoint):
+            return [dict(ic_code=test_ic.ic_code, sampled_at=(source + timedelta(seconds=i)).isoformat(),
+                         values=[1, 2, 3, 4, 5], source_updated_at=source.isoformat(), external_id=f"sync-{i}")
+                    for i in range(2)]
+
+    monkeypatch.setattr(mes_service, "get_mes_connector_by_config", lambda *args: Feed())
+    await MESSyncService._sync_single_job(db, job)
+    assert job.status == "completed" and job.checkpoint == source
+    audits = (await db.scalars(select(AuditLog).join(SampleBatch, AuditLog.record_id == SampleBatch.batch_id)
+                              .where(SampleBatch.ic_id == test_ic.ic_id))).all()
+    assert sorted(row.changed_fields["external_id"] for row in audits) == ["sync-0", "sync-1"]
+    for audit in audits:
+        assert audit.operated_by is None
+        assert audit.changed_fields.items() >= {
+            "actor_type": "mes_connection", "actor_id": str(test_connection.connection_id),
+            "source": "mes", "ingestion_path": "pull",
+        }.items()
+    assert await db.scalar(select(func.count()).select_from(SampleBatch).where(SampleBatch.ic_id == test_ic.ic_id)) == 2
+    await db.commit()
+    with pytest.raises(budget.MeasurementBusy, match="budget exhausted"):
+        await MESIngestionService.ingest(db, (await Feed().fetch_measurements(None))[0] | {
+            "connection_id": str(test_connection.connection_id), "external_id": "sync-3", "data_type": "measurement",
+        })
+    assert await db.scalar(select(func.count()).select_from(SampleBatch).where(SampleBatch.ic_id == test_ic.ic_id)) == 2
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_measurement_busy_does_not_advance_or_disable_connection(db, test_connection, monkeypatch):
+    from app.services.mes_measurement_budget import MeasurementBusy
+
+    checkpoint = datetime.now(UTC) - timedelta(days=1)
+    job = MESSyncJob(connection_id=test_connection.connection_id, factory_id=test_connection.factory_id,
+                     data_type="measurements", checkpoint=checkpoint, consecutive_failures=2)
+    db.add(job)
+    await db.commit()
+
+    async def busy(*args):
+        raise MeasurementBusy("busy")
+
+    monkeypatch.setattr(MESSyncService, "_sync_single_job", busy)
+    before = datetime.now(UTC)
+    await MESSyncService.run_sync_round(db, connection_id=test_connection.connection_id)
+    await db.refresh(job)
+    await db.refresh(test_connection)
+    assert job.checkpoint == checkpoint and job.status == "failed"
+    assert job.next_run_at > before and job.claim_token is None
+    assert job.consecutive_failures == 2 and test_connection.is_active
+
+
+@pytest.mark.asyncio
+async def test_measurement_identity_cannot_cross_factory(db, test_ic, test_connection):
+    from app.models.factory import Factory
+
+    factory = Factory(code=uuid.uuid4().hex[:10], name="Unrelated")
+    db.add(factory)
+    await db.flush()
+    test_ic.factory_id = factory.id
+    await db.flush()
+    with pytest.raises(ValueError, match="characteristic not found"):
+        await MESIngestionService.ingest(db, {
+            "data_type": "measurement", "external_id": "scope", "ic_code": test_ic.ic_code,
+            "connection_id": str(uuid.uuid4()), "factory_id": str(factory.id),
+            "values": [1, 2, 3, 4, 5], "sampled_at": datetime.now(UTC),
+        }, authenticated=test_connection)
+    assert await db.scalar(select(func.count()).select_from(SampleBatch).where(SampleBatch.ic_id == test_ic.ic_id)) == 0
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_measurement_no_write_on_connection_change(db, test_ic, test_connection, mes_session_factory):
+    from sqlalchemy import update
+
+    async with mes_session_factory() as writer:
+        await writer.execute(update(MESConnection).where(
+            MESConnection.connection_id == test_connection.connection_id,
+        ).values(is_active=False))
+        await writer.commit()
+    with pytest.raises(ValueError, match="Inactive measurement connection"):
+        await MESIngestionService.ingest(db, {
+            "data_type": "measurement", "external_id": "stale", "ic_code": test_ic.ic_code,
+            "values": [1, 2, 3, 4, 5], "sampled_at": datetime.now(UTC),
+        }, authenticated=test_connection)
+    assert await db.scalar(select(func.count()).select_from(SampleBatch).where(SampleBatch.ic_id == test_ic.ic_id)) == 0
+    await db.rollback()

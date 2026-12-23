@@ -28,7 +28,7 @@ GitHub 明确返回 API 限流时，脚本等待 60 秒后重试，若仍限流�
 | 未设置 | `oracle-preview` | `https://test.preview.openqms.smartindustry.world` |
 | `cloudflare` | `mac-preview` | `https://test-openqms.smartindustry.world` |
 
-1. 使用专用 ARM64 Linux 虚拟机。在受信主线上完成审批后，配置 `openqms-preview-build`（`br-oq-build`）和边缘桥的隔离策略，准备 root 所有且模式为 `0600` 的空文件 `/etc/openqms/mac-shared-test`，安装控制器和现有桥接防火墙。启动 `/etc/openqms/mac-preview-edge.compose.yml`，网关监听虚拟机 `127.0.0.1:18080`。
+1. 使用专用 ARM64 Linux 虚拟机。在受信主线上完成审批后，配置 `openqms-preview-build`（`br-oq-build`）和边缘桥的隔离策略，准备 root 所有且模式为 `0600` 的空文件 `/etc/openqms/mac-shared-test`，按[预览网络升级说明](oracle-preview-setup.md#preview-network-upgrade)安装控制器和防火墙，核验构建桥、入口桥及宿主隔离。启动 `/etc/openqms/mac-preview-edge.compose.yml`，网关监听虚拟机 `127.0.0.1:18080`。
 2. 将浏览器入口和 `ssh-test-openqms.smartindustry.world` 分别指向网关和预览专用 SSH 服务。`mac-preview` Environment 仅允许 `main`，使用 Mac 专用 `ORACLE_SSH_KEY` 和 `ORACLE_KNOWN_HOSTS`。验收浏览器入口、D4 执行器与专用账号交付方式后，结束旧测试位的验收并清理旧租约。
 3. 设置变量为 `cloudflare` 并运行 `Oracle shared test`。Mac 用新租约重新构建，公网健康检查匹配版本后发布地址和验收模板。移除传输变量可切回 Oracle。旧生产发布继续使用 `oracle-production`。
 

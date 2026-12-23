@@ -28,29 +28,41 @@ from app.models.mes import (
 from app.models.spc import InspectionCharacteristic, SampleBatch
 from app.services.connector_retry import run_connector_io
 from app.services.mes_connector import get_mes_connector_by_config
-from app.services.spc_service import _create_sample_batch_inner, _reevaluate_alarms_no_commit
+from app.services.mes_measurement_budget import MeasurementBusy, reserve_measurements
+from app.services.spc_service import (
+    MESMeasurementActor,
+    _create_sample_batch_inner,
+    _reevaluate_alarms_no_commit,
+    alarm_groups,
+)
 
 
 class MESIngestionService:
     """Dispatch MES raw data into OpenQMS tables atomically."""
 
     @staticmethod
-    async def ingest(db: AsyncSession, data: dict) -> dict:
+    async def ingest(db: AsyncSession, data: dict, *, authenticated: MESConnection | None = None) -> dict:
         """Route ingestion payload by data_type."""
         data_type = data.get("data_type")
-        connection_id = data.get("connection_id")
+        connection_id = authenticated.connection_id if authenticated is not None else data.get("connection_id")
         if not connection_id:
             raise ValueError("connection_id is required")
 
         # Load connection to get factory_id (background sync has no request context)
-        conn_result = await db.execute(
-            select(MESConnection).where(MESConnection.connection_id == uuid.UUID(connection_id))
-        )
+        query = select(MESConnection).where(MESConnection.connection_id == uuid.UUID(str(connection_id)))
+        if authenticated is not None:
+            query = query.where(MESConnection.updated_at == authenticated.updated_at).with_for_update(
+                read=True,
+            ).execution_options(populate_existing=True)
+        conn_result = await db.execute(query)
         connection = conn_result.scalar_one_or_none()
         factory_id = connection.factory_id if connection else None
 
         if data_type == "measurement":
-            return await MESIngestionService._ingest_measurement(db, data, factory_id=factory_id)
+            if connection is None or not connection.is_active:
+                raise ValueError("Inactive measurement connection")
+            await reserve_measurements(db, connection.connection_id, 1)
+            return await MESIngestionService._ingest_measurement(db, data, connection=connection)
         if data_type == "production_order":
             return await MESIngestionService._ingest_production_order(db, data, factory_id=factory_id)
         if data_type == "equipment_status":
@@ -65,7 +77,9 @@ class MESIngestionService:
     # ------------------------------------------------------------------
 
     @staticmethod
-    async def _ingest_measurement(db: AsyncSession, data: dict, factory_id: uuid.UUID | None = None) -> dict:
+    async def _ingest_measurement(
+        db: AsyncSession, data: dict, *, connection: MESConnection, pending=None,
+    ) -> dict:
         """Atomic measurement ingestion:
         1. INSERT mes_measurement_ingestions ON CONFLICT DO NOTHING
         2. If duplicate -> skip
@@ -75,14 +89,17 @@ class MESIngestionService:
         6. If new alarms, write MES outbox events for push_enabled connections
         7. Backfill batch_id into ingestion record
         """
-        connection_id = uuid.UUID(data["connection_id"]) if isinstance(data["connection_id"], str) else data["connection_id"]
+        connection_id = connection.connection_id
         external_id = data["external_id"]
         ic_code = data["ic_code"]
-        product_line_code = data.get("product_line_code")
+        product_line_code = connection.product_line_code
+        factory_id = connection.factory_id
 
         # 1. Validate IC exists BEFORE dedupe insert (so bad data never marks external_id as processed)
         ic_result = await db.execute(
-            select(InspectionCharacteristic).where(InspectionCharacteristic.ic_code == ic_code)
+            select(InspectionCharacteristic).where(
+                InspectionCharacteristic.ic_code == ic_code, InspectionCharacteristic.factory_id == factory_id,
+            ).with_for_update(key_share=True).execution_options(populate_existing=True)
         )
         ic = ic_result.scalar_one_or_none()
         if ic is None:
@@ -93,6 +110,11 @@ class MESIngestionService:
             raise ValueError(
                 f"Product line mismatch: IC={ic.product_line}, connection={product_line_code}"
             )
+
+        # REST and mock adapters both serialize ISO timestamps.
+        for field in ("sampled_at", "source_updated_at"):
+            if isinstance(data.get(field), str):
+                data[field] = datetime.fromisoformat(data[field].replace("Z", "+00:00"))
 
         # 2. Deduplication insert
         ingest_values = {
@@ -132,15 +154,22 @@ class MESIngestionService:
             "inspected_count": data.get("inspected_count"),
             "defect_count": data.get("defect_count"),
         }
-        batch = await _create_sample_batch_inner(db, ic.created_by_id, ic.ic_id, batch_data)
+        batch = await _create_sample_batch_inner(
+            db, None, ic.ic_id, batch_data,
+            mes_actor=MESMeasurementActor(connection_id, external_id, "pull" if pending is not None else "push"),
+        )
 
         # 5. Re-evaluate SPC alarms (flush only)
-        new_alarms = await _reevaluate_alarms_no_commit(db, ic)
+        if pending is not None:
+            pending.setdefault(ic, []).append(batch.batch_id)
+            new_alarms = []
+        else:
+            new_alarms = await _reevaluate_alarms_no_commit(db, ic, [batch.batch_id])
 
         # 6. Write MES outbox events for new alarms
         if new_alarms:
             await MESIngestionService._write_alarm_outbox_events(
-                db, connection_id, ic, batch, new_alarms
+                db, connection_id, ic, new_alarms
             )
 
         # 7. Backfill batch_id into ingestion record
@@ -157,13 +186,15 @@ class MESIngestionService:
         db: AsyncSession,
         source_connection_id: uuid.UUID,
         ic: InspectionCharacteristic,
-        batch: SampleBatch,
         alarms: list[Any],
     ) -> None:
         """Write MESPushOutbox records for active connections matching IC product line.
         Skips the source connection to avoid echoing back to the originating MES."""
+        batch_nos = dict((await db.execute(select(SampleBatch.batch_id, SampleBatch.batch_no)
+            .where(SampleBatch.batch_id.in_({alarm.batch_id for alarm in alarms})))).all())
         conn_result = await db.execute(
             select(MESConnection).where(
+                MESConnection.factory_id == ic.factory_id,
                 MESConnection.is_active == True,  # noqa: E712
                 MESConnection.product_line_code == ic.product_line,
                 MESConnection.connection_id != source_connection_id,
@@ -180,7 +211,7 @@ class MESIngestionService:
                 payload = {
                     "event_type": "spc_alarm",
                     "ic_code": ic.ic_code,
-                    "batch_no": batch.batch_no,
+                    "batch_no": batch_nos[alarm.batch_id],
                     "rule_no": alarm.rule_no,
                     "severity": alarm.severity,
                     "alarm_id": str(alarm.alarm_id) if alarm.alarm_id else None,
@@ -193,8 +224,7 @@ class MESIngestionService:
                     factory_id=conn.factory_id,
                 )
                 db.add(outbox)
-
-        await db.flush()
+            await db.flush()
 
     # ------------------------------------------------------------------
     # Production Order (UPSERT)
@@ -567,6 +597,7 @@ class MESSyncService:
             config = connection.config
             product_line_code = connection.product_line_code
             factory_id = connection.factory_id
+            connection_version = connection.updated_at
 
         # Phase 2b: External fetch (NO transaction)
         connector = get_mes_connector_by_config(connector_type, config)
@@ -600,6 +631,17 @@ class MESSyncService:
         if refreshed_job.claim_token != job.claim_token:
             raise ValueError("Job claim token mismatch — job was stolen by another worker")
 
+        pending = {}
+        if job.data_type == "measurements" and items:
+            # Reject stale results after a connection was disabled or edited
+            # during the external fetch. Use only its current server-side scope.
+            connection = await db.scalar(select(MESConnection).where(
+                MESConnection.connection_id == connection_id, MESConnection.is_active.is_(True),
+                MESConnection.updated_at == connection_version,
+            ).with_for_update(read=True).execution_options(populate_existing=True))
+            if connection is None:
+                raise ValueError("Measurement connection changed during sync")
+            await reserve_measurements(db, connection_id, len(items))
         max_ts: datetime | None = None
         for item in items:
             item["connection_id"] = connection_id
@@ -613,13 +655,20 @@ class MESSyncService:
             elif job.data_type == "scrap_records":
                 await MESIngestionService._ingest_scrap_record(db, item, factory_id=factory_id)
             elif job.data_type == "measurements":
-                await MESIngestionService._ingest_measurement(db, item, factory_id=factory_id)
+                await MESIngestionService._ingest_measurement(db, item, connection=connection, pending=pending)
 
             # Track max timestamp for checkpoint
             ts = MESSyncService._get_checkpoint_value(job.data_type, item)
             if ts is not None:
                 if max_ts is None or ts > max_ts:
                     max_ts = ts
+
+        # One bounded evaluation per group, with all same-chart rows flushed.
+        for ic, batch_ids in pending.items():
+            for group in alarm_groups(batch_ids):
+                alarms = await _reevaluate_alarms_no_commit(db, ic, group)
+                if alarms:
+                    await MESIngestionService._write_alarm_outbox_events(db, connection_id, ic, alarms)
 
         # Update job status
         now = datetime.now(UTC)
@@ -677,6 +726,10 @@ class MESSyncService:
                     failed_job.next_run_at = datetime.now(UTC) + timedelta(seconds=60)
                     failed_job.error_message = str(e)
                     failed_job.claim_token = None
+                    if isinstance(e, MeasurementBusy):
+                        # Local backpressure must not disable a healthy connector.
+                        await fail_session.commit()
+                        return
                     failed_job.consecutive_failures += 1
 
                     if failed_job.consecutive_failures >= MESSyncService.MAX_FAILURES:

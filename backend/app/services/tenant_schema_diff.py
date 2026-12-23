@@ -162,6 +162,15 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     strict_tenant_search_path_sql(tenant_schema)
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
+    if baseline_only or predecessor is not None:
+        for index in (
+            "sample_batches.ix_spc_open_window", "sample_batches.ix_spc_inspected_batches",
+            "spc_alarms.ix_spc_closed_alarms",
+            "sample_values.ix_spc_values_sequence", "spc_alarms.uq_spc_alarm_batch_rule_series",
+        ):
+            reference.pop(("index", index), None)
+    if predecessor == "tv026_security_scope":
+        predecessor = None
     # Compare the prior catalog strictly, including the old non-null column
     # and index definitions. Never filter the tenant side of the comparison.
     if (baseline_only or predecessor is not None) and ("constraint", "iqc_aql_configs.ck_iqc_aql_config_scope") in reference:

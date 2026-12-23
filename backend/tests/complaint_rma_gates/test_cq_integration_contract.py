@@ -9,19 +9,23 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text, update
 
 from app import database
 from app.config import settings
 from app.core import tenant_context
+from app.core.permissions import Module, PermissionLevel
 from app.core.tenant_utils import set_search_path_sql
 from app.main import app
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer
+from app.models.document_embedding import EmbeddingSyncOutbox
 from app.models.fmea import FMEADocument
+from app.models.role import RolePermission
 from app.models.supplier import SupplierSCAR
 from app.models.tenant import Tenant
+from app.models.user import User
 
 COMPLAINTS = "/api/customer-complaints"
 RETURNS = "/api/rma-records"
@@ -127,6 +131,53 @@ async def test_cq16_both_records_can_reuse_same_in_scope_8d(cq_case):
     assert (await case.api.get(f"/api/capa/{capa.report_id}", headers=case.viewer)).is_success
 
 
+async def _set_capa_access(db, actor, level):
+    role = select(User.role_id).where(User.user_id == actor).scalar_subquery()
+    await db.execute(update(RolePermission).where(
+        RolePermission.role_id == role, RolePermission.module == Module.CAPA,
+    ).values(permission_level=level))
+
+
+@pytest.mark.parametrize("boundary", ["none", "view", "before_commit"])
+async def test_cq16_creation_requires_live_capa_grant_without_side_effects(cq_case, monkeypatch, boundary):
+    from app.services import customer_quality_service as service
+
+    case = cq_case
+    complaint = await case.add_complaint()
+    document = f"8D-DENY-{uuid4().hex[:8]}"
+    outbox_count = select(func.count()).select_from(EmbeddingSyncOutbox)
+    before = await case.db.scalar(outbox_count)
+    reached = []
+    if boundary in {"none", "view"}:
+        level = PermissionLevel.NONE if boundary == "none" else PermissionLevel.VIEW
+        await _set_capa_access(case.db, case.engineer_id, level)
+    else:
+        # Change a real grant after the route check, at the selected transaction
+        # boundary, leaving all authorization and persistence logic intact.
+        original = service.enqueue_embedding
+
+        async def revoke(db, *args):
+            reached.append(True)
+            await _set_capa_access(db, case.engineer_id, PermissionLevel.NONE)
+            return await original(db, *args)
+
+        monkeypatch.setattr(service, "enqueue_embedding", revoke)
+    response = await case.api.post(
+        f"{complaint_path(complaint)}/create-capa", headers=case.engineer, params={"document_no": document},
+    )
+    assert response.status_code == 403, response.text
+    if boundary == "before_commit":
+        assert reached == [True]
+    await case.db.refresh(complaint)
+    assert complaint.status == "open" and complaint.capa_ref_id is None
+    assert not await case.db.scalar(select(CAPAEightD).where(CAPAEightD.document_no == document))
+    assert not await audits(case, complaint.complaint_id, "CREATE_CAPA")
+    assert not await case.db.scalar(select(AuditLog).where(
+        AuditLog.table_name == "capa_eightd", AuditLog.changed_fields["document_no"].astext == document,
+    ))
+    assert await case.db.scalar(outbox_count) == before
+
+
 async def test_cq16_creating_8d_from_complaint_reuses_existing_investigation_on_retry(cq_case):
     case = cq_case
     complaint = await case.add_complaint(status="investigating")
@@ -143,6 +194,17 @@ async def test_cq16_creating_8d_from_complaint_reuses_existing_investigation_on_
     assert rows[0].factory_id == UUID(case.factory_id) and rows[0].product_line_code == case.product_line_code
     await case.db.refresh(complaint)
     assert complaint.capa_ref_id == rows[0].report_id
+    audit, = await audits(case, rows[0].report_id, "CREATE")
+    assert audit.changed_fields["source_complaint_id"] == str(complaint.complaint_id)
+    assert audit.factory_id == rows[0].factory_id and audit.operated_by == case.engineer_id
+    assert len(await audits(case, complaint.complaint_id, "CREATE_CAPA")) == 1
+    assert await case.db.scalar(select(func.count()).select_from(EmbeddingSyncOutbox).where(
+        EmbeddingSyncOutbox.entity_type == "capa", EmbeddingSyncOutbox.entity_id == rows[0].report_id,
+    )) == 1
+    await _set_capa_access(case.db, case.engineer_id, PermissionLevel.NONE)
+    denied = await case.api.post(path, headers=headers, params={"document_no": document})
+    assert denied.status_code == 403, denied.text
+
 
 
 @pytest.mark.parametrize("source", ["complaint", "rma"])
@@ -402,6 +464,46 @@ async def cq_tenants(create_cq_schema, cq_case_factory, sessionmaker, monkeypatc
             for tenant in tenants:
                 await cleanup.execute(delete(Tenant).where(Tenant.id == tenant.id))
             await cleanup.commit()
+
+
+async def test_cq16_revoke_while_waiting_for_complaint_lock(cq_tenants, sessionmaker, monkeypatch):
+    from app.core.tenant_utils import slug_to_schema_name
+    from app.models.customer_quality import CustomerComplaint
+    from app.services import customer_quality_service as service
+
+    (case, row, _), _other = cq_tenants
+    schema = slug_to_schema_name(case.engineer["X-Tenant-ID"])
+    path = f"{complaint_path(row)}/create-capa"
+    params = {"document_no": f"8D-REVOKE-{uuid4().hex[:8]}"}
+    entered = asyncio.Event()
+    create = service.create_capa_from_complaint
+
+    async def after_route(*args):
+        entered.set()
+        return await create(*args)
+
+    monkeypatch.setattr(service, "create_capa_from_complaint", after_route)
+    async with sessionmaker() as owner:
+        path_sql = text(set_search_path_sql(schema).replace("SET ", "SET LOCAL ", 1))
+        await owner.execute(path_sql)
+        await owner.get(CustomerComplaint, row.complaint_id, with_for_update=True)
+        request = asyncio.create_task(case.api.post(path, headers=case.engineer, params=params))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            await _set_capa_access(owner, case.engineer_id, PermissionLevel.NONE)
+            await owner.commit()
+            denied = await asyncio.wait_for(request, 5)
+            assert denied.status_code == 403, denied.text
+        finally:
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+        await owner.execute(path_sql)
+        unchanged = await owner.get(CustomerComplaint, row.complaint_id, populate_existing=True)
+        assert unchanged.status == "responded" and unchanged.capa_ref_id is None
+        assert not await owner.scalar(select(CAPAEightD).where(CAPAEightD.document_no == params["document_no"]))
+        await _set_capa_access(owner, case.engineer_id, PermissionLevel.CREATE)
+        await owner.commit()
+    assert checked(await case.api.post(path, headers=case.engineer, params=params))["capa_ref_id"]
 
 
 async def test_cq19_tenant_boundary_covers_both_records_and_formal_decisions(cq_tenants):

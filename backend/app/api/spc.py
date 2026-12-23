@@ -395,6 +395,29 @@ async def export_spc_report(ic_id: UUID, db: AsyncSession = Depends(get_db), sco
 
 # ============ Alarms ============
 
+async def _require_fmea_view(db, scope):
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(403, "需要 FMEA 模块的 VIEW 权限")
+
+
+async def _alarm_views(db, scope, ic, alarms):
+    # Risk details are served only by the dedicated, permission-checked route.
+    # Retain the list's confirmed indicator for viewers of that source.
+    ids = {a.confirmed_fmea_id for a in alarms if a.confirmed_fmea_id}
+    visible = set()
+    if ids and await get_user_permission(scope.user, Module.FMEA, db) >= PermissionLevel.VIEW:
+        visible = await spc_service.chart_fmea_ids(db, ic, ids)
+    items = []
+    for alarm in alarms:
+        item = schemas.spc.SPCAlarmOut.model_validate(alarm)
+        item.fmea_recommendations = None
+        item.linked_fmea_node_id = None
+        if alarm.confirmed_fmea_id not in visible:
+            item.confirmed_fmea_id = item.confirmed_fmea_node_id = None
+        items.append(item)
+    return items
+
+
 @router.get("/inspection-characteristics/{ic_id}/alarms", response_model=schemas.spc.SPCAlarmListResponse)
 async def list_ic_alarms(
     ic_id: UUID,
@@ -412,7 +435,7 @@ async def list_ic_alarms(
     _check_factory_access(ic, scope)
     items, total = await spc_service.list_alarms(db, ic_id=ic_id, page=page, page_size=page_size)
     return {
-        "items": [schemas.spc.SPCAlarmOut.model_validate(a) for a in items],
+        "items": await _alarm_views(db, scope, ic, items),
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -428,10 +451,10 @@ async def acknowledge_alarm(
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
-    await _scoped_alarm(db, alarm_id, scope)
+    _, chart = await _scoped_alarm(db, alarm_id, scope)
     try:
         alarm = await spc_service.acknowledge_alarm(db, scope.user.user_id, alarm_id)
-        return alarm
+        return (await _alarm_views(db, scope, chart, [alarm]))[0]
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -447,10 +470,16 @@ async def create_capa_from_alarm(
         raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 CAPA 模块的 CREATE 权限")
-    await _scoped_alarm(db, alarm_id, scope)
+    alarm, _ = await _scoped_alarm(db, alarm_id, scope)
+    if alarm.confirmed_fmea_id or alarm.confirmed_fmea_node_id:
+        await _require_fmea_view(db, scope)
     try:
         capa = await spc_service.create_capa_from_alarm(db, scope.user.user_id, alarm_id)
         return {"capa_id": capa.report_id, "document_number": capa.document_no}
+    except PermissionError as exc:
+        raise HTTPException(403, "无权关联 FMEA") from exc
+    except LookupError as exc:
+        raise HTTPException(404, "目标 FMEA 不存在") from exc
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -462,7 +491,7 @@ async def get_alarm_reaction(alarm_id: UUID, db: AsyncSession = Depends(get_db),
     alarm, chart = await _scoped_alarm(db, alarm_id, scope)
     batch = await spc_service.fetch_sample_batch(db, chart, alarm.batch_id) if alarm.batch_id else None
     return {
-        "alarm": schemas.spc.SPCAlarmOut.model_validate(alarm),
+        "alarm": (await _alarm_views(db, scope, chart, [alarm]))[0],
         "plans": alarm.reaction["plans"] if alarm.reaction else await spc_service.published_alarm_reaction_plans(db, chart),
         "batch_no": batch.batch_no if batch else None,
     }
@@ -475,9 +504,10 @@ async def record_alarm_reaction(
 ):
     if await get_user_permission(scope.user, Module.SPC, db) < PermissionLevel.EDIT:
         raise HTTPException(403, "需要 SPC 模块的 EDIT 权限")
-    await _scoped_alarm(db, alarm_id, scope)
+    _, chart = await _scoped_alarm(db, alarm_id, scope)
     try:
-        return await spc_service.record_alarm_reaction(db, alarm_id, scope.user.user_id, request)
+        alarm = await spc_service.record_alarm_reaction(db, alarm_id, scope.user.user_id, request)
+        return (await _alarm_views(db, scope, chart, [alarm]))[0]
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -489,9 +519,10 @@ async def close_alarm(
 ):
     if await get_user_permission(scope.user, Module.SPC, db) < PermissionLevel.APPROVE:
         raise HTTPException(403, "需要 SPC 模块的批准权限")
-    await _scoped_alarm(db, alarm_id, scope)
+    _, chart = await _scoped_alarm(db, alarm_id, scope)
     try:
-        return await spc_service.review_alarm_reaction(db, alarm_id, scope.user.user_id, request)
+        alarm = await spc_service.review_alarm_reaction(db, alarm_id, scope.user.user_id, request)
+        return (await _alarm_views(db, scope, chart, [alarm]))[0]
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -509,6 +540,7 @@ async def get_fmea_recommendations(
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 spc 模块的 VIEW 权限")
+    await _require_fmea_view(db, scope)
     alarm, ic = await _scoped_alarm(db, alarm_id, scope)
 
     if alarm.fmea_recommendations is not None and not force:
@@ -516,16 +548,21 @@ async def get_fmea_recommendations(
     else:
         recommendations = await spc_service.match_fmea_for_alarm(db, alarm)
 
+    await _require_fmea_view(db, scope)
+    recommendations = await spc_service.current_alarm_recommendations(db, ic, recommendations)
+    confirmed = alarm.confirmed_fmea_id
+    if confirmed and confirmed not in await spc_service.chart_fmea_ids(db, ic, {confirmed}):
+        confirmed = None
     return {
         "alarm_id": str(alarm_id),
         "ic_code": ic.ic_code,
         "process_name": ic.process_name,
         "characteristic_name": ic.characteristic_name,
         "recommendations": recommendations,
-        "has_confirmed": bool(alarm.confirmed_fmea_node_id),
-        "confirmed_fmea_id": str(alarm.confirmed_fmea_id) if alarm.confirmed_fmea_id else None,
-        "confirmed_fmea_node_id": alarm.confirmed_fmea_node_id,
-        "confirmed_fmea_version_id": await spc_service.confirmed_alarm_fmea_version(db, alarm) if alarm.confirmed_fmea_id else None,
+        "has_confirmed": bool(confirmed and alarm.confirmed_fmea_node_id),
+        "confirmed_fmea_id": str(confirmed) if confirmed else None,
+        "confirmed_fmea_node_id": alarm.confirmed_fmea_node_id if confirmed else None,
+        "confirmed_fmea_version_id": await spc_service.confirmed_alarm_fmea_version(db, alarm) if confirmed else None,
     }
 
 
@@ -540,9 +577,12 @@ async def confirm_fmea_association(
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 spc 模块的 EDIT 权限")
+    await _require_fmea_view(db, scope)
     _, ic = await _scoped_alarm(db, alarm_id, scope)
     try:
         await spc_service.confirm_alarm_fmea(db, alarm_id, ic, scope.user.user_id, req.fmea_id, req.node_id)
+    except PermissionError as exc:
+        raise HTTPException(403, "无权关联 FMEA") from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:

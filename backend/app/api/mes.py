@@ -27,6 +27,7 @@ from app.services.integration_health import read_connection_health
 from app.services.mes_connector import get_mes_connector_by_config, test_mes_connection
 from app.services.mes_crypto import encrypt_credential, encrypt_bound_credential, hash_api_key, sanitize_config
 from app.services.connector_security import credential_context
+from app.services.mes_measurement_budget import MeasurementBusy
 from app.services.mes_service import MESIngestionService, MESSyncService
 
 router = APIRouter(prefix="/api/mes", tags=["mes"])
@@ -487,7 +488,13 @@ async def ingest_data(
 
     # Call ingestion service
     try:
-        result = await MESIngestionService.ingest(db, validated.model_dump(mode="json"))
+        if isinstance(validated, schemas.MESIngestMeasurement):
+            # Pass the authenticated connection outside the wire payload.
+            result = await MESIngestionService.ingest(db, validated.model_dump(), authenticated=conn)
+        else:
+            result = await MESIngestionService.ingest(db, validated.model_dump(mode="json"))
+    except MeasurementBusy as exc:
+        raise HTTPException(429, "MES_MEASUREMENT_BUSY", headers={"Retry-After": "60"}) from exc
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

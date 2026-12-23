@@ -24,7 +24,7 @@ REVIEWED_REVISIONS = (
     "tv015_r6_entry_contracts", "tv016_r6_source_epoch", "tv017_r6_d4_inputs", "tv018_r6_d4_withdraw",
     "tv019_r6_verify_origins", "tv020_r6_local_closure", "tv021_r6_manual_receipts",
     "tv022_r6_local_snapshot", "tv023_r6_legacy_capture", "tv024_r6_local_capa_sources",
-    "tv015_module_gate_evidence", "tv016_agent_product_gates", "tv025_r6_main_merge", "tv026_security_scope",
+    "tv015_module_gate_evidence", "tv016_agent_product_gates", "tv025_r6_main_merge", "tv026_security_scope", "tv027_spc_window",
 )
 
 

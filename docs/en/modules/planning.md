@@ -503,6 +503,14 @@ The Special Characteristics management module is responsible for identifying, cl
 
 Viewing control plan synchronization status requires planning and special characteristic VIEW permissions. A linked FMEA also requires FMEA VIEW access and must belong to the same authorized factory and product line. Safety submission receipts are stored separately to preserve the original audit event.
 
+Manual creation and PLM confirmation require FMEA VIEW when binding a source. The document must belong to the same factory and product line, match the requested type, and contain exactly one matching node. Leave both document and node empty for an independent manual entry.
+
+Deletion removes only the special characteristic and records an audit event. An authorized FMEA editor must change the source classification through the FMEA workflow. A later sync may recreate the characteristic if its source classification remains.
+
+FMEA extraction requires special characteristic CREATE and FMEA VIEW. Syncing to a control plan additionally requires planning EDIT. Planning CREATE alone cannot modify drafts. Each edit to eligible legacy draft rows increments the plan lock version once and records the editor, row IDs and classification changes. Protected safety records and versioned sources retain their review and version synchronization workflows.
+
+Lists, details, the matrix and traceability show linked information only within the current scope and the corresponding FMEA, planning, SPC and MSA permissions. A trace cannot expose charts through inaccessible FMEA or plan links. Without MSA VIEW, gauge and study evidence is hidden and measurement status is shown as pending.
+
 ### 7.2 Special Characteristic Types
 
 | Type | Abbreviation | Description |

@@ -75,6 +75,10 @@ Each inspection characteristic's out-of-control rules can be individually toggle
 
 ### 3.3 Data Entry
 
+Trial limits use the most recent 256 active batches, ordered by sample time and batch ID. Freezing limits records that exact baseline. A previously approved snapshot keeps its values. Earlier readings and alarms remain available in history.
+
+On entry, SPC evaluates a new point with up to 14 preceding points. Late entries and corrections can also affect the next 14 points. Only affected endpoints can generate alarms. Replaying a batch does not duplicate an alarm for the same series and rule. Historical chart flags may reflect the current limits, while saved alerts keep the original monitoring version.
+
 #### 3.3.1 Manual Entry
 
 On the control chart detail page (`/spc/:id`), click the "Enter Data" button:
@@ -470,7 +474,7 @@ The system uses dual-path matching:
 1. **Control Plan bridging**: If the SPC characteristic is referenced by a Control Plan (`ControlPlanItem.spc_chart_id`), it precisely locates the PFMEA failure mode through the Control Plan's `source_fmea_node_id`
 2. **Name fuzzy matching**: Uses the process name/characteristic name as keywords to search for similar FailureMode nodes in the PFMEA graph (similarity > 0.3 or 0.5)
 
-Matching results are cached in the `fmea_recommendations` field, and users can click "Confirm Link" to lock them.
+Reading matches requires SPC VIEW and FMEA VIEW. Confirmation requires SPC EDIT and FMEA VIEW. The system rechecks the factory, product line and node for cached entries. Regular alarm responses omit risk recommendations. Carrying a confirmed failure mode into an 8D also requires FMEA VIEW and CAPA CREATE.
 
 ### Q7: What does a GR&R ndc value of 999 mean?
 When GRR approaches 0 (measurement system has almost no variation), ndc = 1.41 × (PV / GRR) tends toward a very large value. The system sets this situation to 999, indicating extremely high measurement system discrimination.

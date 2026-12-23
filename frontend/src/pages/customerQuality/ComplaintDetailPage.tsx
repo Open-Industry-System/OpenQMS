@@ -68,7 +68,8 @@ export default function ComplaintDetailPage() {
   const [decision, setDecision] = useState<"cancel" | "reopen">();
   const [deciding, setDeciding] = useState(false);
 
-  const { canEdit, canApprove } = usePermission();
+  const { canCreate, canEdit, canApprove } = usePermission();
+  const canCreate8D = canEdit("customer_quality") && canCreate("capa");
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -127,7 +128,7 @@ export default function ComplaintDetailPage() {
     try {
       if (values.capa_ref_id) await linkComplaintCAPA(id, values.capa_ref_id);
       if (values.fmea_ref_id) await linkComplaintFMEA(id, values.fmea_ref_id);
-      if (values.capa_document_no) await createCAPAFromComplaint(id, values.capa_document_no);
+      if (canCreate8D && values.capa_document_no) await createCAPAFromComplaint(id, values.capa_document_no);
       message.success(t("messages.linksUpdated", "关联已更新"));
       await load();
     } catch {
@@ -235,7 +236,11 @@ export default function ComplaintDetailPage() {
           <Form form={linkForm} layout="vertical" onFinish={handleLinks} disabled={!canEdit('customer_quality')}>
             <Form.Item name="capa_ref_id" label={t("form.links.capaRefId", "关联 CAPA ID")}><Input /></Form.Item>
             <Form.Item name="fmea_ref_id" label={t("form.links.fmeaRefId", "关联 FMEA ID")}><Input /></Form.Item>
-            <Form.Item name="capa_document_no" label={t("form.links.eightDNo", "新建 8D 编号")}><Input placeholder={t("form.links.eightDPlaceholder", "如 8D-2026-010")} /></Form.Item>
+            {canCreate8D && (
+              <Form.Item name="capa_document_no" preserve={false} label={t("form.links.eightDNo", "新建 8D 编号")}>
+                <Input placeholder={t("form.links.eightDPlaceholder", "如 8D-2026-010")} />
+              </Form.Item>
+            )}
             {canEdit('customer_quality') && <Button type="primary" htmlType="submit">{t("actions.updateLinks", "更新关联")}</Button>}
           </Form>
           <pre style={{ marginTop: 16, whiteSpace: "pre-wrap" }}>

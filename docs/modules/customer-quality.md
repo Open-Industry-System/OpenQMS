@@ -135,7 +135,7 @@ responded ──start_investigation──▶ investigating
 | 操作 | API | 说明 |
 |------|-----|------|
 | 关联 CAPA | `POST /api/customer-complaints/{id}/link-capa?capa_ref_id=…` | 将已有 8D/CAPA 报告关联到客诉 |
-| 从客诉创建 CAPA | `POST /api/customer-complaints/{id}/create-capa?document_no=…` | 自动创建 8D 报告，并关联到客诉；客诉状态变为 `investigating` |
+| 从客诉创建 CAPA | `POST /api/customer-complaints/{id}/create-capa?document_no=…` | 客诉和 CAPA 均需 CREATE。创建并关联 8D，客诉转为 `investigating`，同单号重试复用原报告 |
 | 关联 FMEA | `POST /api/customer-complaints/{id}/link-fmea?fmea_ref_id=…` | 保存同范围的正式 FMEA 批准版 |
 | 从客诉创建 SCAR | `POST /api/customer-complaints/{id}/create-scar` | 供应商责任确认后发起草稿，同一问题的关联退货复用该整改单 |
 
@@ -594,7 +594,7 @@ API 使用 `GET /api/scars/{id}/report?format=xlsx`。历史已关单缺少正�
 | POST | `/api/customer-complaints/{id}/close` | APPROVE |
 | POST | `/api/customer-complaints/{id}/cancel` | CREATE |
 | POST | `/api/customer-complaints/{id}/link-capa` | CREATE |
-| POST | `/api/customer-complaints/{id}/create-capa` | CREATE |
+| POST | `/api/customer-complaints/{id}/create-capa` | 客户质量 CREATE + CAPA CREATE |
 | POST | `/api/customer-complaints/{id}/link-fmea` | CREATE |
 | POST | `/api/customer-complaints/{id}/create-scar` | CREATE |
 

@@ -96,6 +96,13 @@ async def test_readonly_characteristic_consumer_and_source_delete_both_orders(sy
         source = SpecialCharacteristic(sc_id=uuid.uuid4(), sc_code="LINK-RACE", sc_name="Linked", sc_type="CC",
             source_fmea_id=ids[5], source_node_id="wf1", source_characteristic_id=uuid.UUID(IDS[4]),
             source_type="PFMEA", factory_id=ids[0], product_line_code="LINE")
+        # This race tests two authorized operations. Grant the separate
+        # planning EDIT and special-characteristic CREATE rights for this case.
+        from app.models.role import RolePermission
+        planning = await db.scalar(select(RolePermission).where(
+            RolePermission.role_id == ids[2], RolePermission.module == "planning"))
+        planning.permission_level = 3
+        db.add(RolePermission(role_id=ids[2], module="special_characteristic", permission_level=2))
         db.add(source)
         await db.commit()
     original = sync.stage_cp_version
