@@ -1,0 +1,25 @@
+@media (max-width: 767px) {
+  .log-management__filters {
+    gap: 8px;
+  }
+
+  .log-management__filters .ant-form-item {
+    margin-inline-end: 0;
+    max-width: 100%;
+  }
+
+  .log-management__filters .ant-picker {
+    max-width: 100%;
+  }
+
+  .log-management__date-popup .ant-picker-datetime-panel {
+    flex-direction: column;
+    max-height: 60dvh;
+    overflow-y: auto;
+  }
+
+  .log-management__date-popup .ant-picker-datetime-panel .ant-picker-time-panel {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--qf-border);
+  }
+}

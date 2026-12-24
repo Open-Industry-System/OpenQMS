@@ -105,6 +105,15 @@ test.describe("工作台工程师", () => {
     const main = await openWorkbench(page);
     await expectAbove(section(main, "质量数据"), taskSection(main));
     await expect(section(main, "集团质量看板")).toHaveCount(0);
+    await expect.poll(() => main.locator(".dashboard-grid").evaluate((grid) => {
+      const { left, right, width } = grid.getBoundingClientRect();
+      const items = Array.from(grid.querySelectorAll(".react-grid-item"));
+      return width >= 240 && items.length > 0 && items.every((item) => {
+        const bounds = item.getBoundingClientRect();
+        return bounds.left >= left - 1 && bounds.right <= right + 1;
+      });
+    })).toBe(true);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   });
 
   test("WB-05 异常来料数字沿用时段和厂线回查原记录", async ({ page }) => {
@@ -303,6 +312,23 @@ test.describe("工作台管理者", () => {
 
 test.describe("工作台管理员", () => {
   test.use({ role: "admin" });
+
+  test("WB-01 窄屏编辑布局时只横向滚动网格", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const main = await openWorkbench(page);
+    await main.getByRole("button", { name: /编辑布局$/ }).click();
+    const editor = main.getByRole("region", { name: "编辑布局" });
+    await expect(editor).toBeVisible();
+    await expect(editor.getByTitle("拖动组件").first()).toBeVisible();
+    await expect.poll(() => editor.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+    await editor.hover();
+    await page.mouse.wheel(260, 0);
+    await expect.poll(() => editor.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await main.getByRole("button", { name: /取\s*消$/ }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(section(main, "质量数据")).toBeVisible();
+  });
 
   test("WB-15 Admin 的同厂汇总可看到两条苏州授权产品线", async ({ page }) => {
     await openWorkbench(page);

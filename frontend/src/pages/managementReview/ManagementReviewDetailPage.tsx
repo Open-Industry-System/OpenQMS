@@ -111,7 +111,7 @@ export default function ManagementReviewDetailPage() {
         children: data && src.key === "quality_goals" ? (
           <ReviewQualityInput input={data as Record<string, unknown>} asOf={String(review.data_package.as_of || "")} />
         ) : data ? (
-          <Descriptions column={2} size="small" bordered>
+          <Descriptions column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }} size="small" bordered>
             {Object.entries(data as Record<string, unknown>).map(([k, v]) => (
               <Descriptions.Item key={k} label={k}>
                 {typeof v === "object" ? JSON.stringify(v) : String(v ?? "-")}
@@ -256,7 +256,7 @@ export default function ManagementReviewDetailPage() {
       <Space direction="vertical" style={{ width: "100%" }} size="large">
         {/* Basic info */}
         <DataCard title={<Space><span>{review.doc_no}</span><StatusBadge status={statusColor[s] || "info"}>{statusMap[s]}</StatusBadge></Space>}>
-          <Descriptions column={2}>
+          <Descriptions column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }}>
             <Descriptions.Item label={t("descriptions.title", "评审主题")}>{review.title}</Descriptions.Item>
             <Descriptions.Item label={t("descriptions.reviewDate", "评审日期")}>{review.review_date}</Descriptions.Item>
             <Descriptions.Item label={t("descriptions.actualDate", "实际日期")}>{review.actual_date || "-"}</Descriptions.Item>

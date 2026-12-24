@@ -42,7 +42,41 @@
 		reverse_proxy backend:8000
 	}
 
+	@crawl_files path /robots.txt /sitemap.xml
+	handle @crawl_files {
+		@private_robots {
+			path /robots.txt
+			not host qms.smartindustry.world
+		}
+		respond @private_robots "User-agent: *\nDisallow: /\n"
+
+		@private_site not host qms.smartindustry.world
+		respond @private_site 404
+
+		root * /srv
+		file_server
+	}
+
 	handle {
+		@public_home {
+			host qms.smartindustry.world
+			path /
+		}
+		header @public_home Link "<https://qms.smartindustry.world/>; rel=\"canonical\""
+
+		@other_pages {
+			not {
+				host qms.smartindustry.world
+				path /
+			}
+		}
+		header @other_pages {
+			X-Robots-Tag noindex
+			match {
+				header Content-Type text/html*
+			}
+		}
+
 		root * /srv
 		try_files {path} /index.html
 		file_server

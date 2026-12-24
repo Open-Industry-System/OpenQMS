@@ -25,6 +25,14 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 `/` 是路由保护约定的唯一显式公开例外；`/login` 是认证入口。`/dashboard` 与所有质量业务路由继续由 `ProtectedRoute`、RBAC、工厂和产品线范围保护。公开首页不等于公开业务数据。业务用户的 access JWT 最长有效 120 分钟。每次请求核对当前浏览器的服务端会话。退出登录撤销本次会话，重置密码或停用账号撤销该用户的全部会话，提交后旧令牌不能再访问业务接口。升级须同步更新所有 API 实例。旧版缺少 `sid` 的访问令牌会收到 401，有效的刷新令牌可换取新版令牌，否则需重新登录。
 
+#### 公开首页的搜索收录
+
+`qms.smartindustry.world` 的 `/robots.txt` 和 `/sitemap.xml` 由 Caddy 在 SPA 回退前直接提供。站点地图只列出公网首页。首页通过 HTTP `Link` 响应头声明规范 URL `https://qms.smartindustry.world/`，带 UTM 的首页也使用相同规范 URL。首页标题、摘要和分享元数据在[网页入口](../frontend/index.html)中维护。
+
+登录和业务页面的 HTML 返回 `X-Robots-Tag: noindex`。私网和普通 PR 预览返回禁止抓取的 `robots.txt`，`/sitemap.xml` 返回 404，HTML 返回 `noindex`。
+
+合并后先按[受信控制器安装流程](oracle-production-setup.md)同步生产与预览 Caddy 配置，再按正常发布流程更新 Web 容器。发布后确认两个搜索文件分别返回纯文本和 XML，带 UTM 的首页仍声明同一规范 URL，登录页返回 `noindex`，再在 Search Console 提交站点地图。
+
 #### 浏览器会话与第三方脚本
 
 公开站、预览和私有部署共用的 [SPA 入口](../frontend/index.html) 已停用 A7s 外部脚本，原统计和漏斗不再采集。生产 Caddy 和边缘 Caddy 仅允许执行同源脚本。更新静态文件时应同步更新代理配置并清理旧入口缓存。后续如需恢复统计，应使用独立的未登录来源，禁止该来源访问应用存储。
@@ -32,6 +40,19 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 浏览器通过 HTTPS 同源登录，需保留原始 Host、Origin 和自定义请求头。登录请求使用 `X-OpenQMS-Browser: login`，刷新和退出请求携带当前访问 JWT 的公开 `sid` 作为该请求头。服务端核验来源和签名会话，刷新凭据只放在会话专属、无 Domain、路径为 `/api/auth` 的 HttpOnly、SameSite=Strict Cookie 中，生产与 HTTPS 强制 Secure。HTTP 测试入口不支持生产会话续期。跨标签页访问 JWT 继续使用 Bearer 鉴权以及本地代次检查，禁止将 API 响应、请求头和 Cookie 写入日志。
 
 本次升级需同时更新后端、前端及代理。前端启动时清除旧版可读的刷新令牌，原会话最迟在访问令牌到期时需重新登录。非浏览器 SDK 继续使用原 JSON 刷新协议，不携带浏览器专用头或 Origin。
+
+##### 推广归因与验收
+
+对外分享时使用以下首页链接。第一轮推广统一用 `utm_campaign=openqms_demo`，按分发渠道使用表中的来源和媒介。后续活动可换活动名，来源和媒介沿用现有值。登录页只接收由 1 到 64 个小写字母、数字或下划线组成的标签值。推广参数使用表中的通用命名，避免加入联系人、公司、单据或口令。
+
+| 用途 | 可复制链接 |
+|------|-----------|
+| 团队转发 | `https://qms.smartindustry.world/?utm_source=openqms_team&utm_medium=share&utm_campaign=openqms_demo` |
+| 合作伙伴 | `https://qms.smartindustry.world/?utm_source=partner&utm_medium=referral&utm_campaign=openqms_demo` |
+| 社群 | `https://qms.smartindustry.world/?utm_source=community&utm_medium=social&utm_campaign=openqms_demo` |
+| 内部验收 | `https://qms.smartindustry.world/?utm_source=internal_qa&utm_medium=internal&utm_campaign=openqms_demo_qa` |
+
+在隔离浏览器会话中使用内部验收链接，核对首页到登录页只保留符合规则的三项 UTM，登录后的 `/dashboard` 使用干净地址。检查浏览器没有请求外部统计脚本或上报访客数据。旧版 A7s 漏斗仅保留历史数据。
 
 ### 1.2 环境文件与生产包装器
 

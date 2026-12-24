@@ -45,7 +45,22 @@
 			header_up X-OpenQMS-Client {client_ip}
 		}
 	}
+
+	handle /robots.txt {
+		respond "User-agent: *\nDisallow: /\n"
+	}
+
+	handle /sitemap.xml {
+		respond 404
+	}
+
 	handle {
+		header {
+			X-Robots-Tag noindex
+			match {
+				header Content-Type text/html*
+			}
+		}
 		root * /srv
 		try_files {path} /index.html
 		file_server

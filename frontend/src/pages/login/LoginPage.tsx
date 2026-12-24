@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState, type ComponentRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Form, Input, Button, Typography, App, Alert, Space } from "antd";
 import { UserOutlined, LockOutlined } from "@ant-design/icons";
+import { isAxiosError } from "axios";
 import { useTranslation } from "react-i18next";
 import { useAuthStore } from "../../store/authStore";
 import { track } from "../../utils/a7s";
@@ -9,10 +10,13 @@ import LanguageSwitcher from "../../components/LanguageSwitcher";
 import { getAdditionalDemoRole, getPublicDemoConfig } from "../../config/publicDemo";
 
 const { Title, Text } = Typography;
+type LoginFeedback = "loginError" | "loginUnavailable" | "loginRateLimited";
 
 export default function LoginPage() {
   const { t } = useTranslation("login");
   const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState<LoginFeedback | null>(null);
+  const submitButton = useRef<ComponentRef<typeof Button>>(null);
   const login = useAuthStore((s) => s.login);
   const navigate = useNavigate();
   const { message } = App.useApp();
@@ -32,14 +36,22 @@ export default function LoginPage() {
   const showDemo = Boolean(configuredDemo && (isMultiRoleDemo || searchParams.get("demo") === "viewer"));
 
   const onFinish = async (values: { username: string; password: string }) => {
+    setFeedback(null);
     setLoading(true);
     try {
       await login(values.username, values.password);
       track("login_succeeded");
       message.success(t("loginSuccess"));
       navigate("/dashboard", { replace: true });
-    } catch {
-      message.error(t("loginError"));
+    } catch (error) {
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      if (status === 401 || status === 403) {
+        setFeedback("loginError");
+      } else if (status === 429) {
+        setFeedback("loginRateLimited");
+      } else {
+        setFeedback("loginUnavailable");
+      }
     } finally {
       setLoading(false);
     }
@@ -164,42 +176,35 @@ export default function LoginPage() {
           {showDemo && (
             <Alert
               type="info"
-              showIcon
               message={t(isMultiRoleDemo ? "demo.multiRoleTitle" : "demo.title")}
               description={(
-                <Space direction="vertical" size={isMultiRoleDemo ? 6 : 8} style={{ width: "100%" }}>
+                <Space direction="vertical" size={8}>
                   <Text>{t(isMultiRoleDemo ? "demo.sharedWarning" : "demo.description")}</Text>
-                  {demoAccounts.map((account) => {
-                    const role = t(`demo.roles.${account.role}`);
-                    return (
-                      <Space direction="vertical" size={2} key={account.role} style={{ width: "100%" }}>
-                        <Text strong>{role}</Text>
-                        <Text>
-                          {t("demo.username")}: <Text code style={{ wordBreak: "break-all" }}>{account.username}</Text>
-                        </Text>
-                        <Text>
-                          {t("demo.password")}: <Text code style={{ wordBreak: "break-all" }}>{account.password}</Text>
-                        </Text>
-                        <Button
-                          type="link"
-                          onClick={() => form.setFieldsValue({
+                  <Space wrap size={8}>
+                    {demoAccounts.map((account) => (
+                      <Button
+                        key={account.role}
+                        disabled={loading}
+                        onClick={() => {
+                          form.setFieldsValue({
                             username: account.username,
                             password: account.password,
-                          })}
-                          style={{ padding: 0, alignSelf: "flex-start" }}
-                        >
-                          {t("demo.fill", { role })}
-                        </Button>
-                      </Space>
-                    );
-                  })}
+                          });
+                          setFeedback(null);
+                          submitButton.current?.focus();
+                        }}
+                      >
+                        {t("demo.fill", { role: t(`demo.roles.${account.role}`) })}
+                      </Button>
+                    ))}
+                  </Space>
                 </Space>
               )}
               style={{ marginBottom: 24 }}
             />
           )}
 
-          <Form form={form} onFinish={onFinish} size="large" layout="vertical">
+          <Form form={form} onFinish={onFinish} onValuesChange={() => setFeedback(null)} size="large" layout="vertical">
             <Form.Item
               name="username"
               rules={[{ required: true, message: t("usernameRequired") }]}
@@ -208,6 +213,7 @@ export default function LoginPage() {
               <Input
                 prefix={<UserOutlined style={{ color: "var(--qf-cyan)", marginRight: 8 }} />}
                 placeholder={t("username")}
+                autoComplete="username"
                 style={{
                   background: "var(--qf-bg-input)",
                   borderColor: "var(--qf-border)",
@@ -224,6 +230,7 @@ export default function LoginPage() {
               <Input.Password
                 prefix={<LockOutlined style={{ color: "var(--qf-cyan)", marginRight: 8 }} />}
                 placeholder={t("password")}
+                autoComplete="current-password"
                 style={{
                   background: "var(--qf-bg-input)",
                   borderColor: "var(--qf-border)",
@@ -233,10 +240,13 @@ export default function LoginPage() {
               />
             </Form.Item>
             <Form.Item style={{ marginBottom: 0 }}>
+              {feedback && <Alert type="error" message={t(feedback)} style={{ marginBottom: 12 }} />}
               <Button
+                ref={submitButton}
                 type="primary"
                 htmlType="submit"
                 loading={loading}
+                aria-busy={loading}
                 block
                 size="large"
                 style={{
@@ -251,6 +261,25 @@ export default function LoginPage() {
               </Button>
             </Form.Item>
           </Form>
+
+          {showDemo && (
+            <details style={{ marginTop: 16 }}>
+              <summary>{t("demo.showCredentials")}</summary>
+              <Space direction="vertical" size={8} style={{ marginTop: 8 }}>
+                {demoAccounts.map((account) => (
+                  <Space direction="vertical" size={2} key={account.role}>
+                    <Text strong>{t(`demo.roles.${account.role}`)}</Text>
+                    <Text>
+                      {t("demo.username")}: <Text code style={{ wordBreak: "break-all" }}>{account.username}</Text>
+                    </Text>
+                    <Text>
+                      {t("demo.password")}: <Text code style={{ wordBreak: "break-all" }}>{account.password}</Text>
+                    </Text>
+                  </Space>
+                ))}
+              </Space>
+            </details>
+          )}
         </div>
 
         <div style={{ textAlign: "center", marginTop: 16 }}>

@@ -24,6 +24,7 @@ import { orderStructureNodes } from '../../../utils/wizardStructureOrder';
 import { createWizardFailureChain, ensureCauseControls } from '../../../utils/wizardGraphNormalize';
 import CharacteristicEditor from '../../../components/fmea/CharacteristicEditor';
 import { updateFunctionCharacteristics } from '../../../utils/fmeaCharacteristics';
+import './FMEALayout.css';
 
 const { Title } = Typography;
 const designFunctionTypes = new Map([
@@ -448,14 +449,14 @@ export default function DFMEAWizardPage() {
             ))}
           </div>
         )}
-        <Space style={{ marginBottom: 12 }}>
+        <Space wrap style={{ marginBottom: 12 }}>
           <Button size="small" icon={<PlusOutlined />} onClick={() => handleAddNode('System')}>{t('wizard.structure.addSystem')}</Button>
           <Button size="small" icon={<PlusOutlined />} onClick={() => addAttachedParamNode('Interface')}>{t('wizard.structure.addInterface')}</Button>
         </Space>
         {structureNodes.length === 0 && <Empty description={t('wizard.structure.empty')} />}
         {orderedStructureNodes.map(node => (
           <Card key={node.id} size="small" style={{ marginBottom: 8, marginLeft: depthOfAny(node) * 20 }}>
-            <Space>
+            <Space wrap>
               <Tag color={TYPE_COLORS[node.type]}>{typeLabel(node.type)}</Tag>
               <Input size="small" value={node.name} style={{ width: 200 }}
                 onChange={e => handleRenameNode(node.id, e.target.value)} />
@@ -834,13 +835,13 @@ export default function DFMEAWizardPage() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+    <div className="qf-fmea-wizard">
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 16px', borderBottom: '1px solid var(--qf-border)' }}>
+      <div className="qf-fmea-wizard__header">
         <Title level={4} style={{ margin: 0 }}>
           {t('wizard.page.title')} — {fmea?.document_no}
         </Title>
-        <Space>
+        <Space wrap>
           <span aria-live="polite">{saveStatusLabel[saveStatus]}</span>
           <Button onClick={handleBackToList} icon={<ArrowLeftOutlined />}>{t('wizard.page.backToList')}</Button>
           <Button type="primary" onClick={() => {
@@ -853,9 +854,9 @@ export default function DFMEAWizardPage() {
       </div>
 
       {/* Body */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      <div className="qf-fmea-wizard__body">
         {/* Left sidebar */}
-        <div style={{ width: 280, flexShrink: 0, overflow: 'auto', background: 'var(--qf-bg-panel)' }}>
+        <div className="qf-fmea-wizard__sidebar">
           <WizardSidebar
             currentStep={currentStep}
             onStepClick={goToStep}
@@ -868,7 +869,7 @@ export default function DFMEAWizardPage() {
         </div>
 
         {/* Right content area */}
-        <div style={{ flex: 1, overflow: 'auto', padding: '16px 24px' }}>
+        <div className="qf-fmea-wizard__main">
           <WizardGuidanceCard stepIndex={currentStep} />
 
           {/* Step content — renderers added in Tasks 10-12 */}
@@ -877,7 +878,7 @@ export default function DFMEAWizardPage() {
           </div>
 
           {/* Bottom navigation */}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 24, paddingTop: 16, borderTop: '1px solid var(--qf-border)' }}>
+          <div className="qf-fmea-wizard__footer">
             {currentStep > 0 && (
               <Button onClick={() => goToStep(currentStep - 1)}>{t('wizard.page.prevStep')}</Button>
             )}

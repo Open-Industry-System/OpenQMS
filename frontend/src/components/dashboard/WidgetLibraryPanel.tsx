@@ -66,8 +66,8 @@ export default function WidgetLibraryPanel({ onAddWidget }: WidgetLibraryPanelPr
 
   return (
     <div
+      className="dashboard-widget-library"
       style={{
-        width: 240,
         height: "100%",
         borderRight: `1px solid ${token.colorBorderSecondary}`,
         padding: 16,

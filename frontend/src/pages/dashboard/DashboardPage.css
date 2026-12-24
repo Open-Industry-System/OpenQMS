@@ -1,0 +1,55 @@
+.dashboard-workspace {
+  display: flex;
+  min-width: 0;
+}
+
+.dashboard-workspace__content {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 24px;
+}
+
+.dashboard-workspace--editing .dashboard-workspace__content,
+.dashboard-task-views {
+  overflow-x: auto;
+}
+
+.dashboard-workspace--editing .dashboard-grid {
+  min-width: 1200px;
+}
+
+.dashboard-widget-library {
+  width: 240px;
+  flex: 0 0 auto;
+}
+
+.dashboard-task-views {
+  margin-bottom: 10px;
+}
+
+@media (max-width: 767px) {
+  .dashboard-workspace--editing {
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .dashboard-widget-library {
+    width: 100%;
+  }
+}
+
+.dashboard-grid__move {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 32px;
+  z-index: 11;
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 4px;
+  background: var(--qf-bg-elevated);
+  color: var(--qf-text-primary);
+  cursor: grab;
+  touch-action: none;
+}

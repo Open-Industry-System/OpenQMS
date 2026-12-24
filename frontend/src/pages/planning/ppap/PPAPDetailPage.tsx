@@ -261,7 +261,7 @@ export default function PPAPDetailPage() {
       actions={<Space wrap>{actionButtons()}</Space>}
     >
       <DataCard title={t("label.ppapInfo")} style={{ marginBottom: 16 }}>
-        <Descriptions column={2} bordered size="small">
+        <Descriptions column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }} bordered size="small">
           <Descriptions.Item label={t("column.supplier")}>{ppap.supplier_name || ppap.supplier_id}</Descriptions.Item>
           <Descriptions.Item label={t("column.partNo")}>{ppap.part_no}</Descriptions.Item>
           <Descriptions.Item label={t("column.partName")}>{ppap.part_name}</Descriptions.Item>
@@ -279,7 +279,7 @@ export default function PPAPDetailPage() {
             <Descriptions.Item label={t("package.customerRequirements")}>{ppap.customer_requirement_version || "—"}</Descriptions.Item>
           </>}
           <Descriptions.Item label={t("label.submissionDate")}>{ppap.submission_date || "-"}</Descriptions.Item>
-          <Descriptions.Item label={t("label.notes")} span={2}>{ppap.notes || "-"}</Descriptions.Item>
+          <Descriptions.Item label={t("label.notes")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>{ppap.notes || "-"}</Descriptions.Item>
         </Descriptions>
       </DataCard>
 

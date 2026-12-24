@@ -56,6 +56,7 @@ MODULES = {
         ("tests/fmea/test_pfmea_*.py",),
         ("pfmea-gates.spec.ts",),
         ("src/utils/pfmeaScores.contract.test.ts", "src/pages/planning/fmea/pfmeaChains.contract.test.tsx",
+         "src/pages/planning/fmea/FMEAListPage.test.tsx",
          "src/components/agent/AgentPFMEADrafts.gate.test.tsx"),
     ),
     "control-plan": module("control-plan", "control_plan", frontend=(

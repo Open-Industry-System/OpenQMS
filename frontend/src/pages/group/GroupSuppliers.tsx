@@ -82,6 +82,7 @@ export default function GroupSuppliersPage() {
             dataSource={suppliers}
             rowKey="name"
             pagination={{ pageSize: 20 }}
+            scroll={{ x: "max-content" }}
             className="qf-table"
           />
         )}

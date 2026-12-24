@@ -332,7 +332,7 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
     <Drawer
       title="Agent 任务"
       open={ctx.open}
-      width={560}
+      width="min(560px, 100vw)"
       onClose={() => ctx.setOpen(false)}
       afterOpenChange={open => {
         if (!open)

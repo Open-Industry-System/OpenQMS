@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { Table, Button, Tag, Form, Input, Select, Switch, Space, Modal, Popconfirm, App } from "antd";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Alert, Table, Button, Tag, Form, Input, Select, Switch, Space, Modal, Popconfirm, App } from "antd";
 import { PlusOutlined, FileTextOutlined, DeleteOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { listFMEAs, createFMEA, deleteFMEA } from "../../../api/fmea";
@@ -11,6 +11,7 @@ import { useAuthStore } from "../../../store/authStore";
 import { usePermission } from "../../../hooks/usePermission";
 import { useProductLineStore } from "../../../store/productLineStore";
 import { PageShell, StatusBadge } from "../../../components/design";
+import { isConfiguredWritableDemoAccount } from "../../../config/publicDemo";
 
 export default function FMEAListPage() {
   const { t, i18n } = useTranslation("fmea");
@@ -33,11 +34,15 @@ export default function FMEAListPage() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
-  const [modalOpen, setModalOpen] = useState(false);
   const [form] = Form.useForm();
   const navigate = useNavigate();
-  const _user = useAuthStore((s) => s.user);
+  const { state: navigationState } = useLocation();
+  const username = useAuthStore((s) => s.user?.username);
   const { canEdit } = usePermission();
+  const canEditFmea = canEdit("fmea");
+  const demoEntry = canEditFmea && navigationState?.startDemoFmea === true && isConfiguredWritableDemoAccount(username);
+  const [createMode, setCreateMode] = useState<"demo" | "standard" | null>(demoEntry ? "demo" : null);
+  const showDemoExample = createMode === "demo" && demoEntry;
   const productLine = useProductLineStore((s) => s.selected);
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -128,7 +133,7 @@ export default function FMEAListPage() {
       const fmea = await createFMEA(values);
       track("fmea_created");
       message.success(t("messages.createSuccess"));
-      setModalOpen(false);
+      setCreateMode(null);
       form.resetFields();
       if (values.fmea_type === "DFMEA") {
         navigate(`/fmea/wizard/${fmea.fmea_id}`);
@@ -141,6 +146,19 @@ export default function FMEAListPage() {
       const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
       message.error(formatFMEAError(detail, t) || t("messages.createFailed"));
     }
+  };
+
+  const fillDemoExample = () => {
+    form.setFieldsValue({
+      fmea_type: "PFMEA",
+      document_no: `DEMO-PFMEA-${crypto.randomUUID()}`,
+      title: t("create.demo.exampleTitle"),
+    });
+  };
+
+  const closeCreateModal = () => {
+    if (createMode === "demo") form.resetFields();
+    setCreateMode(null);
   };
 
   const handleDelete = async (record: FMEADocument) => {
@@ -232,8 +250,8 @@ export default function FMEAListPage() {
     },
   ];
 
-  const actions = canEdit('fmea') ? (
-    <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)} data-e2e="fmea-create">
+  const actions = canEditFmea ? (
+    <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateMode("standard")} data-e2e="fmea-create">
       {t("list.newFMEA")}
     </Button>
   ) : null;
@@ -306,11 +324,26 @@ export default function FMEAListPage() {
 
       <Modal
         title={t("create.title")}
-        open={modalOpen}
+        open={createMode !== null && canEditFmea}
+        centered={showDemoExample}
+        styles={showDemoExample ? { body: { maxHeight: "calc(100dvh - 160px)", overflowY: "auto" } } : undefined}
         onOk={() => form.submit()}
-        onCancel={() => setModalOpen(false)}
+        onCancel={closeCreateModal}
         okButtonProps={{ className: "qf-btn-primary" }}
       >
+        {showDemoExample && (
+          <Alert
+            type="info"
+            message={t("create.demo.label")}
+            description={
+              <Space direction="vertical">
+                <span>{t("create.demo.description")}</span>
+                <Button onClick={fillDemoExample}>{t("create.demo.fill")}</Button>
+              </Space>
+            }
+            style={{ marginBottom: 16 }}
+          />
+        )}
         <Form form={form} layout="vertical" onFinish={handleCreate} initialValues={{ fmea_type: "PFMEA" }}>
           <Form.Item name="fmea_type" label={t("create.type")} rules={[{ required: true, message: t("create.typeRequired") }]}>
             <Select

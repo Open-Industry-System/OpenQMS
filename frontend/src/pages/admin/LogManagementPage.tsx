@@ -5,6 +5,9 @@ import type { Dayjs } from "dayjs";
 import { PageShell } from "../../components/design";
 import { listAuditLogs, listLoginLogs, listSystemLogs } from "../../api/logs";
 import type { PaginatedResponse, AuditLogItem, LoginLogItem, SystemLogItem } from "../../types";
+import "./LogManagementPage.css";
+
+const datePickerClasses = { popup: { root: "log-management__date-popup" } };
 
 function rangeParams(range: [Dayjs | null, Dayjs | null] | null): Record<string, string> {
   if (!range || !range[0] || !range[1]) return {};
@@ -36,11 +39,11 @@ function AuditTab() {
 
   return (
     <>
-      <Form form={form} layout="inline" style={{ marginBottom: 16 }}>
+      <Form form={form} layout="inline" className="log-management__filters" style={{ marginBottom: 16 }}>
         <Form.Item name="table_name"><Input placeholder={t("filters.table_name")} allowClear /></Form.Item>
         <Form.Item name="action"><Input placeholder={t("filters.action")} allowClear /></Form.Item>
         <Form.Item name="operated_by"><Input placeholder={t("filters.operated_by")} allowClear /></Form.Item>
-        <Form.Item name="range"><DatePicker.RangePicker showTime /></Form.Item>
+        <Form.Item name="range"><DatePicker.RangePicker showTime classNames={datePickerClasses} /></Form.Item>
         <Form.Item><Button type="primary" onClick={onSearch}>{t("filters.search")}</Button></Form.Item>
       </Form>
       <Table
@@ -96,7 +99,7 @@ function LoginTab() {
 
   return (
     <>
-      <Form form={form} layout="inline" style={{ marginBottom: 16 }}>
+      <Form form={form} layout="inline" className="log-management__filters" style={{ marginBottom: 16 }}>
         <Form.Item name="username"><Input placeholder={t("filters.username")} allowClear /></Form.Item>
         <Form.Item name="success" initialValue="all">
           <Select style={{ width: 120 }} options={[
@@ -105,7 +108,7 @@ function LoginTab() {
             { value: "false", label: t("filters.fail") },
           ]} />
         </Form.Item>
-        <Form.Item name="range"><DatePicker.RangePicker showTime /></Form.Item>
+        <Form.Item name="range"><DatePicker.RangePicker showTime classNames={datePickerClasses} /></Form.Item>
         <Form.Item><Button type="primary" onClick={onSearch}>{t("filters.search")}</Button></Form.Item>
       </Form>
       <Table
@@ -156,7 +159,7 @@ function SystemTab() {
 
   return (
     <>
-      <Form form={form} layout="inline" style={{ marginBottom: 16 }}>
+      <Form form={form} layout="inline" className="log-management__filters" style={{ marginBottom: 16 }}>
         <Form.Item name="level">
           <Select allowClear style={{ width: 140 }} placeholder={t("filters.level")} options={[
             { value: "WARNING", label: "WARNING" },
@@ -165,7 +168,7 @@ function SystemTab() {
           ]} />
         </Form.Item>
         <Form.Item name="logger_name"><Input placeholder={t("filters.logger_name")} allowClear /></Form.Item>
-        <Form.Item name="range"><DatePicker.RangePicker showTime /></Form.Item>
+        <Form.Item name="range"><DatePicker.RangePicker showTime classNames={datePickerClasses} /></Form.Item>
         <Form.Item><Button type="primary" onClick={onSearch}>{t("filters.search")}</Button></Form.Item>
       </Form>
       <Table

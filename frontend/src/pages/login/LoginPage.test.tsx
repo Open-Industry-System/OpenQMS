@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { App as AntdApp } from "antd";
 import LoginPage from "./LoginPage";
+import PublicHomePage from "../public/PublicHomePage";
 import i18n from "../../i18n";
 
 const login = vi.hoisted(() => vi.fn());
@@ -26,33 +27,66 @@ function configureMultiRoleDemo(configuredAccounts = accounts) {
 function renderLogin(path = "/login?demo=viewer") {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <AntdApp><LoginPage /></AntdApp>
+      <AntdApp>
+        <Routes>
+          <Route path="/" element={<PublicHomePage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/dashboard" element={<h1>Dashboard</h1>} />
+        </Routes>
+      </AntdApp>
     </MemoryRouter>,
   );
 }
 
 beforeEach(async () => {
   vi.unstubAllEnvs();
-  vi.clearAllMocks();
+  login.mockReset();
   await i18n.changeLanguage("en-US");
 });
 
 describe("LoginPage public demo", () => {
-  it("only tracks successful login and tolerates a broken tracker", async ({ onTestFinished }) => {
+  it("opens demo login from home, prefills Engineer and reports success only after explicit login", async ({
+    onTestFinished,
+  }) => {
+    configureMultiRoleDemo();
     const tracker = vi.fn(() => { throw new Error("blocked"); });
     vi.stubGlobal("a7s", tracker);
     onTestFinished(() => { vi.unstubAllGlobals(); });
-    login.mockRejectedValueOnce(new Error("denied")).mockResolvedValueOnce(undefined);
-    renderLogin("/login");
-    fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "viewer" } });
-    fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "sentinel" } });
+    login.mockRejectedValueOnce({ isAxiosError: true, response: { status: 401 } }).mockResolvedValueOnce(undefined);
+    renderLogin("/");
+    fireEvent.click(screen.getByRole("link", { name: "Online demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use Quality engineer account" }));
     const submit = screen.getByRole("button", { name: "Login" });
+    expect(submit).toHaveFocus();
+    expect(login).not.toHaveBeenCalled();
+
     fireEvent.click(submit);
     await screen.findByText("Invalid username or password");
-    expect(tracker).not.toHaveBeenCalled();
-    fireEvent.click(submit);
-    await screen.findByText("Login successful");
-    expect(tracker.mock.calls).toEqual([["login_succeeded"]]);
+    expect(login).toHaveBeenLastCalledWith(accounts[1].username, accounts[1].password);
+    expect(tracker.mock.calls).toEqual([["demo_clicked"]]);
+    expect(screen.queryByRole("heading", { name: "Dashboard" })).not.toBeInTheDocument();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Login" })).toHaveAttribute("aria-busy", "false"));
+    fireEvent.click(screen.getByRole("button", { name: "Login" }));
+    await screen.findByRole("heading", { name: "Dashboard" });
+    expect(login).toHaveBeenCalledTimes(2);
+    expect(tracker.mock.calls).toEqual([["demo_clicked"], ["login_succeeded"]]);
+  });
+
+  it.each([
+    [undefined, "Could not sign in. Check your connection and try again."],
+    [429, "Too many sign-in attempts. Wait a moment and try again."],
+  ])("shows actionable feedback for login status %s and clears it when changing roles", async (status, message) => {
+    configureMultiRoleDemo();
+    login.mockRejectedValueOnce({ isAxiosError: true, response: { status } });
+    renderLogin("/login");
+
+    fireEvent.click(screen.getByRole("button", { name: "Use Quality engineer account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Login" }));
+    await screen.findByText(message);
+    fireEvent.click(screen.getByRole("button", { name: "Use Viewer account" }));
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(login).toHaveBeenCalledTimes(1);
   });
 
   it("shows no credentials when public demo is disabled", () => {
@@ -78,6 +112,7 @@ describe("LoginPage public demo", () => {
     unmount();
 
     renderLogin("/login?demo=viewer");
+    fireEvent.click(screen.getByText("Show demo credentials"));
     expect(screen.getByText("readonly-demo")).toBeInTheDocument();
     expect(screen.getByText("public-readonly-password")).toBeInTheDocument();
     expect(screen.getByText(/viewer read-only demo/i)).toBeInTheDocument();
@@ -88,6 +123,7 @@ describe("LoginPage public demo", () => {
     renderLogin(path);
 
     expect(screen.getByText("Shared writable demo")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Show demo credentials"));
     for (const account of accounts) {
       expect(screen.getByText(account.role)).toBeInTheDocument();
       expect(screen.getByText(account.username)).toBeInTheDocument();
@@ -118,6 +154,7 @@ describe("LoginPage public demo", () => {
     configureMultiRoleDemo(sharedPreviewAccounts);
     renderLogin("/login");
 
+    fireEvent.click(screen.getByText("Show demo credentials"));
     for (const account of sharedPreviewAccounts) {
       expect(screen.getByText(account.username)).toBeInTheDocument();
       expect(screen.getByText(account.password)).toBeInTheDocument();

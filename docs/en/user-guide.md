@@ -10,6 +10,8 @@ This document covers general OpenQMS operations, including login, navigation, pe
 2. Enter your username and password on the login page.
 3. After successful login, you will be automatically redirected to the dashboard.
 
+When a public demo is enabled, choose **Online demo** on the homepage and select a demo role on the login page. This fills the form and moves focus to **Login** for you to submit. Open **Show demo credentials** to enter them manually.
+
 **Token Expiration**: The system uses JWT authentication with a 120-minute token validity period. Once expired, you must log in again. Automatic token refresh is not yet supported.
 
 ---
