@@ -41,6 +41,12 @@
 - [#81](https://github.com/Open-Industry-System/OpenQMS/pull/81) 合入后，测试机仍使用 16 项旧清单，核验主线的 18 项清单时拒绝发布。升级后 [#46 新版本](https://github.com/Open-Industry-System/OpenQMS/actions/runs/49988776612) 已就绪，真实聊天、向量、R6 和角色检查通过。
 - [自动同步](docs/shared-test-queue.md#自动同步控制器)在持锁的发布阶段检查主线摘要。Linux 临时目录实测 12 项通过，覆盖原子切换、旧版保留和异常拒绝。合入后在测试机升级接收器，核对活动租约和发布版本。生产宿主需单独升级。
 
+#### 2026-12-24 普通预览使用受信 Caddy 快照
+
+- Web 容器改为只读挂载本轮受信配置，发布前核验挂载，取消安装和比对宿主副本。R6 浏览器入口沿用专用配置。[升级与回滚说明](docs/oracle-preview-setup.md)。
+- 隔离验证通过宿主副本过旧或缺失、篡改拦截、普通与 R6 挂载及快照切换。Docker Desktop 上原版镜像在禁用全部容器能力时无法执行 Caddy，两组 HTTP 对照均使用移除低端口绑定能力的临时镜像和模拟 API。
+- 待合入主线后在新预览核对实际挂载。仍用于旧版回滚的文件应保留。本轮未更改共享机、生产入口或 #88 测试位。
+
 ### 2026-12-17 — 恢复 #46 共享报告并补充 R6 部署门禁
 
 - [#46 本轮部署](https://github.com/Open-Industry-System/OpenQMS/actions/runs/50014623814)对应 head `167833a7` 和合并提交 `9c056327`。旧租约已备份并试恢复。为本轮单独发放授权，修复本轮网关拒绝助手 POST 的问题。两组真实 Responses 探测通过，公网 Chromium 以演示工程师确认 D4 入口和右侧助手回答。留空报告供[员工验收](https://github.com/Open-Industry-System/OpenQMS/pull/46#issuecomment-6966518607)，D5 待 D4 确认和验证。

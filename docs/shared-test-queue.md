@@ -44,7 +44,7 @@ Mac 试跑已验证 #59 构建、Cloudflare 公网健康、三种演示账号登
 
 生产与预览发布共用[受信文件清单](../scripts/oracle-controller-files.txt)。在部署锁和操作锁内，宿主接收器先核对已安装文件和清单，再比较本次工作流要求的摘要。相同时直接接收发布包。不同则由宿主从固定的 OpenQMS 仓库浅拉取 `refs/heads/main`，在空目录中按该提交的清单提取普通文件。摘要匹配、两种控制器均可加载、租约仍有效后，原子交换目录。上个版本保留在同级 `oracle-production.previous.*`，已发放版本的控制器快照和数据保持原样。PR 源码只参与应用构建，无法指定同步来源。
 
-旧主机需在合入后[一次性升级接收器](oracle-production-setup.md#controller-updates)。接收器自身、独立队列程序、网关配置及模型密钥仍由管理员维护。若工作流提示 `trusted controller sync`，核对主机 Git、到 GitHub 的 HTTPS、现有清单完整性及运行时主线是否已前移。校验失败时保留旧控制器并停止部署。修复后对当前合格版本按下节重试。
+旧主机需在合入后[一次性升级接收器](oracle-production-setup.md#controller-updates)。接收器自身、独立队列程序、宿主边缘网关及模型密钥仍由管理员维护。[普通预览](oracle-preview-setup.md)的 Web 容器只读挂载本轮受信快照中的 Caddy 配置，R6 浏览器入口沿用专用覆盖配置。若工作流提示 `trusted controller sync`，核对主机 Git、到 GitHub 的 HTTPS、现有清单完整性及运行时主线是否已前移。校验失败时保留旧控制器并停止部署。修复后对当前合格版本按下节重试。
 
 ## 部署失败后重试
 

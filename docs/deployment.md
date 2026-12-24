@@ -29,7 +29,7 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 登录和业务页面的 HTML 返回 `X-Robots-Tag: noindex`。私网和普通 PR 预览返回禁止抓取的 `robots.txt`，`/sitemap.xml` 返回 404，HTML 返回 `noindex`。
 
-合并后先按[受信控制器安装流程](oracle-production-setup.md)同步生产与预览 Caddy 配置，再按正常发布流程更新 Web 容器。发布后确认两个搜索文件分别返回纯文本和 XML，带 UTM 的首页仍声明同一规范 URL，登录页返回 `noindex`，再在 Search Console 提交站点地图。
+合并后按[受信控制器安装流程](oracle-production-setup.md)同步生产入口配置，再按正常发布流程更新 Web 容器。[普通预览](oracle-preview-setup.md)直接挂载本轮受信控制器快照中的 Caddy 配置。发布后确认两个搜索文件分别返回纯文本和 XML，带 UTM 的首页仍声明同一规范 URL，登录页返回 `noindex`，再在 Search Console 提交站点地图。
 
 #### 公开演示站的 A7s 统计
 

@@ -156,7 +156,7 @@ services:
     <<: *bounded
     image: ${WEB_IMAGE:?immutable image ID required}
     volumes:
-      - /etc/openqms/preview-Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${PREVIEW_CADDYFILE:?}:/etc/caddy/Caddyfile:ro
     networks:
       private: {}
       edge:
