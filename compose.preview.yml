@@ -88,6 +88,7 @@ services:
     <<: *bounded
     image: neo4j:5-community
     user: neo4j
+    cpuset: "${PREVIEW_NEO4J_CPUSET:-}"
     mem_limit: 1g
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?}

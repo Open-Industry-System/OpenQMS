@@ -257,6 +257,10 @@ class PreviewRelease:
         self.verify()
         env = {'PATH': os.environ['PATH'], **self.settings(), 'PR_NUMBER':self.pr, 'PREVIEW_INITIALIZER_PATH':str(self.control / 'scripts/oracle-preview-initialize.py'), 'PREVIEW_TUNNEL_PATH':str(self.control / 'scripts/oracle-preview-db-tunnel.py')}
         env['PREVIEW_CADDYFILE'] = str(self.control / PREVIEW_CADDYFILE)
+        # Keep the server and cypher-shell on one vCPU during Mac VM cold starts.
+        # The existing half-core quota and PID limit still apply.
+        if self.shared_lease is not None and helper.mac_shared_profile() and 2 in os.sched_getaffinity(0):
+            env['PREVIEW_NEO4J_CPUSET'] = '2'
         env['MODEL_RELAY_PATH'] = str(self.control / 'deploy/model-relay.py')
         ids = images or self.tags()
         env.update(BACKEND_IMAGE=ids['backend'], WEB_IMAGE=ids['web'])

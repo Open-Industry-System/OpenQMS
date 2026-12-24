@@ -162,6 +162,30 @@ class PreviewRemoteTests(unittest.TestCase):
                     self.assertEqual(len(docker.call_args_list),1)
                     self.assertEqual(docker.call_args.args[0],['docker','inspect','buildx_buildkit_openqms-preview-builder0'])
 
+    def test_neo4j_affinity_only_on_mac_shared_vm_with_cpu_available(self):
+        import yaml
+        root = Path(__file__).resolve().parents[1]
+        service = yaml.safe_load((root / 'compose.preview.yml').read_text())['services']['neo4j']
+        lease = 'd' * 32
+        for mac, shared, cpus, expected in (
+            (True, lease, {0, 1, 2, 3}, '2'), (True, lease, {0, 1}, ''),
+            (False, lease, {0, 1, 2, 3}, ''), (False, None, {0, 1, 2, 3}, ''),
+        ):
+            obj = m.PreviewRelease('12', 'a' * 40, 'b' * 64, 'c' * 64, shared_lease=shared)
+            with (
+                self.subTest(mac=mac, shared=shared, cpus=cpus),
+                patch.object(obj, 'verify'),
+                patch.object(obj, 'settings', return_value={}),
+                patch.object(m.helper, 'mac_shared_profile', return_value=mac),
+                patch.object(m.os, 'sched_getaffinity', return_value=cpus, create=True),
+                patch.dict(m.os.environ, {'PREVIEW_NEO4J_CPUSET': '0-3'}),
+            ):
+                _, env = obj.compose_command(['config'])
+                self.assertEqual(env.get('PREVIEW_NEO4J_CPUSET', ''), expected)
+        self.assertEqual(service['cpuset'], '${PREVIEW_NEO4J_CPUSET:-}')
+        self.assertEqual((service['cpus'], service['pids_limit']), (0.5, 128))
+        self.assertIn('cypher-shell "RETURN 1"', service['healthcheck']['test'][1])
+
     def test_canonical_nanocpus_builder_runs_builds(self):
         images = {'backend':'sha256:'+'a'*64,'web':'sha256:'+'b'*64}
         for mac, lease, memory in ((False, None, 2147483648), (False, 'd' * 32, 2147483648),
