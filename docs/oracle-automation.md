@@ -14,6 +14,8 @@
 
 `oracle-ci-gate.py` 从 GitHub API 获取成功的 `Test OpenQMS` 工作流、当前 attempt 的必要 job、实际 safe receipts。PR 发布 SHA 是当前 merge ref，要求 merge commit 的双亲严格等于当前 base/head，且全部 api/browser/frontend receipts 与该 SHA 一致。不能用 workflow_run.head_sha 代替测试过的 merge SHA。main 必须仍指向成功测试的 push SHA。
 
+GitHub 会保留同一次工作流历次重跑的同名归档。门禁按当前任务清单中的实际执行时间核对后端、前端和浏览器回执。每个任务必须恰有一份在执行期间创建、未过期且工作流 ID 和分支提交均匹配的归档。单独重跑时，未重跑的任务沿用原执行时间。仅忽略同时早于本轮开始和对应任务开始的旧归档。清单不完整、时间缺失、同轮重复或有效回执不合格都会阻止发布，不能用旧的成功回执补缺。
+
 初次授权发现受信 PR 的 base 已落后于默认分支时，运行摘要会记录 `superseded` 并跳过部署。部署前复查仍会拒绝期间失效的候选提交。回执的 SHA、状态或退出码不合格时，门禁按对应字段报告失败。
 
 [发布门禁](../scripts/oracle-ci-gate.py)读取 GitHub 元数据或下载回执时，遇到 HTTP 408、500、502、503、504、超时、连接中断、临时 DNS 故障或响应读取中断，最多重试两次，默认分别等待 2 秒和 4 秒。若响应带有 `Retry-After`，至少等待指定秒数。只接受 0 至 60 秒的整数值，超出范围或格式无效时直接失败。HTTP 429 仅在带有效 `Retry-After` 时重试。
