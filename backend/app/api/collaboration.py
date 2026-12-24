@@ -19,11 +19,13 @@ async def _require_document_access(
     document_type: str,
     document_id: uuid.UUID,
 ) -> uuid.UUID:
-    if document_type not in ("control_plan", "fmea"):
+    if document_type == "control_plan":
+        module, label = Module.PLANNING, "计划"
+    elif document_type == "fmea":
+        module, label = Module.FMEA, "FMEA"
+    else:
         raise HTTPException(status_code=404, detail="unsupported_document_type")
-    module = Module.PLANNING if document_type == "control_plan" else Module.FMEA
     if await get_user_permission(scope.user, module, db) < PermissionLevel.VIEW:
-        label = "计划" if module == Module.PLANNING else "FMEA"
         raise HTTPException(status_code=403, detail=f"需要{label}模块的 VIEW 权限")
     try:
         factory_id, product_line_code = await collaboration_service.resolve_document_scope(

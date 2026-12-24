@@ -92,6 +92,20 @@ Bearer、API key、Basic 的用户名和密码均受此约束。重定向保持�
 
 ## AI 配置与测试
 
+### 自管模型的出站地址
+
+单租户直连默认仅允许 `https://api.openai.com` 和 `https://api.anthropic.com`。其他兼容网关须由部署人员在所有后端及相关工作进程上设置 `AI_ALLOWED_ORIGINS` 并重启。该 JSON 数组替换默认列表，空数组禁止直连。每项只含 HTTPS 协议、主机和可选端口，不支持通配符。示例配置如下。
+
+```dotenv
+AI_ALLOWED_ORIGINS='["https://api.openai.com","https://api.anthropic.com","https://models.example.com:8443"]'
+```
+
+管理页的 Base URL 可带固定路径，例如 `https://models.example.com:8443/v1`。保存前校验地址，实际测试和运行时每次连接都重新校验目标及所有 DNS 答案，拒绝非公网地址、混合解析和重定向。连接使用已核验的 IP，保留原主机名用于 Host 和 TLS 验证。管理页不返回底层连接异常。
+
+升级前清点已保存的模型与向量地址，尤其是旧版 HTTP 和内网 Ollama。使用获准的公网 HTTPS 网关，或按部署约定配置 `AI_RELAY_ONLY=true` 和受信中继。中继模式只允许部署配置中的固定目标，不开放管理页直连测试。中继与自管模式均不允许回环、链路本地和多播地址。
+
+### 凭据与测试
+
 非持久化 AI 测试只使用本次显式输入的 API key；空值或 `********` 不会从数据库
 或环境补出隐藏密钥。LLM 与 embedding 均适用，embedding 的 LLM key fallback
 也只能来自本次显式输入。测试结果会提示重新输入，不会保存测试值。

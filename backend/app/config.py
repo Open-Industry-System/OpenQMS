@@ -44,6 +44,10 @@ class Settings(BaseSettings):
 
     # LLM 推荐（可选，未设置则纯规则引擎模式）
     AI_RELAY_ONLY: bool = False
+    # Deployment only. A custom list replaces the public SDK defaults.
+    AI_ALLOWED_ORIGINS: list[str] = Field(default_factory=lambda: [
+        "https://api.openai.com", "https://api.anthropic.com",
+    ])
     AI_CONFIG_ENCRYPTION_KEY: SecretStr = SecretStr("")
     LLM_PROVIDER: str = ""       # claude | openai | local | 留空=纯规则
     LLM_API_KEY: str = ""

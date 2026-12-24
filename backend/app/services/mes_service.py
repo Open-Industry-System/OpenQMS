@@ -25,6 +25,7 @@ from app.models.mes import (
     MESScrapRecord,
     MESSyncJob,
 )
+from app.models.product_line import ProductLine
 from app.models.spc import InspectionCharacteristic, SampleBatch
 from app.services.connector_retry import run_connector_io
 from app.services.mes_connector import get_mes_connector_by_config
@@ -35,6 +36,29 @@ from app.services.spc_service import (
     _reevaluate_alarms_no_commit,
     alarm_groups,
 )
+
+
+def valid_mes_line(model):
+    """Legacy NULL lines may remain on historical facts, never on connections."""
+    match = select(ProductLine.code).where(
+        ProductLine.code == model.product_line_code, ProductLine.factory_id == model.factory_id,
+    ).exists()
+    return match if model is MESConnection else model.product_line_code.is_(None) | match
+
+
+def _reviewed_conflict(model, factory_id):
+    # ON CONFLICT has no outer SELECT to auto-correlate valid_mes_line().
+    lines = select(ProductLine.code).where(ProductLine.factory_id == factory_id)
+    return (model.factory_id == factory_id) & (
+        model.product_line_code.is_(None) | model.product_line_code.in_(lines)
+    )
+
+
+def _active_connection(connection_id):
+    return select(MESConnection).where(
+        MESConnection.connection_id == connection_id, MESConnection.is_active.is_(True),
+        valid_mes_line(MESConnection),
+    )
 
 
 class MESIngestionService:
@@ -48,19 +72,20 @@ class MESIngestionService:
         if not connection_id:
             raise ValueError("connection_id is required")
 
-        # Load connection to get factory_id (background sync has no request context)
-        query = select(MESConnection).where(MESConnection.connection_id == uuid.UUID(str(connection_id)))
+        query = _active_connection(uuid.UUID(str(connection_id)))
         if authenticated is not None:
-            query = query.where(MESConnection.updated_at == authenticated.updated_at).with_for_update(
-                read=True,
-            ).execution_options(populate_existing=True)
-        conn_result = await db.execute(query)
-        connection = conn_result.scalar_one_or_none()
-        factory_id = connection.factory_id if connection else None
+            query = query.where(
+                MESConnection.updated_at == authenticated.updated_at,
+                MESConnection.factory_id == authenticated.factory_id,
+                MESConnection.product_line_code == authenticated.product_line_code,
+            )
+        connection = await db.scalar(query.with_for_update(read=True).execution_options(populate_existing=True))
+        if connection is None:
+            raise ValueError("Inactive measurement connection" if data_type == "measurement" else "Inactive MES connection")
+        factory_id = connection.factory_id
+        data = dict(data, connection_id=connection.connection_id, product_line_code=connection.product_line_code)
 
         if data_type == "measurement":
-            if connection is None or not connection.is_active:
-                raise ValueError("Inactive measurement connection")
             await reserve_measurements(db, connection.connection_id, 1)
             return await MESIngestionService._ingest_measurement(db, data, connection=connection)
         if data_type == "production_order":
@@ -267,8 +292,6 @@ class MESIngestionService:
             "product_line_code": pg_insert(MESProductionOrder).excluded.product_line_code,
             "mes_raw_data": pg_insert(MESProductionOrder).excluded.mes_raw_data,
         }
-        if factory_id is not None:
-            update_set["factory_id"] = pg_insert(MESProductionOrder).excluded.factory_id
 
         stmt = (
             pg_insert(MESProductionOrder)
@@ -276,11 +299,14 @@ class MESIngestionService:
             .on_conflict_do_update(
                 index_elements=["connection_id", "order_no"],
                 set_=update_set,
+                where=_reviewed_conflict(MESProductionOrder, factory_id),
             )
             .returning(MESProductionOrder.order_id)
         )
         result = await db.execute(stmt)
         order_id = result.scalar()
+        if order_id is None:
+            raise ValueError("Existing MES order requires factory review")
 
         # Backfill scrap records' order_id
         await db.execute(
@@ -289,6 +315,7 @@ class MESIngestionService:
                 MESScrapRecord.connection_id == connection_id,
                 MESScrapRecord.order_no == order_no,
                 MESScrapRecord.order_id.is_(None),
+                MESScrapRecord.factory_id == factory_id, valid_mes_line(MESScrapRecord),
             )
             .values(order_id=order_id)
         )
@@ -358,6 +385,7 @@ class MESIngestionService:
                 select(MESProductionOrder.order_id).where(
                     MESProductionOrder.connection_id == connection_id,
                     MESProductionOrder.order_no == order_no,
+                    MESProductionOrder.factory_id == factory_id, valid_mes_line(MESProductionOrder),
                 )
             )
             order_id = order_result.scalar_one_or_none()
@@ -391,8 +419,6 @@ class MESIngestionService:
                 pg_insert(MESScrapRecord).excluded.order_no,
             ),
         }
-        if factory_id is not None:
-            update_set["factory_id"] = pg_insert(MESScrapRecord).excluded.factory_id
 
         stmt = (
             pg_insert(MESScrapRecord)
@@ -400,11 +426,14 @@ class MESIngestionService:
             .on_conflict_do_update(
                 index_elements=["connection_id", "external_id"],
                 set_=update_set,
+                where=_reviewed_conflict(MESScrapRecord, factory_id),
             )
             .returning(MESScrapRecord.scrap_id)
         )
         result = await db.execute(stmt)
         scrap_id = result.scalar()
+        if scrap_id is None:
+            raise ValueError("Existing MES scrap requires factory review")
 
         return {"status": "success", "scrap_id": str(scrap_id), "order_id": str(order_id) if order_id else None}
 
@@ -512,6 +541,7 @@ class MESSyncService:
             select(MESSyncJob)
             .join(MESConnection, MESSyncJob.connection_id == MESConnection.connection_id)
             .where(
+                valid_mes_line(MESConnection), MESSyncJob.factory_id == MESConnection.factory_id,
                 MESConnection.is_active == True,  # noqa: E712
                 (
                     (MESSyncJob.status == "pending")
@@ -588,11 +618,13 @@ class MESSyncService:
         """
         # Phase 2a: Read connection config in short read-only session
         connection_id = job.connection_id
+        claim_token = job.claim_token
         async with get_tenant_aware_session() as read_session:
-            result = await read_session.execute(
-                select(MESConnection).where(MESConnection.connection_id == connection_id)
-            )
-            connection = result.scalar_one()
+            connection = await read_session.scalar(_active_connection(connection_id).where(
+                MESConnection.factory_id == job.factory_id,
+            ))
+            if connection is None:
+                raise ValueError("Inactive or inconsistent MES connection")
             connector_type = connection.connector_type
             config = connection.config
             product_line_code = connection.product_line_code
@@ -624,23 +656,24 @@ class MESSyncService:
         result = await db.execute(
             select(MESSyncJob)
             .where(MESSyncJob.job_id == job.job_id)
-            .with_for_update()
+            .with_for_update().execution_options(populate_existing=True)
         )
         refreshed_job = result.scalar_one()
 
-        if refreshed_job.claim_token != job.claim_token:
-            raise ValueError("Job claim token mismatch — job was stolen by another worker")
+        if (refreshed_job.claim_token != claim_token or refreshed_job.connection_id != connection_id
+                or refreshed_job.factory_id != factory_id):
+            raise ValueError("Job claim token or connection changed")
 
+        # The fetch ran outside the transaction. Never apply stale data to a
+        # moved, reconfigured or disabled connection, even for an empty page.
+        connection = await db.scalar(_active_connection(connection_id).where(
+            MESConnection.updated_at == connection_version, MESConnection.factory_id == factory_id,
+            MESConnection.product_line_code == product_line_code,
+        ).with_for_update(read=True).execution_options(populate_existing=True))
+        if connection is None:
+            raise ValueError("MES connection changed during sync")
         pending = {}
         if job.data_type == "measurements" and items:
-            # Reject stale results after a connection was disabled or edited
-            # during the external fetch. Use only its current server-side scope.
-            connection = await db.scalar(select(MESConnection).where(
-                MESConnection.connection_id == connection_id, MESConnection.is_active.is_(True),
-                MESConnection.updated_at == connection_version,
-            ).with_for_update(read=True).execution_options(populate_existing=True))
-            if connection is None:
-                raise ValueError("Measurement connection changed during sync")
             await reserve_measurements(db, connection_id, len(items))
         max_ts: datetime | None = None
         for item in items:
@@ -870,6 +903,7 @@ class MESPushService:
             select(MESPushOutbox)
             .join(MESConnection, MESPushOutbox.connection_id == MESConnection.connection_id)
             .where(
+                valid_mes_line(MESConnection), MESPushOutbox.factory_id == MESConnection.factory_id,
                 MESConnection.is_active == True,  # noqa: E712
                 MESPushOutbox.status == "pending",
                 MESPushOutbox.next_retry_at <= now,
@@ -963,9 +997,7 @@ class MESPushService:
                 return
 
             result = await read_session.execute(
-                select(MESConnection).where(
-                    MESConnection.connection_id == item.connection_id
-                )
+                _active_connection(item.connection_id).where(MESConnection.factory_id == item.factory_id)
             )
             connection = result.scalar_one()
             connector_type = connection.connector_type
@@ -1056,8 +1088,14 @@ class MESLifecycleService:
         if not has_lock:
             return {"deleted_equipment_status": 0, "deleted_scrap_records": 0, "aggregated_scrap_rows": 0, "archived_orders": 0}
 
-        # Load ALL connections (active + inactive)
-        result = await db.execute(select(MESConnection))
+        # Leave historical mismatches intact for review, even on inactive feeds.
+        candidates = select(MESConnection).where(valid_mes_line(MESConnection))
+        for model in (MESEquipmentStatus, MESScrapRecord, MESProductionOrder):
+            candidates = candidates.where(~select(model.connection_id).where(
+                model.connection_id == MESConnection.connection_id,
+                ~valid_mes_line(model) | (model.factory_id != MESConnection.factory_id),
+            ).exists())
+        result = await db.execute(candidates)
         connections = result.scalars().all()
 
         total_deleted_equipment = 0

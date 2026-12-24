@@ -7,12 +7,23 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from app.config import settings
 from app.services import bounded_http as wire
 from app.services.embedding_provider import OllamaEmbeddingProvider, OpenAIEmbeddingProvider
 from app.services.llm_provider import LocalProvider, OpenAIProvider
 from app.services.supplier_risk import notifier
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def allowed_test_model(monkeypatch):
+    monkeypatch.setattr(settings, "AI_ALLOWED_ORIGINS", [
+        "https://model.invalid", "https://api.openai.com", "https://api.anthropic.com",
+    ])
+    async def resolve(*args, **kwargs):
+        return [(2, 1, 6, "", ("8.8.8.8", 443))]
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", resolve)
 
 
 class Stream(httpx.AsyncByteStream):
@@ -157,7 +168,7 @@ async def test_openai_embedding_batch_boundaries(upstream):
 
 async def test_ollama_embedding_requires_exact_dimensions(upstream):
     _, replies = upstream
-    provider = OllamaEmbeddingProvider()
+    provider = OllamaEmbeddingProvider(base_url="https://model.invalid")
     async with provider._client:
         replies.append(httpx.Response(200, stream=Stream(b'{"embedding":[0.5]}')))
         with pytest.raises(ValueError, match="Invalid embedding"):

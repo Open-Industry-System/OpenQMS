@@ -35,8 +35,8 @@
     },
     "llm_base_url": {
       "label": "Base URL",
-      "tooltip": "local provider 必填，如 http://localhost:11434（Ollama）。openai provider 可填 OpenAI 兼容端点（如 https://api.deepseek.com）；留空则使用官方 api.openai.com。",
-      "placeholder": "http://localhost:11434"
+      "tooltip": "直连需使用部署方批准的公网 HTTPS 地址。OpenAI 可留空使用部署默认值。内网模型请通过受信中继接入。",
+      "placeholder": "https://models.example.com/v1"
     },
     "llm_timeout": {
       "label": "默认超时"
@@ -66,8 +66,8 @@
     },
     "embedding_base_url": {
       "label": "Embedding Base URL",
-      "tooltip": "ollama 必填，如 http://localhost:11434。openai provider 可填 OpenAI 兼容端点；留空则使用 LLM 的 Base URL。",
-      "placeholder": "http://localhost:11434"
+      "tooltip": "直连需使用部署方批准的公网 HTTPS 地址。Ollama 请填写获批的网关地址，内网服务使用受信中继。",
+      "placeholder": "https://models.example.com/v1"
     },
     "embedding_dimensions": {
       "label": "向量维度",

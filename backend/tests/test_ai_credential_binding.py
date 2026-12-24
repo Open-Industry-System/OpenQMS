@@ -13,6 +13,10 @@ from app.services import ai_config_service, ai_credentials, embedding_provider, 
 
 @pytest.fixture
 def saved_config(monkeypatch):
+    monkeypatch.setattr(ai_config_service.settings, "AI_ALLOWED_ORIGINS", [
+        "https://model.example", "https://vectors.example", "https://api.openai.com",
+        "https://ignored.example", "https://anthropic-gateway.example", "https://api.anthropic.com",
+    ])
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     monkeypatch.setattr(ai_config_service.settings, "E2E_MODE", False)

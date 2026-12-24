@@ -163,6 +163,14 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
     if baseline_only or predecessor is not None:
+        for kind in ("constraint", "index"):
+            reference.pop((kind, "product_lines.uq_product_lines_factory_code"), None)
+        for table in ("mes_connections", "mes_production_orders", "mes_equipment_status",
+                      "mes_scrap_records", "mes_measurement_ingestions"):
+            reference.pop(("constraint", f"{table}.fk_{table}_factory_line"), None)
+    if predecessor == "tv027_spc_window":
+        predecessor = None
+    if baseline_only or predecessor is not None:
         for index in (
             "sample_batches.ix_spc_open_window", "sample_batches.ix_spc_inspected_batches",
             "spc_alarms.ix_spc_closed_alarms",

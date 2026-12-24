@@ -19,7 +19,7 @@ from app.models.tenant import Tenant
 from app.schemas.platform import TenantCreateRequest
 from app.services.tenant_schema_diff import load_snapshot_manifest
 
-REVISION = "tv027_spc_window"
+REVISION = "tv028_mes_scope"
 R6_HEAD_REVISION = "tv024_r6_local_capa_sources"
 AGENT_PRODUCT_HEAD_REVISION = "tv016_agent_product_gates"
 AGENT_PRODUCT_PREDECESSOR_REVISION = "tv015_module_gate_evidence"
@@ -49,6 +49,7 @@ EARLIER_PREDECESSOR_REVISION = "tv003_agent_readonly_delivery"
 EARLIEST_PREDECESSOR_REVISION = "tv002_agent_task_core"
 ANCESTOR_REVISION = "tv001_business_snapshot"
 _PREDECESSOR_BY_STATE = {
+    "spc_window_head": "tv027_spc_window",
     "security_scope_head": "tv026_security_scope",
     "r6_merged_head": "tv025_r6_main_merge",
     "r6_head": R6_HEAD_REVISION,

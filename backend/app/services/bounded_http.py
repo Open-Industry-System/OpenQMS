@@ -5,6 +5,8 @@ from threading import BoundedSemaphore
 
 import httpx
 
+from app.services.ai_egress import pin_model_request
+
 MODEL_BYTES = 512 * 1024
 EMBEDDING_BYTES = 2 * 1024 * 1024
 WEBHOOK_BYTES = 64 * 1024
@@ -43,9 +45,12 @@ async def _read_raw(response: httpx.Response, limit: int) -> bytes:
 
 class _BoundedReply:
     response_type = httpx.Response
+    limits_type = httpx.Limits
 
     def __init__(self, limit: int, seconds: float, *, webhook: bool):
-        super().__init__(trust_env=False, retries=0)
+        # A pinned IP may serve several hostnames. Never reuse a TLS
+        # connection with a different logical origin on the same IP.
+        super().__init__(trust_env=False, retries=0, limits=self.limits_type(max_keepalive_connections=0))
         self.limit = limit
         self.seconds = seconds
         self.webhook = webhook
@@ -57,7 +62,8 @@ class _BoundedReply:
         try:
             request.headers["Accept-Encoding"] = "identity"
             async with asyncio.timeout(self.seconds):
-                response = await super().handle_async_request(request)
+                outbound = request if self.webhook else await pin_model_request(request)
+                response = await super().handle_async_request(outbound)
                 try:
                     body = await _read_raw(response, self.limit)
                 finally:
@@ -91,6 +97,7 @@ def anthropic_client():
 
     class _AnthropicTransport(_BoundedReply, httpx2.AsyncHTTPTransport):
         response_type = httpx2.Response
+        limits_type = httpx2.Limits
 
     return httpx2.AsyncClient(timeout=30, follow_redirects=False, trust_env=False,
                               transport=_AnthropicTransport(MODEL_BYTES, 30, webhook=False))

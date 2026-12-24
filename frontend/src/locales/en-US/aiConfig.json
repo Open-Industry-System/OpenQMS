@@ -35,8 +35,8 @@
     },
     "llm_base_url": {
       "label": "Base URL",
-      "tooltip": "Required for local provider, e.g., http://localhost:11434 (Ollama). For the openai provider, set an OpenAI-compatible endpoint (e.g., https://api.deepseek.com); leave empty to use the official api.openai.com.",
-      "placeholder": "http://localhost:11434"
+      "tooltip": "Direct connections require a deployment-approved public HTTPS endpoint. Leave blank for the OpenAI deployment default. Use the trusted relay for private services.",
+      "placeholder": "https://models.example.com/v1"
     },
     "llm_timeout": {
       "label": "Default Timeout"
@@ -66,8 +66,8 @@
     },
     "embedding_base_url": {
       "label": "Embedding Base URL",
-      "tooltip": "Required for Ollama, e.g., http://localhost:11434. For the openai provider, set an OpenAI-compatible endpoint; leave empty to use the LLM Base URL.",
-      "placeholder": "http://localhost:11434"
+      "tooltip": "Direct connections require a deployment-approved public HTTPS endpoint. For Ollama use an approved gateway or the trusted relay for private services.",
+      "placeholder": "https://models.example.com/v1"
     },
     "embedding_dimensions": {
       "label": "Vector Dimensions",

@@ -30,6 +30,8 @@ it("discards an unsent 8D number when CAPA creation is revoked", async () => {
   );
   const { rerender } = render(page());
   await screen.findByText("CQ-16");
+  expect(screen.getByLabelText("Related CAPA ID")).toBeVisible();
+  expect(screen.queryByLabelText("Related FMEA ID")).not.toBeInTheDocument();
   const input = screen.getByLabelText("New 8D No.");
   fireEvent.change(input, { target: { value: "8D-42" } });
   actor.user = { permissions: { customer_quality: 3, capa: 1 } };
@@ -41,4 +43,8 @@ it("discards an unsent 8D number when CAPA creation is revoked", async () => {
   actor.user = { permissions: { customer_quality: 3, capa: 2 } };
   rerender(page());
   expect(screen.getByLabelText("New 8D No.")).toHaveValue("");
+  actor.user = { permissions: { customer_quality: 3, capa: 0 } };
+  rerender(page());
+  expect(screen.queryByLabelText("Related CAPA ID")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Update Links" })).not.toBeInTheDocument();
 });

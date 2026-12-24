@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.mes_deps import require_mes_api_key
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import (
+    authorize_object, check_factory_access, check_product_line_access, validate_factory_invariant,
+)
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.models.mes import (
@@ -21,6 +23,7 @@ from app.models.mes import (
     MESScrapRecord,
     MESSyncJob,
 )
+from app.models.product_line import ProductLine
 from app.schemas import mes as schemas
 from app.services.connector_retry import allow_probe
 from app.services.integration_health import read_connection_health
@@ -28,7 +31,7 @@ from app.services.mes_connector import get_mes_connector_by_config, test_mes_con
 from app.services.mes_crypto import encrypt_credential, encrypt_bound_credential, hash_api_key, sanitize_config
 from app.services.connector_security import credential_context
 from app.services.mes_measurement_budget import MeasurementBusy
-from app.services.mes_service import MESIngestionService, MESSyncService
+from app.services.mes_service import MESIngestionService, MESSyncService, valid_mes_line
 
 router = APIRouter(prefix="/api/mes", tags=["mes"])
 
@@ -140,9 +143,23 @@ def _apply_scope_filters(query, model, scope: RequestScope):
         query = query.where(model.factory_id == scope.effective_factory_id)
     if scope.factory_scope.accessible_factory_ids is not None:
         query = query.where(model.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
-        query = query.where(model.product_line_code.in_(scope.pl_scope.codes))
-    return query
+    if scope.pl_scope.mode == "NONE":
+        return query.where(False)
+    if scope.pl_scope.mode == "EXPLICIT":
+        query = query.where(model.product_line_code.in_(scope.pl_scope.codes or []))
+    return query.where(valid_mes_line(model))
+
+
+async def _locked_line_factory(db, scope, code, expected=None):
+    check_product_line_access(code, scope)
+    factory_id = await db.scalar(
+        select(ProductLine.factory_id).where(ProductLine.code == code).with_for_update(read=True)
+    )
+    if (factory_id is None or (expected is not None and factory_id != expected)
+            or (scope.effective_factory_id is not None and scope.effective_factory_id != factory_id)):
+        raise HTTPException(404, "Product line not found")
+    check_factory_access(factory_id, scope)
+    return factory_id
 
 
 # ---------------------------------------------------------------------------
@@ -212,15 +229,7 @@ async def create_connection(
     # Process credentials
     config = _process_credentials(config)
 
-    # Enforce product line access
-    if scope.pl_scope.mode == "NONE":
-        raise HTTPException(status_code=403, detail="无权访问该产线")
-    if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
-        if req.product_line_code not in scope.pl_scope.codes:
-            raise HTTPException(status_code=403, detail="无权访问该产线")
-
-    factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
-    check_factory_access(factory_id, scope)
+    factory_id = await _locked_line_factory(db, scope, req.product_line_code)
     connection = MESConnection(
         name=req.name,
         connector_type=req.connector_type,
@@ -284,22 +293,15 @@ async def update_connection(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MES, db)
-    if level < PermissionLevel.APPROVE:
-        raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
-
-    conn = await db.get(MESConnection, connection_id)
-    if not conn or not conn.is_active:
+    conn = await authorize_object(
+        db, scope, MESConnection, connection_id, Module.MES, PermissionLevel.APPROVE, lock=True,
+    )
+    if not conn.is_active:
         raise HTTPException(status_code=404, detail="Connection not found")
-
     _check_factory_access(conn, scope)
-
-    # Product line access check for existing connection
-    if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
-        if conn.product_line_code not in scope.pl_scope.codes:
-            raise HTTPException(status_code=404, detail="Connection not found")
-    elif scope.pl_scope.mode == "NONE":
-        raise HTTPException(status_code=404, detail="Connection not found")
+    await _locked_line_factory(db, scope, conn.product_line_code, conn.factory_id)
+    if req.product_line_code is not None and req.product_line_code != conn.product_line_code:
+        await _locked_line_factory(db, scope, req.product_line_code, conn.factory_id)
 
     # Merge config
     if req.config is not None or req.connector_type is not None:
@@ -336,14 +338,9 @@ async def update_connection(
         conn.is_active = req.is_active
 
     if req.product_line_code is not None:
-        # Verify user has access to the new product line
-        if scope.pl_scope.mode == "NONE":
-            raise HTTPException(status_code=403, detail="无权访问该产线")
-        if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
-            if req.product_line_code not in scope.pl_scope.codes:
-                raise HTTPException(status_code=403, detail="无权访问该产线")
         conn.product_line_code = req.product_line_code
 
+    await validate_factory_invariant(conn, db)
     await db.commit()
     await db.refresh(conn)
 
@@ -488,11 +485,8 @@ async def ingest_data(
 
     # Call ingestion service
     try:
-        if isinstance(validated, schemas.MESIngestMeasurement):
-            # Pass the authenticated connection outside the wire payload.
-            result = await MESIngestionService.ingest(db, validated.model_dump(), authenticated=conn)
-        else:
-            result = await MESIngestionService.ingest(db, validated.model_dump(mode="json"))
+        # Recheck the same authenticated version and server-side scope for every data type.
+        result = await MESIngestionService.ingest(db, validated.model_dump(), authenticated=conn)
     except MeasurementBusy as exc:
         raise HTTPException(429, "MES_MEASUREMENT_BUSY", headers={"Retry-After": "60"}) from exc
     except ValueError as e:
@@ -593,7 +587,9 @@ async def get_production_order(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 mes 模块的 VIEW 权限")
 
-    order = await db.get(MESProductionOrder, order_id)
+    order = await db.scalar(_apply_scope_filters(
+        select(MESProductionOrder).where(MESProductionOrder.order_id == order_id), MESProductionOrder, scope,
+    ))
     if not order:
         raise HTTPException(status_code=404, detail="Production order not found")
 
@@ -702,7 +698,7 @@ async def get_dashboard(
         raise HTTPException(status_code=403, detail="需要 mes 模块的 VIEW 权限")
 
     # Product line isolation via scope
-    if scope.pl_scope.mode == "NONE":
+    if scope.pl_scope.mode == "NONE" or (scope.pl_scope.mode == "EXPLICIT" and not scope.pl_scope.codes):
         return schemas.MESDashboardResponse(
             equipment_summary=[],
             running_count=0,
@@ -742,6 +738,7 @@ async def get_dashboard(
             ).label("rn"),
         )
     )
+    eq_sub = eq_sub.where(valid_mes_line(MESEquipmentStatus))
     if effective_codes:
         eq_sub = eq_sub.where(MESEquipmentStatus.product_line_code.in_(effective_codes))
     # Factory filtering
@@ -780,6 +777,7 @@ async def get_dashboard(
         func.coalesce(func.sum(MESProductionOrder.planned_qty), 0).label("total_planned"),
         func.coalesce(func.sum(MESProductionOrder.actual_qty), 0).label("total_actual"),
     ).where(func.date(MESProductionOrder.started_at) == today)
+    prod_query = prod_query.where(valid_mes_line(MESProductionOrder))
     if effective_codes:
         prod_query = prod_query.where(MESProductionOrder.product_line_code.in_(effective_codes))
     if effective_factory_id:
@@ -800,6 +798,7 @@ async def get_dashboard(
         .where(func.date(MESScrapRecord.recorded_at) == today)
         .group_by(MESScrapRecord.defect_category)
     )
+    scrap_cat_query = scrap_cat_query.where(valid_mes_line(MESScrapRecord))
     if effective_codes:
         scrap_cat_query = scrap_cat_query.where(MESScrapRecord.product_line_code.in_(effective_codes))
     if effective_factory_id:
@@ -823,6 +822,7 @@ async def get_dashboard(
         .group_by(func.date(MESScrapRecord.recorded_at))
         .order_by(func.date(MESScrapRecord.recorded_at))
     )
+    trend_query = trend_query.where(valid_mes_line(MESScrapRecord))
     if effective_codes:
         trend_query = trend_query.where(MESScrapRecord.product_line_code.in_(effective_codes))
     if effective_factory_id:

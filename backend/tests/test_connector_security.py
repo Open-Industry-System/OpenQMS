@@ -197,7 +197,8 @@ async def test_ai_save_without_existing_keys_allows_local_provider_change(monkey
         monkeypatch.setattr(ai_config_service.settings,name,'')
     monkeypatch.setattr(ai_config_service, '_rebuild_providers', AsyncMock())
     monkeypatch.setattr(ai_config_service, 'get_ai_config', AsyncMock(return_value='saved'))
-    assert await ai_config_service.update_ai_config(db, AIConfigUpdate(llm_provider='local',llm_base_url='http://ollama:11434'),None,None) == 'saved'
+    monkeypatch.setattr(settings, 'AI_ALLOWED_ORIGINS', ['https://ollama.example'])
+    assert await ai_config_service.update_ai_config(db, AIConfigUpdate(llm_provider='local',llm_base_url='https://ollama.example'),None,None) == 'saved'
 
 
 async def test_ai_save_rejects_reusing_embedding_secret_when_fallback_origin_changes(monkeypatch):
@@ -213,6 +214,9 @@ async def test_ai_save_rejects_reusing_embedding_secret_when_fallback_origin_cha
 
 @pytest.mark.parametrize('key', ['', '********', 'explicit-synthetic-key'])
 async def test_ai_probe_real_provider_http_boundary_only_receives_explicit_keys(monkeypatch, key):
+    monkeypatch.setattr(settings, 'AI_ALLOWED_ORIGINS', ['https://changed.example'])
+    monkeypatch.setattr(asyncio.get_running_loop(), 'getaddrinfo', AsyncMock(return_value=[
+        (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]))
     rows = [SimpleNamespace(key='llm_api_key',value='stored-secret'),SimpleNamespace(key='embedding_api_key',value='stored-secret')]
     db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalars=lambda:SimpleNamespace(all=lambda:rows))))
     for attr in ('LLM_API_KEY','EMBEDDING_API_KEY'):
@@ -298,6 +302,9 @@ async def test_ai_save_normalizes_embedding_provider_like_factory_before_secret_
 @pytest.mark.parametrize('explicit_key', [' ', '\t\n', ' ******** '])
 async def test_ai_saved_embedding_whitespace_key_is_sent_verbatim_without_hidden_fallback(monkeypatch, explicit_key):
     """Consumer boundary: only provider names are stripped, never secret values."""
+    monkeypatch.setattr(settings, 'AI_ALLOWED_ORIGINS', ['https://trusted.example', 'https://replacement.example'])
+    monkeypatch.setattr(asyncio.get_running_loop(), 'getaddrinfo', AsyncMock(return_value=[
+        (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('8.8.8.8', 443))]))
     from cryptography.fernet import Fernet
     from pydantic import SecretStr
     from app.services import ai_credentials

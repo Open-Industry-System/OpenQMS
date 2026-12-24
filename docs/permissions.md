@@ -2,7 +2,7 @@
 
 > R4b-2 任务私有附件始终重查当前任务/CAPA VIEW、本人任务身份与工厂/产品线范围；下载不产生直链，操作约束见[附件指南](development/agent-task-attachments.md)。
 
-> 最后更新: 2026-12-23（Asia/Shanghai，员工登录限流） | 基于代码库权限模型（ModuleKey × PermissionLevel × Role）
+> 最后更新: 2026-12-24（Asia/Shanghai，员工登录限流、文档协作、客诉关联和 MES 范围） | 基于代码库权限模型（ModuleKey × PermissionLevel × Role）
 
 ---
 
@@ -79,6 +79,9 @@ OpenQMS 使用**角色 + 模块权限等级 + 工厂/产品线范围**三级权�
 ---
 
 ### 跨模块读写
+
+- 客诉和 RMA 关联已有的 CAPA 或 FMEA 时必须能查看来源模块，且双方在同一工厂和产品线。锁定后和提交前复核权限。撤权后不再展示受限引用。
+- MES 连接只能绑定本厂且当前用户可访问的产品线。即使操作人有多厂授权，也不能将连接跨厂改绑。同步前和落库前都要确认厂线一致。
 
 - PLM 导入 BOM 时对连接和 FMEA 分别检查 EDIT 及厂线范围。仅允许同厂同产品线且版本一致的 draft、rework 目标，覆盖导入也适用。
 - 删除特殊特性要求 SPECIAL_CHARACTERISTIC EDIT。安全审批为 submitted、approved 或受外键限制时返回 409，不写删除审计。删除成功后保留来源 FMEA 的分类。
@@ -236,6 +239,8 @@ if target_status == "approved" and user.role_definition.role_key not in ("admin"
 ### 5.2 范围过滤
 
 后端通过 `RequestScope` 解析工厂和产品线范围。FMEA（含历史版本）、审核计划和发现项、质量目标、IQC 检验单及 SCAR 的详情、写入和相关列表由后端按该范围检查。创建时先核对目标产线与工厂，再写入业务单据。
+
+[文档协作](../backend/app/api/collaboration.py)的心跳、在线人员查询和离开操作都校验当前模块的 VIEW 权限（FMEA 用 `fmea`，控制计划用 `planning`），再检查文档所属工厂、当前选定工厂与产线范围。无模块权限返回 403，范围外的文档返回 404。协作心跳仅更新在线状态，不能修改文档。
 
 集团管理员（`group` 模块 ADMIN）可跨工厂操作。普通账号的产线授权随其工厂范围缩小。撤掉工厂会在同一事务内删除对应产线授权，再添加工厂时需要重新明确授权这些产线。账号管理页提交时携带读取时的版本，遇到同一账号已被更新的情况会收到 HTTP 409。
 

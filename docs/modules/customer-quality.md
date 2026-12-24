@@ -593,9 +593,9 @@ API 使用 `GET /api/scars/{id}/report?format=xlsx`。历史已关单缺少正�
 | POST | `/api/customer-complaints/{id}/mark-responded` | CREATE |
 | POST | `/api/customer-complaints/{id}/close` | APPROVE |
 | POST | `/api/customer-complaints/{id}/cancel` | CREATE |
-| POST | `/api/customer-complaints/{id}/link-capa` | CREATE |
+| POST | `/api/customer-complaints/{id}/link-capa` | CREATE + CAPA VIEW |
 | POST | `/api/customer-complaints/{id}/create-capa` | 客户质量 CREATE + CAPA CREATE |
-| POST | `/api/customer-complaints/{id}/link-fmea` | CREATE |
+| POST | `/api/customer-complaints/{id}/link-fmea` | CREATE + FMEA VIEW |
 | POST | `/api/customer-complaints/{id}/create-scar` | CREATE |
 
 ### RMA 管理
@@ -611,8 +611,8 @@ API 使用 `GET /api/scars/{id}/report?format=xlsx`。历史已关单缺少正�
 | POST | `/api/rma-records/{id}/close` | APPROVE |
 | POST | `/api/rma-records/{id}/cancel` | CREATE |
 | POST | `/api/rma-records/{id}/link-complaint` | CREATE |
-| POST | `/api/rma-records/{id}/link-capa` | CREATE |
-| POST | `/api/rma-records/{id}/link-fmea` | CREATE |
+| POST | `/api/rma-records/{id}/link-capa` | CREATE + CAPA VIEW |
+| POST | `/api/rma-records/{id}/link-fmea` | CREATE + FMEA VIEW |
 | POST | `/api/rma-records/{id}/create-scar` | CREATE |
 
 ### SCAR 管理

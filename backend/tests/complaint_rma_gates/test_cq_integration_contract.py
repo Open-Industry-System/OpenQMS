@@ -231,6 +231,102 @@ async def test_cq16_corrective_documents_outside_scope_cannot_be_linked(cq_case,
     assert response.status_code in DENIED | CONFLICT, response.text
 
 
+async def _set_source_permission(db, user_id, kind, level):
+    role = select(User.role_id).where(User.user_id == user_id).scalar_subquery()
+    await db.execute(update(RolePermission).where(
+        RolePermission.role_id == role, RolePermission.module == kind,
+    ).values(permission_level=level))
+
+
+@pytest.mark.parametrize("target", ["complaint", "rma"])
+@pytest.mark.parametrize("kind", ["capa", "fmea"])
+@pytest.mark.parametrize("boundary", ["denied", "wrong_line", "before_commit", "permitted"])
+async def test_cq16_link_requires_current_source_view(cq_case, monkeypatch, target, kind, boundary):
+    from app.services import customer_quality_service as service
+
+    case = cq_case
+    if target == "complaint":
+        record = await case.add_complaint()
+        path, record_id = complaint_path(record), record.complaint_id
+    else:
+        record = await case.add_rma()
+        path, record_id = rma_path(record), record.rma_id
+    line = case.other_line_code if boundary == "wrong_line" else case.product_line_code
+    if kind == "capa":
+        source = await case.add_capa(product_line_code=line)
+        key = source.report_id
+    else:
+        source = FMEADocument(
+            document_no=f"CQ-FMEA-{uuid4().hex}", title="Approved", status="approved", version=7,
+            factory_id=UUID(case.factory_id), product_line_code=line, created_by=case.manager_id,
+        )
+        case.db.add(source)
+        await case.db.flush()
+        key = source.fmea_id
+
+    # A custom role with only CREATE on customer quality and an independent source grant.
+    level = PermissionLevel.NONE if boundary == "denied" else PermissionLevel.VIEW
+    await _set_source_permission(case.db, case.warehouse_id, kind, level)
+    reached = []
+    if boundary == "before_commit":
+        audit = service._audit
+
+        async def revoke(db, *args):
+            await audit(db, *args)
+            await _set_source_permission(db, case.warehouse_id, kind, PermissionLevel.NONE)
+            reached.append(True)
+
+        monkeypatch.setattr(service, "_audit", revoke)
+    field = f"{kind}_ref_id"
+    action = f"LINK_{kind.upper()}"
+    endpoint = f"{path}/link-{kind}"
+    missing = await case.api.post(endpoint, headers=case.warehouse, params={field: uuid4()})
+    response = await case.api.post(endpoint, headers=case.warehouse, params={field: key})
+    await case.db.refresh(record)
+    if boundary == "permitted":
+        result = checked(response)
+        assert result[field] == str(key)
+        if kind == "fmea":
+            assert result["fmea_reference"]["approved_version"] == 7
+        assert len(await audits(case, record_id, action)) == 1
+        await _set_source_permission(case.db, case.warehouse_id, kind, PermissionLevel.NONE)
+        replay = await case.api.post(endpoint, headers=case.warehouse, params={field: key})
+        assert replay.status_code == 404 and replay.json() == missing.json()
+        detail = checked(await case.api.get(path, headers=case.warehouse))
+        assert detail[field] is None and detail.get("fmea_reference") is None
+        listing = checked(await case.api.get(path.rsplit("/", 1)[0], headers=case.warehouse))
+        assert listing["items"][0][field] is None
+        clear = await case.api.put(path, headers=case.warehouse, json={field: None})
+        assert clear.status_code == 404
+        # Redaction never changes the reference saved by the authorized caller.
+        await case.db.refresh(record)
+        assert getattr(record, field) == key
+        assert len(await audits(case, record_id, action)) == 1
+        return
+    assert response.status_code == missing.status_code == 404, response.text
+    assert response.json() == missing.json() and source.document_no not in response.text
+    assert bool(reached) == (boundary == "before_commit")
+    assert getattr(record, field) is None
+    assert not (record.workflow_evidence or {}).get("fmea_reference")
+    assert not await audits(case, record_id, action)
+    if boundary == "denied":
+        # Generic creation and update support the same reference fields.
+        await _set_source_permission(case.db, case.engineer_id, kind, PermissionLevel.NONE)
+        if target == "complaint":
+            from tests.complaint_rma_gates.test_complaint_contract import create
+        else:
+            from tests.complaint_rma_gates.test_rma_contract import create
+        for reply in (
+            await create(case, **{field: str(key)}),
+            await case.api.put(path, headers=case.engineer, json={field: str(key)}),
+        ):
+            assert reply.status_code == 404, reply.text
+            assert reply.json() == missing.json()
+        await case.db.refresh(record)
+        assert getattr(record, field) is None
+        assert not await audits(case, record_id, "UPDATE")
+
+
 async def test_cq16_formal_fmea_link_keeps_original_approved_revision(cq_case):
     case = cq_case
     complaint = await case.add_complaint()
@@ -466,26 +562,37 @@ async def cq_tenants(create_cq_schema, cq_case_factory, sessionmaker, monkeypatc
             await cleanup.commit()
 
 
-async def test_cq16_revoke_while_waiting_for_complaint_lock(cq_tenants, sessionmaker, monkeypatch):
+@pytest.mark.parametrize("operation", ["create-capa", "link-capa"])
+async def test_cq16_revoke_while_waiting_for_complaint_lock(cq_tenants, sessionmaker, monkeypatch, operation):
     from app.core.tenant_utils import slug_to_schema_name
     from app.models.customer_quality import CustomerComplaint
     from app.services import customer_quality_service as service
 
     (case, row, _), _other = cq_tenants
     schema = slug_to_schema_name(case.engineer["X-Tenant-ID"])
-    path = f"{complaint_path(row)}/create-capa"
+    path = f"{complaint_path(row)}/{operation}"
     params = {"document_no": f"8D-REVOKE-{uuid4().hex[:8]}"}
     entered = asyncio.Event()
-    create = service.create_capa_from_complaint
+    method = "create_capa_from_complaint" if operation == "create-capa" else "link_complaint_capa"
+    create = getattr(service, method)
 
     async def after_route(*args):
         entered.set()
         return await create(*args)
 
-    monkeypatch.setattr(service, "create_capa_from_complaint", after_route)
+    monkeypatch.setattr(service, method, after_route)
     async with sessionmaker() as owner:
         path_sql = text(set_search_path_sql(schema).replace("SET ", "SET LOCAL ", 1))
         await owner.execute(path_sql)
+        if operation == "link-capa":
+            source = CAPAEightD(
+                document_no=params["document_no"], title="Approved", status="D3_INTERIM", severity="serious",
+                created_by=case.engineer_id, factory_id=UUID(case.factory_id), product_line_code=case.product_line_code,
+            )
+            owner.add(source)
+            await owner.commit()
+            params = {"capa_ref_id": source.report_id}
+            await owner.execute(path_sql)
         await owner.get(CustomerComplaint, row.complaint_id, with_for_update=True)
         request = asyncio.create_task(case.api.post(path, headers=case.engineer, params=params))
         try:
@@ -493,14 +600,15 @@ async def test_cq16_revoke_while_waiting_for_complaint_lock(cq_tenants, sessionm
             await _set_capa_access(owner, case.engineer_id, PermissionLevel.NONE)
             await owner.commit()
             denied = await asyncio.wait_for(request, 5)
-            assert denied.status_code == 403, denied.text
+            assert denied.status_code == (403 if operation == "create-capa" else 404), denied.text
         finally:
             request.cancel()
             await asyncio.gather(request, return_exceptions=True)
         await owner.execute(path_sql)
         unchanged = await owner.get(CustomerComplaint, row.complaint_id, populate_existing=True)
         assert unchanged.status == "responded" and unchanged.capa_ref_id is None
-        assert not await owner.scalar(select(CAPAEightD).where(CAPAEightD.document_no == params["document_no"]))
+        if operation == "create-capa":
+            assert not await owner.scalar(select(CAPAEightD).where(CAPAEightD.document_no == params["document_no"]))
         await _set_capa_access(owner, case.engineer_id, PermissionLevel.CREATE)
         await owner.commit()
     assert checked(await case.api.post(path, headers=case.engineer, params=params))["capa_ref_id"]

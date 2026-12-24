@@ -24,6 +24,7 @@ from app.models.system_setting import SystemSetting
 from app.schemas.ai_config import AIConfigOut, AIConfigUpdate
 from app.services.ai_credentials import SECRET_FIELDS, seal, unseal
 from app.services.connector_security import canonical_origin
+from app.services.ai_egress import approved_origin
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,15 @@ def _effective(rows: dict, *, reveal: bool = False) -> AIConfigOut:
 
 async def _load_config(db: AsyncSession, *, reveal: bool) -> AIConfigOut:
     result = await db.execute(select(SystemSetting).where(SystemSetting.key.in_(AI_CONFIG_KEYS)))
-    return _effective({row.key: row.value for row in result.scalars().all()}, reveal=reveal)
+    rows = {row.key: row.value for row in result.scalars().all()}
+    config = _effective(rows, reveal=reveal)
+    # Never submit the legacy implicit Ollama endpoint through the UI.
+    # Stored endpoints remain visible for remediation. Do not change which
+    # hidden key or SDK fallback is selected by the internal provider factory.
+    if (not reveal and not config.relay_only and not rows.get("embedding_base_url")
+            and config.embedding_base_url == "http://ollama:11434"):
+        config.embedding_base_url = ""
+    return config
 
 
 async def get_ai_config(db: AsyncSession) -> AIConfigOut:
@@ -173,7 +182,10 @@ async def update_ai_config(
                           if emb_provider == "openai" else None),
         }
 
-    old_destinations, new_destinations = destinations(current), destinations(proposed)
+    try:
+        old_destinations, new_destinations = destinations(current), destinations(proposed)
+    except ValueError:
+        raise ValueError("Invalid AI provider URL") from None
     current_key_sources = {
         key: (key, "db" if key in existing and existing[key].value else "env")
         for key in SECRET_FIELDS
@@ -209,6 +221,11 @@ async def update_ai_config(
                 and ((old_destination != new_destination and old_destination[0] in key_consumers[prefix])
                      or hidden_binding not in old_bindings)):
             raise ValueError("Changing an AI provider origin or credential source requires explicit API key re-entry")
+    if not settings.AI_RELAY_ONLY:
+        for field in ("llm_base_url", "embedding_base_url"):
+            if payload[field]:
+                approved_origin(payload[field])
+
     # Check every retained credential and protect both new values before any
     # mutation. Missing or corrupt keys must never enable provider fallback.
     if not settings.AI_RELAY_ONLY:
@@ -385,6 +402,13 @@ async def test_ai_config(
     if settings.AI_RELAY_ONLY:
         disabled = ProviderTestResult(ok=False, detail="AI provider tests are managed by the relay")
         return AIConfigTestResult(llm=disabled, embedding=disabled)
+    try:
+        for url in (update.llm_base_url, update.embedding_base_url):
+            if url:
+                approved_origin(url)
+    except ValueError:
+        denied = ProviderTestResult(ok=False, detail="模型地址不符合部署方的访问策略")
+        return AIConfigTestResult(llm=denied, embedding=denied)
     snapshot = await _build_effective_snapshot(db, update)
     timeout = int(getattr(snapshot, "LLM_TIMEOUT", 5) or 5)
 
@@ -415,8 +439,8 @@ async def test_ai_config(
             )
     except asyncio.TimeoutError:
         llm_result = ProviderTestResult(ok=False, detail=f"请求超时（{timeout}秒）")
-    except Exception as e:
-        llm_result = ProviderTestResult(ok=False, detail=f"{type(e).__name__}: {e}")
+    except Exception:
+        llm_result = ProviderTestResult(ok=False, detail="模型服务不可用或响应无效")
     finally:
         if provider and hasattr(provider, "aclose"):
             try:
@@ -447,8 +471,8 @@ async def test_ai_config(
             )
     except asyncio.TimeoutError:
         emb_result = ProviderTestResult(ok=False, detail=f"请求超时（{timeout}秒）")
-    except Exception as e:
-        emb_result = ProviderTestResult(ok=False, detail=f"{type(e).__name__}: {e}")
+    except Exception:
+        emb_result = ProviderTestResult(ok=False, detail="模型服务不可用或响应无效")
     finally:
         if provider and hasattr(provider, "aclose"):
             try:

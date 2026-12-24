@@ -22,7 +22,7 @@ from tests.migrations.test_agent_task_core import _migration_config, _sync_engin
 PUBLIC = "20261001_agent_readonly_controls"
 CONTROLS_TENANT = "tv004_agent_readonly_controls"
 LATEST = "tv009_r4b_main_merge"
-HEAD = "20261223_spc_window"
+HEAD = "20261224_mes_scope"
 PARENT = "20260930_agent_readonly_delivery"
 TABLES = {"agent_task_controls", "agent_readonly_checkpoints", "agent_checkpoint_receipts", "agent_task_updates"}
 COLUMNS = {
@@ -85,6 +85,7 @@ def test_reviewed_heads_and_static_equivalent_deltas(mig_db_url):
         "tv025_r6_main_merge",
         "tv026_security_scope",
         "tv027_spc_window",
+        "tv028_mes_scope",
     )
     root = Path(__file__).resolve().parents[2]
     public = (root / "alembic/versions/20261001_agent_readonly_controls.py").read_text()
