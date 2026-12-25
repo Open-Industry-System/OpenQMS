@@ -25,9 +25,11 @@ function localMinute(timestamp: number) {
 }
 
 function supplierReceipt(reference: string) {
+  // Handover is two minutes ago. Keep synthetic receipts after it and off
+  // the host/container clock boundary without relaxing the API check.
   return {
     manufacturing_site: "苏州制造点", supplier_responder: "供应商质量员",
-    received_at: new Date().toISOString(), channel: "邮件", source_message_id: reference, evidence_refs: [`${reference}.eml`],
+    received_at: new Date(Date.now() - 1_000).toISOString(), channel: "邮件", source_message_id: reference, evidence_refs: [`${reference}.eml`],
   };
 }
 
@@ -251,8 +253,7 @@ test.describe("SCAR 起草、验证和关联", () => {
     await admin.post(endpoint, { action: "start" }, scope);
     await admin.post(endpoint, {
       action: "respond", stage: "containment", supplier_response: "分选记录已提交，待核对在途数量及仓库回执。",
-      manufacturing_site: "苏州制造点", supplier_responder: "E2E 供应商联系人", received_at: new Date().toISOString(),
-      channel: "邮件", source_message_id: "CONTAINMENT-ORIGINAL", evidence_refs: ["CONTAINMENT-ORIGINAL.eml"],
+      ...supplierReceipt("CONTAINMENT-ORIGINAL"), supplier_responder: "E2E 供应商联系人",
     }, scope);
     const main = await openScar(page, scar);
     const openSupplement = () => main.getByRole("button", { name: "补登遏制记录" }).click();
@@ -506,12 +507,8 @@ test.describe("SCAR 起草、验证和关联", () => {
         lot_no: lot, quantity, reference, event_id: `SCAR-16-WAREHOUSE-${type}`, status: "succeeded",
       }, { params });
     }
-    const emailReceipt = (reference: string) => ({
-      manufacturing_site: "苏州制造点", received_at: new Date().toISOString(),
-      supplier_responder: "供应商质量员", channel: "邮件", source_message_id: reference, evidence_refs: [`${reference}.eml`],
-    });
     await post({
-      action: "respond", stage: "containment", ...emailReceipt("SCAR-16-CONTAINMENT"), supplier_response: "原来料已分选处置",
+      action: "respond", stage: "containment", ...supplierReceipt("SCAR-16-CONTAINMENT"), supplier_response: "原来料已分选处置",
       containment: {
         source_inspection_id: scar.source_id, lot_no: lot,
         affected_positions: { supplier_stock: 0, in_transit: 0, receiving_stock: 500, already_used: 0 },
@@ -520,7 +517,7 @@ test.describe("SCAR 起草、验证和关联", () => {
       },
     });
     await post({
-      action: "respond", stage: "corrective_plan", replaces_reply_version: 1, ...emailReceipt("SCAR-16-CORRECTION"),
+      action: "respond", stage: "corrective_plan", replaces_reply_version: 1, ...supplierReceipt("SCAR-16-CORRECTION"),
       supplier_response: "已更换定位销并落实换模首件检查",
     });
     const main = await openScar(page, scar);
@@ -569,7 +566,7 @@ test.describe("SCAR 起草、验证和关联", () => {
       followups.push({ inspection_id: result.inspection_id, manufacturing_site: "苏州制造点",
         part_revision: "B", traceability_reference: `SCAR-16-TRACK-${index}` });
     }
-    await post({ action: "record_effectiveness_submission", reply_version: 2, ...emailReceipt("SCAR-16-VERIFICATION"),
+    await post({ action: "record_effectiveness_submission", reply_version: 2, ...supplierReceipt("SCAR-16-VERIFICATION"),
       supplier_response: "三批验证结果已提交" });
     await post({ action: "verify", reply_version: 2, verification_plan_version: 1, verification_batches: followups });
     await openScar(page, scar);
