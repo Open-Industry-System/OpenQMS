@@ -24,6 +24,8 @@ AGENT_BACKEND = "tests/quality_agent_gates"
 AGENT_FRONTEND = (
     "src/components/agent/AssistantChat.test.tsx",
     "src/components/agent/AgentSidebar.test.tsx",
+    "src/components/agent/PfmeaImpactPanel.test.tsx",
+    "src/api/pfmeaImpact.test.ts",
     "src/components/capa/R6ReportAssistant.test.tsx",
 )
 
@@ -52,7 +54,7 @@ MODULES = {
         ("src/utils/dfmeaScores.contract.test.ts", "src/pages/planning/fmea/dfmeaChains.contract.test.tsx"),
     ),
     "pfmea": ModuleGate(
-        ("tests/fmea/test_pfmea_*.py",),
+        ("tests/fmea/test_pfmea_*.py", "tests/fmea/test_fmea_impact_projection.py"),
         ("pfmea-gates.spec.ts",),
         ("src/utils/pfmeaScores.contract.test.ts", "src/pages/planning/fmea/pfmeaChains.contract.test.tsx",
          "src/pages/planning/fmea/FMEAListPage.test.tsx",

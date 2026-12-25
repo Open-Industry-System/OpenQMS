@@ -162,6 +162,31 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     strict_tenant_search_path_sql(tenant_schema)
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
+    if baseline_only or predecessor is not None:
+        r7_tables = {
+            "agent_pfmea_impact_bindings",
+            "agent_pfmea_impact_receipts",
+            "agent_pfmea_impact_result_receipts",
+        }
+        r7_objects = {
+            ("column", "fmea_documents.r7_scope_generation"),
+            ("column", "fmea_versions.r7_approved_scope_generation"),
+            ("trigger", "fmea_documents.r7_impact_target_generation"),
+            ("trigger", "fmea_versions.r7_impact_approval_generation"),
+            ("function", "r7_impact_ledger_guard()"),
+            ("trigger", "agent_results.r7_impact_result_guard"),
+            ("function", "r7_impact_result_guard()"),
+            ("function", "r7_impact_target_generation()"),
+            ("function", "r7_impact_approval_generation()"),
+        }
+        # A partial tenant migration must still produce unexpected objects.
+        reference = {
+            key: value for key, value in reference.items()
+            if key[1].split(".", 1)[0] not in r7_tables and key not in r7_objects
+        }
+    if predecessor == "tv025_r6_main_merge":
+        predecessor = None
+
     # Project the two migration branches independently. Historical tenants
     # can have either branch, and their own catalog must stay unfiltered.
     if baseline_only or (predecessor is not None and predecessor != "tv016_agent_product_gates"):
