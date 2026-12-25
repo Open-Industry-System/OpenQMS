@@ -83,7 +83,9 @@ MODULES = {
         ),
         "tests.capa_8d_gates.seed_browser",
     ),
-    "internal-audit": module("internal-audit", "internal_audit_gates", seed=True),
+    "internal-audit": module("internal-audit", "internal_audit_gates", seed=True, frontend=(
+        "src/pages/internalAudit/InternalAuditDetailPage.test.tsx",
+    )),
     "quality-goal": module("quality-goal", "quality_goal_gates", seed=True),
     "management-review": module("management-review", "management_review_gates", seed=True),
     "quality-workbench": module("quality-workbench", "quality_workbench_gates", seed=True),

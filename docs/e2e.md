@@ -41,10 +41,14 @@ GitHub Actions 的业务测试以 [模块清单](../scripts/module_gates.py) 为
 | 任务 | 自动执行内容 |
 |---|---|
 | `backend-gates` | 核验、迁移独占测试库，一次运行全部登记模块的后端用例。按文件核对收集和执行记录，拒绝空模块、漏跑、跳过和失败。 |
-| `frontend-checks` | 类型检查、生产构建和登记的 Vitest 用例。 |
+| `frontend-checks` | 先运行 `tsc --noEmit`，通过后用 `npm run build:bundle` 执行 Vite 构建，再运行登记的 Vitest 用例。类型检查和构建各自保留日志与回执。 |
 | `browser-protection` | 在独立测试库上运行完整 Agent Chromium 门禁，包含目标场景。 |
 | `module-browser` | 将 19 个 Compose 模块分给 4 台独立运行器并行执行，各组内逐模块重置测试数据。 |
 | `backend-tests` | 汇总后端与 Compose 结果，核对本次提交、模块列表、执行命令及计数，发布部署所需的 API 回执。 |
+
+本地单独构建和 Docker 镜像构建继续用 `npm run build`，该命令包含类型检查。仅在已通过类型检查的同一份代码上使用 `build:bundle`。
+
+内审报告的[前端回归](../frontend/src/pages/internalAudit/InternalAuditDetailPage.test.tsx)覆盖先载入发现项、后打开“审核报告”的顺序。用 `python3 scripts/module_gates.py --layer frontend --module internal-audit` 检查首次绘图和卸载清理。手工验收时，另在浏览器核对饼图与发现项计数、SPC 主图和副图的控制线。新增图表类型或组件时，在 [ECharts 入口](../frontend/src/config/echarts.ts) 按需注册。
 
 Compose 按模块名排序后轮流分给各组，同一模块的种子、用例和清理始终在同一台运行器上执行。单组失败时，其余组继续执行，最终由 `backend-tests` 拦截失败。Agent 浏览器门禁独立运行。
 
