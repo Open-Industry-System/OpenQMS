@@ -92,7 +92,19 @@ def queue_call(payload):
         raise RuntimeError(f'Oracle shared test queue {payload["action"]} rejected')
     if len(result.stdout) > 4096:
         raise ValueError('invalid Oracle queue response size')
-    return json.loads(result.stdout)
+    reply = json.loads(result.stdout)
+    if payload['action'] in {'status', 'ready', 'released'}:
+        if not isinstance(reply, dict):
+            raise ValueError('invalid Oracle queue response')
+        # Keep operational signals out of receipts and never echo SSH output.
+        free = reply.pop('low_disk_mib', None)
+        if type(free) is int and free >= 0:
+            print(f'::warning::共享测试机磁盘可用空间仅剩 {free} MiB，请核对预览存储和构建缓存。')
+        if reply.pop('disk_check_failed', False) is True:
+            print('::warning::共享测试机磁盘检查失败，请在宿主核对可用空间。')
+        if reply.pop('cache_prune_failed', False) is True:
+            print('::warning::共享测试机构建缓存回收失败，请检查 openqms-preview-builder。')
+    return reply
 
 
 def deploy(slot, run_id):
