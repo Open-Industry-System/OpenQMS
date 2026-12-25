@@ -299,12 +299,20 @@ async def test_cp_same_factory_explicit_line_view_permission_round_trip(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["heartbeat", "active-users", "leave"])
 @pytest.mark.parametrize("denial", ["missing", "factory", "effective", "line_none", "line_other", "permission", "permission_missing"])
-async def test_cp_collaboration_admission_never_reads_or_mutates_hidden_presence(
-    admin_client, db, default_factory, admin_user, operation, denial,
+@pytest.mark.parametrize("kind,module,label,table", [
+    ("control_plan", "planning", "计划", "control_plans"),
+    ("fmea", "fmea", "FMEA", "fmea_documents"),
+])
+async def test_collaboration_admission_never_reads_or_mutates_hidden_presence(
+    admin_client, db, default_factory, admin_user, operation, denial, kind, module, label, table,
 ):
-    cp_id = uuid.uuid4() if denial in {"missing", "permission_missing"} else (
-        await _make_cp(db, default_factory.id, admin_user.user_id)).cp_id
-    row = await _make_session(db, document_type="control_plan", document_id=cp_id,
+    if denial in {"missing", "permission_missing"}:
+        document_id = uuid.uuid4()
+    elif kind == "fmea":
+        document_id = (await _make_fmea(db, default_factory.id, admin_user.user_id)).fmea_id
+    else:
+        document_id = (await _make_cp(db, default_factory.id, admin_user.user_id)).cp_id
+    row = await _make_session(db, document_type=kind, document_id=document_id,
         user=admin_user, factory_id=default_factory.id)
     before = (row.user_name, row.action, row.editing_area, row.last_activity, row.factory_id)
     scope = _scope_for(admin_user, default_factory, [default_factory.id], "EXPLICIT", ["DC-DC-100"])
@@ -321,7 +329,7 @@ async def test_cp_collaboration_admission_never_reads_or_mutates_hidden_presence
         scope.pl_scope = ProductLineScope("EXPLICIT", ["OTHER"])
     elif denial.startswith("permission"):
         await db.execute(update(RolePermission).where(
-            RolePermission.role_id == admin_user.role_id, RolePermission.module == "planning"
+            RolePermission.role_id == admin_user.role_id, RolePermission.module == module
         ).values(permission_level=0))
     app.dependency_overrides[get_request_scope] = lambda: scope
     statements = []
@@ -329,15 +337,15 @@ async def test_cp_collaboration_admission_never_reads_or_mutates_hidden_presence
         statements.append(str(state.statement))
     event.listen(db.sync_session, "do_orm_execute", observed)
     try:
-        response = await _call(admin_client, operation, "control_plan", cp_id)
+        response = await _call(admin_client, operation, kind, document_id)
     finally:
         event.remove(db.sync_session, "do_orm_execute", observed)
     permission_denied = denial.startswith("permission")
     assert response.status_code == (403 if permission_denied else 404)
-    assert response.json() == {"detail": "需要计划模块的 VIEW 权限" if permission_denied else "document_not_found"}
+    assert response.json() == {"detail": f"需要{label}模块的 VIEW 权限" if permission_denied else "document_not_found"}
     assert row.user_name not in response.text
     assert not any("collaboration_sessions" in sql for sql in statements)
     if permission_denied:
-        assert not any("FROM control_plans" in sql for sql in statements), "module admission precedes every target lookup"
+        assert not any(f"FROM {table}" in sql for sql in statements), "module admission precedes every target lookup"
     await db.refresh(row)
     assert (row.user_name, row.action, row.editing_area, row.last_activity, row.factory_id) == before

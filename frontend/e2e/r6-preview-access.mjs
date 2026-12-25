@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 
 const reportId = randomUUID();
+const sourceId = randomUUID();
 const directory = mkdtempSync(join(tmpdir(), 'r6-browser-'));
 const config = readFileSync(new URL('../../deploy/r6-preview/Caddyfile', import.meta.url), 'utf8');
 const proxy = config.replace(':8080 {', 'https://localhost:8080 {\n tls /test/cert /test/key')
@@ -17,7 +18,7 @@ assert.ok(proxy.includes('127.0.0.1:8888'));
 
 async function check(browser, expires, expired) {
   const env = {
-    R6_REPORT_ID: reportId, R6_BROWSER_EXPIRES: String(expires),
+    R6_REPORT_ID: reportId, R6_FMEA_ID: sourceId, R6_BROWSER_EXPIRES: String(expires),
     R6_LEASE: 'a'.repeat(32), R6_TENANT: 'r6-test',
   };
   const docker = (...args) => execFileSync('docker', args, {
@@ -44,9 +45,26 @@ async function check(browser, expires, expired) {
       throw new Error('Caddy did not start');
     }
     await waitForCaddy();
-    assert.equal((await request.post('/api/auth/login')).status(), 200);
-    assert.equal((await request.get(report)).status(), 200);
-    assert.equal((await request.get('/api/product-lines')).status(), 200);
+    assert.equal((await request.post('/api/auth/logout')).status(), 200);
+    // Only the backend echo accepts a non-engineer. A second identity check would reject it.
+    const other = { ...headers, Authorization: 'Bearer manager' };
+    const document = '/api/fmea/' + randomUUID();
+    for (const [method, path] of [
+      ['POST', '/api/auth/login'], ['GET', report], ['GET', '/api/product-lines'],
+      ['GET', '/api/fmea?page=1'], ['GET', '/api/fmea/' + sourceId], ['PUT', document],
+      ['GET', '/api/spc/inspection-characteristics'], ['POST', '/api/management-reviews'],
+      ['POST', '/api/collaboration/heartbeat'],
+    ]) {
+      const res = await request.fetch(path, { method, headers: other });
+      assert.equal(res.status(), expired ? 403 : 200, path);
+      if (!expired) assert.equal(await res.text(), 'r6-test||');
+    }
+    for (const path of ['/api/auth/register', '/api/admin/ai-config', '/api/agent/runtime/claim',
+      '/api/management-reviews/' + randomUUID() + '/report/generate', document + '/recommend',
+      '/api/fmea/' + sourceId + '/transition', '/api/fmea/' + sourceId.replaceAll('-', '')]) {
+      assert.equal((await request.post(path, { headers })).status(), 403, path);
+    }
+    assert.equal((await request.put('/api/fmea/' + sourceId, { headers })).status(), 403);
     assert.equal((await request.post('/api/product-lines', { headers })).status(), 403);
     assert.equal((await request.get('/api/agent/tasks/installations?report_id=' + reportId,
       { headers })).status(), expired ? 403 : 200);
@@ -57,7 +75,7 @@ async function check(browser, expires, expired) {
     assert.equal((await request.post('/__r6/authorize', { headers })).status(), 404);
     assert.equal((await request.post('/api/capa/' + randomUUID() + '/advance', { headers })).status(), 403);
     for (const actor of ['', 'Bearer viewer', 'Bearer manager']) {
-      for (const path of ['/api/agent/tasks', '/api/agent/assistant']) {
+      for (const path of ['/api/agent/tasks', '/api/agent/assistant', report + '/advance']) {
         assert.equal((await request.post(path, { headers: { Authorization: actor } })).status(), 403);
       }
     }

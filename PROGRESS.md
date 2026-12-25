@@ -1,6 +1,11 @@
 # OpenQMS 当前进度
 
-更新于 2026-12-23，架构验收的主线基准为 [`e2904f8f5`](https://github.com/Open-Industry-System/OpenQMS/commit/e2904f8f5c93092c1fd0dbdb50a850e694ff88ad)。**暂缓放行。完整检查在供应商复评 SUP-13 失败，主线与候选都能复现。** 架构改动已提交 [PR #75](https://github.com/Open-Industry-System/OpenQMS/pull/75)。12 月 15 日的界面修复基于 `5146cd8f`，仅在本地隔离环境验证。
+更新于 2026-12-25，架构验收的主线基准为 [`e2904f8f5`](https://github.com/Open-Industry-System/OpenQMS/commit/e2904f8f5c93092c1fd0dbdb50a850e694ff88ad)。**暂缓放行。完整检查在供应商复评 SUP-13 失败，主线与候选都能复现。** 架构改动已提交 [PR #75](https://github.com/Open-Industry-System/OpenQMS/pull/75)。12 月 15 日的界面修复基于 `5146cd8f`，仅在本地隔离环境验证。
+
+## PR #75 同步共享测试与发布门禁 · 2026-12-25
+
+- 同步 [#88](https://github.com/Open-Industry-System/OpenQMS/pull/88) 的 R6 只读 FMEA 样本和协作权限，以及 [#89](https://github.com/Open-Industry-System/OpenQMS/pull/89) 的受信 Caddy 快照、重跑回执核验和 Mac 共享预览 Neo4j 调度。保留[主线原始验证与回滚记录](https://github.com/Open-Industry-System/OpenQMS/blob/c58633d097af3222bad46d936b08047c9b680766/PROGRESS.md)。
+- 共享验收须使用当前版本的新测试位，按 PR 计划核验风险展示、SPC、管理评审和 D4、D5，再由员工签收。
 
 ## PR #75 同步移动端与演示入口 · 2026-12-23
 

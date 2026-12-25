@@ -27,6 +27,7 @@ BASE = Path('/var/lib/openqms-previews')
 SHARED_ACCOUNTS_DIR = Path('/var/lib/openqms-shared-test/credentials')
 SHARED_TEST_ROLES = {'engineer': 'field_qe', 'manager': 'manager'}
 MAC_BUILD_NETWORK = 'openqms-preview-build'
+PREVIEW_CADDYFILE = 'deploy/preview-Caddyfile'
 
 
 def shared_demo_web_build_args():
@@ -255,6 +256,11 @@ class PreviewRelease:
     def compose_command(self, args, images=None):
         self.verify()
         env = {'PATH': os.environ['PATH'], **self.settings(), 'PR_NUMBER':self.pr, 'PREVIEW_INITIALIZER_PATH':str(self.control / 'scripts/oracle-preview-initialize.py'), 'PREVIEW_TUNNEL_PATH':str(self.control / 'scripts/oracle-preview-db-tunnel.py')}
+        env['PREVIEW_CADDYFILE'] = str(self.control / PREVIEW_CADDYFILE)
+        # Keep the server and cypher-shell on one vCPU during Mac VM cold starts.
+        # The existing half-core quota and PID limit still apply.
+        if self.shared_lease is not None and helper.mac_shared_profile() and 2 in os.sched_getaffinity(0):
+            env['PREVIEW_NEO4J_CPUSET'] = '2'
         env['MODEL_RELAY_PATH'] = str(self.control / 'deploy/model-relay.py')
         ids = images or self.tags()
         env.update(BACKEND_IMAGE=ids['backend'], WEB_IMAGE=ids['web'])
@@ -275,8 +281,6 @@ class PreviewRelease:
     def build(self):
         self.verify()
         self.provision()
-        if prod.digest(Path('/etc/openqms/preview-Caddyfile')) != prod.digest(self.control / 'deploy/preview-Caddyfile'):
-            raise ValueError('preview Caddy installation changed')
         inspected = json.loads(prod.run(['docker','inspect','buildx_buildkit_openqms-preview-builder0']).stdout)[0]
         builder = inspected['HostConfig']
         mac = self.shared_lease is not None and helper.mac_shared_profile()
@@ -403,22 +407,26 @@ class PreviewRelease:
 
     def assert_application_running(self, expected):
         rows = helper.resources('container',self.pr)
+        running = {}
         for service, kind in [('backend','backend'),('graph-worker','backend'),('web','web')]:
             matches = [row for row in rows if helper.labels(row,'container').get('com.docker.compose.service') == service]
             if len(matches) != 1 or not helper.owned(helper.labels(matches[0],'container'),self.pr) or not matches[0]['State']['Running'] or matches[0]['Image'] != expected[kind]:
                 raise ValueError('preview running image mismatch')
+            running[service] = matches[0]
+
         grant = r6.grant(self)
+        browser = r6.browser_inputs(*grant) if grant else {}
+        web = running['web']
+        caddy = self.control / ('deploy/r6-preview/Caddyfile' if browser else PREVIEW_CADDYFILE)
+        mounts = [m for m in web.get('Mounts', []) if m.get('Destination') == '/etc/caddy/Caddyfile']
+        if (len(mounts) != 1 or mounts[0].get('Source') != str(caddy)
+                or mounts[0].get('Type') != 'bind' or mounts[0].get('RW') is not False):
+            raise ValueError('preview Caddy mount missing or stale')
         if grant:
-            backend, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'backend']
-            browser = r6.browser_inputs(*grant)
+            backend = running['backend']
             if browser:
-                web, = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'web']
-                caddy = str(self.control / 'deploy/r6-preview/Caddyfile')
-                mounts = [m for m in web.get('Mounts', []) if m.get('Destination') == '/etc/caddy/Caddyfile']
                 expected_env = dict(browser, R6_LEASE=self.shared_lease, R6_TENANT='r6-' + self.shared_lease)
-                if (len(mounts) != 1 or mounts[0].get('Source') != caddy or mounts[0].get('Type') != 'bind'
-                        or mounts[0].get('RW') is not False
-                        or any(f'{key}={value}' not in web['Config'].get('Env', []) for key, value in expected_env.items())):
+                if any(f'{key}={value}' not in web['Config'].get('Env', []) for key, value in expected_env.items()):
                     raise ValueError('preview R6 browser gate missing or stale')
                 if 'R6_REPORT_ID' in browser:
                     checks = [row for row in rows if helper.labels(row, 'container').get('com.docker.compose.service') == 'r6-access']
