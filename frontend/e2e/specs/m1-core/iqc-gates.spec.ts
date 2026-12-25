@@ -164,7 +164,7 @@ test.describe("来料检验判定与历史", () => {
       .or(main.getByRole("button", { name }));
     await expect(historyEntry.first()).toBeVisible({ timeout: 7_000 });
     await historyEntry.first().click();
-    const history = page.getByRole("main");
+    const history = page.getByRole("dialog", { name });
     await expect(history.getByText(/原判定|初检判定|original decision/i).first()).toBeVisible();
     await expect(history.getByText(/判定人|审批人|reviewer/i).first()).toBeVisible();
   });
@@ -186,15 +186,17 @@ test.describe("来料检验判定与历史", () => {
 
     const main = await openInspection(page, created);
     await main.getByRole("button", { name: "检验历史", exact: true }).click();
-    await main.getByRole("button", { name: "授权更正", exact: true }).click();
-    await main.getByLabel("更正后的样本不合格件数").fill("3");
-    await main.getByLabel("更正理由").fill("复核原始样件记录后确认漏记一件");
-    await main.getByLabel("更正证据编号").fill("RECOUNT-IQC-E2E");
-    await main.getByRole("button", { name: "提交正式更正", exact: true }).click();
-    await expect(main.getByText("样本不合格件数由 2 件更正为 3 件")).toBeVisible();
-    await expect(main.getByText("影响待复核", { exact: true })).toBeVisible();
-    await expect(main.getByText("原判定", { exact: true })).toBeVisible();
-    await expect(main.getByText("RECOUNT-IQC-E2E", { exact: true })).toBeVisible();
+    const history = page.getByRole("dialog", { name: "检验历史" });
+    await history.getByRole("button", { name: "授权更正", exact: true }).click();
+    await history.getByLabel("更正后的样本不合格件数").fill("3");
+    await history.getByLabel("更正理由").fill("复核原始样件记录后确认漏记一件");
+    await history.getByLabel("更正证据编号").fill("RECOUNT-IQC-E2E");
+    await history.getByRole("button", { name: "提交正式更正", exact: true }).click();
+    await expect(history.getByText("样本不合格件数由 2 件更正为 3 件")).toBeVisible();
+    await expect(history.getByText("影响待复核", { exact: true })).toBeVisible();
+    await expect(history.getByText("原判定", { exact: true })).toBeVisible();
+    await expect(history.getByText("RECOUNT-IQC-E2E", { exact: true })).toBeVisible();
+    await expect(history).toBeInViewport({ ratio: 1 });
     const { data: persisted } = await admin.get<{ inspection_result: string; defect_qty: number; linked_scar_id: string }>(path, scope);
     expect(persisted).toMatchObject({ inspection_result: "rejected", defect_qty: 2, linked_scar_id: link.linked_scar_id });
   });
