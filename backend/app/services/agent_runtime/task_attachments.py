@@ -26,8 +26,8 @@ from app.models.agent_task import AgentTask
 from app.models.agent_task_attachment import AgentTaskAttachment
 from app.models.audit import AuditLog
 from app.models.user import User
-from app.services.agent_runtime import attachment_storage, clamav_scan, task_service
-
+from app.services.agent_runtime import attachment_budget, attachment_storage, clamav_scan, task_service
+from app.services.agent_runtime.attachment_budget import AttachmentCapacityError
 
 _ACTIVE_STATUSES: Final = ("scanning", "promoting", "available")
 _RESERVATION_SECONDS: Final = 180
@@ -39,10 +39,6 @@ _PREHELD_LOCK_SQL: Final = """
       AND classid=((CAST(:key AS bigint) >> 32) & 4294967295)::oid
       AND objid=(CAST(:key AS bigint) & 4294967295)::oid)
 """
-
-
-class AttachmentCapacityError(ValueError):
-    """The task already owns all five active attachment slots."""
 
 
 class AttachmentTaskStateError(ValueError):
@@ -332,6 +328,7 @@ async def reserve_upload(db: AsyncSession, scope: RequestScope, task_id: UUID) -
         )
         db.add(attachment)
         await db.flush()
+        await attachment_budget.reserve(db, attachment)
         attachment.storage_key = attachment.attachment_id.hex
         _audit(db, attachment, scope.user.user_id, "AGENT_TASK_ATTACHMENT_RESERVED", status="scanning")
         await db.commit()
@@ -352,12 +349,17 @@ async def _transition_failure(reservation: ReservedAttachment, *, status: str, f
     if attachment is None:
         return
     storage = _storage()
+    removed = True
     for area in ("staging", "clean"):
         try:
             storage.remove(_namespace(attachment), attachment.attachment_id, area)
         except OSError:
-            # Metadata must still become terminal and free the reservation quota.
-            pass
+            removed = False
+    if removed:
+        await attachment_budget.release(reservation.db, attachment)
+    else:
+        # Keep the charge until reconciliation has actually removed the file.
+        status = "purging"
     attachment.status = status
     attachment.failure_code = failure_code
     attachment.reservation_expires_at = None
@@ -476,6 +478,7 @@ async def receive_and_scan(
         attachment.scanned_at = _now()
         attachment.reservation_expires_at = None
         attachment.status = "promoting"
+        await attachment_budget.settle(db, attachment)
         await db.commit()
 
         storage.promote(_namespace(attachment), attachment.attachment_id, attachment.sha256, attachment.byte_size)
@@ -653,6 +656,7 @@ async def purge_for_owner(
     except OSError:
         await db.rollback()
         raise
+    await attachment_budget.release(db, attachment)
     attachment.status = "purged"
     attachment.deleted_at = _now()
     _audit(db, attachment, scope.user.user_id, "AGENT_TASK_ATTACHMENT_DELETE", status="purged")

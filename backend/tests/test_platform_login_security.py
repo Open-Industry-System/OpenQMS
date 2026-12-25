@@ -67,3 +67,74 @@ def test_platform_migration_skips_tenant_schema():
 def test_platform_throttle_is_excluded_from_business_parity():
     from app.services.tenant_schema_diff import EXCLUDED
     assert "platform_login_attempts" in EXCLUDED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", [False, True])
+async def test_missing_identity_has_same_cost_and_failure_as_wrong_password(monkeypatch, platform):
+    import threading
+    from unittest.mock import MagicMock
+
+    from app.api import auth as tenant_auth
+    from app.core.security import hash_password, verify_password
+    from app.schemas.auth import LoginRequest
+
+    db = MagicMock()
+    db.commit = AsyncMock()
+    db.execute = AsyncMock()
+    db.scalar = AsyncMock(return_value=object())
+    request = SimpleNamespace(client=SimpleNamespace(host="192.0.2.9"), headers={}, state=SimpleNamespace())
+    checker_threads = []
+    costs = []
+    subject = SimpleNamespace(password_hash=hash_password("synthetic-private-login"))
+
+    def check(password, digest):
+        checker_threads.append(threading.get_ident())
+        costs.append(digest.split("$")[2])
+        return verify_password(password, digest)
+
+    monkeypatch.setattr("app.services.platform_login_limiter.consume_login_attempt", AsyncMock(return_value=True))
+    monkeypatch.setattr(auth if platform else tenant_auth, "verify_password", check)
+    failures = []
+    for row in (None, subject):
+        db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda row=row: row)
+        with pytest.raises(HTTPException) as error:
+            if platform:
+                await auth.platform_login(PlatformLoginRequest(email="ops@example.com", password="bad"), request, db)
+            else:
+                await tenant_auth.login(LoginRequest(username="test-login", password="bad"), request, db)
+        failures.append((error.value.status_code, error.value.detail))
+    assert failures == [(401, "Invalid credentials")] * 2
+    assert costs == [subject.password_hash.split("$")[2]] * 2
+    assert threading.get_ident() not in checker_threads
+
+
+@pytest.mark.asyncio
+async def test_cancelled_verification_does_not_release_a_running_thread():
+    import asyncio
+    import threading
+
+    from app.core.password_checks import VerificationBusy, check_password
+
+    slots = threading.BoundedSemaphore(1)
+    started = asyncio.Event()
+    finish = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def check(*args):
+        loop.call_soon_threadsafe(started.set)
+        return finish.wait(10)
+
+    task = asyncio.create_task(check_password("input", "fixture", check, slots=slots))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(VerificationBusy):
+            await check_password("input", "fixture", check, slots=slots)
+    finally:
+        finish.set()
+    assert await asyncio.to_thread(slots.acquire, timeout=3)
+    slots.release()
+    assert not await check_password("input", None, lambda *_: True, slots=slots)

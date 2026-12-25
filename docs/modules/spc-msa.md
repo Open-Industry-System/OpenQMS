@@ -75,6 +75,10 @@ OpenQMS 提供 SPC（Statistical Process Control，统计过程控制）和 MSA�
 
 ### 3.3 数据录入
 
+试算使用最近 256 个未被替换的批次，按采样时间和批次 ID 排序。冻结时保存实际采用的基线。已启用的控制限快照保持原值，历史读数和告警继续保留。
+
+录入时依据新增点及最多 14 个前置点判异。补录和更正还会检查可能受影响的后续 14 个点。仅受影响的点可触发新告警。同批次、同分图、同规则不会重复告警。历史图中按当前控制限展示的标记可能与当时保存的告警不同。
+
 #### 3.3.1 手动录入
 
 在控制图详情页（`/spc/:id`），点击"录入数据"按钮：
@@ -111,6 +115,10 @@ POST /api/spc/inspection-characteristics/{ic_id}/samples
 POST /api/spc/inspection-characteristics/{ic_id}/samples/import
 Content-Type: multipart/form-data
 ```
+
+外部采集端调用 `POST /api/spc/spc-data-ingestion` 时，请使用独立采集账号的 Bearer 访问令牌。旧的 `X-API-Key` 不再生效。账号需要 SPC 编辑权限及目标工厂、产品线的授权。审计记录保留实际调用者。
+
+请求包含 `ic_code`、`batch_no`、`sampled_at` 和 `values`（每组 1 至 10 个符合图型要求的量测值）。建议每组携带唯一的 `sample_record_id`，重试时沿用原标识。同一标识对应不同数据时系统拒绝写入。省略标识时，同一控制图中内容完全相同的采样只保存一次。
 
 ### 3.4 过程能力指数
 
@@ -169,6 +177,8 @@ GET /api/spc/inspection-characteristics/{ic_id}/capability
 ---
 
 ## 4. MSA 测量系统分析
+
+线性、稳定性和计数型研究的详情、测量值、结果及变更操作均受工厂和产品线权限限制。新建时，系统核对所选量具与 SPC 特性的工厂和产品线。仅获授权一条产品线时，可自动沿用该产品线。若获授权多条但范围受限，请指定产品线或关联能确定产品线的量具或特性。未分配产品线的历史研究仅对拥有该工厂全部产品线权限的用户可见。
 
 ### 4.1 量具管理与校验
 
@@ -467,6 +477,8 @@ NP 图的控制限计算假设每批检验数相同，若不同会返回 400 错
 系统通过双路径匹配：
 1. **控制计划桥接**：若该 SPC 特性已被控制计划引用（`ControlPlanItem.spc_chart_id`），则通过控制计划的 `source_fmea_node_id` 精确定位到 PFMEA 失效模式
 2. **名称模糊匹配**：以工序名/特性名为关键词，在 PFMEA 图中搜索相似的 FailureMode 节点（相似度 > 0.3 或 0.5）
+
+查询推荐需要 SPC VIEW 和 FMEA VIEW，确认关联需要 SPC EDIT 和 FMEA VIEW。缓存命中时再次校验文档所属工厂、产品线及节点。常规告警响应不返回风险推荐。将已确认的失效模式带入 8D 时，还需有 FMEA 查看权限及创建 CAPA 的权限。
 
 匹配结果缓存在 `fmea_recommendations` 字段中，用户可点击“确认关联”锁定。读取推荐时，即使命中缓存，也只返回与该特性同工厂、同产品线的单据，并按当前 FMEA 重算 RPN 和 AP。读取缓存不会改写原记录。多后果和多起因的计算口径见[知识图谱风险地图](knowledge-graph.md#32-总览--风险地图)。
 

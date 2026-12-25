@@ -9,7 +9,6 @@ from sqlalchemy import select
 
 from app.core.deps import get_db
 from app.core.permissions import PermissionLevel
-from app.core.security import create_access_token
 from app.main import app
 from app.models.audit import AuditLog
 from app.models.control_plan import ControlPlan, ControlPlanItem
@@ -21,6 +20,7 @@ from app.models.user import User
 from app.schemas.control_plan import ControlPlanItemResponse
 from app.services import control_plan_service
 from app.services.version_service import create_cp_version
+from tests.session_tokens import employee_token, seed_employee_session
 
 
 def plan_items():
@@ -105,6 +105,7 @@ async def actors(db, lines):
         )
         db.add(user)
         await db.flush()
+        await seed_employee_session(db, user)
         db.add(UserProductLine(user_id=user.user_id, product_line_code=lines[scope].code))
         result[actor] = user
     await db.flush()
@@ -126,7 +127,7 @@ async def request_as(db, actors, monkeypatch):
     ) as client:
 
         async def send(actor, method, path, *, claims=None, headers=None, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id), **(claims or {})})
+            token = employee_token({"sub": str(actors[actor].user_id), **(claims or {})})
             return await client.request(
                 method,
                 f"/api{path}",

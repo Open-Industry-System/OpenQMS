@@ -12,36 +12,28 @@ from app.models.audit import AuditLog
 from app.models.factory import Factory
 from app.models.product_line import ProductLine
 from app.models.supplier import SupplierPPAPElement, SupplierPPAPSubmission
+from app.services.ppap_attachments import MAX_REVISION_FILES, read_clean_evidence, scan_evidence, valid_filename
+from app.services.ppap_quota import check_evidence_quota
 from app.services.ppap_service import PPAP_ELEMENTS, lock_editable_submission
 
-MAX_EVIDENCE_BYTES = 10 * 1024 * 1024
 MAX_PACKAGE_BYTES = 50 * 1024 * 1024
 CUSTOMER_MATERIAL_NAMES = {number: name for number, name, _ in PPAP_ELEMENTS} | {17: "零件提交保证书（PSW）"}
 
 
-def _valid_filename(filename: str) -> bool:
-    return (
-        0 < len(filename) <= 200
-        and filename.casefold() != "manifest.md"
-        and not filename.endswith(".")
-        and not any(char in filename for char in '/\\:|*?"<>')
-        and all(char.isprintable() for char in filename)
-    )
-
-
 async def store_evidence(
     db: AsyncSession, element: SupplierPPAPElement, filename: str, content: bytes, user_id: UUID,
+    *, content_type: str | None,
 ) -> SupplierPPAPElement:
-    filename = filename.strip()
-    if not _valid_filename(filename):
-        raise ValueError("证据文件名无效")
-    if not content or len(content) > MAX_EVIDENCE_BYTES:
-        raise ValueError("证据文件必须非空且不超过 10 MiB")
-
+    # Scan request-local bytes before taking the write lock or modifying a row.
+    stamp = await scan_evidence(filename, content, content_type)
     parent = await lock_editable_submission(db, element.submission_id)
     await db.refresh(element)
     if element.document_revision != parent.revision:
         raise ValueError("历史版本的证据已归档")
+    await check_evidence_quota(db, parent, element, user_id, len(content))
+    element.review_data = (element.review_data or {}) | {
+        "evidence_uploaded_by": str(user_id), "evidence_scan": stamp,
+    }
     element.evidence_filename = filename
     element.evidence_content = content
     element.evidence_revision = parent.revision
@@ -52,7 +44,7 @@ async def store_evidence(
         table_name="supplier_ppap_elements",
         record_id=element.element_id,
         action="UPLOAD_EVIDENCE",
-        changed_fields={"filename": filename, "revision": parent.revision},
+        changed_fields={"filename": filename, "revision": parent.revision, "bytes": len(content)},
         operated_by=user_id,
         factory_id=parent.factory_id,
     ))
@@ -62,13 +54,7 @@ async def store_evidence(
 
 
 async def read_evidence(db: AsyncSession, element: SupplierPPAPElement) -> tuple[str, bytes] | None:
-    result = await db.execute(select(
-        SupplierPPAPElement.evidence_filename, SupplierPPAPElement.evidence_content,
-    ).where(SupplierPPAPElement.element_id == element.element_id))
-    entry = result.one_or_none()
-    if entry and entry.evidence_filename and entry.evidence_content:
-        return entry.evidence_filename, entry.evidence_content
-    return None
+    return await read_clean_evidence(db, element.element_id)
 
 
 def _render_value(value: str) -> str:
@@ -125,6 +111,8 @@ async def build_customer_package(db: AsyncSession, ppap: SupplierPPAPSubmission,
         raise ValueError("请核对所有必填材料的提交或留存分类")
 
     elements = [element for element in ppap.current_elements if element.disposition == "submit"]
+    if len(elements) > MAX_REVISION_FILES:
+        raise ValueError("对客资料包的附件数量超出允许范围")
     if not any(element.element_no == 17 for element in elements):
         raise ValueError("对客资料包缺少零件提交保证书（PSW）")
     filenames = set()
@@ -138,7 +126,7 @@ async def build_customer_package(db: AsyncSession, ppap: SupplierPPAPSubmission,
             or element.reviewed_at > ppap.approved_at
             or element.evidence_revision != revision
             or not (element.source_version or "").strip()
-            or not _valid_filename(filename)
+            or not valid_filename(filename)
         ):
             raise ValueError(f"{element.element_name} 缺少当前版本已评审的附件或来源版本")
         if filename.casefold() in filenames:
@@ -150,13 +138,10 @@ async def build_customer_package(db: AsyncSession, ppap: SupplierPPAPSubmission,
     total = await db.scalar(select(func.sum(func.octet_length(SupplierPPAPElement.evidence_content))).where(matching_items))
     if total and total > MAX_PACKAGE_BYTES:
         raise ValueError("对客资料包的附件总大小不能超过 50 MiB")
-    contents = dict((await db.execute(select(
-        SupplierPPAPElement.element_id, SupplierPPAPElement.evidence_content,
-    ).where(matching_items))).all())
-    if any(not contents.get(element_id) for element_id in element_ids):
-        raise ValueError("对客资料包含缺失或空的附件")
-    materials = [
-        (CUSTOMER_MATERIAL_NAMES[element.element_no], element.source_version, element.evidence_filename, contents[element.element_id])
-        for element in elements
-    ]
+    materials = []
+    for element in elements:
+        evidence = await read_clean_evidence(db, element.element_id)
+        if not evidence or evidence[0] != element.evidence_filename:
+            raise ValueError("对客资料包含缺失或已变更的附件")
+        materials.append((CUSTOMER_MATERIAL_NAMES[element.element_no], element.source_version, *evidence))
     return await run_in_threadpool(_zip_bytes, fields, materials, ppap.approved_at)

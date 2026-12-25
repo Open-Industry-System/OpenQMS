@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.factory import Factory, UserFactory
@@ -20,6 +19,7 @@ from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier
 from app.models.supplier_risk import SupplierRiskConfig
 from app.models.user import User
+from tests.session_tokens import employee_token, seed_employee_session
 
 RISK = "/api/supplier-risk"
 
@@ -49,6 +49,7 @@ async def add_actor(db, name, level, line):
         for module, permission in modules.items()
     ])
     await db.flush()
+    await seed_employee_session(db, user)
     db.add(UserFactory(user_id=user.user_id, factory_id=line.factory_id))
     db.add(UserProductLine(user_id=user.user_id, product_line_code=line.code))
     await db.flush()
@@ -56,7 +57,7 @@ async def add_actor(db, name, level, line):
 
 
 def auth(user):
-    return {"Authorization": f"Bearer {create_access_token({'sub': str(user.user_id)})}"}
+    return {"Authorization": f"Bearer {employee_token({'sub': str(user.user_id)})}"}
 
 
 @pytest.fixture

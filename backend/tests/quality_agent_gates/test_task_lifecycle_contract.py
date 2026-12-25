@@ -18,7 +18,6 @@ from sqlalchemy import delete, select, update
 from app import database
 from app.config import settings
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.main import app
 from app.models.agent_plugin import AgentPluginInstallation
 from app.models.agent_task import AgentRun, AgentTask, AgentTaskGrant, AgentTaskMessage
@@ -32,6 +31,7 @@ from tests.services.agent_runtime.conftest import committed_runtime  # noqa: F40
 from tests.services.agent_runtime.test_readonly_delivery import context_delivery  # noqa: F401
 from tests.services.agent_runtime.test_runtime_access import direct_caps, ready_owned  # noqa: F401
 from tests.services.agent_runtime.test_runtime_messages import delivery  # noqa: F401
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = pytest.mark.requires_db
 
@@ -56,7 +56,7 @@ class AgentTaskCase:
         return f"{TASKS}/{self.owned.task_id}"
 
     def employee(self, user_id: UUID | None = None):
-        token = create_access_token({
+        token = employee_token({
             "sub": str(user_id or self.owned.user_id),
             "tenant_id": str(self.owned.binding.tenant_id),
         })
@@ -113,6 +113,7 @@ async def add_employee(case, role_key):
         )
         db.add(employee)
         await db.flush()
+        await seed_employee_session(db, employee)
         db.add_all([
             UserFactory(user_id=employee.user_id, factory_id=source.factory_id),
             UserProductLine(user_id=employee.user_id, product_line_code=source.product_line_code),

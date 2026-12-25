@@ -5,15 +5,16 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import RequestScope, get_request_scope
 from app.config import settings
-from app.core.factory_scope import check_factory_access
+from app.core.deps import RequestScope, get_request_scope
+from app.core.factory_scope import authorize_object
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.graph.deps import get_graph_repository
 from app.graph.repository import FMEAGraphRepository
+from app.models.fmea import FMEADocument
 from app.schemas.recommendation import SimilarNodeMatch, SimilarNodesRequest, SimilarNodesResponse
-from app.services import fmea_service
+from app.services.recommendation_scope import resolve_product_line_codes
 
 
 class SimilarNodeOut(BaseModel):
@@ -103,7 +104,16 @@ def _sanitize_global_stats(raw: dict) -> dict:
         "top_failure_modes": [_mask_node(n) for n in raw.get("top_failure_modes", [])],
     }
 
-router = APIRouter(prefix="/api/graph", tags=["graph"])
+async def require_fmea_view(
+    scope: RequestScope = Depends(get_request_scope),
+    db: AsyncSession = Depends(get_db),
+):
+    # Gate both graph backends before repository selection, including advanced search.
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail="需要 fmea 模块的 VIEW 权限")
+
+
+router = APIRouter(prefix="/api/graph", tags=["graph"], dependencies=[Depends(require_fmea_view)])
 
 
 @router.get("/fmea/{fmea_id}/impact/{node_id}")
@@ -115,13 +125,9 @@ async def impact_chain(
     db: AsyncSession = Depends(get_db),
 ):
     """下游影响链：从指定节点出发追踪失效效应和控制措施。"""
-    level = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db)
-    if level < PermissionLevel.VIEW:
+    if await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    check_factory_access(fmea.factory_id, scope)
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     return await repo.get_impact_chain(fmea_id, node_id)
 
 
@@ -134,13 +140,9 @@ async def cause_chain(
     db: AsyncSession = Depends(get_db),
 ):
     """上游原因链：从指定节点出发追踪失效原因。"""
-    level = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db)
-    if level < PermissionLevel.VIEW:
+    if await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
-    fmea = await fmea_service.get_fmea(db, fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    check_factory_access(fmea.factory_id, scope)
+    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     return await repo.get_cause_chain(fmea_id, node_id)
 
 
@@ -164,11 +166,8 @@ async def similar_nodes(
         raise HTTPException(status_code=422, detail="product_line_code cannot be empty")
     if not name_keyword:
         raise HTTPException(status_code=422, detail="name_keyword cannot be empty")
-    # 产品线访问校验
-    if scope.pl_scope.mode == "EXPLICIT" and product_line_code not in (scope.pl_scope.codes or []):
+    if not await resolve_product_line_codes("current_product_line", product_line_code, db, scope):
         raise HTTPException(status_code=403, detail="No access to this product line")
-    if scope.pl_scope.mode == "NONE":
-        raise HTTPException(status_code=403, detail="No product line access")
     return await repo.find_similar_nodes(node_type, name_keyword, product_line_code, limit)
 
 
@@ -186,11 +185,8 @@ async def cross_fmea_stats(
     product_line_code = product_line_code.strip()
     if not product_line_code:
         raise HTTPException(status_code=422, detail="product_line_code cannot be empty")
-    # 产品线访问校验
-    if scope.pl_scope.mode == "EXPLICIT" and product_line_code not in (scope.pl_scope.codes or []):
+    if not await resolve_product_line_codes("current_product_line", product_line_code, db, scope):
         raise HTTPException(status_code=403, detail="No access to this product line")
-    if scope.pl_scope.mode == "NONE":
-        raise HTTPException(status_code=403, detail="No product line access")
     return await repo.get_cross_fmea_stats(product_line_code)
 
 
@@ -212,7 +208,8 @@ async def global_stats(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="product_line_code is not accepted for global stats",
         )
-    raw = await repo.get_global_stats()
+    codes = await resolve_product_line_codes("global", None, db, scope)
+    raw = await repo.get_global_stats(codes)
     return _sanitize_global_stats(raw)
 
 
@@ -237,9 +234,10 @@ async def similar_nodes_advanced(
     has_kg = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) >= PermissionLevel.VIEW
     effective_scope = "current_product_line" if (not has_kg and req.scope in ("global", "current_product_type")) else req.scope
 
-    from app.services.recommendation_scope import resolve_product_line_codes
     codes = await resolve_product_line_codes(effective_scope, req.product_line_code, db, scope)
 
+    if codes == []:
+        return SimilarNodesResponse(matches=[], total=0, effective_scope=effective_scope)
     matches = await repo.find_similar_nodes_advanced(
         node_type=req.node_type,
         query_text=req.query_text,

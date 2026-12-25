@@ -9,7 +9,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.apqp import APQPProject
@@ -18,6 +17,7 @@ from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier, SupplierPPAPSubmission
 from app.models.user import User
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -57,6 +57,7 @@ async def lifecycle_accounts(db, default_factory):
         for module in (Module.PPAP, Module.PLANNING):
             db.add(RolePermission(role_id=role.id, module=module, permission_level=permission))
         await db.flush()
+        await seed_employee_session(db, account)
         db.add(UserProductLine(user_id=account.user_id, product_line_code=line.code))
         accounts[label] = account
     supplier = Supplier(
@@ -86,7 +87,7 @@ async def ppap_request(db, lifecycle_accounts, monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, get_db, request_db)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://ppap-test") as client:
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(accounts[actor].user_id)})
+            token = employee_token({"sub": str(accounts[actor].user_id)})
             return await client.request(method, path, headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send

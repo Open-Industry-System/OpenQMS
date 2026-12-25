@@ -71,6 +71,18 @@ async def aggregate_supply_chain_metrics(
 # ERP on-time delivery rate
 # ---------------------------------------------------------------------------
 
+_ERP_SUPPLIER_JOINS = """
+    FROM erp_purchase_orders po
+    JOIN erp_connections ec ON ec.connection_id = po.connection_id AND ec.factory_id = po.factory_id
+        AND (ec.product_line_code IS NULL OR po.product_line_code IS NULL OR ec.product_line_code = po.product_line_code)
+    JOIN erp_suppliers es ON es.connection_id = po.connection_id AND es.supplier_code = po.supplier_code
+        AND es.factory_id = po.factory_id
+        AND (es.product_line_code IS NULL OR es.product_line_code = ec.product_line_code)
+    JOIN suppliers s ON s.supplier_id = es.openqms_supplier_id AND s.factory_id = po.factory_id
+        AND s.product_scope IS NOT DISTINCT FROM ec.product_line_code
+"""
+
+
 async def _query_erp_on_time(
     db: AsyncSession,
     supplier_ids: list[UUID],
@@ -82,7 +94,7 @@ async def _query_erp_on_time(
     """Compute on-time delivery rate from ERP POs; fall back to evaluation score."""
 
     # --- Try ERP PO data first ---
-    pl_filter = "AND po.product_line_code = :pl_code" if product_line_code else ""
+    pl_filter = "AND COALESCE(po.product_line_code, ec.product_line_code) = :pl_code" if product_line_code else ""
     params: dict = {
         "period_start": period_start,
         "period_end": period_end,
@@ -101,10 +113,7 @@ async def _query_erp_on_time(
             ) FILTER (
                 WHERE po.actual_delivery_date > po.delivery_date
             ) AS avg_delay_days
-        FROM erp_purchase_orders po
-        JOIN erp_suppliers es ON po.supplier_code = es.supplier_code
-                             AND po.connection_id = es.connection_id
-        JOIN suppliers s ON es.openqms_supplier_id = s.supplier_id
+        {_ERP_SUPPLIER_JOINS}
         WHERE s.supplier_id = ANY(:sids)
           AND po.delivery_date BETWEEN :period_start AND :period_end
           AND po.actual_delivery_date IS NOT NULL
@@ -159,7 +168,7 @@ async def _query_purchase_amount_pct(
     period_end: date,
     result: dict[UUID, dict],
 ) -> None:
-    pl_filter = "AND po.product_line_code = :pl_code" if product_line_code else ""
+    pl_filter = "AND COALESCE(po.product_line_code, ec.product_line_code) = :pl_code" if product_line_code else ""
     params: dict = {
         "period_start": period_start,
         "period_end": period_end,
@@ -173,10 +182,7 @@ async def _query_purchase_amount_pct(
             s.supplier_id,
             SUM(po.quantity * po.unit_price) AS supplier_amount,
             SUM(SUM(po.quantity * po.unit_price)) OVER () AS total_amount
-        FROM erp_purchase_orders po
-        JOIN erp_suppliers es ON po.supplier_code = es.supplier_code
-                             AND po.connection_id = es.connection_id
-        JOIN suppliers s ON es.openqms_supplier_id = s.supplier_id
+        {_ERP_SUPPLIER_JOINS}
         WHERE s.supplier_id = ANY(:sids)
           AND po.delivery_date BETWEEN :period_start AND :period_end
           {pl_filter}

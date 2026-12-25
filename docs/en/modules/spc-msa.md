@@ -75,6 +75,10 @@ Each inspection characteristic's out-of-control rules can be individually toggle
 
 ### 3.3 Data Entry
 
+Trial limits use the most recent 256 active batches, ordered by sample time and batch ID. Freezing limits records that exact baseline. A previously approved snapshot keeps its values. Earlier readings and alarms remain available in history.
+
+On entry, SPC evaluates a new point with up to 14 preceding points. Late entries and corrections can also affect the next 14 points. Only affected endpoints can generate alarms. Replaying a batch does not duplicate an alarm for the same series and rule. Historical chart flags may reflect the current limits, while saved alerts keep the original monitoring version.
+
 #### 3.3.1 Manual Entry
 
 On the control chart detail page (`/spc/:id`), click the "Enter Data" button:
@@ -109,6 +113,10 @@ Batch import API:
 POST /api/spc/inspection-characteristics/{ic_id}/samples/import
 Content-Type: multipart/form-data
 ```
+
+External collectors calling `POST /api/spc/spc-data-ingestion` must use a Bearer access token for a dedicated account with SPC EDIT access to the target factory and product line. The legacy `X-API-Key` no longer grants access. The audit trail records the authenticated caller.
+
+Send `ic_code`, `batch_no`, `sampled_at`, and `values` (1–10 measurements matching the chart type). Use a unique `sample_record_id` per subgroup and reuse it for retries. A conflicting submission with the same ID is rejected. Without an ID, identical observations on the same chart are stored once.
 
 ### 3.4 Process Capability Indices
 
@@ -169,6 +177,8 @@ When out-of-control rules are triggered:
 ---
 
 ## 4. MSA Measurement Systems Analysis
+
+Linearity, stability and attribute studies use factory and product-line permissions for details, measurements, results and changes. When creating a study, the system checks that the gauge and SPC characteristic match the factory and product line. A single authorized line can be inferred automatically. If you have limited access to several lines, specify a line or select a gauge or characteristic that identifies one. Historical studies without a line are visible only to users with access to all lines in that factory.
 
 ### 4.1 Gauge Management and Calibration
 
@@ -464,7 +474,7 @@ The system uses dual-path matching:
 1. **Control Plan bridging**: If the SPC characteristic is referenced by a Control Plan (`ControlPlanItem.spc_chart_id`), it precisely locates the PFMEA failure mode through the Control Plan's `source_fmea_node_id`
 2. **Name fuzzy matching**: Uses the process name/characteristic name as keywords to search for similar FailureMode nodes in the PFMEA graph (similarity > 0.3 or 0.5)
 
-Matching results are cached in the `fmea_recommendations` field, and users can click "Confirm Link" to lock them.
+Reading matches requires SPC VIEW and FMEA VIEW. Confirmation requires SPC EDIT and FMEA VIEW. The system rechecks the factory, product line and node for cached entries. Regular alarm responses omit risk recommendations. Carrying a confirmed failure mode into an 8D also requires FMEA VIEW and CAPA CREATE.
 
 ### Q7: What does a GR&R ndc value of 999 mean?
 When GRR approaches 0 (measurement system has almost no variation), ndc = 1.41 × (PV / GRR) tends toward a very large value. The system sets this situation to 999, indicating extremely high measurement system discrimination.

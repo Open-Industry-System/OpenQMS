@@ -11,7 +11,7 @@ from app.core.permissions import PermissionLevel, get_current_user
 from app.database import get_db
 from app.main import app
 from app.models.user import User
-from app.services.dashboard_service import get_widgets_data
+from app.services.dashboard_service import DashboardAccess, get_widgets_data
 from app.services.quality_trend_service import build_scope_hash
 
 
@@ -76,6 +76,8 @@ async def test_dashboard_widgets_passes_quality_trend_module_permissions(monkeyp
     app.dependency_overrides[get_current_user] = mock_get_current_user
     app.dependency_overrides[get_request_scope] = mock_get_request_scope
     monkeypatch.setattr("app.services.dashboard_service.get_widgets_data", fake_get_widgets_data)
+    monkeypatch.setattr("app.services.dashboard_service.readable_modules",
+                        AsyncMock(return_value=frozenset({"dashboard", "spc", "capa", "fmea"})))
 
     async def mock_get_user_permission(user, module, db):
         return PermissionLevel.VIEW if module.value in {"dashboard", "spc", "capa", "fmea"} else PermissionLevel.NONE
@@ -111,6 +113,7 @@ async def test_widgets_data_returns_scope_hash_for_quality_trend(monkeypatch):
     data = await get_widgets_data(
         db=db,
         types=["quality_trend_ai_summary"],
+        access=DashboardAccess(frozenset({"dashboard", "spc", "capa"}), None),
         product_line_codes=["DC-DC-100"],
         user_id="test-user",
         quality_trend_allowed_modules={"spc", "capa"},
@@ -125,6 +128,7 @@ async def test_widgets_data_returns_scope_hash_for_quality_trend(monkeypatch):
     data2 = await get_widgets_data(
         db=db2,
         types=["quality_trend_ai_summary"],
+        access=DashboardAccess(frozenset({"dashboard", "spc", "capa"}), None),
         product_line_codes=["AC-DC-200"],
         user_id="test-user",
         quality_trend_allowed_modules={"spc", "capa"},

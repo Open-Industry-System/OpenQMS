@@ -101,6 +101,8 @@ async def delivery_records(
         or_(ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == ERPPurchaseOrder.product_line_code),
     )).join(Supplier, and_(
         Supplier.supplier_id == ERPSupplier.openqms_supplier_id, Supplier.factory_id == ERPPurchaseOrder.factory_id,
+        Supplier.product_scope.is_not_distinct_from(ERPConnection.product_line_code),
+        or_(ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == ERPConnection.product_line_code),
     )).where(
         ERPSupplier.openqms_supplier_id.in_(visible_suppliers), ERPPurchaseOrder.status != "draft",
         ERPPurchaseOrder.delivery_date.between(start, min(end, date.today())),

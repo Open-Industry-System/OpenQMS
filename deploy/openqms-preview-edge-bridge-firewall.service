@@ -1,5 +1,5 @@
 [Unit]
-Description=OpenQMS preview same-bridge isolation
+Description=OpenQMS preview build, routed, host and same-bridge isolation
 After=local-fs.target
 Before=docker.service
 

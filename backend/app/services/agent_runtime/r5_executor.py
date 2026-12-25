@@ -5,7 +5,8 @@ The interpreter uses only stdlib, with no platform credential files or inherited
 environment. Darwin permits the fixed loopback port. Linux uses a pipe relay to
 that port. This entry is separate from the R4b fixed launcher.
 """
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -14,6 +15,9 @@ import platform
 import subprocess
 import sys
 import tempfile
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def _sha(path):
@@ -119,6 +123,25 @@ def run_controlled(approval, *, platform_port, request, timeout=120):
             env={'LANG': 'C', 'LC_ALL': 'C'}, close_fds=True, timeout=timeout, check=False)
 
 
+class ApprovedRecipient(BaseModel):
+    """One complete credential/target pair in the host's private pilot file."""
+    model_config = ConfigDict(extra='forbid', frozen=True)
+    credential_ref: str = Field(pattern=r'^r5-env:R5_MODEL_CREDENTIAL_[A-Z0-9_]{1,64}$', repr=False)
+    kind: Literal['cloud', 'local']
+    provider: Literal['openai']
+    api_protocol: Literal['chat_completions', 'responses']
+    model: str = Field(min_length=1, max_length=100)
+    base_url: str = Field(min_length=1, repr=False)
+    allowed_addresses: tuple[str, ...] = Field(min_length=1, max_length=10, repr=False)
+
+    @field_validator('allowed_addresses')
+    @classmethod
+    def ordered_pins(cls, addresses):
+        if len(set(addresses)) != len(addresses):
+            raise ValueError('Duplicate model address')
+        return tuple(sorted(addresses))
+
+
 @dataclass(frozen=True)
 class ControlledPilot:
     approval: ExecutorApproval
@@ -131,9 +154,14 @@ class ControlledPilot:
     expires_at: object
     profile: str = 'model_d5_proposal_v1'
 
+    model_recipients: tuple[ApprovedRecipient, ...] = field(default=(), repr=False)
+
     def fingerprint(self):
         from dataclasses import asdict
         data=asdict(self)
+        # Preserve the executor fingerprint. The deployment HMAC binds the
+        # exact recipient separately, and its host approval is checked live.
+        data.pop('model_recipients')
         if self.profile == 'model_d5_proposal_v1':
             data.pop('profile')
         if self.approval.linux_runner_sha256 is None:
@@ -167,13 +195,39 @@ def require_managed_claim(db):
         raise PermissionError('Controlled executor required')
 
 
+async def _execute_and_reap(approval, platform_port, request, key, state):
+    from app.services.agent_runtime import model_workflow
+    try:
+        return await asyncio.to_thread(run_controlled, approval, platform_port=platform_port, request=request)
+    finally:
+        # Stop late HTTP drivers before waiting for the existing Pi callback.
+        model_workflow._expire(key)
+        if state.pi_finished is not None:
+            await state.pi_finished.wait()
+
+
+async def _wait_for_workers(coro):
+    # Cancelling to_thread cannot stop its subprocess. Keep admission until
+    # the bounded worker and its independent Pi callback have actually exited.
+    workers = asyncio.create_task(coro)
+    cancelled = False
+    while not workers.done():
+        try:
+            await asyncio.shield(workers)
+        except asyncio.CancelledError:
+            cancelled = True
+    result = workers.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
+
+
 async def _managed_run(db, scope, task_id, *, platform_origin=None):
     """Employee-triggered platform launch. The run token is never returned.
 
     T7 supplies the approved artifact loop. No remote claim credential can
     release restricted R5 context to an unconstrained plugin process.
     """
-    import asyncio
     from urllib.parse import urlsplit
     from uuid import uuid4
     from app.services.agent_runtime import task_service, model_egress, run_dispatch
@@ -204,19 +258,19 @@ async def _managed_run(db, scope, task_id, *, platform_origin=None):
     key = (db.info['tenant_binding'].tenant_id, result.run_id, result.lease_epoch)
     try:
         current = await runtime_access.verify_runtime_identity(db,result.token,db.info['tenant_binding'])
-        model_workflow.begin_round(current)
+        state = model_workflow.begin_round(current)
         request = json.dumps(managed_launch_payload(row,result,platform_origin=platform_origin,tenant_slug=tenant_slug)).encode()
         await db.rollback()
-        # Thread wait does not block runtime/message HTTP. subprocess.run kills
-        # and waits for its own child on timeout before this cleanup executes.
-        process = await asyncio.to_thread(run_controlled, pilot.approval,
-            platform_port=pilot.platform_port, request=request)
+        process = await _wait_for_workers(_execute_and_reap(
+            pilot.approval, pilot.platform_port, request, key, state))
         if process.returncode != 0:
             raise PermissionError('Controlled executor failed')
-    except Exception:
+    except (Exception, asyncio.CancelledError) as exc:
         model_workflow._expire(key)
         await fail_claimed_run(db,task_id=task_id,run_id=result.run_id,
             lease_epoch=result.lease_epoch,actor_id=actor_id)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise PermissionError('Controlled executor failed') from None
     return dict(task_id=task_id, status='executed')
 
@@ -247,6 +301,12 @@ def parse_controlled_pilot(data):
     try:
         expected={'schema_version','artifact','artifact_sha256','interpreter','interpreter_sha256','launcher_sha256',
             'tenant_id','tenant_generation','installation_id','credential_epoch','plugin_version','platform_port','expires_at'}
+        recipients = data.get('model_recipients', [])
+        if not isinstance(recipients, list):
+            return None
+        if 'model_recipients' in data:
+            expected.add('model_recipients')
+        approved = tuple(ApprovedRecipient.model_validate(item) for item in recipients)
         version = data.get('schema_version')
         if type(version) is not int:
             return None
@@ -273,17 +333,16 @@ def parse_controlled_pilot(data):
             verify_sandbox(approval, approval.linux_worker_source())
         return ControlledPilot(approval,UUID(data['tenant_id']),data['tenant_generation'],UUID(data['installation_id']),
             data['credential_epoch'],data['plugin_version'],data['platform_port'],expiry,
-            profile=data.get('profile', 'model_d5_proposal_v1'))
+            profile=data.get('profile', 'model_d5_proposal_v1'), model_recipients=approved)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return None
 
 
-def resolve_credential(reference):
+def resolve_credential(recipient: ApprovedRecipient):
     """Platform-only environment namespace; never copy this env to a plugin."""
-    import re
-    if not isinstance(reference,str) or re.fullmatch(r'r5-env:R5_MODEL_CREDENTIAL_[A-Z0-9_]{1,64}',reference) is None:
+    if not isinstance(recipient, ApprovedRecipient):
         raise PermissionError('Model credential unavailable')
-    value=os.environ.get(reference.removeprefix('r5-env:'))
+    value=os.environ.get(recipient.credential_ref.removeprefix('r5-env:'))
     if not value: raise PermissionError('Model credential unavailable')
     return value
 
@@ -294,14 +353,22 @@ _launches = set()
 
 
 async def managed_run(db, scope, task_id, *, platform_origin=None):
-    key = (db.info.get('tenant_binding').tenant_id, task_id)
-    if key in _launches:
-        raise ValueError('Model launch already active')
-    _launches.add(key)
-    try:
-        return await _managed_run(db, scope, task_id, platform_origin=platform_origin)
-    finally:
-        _launches.discard(key)
+    from app.services.agent.assistant_capacity import inference_slot
+
+    binding = db.info.get('tenant_binding')
+    if binding is None or binding.mode != 'business':
+        raise PermissionError('Controlled executor unavailable')
+    key = (binding.tenant_id, task_id)
+    # Share the page assistant's budgets, across workers and independent of
+    # attachment settings. No task claim or child starts before all slots fit.
+    async with inference_slot(db.bind, binding.schema_name, scope.user.user_id):
+        if key in _launches:
+            raise ValueError('Model launch already active')
+        _launches.add(key)
+        try:
+            return await _managed_run(db, scope, task_id, platform_origin=platform_origin)
+        finally:
+            _launches.discard(key)
 
 
 async def fail_claimed_run(db, *, task_id, run_id, lease_epoch, actor_id):

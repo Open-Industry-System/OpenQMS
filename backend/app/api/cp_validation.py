@@ -7,12 +7,14 @@ from sqlalchemy import and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
+from app.core.factory_scope import apply_scope_filter, authorize_object
 from app.core.permissions import (
     Module,
     PermissionLevel,
     get_user_permission,
 )
 from app.database import get_db
+from app.models.control_plan import ControlPlan
 from app.models.cp_validation import (
     CPValidationFinding,
     CPValidationOccurrence,
@@ -29,22 +31,11 @@ from app.services.cp_validation import CPValidationEngine, ValidationAlreadyRunn
 router = APIRouter(prefix="/api", tags=["cp-validation"])
 
 
-def _check_factory_access(entity, scope: RequestScope):
-    """Raise 404 if entity's factory_id is not in the user's accessible factories."""
-    if not hasattr(entity, "factory_id") or entity.factory_id is None:
-        return
-    if scope.effective_factory_id and entity.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="Control plan not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="Control plan not found")
-
-
-async def _get_control_plan(db: AsyncSession, cp_id: uuid.UUID):
-    """Fetch a control plan and return it, or None."""
-    from app.models.control_plan import ControlPlan
-    result = await db.execute(select(ControlPlan).where(ControlPlan.cp_id == cp_id))
-    return result.scalar_one_or_none()
+async def _require_control_plan(db, cp_id, scope, *, edit=False):
+    return await authorize_object(
+        db, scope, ControlPlan, cp_id, Module.PLANNING,
+        PermissionLevel.EDIT if edit else PermissionLevel.VIEW, lock=edit,
+    )
 
 
 class ValidationSummariesRequest(BaseModel):
@@ -67,25 +58,11 @@ async def batch_validation_summaries(
     if perm_level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
 
-    # Filter cp_ids to those in accessible factories
-    if scope.effective_factory_id:
-        accessible_cp_ids = []
-        for cid in req.cp_ids:
-            cp = await _get_control_plan(db, cid)
-            if cp and cp.factory_id == scope.effective_factory_id:
-                accessible_cp_ids.append(cid)
-        req_cp_ids = accessible_cp_ids
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        if not scope.factory_scope.accessible_factory_ids:
-            return ValidationSummariesResponse(summaries={})
-        accessible_cp_ids = []
-        for cid in req.cp_ids:
-            cp = await _get_control_plan(db, cid)
-            if cp and cp.factory_id in scope.factory_scope.accessible_factory_ids:
-                accessible_cp_ids.append(cid)
-        req_cp_ids = accessible_cp_ids
-    else:
-        req_cp_ids = req.cp_ids
+    req_cp_ids = apply_scope_filter(
+        select(ControlPlan.cp_id).where(ControlPlan.cp_id.in_(req.cp_ids)),
+        ControlPlan, Module.PLANNING, scope.factory_scope, scope.effective_factory_id,
+        scope.pl_scope, scope.user, db,
+    )
     from sqlalchemy import func as sql_func
 
     # Latest run per cp_id
@@ -220,15 +197,7 @@ async def list_validation_results(
     scope: RequestScope = Depends(get_request_scope),
 ):
     """List validation results for latest run (join occurrences + findings)."""
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
-    if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
-
-    # Factory access check on the control plan
-    cp = await _get_control_plan(db, cp_id)
-    if cp:
-        _check_factory_access(cp, scope)
+    await _require_control_plan(db, cp_id, scope)
     latest_run = await _get_latest_run(db, cp_id)
     if latest_run is None:
         return ValidationResultsListResponse(items=[], total=0)
@@ -238,6 +207,8 @@ async def list_validation_results(
         CPValidationOccurrence.finding_id == CPValidationFinding.finding_id,
     ).where(
         CPValidationOccurrence.run_id == latest_run.run_id,
+        CPValidationOccurrence.cp_id == cp_id,
+        CPValidationFinding.cp_id == cp_id,
         CPValidationOccurrence.present == True,
     )
     if status_filter:
@@ -259,15 +230,7 @@ async def trigger_validation(
     scope: RequestScope = Depends(get_request_scope),
 ):
     """Manually trigger a validation run. Synchronous — waits for completion."""
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
-    if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
-
-    # Factory access check on the control plan
-    cp = await _get_control_plan(db, cp_id)
-    if cp:
-        _check_factory_access(cp, scope)
+    await _require_control_plan(db, cp_id, scope, edit=True)
 
     engine = CPValidationEngine()
     try:
@@ -290,15 +253,7 @@ async def list_validation_runs(
     scope: RequestScope = Depends(get_request_scope),
 ):
     """List validation run history for a control plan."""
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
-    if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
-
-    # Factory access check on the control plan
-    cp = await _get_control_plan(db, cp_id)
-    if cp:
-        _check_factory_access(cp, scope)
+    await _require_control_plan(db, cp_id, scope)
     result = await db.execute(
         select(CPValidationRun)
         .where(CPValidationRun.cp_id == cp_id)
@@ -316,15 +271,7 @@ async def get_validation_summary(
     scope: RequestScope = Depends(get_request_scope),
 ):
     """Get summary of the latest validation run."""
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
-    if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 VIEW 权限")
-
-    # Factory access check on the control plan
-    cp = await _get_control_plan(db, cp_id)
-    if cp:
-        _check_factory_access(cp, scope)
+    await _require_control_plan(db, cp_id, scope)
     latest_run = await _get_latest_run(db, cp_id)
     if latest_run is None:
         return ValidationSummaryResponse()
@@ -360,7 +307,9 @@ async def get_validation_summary(
 
 async def _get_finding(db: AsyncSession, finding_id: uuid.UUID) -> CPValidationFinding:
     result = await db.execute(
-        select(CPValidationFinding).where(CPValidationFinding.finding_id == finding_id)
+        select(CPValidationFinding)
+        .join(ControlPlan, ControlPlan.cp_id == CPValidationFinding.cp_id)
+        .where(CPValidationFinding.finding_id == finding_id, CPValidationFinding.factory_id == ControlPlan.factory_id)
     )
     finding = result.scalar_one_or_none()
     if finding is None:
@@ -368,10 +317,14 @@ async def _get_finding(db: AsyncSession, finding_id: uuid.UUID) -> CPValidationF
     return finding
 
 
-async def _get_latest_occurrence(db: AsyncSession, finding_id: uuid.UUID) -> CPValidationOccurrence:
+async def _get_latest_occurrence(db: AsyncSession, finding: CPValidationFinding) -> CPValidationOccurrence:
     result = await db.execute(
         select(CPValidationOccurrence)
-        .where(CPValidationOccurrence.finding_id == finding_id)
+        .where(
+            CPValidationOccurrence.finding_id == finding.finding_id,
+            CPValidationOccurrence.cp_id == finding.cp_id,
+            CPValidationOccurrence.factory_id == finding.factory_id,
+        )
         .order_by(desc(CPValidationOccurrence.created_at))
         .limit(1)
     )
@@ -380,7 +333,7 @@ async def _get_latest_occurrence(db: AsyncSession, finding_id: uuid.UUID) -> CPV
 
 async def _find_and_respond(db: AsyncSession, finding_id: uuid.UUID) -> ValidationResultItem:
     finding = await _get_finding(db, finding_id)
-    occ = await _get_latest_occurrence(db, finding_id)
+    occ = await _get_latest_occurrence(db, finding)
     return _row_to_result_item(occ, finding)
 
 
@@ -397,7 +350,7 @@ async def reject_validation_result(
         raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
 
     finding = await _get_finding(db, finding_id)
-    _check_factory_access(finding, scope)
+    await _require_control_plan(db, finding.cp_id, scope, edit=True)
     finding.status = "rejected"
     finding.resolved_by = scope.user.user_id
     finding.resolved_at = datetime.now(UTC)
@@ -418,7 +371,7 @@ async def resolve_validation_result(
         raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
 
     finding = await _get_finding(db, finding_id)
-    _check_factory_access(finding, scope)
+    await _require_control_plan(db, finding.cp_id, scope, edit=True)
     finding.status = "resolved"
     finding.resolved_by = scope.user.user_id
     finding.resolved_at = datetime.now(UTC)
@@ -439,7 +392,7 @@ async def reopen_validation_result(
         raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
 
     finding = await _get_finding(db, finding_id)
-    _check_factory_access(finding, scope)
+    await _require_control_plan(db, finding.cp_id, scope, edit=True)
     if finding.status not in ("rejected", "resolved"):
         raise HTTPException(status_code=400, detail="只能重新打开已拒绝或已解决的项目")
     finding.status = "open"

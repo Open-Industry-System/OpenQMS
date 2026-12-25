@@ -6,12 +6,12 @@ API 层转换 HTTPException 并在单事务内 commit。
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.factory_scope import get_user_factory_ids
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import hash_password
+from app.core.security import DEMO_IDENTITIES, blocked_public_password, hash_password
 from app.models.audit import AuditLog
 from app.models.factory import Factory, UserFactory
 from app.models.product_line import ProductLine
@@ -22,6 +22,32 @@ from app.services.refresh_session_service import revoke_all_refresh_sessions
 
 # 显式 null 视为非法的字段（不可"清空"）
 _NON_NULLABLE_FIELDS = ("role_key", "password", "is_active", "factory_ids", "product_line_codes")
+
+
+async def disable_legacy_demo_logins(db: AsyncSession) -> int:
+    """Quarantine only known legacy seed identities before serving traffic."""
+    # On a clean development install the API container starts before Alembic.
+    if not await db.scalar(text("SELECT to_regclass('public.users') IS NOT NULL")):
+        return 0
+    users = await db.scalars(
+        select(User).where(User.username.in_(DEMO_IDENTITIES), User.is_active.is_(True))
+        .order_by(User.user_id).with_for_update(of=User)
+    )
+    count = 0
+    for user in users:
+        if user.role_definition.bypass_row_level_security:
+            continue  # Protected by the private admin bootstrap and token checks.
+        if not await blocked_public_password(user):
+            continue
+        await revoke_all_refresh_sessions(db, user.user_id)
+        user.refresh_token = None
+        user.refresh_token_expires = None
+        user.is_active = False
+        db.add(AuditLog(table_name="users", record_id=user.user_id,
+                        action="DISABLE_PUBLIC_SEED_LOGIN", factory_id=user.factory_id,
+                        changed_fields={"is_active": False}))
+        count += 1
+    return count
 
 
 class StaleUserUpdate(ValueError):
@@ -302,10 +328,11 @@ async def update_user(
         user.legacy_role = new_role_key
     if new_password is not None:
         user.password_hash = hash_password(new_password)
+        changes["password"] = "[reset]"
+    if new_password is not None or will_deactivate:
         await revoke_all_refresh_sessions(db, user.user_id)
         user.refresh_token = None
         user.refresh_token_expires = None
-        changes["password"] = "[reset]"
 
     # 9. 默认工厂 + 工厂集合
     if explicit_default:

@@ -33,7 +33,7 @@ def _make_fmea(document_no, product_line_code, status, factory_id, created_by):
 @pytest.mark.asyncio
 async def test_get_summary_pending_breakdown_counts_fmea(db, default_factory, admin_user):
     """get_summary 返回 pending_breakdown；fmea 项 = draft + in_review 计数。"""
-    from app.services.dashboard_service import get_summary
+    from app.services.dashboard_service import DashboardAccess, get_summary
 
     pl = _pl_code()
     docs = [
@@ -44,7 +44,8 @@ async def test_get_summary_pending_breakdown_counts_fmea(db, default_factory, ad
     db.add_all(docs)
     await db.flush()
 
-    summary = await get_summary(db, product_line=pl, factory_id=default_factory.id)
+    access = DashboardAccess(frozenset({"fmea", "capa", "customer_quality"}), (default_factory.id,))
+    summary = await get_summary(db, product_line_codes=[pl], access=access)
     bd = summary["pending_breakdown"]
     assert bd["fmea"] == 2
     # 结构完整：capa / complaint 键存在；本用例未建对应行，应为 0
@@ -72,6 +73,7 @@ async def test_get_widgets_data_propagates_pending_breakdown(monkeypatch):
 
     result = await dashboard_service.get_widgets_data(
         db=object(),
+        access=dashboard_service.DashboardAccess(frozenset({"dashboard", "fmea", "capa", "customer_quality"}), None),
         types=["kpi_pending_actions"],
         product_line_codes=["PL1"],
         user_id="user-1",

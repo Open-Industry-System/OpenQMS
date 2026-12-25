@@ -114,6 +114,9 @@ def test_preview_replaces_ambient_settings_and_scopes_to_release(tmp_path, monke
     settings.write_text('PREVIEW_DB_PORT=25432\n' + ''.join(
         f'{name}={"d"*64}\n' for name in ('SECRET_KEY', 'NEO4J_PASSWORD', 'POSTGRES_PASSWORD', 'REDIS_PASSWORD')))
     settings.chmod(0o600)
+    edge = {'Name': '/openqms-web-1', 'State': {'Running': True},
+            'NetworkSettings': {'Networks': {'openqms-preview-edge': {'IPAddress': '172.25.0.8'}}}}
+    monkeypatch.setattr(PREVIEW['prod'], 'run', Mock(return_value=Mock(stdout=json.dumps([edge]))))
     _, env = release.compose_command(['config'])
     assert env['MODEL_RELAY_PATH'] == str(ROOT / 'deploy/model-relay.py')
     assert env['MODEL_RELAY_TOKEN'] == PROD['model_token']('d'*64, 'preview')
@@ -136,7 +139,14 @@ def test_only_trusted_relay_can_read_environment_key(file, scope):
     assert {n for n, svc in services.items() if 'model_egress' in svc['networks']} == {'model-relay'}
     assert {n for n, svc in services.items() if '/etc/openqms/model-relay/' in str(svc)} == {'model-relay'}
     assert {n for n, svc in services.items() if 'MODEL_RELAY_TOKEN' in str(svc)} == {'backend', 'model-relay'}
+    assert config['networks']['scan']['internal']
+    assert {n for n, svc in services.items() if 'scan' in svc['networks']} == {'clamav', 'backend'}
+    assert {n for n, svc in services.items() if 'scan_updates' in svc['networks']} == {'clamav'}
+    assert not services['clamav'].get('ports')
     app = services['backend']['environment']
+    assert app['AGENT_TASK_ATTACHMENT_CLAMAV_HOST'] == 'clamav'
+    assert app['AI_RELAY_ONLY'] == 'true'
+    assert 'AI_CONFIG_ENCRYPTION_KEY' not in app
     assert app['LLM_BASE_URL'] == app['EMBEDDING_BASE_URL'] == 'http://model-relay:18564/v1'
     assert app['LLM_API_KEY'] == app['EMBEDDING_API_KEY'] == relay['environment']['MODEL_RELAY_TOKEN']
     if scope == 'preview':

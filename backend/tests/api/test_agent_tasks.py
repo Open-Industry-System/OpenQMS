@@ -188,14 +188,14 @@ async def test_membership_revoke_filters_items_and_total(initiating_client, samp
 async def test_complete_tenant_jwt_api_commits_survive_new_sessions(committed_runtime, monkeypatch):
     """No dependency overrides: real middleware, JWT, scope and TenantSession."""
     import app.database as database
-    from app.core.security import create_access_token
+    from tests.session_tokens import employee_token
     from app.models.agent_plugin import AgentPluginInstallation
     from app.models.agent_task import AgentTask
     from app.services.agent_runtime.plugin_registry import verify_plugin_secret
 
     owned = committed_runtime
     monkeypatch.setattr(database, 'tenant_async_session', owned.factory)
-    token = create_access_token({'sub': str(owned.user_id), 'tenant_id': str(owned.binding.tenant_id)})
+    token = employee_token({'sub': str(owned.user_id), 'tenant_id': str(owned.binding.tenant_id)})
     assert not app.dependency_overrides
     async with owned.factory(binding=owned.binding) as observer:
         existing = await observer.get(AgentTask, owned.task_id)
@@ -285,11 +285,11 @@ async def test_append_hides_task_changed_during_row_lock_wait(committed_runtime,
     import asyncio
     import app.database as database
     from sqlalchemy import event
-    from app.core.security import create_access_token
+    from tests.session_tokens import employee_token
     from app.models.agent_task import AgentTask
     owned = committed_runtime
     monkeypatch.setattr(database, 'tenant_async_session', owned.factory)
-    token = create_access_token({'sub': str(owned.user_id), 'tenant_id': str(owned.binding.tenant_id)})
+    token = employee_token({'sub': str(owned.user_id), 'tenant_id': str(owned.binding.tenant_id)})
     attempted = asyncio.Event()
     def notice_lock(conn, cursor, statement, parameters, context, executemany):
         if 'agent_tasks' in statement and 'FOR UPDATE' in statement:

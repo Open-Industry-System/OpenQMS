@@ -9,6 +9,7 @@ from sqlalchemy import delete, select, text, update
 from starlette.requests import Request
 
 from app.api.auth import login
+from app.config import settings
 from app.models.factory import UserFactory
 from app.models.fmea import FMEADocument
 from app.models.role import RolePermission, UserProductLine
@@ -23,6 +24,9 @@ REMOTE = runpy.run_path(str(ROOT / "scripts/oracle-shared-test-remote.py"))
 
 @pytest.mark.requires_db
 async def test_demo_login_scope_and_receipt_follow_current_actor_grants(db, admin_user, monkeypatch):
+    # Mirror compose.preview.yml without bypassing login checks.
+    monkeypatch.setattr(settings, "E2E_MODE", False)
+    monkeypatch.setattr(settings, "DEMO_ACCOUNT_MODE", "preview")
     monkeypatch.setitem(ENROLL["demo_accounts"].__globals__, "INITIALIZER", str(ROOT / "scripts/oracle-preview-initialize.py"))
     admin_user.username = ENROLL["ADMIN_EMAIL"]
     await db.flush()

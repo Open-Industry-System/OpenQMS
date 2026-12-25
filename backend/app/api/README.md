@@ -163,13 +163,19 @@ profile, user-owned example deletion and all evidence remain preserved.
 No dependency, migration, authority, self-approval, or deployment change is implied.
 
 
-### Collaboration document admission
+### Document access for collaboration, validation and change impact
 
-Heartbeat, active-users and leave share document admission. Existing FMEA
-factory checks and unknown-type404 are retained. `control_plan` additionally
-requires Planning VIEW before target lookup, then the intersection of accessible
-and effective factory plus product-line scope. Missing/invisible CPs return the
-same `document_not_found`404 before any presence read/write; missing Planning
-VIEW returns the same403 for existing and missing IDs. Resolution loads only
-factory/line metadata, never CP items. This does not change ordinary CP GET,
-manual editing or approval permissions.
+Heartbeat, active-users and leave require FMEA VIEW for an FMEA document
+or Planning VIEW for a control plan before looking up its factory and line.
+Unknown document types return 404. Missing and invisible documents return
+the same `document_not_found` response before reading or writing presence.
+
+All validation reads require Planning VIEW on the current control plan.
+Batch summaries omit inaccessible plans. Manual validation and finding
+decisions require Planning EDIT and lock the authorized parent before
+writing. Missing or inaccessible plans return 404.
+
+Analysis requires FMEA EDIT on the current document. Details, history and
+counts require FMEA VIEW and visibility of both the recorded analysis and
+its current parent. Verify with `tests/test_graph_document_scope.py` and
+`tests/test_collaboration_api_scope.py`.

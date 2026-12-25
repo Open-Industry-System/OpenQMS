@@ -11,7 +11,6 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.audit import AuditLog
@@ -25,6 +24,7 @@ from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier, SupplierCertification, SupplierPPAPSubmission
 from app.models.supplier_shared_profile import SupplierSharedProfile
 from app.models.user import User
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.requires_db, pytest.mark.asyncio]
 
@@ -58,6 +58,7 @@ async def supplier_scope(db, default_factory):
         )
         db.add_all([user, RolePermission(role_id=role.id, module=Module.SUPPLIER.value, permission_level=permission)])
         await db.flush()
+        await seed_employee_session(db, user)
         db.add_all([
             UserFactory(user_id=user.user_id, factory_id=line.factory_id),
             UserProductLine(user_id=user.user_id, product_line_code=line.code),
@@ -82,7 +83,7 @@ async def supplier_request(db, supplier_scope, monkeypatch):
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://supplier-admission.test") as client:
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(method, path, headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send

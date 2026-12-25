@@ -217,3 +217,61 @@ async def test_strict_daemon_closes_accepted_writer_after_client_eof(command):
             writer.close()
             await writer.wait_closed()
         await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_scans_are_fifo_with_room_for_agent_between_ppap_files(monkeypatch):
+    scanner = scan_module()
+    monkeypatch.setattr(scanner, "_turn", asyncio.Lock())
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def recording_version(host, port):
+        calls.append(host)
+        if host == "first":
+            entered.set()
+            await release.wait()
+        raise OSError  # No connections needed, record the order of real admissions.
+
+    async def scan(host, source):
+        return await scanner.scan_stream(chunks([b"ok"]), host=host, port=3310, source=source, timeout_seconds=5)
+
+    monkeypatch.setattr(scanner, "_scanner_version", recording_version)
+    first = asyncio.create_task(scan("first", "ppap"))
+    await asyncio.wait_for(entered.wait(), 1)
+    try:
+        agent = asyncio.create_task(scan("second", "agent"))
+        ppap = asyncio.create_task(scan("third", "ppap"))
+        await asyncio.sleep(0)
+        with pytest.raises(scanner.ScannerBusy):
+            await scan("denied", "ppap")
+        assert calls == ["first"]
+    finally:
+        release.set()
+    outcomes = await asyncio.gather(first, agent, ppap)
+    assert calls == ["first", "second", "third"]
+    assert all(item.outcome == "unavailable" for item in outcomes)
+    assert not scanner._turn.locked() and not any(scanner._admitted.values())
+
+
+@pytest.mark.asyncio
+async def test_busy_timeout_and_cancellation_do_not_leak_turns(monkeypatch):
+    scanner = scan_module()
+    monkeypatch.setattr(scanner, "_turn", asyncio.Lock())
+    monkeypatch.setattr(scanner, "_QUEUE_WAIT_SECONDS", 0.03)
+    async with strict_clamd_server() as server:
+        async with scanner._scanner_turn("ppap"):
+            with pytest.raises(scanner.ScannerBusy):
+                await scanner.scan_stream(chunks([b"busy"]), source="ppap", **server.address)
+            result = await scanner.scan_stream(chunks([b"busy"]), **server.address)
+            assert result.outcome == "unavailable" and result.failure_code == "scanner_busy"
+            task = asyncio.create_task(scanner.scan_stream(chunks([b"cancel"]), **server.address))
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert scanner._admitted == {"ppap": 1, "agent": 0}
+            assert server.frames == []
+        result = await scanner.scan_stream(chunks([b"ok"]), source="ppap", **server.address)
+        assert result.outcome == "clean" and server.frames == [b"ok", b""]
+    assert not scanner._turn.locked() and not any(scanner._admitted.values())

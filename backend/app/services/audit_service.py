@@ -1,16 +1,20 @@
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope
 from app.models.audit import AuditLog
 from app.models.audit_finding import AuditFinding
 from app.models.audit_plan import AuditPlan
 from app.models.audit_program import AuditProgram
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer
+from app.models.factory import UserFactory
+from app.models.product_line import ProductLine
+from app.models.role import UserProductLine
 from app.models.user import User
 from app.services.embedding_outbox import enqueue_embedding
 
@@ -57,13 +61,12 @@ async def _update_program_status(db: AsyncSession, program: AuditProgram) -> Non
     )
     plan_statuses = [row[0] for row in result.all()]
 
-    if not plan_statuses:
-        return
-
-    if all(s in ("completed", "cancelled") for s in plan_statuses):
+    if plan_statuses and all(s in ("completed", "cancelled") for s in plan_statuses):
         program.status = "completed"
     elif any(s in ("in_progress", "completed") for s in plan_statuses):
         program.status = "active"
+    else:
+        program.status = "planned"
 
 
 # ───────────────────────────────────────────────
@@ -177,7 +180,6 @@ async def update_audit_program(
     audit_type: str | None,
     scope: str | None,
     criteria: str | None,
-    status: str | None,
     user_id: uuid.UUID,
 ) -> AuditProgram:
     changed = {}
@@ -194,9 +196,6 @@ async def update_audit_program(
     if criteria is not None and criteria != program.criteria:
         changed["criteria"] = {"before": program.criteria, "after": criteria}
         program.criteria = criteria
-    if status is not None and status != program.status:
-        changed["status"] = {"before": program.status, "after": status}
-        program.status = status
 
     if not changed:
         return program
@@ -1026,9 +1025,34 @@ async def _check_auditor_qualification(db: AsyncSession, auditor_id: uuid.UUID) 
         except (ValueError, TypeError):
             pass  # If date parse fails, allow assignment (warn in logs in production)
 
-async def list_auditors(db: AsyncSession) -> list[User]:
-    result = await db.execute(select(User).where(User.auditor_info.isnot(None)))
-    return list(result.scalars().all())
+async def list_auditors(db: AsyncSession, scope: RequestScope) -> list[User]:
+    if scope.pl_scope.mode == "NONE":
+        return []
+    factories = [scope.effective_factory_id] if scope.effective_factory_id else scope.factory_scope.accessible_factory_ids
+    # Use the same factory for both grants. A removed grant must not fall back to a stale profile.
+    assigned = select(UserFactory.factory_id).where(UserFactory.user_id == User.user_id).correlate(User)
+    legacy = and_(User.factory_grants_registered.is_(False), ~assigned.exists())
+    query = select(User).where(
+        User.is_active.is_(True), func.jsonb_typeof(User.auditor_info) == "object",
+        User.auditor_info["is_auditor"].astext.is_distinct_from("false"),
+    )
+    if scope.pl_scope.mode == "EXPLICIT":
+        shared = select(UserProductLine.user_id).join(
+            ProductLine, ProductLine.code == UserProductLine.product_line_code,
+        ).where(
+            UserProductLine.user_id == User.user_id, ProductLine.is_active.is_(True),
+            ProductLine.code.in_(scope.pl_scope.codes or []),
+            or_(ProductLine.factory_id.in_(assigned), and_(legacy, User.factory_id == ProductLine.factory_id)),
+        )
+        if factories is not None:
+            shared = shared.where(ProductLine.factory_id.in_(factories))
+        query = query.where(shared.exists())
+    elif factories is not None:
+        query = query.where(or_(
+            assigned.where(UserFactory.factory_id.in_(factories)).exists(),
+            and_(legacy, User.factory_id.in_(factories)),
+        ))
+    return list(await db.scalars(query.order_by(User.display_name, User.username)))
 
 
 async def update_auditor_info(

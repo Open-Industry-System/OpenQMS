@@ -11,7 +11,6 @@ from sqlalchemy import select
 
 from app.core.deps import get_db
 from app.core.permissions import PermissionLevel
-from app.core.security import create_access_token
 from app.core.tenant_context import TenantContextMiddleware
 from app.main import app
 from app.models.audit import AuditLog
@@ -33,6 +32,7 @@ from tests.fmea.pfmea_contract_data import (
     structured_pump_graph,
     sync_payload,
 )
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 REVISION_REASON = "OP20 更换装配工装并新增到位检测"
@@ -79,6 +79,7 @@ async def actors(db, lines):
         )
         db.add(user)
         await db.flush()
+        await seed_employee_session(db, user)
         db.add(UserProductLine(user_id=user.user_id, product_line_code=lines["pump"].code))
         result[actor] = user
     await db.flush()
@@ -91,7 +92,7 @@ async def request_as(db, actors, monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
         async def send(actor, method, path, *, claims=None, headers=None, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id), **(claims or {})})
+            token = employee_token({"sub": str(actors[actor].user_id), **(claims or {})})
             return await client.request(
                 method, f"/api{path}", headers={"Authorization": f"Bearer {token}", **(headers or {})}, **kwargs,
             )

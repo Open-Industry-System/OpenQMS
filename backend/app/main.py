@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
@@ -65,7 +66,7 @@ from app.api.supplier_risk import router as supplier_risk_router
 from app.api.supply_chain_risk_map import router as supply_chain_risk_map_router
 from app.api.version import router as version_router
 from app.config import settings
-from app.core.import_body_limit import ImportBodyLimitMiddleware
+from app.core.import_body_limit import ImportBodyLimitMiddleware, bounded_validation_error
 from app.core.logging_handler import DBLogHandler, start_log_drainer
 from app.core.tenant_context import TenantContextMiddleware
 from app.database import async_session, get_tenant_aware_session, run_for_each_tenant, tenant_async_session
@@ -129,9 +130,18 @@ async def lifespan(app: FastAPI):
         tenant_mode=settings.TENANT_MODE)
     app.state.r5_credential_resolver = resolve_credential
     logger.info('R5_CONTROLLED_READY' if app.state.r5_controlled_pilot else 'R5_CONTROLLED_DISABLED')
-    await initialize_attachment_runtime(app)
+    attachments_ready = await initialize_attachment_runtime(app)
     # Accounts are created only by the host-invoked private bootstrap CLI or
     # explicit demo seeding. Startup must never publish an installation secret.
+
+    if settings.TENANT_MODE == "single" and not settings.E2E_MODE:
+        from app.services.user_service import disable_legacy_demo_logins
+
+        async with async_session() as db:
+            disabled = await disable_legacy_demo_logins(db)
+            await db.commit()
+        if disabled:
+            logger.warning("Disabled %d legacy demo logins. Reset privately before reactivation.", disabled)
 
     # Initialize LLM + embedding providers from the persisted AI config (DB),
     # falling back to env defaults. This way a provider configured via the AI
@@ -438,7 +448,16 @@ async def lifespan(app: FastAPI):
     _log_handler = DBLogHandler(_log_queue, asyncio.get_running_loop())
     logging.getLogger().addHandler(_log_handler)
 
-    yield
+    retention = None
+    if attachments_ready:
+        from app.services.agent_runtime.attachment_recovery import retention_loop
+        retention = asyncio.create_task(retention_loop(), name="agent-attachment-retention")
+    try:
+        yield
+    finally:
+        if retention is not None:
+            retention.cancel()
+            await asyncio.gather(retention, return_exceptions=True)
 
     if _log_handler is not None:
         logging.getLogger().removeHandler(_log_handler)
@@ -528,6 +547,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="OpenQMS API", version="0.1.0", lifespan=lifespan)
 register_capa_review_errors(app)
+app.add_exception_handler(RequestValidationError, bounded_validation_error)
 
 # Expose tenant domain for subdomain-based tenant resolution
 app.state.tenant_domain = settings.TENANT_DOMAIN
@@ -601,7 +621,7 @@ app.include_router(group_router)
 app.include_router(platform_router)
 
 # E2E-only endpoints: gated so they never load in production even if E2E_MODE leaks.
-if settings.E2E_MODE and settings.TENANT_MODE != "production":
+if settings.OPENQMS_PROFILE == "e2e" and settings.E2E_MODE and settings.TENANT_MODE != "production":
     from app.api.e2e import router as e2e_router
     app.include_router(e2e_router)
 

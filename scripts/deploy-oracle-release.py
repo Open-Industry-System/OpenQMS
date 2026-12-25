@@ -2,6 +2,7 @@
 """Trusted hosted-runner production deployment. Never log runtime secrets or execute PR deployment scripts."""
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -25,7 +27,8 @@ CONTROLLER_FILES = (TRUSTED / 'scripts/oracle-controller-files.txt').read_text()
 
 
 def run(argv, *, env=None, cwd=None, data=None):
-    result = subprocess.run(argv, input=data, capture_output=True, env=env, cwd=cwd)
+    kwargs = {'stdin': data} if hasattr(data, 'fileno') else {'input': data}
+    result = subprocess.run(argv, capture_output=True, env=env, cwd=cwd, **kwargs)
     if result.returncode:
         # Subprocess output can contain DSNs/production dotenv values. Never relay it.
         if argv[0] == 'ssh' and b'trusted controller sync failed' in result.stderr.splitlines():
@@ -35,7 +38,8 @@ def run(argv, *, env=None, cwd=None, data=None):
 
 
 def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def validate(source):
@@ -259,6 +263,144 @@ def write_release_metadata(source, manifest, sha):
         metadata.chmod(0o644)
 
 
+# Keep the standalone forced-command receiver independently bounded. Include
+# release metadata in both counts and byte limits, even for empty source files.
+MAX_FILES = 10_000
+MAX_DIRS = 2_000
+MAX_MEMBERS = 12_000
+MAX_PATH = 512
+MAX_DEPTH = 24
+MAX_PATH_BYTES = 2 * 1024**2
+MAX_FILE_BYTES = 256 * 1024**2
+MAX_CONTENT = 320 * 1024**2
+MAX_TAR = 384 * 1024**2
+METADATA = ('.release-manifest', '.release-sha')
+
+
+def check_inventory(entries):
+    files = {}
+    directories = set()
+    total = path_bytes = 0
+    for name, mode, oid, size in entries:
+        parts = name.split('/')
+        length = len(name.encode('utf-8'))
+        if (length > MAX_PATH or len(parts) > MAX_DEPTH
+                or any(part in ('', '.', '..', '.git') for part in parts)
+                or any(ord(c) < 32 or ord(c) == 127 for c in name)
+                or name in files or name in directories):
+            raise ValueError('invalid release path')
+        if len(parts) > 1 and name.rpartition('/')[0] not in directories:
+            raise ValueError('unlisted release parent')
+        path_bytes += length
+        if mode == '040000':
+            directories.add(name)
+        else:
+            if mode not in ('100644', '100755') or not 0 <= size <= MAX_FILE_BYTES:
+                raise ValueError('unsupported release file')
+            total += size
+            files[name] = (mode, oid, size)
+        if (len(files) > MAX_FILES or len(directories) > MAX_DIRS
+                or len(directories) + len(files) > MAX_MEMBERS
+                or path_bytes > MAX_PATH_BYTES or total > MAX_CONTENT):
+            raise ValueError('release inventory limit exceeded')
+    return files
+
+
+def git_entries(stream):
+    # Bound the NUL-delimited listing before decoding it, including one
+    # arbitrarily long record. Git emits tree entries before their children.
+    raw = stream.read(MAX_PATH_BYTES + MAX_MEMBERS * 96 + 1)
+    if (len(raw) > MAX_PATH_BYTES + MAX_MEMBERS * 96 or not raw.endswith(b'\0')
+            or raw.count(b'\0') + len(METADATA) > MAX_MEMBERS):
+        raise ValueError('release tree listing limit exceeded')
+    for row in raw[:-1].split(b'\0'):
+        header, name = row.split(b'\t', 1)
+        mode, kind, oid, size = header.decode('ascii').split()
+        if (not re.fullmatch('[0-9a-f]{40}', oid) or name.decode() in METADATA
+                or kind != ('tree' if mode == '040000' else 'blob')):
+            raise ValueError('invalid release tree entry')
+        yield name.decode(), mode, oid, 0 if kind == 'tree' else int(size)
+
+
+@contextmanager
+def git_output(command, *, stdin=None):
+    with subprocess.Popen(['git', '--no-replace-objects', '-C', str(TRUSTED), *command],
+                          stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        try:
+            yield proc.stdout
+        except BaseException:
+            proc.kill()
+            raise
+        if proc.wait():
+            raise RuntimeError('release object read failed')
+
+
+def materialize(source, sha):
+    # Read exact Git blobs instead of expanding an intermediate TAR or
+    # applying candidate-controlled export attributes.
+    with git_output(['ls-tree', '-r', '-t', '-l', '-z', sha]) as listing:
+        entries = list(git_entries(listing))
+    # Manifest rows contain a six-byte mode, one space, SHA256, two
+    # spaces, the UTF-8 path and a newline. Reserve both transport files.
+    manifest_size = sum(74 + len(name.encode()) for name, mode, _, _ in entries if mode != '040000')
+    entries.extend([(METADATA[0], '100644', None, manifest_size), (METADATA[1], '100644', None, 41)])
+    files = check_inventory(entries)
+    with tempfile.TemporaryFile() as requests:
+        for _, oid, _ in files.values():
+            if oid:
+                requests.write(oid.encode() + b'\n')
+        requests.seek(0)
+        with git_output(['cat-file', '--batch'], stdin=requests) as blobs:
+            for name, (mode, oid, size) in files.items():
+                if not oid:
+                    continue
+                if blobs.readline(128) != f'{oid} blob {size}\n'.encode():
+                    raise ValueError('invalid release blob header')
+                target = source / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open('xb') as output:
+                    remaining = size
+                    while remaining:
+                        chunk = blobs.read(min(remaining, 1024 * 1024))
+                        if not chunk:
+                            raise ValueError('truncated release blob')
+                        output.write(chunk)
+                        remaining -= len(chunk)
+                if blobs.read(1) != b'\n':
+                    raise ValueError('invalid release blob boundary')
+                target.chmod(int(mode, 8) & 0o777)
+            if blobs.read(1):
+                raise ValueError('unexpected release blob')
+    return files
+
+
+class TarWriter:
+    def __init__(self, output):
+        self.output = output
+        self.remaining = MAX_TAR
+
+    def write(self, data):
+        if len(data) > self.remaining:
+            raise ValueError('release TAR limit exceeded')
+        self.remaining -= len(data)
+        return self.output.write(data)
+
+
+def pack_release(source, files, payload):
+    # No recursive walk. Only the pre-budgeted paths may enter this stream.
+    with payload.open('xb') as output, tarfile.open(fileobj=TarWriter(output), mode='w|') as tar:
+        for name, (mode, _, size) in files.items():
+            path = source / name
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size or stat.S_IMODE(info.st_mode) != int(mode, 8) & 0o777:
+                raise ValueError('release file changed before packing')
+            entry = tarfile.TarInfo(name)
+            entry.size = size
+            entry.mode = stat.S_IMODE(info.st_mode)
+            with path.open('rb') as data:
+                tar.addfile(entry, data)
+
+
 def deploy():
     context = validate(os.environ)
     revalidate(context)  # No source material, target secrets or server mutation before eligibility.
@@ -270,21 +412,14 @@ def deploy():
         sha = context['RELEASE_SHA']
         if run(['git', '-C', str(TRUSTED), 'rev-parse', sha + '^{commit}']).decode().strip() != sha:
             raise ValueError('release commit unavailable')
-        archive = run(['git', '-C', str(TRUSTED), 'archive', '--format=tar', sha])
-        archive_path = private / 'source.tar'
-        archive_path.write_bytes(archive)
-        # Git archive entries are verified for regular paths/modes before extraction or transfer.
-        with tarfile.open(archive_path) as tar:
-            for entry in tar.getmembers():
-                parts = Path(entry.name).parts
-                if entry.name.startswith('/') or '..' in parts or not (entry.isdir() or entry.isfile()):
-                    raise ValueError('unsupported release archive member')
-            tar.extractall(source, filter='data')
-        paths = run(['git', '-C', str(TRUSTED), 'ls-tree', '-r', '-z', '--name-only', sha])
+        files = materialize(source, sha)
+        paths = b''.join(name.encode() + b'\0' for name in files if name not in METADATA)
         manifest = source / '.release-manifest'
         manifest_data = run([sys.executable, str(TRUSTED / 'scripts/check-release-tree.py'), 'create',
                              '--root', str(source)], data=paths)
         write_release_metadata(source, manifest_data, sha)
+        payload = private / 'release.tar'
+        pack_release(source, files, payload)
         context['manifest_hash'] = sha256(manifest)
         context['manifest'] = str(manifest)
         controller = ''.join(f'{sha256(TRUSTED / name)}  {name}\n' for name in sorted(CONTROLLER_FILES))
@@ -301,15 +436,11 @@ def deploy():
         try:
             create_test_database(context, private)  # Must succeed before any target schema mutation.
             revalidate(context)
-            payload = private / 'release.tar'
-            with tarfile.open(payload, 'w') as tar:
-                for path in sorted(source.rglob('*')):
-                    if path.is_file():
-                        tar.add(path, arcname=path.relative_to(source), recursive=False)
             lease = wait_for_lease(context)
             if os.environ.get('ORACLE_WAIT_FOR_DEPLOY_LEASE') == 'true':
                 revalidate(context)
-            remote(context, 'stage', data=payload.read_bytes())
+            with payload.open('rb') as stream:
+                remote(context, 'stage', data=stream)
             remote(context, 'backup')  # Pins previous running image IDs before build retags.
             context['images'] = json.loads(remote(context, 'build'))
             credentials = json.loads(remote(context, 'credentials'))

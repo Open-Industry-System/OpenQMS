@@ -179,7 +179,7 @@ def test_caddy_serves_api_before_spa_fallback_on_all_required_listeners():
     assert "X-Content-Type-Options nosniff" in caddyfile
     assert "Referrer-Policy strict-origin-when-cross-origin" in caddyfile
     assert "X-Frame-Options SAMEORIGIN" in caddyfile
-    assert re.search(r"\{\$SITE_ADDRESS\} \{\s+import openqms_app\s+\}", caddyfile)
+    assert re.search(r"\{\$SITE_ADDRESS\} \{\s+header Strict-Transport-Security [^\n]+\s+import openqms_app\s+\}", caddyfile)
     assert re.search(r"http://\{\$TAILSCALE_IP\} \{\s+import openqms_app\s+\}", caddyfile)
     assert re.search(r":8080 \{\s+import openqms_app\s+\}", caddyfile)
     assert "trusted_proxies" not in caddyfile
@@ -204,3 +204,11 @@ def test_frontend_build_keeps_memory_budget_out_of_runtime_image():
     assert build_stage.index("RUN npm ci") < build_stage.index("COPY frontend/ ./") < build_env.start()
     assert build_env.end() < build_stage.index('RUN if [ "$VITE_PUBLIC_DEMO_ENABLED"')
     assert all(name not in final_stage for name in ("NODE_OPTIONS", "GOMEMLIMIT", "GOMAXPROCS"))
+
+
+def test_hsts_is_limited_to_the_public_site():
+    for name in ("Caddyfile", "production-edge-Caddyfile"):
+        config = (DEPLOY / name).read_text()
+        site = config.split("{$SITE_ADDRESS} {", 1)[1].split("}", 1)[0]
+        assert 'header Strict-Transport-Security "max-age=31536000"' in site
+        assert config.count("Strict-Transport-Security") == 1

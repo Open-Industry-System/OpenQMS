@@ -4,7 +4,24 @@ import path from "path";
 
 export const E2E_API_BASE_URL = process.env.E2E_API_BASE_URL ?? "http://localhost:8001/api";
 
-export const apiClient = axios.create({ baseURL: E2E_API_BASE_URL });
+function testClient(token?: string) {
+  const client = axios.create({
+    baseURL: E2E_API_BASE_URL,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  client.interceptors.request.use((request) => {
+    if (request.url?.startsWith("/e2e/")) {
+      const key = process.env.OPENQMS_E2E_TOKEN;
+      if (!key) throw new Error("Missing isolated test capability");
+      request.headers.set("X-OpenQMS-E2E", key);
+      request.maxRedirects = 0;
+    }
+    return request;
+  });
+  return client;
+}
+
+export const apiClient = testClient();
 
 function storageStateToken(username: string): string | null {
   try {
@@ -34,7 +51,7 @@ export async function loginForToken(username: string, password: string): Promise
 }
 
 export async function authedApi(token: string) {
-  return axios.create({ baseURL: E2E_API_BASE_URL, headers: { Authorization: `Bearer ${token}` } });
+  return testClient(token);
 }
 
 export async function completeD3Gate(capaId: string): Promise<void> {

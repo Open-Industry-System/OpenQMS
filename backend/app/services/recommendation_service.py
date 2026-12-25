@@ -39,7 +39,7 @@ class _NullGraphRepo(FMEAGraphRepository):
     async def get_cause_chain(self, *a, **kw): return {"nodes": [], "edges": []}
     async def find_similar_nodes(self, *a, **kw): return []
     async def get_cross_fmea_stats(self, *a, **kw): return {}
-    async def get_global_stats(self): return {}
+    async def get_global_stats(self, product_line_codes=None): return {}
     async def analyze_change_impact(self, *a, **kw):
         from app.schemas.change_impact import ChangeImpactResult, ImpactSummary
         return ChangeImpactResult(affected_nodes=[], summary=ImpactSummary(
@@ -616,6 +616,7 @@ class RecommendationService:
         context_hash = self._compute_context_hash({
             **request.context,
             "scope": effective_scope,
+            "product_line_codes": product_line_codes,
             "include_graph": include_graph,
         })
         cache_result = await self._get_cached(
@@ -796,7 +797,7 @@ class RecommendationService:
         else:
             query_text = context.get("failure_mode") or ""
 
-        if not query_text or len(query_text) < 2:
+        if product_line_codes == [] or not query_text or len(query_text) < 2:
             return []
 
         fm_matches = await self.graph_repo.find_similar_nodes_advanced(

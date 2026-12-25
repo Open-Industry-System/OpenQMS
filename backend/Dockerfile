@@ -25,6 +25,8 @@ RUN python -m pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -r require
 COPY --from=pi /usr/local/bin/node /usr/local/bin/node
 COPY --from=pi /opt/openqms-pi /opt/openqms-pi
 COPY . .
+ARG OPENQMS_BUILD_PROFILE=standard
+RUN if [ "$OPENQMS_BUILD_PROFILE" = production ]; then touch /etc/openqms-production && rm -f app/api/e2e.py; fi
 
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--limit-concurrency=128"]

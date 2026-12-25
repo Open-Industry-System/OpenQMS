@@ -160,7 +160,8 @@ client.interceptors.response.use(
     }
 
     if (error.response?.status === 403) {
-      if (originalRequest.url?.includes("/auth/me")) return Promise.reject(error);
+      // A denied refresh must settle before /auth/me can enter the retry queue.
+      if (originalRequest.url?.includes("/auth/refresh") || originalRequest.url?.includes("/auth/me")) return Promise.reject(error);
 
       if (owner) {
         try {

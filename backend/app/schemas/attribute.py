@@ -5,6 +5,7 @@ from pydantic import BaseModel, field_validator
 
 
 class AttributeStudyCreate(BaseModel):
+    product_line_code: str | None = None
     title: str
     gauge_id: uuid.UUID | None = None
     characteristic_name: str
@@ -41,6 +42,7 @@ class AttributeStudyUpdate(BaseModel):
 
 
 class AttributeStudyResponse(BaseModel):
+    product_line_code: str | None = None
     study_id: uuid.UUID
     study_no: str
     title: str

@@ -10,7 +10,7 @@ declare global {
   }
 }
 
-// Keep attribution in the pre-login URL only, including when A7s loads after a redirect.
+// Keep campaign tags in the pre-login URL only, without storing them across visits.
 function campaignPath(path: "/" | "/login", landingParams: URLSearchParams, demo = false) {
   const params = new URLSearchParams();
   if (demo) params.set("demo", "viewer");

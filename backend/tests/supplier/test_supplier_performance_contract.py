@@ -11,7 +11,6 @@ from openpyxl import load_workbook
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.erp import ERPConnection, ERPPurchaseOrder, ERPSupplier
@@ -22,6 +21,7 @@ from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier, SupplierEvaluation, SupplierSCAR
 from app.models.user import User
 from app.services.supplier_service import _calculate_evaluation
+from tests.session_tokens import employee_token, seed_employee_session
 
 PATH = "/api/suppliers"
 DASHBOARD = f"{PATH}/quality/dashboard"
@@ -55,6 +55,7 @@ async def performance_scope(db, default_factory):
         db.add(actor)
         db.add(RolePermission(role_id=role.id, module=Module.SUPPLIER, permission_level=permission))
         await db.flush()
+        await seed_employee_session(db, actor)
         db.add_all([
             UserFactory(user_id=actor.user_id, factory_id=default_factory.id),
             UserProductLine(user_id=actor.user_id, product_line_code=main.code),
@@ -85,7 +86,7 @@ async def request_as(db, monkeypatch, performance_scope):
         transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://supplier-performance-test",
     ) as client:
         async def send(method, path, *, actor="viewer", **kwargs):
-            token = create_access_token({"sub": str(performance_scope.actors[actor].user_id)})
+            token = employee_token({"sub": str(performance_scope.actors[actor].user_id)})
             return await client.request(method, path, headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send

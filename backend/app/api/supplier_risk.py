@@ -28,7 +28,7 @@ from app.schemas.supplier_risk import (
     RuleConfigUpdateRequest,
 )
 from app.services.supplier_risk.config import update_config
-from app.services.supplier_risk.notifier import retry_notification, sanitize_channel_config
+from app.services.supplier_risk.notifier import retry_notification, sanitize_channel_config, seal_webhook
 from app.services.supplier_risk.service import (
     create_capa_from_alert,
     create_scar_from_alert,
@@ -490,7 +490,7 @@ async def list_channels(
         {
             "channel_id": str(c.channel_id),
             "channel_type": c.channel_type,
-            "config": sanitize_channel_config(c.config),
+            "config": sanitize_channel_config(c.config, c.channel_type),
             "min_risk_level": c.min_risk_level,
             "enabled": c.enabled,
             "supplier_id": str(c.supplier_id) if c.supplier_id else None,
@@ -500,6 +500,25 @@ async def list_channels(
         }
         for c in rows
     ]
+
+
+def _channel_config(kind, config, channel_id):
+    if not isinstance(config, dict):
+        raise HTTPException(status_code=422, detail="无效通知渠道配置")
+    if kind == "email":
+        return {"addresses": config.get("addresses", [])}
+    try:
+        return seal_webhook(config, channel_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="请使用 HTTPS 地址并单独配置认证信息") from None
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="通知渠道加密密钥不可用") from None
+
+
+def _channel_response(channel):
+    return ChannelResponse.model_validate(channel).model_copy(
+        update={"config": sanitize_channel_config(channel.config, channel.channel_type)}
+    )
 
 
 @router.post("/channels", response_model=ChannelResponse)
@@ -513,18 +532,14 @@ async def create_channel(
     if perm_level < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="需要 supplier_risk 模块的 APPROVE 权限")
 
-    from app.services.supplier_risk.notifier import encrypt_secret
-    config = req.config.copy()
-    if req.channel_type == "webhook" and "secret" in config:
-        try:
-            config["secret_encrypted"] = encrypt_secret(config.pop("secret"))
-        except RuntimeError as e:
-            raise HTTPException(status_code=503, detail=str(e))
+    channel_id = uuid.uuid4()
+    config = _channel_config(req.channel_type, req.config, channel_id)
 
     factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
     check_factory_access(factory_id, scope)
     check_product_line_access(req.product_line_code, scope)
     channel = SupplierRiskNotificationChannel(
+        channel_id=channel_id,
         channel_type=req.channel_type,
         config=config,
         min_risk_level=req.min_risk_level,
@@ -538,9 +553,7 @@ async def create_channel(
     await validate_factory_invariant(channel, db)
     await db.commit()
     await db.refresh(channel)
-    # Sanitize before returning so secret_encrypted is redacted
-    channel.config = sanitize_channel_config(channel.config)
-    return channel
+    return _channel_response(channel)
 
 
 @router.put("/channels/{channel_id}", response_model=ChannelResponse)
@@ -560,16 +573,9 @@ async def update_channel(
         raise HTTPException(status_code=404, detail="通知渠道不存在")
     _check_factory_access(channel, scope)
 
-    from app.services.supplier_risk.notifier import encrypt_secret
     updates = req.model_dump(exclude_unset=True)
     if "config" in updates:
-        new_config = updates["config"].copy()
-        if channel.channel_type == "webhook" and "secret" in new_config:
-            try:
-                new_config["secret_encrypted"] = encrypt_secret(new_config.pop("secret"))
-            except RuntimeError as e:
-                raise HTTPException(status_code=503, detail=str(e))
-        channel.config = new_config
+        channel.config = _channel_config(channel.channel_type, updates["config"], channel.channel_id)
 
     if "min_risk_level" in updates:
         channel.min_risk_level = updates["min_risk_level"]
@@ -578,8 +584,7 @@ async def update_channel(
 
     await db.commit()
     await db.refresh(channel)
-    channel.config = sanitize_channel_config(channel.config)
-    return channel
+    return _channel_response(channel)
 
 
 @router.delete("/channels/{channel_id}")

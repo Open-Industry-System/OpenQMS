@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
@@ -27,12 +26,15 @@ from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.spc import ControlLimitSnapshot, InspectionCharacteristic, SampleBatch, SampleValue, SPCAlarm
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
 from app.services.version_service import create_cp_version
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
 CHARTS = "/api/spc/inspection-characteristics"
 ALARMS = "/api/spc/alarms"
+INGEST = "/api/spc/spc-data-ingestion"
 PROCESS = "OP20 密封圈装配"
 FEATURE = "PC-20 导向套定位间隙"
 METHOD = "位移量仪测量"
@@ -67,6 +69,7 @@ async def actors(db, lines):
     actors = {}
     for label, level, line in (
         ("engineer", PermissionLevel.EDIT, "pump"),
+        ("creator", PermissionLevel.CREATE, "pump"),
         ("manager", PermissionLevel.APPROVE, "pump"),
         ("viewer", PermissionLevel.VIEW, "pump"),
         ("other_line_owner", PermissionLevel.APPROVE, "same_factory_other_line"),
@@ -86,6 +89,7 @@ async def actors(db, lines):
         )
         db.add_all([RolePermission(role_id=role.id, module="spc", permission_level=level), actor])
         await db.flush()
+        await seed_employee_session(db, actor)
         db.add_all([
             UserFactory(user_id=actor.user_id, factory_id=lines[line].factory_id),
             UserProductLine(user_id=actor.user_id, product_line_code=lines[line].code),
@@ -110,7 +114,7 @@ async def request_as(db, actors, monkeypatch):
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://spc-test") as client:
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(method, path, headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send
@@ -593,6 +597,46 @@ def scoped_records(db, request_as, make_chart, lines):
     return setup
 
 
+async def test_spc16_external_ingestion_requires_scoped_editor(db, request_as, make_chart, actors):
+    path = await make_chart(actor="manager")
+    chart = await db.get(InspectionCharacteristic, UUID(path.split("/")[-1]))
+    data = sample_payload(ic_code=chart.ic_code, values=VALID_VALUES)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://spc-test") as client:
+        for headers in ({}, {"X-API-Key": "unused"}):
+            denied = await client.post(INGEST, headers=headers, json=data)
+            assert denied.status_code == 401 and denied.headers["www-authenticate"] == "Bearer"
+    for actor, status in (
+        ("viewer", 403), ("creator", 403), ("other_line_owner", 404), ("other_factory_owner", 404),
+    ):
+        denied = await request_as(actor, "POST", INGEST, json=data)
+        assert denied.status_code == status, denied.text
+    for invalid in ([True, 0.05, 0.06], [0.05] * 11):
+        rejected = await request_as("engineer", "POST", INGEST, json=data | {"values": invalid})
+        assert rejected.status_code == 422
+    assert not await batch_ids(db, path)
+
+    first = response_json(await request_as("engineer", "POST", INGEST, json=data))
+    retry = response_json(await request_as("engineer", "POST", INGEST, json=data))
+    assert retry == first
+    assert await batch_ids(db, path) == {UUID(first["batch_id"])}
+    audit, = await audit_for(db, first["batch_id"])
+    assert audit.operated_by == actors["engineer"].user_id != chart.created_by_id
+    assert audit.factory_id == chart.factory_id
+    assert audit.changed_fields["source"] == "external"
+
+
+async def test_spc04_external_record_identity_prevents_conflicting_retries(db, request_as, make_chart):
+    path = await make_chart()
+    chart = await db.get(InspectionCharacteristic, UUID(path.split("/")[-1]))
+    data = sample_payload(ic_code=chart.ic_code, values=VALID_VALUES, sample_record_id="OP20-G01")
+    first = response_json(await request_as("engineer", "POST", INGEST, json=data))
+    retry = await request_as("engineer", "POST", INGEST, json=data | {"values": [0.05] * 3})
+    assert retry.status_code == 400
+    assert await batch_ids(db, path) == {UUID(first["batch_id"])}
+    assert (await audit_for(db, first["batch_id"]))[0].changed_fields["values"] == VALID_VALUES
+
+
 async def test_spc16_viewer_list_only_contains_authorized_product_line(request_as, make_chart):
     own = await make_chart()
     await make_chart("other_line_owner", "same_factory_other_line")
@@ -607,10 +651,15 @@ async def test_spc16_viewer_list_only_contains_authorized_product_line(request_a
 )
 @pytest.mark.parametrize("resource", ["record", "chart-data", "capability", "alarms", "snapshots", "fmea-recommendations", "report"])
 async def test_spc16_known_record_identifier_does_not_expand_viewers_scope(
-    request_as, scoped_records, line, owner, resource,
+    db, actors, request_as, scoped_records, line, owner, resource,
 ):
     path, alarm, _ = await scoped_records(line, owner)
     if resource == "fmea-recommendations":
+        # Both actors can view FMEA. Object scope alone must still deny the second reader.
+        db.add_all(RolePermission(
+            role_id=actors[key].role_id, module="fmea", permission_level=PermissionLevel.VIEW,
+        ) for key in (owner, "viewer"))
+        await db.flush()
         path = f"{ALARMS}/{alarm.alarm_id}/fmea-recommendations"
     elif resource != "record":
         if resource == "report":
@@ -663,7 +712,7 @@ async def tenant_charts(sessionmaker, monkeypatch):
     monkeypatch.setattr(settings, "TENANT_MODE", "dev")
     monkeypatch.setattr(tenant_context, "async_session", sessionmaker)
     models = (
-        Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine,
+        Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory, UserProductLine,
         InspectionCharacteristic, SampleBatch, SampleValue, ControlLimitSnapshot, SPCAlarm, AuditLog, CAPAEightD,
     )
     factory_id = uuid4()
@@ -693,6 +742,7 @@ async def tenant_charts(sessionmaker, monkeypatch):
             )
             setup.add_all([user, RolePermission(role_id=role.id, module="spc", permission_level=PermissionLevel.APPROVE)])
             await setup.flush()
+            await seed_employee_session(setup, user)
             chart = InspectionCharacteristic(
                 **chart_payload(line, chart_type="imr", subgroup_size=1),
                 ic_code="PV42-OP20-PC20", factory_id=factory_id, created_by_id=user.user_id,
@@ -729,7 +779,7 @@ async def test_spc16_tenant_scoped_requests_cannot_read_or_change_neighboring_te
     tenant_b, user_b, chart_b = tenant_charts["b"]
 
     def headers(tenant, user, *, requested_tenant=None):
-        token = create_tenant_user_token(str(user.user_id), str(tenant.id), str(user.role_id))
+        token = tenant_employee_token(str(user.user_id), str(tenant.id), str(user.role_id))
         return {"Authorization": f"Bearer {token}", "X-Tenant-ID": (requested_tenant or tenant).slug}
 
     own_chart = f"{CHARTS}/{chart_a.ic_id}"
@@ -745,6 +795,11 @@ async def test_spc16_tenant_scoped_requests_cannot_read_or_change_neighboring_te
             own_chart + "/samples", headers=b_headers, json=sample_payload("attempt", TIMES[1], values=[0.052])
         )
         wrong_tenant = await client.get(own_chart, headers=headers(tenant_a, user_a, requested_tenant=tenant_b))
+        denied_ingest = await client.post(
+            INGEST, headers=headers(tenant_b, user_b, requested_tenant=tenant_a),
+            json=sample_payload(ic_code=chart_a.ic_code, values=[0.052]),
+        )
+        assert denied_ingest.status_code == 403
         after = response_json(await client.get(own_chart + "/chart-data", headers=a_headers))
         assert (denied_read.status_code, denied_write.status_code, wrong_tenant.status_code) == (404, 404, 403)
         assert after == before and after["total_batches"] == 1

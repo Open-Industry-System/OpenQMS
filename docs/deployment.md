@@ -2,6 +2,8 @@
 
 本文档分为 Oracle ARM64 生产部署与本地开发。生产环境命令以仓库当前脚本为唯一准则；本地开发才可直接使用普通 Docker Compose。
 
+升级前请检查[连接器配置](development/security-connectors.md)。MES REST 出口默认关闭，需在生产环境文件中单独配置 `MES_ALLOWED_ORIGINS`。同步两种部署方式对应的 Caddy 配置后，公网 HTTPS 响应将启用一年期 HSTS。请先确认域名证书可以持续续期，浏览器在有效期内会自动使用 HTTPS。策略仅覆盖当前主机。
+
 ---
 
 ## PostgreSQL 单存储模式
@@ -19,7 +21,10 @@
 开发环境将 `docker-compose.postgres.yml` 放在基础文件之后，使用支持 `!reset` 的 Compose。后续开发命令也要带上相同文件组合。
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d db backend frontend
+python3 scripts/init-dev-env.py  # fresh checkout only
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d db
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml run --rm backend alembic upgrade head
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d backend frontend
 ```
 
 生产环境按下文完成版本、凭据、数据库身份、备份、迁移、预检和发布门禁。首次初始化或维护窗口内在权限为 0600 的 `.env.production` 中设置 `GRAPH_REPOSITORY=postgres`，可省略全部 `NEO4J_*` 变量。生产包装器会自动叠加单存储配置。使用受信发布控制器时，先按现有流程同步包含该配置的新控制器和校验清单。后文双存储示例的基础设施和应用服务列表分别替换为以下两组，两次启动之间仍须执行原有门禁。
@@ -33,7 +38,7 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d db bac
 ./scripts/production-compose.sh ps
 ```
 
-配置和实际运行服务都应只有 db、redis、backend、web。验证健康检查、授权账号登录、FMEA 保存后立即检索和审批后推荐。核对审计、嵌入和控制计划事件，图同步队列应无新增。重建接口先检查租户和权限，符合条件的请求在单存储模式返回 409。重建、重试和同步进程的命令行入口也会拒绝执行。
+配置和实际运行服务应包含 db、redis、model-relay、clamav、backend、web，不启动 neo4j 和 graph-worker。验证健康检查、授权账号登录、FMEA 保存后立即检索和审批后推荐。核对审计、嵌入和控制计划事件，图同步队列应无新增。重建接口先检查租户和权限，符合条件的请求在单存储模式返回 409。重建、重试和同步进程的命令行入口也会拒绝执行。
 
 ### 已有环境切换与恢复
 
@@ -59,7 +64,7 @@ docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d db bac
 
 Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-allow-ips` 只信任这个地址。这是登录限流与来源 IP 判断的 trusted-proxy 边界。不要随意改变 `172.30.0.0/24`、Caddy 地址或信任列表；若确需调整，必须重新运行代理探针。
 
-`/` 是路由保护约定的唯一显式公开例外；`/login` 是认证入口。`/dashboard` 与所有质量业务路由继续由 `ProtectedRoute`、RBAC、工厂和产品线范围保护。公开首页不等于公开业务数据。access JWT 有效期为 120 分钟；密码重置会撤销 refresh 会话，但已签发的无状态 access JWT 最长仍可能持续到原过期时间。
+`/` 是路由保护约定的唯一显式公开例外；`/login` 是认证入口。`/dashboard` 与所有质量业务路由继续由 `ProtectedRoute`、RBAC、工厂和产品线范围保护。公开首页不等于公开业务数据。业务用户的 access JWT 最长有效 120 分钟。每次请求核对当前浏览器的服务端会话。退出登录撤销本次会话，重置密码或停用账号撤销该用户的全部会话，提交后旧令牌不能再访问业务接口。升级须同步更新所有 API 实例。旧版缺少 `sid` 的访问令牌会收到 401，有效的刷新令牌可换取新版令牌，否则需重新登录。
 
 #### 公开首页的搜索收录
 
@@ -69,19 +74,17 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 合并后按[受信控制器安装流程](oracle-production-setup.md)同步生产入口配置，再按正常发布流程更新 Web 容器。[普通预览](oracle-preview-setup.md)直接挂载本轮受信控制器快照中的 Caddy 配置。发布后确认两个搜索文件分别返回纯文本和 XML，带 UTM 的首页仍声明同一规范 URL，登录页返回 `noindex`，再在 Search Console 提交站点地图。
 
-#### 公开演示站的 A7s 统计
+#### 浏览器会话与第三方脚本
 
-[共享页面入口](../frontend/index.html) 仅在 `qms.smartindustry.world` 加载 A7s。Caddy 直接提供静态页面，FastAPI 只接收 API 请求，未启用服务端统计。页面浏览、滚动深度和外链由脚本自动记录。新增动态路由时同步更新 `data-mask-paths` 和[路由脱敏测试](../frontend/src/utils/a7s.test.ts)。标准隐私模式保留部分 UTM 参数，推广链接中不要包含个人或业务数据。
+公开站、预览和私有部署共用的 [SPA 入口](../frontend/index.html) 已停用 A7s 外部脚本，原统计和漏斗不再采集。生产 Caddy 和边缘 Caddy 仅允许执行同源脚本。更新静态文件时应同步更新代理配置并清理旧入口缓存。后续如需恢复统计，应使用独立的未登录来源，禁止该来源访问应用存储。
 
-首页系统入口上报 `system_entry_clicked`，仅带 `position=nav` 或 `hero`。演示入口上报 `demo_clicked`。登录、列表页创建 FMEA 和创建 8D 报告成功后分别上报 `login_succeeded`、`fmea_created`、`capa_created`，均不附带业务字段。
+浏览器通过 HTTPS 同源登录，需保留原始 Host、Origin 和自定义请求头。登录请求使用 `X-OpenQMS-Browser: login`，刷新和退出请求携带当前访问 JWT 的公开 `sid` 作为该请求头。服务端核验来源和签名会话，刷新凭据只放在会话专属、无 Domain、路径为 `/api/auth` 的 HttpOnly、SameSite=Strict Cookie 中，生产与 HTTPS 强制 Secure。HTTP 测试入口不支持生产会话续期。跨标签页访问 JWT 继续使用 Bearer 鉴权以及本地代次检查，禁止将 API 响应、请求头和 Cookie 写入日志。
 
-部署后从首页登录，使用 A7s 的 **Verify live site** 核对新访问，再检查每次切换路径只有一次页面浏览、详情路径不含实际标识、预览站无统计请求。按站点可用额度审阅并保存[首页登录（30 分钟）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E9%A6%96%E9%A1%B5%E7%99%BB%E5%BD%95&step=page%3A%2F&step=page%3A%2Flogin&step=event%3Alogin_succeeded&step=page%3A%2Fdashboard&window=30m)、[创建 FMEA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20FMEA&step=event%3Alogin_succeeded&step=event%3Afmea_created&window=7d) 和[创建 CAPA（7 天）](https://a7s.ai/dashboard#new-funnel?site=s_4zylmp4p&name=%E7%99%BB%E5%BD%95%E5%90%8E%E5%88%9B%E5%BB%BA%20CAPA&step=event%3Alogin_succeeded&step=event%3Acapa_created&window=7d)三个预填漏斗。
-
-2026-12-23 已在 [A7s 生产站](https://a7s.ai/dashboard/sites/jCI4hCB4zbFSg6VcYRAc9jsgeRNlWpYA#funnels)保存「首页登录」并回读验证。当前套餐每站限保存一个漏斗，因此 FMEA 和 CAPA 仍使用上面的预填链接。
+本次升级需同时更新后端、前端及代理。前端启动时清除旧版可读的刷新令牌，原会话最迟在访问令牌到期时需重新登录。非浏览器 SDK 继续使用原 JSON 刷新协议，不携带浏览器专用头或 Origin。
 
 ##### 推广归因与验收
 
-按分发位置复制完整链接。用 `utm_source` 标记来源，用 `utm_medium` 区分同一来源的不同入口。对外推广统一使用 `utm_campaign=openqms_demo`，正式站内部验收单独使用 `openqms_demo_qa`。PR 预览站不加载 A7s。每个标签值限 1 到 64 个小写字母、数字或下划线，避免加入联系人、公司、单据或口令。
+按分发位置复制完整链接。用 `utm_source` 标记来源，用 `utm_medium` 区分同一来源的不同入口。对外推广统一使用 `utm_campaign=openqms_demo`，正式站内部验收单独使用 `openqms_demo_qa`。每个标签值限 1 到 64 个小写字母、数字或下划线，避免加入联系人、公司、单据或口令。
 
 | 用途 | 可复制链接 |
 |------|-----------|
@@ -100,11 +103,9 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 公开演示开启后，首页的「分享体验链接」会复制当前站点的首页地址，仅附加固定的 `openqms / share / openqms_demo` 标签。剪贴板不可用时可以手动复制。该标签标识分享按钮，无法推断转发平台。要区分微信好友、微信群和朋友圈，请直接分发上表中对应的链接。
 
-点击首页 Logo、进入登录页、未登录打开业务链接或会话失效返回登录页时，只从当前地址传递合法的三项 UTM。登录成功后进入不带参数的 `/dashboard`。应用不跨访问保存推广参数，无标签的直接访问仍可能归为 Direct。
+点击首页 Logo、进入登录页、未登录打开业务链接或会话失效返回登录页时，只从当前地址传递合法的三项 UTM。登录成功后进入不带参数的 `/dashboard`。应用不跨访问保存推广参数。
 
-1. 发布前在独立浏览器会话验证内部验收链接。隔离测试中拦截 A7s 请求，核对首页 `pageview`、登录页 `pageview` 和 `login_succeeded` 带三项 UTM，整个流程沿用同一浏览器访客 ID。首页将标签带到登录页，脚本若在登录页才加载，仍能采集标签。登录后的 `/dashboard` 使用干净地址。部署后获准做公网核验时，用内部验收链接复用登录页上已有的演示账号走一次，再查 A7s。 [A7s 统计维度](https://a7s.ai/docs/api#filters--dimensions)
-2. 在 A7s 选同一日期范围和真人口径，以 `utm_source` 查看各来源的去重访客。用只读 `get_breakdown`（`dimension=utm_source`、`lens=human`）读取访客，再叠加 `event is login_succeeded` 读取各来源的登录成功访客。公网核验应能在两次查询里找到 `internal_qa`。如果只出现在访客查询，先核对登录事件、日期和落地归因，再使用来源转化数据。 [A7s MCP 工具](https://a7s.ai/docs/mcp)
-3. 推广报表将两次查询都限定为 `campaign is openqms_demo`，按来源并列报告访客和登录成功访客。比较 GitHub 各入口时，再限定 `utm_source is github` 并按 `utm_medium` 细分。内部验收单独查看，跨来源汇总使用站点的去重查询。
+在隔离浏览器会话中使用内部验收链接，核对首页到登录页只保留符合规则的三项 UTM，登录后的 `/dashboard` 使用干净地址。检查浏览器没有请求外部统计脚本或上报访客数据。旧版 A7s 漏斗仅保留历史数据。
 
 ### 1.2 环境文件与生产包装器
 
@@ -201,9 +202,14 @@ SITE_ADDRESS=qms.smartindustry.world \
 
 ### 1.3 公开演示账号与独立 Vite
 
-生产 web 构建默认只公开 Viewer：
+正式环境保持 `DEMO_ACCOUNT_MODE=disabled`（旧配置省略时也关闭），设置 `VITE_PUBLIC_DEMO_ENABLED=false`，清空三项前端凭据。首次 seed 为工程师、经理和只读账号分别生成不输出的随机密码并停用。升级时单租户后端自动停用仍使用公开口令的业务种子账号、撤销刷新会话并写入审计。新登录、刷新和旧访问令牌也会检查公开口令。从旧版升级时，等原访问令牌最长有效期过去后再重新启用这些账号，避免重置后旧令牌在过期前恢复可用。首次上线前在私密终端初始化特权账号密码，升级时轮换曾公开的密码。管理员执行 `./scripts/production-compose.sh run --rm --no-deps backend python -m app.cli.bootstrap_admin --username admin --replace-existing`，再到「用户管理」为必要的业务账号单独重设密码、核对角色和厂线后启用。禁止用管理员初始化命令激活业务账号，该命令会赋予管理员权限。
+
+共享预览由主线控制器部署。旧模板省略演示账号模式时，只有标准单租户、非 E2E、使用专用的 `db/qms_preview` 连接且 Linux 只读挂载 `/run/openqms-preview-initialize.py` 的后端才沿用 `preview`。显式禁用优先。聊天和向量地址同时指向预览内网中继时，旧模板省略的 `AI_RELAY_ONLY` 按开启处理。正式部署不挂载预览初始化器。
+
+升级前同步受信部署脚本与 Compose 模板。隔离预览由受信的 `compose.preview.yml` 指定 `preview` 模式，保留共享站的独立身份。仅在使用合成数据的演示实例中，在首次 seed 前配置以下只读模式。需要额外两个可写账号时，将后端模式改为 `public` 并配置下文的 JSON。前端开关不会开启后端登录，重复 seed 不会重设已有账号。
 
 ```env
+DEMO_ACCOUNT_MODE=viewer
 VITE_PUBLIC_DEMO_ENABLED=true
 VITE_PUBLIC_DEMO_USERNAME=viewer
 VITE_PUBLIC_DEMO_PASSWORD=Viewer@2026
@@ -335,7 +341,7 @@ Release test database ownership: provision a dedicated pgvector/pgvector:pg15 Do
 
 `deploy-release.sh` 的固定顺序是：distinct DB guard → target identity → migrate → tenant migrate（若配置）→ check → initialize → preflight → rollout。任一步失败即停止。
 
-首次部署通过 `INITIALIZE_CMD` seed；release 脚本保证 initializer 在 preflight 前执行。`--no-print-credentials` 防止 privileged 演示密码出现在日志。后续发布若数据已初始化，可省略 `INITIALIZE_CMD`。`deploy-release.sh` 在 Mac 运维机求值命令字符串，因此 initializer 与 rollout 必须显式 SSH 到 Oracle、切换到 `/opt/openqms` 并调用远端包装器，不能调用 Mac 本地 Compose。
+首次部署通过 `INITIALIZE_CMD` seed；release 脚本保证 initializer 在 preflight 前执行。`--no-print-credentials` 仅控制输出，账号策略由后端模式决定。后续发布若数据已初始化，可省略 `INITIALIZE_CMD`。`deploy-release.sh` 在 Mac 运维机求值命令字符串，因此 initializer 与 rollout 必须显式 SSH 到 Oracle、切换到 `/opt/openqms` 并调用远端包装器，不能调用 Mac 本地 Compose。
 
 继续在 `RELEASE_STAGE` 中执行。`TARGET_IDENTITY_CMD` 会先在 Oracle 复验 manifest/tree/mode、marker 与 backend/web image ID，再运行数据库 identity，因而镜像或源码漂移会在 migrate 前阻断。initializer 与 rollout 同样先重复全部远端门禁，最后才调用包装器：
 
@@ -356,7 +362,7 @@ trap - EXIT HUP INT TERM QUIT
 #### D. 私网验收、共享演示账号、代理探针与公网
 
 1. 先经 Tailscale 地址验收 `/`、`/login`、管理员登录、业务权限和 health。
-2. 公开登录页只展示 `viewer`、`engineer`、`manager`。`admin` 与同为管理员角色的 `groupadmin` 保持私密，防止访客进入用户管理并修改其他账号密码；不得将其凭据写入 `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS`。Engineer 没有用户管理权限，Manager 只有查看权限，但两者仍能修改共享质量业务数据；没有自动重置，不得输入真实数据或真实 API 密钥。
+2. 以下第 2、3 步仅用于隔离演示站。公开登录页只展示 `viewer`、`engineer`、`manager`。`admin` 与同为管理员角色的 `groupadmin` 保持私密，防止访客进入用户管理并修改其他账号密码；不得将其凭据写入 `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS`。Engineer 没有用户管理权限，Manager 只有查看权限，但两者仍能修改共享质量业务数据；没有自动重置，不得输入真实数据或真实 API 密钥。
 3. 在 **Oracle 主机**用当前公开 Viewer 密码运行代理/限流探针，明确命中 Tailnet `http://100.84.141.70` site。脚本内部使用固定生产包装器，并验证独立客户端配额与伪造 `X-Forwarded-For` 场景。不要在证书签发前用公网域名的默认 HTTP 探针，否则 Caddy 的 308 HTTPS 重定向会让 401 断言失败。
 4. Namecheap BasicDNS 的 `qms` A 记录指向 `150.230.197.45`；由 Caddy 直接申请和终止 HTTPS，不使用 Cloudflare 代理。
 5. 验收公网 `https://qms.smartindustry.world/`、`/login`、API health 与权限；若对公网域名重跑代理探针，必须设置 `SITE_SCHEME=https`。
@@ -467,12 +473,18 @@ git checkout '<previous-release-tag>'
 ### 2.2 Docker 开发栈
 
 ```bash
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
+python3 scripts/init-dev-env.py  # fresh checkout only
 docker compose up -d db neo4j
 docker compose run --rm backend alembic upgrade head
 docker compose up -d
 docker compose exec backend python -m app.seed
 docker compose ps
 ```
+
+首次从仓库根目录运行初始化脚本，生成仅供本机 Compose 使用的四项随机凭据。脚本拒绝覆盖已有的 `.env`。请保管好该文件，勿提交或共享。所有发布端口绑定到 `127.0.0.1`。
+
+已有环境先备份数据库和配置。请在空目录运行同一脚本，将生成的四个 `OPENQMS_DEV_*` 键安全合并到仓库根目录的 `.env`。已有 PostgreSQL 和 Neo4j 卷不会随环境变量更新密码，须先在数据库中轮换为对应新密码，或暂时填入现有密码后再轮换。使用十六进制随机值以便直接放入连接地址。若已有加密数据，先保留原签名密钥并按应用密钥轮换流程处理。宿主直接运行后端时同步更新连接地址、Redis 密码和应用密钥。
 
 开发和 E2E 默认不启动 Redis。需要时运行 `docker compose up -d --wait redis`。停止开发栈可运行 `docker compose down`。若曾启用 Redis 或从旧版升级，用 `docker compose --profile redis down` 一并清理容器并保留命名卷。需要重置开发数据时，应先确认命名卷并采取显式、可审计的删除操作；不要把生产回滚方法用于开发重置，反之亦然。
 
@@ -481,6 +493,7 @@ docker compose ps
 ```bash
 cd backend
 pip install -r requirements.txt
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
 alembic upgrade head
 python -m app.seed
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
@@ -534,7 +547,7 @@ alembic upgrade head
 
 生产和共享预览的 backend 默认经内部网络调用[受信中继](../deploy/model-relay.py)。部署时先同步包含中继的受信控制器。生产用 `/etc/openqms/model-relay/production/openai.key`，测试用 `/etc/openqms/model-relay/preview/openai.key`。从各环境密钥库分别供应，专用目录由 root 持有，权限 0700。文件须为 root 所有的独立普通文件，权限 0400 或 0600。只读目录仅挂到对应中继，可原子替换文件轮换密钥。
 
-生产 `.env.production` 的八项 `LLM_*` 和 `EMBEDDING_*` 保留空值。两个部署入口拒绝非空直连设置。升级前迁出旧凭据，核对数据库中优先于环境默认值的旧 AI 配置，勿把上游密钥填入管理页面。应用只接收内网令牌。不要输出完整 Compose 配置、容器环境或请求头。
+生产 `.env.production` 的八项 `LLM_*` 和 `EMBEDDING_*` 保留空值。两个部署入口拒绝非空直连设置。模板强制中继模式，旧数据库中的服务商、地址和密钥不再生效。升级前完成[旧凭据迁移与轮换](development/security-connectors.md#ai-凭据升级)，勿把上游密钥填入管理页面。应用只接收内网令牌。不要输出完整 Compose 配置、容器环境或请求头。
 
 中继不发布宿主端口，只向固定的 OpenAI HTTPS 地址提交 `gpt-6.1-terra` 聊天和 `text-embedding-3-small` 向量请求。每个实例每分钟最多 20 次上游尝试，重启后重新计数。共享账号可在业务权限内消耗额度，应在供应商侧设置环境预算。R6 的版本审核、浏览器授权和额度独立生效。
 

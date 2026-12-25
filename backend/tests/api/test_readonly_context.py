@@ -7,7 +7,8 @@ from jose import jwt
 from sqlalchemy import text
 
 from app.config import settings
-from app.core.security import create_access_token, create_platform_admin_token, create_refresh_token
+from app.core.security import create_platform_admin_token, create_refresh_token
+from tests.session_tokens import employee_token
 from app.main import app
 from tests.services.agent_runtime.conftest import committed_runtime
 from tests.services.agent_runtime.test_runtime_access import direct_caps, ready_owned
@@ -53,7 +54,7 @@ async def test_actual_context_http_without_target_then_strict_queries_and_token_
         for params in ({"view": "raw"}, {"report_id": "not-uuid"}):
             assert (await client.get(PATH, params=params, headers=auth)).status_code == 422
         assert (await client.get(PATH, params={"report_id": str(uuid.uuid4())}, headers=auth)).status_code == 403
-        ordinary = (create_access_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)}),
+        ordinary = (employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)}),
             create_platform_admin_token(str(owned.user_id)), create_refresh_token(str(owned.user_id))[0])
         for token in ordinary:
             response = await client.get(PATH, headers={"X-Tenant-ID": slug, "Authorization": "Bearer "+token})

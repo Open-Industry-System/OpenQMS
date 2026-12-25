@@ -56,18 +56,23 @@ OpenQMS 是面向制造业的模块化质量管理平台，覆盖 FMEA 风险分
 
 如需省去 Neo4j 和图同步进程，按[PostgreSQL 单存储模式](docs/deployment.md#postgresql-单存储模式)启动。原有开发与生产配置保持兼容。
 
-本节普通 `docker compose` 命令仅用于本地开发；修改演示密码不会把该栈变成生产配置。生产部署必须使用 `production-compose.sh` 和下方 Oracle 流程，完整步骤见 [部署指南](docs/deployment.md)。
+本节普通 `docker compose` 仅将服务端口绑定到 `127.0.0.1`，仅用于本地开发；修改演示密码不会把该栈变成生产配置。生产部署必须使用 `production-compose.sh` 和下方 Oracle 流程，完整步骤见 [部署指南](docs/deployment.md)。
 
 ### 前提条件
 
 - [Docker](https://www.docker.com/get-started) 与 Docker Compose
 - 4 GB+ 可用内存（PostgreSQL + Neo4j + 应用服务）
 
+新开发环境需要 Python 3 生成凭据。已有环境先看[升级说明](docs/deployment.md#22-docker-开发栈)。
+
 ### 1. 启动数据库
 
 ```bash
-git clone https://github.com/your-org/OpenQMS.git
+git clone https://github.com/Open-Industry-System/OpenQMS.git
 cd OpenQMS
+python3 scripts/init-dev-env.py  # fresh checkout only
+# 仅用于隔离的本地演示，在首次导入前明确开启
+export DEMO_ACCOUNT_MODE=public
 docker compose up -d db neo4j
 ```
 
@@ -121,7 +126,7 @@ docker compose exec backend python -m app.seed
 
 生产目标为 `qms.smartindustry.world`：Oracle Cloud ARM64 单机、`TENANT_MODE=single`、`E2E_MODE=false`，Tailscale 用于管理和私网验收，Namecheap BasicDNS 的 `qms` A 记录直指 `150.230.197.45`，由 Caddy 终止 HTTPS。生产 Compose 包含 PostgreSQL、Redis、Neo4j、backend、graph-worker 和 Caddy web；**不部署 Ollama**，此公开可写演示实例不得配置真实 LLM/Embedding API 密钥。
 
-`/` 是唯一显式公开的路由保护例外，`/login` 是认证入口；仪表盘和全部业务路由仍由 `ProtectedRoute` 与模块权限保护。access JWT 有效期为 120 分钟；密码重置会撤销 refresh 会话，但已签发的无状态 access JWT 最长仍可有效到原过期时间。Caddy 固定为 `172.30.0.10`，backend 仅信任该代理地址；不要在未重跑代理探针时改变生产子网或 trusted-proxy 边界。
+`/` 是唯一显式公开的路由保护例外，`/login` 是认证入口；仪表盘和全部业务路由仍由 `ProtectedRoute` 与模块权限保护。业务用户的 access JWT 最长有效 120 分钟。每次请求核对当前浏览器的服务端会话。退出登录撤销本次会话，重置密码或停用账号撤销该用户的全部会话，提交后旧令牌不能再访问业务接口。Caddy 固定为 `172.30.0.10`，backend 仅信任该代理地址；不要在未重跑代理探针时改变生产子网或 trusted-proxy 边界。
 
 ### 生产环境与 Compose 包装器
 
@@ -206,7 +211,7 @@ SITE_ADDRESS=qms.smartindustry.world \
 ./scripts/production-compose.sh ps
 ```
 
-浏览器可见的 Viewer 值是有意提供的只读演示凭据；默认构建仅公开 Viewer。本实例额外公开 `engineer` 与 `manager` 作为**共享可写**演示账号：只有在可选 `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS` 配置为完整两账号 JSON 时，正常 `/login` 与 `?demo=viewer` 才展示三个账号；按钮只填表，不自动登录。`admin` 与同为管理员角色的 `groupadmin` 保持私密，绝不进入浏览器 bundle。Engineer 没有用户管理权限，Manager 只有查看权限，均不能修改其他账号密码。其他访客仍可能改动共享质量数据；此配置是公开构建输入，不是 secret，不得输入真实数据或真实 API 密钥。关闭演示时必须同时清空所有凭据变量。
+正式部署默认关闭演示登录（`DEMO_ACCOUNT_MODE=disabled`），三个业务种子账号使用独立随机口令并停用。升级时旧公开口令的业务账号在启动时停用，由管理员在用户管理中重置密码、核对授权后启用。仅在隔离演示库初始化前设置 `DEMO_ACCOUNT_MODE=viewer`（只读）或 `public`（含可写账号），并按[部署指南](docs/deployment.md#13-公开演示账号与独立-vite)设置浏览器可见的演示凭据。本实例额外公开 `engineer` 与 `manager` 作为**共享可写**演示账号：只有在可选 `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS` 配置为完整两账号 JSON 时，正常 `/login` 与 `?demo=viewer` 才展示三个账号；按钮只填表，不自动登录。`admin` 与同为管理员角色的 `groupadmin` 保持私密，绝不进入浏览器 bundle。Engineer 没有用户管理权限，Manager 只有查看权限，均不能修改其他账号密码。其他访客仍可能改动共享质量数据；此配置是公开构建输入，不是 secret，不得输入真实数据或真实 API 密钥。关闭演示时必须同时清空所有凭据变量。
 
 ```env
 # 仅本实例：替换已有空值；仅当旧文件缺少该键才追加到 mode 0600 的 .env.production

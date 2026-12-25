@@ -9,11 +9,11 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit import AuditLog
-from app.models.iqc_aql_config import IqcAqlConfig
+from app.services.iqc_aql_config import AqlConfigManager
 from app.models.iqc_aql_profile import IqcAqlProfile
 from app.models.iqc_aql_quality_snapshot import IqcAqlQualitySnapshot
 from app.models.iqc_aql_recommendation import IqcAqlRecommendation
@@ -266,136 +266,6 @@ class RuleEngine:
 
 
 # ---------------------------------------------------------------------------
-# AqlConfigManager
-# ---------------------------------------------------------------------------
-
-# Default config values — used when no DB row exists and for reset
-DEFAULT_CONFIGS = [
-    {"config_key": "consecutive_accepted_for_reduce_1", "config_value": "5", "value_type": "int", "description": "放宽一级所需连续合格批次"},
-    {"config_key": "consecutive_accepted_for_reduce_2", "config_value": "10", "value_type": "int", "description": "放宽两级所需连续合格批次"},
-    {"config_key": "consecutive_rejected_for_tighten_1", "config_value": "1", "value_type": "int", "description": "加严一级所需连续不合格批次"},
-    {"config_key": "consecutive_rejected_for_tighten_2", "config_value": "2", "value_type": "int", "description": "加严两级所需连续不合格批次"},
-    {"config_key": "ppm_threshold_high", "config_value": "5000", "value_type": "float", "description": "PPM加严阈值 (parts per million)"},
-    {"config_key": "ppm_threshold_low", "config_value": "1000", "value_type": "float", "description": "PPM放宽阈值 (parts per million)"},
-    {"config_key": "recommendation_expiry_days", "config_value": "7", "value_type": "int", "description": "建议过期天数"},
-    {"config_key": "max_aql_default", "config_value": "2.5", "value_type": "float", "description": "默认最大AQL"},
-    {"config_key": "min_aql_default", "config_value": "0.40", "value_type": "float", "description": "默认最小AQL"},
-    {"config_key": "safety_defect_freeze_days", "config_value": "90", "value_type": "int", "description": "安全缺陷冻结天数"},
-    {"config_key": "default_inspection_level", "config_value": "II", "value_type": "string", "description": "默认检验水平"},
-    {"config_key": "default_aql_fallback", "config_value": "1.0", "value_type": "float", "description": "物料默认 AQL 为 NULL 时的回退值"},
-]
-
-
-class AqlConfigManager:
-    """配置参数管理"""
-
-    @staticmethod
-    async def get(db: AsyncSession, key: str, product_line_code: str | None = None) -> str:
-        """Get config value, trying product_line override first, then global."""
-        # Try product-line-specific override
-        if product_line_code:
-            result = await db.execute(
-                select(IqcAqlConfig.config_value).where(
-                    IqcAqlConfig.config_key == key,
-                    IqcAqlConfig.product_line_code == product_line_code,
-                )
-            )
-            val = result.scalar_one_or_none()
-            if val is not None:
-                return val
-
-        # Fall back to global (product_line_code IS NULL)
-        result = await db.execute(
-            select(IqcAqlConfig.config_value).where(
-                IqcAqlConfig.config_key == key,
-                IqcAqlConfig.product_line_code.is_(None),
-            )
-        )
-        val = result.scalar_one_or_none()
-        if val is not None:
-            return val
-
-        # Fall back to hardcoded default
-        for cfg in DEFAULT_CONFIGS:
-            if cfg["config_key"] == key:
-                return cfg["config_value"]
-
-        raise ValueError(f"Unknown config key: {key}")
-
-    @staticmethod
-    async def get_int(db: AsyncSession, key: str, product_line_code: str | None = None) -> int:
-        return int(await AqlConfigManager.get(db, key, product_line_code))
-
-    @staticmethod
-    async def get_float(db: AsyncSession, key: str, product_line_code: str | None = None) -> float:
-        return float(await AqlConfigManager.get(db, key, product_line_code))
-
-    @staticmethod
-    async def set(db: AsyncSession, key: str, value: str, product_line_code: str | None = None) -> IqcAqlConfig:
-        """Set a config value. Creates or updates the row."""
-        result = await db.execute(
-            select(IqcAqlConfig).where(
-                IqcAqlConfig.config_key == key,
-                IqcAqlConfig.product_line_code == (product_line_code if product_line_code else None),
-            )
-        )
-        cfg = result.scalar_one_or_none()
-        if cfg:
-            cfg.config_value = value
-        else:
-            # Determine value_type from defaults
-            value_type = "string"
-            for d in DEFAULT_CONFIGS:
-                if d["config_key"] == key:
-                    value_type = d["value_type"]
-                    break
-            cfg = IqcAqlConfig(
-                config_key=key,
-                config_value=value,
-                value_type=value_type,
-                product_line_code=product_line_code,
-            )
-            db.add(cfg)
-        await db.flush()
-        return cfg
-
-    @staticmethod
-    async def list_all(db: AsyncSession, product_line_code: str | None = None) -> list[IqcAqlConfig]:
-        """List all configs, optionally filtered by product line."""
-        q = select(IqcAqlConfig)
-        if product_line_code:
-            q = q.where(
-                or_(
-                    IqcAqlConfig.product_line_code == product_line_code,
-                    IqcAqlConfig.product_line_code.is_(None),
-                )
-            )
-        q = q.order_by(IqcAqlConfig.config_key, IqcAqlConfig.product_line_code)
-        result = await db.execute(q)
-        return list(result.scalars().all())
-
-    @staticmethod
-    async def reset_defaults(db: AsyncSession) -> list[IqcAqlConfig]:
-        """Delete all config rows and re-insert defaults."""
-        await db.execute(IqcAqlConfig.__table__.delete())
-        await db.flush()
-
-        configs = []
-        for d in DEFAULT_CONFIGS:
-            cfg = IqcAqlConfig(
-                config_key=d["config_key"],
-                config_value=d["config_value"],
-                value_type=d["value_type"],
-                description=d["description"],
-                product_line_code=None,
-            )
-            db.add(cfg)
-            configs.append(cfg)
-        await db.flush()
-        return configs
-
-
-# ---------------------------------------------------------------------------
 # QualitySnapshotCalculator
 # ---------------------------------------------------------------------------
 
@@ -472,8 +342,8 @@ class QualitySnapshotCalculator:
         linked_customer_complaint = bool(latest and latest.linked_customer_complaint_id is not None)
 
         # 7. Get PPM thresholds from config
-        ppm_threshold_high = await AqlConfigManager.get_float(db, "ppm_threshold_high", product_line_code)
-        ppm_threshold_low = await AqlConfigManager.get_float(db, "ppm_threshold_low", product_line_code)
+        ppm_threshold_high = await AqlConfigManager.get_float(db, "ppm_threshold_high", product_line_code, factory_id=factory_id)
+        ppm_threshold_low = await AqlConfigManager.get_float(db, "ppm_threshold_low", product_line_code, factory_id=factory_id)
 
         # 8. Return AqlContext
         return AqlContext(
@@ -641,7 +511,7 @@ class ProfileManager:
         if material.default_aql is not None:
             base_aql = material.default_aql
         else:
-            base_aql = await AqlConfigManager.get_float(db, "default_aql_fallback", product_line_code)
+            base_aql = await AqlConfigManager.get_float(db, "default_aql_fallback", product_line_code, factory_id=material.factory_id)
 
         # Determine min_aql / max_aql defaults
         min_aql, max_aql = ProfileManager._calculate_default_bounds(base_aql)
@@ -711,7 +581,7 @@ class ProfileManager:
         if not profile:
             raise ValueError("AQL档案不存在")
         if recommendation.direction == "reduce":
-            freeze_days = await AqlConfigManager.get_int(db, "safety_defect_freeze_days", profile.product_line_code)
+            freeze_days = await AqlConfigManager.get_int(db, "safety_defect_freeze_days", profile.product_line_code, factory_id=profile.factory_id)
             safety_block = await db.scalar(select(IqcInspection.inspection_id).where(
                 IqcInspection.factory_id == profile.factory_id,
                 IqcInspection.product_line_code == profile.product_line_code,
@@ -840,7 +710,7 @@ class RecommendationManager:
         # 4. Create recommendation record
 
         expiry_days = await AqlConfigManager.get_int(
-            db, "recommendation_expiry_days", profile.product_line_code
+            db, "recommendation_expiry_days", profile.product_line_code, factory_id=profile.factory_id
         )
         now = datetime.now(UTC)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from http.client import HTTPException
 import os
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 import subprocess
@@ -189,8 +190,11 @@ def run_browser(gate: ModuleGate, collect: bool, project: str) -> int:
     if collect:
         return run(browser_args(gate, collect=True), frontend, env)
 
+    env["OPENQMS_E2E_TOKEN"] = secrets.token_hex(32)
     env["E2E_API_BASE_URL"] = "http://127.0.0.1:8001/api"
-    make = ["make", f"E2E_PROJECT={project}"]
+    # Supplier admission and the risk dashboard also submit PPAP evidence.
+    needs_scanner = gate in (MODULES["ppap"], MODULES["supplier"], MODULES["supplier-risk"])
+    make = ["make", f"E2E_PROJECT={project}", f"E2E_PPAP_SCAN={int(needs_scanner)}"]
     result = 1
     try:
         result = run([*make, "e2e-up"], ROOT, env)

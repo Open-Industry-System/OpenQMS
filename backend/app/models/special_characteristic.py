@@ -59,6 +59,7 @@ class SpecialCharacteristic(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
-    source_fmea = relationship("FMEADocument", foreign_keys=[source_fmea_id], lazy="selectin")
-    cp_item = relationship("ControlPlanItem", foreign_keys=[cp_item_id], lazy="selectin")
+    # Linked modules have independent permissions. Projections load scoped fields explicitly.
+    source_fmea = relationship("FMEADocument", foreign_keys=[source_fmea_id], lazy="raise", viewonly=True)
+    cp_item = relationship("ControlPlanItem", foreign_keys=[cp_item_id], lazy="raise", viewonly=True)
     parent_sc = relationship("SpecialCharacteristic", remote_side=[sc_id], lazy="selectin")

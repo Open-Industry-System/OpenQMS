@@ -211,6 +211,8 @@ async def update_material(
     if not material:
         raise ValueError("物料不存在")
 
+    if kwargs.get("product_line_code", material.product_line_code) != material.product_line_code:
+        raise ValueError("物料不能直接更换所属产品线")
     changed = {}
     for key, new_val in kwargs.items():
         if new_val is not None and hasattr(material, key):

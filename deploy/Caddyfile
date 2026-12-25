@@ -1,10 +1,35 @@
 {
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 130s
+			idle 2m
+		}
+	}
 	admin off
 }
 
 (openqms_app) {
 	encode zstd gzip
 
+	# Absolute ceiling includes the 20 MiB attachment plus multipart framing.
+	request_body /api/* {
+		max_size 21037056
+	}
+	@ordinary_api {
+		path /api/*
+		not path /api/agent/tasks/*/attachments /api/agent/tasks/*/attachments/ /api/ppap/*/elements/*/evidence /api/ppap/*/elements/*/evidence/ /api/suppliers/import* /api/iqc/materials/import* /api/spc/inspection-characteristics/*/samples/import* /api/fmea/*
+	}
+	request_body @ordinary_api {
+		max_size 2097152
+	}
+	request_body /api/fmea/* {
+		max_size 3145728
+	}
+	@ppap_evidence path /api/ppap/*/elements/*/evidence /api/ppap/*/elements/*/evidence/
+	request_body @ppap_evidence {
+		max_size 10551296
+	}
 	@excel_imports {
 		method POST
 		path /api/suppliers/import /api/suppliers/import/ /api/iqc/materials/import /api/iqc/materials/import/ /api/spc/inspection-characteristics/*/samples/import /api/spc/inspection-characteristics/*/samples/import/
@@ -58,6 +83,7 @@
 	}
 
 	header {
+		Content-Security-Policy "script-src 'self'; script-src-attr 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
 		X-Frame-Options SAMEORIGIN
@@ -65,6 +91,7 @@
 }
 
 {$SITE_ADDRESS} {
+	header Strict-Transport-Security "max-age=31536000"
 	import openqms_app
 }
 

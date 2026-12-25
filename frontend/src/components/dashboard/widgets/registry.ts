@@ -31,7 +31,7 @@ export const widgetRegistry: Record<string, WidgetMeta & { component: React.FC<W
     category: "kpi",
     defaultSize: { w: 3, h: 2 },
     minSize: { w: 2, h: 2 },
-    module: "dashboard",
+    module: "capa",
     component: KpiOverdueWidget,
   },
   kpi_high_risk_items: {
@@ -40,7 +40,7 @@ export const widgetRegistry: Record<string, WidgetMeta & { component: React.FC<W
     category: "kpi",
     defaultSize: { w: 3, h: 2 },
     minSize: { w: 2, h: 2 },
-    module: "dashboard",
+    module: "fmea",
     component: KpiRiskWidget,
   },
   kpi_month_trend: {
@@ -49,7 +49,7 @@ export const widgetRegistry: Record<string, WidgetMeta & { component: React.FC<W
     category: "kpi",
     defaultSize: { w: 3, h: 2 },
     minSize: { w: 2, h: 2 },
-    module: "dashboard",
+    module: "fmea",
     component: KpiTrendWidget,
   },
   alert_high_rpn_fmea: {

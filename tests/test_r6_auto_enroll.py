@@ -213,17 +213,20 @@ def test_image_is_checked_offline_before_credential_free_runtime_probe(host, mon
     assert calls[-1] == 'rm'
 
 
-@pytest.mark.parametrize('bad', [None, 'missing', 'pin', 'expiry', 'tenant'])
+@pytest.mark.parametrize('bad', [None, 'missing', 'pin', 'expiry', 'tenant', 'recipient'])
 def test_both_policy_entries_must_match_before_relay_starts(host, monkeypatch, bad):
     R6.prepare(host.release, set)
     _, approval = R6.grant(host.release)
     tenant = str(uuid4())
     entries = [dict(PINS, profile=profile, plugin_version=version, tenant_generation=1, tenant_id=tenant,
                     installation_id=str(uuid4()), schema_version=3, credential_epoch=0, platform_port=8000,
+                    model_recipients=[dict(R6.MODEL_RECIPIENT)],
                     expires_at=datetime.fromtimestamp(approval['expires_at'], timezone.utc).isoformat())
                for profile, version in R6.PROFILES.items()]
     if bad == 'missing':
         entries.pop()
+    elif bad == 'recipient':
+        entries[0]['model_recipients'][0]['base_url'] = 'http://127.0.0.1:1/v1'
     elif bad:
         key = {'pin':'linux_runner_sha256', 'expiry':'expires_at', 'tenant':'tenant_id'}[bad]
         entries[0][key] = 'other'

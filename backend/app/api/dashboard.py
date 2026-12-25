@@ -33,13 +33,15 @@ def _resolve_filter_codes(scope: RequestScope, product_line: str | None = None) 
       - filter_codes: list of codes to filter on, or None for no filter
       - should_return_empty: True if the user has no access at all
     """
-    if scope.pl_scope.mode == "NONE":
+    if scope.pl_scope.mode == "NONE" or scope.factory_scope.accessible_factory_ids == []:
         return None, True
     elif scope.pl_scope.mode == "ALL":
         if product_line:
             return [product_line], False
         return None, False
     else:  # EXPLICIT
+        if not scope.pl_scope.codes:
+            return None, True
         if product_line:
             if product_line not in (scope.pl_scope.codes or []):
                 raise HTTPException(403, f"无权访问产品线 '{product_line}'")
@@ -61,7 +63,8 @@ async def _personal_tasks(
                 tasks.extend(await workbench_tasks_service.scar_actions(db, scope.user.user_id, scar_level, factory_ids, filter_codes))
         except (DBAPIError, TimeoutError):
             pass
-    if await get_user_permission(scope.user, Module.IQC, db) >= PermissionLevel.VIEW:
+    can_view_iqc = await get_user_permission(scope.user, Module.IQC, db) >= PermissionLevel.VIEW
+    if can_view_iqc:
         tasks.extend(await iqc_amendment_service.current_impact_reviews(db, scope.user.user_id, as_of, factory_ids, filter_codes))
         tasks.extend(await iqc_follow_up_service.current_tasks(db, scope.user.user_id, as_of, factory_ids, filter_codes))
     if await get_user_permission(scope.user, Module.CUSTOMER_AUDIT, db) >= PermissionLevel.VIEW:
@@ -73,7 +76,9 @@ async def _personal_tasks(
     if await get_user_permission(scope.user, Module.AUDIT, db) >= PermissionLevel.VIEW:
         tasks.extend(await internal_audit_finding_service.current_tasks(db, scope.user.user_id, as_of, factory_ids, filter_codes))
     if await get_user_permission(scope.user, Module.SUPPLIER, db) >= PermissionLevel.APPROVE:
-        tasks.extend(await supplier_reassessment_service.current_tasks(db, scope.user.user_id, as_of, factory_ids, filter_codes))
+        tasks.extend(await supplier_reassessment_service.current_tasks(
+            db, scope.user.user_id, as_of, factory_ids, filter_codes, can_view_iqc=can_view_iqc,
+        ))
     if await get_user_permission(scope.user, Module.SUPPLIER_RISK, db) >= PermissionLevel.EDIT:
         tasks.extend(await current_risk_tasks(db, scope.user.user_id, as_of, factory_ids, filter_codes))
     if await get_user_permission(scope.user, Module.QUALITY_GOAL, db) >= PermissionLevel.VIEW:
@@ -116,7 +121,9 @@ async def get_dashboard(
     filter_codes, empty = _resolve_filter_codes(scope, product_line)
     if empty:
         return {"kpi": {}, "trends": {}, "alerts": []}
-    return await dashboard_service.get_dashboard(db, product_line_codes=filter_codes, factory_id=scope.effective_factory_id)
+    return await dashboard_service.get_dashboard(
+        db, product_line_codes=filter_codes, access=await dashboard_service.dashboard_access(db, scope),
+    )
 
 
 @router.get("/kpi")
@@ -131,7 +138,9 @@ async def get_kpi(
     filter_codes, empty = _resolve_filter_codes(scope, product_line)
     if empty:
         return {}
-    data = await dashboard_service.get_dashboard(db, product_line_codes=filter_codes, factory_id=scope.effective_factory_id)
+    data = await dashboard_service.get_dashboard(
+        db, product_line_codes=filter_codes, access=await dashboard_service.dashboard_access(db, scope),
+    )
     return data["kpi"]
 
 
@@ -147,7 +156,9 @@ async def get_trends(
     filter_codes, empty = _resolve_filter_codes(scope, product_line)
     if empty:
         return {}
-    data = await dashboard_service.get_dashboard(db, product_line_codes=filter_codes, factory_id=scope.effective_factory_id)
+    data = await dashboard_service.get_dashboard(
+        db, product_line_codes=filter_codes, access=await dashboard_service.dashboard_access(db, scope),
+    )
     return data["trends"]
 
 
@@ -163,7 +174,9 @@ async def get_alerts(
     filter_codes, empty = _resolve_filter_codes(scope, product_line)
     if empty:
         return {}
-    return await dashboard_service.get_alerts(db, product_line_codes=filter_codes, factory_id=scope.effective_factory_id)
+    return await dashboard_service.get_alerts(
+        db, product_line_codes=filter_codes, access=await dashboard_service.dashboard_access(db, scope),
+    )
 
 
 @router.get("/summary")
@@ -189,20 +202,12 @@ async def get_summary(
         report = workbench_metrics_service.window(period_start, period_end, as_of)
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
-    summary = await dashboard_service.get_summary(db, product_line_codes=filter_codes, factory_id=scope.effective_factory_id)
+    summary = await dashboard_service.get_summary(
+        db, product_line_codes=filter_codes, access=await dashboard_service.dashboard_access(db, scope),
+    )
     readable = await workbench_metrics_service.readable_sources(db, scope)
     summary["scope_status"] = "available"
     summary["quality_data"] = await workbench_metrics_service.quality_data(db, scopes, readable, report)
-    if "open_capa" not in readable:
-        summary["pending_breakdown"]["capa"] = 0
-        summary["overdue_tasks"] = 0
-    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
-        summary["pending_breakdown"]["fmea"] = 0
-        summary["high_risk_items"] = 0
-        summary["month_trend"] = 0
-    if await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db) < PermissionLevel.VIEW:
-        summary["pending_breakdown"]["complaint"] = 0
-    summary["pending_actions"] = sum(summary["pending_breakdown"].values())
     summary["my_tasks"] = await _personal_tasks(db, scope, filter_codes, as_of, scopes=scopes)
     summary["my_task_count"] = len(summary["my_tasks"])
     summary["quality_goals"] = await _quality_goal_rows(db, scope, filter_codes, period, as_of)
@@ -315,7 +320,12 @@ async def get_recent_actions(
     level = await get_user_permission(scope.user, Module.DASHBOARD, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 dashboard 模块的 VIEW 权限")
-    return await dashboard_service.get_recent_actions(db, scope.user.user_id)
+    codes, empty = _resolve_filter_codes(scope)
+    if empty:
+        return []
+    return await dashboard_service.get_recent_actions(
+        db, scope.user.user_id, access=await dashboard_service.dashboard_access(db, scope), product_line_codes=codes,
+    )
 
 @router.get("/layout")
 async def get_layout(
@@ -366,9 +376,9 @@ async def save_layout(
     from app.services.dashboard_service import (
         WIDGET_MIN_SIZES,
         WIDGET_MODULE_MAP,
-        _user_can_view_module,
     )
 
+    access = await dashboard_service.dashboard_access(db, scope)
     seen_i = set()
     for widget in req.layout_config.lg:
         if widget.i in seen_i:
@@ -384,8 +394,7 @@ async def save_layout(
         if widget.type not in WIDGET_MODULE_MAP:
             raise HTTPException(status_code=400, detail=f"invalid widget type: {widget.type}")
 
-        module = WIDGET_MODULE_MAP[widget.type]
-        if not await _user_can_view_module(scope.user, module, db):
+        if not access.allows_widget(widget.type):
             raise HTTPException(status_code=403, detail=f"no permission for widget type: {widget.type}")
 
         min_size = WIDGET_MIN_SIZES.get(widget.type, {"w": 1, "h": 1})
@@ -451,28 +460,19 @@ async def get_widgets(
             quality_goals=await _quality_goal_rows(db, scope, filter_codes, period),
         )
 
-    from app.services.dashboard_service import WIDGET_MODULE_MAP, _user_can_view_module
+    from app.services.dashboard_service import WIDGET_MODULE_MAP
 
     invalid = [widget_type for widget_type in type_list if widget_type not in WIDGET_MODULE_MAP]
     if invalid:
         raise HTTPException(status_code=400, detail=f"unknown widget type: {', '.join(invalid)}")
 
-    allowed_types = []
-    for widget_type in type_list:
-        module = WIDGET_MODULE_MAP[widget_type]
-        if await _user_can_view_module(scope.user, module, db):
-            allowed_types.append(widget_type)
-
-    quality_trend_allowed_modules = set()
-    if "quality_trend_ai_summary" in allowed_types:
-        for module in ("spc", "capa", "fmea"):
-            if await dashboard_service._user_can_view_module(scope.user, module, db):
-                quality_trend_allowed_modules.add(module)
+    access = await dashboard_service.dashboard_access(db, scope)
+    allowed_types = [kind for kind in type_list if access.allows_widget(kind)]
+    quality_trend_allowed_modules = {"spc", "capa", "fmea"} & access.modules
 
     data = await dashboard_service.get_widgets_data(
         db, allowed_types, filter_codes, scope.user.user_id,
-        quality_trend_allowed_modules=quality_trend_allowed_modules,
-        factory_id=scope.effective_factory_id,
+        quality_trend_allowed_modules=quality_trend_allowed_modules, access=access,
     )
     data["my_tasks"] = await _personal_tasks(db, scope, filter_codes)
     data["quality_goals"] = await _quality_goal_rows(db, scope, filter_codes, period)
@@ -517,15 +517,16 @@ async def interpret_quality_trend(
             quality_trend_allowed_modules.add(module)
 
     scope_description = build_scope_description(filter_codes or None)
-    scope_hash = await build_scope_hash(filter_codes)
+    scope_hash = await build_scope_hash(filter_codes or [])
 
     try:
         return await interpret_quality_trend_service(
             db=db,
             user_id=str(scope.user.user_id),
             factory_id=scope.effective_factory_id,
+            accessible_factory_ids=scope.factory_scope.accessible_factory_ids,
             tenant_schema=tenant_schema(request),
-            filter_codes=filter_codes,
+            filter_codes=filter_codes or [],
             allowed_modules=quality_trend_allowed_modules,
             scope_description=scope_description,
             selected_product_line=filter_codes[0] if filter_codes and len(filter_codes) == 1 else None,

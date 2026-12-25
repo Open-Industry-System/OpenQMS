@@ -7,6 +7,7 @@ from app.core.permissions import Module, PermissionLevel
 from app.schemas.agent import AssistantQuestion, AssistantReply
 from app.schemas.search import QARequest
 from app.services.agent import guardrails, pi_agent, provider_adapter
+from app.services.agent.assistant_capacity import inference_slot
 from app.services.agent.assistant_tools import SEARCH, available_tools
 from app.services.agent.audit import write_audit_raw
 from app.services.agent.delivery import chat_delivery
@@ -78,7 +79,8 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
         selected.append(name)
         return False
 
-    delivery = await pi_agent.run_agent(list(catalog), infer, execute, max_turns=2, timeout=120)
+    async with inference_slot(db.bind, tenant, scope.user.user_id):
+        delivery = await pi_agent.run_agent(list(catalog), infer, execute, max_turns=2, timeout=120)
     actions = [name for name in selected if catalog[name].label]
     if result is None:
         result = AssistantReply(answer=guardrails._redact(delivery.message, scope.effective_factory_id),

@@ -200,7 +200,8 @@ export default function SCListPage() {
               </Button>
             </>
           )}
-          {canEdit('special_characteristic') && (
+          {canEdit('special_characteristic') &&
+            record.safety_approval_status !== "submitted" && record.safety_approval_status !== "approved" && (
             <Popconfirm
               title={t("confirm.delete")}
               onConfirm={() => handleDelete(record.sc_id)}

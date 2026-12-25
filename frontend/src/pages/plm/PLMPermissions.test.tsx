@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "antd";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getFMEA } from "../../api/fmea";
 import * as plmApi from "../../api/plm";
 import i18n from "../../i18n";
 import { useAuthStore } from "../../store/authStore";
@@ -10,6 +11,17 @@ import PLMConnectionsPage from "./PLMConnectionsPage";
 import PLMPartsPage from "./PLMPartsPage";
 
 vi.mock("../../api/plm");
+vi.mock("../../api/fmea", () => ({ getFMEA: vi.fn() }));
+
+const targetId = "92e01635-0736-4ef4-85a2-a9da6db70db1";
+const targetDoc = {
+  fmea_id: targetId,
+  document_no: "DF-100",
+  title: "Pump",
+  status: "draft",
+  product_line_code: "DC-DC-100",
+  lock_version: 7,
+} as Awaited<ReturnType<typeof getFMEA>>;
 
 const connection = {
   connection_id: "conn-1",
@@ -99,6 +111,7 @@ function renderWithApp(ui: React.ReactElement) {
 describe("PLM page permissions", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    vi.mocked(getFMEA).mockResolvedValue(targetDoc);
     localStorage.clear();
     localStorage.setItem("openqms_locale", "en-US");
     await i18n.changeLanguage("en-US");
@@ -134,7 +147,8 @@ describe("PLM page permissions", () => {
       root: "P-1",
       revision: "A",
       bom_revision: "A",
-      fmea_id: "fmea-1",
+      fmea_id: targetId,
+      lock_version: targetDoc.lock_version + 1,
     });
     vi.mocked(plmApi.confirmPLMPartSC).mockResolvedValue({
       status: "confirmed",
@@ -208,8 +222,8 @@ describe("PLM page permissions", () => {
     expect(screen.queryByText("Confirm SC")).not.toBeInTheDocument();
   });
 
-  it("shows BOM/import/SC actions to users with PLM edit and SC create when pending link exists", async () => {
-    setPermissions({ plm: 3, special_characteristic: 2 });
+  it("shows BOM/import/SC actions to users with PLM and FMEA edit and SC create when pending link exists", async () => {
+    setPermissions({ plm: 3, fmea: 3, special_characteristic: 2 });
     seedPartMocks([createPart()]);
 
     renderWithApp(<PLMPartsPage />);
@@ -221,7 +235,7 @@ describe("PLM page permissions", () => {
   });
 
   it("hides SC action from PLM editors without SC create permission", async () => {
-    setPermissions({ plm: 3, special_characteristic: 1 });
+    setPermissions({ plm: 3, fmea: 3, special_characteristic: 1 });
     seedPartMocks([createPart()]);
 
     renderWithApp(<PLMPartsPage />);
@@ -233,7 +247,7 @@ describe("PLM page permissions", () => {
   });
 
   it("hides SC action once link is confirmed even if part flag remains true", async () => {
-    setPermissions({ plm: 3, special_characteristic: 2 });
+    setPermissions({ plm: 3, fmea: 3, special_characteristic: 2 });
     seedPartMocks([createPart({
       sc_links: [
         { link_id: "link-1", characteristic_type: "safety", status: "confirmed", sc_id: "sc-1", confirmed_at: "2026-06-09T00:00:00Z" },
@@ -249,7 +263,7 @@ describe("PLM page permissions", () => {
   });
 
   it("resets parts pagination to page 1 when product line changes", async () => {
-    setPermissions({ plm: 3, special_characteristic: 2 });
+    setPermissions({ plm: 3, fmea: 3, special_characteristic: 2 });
     vi.mocked(plmApi.getPLMParts).mockResolvedValue({
       items: [createPart()],
       total: 25,
@@ -278,8 +292,78 @@ describe("PLM page permissions", () => {
     expect(screen.getByTitle("1")).toHaveClass("ant-pagination-item-active");
   });
 
+  it("allows BOM reads but not imports for a PLM editor with only FMEA view", async () => {
+    setPermissions({ plm: 3, fmea: 1 });
+    seedPartMocks([createPart()]);
+    renderWithApp(<PLMPartsPage />);
+    fireEvent.click(await screen.findByText("BOM"));
+    const modal = await screen.findByRole("dialog", { name: "BOM: P-1" });
+    fireEvent.click(within(modal).getByText("Query BOM"));
+    await waitFor(() => expect(plmApi.getPLMBOMTree).toHaveBeenCalledWith(
+      "conn-1", "P-1", { revision: "A", bom_revision: "A" },
+    ));
+    expect(screen.queryByText("Import FMEA")).not.toBeInTheDocument();
+    expect(within(modal).queryByLabelText("FMEA ID")).not.toBeInTheDocument();
+  });
+
+  async function openImport() {
+    setPermissions({ plm: 3, fmea: 3 });
+    seedPartMocks([createPart()]);
+    renderWithApp(<PLMPartsPage />);
+    fireEvent.click(await screen.findByText("Import FMEA"));
+    const modal = within(await screen.findByRole("dialog", { name: "BOM: P-1" }));
+    const input = modal.getByLabelText("FMEA ID");
+    fireEvent.change(input, { target: { value: targetId } });
+    const submit = modal.getByRole("button", { name: "Import FMEA" });
+    const load = modal.getByText("Load target");
+    return { modal, input, load, submit };
+  }
+
+  it("clears a conflicted version and requires explicit reload before retry", async () => {
+    vi.mocked(plmApi.importBOMToFMEA).mockRejectedValueOnce({ response: { status: 409 } });
+    const { modal, load, submit, input } = await openImport();
+    expect(submit).toBeDisabled();
+    fireEvent.click(load);
+    await modal.findByText(/DF-100.*Pump.*Draft.*Edit version 7/);
+    fireEvent.click(submit);
+    await screen.findByText(/The FMEA has changed/);
+    expect(submit).toBeDisabled();
+    expect(getFMEA).toHaveBeenCalledTimes(1);
+    expect(plmApi.importBOMToFMEA).toHaveBeenCalledTimes(1);
+    vi.mocked(getFMEA).mockResolvedValueOnce({ ...targetDoc, status: "rework", lock_version: 8 });
+    fireEvent.click(load);
+    await modal.findByText(/Rework.*Edit version 8/);
+    expect(submit).toBeEnabled();
+    fireEvent.change(input, { target: { value: "" } });
+    expect(submit).toBeDisabled();
+    expect(plmApi.importBOMToFMEA).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ status: "approved" }, { status: "archived" }, { product_line_code: "OTHER" }])(
+    "blocks ineligible FMEA %o", async fields => {
+      vi.mocked(getFMEA).mockResolvedValueOnce({ ...targetDoc, ...fields });
+      const { load, submit } = await openImport();
+      fireEvent.click(load);
+      await screen.findByText(/Select an editable draft/);
+      expect(submit).toBeDisabled();
+      expect(plmApi.importBOMToFMEA).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not accept a stale target lookup after permissions change", async () => {
+    let resolve!: (doc: typeof targetDoc) => void;
+    vi.mocked(getFMEA).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    const { load } = await openImport();
+    fireEvent.click(load);
+    act(() => setPermissions({ plm: 3, fmea: 1 }));
+    await act(async () => resolve(targetDoc));
+    expect(screen.queryByText(/Edit version 7/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Import FMEA")).not.toBeInTheDocument();
+    expect(plmApi.importBOMToFMEA).not.toHaveBeenCalled();
+  });
+
   it("imports BOM with query revisions and separate import fields", async () => {
-    setPermissions({ plm: 3, special_characteristic: 2 });
+    setPermissions({ plm: 3, fmea: 3, special_characteristic: 2 });
     seedPartMocks([createPart({ revision: "B" })]);
 
     renderWithApp(<PLMPartsPage />);
@@ -296,14 +380,16 @@ describe("PLM page permissions", () => {
     expect(bomRevisionInput).toHaveValue("B");
     fireEvent.change(revisionInput, { target: { value: "C" } });
     fireEvent.change(bomRevisionInput, { target: { value: "BOM-C" } });
-    fireEvent.change(fmeaInput, { target: { value: "fmea-2" } });
+    fireEvent.change(fmeaInput, { target: { value: targetId } });
+    fireEvent.click(within(modal).getByText("Load target"));
+    await within(modal).findByText(/Edit version 7/);
     fireEvent.click(within(modal).getByRole("button", { name: "Import FMEA" }));
 
     await waitFor(() => {
       expect(plmApi.importBOMToFMEA).toHaveBeenCalledWith(
         "conn-1",
         "P-1",
-        { fmea_id: "fmea-2", overwrite: false },
+        { fmea_id: targetId, lock_version: 7, overwrite: false },
         { revision: "C", bom_revision: "BOM-C" },
       );
     });

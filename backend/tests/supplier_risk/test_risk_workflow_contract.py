@@ -753,3 +753,43 @@ async def test_sr16_same_factory_notification_channel_is_hidden_and_protected_ou
         await case.db.refresh(channel)
         assert channel.enabled
         assert update.status_code in DENIED, update.text
+
+
+async def test_webhook_channel_capabilities_never_cross_the_read_boundary(risk_case, monkeypatch):
+    from cryptography.fernet import Fernet
+    from app.services.supplier_risk.notifier import _open_webhook
+
+    case = risk_case
+    route = f"{RISK}/channels"
+    config = {"url": "https://notify.invalid/capability-a?token=capability-b", "secret": "signing-secret",
+              "basic_username": "example", "basic_password": "private-password"}
+    payload = {"channel_type": "webhook", "config": config, "product_line_code": case.product_line_code}
+    monkeypatch.delenv("RISK_ENCRYPTION_KEY", raising=False)
+    assert (await case.api.post(route, json=payload, headers=case.manager)).status_code == 503
+    monkeypatch.setenv("RISK_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    for url in ("https://user:password@notify.invalid/path", "https://notify.invalid/#secret",
+                "http://notify.invalid/hook", "https://notify.invalid:999999"):
+        response = await case.api.post(route, json={**payload, "config": {"url": url}}, headers=case.manager)
+        assert response.status_code == 422 and url not in response.text
+    created = json_ok(await case.api.post(route, json=payload, headers=case.manager))
+    safe = {"url": "***", "requires_reconfiguration": False}
+    assert created["config"] == safe
+    channel_id = UUID(created["channel_id"])
+    row = await case.db.get(SupplierRiskNotificationChannel, channel_id)
+    assert set(row.config) == {"webhook_encrypted"}
+    assert "capability" not in str(row.config) and "private-password" not in str(row.config)
+    assert _open_webhook(row).basic_password == config["basic_password"]
+    changed = json_ok(await case.api.put(f"{route}/{channel_id}", headers=case.manager, json={
+        "config": {"url": "https://other.invalid/secret", "bearer_token": "replacement"},
+    }))
+    assert changed["config"] == safe
+    await case.db.refresh(row)
+    assert _open_webhook(row).basic_password is None and _open_webhook(row).bearer_token == "replacement"
+    assert json_ok(await case.api.get(route, headers=case.viewer))[0]["config"] == safe
+    monkeypatch.setenv("RISK_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    with pytest.raises(RuntimeError):
+        _open_webhook(row)
+    row.config = config
+    await case.db.flush()
+    legacy = json_ok(await case.api.get(route, headers=case.viewer))
+    assert legacy[0]["config"] == {"url": "***", "requires_reconfiguration": True}

@@ -70,12 +70,14 @@ def test_temporary_release_runner_imports_trusted_virtualenv_dependency(local_co
         }).encode())
 
     def tunnel(argv, **kwargs):
+        if argv[0] == 'git':
+            return subprocess.Popen(argv, **kwargs)
         Path(argv[argv.index('-S') + 1]).touch()
         return types.SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda **kwargs: 0)
 
     # Only the tunnel is simulated; venv creation and Python imports are real.
     monkeypatch.setattr(local, 'subprocess', types.SimpleNamespace(
-        Popen=tunnel, run=subprocess.run, DEVNULL=subprocess.DEVNULL,
+        Popen=tunnel, run=subprocess.run, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
         TimeoutExpired=subprocess.TimeoutExpired))
     original_run = local.run
 
