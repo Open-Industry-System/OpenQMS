@@ -14,6 +14,7 @@ from app.core.security import create_access_token
 from app.core.tenant_context import TenantContextMiddleware
 from app.database import get_db
 from app.main import app
+from app.models.attribute import AttributeStudy
 from app.models.audit import AuditLog
 from app.models.factory import Factory
 from app.models.gauge import Gauge, GaugeCalibration
@@ -407,3 +408,49 @@ async def test_msa15_tenant_mismatch_denies_direct_calibration_history_access(db
     )
     assert response.status_code == 403, response.text
     assert "tenant mismatch" in response.text.lower()
+
+
+async def test_msa15_overview_search_filters_authorized_results_before_paging(db, request_as, make_gauge, actors):
+    engineer = actors["engineer"].user_id
+    gauge = await make_gauge("pump")
+    gauge.name = "PV42 独立量仪"
+    target = await seed_study(db, gauge, engineer)
+    target.title = "OP42 局部测量"
+    await seed_study(db, await make_gauge("pump"), engineer)
+    hidden = await seed_study(db, await make_gauge("other_line"), engineer)
+    hidden.title = target.title
+    await db.flush()
+
+    for keyword in [target.study_no.lower(), " op42 ", gauge.name]:
+        result = result_body(await request_as("viewer", "GET", "/msa/studies", params={
+            "search": keyword, "page_size": 1, "type": "grr",
+        }))
+        assert result["total"] == 1
+        assert [row["study_id"] for row in result["items"]] == [str(target.study_id)]
+
+    denied = result_body(await request_as("viewer", "GET", "/msa/studies", params={"search": hidden.study_no}))
+    assert denied["total"] == 0 and denied["items"] == []
+
+
+@pytest.mark.parametrize("reference", ["calibration", "attribute"])
+async def test_msa01_deletion_cannot_remove_gauge_evidence(db, request_as, make_gauge, actors, reference):
+    gauge = await make_gauge()
+    path = gauge_path(gauge)
+    if reference == "calibration":
+        linked = await seed_calibration(db, gauge)
+    else:
+        linked = AttributeStudy(
+            study_no=f"ATT-{uuid4().hex[:8]}", title="外观检具", characteristic_name="SC-20",
+            gauge_id=gauge.gauge_id, factory_id=gauge.factory_id, product_line_code=gauge.product_line_code,
+            created_by=actors["engineer"].user_id,
+        )
+        db.add(linked)
+        await db.flush()
+    expected_id = gauge.gauge_id
+    link_id = linked.calibration_id if reference == "calibration" else linked.study_id
+    denied = await request_as("engineer", "DELETE", path)
+    persisted = await db.get(type(linked), link_id, populate_existing=True)
+    assert denied.status_code in BLOCKED, (denied.status_code, "deleted" if persisted is None else persisted.gauge_id)
+    assert persisted is not None and persisted.gauge_id == expected_id
+    assert result_body(await request_as("viewer", "GET", path))["gauge_id"] == str(expected_id)
+    assert not await db.scalar(select(AuditLog).where(AuditLog.record_id == expected_id, AuditLog.action == "DELETE"))

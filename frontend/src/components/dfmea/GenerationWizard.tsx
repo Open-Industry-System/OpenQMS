@@ -284,7 +284,7 @@ export default function GenerationWizard({ open, onCancel, onComplete }: Generat
               return (
                 <Card key={funcId} size="small" title={func.name} style={{ marginBottom: 12 }}>
                   {funcFailures.length === 0 && suggestedModes.length > 0 && (
-                    <div style={{ marginBottom: 8, padding: 8, background: '#f6ffed', borderRadius: 4 }}>
+                    <div style={{ marginBottom: 8, padding: 8, background: 'var(--qf-green-dim)', borderRadius: 4 }}>
                       <Tag color="green">{t('wizard.failure.recommended')}</Tag>
                       <span style={{ fontSize: 12 }}> {t('wizard.failure.autoRecommend')}</span>
                       <Space size={4} style={{ marginTop: 4 }}>
@@ -300,7 +300,7 @@ export default function GenerationWizard({ open, onCancel, onComplete }: Generat
                   {funcFailures.map((failure, _idx) => {
                     const globalIdx = data.failures.indexOf(failure);
                     return (
-                      <div key={globalIdx} style={{ marginBottom: 8, padding: 8, background: '#f5f5f5', borderRadius: 4 }}>
+                      <div key={globalIdx} style={{ marginBottom: 8, padding: 8, background: 'var(--qf-bg-input)', borderRadius: 4 }}>
                         <Space direction="vertical" style={{ width: '100%' }}>
                           <Input size="small" value={failure.mode} onChange={(e) => { const u = [...data.failures]; u[globalIdx] = { ...failure, mode: e.target.value }; updateData({ failures: u }); }} addonBefore={t('wizard.failure.failureMode')} />
                           <Input size="small" value={failure.effect} onChange={(e) => { const u = [...data.failures]; u[globalIdx] = { ...failure, effect: e.target.value }; updateData({ failures: u }); }} addonBefore={t('wizard.failure.failureEffect')} />
@@ -330,7 +330,7 @@ export default function GenerationWizard({ open, onCancel, onComplete }: Generat
                 { title: t('wizard.risk.o'), dataIndex: 'o', width: 60, render: (v: number, r: any) => <InputNumber size="small" min={1} max={10} value={v || undefined} style={{ width: 50 }} onChange={(val) => { const u = [...data.failures]; u[r.key] = { ...u[r.key], o: val || 0 }; updateData({ failures: u }); }} /> },
                 { title: t('wizard.risk.d'), dataIndex: 'd', width: 60, render: (v: number, r: any) => <InputNumber size="small" min={1} max={10} value={v || undefined} style={{ width: 50 }} onChange={(val) => { const u = [...data.failures]; u[r.key] = { ...u[r.key], d: val || 0 }; updateData({ failures: u }); }} /> },
                 { title: t('wizard.risk.rpn'), width: 60, render: (_: unknown, r: any) => { const rpn = r.s * r.o * r.d; return <Tag color={rpn >= 100 ? 'red' : rpn >= 50 ? 'orange' : 'green'}>{rpn || 0}</Tag>; } },
-                { title: t('wizard.risk.ap'), width: 80, render: (_: unknown, r: any) => { const { ap, hint: _hint } = analyzeRisk(r.s, r.o, r.d); return <div><Tag color={ap === 'H' ? 'red' : ap === 'M' ? 'orange' : 'green'}>{ap || '-'}</Tag>{ap === 'H' && <div style={{ fontSize: 11, color: '#cf1322' }}>{t('wizard.risk.mustOptimize')}</div>}</div>; } },
+                { title: t('wizard.risk.ap'), width: 80, render: (_: unknown, r: any) => { const { ap, hint: _hint } = analyzeRisk(r.s, r.o, r.d); return <div><Tag color={ap === 'H' ? 'red' : ap === 'M' ? 'orange' : 'green'}>{ap || '-'}</Tag>{ap === 'H' && <div style={{ fontSize: 11, color: 'var(--qf-red)' }}>{t('wizard.risk.mustOptimize')}</div>}</div>; } },
               ]}
               pagination={false}
             />
@@ -347,7 +347,7 @@ export default function GenerationWizard({ open, onCancel, onComplete }: Generat
               );
               return (
                 <div>
-                  <Paragraph style={{ color: '#cf1322' }}>{t('wizard.optimization.mustOptimize', { count: highRisk.length })}</Paragraph>
+                  <Paragraph style={{ color: 'var(--qf-red)' }}>{t('wizard.optimization.mustOptimize', { count: highRisk.length })}</Paragraph>
                   {highRisk.map((failure) => {
                     const measures = suggestMeasures(failure.mode, 'H');
                     return (

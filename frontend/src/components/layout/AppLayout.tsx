@@ -362,8 +362,9 @@ export function SharedD4AcceptanceLink({ username, roleKey, hostname }: {
 
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const narrow = Grid.useBreakpoint().md === false;
+  const narrow = Grid.useBreakpoint().lg === false;
   const [showAccount, setShowAccount] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -510,6 +511,7 @@ export default function AppLayout() {
               roleKey={user?.is_active ? user.role_key : undefined}
               hostname={window.location.hostname}
             />
+            <div ref={setAssistantHost} />
           </div>
           <Space className="qf-app__account" size="small">
             <LanguageSwitcher />
@@ -560,7 +562,7 @@ export default function AppLayout() {
         </Header>
         <Content className="qf-app__content">
           <AgentTaskProvider>
-            <PageAssistantProvider pageKey={location.key} menu={pageKey ? findMenuItem(visibleMenuItems, pageKey) : undefined}>
+            <PageAssistantProvider launcherHost={assistantHost} pageKey={location.key} menu={pageKey ? findMenuItem(visibleMenuItems, pageKey) : undefined}>
               <AgentSidebar />
               <Outlet />
             </PageAssistantProvider>

@@ -121,8 +121,8 @@ export default function ValidationPanel({ cpId }: Props) {
         <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <span style={{ whiteSpace: "normal" }}>
             {t("validation.title")}
-            {errorCount > 0 && <Badge count={errorCount} style={{ backgroundColor: "#ff4d4f", marginLeft: 8 }} />}
-            {errorCount === 0 && warningCount > 0 && <Badge count={warningCount} style={{ backgroundColor: "#faad14", marginLeft: 8 }} />}
+            {errorCount > 0 && <Badge count={errorCount} style={{ backgroundColor: "var(--qf-red)", color: "var(--qf-bg-base)", marginLeft: 8 }} />}
+            {errorCount === 0 && warningCount > 0 && <Badge count={warningCount} style={{ backgroundColor: "var(--qf-amber)", color: "var(--qf-bg-base)", marginLeft: 8 }} />}
           </span>
           <Button
             size="small"

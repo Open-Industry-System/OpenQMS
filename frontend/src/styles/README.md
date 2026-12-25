@@ -10,6 +10,18 @@ the web fonts used throughout the UI. Ant Design component tokens are
 configured separately in `utils/darkTheme.ts` and must mirror the
 values declared here.
 
+Use the existing background and text tokens together for panels, status
+messages and expanded rows. A light fill with inherited dark-theme text can
+hide the entire result of an action. Ant Design uses `Button.primaryColor`
+for the label on a filled primary button. Link buttons use separate text
+tokens. Static messages and dialogs share the theme configured in `main.tsx`.
+See the [browser gates](../../../docs/e2e.md#模块门禁) for contrast checks.
+
+Let page actions wrap and keep wide tables or editing grids in their own
+scroll containers. On narrow screens the navigation opens in a drawer.
+Modal bodies scroll within the viewport so that the title and footer remain
+visible. The browser gates check these boundaries after interactions.
+
 ## File Organisation
 
 One file:

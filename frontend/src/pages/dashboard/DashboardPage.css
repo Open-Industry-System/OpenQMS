@@ -1,4 +1,5 @@
 .dashboard-workspace {
+  flex: 1;
   display: flex;
   min-width: 0;
 }

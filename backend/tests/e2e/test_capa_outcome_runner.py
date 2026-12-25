@@ -457,16 +457,15 @@ def test_default_provider_preflight_uses_isolated_environment_before_browser_or_
     assert 'E2E_MODE' not in seen['environment']
 
 
-def test_pytest_command_keeps_layer_marker_when_task5_passes_graph_exclusions(tmp_path):
+def test_pytest_command_keeps_layer_marker_during_collection(tmp_path):
     from tests.e2e.capa_outcome_runner import build_pytest_command
 
     command = build_pytest_command(
         'api', ['tests'], tmp_path / 'private.xml', tmp_path / 'hooks.json', python='/test/python',
-        pytest_args=('--ignore=tests/test_graph_sync_worker.py', '--ignore=tests/test_graph_projection.py'),
+        pytest_args=('--collect-only',),
     )
 
-    assert '--ignore=tests/test_graph_sync_worker.py' in command
-    assert '--ignore=tests/test_graph_projection.py' in command
+    assert '--collect-only' in command
     mark_index = [index for index, value in enumerate(command) if value == '-m'][1]
     assert command[mark_index + 1] == 'not ci_browser and not ci_r5_native and not live_provider and not real_scanner'
 

@@ -61,7 +61,7 @@ export default function GroupDashboardPage() {
         </Col>
         <Col xs={12} sm={8} lg={4}>
           <DataCard title={null}>
-            <Statistic title={t("dashboard.overdueCAPA")} value={data.totals.overdue_capa_count} prefix={<ClockCircleOutlined />} valueStyle={{ color: data.totals.overdue_capa_count > 0 ? "#cf1322" : undefined }} />
+            <Statistic title={t("dashboard.overdueCAPA")} value={data.totals.overdue_capa_count} prefix={<ClockCircleOutlined />} valueStyle={{ color: data.totals.overdue_capa_count > 0 ? "var(--qf-red)" : undefined }} />
           </DataCard>
         </Col>
         <Col xs={12} sm={8} lg={4}>
@@ -90,7 +90,7 @@ export default function GroupDashboardPage() {
               <Row gutter={[8, 8]}>
                 <Col xs={12} sm={8}><Statistic title="FMEA" value={f.open_fmea_count} /></Col>
                 <Col xs={12} sm={8}><Statistic title="CAPA" value={f.open_capa_count ?? "—"} /></Col>
-                <Col xs={12} sm={8}><Statistic title={t("dashboard.overdueCAPA")} value={f.overdue_capa_count} valueStyle={{ color: f.overdue_capa_count > 0 ? "#cf1322" : undefined }} /></Col>
+                <Col xs={12} sm={8}><Statistic title={t("dashboard.overdueCAPA")} value={f.overdue_capa_count} valueStyle={{ color: f.overdue_capa_count > 0 ? "var(--qf-red)" : undefined }} /></Col>
                 <Col xs={12} sm={8}><Statistic title="SPC" value={f.active_spc_alarms} /></Col>
                 <Col xs={12} sm={8}><Statistic title="IQC" value={f.pending_iqc_inspections} /></Col>
                 <Col xs={12} sm={8}><Statistic title="SCAR" value={f.open_scars ?? "—"} /></Col>

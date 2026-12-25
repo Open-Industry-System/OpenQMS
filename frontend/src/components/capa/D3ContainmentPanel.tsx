@@ -521,7 +521,7 @@ export default function D3ContainmentPanel({ capa, canEdit }: D3ContainmentPanel
               key={type}
               size="small"
               data-e2e={`d3-snapshot-card-${type}`}
-              style={{ background: "#fafafa" }}
+              style={{ background: "var(--qf-bg-elevated)" }}
             >
               <Text strong>{t(`d3.snapshotType.${type}`, type)}</Text>
               <List

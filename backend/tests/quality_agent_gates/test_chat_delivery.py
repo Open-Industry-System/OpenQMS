@@ -10,7 +10,7 @@ from app.models.audit import AuditLog
 from app.schemas.search import QAResponse
 from app.services.agent import harness, pi_agent, provider_adapter
 from app.services.agent.provider_adapter import AssistantTurn
-from app.services.agent.tools import demo  # noqa: F401 — register gateway tools
+from tests.services.agent import demo  # noqa: F401 — register gateway tools
 from app.services.search_service import SearchService
 from tests.services.agent_runtime.conftest import grant_task_start
 

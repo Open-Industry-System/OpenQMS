@@ -5,7 +5,9 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.attribute import AttributeStudy
 from app.models.audit import AuditLog
+from app.models.control_plan import ControlPlanItem
 from app.models.gauge import Gauge, GaugeCalibration
 
 
@@ -171,6 +173,17 @@ async def update_gauge(
 async def delete_gauge(
     db: AsyncSession, gauge: Gauge, user_id: uuid.UUID
 ) -> None:
+    # These references otherwise cascade or lose their gauge link on delete.
+    scope = (gauge.factory_id, gauge.product_line_code)
+    gauge = await db.get(Gauge, gauge.gauge_id, with_for_update=True, populate_existing=True)
+    if gauge is None or (gauge.factory_id, gauge.product_line_code) != scope:
+        raise ValueError("量具记录已变更，请刷新后重试")
+    linked = or_(*(
+        select(model.gauge_id).where(model.gauge_id == gauge.gauge_id).exists()
+        for model in (GaugeCalibration, AttributeStudy, ControlPlanItem)
+    ))
+    if await db.scalar(select(linked)):
+        raise ValueError("量具已有校准记录或业务引用，无法删除")
     db.add(
         AuditLog(
             table_name="gauges",
@@ -185,7 +198,7 @@ async def delete_gauge(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise ValueError(f"failed to delete gauge: {e}")
+        raise ValueError("量具仍有关联记录，无法删除") from e
 
 
 async def list_calibrations(

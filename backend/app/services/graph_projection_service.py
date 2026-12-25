@@ -9,6 +9,7 @@ import uuid
 from typing import Any
 
 from app.config import settings
+from app.utils.fmea_graph import read_effect_severity
 from app.core.tenant_transaction import require_single_tenant_global_feature
 
 logger = logging.getLogger(__name__)
@@ -127,6 +128,9 @@ def build_cypher_sync(
 
         label = NODE_TYPE_LABEL_MAP.get(raw_type, raw_type)
         props = _node_properties(node)
+        if raw_type == "FailureEffect":
+            # Keep the assessment decision without exposing its supporting text.
+            props["risk_severity"] = read_effect_severity(node, fmea_type)
         props["fmea_id"] = fmea_id
         props["product_line_code"] = product_line_code
 

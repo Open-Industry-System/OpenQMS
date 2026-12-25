@@ -1,5 +1,15 @@
 {
   "title": "8D / CAPA",
+  "d3": {
+    "snapshotsTitle": "Data snapshots",
+    "recordCount": "Records",
+    "snapshotType": {
+      "inventory": "Inventory",
+      "shipment": "Shipments",
+      "iqc": "Incoming inspection",
+      "spc": "Statistical process control"
+    }
+  },
   "actions": {
     "create": "Create 8D",
     "back": "Back",

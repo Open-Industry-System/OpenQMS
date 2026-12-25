@@ -19,8 +19,8 @@ R6 当前实现事实核对日期为 2026-11-18（Asia/Shanghai）；实际验�
 | 后端 | Python 3.11 / FastAPI 0.115 | async 框架，自动生成 OpenAPI 文档 |
 | ORM | SQLAlchemy 2.0 (async) | UUID v4 主键，异步 session |
 | 数据库 | PostgreSQL 15 | JSONB 图模型存储，GIN 索引 |
-| 缓存 | Redis 7 | 已配置，暂未实现缓存逻辑 |
-| 知识图谱 | Neo4j 5 Community | FMEA/CP 关联可视化与智能推荐 |
+| 缓存 | Redis 7 | 开发与 E2E 按需启动，生产和预览保留 Redis |
+| 知识图谱 | PostgreSQL JSONB，可选 Neo4j 5 Community 投影 | [单存储与双存储切换](deployment.md#postgresql-单存储模式)，FMEA 事实始终保存在 PostgreSQL |
 | AI | OpenAI / Ollama | 生产和共享预览默认经[内网中继](deployment.md#43-ai-推荐不可用)调用聊天与向量模型。R6 使用[租约专用中继](../deploy/r6-preview/README.md)。本地支持 Ollama |
 | 前端 | React 18 / TypeScript 5.6 | 单页应用 |
 | 构建 | Vite 5.4 | 开发服务器 + 代理 |
@@ -163,6 +163,8 @@ async def create_fmea(...):
 详见 [权限参考](permissions.md)。
 
 ### 4.6 Agent 模块权限内核与任务基础
+
+旧会话网关的[演示工具](../backend/tests/services/agent/demo.py)仅供测试。测试模块显式导入后，装饰器才会向当前进程的 `TOOL_REGISTRY` 注册这四项工具。后端镜像排除测试目录和各层 Python 字节码缓存。正式工具的授权、审批和审计仍由各自的业务入口执行。
 
 本节前半保留 R1–R4/SDK 的实现切片及当时验收，默认 baseline 与历史通过数不能解释为当前 R6 准入或新一轮全量结果；R6 当前路径与边界见本节末。
 
@@ -344,6 +346,8 @@ FMEA 草稿保存与正式送审各自独立。DFMEA 和 PFMEA 首次送审、�
 
 控制计划行保存量具与 SPC 控制图关联，校验和批准复用同一套量测证据匹配。发布快照保留量具、控制图、所用 GR&R 研究和计算结果标识。GR&R 正式确认需要 MSA 批准权限和有效校准记录，完成后冻结研究输入、读数及结果。 [量具与 MSA 使用说明](modules/spc-msa.md)
 
+五类 MSA 研究由[同一删除服务](../backend/app/services/msa_study_service.py)在行锁内复核范围和状态，仅允许删除草稿或进行中的研究。[量具删除](../backend/app/services/gauge_service.py)在删除前检查校准记录、计数型研究和控制计划行，防止数据库级联删除或将关联置空。其他受限外键继续由数据库保护。
+
 控制计划修订沿用文档标识，并从最后的批准快照恢复稿件。修订、退回、送审和批准各自保存版本与审计，批准前现场下载和下游查询继续使用上次批准快照。 [控制计划修订门禁](user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md)
 
 ---
@@ -427,7 +431,6 @@ D8 关闭后，用户可一键生成 8D 报告 PPT（python-pptx），包含封�
 | 测试覆盖持续完善 | 后端已迁移至 pytest（含 factory_id fixtures、多模块回归与 API 守卫测试），前端使用 vitest 覆盖关键工具与页面；部分历史模块仍需补齐 fixture |
 | 无状态 access JWT 撤销窗口 | refresh 按浏览器哈希保存并轮换；密码重置撤销 refresh 会话，已签发 access JWT 仍可持续到原过期时间。前端按身份代次协调刷新；CAPA 私有读取拒绝后不重放旧操作。 |
 | 无登录限速 | 登录接口无速率限制 |
-| Redis 未使用 | 已配置但未实现缓存逻辑 |
 | 前端权限守卫不全 | `/knowledge-graph`、`/change-impact`、MES 路由无 `requiredModule` 守卫 |
 
 ---

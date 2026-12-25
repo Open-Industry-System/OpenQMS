@@ -807,7 +807,7 @@ export default function InternalAuditDetailPage() {
                       ) : (
                         <Space direction="vertical" style={{ width: "100%" }}>
                           {findings.map((f) => (
-                            <div key={f.finding_id} style={{ padding: "8px 0", borderBottom: "1px solid #f0f0f0" }}>
+                            <div key={f.finding_id} style={{ padding: "8px 0", borderBottom: "1px solid var(--qf-border)" }}>
                               <Space>
                                 <StatusBadge status={FINDING_TYPE_MAP[f.finding_type]?.color === "red" ? "error" : FINDING_TYPE_MAP[f.finding_type]?.color === "orange" ? "warning" : "info"}>{FINDING_TYPE_MAP[f.finding_type]?.label}</StatusBadge>
                                 <Text strong>{f.clause_ref || "—"}</Text>
@@ -914,10 +914,10 @@ export default function InternalAuditDetailPage() {
 
       <style>{`
         .audit-row-nc {
-          background-color: #fff1f0 !important;
+          background-color: var(--qf-red-dim) !important;
         }
         .audit-row-nc:hover > td {
-          background-color: #ffccc7 !important;
+          background-color: var(--qf-red-dim) !important;
         }
         @media print {
           .ant-layout-sider,

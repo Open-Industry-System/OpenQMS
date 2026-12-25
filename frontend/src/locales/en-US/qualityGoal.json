@@ -79,6 +79,14 @@
     "selectPeriod": "Select period",
     "selectOwner": "Select owner"
   },
+  "confirm": {
+    "submit": "Submit this goal for approval?",
+    "withdraw": "Withdraw this submission?",
+    "approve": "Approve this version and activate the goal?",
+    "reject": "Reject this version and return it to draft?",
+    "archive": "Deactivate this goal?",
+    "delete": "Permanently delete this draft goal?"
+  },
   "modal": {
     "newGoal": "New Quality Goal",
     "editGoal": "Edit Quality Goal",

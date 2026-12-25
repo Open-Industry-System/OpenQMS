@@ -46,7 +46,7 @@ OpenQMS 是面向制造业的模块化质量管理平台，覆盖 FMEA 风险分
 
 | 层 | 技术 |
 |----|------|
-| 后端 | Python 3.11 / FastAPI 0.115 (async) / SQLAlchemy 2.0 (async) / PostgreSQL 15 / Redis 7 |
+| 后端 | Python 3.11 / FastAPI 0.115 (async) / SQLAlchemy 2.0 (async) / PostgreSQL 15 / Redis 7（开发可选） |
 | 前端 | React 18 / TypeScript 5.6 / Vite 5.4 / Ant Design 5.21 |
 | 基础设施 | Docker Compose / Alembic (迁移) / Neo4j 5 (知识图谱) / 外部 AI 提供商（可选） |
 
@@ -54,32 +54,37 @@ OpenQMS 是面向制造业的模块化质量管理平台，覆盖 FMEA 风险分
 
 ## 本地开发快速开始（非生产）
 
+如需省去 Neo4j 和图同步进程，按[PostgreSQL 单存储模式](docs/deployment.md#postgresql-单存储模式)启动。原有开发与生产配置保持兼容。
+
 本节普通 `docker compose` 命令仅用于本地开发；修改演示密码不会把该栈变成生产配置。生产部署必须使用 `production-compose.sh` 和下方 Oracle 流程，完整步骤见 [部署指南](docs/deployment.md)。
 
 ### 前提条件
 
 - [Docker](https://www.docker.com/get-started) 与 Docker Compose
-- 4 GB+ 可用内存（PostgreSQL + Redis + Neo4j + 应用服务）
+- 4 GB+ 可用内存（PostgreSQL + Neo4j + 应用服务）
 
-### 1. 启动服务
+### 1. 启动数据库
 
 ```bash
 git clone https://github.com/your-org/OpenQMS.git
 cd OpenQMS
-docker compose up -d
+docker compose up -d db neo4j
 ```
 
 等待所有容器健康（约 30 秒）：
 
 ```bash
-docker compose ps   # 确认 db/redis/neo4j 为 healthy，backend/frontend 为 running
+docker compose ps   # 确认 db 和 neo4j 为 healthy
 ```
 
 ### 2. 初始化数据库
 
 ```bash
-docker compose exec backend alembic upgrade head
+docker compose run --rm backend alembic upgrade head
+docker compose up -d
 ```
+
+开发和 E2E 默认不启动 Redis。需要验证 Agent 短期记忆时，按[专项说明](docs/e2e.md#redis-专项)单独启动。
 
 ### 3. 导入演示数据
 

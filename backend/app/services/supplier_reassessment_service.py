@@ -9,13 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.iqc_inspection import IqcInspection
 from app.models.supplier import Supplier, SupplierCertification, SupplierEvaluation
 from app.services.supplier_service import effective_supplier_evaluation, supplier_scope_filters
+from app.services.workbench_metrics_service import FACTORY_ZONE
 
 
 async def current_tasks(
     db: AsyncSession, actor: UUID, as_of: datetime | None, factory_ids: list[UUID] | None, lines: list[str] | None,
 ) -> list[dict]:
     now = as_of or datetime.now(UTC)
-    today = now.date()
+    today = now.astimezone(FACTORY_ZONE).date()
     latest_evaluation = select(SupplierEvaluation.eval_id).where(
         SupplierEvaluation.supplier_id == Supplier.supplier_id, SupplierEvaluation.factory_id == Supplier.factory_id,
         SupplierEvaluation.created_at <= now, effective_supplier_evaluation(),

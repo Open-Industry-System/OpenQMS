@@ -2,7 +2,7 @@ import pytest
 from sqlalchemy import select
 
 from app.services.agent import approval, gateway, harness
-from app.services.agent.tools import demo  # noqa
+from tests.services.agent import demo  # noqa: F401 — registers demo tools
 
 
 @pytest.mark.asyncio

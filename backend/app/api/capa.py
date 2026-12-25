@@ -1171,15 +1171,6 @@ async def get_related_fmea(
     }
 
 
-def _resolve_allowed_pls(scope: RequestScope) -> list[str] | None:
-    """Resolve allowed product line codes from scope. Returns None for ALL mode."""
-    if scope.pl_scope.mode == "NONE":
-        return []
-    elif scope.pl_scope.mode == "EXPLICIT":
-        return scope.pl_scope.codes
-    return None  # ALL mode — no restriction
-
-
 @router.get("/{report_id}/d7-fmea-recommendations")
 async def get_d7_fmea_recommendations(
     report_id: uuid.UUID,
@@ -1201,7 +1192,7 @@ async def get_d7_fmea_recommendations(
     check_factory_access(capa.factory_id, scope)
 
     # Resolve product line scope
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     if allowed_pls is not None and not allowed_pls:
         return {"recommendations": []}
 
@@ -1266,7 +1257,7 @@ async def get_d4_fmea_recommendations(
     except PermissionError:
         raise HTTPException(403, "D4_MATERIAL_UNAVAILABLE") from None
 
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     if allowed_pls is not None and not allowed_pls:
         return {"items": []}
 
@@ -1379,7 +1370,7 @@ async def get_d5_fmea_recommendations(
     except PermissionError:
         raise HTTPException(403, "D4_MATERIAL_UNAVAILABLE") from None
 
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     if allowed_pls is not None and not allowed_pls:
         return {"existing_controls": [], "general_suggestions": []}
 

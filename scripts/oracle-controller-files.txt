@@ -8,6 +8,7 @@ deploy/r6-preview/Caddyfile
 deploy/r6-preview/access.py
 deploy/r6-preview/compose.yml
 deploy/r6-preview/loopback.py
+docker-compose.postgres.yml
 docker-compose.prod.yml
 scripts/check-release-tree.py
 scripts/oracle-preview-db-tunnel.py

@@ -4,7 +4,6 @@ from sqlalchemy import select
 
 from app.models.document_embedding import EmbeddingSyncOutbox
 from app.services.agent import harness, memory
-from app.services.agent.tools import demo  # noqa
 
 _redis_available: bool | None = None
 

@@ -1,11 +1,12 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Table,
   Button,
   Space,
   Input,
   Select,
-  message,
+  App,
+  Popconfirm,
   Row,
   Col,
   Statistic,
@@ -35,11 +36,14 @@ export default function GaugeListPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { t } = useTranslation("msa");
+  const { message } = App.useApp();
+  const [deleting, setDeleting] = useState(false);
   const { t: tc } = useTranslation("common");
   const { canEdit } = usePermission();
 
   const [gauges, setGauges] = useState<Gauge[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -67,22 +71,34 @@ export default function GaugeListPage() {
     }
   };
 
+  const latest = useRef(0);
   const fetchGauges = useCallback(async () => {
+    const request = ++latest.current;
     setLoading(true);
     try {
       const params: Record<string, unknown> = { page, page_size: pageSize };
-      if (filterSearch) params.search = filterSearch;
+      if (filterSearch.trim()) params.search = filterSearch.trim();
       if (filterStatus) params.status = filterStatus;
       if (filterDepartment) params.department = filterDepartment;
       const resp = await listGauges(params);
+      if (request !== latest.current) return;
+      setLoadFailed(false);
       setGauges(resp.items);
       setTotal(resp.total);
     } catch {
-      message.error(t("gauge.listLoadFailed"));
+      if (request !== latest.current) return;
+      setLoadFailed(true);
+      setGauges([]);
+      setTotal(0);
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
-  }, [page, pageSize, filterSearch, filterStatus, filterDepartment, t]);
+  }, [page, pageSize, filterSearch, filterStatus, filterDepartment]);
+
+  const search = () => {
+    if (page !== 1) setPage(1);
+    else if (!loading) void fetchGauges();
+  };
 
   useEffect(() => {
     fetchGauges();
@@ -110,13 +126,17 @@ export default function GaugeListPage() {
   }, []);
 
   const handleDelete = async (id: string) => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await deleteGauge(id);
       message.success(t("gauge.deleteSuccess"));
-      fetchGauges();
+      await fetchGauges();
     } catch (e: unknown) {
       const err = e as { response?: { data?: { detail?: string } } };
       message.error(err.response?.data?.detail || t("gauge.deleteFailed"));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -201,18 +221,21 @@ export default function GaugeListPage() {
               <Button
                 size="small"
                 icon={<EditOutlined />}
-                onClick={() => navigate(`/msa/gauges/${record.gauge_id}`)}
+                onClick={() => navigate(`/msa/gauges/${record.gauge_id}?edit=1`)}
               >
                 {tc("actions.edit")}
               </Button>
-              <Button
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                onClick={() => handleDelete(record.gauge_id)}
+              <Popconfirm
+                title={t("gauge.confirmDelete", { number: record.gauge_no, name: record.name })}
+                okText={tc("actions.delete")}
+                okButtonProps={{ danger: true, loading: deleting }}
+                cancelButtonProps={{ disabled: deleting }}
+                onConfirm={() => handleDelete(record.gauge_id)}
               >
-                {tc("actions.delete")}
-              </Button>
+                <Button size="small" danger disabled={deleting} icon={<DeleteOutlined />}>
+                  {tc("actions.delete")}
+                </Button>
+              </Popconfirm>
             </>
           )}
         </Space>
@@ -272,7 +295,7 @@ export default function GaugeListPage() {
                 {t("gauge.new")}
               </Button>
             )}
-            <Button icon={<ReloadOutlined />} onClick={fetchGauges}>
+            <Button icon={<ReloadOutlined />} disabled={loading} onClick={fetchGauges}>
               {tc("actions.refresh")}
             </Button>
           </Space>
@@ -284,8 +307,8 @@ export default function GaugeListPage() {
             allowClear
             style={{ width: 220 }}
             value={filterSearch}
-            onChange={(e) => setFilterSearch(e.target.value)}
-            onPressEnter={() => setPage(1)}
+            onChange={(e) => { setFilterSearch(e.target.value); setPage(1); }}
+            onPressEnter={search}
           />
           <Select
             placeholder={t("gauge.columns.status")}
@@ -317,7 +340,7 @@ export default function GaugeListPage() {
             <Option value="OQC">{t("gauge.department.OQC")}</Option>
             <Option value="实验室">{t("gauge.department.labValue")}</Option>
           </Select>
-          <Button type="primary" onClick={() => setPage(1)}>
+          <Button type="primary" loading={loading} onClick={search}>
             {tc("actions.search")}
           </Button>
         </Space>
@@ -327,6 +350,7 @@ export default function GaugeListPage() {
           rowKey="gauge_id"
           columns={columns}
           dataSource={gauges}
+          locale={loadFailed ? { emptyText: <span role="alert">{t("gauge.listLoadFailed")}</span> } : undefined}
           loading={loading}
           pagination={{
             current: page,

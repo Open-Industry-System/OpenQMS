@@ -511,7 +511,7 @@ async def get_fmea_recommendations(
     alarm, ic = await _scoped_alarm(db, alarm_id, scope)
 
     if alarm.fmea_recommendations is not None and not force:
-        recommendations = alarm.fmea_recommendations
+        recommendations = await spc_service.score_fmea_matches(db, ic, alarm.fmea_recommendations)
     else:
         recommendations = await spc_service.match_fmea_for_alarm(db, alarm)
 

@@ -508,6 +508,7 @@ def test_wrapper_rejects_invalid_production_environment(
         ("ALGORITHM", "HS384", "error: invalid ALGORITHM\n"),
         ("ALGORITHM", "none", "error: invalid ALGORITHM\n"),
         ("ALGORITHM", "", "error: invalid ALGORITHM\n"),
+        ("GRAPH_REPOSITORY", "postgre", "error: invalid GRAPH_REPOSITORY\n"),
     ],
     ids=(
         "e2e-true",
@@ -519,6 +520,7 @@ def test_wrapper_rejects_invalid_production_environment(
         "algorithm-hs384",
         "algorithm-none",
         "algorithm-empty",
+        "graph-typo",
     ),
 )
 def test_wrapper_rejects_unsafe_production_modes(

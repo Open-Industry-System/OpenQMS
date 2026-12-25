@@ -11,7 +11,7 @@ from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.config import settings
+from app.graph.deps import get_graph_repository
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.control_plan_version import ControlPlanVersion
@@ -43,7 +43,7 @@ from app.services.spc_calculation_engine import (
     calculate_xbar_r_limits,
     evaluate_western_electric,
 )
-from app.state_machines.fmea_state import compute_ap
+from app.utils.fmea_graph import GraphRisk
 
 # ─── FMEA Match Helpers ───
 
@@ -69,7 +69,7 @@ def _build_recommendation(
     fmea_id: str,
     document_no: str | None = None,
 ) -> dict:
-    """将 FMEA 节点装配为推荐条目。RPN/AP 等由 enrichment 填入。"""
+    """将 FMEA 节点装配为推荐条目。评分从当前 FMEA 读取。"""
     return {
         "node_id": _extract_node_id(node),
         "name": node.get("name", ""),
@@ -78,110 +78,35 @@ def _build_recommendation(
         "document_no": document_no or "",
         "match_source": match_source,
         "match_score": round(score, 2),
-        "rpn": 0,
-        "ap": "",
-        "severity": 0,
-        "occurrence": 0,
-        "detection": 0,
         "path": "",
         "cause_preview": [],
         "control_count": 0,
     }
 
 
-async def _get_graph_repo(db: AsyncSession):
-    if settings.GRAPH_REPOSITORY == "neo4j":
-        from app.graph.neo4j_driver import get_neo4j_driver
-        from app.graph.neo4j_repository import Neo4jRepository
-        driver = await get_neo4j_driver()
-        return Neo4jRepository(driver)
-    from app.graph.jsonb_repository import JSONBRepository
-    return JSONBRepository(db)
-
-
-async def compute_failure_mode_metrics(
-    db: AsyncSession,
-    fmea_id: uuid.UUID,
-    fm_node_id: str
-) -> dict:
-    """按 FMEARow 语义计算单个 FailureMode 的 S/O/D/RPN/AP。
-
-    口径与 JSONBRepository._collect_failure_mode_rpn 一致（backend/app/graph/jsonb_repository.py:59）。
-    - S: 取第一个 FailureEffect 的 severity
-    - O: 取每个 FailureCause 的 occurrence，取有最大 RPN 行的值
-    - D: 优先取该 Cause 的第一个 DetectionControl，否则取 FailureMode 的第一个
-    - RPN = S x O x D，取所有真实行的最大值
-    """
-    fmea_result = await db.execute(select(FMEADocument).where(FMEADocument.fmea_id == fmea_id))
-    fmea = fmea_result.scalar_one_or_none()
-    if not fmea or not fmea.graph_data:
-        return {"severity": 0, "occurrence": 0, "detection": 0, "rpn": 0, "ap": ""}
-
-    graph_data = fmea.graph_data
-    nodes = graph_data.get("nodes", [])
-    edges = graph_data.get("edges", [])
-    node_map = {n["id"]: n for n in nodes}
-
-    # 构建 edges 索引
-    out_edges: dict[tuple[str, str], list[str]] = {}
-    in_edges: dict[tuple[str, str], list[str]] = {}
-    for e in edges:
-        src = e.get("source", "")
-        tgt = e.get("target", "")
-        etype = e.get("type", "")
-        if src and etype:
-            out_edges.setdefault((src, etype), []).append(tgt)
-        if tgt and etype:
-            in_edges.setdefault((tgt, etype), []).append(src)
-
-    def _first_detection(source_id: str) -> int:
-        det_ids = out_edges.get((source_id, "DETECTED_BY"), [])
-        first_id = det_ids[0] if det_ids else None
-        node = node_map.get(first_id) if first_id else None
-        return node.get("detection", 0) or 0 if node else 0
-
-    fm = node_map.get(fm_node_id)
-    if not fm or fm.get("type") != "FailureMode":
-        return {"severity": 0, "occurrence": 0, "detection": 0, "rpn": 0, "ap": ""}
-
-    # S: 第一个 FailureEffect 的 severity
-    effect_ids = out_edges.get((fm_node_id, "EFFECT_OF"), [])
-    first_effect = node_map.get(effect_ids[0]) if effect_ids else None
-    s = first_effect.get("severity", 0) or 0 if first_effect else 0
-
-    # Causes
-    cause_ids = in_edges.get((fm_node_id, "CAUSE_OF"), [])
-    rows: list[tuple[int, int, int]] = []  # (o, d, rpn)
-
-    if not cause_ids:
-        d = _first_detection(fm_node_id)
-        rows.append((0, d, 0))
-    else:
-        for cause_id in cause_ids:
-            cause = node_map.get(cause_id)
-            o = cause.get("occurrence", 0) or 0 if cause else 0
-            cause_dets = out_edges.get((cause_id, "DETECTED_BY"), [])
-            if cause_dets:
-                d = _first_detection(cause_id)
-            else:
-                d = _first_detection(fm_node_id)
-            rows.append((o, d, s * o * d))
-
-    best = max(rows, key=lambda x: x[2]) if rows else (0, 0, 0)
-    o_best, d_best, max_rpn = best
-    ap = compute_ap(s, o_best, d_best) if s > 0 and o_best > 0 and d_best > 0 else ""
-
-    return {
-        "severity": s,
-        "occurrence": o_best,
-        "detection": d_best,
-        "rpn": max_rpn,
-        "ap": ap,
-    }
+async def score_fmea_matches(
+    db: AsyncSession, ic: InspectionCharacteristic, matches: list[dict],
+) -> list[dict]:
+    """Refresh scores for both cached and new matches in one scoped document query."""
+    if not matches:
+        return []
+    ids = {uuid.UUID(item["fmea_id"]) for item in matches}
+    documents = await db.scalars(select(FMEADocument).where(
+        FMEADocument.fmea_id.in_(ids),
+        FMEADocument.factory_id == ic.factory_id,
+        FMEADocument.product_line_code == ic.product_line,
+    ))
+    graphs = {}
+    for doc in documents:
+        data = doc.graph_data or {}
+        graphs[str(doc.fmea_id)] = GraphRisk(data.get("nodes", []), data.get("edges", []), doc.fmea_type)
+    return [
+        {**item, **graphs[item["fmea_id"]].metrics(item["node_id"])}
+        for item in matches if item["fmea_id"] in graphs
+    ]
 
 
 async def _enrich_recommendation(
-    db: AsyncSession,
     node: dict,
     fmea_id: uuid.UUID,
     repo
@@ -190,15 +115,7 @@ async def _enrich_recommendation(
     enriched = dict(node)
     node_id = enriched["node_id"]
 
-    # 1. 计算 RPN / AP
-    metrics = await compute_failure_mode_metrics(db, fmea_id, node_id)
-    enriched["rpn"] = metrics["rpn"]
-    enriched["ap"] = metrics["ap"]
-    enriched["severity"] = metrics["severity"]
-    enriched["occurrence"] = metrics["occurrence"]
-    enriched["detection"] = metrics["detection"]
-
-    # 2. 构建 path
+    # 构建 path
     chain = await repo.get_cause_chain(fmea_id, node_id)
     nodes = chain.get("nodes", [])
     edges = chain.get("edges", [])
@@ -247,11 +164,11 @@ async def _enrich_recommendation(
     path_parts.append(enriched.get("name", ""))
     enriched["path"] = " -> ".join(path_parts)
 
-    # 3. 失效原因预览
+    # 失效原因预览
     cause_nodes = [n for n in nodes if n.get("type") == "FailureCause"]
     enriched["cause_preview"] = [c.get("name", "") for c in cause_nodes[:2]]
 
-    # 4. 控制措施数量
+    # 控制措施数量
     impact = await repo.get_impact_chain(fmea_id, node_id)
     all_nodes = {n.get("node_id", n.get("id", "")): n for n in nodes + impact.get("nodes", [])}
     all_edges = edges + impact.get("edges", [])
@@ -298,7 +215,7 @@ async def _match_via_control_plan(
         for fd in fmea_result.scalars().all():
             fmea_doc_map[fd.fmea_id] = fd.document_no
 
-    repo = await _get_graph_repo(db)
+    repo = await get_graph_repository(db)
     recommendations = []
     for fmea_id, source_node_id in links:
         if not source_node_id:
@@ -326,7 +243,7 @@ async def _match_via_name(
     seen: set[tuple[str, str]]
 ) -> list[dict]:
     """工序名/特性名模糊匹配 PFMEA 节点。"""
-    repo = await _get_graph_repo(db)
+    repo = await get_graph_repository(db)
     recommendations = []
 
     # 步骤 A：工序名匹配 ProcessStep
@@ -412,16 +329,16 @@ async def match_fmea_for_alarm(
 
     # 排序并截取前 3
     recommendations.sort(key=lambda x: x["match_score"], reverse=True)
-    top_recs = recommendations[:3]
+    top_recs = await score_fmea_matches(db, ic, recommendations[:3])
 
-    # Enrichment：补充 RPN/AP/path/cause/control_count
-    repo = await _get_graph_repo(db)
+    # 补充路径、起因和控制措施。
+    repo = await get_graph_repository(db)
     enriched = []
     for rec in top_recs:
         try:
-            rec = await _enrich_recommendation(db, rec, uuid.UUID(rec["fmea_id"]), repo)
+            rec = await _enrich_recommendation(rec, uuid.UUID(rec["fmea_id"]), repo)
         except Exception:
-            # Enrichment 失败不影响返回，使用默认值
+            # 图谱路径不可用时，仍保留当前单据计算的评分。
             pass
         enriched.append(rec)
 

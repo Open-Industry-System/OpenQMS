@@ -128,13 +128,14 @@ def host(tmp_path, monkeypatch):
     (source / '.release-manifest').write_text(manifest)
     (source / 'README.md').chmod(0o644)
     shutil.copyfile(ROOT / 'scripts/check-release-tree.py', control / 'scripts/check-release-tree.py')
-    for path in ('docker-compose.prod.yml', 'deploy/preview-edge.override.yml', 'deploy/production-edge-Caddyfile'):
+    for path in ('docker-compose.prod.yml', 'docker-compose.postgres.yml', 'deploy/preview-edge.override.yml', 'deploy/production-edge-Caddyfile'):
         (control / path).write_text('trusted runtime template\n')
     controller = ''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(control)}\n' for p in sorted(control.rglob('*')) if p.is_file())
     (control / 'controller.sha256').write_text(controller)
     values = dict(POSTGRES_USER='qms', POSTGRES_DB='qms', POSTGRES_PASSWORD='f'*48, SECRET_KEY='e'*96, TENANT_MODE='single', E2E_MODE='false')
     for key in "SITE_ADDRESS TAILSCALE_IP NEO4J_USER NEO4J_URI NEO4J_DATABASE ACCESS_TOKEN_EXPIRE_MINUTES REFRESH_TOKEN_EXPIRE_DAYS GRAPH_REPOSITORY VITE_PUBLIC_DEMO_ENABLED VITE_PUBLIC_DEMO_USERNAME VITE_PUBLIC_DEMO_PASSWORD".split():
         values[key] = 'configured'
+    values['GRAPH_REPOSITORY'] = 'neo4j'
     values['ALGORITHM'] = 'HS256'
     values['REDIS_PASSWORD'] = values['NEO4J_PASSWORD'] = 'd' * 48
     values['REDIS_URL'] = 'redis://:' + values['REDIS_PASSWORD'] + '@redis:6379/0'
@@ -169,8 +170,10 @@ elif args[0]=='compose':
   if state['fail_up']:
    state['fail_up']=False;p.write_text(json.dumps(state));sys.exit(1)
   if any(a.endswith('rollback-images.json') for a in args):
-   state['runtime']=OLD
-  else:state['runtime']={**OLD,'backend':NEW['backend'],'graph-worker':NEW['backend'],'web':NEW['web']}
+   state['runtime']={key:OLD[key] for key in state['runtime']}
+  else:
+   for name in state['runtime']:
+    if name in args:state['runtime'][name]=NEW['backend' if name=='graph-worker' else name]
   p.write_text(json.dumps(state))
 elif args[0]=='run':pass
 else:sys.exit(2)
@@ -464,3 +467,28 @@ def test_shared_runner_umask_preserves_release_metadata_archive_contract(tmp_pat
     with tarfile.open(bundle) as archive:
         assert {entry.name: entry.mode for entry in archive} == dict.fromkeys(expected, 0o644)
         assert {name: archive.extractfile(name).read() for name in expected} == expected
+
+
+@pytest.mark.parametrize('fail', [False, True])
+def test_postgres_rollout_uses_trusted_overlay_and_only_active_services(host, fail):
+    helper, release, _, control, log, state = host
+    path = helper.APP / '.env.production'
+    lines = [line for line in path.read_text().splitlines() if not line.startswith('NEO4J_')]
+    path.write_text(('\n'.join(lines) + '\n').replace('GRAPH_REPOSITORY=neo4j', 'GRAPH_REPOSITORY=postgres'))
+    old = {key: value for key, value in OLD.items() if key != 'graph-worker'}
+    state.write_text(json.dumps({'runtime': old, 'fail_up': fail}))
+    (release.root / 'previous-runtime.json').write_text(json.dumps({'previous_images': old}))
+    if fail:
+        with pytest.raises(RuntimeError, match='prior application images restored'):
+            release.rollout(NEW)
+        rollback = json.loads((release.root / 'rollback-images.json').read_text())
+        assert set(rollback['services']) == {'backend', 'web'}
+        assert release.runtime() == old
+    else:
+        release.rollout(NEW)
+        assert release.runtime() == {**old, **NEW}
+    calls = [json.loads(line)['args'] for line in log.read_text().splitlines()]
+    assert 'graph-worker' not in str(calls)
+    compose = [args for args in calls if args[0] == 'compose']
+    assert len(compose) == (2 if fail else 1)
+    assert all(str(control / 'docker-compose.postgres.yml') in args for args in compose)

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "../../fixtures/contrast";
 import { getSeedState } from "../../fixtures/seed-state";
 import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
 import type { CorrectiveActionRecord, EffectivenessVerificationRecord } from "../../../src/api/capaStageEvidence";
@@ -117,15 +117,17 @@ test.describe("8D 工程师视角", () => {
         submissions.push(pathname);
       }
     });
-    const launcher = page.getByRole("button", { name: "AI 助手", exact: true });
+    const launcher = page.locator("header").getByRole("button", { name: "AI 助手", exact: true });
     const chat = page.getByRole("dialog", { name: "AI 助手", exact: true });
     await page.goto("/dashboard");
     await launcher.click();
+    await expect(chat).toBeInViewport({ ratio: 1 });
     await expect(chat.getByRole("textbox")).toBeEnabled();
     await page.keyboard.press("Escape");
     await expect(chat).toBeHidden();
     await openReport(page, cases.reports.corrective, "D5_CORRECTION");
     await launcher.click();
+    await expect(chat).toBeInViewport({ ratio: 1 });
     await expect(chat).toContainText(cases.reports.corrective.document_no);
     await expect(chat).toContainText("D5 永久纠正措施");
     await expect(chat.getByRole("tab")).toHaveCount(0);
@@ -146,6 +148,26 @@ test.describe("8D 工程师视角", () => {
     await expect(byGate(page, "d3-execution-list")).toBeVisible();
     await expect(byGate(page, "d3-execution-add")).toBeVisible();
     await expectAdvanceBlocked(page, cases, report, "D3_INTERIM");
+  });
+
+  test("8D-04 导入后四类快照的标题、记录数和操作入口清晰可读", async ({ page, cases }) => {
+    const report = cases.reports.containment;
+    await openReport(page, report, "D3_INTERIM");
+    const button = byGate(page, "d3-import-button");
+    await postFromPage(page, report, "d3/import", button);
+    const titles = { inventory: "库存", shipment: "发货", iqc: "来料检验", spc: "统计过程控制" };
+    for (const [type, title] of Object.entries(titles)) {
+      const card = byGate(page, `d3-snapshot-card-${type}`);
+      await expect(card.getByText(title, { exact: true })).toBeVisible();
+      await expect(card.getByText(/记录数\s*[:：]\s*\d+/).first()).toBeVisible();
+      await expect.poll(() => card.evaluate(el => window.checkTextContrast(el, 4.5))).toEqual([]);
+    }
+    await expect(button).toBeEnabled();
+    const menu = page.locator(".qf-menu .ant-menu-item-selected");
+    await expect(menu).toBeVisible();
+    for (const item of [button, menu]) {
+      await expect.poll(() => item.evaluate(el => window.checkTextContrast(el, 4.5))).toEqual([]);
+    }
   });
 
   for (const state of ["analysis", "verified"] as const) {

@@ -116,7 +116,7 @@ In the "Keyword Search" tab, users can search FMEA nodes within the current prod
 2. Enter a keyword in the search box
 3. Click search or press Enter
 
-The system calls `GET /api/graph/similar?node_type=xxx&name_keyword=xxx&product_line_code=xxx` for keyword matching search.
+The system calls `GET /api/graph/similar?node_type=xxx&name_keyword=xxx&product_line_code=xxx` for keyword search. PostgreSQL includes drafts and matches case-insensitive substrings. The characters `%` and `_` are literal.
 
 **Search Results Table:**
 
@@ -136,7 +136,7 @@ The Semantic Search tab (`SemanticSearchTab` component) provides intelligent sea
 - **Current Product Line (`current_product_line`):** Search only approved FMEA nodes within the user's assigned product line
 - **Global (`global`):** Search approved FMEA nodes across all product lines. If the user lacks `knowledge_graph` VIEW permission, the system automatically downgrades global requests to `current_product_line`
 
-**Similarity Mechanism:** The system calculates a similarity score (0.0–1.0) between the query text and node names via the `compute_similarity()` function. Results below `min_similarity` (default 0.3) are filtered out.
+**Similarity Mechanism:** The system calculates a similarity score (0.0–1.0) between the query text and node names via the `compute_similarity()` function. Results below `min_similarity` (default 0.3) are filtered out. PostgreSQL scores every candidate from approved documents in scope before taking the highest scores. Ties across documents have no guaranteed order.
 
 **Return Fields:**
 
@@ -164,7 +164,7 @@ Admin role can access the `GET /api/graph/global-stats` endpoint to view aggrega
 
 ### 3.6 Graph Rebuild
 
-Admin role can trigger a Neo4j full rebuild via the `POST /api/graph/rebuild` endpoint. This operation:
+In single-tenant mode with projection enabled, users with knowledge graph ADMIN permission can trigger a Neo4j full rebuild via the `POST /api/graph/rebuild` endpoint. This operation:
 
 - Executes as an async background task, returning a success response immediately
 - Clears all existing data in Neo4j
@@ -180,7 +180,7 @@ Admin role can trigger a Neo4j full rebuild via the `POST /api/graph/rebuild` en
 
 Change impact analysis evaluates the potential impact scope and risk level changes on associated nodes when a single node in an FMEA graph undergoes a change. Typical scenarios include:
 
-- **Attribute Change:** Modifying the severity (S), occurrence (O), or detection (D) of a failure mode
+- **Attribute Change:** Simulating a change to effect severity (S), cause occurrence (O), or control detection (D)
 - **Structural Change:** Adding, deleting, or moving nodes and connections in the graph
 
 ### 4.2 Initiating Analysis
@@ -217,59 +217,21 @@ POST /api/change-impact/analyze
 
 ### 4.4 Analysis Logic
 
-The system selects different traversal strategies based on the change type and field:
+Analysis stays within one FMEA. Each affected node appears once with a shortest allowed path of up to five hops. The path includes both endpoints. The starting node is excluded from the count.
 
-#### Change Type: Attribute Change (`attribute`)
+| Starting node | Attribute | Route to affected modes |
+|---|---|---|
+| Failure effect | `severity` | Follow incoming `EFFECT_OF` edges to all referencing modes, then trace their causes. |
+| Failure cause | `occurrence` or `detection` | Follow outgoing `CAUSE_OF` edges to all associated modes, then trace their effects. |
+| Detection control | `detection` | Follow incoming `DETECTED_BY` edges to a mode or cause. From a cause, follow `CAUSE_OF` to the mode and stop there. |
 
-| Changed Field | Traversal Direction | Description |
-|--------------|--------------------|-------------|
-| `name` / `description` | No traversal | Name and description changes do not affect other nodes' risk levels |
-| `severity` / `occurrence` / `detection` | Bidirectional (downstream + upstream) | S/O/D changes affect both downstream failure effects and controls, as well as upstream failure causes |
-| Other fields | Downstream | Default tracks downstream impact chain |
-
-#### Change Type: Structural Change (`structural`)
-
-Only tracks downstream direction.
-
-#### Edge Type Filtering
-
-**Edge types used for downstream traversal:**
-
-| Edge Type | Description |
-|-----------|-------------|
-| `HAS_FUNCTION` | Process step / work element → Function |
-| `FUNCTION_MAPPED_TO` | Function → Failure mode |
-| `HAS_FAILURE_MODE` | Structure node → Failure mode |
-| `EFFECT_OF` | Failure mode → Failure effect |
-| `HAS_PROCESS_STEP` | Process item → Process step |
-| `HAS_CHILD` | Parent node → Child node |
-
-**Edge types used for upstream traversal:**
-
-| Edge Type | Description |
-|-----------|-------------|
-| `CAUSE_OF` | Failure cause → Failure mode |
-| `PREVENTED_BY` | Prevention control → Failure cause |
-| `DETECTED_BY` | Detection control → Failure cause / Failure mode |
-| `OPTIMIZED_BY` | Optimization measure → Failure mode |
-
-> Maximum BFS traversal depth is 5 hops.
+Name and description changes do not propagate. Structural changes and other attributes follow downstream edges. A component or process step `design_parameter` change flags affected modes for reassessment.
 
 ### 4.5 Risk Change Calculation
 
-The system calculates risk level changes for affected FailureMode and FailureCause nodes:
+Select the node that holds the rating and enter an integer from 1 to 10. The simulation changes only that rating. It recomputes each affected mode using the highest resolved severity and each cause's own occurrence and first detection control. The mode's control is used only when the cause has none. AP changes compare the highest RPN row before and after the proposal. Shared nodes can affect several modes without raising every AP. Missing or invalid ratings require reassessment.
 
-**Scenario 1: FailureMode's own S/O/D change**
-
-Recalculate RPN and AP (Action Priority), comparing AP levels before and after the change.
-
-**Scenario 2: FailureCause's O/D change affecting associated FailureMode**
-
-Find the FailureMode associated with the Cause, recalculate O/D/AP for the maximum RPN row, comparing before and after the change.
-
-**Scenario 3: Component/ProcessStep design_parameter change**
-
-Mark associated FailureModes as `needs_reassessment: true`, indicating manual reassessment is required.
+Reports and audit entries retain the document's factory scope. Product line access applies to the report. The analysis leaves the FMEA and prior reports unchanged. Run a new analysis to review earlier conclusions.
 
 ### 4.6 Impact Score Algorithm
 
@@ -347,23 +309,24 @@ Visit the `/change-impact` page. The left side shows the analysis history table,
 
 ### 5.1 Dual Backend Storage Architecture
 
-The knowledge graph module uses a **Repository pattern**, providing two switchable graph storage backends:
+The knowledge graph module uses a **Repository pattern**, with two readers and three deployment configurations.
 
 | Backend | Class | Use Case | Configuration |
 |---------|-------|----------|---------------|
-| PostgreSQL JSONB | `JSONBRepository` | Development/testing environments, or fallback when Neo4j is unavailable | `GRAPH_REPOSITORY=jsonb` (default) |
-| Neo4j | `Neo4jRepository` | Production environments, requires cross-document graph traversal and complex queries | `GRAPH_REPOSITORY=neo4j` |
+| PostgreSQL only | `JSONBRepository` | Read PostgreSQL and skip new graph events | `GRAPH_REPOSITORY=postgres` |
+| PostgreSQL with projection | `JSONBRepository` | Read PostgreSQL and keep graph events enabled | `GRAPH_REPOSITORY=jsonb` (default) |
+| Neo4j | `Neo4jRepository` | Query an asynchronously maintained projection | `GRAPH_REPOSITORY=neo4j` |
 
 Selection logic in `app/graph/deps.py` automatically injects the corresponding Repository implementation based on `settings.GRAPH_REPOSITORY` configuration.
 
 ### 5.2 Neo4j Data Projection
 
-FMEA graph data is stored in PostgreSQL's `graph_data` JSONB column and asynchronously projected to Neo4j via the Outbox pattern:
+PostgreSQL stores FMEA graphs in the `graph_data` JSONB column. The following outbox flow applies only when projection is enabled.
 
 ```
 FMEA create/update/status change
         ↓
-  GraphSyncOutbox enqueue (event_type: fmea.created / fmea.updated / fmea.status_changed)
+  GraphSyncOutbox enqueue (event_type: fmea.created / fmea.updated / fmea.approved / fmea.deleted)
         ↓
   GraphSyncWorker poll (5s interval, FOR UPDATE SKIP LOCKED)
         ↓
@@ -520,13 +483,12 @@ The score formula `failure_modes_affected × 2 + ap_upgraded_count × 3 + (max_h
 
 | Feature | JSONB | Neo4j |
 |---------|-------|-------|
-| Deployment dependency | No additional dependencies | Requires Neo4j service |
-| Cross-document queries | Iterates through all FMEA JSONB | Cypher graph queries |
-| Real-time data | Reads latest PostgreSQL data | Depends on Outbox async sync (~5 second delay) |
-| Performance | Slower with many documents | Better graph traversal performance |
-| Use case | Development, testing, small deployments | Production, large-scale data |
+| Read dependencies | PostgreSQL | Neo4j and a current projection |
+| Cross-document search | Expands JSONB within scope and filters by node type | Cypher graph queries |
+| Freshness | Reads business data visible in the transaction | Asynchronous updates can lag with backlogs and retries |
+| Performance factors | Nodes expanded and candidates scored | Traversal scope, candidates scored and projection overhead |
 
-Production environments are recommended to use the Neo4j backend. When `GRAPH_REPOSITORY=jsonb`, all graph queries are calculated directly from PostgreSQL JSONB fields without needing Neo4j or the Worker.
+The production example uses Neo4j. A connection failure does not trigger an automatic switch. Use `postgres` for [PostgreSQL-only deployment](../../deployment.md#postgresql-单存储模式). Existing graph events remain intact. The worker, rebuild and retry operations are disabled. Rebuild and verify the projection before returning to Neo4j reads.
 
 ### Q6: What is the GraphSyncWorker retry strategy?
 
@@ -538,7 +500,7 @@ The `global-stats` endpoint is only accessible to admin, and returned data is re
 
 ### Q8: What is the difference between "attribute change" and "structural change" in change impact analysis?
 
-- **Attribute Change (`attribute`):** Modifying field values of existing nodes, such as changing S/O/D values of a failure mode. The system determines traversal direction based on the type of field changed — S/O/D changes traverse bidirectionally, while name/description changes do not traverse.
+- **Attribute changes (`attribute`)** follow the links of the node holding the rating. For example, an effect severity change reaches all modes that reference the effect. Name and description changes do not propagate.
 - **Structural Change (`structural`):** Adding, deleting, or moving nodes and connections in the graph. The system only tracks the downstream impact chain.
 
 ### Q9: How do FMEA graph nodes relate to the knowledge graph?

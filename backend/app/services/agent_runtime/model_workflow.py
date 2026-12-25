@@ -390,12 +390,33 @@ async def _check_running(db, current, snapshot):
 
 
 async def status(db, scope, task_id):
-    from app.services.agent_runtime import task_service
-    task=await task_service.get_task_for_view(db,scope,task_id)
+    from app.models.agent_task import AgentRun
+    from app.services.agent_runtime import plugin_registry, task_service
+
+    async def active_round():
+        run = await db.scalar(select(AgentRun).where(
+            AgentRun.task_id == task_id, AgentRun.status == 'active',
+        ).execution_options(populate_existing=True))
+        if run is None:
+            return None, None
+        return run, _rounds.get((db.info['tenant_binding'].tenant_id, run.run_id, run.lease_epoch))
+
+    task = await task_service.get_task_for_view(db, scope, task_id)
+    run, state = await active_round()
+    # Pi holds the installation lock during inference. Progress reads must not
+    # queue behind it. The finish handoff starts after Pi returns its delivery.
+    inferring = state is not None and state.pi_started and state.delivery is None and not state.stopped
+    if task.status == 'ready' and not inferring:
+        # finish_run locks INSTALL before TASK and RUN, then retires the run token.
+        # Wait in the same order and recheck access before choosing a live round.
+        installation_id = task.preferred_installation_id
+        await plugin_registry._plugin(db, installation_id, lock=True)
+        task = await task_service.get_task_for_view(db, scope, task_id)
+        if task.preferred_installation_id != installation_id:
+            raise PermissionError(UNAVAILABLE)
+        run, state = await active_round()
     # Task view and model binding each recheck current source/employee authority.
     await model_egress.task_deployment(db,task)
-    from app.models.agent_task import AgentRun
-    run=await db.scalar(select(AgentRun).where(AgentRun.task_id==task_id,AgentRun.status=='active'))
     if run is None:
         from app.services.agent_runtime.task_delivery import terminal_delivery
         outcome = await terminal_delivery(db, scope, task)
@@ -403,7 +424,6 @@ async def status(db, scope, task_id):
         if outcome:
             result['delivery'] = outcome.public()
         return result
-    state=_rounds.get((db.info['tenant_binding'].tenant_id,run.run_id,run.lease_epoch))
     if state is None or state.deadline<=time.monotonic():
         return {'status':'unavailable','question':None,'checkpoint_id':None}
     current=await runtime_access.verify_runtime_identity(db,state.token,db.info['tenant_binding'])

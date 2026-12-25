@@ -38,6 +38,15 @@ class ProductLineScope:
     mode: str               # "ALL" | "EXPLICIT" | "NONE"
     codes: list[str] | None # product line codes for EXPLICIT mode
 
+    @property
+    def allowed_codes(self) -> list[str] | None:
+        """Product line filter for services. None leaves factory limits in force, [] grants no lines."""
+        if self.mode == "NONE":
+            return []
+        if self.mode == "EXPLICIT":
+            return self.codes
+        return None
+
 
 def resolve_factory_scope(
     user: User,
@@ -118,7 +127,6 @@ def apply_scope_filter(
 ):
     """Apply factory + product line scope filtering to a query.
 
-    Replaces the old apply_product_line_filter. Two-layer filtering:
     1. Factory filter: model.factory_id == effective_factory_id (or IN accessible_factory_ids)
     2. Product line filter: based on ProductLineScope mode
     """
