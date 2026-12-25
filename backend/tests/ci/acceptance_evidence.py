@@ -159,7 +159,7 @@ def run_frontend_check(kind: str, artifacts: Path, sha: str) -> int:
     """Retain the two automatic frontend checks' real output and command exit."""
     from tests.ci.gate_results import redact
 
-    command = {'tsc': ['npx', '--no-install', 'tsc', '--noEmit'], 'build': ['npm', 'run', 'build']}[kind]
+    command = {'tsc': ['npx', '--no-install', 'tsc', '--noEmit'], 'build': ['npm', 'run', 'build:bundle']}[kind]
     artifacts.mkdir(parents=True, exist_ok=True, mode=0o700)
     log = artifacts / f'frontend-{kind}.log'
     secrets = [os.environ.get(key, '') for key in ('LLM_API_KEY', 'LLM_BASE_URL', 'DATABASE_URL', 'TEST_DATABASE_URL')]

@@ -55,9 +55,17 @@ async function dashboard(page: Page) {
 async function openEdit(page: Page, username: string) {
   await page.goto("/admin/users");
   await expect(page.getByRole("heading", { name: "用户管理", exact: true })).toBeVisible();
+  return openEditDialog(page, username);
+}
+
+async function openEditDialog(page: Page, username: string) {
   await adminRow(page, username).getByRole("button", { name: /编辑$/ }).click();
   const dialog = page.getByRole("dialog", { name: "编辑用户" });
   await expect(dialog).toBeVisible();
+  // The zoom preparation frame has no transform but is still transparent.
+  // Opening Select early anchors its portal to the scaled dialog.
+  await expect(dialog).toHaveCSS("opacity", "1");
+  await expect(dialog).toHaveCSS("transform", "none");
   return dialog;
 }
 
@@ -130,6 +138,7 @@ async function saveEdit(page: Page, dialog: Locator) {
 
 async function closePicker(dialog: Locator) {
   await dialog.getByText("编辑用户", { exact: true }).click();
+  await expect(dialog.page().locator(".ant-select-dropdown:visible")).toHaveCount(0);
 }
 
 async function removeFactory(dialog: Locator, code: string) {
@@ -320,7 +329,9 @@ test("AUTH-06 只显示有效工厂，产线按当前已选工厂展开", async 
 
 test("AUTH-06 保存前可看到新增和保留的有效范围", async ({ page }) => {
   const dialog = await openEdit(page, "viewer");
-  await chooseOption(page, formSelect(dialog, "可访问工厂"), ningboCode);
+  const menu = await options(page, formSelect(dialog, "可访问工厂"));
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await option(menu, ningboCode).click({ timeout });
   await closePicker(dialog);
   const summary = dialog.getByRole("region", { name: /授权变更|范围预览|生效范围/ });
   await expect(summary, "编辑表单应展示当前修改对有效范围的影响").toBeVisible({ timeout });
@@ -341,7 +352,7 @@ test("AUTH-08 删除工厂后重选不会自动恢复其产品线", async ({ pag
     expect(removed.factory_scope.accessible_factory_ids).toEqual([suzhou]);
     expect.soft(grants(removed), "保存后旧工厂下的线同时撤销").toEqual([line.ctrl]);
 
-    await adminRow(page, username).getByRole("button", { name: /编辑$/ }).click();
+    await openEditDialog(page, username);
     await chooseOption(page, formSelect(dialog, "可访问工厂"), ningboCode);
     await closePicker(dialog);
     const readded = await saveEdit(page, dialog);
@@ -540,7 +551,7 @@ test("AUTH-20 授予与撤销宁波后，管理员设置和同一 Viewer 会话�
     }
     expect((await apiGet(viewer, "/group/dashboard")).status()).toBe(403);
 
-    await adminRow(page, before.username).getByRole("button", { name: /编辑$/ }).click();
+    await openEditDialog(page, before.username);
     await removeFactory(dialog, ningboCode);
     const afterRemove = await saveEdit(page, dialog);
     expect(afterRemove.factory_scope.accessible_factory_ids).toEqual([suzhou]);
