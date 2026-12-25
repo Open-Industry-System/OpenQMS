@@ -333,3 +333,30 @@ def test_new_merge_of_same_pr_releases_old_lease_before_publishing(tmp_path, mon
     assert published['head'] == latest['head'] and published['sha'] == latest['merge']
     assert published['queue_lease'] != old_slot['lease']
     assert events[-1] == ('health', latest['merge'])
+
+
+@pytest.mark.parametrize(('action', 'signals', 'expected'), [
+    ('status', {}, []),  # Older host or ample space.
+    ('status', {'low_disk_mib': 0}, ['0 MiB']),
+    ('ready', {'low_disk_mib': 4095}, ['4095 MiB']),
+    ('released', {'cache_prune_failed': True, 'disk_check_failed': True},
+     ['磁盘检查失败', '缓存回收失败']),
+    ('status', {'low_disk_mib': 'secret\n::error::injected'}, []),
+])
+def test_queue_disk_signals_only_emit_sanitized_warnings(monkeypatch, capsys, action, signals, expected):
+    from subprocess import CompletedProcess
+
+    reply = {'phase': 'testing', 'lease': 'a' * 32}
+    result = CompletedProcess([], 0, stdout=json.dumps({**reply, **signals}).encode(),
+                              stderr=b'private host error')
+    monkeypatch.setitem(client['RELEASE'], 'validate', lambda _: {'ORACLE_SSH_TARGET': 'host'})
+    monkeypatch.setitem(client['RELEASE'], 'ssh_args', lambda _: ['ssh'])
+    monkeypatch.setattr(client['subprocess'], 'run', lambda *args, **kwargs: result)
+    assert client['queue_call']({'action': action}) == reply
+    output = capsys.readouterr()
+    assert not output.err
+    assert 'private' not in output.out and 'secret' not in output.out and '::error::' not in output.out
+    warnings = output.out.splitlines()
+    assert len(warnings) == len(expected)
+    for line, part in zip(warnings, expected, strict=True):
+        assert line.startswith('::warning::') and part in line

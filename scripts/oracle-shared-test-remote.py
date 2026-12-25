@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -29,6 +30,7 @@ D4_PREPARE_TIMEOUT = 900
 LEASE = re.compile(r'[0-9a-f]{32}')
 REPOSITORY = 'Open-Industry-System/OpenQMS'
 REQUEST_LIMIT = 128 * 1024
+DISK_WARNING_MIB = 6 * 1024
 
 ACTION_FIELDS = {
     'status': {'action'},
@@ -578,6 +580,7 @@ def shared_image_tags(helper, slot):
     if not re.fullmatch('[0-9a-f]{40}', merge):
         raise ValueError('invalid shared-test image revision')
     expected = {f'openqms-pr-{pr}-{kind}:{merge}' for kind in ('backend', 'web')}
+    expected.add(f'openqms-r6-verify:{merge}')
     present = helper.run('docker', 'image', 'ls', '--format', '{{.Repository}}:{{.Tag}}')
     return sorted(expected.intersection(present.splitlines()))
 
@@ -591,11 +594,37 @@ def cleanup_shared_images(helper, slot):
         labels = image['Config'].get('Labels') or {}
         if image['RepoTags'] != [tag] or labels.get('org.opencontainers.image.revision') != slot['merge']:
             raise ValueError('shared-test image ownership mismatch')
+        if tag.startswith('openqms-r6-verify:') and any(
+                not ref.startswith('openqms-r6-verify@') for ref in image.get('RepoDigests') or []):
+            raise ValueError('shared-test verification image has unrelated references')
         if helper.run('docker', 'container', 'ls', '-aq', '--filter', 'ancestor=' + image['Id']):
             raise ValueError('shared-test image still in use')
     # Remove by exact name without force, after validating the entire inventory.
     for tag in tags:
-        helper.run('docker', 'image', 'rm', tag)
+        helper.run('docker', 'image', 'rm', '--no-prune', tag)
+
+
+def prune_preview_cache():
+    # Buildx --force skips its interactive prompt. Never prune other builders
+    # or relax the age filter, even when the filesystem is nearly full.
+    subprocess.run(
+        ['docker', 'buildx', 'prune', '--builder', 'openqms-preview-builder',
+         '--filter', 'until=2h', '--force'],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        check=True, timeout=60,
+    )
+
+
+def disk_report(slot):
+    # Docker storage can live on a different filesystem from the preview tree.
+    root = Path('/var/lib')
+    try:
+        paths = [root] + [root / name for name in ('docker', 'containerd', 'openqms-previews')
+                          if (root / name).is_dir()]
+        free = min(shutil.disk_usage(path).free for path in paths) // (1 << 20)
+    except OSError:
+        return dict(slot, disk_check_failed=True)
+    return dict(slot, low_disk_mib=free) if free < DISK_WARNING_MIB else slot
 
 
 def run(request, preview, queue_type):
@@ -605,7 +634,7 @@ def run(request, preview, queue_type):
     slot = current(queue, database)
     action = request['action']
     if action == 'status':
-        return slot
+        return disk_report(slot)
     helper = preview.helper
     mac = helper.mac_shared_profile()
     fixed_route = helper.ROUTES / 'shared-test.caddy'
@@ -658,7 +687,7 @@ def run(request, preview, queue_type):
         if slot['phase'] == 'testing':
             if not exists(fixed_route):
                 raise ValueError('shared-test route is no longer ready')
-            return dict(slot, test_roles=roles)
+            return disk_report(dict(slot, test_roles=roles))
         if action == 'stage-r6' or exists(intent):
             verify_r6_intent(intent, binding)
             evidence = r6_chat_evidence(preview, slot, int(time.time()), rollout=rollout)
@@ -672,7 +701,7 @@ def run(request, preview, queue_type):
         if action == 'stage-r6':
             return evidence
         ready = queue.acknowledge(lease, 'ready', eligible=request['eligible'])
-        return dict(ready, test_roles=roles)
+        return disk_report(dict(ready, test_roles=roles))
     if action == 'r6-chat-passed':
         owned_route(fixed_route, slot, action, mac=mac)
         evidence = r6_chat_evidence(preview, slot, now) if exists(fixed_route) else {}
@@ -722,4 +751,11 @@ def run(request, preview, queue_type):
             or exists(d4_allocation) or exists(intent)
             or pr in helper.active_prs() or shared_image_tags(helper, slot)):
         raise ValueError('shared-test cleanup is not complete')
-    return queue.acknowledge(lease, 'released')
+    # This separate SSH request has its own timeout budget after container and
+    # D4 cleanup. Both locks still exclude the next deployment during pruning.
+    idle = queue.acknowledge(lease, 'released')
+    try:
+        prune_preview_cache()
+    except (OSError, subprocess.SubprocessError):
+        idle = dict(idle, cache_prune_failed=True)
+    return disk_report(idle)
