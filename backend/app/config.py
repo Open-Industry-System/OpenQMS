@@ -1,3 +1,4 @@
+import re
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -6,6 +7,23 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 SYSTEM_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+def _preview_initializer_mounted(database_url: str) -> bool:
+    # Older trusted Compose snapshots mount this file but omit the preview flags.
+    # Neither a PR number nor a database name alone authorizes demo logins.
+    if not re.fullmatch(r"postgresql\+asyncpg://qms:[^@/?#]+@db/qms_preview", database_url):
+        return False
+    try:
+        mounts = Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return False
+    for line in mounts:
+        fields = line.split()
+        if len(fields) >= 6 and fields[4] == "/run/openqms-preview-initialize.py":
+            return "ro" in fields[5].split(",")
+    return False
+
 
 class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://qms:qms_dev_2026@localhost:5432/qms"
@@ -88,6 +106,13 @@ class Settings(BaseSettings):
             token = self.OPENQMS_E2E_TOKEN.get_secret_value()
             if len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
                 raise ValueError("Missing or invalid isolated test capability")
+        if (self.OPENQMS_PROFILE == "standard" and self.TENANT_MODE == "single"
+                and not self.E2E_MODE and _preview_initializer_mounted(self.DATABASE_URL)):
+            if "DEMO_ACCOUNT_MODE" not in self.model_fields_set:
+                self.DEMO_ACCOUNT_MODE = "preview"
+            if ("AI_RELAY_ONLY" not in self.model_fields_set
+                    and self.LLM_BASE_URL == self.EMBEDDING_BASE_URL == "http://model-relay:18564/v1"):
+                self.AI_RELAY_ONLY = True
         return self
 
     # Independent of frontend display flags and seed output suppression.

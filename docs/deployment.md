@@ -192,6 +192,8 @@ SITE_ADDRESS=qms.smartindustry.world \
 
 正式环境保持 `DEMO_ACCOUNT_MODE=disabled`（旧配置省略时也关闭），设置 `VITE_PUBLIC_DEMO_ENABLED=false`，清空三项前端凭据。首次 seed 为工程师、经理和只读账号分别生成不输出的随机密码并停用。升级时单租户后端自动停用仍使用公开口令的业务种子账号、撤销刷新会话并写入审计。新登录、刷新和旧访问令牌也会检查公开口令。从旧版升级时，等原访问令牌最长有效期过去后再重新启用这些账号，避免重置后旧令牌在过期前恢复可用。首次上线前在私密终端初始化特权账号密码，升级时轮换曾公开的密码。管理员执行 `./scripts/production-compose.sh run --rm --no-deps backend python -m app.cli.bootstrap_admin --username admin --replace-existing`，再到「用户管理」为必要的业务账号单独重设密码、核对角色和厂线后启用。禁止用管理员初始化命令激活业务账号，该命令会赋予管理员权限。
 
+共享预览由主线控制器部署。旧模板省略演示账号模式时，只有标准单租户、非 E2E、使用专用的 `db/qms_preview` 连接且 Linux 只读挂载 `/run/openqms-preview-initialize.py` 的后端才沿用 `preview`。显式禁用优先。聊天和向量地址同时指向预览内网中继时，旧模板省略的 `AI_RELAY_ONLY` 按开启处理。正式部署不挂载预览初始化器。
+
 升级前同步受信部署脚本与 Compose 模板。隔离预览由受信的 `compose.preview.yml` 指定 `preview` 模式，保留共享站的独立身份。仅在使用合成数据的演示实例中，在首次 seed 前配置以下只读模式。需要额外两个可写账号时，将后端模式改为 `public` 并配置下文的 JSON。前端开关不会开启后端登录，重复 seed 不会重设已有账号。
 
 ```env

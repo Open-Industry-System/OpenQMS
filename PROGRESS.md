@@ -2,6 +2,11 @@
 
 更新于 2026-12-25。[PR #84](https://github.com/Open-Industry-System/OpenQMS/pull/84) 已同步主线的 #89 和 #75，待核对远端 CI 与共享验收结果。
 
+## 共享预览初始化 · 2026-12-25
+
+- 用主线初始化器和隔离 PostgreSQL 15 复现 [#84 部署失败](https://github.com/Open-Industry-System/OpenQMS/actions/runs/51756493389)。旧模板未设置演示模式，导致查询启用的只读账号时抛出 `NoResultFound`。补齐[旧预览模板兼容条件](docs/deployment.md#13-公开演示账号与独立-vite)，保留正式环境和显式禁用。
+- 重新迁移和初始化空库，三种演示账号实际登录成功，管理员保持停用。账号复用、种子、R6 登录、限流及管理员初始化共 27 项通过。待本次 CI、共享部署和人工签收。
+
 ## 安全修复分支同步 · 2026-12-25
 
 - 统一 FMEA 评分和 PostgreSQL 单存储模式沿用模块、工厂、产线和当前来源检查。预览环境从受信快照只读挂载 Caddy 配置。
