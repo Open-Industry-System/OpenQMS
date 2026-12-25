@@ -86,7 +86,11 @@
 | FMEA 总数 | 该产品线下已审批通过的 FMEA 文档数量 |
 | 节点总数 | 所有 FMEA 图数据中的节点总量 |
 | 高优先级失效模式 (AP=H) | Action Priority 为 "H"（高）的失效模式数量，以红色火焰图标突出显示 |
-| 平均 RPN | 所有失效模式的平均风险优先数（取最高 RPN 行） |
+| 平均 RPN | 每个可评分的失效模式取最高 RPN 行，再求平均 |
+
+同一失效模式有多个后果时，取全部后果中最高的已确认严重度。PFMEA 按本厂、客户和终端用户的有效评分计算，有依据的“不适用”或“无影响”可以排除。任一后果缺评、待核实或缺少排除依据时，该模式暂不参与 RPN 和 AP 统计。DFMEA 和仅保存综合分的历史记录读取后果的综合严重度。
+
+每个起因使用自己的频度和首个探测控制的探测度。起因没有探测控制时才使用失效模式的首个探测控制。仅当三项评分都是 1 到 10 的整数时计算 RPN 和 AP，两者取自同一行。
 
 **AP 分布卡片：** 以 Tag 形式展示 AP 等级分布：
 - 红色 Tag：高 (H) — 高优先级失效模式数量
@@ -118,7 +122,7 @@
 2. 在搜索框中输入关键词
 3. 点击搜索或按回车
 
-系统调用 `GET /api/graph/similar?node_type=xxx&name_keyword=xxx&product_line_code=xxx` 进行关键词匹配搜索。
+系统调用 `GET /api/graph/similar?node_type=xxx&name_keyword=xxx&product_line_code=xxx` 进行关键词匹配搜索。PostgreSQL 模式包含草稿，按名称做不区分大小写的子串匹配，`%` 和 `_` 都按普通字符处理。
 
 **搜索结果表格：**
 
@@ -138,7 +142,7 @@
 - **当前产品线 (`current_product_line`)：** 仅搜索用户所属产品线的已审批 FMEA 节点
 - **全局 (`global`)：** 搜索授权范围内的已审批 FMEA 节点。若无 `knowledge_graph` VIEW 权限，系统自动将 global 请求降级为 `current_product_line`
 
-**相似度机制：** 系统通过 `compute_similarity()` 函数计算查询文本与节点名称的相似度评分（0.0–1.0），低于 `min_similarity`（默认 0.3）的结果被过滤。
+**相似度机制：** 系统通过 `compute_similarity()` 函数计算查询文本与节点名称的相似度评分（0.0–1.0），低于 `min_similarity`（默认 0.3）的结果被过滤。PostgreSQL 模式只在有效范围内检索已审批单据，先给全部候选评分，再按分数从高到低取指定条数。跨单据同分时没有固定先后顺序。
 
 **返回字段：**
 
@@ -166,7 +170,7 @@ Admin 角色可访问 `GET /api/graph/global-stats` 端点，查看授权范围�
 
 ### 3.6 图谱重建
 
-Admin 角色可通过 `POST /api/graph/rebuild` 端点触发 Neo4j 全量重建。该操作：
+启用图投影且具有知识图谱 ADMIN 权限的单租户用户可通过 `POST /api/graph/rebuild` 端点触发 Neo4j 全量重建。该操作：
 
 - 以异步后台任务执行，立即返回成功响应
 - 清空 Neo4j 中所有现有数据
@@ -182,7 +186,7 @@ Admin 角色可通过 `POST /api/graph/rebuild` 端点触发 Neo4j 全量重建�
 
 变更影响分析用于评估 FMEA 图数据中单个节点发生变更时，对关联节点的潜在影响范围和风险等级变化。典型场景包括：
 
-- **属性变更：** 修改失效模式的严重度 (S)、发生度 (O)、探测度 (D)
+- **属性变更：** 模拟后果的严重度 (S)、起因的频度 (O) 或探测控制的探测度 (D) 发生变化
 - **结构变更：** 增加、删除或移动图中的节点和连接
 
 ### 4.2 发起分析
@@ -219,59 +223,23 @@ POST /api/change-impact/analyze
 
 ### 4.4 分析逻辑
 
-系统根据变更类型和字段选择不同的遍历策略：
+每次分析限定在同一份 FMEA 内。结果不含起点本身。每个关联节点只列一次，路径包含起点和终点，取允许方向内的最短路径，最多 5 跳。
 
-#### 变更类型：属性变更 (`attribute`)
+| 属性变更起点 | 字段 | 如何找到关联失效模式 |
+|---|---|---|
+| 失效后果 | `severity` | 逆向沿 `EFFECT_OF` 找到引用该后果的所有模式，再向上追溯起因 |
+| 失效起因 | `occurrence` 或 `detection` | 顺向沿 `CAUSE_OF` 找到所有关联模式，再向下追踪后果 |
+| 探测控制 | `detection` | 逆向沿 `DETECTED_BY` 到模式或起因。如果到达起因，再顺向沿 `CAUSE_OF` 找到模式，不经该模式扩散到其他起因 |
 
-| 变更字段 | 遍历方向 | 说明 |
-|----------|----------|------|
-| `name` / `description` | 无遍历 | 名称和描述的变更不影响其他节点的风险等级 |
-| `severity` / `occurrence` / `detection` | 双向（downstream + upstream） | S/O/D 变更会同时影响下游失效效应和控制措施，以及上游失效原因 |
-| 其他字段 | 下游 (downstream) | 默认追踪下游影响链 |
-
-#### 变更类型：结构变更 (`structural`)
-
-仅追踪下游 (downstream) 方向。
-
-#### 边类型过滤
-
-**下行遍历（downstream）使用的边类型：**
-
-| 边类型 | 说明 |
-|--------|------|
-| `HAS_FUNCTION` | 过程步骤/工作元素 → 功能 |
-| `FUNCTION_MAPPED_TO` | 功能 → 失效模式 |
-| `HAS_FAILURE_MODE` | 结构节点 → 失效模式 |
-| `EFFECT_OF` | 失效模式 → 失效影响 |
-| `HAS_PROCESS_STEP` | 过程项 → 过程步骤 |
-| `HAS_CHILD` | 父节点 → 子节点 |
-
-**上行遍历（upstream）使用的边类型：**
-
-| 边类型 | 说明 |
-|--------|------|
-| `CAUSE_OF` | 失效原因 → 失效模式 |
-| `PREVENTED_BY` | 预防控制 → 失效原因 |
-| `DETECTED_BY` | 探测控制 → 失效原因/失效模式 |
-| `OPTIMIZED_BY` | 优化措施 → 失效模式 |
-
-> BFS 遍历最大深度为 5 跳。
+名称和描述变更不传播。结构变更和其他普通属性变更仍沿下游关系追踪。组件或工序的 `design_parameter` 变更会将关联模式标为需要人工复评。
 
 ### 4.5 风险变化计算
 
-系统对受影响的 FailureMode 和 FailureCause 节点计算风险等级变化：
+选择评分所属节点，填写对应字段及 1 到 10 的整数新值。系统只模拟本次变化，保留其他后果和起因。对每个关联模式，分别用变更前后的最高有效严重度和各起因自己的频度、探测度计算 RPN，比较各自最高 RPN 行的 AP。存在多个探测控制时，沿用首个控制的评分，起因没有探测控制时才使用模式的控制。
 
-**场景 1：FailureMode 自身 S/O/D 变更**
+例如，后果的严重度从 4 提升到 9，某模式还有另一个严重度为 10 的后果。该模式会出现在报告中，最高严重度仍为 10。关联模式数和 AP 升级数可以不同。缺少有效评分或新值无效时，报告保留关联路径并标记需要复评。
 
-重新计算 RPN 和 AP（Action Priority），对比变更前后的 AP 等级。
-
-**场景 2：FailureCause 的 O/D 变更影响关联 FailureMode**
-
-找到该 Cause 关联的 FailureMode，重新计算最大 RPN 行的 O/D/AP，对比变更前后。
-
-**场景 3：Component/ProcessStep 的 design_parameter 变更**
-
-对关联的 FailureMode 标记 `needs_reassessment: true`，表示需要人工重新评估。
+分析保存报告和审计记录，沿用来源单据的工厂、产品线和访问范围。分析不会修改 FMEA，也不会重写历史报告。需复核旧结论时请重新发起分析。
 
 ### 4.6 影响评分算法
 
@@ -349,23 +317,24 @@ score = min(score, 10)  // 封顶 10 分
 
 ### 5.1 双后端存储架构
 
-知识图谱模块采用 **Repository 模式**，提供两种可切换的图存储后端：
+知识图谱模块采用 **Repository 模式**，提供两种读取实现和三种部署配置。
 
 | 后端 | 类 | 适用场景 | 配置 |
 |------|-----|----------|------|
-| PostgreSQL JSONB | `JSONBRepository` | 开发/测试环境，或 Neo4j 不可用时的 fallback | `GRAPH_REPOSITORY=jsonb`（默认） |
-| Neo4j | `Neo4jRepository` | 生产环境，需要跨文档图遍历和复杂查询 | `GRAPH_REPOSITORY=neo4j` |
+| PostgreSQL 单存储 | `JSONBRepository` | 直接读取业务库，不生成图同步事件 | `GRAPH_REPOSITORY=postgres` |
+| PostgreSQL 读取并保留投影 | `JSONBRepository` | 直接读取业务库，继续生成图同步事件 | `GRAPH_REPOSITORY=jsonb`（默认） |
+| Neo4j | `Neo4jRepository` | 查询异步同步的图投影 | `GRAPH_REPOSITORY=neo4j` |
 
 选择逻辑在 `app/graph/deps.py` 中根据 `settings.GRAPH_REPOSITORY` 配置自动注入对应的 Repository 实现。
 
 ### 5.2 Neo4j 数据投影
 
-FMEA 图数据存储在 PostgreSQL 的 `graph_data` JSONB 列中，通过 Outbox 模式异步投影到 Neo4j：
+FMEA 图数据存储在 PostgreSQL 的 `graph_data` JSONB 列中。仅在启用图投影时，以下流程才会运行。
 
 ```
 FMEA 创建/更新/状态变更
         ↓
-  GraphSyncOutbox 入队（event_type: fmea.created / fmea.updated / fmea.status_changed）
+  GraphSyncOutbox 入队（event_type: fmea.created / fmea.updated / fmea.approved / fmea.deleted）
         ↓
   GraphSyncWorker 轮询（5s 间隔，FOR UPDATE SKIP LOCKED）
         ↓
@@ -482,13 +451,17 @@ ChangeImpactAnalysis (PostgreSQL)
 | `NEO4J_DATABASE` | `neo4j` | 数据库名 |
 | `GRAPH_REPOSITORY` | `jsonb` | 图存储后端选择 |
 
+**已有 Neo4j 环境的升级要求**
+
+旧投影缺少影响判定信息，直接使用可能把待核实的后果计入风险。先使用 JSONB 读取，在维护窗口用新版本从 PostgreSQL 全量重建投影。重建会清空目标图数据库，仅适用于已核对目标的单租户环境。核对多后果、待核实和有依据的无影响样本，确认产品线与全局统计分别与 JSONB 一致后再启用 Neo4j。若不一致，继续使用 JSONB。仅使用 JSONB 的环境无需重建。
+
 **手动全量重建命令：**
 
 ```bash
 # Docker 环境中
 docker compose exec backend python -m app.cli.graph_rebuild
 
-# 带失败任务重置
+# 仅重置失败任务，不执行全量重建
 docker compose exec backend python -m app.cli.graph_rebuild --retry-failed
 ```
 
@@ -522,13 +495,12 @@ docker compose exec backend python -m app.cli.graph_rebuild --retry-failed
 
 | 特性 | JSONB | Neo4j |
 |------|-------|-------|
-| 部署依赖 | 无额外依赖 | 需要 Neo4j 服务 |
-| 跨文档查询 | 遍历所有 FMEA 的 JSONB | Cypher 图查询 |
-| 实时性 | 读取 PostgreSQL 最新数据 | 依赖 Outbox 异步同步（延迟约 5 秒） |
-| 性能 | 文档数量较多时较慢 | 图遍历性能更优 |
-| 适用场景 | 开发、测试、小规模部署 | 生产环境、大规模数据 |
+| 读取依赖 | PostgreSQL | Neo4j 和已同步的投影 |
+| 跨文档搜索 | 在查询范围内展开 JSONB，按节点类型筛选 | Cypher 图查询 |
+| 实时性 | 读取事务可见的业务数据 | 依赖异步同步，积压和重试会延长延迟 |
+| 性能影响因素 | 需展开的节点数和评分候选数 | 图遍历范围、评分候选数和同步开销 |
 
-生产环境推荐使用 Neo4j 后端。当 `GRAPH_REPOSITORY=jsonb` 时，所有图查询直接从 PostgreSQL 的 JSONB 字段计算，无需 Neo4j 和 Worker。
+生产部署样例使用 Neo4j，连接失败时不会自动切换。只使用 PostgreSQL 时选择 `postgres`，保留既有事件并拒绝重建、重试及 Worker 启动。若选择 `jsonb` 后停用 Worker，新增事件仍会积压。详见[部署与恢复](../deployment.md#postgresql-单存储模式)。
 
 ### Q6：GraphSyncWorker 重试策略是什么？
 
@@ -540,7 +512,7 @@ Worker 使用指数退避重试：第 1 次失败后等待 10 秒，第 2 次 30
 
 ### Q8：变更影响分析中 "属性变更" 和 "结构变更" 有什么区别？
 
-- **属性变更 (`attribute`)：** 修改已有节点的字段值，如修改失效模式的 S/O/D 值。系统会根据变更的字段类型决定遍历方向——S/O/D 变更双向遍历，名称/描述变更不遍历。
+- **属性变更（`attribute`）** 会沿评分所属节点的关联关系分析影响。例如，后果严重度变化时，系统会找出引用该后果的模式。名称和描述变更不传播。
 - **结构变更 (`structural`)：** 增加、删除或移动图中的节点和连接。系统仅追踪下游影响链。
 
 ### Q9：FMEA 图谱中的节点如何关联到知识图谱？

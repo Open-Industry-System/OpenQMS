@@ -188,3 +188,17 @@ def test_build_cypher_sync_serializes_explicit_characteristics_without_graph_sch
     )
     assert "characteristics_json" not in legacy
     assert "characteristics_json" not in null_legacy
+
+
+def test_projection_keeps_resolved_effect_score_without_assessment_evidence():
+    effect = dict(type="FailureEffect", severity=4, severity_plant=6, severity_customer=10, severity_user=9)
+    statements = build_cypher_sync(
+        "f1", "F1", "测试", "PFMEA", "P", "产线", "draft", 1,
+        {"nodes": [
+            dict(effect, id="valid", effect_assessments={"customer": {"status": "no_impact", "evidence": "仅供审核"}}),
+            dict(effect, id="pending", effect_assessments={"customer": {"status": "pending_verification"}}),
+        ], "edges": []},
+    )
+    props = [row for cypher, params in statements if "CREATE (n:GraphNode" in cypher for row in params["rows"]]
+    assert [node["risk_severity"] for node in props] == [9, 0]
+    assert "仅供审核" not in str(statements)

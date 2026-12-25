@@ -19,9 +19,9 @@
 
 两片仍由 `make check-backend BACKEND_SHARD=0|1` 调用原
 `capa_outcome_runner.py api --pytest-target tests`，先验证和准备各自的测试数据库。
-每片完整收集一次，然后在原 marker 筛选之后按模块分组。原有普通后端 marker、两个
-`--ignore`、JUnit、hook 统计、退出码和普通可选 skip 语义不变。省略 `BACKEND_SHARD`
-继续串行运行原完整集合。
+每片完整收集一次，按普通后端 marker 筛选后按模块分组。图谱投影、同步去重和退避测试
+归 remainder，使用进程内样本，无需启动 Neo4j。JUnit、hook 统计、退出码和普通可选
+skip 语义不变。省略 `BACKEND_SHARD` 时串行运行完整集合。
 
 R5、SDK wheel 和 D4 真进程的固定节点检查保留在各自的 owning runner 内，汇总时再
 核对固定节点的实际结果；必选节点少一个、被替换、重复或 skipped 均失败。
@@ -44,7 +44,7 @@ python -m tests.ci.backend_shards collect --output /tmp/backend-partition-privat
 ```
 
 `--output` 保存真实 ID，权限为 0600，属于本地私有证据，不上传 artifact。终端打印
-原集合、两组、并集和交集的计数。默认 marker 和 ignore 与 Make 入口的契约测试同步。
+原集合、两组、并集和交集的计数。收集证明和 Make 入口使用相同的普通后端 marker。
 
 正式执行另外记录每片的完整收集集合、按模块分组、实际选中节点，以及每个节点的
 setup/call/teardown 和结果。公开收据只含节点 SHA256，不公开原始参数值；原始 JUnit

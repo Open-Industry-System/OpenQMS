@@ -86,7 +86,7 @@ async def build_quality_trend_summary(
             score += overdue_capa
 
     if "fmea" in allowed_modules:
-        fmea_q = select(FMEADocument.fmea_id, FMEADocument.graph_data)
+        fmea_q = select(FMEADocument.fmea_id, FMEADocument.graph_data, FMEADocument.fmea_type)
         if filter_codes:
             fmea_q = fmea_q.where(FMEADocument.product_line_code.in_(filter_codes))
         if factory_ids is not None:
@@ -96,7 +96,7 @@ async def build_quality_trend_summary(
         high_rpn = 0
         for row in rows:
             graph = row.graph_data or {}
-            for rpn_row in build_rpn_rows(graph.get("nodes", []), graph.get("edges", [])):
+            for rpn_row in build_rpn_rows(graph.get("nodes", []), graph.get("edges", []), row.fmea_type):
                 rpn = rpn_row.get("severity", 0) * rpn_row.get("occurrence", 0) * rpn_row.get("detection", 0)
                 if rpn >= HIGH_RPN_THRESHOLD:
                     high_rpn += 1

@@ -245,6 +245,7 @@ async def submit_for_approval(
 @router.post("/{goal_id}/withdraw", response_model=schemas.quality_goal.QualityGoalResponse)
 async def withdraw_submission(
     goal_id: uuid.UUID,
+    req: schemas.quality_goal.QualityGoalDecisionRequest | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
@@ -256,8 +257,10 @@ async def withdraw_submission(
         raise HTTPException(status_code=404, detail="quality goal not found")
     _check_goal_access(goal, scope)
     try:
-        goal = await quality_goal_service.withdraw_submission(db, goal, scope.user.user_id)
+        goal = await quality_goal_service.withdraw_submission(db, goal, scope.user.user_id, req.version if req else None)
         return schemas.quality_goal.QualityGoalResponse.model_validate(goal)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -265,7 +268,7 @@ async def withdraw_submission(
 @router.post("/{goal_id}/approve", response_model=schemas.quality_goal.QualityGoalResponse)
 async def approve_goal(
     goal_id: uuid.UUID,
-    req: schemas.quality_goal.QualityGoalApproveRequest | None = None,
+    req: schemas.quality_goal.QualityGoalDecisionRequest | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
@@ -298,7 +301,7 @@ async def reject_goal(
         raise HTTPException(status_code=404, detail="quality goal not found")
     _check_goal_access(goal, scope)
     try:
-        goal = await quality_goal_service.reject_goal(db, goal, req.reject_reason, scope.user.user_id)
+        goal = await quality_goal_service.reject_goal(db, goal, req.reject_reason, scope.user.user_id, req.version)
         return schemas.quality_goal.QualityGoalResponse.model_validate(goal)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

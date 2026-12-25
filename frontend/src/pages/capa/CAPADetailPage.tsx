@@ -1158,7 +1158,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
       <div className="qf-capa-steps">
         <div className="qf-capa-steps__current">{t("fields.currentStep", "当前步骤")} · {stepItems[currentStep].title}</div>
         <div className="qf-capa-steps__viewport" tabIndex={0} role="region" aria-label={t("fields.currentStep", "当前步骤")}>
-          <Steps className="qf-capa-steps__track" current={currentStep} items={stepItems} responsive={false} />
+          <Steps className="qf-capa-steps__track" current={currentStep} items={stepItems} labelPlacement="vertical" responsive={false} />
         </div>
       </div>
 

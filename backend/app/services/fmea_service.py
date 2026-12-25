@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.fmea_limits import MAX_GRAPH_BYTES, check_graph_limits
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD, CapaD7NodeAction
@@ -23,6 +24,11 @@ from app.services.fmea_submission import validate_fmea_submission
 from app.services.product_line_service import lock_candidate_scopes, validate_product_line
 from app.services.version_service import _create_fmea_version_no_commit
 from app.state_machines.fmea_state import FMEAState, can_transition
+
+
+def _enqueue_graph_sync(db: AsyncSession, fmea_id: uuid.UUID, event_type: str, **payload) -> None:
+    if settings.graph_projection_enabled:
+        db.add(GraphSyncOutbox(aggregate_type="fmea", aggregate_id=fmea_id, event_type=event_type, payload=payload))
 
 
 async def list_fmeas(
@@ -89,7 +95,7 @@ async def list_fmeas(
         for doc in all_docs:
             nodes = doc.graph_data.get("nodes", []) if doc.graph_data else []
             edges = doc.graph_data.get("edges", []) if doc.graph_data else []
-            rows = build_rpn_rows(nodes, edges)
+            rows = build_rpn_rows(nodes, edges, doc.fmea_type)
             has_high = any(
                 r.get("severity", 0) * r.get("occurrence", 0) * r.get("detection", 0) >= 100
                 for r in rows
@@ -184,13 +190,10 @@ async def create_fmea(
     )
     db.add(audit_log)
 
-    # Outbox: enqueue Neo4j projection sync
-    db.add(GraphSyncOutbox(
-        aggregate_type="fmea",
-        aggregate_id=fmea_id,
-        event_type="fmea.created",
-        payload={"version": 1, "product_line_code": product_line_code, "fmea_type": fmea_type},
-    ))
+    _enqueue_graph_sync(
+        db, fmea_id, "fmea.created",
+        version=1, product_line_code=product_line_code, fmea_type=fmea_type,
+    )
 
     await enqueue_embedding(db, "fmea_node", fmea.fmea_id, fmea.product_line_code, fmea.factory_id)
     try:
@@ -374,11 +377,10 @@ async def _apply_fmea_update(
             action="UPDATE", changed_fields=changed_fields, operated_by=user_id,
             factory_id=fmea.factory_id,
         ))
-        db.add(GraphSyncOutbox(
-            aggregate_type="fmea", aggregate_id=fmea.fmea_id,
-            event_type="fmea.updated",
-            payload={"version": fmea.version, "product_line_code": fmea.product_line_code},
-        ))
+        _enqueue_graph_sync(
+            db, fmea.fmea_id, "fmea.updated",
+            version=fmea.version, product_line_code=fmea.product_line_code,
+        )
         if confirmed_latest_lock_version is not None:
             db.add(AuditLog(
                 table_name="fmea_documents", record_id=fmea.fmea_id,
@@ -467,13 +469,10 @@ async def delete_fmea(
         operated_by=user_id,
     )
     db.add(audit_log)
-    # GraphSync outbox event for Neo4j projection cleanup
-    db.add(GraphSyncOutbox(
-        aggregate_type="fmea",
-        aggregate_id=fmea_id,
-        event_type="fmea.deleted",
-        payload={"product_line_code": fmea.product_line_code, "fmea_type": fmea.fmea_type},
-    ))
+    _enqueue_graph_sync(
+        db, fmea_id, "fmea.deleted",
+        product_line_code=fmea.product_line_code, fmea_type=fmea.fmea_type,
+    )
     # document_embeddings has no FK to fmea_documents (denormalized
     # entity_type/entity_id), so the row delete does not cascade — clean the
     # FMEA's node embeddings explicitly, in the same transaction, BEFORE commit.
@@ -588,13 +587,10 @@ async def transition_fmea(
     )
     db.add(audit_log)
 
-    # Outbox: enqueue Neo4j projection sync
-    db.add(GraphSyncOutbox(
-        aggregate_type="fmea",
-        aggregate_id=fmea.fmea_id,
-        event_type="fmea.approved" if target == FMEAState.APPROVED else "fmea.updated",
-        payload={"version": fmea.version, "product_line_code": fmea.product_line_code, "status": target_status},
-    ))
+    _enqueue_graph_sync(
+        db, fmea.fmea_id, "fmea.approved" if target == FMEAState.APPROVED else "fmea.updated",
+        version=fmea.version, product_line_code=fmea.product_line_code, status=target_status,
+    )
 
     # CP sync_pending outbox — 仅 PFMEA 审批触发（DFMEA 不关联控制计划）。
     if target == FMEAState.APPROVED and version is not None and fmea.fmea_type == "PFMEA":

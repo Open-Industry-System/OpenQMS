@@ -15,12 +15,14 @@ from app import database
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
+from app.core.security import hash_password
 from app.core.tenant_utils import set_search_path_sql
 from app.main import app
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer
 from app.models.document_embedding import EmbeddingSyncOutbox
+from app.models.factory import Factory, UserFactory
 from app.models.fmea import FMEADocument
 from app.models.role import RolePermission
 from app.models.supplier import SupplierSCAR
@@ -469,6 +471,52 @@ async def test_cq19_lists_apply_product_line_and_factory(cq_case, kind):
     reply = checked(await case.api.get(path, headers=case.viewer))
     assert reply["total"] == 1
     assert [row[key] for row in reply["items"]] == [str(getattr(visible, key))]
+
+
+@pytest.mark.parametrize("kind", ["complaint", "rma"])
+async def test_cq19_line_filter_can_only_narrow_access(cq_case, kind):
+    case = cq_case
+    add = case.add_complaint if kind == "complaint" else case.add_rma
+    path = COMPLAINTS if kind == "complaint" else RETURNS
+    await add()
+    await add(product_line_code=case.other_line_code)
+    for line, count in [(case.product_line_code, 1), (case.other_line_code, 0)]:
+        reply = checked(await case.api.get(path, headers=case.viewer, params={"product_line": line}))
+        assert reply["total"] == count
+        assert [row["product_line_code"] for row in reply["items"]] == [line] * count
+
+
+@pytest.mark.parametrize("path", [COMPLAINTS, RETURNS, "/api/customers"])
+async def test_cq19_all_lines_still_obeys_factory_grants_and_revocation(cq_case, path):
+    case = cq_case
+    user = await case.db.get(User, case.engineer_id)
+    user.role_definition.bypass_row_level_security = True
+    user.password_hash = hash_password(uuid4().hex)
+    user.factory_grants_registered = True
+    extra = Factory(code=f"CQ-{uuid4().hex[:8]}", name="另一个获准工厂")
+    case.db.add(extra)
+    await case.db.flush()
+    case.db.add(UserFactory(user_id=user.user_id, factory_id=extra.id))
+    remote = Customer(customer_code=f"CQ-{uuid4().hex[:8]}", name="范围外客户", factory_id=UUID(case.other_factory_id))
+    case.db.add(remote)
+    await case.db.flush()
+    if path == "/api/customers":
+        expected = 2
+    else:
+        add = case.add_complaint if path == COMPLAINTS else case.add_rma
+        await add()
+        await add(factory_id=remote.factory_id, customer_id=remote.customer_id, product_line_code=case.other_factory_line_code)
+        expected = 1
+
+    async def listing(**params):
+        return checked(await case.api.get(path, headers=case.engineer, params={"page_size": 1, **params}))
+
+    reply = await listing()
+    assert reply["total"] == expected and len(reply["items"]) == 1
+    assert (await listing(factory_id=str(extra.id)))["total"] == 0
+    await case.db.execute(delete(UserFactory).where(UserFactory.user_id == user.user_id))
+    reply = await listing()
+    assert reply["total"] == 0 and reply["items"] == []
 
 
 @pytest.mark.parametrize("kind", ["complaint", "rma"])

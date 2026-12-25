@@ -13,6 +13,7 @@ from neo4j import unit_of_work
 from app.config import settings
 from app.core.fmea_limits import check_graph_limits
 from app.core.tenant_transaction import require_single_tenant_global_feature
+from app.utils.fmea_graph import read_effect_severity
 
 PROJECTION_BATCH_SIZE = 250
 
@@ -138,6 +139,9 @@ def build_cypher_sync(
             continue
         label = NODE_TYPE_LABEL_MAP.get(raw_type, raw_type)
         props = _node_properties(node)
+        if raw_type == "FailureEffect":
+            # Keep the assessment decision without exposing its supporting text.
+            props["risk_severity"] = read_effect_severity(node, fmea_type)
         props["fmea_id"] = fmea_id
         props["product_line_code"] = product_line_code
         by_label[label].append(props)

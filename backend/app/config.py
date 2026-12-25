@@ -40,7 +40,8 @@ class Settings(BaseSettings):
     NEO4J_USER: str = "neo4j"
     NEO4J_PASSWORD: str = "openqms2026"
     NEO4J_DATABASE: str = "neo4j"
-    GRAPH_REPOSITORY: str = "jsonb"  # "jsonb" or "neo4j"
+    # jsonb 保留已有的异步投影，postgres 只使用业务库。
+    GRAPH_REPOSITORY: Literal["jsonb", "neo4j", "postgres"] = "jsonb"
 
     # LLM 推荐（可选，未设置则纯规则引擎模式）
     AI_RELAY_ONLY: bool = False
@@ -99,6 +100,14 @@ class Settings(BaseSettings):
     TENANT_DOMAIN: str = ""  # e.g., "openqms.com" — used for subdomain tenant resolution
 
     model_config = {"env_file": ".env", "hide_input_in_errors": True}
+
+    @property
+    def graph_projection_enabled(self) -> bool:
+        return self.GRAPH_REPOSITORY != "postgres"
+
+    def require_graph_projection(self) -> None:
+        if not self.graph_projection_enabled:
+            raise RuntimeError("Neo4j projection disabled by GRAPH_REPOSITORY=postgres")
 
     @field_validator("SECRET_KEY")
     @classmethod

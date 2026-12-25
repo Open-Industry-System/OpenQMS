@@ -1,11 +1,3 @@
-.ant-btn.page-assistant-launch {
-  position: fixed;
-  right: 24px;
-  bottom: 24px;
-  z-index: 90;
-  box-shadow: var(--qf-shadow-md);
-}
-
 @media (min-width: 1250px) {
   .page-assistant-visible {
     margin-right: 456px;

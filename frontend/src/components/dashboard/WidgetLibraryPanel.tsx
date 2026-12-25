@@ -8,10 +8,11 @@ import { getAllWidgets, getWidgetNameKey } from "./widgets/registry";
 import type { WidgetMeta } from "./widgets/types";
 
 interface WidgetLibraryPanelProps {
+  disabled?: boolean;
   onAddWidget: (type: string) => void;
 }
 
-export default function WidgetLibraryPanel({ onAddWidget }: WidgetLibraryPanelProps) {
+export default function WidgetLibraryPanel({ onAddWidget, disabled }: WidgetLibraryPanelProps) {
   const { t } = useTranslation("dashboard");
   const { token } = theme.useToken();
   const { canView } = usePermission();
@@ -53,9 +54,10 @@ export default function WidgetLibraryPanel({ onAddWidget }: WidgetLibraryPanelPr
             key={w.type}
             type="dashed"
             block
+            disabled={disabled}
             icon={<PlusOutlined />}
             onClick={() => onAddWidget(w.type)}
-            style={{ textAlign: "left" }}
+            style={{ minHeight: 32, height: "auto", whiteSpace: "normal", textAlign: "left" }}
           >
             {t(getWidgetNameKey(w.type))}
           </Button>

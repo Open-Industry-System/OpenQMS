@@ -76,6 +76,7 @@ R5_REQUIRED = {'api': {'tests.migrations.test_r5_responses_delta': [
                                               'test_concurrent_same_turn_is_one_model_round_and_same_ids',
                                               'test_original_delivered_tool_snapshot_cannot_silently_change_before_model',
                                               'test_unknown_write_can_only_replay_original_issued_id',
+                                              'test_workflow_poll_during_finish_returns_completed_without_question',
                                               'test_question_status_rechecks_actual_reader_source_permissions',
                                               'test_actual_child_failure_releases_only_own_active_lease[malformed]',
                                               'test_actual_child_failure_releases_only_own_active_lease[timeout]',

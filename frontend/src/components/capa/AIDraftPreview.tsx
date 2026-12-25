@@ -42,7 +42,7 @@ export default function AIDraftPreview({
         style={{
           whiteSpace: "pre-wrap",
           wordBreak: "break-word",
-          background: "#f5f5f5",
+          background: "var(--qf-bg-input)",
           padding: 16,
           borderRadius: 4,
           maxHeight: 400,

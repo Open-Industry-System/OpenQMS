@@ -73,3 +73,26 @@ class FMEAGraphRepository(ABC):
         new_value: str | None,
     ) -> ChangeImpactResult:
         """分析变更影响范围与风险变化。"""
+
+
+def risk_statistics(total_fmeas: int, type_counts: dict[str, int], modes: list[dict]) -> dict:
+    """Aggregate one real, highest-RPN row per rated mode."""
+    ranked = sorted((m for m in modes if m["ap"]), key=lambda m: m["rpn"], reverse=True)
+    counts = {"H": 0, "M": 0, "L": 0}
+    high = []
+    for mode in ranked:
+        counts[mode["ap"]] += 1
+        if mode["ap"] == "H" and len(high) < 20:
+            high.append(mode)
+    return {
+        "total_fmeas": total_fmeas,
+        "total_nodes": sum(type_counts.values()),
+        "node_type_distribution": type_counts,
+        "ap_distribution": counts,
+        "high_ap_nodes": high,
+        "avg_rpn": round(sum(m["rpn"] for m in ranked) / len(ranked), 1) if ranked else 0,
+        "top_failure_modes": [
+            {key: m[key] for key in ("name", "rpn", "fmea_id", "document_no")}
+            for m in ranked[:10]
+        ],
+    }

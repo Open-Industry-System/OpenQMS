@@ -50,7 +50,11 @@ Mac 试跑已验证 #59 构建、Cloudflare 公网健康、三种演示账号登
 
 生产与预览发布共用[受信文件清单](../scripts/oracle-controller-files.txt)。在部署锁和操作锁内，宿主接收器先核对已安装文件和清单，再比较本次工作流要求的摘要。相同时直接接收发布包。不同则由宿主从固定的 OpenQMS 仓库浅拉取 `refs/heads/main`，在空目录中按该提交的清单提取普通文件。摘要匹配、两种控制器均可加载、租约仍有效后，原子交换目录。上个版本保留在同级 `oracle-production.previous.*`，已发放版本的控制器快照和数据保持原样。PR 源码只参与应用构建，无法指定同步来源。
 
-旧主机需在合入后[一次性升级接收器](oracle-production-setup.md#controller-updates)。接收器自身、独立队列程序、网关配置及模型密钥仍由管理员维护。若工作流提示 `trusted controller sync`，核对主机 Git、到 GitHub 的 HTTPS、现有清单完整性及运行时主线是否已前移。校验失败时保留旧控制器并停止部署。修复后对当前合格版本按下节重试。
+旧主机需在合入后[一次性升级接收器](oracle-production-setup.md#controller-updates)。接收器自身、独立队列程序、宿主边缘网关及模型密钥仍由管理员维护。[普通预览](oracle-preview-setup.md)的 Web 容器只读挂载本轮受信快照中的 Caddy 配置，R6 浏览器入口沿用专用覆盖配置。若工作流提示 `trusted controller sync`，核对主机 Git、到 GitHub 的 HTTPS、现有清单完整性及运行时主线是否已前移。校验失败时保留旧控制器并停止部署。修复后对当前合格版本按下节重试。
+
+Mac 共享测试机允许使用虚拟 CPU 2 时，控制器将 Neo4j 和容器内的查询探针限定在该核上运行。CPU 配额仍为 0.5 核，内存上限仍为 1 GiB，进程和线程总数上限仍为 128。其他宿主及没有该核的虚拟机沿用默认调度。
+
+如果数据库日志已显示 `Started.`，健康检查仍超时或报 `Cannot fork`，在回收前用 `docker inspect --format '{{json .State.Health}}' <容器名>` 核对探针结果，检查容器的 `pids.events` 和 `docker top <容器名> -eo pid,ppid,comm,nlwp,etime`。冷启动时超时的 `cypher-shell` 可能留下多个 Java 子进程，耗尽线程额度。必须等原有的认证查询成功后才可放行。回滚时恢复上一版受信控制器和 Compose 配置，在下次发放时重建容器。
 
 ## 部署失败后重试
 

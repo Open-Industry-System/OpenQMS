@@ -261,11 +261,15 @@ async def owned_local_trial(monkeypatch, tmp_path, *, tenant_slug=None):
                 product_line_code=line.code, created_by=admin.user_id)
             db.add(report)
             await db.flush()
-            for conclusion, verified in [('passed', True), ('pending', False)]:
+            # PostgreSQL 的 now() 在同一事务内相同，显式记录先调查、后通过，避免 UUID 决定最新结论。
+            pending_at = report.created_at
+            passed_at = pending_at + timedelta(microseconds=1)
+            for conclusion, recorded_at in [('pending', pending_at), ('passed', passed_at)]:
                 db.add(CapaRootCauseVerification(capa_id=report.report_id, factory_id=report.factory_id,
                     root_cause_text=MARKER, result=MARKER,
                     evidence_attachments=[{'name': MARKER, 'url': '/synthetic-evidence'}],
-                    conclusion=conclusion, is_verified=verified))
+                    conclusion=conclusion, is_verified=conclusion == 'passed',
+                    created_at=recorded_at, updated_at=recorded_at))
             await db.commit()
             owned = OwnedTrial(app=app, lifecycle=None, engine=engine, factory=factory, binding=binding,
                 slug=slug, policy_path=policy_path, user_id=executor.user_id, admin_user_id=admin.user_id,

@@ -25,6 +25,26 @@ python3 scripts/module_gates.py --collect
 
 `make check-module-gates` 按已登记模块运行后端、适用的前端单测和 Chromium。选中的门禁失败时命令返回非零，其余模块继续执行。用 `MODULE` 选一个模块或直接调用脚本，重复传入 `--module` 选多个。
 
+浏览器门禁从 [contrast.ts](../frontend/e2e/fixtures/contrast.ts) 导入 `test`。默认页面在点击、内容更新和颜色过渡结束后自动检查文字对比度，范围包括弹窗、抽屉和异步返回的数据。额外会话在首次导航前调用 `await watchContrast(await context.newPage())`。发现问题时，用例会报告元素标识、文字颜色、背景色与对比度。
+
+这项检查针对明显的文字不可读问题。它按层合成纯色和半透明背景，浅底（相对亮度大于 0.35）要求至少 4.5:1，其他背景至少 3:1。8D-04 另行检查导入后的四类快照、导入按钮和选中菜单，均要求至少 4.5:1。可用 `make check-module-gates MODULE=capa-8d LAYER=browser` 复查。检查只覆盖走到的界面和可见 DOM 文本，不判断禁用控件、图片、渐变背景、SVG、画布、文字遮挡或裁切。新增交互仍需编写实际点击和结果断言。
+
+同一套浏览器门禁还会运行[布局检查](../frontend/e2e/fixtures/layout.ts)。点击、调整窗口或内容更新后，等待布局稳定，检查页面横向溢出、当前弹窗或抽屉越界、可见操作控件和标题的文字溢出及中心点遮挡。弹窗打开时仅检查前景层。表格或表单内部滚动、主动省略的文字、下拉菜单覆盖及抽屉进出动画应与实际遮挡区分。检查使用 DOM 几何尺寸和点击命中结果，不覆盖任意像素重叠、图片或画布内部文字。
+
+复查时运行 `make check-module-gates MODULE=quality-workbench LAYER=browser` 和 `make check-module-gates MODULE=iqc LAYER=browser`。WB-01 在 390 像素宽的窗口中打开并关闭导航，在 1024 像素宽的窗口中添加组件后取消。IQC-01 在 1280×720 窗口中打开长表单，检查滚动前后的底部操作并取消。新增交互仍需验证关键内容和按钮可用，避免只断言弹窗存在。
+
+按钮交互通过模块用例验证。运行 `python3 scripts/module_gates.py --module quality-workbench --module account-access --module msa --layer browser`，按需保留对应模块。用例等待请求、控件状态和业务结果，分别检查以下行为。
+
+- [工作台](../frontend/e2e/specs/m1-core/quality-workbench-gates.spec.ts)延迟布局写入，双击「完成」或「恢复默认」只发一次 PUT。模拟写入失败后可重试，模拟组件刷新失败时能分辨布局已经保存。
+- [账号与集成](../frontend/e2e/specs/m1-core/account-access-gates.spec.ts)先模拟加载和保存失败，再通过隔离后端保存审查标准，重载页面核对草稿内容。ERP 批次追溯使用模拟响应检查空输入、连续回车、失败重试及修改批次后清空旧结果，不连接外部 ERP。
+- [MSA](../frontend/e2e/specs/m1-core/msa-gates.spec.ts)使用隔离库中的量具和研究，检查输入、搜索按钮、回车、请求失败与恢复，以及编辑和查看入口。运行 `make check-module-gates MODULE=msa LAYER=backend` 复核授权和分页。
+
+业务写入门禁在隔离数据库中执行。用 `python3 scripts/module_gates.py --module quality-goal --module msa --module control-plan --layer browser` 复查操作，改用 `--layer backend` 核对权限、状态、审计与关联数据。
+
+- [质量目标](../frontend/e2e/specs/m1-core/quality-goal-gates.spec.ts)核对目标编号、版本、取消、重复确认和失败重试。延迟请求后放行真实写入，只有驳回重试场景的首次失败使用模拟响应。另一会话撤回重提后，旧弹窗不能驳回替代版本。
+- [MSA](../frontend/e2e/specs/m1-core/msa-gates.spec.ts)核对删除取消时没有请求、双击确认只删除一次，随后独立读取研究和量具。已完成的研究不提供删除按钮。删除受限时要显示可读原因并保留记录。
+- [控制计划](../frontend/e2e/specs/m1-core/control-plan-gates.spec.ts)在控制行关联量具后尝试删除，重读计划确认关联仍在。清理测试数据先解除草稿关联，再删除测试量具。
+
 此前通用的账号、FMEA 和 CAPA 浏览器冒烟由对应模块门禁接管。账号导航和 PFMEA 建草稿、列表重开、推荐入口已纳入门禁。CAPA 真实阶段推进、AI 草稿和外部联动的独立验证沿用专项用例。
 
 GitHub Actions 的业务测试以 [模块清单](../scripts/module_gates.py) 为准。对指向 `main` 的 PR 和 `main` 推送，`Test OpenQMS` 按以下方式执行。
@@ -51,6 +71,8 @@ Compose 模块门禁可以在未配置 Agent 附件测试的情况下运行。�
 
 根工作区后端门禁使用已经迁移的独立库。先提供匹配的 `TEST_DATABASE_URL` 和 `OPENQMS_TEST_RESOURCE_FILE`，可用 `make check-test-db` 准备数据库。列出和收集用例无需数据库。Chromium 自动启动模块专用容器并加载对应种子，使用本地 E2E 端口 `5433`、`8001`、`5174`，运行后清除本次创建的容器和数据卷。
 
+用 `make check-module-gates MODULE=complaint-rma LAYER=browser` 验证[客诉与退货结案](../frontend/e2e/specs/m1-core/complaint-rma-gates.spec.ts)。CQ-06 检查仅回复的客诉禁用关闭按钮。CQ-14 填写相同的实收和处置数量及结论，留空两项凭证编号，确认两个字段均提示无效且未提交关闭请求。两项负例均通过新连接回读原状态和空结案时间。接口直接提交缺失凭证的拒绝行为由[后端 CQ-14 门禁](../backend/tests/complaint_rma_gates/test_rma_contract.py)验证。
+
 Agent 门禁默认从当前检出运行。Chromium 依赖经过归属核验的独立库，使用 `TEST_DATABASE_URL` 和 `OPENQMS_TEST_RESOURCE_FILE`。按需用 `AGENT_GATE_ROOT`、`AGENT_TEST_DATABASE_URL` 和 `AGENT_TEST_RESOURCE_FILE` 指定独立的运行时环境。 [Agent 门禁与验收结果](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)
 
 R6 合流后的 Agent Chromium 门禁沿用统一入口，旧试点的撤权检查并入 AG-11、AG-20、AG-22 的联合用例。撤权时清除已展示内容和已选任务，并验证员工直连原请求会被拒绝。R6 的切换、候选确认和兼容读取仍由专用浏览器与服务测试覆盖。
@@ -63,7 +85,7 @@ R6 合流后的 Agent Chromium 门禁沿用统一入口，旧试点的撤权检�
 
 [AG-26](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-26-长推理进度与撤权) 在模型持锁时并发读取进度，并在首次可撤权时验证拒绝交付。前端用虚拟时钟覆盖 60 秒等待、超时、断网、恢复和自动展示。真实模型验收应同时轮询原任务，记录请求耗时，区分等待员工补充和实际连接故障。
 
-登录后从任一主布局页面点击右下角「AI 助手」，应打开同一个右侧对话窗口。打开或切换页面不得自行请求模型。运行 `make check-module-gates MODULE=agent LAYER=frontend` 检查助手和任务侧栏。按[助手权限表](permissions.md#ai-助手)复核以下场景。
+登录后从任一主布局页面点击顶部工具栏的「AI 助手」，应打开同一个右侧对话窗口。助手入口不得遮挡表格操作或工作台的重试按钮。打开或切换页面不得自行请求模型。运行 `make check-module-gates MODULE=agent LAYER=frontend` 检查助手和任务侧栏。按[助手权限表](permissions.md#ai-助手)复核以下场景。
 
 - 仅有 `agent_task CREATE` 时可询问一般方法，不能检索内部案例。仅有 `knowledge_graph VIEW` 时可直接使用知识问答。两项都有时可切换模式，两项都没有时常规问答输入框禁用。撤权后不得交付受限回答或操作。
 - 在有可用安装的 8D 报告同时要求查看历史和准备调查。核对 Pi 可组合操作，点击「前往 Agent 任务设置」与「Agent 任务」中的「以本报告创建任务」进入同一表单。提交前不得创建任务。切换报告后创建表单清空，已选任务仍绑定原报告。
@@ -92,7 +114,29 @@ R6 还应复核以下交互。运行 `python3 scripts/module_gates.py --layer fr
 
 ### 登录后窄屏
 
-账号访问、质量工作台和 PFMEA 的浏览器门禁覆盖手机布局。320–390px 核对导航抽屉、产品线和账号切换入口，以及标题和主操作的可达性。列表宽表、工作台编辑画布和 FMEA 编辑器在各自区域横向滚动，整个页面应保持视口宽度。PFMEA 窄屏向导通过步骤选择器回看已到达步骤，并保留继续流程所需的显式操作。
+账号访问、质量工作台和 PFMEA 的浏览器门禁覆盖手机布局。320–390px 核对导航抽屉、产品线、AI 助手按钮和账号切换入口，以及标题和主操作的可达性。列表宽表、工作台编辑画布和 FMEA 编辑器在各自区域横向滚动，整个页面应保持视口宽度。PFMEA 窄屏向导通过步骤选择器回看已到达步骤，并保留继续流程所需的显式操作。
+
+### 离线阅读人工门禁
+
+在仓库根目录执行 `make human-gates-html`，用 Pandoc 从同名 Markdown 生成通用门禁页（已验证 Pandoc 3.13）。输出在 `docs/user-stories/US-E2E-*/` 原目录，按需生成，普通开发和自动门禁无需安装 Pandoc。
+
+编辑 Markdown 后重新生成。生成页以首行标题命名浏览器标签，不额外标注确认状态。命令会更新带生成标记的本地页面，遇到同名无标记文件会停止，请先核对并备份个人改动。交付时保留相对路径及相关资料，接收方可直接打开 HTML。
+
+[DFMEA 交互案例](user-stories/US-E2E-02-fmea-lifecycle/dfmea-human-gates.html) 和[管理评审历史对照](user-stories/US-E2E-05-quality-governance/management-review-human-gates.html) 单独保留，不会被覆盖。当前门禁要求和验收记录请查同名 Markdown。IQC 和内审的旧版失败明细可查 Git 历史中的 `eefb7874b`。
+
+## Redis 专项
+
+`make e2e-up` 默认只启动 PostgreSQL、后端和前端。E2E 项目不向宿主机发布 Redis 端口。`make e2e-down` 也会清理同一测试项目中旧版或手动启动的 Redis。
+
+要从宿主机验证 Agent 短期记忆，先配置独立的后端测试库和测试环境，再从仓库根目录启动开发项目的 Redis。请确保本机 6379 端口可用。
+
+```bash
+docker compose up -d --wait redis
+(cd backend && REDIS_URL=redis://127.0.0.1:6379/0 python -m tests.ci.pytest_bootstrap -q -rs --pyargs tests.services.agent.test_memory)
+docker compose stop redis
+```
+
+确认 `test_short_term_roundtrip` 通过。Redis 不可达时该项会跳过，不能计为通过。
 
 ## 专项 E2E
 
@@ -136,12 +180,23 @@ PostgreSQL 测试目标，普通层不设置 `E2E_MODE`，并显式清空 provid
 
 ### 本地受控入口
 
+后端回归统一使用下方的 Make 入口。旧脚本 `backend/run_tests.py` 已移除。安装依赖时使用 `backend/requirements.txt`，测试期间不自动安装包。
+
+只检查 FMEA 节点结构和 SPC 计算时，可从仓库根目录运行以下命令。它无需数据库，也不覆盖后端集成测试。
+
+```bash
+(cd backend && OPENQMS_CI_PURE=1 python -m tests.ci.pytest_bootstrap -q app/test_schema.py app/test_spc_engine.py)
+```
+
+[后端 CI](../.github/workflows/test.yml) 还会单独检查 8 个引擎的导入。应用路由在加载后端公共测试夹具时导入。
+
 在新鲜 source export 中先提供 `OPENQMS_TEST_RESOURCE_FILE` 和唯一的
 `TEST_DATABASE_URL`，再按层运行以下 Make 入口：
 
 ```bash
 make check             # check-backend + check-frontend；不包含 browser/live/scanner
 make check-backend     # 核验、建库/迁移同一测试目标，再运行 deterministic pytest
+make check-backend BACKEND_GROUPS=basic  # 快速检查登录审计、租户隔离和 CAPA 等，仍需独立测试库
 make check-browser     # 同一已核验目标上的 deterministic Chromium 保护层
 make check-live        # 仅显式授权的 live provider 层
 make agent-attachment-e2e  # 独立实际 ClamAV 过程＋host browser gate

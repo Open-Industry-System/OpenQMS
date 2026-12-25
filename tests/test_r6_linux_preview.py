@@ -102,7 +102,7 @@ def test_backup_issues_grant_before_provision_and_build_reuses_it(tmp_path, monk
     issued = tmp_path / 'grant.json'
     env = tmp_path / 'preview.env'
     events = []
-    release = SimpleNamespace(pr='46', project=tmp_path, shared_lease=NEW, verify=Mock())
+    release = SimpleNamespace(pr='46', project=tmp_path, shared_lease=NEW, verify=Mock(), require_network=Mock())
     def prepare(subject, active):
         if not issued.exists():
             HOST['require_fresh_project'](subject, active)
@@ -119,7 +119,7 @@ def test_backup_issues_grant_before_provision_and_build_reuses_it(tmp_path, monk
         pass
     def docker_boundary(_):
         raise BuildBoundary
-    monkeypatch.setattr(globals_['prod'], 'digest', docker_boundary)
+    monkeypatch.setattr(globals_['prod'], 'run', docker_boundary)
     methods.backup(release)
     methods.backup(release)
     with pytest.raises(BuildBoundary):
@@ -196,6 +196,10 @@ def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(m
     with pytest.raises(ValueError, match='browser gate'):
         verify(release, expected)
     web['Config']['Env'] = [f'{k}={v}' for k,v in dict(browser, R6_LEASE=NEW, R6_TENANT='r6-'+NEW).items()]
+    with monkeypatch.context() as wrong:
+        wrong.setitem(web['Mounts'][0], 'Source', str(ROOT / 'deploy/preview-Caddyfile'))
+        with pytest.raises(ValueError, match='Caddy'):
+            verify(release, expected)
     with pytest.raises(ValueError, match='identity check missing'):
         verify(release, expected)
     access = container('r6-access', 'access-image')

@@ -8,10 +8,11 @@ from neo4j import AsyncDriver
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.graph.repository import FMEAGraphRepository, scoped_documents
+from app.graph.change_impact import analyze_impact, empty_impact
+from app.graph.repository import FMEAGraphRepository, risk_statistics, scoped_documents
 from app.models.fmea import FMEADocument
-from app.schemas.change_impact import AffectedNode, ChangeImpactResult, ImpactSummary
-from app.state_machines.fmea_state import compute_ap
+from app.schemas.change_impact import ChangeImpactResult
+from app.utils.fmea_graph import best_risk, mode_severity, rating_or_zero, read_effect_severity
 from app.utils.similarity import compute_similarity
 
 
@@ -72,116 +73,69 @@ class Neo4jRepository(FMEAGraphRepository):
             return records
 
     async def get_cross_fmea_stats(self, product_line_code: str) -> dict:
+        if not product_line_code or not product_line_code.strip():
+            raise ValueError("product_line_code cannot be empty")
         return await self.get_global_stats([product_line_code])
 
     async def get_global_stats(self, product_line_codes: list[str] | None = None) -> dict:
         params = {"codes": product_line_codes, "visible": await self._visible_documents(product_line_codes)}
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
-            type_result = await session.run(
+            types = await session.run(
                 "MATCH (n:GraphNode) WHERE ($codes IS NULL OR n.product_line_code IN $codes) "
                 "AND ($visible IS NULL OR $visible[n.fmea_id] = n.product_line_code) "
-                "RETURN n.type AS type, count(*) AS cnt ORDER BY cnt DESC", **params,
+                "RETURN n.type AS type, count(*) AS cnt ORDER BY cnt DESC",
+                **params,
             )
-            type_records = await type_result.data()
-            type_dist = {r["type"]: r["cnt"] for r in type_records}
-
-            # Restrict before RPN calculation, ranking and aggregation.
-            fm_result = await session.run(
+            type_counts = {r["type"]: r["cnt"] for r in await types.data()}
+            # Keep the cause bound until its first control has been selected.
+            result = await session.run(
                 """
-                MATCH (fm:GraphNode {type: 'FailureMode'})
+                MATCH (doc:FMEDocument)-[:HAS_NODE]->(fm:GraphNode {type: 'FailureMode'})
                 WHERE ($codes IS NULL OR fm.product_line_code IN $codes)
                   AND ($visible IS NULL OR $visible[fm.fmea_id] = fm.product_line_code)
-                MATCH (d:FMEDocument) WHERE d.fmea_id = fm.fmea_id AND d.product_line_code = fm.product_line_code
-                OPTIONAL MATCH (fm)-[re:EFFECT_OF]->(effect:GraphNode)
-                WITH fm, d, effect, re
-                   ORDER BY re.edge_index ASC
-                WITH fm, d, coalesce(head(collect(effect.severity)), 0) as s
-                OPTIONAL MATCH (cause:GraphNode)-[rc:CAUSE_OF]->(fm)
-                WITH fm, d, s, cause, rc
-                   ORDER BY rc.edge_index ASC
-                WITH fm, d, s, collect(cause) as causes
-                UNWIND CASE WHEN size(causes) = 0 THEN [null] ELSE causes END as cause
-                WITH fm, d, s,
-                     coalesce(cause.occurrence, 0) as o
-                OPTIONAL MATCH (cause)-[rdc:DETECTED_BY]->(det_c:GraphNode)
-                WITH fm, d, s, o, det_c, rdc
-                   ORDER BY rdc.edge_index ASC
-                WITH fm, d, s, o,
-                     coalesce(head(collect(det_c.detection)), 0) as first_d_cause,
-                     count(det_c) > 0 as has_cause_det
-                OPTIONAL MATCH (fm)-[rdf:DETECTED_BY]->(det_f:GraphNode)
-                WITH fm, d, s, o, first_d_cause, has_cause_det, det_f, rdf
-                   ORDER BY rdf.edge_index ASC
-                WITH fm, d, s, o, first_d_cause, has_cause_det,
-                     coalesce(head(collect(det_f.detection)), 0) as first_d_fm
-                WITH fm, d, s, o,
-                     CASE WHEN has_cause_det THEN first_d_cause ELSE first_d_fm END as d_val,
-                     s * o * CASE WHEN has_cause_det THEN first_d_cause ELSE first_d_fm END as rpn
-                ORDER BY rpn DESC
-                WITH fm, d, s,
-                     head(collect(o)) as o_best,
-                     head(collect(d_val)) as d_best,
-                     head(collect(rpn)) as max_rpn
-                RETURN fm.node_id AS node_id, fm.name AS name,
-                       s AS severity, o_best AS occurrence, d_best AS detection, max_rpn AS rpn,
-                       fm.fmea_id AS fmea_id, d.document_no AS document_no
-                """, **params,
+                  AND doc.fmea_id = fm.fmea_id AND doc.product_line_code = fm.product_line_code
+                OPTIONAL MATCH (fm)-[:EFFECT_OF]->(e:GraphNode {type: 'FailureEffect'})
+                WHERE e.fmea_id = fm.fmea_id
+                WITH doc, fm, collect(e{.risk_severity, .severity, .severity_plant,
+                                        .severity_customer, .severity_user}) AS effects
+                OPTIONAL MATCH (fm)-[md:DETECTED_BY]->(fallback:GraphNode)
+                WHERE fallback.fmea_id = fm.fmea_id
+                WITH doc, fm, effects, fallback ORDER BY md.edge_index
+                WITH doc, fm, effects, head(collect(fallback)) AS first_mode_control
+                OPTIONAL MATCH (cause:GraphNode {type: 'FailureCause'})-[rc:CAUSE_OF]->(fm)
+                WHERE cause.fmea_id = fm.fmea_id
+                OPTIONAL MATCH (cause)-[cd:DETECTED_BY]->(control:GraphNode)
+                WHERE control.fmea_id = fm.fmea_id
+                WITH doc, fm, effects, first_mode_control, rc, cause, control ORDER BY cd.edge_index
+                WITH doc, fm, effects, rc, cause, first_mode_control,
+                     coalesce(head(collect(control)), first_mode_control) AS first_control
+                ORDER BY rc.edge_index
+                RETURN fm.node_id AS node_id, fm.name AS name, fm.fmea_id AS fmea_id,
+                       doc.document_no AS document_no, doc.fmea_type AS fmea_type, effects,
+                       collect([cause.occurrence, first_control.detection]) AS pairs
+                """,
+                **params,
             )
-            fm_records = await fm_result.data()
+            modes = []
+            for record in await result.data():
+                fmea_type = record.pop("fmea_type")
+                severity = mode_severity(
+                    e["risk_severity"] if e.get("risk_severity") is not None
+                    else read_effect_severity(e, fmea_type)
+                    for e in record.pop("effects")
+                )
+                pairs = ((rating_or_zero(o), rating_or_zero(d)) for o, d in record.pop("pairs"))
+                risk = best_risk(severity, pairs)
+                modes.append({**record, "rpn": risk["rpn"], "ap": risk["ap"]})
 
-            ap_counts = {"H": 0, "M": 0, "L": 0}
-            high_ap_nodes: list[dict] = []
-            total_rpn = 0
-            rpn_count = 0
-            top_modes: list[dict] = []
-
-            for r in fm_records:
-                s = r.get("severity", 0) or 0
-                o = r.get("occurrence", 0) or 0
-                d = r.get("detection", 0) or 0
-                rpn = s * o * d
-                ap = compute_ap(s, o, d) if s > 0 and o > 0 and d > 0 else ""
-
-                if rpn > 0:
-                    total_rpn += rpn
-                    rpn_count += 1
-                    top_modes.append({
-                        "name": r.get("name", ""),
-                        "rpn": rpn,
-                        "fmea_id": r.get("fmea_id", ""),
-                        "document_no": r.get("document_no"),
-                    })
-
-                if ap:
-                    ap_counts[ap] = ap_counts.get(ap, 0) + 1
-                    if ap == "H":
-                        high_ap_nodes.append({
-                            "node_id": r.get("node_id", ""),
-                            "name": r.get("name", ""),
-                            "ap": ap,
-                            "rpn": rpn,
-                            "fmea_id": r.get("fmea_id", ""),
-                            "document_no": r.get("document_no"),
-                        })
-
-            avg_rpn = round(total_rpn / rpn_count, 1) if rpn_count > 0 else 0
-
-            doc_result = await session.run(
+            docs = await session.run(
                 "MATCH (d:FMEDocument) WHERE ($codes IS NULL OR d.product_line_code IN $codes) "
                 "AND ($visible IS NULL OR $visible[d.fmea_id] = d.product_line_code) "
-                "RETURN count(*) AS cnt", **params,
+                "RETURN count(*) AS cnt",
+                **params,
             )
-            doc_records = await doc_result.data()
-
-            return {
-                "total_fmeas": doc_records[0]["cnt"] if doc_records else 0,
-                "total_nodes": sum(type_dist.values()),
-                "node_type_distribution": type_dist,
-                "ap_distribution": ap_counts,
-                "high_ap_nodes": sorted(high_ap_nodes, key=lambda x: x["rpn"], reverse=True)[:20],
-                "avg_rpn": avg_rpn,
-                "top_failure_modes": sorted(top_modes, key=lambda x: x["rpn"], reverse=True)[:10],
-            }
+            counts = await docs.data()
+            return risk_statistics(counts[0]["cnt"] if counts else 0, type_counts, modes)
 
     async def find_similar_nodes_advanced(
         self,
@@ -235,167 +189,36 @@ class Neo4jRepository(FMEAGraphRepository):
         field_name: str | None,
         new_value: str | None,
     ) -> ChangeImpactResult:
-        # 方向控制逻辑
         if change_type == "attribute" and field_name in ("name", "description"):
-            return ChangeImpactResult(affected_nodes=[], summary=ImpactSummary(
-                total_affected=0, failure_modes_affected=0, controls_affected=0,
-                ap_upgraded_count=0, max_hop_distance=0,
-            ))
-
-        if change_type == "attribute" and field_name in ("severity", "occurrence", "detection"):
-            directions = ["downstream", "upstream"]
-        else:
-            directions = ["downstream"]
-
-        downstream_rel_types = "HAS_FUNCTION|FUNCTION_MAPPED_TO|HAS_FAILURE_MODE|EFFECT_OF|HAS_PROCESS_STEP|HAS_CHILD"
-        upstream_rel_types = "CAUSE_OF|PREVENTED_BY|DETECTED_BY|OPTIMIZED_BY"
-
-        affected: list[AffectedNode] = []
-        seen_node_ids: set[str] = set()
-
+            return empty_impact()
+        # Limit the projection to the five-hop neighbourhood. Direction and
+        # scoring are resolved by the same traversal used for JSONB.
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
-            # 获取起始节点信息
-            start_result = await session.run(
-                "MATCH (n:GraphNode {fmea_id: $fmea_id, node_id: $node_id}) RETURN n",
-                fmea_id=str(fmea_id), node_id=node_id,
+            result = await session.run(
+                """
+                MATCH (doc:FMEDocument {fmea_id: $fid})-[:HAS_NODE]->(start:GraphNode {fmea_id: $fid, node_id: $nid})
+                MATCH p = (start)-[*0..5]-(n:GraphNode)
+                WHERE all(x IN nodes(p) WHERE x:GraphNode AND x.fmea_id = $fid)
+                WITH DISTINCT doc, n
+                OPTIONAL MATCH (n)-[r]->(b:GraphNode {fmea_id: $fid})
+                WITH doc, n, r, b ORDER BY r.edge_index
+                RETURN doc.fmea_type AS kind,
+                       collect(DISTINCT n{id: n.node_id, .name, .type, .occurrence, .detection,
+                                          .risk_severity, .severity, .severity_plant,
+                                          .severity_customer, .severity_user}) AS nodes,
+                       collect(r{source: n.node_id, target: b.node_id, type: type(r)}) AS edges
+                """,
+                fid=str(fmea_id), nid=node_id,
             )
-            start_records = await start_result.data()
-            start_node = dict(start_records[0]["n"]) if start_records else {}
-            _start_type = start_node.get("type", "")  # noqa: F841
-
-            for direction in directions:
-                rel_pattern = downstream_rel_types if direction == "downstream" else upstream_rel_types
-                arrow = "-[*1..5]->" if direction == "downstream" else "<-[*1..3]-"
-
-                result = await session.run(
-                    f"""
-                    MATCH path = (start:GraphNode {{fmea_id: $fmea_id, node_id: $node_id}})
-                    {arrow}(end:GraphNode)
-                    WHERE ALL(r IN relationships(path) WHERE type(r) IN $rel_types)
-                    WITH end, path
-                    ORDER BY length(path) ASC
-                    WITH end, head(collect(path)) as shortest_path
-                    RETURN end.node_id AS node_id, end.type AS node_type, end.name AS name,
-                           length(shortest_path) AS hop_distance,
-                           [n IN nodes(shortest_path) | n.name] AS path_names
-                    """,
-                    fmea_id=str(fmea_id), node_id=node_id,
-                    rel_types=rel_pattern.split("|"),
-                )
-                records = await result.data()
-
-                for r in records:
-                    nid = r.get("node_id")
-                    if not nid or nid == node_id or nid in seen_node_ids:
-                        continue
-                    seen_node_ids.add(nid)
-
-                    path_names = r.get("path_names", []) or []
-                    # 去掉起始节点名称，保留从 start 之后的路径
-                    if path_names and path_names[0] == start_node.get("name", ""):
-                        path_names = path_names[1:]
-
-                    risk_change = self._compute_risk_change_neo4j(
-                        start_node, r, field_name, new_value, direction,
-                    )
-                    affected.append(AffectedNode(
-                        node_id=nid,
-                        node_type=r.get("node_type", ""),
-                        name=r.get("name", ""),
-                        path=path_names,
-                        impact_type=direction,
-                        hop_distance=r.get("hop_distance", 0),
-                        risk_change=risk_change,
-                    ))
-
-        # 统计摘要
-        fm_count = sum(1 for a in affected if a.node_type == "FailureMode")
-        ctrl_count = sum(1 for a in affected if a.node_type in ("PreventionControl", "DetectionControl"))
-        ap_upgraded = sum(
-            1 for a in affected
-            if a.risk_change and a.risk_change.get("old_ap") and a.risk_change.get("new_ap")
-            and self._ap_rank(a.risk_change["new_ap"]) > self._ap_rank(a.risk_change["old_ap"])
-        )
-        max_hop = max((a.hop_distance for a in affected), default=0)
-
-        summary = ImpactSummary(
-            total_affected=len(affected),
-            failure_modes_affected=fm_count,
-            controls_affected=ctrl_count,
-            ap_upgraded_count=ap_upgraded,
-            max_hop_distance=max_hop,
-        )
-        return ChangeImpactResult(affected_nodes=affected, summary=summary)
-
-    def _compute_risk_change_neo4j(
-        self,
-        start_node: dict,
-        affected_record: dict,
-        field_name: str | None,
-        new_value: str | None,
-        direction: str,
-    ) -> dict | None:
-        """Neo4j 版风险变化计算（简化版，依赖 Service 层做完整计算）。"""
-        start_type = start_node.get("type", "")
-        affected_type = affected_record.get("node_type", "")
-        affected_id = affected_record.get("node_id", "")
-
-        # Case 1: FailureMode 自身 S/O/D 变更
-        if start_type == "FailureMode" and affected_id == start_node.get("node_id"):
-            if field_name in ("severity", "occurrence", "detection"):
-                old_val = start_node.get(field_name, 0) or 0
-                try:
-                    new_val_int = int(new_value) if new_value is not None else old_val
-                except (ValueError, TypeError):
-                    new_val_int = old_val
-                s = start_node.get("severity", 0) or 0
-                o = start_node.get("occurrence", 0) or 0
-                d = start_node.get("detection", 0) or 0
-                old_ap = compute_ap(s, o, d) if s > 0 and o > 0 and d > 0 else ""
-                if field_name == "severity":
-                    s = new_val_int
-                elif field_name == "occurrence":
-                    o = new_val_int
-                elif field_name == "detection":
-                    d = new_val_int
-                new_ap = compute_ap(s, o, d) if s > 0 and o > 0 and d > 0 else ""
-                return {
-                    "old_ap": old_ap,
-                    "new_ap": new_ap,
-                    "old_value": old_val,
-                    "new_value": new_val_int,
-                    "field": field_name,
-                }
-            return None
-
-        # Case 2: FailureCause 的 O/D 变更 → 影响关联 FailureMode
-        if start_type == "FailureCause" and affected_type == "FailureMode":
-            if field_name in ("occurrence", "detection"):
-                old_val = start_node.get(field_name, 0) or 0
-                try:
-                    new_val_int = int(new_value) if new_value is not None else old_val
-                except (ValueError, TypeError):
-                    new_val_int = old_val
-                # 简化：标记需要重新评估，具体 AP 变化由 Service 层结合完整图计算
-                return {
-                    "old_value": old_val,
-                    "new_value": new_val_int,
-                    "field": field_name,
-                    "needs_recalculation": True,
-                }
-            return None
-
-        # Case 3: Component/ProcessStep 的 design_parameter 变更
-        if start_type in ("Component", "ProcessStep") and field_name == "design_parameter":
-            if affected_type == "FailureMode":
-                return {"needs_reassessment": True, "reason": f"{start_type} design_parameter changed"}
-            return None
-
-        return None
-
-    @staticmethod
-    def _ap_rank(ap: str) -> int:
-        return {"H": 3, "M": 2, "L": 1}.get(ap, 0)
+            data = await result.single()
+        if not data:
+            return empty_impact()
+        for node in data["nodes"]:
+            if node["risk_severity"] is not None:
+                node["severity"] = node["risk_severity"]
+                for key in ("severity_plant", "severity_customer", "severity_user"):
+                    node.pop(key, None)
+        return analyze_impact(data["nodes"], data["edges"], data["kind"], node_id, change_type, field_name, new_value)
 
     async def _path_result_to_dict(self, result) -> dict:
         """将 Neo4j path 查询结果转为 {nodes, edges} dict。"""
@@ -409,10 +232,12 @@ class Neo4jRepository(FMEAGraphRepository):
             ns = record.get("ns", [])
             rs = record.get("rs", [])
             for node in ns:
-                nid = dict(node).get("node_id")
+                props = dict(node)
+                nid = props.get("node_id")
                 if nid and nid not in seen_node_ids:
                     seen_node_ids.add(nid)
-                    nodes.append(dict(node))
+                    props.pop("risk_severity", None)
+                    nodes.append(props)
             for rel in rs:
                 edge_key = (rel.start_node.id, rel.end_node.id, rel.type)
                 if edge_key not in seen_edge_ids:

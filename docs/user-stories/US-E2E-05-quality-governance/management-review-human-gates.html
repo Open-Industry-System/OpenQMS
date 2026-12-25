@@ -123,9 +123,12 @@
 <p>离线打开选定的正式报告和结构化 Excel，核对厂线、统计区间及截止时间、输入来源、关键数字和计算口径、体系结论、决定、行动状态及签核版本。由 48／50 和 5／1,000 分别复算 96% 与 5,000 PPM。测试导出旧版时错用新数据、把未知写成零、漏未关闭行动、漏签核和混入其他厂线的反例。</p>
 <h3 id="mr-19-页面任务源数据和导出共用权限">MR-19　页面、任务、源数据和导出共用权限</h3>
 <p>用 Viewer 验证已共享摘要，用 Engineer 验证本人行动，用 Manager 验证授权范围的材料及审批，用 Admin 验证范围分配及变更生效。直接访问详情、附件、源记录、历史版、导出和关闭接口，分别测试同厂其他产品线、跨厂、跨租户及授权被撤销。只分配某条行动的账号可以查看该行动授权的上下文。</p>
+<p>使用有创建权限但未获产线授权的账号建档，确认请求被拒绝且未生成评审。核对厂级评审的列表总数、分页、详情、输入快照、行动和正式报告。仅获部分产线授权时，须覆盖评审的全部产线。范围为空或缺失且无法确认时，受限账号不可见。再用仅有旧数据包范围的评审刷新材料，确认新增授权不会扩大已保存的范围。</p>
 <h3 id="mr-20-并发和失败重试保持单一正式结果">MR-20　并发和失败重试保持单一正式结果</h3>
 <p>测试两人同时定稿、签核时材料更新、关闭时同时派发、任务写入失败后重试。核对正式签核关联的版本、共享摘要、行动和审计记录一致。同次批准和派发只产生一份有效结果。关键写入失败时保留可重试状态，用户能查到影响的环节。</p>
 <h2 id="可执行测试与实测结果">可执行测试与实测结果</h2>
+<p>2026-12-13 在隔离 PostgreSQL 和 Chromium 验证。MR-19 新增 9 项，原实现 1 项通过、8 项失败，修复后全部通过。管理评审后端共 123 项通过，浏览器 12 项通过。原取数用例的厂级评审样本明确保存两条产品线，保留取数与刷新断言。 <a href="management-review-human-gates.md#可执行测试与实测结果">查看最新分项结果</a></p>
+<details><summary>早期基线与当时的问题记录</summary>
 <table>
 <colgroup>
 <col style="width: 30%" />
@@ -184,6 +187,7 @@
 <li><strong>并发与权限。</strong> 同一草稿上的两次并发确认生成两个正式版本，两次并发关闭留下两条关闭审计。审计写入失败后的签核回滚和重试通过。同厂未授权产品线可读取行动、历史报告或执行签发，撤权用例也复现了旧会话仍可读取。跨厂和跨租户用例通过。</li>
 <li><strong>正式文件。</strong> 当前 Markdown 和历史版读取可以复核。导出选定旧版时仍返回当前 Markdown，申请 Excel 也返回 JSON。参考 Excel 在系统外复算 96% 和 5,000 PPM，并覆盖未知写成零、遗漏行动、错厂线和错签核版本。年度计划、材料快照、行动衔接、Excel 等暂定路径、字段和表头可随实现调整，验收行为沿用本文。</li>
 </ul>
+</details>
 <p>将 <code>TEST_DATABASE_URL</code> 指向独立测试库，迁移后运行后端门禁。</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> backend</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="va">DATABASE_URL</span><span class="op">=</span><span class="st">&quot;</span><span class="va">$TEST_DATABASE_URL</span><span class="st">&quot;</span> <span class="ex">alembic</span> upgrade head</span>

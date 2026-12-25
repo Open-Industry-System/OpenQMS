@@ -459,3 +459,37 @@ async def test_msa11_missing_reject_population_is_not_a_zero_miss_rate(admin_cli
     result = response.json()
     assert result["miss_rate"] is None, "No reference reject population exists for estimating false acceptance"
     assert result["kappa_vs_standard"] is None, "Missing or constant reference does not produce a valid Kappa"
+
+
+@pytest.mark.asyncio
+@pytest.mark.requires_db
+@pytest.mark.parametrize("kind", ["stability", "linearity", "attribute"])
+async def test_msa12_completed_study_cannot_be_deleted(admin_client, kind):
+    if kind == "stability":
+        url = await create_study(admin_client, kind, unit="mm", subgroup_size=3, reference_value=0.05)
+        readings = [
+            {"measurement_date": f"2026-11-0{i}", "sample_mean": mean, "sample_range": 0.002, "sequence_no": i}
+            for i, mean in enumerate([0.049, 0.05, 0.051], 1)
+        ]
+    elif kind == "linearity":
+        url = await create_study(admin_client, kind, unit="mm", tolerance_lower=0.02,
+                                 tolerance_upper=0.08, sample_size_per_reference=3)
+        readings = [
+            {"reference_value": ref, "measured_value": ref + repeat, "sequence_no": i * 3 + trial}
+            for i, ref in enumerate([0.02, 0.05, 0.08])
+            for trial, repeat in enumerate([-0.0001, 0, 0.0001], 1)
+        ]
+    else:
+        url = await create_study(admin_client, kind, sample_size=10)
+        readings = [attribute_record(i, value, value) for i, value in enumerate(["接受", "拒绝"] * 5)]
+    await save_readings(admin_client, url, readings)
+    await compute_result(admin_client, url)
+    completed = await admin_client.post(url + "/complete")
+    assert completed.status_code == 200, completed.text
+    paths = [url, url + "/measurements", url + "/result"]
+    before = [await admin_client.get(p) for p in paths]
+    assert all(r.is_success for r in before)
+    response = await admin_client.delete(url)
+    after = [await admin_client.get(p) for p in paths]
+    assert response.status_code in REJECTION, (response.status_code, [r.status_code for r in after])
+    assert [r.json() for r in after] == [r.json() for r in before]

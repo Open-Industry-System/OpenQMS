@@ -167,11 +167,35 @@ class PreviewRemoteTests(unittest.TestCase):
                 config = {'Memory':2147483648,'NanoCpus':2000000000,
                           'PidsLimit':512,'CpuQuota':quota,'CpuPeriod':period}
                 inspected = Mock(stdout=json.dumps([{'HostConfig':config}]))
-                with patch.object(obj,'verify'), patch.object(obj,'require_network'), patch.object(obj,'provision'), patch.object(m.prod,'digest',return_value='same'), patch.object(m.prod,'run',return_value=inspected) as docker, patch.object(obj,'image_ids'), patch.object(obj,'compose'):
+                with patch.object(obj,'verify'), patch.object(obj,'require_network'), patch.object(obj,'provision'), patch.object(m.prod,'run',return_value=inspected) as docker, patch.object(obj,'image_ids'), patch.object(obj,'compose'):
                     with self.assertRaisesRegex(ValueError,'bounded preview builder'):
                         obj.build()
                     self.assertEqual(len(docker.call_args_list),1)
                     self.assertEqual(docker.call_args.args[0],['docker','inspect','buildx_buildkit_openqms-preview-builder0'])
+
+    def test_neo4j_affinity_only_on_mac_shared_vm_with_cpu_available(self):
+        import yaml
+        root = Path(__file__).resolve().parents[1]
+        service = yaml.safe_load((root / 'compose.preview.yml').read_text())['services']['neo4j']
+        lease = 'd' * 32
+        for mac, shared, cpus, expected in (
+            (True, lease, {0, 1, 2, 3}, '2'), (True, lease, {0, 1}, ''),
+            (False, lease, {0, 1, 2, 3}, ''), (False, None, {0, 1, 2, 3}, ''),
+        ):
+            obj = m.PreviewRelease('12', 'a' * 40, 'b' * 64, 'c' * 64, shared_lease=shared)
+            with (
+                self.subTest(mac=mac, shared=shared, cpus=cpus),
+                patch.object(obj, 'verify'),
+                patch.object(obj, 'settings', return_value={}),
+                patch.object(m.helper, 'mac_shared_profile', return_value=mac),
+                patch.object(m.os, 'sched_getaffinity', return_value=cpus, create=True),
+                patch.dict(m.os.environ, {'PREVIEW_NEO4J_CPUSET': '0-3'}),
+            ):
+                _, env = obj.compose_command(['config'])
+                self.assertEqual(env.get('PREVIEW_NEO4J_CPUSET', ''), expected)
+        self.assertEqual(service['cpuset'], '${PREVIEW_NEO4J_CPUSET:-}')
+        self.assertEqual((service['cpus'], service['pids_limit']), (0.5, 128))
+        self.assertIn('cypher-shell "RETURN 1"', service['healthcheck']['test'][1])
 
     def test_canonical_nanocpus_builder_runs_builds(self):
         images = {'backend':'sha256:'+'a'*64,'web':'sha256:'+'b'*64}
@@ -199,7 +223,7 @@ class PreviewRemoteTests(unittest.TestCase):
                                 b'Name: openqms-preview-builder0\nEndpoint: default\nStatus: running\n'
                                 b'Driver Options: network="openqms-preview-build" memory="2g"\n')
                 self.assertEqual(argv[:3], ['docker', 'buildx', 'build'])
-            with self.subTest(mac=mac, lease=lease), patch.object(m.helper, 'mac_shared_profile', return_value=mac), patch.object(obj,'verify'), patch.object(obj,'require_network'), patch.object(obj,'provision'), patch.object(m.prod,'digest',return_value='same'), patch.object(m.prod,'run',side_effect=inspected) as docker, patch.object(obj,'image_ids',return_value=images), patch.object(obj,'compose'):
+            with self.subTest(mac=mac, lease=lease), patch.object(m.helper, 'mac_shared_profile', return_value=mac), patch.object(obj,'verify'), patch.object(obj,'require_network'), patch.object(obj,'provision'), patch.object(m.prod,'run',side_effect=inspected) as docker, patch.object(obj,'image_ids',return_value=images), patch.object(obj,'compose'):
                 self.assertEqual(obj.build(),images)
                 builds=[call for call in docker.call_args_list if call.args[0][:3]==['docker','buildx','build']]
                 self.assertEqual(len(builds),2)
@@ -234,20 +258,24 @@ class PreviewRemoteTests(unittest.TestCase):
             obj = m.PreviewRelease('12', 'a' * 40, 'b' * 64, 'c' * 64, shared_lease=lease)
             config = {'Memory': memory, 'NanoCpus': 2000000000, 'PidsLimit': 512, 'CpuQuota': 0, 'CpuPeriod': 0}
             inspected = Mock(stdout=json.dumps([{'HostConfig': config}]))
-            with self.subTest(mac=mac, lease=lease, memory=memory), patch.object(m.helper, 'mac_shared_profile', return_value=mac), patch.object(obj, 'verify'), patch.object(obj, 'require_network'), patch.object(obj, 'provision'), patch.object(m.prod, 'digest', return_value='same'), patch.object(m.prod, 'run', return_value=inspected) as docker:
+            with self.subTest(mac=mac, lease=lease, memory=memory), patch.object(m.helper, 'mac_shared_profile', return_value=mac), patch.object(obj, 'verify'), patch.object(obj, 'require_network'), patch.object(obj, 'provision'), patch.object(m.prod, 'run', return_value=inspected) as docker:
                 with self.assertRaisesRegex(ValueError, 'bounded preview builder'):
                     obj.build()
                 docker.assert_called_once()
 
-    def test_ordinary_builder_refuses_default_or_additional_networks(self):
-        obj = release()
+    def test_builder_refuses_default_or_additional_networks(self):
+        for mac, lease in ((False, None), (True, 'd' * 32)):
+            with self.subTest(mac=mac), patch.object(m.helper, 'mac_shared_profile', return_value=mac):
+                self._check_builder_networks(m.PreviewRelease('12', 'a' * 40, 'b' * 64, 'c' * 64, shared_lease=lease))
+
+    def _check_builder_networks(self, obj):
         for network_mode, networks in (('bridge', {'bridge': {}}),
                                        (m.BUILD_NETWORK, {m.BUILD_NETWORK: {}, 'bridge': {}})):
             config = {'Memory': 2147483648, 'NanoCpus': 2000000000, 'PidsLimit': 512,
                       'CpuQuota': 0, 'CpuPeriod': 0, 'NetworkMode': network_mode}
             builder = {'HostConfig': config, 'NetworkSettings': {'Networks': networks}}
             inspected = Mock(stdout=json.dumps([builder]))
-            with self.subTest(networks=networks), patch.object(obj, 'verify'), patch.object(obj, 'require_network'), patch.object(obj, 'provision'), patch.object(m.prod, 'digest', return_value='same'), patch.object(m.prod, 'run', return_value=inspected) as docker:
+            with self.subTest(networks=networks), patch.object(obj, 'verify'), patch.object(obj, 'require_network'), patch.object(obj, 'provision'), patch.object(m.prod, 'run', return_value=inspected) as docker:
                 with self.assertRaisesRegex(ValueError, 'dedicated build network'):
                     obj.build()
                 docker.assert_called_once()
@@ -256,6 +284,39 @@ class PreviewRemoteTests(unittest.TestCase):
         with patch.object(m.helper, 'mac_shared_profile', return_value=True):
             with self.assertRaisesRegex(ValueError, 'requires a shared-test lease'):
                 release().verify()
+
+    def test_web_mount_uses_release_control_even_with_host_override(self):
+        import yaml
+        obj = release()
+        config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'compose.preview.yml').read_text())
+        with patch.object(obj, 'verify'), patch.object(obj, 'settings', return_value={}), \
+                patch.dict(m.os.environ, {'PREVIEW_CADDYFILE': '/untrusted'}):
+            _, env = obj.compose_command(['config'])
+        mount, = config['services']['web']['volumes']
+        self.assertEqual(mount.replace('${PREVIEW_CADDYFILE:?}', env['PREVIEW_CADDYFILE']),
+                         f'{obj.control}/deploy/preview-Caddyfile:/etc/caddy/Caddyfile:ro')
+
+    def test_preview_requires_one_read_only_caddy_mount_from_current_snapshot(self):
+        obj = release()
+        images = {'backend': 'backend-image', 'web': 'web-image'}
+        rows = []
+        for service in ('backend', 'graph-worker', 'web'):
+            labels = {'com.docker.compose.service': service, 'openqms.preview.pr': obj.pr,
+                      'com.docker.compose.project': 'openqms-pr-' + obj.pr}
+            rows.append(dict(Config=dict(Labels=labels), State=dict(Running=True),
+                             Image=images['web' if service == 'web' else 'backend']))
+        web = rows[-1]
+        mount = dict(Type='bind', Source=str(obj.control / 'deploy/preview-Caddyfile'),
+                     Destination='/etc/caddy/Caddyfile', RW=False)
+        with patch.object(m.helper, 'resources', return_value=rows):
+            web['Mounts'] = [mount]
+            obj.assert_application_running(images)
+            for mounts in ([], [mount, mount], [dict(mount, RW=True)], [dict(mount, Type='volume')],
+                           [dict(mount, Source=str(obj.source / 'deploy/preview-Caddyfile'))],
+                           [dict(mount, Source='/etc/openqms/preview-Caddyfile')]):
+                web['Mounts'] = mounts
+                with self.subTest(mounts=mounts), self.assertRaisesRegex(ValueError, 'Caddy'):
+                    obj.assert_application_running(images)
 
     def test_bad_runtime_image_never_publishes_route(self):
         obj = release()

@@ -22,7 +22,7 @@
 
 [共用适配器](../agent/pi_agent.py)只在 Pi 正常退出后交付最后一轮结果。无工具、无有效文本、无已保存建议或待确认操作的空结束必须失败。D4 的 `read_inputs` 将获准的 D2、D3 和 FMEA 投影绑定到模型所见的对应工具回复，执行器只收到 `prepared`。模型正文留在服务端。
 
-员工轮询 `GET /api/agent/tasks/{id}/workflow` 时，[运行中检查](model_workflow.py)按当前员工、执行身份、模型绑定和来源快照复核。纯进度读取不参加写入准入，不等待模型请求持有的行锁，只能返回 `running` 和空的问题、检查点。查询中途出现的新问题留给下一次请求。问题仍需锁后复核，终态按结果权限重读。禁止将进度检查用作内容交付或写入授权。见[在途请求门禁](../../../tests/quality_agent_gates/test_workflow_progress.py)。
+员工轮询 `GET /api/agent/tasks/{id}/workflow` 时，[运行中检查](model_workflow.py)按当前员工、执行身份、模型绑定和来源快照复核。纯进度读取不参加写入准入，不等待模型请求持有的行锁，只能返回 `running` 和空的问题、检查点。查询中途出现的新问题留给下一次请求。问题仍需锁后复核。Pi 交付后，若任务仍为 `ready`，轮询与结束操作按相同顺序锁定插件安装记录，再复核员工权限和活动轮次，避免使用已经失效的运行令牌。终态按结果权限重读。禁止将进度检查用作内容交付或写入授权。见[在途请求门禁](../../../tests/quality_agent_gates/test_workflow_progress.py)。
 
 [工作流](model_workflow.py)的 `status` 与 `delivery` 分开读取。等待时 `needs_input` 复用原来的问题和检查点。完成时[结算逻辑](task_delivery.py)按本任务、运行和报告核对 CAPA 候选或措施记录，存在时返回 `proposal`，详情仍从业务接口取。单纯 ACK 无法完成 R6。旧版 R5 只读客户端有实际依据回执时可返回无建议说明。失败返回 `failed`，已保存的记录仍可查。
 

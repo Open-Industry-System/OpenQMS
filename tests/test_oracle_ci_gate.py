@@ -101,7 +101,7 @@ def test_github_does_not_retry_permanent_errors_or_excessive_waits(github_transp
 
 
 def run(event='pull_request'):
-    return dict(id=42, name='Test OpenQMS', path='.github/workflows/test.yml', status='completed', conclusion='success', event=event, head_sha=HEAD, head_branch='feature', repository={'full_name':REPO}, head_repository={'full_name':REPO}, pull_requests=[{'number':7}])
+    return dict(id=42, run_started_at='2026-12-24T03:58:43Z', name='Test OpenQMS', path='.github/workflows/test.yml', status='completed', conclusion='success', event=event, head_sha=HEAD, head_branch='feature', repository={'full_name':REPO}, head_repository={'full_name':REPO}, pull_requests=[{'number':7}])
 
 def pr():
     return dict(number=7, body='<!-- preview-test-plan:start -->\n### 影响范围\n质量报告列表与只读权限。\n### 验收步骤\n| 检查项 | 操作步骤 | 预期结果 |\n| --- | --- | --- |\n| 列表筛选 | 登录并筛选报告状态 | 只显示对应状态报告 |\n### 权限与回归\n只读用户修改应拒绝，刷新后列表筛选保持。\n<!-- preview-test-plan:end -->', state='open', draft=False, user={'login':'alice'}, head={'sha':HEAD,'repo':{'full_name':REPO}}, base={'sha':BASE,'ref':'main','repo':{'full_name':REPO}}, merge_commit_sha=SHA)
@@ -148,8 +148,11 @@ def archive(entries):
     return output.getvalue()
 
 class API:
-    def __init__(self):
+    def __init__(self, *, preview=False):
         ci=run('push'); ci.update(head_branch='main',head_sha=SHA,pull_requests=[],run_attempt=2)
+        if preview:
+            ci = dict(run(), run_attempt=2)
+        origin = dict(id=ci['id'], head_sha=ci['head_sha'])
         def backend(layer):
             return dict(layer=layer,frozen_sha=SHA,status='PASSED',exit_code=0,command=['pytest'],selected=1,passed=1,failed=0,errors=0,skipped=0,xfailed=0,xpassed=0)
         def frontend(check):
@@ -157,8 +160,12 @@ class API:
         self.data={
             '':{'default_branch':'main'}, '/actions/runs/42':ci,
             '/git/ref/heads/main':{'object':{'sha':SHA}},
-            '/actions/runs/42/attempts/2/jobs?per_page=100':dict(total_count=7,jobs=[dict(name=n,conclusion='success') for n in ['backend-tests','frontend-checks','browser-protection','oracle-automation-checks','sdk-checks (3.11)','sdk-checks (3.12)','sdk-checks (3.13)']]),
-            '/actions/runs/42/artifacts?per_page=100':dict(total_count=3,artifacts=[dict(id=i,name=n,expired=False) for i,n in enumerate(['backend-tests-evidence','frontend-checks-evidence','browser-protection-evidence'])]),
+            '/actions/runs/42/attempts/2/jobs?per_page=100':dict(total_count=7,jobs=[dict(
+                name=n, conclusion='success', started_at='2026-12-24T03:58:48Z',
+                completed_at='2026-12-24T04:02:28Z') for n in ['backend-tests','frontend-checks','browser-protection','oracle-automation-checks','sdk-checks (3.11)','sdk-checks (3.12)','sdk-checks (3.13)']]),
+            '/actions/runs/42/artifacts?per_page=100':dict(total_count=3,artifacts=[dict(
+                id=i, name=n, expired=False, workflow_run=origin,
+                created_at='2026-12-24T04:02:25Z') for i,n in enumerate(['backend-tests-evidence','frontend-checks-evidence','browser-protection-evidence'])]),
             '/actions/artifacts/0/zip':archive({'api-receipt.json':backend('api')}),
             '/actions/artifacts/1/zip':archive({f'frontend-{c}-receipt.json':frontend(c) for c in ['tsc','build']}),
             '/actions/artifacts/2/zip':archive({'browser-receipt.json':backend('browser')}),
@@ -167,6 +174,84 @@ class API:
 
 def test_full_api_verification():
     assert gate.verify(API(),42,REPO)==dict(sha=SHA,kind='production',pr=0,run_id=42)
+
+
+@pytest.mark.parametrize('job_index', [0, 1, 2], ids=['api', 'frontend', 'browser'])
+@pytest.mark.parametrize('old_first', [True, False])
+def test_rerun_uses_only_the_effective_execution_and_keeps_inherited_jobs(job_index, old_first):
+    api = preview_api()
+    jobs = api.data['/actions/runs/42/attempts/2/jobs?per_page=100']['jobs']
+    listing = api.data['/actions/runs/42/artifacts?per_page=100']
+    artifacts = listing['artifacts']
+    for i in range(3):
+        if i != job_index:
+            # GitHub carries forward the original execution times for jobs it reused.
+            jobs[i].update(started_at='2026-12-24T03:30:17Z', completed_at='2026-12-24T03:49:29Z')
+            artifacts[i]['created_at'] = '2026-12-24T03:34:35Z'
+    prior = dict(artifacts[job_index], id=99, created_at='2026-12-24T03:35:24Z')
+    # The old archive is deliberately unavailable. Never download or rank it by ID.
+    artifacts.insert(0 if old_first else len(artifacts), prior)
+    listing['total_count'] += 1
+    assert gate.verify(api, 42, REPO)['sha'] == SHA
+
+
+@pytest.mark.parametrize('change', [
+    dict(created_at='2026-12-24T03:35:24Z'), dict(created_at='2026-12-24T04:02:29Z'),
+    dict(created_at=None), dict(created_at='not-a-date'), dict(workflow_run=None),
+    dict(workflow_run=dict(id=43, head_sha=SHA)), dict(workflow_run=dict(id=42, head_sha=HEAD)),
+])
+def test_stale_or_unbound_single_archive_is_not_evidence(change):
+    api = API()
+    api.data['/actions/runs/42/artifacts?per_page=100']['artifacts'][2].update(change)
+    with pytest.raises(ValueError, match='browser-protection'):
+        gate.verify(api, 42, REPO)
+
+
+@pytest.mark.parametrize('case', ['expired', 'duplicate', 'wrong-sha', 'failed', 'missing-time', 'same-attempt'])
+def test_rerun_cannot_fall_back_to_old_success(case):
+    api = API()
+    listing = api.data['/actions/runs/42/artifacts?per_page=100']
+    current = listing['artifacts'][2]
+    prior = dict(current, id=99, created_at='2026-12-24T03:35:24Z')
+    api.data['/actions/artifacts/99/zip'] = api.data['/actions/artifacts/2/zip']
+    listing['artifacts'].append(prior)
+    listing['total_count'] += 1
+    if case == 'expired':
+        current['expired'] = True
+    elif case == 'duplicate':
+        prior['created_at'] = '2026-12-24T04:02:24Z'
+    elif case == 'same-attempt':
+        prior['created_at'] = '2026-12-24T03:58:44Z'
+    elif case == 'missing-time':
+        del api.data['/actions/runs/42/attempts/2/jobs?per_page=100']['jobs'][2]['started_at']
+    else:
+        receipt = dict(layer='browser', frozen_sha=SHA, status='PASSED', exit_code=0, command=['pytest'],
+                       selected=1, passed=1, failed=0, errors=0, skipped=0, xfailed=0, xpassed=0)
+        receipt.update({'frozen_sha': HEAD} if case == 'wrong-sha' else {'status': 'FAILED'})
+        api.data['/actions/artifacts/2/zip'] = archive({'browser-receipt.json': receipt})
+    with pytest.raises(ValueError):
+        gate.verify(api, 42, REPO)
+
+
+@pytest.mark.parametrize('listing', ['attempts/2/jobs', 'artifacts'])
+def test_incomplete_listing_cannot_establish_unique_evidence(listing):
+    api = API()
+    api.data[f'/actions/runs/42/{listing}?per_page=100']['total_count'] += 1
+    with pytest.raises(ValueError, match='incomplete'):
+        gate.verify(api, 42, REPO)
+
+
+def test_first_attempt_cannot_discard_extra_artifacts():
+    api = API()
+    api.data['/actions/runs/42']['run_attempt'] = 1
+    api.data['/actions/runs/42/attempts/1/jobs?per_page=100'] = api.data.pop(
+        '/actions/runs/42/attempts/2/jobs?per_page=100')
+    listing = api.data['/actions/runs/42/artifacts?per_page=100']
+    assert gate.verify(api, 42, REPO)['sha'] == SHA
+    listing['artifacts'].append(dict(listing['artifacts'][2], id=99, created_at='2026-12-24T03:35:24Z'))
+    listing['total_count'] += 1
+    with pytest.raises(ValueError, match='browser-protection'):
+        gate.verify(api, 42, REPO)
 
 
 def test_transient_failure_does_not_authorize_a_stale_release(github_transport):
@@ -193,7 +278,9 @@ def test_evidence_fail_closed(case):
     if case=='unsafe_path':
         api.data['/actions/artifacts/0/zip']=archive({'../receipt.json':{}})
     elif case=='duplicate_artifact':
-        api.data['/actions/runs/42/artifacts?per_page=100']['artifacts'].append(dict(id=4,name='backend-tests-evidence',expired=False))
+        listing = api.data['/actions/runs/42/artifacts?per_page=100']
+        listing['artifacts'].append(dict(listing['artifacts'][0], id=4))
+        listing['total_count'] += 1
     elif case=='expired':
         api.data['/actions/runs/42/artifacts?per_page=100']['artifacts'][0]['expired']=True
     elif case=='failed_job':
@@ -206,15 +293,9 @@ def test_evidence_fail_closed(case):
     with pytest.raises((ValueError,KeyError)):gate.verify(api,42,REPO)
 
 def test_empty_run_pr_association_recovered_only_if_unique_current():
-    api=API()
-    ci=run();ci.update(run_attempt=2,pull_requests=[])
-    api.data['/actions/runs/42']=ci
-    api.data[f'/commits/{HEAD}/pulls?per_page=100']=[pr()]
-    api.data['/pulls/7']=pr()
-    api.data['/git/ref/heads/main']={'object':{'sha':BASE}}
-    api.data['/collaborators/alice/permission']={'permission':'write'}
-    api.data['/git/ref/pull/7/merge']={'object':{'sha':SHA}}
-    api.data[f'/git/commits/{SHA}']={'parents':[{'sha':BASE},{'sha':HEAD}]}
+    api = preview_api()
+    api.data['/actions/runs/42']['pull_requests'] = []
+    api.data[f'/commits/{HEAD}/pulls?per_page=100'] = [pr()]
     assert gate.verify(api,42,REPO)['pr']==7
     api.data[f'/commits/{HEAD}/pulls?per_page=100']=[pr(),dict(pr(),number=8)]
     with pytest.raises(ValueError):gate.verify(api,42,REPO)
@@ -240,7 +321,9 @@ def test_expanded_zip_size_bounded_before_reads():
 
 def test_missing_sdk_matrix_member_rejected():
     api=API()
-    api.data["/actions/runs/42/attempts/2/jobs?per_page=100"]["jobs"].pop()
+    listing = api.data['/actions/runs/42/attempts/2/jobs?per_page=100']
+    listing['jobs'].pop()
+    listing['total_count'] -= 1
     with pytest.raises(ValueError,match="required job"):gate.verify(api,42,REPO)
 
 
@@ -332,19 +415,11 @@ def test_missing_preview_plan_blocks_publication():
 
 @pytest.mark.parametrize('change', ['none', 'wrong-pr', 'symlink', 'changed-merge', 'missing-merge'])
 def test_required_preview_fixture_must_match_head_and_deployed_merge(change):
-    api = API()
-    candidate_run = run()
-    candidate_run['run_attempt'] = 2
-    api.data['/actions/runs/42'] = candidate_run
-    candidate = pr()
+    api = preview_api()
+    candidate = api.data['/pulls/7']
     candidate['body'] = candidate['body'].replace(
         '### 影响范围', '### 影响范围\n<!-- openqms-preview-fixture: required -->',
     )
-    api.data['/pulls/7'] = candidate
-    api.data['/git/ref/heads/main'] = {'object': {'sha': BASE}}
-    api.data['/collaborators/alice/permission'] = {'permission': 'write'}
-    api.data['/git/ref/pull/7/merge'] = {'object': {'sha': SHA}}
-    api.data[f'/git/commits/{SHA}'] = {'parents': [{'sha': BASE}, {'sha': HEAD}]}
     entry = {
         'path': 'backend/app/preview_fixtures/pr_7.py', 'type': 'blob',
         'mode': '100644', 'size': 100, 'sha': 'd' * 40,
@@ -370,9 +445,8 @@ def test_required_preview_fixture_must_match_head_and_deployed_merge(change):
 
 
 def preview_api():
-    api = API()
+    api = API(preview=True)
     api.data.update({
-        '/actions/runs/42': dict(run(), run_attempt=2),
         '/pulls/7': pr(),
         '/git/ref/heads/main': {'object': {'sha': BASE}},
         '/collaborators/alice/permission': {'permission': 'write'},

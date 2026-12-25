@@ -103,6 +103,7 @@ export default function DashboardPage() {
     DEFAULT_LAYOUT.lg.map((item) => ({ ...item }))
   );
   const [editLayout, setEditLayout] = useState<WidgetLayoutItem[] | null>(null);
+  const [pendingLayout, setPendingLayout] = useState<"save" | "reset" | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [data, setData] = useState<DashboardWidgetsData>(createEmptyData);
   const [showQualityGoals, setShowQualityGoals] = useState(false);
@@ -172,41 +173,31 @@ export default function DashboardPage() {
     setIsEditing(true);
   };
 
-  const handleSave = async () => {
-    if (!editLayout) return;
+  const saveLayout = async (action: "save" | "reset") => {
+    if (!editLayout || pendingLayout) return;
+    const reset = action === "reset";
+    const next = reset ? filterLayoutByPermission(DEFAULT_LAYOUT.lg, canView) : editLayout.map(clampWidgetSize);
+    setPendingLayout(action);
     try {
-      const sanitized = editLayout.map(clampWidgetSize);
-      await saveDashboardLayout({ lg: sanitized });
-      setLayout(sanitized);
-      setIsEditing(false);
-      setEditLayout(null);
-      message.success(t("messages.saveSuccess", "布局已保存"));
-      const widgetTypes = [...new Set(sanitized.map((w) => w.type))];
-      const widgetsResp = await getDashboardWidgets(widgetTypes, productLine || undefined);
-      setData(widgetsResp);
+      await saveDashboardLayout({ lg: next });
     } catch {
-      message.error(t("messages.saveFailed", "保存失败"));
+      message.error(t(reset ? "messages.resetFailed" : "messages.saveFailed"));
+      return;
+    } finally {
+      setPendingLayout(null);
     }
+
+    // A failed refresh must not be reported as a failed write.
+    setLayout(next);
+    setEditLayout(reset ? next : null);
+    setIsEditing(reset);
+    message.success(t(reset ? "messages.resetSuccess" : "messages.saveSuccess"));
+    setRefreshRevision(revision => revision + 1);
   };
 
   const handleCancel = () => {
     setEditLayout(null);
     setIsEditing(false);
-  };
-
-  const handleReset = async () => {
-    try {
-      const resetLayout = filterLayoutByPermission(DEFAULT_LAYOUT.lg, canView);
-      await saveDashboardLayout({ lg: resetLayout });
-      setLayout(resetLayout);
-      setEditLayout(resetLayout);
-      message.success(t("messages.resetSuccess", "已恢复默认布局"));
-      const widgetTypes = [...new Set(resetLayout.map((w) => w.type))];
-      const widgetsResp = await getDashboardWidgets(widgetTypes, productLine || undefined);
-      setData(widgetsResp);
-    } catch {
-      message.error(t("messages.resetFailed", "恢复失败"));
-    }
   };
 
   const handleAddWidget = (type: string) => {
@@ -231,13 +222,13 @@ export default function DashboardPage() {
 
   const actions = isEditing ? (
     <Space wrap>
-      <Button icon={<CheckOutlined />} type="primary" onClick={handleSave}>
+      <Button icon={<CheckOutlined />} type="primary" loading={pendingLayout === "save"} disabled={pendingLayout !== null} onClick={() => saveLayout("save")}>
         {t("actions.done", "完成")}
       </Button>
-      <Button icon={<CloseOutlined />} onClick={handleCancel}>
+      <Button icon={<CloseOutlined />} disabled={pendingLayout !== null} onClick={handleCancel}>
         {tc("actions.cancel", "取消")}
       </Button>
-      <Button icon={<RollbackOutlined />} onClick={handleReset}>
+      <Button icon={<RollbackOutlined />} loading={pendingLayout === "reset"} disabled={pendingLayout !== null} onClick={() => saveLayout("reset")}>
         {t("actions.resetDefault", "恢复默认")}
       </Button>
     </Space>
@@ -247,7 +238,7 @@ export default function DashboardPage() {
         {tc("actions.refresh", "刷新")}
       </Button>
       {canEditDashboard && (
-        <Button icon={<EditOutlined />} onClick={handleEdit}>
+        <Button icon={<EditOutlined />} disabled={loading} onClick={handleEdit}>
           {t("actions.editLayout", "编辑布局")}
         </Button>
       )}
@@ -262,7 +253,7 @@ export default function DashboardPage() {
       fullHeight
     >
       <div className={isEditing ? "dashboard-workspace dashboard-workspace--editing" : "dashboard-workspace"}>
-        {isEditing && <WidgetLibraryPanel onAddWidget={handleAddWidget} />}
+        {isEditing && <WidgetLibraryPanel disabled={pendingLayout !== null} onAddWidget={handleAddWidget} />}
         <div
           className="dashboard-workspace__content"
           role={isEditing ? "region" : undefined}
@@ -359,17 +350,20 @@ export default function DashboardPage() {
             </section>
           )}
           {!isEditing && canSeeGroup && <WorkbenchGroupData factoryId={factoryId} productLine={productLine} revision={refreshRevision} />}
-          <DashboardGrid
-            layout={currentLayout}
-            data={data}
-            loading={loading}
-            isEditing={isEditing}
-            onLayoutChange={(newLayout) => {
-              if (isEditing) setEditLayout(newLayout);
-            }}
-            onRemoveWidget={handleRemoveWidget}
-            onRetry={() => setRefreshRevision((revision) => revision + 1)}
-          />
+          {/* Keep the 12-column editing canvas scrollable without shrinking the widget library. */}
+          <div style={{ minWidth: isEditing ? 1200 : 0 }}>
+            <DashboardGrid
+              layout={currentLayout}
+              data={data}
+              loading={loading}
+              isEditing={isEditing && !pendingLayout}
+              onLayoutChange={(newLayout) => {
+                if (isEditing && !pendingLayout) setEditLayout(newLayout);
+              }}
+              onRemoveWidget={handleRemoveWidget}
+              onRetry={() => setRefreshRevision((revision) => revision + 1)}
+            />
+          </div>
         </div>
       </div>
       <Modal title={t("tasks.goalFollowUp", "目标跟进")} open={Boolean(qualityTask)} onCancel={() => setQualityTask(undefined)} footer={null}>

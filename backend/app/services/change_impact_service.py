@@ -30,6 +30,7 @@ def _calculate_impact_score(result: ChangeImpactResult) -> int:
 async def _create_audit_log(
     db: AsyncSession,
     user_id: uuid.UUID,
+    factory_id: uuid.UUID,
     action: str,
     target_type: str,
     target_id: uuid.UUID,
@@ -42,6 +43,7 @@ async def _create_audit_log(
         action=action,
         changed_fields=detail or {},
         operated_by=user_id,
+        factory_id=factory_id,
     )
     db.add(audit_log)
     return audit_log
@@ -71,10 +73,7 @@ class ChangeImpactService:
     ) -> ChangeImpactAnalysisResponse:
         """执行变更影响分析、评分、持久化并记录审计日志。"""
         # 获取 FMEA 以提取 product_line_code
-        fmea_result = await self._db.execute(
-            select(FMEADocument).where(FMEADocument.fmea_id == fmea_id)
-        )
-        fmea = fmea_result.scalar_one_or_none()
+        fmea = await self._db.get(FMEADocument, fmea_id)
         if not fmea:
             raise ValueError(f"FMEA document not found: {fmea_id}")
 
@@ -113,12 +112,12 @@ class ChangeImpactService:
         await validate_factory_invariant(record, self._db)
         self._db.add(record)
         await self._db.flush()
-        await self._db.refresh(record)
 
         # 审计日志
         await _create_audit_log(
             db=self._db,
             user_id=user_id,
+            factory_id=record.factory_id,
             action="ANALYZE",
             target_type="change_impact_analysis",
             target_id=record.id,

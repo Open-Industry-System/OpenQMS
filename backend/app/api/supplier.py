@@ -35,15 +35,6 @@ async def _visible_supplier(db: AsyncSession, supplier_id: uuid.UUID, scope: Req
     return supplier
 
 
-def _resolve_allowed_pls(scope: RequestScope) -> list[str] | None:
-    """Resolve allowed product line codes from scope. Returns None for ALL mode, empty list for NONE."""
-    if scope.pl_scope.mode == "NONE":
-        return []
-    elif scope.pl_scope.mode == "EXPLICIT":
-        return scope.pl_scope.codes
-    return None  # ALL mode — no restriction
-
-
 def _decision_version(if_match: str | None = Header(None)) -> datetime | None:
     if if_match is None:
         return None
@@ -65,7 +56,7 @@ async def _decision_target(db: AsyncSession, supplier_id: uuid.UUID, scope: Requ
 
 async def _new_product_scope(db: AsyncSession, scope: RequestScope, factory_id: uuid.UUID, supplied: str | None):
     selected = supplied.strip() if supplied else None
-    allowed = _resolve_allowed_pls(scope)
+    allowed = scope.pl_scope.allowed_codes
     if selected is None and allowed is not None and len(allowed) == 1:
         selected = allowed[0]
     check_product_line_access(selected, scope)
@@ -96,7 +87,7 @@ async def export_suppliers(
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     excel_bytes = await supplier_service.export_suppliers_excel(
         db, status, grade, search,
         allowed_product_line_codes=allowed_pls,
@@ -186,7 +177,7 @@ async def get_stats(
     stats = await supplier_service.get_supplier_stats(
         db,
         factory_id=scope.effective_factory_id,
-        allowed_product_line_codes=_resolve_allowed_pls(scope),
+        allowed_product_line_codes=scope.pl_scope.allowed_codes,
         allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
     return schemas.supplier.SupplierStatsResponse(**stats)
@@ -205,7 +196,7 @@ async def get_expiry_alerts(
     return await supplier_service.get_expiry_alerts(
         db, days,
         factory_id=scope.effective_factory_id,
-        allowed_product_line_codes=_resolve_allowed_pls(scope),
+        allowed_product_line_codes=scope.pl_scope.allowed_codes,
         allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
 
@@ -230,7 +221,7 @@ async def get_quality_dashboard(
         db, start_date, end_date, product_line_code,
         factory_id=scope.effective_factory_id,
         allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
-        allowed_product_line_codes=_resolve_allowed_pls(scope),
+        allowed_product_line_codes=scope.pl_scope.allowed_codes,
         part_no=part_no,
     )
 
@@ -250,7 +241,7 @@ async def get_supplier_quality_detail(
     supplier = await _visible_supplier(db, supplier_id, scope)
     return await supplier_quality_service.get_supplier_quality_detail(
         db, str(supplier_id), start_date, end_date,
-        factory_id=supplier.factory_id, allowed_product_line_codes=_resolve_allowed_pls(scope), part_no=part_no,
+        factory_id=supplier.factory_id, allowed_product_line_codes=scope.pl_scope.allowed_codes, part_no=part_no,
     )
 
 
@@ -274,7 +265,7 @@ async def get_supplier_compare(
         await _visible_supplier(db, item, scope)
     return await supplier_quality_service.get_supplier_compare(
         db, [str(item) for item in ids], start_date, end_date,
-        factory_id=scope.effective_factory_id, allowed_product_line_codes=_resolve_allowed_pls(scope), part_no=part_no,
+        factory_id=scope.effective_factory_id, allowed_product_line_codes=scope.pl_scope.allowed_codes, part_no=part_no,
     )
 
 
@@ -296,7 +287,7 @@ async def export_quality_dashboard(
         db, start_date, end_date, product_line_code,
         factory_id=scope.effective_factory_id,
         allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
-        allowed_product_line_codes=_resolve_allowed_pls(scope),
+        allowed_product_line_codes=scope.pl_scope.allowed_codes,
         part_no=part_no,
     )
     filename = f"supplier_quality_{date_type.today().strftime('%Y%m%d')}.xlsx"
@@ -322,7 +313,7 @@ async def list_suppliers(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
 
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     if allowed_pls is not None and not allowed_pls:
         return schemas.supplier.SupplierListResponse(
             items=[], total=0, page=page, page_size=page_size,
@@ -380,7 +371,7 @@ async def get_supplier_related(
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
     supplier = await _visible_supplier(db, supplier_id, scope)
     return await supplier_service.get_supplier_related(
-        db, supplier, allowed_product_line_codes=_resolve_allowed_pls(scope),
+        db, supplier, allowed_product_line_codes=scope.pl_scope.allowed_codes,
     )
 
 

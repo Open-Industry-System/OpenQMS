@@ -107,7 +107,6 @@ if [[ "$mac_preview" == true ]]; then
 else
   install -m 0644 "$repo/deploy/production-edge-Caddyfile" /etc/openqms/production-edge-Caddyfile
 fi
-install -m 0644 "$repo/deploy/preview-Caddyfile" /etc/openqms/preview-Caddyfile
 cat > /etc/sudoers.d/openqms-deploy <<'EOF'
 openqms-deploy ALL=(root) NOPASSWD: /usr/local/sbin/openqms-deploy-receiver *
 EOF

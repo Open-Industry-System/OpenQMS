@@ -38,8 +38,8 @@
   /* 文本 */
   --qf-text-primary: #f0f2f5;
   --qf-text-secondary: #8b93a7;
-  --qf-text-tertiary: #5c6477;
-  --qf-text-disabled: #4b5163;
+  --qf-text-tertiary: #858fa6;
+  --qf-text-disabled: #747e93;
 
   /* 字体 */
   --qf-font-display: "优设标题黑", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -245,12 +245,30 @@ body {
 
 .qf-page__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--qf-space-md);
   margin-bottom: var(--qf-space-lg);
   padding-bottom: var(--qf-space-md);
   border-bottom: 1px solid var(--qf-divider);
+}
+
+.qf-page__header > div {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.qf-page__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qf-page__actions,
+.qf-page__actions > .ant-space {
+  flex-wrap: wrap;
 }
 
 .qf-page__title {
@@ -511,4 +529,49 @@ body {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+}
+
+.ant-drawer .ant-drawer-content-wrapper {
+  max-width: 100%;
+}
+
+/* Keep the title and actions in view. Only the form body needs to scroll. */
+.ant-modal-wrap:not(.ant-modal-centered) {
+  display: flex;
+}
+
+.ant-modal-wrap > .ant-modal {
+  top: 0;
+  margin-block: auto;
+  padding-bottom: 0;
+}
+
+.ant-modal-wrap .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 32px);
+}
+
+.ant-modal-wrap .ant-modal-header {
+  padding-inline-end: 32px;
+  overflow-wrap: anywhere;
+}
+
+.ant-modal-wrap .ant-modal-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ant-modal-wrap .ant-modal-footer {
+  flex-shrink: 0;
+}
+
+@media (max-width: 767px) {
+  .qf-page {
+    padding: var(--qf-space-sm);
+  }
+
+  .qf-card__header {
+    flex-wrap: wrap;
+  }
 }

@@ -464,6 +464,41 @@ async def _complaint_has_other_rmas(
     return (result.scalar() or 0) > 0
 
 
+async def _list_page(
+    db: AsyncSession,
+    model: type[Customer] | type[CustomerComplaint] | type[RMARecord],
+    conditions: list,
+    page: int,
+    page_size: int,
+    *,
+    factory_id: uuid.UUID | None,
+    allowed_factory_ids: list[uuid.UUID] | None,
+    product_line: str | None = None,
+    allowed_product_line_codes: list[str] | None = None,
+):
+    """Apply the same access limits before counting and paging customer quality rows."""
+    if allowed_factory_ids is not None:
+        if not allowed_factory_ids or (factory_id is not None and factory_id not in allowed_factory_ids):
+            return [], 0
+        if factory_id is None:
+            conditions.append(model.factory_id.in_(allowed_factory_ids))
+    if factory_id is not None:
+        conditions.append(model.factory_id == factory_id)
+
+    if allowed_product_line_codes is not None:
+        if not allowed_product_line_codes or (product_line and product_line not in allowed_product_line_codes):
+            return [], 0
+        if not product_line:
+            conditions.append(model.product_line_code.in_(allowed_product_line_codes))
+    if product_line:
+        conditions.append(model.product_line_code == product_line)
+
+    query = select(model).where(*conditions).order_by(model.created_at.desc())
+    rows = await db.scalars(query.offset((page - 1) * page_size).limit(page_size))
+    total = await db.scalar(select(func.count()).select_from(model).where(*conditions))
+    return list(rows), total or 0
+
+
 async def list_customers(
     db: AsyncSession,
     page: int = 1,
@@ -478,18 +513,11 @@ async def list_customers(
         conditions.append(or_(Customer.customer_code.ilike(pattern), Customer.name.ilike(pattern)))
     if segment:
         conditions.append(Customer.segment == segment)
-    # Customer master data belongs to a factory and has no product-line column.
-    query = apply_scope_filter(
-        select(Customer).where(*conditions), Customer, Module.CUSTOMER_QUALITY,
-        scope.factory_scope, scope.effective_factory_id, scope.pl_scope, scope.user, db,
+    return await _list_page(
+        db, Customer, conditions, page, page_size,
+        factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
-    count_query = select(func.count()).select_from(query.subquery())
-    query = query.order_by(Customer.created_at.desc())
-    query = query.offset((page - 1) * page_size).limit(page_size)
-
-    result = await db.execute(query)
-    total = (await db.execute(count_query)).scalar() or 0
-    return list(result.scalars().all()), total
 
 
 async def get_customer(db: AsyncSession, customer_id: uuid.UUID) -> Customer | None:
@@ -719,16 +747,10 @@ async def list_complaints(
     assignee_id: uuid.UUID | None = None,
     allowed_product_line_codes: list[str] | None = None,
     factory_id: uuid.UUID | None = None,
+    *,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
 ) -> tuple[list[CustomerComplaint], int]:
     conditions = []
-    if product_line:
-        conditions.append(CustomerComplaint.product_line_code == product_line)
-    if allowed_product_line_codes is not None:
-        if product_line:
-            # User filter already applied above; verify it's in allowed set
-            pass
-        else:
-            conditions.append(CustomerComplaint.product_line_code.in_(allowed_product_line_codes))
     if customer_id:
         conditions.append(CustomerComplaint.customer_id == customer_id)
     if status:
@@ -754,20 +776,11 @@ async def list_complaints(
                 ),
             )
         )
-    if factory_id is not None:
-        conditions.append(CustomerComplaint.factory_id == factory_id)
-
-    query = select(CustomerComplaint)
-    count_query = select(func.count()).select_from(CustomerComplaint)
-    if conditions:
-        query = query.where(*conditions)
-        count_query = count_query.where(*conditions)
-    query = query.order_by(CustomerComplaint.created_at.desc())
-    query = query.offset((page - 1) * page_size).limit(page_size)
-
-    result = await db.execute(query)
-    total = (await db.execute(count_query)).scalar() or 0
-    return list(result.scalars().all()), total
+    return await _list_page(
+        db, CustomerComplaint, conditions, page, page_size,
+        factory_id=factory_id, allowed_factory_ids=allowed_factory_ids,
+        product_line=product_line, allowed_product_line_codes=allowed_product_line_codes,
+    )
 
 
 async def get_complaint(
@@ -1214,13 +1227,10 @@ async def list_rma_records(
     assignee_id: uuid.UUID | None = None,
     allowed_product_line_codes: list[str] | None = None,
     factory_id: uuid.UUID | None = None,
+    *,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
 ) -> tuple[list[RMARecord], int]:
     conditions = []
-    if product_line:
-        conditions.append(RMARecord.product_line_code == product_line)
-    if allowed_product_line_codes is not None:
-        if not product_line:
-            conditions.append(RMARecord.product_line_code.in_(allowed_product_line_codes))
     if customer_id:
         conditions.append(RMARecord.customer_id == customer_id)
     if complaint_id:
@@ -1231,20 +1241,11 @@ async def list_rma_records(
         conditions.append(RMARecord.responsibility == responsibility)
     if assignee_id:
         conditions.append(RMARecord.assignee_id == assignee_id)
-    if factory_id is not None:
-        conditions.append(RMARecord.factory_id == factory_id)
-
-    query = select(RMARecord)
-    count_query = select(func.count()).select_from(RMARecord)
-    if conditions:
-        query = query.where(*conditions)
-        count_query = count_query.where(*conditions)
-    query = query.order_by(RMARecord.created_at.desc())
-    query = query.offset((page - 1) * page_size).limit(page_size)
-
-    result = await db.execute(query)
-    total = (await db.execute(count_query)).scalar() or 0
-    return list(result.scalars().all()), total
+    return await _list_page(
+        db, RMARecord, conditions, page, page_size,
+        factory_id=factory_id, allowed_factory_ids=allowed_factory_ids,
+        product_line=product_line, allowed_product_line_codes=allowed_product_line_codes,
+    )
 
 
 async def get_rma_record(db: AsyncSession, rma_id: uuid.UUID) -> RMARecord | None:

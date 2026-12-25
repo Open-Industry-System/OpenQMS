@@ -138,6 +138,8 @@
   - ⚠️ 双写一致性：依赖 outbox + 重试，未做强校验脚本
   - ⚠️ 部署多一个服务（docker-compose 已含）
 
+**2026-12-13 隔离验证补充**　[单存储模式](deployment.md#postgresql-单存储模式)以 `postgres` 显式关闭图投影。保留原 `jsonb` 模式，避免已有 PostgreSQL 读取环境升级后静默停止维护 Neo4j。FMEA 审计、版本、控制计划与嵌入事件不受影响。单库运行期间的改动不会进入图同步队列，恢复 Neo4j 读取前须停写重建并核对数据。尚未切换生产默认配置。
+
 ## ADR-0011 — Agent 框架不用 pydantic-ai，自研轻量 harness 直接调 openai/anthropic SDK
 
 - **日期**：2026-06-15

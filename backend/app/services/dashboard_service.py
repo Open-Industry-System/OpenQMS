@@ -129,11 +129,11 @@ async def _risks(db, access, codes):
 
     if "fmea" not in access.modules:
         return
-    docs = select(FMEADocument.fmea_id, FMEADocument.document_no, FMEADocument.graph_data)
-    for doc_id, doc_no, graph in await db.execute(access.restrict(docs, FMEADocument, codes)):
+    docs = select(FMEADocument.fmea_id, FMEADocument.document_no, FMEADocument.graph_data, FMEADocument.fmea_type)
+    for doc_id, doc_no, graph, fmea_type in await db.execute(access.restrict(docs, FMEADocument, codes)):
         if not isinstance(graph, dict):
             continue
-        for row in build_rpn_rows(graph.get("nodes", []), graph.get("edges", [])):
+        for row in build_rpn_rows(graph.get("nodes", []), graph.get("edges", []), fmea_type):
             s, o, d = row.get("severity", 0), row.get("occurrence", 0), row.get("detection", 0)
             if s > 0 and o > 0 and d > 0:
                 yield doc_id, doc_no, row.get("failure_mode", ""), s * o * d

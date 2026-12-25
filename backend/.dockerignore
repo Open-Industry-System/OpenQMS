@@ -1,10 +1,10 @@
 .venv
 .venv312
 venv
-__pycache__
+**/__pycache__
 .pytest_cache
 tests
-*.pyc
+**/*.pyc
 *.log
 .env*
 pi-agent/node_modules

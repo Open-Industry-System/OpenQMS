@@ -108,7 +108,7 @@ async def request_as(db, actors, monkeypatch):
 
 @pytest.fixture
 async def make_gauge(db, lines, actors):
-    async def create():
+    async def create(*, calibrated=True):
         gauge = Gauge(
             gauge_no=f"PG-{uuid4().hex[:8]}",
             name="OP20 位移量仪",
@@ -123,6 +123,8 @@ async def make_gauge(db, lines, actors):
         )
         db.add(gauge)
         await db.flush()
+        if not calibrated:
+            return gauge
         db.add(
             GaugeCalibration(
                 gauge_id=gauge.gauge_id,
@@ -616,3 +618,13 @@ async def test_msa14_historical_control_plan_keeps_then_used_study(db, request_a
     snapshot = json.dumps(historical, ensure_ascii=False)
     assert str(first.study_id) in snapshot
     assert str(newer.study_id) not in snapshot
+
+
+async def test_msa14_delete_cannot_clear_control_plan_gauge(db, request_as, required_plan, make_gauge):
+    gauge = await make_gauge(calibrated=False)
+    _, item, _, _ = await required_plan(gauge=gauge)
+    expected_id = gauge.gauge_id
+    response = await request_as("engineer", "DELETE", f"/gauges/{expected_id}")
+    await db.refresh(item)
+    assert response.status_code in {400, 409}, (response.status_code, item.gauge_id)
+    assert item.gauge_id == expected_id

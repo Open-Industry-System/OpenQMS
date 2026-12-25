@@ -22,7 +22,7 @@ export default function ERPTraceabilityPage() {
   const [loading, setLoading] = useState(false);
 
   const handleSearch = async () => {
-    if (!lotNo.trim()) return;
+    if (loading || !lotNo.trim()) return;
     setLoading(true);
     try {
       const res = await queryERPTraceability(lotNo.trim(), direction);
@@ -45,21 +45,23 @@ export default function ERPTraceabilityPage() {
       <DataCard title={t("traceability.cardTitle", "追溯查询")}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 16, marginBottom: 16, alignItems: "center" }}>
           <Input
-            placeholder={t("traceability.searchPlaceholder", "输入批次号")}
+            placeholder={t("traceability.lotPlaceholder")}
             value={lotNo}
-            onChange={(e) => setLotNo(e.target.value)}
+            disabled={loading}
+            onChange={(e) => { setLotNo(e.target.value); setResult(null); }}
             onPressEnter={handleSearch}
             style={{ width: 300, maxWidth: "100%" }}
           />
           <Radio.Group
             value={direction}
-            onChange={(e) => setDirection(e.target.value)}
+            disabled={loading}
+            onChange={(e) => { setDirection(e.target.value); setResult(null); }}
           >
             <Radio.Button value="forward">{t("traceability.direction.forward", "正向（原料 → 客户）")}</Radio.Button>
             <Radio.Button value="backward">{t("traceability.direction.backward", "反向（客户 → 原料）")}</Radio.Button>
           </Radio.Group>
-          <Button type="primary" onClick={handleSearch} loading={loading}>
-            {t("traceability.actions.search", "查询")}
+          <Button type="primary" disabled={!lotNo.trim()} onClick={handleSearch} loading={loading}>
+            {t("traceability.search")}
           </Button>
         </div>
 

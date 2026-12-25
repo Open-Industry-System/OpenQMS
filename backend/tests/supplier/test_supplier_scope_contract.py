@@ -463,6 +463,31 @@ async def test_sup13_review_triggers_appear_in_workbench_without_automatic_suppl
     )
 
 
+async def test_sup13_review_uses_factory_midnight_for_iqc_and_expired_certificates(db, scope_setup, send):
+    users, lines = scope_setup
+    line = lines["pump"]
+    supplier = await add_supplier(db, line, users["manager"])
+    await add_cert(db, supplier, expiry_date=date(2026, 12, 24))
+    db.add(IqcInspection(
+        inspection_no=f"IQC-MIDNIGHT-{uuid4().hex[:8]}", supplier_id=supplier.supplier_id,
+        product_line_code=line.code, factory_id=line.factory_id, part_no="OR-PV42",
+        has_safety_defect=True, inspection_result="rejected", status="judged",
+        lot_qty=1000, defect_qty=100, inspection_date=date(2026, 12, 25),
+    ))
+    await db.flush()
+
+    async def reviews(as_of):
+        summary = response_json(await send("manager", "GET", SUMMARY, params={"as_of": as_of}))
+        return [task for task in summary["my_tasks"] if task.get("task_kind") == "supplier_reassessment"
+                and task["task_id"] == str(supplier.supplier_id)]
+
+    assert await reviews("2026-12-24T15:59:59Z") == []
+    local = await reviews("2026-12-25T00:00:00+08:00")
+    assert len(local) == 1
+    assert {item["type"] for item in local[0]["sources"]} == {"iqc", "certificate"}
+    assert await reviews("2026-12-24T16:00:00Z") == local
+
+
 async def test_sup13_unresolved_scar_preserves_source_when_restoring_supply(db, scope_setup, send):
     users, lines = scope_setup
     manager, line = users["manager"], lines["pump"]

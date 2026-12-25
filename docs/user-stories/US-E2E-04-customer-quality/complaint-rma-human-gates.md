@@ -111,11 +111,15 @@
 
 分别用只读、客户质量、仓库、质量审批及范围外账号测试页面和直接请求。核对同厂其他产品线、跨厂、跨租户的客诉、RMA、附件、导出和关联单据。仓库可记录获准收货和处置，责任确认、正式外发和关闭按授权校验。发送给客户的报告只包含对应客户可获准查看的证据。
 
+核对客诉和 RMA 列表的明细、总数和分页。指定产品线只能缩小授权范围。不限产线的多工厂账号不选厂时，只能看到获准工厂的记录和客户。撤销全部工厂授权后，使用原会话再次查询，列表与客户选择器均应为空。
+
 ### CQ-20　重复和并发处理保留一条有效记录
 
 测试两人同时确认同一收货序列号、并发关闭和重开、回复送出后响应超时、跨单据关联写入失败。核对有效单据、实收数量、回复版本、审批和审计记录一致。恢复后重试应回到同一处理记录或提示冲突，并保留实际已发生的执行证据。
 
 ## 可执行测试与实测结果
+
+2026-12-13，隔离 PostgreSQL 对照验证新增的 5 项 CQ-19 用例。修改前 1 项通过、4 项失败，修改后 5 项全部通过。客诉与退货后端门禁由 186 项增至 191 项，全部通过。
 
 2026-12-02，独立 PostgreSQL 运行投诉与退货全套门禁，186 项全部通过，其中独立 Excel 校验器 30 项。真实 Chromium 10 项全部通过。前一轮同模块后端基线为 76 通过、105 失败。该轮工作台全套交叉复查 18 通过，既有 47 个失败用例与基线一致。
 
@@ -123,7 +127,7 @@
 |---|---|---:|
 | [客诉登记、回复、结案与复发](../../../backend/tests/complaint_rma_gates/test_complaint_contract.py) | CQ-01–07 | 34 / 0 |
 | [RMA 授权、收货、分析、归责和处置](../../../backend/tests/complaint_rma_gates/test_rma_contract.py) | CQ-08–14 | 64 / 0 |
-| [单据关联、PPM、授权与真实并发](../../../backend/tests/complaint_rma_gates/test_cq_integration_contract.py) | CQ-15–17、19–20 | 54 / 0 |
+| [单据关联、PPM、授权与真实并发](../../../backend/tests/complaint_rma_gates/test_cq_integration_contract.py) | CQ-15–17、19–20 | 59 / 0 |
 | [客诉及 RMA 正式报告接口](../../../backend/tests/complaint_rma_gates/test_closeout_report_contract.py) | CQ-18 | 4 / 0 |
 | [浏览器验收](../../../frontend/e2e/specs/m1-core/complaint-rma-gates.spec.ts) | CQ-01、06、09、14–15、18–19 | 10 / 0 |
 | [Excel 校验器与参考数据](../../../backend/tests/complaint_rma_gates/test_closeout_report_contract.py) | CQ-18 校验器 | 30 / 0 |

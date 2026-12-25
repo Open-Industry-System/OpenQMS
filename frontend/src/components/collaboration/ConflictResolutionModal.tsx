@@ -59,7 +59,7 @@ export default function ConflictResolutionModal({
                   </span>
                 )}
                 {change.type === "removed" && (
-                  <span style={{ color: "#cf1322" }}>
+                  <span style={{ color: "var(--qf-red)" }}>
                     {t("conflict.removed", { type: change.nodeType, name: change.name })}
                   </span>
                 )}

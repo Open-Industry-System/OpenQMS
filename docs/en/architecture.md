@@ -11,7 +11,7 @@ This document describes the OpenQMS system architecture, permission model, data 
 | Backend | Python 3.11 / FastAPI 0.115 | Async framework, auto-generated OpenAPI docs |
 | ORM | SQLAlchemy 2.0 (async) | UUID v4 primary keys, async sessions |
 | Database | PostgreSQL 15 | JSONB graph model storage, GIN index |
-| Cache | Redis 7 | Configured, caching logic not yet implemented |
+| Cache | Redis 7 | Optional for development and E2E. Production and preview still use the Redis service. |
 | Knowledge Graph | Neo4j 5 Community | FMEA/CP association visualization and intelligent recommendations |
 | AI | External provider configuration | Production starts without Ollama; LLM/embedding providers are configured later in the admin UI |
 | Frontend | React 18 / TypeScript 5.6 | Single-page application |
@@ -256,5 +256,4 @@ All API endpoint paths start with `/api/`. Authentication uses Bearer Token (JWT
 | No test framework | ~~Backend uses manual `test_schema.py`; frontend has no tests~~ Backend migrated to pytest (factory_id fixtures, multi-module regression, API guard tests); frontend covered by vitest for key utils/pages; some legacy modules still need fixture backfill |
 | Refresh session lifetime | Refresh expiry is fixed at issuance. Expired, revoked or replayed credentials require login |
 | No login rate limiting | Login endpoint has no rate limiting |
-| Redis not used | Configured but caching logic is not implemented |
 | Incomplete frontend route guards | `/knowledge-graph`, `/change-impact`, and MES routes lack `requiredModule` guards |

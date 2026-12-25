@@ -133,26 +133,6 @@ async def update_study(
     return study
 
 
-async def delete_study(
-    db: AsyncSession, study: LinearityStudy, user_id: uuid.UUID
-) -> None:
-    db.add(
-        AuditLog(
-            table_name="linearity_studies",
-            record_id=study.study_id,
-            action="DELETE",
-            changed_fields={"study_no": study.study_no, "title": study.title},
-            operated_by=user_id,
-        )
-    )
-    await db.delete(study)
-    try:
-        await db.commit()
-    except IntegrityError as e:
-        await db.rollback()
-        raise ValueError(f"failed to delete linearity study: {e}")
-
-
 async def upsert_measurements(
     db: AsyncSession, study_id: uuid.UUID, measurements: list[dict]
 ) -> list[LinearityMeasurement]:

@@ -25,6 +25,7 @@ from app.models.linearity import LinearityStudy
 from app.models.product_line import ProductLine
 from app.models.spc import InspectionCharacteristic
 from app.models.stability import StabilityStudy
+from app.services.msa_study_service import delete_study
 from app.services import (
     attribute_engine,
     attribute_service,
@@ -205,7 +206,7 @@ async def delete_grr(
         raise HTTPException(status_code=404, detail="GRR study not found")
     _check_factory_access(study, scope, "GRR study")
     try:
-        await grr_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "GRR study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -463,7 +464,7 @@ async def delete_bias(
         raise HTTPException(status_code=404, detail="bias study not found")
     _check_factory_access(study, scope, "Bias study")
     try:
-        await bias_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "bias study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -770,7 +771,7 @@ async def delete_linearity(
 ):
     study = await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
     try:
-        await linearity_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "linearity study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -972,7 +973,7 @@ async def delete_stability(
 ):
     study = await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
     try:
-        await stability_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "stability study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1175,7 +1176,7 @@ async def delete_attribute(
 ):
     study = await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
     try:
-        await attribute_service.delete_study(db, study, scope.user.user_id)
+        await delete_study(db, study, scope.user.user_id)
         return {"message": "attribute study deleted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1274,6 +1275,7 @@ async def list_all_msa_studies(
     page_size: int = Query(20, ge=1, le=100),
     type: str | None = Query(None),
     status: str | None = Query(None),
+    search: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
@@ -1293,6 +1295,7 @@ async def list_all_msa_studies(
         "attribute": (AttributeStudy, "计数型"),
     }
 
+    keyword = (search or "").strip().casefold()
     results = []
     for study_type, (model, type_label) in type_map.items():
         if type and type != study_type:
@@ -1310,6 +1313,10 @@ async def list_all_msa_studies(
                 g = await db.get(Gauge, s.gauge_id)
                 if g and g.factory_id == s.factory_id and g.product_line_code in (None, s.product_line_code):
                     gauge_name = g.name
+            if keyword and not any(
+                keyword in (field or "").casefold() for field in (s.study_no, s.title, gauge_name)
+            ):
+                continue
             results.append(
                 schemas.msa.MsaStudyOverview(
                     study_id=s.study_id,

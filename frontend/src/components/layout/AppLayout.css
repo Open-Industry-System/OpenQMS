@@ -99,7 +99,7 @@ nav > .qf-menu.ant-menu {
   padding: 24px;
 }
 
-@media (max-width: 767px) {
+@media (max-width: 991px) {
   .qf-app .qf-app__sider {
     display: none;
   }
@@ -128,7 +128,7 @@ nav > .qf-menu.ant-menu {
   }
 
   .qf-app__scope .ant-select {
-    flex: 1 1 0;
+    flex: 1 1 120px;
     width: auto;
     min-width: 0;
   }

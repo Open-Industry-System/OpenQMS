@@ -50,7 +50,7 @@ export default function LessonsLearnedModal({ open, loading, data, onClose, onVi
             </Tag>
           </div>
           {(card.root_cause || card.action) && (
-            <div style={{ fontSize: 12, color: "#666", marginTop: 4 }}>
+            <div style={{ fontSize: 12, color: "var(--qf-text-secondary)", marginTop: 4 }}>
               {card.root_cause && <div>{t("lessons.card.rootCause")}{card.root_cause}</div>}
               {card.action && <div>{t("lessons.card.action")}{card.action}</div>}
             </div>
