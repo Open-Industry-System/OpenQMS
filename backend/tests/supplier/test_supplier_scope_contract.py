@@ -463,8 +463,15 @@ async def test_sup13_review_triggers_appear_in_workbench_without_automatic_suppl
     )
 
 
-async def test_sup13_review_uses_factory_midnight_for_iqc_and_expired_certificates(db, scope_setup, send):
+@pytest.mark.parametrize("can_view_iqc", [False, True])
+async def test_sup13_review_uses_factory_midnight_for_iqc_and_expired_certificates(
+    db, scope_setup, send, can_view_iqc,
+):
     users, lines = scope_setup
+    if can_view_iqc:
+        db.add(RolePermission(
+            role_id=users["manager"].role_id, module=Module.IQC, permission_level=PermissionLevel.VIEW,
+        ))
     line = lines["pump"]
     supplier = await add_supplier(db, line, users["manager"])
     await add_cert(db, supplier, expiry_date=date(2026, 12, 24))
@@ -484,7 +491,8 @@ async def test_sup13_review_uses_factory_midnight_for_iqc_and_expired_certificat
     assert await reviews("2026-12-24T15:59:59Z") == []
     local = await reviews("2026-12-25T00:00:00+08:00")
     assert len(local) == 1
-    assert {item["type"] for item in local[0]["sources"]} == {"iqc", "certificate"}
+    expected = {"iqc", "certificate"} if can_view_iqc else {"certificate"}
+    assert {item["type"] for item in local[0]["sources"]} == expected
     assert await reviews("2026-12-24T16:00:00Z") == local
 
 
