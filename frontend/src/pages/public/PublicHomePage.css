@@ -204,6 +204,37 @@
   border-color: var(--public-home-accent);
 }
 
+.public-home__button--share {
+  /* Keep the shorter copy confirmation on the same row as the action. */
+  min-width: 132px;
+  border: 0;
+  padding-inline: 8px;
+  background: transparent;
+  color: var(--public-home-accent);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.public-home__manual-copy {
+  display: block;
+  margin-top: 12px;
+  font-size: 0.9rem;
+}
+
+.public-home__manual-copy textarea {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--public-home-border);
+  border-radius: 8px;
+  background: var(--public-home-elevated);
+  color: inherit;
+  font: inherit;
+  overflow-wrap: anywhere;
+  resize: vertical;
+}
+
 .public-home__text-link {
   border: 1px solid transparent;
   color: var(--public-home-text-secondary);

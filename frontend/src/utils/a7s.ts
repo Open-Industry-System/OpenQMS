@@ -10,18 +10,25 @@ declare global {
   }
 }
 
-export function a7sLoginPath(landingParams: URLSearchParams, demo = false) {
-  const loginParams = new URLSearchParams();
-  if (demo) loginParams.set("demo", "viewer");
-
-  // Keep the campaign available if the visitor clicks through before A7s loads.
+// Keep attribution in the pre-login URL only, including when A7s loads after a redirect.
+function campaignPath(path: "/" | "/login", landingParams: URLSearchParams, demo = false) {
+  const params = new URLSearchParams();
+  if (demo) params.set("demo", "viewer");
   for (const key of ["utm_source", "utm_medium", "utm_campaign"]) {
     const value = landingParams.get(key);
-    if (value && CAMPAIGN_VALUE.test(value)) loginParams.set(key, value);
+    if (value && CAMPAIGN_VALUE.test(value)) params.set(key, value);
   }
 
-  const query = loginParams.toString();
-  return query ? `/login?${query}` : "/login";
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+export function a7sHomePath(landingParams: URLSearchParams) {
+  return campaignPath("/", landingParams);
+}
+
+export function a7sLoginPath(landingParams: URLSearchParams, demo = false) {
+  return campaignPath("/login", landingParams, demo);
 }
 
 export function track(...args: EventArgs) {

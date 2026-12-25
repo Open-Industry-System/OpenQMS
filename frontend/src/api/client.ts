@@ -1,6 +1,7 @@
 import axios from "axios";
 import { capaRequestOwner } from "./capaRequestOwnership";
 import { AuthGenerationChangedError } from "../utils/authGeneration";
+import { a7sLoginPath } from "../utils/a7s";
 import { classifyToken, getTokenSubject } from "../utils/jwt";
 import { useAuthStore } from "../store/authStore";
 
@@ -34,11 +35,9 @@ function bearerToken(headers: { Authorization?: unknown; get?: (name: string) =>
 function rejectForCurrentSession(error: unknown, request: { headers: { Authorization?: unknown; get?: (name: string) => unknown } }) {
   const requestToken = bearerToken(request.headers);
   const storedToken = localStorage.getItem("access_token");
-  if (storedToken === requestToken) {
-    useAuthStore.getState().logout();
-    window.location.href = "/login";
-  } else if (!storedToken) {
-    window.location.href = "/login";
+  if (storedToken === requestToken || !storedToken) {
+    if (storedToken === requestToken) useAuthStore.getState().logout();
+    window.location.href = a7sLoginPath(new URLSearchParams(window.location.search));
   }
   return Promise.reject(error);
 }

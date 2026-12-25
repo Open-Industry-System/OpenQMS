@@ -81,18 +81,30 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 ##### 推广归因与验收
 
-对外分享时使用以下首页链接。第一轮推广统一用 `utm_campaign=openqms_demo`，按分发渠道使用表中的来源和媒介。后续活动可换活动名，来源和媒介沿用现有值。登录页只接收由 1 到 64 个小写字母、数字或下划线组成的标签值。推广参数使用表中的通用命名，避免加入联系人、公司、单据或口令。
+按分发位置复制完整链接。用 `utm_source` 标记来源，用 `utm_medium` 区分同一来源的不同入口。对外推广统一使用 `utm_campaign=openqms_demo`，正式站内部验收单独使用 `openqms_demo_qa`。PR 预览站不加载 A7s。每个标签值限 1 到 64 个小写字母、数字或下划线，避免加入联系人、公司、单据或口令。
 
 | 用途 | 可复制链接 |
 |------|-----------|
+| GitHub About | `https://qms.smartindustry.world/?utm_source=github&utm_medium=about&utm_campaign=openqms_demo` |
+| GitHub 中文 README | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_cn&utm_campaign=openqms_demo` |
+| GitHub 英文 README | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_en&utm_campaign=openqms_demo` |
+| 微信好友 | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=friend&utm_campaign=openqms_demo` |
+| 微信群 | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=group&utm_campaign=openqms_demo` |
+| 朋友圈 | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=moments&utm_campaign=openqms_demo` |
+| 飞书 | `https://qms.smartindustry.world/?utm_source=feishu&utm_medium=share&utm_campaign=openqms_demo` |
+| 官网首页复制分享 | `https://qms.smartindustry.world/?utm_source=openqms&utm_medium=share&utm_campaign=openqms_demo` |
 | 团队转发 | `https://qms.smartindustry.world/?utm_source=openqms_team&utm_medium=share&utm_campaign=openqms_demo` |
 | 合作伙伴 | `https://qms.smartindustry.world/?utm_source=partner&utm_medium=referral&utm_campaign=openqms_demo` |
 | 社群 | `https://qms.smartindustry.world/?utm_source=community&utm_medium=social&utm_campaign=openqms_demo` |
 | 内部验收 | `https://qms.smartindustry.world/?utm_source=internal_qa&utm_medium=internal&utm_campaign=openqms_demo_qa` |
 
+公开演示开启后，首页的「分享体验链接」会复制当前站点的首页地址，仅附加固定的 `openqms / share / openqms_demo` 标签。剪贴板不可用时可以手动复制。该标签标识分享按钮，无法推断转发平台。要区分微信好友、微信群和朋友圈，请直接分发上表中对应的链接。
+
+点击首页 Logo、进入登录页、未登录打开业务链接或会话失效返回登录页时，只从当前地址传递合法的三项 UTM。登录成功后进入不带参数的 `/dashboard`。应用不跨访问保存推广参数，无标签的直接访问仍可能归为 Direct。
+
 1. 发布前在独立浏览器会话验证内部验收链接。隔离测试中拦截 A7s 请求，核对首页 `pageview`、登录页 `pageview` 和 `login_succeeded` 带三项 UTM，整个流程沿用同一浏览器访客 ID。首页将标签带到登录页，脚本若在登录页才加载，仍能采集标签。登录后的 `/dashboard` 使用干净地址。部署后获准做公网核验时，用内部验收链接复用登录页上已有的演示账号走一次，再查 A7s。 [A7s 统计维度](https://a7s.ai/docs/api#filters--dimensions)
 2. 在 A7s 选同一日期范围和真人口径，以 `utm_source` 查看各来源的去重访客。用只读 `get_breakdown`（`dimension=utm_source`、`lens=human`）读取访客，再叠加 `event is login_succeeded` 读取各来源的登录成功访客。公网核验应能在两次查询里找到 `internal_qa`。如果只出现在访客查询，先核对登录事件、日期和落地归因，再使用来源转化数据。 [A7s MCP 工具](https://a7s.ai/docs/mcp)
-3. 推广报表将两次查询都限定为 `campaign is openqms_demo`，按来源并列报告访客和登录成功访客。内部验收单独查看，跨来源汇总使用站点的去重查询。
+3. 推广报表将两次查询都限定为 `campaign is openqms_demo`，按来源并列报告访客和登录成功访客。比较 GitHub 各入口时，再限定 `utm_source is github` 并按 `utm_medium` 细分。内部验收单独查看，跨来源汇总使用站点的去重查询。
 
 ### 1.2 环境文件与生产包装器
 

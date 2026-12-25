@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
-import { Routes, Route, Navigate, Outlet } from "react-router-dom";
+import { Routes, Route, Navigate, Outlet, useSearchParams } from "react-router-dom";
 import { Spin } from "antd";
 import { classifyToken } from "./utils/jwt";
+import { a7sLoginPath } from "./utils/a7s";
 import { useAuthStore } from "./store/authStore";
 import { usePermission } from "./hooks/usePermission";
 import type { ModuleKey } from "./hooks/usePermission";
@@ -99,6 +100,7 @@ function ProtectedRoute({ children, requiredModule, requireAdmin }: { children: 
   const refreshAttemptedToken = useRef<string | null>(null);
   const refreshInFlight = useRef(false);
   const tokenState = classifyToken(token);
+  const [landingParams] = useSearchParams();
 
   useEffect(() => {
     const logoutIfCurrent = (candidate: string) => {
@@ -130,7 +132,7 @@ function ProtectedRoute({ children, requiredModule, requireAdmin }: { children: 
   }, [token, tokenState, user, loading, fetchUser, tryRefreshToken, logout]);
 
   if (tokenState === "missing" || tokenState === "malformed") {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={a7sLoginPath(landingParams)} replace />;
   }
 
   if (tokenState === "expired" || !user) {

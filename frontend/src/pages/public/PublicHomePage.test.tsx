@@ -15,8 +15,14 @@ vi.mock("../../store/authStore", () => ({
   useAuthStore: (selector: (state: typeof auth) => unknown) => selector(auth),
 }));
 
-function renderPage() {
-  return render(<MemoryRouter><PublicHomePage /></MemoryRouter>);
+function renderPage(entry = "/") {
+  return render(<MemoryRouter initialEntries={[entry]}><PublicHomePage /></MemoryRouter>);
+}
+
+function enableDemo() {
+  vi.stubEnv("VITE_PUBLIC_DEMO_ENABLED", "true");
+  vi.stubEnv("VITE_PUBLIC_DEMO_USERNAME", "viewer");
+  vi.stubEnv("VITE_PUBLIC_DEMO_PASSWORD", "demo-test-password");
 }
 
 beforeEach(async () => {
@@ -63,16 +69,41 @@ describe("PublicHomePage", () => {
   it("hides the demo CTA when demo config is disabled", () => {
     renderPage();
     expect(screen.queryByRole("link", { name: "Online demo" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Share demo link" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Enter system" })[0]).toHaveAttribute("href", "/login");
+  });
+
+  it("keeps the campaign on the logo and demo but shares a fresh link without visitor data", async ({ onTestFinished }) => {
+    enableDemo();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const campaign = "utm_source=github&utm_medium=referral&utm_campaign=openqms_demo";
+    renderPage(`/?${campaign}&token=private#secret`);
+    expect(screen.getByRole("link", { name: /OpenQMS/ })).toHaveAttribute("href", `/?${campaign}`);
+    fireEvent.click(screen.getByRole("button", { name: "Share demo link" }));
+    expect(await screen.findByRole("button", { name: "Link copied" })).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/?utm_source=openqms&utm_medium=share&utm_campaign=openqms_demo`);
+    expect(screen.getByRole("link", { name: "Online demo" })).toHaveAttribute("href", `/login?demo=viewer&${campaign}`);
+  });
+
+  it("lets visitors manually copy the public link if clipboard access fails", async ({ onTestFinished }) => {
+    enableDemo();
+    await i18n.changeLanguage("zh-CN");
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    renderPage("/?utm_source=other&email=private#secret");
+    fireEvent.click(screen.getByRole("button", { name: "分享体验链接" }));
+    const link = await screen.findByRole("textbox", { name: "请手动复制体验链接" });
+    expect(link).toHaveAttribute("readonly");
+    expect(link).toHaveValue(`${window.location.origin}/?utm_source=openqms&utm_medium=share&utm_campaign=openqms_demo`);
   });
 
   it("tracks both system entries and the configured demo links without account data", ({ onTestFinished }) => {
     const tracker = vi.fn();
     vi.stubGlobal("a7s", tracker);
     onTestFinished(() => { vi.unstubAllGlobals(); });
-    vi.stubEnv("VITE_PUBLIC_DEMO_ENABLED", "true");
-    vi.stubEnv("VITE_PUBLIC_DEMO_USERNAME", "viewer");
-    vi.stubEnv("VITE_PUBLIC_DEMO_PASSWORD", "demo-test-password");
+    enableDemo();
     renderPage();
     expect(screen.getByRole("link", { name: "Online demo" })).toHaveAttribute("href", "/login?demo=viewer");
     for (const link of screen.getAllByRole("link", { name: "Enter system" })) fireEvent.click(link);

@@ -31,6 +31,31 @@ The home page reports `system_entry_clicked` with only `position=nav` or `hero`,
 
 After deployment, sign in from the home page and check **Verify live site** in A7s. Confirm one page view per path change, masked identifiers on detail pages and no requests to A7s on previews. Review and save the [prefilled funnels](../deployment.md#公开演示站的-a7s-统计) subject to the site's funnel limit.
 
+##### Campaign links and verification
+
+Copy the full link for each placement. Use `utm_source` for the source and `utm_medium` to distinguish placements within that source. Public campaigns use `openqms_demo`. For internal checks on production, use `openqms_demo_qa` to separate QA traffic. PR previews do not load A7s. Keep each tag to 1–64 lowercase letters, digits or underscores. Omit contact details, company names, document IDs and credentials.
+
+| Placement | Link to copy |
+|------|-----------|
+| GitHub About | `https://qms.smartindustry.world/?utm_source=github&utm_medium=about&utm_campaign=openqms_demo` |
+| GitHub README (Chinese) | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_cn&utm_campaign=openqms_demo` |
+| GitHub README (English) | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_en&utm_campaign=openqms_demo` |
+| WeChat direct message | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=friend&utm_campaign=openqms_demo` |
+| WeChat group | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=group&utm_campaign=openqms_demo` |
+| WeChat Moments | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=moments&utm_campaign=openqms_demo` |
+| Feishu | `https://qms.smartindustry.world/?utm_source=feishu&utm_medium=share&utm_campaign=openqms_demo` |
+| Link copied on the demo home page | `https://qms.smartindustry.world/?utm_source=openqms&utm_medium=share&utm_campaign=openqms_demo` |
+| Team sharing | `https://qms.smartindustry.world/?utm_source=openqms_team&utm_medium=share&utm_campaign=openqms_demo` |
+| Partner referral | `https://qms.smartindustry.world/?utm_source=partner&utm_medium=referral&utm_campaign=openqms_demo` |
+| Community | `https://qms.smartindustry.world/?utm_source=community&utm_medium=social&utm_campaign=openqms_demo` |
+| Internal QA | `https://qms.smartindustry.world/?utm_source=internal_qa&utm_medium=internal&utm_campaign=openqms_demo_qa` |
+
+When public demos are enabled, **Share demo link** copies the current site's home page with only the fixed `openqms / share / openqms_demo` tags. If the clipboard is unavailable, copy the link manually. These tags identify the share button. Use the dedicated WeChat links above to distinguish direct messages, groups and Moments.
+
+The home page logo, sign-in links and redirects to sign-in from protected pages or expired sessions carry forward only the three valid UTM fields from the current URL. Successful sign-in opens a clean `/dashboard`. The app does not store tags across visits. Untagged visits may still appear as Direct.
+
+For an authorized production check, open the QA link in a fresh browser session and sign in with a demo account. Check that `internal_qa` appears in A7s for both visitors and visitors with a `login_succeeded` event. For GitHub reports, filter human traffic by `campaign is openqms_demo` and `utm_source is github`, then break down by `utm_medium`. Use a separate site-wide query for unique visitor totals across sources.
+
 ### 1.2 Environment files and the production wrapper
 
 Root `.env` / `.env.production` files are consumed by Compose. On first deployment, `init-production-env.sh` atomically creates a mode-`0600` `.env.production`. Never paste real generated values, DSNs, or private-key contents into documentation, tickets, or chat.
