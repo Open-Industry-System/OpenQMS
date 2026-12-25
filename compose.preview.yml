@@ -88,6 +88,7 @@ services:
     <<: *bounded
     image: neo4j:5-community
     user: neo4j
+    cpuset: "${PREVIEW_NEO4J_CPUSET:-}"
     mem_limit: 1g
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?}
@@ -156,7 +157,7 @@ services:
     <<: *bounded
     image: ${WEB_IMAGE:?immutable image ID required}
     volumes:
-      - /etc/openqms/preview-Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${PREVIEW_CADDYFILE:?}:/etc/caddy/Caddyfile:ro
     networks:
       private: {}
       edge:
