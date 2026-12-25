@@ -22,6 +22,8 @@ python3 scripts/module_gates.py --collect
 
 复查时运行 `make check-module-gates MODULE=quality-workbench LAYER=browser` 和 `make check-module-gates MODULE=iqc LAYER=browser`。WB-01 在 390 像素宽的窗口中打开并关闭导航，在 1024 像素宽的窗口中添加组件后取消。IQC-01 在 1280×720 窗口中打开长表单，检查滚动前后的底部操作并取消。新增交互仍需验证关键内容和按钮可用，避免只断言弹窗存在。
 
+[账号权限 AUTH-06](../frontend/e2e/specs/m1-core/account-access-gates.spec.ts) 在编辑弹窗完全展开后打开工厂下拉菜单，确认菜单完整位于视口内。选择工厂并关闭菜单后，核对授权预览中的新增和保留范围。
+
 按钮交互通过模块用例验证。运行 `python3 scripts/module_gates.py --module quality-workbench --module account-access --module msa --layer browser`，按需保留对应模块。用例等待请求、控件状态和业务结果，分别检查以下行为。
 
 - [工作台](../frontend/e2e/specs/m1-core/quality-workbench-gates.spec.ts)延迟布局写入，双击「完成」或「恢复默认」只发一次 PUT。模拟写入失败后可重试，模拟组件刷新失败时能分辨布局已经保存。
