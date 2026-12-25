@@ -1,3 +1,9 @@
+### 2026-12-25 — 从 #54 提取 8D 到 PFMEA 影响评估
+
+- 以 `main@c8ac3ae87` 为基线接入默认关闭的 R7 PFMEA 试点。员工从 8D 的 Agent 任务侧栏使用当前正式 D4/D5 和同厂线的批准 PFMEA 快照，查看逐措施建议和授权历史。Pi 驱动任务，平台核对来源与建议回执。 [CAPA 模块说明](docs/modules/capa.md#8d-到-pfmea-影响评估r7-受控试点)
+- public 和 tenant 增量接续主线合流迁移。独立 PostgreSQL 15 上验证了主线升级、租户迁移和批准范围一致性。R7 继续使用独占试点配置。 [验收入口](docs/e2e.md#模块门禁)
+- 等待本 PR 的远端门禁和共享预览人工签收。随后按实际合入版本接入 IQC 调查。 [原实现 PR #54](https://github.com/Open-Industry-System/OpenQMS/pull/54)
+
 # OpenQMS 当前进度
 
 更新于 2026-12-25。[PR #75](https://github.com/Open-Industry-System/OpenQMS/pull/75) 已同步主线 `c58633d09`，待当前版本的远端 CI、共享测试与人工签收。12 月 14 日的完整验收保留原始结果。

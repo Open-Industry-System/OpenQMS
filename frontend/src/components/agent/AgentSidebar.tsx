@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {listFMEAs,getFMEA} from '../../api/fmea';
 import { Button, Drawer } from "antd";
 import { taskOutcome } from './taskOutcome';
@@ -15,6 +15,8 @@ import AgentDraftApprovals from "./AgentDraftApprovals";
 import AgentResultSharing from "./AgentResultSharing";
 import AgentPFMEADrafts from "./AgentPFMEADrafts";
 import AgentSCARDrafts from "./AgentSCARDrafts";
+import PfmeaImpactPanel from "./PfmeaImpactPanel";
+import { pfmeaImpactAvailable, pfmeaImpactClient } from "../../api/pfmeaImpact";
 import AgentTaskAttachments from "./AgentTaskAttachments";
 import { useAgentTaskContext } from "./AgentTaskContext";
 import { isControlledInstallation, modelInstallation } from "./controlledModelChoices";
@@ -33,12 +35,56 @@ type Operation = {
 };
 type TaskView = "conversation" | "capabilities" | "calls";
 
+function PfmeaImpactEntry({ reportId, identity, authorityEpoch, requestKeys }: {
+  reportId: string;
+  identity: string;
+  authorityEpoch: number;
+  requestKeys: Map<string, string>;
+}) {
+  const [availability, setAvailability] = useState<Awaited<ReturnType<typeof pfmeaImpactAvailable>>>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refreshAvailability() {
+      try {
+        const state = await pfmeaImpactAvailable(reportId, controller.signal);
+        if (controller.signal.aborted || identity !== readAgentIdentity()) return;
+        setAvailability(state);
+        if (state?.available) timer = setTimeout(refreshAvailability, 6000);
+      } catch {
+        if (!controller.signal.aborted) setAvailability(null);
+      }
+    }
+    void refreshAvailability();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [reportId, identity, authorityEpoch]);
+
+  if (!availability?.available) return null;
+  return <PfmeaImpactPanel
+    key={String(availability.canGenerate)}
+    reportId={reportId}
+    scopeKey={identity}
+    authorityEpoch={authorityEpoch}
+    canGenerate={availability.canGenerate}
+    requestKeyStore={requestKeys}
+    client={pfmeaImpactClient}
+  />;
+}
+
 export default function AgentSidebar() {
   const ctx = useAgentTaskContext();
   return <ScopedAgentSidebar key={ctx?.scope} ctx={ctx} />;
 }
 
 function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContext> }) {
+  const impactRequestKeys = useMemo(
+    () => new Map<string, string>(),
+    [ctx?.reportId, ctx?.requestEpoch],
+  );
   const [fmeaPage,setFmeaPage]=useState(1);
   const [fmeaChoices,setFmeaChoices]=useState<{fmea_id:string;title:string;document_no:string;status?:string}[]>([]);
   const [fmeaTotal,setFmeaTotal]=useState(0);
@@ -340,6 +386,13 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
       }}
       destroyOnClose>
       <Button onClick={() => ctx.setOpen(false)}>关闭任务侧栏</Button>
+      {ctx.open && ctx.reportId && <PfmeaImpactEntry
+        key={JSON.stringify([ctx.reportId, ctx.requestEpoch])}
+        reportId={ctx.reportId}
+        identity={ctx.identity}
+        authorityEpoch={ctx.requestEpoch}
+        requestKeys={impactRequestKeys}
+      />}
       <label>选择任务<select
         aria-label="选择任务"
         value={ctx.selectedTask?.task_id ?? ""}

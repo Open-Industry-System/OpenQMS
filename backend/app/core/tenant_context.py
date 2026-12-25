@@ -28,6 +28,12 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         # Hide the default-off feature before auth, validation or tenant lookups.
         path = request.url.path
+        impact_path = re.fullmatch(r"/api/capa/[^/]+/pfmea-impact(?:/([^/]+).*)?", path)
+        if impact_path and impact_path[1] != "availability":
+            if not (settings.AGENT_TASK_RUNTIME_ENABLED and settings.AGENT_R7_PFMEA_IMPACT_ENABLED
+                    and settings.TENANT_MODE == "dev"):
+                return JSONResponse(status_code=404, content={"detail": "Not Found"},
+                                    headers={"Cache-Control": "no-store"})
         if (path.rstrip('/') == '/api/agent/runtime/capa/d4/root-cause-text'
                 and not (settings.AGENT_D4_TEXT_LOCAL_TRIAL_ENABLED
                          and settings.AGENT_TASK_RUNTIME_ENABLED

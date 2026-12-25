@@ -54,6 +54,8 @@ Compose 按模块名排序后轮流分给各组，同一模块的种子、用例
 
 自动业务测试不再包含清单以外的技术回归。按改动另跑 `make check-backend`（含迁移、权限、并发和进程测试）及 `make check-browser`（含只读恢复、CAPA 与 D4 专项）。D8 发布前预检仍可单独运行 `make doc-gate-preflight`。[调整前的分支、用例与耗时盘点](development/ci-inventory-2026-12-14.md)
 
+R7 PFMEA 试点与 Agent、CAPA-8D、PFMEA 共同验收。以独占 PostgreSQL 和本地合成模型走员工接口，验证真实 Pi 执行、多页批准快照、逐措施建议、撤权和 Pi 不可用时零模型调用。真实 Chromium 验证工程师发起、普通读者审阅以及证据撤权。建议生成前后的正式 8D 与 PFMEA 保持一致，默认关闭时侧栏不出现入口。按本节配置测试数据库与 Pi 后，可从 backend 运行 `python -m pytest -q tests/e2e/test_r7_pfmea_impact_process.py tests/e2e/test_r7_pfmea_impact_history_race.py tests/e2e/test_r7_pfmea_impact_browser.py`。R7 合成试点凭据和数据只在测试环境中使用。
+
 Compose 模块门禁可以在未配置 Agent 附件测试的情况下运行。附件测试由其专项入口生成并传入专用随机值。
 
 涉及 Excel 的浏览器用例会在运行 Playwright 的主机上独立读取下载文件。CI 在运行门禁前，为主机 Python 安装 `backend/requirements.txt` 固定的 `openpyxl` 版本。

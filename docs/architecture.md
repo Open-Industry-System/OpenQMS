@@ -229,6 +229,10 @@ D4 仍可编辑且已有根因时，[助手工具目录](../backend/app/services
 
 运行仍需默认关闭的任务/受控执行总开关、已批准固定安装、不可变模型部署、受控 profile、受管工件与实时授权同时满足。`R6_GENERATION_ENABLED` 自身默认 true，只有总准入全部满足才生效；置 false 仅停止新生成。代码与本地演练不代表生产启用。public 当前 R6 增量为 `20261116_r6_local_capa_sources`，tenant 为 `tv024_r6_local_capa_sources`，已发布增量不可重写；本分支未合入当前 main 的安全迁移，未来合并需追加 public merge revision 并重新做组合回归。切换与回退步骤见 [R6 操作说明](development/r6-entry-switch-operations.md)；C6–C11 证据见 [R6 台账](development/r6-entry-switch.md)及[实施计划](superpowers/plans/2026-11-15-r6-d4-d5-entry-switch.md)。
 
+### R7：8D 到 PFMEA 影响评估
+
+试点以正式 D4/D5 材料和同工厂、同产品线的批准 PFMEA 快照为依据。Pi 驱动执行，跨模块来源、读取预算、快照及终态由平台复核和记录。逐措施建议和证据保存在独立任务结果中，供有完整来源读取权的员工审阅。正式业务编辑沿用各模块入口。 [运行契约](../backend/app/services/agent_runtime/README.md#r7-pfmea-影响评估内部契约)
+
 ### 4.7 租户事务与独立迁移
 
 多租户业务会话在每次事务开始时重新获取共享事务锁，校验 `public.tenants` 的 active 状态、schema 与 generation，然后设置仅含租户 schema 和 `pg_catalog` 的 `SET LOCAL search_path`。跨 commit 的请求和后台任务沿用捕获的 generation；维护或重建后，旧绑定拒绝继续执行。单租户模式显式使用 public；多租户模式不回退 public。

@@ -304,7 +304,7 @@ async def managed_run(db, scope, task_id, *, platform_origin=None):
         _launches.discard(key)
 
 
-async def fail_claimed_run(db, *, task_id, run_id, lease_epoch, actor_id):
+async def fail_claimed_run(db, *, task_id, run_id, lease_epoch, actor_id, failure_code="managed_child_failed"):
     """Trusted runner cleanup, never an HTTP/runtime capability.
 
     Stopping our already-finished child needs no business read grant. CAS on the
@@ -332,7 +332,7 @@ async def fail_claimed_run(db, *, task_id, run_id, lease_epoch, actor_id):
     db.add(AuditLog(table_name='agent_runs',record_id=run_id,action='FINISH_AGENT_RUN',
         operated_by=actor_id,factory_id=task.factory_id,changed_fields=dict(
             task_id=str(task_id),run_id=str(run_id),status='failed',lease_epoch=run.lease_epoch,
-            failure_code='managed_child_failed')))
+            failure_code=failure_code)))
     await task_updates.append_update(db,task_id=task_id,kind='finish',object_id=run_id)
     await db.commit()
 

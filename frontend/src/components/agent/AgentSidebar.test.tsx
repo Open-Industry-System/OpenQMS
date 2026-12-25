@@ -7,6 +7,11 @@ import AgentSidebar from "./AgentSidebar";
 import type { ActivityPage } from "../../types/agentTask";
 import * as api from "../../api/agentTasks";
 import * as proposals from "../../api/d5Proposals";
+import { pfmeaImpactAvailable, pfmeaImpactClient } from "../../api/pfmeaImpact";
+vi.mock("../../api/pfmeaImpact", () => ({
+  pfmeaImpactAvailable: vi.fn(),
+  pfmeaImpactClient: { listTargets: vi.fn(), listResults: vi.fn() },
+}));
 vi.mock('../../api/fmea',()=>({listFMEAs:vi.fn().mockImplementation(async()=>({items:[{fmea_id:a,title:'已授权FMEA',document_no:'F-1'}],total:1,page:1,page_size:20})),getFMEA:vi.fn().mockResolvedValue({graph_data:{nodes:[{id:'cause-A',type:'FailureCause',name:'磨损'}]}})}));
 vi.mock("../../api/d5Proposals",()=>({listD5Proposals:vi.fn(),listTaskD5Proposals:vi.fn(),listD5Measures:vi.fn(),checkpointProposals:vi.fn()}));
 vi.mock("../../api/agentTasks", async () => ({
@@ -99,6 +104,8 @@ beforeEach(() => {
   localStorage.setItem("access_token", "jwt");
   useAuthStore.setState({ user: { user_id: "u1", permissions: { agent_task: 2 } } as any, token: "jwt" });
   vi.mocked(api.getTaskAvailability).mockResolvedValue({ enabled: true });
+  vi.mocked(pfmeaImpactAvailable).mockResolvedValue({ available: false, canGenerate: false });
+  vi.mocked(pfmeaImpactClient.listResults!).mockResolvedValue({ items: [], hasMore: false });
   vi.mocked(api.listTasks).mockResolvedValue({
     items: [task],
     total: 1,
@@ -117,6 +124,38 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+describe("report-bound PFMEA impact", () => {
+  it("checks availability only inside an open report drawer and hides the disabled pilot", async () => {
+    render(<Harness />);
+    const trigger = await screen.findByRole("button", { name: "Agent 任务" });
+    expect(pfmeaImpactAvailable).not.toHaveBeenCalled();
+
+    fireEvent.click(trigger);
+    await waitFor(() => expect(pfmeaImpactAvailable).toHaveBeenCalledWith(a, expect.any(AbortSignal)));
+    expect(screen.queryByRole("region", { name: "Assess PFMEA impact" })).not.toBeInTheDocument();
+    expect(pfmeaImpactClient.listTargets).not.toHaveBeenCalled();
+    expect(pfmeaImpactClient.listResults).not.toHaveBeenCalled();
+  });
+
+  it("loads authorized history for a reviewer without opening a generic task creation form", async () => {
+    useAuthStore.setState({ user: { user_id: "reviewer", permissions: { agent_task: 0 } } as any, token: "jwt" });
+    vi.mocked(pfmeaImpactAvailable).mockResolvedValue({ available: true, canGenerate: false });
+    vi.mocked(pfmeaImpactClient.listResults!).mockResolvedValue({
+      items: [{
+        taskId: a, resultId: b, approvedVersionLabel: "v3.0", freshness: "stale", createdAt: task.created_at,
+      }],
+      hasMore: false,
+    });
+
+    render(<Harness />);
+    fireEvent.click(await screen.findByRole("button", { name: "Agent 任务" }));
+    await screen.findByRole("combobox", { name: "Assessment history" });
+    expect(pfmeaImpactClient.listResults).toHaveBeenCalledWith(a, { page: 1, pageSize: 20 }, expect.any(AbortSignal));
+    expect(pfmeaImpactClient.listTargets).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Start assessment" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "以本报告创建任务" })).not.toBeInTheDocument();
+  });
 });
 describe("global user task sidebar", () => {
   it.each([401, 403, 404])("directory %s withdraws all activity immediately and ignores an outstanding old poll without a deny loop", async (status) => {
