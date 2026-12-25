@@ -1,12 +1,45 @@
 import uuid
 
-from sqlalchemy import func, select
+from fastapi import HTTPException
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.deps import RequestScope
+from app.core.factory_scope import apply_scope_filter, authorize_object
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
+from app.models.iqc_material import IqcMaterial
 from app.models.iqc_inspection_template import IqcInspectionTemplate, IqcTemplateItem
+
+
+def _templates_with_parent():
+    return select(IqcInspectionTemplate).join(IqcMaterial, and_(
+        IqcMaterial.material_id == IqcInspectionTemplate.material_id,
+        IqcMaterial.factory_id == IqcInspectionTemplate.factory_id,
+    ))
+
+
+async def template_for_inspection(db, *, material_id, factory_id, product_line_code, template_id, active):
+    """Resolve only the authorized inspection's exact parent, including historical versions."""
+    query = _templates_with_parent().where(
+        IqcMaterial.material_id == material_id, IqcMaterial.factory_id == factory_id,
+        IqcMaterial.product_line_code == product_line_code,
+    )
+    if active:
+        query = query.where(IqcInspectionTemplate.is_active.is_(True))
+    if template_id is not None:
+        query = query.where(IqcInspectionTemplate.template_id == template_id)
+    elif not active:
+        return None
+    return await db.scalar(query.order_by(IqcInspectionTemplate.version.desc(),
+                                         IqcInspectionTemplate.template_id).limit(1))
+
+
+def _visible_templates(db, scope):
+    return apply_scope_filter(_templates_with_parent(), IqcMaterial, "iqc", scope.factory_scope,
+                              scope.effective_factory_id, scope.pl_scope, scope.user, db)
 
 
 async def list_templates(
@@ -14,42 +47,37 @@ async def list_templates(
     page: int = 1,
     page_size: int = 20,
     material_id: uuid.UUID | None = None,
+    *,
+    scope: RequestScope,
 ) -> tuple[list[IqcInspectionTemplate], int]:
-    query = select(IqcInspectionTemplate).options(selectinload(IqcInspectionTemplate.items))
-    count_q = select(func.count(IqcInspectionTemplate.template_id))
-
+    query = _visible_templates(db, scope)
     if material_id:
         query = query.where(IqcInspectionTemplate.material_id == material_id)
-        count_q = count_q.where(IqcInspectionTemplate.material_id == material_id)
-
-    total = (await db.execute(count_q)).scalar() or 0
-    items = (await db.execute(
-        query.order_by(IqcInspectionTemplate.template_name).offset((page - 1) * page_size).limit(page_size)
-    )).scalars().all()
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    items = await db.scalars(query.options(selectinload(IqcInspectionTemplate.items))
+        .order_by(IqcInspectionTemplate.template_name, IqcInspectionTemplate.template_id)
+        .offset((page - 1) * page_size).limit(page_size))
     return list(items), total
 
 
-async def get_template(db: AsyncSession, template_id: uuid.UUID) -> IqcInspectionTemplate | None:
-    result = await db.execute(
-        select(IqcInspectionTemplate)
-        .options(selectinload(IqcInspectionTemplate.items))
-        .where(IqcInspectionTemplate.template_id == template_id)
-    )
-    return result.scalar_one_or_none()
+async def get_template(db: AsyncSession, template_id: uuid.UUID, *, scope: RequestScope,
+                       lock: bool = False) -> IqcInspectionTemplate:
+    query = _visible_templates(db, scope).where(IqcInspectionTemplate.template_id == template_id)
+    if lock:
+        # Keep the material scope and the selected version stable through the write.
+        query = query.with_for_update().execution_options(populate_existing=True)
+    template = await db.scalar(query.options(selectinload(IqcInspectionTemplate.items)))
+    if not template:
+        raise HTTPException(404, "模板不存在")
+    return template
 
 
 async def get_active_template_for_material(
-    db: AsyncSession, material_id: uuid.UUID
+    db: AsyncSession, material_id: uuid.UUID, *, scope: RequestScope
 ) -> IqcInspectionTemplate | None:
-    result = await db.execute(
-        select(IqcInspectionTemplate)
-        .options(selectinload(IqcInspectionTemplate.items))
-        .where(
-            IqcInspectionTemplate.material_id == material_id,
-            IqcInspectionTemplate.is_active == True,
-        )
-    )
-    return result.scalar_one_or_none()
+    return await db.scalar(_visible_templates(db, scope).where(
+        IqcInspectionTemplate.material_id == material_id, IqcInspectionTemplate.is_active.is_(True),
+    ).order_by(IqcInspectionTemplate.version.desc(), IqcInspectionTemplate.template_id).limit(1))
 
 
 async def create_template(
@@ -59,8 +87,10 @@ async def create_template(
     items: list[dict],
     user_id: uuid.UUID,
     *,
-    factory_id: uuid.UUID,
+    scope: RequestScope,
 ) -> IqcInspectionTemplate:
+    material = await authorize_object(db, scope, IqcMaterial, material_id, Module.IQC, PermissionLevel.CREATE, lock=True)
+    factory_id = material.factory_id
     template = IqcInspectionTemplate(
         template_name=template_name,
         material_id=material_id,
@@ -109,7 +139,7 @@ async def create_template(
     except IntegrityError as e:
         await db.rollback()
         raise ValueError(f"创建检验模板失败: {e}")
-    return await get_template(db, template.template_id)
+    return await get_template(db, template.template_id, scope=scope)
 
 
 async def update_template(
@@ -118,11 +148,14 @@ async def update_template(
     template_name: str,
     items: list[dict],
     user_id: uuid.UUID,
+    *,
+    scope: RequestScope,
+    material_id: uuid.UUID,
 ) -> IqcInspectionTemplate:
     """Creates a new version — deactivates old, creates new with version+1."""
-    old = await get_template(db, template_id)
-    if not old:
-        raise ValueError("模板不存在")
+    old = await get_template(db, template_id, scope=scope, lock=True)
+    if material_id != old.material_id:
+        raise ValueError("模板版本不能更换所属物料")
 
     old.is_active = False
     new_version = old.version + 1
@@ -159,6 +192,7 @@ async def update_template(
         table_name="iqc_inspection_templates",
         record_id=template_id,
         action="UPDATE",
+        factory_id=old.factory_id,
         changed_fields={
             "version": {"before": old.version, "after": new_version},
             "template_name": {"before": old.template_name, "after": template_name},
@@ -173,22 +207,23 @@ async def update_template(
     except IntegrityError as e:
         await db.rollback()
         raise ValueError(f"更新检验模板失败: {e}")
-    return await get_template(db, new_template.template_id)
+    return await get_template(db, new_template.template_id, scope=scope)
 
 
 async def delete_template(
     db: AsyncSession,
     template_id: uuid.UUID,
     user_id: uuid.UUID,
+    *,
+    scope: RequestScope,
 ) -> None:
-    template = await get_template(db, template_id)
-    if not template:
-        raise ValueError("模板不存在")
+    template = await get_template(db, template_id, scope=scope, lock=True)
 
     audit_log = AuditLog(
         table_name="iqc_inspection_templates",
         record_id=template.template_id,
         action="DELETE",
+        factory_id=template.factory_id,
         changed_fields={
             "template_name": template.template_name,
             "version": template.version,

@@ -92,6 +92,12 @@ async def test_generate_snapshot_upsert(db, seed_supplier):
                SupplyChainRiskSnapshot.snapshot_period == period)
     )).scalar()
     assert count_after_first == 1
+    dims = await db.scalar(select(SupplyChainRiskSnapshot.dimensions).where(
+        SupplyChainRiskSnapshot.supplier_id == seed_supplier.supplier_id,
+        SupplyChainRiskSnapshot.product_line_code == "DC-DC-100",
+        SupplyChainRiskSnapshot.snapshot_period == period,
+    ))
+    assert dims["_scar_line"] == "DC-DC-100"
 
     count2 = await generate_snapshot(db, "DC-DC-100", period)
     count_after_second = (await db.execute(
@@ -230,3 +236,44 @@ async def test_supplier_detail_trend_filters_by_product_line_and_period(db, seed
     # Verify product-line trend has product-line risk_scores (110, 120), not global (10, 20)
     for score in pl_risk_scores:
         assert score >= 100, f"Product-line trend should have product-line risk_scores (>=100), got {score}"
+
+async def test_legacy_scar_redaction_preserves_records_and_checks_each_revision(db, seed_supplier):
+    import csv
+    from io import StringIO
+
+    from app.services.supply_chain_risk_map.service import (
+        export_heatmap, get_comparison, get_heatmap_data, get_supplier_detail,
+    )
+
+    line, sid = "DC-DC-100", seed_supplier.supplier_id
+    legacy = {"open_scar_count": {"raw_value": 97, "risk_index": 88, "source": "unverified"}}
+    scoped = {"_scar_line": line, "open_scar_count": {"raw_value": 3, "risk_index": 3, "source": "scar"}}
+    earlier = legacy | {"_recalculations": [legacy | {"_scar_line": "other"}, scoped]}
+    for period, dims in (("2026-01", earlier), ("2026-02", scoped)):
+        db.add(SupplyChainRiskSnapshot(
+            snapshot_id=uuid4(), supplier_id=sid, product_line_code=line, snapshot_period=period,
+            risk_score=10, risk_level="low", quality_score=1, delivery_score=1, compliance_score=1,
+            open_scar_count=dims["open_scar_count"]["raw_value"], dimensions=dims,
+        ))
+    await db.flush()
+    for period, expected in (("2026-01", None), ("2026-02", 3)):
+        heatmap = await get_heatmap_data(db, line, period)
+        row = next(row for row in heatmap.rows if row.supplier_id == sid)
+        cell = next(c for c in row.cells if c.key == "open_scar_count")
+        assert cell.value == cell.risk_index == expected
+        assert cell.diff is None
+        comparison = await get_comparison(db, [sid], line, period)
+        assert comparison.suppliers[0].dimensions["open_scar_count"].raw_value == expected
+        detail = await get_supplier_detail(db, sid, line, period)
+        assert detail.dimensions["open_scar_count"].raw_value == expected
+        if expected is None:
+            assert [r["dimensions"]["open_scar_count"]["raw_value"] for r in detail.snapshot_revisions] == [None, 3]
+        export = await export_heatmap(db, line, period, "csv")
+        body = "".join([part if isinstance(part, str) else part.decode() async for part in export.body_iterator])
+        record = next(r for r in csv.DictReader(StringIO(body)) if r["供应商"] == seed_supplier.name)
+        assert record["开放SCAR"] == ("" if expected is None else "3.0")
+    db.expire_all()
+    stored = await db.scalar(select(SupplyChainRiskSnapshot.dimensions).where(
+        SupplyChainRiskSnapshot.supplier_id == sid, SupplyChainRiskSnapshot.snapshot_period == "2026-01",
+    ))
+    assert stored == earlier

@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.graph.change_impact import analyze_impact, empty_impact
-from app.graph.repository import FMEAGraphRepository, risk_statistics
+from app.graph.repository import FMEAGraphRepository, risk_statistics, scoped_documents
 from app.models.fmea import FMEADocument
 from app.models.product_line import ProductLine
 from app.schemas.change_impact import ChangeImpactResult
@@ -18,14 +18,15 @@ from app.utils.fmea_graph import GraphRisk
 from app.utils.similarity import compute_similarity
 
 
-def _node_query(node_type: str):
+def _node_query(node_type: str, product_line_codes: list[str] | None):
     """只展开指定类型的节点，避免把整张图传回应用。"""
     nodes = func.jsonb_array_elements(FMEADocument.graph_data["nodes"]).table_valued(
         column("value", JSONB)
     )
     node = nodes.c.value
     return (
-        select(
+        scoped_documents(product_line_codes)
+        .with_only_columns(
             func.coalesce(node["id"].astext, "").label("node_id"),
             func.coalesce(node["name"].astext, "").label("name"),
             node["type"].astext.label("type"),
@@ -57,7 +58,7 @@ class JSONBRepository(FMEAGraphRepository):
     async def find_similar_nodes(
         self, node_type: str, name_keyword: str, product_line_code: str, limit: int = 20
     ) -> list[dict]:
-        query = _node_query(node_type).where(FMEADocument.product_line_code == product_line_code)
+        query = _node_query(node_type, [product_line_code])
         keyword = name_keyword.lower()
         # 有大小写的字符沿用 Python 匹配。İ 小写会额外产生组合上点，也不能提前截断。
         if keyword == name_keyword.upper() and "\u0307" not in keyword and "\0" not in keyword:
@@ -93,13 +94,13 @@ class JSONBRepository(FMEAGraphRepository):
         return risk_statistics(len(fmeas), dict(type_counts), modes)
 
     async def get_cross_fmea_stats(self, product_line_code: str) -> dict:
-        query = select(FMEADocument).where(FMEADocument.product_line_code == product_line_code)
+        query = scoped_documents([product_line_code])
         result = await self._db.execute(query)
         fmeas = result.scalars().all()
         return self._aggregate_stats(fmeas)
 
-    async def get_global_stats(self) -> dict:
-        query = select(FMEADocument)
+    async def get_global_stats(self, product_line_codes: list[str] | None = None) -> dict:
+        query = scoped_documents(product_line_codes)
         result = await self._db.execute(query)
         fmeas = result.scalars().all()
         return self._aggregate_stats(fmeas)
@@ -122,12 +123,10 @@ class JSONBRepository(FMEAGraphRepository):
         min_similarity: float = 0.3,
     ) -> list[dict]:
         query = (
-            _node_query(node_type)
+            _node_query(node_type, product_line_codes)
             .add_columns(FMEADocument.product_line_code)
             .where(FMEADocument.status == "approved")
         )
-        if product_line_codes is not None:
-            query = query.where(FMEADocument.product_line_code.in_(product_line_codes))
 
         matches = []
         for row in (await self._db.execute(query)).mappings():

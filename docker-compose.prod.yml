@@ -104,13 +104,35 @@ services:
       timeout: 3s
       retries: 5
 
+  clamav:
+    image: clamav/clamav:1.4.3_base@sha256:be37f82c9cccf6c2559a44b8fb537e6f11e8547b37988650b169c4540c2f298c
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 3g
+    pids_limit: 96
+    security_opt: [no-new-privileges:true]
+    networks: [scan, scan_updates]
+    volumes:
+      - clamav_definitions:/var/lib/clamav
+      - ./docker/clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+    # The application checks every verdict. Cold definition downloads must
+    # not prevent unrelated services from starting.
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
   backend:
+    mem_limit: 2g
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=268435456,mode=1777,nosuid,nodev
     image: openqms-backend:prod
     build:
       context: ./backend
       dockerfile: Dockerfile
       args:
         RELEASE_SHA: ${RELEASE_SHA}
+        OPENQMS_BUILD_PROFILE: production
         PIP_INDEX_URL: https://pypi.org/simple
     restart: unless-stopped
     command:
@@ -120,6 +142,7 @@ services:
       - 0.0.0.0
       - --port
       - "8000"
+      - --limit-concurrency=128
       - --proxy-headers
       - --forwarded-allow-ips=172.30.0.10
     environment:
@@ -135,8 +158,13 @@ services:
       NEO4J_DATABASE: ${NEO4J_DATABASE}
       GRAPH_REPOSITORY: ${GRAPH_REPOSITORY}
       TENANT_MODE: ${TENANT_MODE}
-      E2E_MODE: ${E2E_MODE}
+      OPENQMS_PROFILE: production
+      E2E_MODE: ${E2E_MODE:?}
+      DEMO_ACCOUNT_MODE: ${DEMO_ACCOUNT_MODE:-disabled}
       LLM_PROVIDER: openai
+      AI_RELAY_ONLY: 'true'
+      AGENT_TASK_ATTACHMENT_CLAMAV_HOST: clamav
+      RISK_ENCRYPTION_KEY: ${RISK_ENCRYPTION_KEY:-}
       LLM_API_KEY: ${MODEL_RELAY_TOKEN:?}
       LLM_MODEL: gpt-6.1-terra
       LLM_BASE_URL: http://model-relay:18564/v1
@@ -145,7 +173,10 @@ services:
       EMBEDDING_MODEL: text-embedding-3-small
       EMBEDDING_BASE_URL: http://model-relay:18564/v1
       ERP_ALLOWED_ORIGINS: ${ERP_ALLOWED_ORIGINS}
+      MES_ALLOWED_ORIGINS: ${MES_ALLOWED_ORIGINS}
     depends_on:
+      clamav:
+        condition: service_started
       model-relay:
         condition: service_healthy
       db:
@@ -160,6 +191,7 @@ services:
       timeout: 5s
       retries: 5
     networks:
+      scan: {}
       model: {}
       openqms_internal:
         ipv4_address: 172.30.0.20
@@ -185,7 +217,8 @@ services:
       NEO4J_DATABASE: ${NEO4J_DATABASE}
       GRAPH_REPOSITORY: ${GRAPH_REPOSITORY}
       TENANT_MODE: ${TENANT_MODE}
-      E2E_MODE: ${E2E_MODE}
+      OPENQMS_PROFILE: production
+      E2E_MODE: ${E2E_MODE:?}
     depends_on:
       db:
         condition: service_healthy
@@ -239,6 +272,9 @@ services:
         max-file: "3"
 
 networks:
+  scan:
+    internal: true
+  scan_updates: {}
   model:
     internal: true
   model_egress: {}
@@ -249,6 +285,7 @@ networks:
         - subnet: 172.30.0.0/24
 
 volumes:
+  clamav_definitions:
   pgdata_prod:
   neo4j_data_prod:
   caddy_data:

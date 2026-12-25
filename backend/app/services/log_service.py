@@ -51,16 +51,22 @@ async def list_audit_logs(db: AsyncSession, filters: dict[str, Any], page: int, 
         else_=AuditLog.changed_fields).label('changed_fields')
     projected_old = case((verification_history, None), else_=AuditLog.old_values).label('old_values')
     projected_new = case((verification_history, None), else_=AuditLog.new_values).label('new_values')
+    # Pre-migration MES creates named the characteristic owner as operator.
+    # Preserve those immutable rows but never list them under the employee.
+    mes_create = ((AuditLog.table_name == "sample_batches") & (AuditLog.action == "CREATE")
+                  & (func.coalesce(AuditLog.changed_fields["source"].astext, "") == "mes"))
+    operator = case((mes_create, "MES:" + func.coalesce(AuditLog.changed_fields["actor_id"].astext, "legacy")),
+                    else_=User.username)
     stmt = select(AuditLog.log_id, AuditLog.table_name, AuditLog.record_id, AuditLog.action,
         projected_fields, projected_old, projected_new, AuditLog.ip_address,
-        AuditLog.operated_at, User.username.label('username')).outerjoin(
+        AuditLog.operated_at, operator.label('username')).outerjoin(
             User, AuditLog.operated_by == User.user_id)
     if table_name:
         stmt = stmt.where(AuditLog.table_name == table_name)
     if action:
         stmt = stmt.where(AuditLog.action == action)
     if operated_by:
-        stmt = stmt.where(User.username == operated_by)
+        stmt = stmt.where(operator == operated_by)
     if start:
         stmt = stmt.where(AuditLog.operated_at >= start)
     if end:

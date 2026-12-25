@@ -17,6 +17,24 @@ The key fixes its production or preview role; the receiver rejects a command for
 
 The receiver accepts only `production|preview` plus the fixed lock/stage/verify/backup/build/identity/credentials/initialize/rollout verbs and exact SHA/hash/PR arguments. Stage is a regular-file tar stream, never SCP, rsync or an arbitrary shell. Root-installed code supplies all deployment commands, Compose configuration and initializers. Uploaded candidate deployment scripts are never executed on the host. Controller file hashes must match the protected workflow version.
 
+## Release archive limits
+
+The trusted runner inventories the pinned Git tree before writing source files. It reads exact Git blobs without applying export attributes. Both the runner and the separately installed SSH receiver enforce these limits per release, including the manifest and revision marker.
+
+| Resource | Limit |
+|---|---:|
+| Files, including empty files | 10,000 |
+| Directories, including implicit parents | 2,000 |
+| Total files and directories | 12,000 |
+| UTF-8 path length / components | 512 bytes / 24 |
+| Combined path bytes, including directories | 2 MiB |
+| Single file / combined content | 256 MiB / 320 MiB |
+| Uncompressed TAR including headers and padding | 384 MiB |
+
+After merge, [upgrade the receiver](#controller-updates) on each host during an idle deployment window. Updating the controller bundle alone leaves the old receiver installed. Verify the installed file against the reviewed version before enabling previews.
+
+Keep `/var/lib/openqms-previews` on a separate filesystem or apply hard block and inode quotas to its project independently of `/var/lib/openqms-releases`. Size the quota for the number of retained releases. Confirm the actual mount and quota on each host. For each preview the receiver checks available capacity against 320 MiB plus 12,000 filesystem blocks and 512 MiB of headroom, and requires at least 16,096 available inodes. This check does not enforce a host-wide quota across concurrent processes. On rejection the incomplete staging directory is removed. Inspect the inventory, disk space and free inodes before retrying.
+
 ## Controller updates
 
 Existing Linux hosts need a one-time receiver upgrade from reviewed, merged main. With deployments idle, take both locks in deployment order and atomically install only the receiver. Run from that checkout as an administrator. Require `/usr/bin/git`, HTTPS access to GitHub and Linux directory exchange support.

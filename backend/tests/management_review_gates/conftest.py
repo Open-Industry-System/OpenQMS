@@ -13,7 +13,6 @@ from app import database
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
@@ -26,6 +25,8 @@ from app.models.quality_goal import QualityGoal
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 MEETING_DAY = date(2026, 12, 8)
 
@@ -117,6 +118,7 @@ async def make_actor(db, name, level, lines, *, source_view):
         levels |= dict.fromkeys((Module.AUDIT, Module.QUALITY_GOAL, Module.IQC, Module.CAPA), PermissionLevel.VIEW)
     db.add_all([RolePermission(role_id=role.id, module=module, permission_level=level) for module, level in levels.items()])
     await db.flush()
+    await seed_employee_session(db, user)
     db.add(UserFactory(user_id=user.user_id, factory_id=lines[0].factory_id))
     db.add_all([UserProductLine(user_id=user.user_id, product_line_code=line.code) for line in lines])
     await db.flush()
@@ -125,8 +127,8 @@ async def make_actor(db, name, level, lines, *, source_view):
 
 def auth(user, tenant):
     if tenant is None:
-        return {"Authorization": f"Bearer {create_access_token({'sub': str(user.user_id)})}"}
-    token = create_tenant_user_token(str(user.user_id), str(tenant.id), str(user.role_id))
+        return {"Authorization": f"Bearer {employee_token({'sub': str(user.user_id)})}"}
+    token = tenant_employee_token(str(user.user_id), str(tenant.id), str(user.role_id))
     return {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant.slug}
 
 
@@ -178,7 +180,7 @@ async def mr(db, monkeypatch):
 @pytest.fixture
 async def mr_schema(sessionmaker):
     schemas = []
-    test_models = (Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine,
+    test_models = (Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory, UserProductLine,
                    ManagementReview, ReviewOutput, ReviewReport, QualityGoal, AuditLog)
 
     async def create(slug):

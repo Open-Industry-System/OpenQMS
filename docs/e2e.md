@@ -2,6 +2,17 @@
 
 业务验收使用已确认的模块门禁。模块专用种子在独立的 Docker Compose 项目中执行，逐模块重置测试环境。单元、迁移、并发、权限内核及独立场景继续通过技术回归入口运行。
 
+## 隔离测试接口
+
+生产镜像在构建时移除测试路由并写入生产标记。生产 Compose 固定 `OPENQMS_PROFILE=production`，
+应用在初始化时拒绝测试模式和测试密钥。租户模式不决定部署用途。
+
+只有隔离的 E2E 项目使用 `OPENQMS_PROFILE=e2e`、`E2E_MODE=1` 和每次运行独立的
+`OPENQMS_E2E_TOKEN`（32 个随机字节的小写十六进制表示）。模块门禁和 `make e2e-up` 自动生成；
+单独运行前端用例请用 `make e2e-run TEST_ARGS=...`。仅 Node 侧测试客户端向种子和清理接口发送
+`X-OpenQMS-E2E`。不得将其写入前端包、日志或固定环境文件。清理仅允许既有 CAPA 用例前缀和
+DF11、PF-GATE 用例生成的编号。完成测试后按项目原有流程回收隔离环境。
+
 ## 模块门禁
 
 ```bash
@@ -392,14 +403,26 @@ R5 macOS试点使用独立手动工作流 `.github/workflows/r5-native.yml`（`R
 gh workflow run r5-native.yml --ref main --repo Open-Industry-System/OpenQMS
 ```
 
+所有外部 Action 必须固定到经过审核的完整提交 SHA。升级时核对来源和差异，并运行
+`tests/test_workflow_integrity.py`。live-capa 在安装依赖和准备测试库后使用独立的
+`verified-live` 目录重新检出冻结提交，检查提交和工作树（含被忽略文件）后复用锁定的前端依赖。
+首次重新启用前在供应方轮换验收模型密钥，将新值仅写入受保护的 ci-acceptance 环境，
+确认旧密钥已吊销。不要向 PR 工作流提供该密钥。
+
 Ubuntu preflight校验事件、main ref和SHA格式，冻结本次dispatch的main提交；通过后才可分配
-`[self-hosted, macOS, openqms-r5-sandbox]`，checkout精确冻结SHA。feature分支dispatch会失败，
+`[self-hosted, macOS, openqms-r5-sandbox]`，另需专属标签 `r5-<run_id>-<run_attempt>`，checkout精确冻结SHA。feature分支dispatch会失败，
 不会将其代码送入native runner。手动工作流保留 `r5-native` job名、45分钟超时、原生API＋Chromium
 完整固定目录、job绑定独占PG15及失败／缺失／skip拒绝语义；没有匹配runner会等待，缺少bundle会失败。
 手动试点验收是独立结果，普通Linux CI成功不代表macOS原生验收成功，也不代表Linux沙箱已实现。
 
 runner/hook 配置与远端原生执行仍为 **PENDING / NOT RUN**：需要维护者配置此专用 runner，
 预装项目依赖、setuptools79.0.1、Node、Chromium、sandbox-exec、Docker 与缓存 PG15；
+可信供应器必须从干净镜像创建一次性虚拟机，以非 root 用户注册单次 runner（`--ephemeral`），
+仅接收本仓库受保护 main 的原生验收任务。启动前由供应器在虚拟机内写入 root 所有、权限 0444 的
+`/private/var/db/openqms-r5-ephemeral`，单行内容为
+`owner/repo:run_id:run_attempt:r5-native:runner_name:full_sha`，各段取自当前任务。
+禁止复用工作区、虚拟机及注册，取消、超时或失败后也必须销毁实例。供应器维护创建与销毁记录。
+工作流在 checkout 前核验此声明和空工作区，供应器负责证明镜像和生命周期。
 每个 job 的 hook 必须新建独占 PG15 实例，并在 `$RUNNER_TEMP/openqms-r5-native-job.json`
 写 owner-only（0600）JSON：`GITHUB_RUN_ID`、`GITHUB_RUN_ATTEMPT`、`GITHUB_JOB`、
 `created_unix`、`owner_nonce`、`OPENQMS_TEST_RESOURCE_FILE`、`TEST_DATABASE_URL`。

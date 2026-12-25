@@ -128,7 +128,8 @@ async def test_pinned_responses_endpoint_rejects_chat_and_keeps_host_and_sni():
     transport = PinnedTransport(row)
     await transport.transport.aclose()
     observed = []
-    transport.transport = httpx.MockTransport(lambda request: observed.append(request) or httpx.Response(200))
+    transport.transport = httpx.MockTransport(lambda request: observed.append(request) or httpx.Response(
+        200, headers={"Content-Type": "application/json"}, stream=httpx.ByteStream(b"{}")))
     try:
         with pytest.raises(PermissionError):
             await transport.handle_async_request(httpx.Request('POST', 'https://synthetic.example/v1/chat/completions'))

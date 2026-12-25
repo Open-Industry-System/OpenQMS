@@ -36,25 +36,27 @@ Consumers are `App.tsx`, `components/layout/AppLayout`, hooks
   and `useProductLineStore.getState().setSelected(...)` from inside
   `load()`.
 - **Login flow** — `LoginPage` calls `useAuthStore.getState().login()`
-  which POSTs `/auth/login`, persists `access_token`, `refresh_token`,
+  which POSTs `/auth/login`, persists `access_token`
   and the default `current_factory_id` to `localStorage`, then sets
-  the store.
+  the store. The browser holds the refresh credential in a session-specific
+  HttpOnly cookie scoped to `/api/auth`. A same-origin custom header identifies
+  the login or the public session ID for rotation and logout. The store discards
+  legacy `refresh_token` values on startup.
 - **Initial hydration** — `ProtectedRoute` in `App.tsx` classifies the stored
   JWT before starting user hydration: missing and malformed tokens navigate to
   login (the malformed case clears auth in an effect); expired, structurally
   valid tokens remain on an `aria-busy` spinner while exactly one
   `tryRefreshToken()` call runs for that token, including StrictMode; valid
   tokens with no user call `fetchUser()`.
-- **Refresh generation guard** — `tryRefreshToken()` captures the request
-  refresh token and accepts a current-generation response only when its access
-  token classifies as valid. Both `fetchUser()` and `tryRefreshToken()`
+- **Refresh generation guard** — `tryRefreshToken()` captures the session and access
+  token, then checks the current owner, tenant, identity and generation before
+  accepting the response. Web Locks serialize rotation across tabs where supported. Both `fetchUser()` and `tryRefreshToken()`
   reconcile storage before starting network work; a typed pre-dispatch
   generation-change rejection synchronizes and returns without treating the
   newer session as a failed refresh. The store exposes
   `syncStoredAccessToken()`, and one central browser `storage` listener invokes
   it for idle tabs. A different valid stored token clears in-memory user/factory
-  state for a `/auth/me` bootstrap; an invalid stored token is removed while
-  its refresh token is preserved. Matching store/storage tokens retain same-tab
+  state for a `/auth/me` bootstrap; an invalid stored access token is removed. Matching store/storage tokens retain same-tab
   login state.
 - **Owned CAPA refresh** — optional owner and abort signal bind refresh to the originating view. The store checks the owner before starting work and before installing or clearing credentials; an abandoned view cannot change a replacement session. Owned actions never replay after rotation, and abandoned owned refreshes settle unrelated waiters with rejection without logging out the current session.
 - **User hydration generation guard** — `fetchUser()` reconciles storage before
@@ -73,7 +75,7 @@ Consumers are `App.tsx`, `components/layout/AppLayout`, hooks
 
 - **No persistence middleware.** Stores write to specific
   `localStorage` keys themselves; do not wrap them in `persist()`. Keys
-  used: `access_token`, `refresh_token`, `current_factory_id`,
+  used: `access_token`, `current_factory_id`,
   `tenant_slug` (dev only), `openqms_product_line`. The axios
   interceptor reads `access_token`, `current_factory_id`, and (dev)
   `tenant_slug` directly from `localStorage` — keep these keys in sync
@@ -85,7 +87,7 @@ Consumers are `App.tsx`, `components/layout/AppLayout`, hooks
   before route bootstrap or refresh replay decisions.
 - **Refresh is generation-safe.** `tryRefreshToken()` is invoked from
   `api/client.ts` 401 handling and returns the new access token or `null`.
-  A true failure clears the access token, refresh token, factory selection,
+  A true failure requests server logout and clears the access token, factory selection,
   user, scopes, and loading state; a stale cross-tab response adopts the
   stored token and clears stale identity-derived fields for re-bootstrap
   rather than overwriting a newer session.

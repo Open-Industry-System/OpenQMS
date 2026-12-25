@@ -48,7 +48,18 @@ class PreviewRemoteTests(unittest.TestCase):
             values = obj.settings()
             self.assertIn(values['PREVIEW_DB_PORT'], {'25432','25433'})
             self.assertEqual((obj.project/'preview.env').stat().st_mode & 0o777,0o600)
-            self.assertEqual(len(set(values.values())), 6)
+            self.assertEqual(len(set(values.values())), 7)
+            self.assertNotIn(values['PREVIEW_LOGIN_PROXY_TOKEN'], (obj.project / 'preview.env').read_text())
+            edge = {'Name': '/' + m.helper.CADDY, 'State': {'Running': True},
+                    'NetworkSettings': {'Networks': {'openqms-preview-edge': {'IPAddress': '172.25.0.8'}}}}
+            with patch.object(obj, 'verify'), patch.object(m.prod, 'run', return_value=Mock(stdout=json.dumps([edge]))):
+                _, env = obj.compose_command(['config'])
+                self.assertEqual(env['PREVIEW_EDGE_IP'], '172.25.0.8')
+                self.assertEqual(env['PREVIEW_LOGIN_PROXY_TOKEN'], values['PREVIEW_LOGIN_PROXY_TOKEN'])
+            edge['State']['Running'] = False
+            with patch.object(obj, 'verify'), patch.object(m.prod, 'run', return_value=Mock(stdout=json.dumps([edge]))):
+                with self.assertRaises(ValueError):
+                    obj.compose_command(['config'])
             self.assertNotIn(values['MODEL_RELAY_TOKEN'], (obj.project / 'preview.env').read_text())
 
     def test_db_identity_rejects_foreign_project(self):
@@ -156,7 +167,7 @@ class PreviewRemoteTests(unittest.TestCase):
                 config = {'Memory':2147483648,'NanoCpus':2000000000,
                           'PidsLimit':512,'CpuQuota':quota,'CpuPeriod':period}
                 inspected = Mock(stdout=json.dumps([{'HostConfig':config}]))
-                with patch.object(obj,'verify'), patch.object(obj,'provision'), patch.object(m.prod,'run',return_value=inspected) as docker, patch.object(obj,'image_ids'), patch.object(obj,'compose'):
+                with patch.object(obj,'verify'), patch.object(obj,'require_network'), patch.object(obj,'provision'), patch.object(m.prod,'run',return_value=inspected) as docker, patch.object(obj,'image_ids'), patch.object(obj,'compose'):
                     with self.assertRaisesRegex(ValueError,'bounded preview builder'):
                         obj.build()
                     self.assertEqual(len(docker.call_args_list),1)
@@ -192,15 +203,31 @@ class PreviewRemoteTests(unittest.TestCase):
                                    (True, 'd' * 32, 3758096384)):
             obj = m.PreviewRelease('12', 'a' * 40, 'b' * 64, 'c' * 64, shared_lease=lease)
             config = {'Memory': memory, 'NanoCpus': 2000000000, 'PidsLimit': 512, 'CpuQuota': 0, 'CpuPeriod': 0}
-            builder = {'HostConfig': config}
-            if mac:
-                config['NetworkMode'] = m.MAC_BUILD_NETWORK
-                builder['NetworkSettings'] = {'Networks': {m.MAC_BUILD_NETWORK: {}}}
-            inspected = Mock(stdout=json.dumps([builder]))
-            with self.subTest(mac=mac, lease=lease), patch.object(m.helper, 'mac_shared_profile', return_value=mac), patch.object(obj,'verify'), patch.object(obj,'provision'), patch.object(m.prod,'run',return_value=inspected) as docker, patch.object(obj,'image_ids',return_value=images), patch.object(obj,'compose'):
+            config['NetworkMode'] = m.BUILD_NETWORK
+            def inspected(argv):
+                if argv[:2] == ['docker', 'inspect']:
+                    return Mock(stdout=json.dumps([{
+                        'HostConfig': config, 'Name': '/' + m.CONTAINER, 'Id': 'a' * 64,
+                        'NetworkSettings': {'Networks': {m.BUILD_NETWORK: {'NetworkID': 'f' * 64}}},
+                        'State': {'Running': True},
+                    }]))
+                if argv[:3] == ['docker', 'network', 'inspect']:
+                    return Mock(stdout=json.dumps([{
+                        'Name': m.BUILD_NETWORK, 'Driver': 'bridge', 'EnableIPv6': False, 'Internal': False,
+                        'Options': {'com.docker.network.bridge.name': 'br-oq-build'},
+                        'Containers': {'a' * 64: {}}, 'Id': 'f' * 64,
+                    }]))
+                if argv[:3] == ['docker', 'buildx', 'inspect']:
+                    self.assertEqual(argv, ['docker', 'buildx', 'inspect', m.BUILDER])
+                    return Mock(stdout=b'Name: openqms-preview-builder\nDriver: docker-container\nNodes:\n'
+                                b'Name: openqms-preview-builder0\nEndpoint: default\nStatus: running\n'
+                                b'Driver Options: network="openqms-preview-build" memory="2g"\n')
+                self.assertEqual(argv[:3], ['docker', 'buildx', 'build'])
+            with self.subTest(mac=mac, lease=lease), patch.object(m.helper, 'mac_shared_profile', return_value=mac), patch.object(obj,'verify'), patch.object(obj,'require_network'), patch.object(obj,'provision'), patch.object(m.prod,'run',side_effect=inspected) as docker, patch.object(obj,'image_ids',return_value=images), patch.object(obj,'compose'):
                 self.assertEqual(obj.build(),images)
                 builds=[call for call in docker.call_args_list if call.args[0][:3]==['docker','buildx','build']]
                 self.assertEqual(len(builds),2)
+                self.assertEqual(sum(c.args[0][:2] == ['docker', 'inspect'] for c in docker.call_args_list), 2)
                 backend,web=[call.args[0] for call in builds]
                 def build_args(argv):
                     return [argv[i+1] for i,value in enumerate(argv) if value=='--build-arg']
@@ -231,20 +258,24 @@ class PreviewRemoteTests(unittest.TestCase):
             obj = m.PreviewRelease('12', 'a' * 40, 'b' * 64, 'c' * 64, shared_lease=lease)
             config = {'Memory': memory, 'NanoCpus': 2000000000, 'PidsLimit': 512, 'CpuQuota': 0, 'CpuPeriod': 0}
             inspected = Mock(stdout=json.dumps([{'HostConfig': config}]))
-            with self.subTest(mac=mac, lease=lease, memory=memory), patch.object(m.helper, 'mac_shared_profile', return_value=mac), patch.object(obj, 'verify'), patch.object(obj, 'provision'), patch.object(m.prod, 'run', return_value=inspected) as docker:
+            with self.subTest(mac=mac, lease=lease, memory=memory), patch.object(m.helper, 'mac_shared_profile', return_value=mac), patch.object(obj, 'verify'), patch.object(obj, 'require_network'), patch.object(obj, 'provision'), patch.object(m.prod, 'run', return_value=inspected) as docker:
                 with self.assertRaisesRegex(ValueError, 'bounded preview builder'):
                     obj.build()
                 docker.assert_called_once()
 
-    def test_mac_builder_refuses_default_or_additional_networks(self):
-        obj = m.PreviewRelease('12', 'a' * 40, 'b' * 64, 'c' * 64, shared_lease='d' * 32)
+    def test_builder_refuses_default_or_additional_networks(self):
+        for mac, lease in ((False, None), (True, 'd' * 32)):
+            with self.subTest(mac=mac), patch.object(m.helper, 'mac_shared_profile', return_value=mac):
+                self._check_builder_networks(m.PreviewRelease('12', 'a' * 40, 'b' * 64, 'c' * 64, shared_lease=lease))
+
+    def _check_builder_networks(self, obj):
         for network_mode, networks in (('bridge', {'bridge': {}}),
-                                       (m.MAC_BUILD_NETWORK, {m.MAC_BUILD_NETWORK: {}, 'bridge': {}})):
-            config = {'Memory': 3758096384, 'NanoCpus': 2000000000, 'PidsLimit': 512,
+                                       (m.BUILD_NETWORK, {m.BUILD_NETWORK: {}, 'bridge': {}})):
+            config = {'Memory': 2147483648, 'NanoCpus': 2000000000, 'PidsLimit': 512,
                       'CpuQuota': 0, 'CpuPeriod': 0, 'NetworkMode': network_mode}
             builder = {'HostConfig': config, 'NetworkSettings': {'Networks': networks}}
             inspected = Mock(stdout=json.dumps([builder]))
-            with self.subTest(networks=networks), patch.object(m.helper, 'mac_shared_profile', return_value=True), patch.object(obj, 'verify'), patch.object(obj, 'provision'), patch.object(m.prod, 'run', return_value=inspected) as docker:
+            with self.subTest(networks=networks), patch.object(obj, 'verify'), patch.object(obj, 'require_network'), patch.object(obj, 'provision'), patch.object(m.prod, 'run', return_value=inspected) as docker:
                 with self.assertRaisesRegex(ValueError, 'dedicated build network'):
                     obj.build()
                 docker.assert_called_once()

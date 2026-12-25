@@ -475,6 +475,24 @@ draft ──submit──→ under_review ──approve──→ approved
 
 > **Approval rule**: During approval, the system automatically checks that all `required=True` elements have status `approved`; if not met, approval is rejected.
 
+### Evidence links and capacity
+
+Use files under `/controlled/`, `/evidence/` or `/pv42/`. External links require the same comma-separated HTTPS origins without paths or trailing slashes in `PPAP_EVIDENCE_ALLOWED_ORIGINS` and the frontend build variable `VITE_PPAP_EVIDENCE_ALLOWED_ORIGINS`. External links are disabled by default. Unsafe historical references are hidden and must be corrected before review.
+
+Drafts and prior revisions count towards both file and MiB limits. Each PPAP can hold 100 files and 100 MiB. The corresponding limits are 250 each per uploader, 500 per factory and 1,000 per tenant. Existing files without uploader metadata count against the submission creator. The database reserves 64,000 files and 64,000 MiB across the public schema and the first 63 registered tenants, including suspended tenants. Additional tenants cannot upload. Check legacy usage, log and backup capacity before provisioning. Replacements count at their new size. All successful writes count toward rolling hourly limits of 120 writes and 500 MiB per uploader and 2,000 MiB per tenant. Excess writes are rejected and logged. No evidence is automatically deleted.
+
+### Evidence inspection
+
+Upload UTF-8 plain text (`.txt`, `text/plain`), Markdown (`.md`, `text/markdown`) or static PDF with a conventional cross-reference table (`.pdf`, `application/pdf`). Each file must match the declared media type and stay within 10 MiB. Export encrypted PDFs and documents with scripts, embedded files or object streams as static files first.
+
+The server stages bytes in request memory and persists evidence with a SHA-256 digest only after format validation and a clean ClamAV scan. Downloads, material reviews, submission, approval, customer submission registration and exports rescan the relevant files. Legacy files without a recorded digest undergo format validation and scanning on demand. A failed check, altered file or unavailable scanner blocks the action. Replace invalid evidence in an editable revision. Historical records remain intact.
+
+Configure `AGENT_TASK_ATTACHMENT_CLAMAV_HOST`, `AGENT_TASK_ATTACHMENT_CLAMAV_PORT` (default 3310) and `AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS`. Keep signatures current and use a private ClamAV endpoint with INSTREAM support and a 10 MiB or higher stream limit. The Agent attachment feature flag does not disable PPAP inspection.
+
+Before reading uploads or evidence bytes, each backend worker admits at most 1 concurrent PPAP inspection request per user, 2 per tenant and 3 per worker. The corresponding limits per rolling 60 seconds are 100, 240 and 480 admitted requests, including failures. Users can download 10 files, export 4 packages, upload 30 files, review 60 items and make 12 transitions requiring inspection per minute. A concurrent request from the same user or a rate limit returns 429. Tenant or worker saturation and scanner contention return 503. Wait the number of seconds in `Retry-After` before retrying.
+
+Inspections cover at most 19 files per revision. PPAP and Agent each have two slots including the active scan. The scanner processes one file at a time in arrival order, with a one-second queue deadline. Limits reset on restart and multiply across workers and replicas. Before scaling out, dedicate a scanner to each worker or coordinate access to the shared scanner centrally.
+
 ---
 
 ## 7. Special Characteristics
@@ -482,6 +500,16 @@ draft ──submit──→ under_review ──approve──→ approved
 ### 7.1 Overview
 
 The Special Characteristics management module is responsible for identifying, classifying, and tracing CC (Critical Characteristic) and SC (Special Characteristic), ensuring complete coverage from FMEA to Control Plan to MSA.
+
+Viewing control plan synchronization status requires planning and special characteristic VIEW permissions. A linked FMEA also requires FMEA VIEW access and must belong to the same authorized factory and product line. Safety submission receipts are stored separately to preserve the original audit event.
+
+Manual creation and PLM confirmation require FMEA VIEW when binding a source. The document must belong to the same factory and product line, match the requested type, and contain exactly one matching node. Leave both document and node empty for an independent manual entry.
+
+Deletion removes only the special characteristic and records an audit event. An authorized FMEA editor must change the source classification through the FMEA workflow. A later sync may recreate the characteristic if its source classification remains.
+
+FMEA extraction requires special characteristic CREATE and FMEA VIEW. Syncing to a control plan additionally requires planning EDIT. Planning CREATE alone cannot modify drafts. Each edit to eligible legacy draft rows increments the plan lock version once and records the editor, row IDs and classification changes. Protected safety records and versioned sources retain their review and version synchronization workflows.
+
+Lists, details, the matrix and traceability show linked information only within the current scope and the corresponding FMEA, planning, SPC and MSA permissions. A trace cannot expose charts through inaccessible FMEA or plan links. Without MSA VIEW, gauge and study evidence is hidden and measurement status is shown as pending.
 
 ### 7.2 Special Characteristic Types
 

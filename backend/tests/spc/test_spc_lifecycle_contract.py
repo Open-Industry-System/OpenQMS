@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.deps import get_db
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.database import Base
 from app.main import app
 from app.models.audit import AuditLog
@@ -26,6 +25,7 @@ from app.models.spc import ControlLimitSnapshot, SPCAlarm
 from app.models.user import User
 from app.services import gauge_service, spc_service
 from app.services.version_service import create_cp_version, create_fmea_version
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -73,6 +73,7 @@ async def lifecycle_actors(db, default_factory):
             ]
         )
         await db.flush()
+        await seed_employee_session(db, user)
         db.add(UserProductLine(user_id=user.user_id, product_line_code=line.code))
         actors[role_key] = user
     await db.flush()
@@ -88,7 +89,7 @@ async def lifecycle_request(db, lifecycle_actors, monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
 
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(
                 method,
                 path,
@@ -683,3 +684,56 @@ async def test_spc14_published_equipment_change_retains_prior_baseline_and_sourc
     assert historical.get("control_plan_version_id") == str(v1_plan.version_id), (
         "新版设备和量测方案发布后，旧控制限仍需标明原控制计划版本。"
     )
+
+
+async def test_spc13_revoked_fmea_grant_hides_cached_risk_and_blocks_confirm_and_escalation(
+    db, trial_chart, open_alarm, upstream_sources, lifecycle_actors, lifecycle_request,
+):
+    path, _ = trial_chart
+    _, alarm = open_alarm
+    _, actors = lifecycle_actors
+    plan, _, _, _ = upstream_sources
+    alarm_path = f"{ALARMS}/{alarm['alarm_id']}"
+    route = alarm_path + "/fmea-recommendations"
+    request = {"fmea_id": str(plan.fmea_ref_id), "node_id": "gap"}
+    before = ok(await lifecycle_request("engineer", "GET", route))
+    assert before["recommendations"][0]["node_id"] == "gap"
+    grant = await db.scalar(select(RolePermission).where(
+        RolePermission.module == Module.FMEA, RolePermission.role_id == actors["engineer"].role_id,
+    ))
+    grant.permission_level = PermissionLevel.NONE
+    await db.flush()
+
+    for force in ("false", "true"):
+        assert (await lifecycle_request("engineer", "GET", route, params={"force": force})).status_code == 403
+    assert (await lifecycle_request("engineer", "POST", alarm_path + "/confirm-fmea", json=request)).status_code == 403
+    assert not ok(await lifecycle_request("viewer", "GET", route))["has_confirmed"]
+    ok(await lifecycle_request("manager", "POST", alarm_path + "/confirm-fmea", json=request))
+    assert (await lifecycle_request("engineer", "POST", alarm_path + "/create-capa")).status_code == 403
+    views = [
+        ok(await lifecycle_request("engineer", "GET", path + "/alarms"))["items"][0],
+        ok(await lifecycle_request("engineer", "GET", alarm_path + "/reaction"))["alarm"],
+        ok(await lifecycle_request("engineer", "POST", alarm_path + "/acknowledge")),
+    ]
+    for view in views:
+        assert view["fmea_recommendations"] is view["confirmed_fmea_id"] is view["confirmed_fmea_node_id"] is None
+    again = ok(await lifecycle_request("viewer", "GET", route))
+    assert again["confirmed_fmea_id"] == request["fmea_id"] and again["recommendations"] == before["recommendations"]
+    row = await db.get(SPCAlarm, UUID(alarm["alarm_id"]))
+    assert row.linked_capa_id is None
+
+
+async def test_spc13_cached_recommendations_are_filtered_by_current_source_and_node(
+    db, open_alarm, upstream_sources, lifecycle_request,
+):
+    _, alarm = open_alarm
+    route = f"{ALARMS}/{alarm['alarm_id']}/fmea-recommendations"
+    original = ok(await lifecycle_request("viewer", "GET", route))["recommendations"][0]
+    row = await db.get(SPCAlarm, UUID(alarm["alarm_id"]))
+    row.fmea_recommendations = [
+        {**original, "fmea_id": str(uuid4()), "name": "removed document"},
+        {**original, "node_id": "missing", "name": "removed node"},
+        original,
+    ]
+    await db.flush()
+    assert ok(await lifecycle_request("viewer", "GET", route))["recommendations"] == [original]

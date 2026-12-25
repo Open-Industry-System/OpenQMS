@@ -12,7 +12,7 @@ from app.core.tenant_sql_tokens import rewrite_qualifiers, scan_sql
 
 MANIFEST_PATH = Path(__file__).resolve().parents[2] / "alembic_tenant/snapshot/manifest.json"
 MODULE_GATE_PREDECESSOR_PATH = MANIFEST_PATH.parents[1] / "module_gate_predecessor.json"
-EXCLUDED = frozenset({"tenants", "tenant_migrations", "tenant_attachment_storage_disposals", "platform_login_attempts", "platform_admin_users", "reference_templates",
+EXCLUDED = frozenset({"tenants", "tenant_migrations", "tenant_attachment_storage_disposals", "platform_login_attempts", "agent_attachment_retained", "platform_admin_users", "reference_templates",
                       "alembic_version", "tenant_schema_version"})
 _AGENT_PRODUCT_TABLES = frozenset({
     "agent_draft_requests", "agent_result_shares", "agent_pfmea_revision_drafts", "agent_scar_drafts",
@@ -162,6 +162,33 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     strict_tenant_search_path_sql(tenant_schema)
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
+    if baseline_only or predecessor is not None:
+        for kind in ("constraint", "index"):
+            reference.pop((kind, "product_lines.uq_product_lines_factory_code"), None)
+        for table in ("mes_connections", "mes_production_orders", "mes_equipment_status",
+                      "mes_scrap_records", "mes_measurement_ingestions"):
+            reference.pop(("constraint", f"{table}.fk_{table}_factory_line"), None)
+    if predecessor == "tv027_spc_window":
+        predecessor = None
+    if baseline_only or predecessor is not None:
+        for index in (
+            "sample_batches.ix_spc_open_window", "sample_batches.ix_spc_inspected_batches",
+            "spc_alarms.ix_spc_closed_alarms",
+            "sample_values.ix_spc_values_sequence", "spc_alarms.uq_spc_alarm_batch_rule_series",
+        ):
+            reference.pop(("index", index), None)
+    if predecessor == "tv026_security_scope":
+        predecessor = None
+    # Compare the prior catalog strictly, including the old non-null column
+    # and index definitions. Never filter the tenant side of the comparison.
+    if (baseline_only or predecessor is not None) and ("constraint", "iqc_aql_configs.ck_iqc_aql_config_scope") in reference:
+        delta = json.loads((MANIFEST_PATH.parents[1] / "security_scope_predecessor.json").read_text())
+        for kind, key in delta["added"]:
+            reference.pop((kind, key), None)
+        for kind, key, definition in delta["replaced"]:
+            reference[(kind, key)] = definition
+    if predecessor == "tv025_r6_main_merge":
+        predecessor = None
     # Project the two migration branches independently. Historical tenants
     # can have either branch, and their own catalog must stay unfiltered.
     if baseline_only or (predecessor is not None and predecessor != "tv016_agent_product_gates"):

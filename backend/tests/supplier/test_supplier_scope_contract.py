@@ -15,7 +15,7 @@ from app import database
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
+from tests.session_tokens import employee_token, tenant_employee_token, seed_employee_session
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
@@ -30,6 +30,7 @@ from app.models.supplier import Supplier, SupplierCertification, SupplierEvaluat
 from app.models.supplier_risk import SupplierRiskAlert
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -54,6 +55,7 @@ async def add_actor(db, name, level, line, *, assigned=True):
         RolePermission(role_id=role.id, module=Module.DASHBOARD, permission_level=PermissionLevel.VIEW),
     ])
     await db.flush()
+    await seed_employee_session(db, user)
     db.add(UserFactory(user_id=user.user_id, factory_id=line.factory_id))
     if assigned:
         db.add(UserProductLine(user_id=user.user_id, product_line_code=line.code))
@@ -125,7 +127,7 @@ async def scope_setup(db):
 
 
 def auth(user):
-    return {"Authorization": f"Bearer {create_access_token({'sub': str(user.user_id)})}"}
+    return {"Authorization": f"Bearer {employee_token({'sub': str(user.user_id)})}"}
 
 
 @pytest.fixture
@@ -443,6 +445,14 @@ async def test_sup13_review_triggers_appear_in_workbench_without_automatic_suppl
         ))
         await db.flush()
         alerts = response_json(await send("manager", "GET", "/api/dashboard/alerts"))
+        assert alerts["high_ppm_suppliers"] == []
+        # Supplier approval alone does not grant inspection or customer-target visibility.
+        db.add(RolePermission(role_id=manager.role_id, module=Module.IQC, permission_level=PermissionLevel.VIEW))
+        await db.flush()
+        assert response_json(await send("manager", "GET", "/api/dashboard/alerts"))["high_ppm_suppliers"] == []
+        db.add(RolePermission(role_id=manager.role_id, module=Module.CUSTOMER_QUALITY, permission_level=PermissionLevel.VIEW))
+        await db.flush()
+        alerts = response_json(await send("manager", "GET", "/api/dashboard/alerts"))
         assert any(item["supplier_id"] == str(supplier.supplier_id) for item in alerts["high_ppm_suppliers"])
     else:
         await add_cert(db, supplier, expiry_date=date.today() - timedelta(days=1))
@@ -453,8 +463,15 @@ async def test_sup13_review_triggers_appear_in_workbench_without_automatic_suppl
     )
 
 
-async def test_sup13_review_uses_factory_midnight_for_iqc_and_expired_certificates(db, scope_setup, send):
+@pytest.mark.parametrize("can_view_iqc", [False, True])
+async def test_sup13_review_uses_factory_midnight_for_iqc_and_expired_certificates(
+    db, scope_setup, send, can_view_iqc,
+):
     users, lines = scope_setup
+    if can_view_iqc:
+        db.add(RolePermission(
+            role_id=users["manager"].role_id, module=Module.IQC, permission_level=PermissionLevel.VIEW,
+        ))
     line = lines["pump"]
     supplier = await add_supplier(db, line, users["manager"])
     await add_cert(db, supplier, expiry_date=date(2026, 12, 24))
@@ -474,7 +491,8 @@ async def test_sup13_review_uses_factory_midnight_for_iqc_and_expired_certificat
     assert await reviews("2026-12-24T15:59:59Z") == []
     local = await reviews("2026-12-25T00:00:00+08:00")
     assert len(local) == 1
-    assert {item["type"] for item in local[0]["sources"]} == {"iqc", "certificate"}
+    expected = {"iqc", "certificate"} if can_view_iqc else {"certificate"}
+    assert {item["type"] for item in local[0]["sources"]} == expected
     assert await reviews("2026-12-24T16:00:00Z") == local
 
 
@@ -651,7 +669,7 @@ async def tenant_suppliers(sessionmaker, monkeypatch):
     monkeypatch.setattr(tenant_context, "async_session", sessionmaker)
     monkeypatch.setattr(database, "async_session", sessionmaker)
     tables = (
-        Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine,
+        Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory, UserProductLine,
         Supplier, SupplierCertification, SupplierEvaluation, AuditLog,
     )
     records = []
@@ -698,7 +716,7 @@ async def test_sup16_tenant_boundary_protects_directory_export_certificates_and_
     (tenant_a, user_a, supplier_a), (tenant_b, user_b, supplier_b) = tenant_suppliers
 
     def tenant_headers(tenant, user, requested=None):
-        token = create_tenant_user_token(str(user.user_id), str(tenant.id), str(user.role_id))
+        token = tenant_employee_token(str(user.user_id), str(tenant.id), str(user.role_id))
         return {"Authorization": f"Bearer {token}", "X-Tenant-ID": (requested or tenant).slug}
 
     url = path_for(supplier_a)

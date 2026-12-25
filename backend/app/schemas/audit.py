@@ -3,7 +3,7 @@ import uuid
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import AliasChoices, AliasPath, BaseModel, Field, field_validator, model_validator
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class AuditProgramCreate(BaseModel):
@@ -28,11 +28,12 @@ class AuditProgramCreate(BaseModel):
 
 
 class AuditProgramUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     program_year: int | None = None
     audit_type: str | None = None
     scope: str | None = None
     criteria: str | None = None
-    status: str | None = None
     product_line_code: str | None = None
 
     @field_validator("audit_type")

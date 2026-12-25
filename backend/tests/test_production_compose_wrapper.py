@@ -171,6 +171,7 @@ Path(os.environ["DOCKER_CAPTURE"]).write_text(json.dumps({
     "docker_host": os.environ.get("DOCKER_HOST"),
     "release_sha": os.environ.get("RELEASE_SHA"),
     "erp_allowed_origins": os.environ.get("ERP_ALLOWED_ORIGINS"),
+    "mes_allowed_origins": os.environ.get("MES_ALLOWED_ORIGINS"),
 }))
 """
     )
@@ -191,6 +192,7 @@ def _run_wrapper(
     checked_keys = (
         *ENV_KEYS,
         "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS",
+        "DEMO_ACCOUNT_MODE",
         "COMPOSE_FILE",
         "COMPOSE_ENV_FILES",
         "COMPOSE_PROJECT_NAME",
@@ -291,7 +293,7 @@ def test_optional_public_demo_accounts_come_only_from_file(tmp_path):
         tmp_path,
         _env_text() + f"{optional_key}={public_value}\n",
         "config",
-        extra_env={optional_key: POISON},
+        extra_env={optional_key: POISON, "DEMO_ACCOUNT_MODE": "public"},
     )
 
     _require(result.returncode == 0, "optional public demo config was rejected")
@@ -299,6 +301,12 @@ def test_optional_public_demo_accounts_come_only_from_file(tmp_path):
     _require(recorded["present_keys"] == [], "optional demo value leaked as ambient env")
     _require(recorded["poison_present"] is False, "ambient demo value reached Docker")
     _require(public_value not in result.stdout + result.stderr, "public demo value printed")
+
+
+def test_production_cannot_opt_into_preview_accounts(tmp_path):
+    result, capture, _repo = _run_wrapper(tmp_path, _env_text() + "DEMO_ACCOUNT_MODE=preview\n", "config")
+    _require(result.returncode != 0, "preview account mode accepted")
+    _require(not capture.exists(), "Docker called after invalid demo mode")
 
 
 def test_optional_public_demo_accounts_reject_duplicate_key(tmp_path):
@@ -659,10 +667,11 @@ def test_wrapper_disables_inherited_xtrace_before_parsing_values(tmp_path):
 def test_optional_erp_policy_is_file_controlled_with_closed_legacy_default(tmp_path, policy):
     text = _env_text()
     if policy is not None:
-        text += f"ERP_ALLOWED_ORIGINS={policy}\n"
-    result, capture, _ = _run_wrapper(tmp_path, text, "config", extra_env={"ERP_ALLOWED_ORIGINS": POISON})
+        text += f"ERP_ALLOWED_ORIGINS={policy}\nMES_ALLOWED_ORIGINS={policy}\n"
+    result, capture, _ = _run_wrapper(tmp_path, text, "config", extra_env={"ERP_ALLOWED_ORIGINS": POISON, "MES_ALLOWED_ORIGINS": POISON})
     assert result.returncode == 0
     recorded = json.loads(capture.read_text())
     assert recorded["erp_allowed_origins"] == (policy if policy is not None else "{}")
+    assert recorded["mes_allowed_origins"] == (policy if policy is not None else "{}")
     assert recorded["poison_present"] is False
     assert result.stdout == result.stderr == ""

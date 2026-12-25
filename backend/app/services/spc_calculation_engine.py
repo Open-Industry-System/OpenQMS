@@ -327,7 +327,7 @@ def get_capability_advice(cpk: float) -> str:
         return "过程能力严重不足，立即停止生产并启动整改。"
 
 
-def calculate_p_limits(batches: List[Dict[str, Any]]) -> Dict[str, Any]:
+def calculate_p_limits(batches: List[Dict[str, Any]], *, point_batches=None) -> Dict[str, Any]:
     """P chart: proportion nonconforming. Variable sample size supported."""
     if not batches:
         return {"cl": None, "ucl_list": [], "lcl_list": []}
@@ -338,7 +338,7 @@ def calculate_p_limits(batches: List[Dict[str, Any]]) -> Dict[str, Any]:
     p_bar = total_defects / total_inspected
     ucl_list = []
     lcl_list = []
-    for b in batches:
+    for b in (batches if point_batches is None else point_batches):
         n = b["inspected_count"]
         if n == 0:
             ucl_list.append(None)
@@ -381,7 +381,7 @@ def calculate_c_limits(batches: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def calculate_u_limits(batches: List[Dict[str, Any]]) -> Dict[str, Any]:
+def calculate_u_limits(batches: List[Dict[str, Any]], *, point_batches=None) -> Dict[str, Any]:
     """U chart: defects per unit. Variable sample size supported."""
     if not batches:
         return {"cl": None, "ucl_list": [], "lcl_list": []}
@@ -392,7 +392,7 @@ def calculate_u_limits(batches: List[Dict[str, Any]]) -> Dict[str, Any]:
     u_bar = total_defects / total_inspected
     ucl_list = []
     lcl_list = []
-    for b in batches:
+    for b in (batches if point_batches is None else point_batches):
         n = b["inspected_count"]
         if n == 0:
             ucl_list.append(None)

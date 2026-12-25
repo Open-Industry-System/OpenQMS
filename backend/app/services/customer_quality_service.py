@@ -3,19 +3,26 @@ from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from unicodedata import normalize
 
+from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope
+from app.core.factory_scope import apply_scope_filter, check_product_line_access, is_factory_visible
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer, CustomerComplaint, RMARecord, ShipmentRecord, WarrantyRecord
 from app.models.fmea import FMEADocument
-from app.models.supplier import SupplierSCAR
+from app.models.product_line import ProductLine
+from app.models.supplier import Supplier, SupplierSCAR
 from app.schemas.complaint_evidence import (
     ApprovedFMEAReference, ComplaintCancellationRequest, ComplaintCloseRequest, ComplaintReopenRequest, ComplaintWorkflow,
 )
-from app.schemas.customer_quality import ComplaintCreate, RMACancellationRequest, RMAClosureRequest, RMARecordCreate
+from app.schemas.customer_quality import (
+    ComplaintCreate, RMACancellationRequest, RMAClosureRequest, RMARecordCreate, ShipmentRecordCreate, ShipmentRecordUpdate,
+)
 from app.schemas.rma_evidence import RMAFormalClosureRequest, RMAWorkflow
 from app.schemas.scar import SCARDraftFacts, SCARIssuanceHistory
 from app.services import complaint_evidence_service, rma_evidence_service, scar_service
@@ -232,6 +239,118 @@ async def _ensure_fmea(
     return fmea
 
 
+SOURCE_NOT_FOUND = "Corrective action source not found"
+
+
+def _in_link_scope(scope, factories, lines, factory_id, line):
+    return (
+        is_factory_visible(factory_id, scope)
+        and (factories.accessible_factory_ids is None or factory_id in factories.accessible_factory_ids)
+        and all(grant.mode == "ALL" or grant.mode == "EXPLICIT" and line in (grant.codes or [])
+                for grant in (scope.pl_scope, lines))
+    )
+
+
+async def project_corrective_links(db, scope, records, responses):
+    """Redact stale or inaccessible evidence from DTOs, never from the stored record."""
+    from app.services.capa_current_access import current_module_access
+
+    if not any(r.capa_ref_id or r.fmea_ref_id or getattr(r, "fmea_reference", None) for r in responses):
+        return responses
+    try:
+        levels, factories, lines = await current_module_access(db, scope, Module.CUSTOMER_QUALITY, PermissionLevel.VIEW)
+    except PermissionError:
+        raise HTTPException(404, SOURCE_NOT_FOUND) from None
+
+    # Read only identifiers for this page. Do not hydrate source documents.
+    for module, model, key, field in (
+        (Module.CAPA, CAPAEightD, CAPAEightD.report_id, "capa_ref_id"),
+        (Module.FMEA, FMEADocument, FMEADocument.fmea_id, "fmea_ref_id"),
+    ):
+        ids = {getattr(row, field) for row in records if getattr(row, field)}
+        visible = set()
+        if ids and levels.get(module, PermissionLevel.NONE) >= PermissionLevel.VIEW:
+            query = apply_scope_filter(
+                select(key, model.factory_id, model.product_line_code).where(key.in_(ids)),
+                model, module, factories, scope.effective_factory_id, lines, scope.user, db,
+            )
+            visible = set((await db.execute(query)).tuples())
+        for row, response in zip(records, responses, strict=True):
+            identity = (getattr(row, field), row.factory_id, row.product_line_code)
+            if identity not in visible or not _in_link_scope(scope, factories, lines, *identity[1:]):
+                setattr(response, field, None)
+            if module == Module.FMEA and (ref := getattr(response, "fmea_reference", None)):
+                if ref.fmea_id != response.fmea_ref_id:
+                    response.fmea_reference = None
+    return responses
+
+
+async def require_link_access(db, scope, factory_id, line, modules, *, level=PermissionLevel.CREATE):
+    from app.services.capa_current_access import current_module_access
+
+    if not modules:
+        return
+    try:
+        levels, factories, lines = await current_module_access(
+            db, scope, Module.CUSTOMER_QUALITY, level,
+        )
+    except PermissionError:
+        raise HTTPException(404, SOURCE_NOT_FOUND) from None
+    if (not _in_link_scope(scope, factories, lines, factory_id, line)
+            or any(levels.get(module, PermissionLevel.NONE) < PermissionLevel.VIEW for module in modules)):
+        raise HTTPException(404, SOURCE_NOT_FOUND)
+
+
+async def _lock_link_sources(db, scope, factory_id, line, *, capa_id=None, fmea_id=None, clearing=()):
+    """Acquire source locks in a fixed order and recheck live grants after any wait."""
+    refs = [(Module.CAPA, CAPAEightD, CAPAEightD.report_id, capa_id),
+            (Module.FMEA, FMEADocument, FMEADocument.fmea_id, fmea_id)]
+    modules = [module for module, _, _, key in refs if key is not None] + list(clearing)
+    await require_link_access(db, scope, factory_id, line, modules)
+    fmea = None
+    for module, model, pk, key in refs:
+        if key is None:
+            continue
+        source = await db.scalar(
+            select(model).where(pk == key, model.factory_id == factory_id, model.product_line_code == line)
+            .with_for_update(read=True).execution_options(populate_existing=True)
+        )
+        if source is None:
+            raise HTTPException(404, SOURCE_NOT_FOUND)
+        if module == Module.FMEA:
+            fmea = source
+    await require_link_access(db, scope, factory_id, line, modules)
+    return modules, fmea
+
+
+async def _lock_updated_links(db, scope, record, values):
+    line = values.get("product_line_code") or record.product_line_code
+    # Unrelated edits do not require access to existing evidence. Clearing
+    # a reference still needs the source grant, even with no new identifier.
+    moving = line != record.product_line_code
+    clearing = []
+    links = {}
+    for module, field in ((Module.CAPA, "capa_ref_id"), (Module.FMEA, "fmea_ref_id")):
+        if moving or field in values:
+            original = getattr(record, field)
+            new = values.get(field, original)
+            if new is None and original is not None:
+                clearing.append(module)
+            links[module + "_id"] = new
+    return await _lock_link_sources(db, scope, record.factory_id, line, clearing=clearing, **links)
+
+
+async def _commit_with_links(db, scope, record, modules):
+    if modules:
+        await db.flush()
+        try:
+            await require_link_access(db, scope, record.factory_id, record.product_line_code, modules)
+        except HTTPException:
+            await db.rollback()
+            raise
+    await db.commit()
+
+
 def _approved_fmea_reference(fmea: FMEADocument) -> ApprovedFMEAReference:
     if fmea.status.lower() != "approved":
         raise ValueError("正式整改关联须引用已批准的 FMEA 版本")
@@ -386,9 +505,7 @@ async def list_customers(
     page_size: int = 20,
     q: str | None = None,
     segment: str | None = None,
-    factory_id: uuid.UUID | None = None,
-    *,
-    allowed_factory_ids: list[uuid.UUID] | None = None,
+    *, scope: RequestScope,
 ) -> tuple[list[Customer], int]:
     conditions = []
     if q:
@@ -398,7 +515,8 @@ async def list_customers(
         conditions.append(Customer.segment == segment)
     return await _list_page(
         db, Customer, conditions, page, page_size,
-        factory_id=factory_id, allowed_factory_ids=allowed_factory_ids,
+        factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
 
 
@@ -672,7 +790,8 @@ async def get_complaint(
     return await db.get(CustomerComplaint, complaint_id)
 
 
-async def create_complaint(db: AsyncSession, data, user_id: uuid.UUID, *, factory_id: uuid.UUID | None = None) -> CustomerComplaint:
+async def create_complaint(db: AsyncSession, data, scope: RequestScope, *, factory_id: uuid.UUID | None = None) -> CustomerComplaint:
+    user_id = scope.user.user_id
     values = _as_dict(data)
     await validate_product_line(db, values["product_line_code"])
     customer = await _ensure_customer(db, values["customer_id"])
@@ -680,13 +799,11 @@ async def create_complaint(db: AsyncSession, data, user_id: uuid.UUID, *, factor
     if customer.factory_id != factory_id:
         raise ValueError("客诉客户不属于当前工厂")
     await db.refresh(customer, with_for_update=True)
-    if values.get("capa_ref_id") is not None:
-        await _ensure_capa(db, values["capa_ref_id"], factory_id, values["product_line_code"])
-    fmea_reference = None
-    if values.get("fmea_ref_id") is not None:
-        fmea_reference = _approved_fmea_reference(await _ensure_fmea(
-            db, values["fmea_ref_id"], factory_id, values["product_line_code"],
-        ))
+    modules, fmea = await _lock_link_sources(
+        db, scope, factory_id, values["product_line_code"],
+        capa_id=values.get("capa_ref_id"), fmea_id=values.get("fmea_ref_id"),
+    )
+    fmea_reference = _approved_fmea_reference(fmea) if fmea is not None else None
     values.setdefault("impact_qty", 0)
     values.setdefault("status", ComplaintStatus.OPEN.value)
     values.setdefault("has_rma", False)
@@ -760,7 +877,7 @@ async def create_complaint(db: AsyncSession, data, user_id: uuid.UUID, *, factor
     )
     await enqueue_embedding(db, "complaint", complaint.complaint_id, complaint.product_line_code, complaint.factory_id)
     try:
-        await db.commit()
+        await _commit_with_links(db, scope, complaint, modules)
     except IntegrityError:
         await db.rollback()
         raise ValueError(f"complaint number '{values['complaint_no']}' already exists")
@@ -772,8 +889,9 @@ async def update_complaint(
     db: AsyncSession,
     complaint: CustomerComplaint,
     update_data,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ) -> CustomerComplaint:
+    user_id = scope.user.user_id
     await db.refresh(complaint, with_for_update=True)
     values = _as_dict(update_data, exclude_unset=True)
     await db.refresh(complaint, with_for_update=True)
@@ -806,13 +924,8 @@ async def update_complaint(
         db, complaint.complaint_id
     ):
         raise ValueError("cannot change customer or product line while complaint has linked RMAs")
-    destination_line = values.get("product_line_code") or complaint.product_line_code
-    capa_id = values.get("capa_ref_id", complaint.capa_ref_id)
-    if capa_id is not None:
-        await _ensure_capa(db, capa_id, complaint.factory_id, destination_line)
     fmea_id = values.get("fmea_ref_id", complaint.fmea_ref_id)
-    if fmea_id is not None:
-        fmea = await _ensure_fmea(db, fmea_id, complaint.factory_id, destination_line)
+    modules, fmea = await _lock_updated_links(db, scope, complaint, values)
     next_reference = history.fmea_reference
     if fmea_id != complaint.fmea_ref_id:
         next_reference = _approved_fmea_reference(fmea) if fmea_id is not None else None
@@ -893,7 +1006,7 @@ async def update_complaint(
     )
     await enqueue_embedding(db, "complaint", complaint.complaint_id, complaint.product_line_code, complaint.factory_id)
     try:
-        await db.commit()
+        await _commit_with_links(db, scope, complaint, modules)
     except IntegrityError:
         await db.rollback()
         raise ValueError("complaint update violates a database constraint")
@@ -970,10 +1083,13 @@ async def link_complaint_capa(
     db: AsyncSession,
     complaint: CustomerComplaint,
     capa_ref_id: uuid.UUID,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ) -> CustomerComplaint:
+    user_id = scope.user.user_id
     await db.refresh(complaint, with_for_update=True)
-    await _ensure_capa(db, capa_ref_id, complaint.factory_id, complaint.product_line_code)
+    modules, _ = await _lock_link_sources(
+        db, scope, complaint.factory_id, complaint.product_line_code, capa_id=capa_ref_id,
+    )
     old_value = complaint.capa_ref_id
     if old_value == capa_ref_id:
         return complaint
@@ -988,7 +1104,7 @@ async def link_complaint_capa(
         user_id,
         {"capa_ref_id": {"before": _jsonable(old_value), "after": _jsonable(capa_ref_id)}},
     )
-    await db.commit()
+    await _commit_with_links(db, scope, complaint, modules)
     await db.refresh(complaint)
     return complaint
 
@@ -997,10 +1113,13 @@ async def link_complaint_fmea(
     db: AsyncSession,
     complaint: CustomerComplaint,
     fmea_ref_id: uuid.UUID,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ) -> CustomerComplaint:
+    user_id = scope.user.user_id
     await db.refresh(complaint, with_for_update=True)
-    fmea = await _ensure_fmea(db, fmea_ref_id, complaint.factory_id, complaint.product_line_code)
+    modules, fmea = await _lock_link_sources(
+        db, scope, complaint.factory_id, complaint.product_line_code, fmea_id=fmea_ref_id,
+    )
     history = complaint_evidence_service.workflow(complaint)
     old_value = complaint.fmea_ref_id
     if old_value == fmea_ref_id and history.fmea_reference is not None:
@@ -1020,18 +1139,38 @@ async def link_complaint_fmea(
         {"fmea_ref_id": {"before": _jsonable(old_value), "after": _jsonable(fmea_ref_id)},
          "fmea_reference": reference.model_dump(mode="json")},
     )
-    await db.commit()
+    await _commit_with_links(db, scope, complaint, modules)
     await db.refresh(complaint)
     return complaint
+
+
+async def _require_complaint_capa_access(db, scope: RequestScope, complaint: CustomerComplaint):
+    from app.services.capa_current_access import current_module_access
+
+    levels, factories, lines = await current_module_access(
+        db, scope, Module.CUSTOMER_QUALITY, PermissionLevel.CREATE,
+    )
+    if (levels.get(Module.CAPA, PermissionLevel.NONE) < PermissionLevel.CREATE
+            or not is_factory_visible(complaint.factory_id, scope)
+            or (factories.accessible_factory_ids is not None and complaint.factory_id not in factories.accessible_factory_ids)
+            or (lines.mode != "ALL" and complaint.product_line_code not in (lines.codes or []))):
+        raise PermissionError("Complaint or CAPA creation unavailable")
+    check_product_line_access(complaint.product_line_code, scope)
 
 
 async def create_capa_from_complaint(
     db: AsyncSession,
     complaint: CustomerComplaint,
     document_no: str,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ):
+    from app.services.capa_service import _create_capa_without_commit
+
+    user_id = scope.user.user_id
     await db.refresh(complaint, with_for_update=True)
+    # The request may have waited behind another writer. Re-read both grants
+    # before creating or returning an existing investigation.
+    await _require_complaint_capa_access(db, scope, complaint)
     if complaint.capa_ref_id is not None:
         linked = await _ensure_capa(db, complaint.capa_ref_id, complaint.factory_id, complaint.product_line_code)
         if linked.document_no == document_no:
@@ -1039,40 +1178,12 @@ async def create_capa_from_complaint(
         raise ValueError("本客诉已有整改报告，请核对已关联单据")
     if complaint.status not in {"open", "investigating", "responded"}:
         raise ValueError("已结束的客诉不能新建 8D")
-    await validate_product_line(db, complaint.product_line_code)
-    existing = await db.execute(select(CAPAEightD).where(CAPAEightD.document_no == document_no))
-    if existing.scalar_one_or_none():
-        raise ValueError(f"CAPA report number '{document_no}' already exists.")
-
     summary = " ".join(complaint.defect_desc.split())[:80]
-    title = f"{complaint.complaint_no} {summary}".strip()
-    capa = CAPAEightD(
-        report_id=uuid.uuid4(),
-        title=title,
-        document_no=document_no,
-        status="D1_TEAM",
-        severity=complaint.severity,
-        due_date=complaint.due_date,
-        product_line_code=complaint.product_line_code,
-        factory_id=complaint.factory_id,
-        created_by=user_id,
-    )
-    db.add(capa)
-    await _audit(
-        db,
-        "capa_eightd",
-        capa.report_id,
-        "CREATE",
-        user_id,
-        {
-            "title": title,
-            "document_no": document_no,
-            "severity": complaint.severity,
-            "due_date": _jsonable(complaint.due_date),
-            "product_line_code": complaint.product_line_code,
-            "status": capa.status,
-            "source_complaint_id": _jsonable(complaint.complaint_id),
-        },
+    capa = await _create_capa_without_commit(
+        db, title=f"{complaint.complaint_no} {summary}".strip(), document_no=document_no,
+        severity=complaint.severity, due_date=complaint.due_date, user_id=user_id,
+        product_line_code=complaint.product_line_code, factory_id=complaint.factory_id,
+        source_complaint_id=complaint.complaint_id,
     )
     old_capa_ref_id = complaint.capa_ref_id
     old_status = complaint.status
@@ -1092,6 +1203,8 @@ async def create_capa_from_complaint(
             "status": {"before": old_status, "after": complaint.status},
         },
     )
+    await enqueue_embedding(db, "capa", capa.report_id, capa.product_line_code, capa.factory_id)
+    await _require_complaint_capa_access(db, scope, complaint)
     try:
         await db.commit()
     except IntegrityError:
@@ -1139,7 +1252,8 @@ async def get_rma_record(db: AsyncSession, rma_id: uuid.UUID) -> RMARecord | Non
     return await db.get(RMARecord, rma_id)
 
 
-async def create_rma_record(db: AsyncSession, data, user_id: uuid.UUID, *, factory_id: uuid.UUID | None = None) -> RMARecord:
+async def create_rma_record(db: AsyncSession, data, scope: RequestScope, *, factory_id: uuid.UUID | None = None) -> RMARecord:
+    user_id = scope.user.user_id
     values = _as_dict(data)
     request = RMARecordCreate.model_validate(values)
     if request.requested_qty is not None and request.requested_qty != request.return_qty:
@@ -1153,13 +1267,11 @@ async def create_rma_record(db: AsyncSession, data, user_id: uuid.UUID, *, facto
     factory_id = factory_id or customer.factory_id
     if customer.factory_id != factory_id:
         raise ValueError("退货客户不属于当前工厂")
-    if values.get("capa_ref_id") is not None:
-        await _ensure_capa(db, values["capa_ref_id"], factory_id, values["product_line_code"])
-    fmea_reference = None
-    if values.get("fmea_ref_id") is not None:
-        fmea_reference = _approved_fmea_reference(await _ensure_fmea(
-            db, values["fmea_ref_id"], factory_id, values["product_line_code"],
-        ))
+    modules, fmea = await _lock_link_sources(
+        db, scope, factory_id, values["product_line_code"],
+        capa_id=values.get("capa_ref_id"), fmea_id=values.get("fmea_ref_id"),
+    )
+    fmea_reference = _approved_fmea_reference(fmea) if fmea is not None else None
     linked_complaint = None
     if values.get("complaint_id"):
         linked_complaint = await _ensure_complaint(db, values["complaint_id"])
@@ -1245,7 +1357,7 @@ async def create_rma_record(db: AsyncSession, data, user_id: uuid.UUID, *, facto
         )
     await enqueue_embedding(db, "rma", rma.rma_id, rma.product_line_code, rma.factory_id)
     try:
-        await db.commit()
+        await _commit_with_links(db, scope, rma, modules)
     except IntegrityError:
         await db.rollback()
         raise ValueError(f"RMA number '{values['rma_no']}' already exists")
@@ -1257,8 +1369,9 @@ async def update_rma_record(
     db: AsyncSession,
     rma: RMARecord,
     update_data,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ) -> RMARecord:
+    user_id = scope.user.user_id
     await db.refresh(rma, with_for_update=True)
     values = _as_dict(update_data, exclude_unset=True)
     evidence = rma_evidence_service.workflow(rma)
@@ -1289,13 +1402,8 @@ async def update_rma_record(
             product_id=values.get("product_id", rma.product_id), batch_no=values.get("batch_no", rma.batch_no),
             serial_number=values.get("serial_number", rma.serial_number),
         )
-    destination_line = values.get("product_line_code") or rma.product_line_code
-    capa_id = values.get("capa_ref_id", rma.capa_ref_id)
-    if capa_id is not None:
-        await _ensure_capa(db, capa_id, rma.factory_id, destination_line)
     fmea_id = values.get("fmea_ref_id", rma.fmea_ref_id)
-    if fmea_id is not None:
-        fmea = await _ensure_fmea(db, fmea_id, rma.factory_id, destination_line)
+    modules, fmea = await _lock_updated_links(db, scope, rma, values)
     next_reference = evidence.fmea_reference
     if fmea_id != rma.fmea_ref_id:
         next_reference = _approved_fmea_reference(fmea) if fmea_id is not None else None
@@ -1377,7 +1485,7 @@ async def update_rma_record(
     await _audit(db, "rma_records", rma.rma_id, "UPDATE", user_id, changed_fields)
     await enqueue_embedding(db, "rma", rma.rma_id, rma.product_line_code, rma.factory_id)
     try:
-        await db.commit()
+        await _commit_with_links(db, scope, rma, modules)
     except IntegrityError:
         await db.rollback()
         raise ValueError("RMA update violates a database constraint")
@@ -1490,10 +1598,13 @@ async def link_rma_capa(
     db: AsyncSession,
     rma: RMARecord,
     capa_ref_id: uuid.UUID,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ) -> RMARecord:
+    user_id = scope.user.user_id
     await db.refresh(rma, with_for_update=True)
-    await _ensure_capa(db, capa_ref_id, rma.factory_id, rma.product_line_code)
+    modules, _ = await _lock_link_sources(
+        db, scope, rma.factory_id, rma.product_line_code, capa_id=capa_ref_id,
+    )
     old_value = rma.capa_ref_id
     if old_value == capa_ref_id:
         return rma
@@ -1508,7 +1619,7 @@ async def link_rma_capa(
         user_id,
         {"capa_ref_id": {"before": _jsonable(old_value), "after": _jsonable(capa_ref_id)}},
     )
-    await db.commit()
+    await _commit_with_links(db, scope, rma, modules)
     await db.refresh(rma)
     return rma
 
@@ -1517,10 +1628,13 @@ async def link_rma_fmea(
     db: AsyncSession,
     rma: RMARecord,
     fmea_ref_id: uuid.UUID,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ) -> RMARecord:
+    user_id = scope.user.user_id
     await db.refresh(rma, with_for_update=True)
-    fmea = await _ensure_fmea(db, fmea_ref_id, rma.factory_id, rma.product_line_code)
+    modules, fmea = await _lock_link_sources(
+        db, scope, rma.factory_id, rma.product_line_code, fmea_id=fmea_ref_id,
+    )
     history = rma_evidence_service.workflow(rma)
     old_value = rma.fmea_ref_id
     if old_value == fmea_ref_id and history.fmea_reference is not None:
@@ -1540,7 +1654,7 @@ async def link_rma_fmea(
         {"fmea_ref_id": {"before": _jsonable(old_value), "after": _jsonable(fmea_ref_id)},
          "fmea_reference": reference.model_dump(mode="json")},
     )
-    await db.commit()
+    await _commit_with_links(db, scope, rma, modules)
     await db.refresh(rma)
     return rma
 
@@ -1836,12 +1950,32 @@ async def dashboard(
 
 
 async def get_complaints_by_supplier(
-    db: AsyncSession, supplier_id: str
+    db: AsyncSession, supplier_id: uuid.UUID, *, scope: RequestScope, page: int, page_size: int,
 ) -> list[dict]:
-    q = select(CustomerComplaint).where(
-        CustomerComplaint.supplier_id == supplier_id
+    # Supplier master data is factory-scoped. Do not disclose whether an
+    # out-of-scope supplier exists, even when it has no complaints.
+    supplier = select(Supplier.factory_id).where(Supplier.supplier_id == supplier_id)
+    accessible = scope.factory_scope.accessible_factory_ids
+    if accessible is not None:
+        supplier = supplier.where(Supplier.factory_id.in_(accessible))
+    if scope.effective_factory_id is not None:
+        supplier = supplier.where(Supplier.factory_id == scope.effective_factory_id)
+    factory_id = await db.scalar(supplier)
+    if factory_id is None:
+        raise HTTPException(404, "供应商不存在")
+
+    # Historical links can point to a supplier in another factory. Match
+    # both keys and apply the live line grants before ordering and paging.
+    query = apply_scope_filter(
+        select(CustomerComplaint).where(
+            CustomerComplaint.supplier_id == supplier_id, CustomerComplaint.factory_id == factory_id,
+        ),
+        CustomerComplaint, Module.CUSTOMER_QUALITY, scope.factory_scope, scope.effective_factory_id,
+        scope.pl_scope, scope.user, db,
     )
-    result = await db.execute(q)
+    result = await db.execute(query.order_by(
+        CustomerComplaint.created_at.desc(), CustomerComplaint.complaint_id.desc(),
+    ).offset((page - 1) * page_size).limit(page_size))
     return [
         {
             "complaint_id": str(c.complaint_id),
@@ -1856,45 +1990,85 @@ async def get_complaints_by_supplier(
 
 # ─── Shipment Records CRUD ───
 
-async def list_shipments(db: AsyncSession, customer_id: uuid.UUID, page: int = 1, page_size: int = 20, factory_id: uuid.UUID | None = None):
-    query = select(ShipmentRecord).where(ShipmentRecord.customer_id == customer_id).order_by(ShipmentRecord.shipment_date.desc())
-    count_query = select(func.count()).select_from(ShipmentRecord).where(ShipmentRecord.customer_id == customer_id)
-    if factory_id:
-        query = query.where(ShipmentRecord.factory_id == factory_id)
-        count_query = count_query.where(ShipmentRecord.factory_id == factory_id)
-    result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
-    count_result = await db.execute(count_query)
-    return result.scalars().all(), count_result.scalar_one()
+def _shipment_query(db: AsyncSession, customer: Customer, scope: RequestScope):
+    # A historical row inconsistent with its parent or line is never a valid target.
+    valid_line = select(ProductLine.code).where(
+        ProductLine.code == ShipmentRecord.product_line_code, ProductLine.factory_id == customer.factory_id,
+    ).exists()
+    return apply_scope_filter(
+        select(ShipmentRecord).where(
+            ShipmentRecord.customer_id == customer.customer_id, ShipmentRecord.factory_id == customer.factory_id,
+            or_(ShipmentRecord.product_line_code.is_(None), valid_line),
+        ),
+        ShipmentRecord, Module.CUSTOMER_QUALITY, scope.factory_scope, scope.effective_factory_id,
+        scope.pl_scope, scope.user, db,
+    )
 
-async def create_shipment(db: AsyncSession, customer_id: uuid.UUID, data: dict, user_id: uuid.UUID, *, factory_id: uuid.UUID | None = None):
-    shipment = ShipmentRecord(shipment_id=uuid.uuid4(), customer_id=customer_id, **data, created_by=user_id, factory_id=factory_id)
+
+async def list_shipments(db, customer, page, page_size, *, scope):
+    query = _shipment_query(db, customer, scope)
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    items = await db.scalars(query.order_by(ShipmentRecord.shipment_date.desc(), ShipmentRecord.shipment_id)
+                             .offset((page - 1) * page_size).limit(page_size))
+    return items.all(), total
+
+
+async def _locked_shipment(db, customer, shipment_id, scope):
+    query = _shipment_query(db, customer, scope).where(ShipmentRecord.shipment_id == shipment_id)
+    shipment = await db.scalar(query.with_for_update().execution_options(populate_existing=True))
+    if shipment is None:
+        raise HTTPException(404, "发运记录不存在")
+    return shipment
+
+
+async def _require_shipment_line(db, scope, customer, code):
+    check_product_line_access(code, scope)
+    if not code or not await db.scalar(select(ProductLine.code).where(
+        ProductLine.code == code, ProductLine.factory_id == customer.factory_id, ProductLine.is_active.is_(True),
+    ).with_for_update(read=True)):
+        raise HTTPException(400, "请选择客户所属工厂的有效产品线")
+
+
+async def _commit_shipment(db, shipment, scope, action, changes=None):
+    db.add(AuditLog(
+        table_name="shipment_records", record_id=shipment.shipment_id, action=action, changed_fields=changes,
+        operated_by=scope.user.user_id, factory_id=shipment.factory_id,
+    ))
+    if action != "DELETE":
+        await db.flush()
+        await db.refresh(shipment)
+    await db.commit()
+
+
+async def create_shipment(db, customer, req: ShipmentRecordCreate, *, scope):
+    await _require_shipment_line(db, scope, customer, req.product_line_code)
+    shipment = ShipmentRecord(
+        shipment_id=uuid.uuid4(), customer_id=customer.customer_id, factory_id=customer.factory_id,
+        created_by=scope.user.user_id, **req.model_dump(),
+    )
     db.add(shipment)
-    audit = AuditLog(table_name="shipment_records", record_id=shipment.shipment_id, action="CREATE", changed_fields=data, operated_by=user_id)
-    db.add(audit)
-    await db.commit()
+    await _commit_shipment(db, shipment, scope, "CREATE", req.model_dump(mode="json"))
     return shipment
 
-async def update_shipment(db: AsyncSession, customer_id: uuid.UUID, shipment_id: uuid.UUID, data: dict, user_id: uuid.UUID):
-    result = await db.execute(select(ShipmentRecord).where(ShipmentRecord.shipment_id == shipment_id, ShipmentRecord.customer_id == customer_id))
-    shipment = result.scalar_one_or_none()
-    if not shipment:
-        raise ValueError("发运记录不存在")
-    for key, value in data.items():
+
+async def update_shipment(db, customer, shipment_id, req: ShipmentRecordUpdate, *, scope):
+    shipment = await _locked_shipment(db, customer, shipment_id, scope)
+    updates = req.model_dump(exclude_unset=True)
+    if "product_line_code" in updates:
+        await _require_shipment_line(db, scope, customer, req.product_line_code)
+    if any(updates[key] is None for key in ("quantity", "shipment_date") if key in updates):
+        raise HTTPException(400, "发运日期和数量不能为空")
+    for key, value in updates.items():
         setattr(shipment, key, value)
-    audit = AuditLog(table_name="shipment_records", record_id=shipment_id, action="UPDATE", changed_fields=data, operated_by=user_id)
-    db.add(audit)
-    await db.commit()
+    await _commit_shipment(db, shipment, scope, "UPDATE", req.model_dump(mode="json", exclude_unset=True))
     return shipment
 
-async def delete_shipment(db: AsyncSession, customer_id: uuid.UUID, shipment_id: uuid.UUID, user_id: uuid.UUID):
-    result = await db.execute(select(ShipmentRecord).where(ShipmentRecord.shipment_id == shipment_id, ShipmentRecord.customer_id == customer_id))
-    shipment = result.scalar_one_or_none()
-    if not shipment:
-        raise ValueError("发运记录不存在")
+
+async def delete_shipment(db, customer, shipment_id, *, scope):
+    shipment = await _locked_shipment(db, customer, shipment_id, scope)
     await db.delete(shipment)
-    audit = AuditLog(table_name="shipment_records", record_id=shipment_id, action="DELETE", operated_by=user_id)
-    db.add(audit)
-    await db.commit()
+    await _commit_shipment(db, shipment, scope, "DELETE")
+
 
 # ─── PPM 发运量查询 ───
 

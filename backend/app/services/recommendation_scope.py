@@ -12,19 +12,24 @@ async def _user_accessible_product_lines(db: AsyncSession, request_scope: Reques
     Returns None if the user has unrestricted access (group admin: all factories + ALL pl_scope).
     """
     accessible = request_scope.factory_scope.accessible_factory_ids
+    selected = request_scope.effective_factory_id
+    if selected is not None:
+        if accessible is not None and selected not in accessible:
+            return []
+        accessible = [selected]
     pl_scope = request_scope.pl_scope
+    if pl_scope is None or pl_scope.mode not in ("ALL", "EXPLICIT") or accessible == []:
+        return []
 
-    if pl_scope is not None and pl_scope.mode == "ALL" and accessible is None:
+    if pl_scope.mode == "ALL" and accessible is None:
         return None  # unrestricted
 
     pls = await list_product_lines(db, is_active=True, accessible_factory_ids=accessible)
     codes = {pl.code for pl in pls}
 
-    if pl_scope is not None and pl_scope.mode == "EXPLICIT":
+    if pl_scope.mode == "EXPLICIT":
         codes = codes & set(pl_scope.codes or [])
-    if pl_scope is not None and pl_scope.mode == "NONE":
-        codes = set()
-    return list(codes)
+    return sorted(codes)
 
 
 async def resolve_product_line_codes(
@@ -33,9 +38,10 @@ async def resolve_product_line_codes(
     db: AsyncSession,
     request_scope: RequestScope,
 ) -> list[str] | None:
+    accessible = await _user_accessible_product_lines(db, request_scope)
     if scope == "global":
-        return None
-    if current_product_line_code is None:
+        return accessible
+    if current_product_line_code is None or (accessible is not None and current_product_line_code not in accessible):
         return []
 
     if scope == "current_product_line":
@@ -62,7 +68,6 @@ async def resolve_product_line_codes(
     else:
         business = {current_product_line_code}
 
-    accessible = await _user_accessible_product_lines(db, request_scope)
     if accessible is None:
         return sorted(business)
     return sorted(business & set(accessible))

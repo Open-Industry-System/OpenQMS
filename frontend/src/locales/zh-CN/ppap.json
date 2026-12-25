@@ -79,7 +79,7 @@
     "retain": "留存备查",
     "not_applicable": "不适用",
     "sourceVersion": "证据来源版本",
-    "evidenceFile": "上传证据文件（最多 10 MiB）",
+    "evidenceFile": "上传证据文件（PDF、MD 或 TXT，最多 10 MiB）",
     "internallyApproved": "内审通过",
     "awaitingCustomer": "待对客提交",
     "download": "下载对客资料包",

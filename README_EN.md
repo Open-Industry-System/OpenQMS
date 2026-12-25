@@ -59,11 +59,15 @@ In the opt-in 8D agent pilot, an employee can select an approved model deploymen
 - [Docker](https://www.docker.com/get-started) with Docker Compose
 - 4 GB+ available memory (Neo4j + Ollama each use 256–512 MB)
 
+New development stacks need Python 3 to generate credentials. For existing volumes see the [upgrade notes](docs/en/deployment.md).
+
 ### 1. Start Services
 
 ```bash
-git clone https://github.com/your-org/OpenQMS.git
+git clone https://github.com/Open-Industry-System/OpenQMS.git
 cd OpenQMS
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
+python3 scripts/init-dev-env.py  # fresh checkout only
 docker compose up -d db neo4j
 ```
 

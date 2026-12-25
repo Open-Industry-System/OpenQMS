@@ -54,7 +54,7 @@ export default function RMADetailPage() {
   const [closing, setClosing] = useState(false);
   const [showCancellation, setShowCancellation] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const { canEdit, canApprove } = usePermission();
+  const { canView, canEdit, canApprove } = usePermission();
   const formalClosure = !!data && (data.receipts.length > 0 || !!data.authorization || data.analysis_records.length > 0
     || data.responsibility_decisions.length > 0 || data.dispositions.length > 0);
 
@@ -141,8 +141,8 @@ export default function RMADetailPage() {
     if (!id) return;
     try {
       if (values.complaint_id) await linkRMAComplaint(id, values.complaint_id);
-      if (values.capa_ref_id) await linkRMACAPA(id, values.capa_ref_id);
-      if (values.fmea_ref_id) await linkRMAFMEA(id, values.fmea_ref_id);
+      if (canView("capa") && values.capa_ref_id) await linkRMACAPA(id, values.capa_ref_id);
+      if (canView("fmea") && values.fmea_ref_id) await linkRMAFMEA(id, values.fmea_ref_id);
       message.success(t("messages.linksUpdated", "关联已更新"));
       await load();
     } catch {
@@ -199,8 +199,12 @@ export default function RMADetailPage() {
         <DataCard title={t("sections.linksAndEvidence", "关联与证据")}>
           <Form form={linkForm} layout="vertical" onFinish={handleLinks} disabled={!canEdit('customer_quality')}>
             <Form.Item name="complaint_id" label={t("form.links.complaintId", "关联客诉 ID")}><Input /></Form.Item>
-            <Form.Item name="capa_ref_id" label={t("form.links.capaRefId", "关联 CAPA ID")}><Input /></Form.Item>
-            <Form.Item name="fmea_ref_id" label={t("form.links.fmeaRefId", "关联 FMEA ID")}><Input /></Form.Item>
+            {canView("capa") && (
+              <Form.Item preserve={false} name="capa_ref_id" label={t("form.links.capaRefId", "关联 CAPA ID")}><Input /></Form.Item>
+            )}
+            {canView("fmea") && (
+              <Form.Item preserve={false} name="fmea_ref_id" label={t("form.links.fmeaRefId", "关联 FMEA ID")}><Input /></Form.Item>
+            )}
             {canEdit('customer_quality') && <Button type="primary" htmlType="submit">{t("actions.updateLinks", "更新关联")}</Button>}
           </Form>
           <pre style={{ marginTop: 16, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>

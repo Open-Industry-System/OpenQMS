@@ -14,13 +14,13 @@ from app.models.capa import CAPAEightD
 from app.models.erp import ERPConnection, ERPPurchaseOrder, ERPSupplier
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inspection_item import IqcInspectionItem
-from app.models.iqc_inspection_template import IqcInspectionTemplate
 from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.iqc_material import IqcMaterial
 from app.models.supplier import Supplier, SupplierSCAR
 from app.schemas.iqc import IqcJudgmentDocument, IqcJudgmentMeasurementEvidence, IqcReinspectionRequest
 from app.services import capa_service, iqc_follow_up_service, iqc_measurement_service, scar_issuance_service, scar_service
 from app.services.aql_engine import calculate_aql_plan
+from app.services.iqc_template_service import template_for_inspection
 from app.services.embedding_outbox import enqueue_embedding
 from app.services.iqc_inventory_service import has_amended_inspection, has_inventory_history
 
@@ -338,18 +338,8 @@ async def create_inspection(
         workflow["receipt_source"] = source
     template = None
     if template_id or (inspection_mode == "detailed" and material_id):
-        template_query = (
-            select(IqcInspectionTemplate)
-            .where(IqcInspectionTemplate.factory_id == factory_id, IqcInspectionTemplate.is_active.is_(True))
-            .options(selectinload(IqcInspectionTemplate.items))
-        )
-        if material_id:
-            template_query = template_query.where(IqcInspectionTemplate.material_id == material_id)
-        if template_id:
-            template_query = template_query.where(IqcInspectionTemplate.template_id == template_id)
-        template = await db.scalar(
-            template_query.order_by(IqcInspectionTemplate.version.desc(), IqcInspectionTemplate.template_id).limit(1),
-        )
+        template = await template_for_inspection(db, material_id=material_id, factory_id=factory_id,
+            product_line_code=product_line_code, template_id=template_id, active=True)
         if template_id and template is None:
             raise ValueError("检验模板不适用于当前工厂或物料")
         if template:
@@ -688,8 +678,10 @@ async def _validate_acceptance_evidence(
     if inspection.template_id:
         if inspection.inspection_mode != "detailed":
             raise ValueError("本批次需要按检验模板完成详细检验")
-        template = await db.get(IqcInspectionTemplate, inspection.template_id)
-        if not template or template.factory_id != inspection.factory_id or template.material_id != inspection.material_id:
+        template = await template_for_inspection(db, material_id=inspection.material_id,
+            factory_id=inspection.factory_id, product_line_code=inspection.product_line_code,
+            template_id=inspection.template_id, active=False)
+        if not template:
             raise ValueError("检验模板与当前工厂或物料不一致")
         if not frozen_plan and not template.is_active:
             raise ValueError("未绑定已批准的检验模板")

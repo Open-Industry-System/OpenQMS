@@ -59,26 +59,54 @@ def eligible_releases(api, gate_api, *, only_pr=None):
     return sorted(eligible, key=lambda row: row[0]['pr'])
 
 
-def switch_comment(api, event):
-    if event.get('action') != 'created' or not event.get('issue', {}).get('pull_request'):
-        raise ValueError('test switch must be requested in a PR comment')
-    comment_id = event.get('comment', {}).get('id')
-    pr = event['issue'].get('number')
-    if (type(comment_id) is not int or not 0 < comment_id < 2**63
-            or type(pr) is not int or not 0 < pr < 10**9):
-        raise ValueError('invalid test switch comment identity')
-    comment = api.get(f'/issues/comments/{comment_id}')
-    author = comment.get('user') or {}
+def authorize_comment(api, event):
+    """Verify one immutable PR comment snapshot using only live GitHub reads."""
+    issue = event.get('issue') or {}
+    original = event.get('comment') or {}
+    author = original.get('user') or {}
+    sender = event.get('sender') or {}
+    comment_id, pr = original.get('id'), issue.get('number')
     login = author.get('login') or ''
-    if (comment.get('id') != comment_id or comment.get('body', '').strip() != '/test-switch'
-            or event['comment'].get('body', '').strip() != '/test-switch'
-            or comment.get('issue_url') != f'https://api.github.com/repos/{api.repo}/issues/{pr}'
-            or author.get('type') != 'User' or not re.fullmatch(r'[A-Za-z0-9-]+', login)):
-        raise ValueError('test switch comment was removed, edited, or does not match this PR')
+    if (event.get('action') not in ('created', 'edited') or not issue.get('pull_request')
+            or type(comment_id) is not int or not 0 < comment_id < 2**63
+            or type(pr) is not int or not 0 < pr < 10**9
+            or author.get('type') != 'User' or not re.fullmatch(r'[A-Za-z0-9-]+', login)
+            or type(author.get('id')) is not int or author['id'] <= 0
+            or sender.get('id') != author['id'] or sender.get('login') != login
+            or sender.get('type') != 'User'):
+        raise ValueError('invalid PR comment identity')
+
+    body = original.get('body') or ''
+    switch = body.strip() == '/test-switch'
+    if switch:
+        if event['action'] != 'created':
+            raise ValueError('test switch requires a new comment')
+    else:
+        lines = body.splitlines()
+        if any(line.strip() == '/test-switch' for line in lines):
+            raise ValueError('test switch must be the only command')
+        commands = ACCEPTANCE['confirmation_commands'](lines)
+        if len(commands) != 1 or not re.fullmatch(
+                r'/preview-accept [0-9a-f]{40} [1-9][0-9]* [0-9a-f]{64} [0-9a-f]{32}', next(iter(commands))):
+            raise ValueError('invalid shared preview confirmation command')
+
+    comment = api.get(f'/issues/comments/{comment_id}')
+    live_author = comment.get('user') or {}
+    if (comment.get('issue_url') != f'https://api.github.com/repos/{api.repo}/issues/{pr}'
+            or any(not original.get(k) or comment.get(k) != original[k]
+                   for k in ('id', 'body', 'created_at', 'updated_at'))
+            or any(live_author.get(k) != author[k] for k in ('id', 'login', 'type'))):
+        raise ValueError('PR comment changed or does not match its event')
     permission = api.get(f'/collaborators/{login}/permission')['permission']
-    if permission not in {'maintain', 'admin'}:
-        raise ValueError('test switch requires repository maintain or admin permission')
-    return pr, comment_id
+    if permission not in ({'maintain', 'admin'} if switch else {'write', 'maintain', 'admin'}):
+        raise ValueError('insufficient repository permission for PR command')
+    return pr, comment_id, switch
+
+
+def comment_event():
+    if os.environ.get('GITHUB_EVENT_NAME') != 'issue_comment':
+        raise ValueError('expected an issue_comment event')
+    return json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
 
 
 def queue_call(payload):
@@ -429,12 +457,16 @@ def retry_pr_number(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check-comment', action='store_true', help='read-only PR command validation')
     parser.add_argument('--list', action='store_true', help='read-only eligibility check')
     parser.add_argument('--retry-pr', type=retry_pr_number, default=0)
     parser.add_argument('--receipt', type=Path)
     parser.add_argument('--d4-evidence', type=Path)
     args = parser.parse_args()
     api = ACCEPTANCE['API']()
+    if args.check_comment:
+        authorize_comment(api, comment_event())
+        return
     gate = GATE['GitHub'](api.repo)
 
     def get_eligible():
@@ -455,21 +487,20 @@ def main():
 
         return refresh_r6(api, current_release, queue_call, public_health, args.receipt, event)
     if os.environ.get('GITHUB_EVENT_NAME') == 'issue_comment':
-        event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-        comment = event.get('comment') or {}
-        if ACCEPTANCE['confirmation_commands']((comment.get('body') or '').splitlines()):
-            issue = event.get('issue') or {}
-            number, comment_id = issue.get('number'), comment.get('id')
-            if (event.get('action') not in ('created', 'edited') or not issue.get('pull_request')
-                    or type(number) is not int or number <= 0 or type(comment_id) is not int or comment_id <= 0
-                    or (comment.get('user') or {}).get('type') != 'User'):
-                return
-            return reconcile(api, lambda: eligible_releases(api, gate, only_pr=number),
-                             queue_call, deploy, public_health, args.receipt, signoff=(number, comment_id))
-        if (comment.get('body') or '').strip() != '/test-switch':
-            return
-        number, comment_id = switch_comment(api, event)
+        event = comment_event()
+        number, comment_id, switch = authorize_comment(api, event)
+        # CI eligibility can take minutes. Re-read the exact comment and live
+        # grant after those checks, before the first status or switch request.
+        if not switch:
+            def signoff_releases():
+                rows = eligible_releases(api, gate, only_pr=number)
+                authorize_comment(api, event)
+                return rows
+
+            return reconcile(api, signoff_releases, queue_call, deploy, public_health,
+                             args.receipt, signoff=(number, comment_id))
         releases = [row[0] for row in get_eligible()]
+        authorize_comment(api, event)
         target = next((release for release in releases if release['pr'] == number), None)
         if target is None:
             parser.error('test switch requires a current CI-authorized release')

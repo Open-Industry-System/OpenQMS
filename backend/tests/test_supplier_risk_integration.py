@@ -657,7 +657,7 @@ def test_webhook_ssrf_blocked_private_url():
 
 
 @pytest.mark.asyncio
-async def test_webhook_ssrf_blocked_send_notifications(db, seed_open_alert, admin_user, default_factory):
+async def test_webhook_ssrf_blocked_send_notifications(db, seed_open_alert, admin_user, default_factory, monkeypatch):
     """_send_webhook raises SSRFError for a private webhook URL."""
     channel = SupplierRiskNotificationChannel(
         channel_id=uuid.uuid4(),
@@ -672,6 +672,13 @@ async def test_webhook_ssrf_blocked_send_notifications(db, seed_open_alert, admi
     await db.flush()
 
     from app.services.supplier_risk.notifier import _send_webhook
+    with pytest.raises(RuntimeError, match="reconfiguration"):
+        await _send_webhook(channel, seed_open_alert)
+
+    from cryptography.fernet import Fernet
+    from app.services.supplier_risk.notifier import seal_webhook
+    monkeypatch.setenv("RISK_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    channel.config = seal_webhook({"url": "https://127.0.0.1:8080/webhook"}, channel.channel_id)
     with pytest.raises(SSRFError):
         await _send_webhook(channel, seed_open_alert)
 

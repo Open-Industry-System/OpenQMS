@@ -141,7 +141,7 @@ async def upgrade_legacy_refresh_token(
         # Legacy JWTs have no sid; derive their upgraded family deterministically
         # without persisting plaintext or a second credential history table.
         await db.execute(update(UserRefreshSession).where(
-            UserRefreshSession.session_id == _legacy_session_id(raw_token),
+            UserRefreshSession.session_id == legacy_session_id(raw_token),
             UserRefreshSession.user_id == user.user_id,
             UserRefreshSession.revoked_at.is_(None),
         ).values(revoked_at=now))
@@ -152,11 +152,11 @@ async def upgrade_legacy_refresh_token(
     locked_user.refresh_token_expires = None
     return await issue_refresh_session(
         db, locked_user.user_id, tenant_id=tenant_id,
-        expires_at=absolute_expiry, session_id=_legacy_session_id(raw_token),
+        expires_at=absolute_expiry, session_id=legacy_session_id(raw_token),
     )
 
 
-def _legacy_session_id(raw_token: str) -> uuid.UUID:
+def legacy_session_id(raw_token: str) -> uuid.UUID:
     return uuid.uuid5(uuid.NAMESPACE_URL, "openqms:legacy-refresh:" + hash_refresh_token(raw_token))
 
 
@@ -179,7 +179,7 @@ async def revoke_refresh_session(db: AsyncSession, raw_token: str, payload: dict
             User.user_id == user_id, User.refresh_token == raw_token,
         ).values(refresh_token=None, refresh_token_expires=None))
         await db.execute(update(UserRefreshSession).where(
-            UserRefreshSession.session_id == _legacy_session_id(raw_token),
+            UserRefreshSession.session_id == legacy_session_id(raw_token),
             UserRefreshSession.user_id == user_id,
             UserRefreshSession.revoked_at.is_(None),
         ).values(revoked_at=datetime.now(UTC)))

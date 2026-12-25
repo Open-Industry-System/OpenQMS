@@ -6,6 +6,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
     Numeric,
     String,
@@ -19,8 +20,16 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
 
+def _line_fk(table: str):
+    return ForeignKeyConstraint(
+        ["factory_id", "product_line_code"], ["product_lines.factory_id", "product_lines.code"],
+        name=f"fk_{table}_factory_line",
+    )
+
+
 class MESConnection(Base):
     __tablename__ = "mes_connections"
+    __table_args__ = (_line_fk(__tablename__),)
 
     connection_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -49,6 +58,7 @@ class MESConnection(Base):
 class MESProductionOrder(Base):
     __tablename__ = "mes_production_orders"
     __table_args__ = (
+        _line_fk(__tablename__),
         UniqueConstraint("connection_id", "order_no", name="uq_mes_production_orders_conn_order"),
     )
 
@@ -83,6 +93,7 @@ class MESProductionOrder(Base):
 class MESEquipmentStatus(Base):
     __tablename__ = "mes_equipment_status"
     __table_args__ = (
+        _line_fk(__tablename__),
         UniqueConstraint("connection_id", "external_id", name="uq_mes_equipment_status_conn_ext"),
     )
 
@@ -116,6 +127,7 @@ class MESEquipmentStatus(Base):
 class MESScrapRecord(Base):
     __tablename__ = "mes_scrap_records"
     __table_args__ = (
+        _line_fk(__tablename__),
         UniqueConstraint("connection_id", "external_id", name="uq_mes_scrap_records_conn_ext"),
     )
 
@@ -154,6 +166,7 @@ class MESScrapRecord(Base):
 class MESMeasurementIngestion(Base):
     __tablename__ = "mes_measurement_ingestions"
     __table_args__ = (
+        _line_fk(__tablename__),
         UniqueConstraint(
             "connection_id", "external_id",
             name="uq_mes_measurement_ingestions_conn_ext",

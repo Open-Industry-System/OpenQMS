@@ -7,11 +7,12 @@ from jose import jwt
 from sqlalchemy import text
 
 from app.config import settings
-from app.core.security import create_access_token, create_platform_admin_token, create_refresh_token
+from app.core.security import create_platform_admin_token, create_refresh_token
 from app.main import app
 from tests.services.agent_runtime.conftest import committed_runtime
 from tests.services.agent_runtime.test_runtime_access import direct_caps, ready_owned
 from tests.services.agent_runtime.test_runtime_messages import append, delivery
+from tests.session_tokens import employee_token
 
 
 @pytest.mark.asyncio
@@ -55,7 +56,7 @@ async def test_actual_message_http_signed_fallback_strict_body_and_domains(deliv
         assert invalid.status_code == 409 and "original restricted" not in invalid.text
         assert (await client.post(ack_path, json=ack_body, headers=auth)).json() == {"accepted_sequence": 1}
         assert (await client.post(ack_path, json=ack_body, headers=auth)).json() == {"accepted_sequence": 1}
-        ordinary = (create_access_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)}),
+        ordinary = (employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)}),
             create_platform_admin_token(str(owned.user_id)), create_refresh_token(str(owned.user_id))[0])
         for token in ordinary:
             for path, body in ((claim_path, {}), (ack_path, ack_body)):

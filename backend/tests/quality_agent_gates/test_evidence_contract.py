@@ -13,7 +13,7 @@ from app.config import settings
 from app.core.deps import RequestScope
 from app.core.factory_scope import FactoryScope, ProductLineScope
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
+from tests.session_tokens import employee_token
 from app.main import app
 from app.models.agent_plugin import AgentPluginGrant, AgentPluginInstallation
 from app.models.agent_runtime_event import AgentProjectionReceipt, AgentResult
@@ -313,7 +313,7 @@ async def test_ag_17_pfmea_title_revision_is_an_employee_draft_bound_to_current_
     saved = await investigation_result(case, [source["receipt_id"]])
     fmea_id = case.objects["PFMEA"]
     grant_expiry = datetime.now(UTC) + timedelta(minutes=15)
-    employee = create_access_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
+    employee = employee_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
     path = f"/api/agent/tasks/{case.task_id}/pfmea-revision-drafts"
     grant_path = f"/api/admin/agent-plugins/{case.plugin_id}/grants"
     body = {"fmea_id": str(fmea_id), "result_id": saved["result_id"],
@@ -374,7 +374,7 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
     saved = await investigation_result(case, [iqc["receipt_id"], supplier["receipt_id"]])
     supplier_id, inspection_id = case.objects["供应商"], case.objects["IQC"]
     expiry = datetime.now(UTC) + timedelta(minutes=15)
-    employee = create_access_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
+    employee = employee_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
     path = f"/api/agent/tasks/{case.task_id}/scar-drafts"
     grant_path = f"/api/admin/agent-plugins/{case.plugin_id}/grants"
     body = {"supplier_id": str(supplier_id), "inspection_id": str(inspection_id), "result_id": saved["result_id"],

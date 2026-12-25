@@ -76,6 +76,12 @@
       "import": {
         "fmeaId": "FMEA ID",
         "fmeaIdRequired": "请输入 FMEA ID",
+        "load": "读取目标文档",
+        "invalidId": "请输入有效的 FMEA ID。",
+        "ineligible": "请选择同工厂、同产品线且可编辑的草稿或退回修改中的 FMEA。",
+        "loadFailed": "读取目标 FMEA 失败，请检查文档 ID 和访问权限。",
+        "conflict": "FMEA 已变更，请重新读取目标文档并确认版本后再导入。",
+        "target": "{{number}} · {{title}} · {{status}} · 编辑版本 {{version}}",
         "overwrite": "覆盖已有节点",
         "import": "导入 FMEA"
       }

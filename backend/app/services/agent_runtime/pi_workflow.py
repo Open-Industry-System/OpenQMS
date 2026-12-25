@@ -1,4 +1,5 @@
 """Bind Pi callbacks to the existing, source-checked CAPA provider and tools."""
+import asyncio
 import time
 
 from sqlalchemy.exc import DBAPIError
@@ -13,6 +14,16 @@ async def run(db, identity):
     if state.pi_started or state.turns or state.calls:
         raise PermissionError(model_workflow.UNAVAILABLE)
     state.pi_started = True
+    # The launcher lives in a different request and must retain its slot if
+    # the controlled worker disconnects while Pi is still running.
+    state.pi_finished = asyncio.Event()
+    try:
+        return await _drive(db, identity, state)
+    finally:
+        state.pi_finished.set()
+
+
+async def _drive(db, identity, state):
     d4 = identity.trial.profile == model_egress.D4_PROFILE
     provider = d4_candidate_workflow if d4 else model_workflow
     specs = d4_candidate_workflow.specs() if d4 else model_workflow._specs()

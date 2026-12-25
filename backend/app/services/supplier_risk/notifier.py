@@ -3,6 +3,8 @@
 Supports email (aiosmtplib) and webhook (async HTTP + HMAC-SHA256).
 All errors are caught and logged — never blocking.
 """
+import asyncio
+import base64
 import hashlib
 import hmac
 import ipaddress
@@ -23,16 +25,13 @@ except ImportError:
     aiosmtplib = None
 
 try:
-    import httpx
-except ImportError:
-    httpx = None
-
-try:
     from cryptography.fernet import Fernet
 except ImportError:
     Fernet = None
 
+from app.schemas.supplier_risk import WebhookConfig
 from app.models.supplier_risk import SupplierRiskAlert, SupplierRiskNotificationChannel
+from app.services.bounded_http import WEBHOOK_BYTES, ResponseLimitError, bounded_client
 
 logger = logging.getLogger(__name__)
 
@@ -53,24 +52,32 @@ def _get_fernet() -> Optional[Fernet]:
         return None
 
 
-def encrypt_secret(secret: str) -> str:
-    """Encrypt a webhook secret before storage. Raises if encryption unavailable."""
+def seal_webhook(config: dict, channel_id: UUID) -> dict:
+    # Keep destination and authentication together. Changing URL never reuses old credentials.
+    validated = WebhookConfig.model_validate(config)
     fernet = _get_fernet()
     if fernet is None:
-        raise RuntimeError("RISK_ENCRYPTION_KEY not configured: cannot store webhook secret")
-    return fernet.encrypt(secret.encode()).decode()
+        raise RuntimeError("RISK_ENCRYPTION_KEY not configured")
+    data = f"webhook:v1:{channel_id}:" + validated.model_dump_json(exclude_none=True)
+    return {"webhook_encrypted": fernet.encrypt(data.encode()).decode("ascii")}
 
 
-def decrypt_secret(token: str) -> str:
-    """Decrypt a stored webhook secret."""
-    fernet = _get_fernet()
-    if fernet is None:
-        return token
+def _open_webhook(channel: SupplierRiskNotificationChannel) -> WebhookConfig:
+    token = (channel.config or {}).get("webhook_encrypted")
+    if not token:
+        # Old URLs can contain exposed credentials. Require rotation before reuse.
+        raise RuntimeError("Legacy webhook requires reconfiguration")
     try:
-        return fernet.decrypt(token.encode()).decode()
+        fernet = _get_fernet()
+        if fernet is None:
+            raise ValueError
+        payload = fernet.decrypt(token.encode()).decode()
+        prefix = f"webhook:v1:{channel.channel_id}:"
+        if not payload.startswith(prefix):
+            raise ValueError
+        return WebhookConfig.model_validate_json(payload[len(prefix):])
     except Exception:
-        logger.warning("Failed to decrypt webhook secret")
-        return token
+        raise RuntimeError("Webhook configuration unavailable") from None
 
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -136,31 +143,26 @@ def _safe_webhook_target(url: str) -> tuple[str, dict]:
     """
     parsed = urlparse(url)
     hostname = parsed.hostname
+    if parsed.username is not None or "#" in url or parsed.scheme != "https":
+        raise SSRFError("Invalid webhook destination")
     if not hostname:
-        raise SSRFError(f"Webhook URL missing hostname: {url}")
+        raise SSRFError("Webhook URL missing hostname")
     try:
         ip = ipaddress.ip_address(hostname)
         if _is_blocked_ip(ip):
-            raise SSRFError(f"Webhook URL points to non-global address: {url}")
+            raise SSRFError("Webhook URL points to non-global address")
         return url, {}
     except ValueError:
         pass
     if hostname.lower() == "localhost":
-        raise SSRFError(f"Webhook URL points to private address: {url}")
+        raise SSRFError("Webhook URL points to private address")
     resolved = _resolve_public_ip(hostname)
     if resolved is None:
-        raise SSRFError(f"Webhook URL resolves to non-global address: {url}")
+        raise SSRFError("Webhook URL resolves to non-global address")
     # Rebuild netloc with IP; keep original port if present.
     port = parsed.port
-    netloc = f"[{resolved}]:{port}" if ":" in resolved and port else (
-        f"{resolved}:{port}" if port else resolved
-    )
-    # Preserve userinfo if any (rare for webhooks).
-    if parsed.username:
-        auth = parsed.username
-        if parsed.password:
-            auth = f"{auth}:{parsed.password}"
-        netloc = f"{auth}@{netloc}"
+    address = f"[{resolved}]" if ":" in resolved else resolved
+    netloc = f"{address}:{port}" if port else address
     connect_url = parsed._replace(netloc=netloc).geturl()
     host_header = hostname if parsed.port is None else f"{hostname}:{parsed.port}"
     return connect_url, {"Host": host_header}
@@ -228,19 +230,22 @@ async def _send_email(channel: SupplierRiskNotificationChannel, alert: SupplierR
 
 
 async def _send_webhook(channel: SupplierRiskNotificationChannel, alert: SupplierRiskAlert) -> None:
-    if httpx is None:
-        raise RuntimeError("Webhook 发送组件不可用")
+    try:
+        async with asyncio.timeout(10):
+            await _post_webhook(channel, alert)
+    except TimeoutError:
+        raise RuntimeError("Webhook 传输超时") from None
 
-    config = channel.config or {}
-    url = config.get("url", "")
-    if not url:
-        raise ValueError("缺少 Webhook 地址")
+
+async def _post_webhook(channel: SupplierRiskNotificationChannel, alert: SupplierRiskAlert) -> None:
+    config = _open_webhook(channel)
+    url = config.url
 
     # Resolve once → connect to validated IP (Host header keeps original name).
     # Closes DNS-rebinding window between check and HTTPX's own lookup.
-    connect_url, host_headers = _safe_webhook_target(url)
+    connect_url, host_headers = await asyncio.to_thread(_safe_webhook_target, url)
 
-    secret = decrypt_secret(config.get("secret_encrypted", ""))
+    secret = config.secret or ""
     payload = json.dumps(_alert_to_dict(alert), ensure_ascii=False).encode()
     signature = _sign_payload(secret, payload)
 
@@ -250,32 +255,38 @@ async def _send_webhook(channel: SupplierRiskNotificationChannel, alert: Supplie
         **host_headers,
     }
 
+    if config.bearer_token:
+        headers["Authorization"] = "Bearer " + config.bearer_token
+    elif config.basic_username:
+        pair = f"{config.basic_username}:{config.basic_password}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(pair).decode("ascii")
     last_error = None
     for attempt in range(2):
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                response = await client.post(connect_url, content=payload, headers=headers)
+            async with bounded_client(limit=WEBHOOK_BYTES, seconds=5, webhook=True) as client:
+                response = await client.post(
+                    connect_url, content=payload, headers=headers,
+                    extensions={"sni_hostname": urlparse(url).hostname},
+                )
                 response.raise_for_status()
             logger.info("Sent webhook notification for alert %s", alert.alert_id)
             return
-        except SSRFError:
-            raise
+        except (ResponseLimitError, TimeoutError) as e:
+            last_error = e
+            break
         except Exception as e:
             last_error = e
-            logger.warning("Webhook attempt %d failed for alert %s: %s", attempt + 1, alert.alert_id, e)
+            logger.warning("Webhook attempt %d failed for alert %s", attempt + 1, alert.alert_id)
 
     if last_error:
-        raise RuntimeError("Webhook 传输失败") from last_error
+        raise RuntimeError("Webhook 传输失败") from None
 
 
-def sanitize_channel_config(config: dict) -> dict:
-    """Return a copy of channel config with secrets redacted for API responses."""
-    safe = dict(config)
-    if "secret_encrypted" in safe:
-        safe["secret_encrypted"] = "***"
-    if "secret" in safe:
-        safe["secret"] = "***"
-    return safe
+def sanitize_channel_config(config: dict, channel_type: str) -> dict:
+    """Allowlist response fields even for old plaintext and malformed rows."""
+    if channel_type == "email":
+        return {"addresses": (config or {}).get("addresses", [])}
+    return {"url": "***", "requires_reconfiguration": not bool((config or {}).get("webhook_encrypted"))}
 
 
 async def send_notifications_by_alert_id(

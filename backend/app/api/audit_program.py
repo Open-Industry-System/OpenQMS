@@ -181,7 +181,6 @@ async def update_audit_program(
             audit_type=req.audit_type,
             scope=req.scope,
             criteria=req.criteria,
-            status=req.status,
             user_id=scope.user.user_id,
         )
         return schemas.audit.AuditProgramResponse.model_validate(program)

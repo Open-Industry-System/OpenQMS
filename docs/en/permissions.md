@@ -1,6 +1,6 @@
 # OpenQMS Permissions Reference
 
-> Last updated: 2026-06-13 | Based on codebase permission model (ModuleKey × PermissionLevel × Role)
+> Last updated: 2026-12-23 | Based on codebase permission model (ModuleKey × PermissionLevel × Role)
 
 ---
 
@@ -74,6 +74,12 @@ The backend `Module` enum and frontend `ModuleKey` type correspond one-to-one:
 > Roles with `is_system=True` (admin, viewer) should not have their permissions modified.
 
 ---
+
+### Cross-module access
+
+- Creating an 8D from a complaint requires CREATE in Customer Quality and CAPA. The service rechecks access after locking and before committing.
+- Importing FMEA information requires FMEA VIEW. Updating a control plan from special characteristics requires PLANNING EDIT. Traceability respects the source modules and the current factory and product line.
+- CAPA and SPC require FMEA VIEW and current object access for FMEA reads, suggestions and links. Cached recommendations are checked again.
 
 ## 2. Default Permission Matrix
 
@@ -185,11 +191,14 @@ The backend `factory_scope.py` provides automatic filtering:
 
 ---
 
+### Employee login limits
+
+Production and preview workers use shared PostgreSQL counters. Each five-minute window allows 10 failed or pending attempts per source, 20 per account within a tenant, and 1,000 per environment. The server checks the overall limit before allocating per-source or per-account counters and returns HTTP 429 when a budget is exhausted. Successful logins and busy password verifiers release their reservations. Later requests remove expired counters in batches. Login fails closed if the counters are unavailable. Platform administrators and preview users have separate counter namespaces.
+
 ## 6. Known Issues
 
 | # | Severity | Issue | Location |
 |---|:--------:|-------|----------|
 | 1 | High | Frontend routes lack module guards (knowledge_graph, change_impact, MES) | `App.tsx` |
 | 2 | Medium | Frontend does not automatically call refresh token; need to confirm if refresh mechanism is complete | `authStore.ts` |
-| 3 | Medium | No login endpoint rate limiting | `api/auth.py` |
 | 4 | Low | No authentication audit logging | `api/auth.py` |

@@ -15,7 +15,6 @@ import pytest_asyncio
 from sqlalchemy import select
 
 from app.config import settings
-from app.core.security import create_access_token
 from app.main import app
 from app.models.tenant import Tenant
 from app.models.user import User
@@ -26,6 +25,7 @@ from tests.e2e.agent_local_trial_harness import (
     clamav_versioncommands_metadata,
 )
 from tests.services.agent_runtime.conftest import committed_runtime
+from tests.session_tokens import employee_token
 
 
 @dataclass
@@ -109,7 +109,7 @@ async def actual_attachment_stack(committed_runtime, monkeypatch):
     monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENT_CLAMAV_HOST", e2e_environment["AGENT_ATTACHMENT_E2E_CLAMAV_HOST"])
     monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENT_CLAMAV_PORT", int(e2e_environment["AGENT_ATTACHMENT_E2E_CLAMAV_PORT"]))
     monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS", 30)
-    token = create_access_token({"sub": str(user.user_id), "tenant_id": str(owned.binding.tenant_id)})
+    token = employee_token({"sub": str(user.user_id), "tenant_id": str(owned.binding.tenant_id)})
     headers = {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant_slug}
 
     async with httpx.AsyncClient(

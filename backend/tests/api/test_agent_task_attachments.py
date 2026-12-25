@@ -187,7 +187,7 @@ async def test_chunked_over_limit_returns_constant_413_and_removes_staging(
 ):
     """Chunked multipart input must be bounded without Content-Length trust."""
     import app.database as database
-    from app.core.security import create_access_token
+    from tests.session_tokens import employee_token
     from app.services.agent_runtime import task_attachments
 
     owned = committed_runtime
@@ -204,7 +204,7 @@ async def test_chunked_over_limit_returns_constant_413_and_removes_staging(
         return task_attachments.clamav_scan.ScanResult("clean", "test", None)
 
     monkeypatch.setattr(task_attachments.clamav_scan, "scan_stream", consume_scan)
-    token = create_access_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
+    token = employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
     headers = {
         "Authorization": "Bearer " + token,
         "Content-Type": "multipart/form-data; boundary=agent-attachment-boundary",
@@ -227,7 +227,7 @@ async def test_attachment_lifecycle_exposes_only_safe_metadata_and_descriptor_do
 ):
     """The HTTP surface preserves Task 3 authority and safe response contracts."""
     import app.database as database
-    from app.core.security import create_access_token
+    from tests.session_tokens import employee_token
     from app.models.agent_task_attachment import AgentTaskAttachment
     from app.services.agent_runtime import task_attachments
     from uuid import UUID
@@ -244,7 +244,7 @@ async def test_attachment_lifecycle_exposes_only_safe_metadata_and_descriptor_do
         return task_attachments.clamav_scan.ScanResult("clean", "test", None)
 
     monkeypatch.setattr(task_attachments.clamav_scan, "scan_stream", consume_scan)
-    token = create_access_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
+    token = employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
     headers = {
         "Authorization": "Bearer " + token,
         "Content-Type": "multipart/form-data; boundary=agent-attachment-boundary",
@@ -318,14 +318,14 @@ async def test_malformed_multipart_returns_constant_422_without_echo(
 ):
     """Invalid multipart input is terminalized without exposing request data."""
     import app.database as database
-    from app.core.security import create_access_token
+    from tests.session_tokens import employee_token
 
     owned = committed_runtime
     monkeypatch.setattr(database, "tenant_async_session", owned.factory)
     monkeypatch.setattr(settings, "AGENT_TASK_RUNTIME_ENABLED", True)
     monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENTS_ENABLED", True)
     monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENT_STORAGE_ROOT", str(tmp_path / "private-attachments"))
-    token = create_access_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
+    token = employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             f"/api/agent/tasks/{owned.task_id}/attachments",

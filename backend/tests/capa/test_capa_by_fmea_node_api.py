@@ -102,3 +102,41 @@ async def test_visible_returns_capa_with_sources(db, default_factory, admin_user
     assert len(body) == 1
     assert body[0]["report_id"] == str(capa.report_id)
     assert body[0]["link_sources"] == ["header"]
+
+
+@pytest.mark.asyncio
+async def test_cross_module_reads_and_link_edits_require_current_fmea_permission(
+    db, default_factory, admin_user, capa_client,
+):
+    fmea, capa = await _seed(db, default_factory.id, admin_user.user_id)
+    fmea.graph_data = {"nodes": [{"id": "fm", "type": "FailureMode"}], "edges": []}
+    await db.flush()
+    path = f"/api/capa/{capa.report_id}"
+    params = {"fmea_id": str(fmea.fmea_id), "fmea_node_id": "fm"}
+    assert (await capa_client.post(path + "/link-fmea", params=params)).status_code == 200
+    assert (await capa_client.get(path + "/related-fmea")).json()["document_no"] == fmea.document_no
+    role = await db.scalar(select(RolePermission).where(
+        RolePermission.role_id == admin_user.role_id, RolePermission.module == "fmea",
+    ))
+    role.permission_level = 0
+    await db.flush()
+    for target in (fmea.fmea_id, uuid.uuid4()):
+        assert (await capa_client.get(f"/api/capa/by-fmea-node/{target}")).status_code == 403
+    assert (await capa_client.get(path + "/related-fmea")).status_code == 403
+    assert (await capa_client.post(path + "/link-fmea", params={"fmea_id": str(fmea.fmea_id)})).status_code == 403
+    assert (await capa_client.put(path, json={"fmea_node_id": "changed"})).status_code == 403
+    data = (await capa_client.get(path)).json()
+    assert data["fmea_ref_id"] is data["fmea_node_id"] is None
+    await db.refresh(capa)
+    assert (capa.fmea_ref_id, capa.fmea_node_id) == (fmea.fmea_id, "fm")
+
+
+@pytest.mark.asyncio
+async def test_link_target_requires_existing_node_on_the_selected_document(db, default_factory, admin_user, capa_client):
+    fmea, capa = await _seed(db, default_factory.id, admin_user.user_id)
+    path = f"/api/capa/{capa.report_id}"
+    params = {"fmea_id": str(fmea.fmea_id), "fmea_node_id": "nonexistent"}
+    assert (await capa_client.post(path + "/link-fmea", params=params)).status_code == 404
+    assert (await capa_client.put(path, json={"fmea_node_id": "nonexistent"})).status_code == 404
+    await db.refresh(capa)
+    assert capa.fmea_node_id is None

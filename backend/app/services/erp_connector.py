@@ -6,15 +6,16 @@ Provides:
 - RESTERPConnector: full HTTP implementation with retry, pagination, auth
 """
 
-import asyncio
 import random
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime, timedelta
 
 import httpx
 
-from app.services.erp_crypto import decrypt_credential
+from app.schemas.connector_input import RESTTiming
+from app.services.connector_retry import ResponseBudget, request_json, run_connector_io
 from app.services.connector_security import pinned_erp_destination
+from app.services.erp_crypto import decrypt_credential
 
 # ---------------------------------------------------------------------------
 # Abstract base
@@ -322,10 +323,7 @@ class RESTERPConnector(ERPConnector):
     def __init__(self, config: dict):
         self.config = config
         self.base_url = config["base_url"].rstrip("/")
-        self.timeout = config.get("timeout", 30)
-        self.retry_config = config.get(
-            "retry", {"max_retries": 3, "backoff_seconds": [1, 2, 4]}
-        )
+        self._timing = RESTTiming.from_stored(config)
         self.endpoints = config.get("endpoints", {})
         self.field_mapping = config.get("field_mapping", {})
         self.auth_type = config.get("auth_type", "none")
@@ -363,29 +361,13 @@ class RESTERPConnector(ERPConnector):
         headers.update(kwargs.pop("headers", {}))
         headers["Host"] = host_header
 
-        max_retries = self.retry_config.get("max_retries", 3)
-        backoff = self.retry_config.get("backoff_seconds", [1, 2, 4])
-
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=self.timeout, trust_env=False, follow_redirects=False)
+            self._client = httpx.AsyncClient(timeout=self._timing.timeout, trust_env=False, follow_redirects=False)
 
-        for attempt in range(max_retries + 1):
-            try:
-                response = await self._client.request(
-                    method, url, headers=headers, follow_redirects=False,
-                    extensions={"sni_hostname": tls_host}, **kwargs
-                )
-                response.raise_for_status()
-                return response.json()
-            except (httpx.HTTPStatusError, httpx.ConnectError):
-                if attempt >= max_retries:
-                    raise
-                await asyncio.sleep(
-                    backoff[min(attempt, len(backoff) - 1)]
-                )
-
-        # Unreachable, but satisfy type checker
-        return {}
+        return await request_json(
+            self._client, self._timing.retry, method, url, headers=headers, follow_redirects=False,
+            extensions={"sni_hostname": tls_host}, **kwargs,
+        )
 
     def _map_fields(self, item: dict) -> dict:
         mapped = {}
@@ -408,12 +390,16 @@ class RESTERPConnector(ERPConnector):
         if ep.get("cursor_field"):
             params[ep["cursor_field"]] = since.isoformat()
 
-        data = await self._request(method, path, params=params)
+        budget = ResponseBudget()
+        data = await self._request(method, path, params=params, budget=budget)
         response_path = ep.get("response_path", "")
         if response_path:
             for part in response_path.split("."):
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid ERP response path")
                 data = data.get(part, {})
-        items = data if isinstance(data, list) else data.get("items", [])
+        items = data.get("items", []) if isinstance(data, dict) else data
+        budget.check_items(items)
         return [self._map_fields(item) for item in items]
 
     async def fetch_suppliers(self, since: datetime) -> list[dict]:
@@ -482,10 +468,11 @@ async def test_erp_connection(
 
     Returns ``{success, message}`` to match frontend contract.
     """
-    connector = get_erp_connector_by_config(connector_type, config)
+    connector = None
     try:
-        suppliers = await connector.fetch_suppliers(
-            datetime(2000, 1, 1, tzinfo=UTC)
+        connector = get_erp_connector_by_config(connector_type, config)
+        suppliers = await run_connector_io(
+            connector.fetch_suppliers(datetime(2000, 1, 1, tzinfo=UTC)), probe=True,
         )
         return {
             "success": True,

@@ -3,7 +3,20 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func, text
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -89,6 +102,10 @@ class ERPSupplier(Base):
     __tablename__ = "erp_suppliers"
     __table_args__ = (
         UniqueConstraint("connection_id", "supplier_code", name="uq_erp_suppliers_conn_code"),
+        ForeignKeyConstraint(
+            ["factory_id", "openqms_supplier_id"], ["suppliers.factory_id", "suppliers.supplier_id"],
+            name="fk_erp_supplier_factory_target",
+        ),
     )
 
     erp_supplier_id: Mapped[uuid.UUID] = mapped_column(

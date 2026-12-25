@@ -10,7 +10,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.apqp import APQPProject
@@ -25,6 +24,7 @@ from app.models.spc import ControlLimitSnapshot, InspectionCharacteristic, Sampl
 from app.models.supplier import Supplier, SupplierPPAPElement, SupplierPPAPSubmission
 from app.models.user import User
 from app.services.version_service import create_cp_version
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -73,6 +73,7 @@ async def launch_scope(db, default_factory):
         )
         db.add_all((user, RolePermission(role_id=role.id, module=Module.PLANNING, permission_level=level)))
         await db.flush()
+        await seed_employee_session(db, user)
         db.add(UserProductLine(user_id=user.user_id, product_line_code=line.code))
         accounts.append(user)
     await db.flush()
@@ -93,7 +94,7 @@ async def request_as(db, launch_scope, monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://apqp-launch-test") as client:
         async def send(role, method, url, **kwargs):
             user = getattr(launch_scope, role)
-            token = create_access_token({"sub": str(user.user_id)})
+            token = employee_token({"sub": str(user.user_id)})
             return await client.request(method, url, headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send

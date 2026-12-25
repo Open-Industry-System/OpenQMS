@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { I18nextProvider } from "react-i18next";
 import i18n from "i18next";
@@ -422,12 +422,12 @@ describe("PFMEAWizardPage", () => {
     // rendered options are canonical (no legacy values). Ant Select virtualizes
     // the dropdown in jsdom, so we assert: every rendered option is canonical,
     // at least `open` is present, and no legacy value appears.
-    const statusSelect = await screen.findByRole("combobox");
+    const statusSelect = await screen.findByRole("combobox", { name: "状态" });
     fireEvent.mouseDown(statusSelect);
-    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
+    const options = within(await screen.findByRole("listbox")).getAllByRole("option");
     const canonical = ["open", "in_progress", "completed", "not_executed"];
     const legacy = ["undecided", "planned", "done", "notExecuted"];
-    const optionTexts = screen.getAllByRole("option").map((o) => o.textContent ?? "");
+    const optionTexts = options.map((o) => o.textContent ?? "");
     expect(optionTexts.some((t) => t.includes("open"))).toBe(true);
     for (const leg of legacy) {
       expect(optionTexts.some((t) => t.includes(leg))).toBe(false);

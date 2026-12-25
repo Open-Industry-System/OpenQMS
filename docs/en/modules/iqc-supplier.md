@@ -202,6 +202,8 @@ Re-inspection (`request_reinspect`) can be initiated for judged inspection lots.
 
 ### 3.4 Inspection Templates
 
+Lists, counts, detail views and version changes use the parent material’s factory and product line. The template and material must share a factory. A template cannot switch materials, and a material cannot be reassigned directly to another line.
+
 Inspection templates (IqcInspectionTemplate) are linked to materials and used for automatic instantiation in detailed inspection mode:
 
 - A template contains multiple inspection items (IqcTemplateItem)
@@ -243,14 +245,9 @@ Each "supplier + material" combination corresponds to an AQL Profile (IqcAqlProf
 
 **Route:** `/iqc/aql-optimization/config`
 
-AQL configuration (IqcAqlConfig) provides system-level parameters with product line-level overrides:
+IQC administrators can edit overrides for authorized product lines in the selected factory. Only group administrators can access tenant defaults. Updating or resetting them also requires IQC ADMIN and a request with no factory selected. Reset preserves all line overrides and read-only values.
 
-- Configuration items are identified by `config_key`, e.g., `switch_normal_to_reduced_batches` (number of consecutive accepted lots needed to switch to reduced)
-- Each configuration item can have a global default value and product line-specific override values
-- `is_editable` indicates whether users can modify the configuration
-- Only ADMIN permission can modify configuration
-
-Configuration hierarchy priority: **Product line override > Global default > Hard-coded default**
+Runtime selection matches both factory and product line, then falls back to tenant defaults and finally built-in values. Tenant defaults have null `factory_id` and `product_line_code`. Only predefined keys are accepted. Days range from 1 to 3,650, consecutive batch counts from 1 to 10,000 and PPM from 0 to 1,000,000. AQL and inspection levels must appear in the sampling table.
 
 #### 3.5.3 Quality Snapshots
 
@@ -585,6 +582,8 @@ The heatmap is the core visualization component of the risk map, displaying the 
 | `erp_on_time_rate` | percent | `lower_is_risk` | On-time delivery rate |
 | `purchase_amount_pct` | percent | `neutral_exposure` | Purchase percentage |
 | `open_scar_count` | count | `higher_is_risk` | Open SCAR count |
+
+For product line snapshots, unverified historical SCAR counts and their changes appear as missing and export as blank. Each recalculation is checked independently. Original snapshots are preserved.
 
 Each cell contains:
 - `value`: Raw value

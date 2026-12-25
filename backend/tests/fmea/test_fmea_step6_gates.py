@@ -188,3 +188,36 @@ async def test_s9_ap_h_with_management_review_succeeds(perm_client_builder, db, 
     }
     resp = await client.put(f"/api/fmea/{fmea.fmea_id}", json={"graph_data": graph})
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
+async def test_graph_budget_rejection_and_bounded_audit(perm_client_builder, db, default_factory, admin_user):
+    from app.core.fmea_limits import MAX_TEXT
+    from app.models.audit import AuditLog
+    from app.models.graph_sync_outbox import GraphSyncOutbox
+
+    fmea = await _mk(db, default_factory.id, admin_user.user_id, "draft")
+    version = fmea.lock_version
+    url = f"/api/fmea/{fmea.fmea_id}"
+    audit = select(AuditLog).where(AuditLog.record_id == fmea.fmea_id, AuditLog.action == "UPDATE")
+    projection = select(GraphSyncOutbox).where(GraphSyncOutbox.aggregate_id == fmea.fmea_id)
+    graph = {"nodes": [{"id": "n", "type": "FailureMode", "name": "x" * (MAX_TEXT + 1)}],
+             "edges": [], "wizardScope": {"wizard_completed": True}}
+    async with await perm_client_builder(fmea_level=3) as client:
+        rejected = await client.put(url, json={"graph_data": graph})
+        assert rejected.status_code == 422
+        assert "input" not in rejected.json()["detail"][0] and len(rejected.content) < 1024
+        await db.refresh(fmea)
+        assert fmea.lock_version == version and fmea.graph_data["nodes"] == []
+        assert await db.scalar(audit) is None
+        assert await db.scalar(projection) is None
+
+        graph["nodes"][0]["name"] = "x" * MAX_TEXT
+        saved = await client.put(url, json={"graph_data": graph})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["graph_data"] == graph
+        summary = (await db.scalar(audit)).changed_fields["graph_data"]
+        assert summary.keys() == {"node_count", "edge_count", "sha256"}
+        assert summary["node_count"] == 1 and summary["edge_count"] == 0
+        assert len(summary["sha256"]) == 64
+        assert await db.scalar(projection) is not None

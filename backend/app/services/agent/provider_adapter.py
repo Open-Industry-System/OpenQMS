@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.schemas.ai_config import AIConfigOut
 from app.services.agent.llm_json import MAX_RESPONSE_BYTES, extract_json
 from app.services.ai_config_service import get_raw_ai_config  # raw (unmasked) keys
+from app.services.bounded_http import anthropic_client, bounded_client
 from app.services.egress_guard import _delivery_guard, run_sdk_operation
 from app.services.egress_guard import before_physical_request as _before_physical_request
 from app.services.egress_guard import with_delivery_guard as with_delivery_guard
@@ -52,7 +53,7 @@ async def build_client(db: AsyncSession) -> ProviderClient:
         from anthropic import AsyncAnthropic
         return ProviderClient(
             provider="anthropic",
-            client=AsyncAnthropic(api_key=cfg.llm_api_key),
+            client=AsyncAnthropic(api_key=cfg.llm_api_key, http_client=anthropic_client(), max_retries=0),
             model=cfg.llm_model or "claude-sonnet-4-6-20250514",
         )
     # "ollama" 走与 "local" 相同的原生 /api/generate 路径（OpenAI 兼容端点用 local 即可）
@@ -75,7 +76,8 @@ async def build_client(db: AsyncSession) -> ProviderClient:
     from openai import AsyncOpenAI
     return ProviderClient(
         provider="openai",
-        client=AsyncOpenAI(api_key=cfg.llm_api_key, base_url=cfg.llm_base_url or None),
+        client=AsyncOpenAI(api_key=cfg.llm_api_key, base_url=cfg.llm_base_url or None,
+                          http_client=bounded_client(), max_retries=0),
         model=cfg.llm_model or "gpt-4o",
     )
 
@@ -202,12 +204,11 @@ async def _complete_json_request(pc, client, prompt, response_schema):
                 raise
         text = resp.choices[0].message.content or ""
     elif pc.provider == "local":
-        import httpx
 
         # Ollama supports format=json to constrain output to JSON (helps small
         # models that otherwise emit prose → extract_json "Expecting value").
         # US-E2E-01.7/01.9: without this, qwen2.5:3b often returns non-JSON.
-        async with httpx.AsyncClient(base_url=pc.base_url, timeout=30, follow_redirects=False) as client:
+        async with bounded_client(base_url=pc.base_url) as client:
             await _before_physical_request()
             resp = await client.post(
                 "/api/generate",

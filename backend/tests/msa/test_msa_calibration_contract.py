@@ -10,7 +10,6 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.core.permissions import PermissionLevel
-from app.core.security import create_access_token
 from app.core.tenant_context import TenantContextMiddleware
 from app.database import get_db
 from app.main import app
@@ -22,6 +21,7 @@ from app.models.grr import GrrMeasurement, GrrResult, GrrStudy
 from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.user import User
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -64,6 +64,7 @@ async def actors(db, lines):
         )
         db.add(person)
         await db.flush()
+        await seed_employee_session(db, person)
         db.add(UserProductLine(user_id=person.user_id, product_line_code=lines["pump"].code))
         result[key] = person
     await db.flush()
@@ -79,7 +80,7 @@ async def request_as(db, actors, monkeypatch):
     async with AsyncClient(transport=transport, base_url="http://test") as client:
 
         async def send(actor, method, path, *, claims=None, headers=None, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id), **(claims or {})})
+            token = employee_token({"sub": str(actors[actor].user_id), **(claims or {})})
             return await client.request(
                 method, f"/api{path}", headers={"Authorization": f"Bearer {token}", **(headers or {})}, **kwargs
             )

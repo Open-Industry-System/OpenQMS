@@ -2,7 +2,9 @@ import uuid
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+
+from app.services.ppap_urls import safe_evidence_url
 
 
 class PPAPPackageIdentity(BaseModel):
@@ -73,6 +75,18 @@ class PPAPElementResponse(BaseModel):
     evidence_revision: int | None
     evidence: dict[str, Any] | None = None
     customer_waiver: dict[str, Any] | None = None
+
+    @field_validator("file_url")
+    @classmethod
+    def hide_unsafe_link(cls, value: str | None) -> str | None:
+        return safe_evidence_url(value)
+
+    @field_validator("evidence", "customer_waiver")
+    @classmethod
+    def hide_unsafe_reference(cls, value: dict | None) -> dict | None:
+        if value and "file_url" in value:
+            return value | {"file_url": safe_evidence_url(value["file_url"])}
+        return value
 
     model_config = {"from_attributes": True}
 

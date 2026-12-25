@@ -38,16 +38,7 @@ async def send_context(db, identity, *, snapshot, messages, tools):
     require_generation_enabled()
     current = await candidates.current_inputs(db, identity, snapshot=snapshot, lock=True)
     row = await model_egress.task_deployment(db, current.task, lock=True)
-    resolver = db.info.get('r5_credential_resolver')
-    if not callable(resolver):
-        raise PermissionError(UNAVAILABLE)
-    secret = resolver(row.credential_ref)
-    if not isinstance(secret, str) or not secret:
-        raise PermissionError(UNAVAILABLE)
-    options = dict(transport=model_egress.PinnedTransport(row))
-    if model_egress._api_protocol(row) == 'responses':
-        options['api_protocol'] = 'responses'
-    client = provider_adapter.build_deployment_client(row.provider, row.model, row.base_url, secret, **options)
+    client = None
     attempt_id = uuid4()
     ids = dict(task_id=str(current.task.task_id), run_id=str(current.run.run_id), deployment_id=str(row.deployment_id))
     actor, factory, deployment_id = current.task.executor_user_id, current.task.factory_id, row.deployment_id
@@ -58,6 +49,7 @@ async def send_context(db, identity, *, snapshot, messages, tools):
         await db.commit()
         stage = 'source_recheck'
         current = await candidates.current_inputs(db, current, snapshot=snapshot, lock=True)
+        client = await model_egress.delivery_client(db, current.task, deployment_id)
         from app.services.egress_guard import suppress_sdk_payload_logs
         stage = 'model_turn'
         with suppress_sdk_payload_logs():
@@ -81,7 +73,8 @@ async def send_context(db, identity, *, snapshot, messages, tools):
         await db.rollback()
         raise PermissionError(UNAVAILABLE) from None
     finally:
-        await client.client.close()
+        if client is not None:
+            await client.client.close()
     await candidates.current_inputs(db, current, snapshot=snapshot,lock=True)
     return result
 

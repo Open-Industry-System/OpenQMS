@@ -63,8 +63,6 @@ async def resume_server(process_tenant, monkeypatch):
     async with owned.factory(binding=owned.binding) as db:
         await db.execute(update(CAPAEightD).where(CAPAEightD.report_id==owned.report_id).values(status='D4_ROOT_CAUSE'))
         await db.commit()
-    from collections import defaultdict
-    monkeypatch.setattr(auth, '_login_attempts', defaultdict(list))
     app = FastAPI()
     for router in (auth.router, agent_tasks.router, agent_runtime.router):
         app.include_router(router)

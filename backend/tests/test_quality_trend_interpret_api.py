@@ -53,7 +53,7 @@ class FakeLLMProvider:
         }
 
 
-async def _call_interpret(llm_provider):
+async def _call_interpret(llm_provider, product_line="DC-DC-100"):
     from app.services.agent import provider_adapter
     from app.services.agent.provider_adapter import ProviderClient
 
@@ -110,7 +110,7 @@ async def _call_interpret(llm_provider):
             async with AsyncClient(transport=transport, base_url="http://test") as ac:
                 response = await ac.post(
                     "/api/dashboard/widgets/quality-trend/interpret",
-                    json={"product_line": "DC-DC-100"},
+                    json={"product_line": product_line},
                 )
     finally:
         app.dependency_overrides.clear()
@@ -142,9 +142,12 @@ async def test_interpret_returns_503_when_llm_not_configured_and_writes_audit():
 
 
 @pytest.mark.anyio
-async def test_interpret_returns_success_with_fake_llm_and_writes_audit():
+@pytest.mark.parametrize("line", ["DC-DC-100", None])
+async def test_interpret_returns_success_with_fake_llm_and_writes_audit(line):
     provider = FakeLLMProvider()
-    response, db = await _call_interpret(provider)
+    response, db = await _call_interpret(provider, line)
+    for call in db.scalar.call_args_list:
+        assert "factory_id IN" in str(call.args[0])
     assert response.status_code == 200
     body = response.json()
     assert body["evidence_hash"] != ""

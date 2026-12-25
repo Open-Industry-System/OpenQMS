@@ -128,7 +128,7 @@ it('D3 import cannot toast or start a new read under B after the write finishes'
 
 it.each(['conclusion', 'source'])('verification %s PATCH owns its complete write/reload lifecycle', async kind => {
   vi.mocked(api.listVerifications).mockResolvedValue([{ verification_id: 'v1', capa_id: 'report-A', root_cause_text: 'Cause A', conclusion: 'pending', is_verified: false,
-    method: 'observation', result: null, evidence_attachments: [], source_ref: { fmea_id: 'f1', cause_node_id: 'cause-1' },
+    method: 'observation', result: 'Cause observed', evidence_attachments: [], source_ref: { fmea_id: 'f1', cause_node_id: 'cause-1' },
     verified_by: null, verified_at: null, created_at: '2026-10-23T00:00:00Z' }]);
   const post = deferred<any>(); vi.mocked(api.updateVerification).mockReturnValueOnce(post.promise);
   view(<D4VerificationCard capaId="report-A" canEdit currentRootCause="Cause A" fmeaRefId="f1" />);

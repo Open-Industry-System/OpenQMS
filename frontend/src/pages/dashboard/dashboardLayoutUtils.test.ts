@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  canViewWidget,
   createWidgetLayoutItem,
   filterLayoutByPermission,
   getWidgetErrorKey,
@@ -33,10 +34,18 @@ describe("dashboard layout utilities", () => {
       module === "dashboard" || module === "supplier"
     );
 
-    expect(filtered.map((item) => item.type)).toEqual([
-      "kpi_pending_actions",
-      "alert_high_ppm_suppliers",
-    ]);
+    expect(filtered.map((item) => item.type)).toEqual(["kpi_pending_actions"]);
+  });
+
+  it("checks every source before adding or restoring PPM widgets", () => {
+    const sources = new Set(["supplier", "iqc", "customer_quality"]);
+    const canView = (module: string) => sources.has(module);
+    expect(canViewWidget("alert_high_ppm_suppliers", canView)).toBe(true);
+    sources.delete("customer_quality");
+    expect(canViewWidget("alert_high_ppm_suppliers", canView)).toBe(false);
+    expect(canViewWidget("supplier_ppm_trend", canView)).toBe(true);
+    sources.delete("iqc");
+    expect(canViewWidget("supplier_ppm_trend", canView)).toBe(false);
   });
 
   it("maps widget types to backend error groups", () => {

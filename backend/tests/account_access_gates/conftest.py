@@ -1,6 +1,5 @@
 """Real account guards and isolated tenant data for the account access gates."""
 
-from collections import defaultdict
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -13,11 +12,10 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import database
-from app.api import auth as auth_routes
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token, hash_password
+from app.core.security import hash_password
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import TenantSession, get_db
 from app.main import app
@@ -26,11 +24,14 @@ from app.models.factory import Factory, UserFactory
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inspection_item import IqcInspectionItem
 from app.models.iqc_inventory_event import IqcInventoryEvent
+from app.models.login_audit_log import LoginAuditLog
 from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 FIXTURE_PASSWORD = "Gate-demo-Qms8!"
 
@@ -155,14 +156,15 @@ async def seed_case(db, api, tenant=None):
         )
         db.add(user)
         await db.flush()
+        await seed_employee_session(db, user)
         db.add_all(UserFactory(user_id=user.user_id, factory_id=factory.id) for factory in factories)
         db.add_all(UserProductLine(user_id=user.user_id, product_line_code=line.code) for line in grants)
         users[name] = user
         if tenant is None:
-            token = create_access_token({"sub": str(user.user_id)})
+            token = employee_token({"sub": str(user.user_id)})
             headers[name] = {"Authorization": f"Bearer {token}"}
         else:
-            token = create_tenant_user_token(str(user.user_id), str(tenant.id), str(user.role_id))
+            token = tenant_employee_token(str(user.user_id), str(tenant.id), str(user.role_id))
             headers[name] = {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant.slug}
     await db.flush()
     return AccessCase(
@@ -174,7 +176,6 @@ async def seed_case(db, api, tenant=None):
 @pytest.fixture
 async def auth_case(db, monkeypatch):
     monkeypatch.setattr(settings, "TENANT_MODE", "single")
-    monkeypatch.setattr(auth_routes, "_login_attempts", defaultdict(list))
     connection = await db.connection()
 
     async def request_db():
@@ -194,8 +195,8 @@ async def auth_case(db, monkeypatch):
 async def auth_schema(sessionmaker):
     schemas = []
     models = (
-        Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory,
-        UserProductLine, AuditLog, Supplier, IqcInspection, IqcInspectionItem, IqcInventoryEvent,
+        Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory,
+        UserProductLine, AuditLog, LoginAuditLog, Supplier, IqcInspection, IqcInspectionItem, IqcInventoryEvent,
     )
 
     async def create(slug):
