@@ -175,6 +175,20 @@ describe("FMEAListPage create error", () => {
     await i18n.changeLanguage("zh-CN");
   });
 
+  it("shows a validation message and keeps the create form open on a 422 array", async () => {
+    const detail = [{ type: "string_type", loc: ["body", "title"], msg: "标题应为文本" }];
+    mocks.createFMEA.mockRejectedValueOnce({ response: { status: 422, data: { detail } } });
+    renderAt("/fmea");
+    fireEvent.click(await screen.findByRole("button", { name: /new fmea|新建/i }));
+    fireEvent.change(await screen.findByPlaceholderText(/PFMEA-2026-001/i), { target: { value: "PFMEA-1" } });
+    fireEvent.change(screen.getByPlaceholderText(/SMT/i), { target: { value: "测试标题" } });
+    fireEvent.click(screen.getByRole("button", { name: /^ok$/i }));
+
+    expect(await screen.findByText("标题应为文本")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("测试标题")).toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it("maps duplicate document_no to a Chinese message without tracking creation", async ({ onTestFinished }) => {
     const tracker = vi.fn();
     vi.stubGlobal("a7s", tracker);

@@ -36,7 +36,12 @@ Grouped by what each helper does, not alphabetical:
 - **Error / message formatting** — `fmeaError.ts` maps the few
   English error strings the FMEA backend still emits (duplicate
   document number, illegal state transition, not found) to localised
-  text via `t()`.
+  text via `t()`. For a FastAPI validation array, display only the
+  first non-empty `msg`; fall back to the action's localised message
+  when no text is available. A 409 can also indicate a state or scope
+  change. Offer conflict resolution only for an object (also accepted
+  as JSON text) with a non-negative safe integer in
+  `conflict.latest_lock_version`. Never substitute zero for a missing version.
 - **Date / time** — `dateTime.ts` (`formatDateTime` using
   `i18n.language` so dates follow the zh-CN/en-US switch),
   `relativeTime.ts` (`relativeTime` + `useRelativeTime` hook, reads

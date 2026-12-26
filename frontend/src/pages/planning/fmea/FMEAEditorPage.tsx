@@ -17,7 +17,7 @@ import {
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { getFMEA, updateFMEA, transitionFMEA, type RecommendationAdoption } from "../../../api/fmea";
-import { formatFMEAError } from "../../../utils/fmeaError";
+import { readFMEAError } from "../../../utils/fmeaError";
 import { getFMEAVersion } from "../../../api/version";
 import { syncFromFMEA, getSeverityWarnings } from "../../../api/specialCharacteristic";
 import type { Characteristic, FMEADocument, GraphNode, GraphEdge, LessonsLearnedResponse } from "../../../types";
@@ -360,7 +360,7 @@ export default function FMEAEditorPage() {
         .catch((err) => {
           clearTimeout(timeoutId);
           if (!axios.isCancel(err)) {
-            message.error(err?.response?.data?.detail || t("messages.searchFailed"));
+            message.error(readFMEAError(err, t).message || t("messages.searchFailed"));
           }
           setLessonsLoading(false);
         });
@@ -482,8 +482,7 @@ export default function FMEAEditorPage() {
         setPendingHighlightNode(null);
       }
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err?.response?.data?.detail || t("messages.graphLoadFailed"));
+      message.error(readFMEAError(e, t).message || t("messages.graphLoadFailed"));
     } finally {
       setGraphLoading(false);
     }
@@ -511,8 +510,7 @@ export default function FMEAEditorPage() {
       setContextMenuNode(null);
       setViewingVersion({ major, minor });
     } catch (err) {
-      const e = err as { response?: { data?: { detail?: string } } };
-      message.error(e?.response?.data?.detail || t("messages.loadVersionFailed"));
+      message.error(readFMEAError(err, t).message || t("messages.loadVersionFailed"));
     }
   }, [fmeaId, t, message]);
 
@@ -539,8 +537,7 @@ export default function FMEAEditorPage() {
       setContextMenuNode(null);
       setViewingVersion(null);
     } catch (err) {
-      const e = err as { response?: { data?: { detail?: string } } };
-      message.error(e?.response?.data?.detail || t("messages.loadVersionFailed"));
+      message.error(readFMEAError(err, t).message || t("messages.loadVersionFailed"));
     }
   }, [fmeaId, t, message]);
 
@@ -552,8 +549,7 @@ export default function FMEAEditorPage() {
       setHighlightNodes(nodes.map((n) => n.id));
       setDimOthers(true);
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err?.response?.data?.detail || t("messages.impactChainFailed"));
+      message.error(readFMEAError(e, t).message || t("messages.impactChainFailed"));
     }
   };
 
@@ -565,8 +561,7 @@ export default function FMEAEditorPage() {
       setHighlightNodes(nodes.map((n) => n.id));
       setDimOthers(true);
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err?.response?.data?.detail || t("messages.causeChainFailed"));
+      message.error(readFMEAError(e, t).message || t("messages.causeChainFailed"));
     }
   };
 
@@ -587,8 +582,7 @@ export default function FMEAEditorPage() {
       setImpactResult(result);
       message.success(t("messages.analysisComplete"));
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(err?.response?.data?.detail || t("messages.analysisFailed"));
+      message.error(readFMEAError(e, t).message || t("messages.analysisFailed"));
     } finally {
       setImpactLoading(false);
     }
@@ -617,15 +611,9 @@ export default function FMEAEditorPage() {
         if (id) await syncFromFMEA(id);
       } catch { /* silent */ }
     } catch (e: unknown) {
-      const err = e as { response?: { status?: number; data?: { detail?: string | object } } };
-      if (err.response?.status === 409) {
-        const detail = err.response.data?.detail;
-        const conflictData = typeof detail === "string" ? JSON.parse(detail) : detail;
-        setConflictInfo({
-          saved_by: conflictData.conflict?.saved_by || null,
-          saved_at: conflictData.conflict?.saved_at || null,
-          latest_lock_version: conflictData.conflict?.latest_lock_version || 0,
-        });
+      const { conflict, message: errorMessage } = readFMEAError(e, t);
+      if (conflict) {
+        setConflictInfo(conflict);
 
         // Fetch latest data and compute three-way diff
         try {
@@ -644,8 +632,7 @@ export default function FMEAEditorPage() {
         }
         setConflictVisible(true);
       } else {
-        const detail = err.response?.data?.detail;
-        message.error(typeof detail === "string" ? detail : t("messages.saveFailed"));
+        message.error(errorMessage || t("messages.saveFailed"));
       }
     } finally {
       setSaving(false);
@@ -678,11 +665,11 @@ export default function FMEAEditorPage() {
       setConflictVisible(false);
       message.success(t("messages.forceSaveSuccess"));
     } catch (e: unknown) {
-      const err = e as { response?: { status?: number; data?: { detail?: string } } };
-      if (err.response?.status === 409) {
+      const { conflict, message: errorMessage } = readFMEAError(e, t);
+      if (conflict) {
         message.error(t("messages.concurrentUpdate"));
       } else {
-        message.error(err.response?.data?.detail || t("messages.forceSaveFailed"));
+        message.error(errorMessage || t("messages.forceSaveFailed"));
       }
     } finally {
       setSaving(false);
@@ -697,8 +684,7 @@ export default function FMEAEditorPage() {
       message.success(t("messages.statusChanged", { status: statusLabels[target] || target }));
       return true;
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      message.error(formatFMEAError(err?.response?.data?.detail, t) || t("messages.operationFailed"));
+      message.error(readFMEAError(e, t).message || t("messages.operationFailed"));
       return false;
     }
   };
