@@ -3,6 +3,7 @@ set +x
 set -euo pipefail
 
 unset SCRIPT_DIR REPO_ROOT ENV_FILE RELEASE_MARKER RELEASE_SHA release_line_count
+unset VITE_A7S_ENABLED seen_VITE_A7S_ENABLED value_VITE_A7S_ENABLED
 unset production_keys expected_database_url expected_redis_url
 unset line key value seen_var value_var
 unset DEMO_ACCOUNT_MODE seen_DEMO_ACCOUNT_MODE value_DEMO_ACCOUNT_MODE
@@ -98,7 +99,7 @@ is_production_key() {
     SECRET_KEY|ACCESS_TOKEN_EXPIRE_MINUTES|REFRESH_TOKEN_EXPIRE_DAYS|ALGORITHM|\
     GRAPH_REPOSITORY|TENANT_MODE|E2E_MODE|LLM_PROVIDER|LLM_API_KEY|LLM_MODEL|\
     LLM_BASE_URL|EMBEDDING_PROVIDER|EMBEDDING_API_KEY|EMBEDDING_MODEL|\
-    EMBEDDING_BASE_URL|VITE_PUBLIC_DEMO_ENABLED|VITE_PUBLIC_DEMO_USERNAME|\
+    EMBEDDING_BASE_URL|VITE_A7S_ENABLED|VITE_PUBLIC_DEMO_ENABLED|VITE_PUBLIC_DEMO_USERNAME|\
     VITE_PUBLIC_DEMO_PASSWORD|VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS|DEMO_ACCOUNT_MODE|ERP_ALLOWED_ORIGINS|MES_ALLOWED_ORIGINS|RISK_ENCRYPTION_KEY)
       return 0
       ;;
@@ -172,6 +173,11 @@ case "${value_DEMO_ACCOUNT_MODE-disabled}" in
   disabled|viewer|public) ;;
   *) fail "error: invalid DEMO_ACCOUNT_MODE" ;;
 esac
+case "${value_VITE_A7S_ENABLED-false}" in
+  true|false) ;;
+  *) fail "error: invalid VITE_A7S_ENABLED" ;;
+esac
+unset seen_VITE_A7S_ENABLED value_VITE_A7S_ENABLED
 if [[ "$value_E2E_MODE" != "false" ]]; then
   fail "error: invalid E2E_MODE"
 fi

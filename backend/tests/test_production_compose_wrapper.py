@@ -309,6 +309,14 @@ def test_production_cannot_opt_into_preview_accounts(tmp_path):
     _require(not capture.exists(), "Docker called after invalid demo mode")
 
 
+@pytest.mark.parametrize("value", ["", "1", "TRUE", "true # opt-in"])
+def test_analytics_flag_rejects_non_boolean_values(tmp_path, value):
+    result, capture, _ = _run_wrapper(tmp_path, _env_text() + f"VITE_A7S_ENABLED={value}\n", "config")
+    assert result.returncode != 0
+    assert "invalid VITE_A7S_ENABLED" in result.stderr
+    assert not capture.exists()
+
+
 def test_optional_public_demo_accounts_reject_duplicate_key(tmp_path):
     key = "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS"
     result, capture, _repo = _run_wrapper(

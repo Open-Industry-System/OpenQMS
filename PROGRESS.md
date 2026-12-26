@@ -1,6 +1,11 @@
 # OpenQMS 当前进度
 
-更新于 2026-12-25。[PR #84](https://github.com/Open-Industry-System/OpenQMS/pull/84) 已合入主线。[PR #93](https://github.com/Open-Industry-System/OpenQMS/pull/93) 已同步主线，待新一轮 CI 和共享预览验收。
+更新于 2026-12-26。基于 [PR #93](https://github.com/Open-Industry-System/OpenQMS/pull/93) 增加隔离统计，等待代码审查和独立子站部署。生产与预览配置未改动。
+
+## 公开演示站隔离统计 · 2026-12-26
+
+- 主站只发送白名单消息，[独立静态站](deploy/metrics/README.md)运行固定版本的 A7s。保留登录漏斗，增加四模块进入和仪表盘后 30 分钟内首次进入的去重访客报告。生产构建和统计子站默认关闭。
+- 本地生产构建、隔离 Chromium、账号访问浏览器门禁、前端与部署契约测试通过。预览站保持零采集。正式启用后另行核对统计子域、来源归属、实际入库和历史口径差异。
 
 ## 公开演示推广归因 · 2026-12-25
 

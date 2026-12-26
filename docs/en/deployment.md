@@ -27,7 +27,7 @@ Caddy has the fixed production address `172.30.0.10`, and backend `--forwarded-a
 
 #### Browser scripts and analytics
 
-The [shared entry point](../../frontend/index.html) disables A7s on public, preview and private deployments. Production and edge Caddy configurations allow only same-origin scripts. Deploy the proxy and static assets together and clear cached HTML. Any future analytics integration must run on a separate unauthenticated origin without access to application storage. See the [script policy tests](../../frontend/src/utils/a7s.test.ts).
+The [application](../../frontend/index.html) runs only same-origin scripts. Analytics is off by default. Only the production public demo can opt in. Host [the isolated frame](../../deploy/metrics/README.md) on a separate static origin at `metrics.smartindustry.world` with its own Caddy instance and `OPENQMS_METRICS_ENABLED=true`. Synchronize the production controller and edge configuration, then set `VITE_A7S_ENABLED=true` in the production environment file and rebuild the public demo. Previews and private hosts remain excluded. Disabling the frame stops new loads. Existing tabs must reload.
 
 ##### Campaign links and verification
 
@@ -52,7 +52,7 @@ When public demos are enabled, **Share demo link** copies the current site's hom
 
 The home page logo, sign-in links and redirects to sign-in from protected pages or expired sessions carry forward only the three valid UTM fields from the current URL. Successful sign-in opens a clean `/dashboard`. The app does not store tags across visits.
 
-In a fresh browser session, open the internal QA link, follow the home page logo and sign in with a demo account. Verify the three campaign tags on the login page and the clean dashboard URL after sign-in. Confirm that the browser neither loads external analytics scripts nor sends visitor data. Existing A7s funnels contain historical data only.
+In a fresh browser session, open the internal QA link, follow the home page logo and sign in with a demo account. Verify the three campaign tags on the login page and the clean dashboard URL after sign-in. When disabled, verify that no analytics frame or requests appear. When enabled, only the listed campaign combinations may cross the frame boundary. Filter reports by the analytics hostname. The new anonymous browser ID has no link to the old one. The four module conversions measure the first entry per module within 30 minutes of viewing the dashboard in the same document.
 
 ### 1.2 Environment files and the production wrapper
 
