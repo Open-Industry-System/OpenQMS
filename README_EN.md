@@ -2,7 +2,7 @@
 
 OpenQMS is a modular quality management platform for manufacturers. It supports IATF 16949 quality workflows across FMEA, control plans, incoming inspection, statistical process control, and 8D corrective action.
 
-**[中文文档 →](README.md)**
+**[Try the live demo](https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_en&utm_campaign=openqms_demo)** · **[中文文档 →](README.md)**
 
 ## How business modules work with AI agents
 

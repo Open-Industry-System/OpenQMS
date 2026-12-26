@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { App as AntdApp } from "antd";
 import App from "./App";
 import i18n from "./i18n";
@@ -22,9 +22,15 @@ vi.mock("./hooks/usePermission", () => ({
   usePermission: () => ({ canView: () => true, isAdmin: false }),
 }));
 
+function CurrentPath() {
+  const { pathname, search, hash } = useLocation();
+  return <output>{pathname + search + hash}</output>;
+}
+
 function renderAt(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
+      <CurrentPath />
       <AntdApp><App /></AntdApp>
     </MemoryRouter>,
   );
@@ -50,5 +56,13 @@ describe("public route boundary", () => {
   it("still redirects an unauthenticated dashboard request to login", async () => {
     renderAt("/dashboard");
     expect(await screen.findByRole("button", { name: /login/i })).toBeInTheDocument();
+    expect(screen.getByRole("status").textContent).toBe("/login");
+  });
+
+  it("forwards only safe campaign tags when a private deep link requires login", async () => {
+    const tags = "utm_source=wechat&utm_medium=group&utm_campaign=openqms_demo";
+    renderAt(`/fmea/private-id?${tags}&demo=viewer&token=private&next=/admin#details`);
+    expect(await screen.findByText(`/login?${tags}`)).toBeInTheDocument();
+    expect(state.fetchUser).not.toHaveBeenCalled();
   });
 });

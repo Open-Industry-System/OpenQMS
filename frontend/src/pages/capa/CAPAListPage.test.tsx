@@ -1,3 +1,4 @@
+import * as analytics from "../../utils/a7s";
 import { render, screen, fireEvent, waitFor, configure } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { BrowserRouter } from "react-router-dom";
@@ -79,9 +80,8 @@ describe("CAPAListPage create form supplier select", () => {
   });
 
   it("includes supplier_id in the create request but omits it from analytics", async ({ onTestFinished }) => {
-    const tracker = vi.fn();
-    vi.stubGlobal("a7s", tracker);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const tracker = vi.spyOn(analytics, "track");
+    onTestFinished(() => { tracker.mockRestore(); });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: /新建/ }));
 

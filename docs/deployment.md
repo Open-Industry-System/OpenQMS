@@ -76,7 +76,7 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 #### 浏览器会话与第三方脚本
 
-公开站、预览和私有部署共用的 [SPA 入口](../frontend/index.html) 已停用 A7s 外部脚本，原统计和漏斗不再采集。生产 Caddy 和边缘 Caddy 仅允许执行同源脚本。更新静态文件时应同步更新代理配置并清理旧入口缓存。后续如需恢复统计，应使用独立的未登录来源，禁止该来源访问应用存储。
+[SPA 入口](../frontend/index.html) 只执行同源脚本。A7s 默认关闭，仅正式公开演示站可显式启用[跨域隔离统计](../deploy/metrics/README.md)。独立子域使用单独的 Caddy 和匿名访客标识。预览和私有部署不采集。升级时同步前端和代理配置，清理旧入口缓存。
 
 浏览器通过 HTTPS 同源登录，需保留原始 Host、Origin 和自定义请求头。登录请求使用 `X-OpenQMS-Browser: login`，刷新和退出请求携带当前访问 JWT 的公开 `sid` 作为该请求头。服务端核验来源和签名会话，刷新凭据只放在会话专属、无 Domain、路径为 `/api/auth` 的 HttpOnly、SameSite=Strict Cookie 中，生产与 HTTPS 强制 Secure。HTTP 测试入口不支持生产会话续期。跨标签页访问 JWT 继续使用 Bearer 鉴权以及本地代次检查，禁止将 API 响应、请求头和 Cookie 写入日志。
 
@@ -84,16 +84,28 @@ Caddy 在固定生产网段中使用 `172.30.0.10`，backend 的 `--forwarded-al
 
 ##### 推广归因与验收
 
-对外分享时使用以下首页链接。第一轮推广统一用 `utm_campaign=openqms_demo`，按分发渠道使用表中的来源和媒介。后续活动可换活动名，来源和媒介沿用现有值。登录页只接收由 1 到 64 个小写字母、数字或下划线组成的标签值。推广参数使用表中的通用命名，避免加入联系人、公司、单据或口令。
+按分发位置复制完整链接。用 `utm_source` 标记来源，用 `utm_medium` 区分同一来源的不同入口。对外推广统一使用 `utm_campaign=openqms_demo`，正式站内部验收单独使用 `openqms_demo_qa`。每个标签值限 1 到 64 个小写字母、数字或下划线，避免加入联系人、公司、单据或口令。
 
 | 用途 | 可复制链接 |
 |------|-----------|
+| GitHub About | `https://qms.smartindustry.world/?utm_source=github&utm_medium=about&utm_campaign=openqms_demo` |
+| GitHub 中文 README | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_cn&utm_campaign=openqms_demo` |
+| GitHub 英文 README | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_en&utm_campaign=openqms_demo` |
+| 微信好友 | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=friend&utm_campaign=openqms_demo` |
+| 微信群 | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=group&utm_campaign=openqms_demo` |
+| 朋友圈 | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=moments&utm_campaign=openqms_demo` |
+| 飞书 | `https://qms.smartindustry.world/?utm_source=feishu&utm_medium=share&utm_campaign=openqms_demo` |
+| 官网首页复制分享 | `https://qms.smartindustry.world/?utm_source=openqms&utm_medium=share&utm_campaign=openqms_demo` |
 | 团队转发 | `https://qms.smartindustry.world/?utm_source=openqms_team&utm_medium=share&utm_campaign=openqms_demo` |
 | 合作伙伴 | `https://qms.smartindustry.world/?utm_source=partner&utm_medium=referral&utm_campaign=openqms_demo` |
 | 社群 | `https://qms.smartindustry.world/?utm_source=community&utm_medium=social&utm_campaign=openqms_demo` |
 | 内部验收 | `https://qms.smartindustry.world/?utm_source=internal_qa&utm_medium=internal&utm_campaign=openqms_demo_qa` |
 
-在隔离浏览器会话中使用内部验收链接，核对首页到登录页只保留符合规则的三项 UTM，登录后的 `/dashboard` 使用干净地址。检查浏览器没有请求外部统计脚本或上报访客数据。旧版 A7s 漏斗仅保留历史数据。
+公开演示开启后，首页的「分享体验链接」会复制当前站点的首页地址，仅附加固定的 `openqms / share / openqms_demo` 标签。剪贴板不可用时可以手动复制。该标签标识分享按钮，无法推断转发平台。要区分微信好友、微信群和朋友圈，请直接分发上表中对应的链接。
+
+点击首页 Logo、进入登录页、未登录打开业务链接或会话失效返回登录页时，只从当前地址传递合法的三项 UTM。登录成功后进入不带参数的 `/dashboard`。应用不跨访问保存推广参数。
+
+在隔离浏览器会话中使用内部验收链接，核对首页到登录页只保留符合规则的三项 UTM，登录后的 `/dashboard` 使用干净地址。默认关闭时不得加载统计页或上报访客数据。仅在正式站和统计子站都启用后，按[隔离验证与四模块报告](../deploy/metrics/README.md)复核。只有上表列出的完整参数组合会发送给统计页。
 
 ### 1.2 环境文件与生产包装器
 

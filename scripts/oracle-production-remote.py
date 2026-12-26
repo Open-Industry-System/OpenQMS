@@ -63,7 +63,9 @@ def settings():
     empty = {key for key in required if key.startswith(('LLM_', 'EMBEDDING_'))}
     if values.get('DEMO_ACCOUNT_MODE', 'disabled') not in {'disabled', 'viewer', 'public'}:
         raise ValueError('invalid DEMO_ACCOUNT_MODE')
-    optional = {'VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS', 'ERP_ALLOWED_ORIGINS', 'MES_ALLOWED_ORIGINS', 'DEMO_ACCOUNT_MODE', 'RISK_ENCRYPTION_KEY'}
+    if values.get('VITE_A7S_ENABLED', 'false') not in {'true', 'false'}:
+        raise ValueError('invalid VITE_A7S_ENABLED')
+    optional = {'VITE_A7S_ENABLED', 'VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS', 'ERP_ALLOWED_ORIGINS', 'MES_ALLOWED_ORIGINS', 'DEMO_ACCOUNT_MODE', 'RISK_ENCRYPTION_KEY'}
     allow_blank = empty | {'VITE_PUBLIC_DEMO_USERNAME', 'VITE_PUBLIC_DEMO_PASSWORD'}
     if values.keys() - required - optional or any(not values.get(key) for key in required - allow_blank):
         raise ValueError('unknown or empty production setting')
