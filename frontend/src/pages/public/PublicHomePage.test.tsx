@@ -1,3 +1,4 @@
+import * as analytics from "../../utils/a7s";
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
@@ -100,9 +101,8 @@ describe("PublicHomePage", () => {
   });
 
   it("tracks both system entries and the configured demo links without account data", ({ onTestFinished }) => {
-    const tracker = vi.fn();
-    vi.stubGlobal("a7s", tracker);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const tracker = vi.spyOn(analytics, "track");
+    onTestFinished(() => { tracker.mockRestore(); });
     enableDemo();
     renderPage();
     expect(screen.getByRole("link", { name: "Online demo" })).toHaveAttribute("href", "/login?demo=viewer");

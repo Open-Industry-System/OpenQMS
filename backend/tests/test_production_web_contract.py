@@ -150,6 +150,8 @@ def test_production_dockerfile_keeps_disabled_demo_credentials_out_of_vite_and_f
     assert "COPY frontend/ ./" in dockerfile
     assert "EXPOSE 80 443 8080" in dockerfile
     assert "ENV VITE_PUBLIC_DEMO_" not in dockerfile
+    assert "ARG VITE_A7S_ENABLED=false" in dockerfile
+    assert "VITE_A7S_ENABLED=false VITE_PUBLIC_DEMO_ENABLED=false " in dockerfile
     assert 'if [ "$VITE_PUBLIC_DEMO_ENABLED" = "true" ]' in dockerfile
     assert "VITE_PUBLIC_DEMO_USERNAME=$VITE_PUBLIC_DEMO_USERNAME" in dockerfile
     assert "VITE_PUBLIC_DEMO_PASSWORD=$VITE_PUBLIC_DEMO_PASSWORD" in dockerfile

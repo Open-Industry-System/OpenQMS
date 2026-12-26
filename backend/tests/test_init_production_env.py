@@ -48,6 +48,7 @@ REQUIRED_KEYS = (
     "ERP_ALLOWED_ORIGINS",
     "MES_ALLOWED_ORIGINS",
     "DEMO_ACCOUNT_MODE",
+    "VITE_A7S_ENABLED",
     "VITE_PUBLIC_DEMO_ENABLED",
     "VITE_PUBLIC_DEMO_USERNAME",
     "VITE_PUBLIC_DEMO_PASSWORD",
@@ -94,6 +95,7 @@ def _require(condition: bool, fixed_message: str) -> None:
 
 def _assert_generated_content(values: dict[str, str]) -> None:
     _require(values["DEMO_ACCOUNT_MODE"] == "disabled", "backend demo logins must be disabled")
+    _require(values["VITE_A7S_ENABLED"] == "false", "analytics must be disabled")
     _require(values["VITE_PUBLIC_DEMO_ENABLED"] == "false", "public demo must be disabled")
     _require(not any(values["VITE_PUBLIC_DEMO_" + key] for key in ("USERNAME", "PASSWORD", "ADDITIONAL_ACCOUNTS")),
              "public demo inputs must be blank")

@@ -492,6 +492,18 @@ jobs:
         run: |
           npm ci
           npx --no-install playwright install --with-deps chromium
+      - name: Verify isolated demo analytics without live traffic
+        if: matrix.shard == '1/4'
+        working-directory: frontend
+        env:
+          VITE_A7S_ENABLED: "true"
+          VITE_PUBLIC_DEMO_ENABLED: "true"
+          VITE_PUBLIC_DEMO_USERNAME: viewer
+          VITE_PUBLIC_DEMO_PASSWORD: fixture-only
+        run: |
+          python3 ../deploy/metrics/verify.py
+          npx --no-install vite build --outDir "$RUNNER_TEMP/analytics-build"
+          node e2e/isolated-analytics.mjs "$RUNNER_TEMP/analytics-build"
       - name: Build module test images
         run: |
           docker compose -f docker-compose.yml -f docker-compose.e2e.yml --profile e2e \

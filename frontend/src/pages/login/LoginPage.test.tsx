@@ -1,3 +1,4 @@
+import * as analytics from "../../utils/a7s";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -49,9 +50,8 @@ describe("LoginPage public demo", () => {
     onTestFinished,
   }) => {
     configureMultiRoleDemo();
-    const tracker = vi.fn(() => { throw new Error("blocked"); });
-    vi.stubGlobal("a7s", tracker);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const tracker = vi.spyOn(analytics, "track");
+    onTestFinished(() => { tracker.mockRestore(); });
     login.mockRejectedValueOnce({ isAxiosError: true, response: { status: 401 } }).mockResolvedValueOnce(undefined);
     renderLogin("/");
     fireEvent.click(screen.getByRole("link", { name: "Online demo" }));
