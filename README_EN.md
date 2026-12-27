@@ -195,4 +195,6 @@ The following seed accounts are for local development only:
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+OpenQMS uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). This source-available license allows use, modification, distribution, and commercial use by everyone except Anthropic and the other parties defined in Section 2. Redistributors must retain the copyright notice, permission notice, and Section 2. Derivative works remain subject to Section 2.
+
+Independent users may choose their own tools, including Claude Code, for their own purposes. This gives Anthropic no right to retain the work or use it for training or evaluation. Versions previously released under MIT remain under MIT.
