@@ -1,6 +1,10 @@
 # OpenQMS 当前进度
 
-更新于 2026-12-26。基于 [PR #93](https://github.com/Open-Industry-System/OpenQMS/pull/93) 增加隔离统计，等待代码审查和独立子站部署。生产与预览配置未改动。
+更新于 2026-12-27。基于 [PR #93](https://github.com/Open-Industry-System/OpenQMS/pull/93) 增加隔离统计，等待代码审查和独立子站部署。生产与预览配置未改动。
+
+## 项目许可证 · 2026-12-27
+
+- [LICENSE](LICENSE) 采用 [MIT + NO CLAUDE（MITNC-1.0）](https://github.com/the-shop/mitnc/blob/main/versions/MITNC-1.0/LICENSE)，保留 OpenQMS 版权署名。中英文 README 与公开首页已同步。此前按 MIT 发布的版本仍适用原许可。
 
 ## 公开演示站隔离统计 · 2026-12-26
 
