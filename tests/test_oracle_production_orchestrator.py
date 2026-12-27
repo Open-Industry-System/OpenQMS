@@ -257,6 +257,26 @@ def test_production_env_contract_rejects_unsafe_compose_inputs(host, mutation):
     assert not log.exists()
 
 
+@pytest.mark.parametrize('value', [None, 'false', 'true', '', '1', 'TRUE'])
+def test_analytics_opt_in_uses_only_validated_production_file(host, monkeypatch, value):
+    helper, release, *_ = host
+    envfile = helper.APP / '.env.production'
+    if value is not None:
+        envfile.write_text(envfile.read_text() + f'VITE_A7S_ENABLED={value}\n')
+    monkeypatch.setenv('VITE_A7S_ENABLED', 'true')
+    if value not in (None, 'false', 'true'):
+        with pytest.raises(ValueError, match='invalid VITE_A7S_ENABLED'):
+            helper.settings()
+        return
+    assert helper.settings().get('VITE_A7S_ENABLED') == value
+    calls = []
+    monkeypatch.setattr(helper, 'run', lambda argv, **kwargs: calls.append((argv, kwargs)))
+    release.compose('config')
+    argv, options = calls[-1]
+    assert argv[argv.index('--env-file') + 1] == str(envfile)
+    assert 'VITE_A7S_ENABLED' not in options['env']
+
+
 def test_receiver_protocol_scopes_preview_initialization_and_ids():
     receiver = module('oracle-deploy-receiver')
     hashes = ' ' + 'b' * 64 + ' ' + 'c' * 64

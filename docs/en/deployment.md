@@ -25,13 +25,34 @@ Caddy has the fixed production address `172.30.0.10`, and backend `--forwarded-a
 
 `/` is the one explicit exception to the route-protection convention and serves the public home page. `/login` remains the authentication entry. `/dashboard` and every quality/business route remain protected by `ProtectedRoute`, RBAC, factory scope, and product-line scope. A public home page does not expose business data. Employee access JWTs expire within 120 minutes. Logout revokes the browser session. Password reset or account deactivation revokes all sessions for that employee. Update all API instances together. Access tokens issued without a `sid` receive HTTP 401. Use a valid refresh token or sign in again.
 
-#### A7s on the public demo
+#### Browser scripts and analytics
 
-The [shared entry point](../../frontend/index.html) loads A7s only on `qms.smartindustry.world`. Caddy serves static HTML and FastAPI handles API requests. Collection runs in the browser only. The script tracks page views, scroll depth and outbound links. Keep `data-mask-paths` in sync with new dynamic routes and run the [masking test](../../frontend/src/utils/a7s.test.ts). Standard privacy retains selected UTM values. Keep personal and business data out of campaign links.
+The [application](../../frontend/index.html) runs only same-origin scripts. Analytics is off by default. Only the production public demo can opt in. Host [the isolated frame](../../deploy/metrics/README.md) on a separate static origin at `metrics.smartindustry.world` with its own Caddy instance and `OPENQMS_METRICS_ENABLED=true`. Synchronize the production controller and edge configuration, then set `VITE_A7S_ENABLED=true` in the production environment file and rebuild the public demo. Previews and private hosts remain excluded. Disabling the frame stops new loads. Existing tabs must reload.
 
-The home page reports `system_entry_clicked` with only `position=nav` or `hero`, and `demo_clicked` without properties. Successful login and creation from the FMEA and 8D list pages report `login_succeeded`, `fmea_created` and `capa_created` without business fields.
+##### Campaign links and verification
 
-After deployment, sign in from the home page and check **Verify live site** in A7s. Confirm one page view per path change, masked identifiers on detail pages and no requests to A7s on previews. Review and save the [prefilled funnels](../deployment.md#公开演示站的-a7s-统计) subject to the site's funnel limit.
+Copy the full link for each placement. Use `utm_source` for the source and `utm_medium` to distinguish placements within that source. Public campaigns use `openqms_demo`. For internal checks on production, use `openqms_demo_qa` to separate QA traffic. Keep each tag to 1–64 lowercase letters, digits or underscores. Omit contact details, company names, document IDs and credentials.
+
+| Placement | Link to copy |
+|------|-----------|
+| GitHub About | `https://qms.smartindustry.world/?utm_source=github&utm_medium=about&utm_campaign=openqms_demo` |
+| GitHub README (Chinese) | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_cn&utm_campaign=openqms_demo` |
+| GitHub README (English) | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_en&utm_campaign=openqms_demo` |
+| WeChat direct message | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=friend&utm_campaign=openqms_demo` |
+| WeChat group | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=group&utm_campaign=openqms_demo` |
+| WeChat Moments | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=moments&utm_campaign=openqms_demo` |
+| Feishu | `https://qms.smartindustry.world/?utm_source=feishu&utm_medium=share&utm_campaign=openqms_demo` |
+| Link copied on the demo home page | `https://qms.smartindustry.world/?utm_source=openqms&utm_medium=share&utm_campaign=openqms_demo` |
+| Team sharing | `https://qms.smartindustry.world/?utm_source=openqms_team&utm_medium=share&utm_campaign=openqms_demo` |
+| Partner referral | `https://qms.smartindustry.world/?utm_source=partner&utm_medium=referral&utm_campaign=openqms_demo` |
+| Community | `https://qms.smartindustry.world/?utm_source=community&utm_medium=social&utm_campaign=openqms_demo` |
+| Internal QA | `https://qms.smartindustry.world/?utm_source=internal_qa&utm_medium=internal&utm_campaign=openqms_demo_qa` |
+
+When public demos are enabled, **Share demo link** copies the current site's home page with only the fixed `openqms / share / openqms_demo` tags. If the clipboard is unavailable, copy the link manually. These tags identify the share button. Use the dedicated WeChat links above to distinguish direct messages, groups and Moments.
+
+The home page logo, sign-in links and redirects to sign-in from protected pages or expired sessions carry forward only the three valid UTM fields from the current URL. Successful sign-in opens a clean `/dashboard`. The app does not store tags across visits.
+
+In a fresh browser session, open the internal QA link, follow the home page logo and sign in with a demo account. Verify the three campaign tags on the login page and the clean dashboard URL after sign-in. When disabled, verify that no analytics frame or requests appear. When enabled, only the listed campaign combinations may cross the frame boundary. Filter reports by the analytics hostname. The new anonymous browser ID has no link to the old one. The four module conversions measure the first entry per module within 30 minutes of viewing the dashboard in the same document.
 
 ### 1.2 Environment files and the production wrapper
 

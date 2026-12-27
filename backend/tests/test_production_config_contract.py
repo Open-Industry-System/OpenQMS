@@ -47,6 +47,7 @@ REQUIRED_ENV_KEYS = {
     "ERP_ALLOWED_ORIGINS",
     "MES_ALLOWED_ORIGINS",
     "DEMO_ACCOUNT_MODE",
+    "VITE_A7S_ENABLED",
     "VITE_PUBLIC_DEMO_ENABLED",
     "VITE_PUBLIC_DEMO_USERNAME",
     "VITE_PUBLIC_DEMO_PASSWORD",
@@ -502,6 +503,7 @@ def test_production_env_example_and_gitignore_contract():
     assert values["ERP_ALLOWED_ORIGINS"] == "{}"
     assert values["MES_ALLOWED_ORIGINS"] == "{}"
     assert values["DEMO_ACCOUNT_MODE"] == "disabled"
+    assert values["VITE_A7S_ENABLED"] == "false"
     assert values["VITE_PUBLIC_DEMO_ENABLED"] == "false"
     assert values["VITE_PUBLIC_DEMO_USERNAME"] == ""
     assert values["VITE_PUBLIC_DEMO_PASSWORD"] == ""
@@ -577,6 +579,7 @@ def test_rendered_production_compose_contract(tmp_path):
     assert "PIP_INDEX_URL" not in services["graph-worker"]
     assert services["backend"]["build"]["args"] == {
         "RELEASE_SHA": RELEASE_SHA,
+        "OPENQMS_BUILD_PROFILE": "production",
         "PIP_INDEX_URL": "https://pypi.org/simple",
     }
     assert Path(services["backend"]["build"]["context"]) == render_root / "backend"
@@ -584,6 +587,7 @@ def test_rendered_production_compose_contract(tmp_path):
     assert services["web"]["build"]["dockerfile"] == "frontend/Dockerfile.prod"
     assert services["web"]["build"]["args"] == {
         "RELEASE_SHA": RELEASE_SHA,
+        "VITE_A7S_ENABLED": "false",
         "VITE_PUBLIC_DEMO_ENABLED": "false",
         "VITE_PUBLIC_DEMO_PASSWORD": "",
         "VITE_PUBLIC_DEMO_USERNAME": "",
@@ -755,6 +759,27 @@ def test_rendered_production_compose_contract(tmp_path):
         "--spider",
         "http://127.0.0.1:8080/api/health",
     ]
+
+
+@pytest.mark.skipif(not _compose_cli_available(), reason="Docker Compose CLI unavailable")
+@pytest.mark.parametrize("configured", [None, "true", "false"])
+def test_analytics_build_opt_in_only_comes_from_production_file(tmp_path, configured):
+    repo, _ = _temporary_render_repo(tmp_path)
+    path = repo / ".env.production"
+    setting = f"VITE_A7S_ENABLED={configured}\n" if configured else ""
+    path.write_text(path.read_text().replace("VITE_A7S_ENABLED=false\n", setting))
+    result = subprocess.run(
+        [str(repo / "scripts" / PRODUCTION_COMPOSE_SCRIPT.name), "config", "--format", "json"],
+        cwd=tmp_path,
+        env={**os.environ, "VITE_A7S_ENABLED": "false" if configured == "true" else "true"},
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+    services = json.loads(result.stdout)["services"]
+    assert services["web"]["build"]["args"]["VITE_A7S_ENABLED"] == (configured or "false")
+    assert all("VITE_A7S_ENABLED" not in service.get("environment", {}) for service in services.values())
 
 
 @pytest.mark.skipif(not _compose_cli_available(), reason="Docker Compose CLI unavailable")
