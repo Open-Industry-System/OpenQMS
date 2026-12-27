@@ -9,8 +9,12 @@ services:
       - pgdata_e2e:/var/lib/postgresql/data
     environment:
       POSTGRES_DB: qms_e2e
+      POSTGRES_PASSWORD: qms_dev_2026
 
   redis:
+    command: ["redis-server"]
+    environment:
+      REDISCLI_AUTH: !reset null
     ports: !reset []
 
   backend:
@@ -19,6 +23,12 @@ services:
       - "127.0.0.1:8001:8000"
     environment:
       DATABASE_URL: postgresql+asyncpg://qms:qms_dev_2026@db:5432/qms_e2e
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: openqms-isolated-e2e-only-signing-key
+      NEO4J_PASSWORD: ""
+      AGENT_TASK_ATTACHMENT_CLAMAV_HOST: clamav
+      OPENQMS_PROFILE: e2e
+      OPENQMS_E2E_TOKEN: ${OPENQMS_E2E_TOKEN:-}
       E2E_MODE: "1"
       TENANT_MODE: single
       LLM_PROVIDER: ${LLM_PROVIDER:-}

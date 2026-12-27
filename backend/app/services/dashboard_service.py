@@ -1,11 +1,14 @@
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.permissions import PermissionLevel
 from app.models.capa import CAPAEightD
 from app.models.fmea import FMEADocument
+from app.models.role import RolePermission
 from app.state_machines.eightd_state import capa_open_clause
 
 DEFAULT_LAYOUT = {
@@ -23,9 +26,9 @@ DEFAULT_LAYOUT = {
 
 WIDGET_MODULE_MAP = {
     "kpi_pending_actions": "dashboard",
-    "kpi_overdue_tasks": "dashboard",
-    "kpi_high_risk_items": "dashboard",
-    "kpi_month_trend": "dashboard",
+    "kpi_overdue_tasks": "capa",
+    "kpi_high_risk_items": "fmea",
+    "kpi_month_trend": "fmea",
     "alert_high_rpn_fmea": "fmea",
     "alert_overdue_capa": "capa",
     "alert_high_ppm_suppliers": "supplier",
@@ -67,10 +70,10 @@ async def _user_can_view_module(user, module: str, db: AsyncSession) -> bool:
 
 async def filter_layout_by_permissions(layout: dict, user, db: AsyncSession) -> dict:
     filtered_layout = dict(layout or {})
+    access = DashboardAccess(await readable_modules(db, user), ())
     widgets = []
     for item in (layout or {}).get("lg", []):
-        module = WIDGET_MODULE_MAP.get(item.get("type", ""), "dashboard")
-        if await _user_can_view_module(user, module, db):
+        if access.allows_widget(item.get("type")):
             widgets.append(dict(item))
     filtered_layout["lg"] = widgets
     return filtered_layout
@@ -80,388 +83,213 @@ async def get_default_layout(db: AsyncSession, user) -> dict:
     return await filter_layout_by_permissions(DEFAULT_LAYOUT, user, db)
 
 
-async def get_dashboard(db: AsyncSession, product_line: str | None = None, product_line_codes: list[str] | None = None, factory_id: uuid.UUID | None = None) -> dict:
-    now = datetime.now(UTC)
+@dataclass(frozen=True)
+class DashboardAccess:
+    """Source grants and factory bounds for one request. Empty sets grant nothing."""
 
-    # Resolve effective product line codes
-    if product_line_codes is not None:
-        codes = product_line_codes
-    elif product_line is not None:
-        codes = [product_line]
-    else:
-        codes = None
+    modules: frozenset[str]
+    factory_ids: tuple[uuid.UUID, ...] | None
 
-    fmea_base = select(func.count(FMEADocument.fmea_id))
-    capa_base = select(func.count(CAPAEightD.report_id))
+    def restrict(self, query, model, codes, *, line="product_line_code"):
+        if self.factory_ids is not None:
+            query = query.where(model.factory_id.in_(self.factory_ids))
+        if codes is not None:
+            query = query.where(getattr(model, line).in_(codes))
+        return query
 
-    if codes:
-        fmea_base = fmea_base.where(FMEADocument.product_line_code.in_(codes))
-        capa_base = capa_base.where(CAPAEightD.product_line_code.in_(codes))
+    def allows_widget(self, kind):
+        if kind == "alert_high_ppm_suppliers":
+            return {"supplier", "iqc", "customer_quality"} <= self.modules
+        if kind == "supplier_ppm_trend":
+            return {"supplier", "iqc"} <= self.modules
+        return WIDGET_MODULE_MAP.get(kind) in self.modules
 
-    if factory_id is not None:
-        fmea_base = fmea_base.where(FMEADocument.factory_id == factory_id)
-        capa_base = capa_base.where(CAPAEightD.factory_id == factory_id)
 
-    total_fmea = await db.scalar(fmea_base)
-    approved_fmea = await db.scalar(
-        fmea_base.where(FMEADocument.status == "approved")
-    )
-
-    total_capa = await db.scalar(capa_base)
-    open_capa = await db.scalar(
-        capa_base.where(capa_open_clause(CAPAEightD.status))
-    )
-
-    overdue_capa = await db.scalar(
-        capa_base.where(
-            capa_open_clause(CAPAEightD.status),
-            CAPAEightD.due_date < now.date(),
+async def readable_modules(db, user) -> frozenset[str]:
+    permitted = await db.scalars(
+        select(RolePermission.module).where(
+            RolePermission.role_id == user.role_id,
+            RolePermission.permission_level >= PermissionLevel.VIEW,
         )
     )
+    return frozenset(permitted)
 
+
+async def dashboard_access(db: AsyncSession, scope) -> DashboardAccess:
+    permitted = await readable_modules(db, scope.user)
+    factories = scope.factory_scope.accessible_factory_ids
+    if scope.effective_factory_id is not None:
+        factories = [scope.effective_factory_id]
+    return DashboardAccess(permitted, None if factories is None else tuple(factories))
+
+
+async def _risks(db, access, codes):
+    """Yield computed risk rows only for authorized FMEAs."""
     from app.utils.fmea_graph import build_rpn_rows
 
-    # 获取所有FMEA文档的graph_data，在Python中遍历edges计算RPN
-    fmea_query = select(FMEADocument.fmea_id, FMEADocument.graph_data, FMEADocument.fmea_type)
-    if codes:
-        fmea_query = fmea_query.where(FMEADocument.product_line_code.in_(codes))
-    if factory_id is not None:
-        fmea_query = fmea_query.where(FMEADocument.factory_id == factory_id)
-    result = await db.execute(fmea_query)
-    all_docs = result.all()
-
-    total_rpn = 0
-    rpn_count = 0
-    high_rpn_count = 0
-
-    for _doc_id, graph_data, fmea_type in all_docs:
-        if not graph_data:
+    if "fmea" not in access.modules:
+        return
+    docs = select(FMEADocument.fmea_id, FMEADocument.document_no, FMEADocument.graph_data, FMEADocument.fmea_type)
+    for doc_id, doc_no, graph, fmea_type in await db.execute(access.restrict(docs, FMEADocument, codes)):
+        if not isinstance(graph, dict):
             continue
-        nodes = graph_data.get("nodes", []) if isinstance(graph_data, dict) else []
-        edges = graph_data.get("edges", []) if isinstance(graph_data, dict) else []
-        rows = build_rpn_rows(nodes, edges, fmea_type)
-        for row in rows:
-            s = row.get("severity", 0)
-            o = row.get("occurrence", 0)
-            d = row.get("detection", 0)
+        for row in build_rpn_rows(graph.get("nodes", []), graph.get("edges", []), fmea_type):
+            s, o, d = row.get("severity", 0), row.get("occurrence", 0), row.get("detection", 0)
             if s > 0 and o > 0 and d > 0:
-                rpn = s * o * d
-                total_rpn += rpn
-                rpn_count += 1
-                if rpn >= 100:
-                    high_rpn_count += 1
+                yield doc_id, doc_no, row.get("failure_mode", ""), s * o * d
 
-    avg_rpn = round(total_rpn / rpn_count) if rpn_count > 0 else 0
 
-    from app.models.management_review import ManagementReview, ReviewOutput
-    from app.models.special_characteristic import SpecialCharacteristic
+def _overdue():
+    return capa_open_clause(CAPAEightD.status), CAPAEightD.due_date < datetime.now(UTC).date()
 
-    sc_base = select(func.count(SpecialCharacteristic.sc_id))
-    if codes:
-        sc_base = sc_base.where(SpecialCharacteristic.product_line_code.in_(codes))
-    if factory_id is not None and hasattr(SpecialCharacteristic, "factory_id"):
-        sc_base = sc_base.where(SpecialCharacteristic.factory_id == factory_id)
 
-    total_safety = await db.scalar(
-        sc_base.where(SpecialCharacteristic.is_safety_related == True)
-    )
-    pending_safety_approval = await db.scalar(
-        sc_base.where(SpecialCharacteristic.safety_approval_status == "submitted")
-    )
-    safety_suggestions = await db.scalar(
-        sc_base.where(SpecialCharacteristic.is_safety_suggested == True)
-    )
+async def get_dashboard(db: AsyncSession, *, access: DashboardAccess, product_line_codes=None) -> dict:
+    codes = product_line_codes
+    kpi, trends = {}, {}
+    if "fmea" in access.modules:
+        base = access.restrict(select(func.count(FMEADocument.fmea_id)), FMEADocument, codes)
+        kpi["total_fmea"] = await db.scalar(base) or 0
+        kpi["approved_fmea"] = await db.scalar(base.where(FMEADocument.status == "approved")) or 0
+        total = count = high = 0
+        async for _, _, _, rpn in _risks(db, access, codes):
+            total += rpn
+            count += 1
+            high += rpn >= 100
+        kpi.update(avg_rpn=round(total / count) if count else 0, high_rpn_count=high)
+        trends["fmea_by_status"] = {}
 
-    # Management review stats
-    mr_base = select(func.count(ManagementReview.review_id))
-    if codes:
-        mr_base = mr_base.where(ManagementReview.product_line_code.in_(codes))
-    if factory_id is not None and hasattr(ManagementReview, "factory_id"):
-        mr_base = mr_base.where(ManagementReview.factory_id == factory_id)
+    if "capa" in access.modules:
+        base = access.restrict(select(func.count(CAPAEightD.report_id)), CAPAEightD, codes)
+        total = await db.scalar(base) or 0
+        opened = await db.scalar(base.where(capa_open_clause(CAPAEightD.status))) or 0
+        overdue = await db.scalar(base.where(*_overdue())) or 0
+        kpi.update(total_capa=total, open_capa=opened, overdue_capa=overdue)
+        trends["capa_by_status"] = {"open": opened, "closed": total - opened}
 
-    total_reviews = await db.scalar(mr_base) or 0
-    closed_reviews = await db.scalar(
-        mr_base.where(ManagementReview.status == "closed")
-    ) or 0
+    if "special_characteristic" in access.modules:
+        from app.models.special_characteristic import SpecialCharacteristic as SC
 
-    output_base = select(func.count(ReviewOutput.output_id)).join(
-        ManagementReview, ReviewOutput.review_id == ManagementReview.review_id
-    )
-    if codes:
-        output_base = output_base.where(
-            ManagementReview.product_line_code.in_(codes)
+        base = access.restrict(select(func.count(SC.sc_id)), SC, codes)
+        kpi["total_safety"] = await db.scalar(base.where(SC.is_safety_related.is_(True))) or 0
+        kpi["pending_safety_approval"] = await db.scalar(base.where(SC.safety_approval_status == "submitted")) or 0
+        kpi["safety_suggestions"] = await db.scalar(base.where(SC.is_safety_suggested.is_(True))) or 0
+
+    if "management_review" in access.modules:
+        from app.models.management_review import ManagementReview, ReviewOutput
+
+        base = access.restrict(select(func.count(ManagementReview.review_id)), ManagementReview, codes)
+        outputs = select(func.count(ReviewOutput.output_id)).join(
+            ManagementReview, (ReviewOutput.review_id == ManagementReview.review_id)
+            & (ReviewOutput.factory_id == ManagementReview.factory_id),
         )
-
-    total_outputs = await db.scalar(output_base) or 0
-    verified_outputs = await db.scalar(
-        output_base.where(ReviewOutput.status == "verified")
-    ) or 0
-    pending_verification = await db.scalar(
-        output_base.where(ReviewOutput.status == "completed")
-    ) or 0
-
-    return {
-        "kpi": {
-            "total_fmea": total_fmea or 0,
-            "approved_fmea": approved_fmea or 0,
-            "total_capa": total_capa or 0,
-            "open_capa": open_capa or 0,
-            "overdue_capa": overdue_capa or 0,
-            "avg_rpn": avg_rpn,
-            "high_rpn_count": high_rpn_count,
-            "total_safety": total_safety or 0,
-            "pending_safety_approval": pending_safety_approval or 0,
-            "safety_suggestions": safety_suggestions or 0,
-            "management_review": {
-                "total_reviews": total_reviews,
-                "closed_reviews": closed_reviews,
-                "total_outputs": total_outputs,
-                "verified_outputs": verified_outputs,
-                "pending_verification": pending_verification,
-                "completion_rate": round(verified_outputs / total_outputs, 3) if total_outputs > 0 else 0,
-            },
-        },
-        "trends": {
-            "fmea_by_status": {},
-            "capa_by_status": {
-                "open": open_capa or 0,
-                "closed": (total_capa or 0) - (open_capa or 0),
-            },
-        },
-        "alerts": [],
-    }
-
-
-async def get_summary(db: AsyncSession, product_line: str | None = None, product_line_codes: list[str] | None = None, factory_id: uuid.UUID | None = None) -> dict:
-    now = datetime.now(UTC)
-
-    # Resolve effective product line codes
-    if product_line_codes is not None:
-        codes = product_line_codes
-    elif product_line is not None:
-        codes = [product_line]
-    else:
-        codes = None
-
-    fmea_pending = select(func.count(FMEADocument.fmea_id)).where(
-        FMEADocument.status.in_(["draft", "in_review"])
-    )
-    if codes:
-        fmea_pending = fmea_pending.where(FMEADocument.product_line_code.in_(codes))
-    if factory_id is not None:
-        fmea_pending = fmea_pending.where(FMEADocument.factory_id == factory_id)
-    fmea_pending_count = await db.scalar(fmea_pending) or 0
-
-    capa_pending = select(func.count(CAPAEightD.report_id)).where(
-        capa_open_clause(CAPAEightD.status)
-    )
-    if codes:
-        capa_pending = capa_pending.where(CAPAEightD.product_line_code.in_(codes))
-    if factory_id is not None:
-        capa_pending = capa_pending.where(CAPAEightD.factory_id == factory_id)
-    capa_pending_count = await db.scalar(capa_pending) or 0
-
-    from app.models.customer_quality import CustomerComplaint
-
-    complaint_pending = select(func.count(CustomerComplaint.complaint_id)).where(
-        CustomerComplaint.status == "open"
-    )
-    if codes:
-        complaint_pending = complaint_pending.where(
-            CustomerComplaint.product_line_code.in_(codes)
-        )
-    if factory_id is not None and hasattr(CustomerComplaint, "factory_id"):
-        complaint_pending = complaint_pending.where(CustomerComplaint.factory_id == factory_id)
-    complaint_pending_count = await db.scalar(complaint_pending) or 0
-
-    pending_actions = fmea_pending_count + capa_pending_count + complaint_pending_count
-
-    overdue_capa_q = select(func.count(CAPAEightD.report_id)).where(
-        capa_open_clause(CAPAEightD.status),
-        CAPAEightD.due_date < now.date(),
-    )
-    if codes:
-        overdue_capa_q = overdue_capa_q.where(CAPAEightD.product_line_code.in_(codes))
-    if factory_id is not None:
-        overdue_capa_q = overdue_capa_q.where(CAPAEightD.factory_id == factory_id)
-    overdue_tasks = await db.scalar(overdue_capa_q) or 0
-
-    from app.utils.fmea_graph import build_rpn_rows
-
-    fmea_query = select(FMEADocument.fmea_id, FMEADocument.graph_data, FMEADocument.fmea_type)
-    if codes:
-        fmea_query = fmea_query.where(FMEADocument.product_line_code.in_(codes))
-    if factory_id is not None:
-        fmea_query = fmea_query.where(FMEADocument.factory_id == factory_id)
-    result = await db.execute(fmea_query)
-    all_docs = result.all()
-
-    high_risk_items = 0
-    for _doc_id, graph_data, fmea_type in all_docs:
-        if not graph_data:
-            continue
-        nodes = graph_data.get("nodes", []) if isinstance(graph_data, dict) else []
-        edges = graph_data.get("edges", []) if isinstance(graph_data, dict) else []
-        rows = build_rpn_rows(nodes, edges, fmea_type)
-        for row in rows:
-            s = row.get("severity", 0)
-            o = row.get("occurrence", 0)
-            d = row.get("detection", 0)
-            if s > 0 and o > 0 and d > 0:
-                rpn = s * o * d
-                if rpn >= 100:
-                    high_risk_items += 1
-
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    prev_month_start = (month_start - timedelta(days=1)).replace(day=1)
-
-    this_month = select(func.count(FMEADocument.fmea_id)).where(
-        FMEADocument.created_at >= month_start
-    )
-    last_month = select(func.count(FMEADocument.fmea_id)).where(
-        FMEADocument.created_at >= prev_month_start,
-        FMEADocument.created_at < month_start,
-    )
-    if codes:
-        this_month = this_month.where(FMEADocument.product_line_code.in_(codes))
-        last_month = last_month.where(FMEADocument.product_line_code.in_(codes))
-    if factory_id is not None:
-        this_month = this_month.where(FMEADocument.factory_id == factory_id)
-        last_month = last_month.where(FMEADocument.factory_id == factory_id)
-
-    this_count = await db.scalar(this_month) or 0
-    last_count = await db.scalar(last_month) or 0
-
-    return {
-        "pending_actions": pending_actions,
-        "overdue_tasks": overdue_tasks,
-        "high_risk_items": high_risk_items,
-        "month_trend": this_count - last_count,
-        # 分项计数：仪表盘「待办事项」卡下钻菜单按分类显示计数
-        "pending_breakdown": {
-            "fmea": fmea_pending_count,
-            "capa": capa_pending_count,
-            "complaint": complaint_pending_count,
-        },
-    }
-
-
-async def get_alerts(db: AsyncSession, product_line: str | None = None, product_line_codes: list[str] | None = None, factory_id: uuid.UUID | None = None) -> dict:
-    from app.models.supplier import Supplier
-    from app.utils.fmea_graph import build_rpn_rows
-
-    now = datetime.now(UTC)
-
-    # Resolve effective product line codes
-    if product_line_codes is not None:
-        codes = product_line_codes
-    elif product_line is not None:
-        codes = [product_line]
-    else:
-        codes = None
-
-    fmea_query = select(FMEADocument.fmea_id, FMEADocument.document_no, FMEADocument.graph_data, FMEADocument.fmea_type)
-    if codes:
-        fmea_query = fmea_query.where(FMEADocument.product_line_code.in_(codes))
-    if factory_id is not None:
-        fmea_query = fmea_query.where(FMEADocument.factory_id == factory_id)
-    result = await db.execute(fmea_query)
-    all_docs = result.all()
-
-    high_rpn_items = []
-    for doc_id, doc_no, graph_data, fmea_type in all_docs:
-        if not graph_data:
-            continue
-        nodes = graph_data.get("nodes", []) if isinstance(graph_data, dict) else []
-        edges = graph_data.get("edges", []) if isinstance(graph_data, dict) else []
-        rows = build_rpn_rows(nodes, edges, fmea_type)
-        for row in rows:
-            s = row.get("severity", 0)
-            o = row.get("occurrence", 0)
-            d = row.get("detection", 0)
-            if s > 0 and o > 0 and d > 0:
-                rpn = s * o * d
-                if rpn >= 100:
-                    high_rpn_items.append({
-                        "fmea_id": str(doc_id),
-                        "document_no": doc_no,
-                        "node_name": row.get("failure_mode", ""),
-                        "rpn": rpn,
-                    })
-
-    high_rpn_items.sort(key=lambda x: x["rpn"], reverse=True)
-    high_rpn_items = high_rpn_items[:5]
-
-    capa_query = (
-        select(CAPAEightD.report_id, CAPAEightD.document_no, CAPAEightD.due_date)
-        .where(
-            capa_open_clause(CAPAEightD.status),
-            CAPAEightD.due_date < now.date(),
-        )
-        .order_by(CAPAEightD.due_date)
-        .limit(5)
-    )
-    if codes:
-        capa_query = capa_query.where(CAPAEightD.product_line_code.in_(codes))
-    if factory_id is not None:
-        capa_query = capa_query.where(CAPAEightD.factory_id == factory_id)
-    capa_result = await db.execute(capa_query)
-    overdue_capas = [
-        {
-            "report_id": str(row.report_id),
-            "document_no": row.document_no,
-            "overdue_days": (now.date() - row.due_date).days,
+        outputs = access.restrict(outputs, ManagementReview, codes)
+        total = await db.scalar(outputs) or 0
+        verified = await db.scalar(outputs.where(ReviewOutput.status == "verified")) or 0
+        kpi["management_review"] = {
+            "total_reviews": await db.scalar(base) or 0,
+            "closed_reviews": await db.scalar(base.where(ManagementReview.status == "closed")) or 0,
+            "total_outputs": total,
+            "verified_outputs": verified,
+            "pending_verification": await db.scalar(outputs.where(ReviewOutput.status == "completed")) or 0,
+            "completion_rate": round(verified / total, 3) if total else 0,
         }
-        for row in capa_result.all()
-    ]
 
+    return {"kpi": kpi, "trends": trends, "alerts": []}
+
+
+async def get_summary(db: AsyncSession, *, access: DashboardAccess, product_line_codes=None) -> dict:
+    # Keep the workbench's stable shape. A missing permission contributes no
+    # rows to any query or aggregate, including the pending total.
+    codes = product_line_codes
+    pending = {"fmea": 0, "capa": 0, "complaint": 0}
+    overdue = high = trend = 0
+    if "fmea" in access.modules:
+        base = access.restrict(select(func.count(FMEADocument.fmea_id)), FMEADocument, codes)
+        pending["fmea"] = await db.scalar(base.where(FMEADocument.status.in_(["draft", "in_review"]))) or 0
+        async for _, _, _, rpn in _risks(db, access, codes):
+            high += rpn >= 100
+        current = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        previous = (current - timedelta(days=1)).replace(day=1)
+        trend = await db.scalar(base.where(FMEADocument.created_at >= current)) or 0
+        trend -= await db.scalar(base.where(
+            FMEADocument.created_at >= previous, FMEADocument.created_at < current,
+        )) or 0
+    if "capa" in access.modules:
+        base = access.restrict(select(func.count(CAPAEightD.report_id)), CAPAEightD, codes)
+        pending["capa"] = await db.scalar(base.where(capa_open_clause(CAPAEightD.status))) or 0
+        overdue = await db.scalar(base.where(*_overdue())) or 0
+    if "customer_quality" in access.modules:
+        from app.models.customer_quality import CustomerComplaint
+
+        base = access.restrict(select(func.count(CustomerComplaint.complaint_id)), CustomerComplaint, codes)
+        pending["complaint"] = await db.scalar(base.where(CustomerComplaint.status == "open")) or 0
+    return {
+        "pending_actions": sum(pending.values()),
+        "overdue_tasks": overdue,
+        "high_risk_items": high,
+        "month_trend": trend,
+        "pending_breakdown": pending,
+    }
+
+
+async def _supplier_ppm(db, access, codes, *, alerts):
+    if not access.allows_widget("alert_high_ppm_suppliers" if alerts else "supplier_ppm_trend"):
+        return []
     from app.models.customer_quality import Customer
     from app.models.iqc_inspection import IqcInspection
+    from app.models.supplier import Supplier
 
-    ppm_target_q = select(func.min(Customer.ppm_target))
-    ppm_threshold = await db.scalar(ppm_target_q) or 500.0
-    if ppm_threshold is None or ppm_threshold <= 0:
-        ppm_threshold = 500.0
-
-    ppm_query = (
-        select(
-            IqcInspection.supplier_id,
-            func.sum(IqcInspection.defect_qty).label("total_defects"),
-            func.sum(IqcInspection.lot_qty).label("total_lots"),
-        )
-        .where(IqcInspection.supplier_id.isnot(None))
-        .group_by(IqcInspection.supplier_id)
+    lots = func.sum(IqcInspection.lot_qty)
+    ppm = func.sum(IqcInspection.defect_qty) * 1_000_000.0 / func.nullif(lots, 0)
+    query = (
+        select(Supplier.supplier_id, Supplier.name, ppm.label("ppm"))
+        .join(IqcInspection, (Supplier.supplier_id == IqcInspection.supplier_id)
+              & (Supplier.factory_id == IqcInspection.factory_id))
+        .group_by(Supplier.supplier_id, Supplier.name, Supplier.factory_id)
+        .having(lots > 0, ppm.is_not(None))
+        .order_by(ppm.desc(), Supplier.supplier_id)
+        .limit(5)
     )
-    if codes:
-        ppm_query = ppm_query.where(IqcInspection.product_line_code.in_(codes))
-    if factory_id is not None and hasattr(IqcInspection, "factory_id"):
-        ppm_query = ppm_query.where(IqcInspection.factory_id == factory_id)
-    ppm_result = await db.execute(ppm_query)
-
-    high_ppm_suppliers = []
-    for row in ppm_result.all():
-        if row.total_lots and row.total_lots > 0:
-            ppm = (row.total_defects / row.total_lots) * 1_000_000
-            if ppm > ppm_threshold:
-                supp = await db.get(Supplier, row.supplier_id)
-                if supp:
-                    high_ppm_suppliers.append({
-                        "supplier_id": str(row.supplier_id),
-                        "supplier_name": supp.name,
-                        "ppm": round(ppm, 1),
-                    })
-
-    high_ppm_suppliers.sort(key=lambda x: x["ppm"], reverse=True)
-    high_ppm_suppliers = high_ppm_suppliers[:5]
-
-    return {
-        "high_rpn_fmeas": high_rpn_items,
-        "overdue_capas": overdue_capas,
-        "high_ppm_suppliers": high_ppm_suppliers,
-    }
+    query = access.restrict(query, IqcInspection, codes)
+    if codes is not None:
+        query = query.where(Supplier.product_scope.in_(codes))
+    if alerts:
+        # Never borrow another factory's customer target.
+        target = select(func.min(Customer.ppm_target)).where(
+            Customer.factory_id == Supplier.factory_id,
+        ).correlate(Supplier).scalar_subquery()
+        query = query.having(ppm > case((target > 0, target), else_=500.0))
+    return [
+        {"supplier_id": str(row.supplier_id), "supplier_name": row.name, "ppm": round(float(row.ppm), 1)}
+        for row in await db.execute(query)
+    ]
 
 
-async def get_recent_actions(db: AsyncSession, user_id: str, limit: int = 5) -> list[dict]:
+async def get_alerts(db: AsyncSession, *, access: DashboardAccess, product_line_codes=None, types=None) -> dict:
+    codes = product_line_codes
+    requested = set(WIDGET_MODULE_MAP) if types is None else set(types)
+    high_rpn, overdue, high_ppm = [], [], []
+    if "alert_high_rpn_fmea" in requested and "fmea" in access.modules:
+        async for doc_id, doc_no, name, rpn in _risks(db, access, codes):
+            if rpn >= 100:
+                high_rpn.append({"fmea_id": str(doc_id), "document_no": doc_no, "node_name": name, "rpn": rpn})
+        high_rpn.sort(key=lambda x: x["rpn"], reverse=True)
+    if "alert_overdue_capa" in requested and "capa" in access.modules:
+        today = datetime.now(UTC).date()
+        base = select(CAPAEightD.report_id, CAPAEightD.document_no, CAPAEightD.due_date)
+        query = access.restrict(base, CAPAEightD, codes).where(*_overdue()).order_by(CAPAEightD.due_date).limit(5)
+        overdue = [
+            {"report_id": str(row.report_id), "document_no": row.document_no,
+             "overdue_days": (today - row.due_date).days}
+            for row in await db.execute(query)
+        ]
+    if "alert_high_ppm_suppliers" in requested:
+        high_ppm = await _supplier_ppm(db, access, codes, alerts=True)
+    return {"high_rpn_fmeas": high_rpn[:5], "overdue_capas": overdue, "high_ppm_suppliers": high_ppm}
+
+
+async def get_recent_actions(db: AsyncSession, user_id: str, limit: int = 5, *,
+                             access: DashboardAccess, product_line_codes=None) -> list[dict]:
     from app.models.audit import AuditLog
 
     query = (
@@ -473,6 +301,32 @@ async def get_recent_actions(db: AsyncSession, user_id: str, limit: int = 5) -> 
         .order_by(AuditLog.operated_at.desc())
         .limit(limit)
     )
+    if access.factory_ids is not None:
+        query = query.where(AuditLog.factory_id.in_(access.factory_ids))
+    # Resolve business document references only while the source record
+    # remains visible. Filter before limiting to the most recent actions.
+    from app.models.customer_quality import CustomerComplaint
+    from app.models.iqc_inspection import IqcInspection
+    from app.models.management_review import ManagementReview
+    from app.models.special_characteristic import SpecialCharacteristic
+    from app.models.supplier import Supplier
+
+    for module, model, pk in (
+        ("fmea", FMEADocument, FMEADocument.fmea_id),
+        ("capa", CAPAEightD, CAPAEightD.report_id),
+        ("iqc", IqcInspection, IqcInspection.inspection_id),
+        ("supplier", Supplier, Supplier.supplier_id),
+        ("customer_quality", CustomerComplaint, CustomerComplaint.complaint_id),
+        ("management_review", ManagementReview, ManagementReview.review_id),
+        ("special_characteristic", SpecialCharacteristic, SpecialCharacteristic.sc_id),
+    ):
+        unrelated = AuditLog.table_name != model.__tablename__
+        if module in access.modules:
+            line = "product_scope" if model is Supplier else "product_line_code"
+            ids = access.restrict(select(pk), model, product_line_codes, line=line)
+            query = query.where(or_(unrelated, AuditLog.record_id.in_(ids)))
+        else:
+            query = query.where(unrelated)
     result = await db.execute(query)
     logs = result.all()
 
@@ -503,8 +357,9 @@ async def get_widgets_data(
     types: list[str],
     product_line_codes: list[str] | None,
     user_id: str,
+    *,
+    access: DashboardAccess,
     quality_trend_allowed_modules: set[str] | None = None,
-    factory_id: uuid.UUID | None = None,
 ) -> dict:
     result = {
         "kpi": {},
@@ -519,6 +374,7 @@ async def get_widgets_data(
         "errors": {},
     }
 
+    types = [kind for kind in types if access.allows_widget(kind)]
     needs_kpi = any(widget_type.startswith("kpi_") for widget_type in types)
     needs_alerts = any(widget_type.startswith("alert_") for widget_type in types)
     needs_recent = "recent_actions" in types
@@ -530,7 +386,7 @@ async def get_widgets_data(
 
     if needs_kpi:
         try:
-            summary = await get_summary(db, product_line_codes=product_line_codes, factory_id=factory_id)
+            summary = await get_summary(db, product_line_codes=product_line_codes, access=access)
             result["kpi"] = {
                 "pending_actions": summary.get("pending_actions", 0),
                 "overdue_tasks": summary.get("overdue_tasks", 0),
@@ -543,7 +399,7 @@ async def get_widgets_data(
 
     if needs_alerts:
         try:
-            alerts = await get_alerts(db, product_line_codes=product_line_codes, factory_id=factory_id)
+            alerts = await get_alerts(db, product_line_codes=product_line_codes, access=access, types=types)
             alert_payload_map = {
                 "alert_high_rpn_fmea": "high_rpn_fmeas",
                 "alert_overdue_capa": "overdue_capas",
@@ -559,7 +415,7 @@ async def get_widgets_data(
 
     if needs_recent:
         try:
-            result["recent_actions"] = await get_recent_actions(db, user_id)
+            result["recent_actions"] = await get_recent_actions(db, user_id, access=access, product_line_codes=product_line_codes)
         except Exception as e:
             result["errors"]["recent_actions"] = str(e)
 
@@ -572,16 +428,15 @@ async def get_widgets_data(
                 SPCAlarm.status == "open",
                 SPCAlarm.triggered_at >= week_ago,
             )
-            if product_line_codes:
-                abnormal_q = abnormal_q.join(
-                    InspectionCharacteristic,
-                    SPCAlarm.ic_id == InspectionCharacteristic.ic_id,
-                ).where(InspectionCharacteristic.product_line.in_(product_line_codes))
+            abnormal_q = abnormal_q.join(
+                InspectionCharacteristic, (SPCAlarm.ic_id == InspectionCharacteristic.ic_id)
+                & (SPCAlarm.factory_id == InspectionCharacteristic.factory_id),
+            )
+            abnormal_q = access.restrict(abnormal_q, InspectionCharacteristic, product_line_codes, line="product_line")
             abnormal_count = await db.scalar(abnormal_q) or 0
 
             ic_q = select(func.count(InspectionCharacteristic.ic_id))
-            if product_line_codes:
-                ic_q = ic_q.where(InspectionCharacteristic.product_line.in_(product_line_codes))
+            ic_q = access.restrict(ic_q, InspectionCharacteristic, product_line_codes, line="product_line")
             ic_count = await db.scalar(ic_q) or 0
 
             result["spc"] = {
@@ -601,8 +456,7 @@ async def get_widgets_data(
                 Gauge.next_calibration_date.isnot(None),
                 Gauge.next_calibration_date <= expiry_date,
             )
-            if product_line_codes:
-                expiry_q = expiry_q.where(Gauge.product_line_code.in_(product_line_codes))
+            expiry_q = access.restrict(expiry_q, Gauge, product_line_codes)
             result["msa"] = {"gauges_expiring_30d": await db.scalar(expiry_q) or 0}
         except Exception as e:
             result["errors"]["msa"] = str(e)
@@ -614,8 +468,7 @@ async def get_widgets_data(
             pending_q = select(func.count(IqcInspection.inspection_id)).where(
                 IqcInspection.status == "pending"
             )
-            if product_line_codes:
-                pending_q = pending_q.where(IqcInspection.product_line_code.in_(product_line_codes))
+            pending_q = access.restrict(pending_q, IqcInspection, product_line_codes)
             result["iqc"] = {"pending_inspections": await db.scalar(pending_q) or 0}
         except Exception as e:
             result["errors"]["iqc"] = str(e)
@@ -631,8 +484,7 @@ async def get_widgets_data(
                     order_by=MESEquipmentStatus.recorded_at.desc(),
                 ).label("rn"),
             )
-            if product_line_codes:
-                latest_status_q = latest_status_q.where(MESEquipmentStatus.product_line_code.in_(product_line_codes))
+            latest_status_q = access.restrict(latest_status_q, MESEquipmentStatus, product_line_codes)
 
             latest_status_subq = latest_status_q.subquery()
             status_q = (
@@ -654,38 +506,7 @@ async def get_widgets_data(
 
     if needs_supplier:
         try:
-            from app.models.iqc_inspection import IqcInspection
-            from app.models.supplier import Supplier
-
-            total_lots = func.sum(IqcInspection.lot_qty)
-            total_defects = func.sum(IqcInspection.defect_qty)
-            ppm_expr = (total_defects * 1_000_000.0) / func.nullif(total_lots, 0)
-            ppm_q = (
-                select(
-                    IqcInspection.supplier_id,
-                    total_defects.label("defects"),
-                    total_lots.label("lots"),
-                    ppm_expr.label("ppm"),
-                )
-                .where(IqcInspection.supplier_id.isnot(None))
-                .group_by(IqcInspection.supplier_id)
-                .having(total_lots > 0)
-                .order_by(ppm_expr.desc())
-                .limit(5)
-            )
-            if product_line_codes:
-                ppm_q = ppm_q.where(IqcInspection.product_line_code.in_(product_line_codes))
-
-            ppm_rows = (await db.execute(ppm_q)).all()
-            ppm_trend = []
-            for row in ppm_rows:
-                supplier = await db.get(Supplier, row.supplier_id)
-                ppm_trend.append({
-                    "supplier_id": str(row.supplier_id),
-                    "supplier_name": supplier.name if supplier else "Unknown",
-                    "ppm": round(float(row.ppm or 0), 1),
-                })
-            result["supplier"] = {"ppm_trend": ppm_trend}
+            result["supplier"] = {"ppm_trend": await _supplier_ppm(db, access, product_line_codes, alerts=False)}
         except Exception as e:
             result["errors"]["supplier"] = str(e)
 
@@ -703,7 +524,8 @@ async def get_widgets_data(
             summary = await build_quality_trend_summary(
                 db=db,
                 filter_codes=product_line_codes or [],
-                allowed_modules=quality_trend_allowed_modules or set(),
+                allowed_modules=(quality_trend_allowed_modules or set()) & access.modules,
+                factory_ids=access.factory_ids,
                 scope_description=scope_description,
                 selected_product_line=product_line_codes[0] if product_line_codes and len(product_line_codes) == 1 else None,
                 scope_hash=scope_hash,

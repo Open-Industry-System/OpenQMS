@@ -43,6 +43,8 @@ async def _delivery(db: AsyncSession, supplier: Supplier, line: str | None, part
     adapters = select(ERPConnection.connection_id).join(ERPSupplier, ERPConnection.connection_id == ERPSupplier.connection_id).where(
         ERPConnection.factory_id == factory, ERPConnection.is_active.is_(True), ERPSupplier.factory_id == factory,
         ERPSupplier.openqms_supplier_id == sid,
+        ERPConnection.product_line_code.is_not_distinct_from(supplier.product_scope),
+        or_(ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == ERPConnection.product_line_code),
     )
     if line:
         adapters = adapters.where(

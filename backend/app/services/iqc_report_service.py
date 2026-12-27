@@ -8,9 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.audit import AuditLog
 from app.models.factory import Factory
 from app.models.iqc_inspection import IqcInspection
-from app.models.iqc_inspection_template import IqcInspectionTemplate, IqcTemplateItem
+from app.models.iqc_inspection_template import IqcTemplateItem
 from app.models.supplier import Supplier
 from app.services.iqc_inspection_service import get_inspection
+from app.services.iqc_template_service import template_for_inspection
 from app.services.iqc_inventory_service import confirmed_legacy_receipts, inventory_events, received_part_revision
 from app.services.iqc_measurement_service import effective_value, failed_sample
 from app.utils.excel import HEADER_ALIGN, HEADER_FILL, HEADER_FONT, auto_width, create_workbook, workbook_to_bytes
@@ -196,8 +197,10 @@ async def build_inspection_report(db: AsyncSession, inspection: IqcInspection) -
         template_version = frozen_plan.get("approved_reference")
         frozen_items = {item["item_id"]: item for item in frozen_plan.get("required_items", [])}
         if record.template_id:
-            template = await db.get(IqcInspectionTemplate, record.template_id)
-            if template and template.factory_id == record.factory_id and template.material_id == record.material_id:
+            template = await template_for_inspection(db, material_id=record.material_id,
+                factory_id=record.factory_id, product_line_code=record.product_line_code,
+                template_id=record.template_id, active=False)
+            if template:
                 template_version = template_version or f"{template.template_name} V{template.version}"
                 template_items = {item.item_id: item for item in template.items}
 

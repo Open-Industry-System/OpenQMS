@@ -13,7 +13,6 @@ from app import database
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
 from app.core.tenant_utils import slug_to_schema_name
 from app.database import TenantSession, _business_binding, get_db
 from app.main import app
@@ -27,6 +26,7 @@ from app.models.tenant import Tenant
 from app.models.user import User
 from app.services import capa_lateral_diffusion_service
 from app.services.agent import provider_adapter
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 
 @dataclass
@@ -117,6 +117,7 @@ async def _add_actor(db, name, level, line):
         }.items()
     ])
     await db.flush()
+    await seed_employee_session(db, user)
     db.add_all([
         UserFactory(user_id=user.user_id, factory_id=line.factory_id),
         UserProductLine(user_id=user.user_id, product_line_code=line.code),
@@ -127,8 +128,8 @@ async def _add_actor(db, name, level, line):
 
 def _auth(user, tenant):
     if tenant is None:
-        return {"Authorization": f"Bearer {create_access_token({'sub': str(user.user_id)})}"}
-    token = create_tenant_user_token(str(user.user_id), str(tenant.id), str(user.role_id))
+        return {"Authorization": f"Bearer {employee_token({'sub': str(user.user_id)})}"}
+    token = tenant_employee_token(str(user.user_id), str(tenant.id), str(user.role_id))
     return {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant.slug}
 
 

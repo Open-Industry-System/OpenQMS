@@ -15,6 +15,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
+from app.core.fmea_limits import check_graph_limits
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.control_plan import ControlPlan, ControlPlanItem
@@ -608,6 +609,7 @@ async def rollback_fmea(
         )
 
     # Restore graph_data
+    check_graph_limits(target.snapshot)
     fmea.graph_data = target.snapshot
     fmea.updated_by = user_id
     fmea.lock_version = (fmea.lock_version or 0) + 1

@@ -50,7 +50,7 @@ PermissionLevel meanings: 0 = NONE (not visible), 1 = VIEW (read-only), 2 = CREA
 | Advance D1–D6 steps | EDIT (3) | field_qe and above |
 | Advance D7 → D8 | APPROVE (4) | manager, admin |
 | Advance D8 → Archive | APPROVE (4) | manager, admin |
-| Link/change FMEA | EDIT (3) | field_qe and above |
+| Link/change FMEA | CAPA EDIT (3) + FMEA VIEW (1) | Subject to target scope |
 | AI draft generation | EDIT (3) | field_qe and above |
 | D4/D5/D7 AI recommendations | VIEW (1) + FMEA VIEW | Requires both CAPA VIEW and FMEA VIEW permissions |
 
@@ -336,8 +336,8 @@ Linking 8D reports to FMEA documents (and specific failure nodes) enables:
 **Backend API:**
 
 - Link: `POST /api/capa/{report_id}/link-fmea?fmea_id={fmea_id}&fmea_node_id={node_id}`
-  - Requires CAPA EDIT permission
-  - Target FMEA must exist within the user's accessible factory scope
+  - Linking requires CAPA EDIT and FMEA VIEW. Both directions of lookup require VIEW in both modules.
+  - The document must match the report factory and product line. A supplied node must belong to that document. Ordinary report edits use the same checks.
   - Linking operation records a `LINK_FMEA` audit log
 - Query link: `GET /api/capa/{report_id}/related-fmea`
   - Returns `fmea_id`, `document_no`, `fmea_node_id`

@@ -1,14 +1,13 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, resolve_create_factory_id, validate_factory_invariant
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.factory_scope import authorize_object
+from app.core.permissions import Module, PermissionLevel
 from app.database import get_db
-from app.models.customer_quality import ShipmentRecord
+from app.models.customer_quality import Customer
 from app.schemas.customer_quality import (
     ShipmentRecordCreate,
     ShipmentRecordListResponse,
@@ -20,17 +19,6 @@ from app.services import customer_quality_service
 router = APIRouter(prefix="/api/customers", tags=["shipments"])
 
 
-def _check_factory_access(entity, scope: RequestScope):
-    """Raise 404 if entity's factory_id is not in the user's accessible factories."""
-    if not hasattr(entity, "factory_id") or entity.factory_id is None:
-        return
-    if scope.effective_factory_id and entity.factory_id != scope.effective_factory_id:
-        raise HTTPException(status_code=404, detail="Shipment not found")
-    if scope.factory_scope.accessible_factory_ids is not None:
-        if entity.factory_id not in scope.factory_scope.accessible_factory_ids:
-            raise HTTPException(status_code=404, detail="Shipment not found")
-
-
 @router.get("/{customer_id}/shipments", response_model=ShipmentRecordListResponse)
 async def list_shipments(
     customer_id: uuid.UUID,
@@ -39,15 +27,8 @@ async def list_shipments(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if perm_level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
-
-    items, total = await customer_quality_service.list_shipments(
-        db, customer_id, page, page_size,
-        factory_id=scope.effective_factory_id,
-    )
+    customer = await authorize_object(db, scope, Customer, customer_id, Module.CUSTOMER_QUALITY)
+    items, total = await customer_quality_service.list_shipments(db, customer, page, page_size, scope=scope)
     return ShipmentRecordListResponse(
         items=[ShipmentRecordResponse.model_validate(s) for s in items],
         total=total,
@@ -63,20 +44,10 @@ async def create_shipment(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
-
-    try:
-        factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
-        check_factory_access(factory_id, scope)
-        shipment = await customer_quality_service.create_shipment(db, customer_id, req.model_dump(), scope.user.user_id, factory_id=factory_id)
-        await validate_factory_invariant(shipment, db)
-        await db.refresh(shipment)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return ShipmentRecordResponse.model_validate(shipment)
+    customer = await authorize_object(
+        db, scope, Customer, customer_id, Module.CUSTOMER_QUALITY, PermissionLevel.EDIT, lock=True,
+    )
+    return await customer_quality_service.create_shipment(db, customer, req, scope=scope)
 
 
 @router.put("/{customer_id}/shipments/{shipment_id}", response_model=ShipmentRecordResponse)
@@ -87,28 +58,10 @@ async def update_shipment(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
-
-    # Factory access check
-    result = await db.execute(
-        select(ShipmentRecord).where(
-            ShipmentRecord.shipment_id == shipment_id,
-            ShipmentRecord.customer_id == customer_id,
-        )
+    customer = await authorize_object(
+        db, scope, Customer, customer_id, Module.CUSTOMER_QUALITY, PermissionLevel.EDIT, lock=True,
     )
-    shipment = result.scalar_one_or_none()
-    if not shipment:
-        raise HTTPException(status_code=404, detail="发运记录不存在")
-    _check_factory_access(shipment, scope)
-
-    try:
-        shipment = await customer_quality_service.update_shipment(db, customer_id, shipment_id, req.model_dump(exclude_unset=True), scope.user.user_id)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return ShipmentRecordResponse.model_validate(shipment)
+    return await customer_quality_service.update_shipment(db, customer, shipment_id, req, scope=scope)
 
 
 @router.delete("/{customer_id}/shipments/{shipment_id}", status_code=204)
@@ -118,25 +71,7 @@ async def delete_shipment(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
-
-    # Factory access check
-    result = await db.execute(
-        select(ShipmentRecord).where(
-            ShipmentRecord.shipment_id == shipment_id,
-            ShipmentRecord.customer_id == customer_id,
-        )
+    customer = await authorize_object(
+        db, scope, Customer, customer_id, Module.CUSTOMER_QUALITY, PermissionLevel.APPROVE, lock=True,
     )
-    shipment = result.scalar_one_or_none()
-    if not shipment:
-        raise HTTPException(status_code=404, detail="发运记录不存在")
-    _check_factory_access(shipment, scope)
-
-    try:
-        await customer_quality_service.delete_shipment(db, customer_id, shipment_id, scope.user.user_id)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return None
+    await customer_quality_service.delete_shipment(db, customer, shipment_id, scope=scope)

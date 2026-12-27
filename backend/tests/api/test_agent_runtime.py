@@ -5,11 +5,12 @@ from jose import jwt
 from sqlalchemy import update
 
 from app.config import settings
-from app.core.security import create_access_token, create_platform_admin_token, create_refresh_token
+from app.core.security import create_platform_admin_token, create_refresh_token
 from app.main import app
 from app.models.agent_task import AgentRun
 from tests.services.agent_runtime.conftest import committed_runtime
 from tests.services.agent_runtime.test_runtime_access import direct_caps, ready_owned
+from tests.session_tokens import employee_token
 
 
 @pytest.mark.asyncio
@@ -56,7 +57,7 @@ async def test_actual_tenant_claim_and_signed_runtime_fallback(ready_owned, monk
         assert (await client.get("/api/agent/tasks", headers={"X-Tenant-ID": slug, "Authorization": "Bearer " + forged_user})).status_code == 401
         assert (await client.get("/api/agent/runtime/capabilities-extra", headers=auth)).status_code == 400
         assert (await client.post("/api/agent/runtime/claim", json=request, headers=auth)).status_code == 400
-        for ordinary in (create_access_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)}),
+        for ordinary in (employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)}),
             create_platform_admin_token(str(owned.user_id)), create_refresh_token(str(owned.user_id))[0]):
             response = await client.get("/api/agent/runtime/capabilities", headers={"X-Tenant-ID": slug, "Authorization": "Bearer " + ordinary})
             assert response.status_code == 401

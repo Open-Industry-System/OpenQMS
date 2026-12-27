@@ -4,15 +4,18 @@
 (Cypher, params) 元组，worker 逐条执行实现幂等投影。
 """
 import json
-import logging
 import uuid
+from collections import defaultdict
 from typing import Any
 
-from app.config import settings
-from app.utils.fmea_graph import read_effect_severity
-from app.core.tenant_transaction import require_single_tenant_global_feature
+from neo4j import unit_of_work
 
-logger = logging.getLogger(__name__)
+from app.config import settings
+from app.core.fmea_limits import check_graph_limits
+from app.core.tenant_transaction import require_single_tenant_global_feature
+from app.utils.fmea_graph import read_effect_severity
+
+PROJECTION_BATCH_SIZE = 250
 
 # ── 白名单：防止用户输入直接进入 Cypher ──
 
@@ -82,11 +85,12 @@ def build_cypher_sync(
 ) -> list[tuple[str, dict]]:
     """为单个 FMEA 文档生成完整的 Neo4j 投影 Cypher 语句序列。
 
-    策略：逐条生成简单、参数化的 Cypher（不用动态字符串拼接标签/关系类型）。
+    按白名单标签与关系类型分组，使用参数化 UNWIND 批量提交。
     每个 (cypher, params) 对应一条独立语句，在同一个 Neo4j transaction 中顺序执行。
 
     Returns: [(cypher, params), ...] — 按顺序在同一个 Neo4j write transaction 中执行即为幂等同步。
     """
+    check_graph_limits(graph_data)
     statements: list[tuple[str, dict]] = []
 
     # Step 1: DELETE existing projection for this fmea_id
@@ -119,13 +123,20 @@ def build_cypher_sync(
         },
     ))
 
-    # Step 3: CREATE each GraphNode (逐条，标签在白名单内直接拼接)
+    # Group only by allowlisted identifiers. All row data stays parameterized.
+    def add_batches(cypher: str, rows: list[dict]) -> None:
+        for index in range(0, len(rows), PROJECTION_BATCH_SIZE):
+            statements.append((cypher, {
+                "fmea_id": fmea_id,
+                "rows": rows[index:index + PROJECTION_BATCH_SIZE],
+            }))
+
+    by_label: dict[str, list[dict]] = defaultdict(list)
+    node_ids = set()
     for node in nodes:
         raw_type = node.get("type", "")
         if raw_type not in ALLOWED_NODE_TYPES:
-            logger.warning(f"Skipping unknown node type: {raw_type}")
             continue
-
         label = NODE_TYPE_LABEL_MAP.get(raw_type, raw_type)
         props = _node_properties(node)
         if raw_type == "FailureEffect":
@@ -133,40 +144,31 @@ def build_cypher_sync(
             props["risk_severity"] = read_effect_severity(node, fmea_type)
         props["fmea_id"] = fmea_id
         props["product_line_code"] = product_line_code
+        by_label[label].append(props)
+        node_ids.add(node["id"])
 
-        statements.append((
-            f"CREATE (n:GraphNode:{label}) SET n += $props",
-            {"props": props},
-        ))
+    for label, rows in by_label.items():
+        add_batches(
+            "MATCH (d:FMEDocument {fmea_id: $fmea_id}) UNWIND $rows AS props "
+            f"CREATE (n:GraphNode:{label}) SET n += props CREATE (d)-[:HAS_NODE]->(n)",
+            rows,
+        )
 
-        # Step 3b: CREATE (:FMEDocument)-[:HAS_NODE]->(:GraphNode)
-        statements.append((
-            "MATCH (d:FMEDocument {fmea_id: $fmea_id}), "
-            "(n:GraphNode {fmea_id: $fmea_id, node_id: $node_id}) "
-            "CREATE (d)-[:HAS_NODE]->(n)",
-            {"fmea_id": fmea_id, "node_id": node["id"]},
-        ))
-
-    # Step 4: CREATE edges — MATCH by (fmea_id, node_id) for exact binding
-    # edge_index 保持原始顺序，Neo4j 查询 ORDER BY rel.edge_index 可稳定取第一条
-    node_ids = {n["id"] for n in nodes if n.get("type") in ALLOWED_NODE_TYPES}
+    by_type: dict[str, list[dict]] = defaultdict(list)
     for edge_idx, edge in enumerate(edges):
         edge_type = edge.get("type", "")
-        source = edge.get("source", "")
-        target = edge.get("target", "")
+        source, target = edge.get("source"), edge.get("target")
+        if edge_type in ALLOWED_EDGE_TYPES and source in node_ids and target in node_ids:
+            by_type[edge_type].append({"source": source, "target": target, "edge_index": edge_idx})
 
-        if edge_type not in ALLOWED_EDGE_TYPES:
-            logger.warning(f"Skipping unknown edge type: {edge_type}")
-            continue
-        if source not in node_ids or target not in node_ids:
-            continue
-
-        statements.append((
-            f"MATCH (s:GraphNode {{fmea_id: $fmea_id, node_id: $source}}), "
-            f"(t:GraphNode {{fmea_id: $fmea_id, node_id: $target}}) "
-            f"CREATE (s)-[:{edge_type} {{edge_index: $edge_index}}]->(t)",
-            {"fmea_id": fmea_id, "source": source, "target": target, "edge_index": edge_idx},
-        ))
+    for edge_type, rows in by_type.items():
+        add_batches(
+            "UNWIND $rows AS row "
+            "MATCH (s:GraphNode {fmea_id: $fmea_id, node_id: row.source}), "
+            "(t:GraphNode {fmea_id: $fmea_id, node_id: row.target}) "
+            f"CREATE (s)-[:{edge_type} {{edge_index: row.edge_index}}]->(t)",
+            rows,
+        )
 
     return statements
 
@@ -211,6 +213,7 @@ class GraphProjectionService:
             graph_data=fmea.graph_data or {"nodes": [], "edges": []},
         )
 
+        @unit_of_work(timeout=30)
         async def _tx(tx):
             for cypher, params in statements:
                 result = await tx.run(cypher, params)

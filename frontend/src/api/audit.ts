@@ -18,7 +18,7 @@ export async function getAuditProgram(id: string): Promise<AuditProgram> {
   return resp.data;
 }
 
-export async function updateAuditProgram(id: string, data: Partial<AuditProgram>): Promise<AuditProgram> {
+export async function updateAuditProgram(id: string, data: Partial<Pick<AuditProgram, "program_year" | "audit_type" | "scope" | "criteria">>): Promise<AuditProgram> {
   const resp = await client.put(`/audit-programs/${id}`, data);
   return resp.data;
 }

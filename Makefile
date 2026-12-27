@@ -188,6 +188,7 @@ check-frontend-build:
 
 # ── E2E (manual; not part of `make check`) ──────────────────────────────────
 E2E_PROJECT ?= openqms-e2e
+E2E_PPAP_SCAN ?= 1
 DC_E2E := docker compose -f docker-compose.yml -f docker-compose.e2e.yml --profile e2e -p $(E2E_PROJECT)
 # Only pass --env-file if .env.e2e exists, so `make e2e-up` works without copying the
 # template (LLM creds optional → AI specs skip-with-warning). LLM_* have ${VAR:-}
@@ -196,8 +197,12 @@ E2E_ENV := $(shell test -f .env.e2e && echo --env-file .env.e2e)
 
 .PHONY: e2e e2e-up e2e-seed e2e-down e2e-reset e2e-run agent-attachment-e2e
 
+e2e-up: export OPENQMS_E2E_TOKEN := $(or $(OPENQMS_E2E_TOKEN),$(shell $(PYTHON_BIN) -c "import secrets; print(secrets.token_hex(32))"))
 e2e-up:
 	$(DC_E2E) $(E2E_ENV) up -d db
+ifeq ($(E2E_PPAP_SCAN),1)
+	$(DC_E2E) $(E2E_ENV) up -d --wait --wait-timeout 240 clamav
+endif
 	@echo "Waiting for e2e db healthy..."
 	@for i in $$(seq 1 30); do \
 	  if $(DC_E2E) exec -T db pg_isready -U qms >/dev/null 2>&1; then echo "db healthy after $${i}s"; break; fi; \
@@ -214,7 +219,8 @@ endif
 
 ifneq ($(strip $(TEST_ARGS)),)
 e2e-run:
-	cd $(FRONTEND_DIR) && if [ -f ../.env.e2e ]; then set -a && . ../.env.e2e && set +a; fi; npx playwright test $(TEST_ARGS)
+	@token="$$($(DC_E2E) exec -T backend printenv OPENQMS_E2E_TOKEN)" && test -n "$$token" && \
+	  cd $(FRONTEND_DIR) && { if [ -f ../.env.e2e ]; then set -a && . ../.env.e2e && set +a; fi; OPENQMS_E2E_TOKEN="$$token" npx playwright test $(TEST_ARGS); }
 else
 e2e-run: e2e
 endif
@@ -229,7 +235,7 @@ e2e: e2e-up
 endif
 
 e2e-down:
-	$(DC_E2E) --profile redis down -v
+	$(DC_E2E) --profile agent-attachment-e2e --profile redis down -v
 
 e2e-reset: e2e-down e2e-up
 	$(MAKE) e2e-seed

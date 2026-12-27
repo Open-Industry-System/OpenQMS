@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD, CapaRootCauseVerification
 from app.services.embedding_outbox import enqueue_embedding
+from app.services.fmea_link_access import locked_fmea_link
 from app.services.capa_current_access import current_capa_actor_product_line
 from app.services.capa_review_guard import lock_current_material_write
 from app.core.permissions import PermissionLevel
@@ -192,8 +193,13 @@ async def _create_capa_without_commit(
     product_line_code: str = "DC-DC-100",
     factory_id: uuid.UUID | None = None,
     supplier_id: uuid.UUID | None = None,
+    *, source_complaint_id: uuid.UUID | None = None,
 ) -> CAPAEightD:
     """Create CAPA without committing — caller must commit."""
+    if source_complaint_id is not None:
+        await current_capa_actor_product_line(
+            db, user_id, factory_id, product_line_code, PermissionLevel.CREATE,
+        )
     await validate_product_line(db, product_line_code)
     # Check if duplicate document_no exists
     existing_result = await db.execute(
@@ -214,6 +220,7 @@ async def _create_capa_without_commit(
     capa = CAPAEightD(
         report_id=report_id,
         title=title,
+        status="D1_TEAM",
         document_no=document_no,
         severity=severity,
         due_date=due_date,
@@ -235,12 +242,15 @@ async def _create_capa_without_commit(
     }
     if supplier_id is not None:
         changed_fields["supplier_id"] = str(supplier_id)
+    if source_complaint_id is not None:
+        changed_fields["source_complaint_id"] = str(source_complaint_id)
     audit_log = AuditLog(
         table_name="capa_eightd",
         record_id=report_id,
         action="CREATE",
         changed_fields=changed_fields,
         operated_by=user_id,
+        factory_id=factory_id,
     )
     db.add(audit_log)
 
@@ -328,27 +338,20 @@ async def update_capa(
             if capa.status in locked_states:
                 raise ValueError("8D 已推进至 D7+，不可修改产品线")
 
-    if update_data.get("fmea_ref_id"):
-        from types import SimpleNamespace
-
-        from app.core.permissions import Module
-        from app.models.fmea import FMEADocument
-        from app.services.capa_current_access import current_module_access, require_capa_source_access
+    # Generic updates skip null fields. Check the resulting pair, including
+    # node-only edits and moves of an already linked report to a new line.
+    destination = update_data.get("product_line_code") or capa.product_line_code
+    if (update_data.get("fmea_ref_id") or update_data.get("fmea_node_id") is not None
+            or (capa.fmea_ref_id and destination != capa.product_line_code)):
         from app.services.product_line_service import lock_candidate_scopes
 
-        destination = update_data.get("product_line_code") or capa.product_line_code
         await lock_candidate_scopes(db, [(capa.factory_id, destination)])
-        source = await db.get(
-            FMEADocument, update_data["fmea_ref_id"],
-            with_for_update=True, populate_existing=True,
+        node = update_data.get("fmea_node_id")
+        await locked_fmea_link(
+            db, user_id, update_data.get("fmea_ref_id") or capa.fmea_ref_id,
+            capa.factory_id, destination, node_id=capa.fmea_node_id if node is None else node,
         )
-        actor_scope = SimpleNamespace(user=SimpleNamespace(user_id=user_id))
-        levels, factories, lines = await current_module_access(db, actor_scope, Module.FMEA, PermissionLevel.VIEW)
         await current_capa_actor_product_line(db, user_id, capa.factory_id, destination, PermissionLevel.EDIT)
-        require_capa_source_access(
-            levels, factories, lines, Module.FMEA, source,
-            SimpleNamespace(factory_id=capa.factory_id, product_line_code=destination),
-        )
 
     # US-E2E-01.6: supplier_id same-factory + freeze once risk input / D7+
     # Handle both set and clear (null). Generic setattr loop skips None, so clear
@@ -1073,8 +1076,6 @@ async def link_fmea(
     user_id: uuid.UUID,
     fmea_node_id: str | None = None,
 ) -> CAPAEightD:
-    from app.models.fmea import FMEADocument
-
     # Parent lock and reviewed-material check must precede lookup of the target
     # document so a closed CAPA cannot leak or mutate linkage state.
     capa = await lock_current_material_write(
@@ -1082,13 +1083,7 @@ async def link_fmea(
     )
     old_fmea_ref_id = capa.fmea_ref_id
     old_fmea_node_id = capa.fmea_node_id
-    fmea = await db.get(FMEADocument, fmea_ref_id)
-    if fmea is None:
-        raise LookupError("目标 FMEA 不存在")
-    if fmea.factory_id != capa.factory_id:
-        raise PermissionError("目标 FMEA 跨工厂")
-    if fmea.product_line_code != capa.product_line_code:
-        raise PermissionError("目标 FMEA 跨产品线")
+    await locked_fmea_link(db, user_id, fmea_ref_id, capa.factory_id, capa.product_line_code, node_id=fmea_node_id)
     capa.fmea_ref_id = fmea_ref_id
     capa.fmea_node_id = fmea_node_id
 

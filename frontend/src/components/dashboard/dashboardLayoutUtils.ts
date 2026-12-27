@@ -36,15 +36,20 @@ export function clampWidgetSize(item: WidgetLayoutItem): WidgetLayoutItem {
   };
 }
 
+export function canViewWidget(type: string, canView: (module: ModuleKey) => boolean): boolean {
+  const meta = getWidgetMeta(type);
+  if (!meta || !canView(meta.module)) return false;
+  if (type === "alert_high_ppm_suppliers") return canView("iqc") && canView("customer_quality");
+  if (type === "supplier_ppm_trend") return canView("iqc");
+  return true;
+}
+
 export function filterLayoutByPermission(
   layout: WidgetLayoutItem[],
   canView: (module: ModuleKey) => boolean,
 ): WidgetLayoutItem[] {
   return layout
-    .filter((item) => {
-      const meta = getWidgetMeta(item.type);
-      return !meta || canView(meta.module);
-    })
+    .filter((item) => canViewWidget(item.type, canView))
     .map((item) => ({ ...item }));
 }
 

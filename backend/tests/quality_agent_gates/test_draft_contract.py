@@ -19,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app import database
 from app.config import settings
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.core.tenant_transaction import TenantBinding
 from app.main import app
 from app.models.agent_plugin import AgentPluginInstallation
@@ -40,6 +39,7 @@ from tests.services.agent_runtime.conftest import committed_runtime  # noqa: F40
 from tests.services.agent_runtime.test_readonly_delivery import context_delivery  # noqa: F401
 from tests.services.agent_runtime.test_runtime_access import direct_caps, ready_owned  # noqa: F401
 from tests.services.agent_runtime.test_runtime_messages import delivery  # noqa: F401
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 TASK_URL = "/api/agent/tasks"
@@ -125,6 +125,7 @@ async def draft_case(context_delivery, monkeypatch):  # noqa: F811
                         legacy_role=legacy_role, factory_id=owned.factory_id)
             db.add(user)
             await db.flush()
+            await seed_employee_session(db, user)
             db.add_all([
                 UserFactory(user_id=user.user_id, factory_id=owned.factory_id),
                 UserProductLine(user_id=user.user_id, product_line_code=line),
@@ -133,7 +134,7 @@ async def draft_case(context_delivery, monkeypatch):  # noqa: F811
         await db.commit()
 
     def token_for(actor):
-        return create_access_token({"sub": str(actor), "tenant_id": str(owned.binding.tenant_id)})
+        return employee_token({"sub": str(actor), "tenant_id": str(owned.binding.tenant_id)})
 
     def client(token):
         return AsyncClient(

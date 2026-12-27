@@ -3,21 +3,35 @@
 需要 worker 同步完成后数据才可用。
 """
 import uuid
-from typing import Any
 
 from neo4j import AsyncDriver
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.graph.change_impact import analyze_impact, empty_impact
-from app.graph.repository import FMEAGraphRepository, risk_statistics
+from app.graph.repository import FMEAGraphRepository, risk_statistics, scoped_documents
+from app.models.fmea import FMEADocument
 from app.schemas.change_impact import ChangeImpactResult
 from app.utils.fmea_graph import best_risk, mode_severity, rating_or_zero, read_effect_severity
 from app.utils.similarity import compute_similarity
 
 
 class Neo4jRepository(FMEAGraphRepository):
-    def __init__(self, driver: AsyncDriver):
+    def __init__(self, driver: AsyncDriver, db: AsyncSession | None = None):
         self._driver = driver
+        self._db = db
+
+    async def _visible_documents(self, codes: list[str] | None, *, approved=False):
+        # A projection may lag a reassignment or deletion. Match the live ID/line pair
+        # before counting or ranking results. Direct SPC calls only use single-line search.
+        if codes is None or self._db is None:
+            return None
+        if not codes:
+            return {}
+        query = scoped_documents(codes).with_only_columns(FMEADocument.fmea_id, FMEADocument.product_line_code)
+        if approved:
+            query = query.where(FMEADocument.status == "approved")
+        return {str(doc_id): code for doc_id, code in await self._db.execute(query)}
 
     async def get_impact_chain(self, fmea_id: uuid.UUID, node_id: str) -> dict:
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
@@ -46,13 +60,14 @@ class Neo4jRepository(FMEAGraphRepository):
             result = await session.run(
                 "MATCH (n:GraphNode) "
                 "WHERE n.type = $node_type AND n.product_line_code = $product_line_code "
+                "AND ($visible IS NULL OR $visible[n.fmea_id] = n.product_line_code) "
                 "AND toLower(n.name) CONTAINS toLower($keyword) "
                 "MATCH (d:FMEDocument) WHERE d.fmea_id = n.fmea_id "
                 "RETURN n.node_id AS node_id, n.name AS name, n.type AS type, "
                 "n.fmea_id AS fmea_id, d.document_no AS document_no "
                 "LIMIT $limit",
                 node_type=node_type, product_line_code=product_line_code,
-                keyword=name_keyword, limit=limit,
+                keyword=name_keyword, limit=limit, visible=await self._visible_documents([product_line_code]),
             )
             records = await result.data()
             return records
@@ -60,24 +75,25 @@ class Neo4jRepository(FMEAGraphRepository):
     async def get_cross_fmea_stats(self, product_line_code: str) -> dict:
         if not product_line_code or not product_line_code.strip():
             raise ValueError("product_line_code cannot be empty")
-        return await self._stats(product_line_code)
+        return await self.get_global_stats([product_line_code])
 
-    async def get_global_stats(self) -> dict:
-        return await self._stats(None)
-
-    async def _stats(self, product_line_code: str | None) -> dict:
+    async def get_global_stats(self, product_line_codes: list[str] | None = None) -> dict:
+        params = {"codes": product_line_codes, "visible": await self._visible_documents(product_line_codes)}
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
             types = await session.run(
-                "MATCH (n:GraphNode) WHERE $pl IS NULL OR n.product_line_code = $pl "
+                "MATCH (n:GraphNode) WHERE ($codes IS NULL OR n.product_line_code IN $codes) "
+                "AND ($visible IS NULL OR $visible[n.fmea_id] = n.product_line_code) "
                 "RETURN n.type AS type, count(*) AS cnt ORDER BY cnt DESC",
-                pl=product_line_code,
+                **params,
             )
             type_counts = {r["type"]: r["cnt"] for r in await types.data()}
             # Keep the cause bound until its first control has been selected.
             result = await session.run(
                 """
                 MATCH (doc:FMEDocument)-[:HAS_NODE]->(fm:GraphNode {type: 'FailureMode'})
-                WHERE ($pl IS NULL OR fm.product_line_code = $pl) AND doc.fmea_id = fm.fmea_id
+                WHERE ($codes IS NULL OR fm.product_line_code IN $codes)
+                  AND ($visible IS NULL OR $visible[fm.fmea_id] = fm.product_line_code)
+                  AND doc.fmea_id = fm.fmea_id AND doc.product_line_code = fm.product_line_code
                 OPTIONAL MATCH (fm)-[:EFFECT_OF]->(e:GraphNode {type: 'FailureEffect'})
                 WHERE e.fmea_id = fm.fmea_id
                 WITH doc, fm, collect(e{.risk_severity, .severity, .severity_plant,
@@ -98,7 +114,7 @@ class Neo4jRepository(FMEAGraphRepository):
                        doc.document_no AS document_no, doc.fmea_type AS fmea_type, effects,
                        collect([cause.occurrence, first_control.detection]) AS pairs
                 """,
-                pl=product_line_code,
+                **params,
             )
             modes = []
             for record in await result.data():
@@ -113,10 +129,13 @@ class Neo4jRepository(FMEAGraphRepository):
                 modes.append({**record, "rpn": risk["rpn"], "ap": risk["ap"]})
 
             docs = await session.run(
-                "MATCH (d:FMEDocument) WHERE $pl IS NULL OR d.product_line_code = $pl RETURN count(*) AS cnt",
-                pl=product_line_code,
+                "MATCH (d:FMEDocument) WHERE ($codes IS NULL OR d.product_line_code IN $codes) "
+                "AND ($visible IS NULL OR $visible[d.fmea_id] = d.product_line_code) "
+                "RETURN count(*) AS cnt",
+                **params,
             )
-            return risk_statistics((await docs.single())["cnt"], type_counts, modes)
+            counts = await docs.data()
+            return risk_statistics(counts[0]["cnt"] if counts else 0, type_counts, modes)
 
     async def find_similar_nodes_advanced(
         self,
@@ -126,22 +145,22 @@ class Neo4jRepository(FMEAGraphRepository):
         limit: int = 10,
         min_similarity: float = 0.3,
     ) -> list[dict]:
+        if product_line_codes == []:
+            return []
+        visible = await self._visible_documents(product_line_codes, approved=True)
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
             cypher = """
             MATCH (d:FMEDocument)-[:HAS_NODE]->(n:GraphNode {type: $node_type})
-            WHERE d.status = 'approved'
-            """
-            params: dict[str, Any] = {"node_type": node_type}
-            if product_line_codes is not None:
-                cypher += " AND n.product_line_code IN $codes"
-                params["codes"] = product_line_codes
-            cypher += """
+            WHERE d.status = 'approved' AND d.product_line_code = n.product_line_code
+              AND d.fmea_id = n.fmea_id
+              AND ($codes IS NULL OR n.product_line_code IN $codes)
+              AND ($visible IS NULL OR $visible[n.fmea_id] = n.product_line_code)
             RETURN n.node_id AS node_id, n.name AS name, n.type AS type,
                    n.fmea_id AS fmea_id, n.product_line_code AS product_line_code,
                    d.document_no AS document_no,
                    d.product_line_name AS product_line_name
             """
-            result = await session.run(cypher, **params)
+            result = await session.run(cypher, codes=product_line_codes, visible=visible, node_type=node_type)
             records = await result.data()
 
             matches = []

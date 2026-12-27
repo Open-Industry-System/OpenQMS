@@ -1,0 +1,31 @@
+# Applied only by the trusted host installer. The release controller compiles
+# this exact version in a disposable namespace and compares the live table.
+table inet openqms_preview_v1 {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "oqp-*" drop
+        iifname { "br-oq-build", "br-oq-edge" } meta nfproto ipv6 drop
+        iifname { "br-oq-build", "br-oq-edge" } ct direction reply ct state established accept
+        iifname { "br-oq-build", "br-oq-edge" } drop
+    }
+
+    chain internet {
+        # No cloud metadata, private, shared, local or reserved destinations.
+        ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4 } drop
+        # Also deny hairpin access to published Docker services after DNAT.
+        ct status dnat drop
+        tcp dport { 53, 80, 443 } accept
+        udp dport 53 accept
+        drop
+    }
+
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+        iifname "oqp-*" oifname != "oqp-*" drop
+        iifname { "br-oq-build", "br-oq-edge" } meta nfproto ipv6 drop
+        iifname { "br-oq-build", "br-oq-edge" } ct direction reply ct state established accept
+        # br_netfilter can send same-bridge IP frames through this hook too.
+        iifname "br-oq-edge" oifname "br-oq-edge" tcp dport 8080 accept
+        iifname { "br-oq-build", "br-oq-edge" } jump internet
+    }
+}

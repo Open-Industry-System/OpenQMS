@@ -4,14 +4,23 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.erp_deps import require_erp_api_key
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import apply_integration_scope, check_product_line_access, check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import (
+    apply_integration_scope,
+    authorize_object,
+    check_factory_access,
+    check_product_line_access,
+    resolve_create_factory_id,
+    validate_factory_invariant,
+)
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
+from app.models.audit import AuditLog
+from app.models.customer_quality import Customer
 from app.models.erp import (
     ERPConnection,
     ERPCostRecord,
@@ -25,7 +34,9 @@ from app.models.erp import (
     ERPSupplier,
     ERPSyncJob,
 )
+from app.models.supplier import Supplier
 from app.schemas import erp as schemas
+from app.services.connector_retry import allow_probe
 from app.services.erp_connector import test_erp_connection
 from app.services.erp_crypto import encrypt_credential, hash_api_key, sanitize_config
 from app.services.erp_service import ERPIngestionService, ERPTraceabilityService
@@ -67,7 +78,7 @@ def _validate_rest_config(connector_type: str, config: dict) -> dict:
     try:
         validated = schemas.RESTConfig.model_validate(config)
     except ValidationError as e:
-        errors = e.errors()
+        errors = e.errors(include_input=False, include_context=False)[:16]
         detail = errors[0]["msg"] if len(errors) == 1 else errors
         raise HTTPException(status_code=400, detail=detail)
     return validated.model_dump(exclude_none=True)
@@ -313,6 +324,9 @@ async def test_connection(
         raise HTTPException(status_code=404, detail="Connection not found")
     await _check_factory_access(conn, scope, db)
 
+    if not await allow_probe(db, scope.user.user_id):
+        raise HTTPException(status_code=429, detail="连接测试过于频繁", headers={"Retry-After": "60"})
+
     # The connector decrypts at the send boundary. Never mutate the stored
     # nested auth_config by adding plaintext to a shallow copy.
     return await test_erp_connection(conn.connector_type, conn.config)
@@ -379,12 +393,69 @@ async def ingest_data(
 # Data queries
 # ---------------------------------------------------------------------------
 
+def _supplier_scope(query, *, check_target=True):
+    """Apply to a scoped ERP connection join. Quarantine invalid legacy links."""
+    query = query.where(
+        ERPSupplier.factory_id == ERPConnection.factory_id,
+        or_(ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == ERPConnection.product_line_code),
+    )
+    if check_target:
+        query = query.where(or_(
+            ERPSupplier.openqms_supplier_id.is_(None),
+            select(Supplier.supplier_id).where(
+                Supplier.supplier_id == ERPSupplier.openqms_supplier_id,
+                Supplier.factory_id == ERPSupplier.factory_id,
+                Supplier.product_scope.is_not_distinct_from(ERPConnection.product_line_code),
+            ).exists(),
+        ))
+    return query
+
+
+async def _supplier_record(db, scope, supplier_id, *, write=False, target_id=None):
+    source = _supplier_scope(
+        apply_integration_scope(select(ERPSupplier), ERPSupplier, ERPConnection, scope),
+        check_target=not write,
+    ).where(ERPSupplier.erp_supplier_id == supplier_id).execution_options(populate_existing=True)
+    supplier = await db.scalar(source)
+    if supplier is None:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    if not write:
+        return supplier
+
+    # Match import lock order: connection, optional target, ERP mapping.
+    try:
+        parent = await ERPIngestionService.connection_scope(db, supplier.connection_id, supplier.factory_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Supplier not found") from exc
+    if target_id is not None:
+        target = await authorize_object(db, scope, Supplier, target_id, Module.SUPPLIER, lock=True)
+        check_product_line_access(target.product_scope, scope)
+        if target.factory_id != parent.factory_id or target.product_scope != parent.product_line_code:
+            raise HTTPException(status_code=404, detail="Supplier not found")
+    supplier = await db.scalar(source.where(
+        ERPSupplier.connection_id == parent.connection_id,
+    ).with_for_update(of=ERPSupplier))
+    if supplier is None:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    supplier.openqms_supplier_id = target_id
+    supplier.link_status = "linked" if target_id else "unlinked"
+    db.add(AuditLog(
+        table_name="erp_suppliers", record_id=supplier_id, factory_id=supplier.factory_id,
+        action="ERP_SUPPLIER_LINK" if target_id else "ERP_SUPPLIER_UNLINK",
+        new_values={"supplier_id": str(target_id) if target_id else None}, operated_by=scope.user.user_id,
+    ))
+    await db.commit()
+    return supplier
+
+
 async def _list_entities(
     db: AsyncSession, scope: RequestScope, model, out_schema,
     page: int, page_size: int,
     filters: dict = None,
 ):
     query = apply_integration_scope(select(model), model, ERPConnection, scope)
+    if model is ERPSupplier:
+        query = _supplier_scope(query.execution_options(populate_existing=True))
 
     if filters:
         for field, value in filters.items():
@@ -427,10 +498,7 @@ async def get_supplier(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="权限不足")
 
-    sup = await db.get(ERPSupplier, supplier_id)
-    if not sup:
-        raise HTTPException(status_code=404, detail="Supplier not found")
-    await _check_factory_access(sup, scope, db)
+    sup = await _supplier_record(db, scope, supplier_id)
     perm = await get_user_permission(scope.user, Module.ERP, db)
     return schemas.SupplierOut.model_validate(_mask_entity(sup, perm.value))
 
@@ -446,13 +514,7 @@ async def link_supplier(
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="权限不足")
 
-    sup = await db.get(ERPSupplier, supplier_id)
-    if not sup:
-        raise HTTPException(status_code=404, detail="Supplier not found")
-    await _check_factory_access(sup, scope, db)
-    sup.openqms_supplier_id = data.supplier_id
-    sup.link_status = "linked"
-    await db.commit()
+    sup = await _supplier_record(db, scope, supplier_id, write=True, target_id=data.supplier_id)
     perm = await get_user_permission(scope.user, Module.ERP, db)
     return schemas.SupplierOut.model_validate(_mask_entity(sup, perm.value))
 
@@ -467,13 +529,7 @@ async def unlink_supplier(
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="权限不足")
 
-    sup = await db.get(ERPSupplier, supplier_id)
-    if not sup:
-        raise HTTPException(status_code=404, detail="Supplier not found")
-    await _check_factory_access(sup, scope, db)
-    sup.openqms_supplier_id = None
-    sup.link_status = "unlinked"
-    await db.commit()
+    sup = await _supplier_record(db, scope, supplier_id, write=True)
     perm = await get_user_permission(scope.user, Module.ERP, db)
     return schemas.SupplierOut.model_validate(_mask_entity(sup, perm.value))
 
@@ -521,11 +577,32 @@ async def link_customer(
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="权限不足")
 
-    cust = await db.get(ERPCustomer, customer_id)
-    if not cust:
+    # Check both object boundaries before taking write locks. Follow the
+    # importer's lock order: connection, OpenQMS customer, ERP mapping.
+    scoped = apply_integration_scope(
+        select(ERPCustomer), ERPCustomer, ERPConnection, scope,
+    ).where(
+        ERPCustomer.erp_customer_id == customer_id,
+        ERPCustomer.factory_id == ERPConnection.factory_id,
+    )
+    source = await db.scalar(scoped)
+    if source is None:
         raise HTTPException(status_code=404, detail="Customer not found")
-    await _check_factory_access(cust, scope, db)
-    cust.openqms_customer_id = data.customer_id
+    try:
+        parent = await ERPIngestionService.connection_scope(db, source.connection_id, source.factory_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Customer not found") from exc
+    target = await authorize_object(
+        db, scope, Customer, data.customer_id, Module.CUSTOMER_QUALITY, lock=True,
+    )
+    if target.factory_id != parent.factory_id:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    cust = await db.scalar(scoped.where(
+        ERPCustomer.connection_id == parent.connection_id,
+    ).with_for_update(of=ERPCustomer).execution_options(populate_existing=True))
+    if cust is None or (cust.product_line_code is not None and cust.product_line_code != parent.product_line_code):
+        raise HTTPException(status_code=404, detail="Customer not found")
+    cust.openqms_customer_id = target.customer_id
     cust.link_status = "linked"
     await db.commit()
     perm = await get_user_permission(scope.user, Module.ERP, db)
@@ -652,145 +729,60 @@ async def get_dashboard(
 
     kpis: list[schemas.DashboardKPI] = []
 
-    # Build base filter for ERP-scoped queries
-    factory_filter = None
-    if scope.effective_factory_id:
-        factory_filter = scope.effective_factory_id
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        if not scope.factory_scope.accessible_factory_ids:
-            # No factory access → return empty dashboard
-            return schemas.ERPDashboardResponse(
-                sync_health=[], coq_summary={}, pending_actions=[],
-                inventory_alerts=[], shipment_risks=[], kpis=[],
-            )
+    if (scope.factory_scope.accessible_factory_ids == [] or scope.pl_scope.mode == "NONE"
+            or (scope.pl_scope.mode == "EXPLICIT" and not scope.pl_scope.codes)):
+        return schemas.ERPDashboardResponse(
+            sync_health=[], coq_summary={}, pending_actions=[],
+            inventory_alerts=[], shipment_risks=[], kpis=[],
+        )
 
-    # Connection count
-    conn_query = select(func.count()).select_from(ERPConnection)
-    if factory_filter:
-        conn_query = conn_query.where(ERPConnection.factory_id == factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        conn_query = conn_query.where(ERPConnection.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    conn_total_result = await db.execute(conn_query)
-    conn_total = conn_total_result.scalar() or 0
+    def scoped(model, *columns):
+        query = apply_integration_scope(select(*columns).select_from(model), model, ERPConnection, scope)
+        if model is not ERPConnection:
+            query = query.where(model.factory_id == ERPConnection.factory_id)
+        if model is ERPSupplier:
+            query = _supplier_scope(query)
+        return query
 
-    conn_active_query = select(func.count()).select_from(ERPConnection).where(ERPConnection.is_active == True)
-    if factory_filter:
-        conn_active_query = conn_active_query.where(ERPConnection.factory_id == factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        conn_active_query = conn_active_query.where(ERPConnection.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    conn_active_result = await db.execute(conn_active_query)
-    conn_active = conn_active_result.scalar() or 0
+    conn_active, conn_total = (await db.execute(scoped(
+        ERPConnection, func.count().filter(ERPConnection.is_active), func.count(),
+    ))).one()
     kpis.append(schemas.DashboardKPI(
         label="活跃连接", value=f"{conn_active}/{conn_total}",
         status="success" if conn_active > 0 else "error",
     ))
 
-    # Sync job status (last success/failure)
-    sync_query = select(func.count()).select_from(ERPSyncJob)
-    if factory_filter:
-        sync_query = sync_query.where(ERPSyncJob.factory_id == factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        sync_query = sync_query.where(ERPSyncJob.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    sync_total_result = await db.execute(sync_query)
-    _sync_total = sync_total_result.scalar() or 0  # noqa: F841
-
-    sync_success_query = select(func.count()).select_from(ERPSyncJob).where(ERPSyncJob.status == "completed")
-    if factory_filter:
-        sync_success_query = sync_success_query.where(ERPSyncJob.factory_id == factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        sync_success_query = sync_success_query.where(ERPSyncJob.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    sync_success_result = await db.execute(sync_success_query)
-    sync_success = sync_success_result.scalar() or 0
-
-    sync_failed_query = select(func.count()).select_from(ERPSyncJob).where(ERPSyncJob.status == "failed")
-    if factory_filter:
-        sync_failed_query = sync_failed_query.where(ERPSyncJob.factory_id == factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        sync_failed_query = sync_failed_query.where(ERPSyncJob.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    sync_failed_result = await db.execute(sync_failed_query)
-    sync_failed = sync_failed_result.scalar() or 0
+    jobs = (await db.execute(scoped(
+        ERPSyncJob, ERPSyncJob.data_type, ERPSyncJob.status, ERPSyncJob.completed_at,
+    ))).all()
+    sync_health = [{"data_type": job.data_type, "status": job.status, "last_sync": job.completed_at} for job in jobs]
+    sync_success = sum(job.status == "completed" for job in jobs)
+    sync_failed = sum(job.status == "failed" for job in jobs)
     kpis.append(schemas.DashboardKPI(
         label="同步状态",
         value=f"{sync_success} 成功 / {sync_failed} 失败",
         status="error" if sync_failed > 0 else "success" if sync_success > 0 else "warning",
     ))
 
-    # Supplier/customer link rates
-    sup_query_base = select(func.count()).select_from(ERPSupplier)
-    if factory_filter:
-        sup_query_base = sup_query_base.where(ERPSupplier.factory_id == factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        sup_query_base = sup_query_base.where(ERPSupplier.factory_id.in_(scope.factory_scope.accessible_factory_ids))
+    for model, label in ((ERPSupplier, "供应商关联率"), (ERPCustomer, "客户关联率")):
+        linked, total = (await db.execute(scoped(
+            model, func.count().filter(model.link_status == "linked"), func.count(),
+        ))).one()
+        kpis.append(schemas.DashboardKPI(
+            label=label, value=f"{linked}/{total}",
+            status="success" if total == 0 or linked / total >= 0.5 else "warning",
+        ))
 
-    sup_linked_result = await db.execute(
-        sup_query_base.where(ERPSupplier.link_status == "linked")
-    )
-    sup_linked = sup_linked_result.scalar() or 0
-    sup_total_result = await db.execute(sup_query_base)
-    sup_total = sup_total_result.scalar() or 0
+    coq_total = float(await db.scalar(scoped(ERPCostRecord, func.sum(ERPCostRecord.amount))) or 0)
     kpis.append(schemas.DashboardKPI(
-        label="供应商关联率",
-        value=f"{sup_linked}/{sup_total}",
-        status="success" if sup_total == 0 or sup_linked / sup_total >= 0.5 else "warning",
-    ))
-
-    cust_query_base = select(func.count()).select_from(ERPCustomer)
-    if factory_filter:
-        cust_query_base = cust_query_base.where(ERPCustomer.factory_id == factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        cust_query_base = cust_query_base.where(ERPCustomer.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-
-    cust_linked_result = await db.execute(
-        cust_query_base.where(ERPCustomer.link_status == "linked")
-    )
-    cust_linked = cust_linked_result.scalar() or 0
-    cust_total_result = await db.execute(cust_query_base)
-    cust_total = cust_total_result.scalar() or 0
-    kpis.append(schemas.DashboardKPI(
-        label="客户关联率",
-        value=f"{cust_linked}/{cust_total}",
-        status="success" if cust_total == 0 or cust_linked / cust_total >= 0.5 else "warning",
-    ))
-
-    # COQ total
-    coq_query = select(func.coalesce(func.sum(ERPCostRecord.amount), 0))
-    if factory_filter:
-        coq_query = coq_query.where(ERPCostRecord.factory_id == factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        coq_query = coq_query.where(ERPCostRecord.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    coq_total_result = await db.execute(coq_query)
-    coq_total = float(coq_total_result.scalar() or 0)
-    kpis.append(schemas.DashboardKPI(
-        label="质量成本总计",
-        value=f"¥{coq_total:,.2f}",
+        label="质量成本总计", value=f"¥{coq_total:,.2f}",
         status="warning" if coq_total > 0 else "success",
     ))
-
-    # Sync health (for detailed view)
-    sync_health_query = select(ERPSyncJob.data_type, ERPSyncJob.status, ERPSyncJob.completed_at)
-    if factory_filter:
-        sync_health_query = sync_health_query.where(ERPSyncJob.factory_id == factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None:
-        sync_health_query = sync_health_query.where(ERPSyncJob.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    sync_result = await db.execute(sync_health_query)
-    sync_health = [{"data_type": r[0], "status": r[1], "last_sync": r[2]} for r in sync_result.all()]
-
-    # COQ summary
-    coq_where = "cost_date >= DATE_TRUNC('month', NOW())"
-    coq_params: dict = {}
-    if factory_filter:
-        coq_where += " AND factory_id = :factory_id"
-        coq_params["factory_id"] = str(factory_filter)
-    elif scope.factory_scope.accessible_factory_ids is not None and scope.factory_scope.accessible_factory_ids:
-        placeholders = ",".join(f":fid{i}" for i in range(len(scope.factory_scope.accessible_factory_ids)))
-        for i, fid in enumerate(scope.factory_scope.accessible_factory_ids):
-            coq_params[f"fid{i}"] = str(fid)
-        coq_where += f" AND factory_id IN ({placeholders})"
-    coq_result = await db.execute(
-        text(f"SELECT cost_category, SUM(amount) as total FROM erp_cost_records WHERE {coq_where} GROUP BY cost_category"),
-        coq_params,
-    )
-    coq_summary = {r[0]: float(r[1]) for r in coq_result.all()}
+    costs = scoped(ERPCostRecord, ERPCostRecord.cost_category, func.sum(ERPCostRecord.amount))
+    costs = costs.where(ERPCostRecord.cost_date >= func.date_trunc("month", func.now()))
+    coq_summary = {category: float(total) for category, total in (
+        await db.execute(costs.group_by(ERPCostRecord.cost_category))
+    ).all()}
 
     return schemas.ERPDashboardResponse(
         sync_health=sync_health,

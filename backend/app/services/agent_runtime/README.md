@@ -8,6 +8,16 @@
 
 本机后端使用 Node 22.19 以上版本。从仓库根目录执行 `npm ci --prefix backend/pi-agent --omit=dev --ignore-scripts`。容器构建锁定依赖并将 Node 和 Pi 安装到后端镜像，开发时挂载 /app 不会覆盖 /opt/openqms-pi。发布新构建须重新确认执行工件和 Linux 转发模块摘要，重新登记策略和不可变模型部署。旧策略不自动升级。
 
+## 推理与领取并发限制
+
+[创建任务](task_service.py)按租户和发起人串行复核最近一小时的 60 个新任务额度。相同请求键和内容的重试可复用原任务。关闭附件时仍执行该限制。
+
+[页面助手](../agent/assistant.py)和[受管任务启动](r5_executor.py)共用[并发名额](../agent/assistant_capacity.py)。受管任务在领取运行之前申请。同一用户最多 1 个、同一租户最多 2 个、同一 PostgreSQL 数据库的所有工作进程合计最多 4 个。每个在途会话独占一条额外短期数据库连接，覆盖推理、工具执行与 Pi 退出。命中上限返回 429 和重试间隔，不调用模型。事务级咨询锁由独立连接持有。即使请求取消，也需等受控子进程和 Pi 回调退出后才归还名额。
+
+[回合状态](model_workflow.py)在受控进程退出或回合超时时清理。每进程最多保留 4096 个运行标识（含活动回合和防重放记录）。已结束的标识保留一个运行令牌有效期，下一次登记时回收。容量耗尽时拒绝新登记，避免提前删除仍有效的防重放记录。
+
+[运行领取](run_dispatch.py)先校验业务命名空间并读安装凭据快照，在后台线程核验后才按安装、任务、运行依次加锁。安装锁内重新检查启用状态、版本、凭据代次与散列。受管 R5 仍要求平台进程提供内部能力。[失败计数](claim_limits.py)使用独立事务和 `public.platform_login_attempts`，以租户及安装维度分别保留每分钟 30 和 5 次校验额度，未知安装共享租户内的一个计数。成功校验归还名额，失败计数不受业务失败回滚影响。超限返回 429，不保存明文身份或口令。
+
 ## 结果交付
 
 [共用适配器](../agent/pi_agent.py)只在 Pi 正常退出后交付最后一轮结果。无工具、无有效文本、无已保存建议或待确认操作的空结束必须失败。D4 的 `read_inputs` 将获准的 D2、D3 和 FMEA 投影绑定到模型所见的对应工具回复，执行器只收到 `prepared`。模型正文留在服务端。
@@ -25,6 +35,14 @@
 `clamav_scan.py` is an internal ClamAV `zINSTREAM` wire client. It sends `zVERSIONCOMMANDS\0`, then `zINSTREAM\0` and big-endian chunk frames ending in a zero-length frame. It uses one bounded 60-second-or-less exchange, accepts only a strict single `OK`, `FOUND`, or `ERROR` result, and collapses connection, timeout, malformed, and daemon-error cases to `unavailable` without exposing daemon failure text.
 
 `task_attachments.py` commits per-task and per-user inflight quotas before receiving client input. Bounded staging owns no scanner slot; the scanner slot is acquired only after the complete local staging descriptor can be rewound. A separate short metadata lock coordinates staging creation with recovery snapshots and orphan sweeps. Recovery preserves live reservations and expired reservations cannot resume into publication. Busy scanner admission removes staged bytes and releases quota rather than retaining an unbounded queue.
+
+`attachment_budget.py` reserves capacity across tasks before staging. Tenant
+tables account for owners and tenants, and public.agent_attachment_retained
+accounts for all registered namespaces in the deployment. Keep a pending
+charge until promotion settles the verified size. Only release quota after
+physical deletion. The lifespan worker retries incomplete transitions and
+expired attachments every five minutes in batches of 64 per namespace. It
+does not sweep orphans from a partial list.
 
 `attachment_recovery.py` is platform/maintenance-only reconciliation. It serializes
 with the attachment pipeline, finishes only durable `promoting`, expired
@@ -53,6 +71,10 @@ HTTP egress. Historical task DTOs expose only the original model ID/name/version
 Failed or unknown model sends leave control audit attempts, not usable D5 basis.
 See [R5 model egress](../../../../docs/development/r5-model-egress.md) for approval,
 credential references, exact network isolation and checkpoint compatibility.
+
+## 模型凭据与接收方
+
+宿主在私有执行策略的每个 pilot 内配置 `model_recipients`。每条记录将一个凭据引用绑定到类别、厂商、协议、模型、完整服务地址和 IP 集合。租户管理员只能登记当前租户及安装已获宿主批准的组合。旧策略未配置时拒绝模型登记和出站。D4、D5 都在审计提交后重新锁定原任务部署，复核批准后才解析凭据。变更私有策略后需重启所有后端进程，升级时还需重新核准启动器摘要并登记新部署版本。配置示例见 [R5 模型出站说明](../../../../docs/development/r5-model-egress.md)。
 
 ## R6 当前受控路径
 

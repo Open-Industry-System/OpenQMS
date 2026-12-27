@@ -1,8 +1,11 @@
 import { create } from "zustand";
 import { isAuthGenerationChangedError } from "../utils/authGeneration";
-import { classifyToken, getTokenSubject } from "../utils/jwt";
+import { classifyToken, getSessionId, getTokenSubject } from "../utils/jwt";
 import type { User, FactoryScope, Factory } from "../types";
 import { login as apiLogin, getMe, refreshToken as apiRefreshToken } from "../api/auth";
+
+// Discard any previous JS-readable credential on upgrade, before bootstrapping.
+localStorage.removeItem("refresh_token");
 
 const FACTORY_STORAGE_KEY = "current_factory_id";
 
@@ -70,7 +73,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
     const resp = await apiLogin({ username, password });
     if (revision !== sessionRevision) return;
     localStorage.setItem("access_token", resp.access_token);
-    localStorage.setItem("refresh_token", resp.refresh_token);
+    localStorage.removeItem("refresh_token");
     activeFetchOperation = null;
     set({
       user: resp.user,
@@ -82,22 +85,19 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
   logout: () => {
     ++sessionRevision;
-    const refreshToken = localStorage.getItem("refresh_token");
+    const sessionId = getSessionId(get().token);
     activeFetchOperation = null;
     localStorage.removeItem("access_token");
     localStorage.removeItem("refresh_token");
     localStorage.removeItem(FACTORY_STORAGE_KEY);
     set({ user: null, token: null, loading: false, factoryScope: null, factories: [], currentFactoryId: null });
-    if (refreshToken) {
-      // Use the captured refresh credential to resolve its tenant even if the
-      // access token has expired. Bypass Axios refresh/retry interceptors.
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json", Authorization: `Bearer ${refreshToken}`,
-      };
+    if (sessionId) {
+      // Select only this session. A delayed logout cannot revoke a newer login.
+      const headers: Record<string, string> = { "X-OpenQMS-Browser": sessionId };
       const tenantSlug = localStorage.getItem("tenant_slug");
       if (import.meta.env.DEV && tenantSlug) headers["X-Tenant-ID"] = tenantSlug;
       void fetch("/api/auth/logout", {
-        method: "POST", headers, body: JSON.stringify({ refresh_token: refreshToken }), keepalive: true,
+        method: "POST", headers, credentials: "same-origin", keepalive: true,
       }).catch(() => {});
     }
   },
@@ -188,31 +188,42 @@ export const useAuthStore = create<AuthState>((set, get) => {
     const adoptedToken = syncStoredAccessToken();
     if (adoptedToken !== previousToken) return adoptedToken;
 
-    const refreshToken = localStorage.getItem("refresh_token");
-    if (!refreshToken) return null;
+    if (!adoptedToken) return null;
+    const sessionId = getSessionId(adoptedToken);
+    const revision = sessionRevision;
+    const tenant = localStorage.getItem("tenant_slug");
+    const ownsView = () => !isCurrent || isCurrent();
+    const unchanged = () => revision === sessionRevision
+      && localStorage.getItem("access_token") === adoptedToken
+      && localStorage.getItem("tenant_slug") === tenant;
 
-    const owns = () => !isCurrent || (isCurrent() && localStorage.getItem("refresh_token") === refreshToken);
-    if (!owns()) return null;
-    try {
-      const resp = await (isCurrent ? apiRefreshToken(refreshToken, signal) : apiRefreshToken(refreshToken));
-      if (!owns()) return null;
-      if (localStorage.getItem("refresh_token") !== refreshToken) return syncStoredAccessToken();
-      if (classifyToken(resp.access_token) !== "valid") {
+    const rotate = async () => {
+      if (!ownsView()) return null;
+      if (!unchanged()) return syncStoredAccessToken();
+      try {
+        const resp = await apiRefreshToken(sessionId ?? "missing", signal);
+        if (!ownsView()) return null;
+        if (!unchanged()) return syncStoredAccessToken();
+        if (classifyToken(resp.access_token) !== "valid"
+            || getSessionId(resp.access_token) !== sessionId
+            || getTokenSubject(resp.access_token) !== getTokenSubject(adoptedToken)) {
+          get().logout();
+          return null;
+        }
+
+        localStorage.setItem("access_token", resp.access_token);
+        localStorage.removeItem("refresh_token");
+        set({ token: resp.access_token });
+        return resp.access_token;
+      } catch (error) {
+        if (!ownsView()) return null;
+        if (!unchanged() || isAuthGenerationChangedError(error)) return syncStoredAccessToken();
         get().logout();
         return null;
       }
-
-      localStorage.setItem("access_token", resp.access_token);
-      localStorage.setItem("refresh_token", resp.refresh_token);
-      set({ token: resp.access_token });
-      return resp.access_token;
-    } catch (error) {
-      if (!owns()) return null;
-      if (isAuthGenerationChangedError(error)) return syncStoredAccessToken();
-      if (localStorage.getItem("refresh_token") !== refreshToken) return syncStoredAccessToken();
-      get().logout();
-      return null;
-    }
+    };
+    // A second tab must adopt the winner, never replay a rotated cookie.
+    return navigator.locks ? navigator.locks.request("openqms-refresh", rotate) : rotate();
   },
   });
 });

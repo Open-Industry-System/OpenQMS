@@ -14,7 +14,7 @@ from random import Random
 from sqlalchemy import func, select, text
 
 from app.config import SYSTEM_USER_ID
-from app.core.security import hash_password
+from app.core.security import demo_password, hash_password
 from app.database import async_session
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer, CustomerComplaint, RMARecord, ShipmentRecord, WarrantyRecord
@@ -1684,14 +1684,21 @@ async def seed_apqp(db, admin_id, engineer_id, default_factory_id, fmea1_id, dfm
     print("Seeded APQP projects.")
 
 
+def _business_user(username: str, display_name: str, role_key: str, roles: dict) -> User:
+    # Preserve historical record ownership without enabling a login.
+    password = demo_password(username, role_key)
+    return User(
+        username=username, display_name=display_name, role_id=roles[role_key],
+        legacy_role=role_key, is_active=password is not None,
+        password_hash=hash_password(password or secrets.token_urlsafe(36)),
+    )
+
+
 def print_seed_summary(*, print_credentials: bool) -> None:
     print("Seed data created successfully!")
     if print_credentials:
-        print(
-            "Demo users: engineer/Engineer@2026, manager/Manager@2026, viewer/Viewer@2026. "
-            "Initialize admin/groupadmin privately: python -m app.cli.bootstrap_admin "
-            "--username admin --replace-existing"
-        )
+        print("Initialize admin/groupadmin privately: python -m app.cli.bootstrap_admin "
+              "--username admin --replace-existing")
 
 
 async def seed(*, print_credentials: bool = True, preview_pr: int | None = None):
@@ -1832,21 +1839,9 @@ async def seed(*, print_credentials: bool = True, preview_pr: int | None = None)
             await db.flush()
 
         # Users
-        engineer = User(
-            username="engineer", display_name="质量工程师",
-            password_hash=hash_password("Engineer@2026"), role_id=roles["field_qe"],
-            legacy_role="field_qe",
-        )
-        manager = User(
-            username="manager", display_name="质量经理",
-            password_hash=hash_password("Manager@2026"), role_id=roles["manager"],
-            legacy_role="manager",
-        )
-        viewer = User(
-            username="viewer", display_name="只读用户",
-            password_hash=hash_password("Viewer@2026"), role_id=roles["viewer"],
-            legacy_role="viewer",
-        )
+        engineer = _business_user("engineer", "质量工程师", "field_qe", roles)
+        manager = _business_user("manager", "质量经理", "manager", roles)
+        viewer = _business_user("viewer", "只读用户", "viewer", roles)
         db.add_all([engineer, manager, viewer])
         await db.flush()
 

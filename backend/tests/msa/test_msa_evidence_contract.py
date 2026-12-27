@@ -9,7 +9,6 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app.core.permissions import PermissionLevel
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.audit import AuditLog
@@ -24,6 +23,7 @@ from app.models.spc import InspectionCharacteristic
 from app.models.special_characteristic import SpecialCharacteristic
 from app.models.user import User
 from app.services.version_service import create_cp_version
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -81,6 +81,7 @@ async def actors(db, lines):
         )
         db.add(actor)
         await db.flush()
+        await seed_employee_session(db, actor)
         db.add_all(
             [
                 UserFactory(user_id=actor.user_id, factory_id=lines[0].factory_id),
@@ -99,7 +100,7 @@ async def request_as(db, actors, monkeypatch):
     async with AsyncClient(transport=transport, base_url="http://test") as client:
 
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(method, f"/api{path}", headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send

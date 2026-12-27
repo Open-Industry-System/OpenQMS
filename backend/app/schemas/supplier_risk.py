@@ -1,4 +1,5 @@
 import uuid
+from urllib.parse import urlsplit
 from datetime import date, datetime
 from typing import Annotated, Literal, Optional
 
@@ -131,8 +132,29 @@ class RuleConfigUpdateRequest(BaseModel):
 
 # ─── Notification Channels ─────────────────────────────────────────────────────
 
+class WebhookConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    url: str = Field(min_length=1, max_length=4096)
+    secret: str | None = Field(default=None, max_length=2048)
+    bearer_token: str | None = Field(default=None, max_length=4096, pattern=r"^[!-~]+$")
+    basic_username: str | None = Field(default=None, max_length=256, pattern=r"^[^:\r\n]+$")
+    basic_password: str | None = Field(default=None, min_length=1, max_length=2048)
+
+    @model_validator(mode="after")
+    def check_destination(self):
+        url = self.url
+        parts = urlsplit(url)
+        if (not url.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in url)
+                or "\\" in url or "#" in url or "@" in parts.netloc or "%" in parts.netloc
+                or parts.scheme != "https" or not parts.hostname or parts.port == 0):
+            raise ValueError("Invalid HTTPS webhook destination")
+        if bool(self.basic_username) != bool(self.basic_password) or (self.basic_username and self.bearer_token):
+            raise ValueError("Invalid webhook authentication")
+        return self
+
+
 class ChannelCreateRequest(BaseModel):
-    channel_type: str  # email | webhook
+    channel_type: Literal["email", "webhook"]
     config: dict
     min_risk_level: str = "high"
     enabled: bool = True

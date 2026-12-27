@@ -61,7 +61,13 @@ def settings():
     if values['GRAPH_REPOSITORY'] == 'postgres':
         required -= {key for key in required if key.startswith('NEO4J_') and key not in values}
     empty = {key for key in required if key.startswith(('LLM_', 'EMBEDDING_'))}
-    if values.keys() - required - {'VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS', 'ERP_ALLOWED_ORIGINS'} or any(not values.get(key) for key in required - empty):
+    if values.get('DEMO_ACCOUNT_MODE', 'disabled') not in {'disabled', 'viewer', 'public'}:
+        raise ValueError('invalid DEMO_ACCOUNT_MODE')
+    if values.get('VITE_A7S_ENABLED', 'false') not in {'true', 'false'}:
+        raise ValueError('invalid VITE_A7S_ENABLED')
+    optional = {'VITE_A7S_ENABLED', 'VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS', 'ERP_ALLOWED_ORIGINS', 'MES_ALLOWED_ORIGINS', 'DEMO_ACCOUNT_MODE', 'RISK_ENCRYPTION_KEY'}
+    allow_blank = empty | {'VITE_PUBLIC_DEMO_USERNAME', 'VITE_PUBLIC_DEMO_PASSWORD'}
+    if values.keys() - required - optional or any(not values.get(key) for key in required - allow_blank):
         raise ValueError('unknown or empty production setting')
     if any(values.get(key) for key in empty):
         raise ValueError('move direct AI settings to the protected model relay')
@@ -81,6 +87,7 @@ def settings():
     # Optional for pre-upgrade environments. Export this validated file value
     # explicitly so Compose never sees an unset/ambient ERP policy.
     values['ERP_ALLOWED_ORIGINS'] = values.get('ERP_ALLOWED_ORIGINS') or '{}'
+    values['MES_ALLOWED_ORIGINS'] = values.get('MES_ALLOWED_ORIGINS') or '{}'
     return values
 
 
@@ -127,6 +134,7 @@ class Release:
         env['RELEASE_SHA'] = self.sha
         values = settings()
         env['ERP_ALLOWED_ORIGINS'] = values['ERP_ALLOWED_ORIGINS']
+        env['MES_ALLOWED_ORIGINS'] = values['MES_ALLOWED_ORIGINS']
         env['MODEL_RELAY_TOKEN'] = model_token(values['SECRET_KEY'], 'production')
         env['MODEL_RELAY_PATH'] = str(self.control / 'deploy/model-relay.py')
         command = ['docker', 'compose', '--project-name', 'openqms', '--project-directory', str(self.source), '--env-file', str(APP / '.env.production'), '-f', str(self.control / 'docker-compose.prod.yml'), '-f', str(self.control / 'deploy/preview-edge.override.yml')]

@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.password_checks import PLUGIN_SLOTS, check_password
 from app.core.permissions import Module, PermissionLevel
 from app.core.security import hash_password, verify_password
 from app.models.agent_plugin import AgentPluginGrant, AgentPluginInstallation
@@ -76,21 +77,18 @@ async def register_plugin(db: AsyncSession, actor: User, key: str, version: str,
     return plugin, secret
 
 
+async def check_plugin_secret(secret: str, encoded: str | None) -> None:
+    if not await check_password(secret, encoded, verify_password, slots=PLUGIN_SLOTS):
+        raise PermissionError("Invalid plugin credential")
+
+
 async def verify_plugin_secret(db: AsyncSession, installation_id: UUID,
                                secret: str) -> AgentPluginInstallation:
     with db.no_autoflush:
         plugin = await db.scalar(select(AgentPluginInstallation)
             .where(AgentPluginInstallation.installation_id == installation_id)
             .execution_options(populate_existing=True))
-    valid = False
-    if plugin is not None and isinstance(secret, str):
-        try:
-            if len(secret.encode("utf-8")) <= 72:
-                valid = verify_password(secret, plugin.secret_hash)
-        except (ValueError, TypeError, UnicodeError):
-            pass
-    if not valid:
-        raise PermissionError("Invalid plugin credential")
+    await check_plugin_secret(secret, plugin.secret_hash if plugin else None)
     # Activation is checked by runtime admission, separately from credential possession.
     return plugin
 

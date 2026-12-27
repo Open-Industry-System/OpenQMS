@@ -355,3 +355,110 @@ async def test_wb06_judgment_period_filter_independently_reconciles_iqc_ledger(w
     }))
     selected = {item["inspection_id"] for item in result["items"]}
     assert selected == {str(first.inspection_id)}, f"按正式判定归期时，错纳入次月 {next_period.inspection_id}: {selected}"
+
+
+async def _set_dashboard_permissions(wb, permissions):
+    user = await wb.db.get(User, wb.engineer_id)
+    await wb.db.execute(delete(RolePermission).where(RolePermission.role_id == user.role_id))
+    wb.db.add_all([
+        RolePermission(role_id=user.role_id, module=module, permission_level=level)
+        for module, level in permissions.items()
+    ])
+    await wb.db.flush()
+
+
+async def _dashboard(wb, path="", **params):
+    return checked(await wb.api.get("/api/dashboard" + path, headers=wb.engineer, params=params))
+
+
+async def test_wb02_customer_qe_cannot_read_or_query_supplier_inspections(wb):
+    from app.seed import PERMISSION_MATRIX
+
+    supplier = await add_supplier(wb)
+    await add_inspection(wb, supplier)
+    await _set_dashboard_permissions(wb, PERMISSION_MATRIX["customer_qe"])
+    statements = []
+    connection = (await wb.db.connection()).sync_connection
+
+    def observe(_conn, _cursor, statement, *_):
+        statements.append(statement.lower())
+
+    event.listen(connection, "before_cursor_execute", observe)
+    try:
+        assert (await _dashboard(wb, "/alerts"))["high_ppm_suppliers"] == []
+        widgets = await _dashboard(wb, "/widgets", types="alert_high_ppm_suppliers,supplier_ppm_trend")
+        assert not widgets["supplier"] and not widgets["alerts"] and not widgets["errors"]
+        layout = await _dashboard(wb, "/layout")
+        assert not any(w["type"] == "alert_high_ppm_suppliers" for w in layout["layout_config"]["lg"])
+    finally:
+        event.remove(connection, "before_cursor_execute", observe)
+    assert statements and not any("iqc_inspections" in sql for sql in statements)
+
+
+@pytest.mark.parametrize("revoked", ["supplier", "iqc", "customer_quality"])
+async def test_wb02_ppm_checks_each_source_and_scope_on_every_request(wb, revoked):
+    supplier = await add_supplier(wb)
+    await add_inspection(wb, supplier)
+    await add_inspection(wb, line=wb.other_line_code)
+    await add_inspection(wb, line=wb.other_factory_line)
+    permissions = dict.fromkeys(["dashboard", "supplier", "iqc", "customer_quality"], 1)
+    await _set_dashboard_permissions(wb, permissions)
+    expected = [{"supplier_id": str(supplier.supplier_id), "supplier_name": supplier.name, "ppm": 6000.0}]
+    types = "supplier_ppm_trend,alert_high_ppm_suppliers"
+    assert (await _dashboard(wb, "/alerts"))["high_ppm_suppliers"] == expected
+    widgets = await _dashboard(wb, "/widgets", types=types)
+    assert widgets["supplier"]["ppm_trend"] == widgets["alerts"]["high_ppm_suppliers"] == expected
+    await _set_dashboard_permissions(wb, permissions | {revoked: 0})
+    assert not (await _dashboard(wb, "/alerts"))["high_ppm_suppliers"]
+    widgets = await _dashboard(wb, "/widgets", types=types)
+    assert not widgets["alerts"] and not widgets["errors"]
+    # Raw PPM uses supplier + IQC only. Comparing against a customer target needs all three.
+    assert widgets["supplier"] == ({"ppm_trend": expected} if revoked == "customer_quality" else {})
+
+
+async def test_wb02_legacy_kpi_trends_alerts_and_widgets_check_each_source(wb):
+    from app.models.fmea import FMEADocument
+
+    report = await wb.add_capa(due_date=date(2000, 1, 1))
+    await wb.add_capa(factory_id=wb.other_factory_id, due_date=date(2000, 1, 1))
+    await wb.add_capa(product_line_code=wb.other_line_code, due_date=date(2000, 1, 1))
+    fmea = FMEADocument(
+        document_no=f"WB-{uuid4().hex[:12]}", title="Failure record",
+        product_line_code=wb.line, factory_id=wb.factory_id, created_by=wb.engineer_id,
+        graph_data={
+            "nodes": [
+                {"id": "m", "type": "FailureMode", "name": "scoped-failure"},
+                {"id": "e", "type": "FailureEffect", "severity": 10},
+                {"id": "c", "type": "FailureCause", "occurrence": 5},
+                {"id": "d", "type": "DetectionControl", "detection": 5},
+            ],
+            "edges": [
+                {"source": "m", "target": "e", "type": "EFFECT_OF"},
+                {"source": "c", "target": "m", "type": "CAUSE_OF"},
+                {"source": "c", "target": "d", "type": "DETECTED_BY"},
+            ],
+        },
+    )
+    wb.db.add(fmea)
+    permissions = dict.fromkeys(["dashboard", "fmea", "capa", "special_characteristic", "management_review"], 1)
+    await _set_dashboard_permissions(wb, permissions)
+    routes = await _dashboard(wb)
+    assert routes["kpi"]["total_capa"] == routes["kpi"]["high_rpn_count"] == 1
+    assert {"total_safety", "management_review"} <= routes["kpi"].keys()
+    assert (await _dashboard(wb, "/trends"))["capa_by_status"]["open"] == 1
+    alerts = await _dashboard(wb, "/alerts")
+    assert alerts["high_rpn_fmeas"][0]["fmea_id"] == str(fmea.fmea_id)
+    assert [item["report_id"] for item in alerts["overdue_capas"]] == [str(report.report_id)]
+
+    await _set_dashboard_permissions(wb, {"dashboard": 1, "capa": 1})
+    kpi = await _dashboard(wb, "/kpi")
+    assert set(kpi) == {"total_capa", "open_capa", "overdue_capa"}
+    alerts = await _dashboard(wb, "/alerts")
+    assert not alerts["high_rpn_fmeas"] and len(alerts["overdue_capas"]) == 1
+    await _set_dashboard_permissions(wb, {"dashboard": 1})
+    assert await _dashboard(wb) == {"kpi": {}, "trends": {}, "alerts": []}
+    assert await _dashboard(wb, "/trends") == {}
+    assert not any((await _dashboard(wb, "/alerts")).values())
+    widgets = await _dashboard(wb, "/widgets", types="kpi_pending_actions,alert_overdue_capa,alert_high_rpn_fmea")
+    assert not widgets["alerts"] and not widgets["errors"]
+    assert widgets["kpi"]["pending_actions"] == widgets["kpi"]["high_risk_items"] == 0

@@ -204,38 +204,156 @@ def synchronize_controller(expected, identity):
         raise
 
 
+# This forced-command entry point is installed independently of the controller.
+# Bound the wire representation, not just the sum of regular-file sizes.
+MAX_RAW_BYTES = 384 * 1024 * 1024
+MAX_CONTENT_BYTES = 320 * 1024 * 1024
+MAX_FILE_BYTES = 256 * 1024 * 1024
+MAX_MEMBERS = 12_000
+MAX_FILES = 10_000
+MAX_DIRS = 2_000
+MAX_DEPTH = 24
+MAX_PATH_BYTES = 512
+MAX_PATH_TOTAL = 2 * 1024 * 1024
+
+
+def check_preview_reserve(root):
+    # Leave room for production even if every member consumes a partial block.
+    # The host filesystem's preview quota remains authoritative under concurrency.
+    stats = os.statvfs(root)
+    entries = MAX_FILES + MAX_DIRS
+    required = MAX_CONTENT_BYTES + entries * stats.f_frsize + 512 * 1024 * 1024
+    if stats.f_bavail * stats.f_frsize < required or stats.f_favail < entries + 4096:
+        raise ValueError('insufficient preview filesystem reserve')
+
+
+def pax_path(data):
+    # Only the two extensions used by Python's PAX writer are allowed. Never
+    # pass arbitrary extended headers (including sparse maps) to the extractor.
+    values = {}
+    while data:
+        prefix, sep, _ = data.partition(b' ')
+        if not sep or len(prefix) > 4 or not prefix.isdigit():
+            raise ValueError('invalid archive metadata')
+        length = int(prefix)
+        if not 5 <= length <= len(data) or data[length - 1:length] != b'\n':
+            raise ValueError('invalid archive metadata')
+        key, sep, value = data[len(prefix) + 1:length - 1].partition(b'=')
+        if not sep or not value or key not in (b'path', b'mtime') or key in values:
+            raise ValueError('invalid archive metadata')
+        if key == b'mtime' and not re.fullmatch(rb'-?[0-9]{1,20}(?:\.[0-9]{1,20})?', value):
+            raise ValueError('invalid archive timestamp')
+        values[key] = value.decode('utf-8')
+        data = data[length:]
+    return values.get(b'path')
+
+
+def receive_source(stream, source):
+    # Parse fixed-size headers with the standard library. tarfile.open() can
+    # read an entire extended header before yielding the first logical member.
+    remaining = MAX_RAW_BYTES
+
+    def read(size):
+        nonlocal remaining
+        if size > remaining:
+            raise ValueError('archive raw limit exceeded')
+        data = stream.read(size)
+        if len(data) != size:
+            raise ValueError('truncated archive')
+        remaining -= size
+        return data
+
+    def header(block):
+        try:
+            return tarfile.TarInfo.frombuf(block, 'utf-8', 'strict')
+        except tarfile.HeaderError as exc:
+            raise ValueError('invalid archive header') from exc
+
+    seen = set()
+    directories = set()
+    files = path_bytes = total = 0
+    while True:
+        block = read(512)
+        if not any(block):
+            # Require two terminators and count all trailing record padding.
+            if any(read(512)):
+                raise ValueError('invalid archive terminator')
+            while tail := stream.read(min(64 * 1024, remaining + 1)):
+                remaining -= len(tail)
+                if remaining < 0 or any(tail):
+                    raise ValueError('invalid or excessive archive padding')
+            return
+
+        if len(seen) >= MAX_MEMBERS:
+            raise ValueError('archive member limit exceeded')
+        entry = header(block)
+        override = None
+        if entry.type == tarfile.XHDTYPE:
+            if not 0 < entry.size <= 4096:
+                raise ValueError('archive metadata limit exceeded')
+            override = pax_path(read(entry.size))
+            read(-entry.size % 512)
+            entry = header(read(512))
+        name = override or entry.name
+        if entry.isdir():
+            name = name.removesuffix('/')
+        path = PurePosixPath(name)
+        size = len(name.encode('utf-8'))
+        if (not path.parts or path.is_absolute() or '..' in path.parts or '.git' in path.parts
+                or path.as_posix() != name or any(ord(c) < 32 or ord(c) == 127 for c in name)
+                or name in seen or size > MAX_PATH_BYTES or len(path.parts) > MAX_DEPTH):
+            raise ValueError('invalid or excessive archive path')
+        seen.add(name)
+        # Charge shared parents once even when they only exist implicitly.
+        for parent in path.parents[:-1]:
+            if parent not in directories:
+                path_bytes += len(parent.as_posix().encode('utf-8'))
+                directories.add(parent)
+        if path not in directories:
+            path_bytes += size
+        if entry.isdir():
+            directories.add(path)
+            if entry.size:
+                raise ValueError('invalid archive directory')
+        elif (entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                or entry.mode not in (0o644, 0o755) or not 0 <= entry.size <= MAX_FILE_BYTES):
+            raise ValueError('archive file contract failed')
+        else:
+            files += 1
+            total += entry.size
+        if (len(directories) > MAX_DIRS or files > MAX_FILES or total > MAX_CONTENT_BYTES
+                or len(directories) + files > MAX_MEMBERS or path_bytes > MAX_PATH_TOTAL
+                or entry.size + (-entry.size % 512) > remaining):
+            raise ValueError('archive resource limit exceeded')
+
+        target = source / path
+        if entry.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open('xb') as output:
+            left = entry.size
+            while left:
+                chunk = read(min(left, 64 * 1024))
+                output.write(chunk)
+                left -= len(chunk)
+        read(-entry.size % 512)
+        target.chmod(entry.mode)
+
+
 def stage(parts, factory, base):
     _, sha, manifest_hash, controller_hash = parts
     releases = base / 'releases'
     if BASE.is_symlink() or base.is_symlink() or releases.is_symlink():
         raise ValueError('unsafe release root')
     releases.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if base != BASE:
+        check_preview_reserve(releases)
     temporary = Path(tempfile.mkdtemp(prefix='.stage-', dir=releases))
-    source = temporary / 'source'
-    source.mkdir()
     try:
-        seen = set()
-        total = 0
-        with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as archive:
-            for entry in archive:
-                name = entry.name.rstrip('/')
-                path = PurePosixPath(name)
-                if path.is_absolute() or any(part in {'', '.', '..'} for part in path.parts) or path.as_posix() != name or name in seen:
-                    raise ValueError('invalid archive path')
-                seen.add(name)
-                target = source.joinpath(*path.parts)
-                if entry.isdir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                if not entry.isfile() or entry.mode not in {0o644, 0o755} or entry.size > 256 * 1024 * 1024:
-                    raise ValueError('archive file contract failed')
-                total += entry.size
-                if total > 1024 * 1024 * 1024:
-                    raise ValueError('archive size limit exceeded')
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with target.open('xb') as output:
-                    shutil.copyfileobj(archive.extractfile(entry), output)
-                target.chmod(entry.mode)
+        source = temporary / 'source'
+        source.mkdir()
+        receive_source(sys.stdin.buffer, source)
         shutil.copytree(INSTALLED, temporary / 'control')
         # Verify using exactly the uploaded source and the root-installed control files.
         release = factory(sha, manifest_hash, controller_hash)

@@ -76,6 +76,12 @@
       "import": {
         "fmeaId": "FMEA ID",
         "fmeaIdRequired": "Please enter the FMEA ID",
+        "load": "Load target",
+        "invalidId": "Enter a valid FMEA ID.",
+        "ineligible": "Select an editable draft or rework FMEA for this factory and product line.",
+        "loadFailed": "Could not load the target FMEA. Check the ID and access rights.",
+        "conflict": "The FMEA has changed. Reload the target and confirm its current version before importing.",
+        "target": "{{number}} · {{title}} · {{status}} · Edit version {{version}}",
         "overwrite": "Overwrite existing nodes",
         "import": "Import FMEA"
       }
