@@ -37,7 +37,7 @@ async def run_r5_ui(c,tmp_path,spec='r5-collaboration.spec.ts'):
     saved=await c.client.post('/api/agent/runtime/capa/d5/proposals',json={'command_key':'t8-browser','text':'T8 Agent 原文'},headers=token)
     assert saved.status_code==200,saved.text
     proposal=saved.json()['proposal_id']
-    model_b=await c.admin.post('/api/agent/models',json=dict(c.model_body,name='synthetic B',base_url=f'http://127.0.0.1:{c.witness.b.server_port}/v1'))
+    model_b=await c.admin.post('/api/agent/models',json=c.other_model_body)
     assert model_b.status_code==201,model_b.text
     if spec=='r5-collaboration.spec.ts':
         approved=await c.admin.get('/api/agent/models')

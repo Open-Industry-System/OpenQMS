@@ -11,7 +11,8 @@ from app.models.role import RoleDefinition, RolePermission
 from app.models.supplier import Supplier
 from app.models.supply_chain_risk_map import SupplyChainRiskSnapshot
 from app.models.supplier_risk import SupplierRiskConfig
-from app.core.security import hash_password, create_access_token
+from app.core.security import hash_password
+from tests.session_tokens import employee_token, seed_employee_session
 from app.core.deps import get_request_scope, RequestScope
 from app.core.factory_scope import FactoryScope, ProductLineScope
 from app.core.permissions import PermissionLevel
@@ -60,6 +61,7 @@ async def test_user(db, default_factory):
     )
     db.add(user)
     await db.commit()
+    await seed_employee_session(db, user)
     await db.refresh(user)
     return user
 
@@ -87,7 +89,7 @@ async def client(db, test_user):
     with patch("app.core.permissions.get_user_permission", new=AsyncMock(return_value=PermissionLevel.ADMIN)):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            ac.headers["Authorization"] = f"Bearer {create_access_token({'sub': str(test_user.user_id)})}"
+            ac.headers["Authorization"] = f"Bearer {employee_token({'sub': str(test_user.user_id)})}"
             yield ac
     app.dependency_overrides.clear()
 

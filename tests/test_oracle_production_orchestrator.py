@@ -70,12 +70,14 @@ def test_temporary_release_runner_imports_trusted_virtualenv_dependency(local_co
         }).encode())
 
     def tunnel(argv, **kwargs):
+        if argv[0] == 'git':
+            return subprocess.Popen(argv, **kwargs)
         Path(argv[argv.index('-S') + 1]).touch()
         return types.SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda **kwargs: 0)
 
     # Only the tunnel is simulated; venv creation and Python imports are real.
     monkeypatch.setattr(local, 'subprocess', types.SimpleNamespace(
-        Popen=tunnel, run=subprocess.run, DEVNULL=subprocess.DEVNULL,
+        Popen=tunnel, run=subprocess.run, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
         TimeoutExpired=subprocess.TimeoutExpired))
     original_run = local.run
 
@@ -253,6 +255,26 @@ def test_production_env_contract_rejects_unsafe_compose_inputs(host, mutation):
     with pytest.raises(ValueError):
         release.compose('up', '-d', 'backend')
     assert not log.exists()
+
+
+@pytest.mark.parametrize('value', [None, 'false', 'true', '', '1', 'TRUE'])
+def test_analytics_opt_in_uses_only_validated_production_file(host, monkeypatch, value):
+    helper, release, *_ = host
+    envfile = helper.APP / '.env.production'
+    if value is not None:
+        envfile.write_text(envfile.read_text() + f'VITE_A7S_ENABLED={value}\n')
+    monkeypatch.setenv('VITE_A7S_ENABLED', 'true')
+    if value not in (None, 'false', 'true'):
+        with pytest.raises(ValueError, match='invalid VITE_A7S_ENABLED'):
+            helper.settings()
+        return
+    assert helper.settings().get('VITE_A7S_ENABLED') == value
+    calls = []
+    monkeypatch.setattr(helper, 'run', lambda argv, **kwargs: calls.append((argv, kwargs)))
+    release.compose('config')
+    argv, options = calls[-1]
+    assert argv[argv.index('--env-file') + 1] == str(envfile)
+    assert 'VITE_A7S_ENABLED' not in options['env']
 
 
 def test_receiver_protocol_scopes_preview_initialization_and_ids():

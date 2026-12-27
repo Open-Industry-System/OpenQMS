@@ -39,6 +39,7 @@ from tests.fmea.test_fmea_impact_projection import _snapshot
 
 pytestmark = [pytest.mark.ci_r5_native, pytest.mark.requires_db, pytest.mark.asyncio]
 _PRIVATE = "IN_REVIEW_DRAFT_MUST_NOT_ENTER_R7"
+_R7_TEST_TOKEN = "synthetic-r7-fixture-only"
 _ADJUSTMENT = "Add an independent torque recipe check at OP40."
 _GAP = "No station applicability evidence for this measure."
 
@@ -107,6 +108,7 @@ def _serve_model(server):
                 self.send_error(404)
                 return
             try:
+                assert self.headers.get("Authorization") == f"Bearer {_R7_TEST_TOKEN}"
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 assert _PRIVATE not in json.dumps(body)
                 context = json.loads(next(msg["content"] for msg in body["messages"] if msg["role"] == "user"))
@@ -155,7 +157,7 @@ async def _seed_approved_target(c):
     return doc.fmea_id, approved.version_id, submitted.version_id
 
 
-async def _enroll(c, tmp_path, fmea_id):
+async def _enroll(c, tmp_path, fmea_id, monkeypatch):
     response = await c.admin.post("/api/admin/agent-plugins", json={
         "plugin_key": R7_PLUGIN_KEY, "plugin_version": "1",
         "manifest": {"protocol_versions": ["1"], "required_capabilities": list(pfmea_impact_activation.GRANT_MATRIX)},
@@ -163,16 +165,32 @@ async def _enroll(c, tmp_path, fmea_id):
     assert response.status_code == 201, response.text
     installation_id = response.json()["plugin"]["installation_id"]
     expires = datetime.now(UTC) + timedelta(minutes=10)
+    model_body = c.model_body | {
+        "profile": R7_PROFILE, "name": "Synthetic R7 model", "version": "r7-native",
+        "credential_ref": "r5-env:R5_MODEL_CREDENTIAL_R7_NATIVE",
+    }
+    recipient_fields = ("kind", "provider", "model", "api_protocol", "base_url", "allowed_addresses", "credential_ref")
+    recipient = {field: model_body[field] for field in recipient_fields}
     policy = tmp_path / "r7-policy.json"
     with policy.open("x") as stream:
         policy.chmod(0o600)
         json.dump({
-            "schema_version": 2, "profile": R7_PROFILE, "tenant_id": str(c.binding.tenant_id),
+            "schema_version": 3, "profile": R7_PROFILE, "tenant_id": str(c.binding.tenant_id),
             "tenant_generation": c.binding.generation, "installation_id": installation_id,
             "credential_epoch": 0, "plugin_version": "1", "expires_at": expires.isoformat(),
+            "model_recipients": [recipient],
         }, stream)
     pilot = load_impact_pilot(str(policy), enabled=True, runtime_enabled=True, tenant_mode="dev")
     assert pilot is not None
+    approved_recipient, = pilot.model_recipients
+    existing_resolver = c.app.state.r5_credential_resolver
+
+    def resolve_recipient(entry):
+        if entry == approved_recipient:
+            return _R7_TEST_TOKEN
+        return existing_resolver(entry)
+
+    monkeypatch.setattr(c.app.state, "r5_credential_resolver", resolve_recipient)
     c.app.state.r7_impact_pilot = pilot
     response = await c.admin.patch(f"/api/admin/agent-plugins/{installation_id}", json={"enabled": True})
     assert response.status_code == 200, response.text
@@ -183,9 +201,7 @@ async def _enroll(c, tmp_path, fmea_id):
             "factory_ids": [str(c.factory_id)], "product_line_codes": [c.line],
         })
         assert granted.status_code == 201, granted.text
-    model = await c.admin.post("/api/agent/models", json=c.model_body | {
-        "profile": R7_PROFILE, "name": "Synthetic R7 model", "version": "r7-native",
-    })
+    model = await c.admin.post("/api/agent/models", json=model_body)
     assert model.status_code == 201, model.text
     return installation_id, model.json()["deployment_id"]
 
@@ -221,7 +237,7 @@ async def native_impact(adopted_case, monkeypatch, tmp_path):  # noqa: F811 - py
         sock.bind(("127.0.0.1", 0))
         sock.listen()
         port = sock.getsockname()[1]
-        install_id, deploy_id = await _enroll(c, tmp_path, fmea_id)
+        install_id, deploy_id = await _enroll(c, tmp_path, fmea_id, monkeypatch)
         server = uvicorn.Server(uvicorn.Config(c.app, log_level="error", access_log=False,
             lifespan="off", proxy_headers=False))
         runner = asyncio.create_task(server.serve(sockets=[sock]))
@@ -278,6 +294,7 @@ async def test_r7_pi_completes_paginated_assessment_and_preserves_business_state
     assert all(set(call) == {"id", "name"} for frame in c.pi_frames for call in frame.get("calls", []))
     pi_input = json.dumps(c.pi_frames)
     assert _ADJUSTMENT not in pi_input and "employee measure" not in pi_input
+    assert _R7_TEST_TOKEN not in pi_input
     assert c.owned.witness.a.actions == ["search", "page", "page", "complete"]
     assert c.owned.witness.b.bodies == []
     assert c.owned.witness.a.failures == []

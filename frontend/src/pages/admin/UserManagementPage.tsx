@@ -7,7 +7,7 @@ import {
   listUsers, registerUser, updateUser, deleteUser, listAssignableRoles, listFactories,
 } from "../../api/auth";
 import { useAuthStore } from "../../store/authStore";
-import { listProductLines } from "../../api/productLine";
+import { listAssignmentCandidates } from "../../api/productLine";
 import type { User, AssignableRoleOption, RegisterRequest, UserUpdateRequest, Factory, ProductLine } from "../../types";
 
 /**
@@ -56,7 +56,7 @@ export default function UserManagementPage() {
     try {
       const activeFactories = (await listFactories()).filter((factory) => factory.is_active);
       setFactories(activeFactories);
-      const scopes = await Promise.allSettled(activeFactories.map((factory) => listProductLines(true, factory.id)));
+      const scopes = await Promise.allSettled(activeFactories.map((factory) => listAssignmentCandidates(factory.id)));
       setProductLines(scopes.flatMap((result) => result.status === "fulfilled" ? result.value : []));
     } catch { /* ignore */ }
   }, []);
@@ -238,7 +238,8 @@ export default function UserManagementPage() {
       </Space>
       <Table rowKey="user_id" columns={columns} dataSource={rows} loading={loading} pagination={{ pageSize: 20 }} />
 
-      <Modal title={t("createModalTitle")} open={createOpen} onOk={onSubmitCreate} onCancel={() => setCreateOpen(false)} destroyOnHidden>
+      {/* Body-mounted Select menus must see the final field position even on the first click. */}
+      <Modal transitionName="ant-fade" title={t("createModalTitle")} open={createOpen} onOk={onSubmitCreate} onCancel={() => setCreateOpen(false)} destroyOnHidden>
         <Form form={createForm} layout="vertical" initialValues={{ is_active: true }} onValuesChange={(changes) => {
           if ("factory_ids" in changes) {
             const selected = (changes.factory_ids as string[] | undefined) ?? [];
@@ -266,7 +267,7 @@ export default function UserManagementPage() {
         </Form>
       </Modal>
 
-      <Modal title={t("editModalTitle")} open={editOpen} onOk={onSubmitEdit} onCancel={() => { setEditOpen(false); setEditing(null); }}
+      <Modal transitionName="ant-fade" title={t("editModalTitle")} open={editOpen} onOk={onSubmitEdit} onCancel={() => { setEditOpen(false); setEditing(null); }}
         confirmLoading={saving} destroyOnHidden>
         <Form form={editForm} layout="vertical" onValuesChange={(changed) => {
           if ("factory_ids" in changed) {

@@ -206,8 +206,6 @@ async def owned_local_trial(monkeypatch, tmp_path, *, tenant_slug=None):
     import app.database as database
     import app.main as main
     from app.api import auth, agent_tasks, agent_runtime, capa
-    from collections import defaultdict
-    monkeypatch.setattr(auth, '_login_attempts', defaultdict(list))
     from app.api.admin import agent_plugins
     from app.core import tenant_context
     from app.services import tenant_migrator

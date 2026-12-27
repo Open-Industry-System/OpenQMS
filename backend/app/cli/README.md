@@ -8,6 +8,8 @@ uses normal authenticated HTTP and never performs privileged database writes.
 
 ## File Organisation
 
+- **`migrate_ai_credentials.py`** — offline single-tenant provider credential migration. The `encrypt` action converts legacy rows in place. The `clear` action removes those credentials on relay-only deployments. See the [upgrade and rotation procedure](../../../docs/development/security-connectors.md#ai-凭据升级).
+
 - **`bootstrap_admin.py`** — single-tenant operator-only administrator creation/reset with a private terminal prompt; no default administrator password. `--replace-existing` explicitly resets an existing account and revokes refresh sessions. See [security remediation](../../../docs/development/2026-11-16-security-scan-fixes.md).
 
 - **`graph_rebuild.py`** — full Neo4j projection rebuild and GraphSyncOutbox

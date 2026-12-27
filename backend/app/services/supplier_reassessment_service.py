@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import null, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.iqc_inspection import IqcInspection
@@ -14,6 +14,7 @@ from app.services.workbench_metrics_service import FACTORY_ZONE
 
 async def current_tasks(
     db: AsyncSession, actor: UUID, as_of: datetime | None, factory_ids: list[UUID] | None, lines: list[str] | None,
+    *, can_view_iqc: bool,
 ) -> list[dict]:
     now = as_of or datetime.now(UTC)
     today = now.astimezone(FACTORY_ZONE).date()
@@ -31,6 +32,8 @@ async def current_tasks(
         IqcInspection.status.in_(("judged", "completed", "closed")),
         IqcInspection.inspection_date.between(today - timedelta(days=90), today),
     ).order_by(IqcInspection.inspection_date.desc(), IqcInspection.inspection_id).limit(1).scalar_subquery()
+    if not can_view_iqc:
+        safety = null()
     certificate = select(SupplierCertification.cert_id).where(
         SupplierCertification.supplier_id == Supplier.supplier_id, SupplierCertification.factory_id == Supplier.factory_id,
         SupplierCertification.file_url.is_not(None),

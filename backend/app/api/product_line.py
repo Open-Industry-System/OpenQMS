@@ -18,11 +18,33 @@ async def list_product_lines(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    # Filter product lines by accessible factories; GROUP ADMIN sees all
+    pl = scope.pl_scope
+    codes = (pl.codes or []) if pl.mode == "EXPLICIT" else []
+    if pl.mode == "ALL":
+        codes = None
+    return await _directory(db, scope, is_active, codes)
+
+
+@router.get("/assignment-candidates", response_model=schemas.ProductLineListResponse)
+async def assignment_candidates(
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    # Account managers need active choices for the factories they can manage,
+    # even when they themselves have no access to production data on those lines.
+    if await get_user_permission(scope.user, Module.USER_MGMT, db) < PermissionLevel.ADMIN:
+        raise HTTPException(status_code=403, detail="权限不足")
+    return await _directory(db, scope, True, None)
+
+
+async def _directory(db, scope, is_active, allowed_codes):
     accessible = scope.factory_scope.accessible_factory_ids
     if scope.effective_factory_id is not None:
+        check_factory_access(scope.effective_factory_id, scope)
         accessible = [scope.effective_factory_id]
-    items = await product_line_service.list_product_lines(db, is_active, accessible_factory_ids=accessible)
+    items = await product_line_service.list_product_lines(
+        db, is_active, accessible_factory_ids=accessible, allowed_codes=allowed_codes,
+    )
     return schemas.ProductLineListResponse(
         items=[schemas.ProductLineResponse.model_validate(i) for i in items]
     )

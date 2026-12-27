@@ -6,12 +6,13 @@ available row for bytes that have no matching durable attachment record.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -19,6 +20,7 @@ from app.core.tenant_transaction import TenantBinding
 from app.models.agent_task_attachment import AgentTaskAttachment
 from app.models.audit import AuditLog
 from app.models.tenant_attachment_disposal import TenantAttachmentStorageDisposal
+from app.services.agent_runtime import attachment_budget
 from app.services.agent_runtime.attachment_storage import AttachmentNamespace, PrivateAttachmentStorage
 
 logger = logging.getLogger(__name__)
@@ -109,16 +111,24 @@ async def _reconcile_live_namespace_unlocked(
     storage: PrivateAttachmentStorage,
     *,
     now: datetime,
+    due_only: bool = False,
 ) -> ReconcileStats:
     """Complete only durable work for one queryable live attachment table."""
     _require_live_namespace(db, namespace)
-    rows = (await db.scalars(
-        select(AgentTaskAttachment).where(
-            AgentTaskAttachment.tenant_id == namespace.tenant_id,
-            AgentTaskAttachment.origin_generation == namespace.origin_generation,
-            AgentTaskAttachment.storage_namespace == namespace.storage_namespace,
-        )
-    )).all()
+    query = select(AgentTaskAttachment).where(
+        AgentTaskAttachment.tenant_id == namespace.tenant_id,
+        AgentTaskAttachment.origin_generation == namespace.origin_generation,
+        AgentTaskAttachment.storage_namespace == namespace.storage_namespace,
+    )
+    if due_only:
+        # Never orphan-sweep using a partial reference set. Periodic passes
+        # bound work per namespace and leave terminal history alone.
+        query = query.where(or_(
+            AgentTaskAttachment.status.in_(("promoting", "purging")),
+            (AgentTaskAttachment.status == "available") & (AgentTaskAttachment.expires_at <= now),
+            (AgentTaskAttachment.status == "scanning") & (AgentTaskAttachment.reservation_expires_at <= now),
+        )).order_by(AgentTaskAttachment.expires_at, AgentTaskAttachment.attachment_id).limit(64)
+    rows = (await db.scalars(query)).all()
     promoted = failed_scanning = failed_promoting = purged = 0
     referenced_ids = {row.attachment_id for row in rows}
 
@@ -131,6 +141,7 @@ async def _reconcile_live_namespace_unlocked(
             await _ensure_expiry_audit(db, attachment)
             await db.commit()
             _discard_inflight(storage, namespace, attachment.attachment_id)
+            await attachment_budget.release(db, attachment)
             attachment.status = "purged"
             attachment.deleted_at = now
             await db.commit()
@@ -138,6 +149,7 @@ async def _reconcile_live_namespace_unlocked(
         elif attachment.status == "scanning":
             if attachment.reservation_expires_at is not None and attachment.reservation_expires_at <= now:
                 _discard_inflight(storage, namespace, attachment.attachment_id)
+                await attachment_budget.release(db, attachment)
                 attachment.status = "failed_storage"
                 attachment.failure_code = "reservation_expired"
                 attachment.reservation_expires_at = None
@@ -155,6 +167,7 @@ async def _reconcile_live_namespace_unlocked(
                 promoted += 1
             else:
                 _discard_inflight(storage, namespace, attachment.attachment_id)
+                await attachment_budget.release(db, attachment)
                 attachment.status = "failed_storage"
                 attachment.failure_code = "recovery_failed"
                 attachment.reservation_expires_at = None
@@ -166,6 +179,7 @@ async def _reconcile_live_namespace_unlocked(
                 await _ensure_expiry_audit(db, attachment)
                 await db.commit()
             _discard_inflight(storage, namespace, attachment.attachment_id)
+            await attachment_budget.release(db, attachment)
             attachment.status = "purged"
             attachment.deleted_at = now
             purged += 1
@@ -173,7 +187,7 @@ async def _reconcile_live_namespace_unlocked(
             _discard_inflight(storage, namespace, attachment.attachment_id)
 
     unreferenced = 0
-    for area in ("staging", "clean"):
+    for area in (() if due_only else ("staging", "clean")):
         for attachment_id in storage.list_attachment_ids(namespace, area):
             if attachment_id not in referenced_ids:
                 storage.remove(namespace, attachment_id, area)
@@ -194,12 +208,13 @@ async def reconcile_live_namespace(
     storage: PrivateAttachmentStorage,
     *,
     now: datetime,
+    due_only: bool = False,
 ) -> ReconcileStats:
     """Serialize a live-namespace repair with the normal attachment pipeline."""
     from app.services.agent_runtime.task_attachments import maintenance_pipeline_lock
 
     async with maintenance_pipeline_lock(db):
-        return await _reconcile_live_namespace_unlocked(db, namespace, storage, now=now)
+        return await _reconcile_live_namespace_unlocked(db, namespace, storage, now=now, due_only=due_only)
 
 
 async def reconcile_disposed_namespace(
@@ -216,14 +231,18 @@ async def reconcile_disposed_namespace(
         raise RuntimeError("disposed attachment reconciliation requires an engine-bound platform session")
     async with AsyncSession(bind=bind, expire_on_commit=False) as authority_db:
         durable = await authority_db.get(TenantAttachmentStorageDisposal, disposal_id)
-    if durable is None or durable.reason not in {"test_rebuild", "tenant_destroyed"}:
-        return ReconcileStats()
-    namespace = _namespace_for_disposal(durable)
-    removed = storage.remove_namespace(namespace)
+        if durable is None or durable.reason not in {"test_rebuild", "tenant_destroyed"}:
+            return ReconcileStats()
+        namespace = _namespace_for_disposal(durable)
+        removed = storage.remove_namespace(namespace)
+        await authority_db.execute(text(
+            "DELETE FROM public.agent_attachment_retained WHERE storage_namespace = :ns"
+        ), {"ns": namespace.storage_namespace})
+        await authority_db.commit()
     return ReconcileStats(disposed_namespaces=int(removed))
 
 
-async def reconcile_configured_storage() -> ReconcileStats:
+async def reconcile_configured_storage(*, due_only: bool = False) -> ReconcileStats:
     """Reconcile configured storage once; preserve every unknown namespace."""
     if not settings.AGENT_TASK_ATTACHMENT_STORAGE_ROOT:
         raise RuntimeError("attachment storage is unavailable")
@@ -236,19 +255,20 @@ async def reconcile_configured_storage() -> ReconcileStats:
     present_namespaces = storage.list_namespaces()
     public = AttachmentNamespace(None, None, "public")
     async with async_session() as db:
-        stats = stats.plus(await reconcile_live_namespace(db, public, storage, now=datetime.now(UTC)))
+        stats = stats.plus(await reconcile_live_namespace(db, public, storage, now=datetime.now(UTC), due_only=due_only))
         known_namespaces.add(public.storage_namespace)
-        disposals = ()
-        if present_namespaces:
+        # A restart between unlink and commit can leave only the charge.
+        tracked = await db.scalars(text("SELECT DISTINCT storage_namespace FROM public.agent_attachment_retained"))
+        candidates = present_namespaces.union(tracked)
+        if candidates:
             disposals = (await db.scalars(
                 select(TenantAttachmentStorageDisposal).where(
-                    TenantAttachmentStorageDisposal.storage_namespace.in_(present_namespaces)
+                    TenantAttachmentStorageDisposal.storage_namespace.in_(candidates)
                 )
             )).all()
-        for disposal in disposals:
-            namespace = _namespace_for_disposal(disposal)
-            known_namespaces.add(namespace.storage_namespace)
-            if namespace.storage_namespace in present_namespaces:
+            for disposal in disposals:
+                namespace = _namespace_for_disposal(disposal)
+                known_namespaces.add(namespace.storage_namespace)
                 stats = stats.plus(await reconcile_disposed_namespace(db, disposal, storage))
 
     if settings.TENANT_MODE != "single":
@@ -280,7 +300,7 @@ async def reconcile_configured_storage() -> ReconcileStats:
             for namespace in namespaces:
                 known_namespaces.add(namespace.storage_namespace)
                 try:
-                    stats = stats.plus(await reconcile_live_namespace(db, namespace, storage, now=datetime.now(UTC)))
+                    stats = stats.plus(await reconcile_live_namespace(db, namespace, storage, now=datetime.now(UTC), due_only=due_only))
                 finally:
                     db.info.pop("tenant_binding", None)
                     db.info["tenant_binding"] = binding
@@ -290,3 +310,20 @@ async def reconcile_configured_storage() -> ReconcileStats:
     for namespace in sorted(unknown):
         logger.warning("preserving unknown historical attachment namespace %s", namespace)
     return stats.plus(ReconcileStats(preserved_unknown_namespaces=len(unknown)))
+
+
+async def retention_loop() -> None:
+    """Owned by the application lifespan, with busy retries and no overlap."""
+    from app.services.agent_runtime.task_attachments import AttachmentCapacityError
+
+    delay = 300
+    while True:
+        await asyncio.sleep(delay)
+        try:
+            await reconcile_configured_storage(due_only=True)
+            delay = 300
+        except AttachmentCapacityError:
+            delay = 30
+        except Exception:
+            logger.exception("private attachment retention pass failed")
+            delay = 300

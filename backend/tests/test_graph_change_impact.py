@@ -88,10 +88,11 @@ async def test_impact_report_persists_score_and_audit(db, admin_client, admin_us
     assert doc.graph_data == graph
 
     scope = app.dependency_overrides[get_request_scope]()
+    # Hide out-of-scope objects, including reports whose parent is no longer visible.
     scope.pl_scope = ProductLineScope(mode="EXPLICIT", codes=["other"])
-    assert (await admin_client.post("/api/change-impact/analyze", json=request)).status_code == 403
-    assert (await admin_client.get("/api/change-impact/" + report["id"])).status_code == 403
-    assert (await admin_client.get(f"/api/change-impact/fmea/{doc.fmea_id}")).status_code == 403
+    assert (await admin_client.post("/api/change-impact/analyze", json=request)).status_code == 404
+    assert (await admin_client.get("/api/change-impact/" + report["id"])).status_code == 404
+    assert (await admin_client.get(f"/api/change-impact/fmea/{doc.fmea_id}")).status_code == 404
     scope.pl_scope = ProductLineScope(mode="ALL", codes=None)
     scope.effective_factory_id = None
     scope.factory_scope.accessible_factory_ids = [uuid.uuid4()]

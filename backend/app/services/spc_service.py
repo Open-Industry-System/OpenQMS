@@ -3,14 +3,18 @@ import hashlib
 import json
 import math
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from statistics import mean, stdev
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import ARRAY, Uuid, and_, any_, cast, delete, false, func, select, true, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.deps import RequestScope
+from app.core.factory_scope import apply_scope_filter
+from app.core.permissions import Module
 from app.graph.deps import get_graph_repository
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
@@ -27,9 +31,15 @@ from app.models.spc import (
     SampleValue,
     SPCAlarm,
 )
-from app.schemas.spc import ControlLimitSnapshotOut, SPCAlarmReview, SPCReactionOut, SPCReactionRequest
+from app.schemas.spc import (
+    ControlLimitSnapshotOut,
+    ExternalDataIngestion,
+    SPCAlarmReview,
+    SPCReactionOut,
+    SPCReactionRequest,
+)
 from app.services.control_plan_measurement_service import specification_unit
-from app.services.version_service import list_control_plan_versions_in_use
+from app.services.fmea_link_access import locked_fmea_link
 from app.services.gauge_service import validate_gauge_for_use
 from app.services.grr_service import ACCEPTABLE_CONCLUSIONS
 from app.services.spc_calculation_engine import (
@@ -43,6 +53,7 @@ from app.services.spc_calculation_engine import (
     calculate_xbar_r_limits,
     evaluate_western_electric,
 )
+from app.services.version_service import list_control_plan_versions_in_use
 from app.utils.fmea_graph import GraphRisk
 
 # ─── FMEA Match Helpers ───
@@ -88,6 +99,7 @@ async def score_fmea_matches(
     db: AsyncSession, ic: InspectionCharacteristic, matches: list[dict],
 ) -> list[dict]:
     """Refresh scores for both cached and new matches in one scoped document query."""
+    matches = await current_alarm_recommendations(db, ic, matches)
     if not matches:
         return []
     ids = {uuid.UUID(item["fmea_id"]) for item in matches}
@@ -186,6 +198,37 @@ async def _enrich_recommendation(
     return enriched
 
 
+async def chart_fmea_ids(db, ic, ids):
+    if not ids:
+        return set()
+    return set(await db.scalars(select(FMEADocument.fmea_id).where(
+        FMEADocument.fmea_id.in_(ids),
+        FMEADocument.factory_id == ic.factory_id,
+        FMEADocument.product_line_code == ic.product_line,
+    )))
+
+
+async def current_alarm_recommendations(db, ic, recommendations):
+    """Recheck each cached or newly generated failure mode against its live source."""
+    checked = []
+    for entry in (recommendations or [])[:3]:
+        try:
+            identity = uuid.UUID(entry["fmea_id"])
+            node = entry["node_id"]
+        except (AttributeError, TypeError, ValueError, KeyError):
+            continue
+        if not isinstance(node, str) or not node:
+            continue
+        source = await db.scalar(select(FMEADocument.fmea_id).where(
+            FMEADocument.fmea_id == identity, FMEADocument.factory_id == ic.factory_id,
+            FMEADocument.product_line_code == ic.product_line,
+            FMEADocument.graph_data["nodes"].contains([{"id": node, "type": "FailureMode"}]),
+        ))
+        if source is not None:
+            checked.append(entry)
+    return checked
+
+
 async def _match_via_control_plan(
     db: AsyncSession,
     ic: InspectionCharacteristic,
@@ -210,7 +253,11 @@ async def _match_via_control_plan(
     fmea_ids = {fmea_id for fmea_id, _ in links}
     fmea_doc_map: dict[uuid.UUID, str] = {}
     if fmea_ids:
-        fmea_query = select(FMEADocument).where(FMEADocument.fmea_id.in_(fmea_ids))
+        fmea_query = select(FMEADocument).where(
+            FMEADocument.fmea_id.in_(fmea_ids),
+            FMEADocument.factory_id == ic.factory_id,
+            FMEADocument.product_line_code == ic.product_line,
+        )
         fmea_result = await db.execute(fmea_query)
         for fd in fmea_result.scalars().all():
             fmea_doc_map[fd.fmea_id] = fd.document_no
@@ -218,9 +265,9 @@ async def _match_via_control_plan(
     repo = await get_graph_repository(db)
     recommendations = []
     for fmea_id, source_node_id in links:
-        if not source_node_id:
+        if not source_node_id or fmea_id not in fmea_doc_map:
             continue
-        doc_no = fmea_doc_map.get(fmea_id, "")
+        doc_no = fmea_doc_map[fmea_id]
         chain = await repo.get_impact_chain(fmea_id, source_node_id)
         failure_modes = [n for n in chain.get("nodes", []) if n.get("type") == "FailureMode"]
 
@@ -254,7 +301,10 @@ async def _match_via_name(
         limit=5
     )
 
+    allowed = await chart_fmea_ids(db, ic, {uuid.UUID(step["fmea_id"]) for step in similar_steps})
     for step in similar_steps:
+        if uuid.UUID(step["fmea_id"]) not in allowed:
+            continue
         chain = await repo.get_impact_chain(
             fmea_id=uuid.UUID(step["fmea_id"]),
             node_id=step["node_id"]
@@ -284,8 +334,11 @@ async def _match_via_name(
             product_line_code=ic.product_line,
             limit=5
         )
+        allowed = await chart_fmea_ids(db, ic, {uuid.UUID(fm["fmea_id"]) for fm in similar_fms})
         for fm in similar_fms:
             fmea_id = fm["fmea_id"]
+            if uuid.UUID(fmea_id) not in allowed:
+                continue
             doc_no = fm.get("document_no", "")
             node_id = _extract_node_id(fm)
             key = (fmea_id, node_id)
@@ -329,7 +382,7 @@ async def match_fmea_for_alarm(
 
     # 排序并截取前 3
     recommendations.sort(key=lambda x: x["match_score"], reverse=True)
-    top_recs = await score_fmea_matches(db, ic, recommendations[:3])
+    top_recs = await score_fmea_matches(db, ic, recommendations)
 
     # 补充路径、起因和控制措施。
     repo = await get_graph_repository(db)
@@ -350,7 +403,7 @@ async def match_fmea_for_alarm(
 
 
 async def _add_audit_log_no_commit(
-    db: AsyncSession, user_id: uuid.UUID, action: str, table_name: str,
+    db: AsyncSession, user_id: uuid.UUID | None, action: str, table_name: str,
     record_id: uuid.UUID, changed_fields: Optional[dict] = None, *, factory_id: uuid.UUID | None = None,
 ) -> None:
     """db.add(AuditLog) + db.flush()，不 commit。"""
@@ -373,8 +426,77 @@ async def _create_audit_log(
     await db.commit()
 
 
+# Trial limits use a finite operating baseline. Frozen limits keep their
+# recorded source and do not need to read any trial history at ingestion.
+TRIAL_BATCHES = 256
+# Rule 7 has the longest window (15 points). A late insertion may also
+# affect up to 14 later endpoints. An I-MR range needs one preceding point.
+RULE_NEIGHBORS = 14
+ALARM_GROUP_SIZE = 64
+
+
+def alarm_groups(batch_ids: list[uuid.UUID]):
+    """Consume a bounded group including its alarm records and outbox before the next."""
+    for start in range(0, len(batch_ids), ALARM_GROUP_SIZE):
+        yield batch_ids[start:start + ALARM_GROUP_SIZE]
+
+
+def _active_batches(ic):
+    return select(SampleBatch).where(
+        SampleBatch.ic_id == ic.ic_id, SampleBatch.is_locked.is_(False),
+    )
+
+
+async def _trial_batches(db, ic):
+    recent = await db.scalars(_active_batches(ic).order_by(
+        SampleBatch.sampled_at.desc(), SampleBatch.batch_id.desc(),
+    ).limit(TRIAL_BATCHES))
+    return list(reversed(recent.all()))
+
+
+async def _readings(db, batches):
+    values = {b.batch_id: [] for b in batches}
+    if values:
+        rows = await db.execute(select(SampleValue.batch_id, SampleValue.value)
+            .where(SampleValue.batch_id == any_(cast(list(values), ARRAY(Uuid))))
+            .order_by(SampleValue.batch_id, SampleValue.sequence_no))
+        for batch_id, value in rows:
+            values[batch_id].append(float(value))
+    return values
+
+
+async def _affected_batches(db, ic, changed_ids):
+    """Two ordered index seeks per changed batch. Gaps between windows
+    need no values: only endpoints with complete local context can emit.
+    """
+    anchors = _active_batches(ic).where(SampleBatch.batch_id.in_(changed_ids)).subquery()
+    key = tuple_(SampleBatch.sampled_at, SampleBatch.batch_id)
+    pivot = tuple_(anchors.c.sampled_at, anchors.c.batch_id)
+    base = select(SampleBatch.batch_id).where(
+        SampleBatch.ic_id == ic.ic_id, SampleBatch.is_locked.is_(False),
+    ).correlate(anchors)
+    before = base.where(key < pivot).order_by(
+        SampleBatch.sampled_at.desc(), SampleBatch.batch_id.desc(),
+    ).limit(RULE_NEIGHBORS).lateral()
+    after = base.where(key >= pivot).order_by(
+        SampleBatch.sampled_at, SampleBatch.batch_id,
+    ).limit(RULE_NEIGHBORS + 1).lateral()
+    candidates = select(before.c.batch_id, false()).select_from(anchors.join(before, true())).union_all(
+        select(after.c.batch_id, true()).select_from(anchors.join(after, true())),
+    )
+    context = set()
+    affected = set()
+    for batch_id, evaluate in await db.execute(candidates):
+        context.add(batch_id)
+        if evaluate:
+            affected.add(batch_id)
+    batches = await db.scalars(_active_batches(ic).where(SampleBatch.batch_id.in_(context))
+                               .order_by(SampleBatch.sampled_at, SampleBatch.batch_id))
+    return batches.all(), affected
+
+
 async def _get_active_control_limits(
-    db: AsyncSession, ic: InspectionCharacteristic
+    db: AsyncSession, ic: InspectionCharacteristic, *, point_batches=None
 ) -> Dict[str, Any]:
     """Return current control limits: read snapshot if locked, else recalculate from samples."""
     if ic.control_limits_locked:
@@ -406,13 +528,7 @@ async def _get_active_control_limits(
 
         if snapshot:
             if ic.chart_type in {"p", "u"}:
-                result_batches = await db.execute(
-                    select(SampleBatch)
-                    .where(SampleBatch.ic_id == ic.ic_id)
-                    .where(SampleBatch.is_locked == False)
-                    .order_by(SampleBatch.sampled_at)
-                )
-                attr_batches = result_batches.scalars().all()
+                attr_batches = point_batches if point_batches is not None else await _trial_batches(db, ic)
                 cl_val = float(snapshot.cl)
                 ucl_list = []
                 lcl_list = []
@@ -448,35 +564,9 @@ async def _get_active_control_limits(
                     "r_cl": float(snapshot.r_cl) if snapshot.r_cl is not None else None,
                 }
 
-    # Not locked (or no snapshot found) — recalculate from samples
-    result = await db.execute(
-        select(SampleBatch, SampleValue)
-        .join(SampleValue, SampleBatch.batch_id == SampleValue.batch_id)
-        .where(SampleBatch.ic_id == ic.ic_id)
-        .where(SampleBatch.is_locked == False)
-        .order_by(SampleBatch.sampled_at, SampleValue.sequence_no)
-    )
-
-    batches: Dict[str, Any] = {}
-    for batch, value in result.all():
-        bid = str(batch.batch_id)
-        if bid not in batches:
-            batches[bid] = {"batch": batch, "values": []}
-        batches[bid]["values"].append(float(value.value))
-
-    batch_list = sorted(batches.values(), key=lambda x: x["batch"].sampled_at)
-
-    if ic.chart_type == "xbar_r":
-        values_2d = [b["values"] for b in batch_list]
-        return calculate_xbar_r_limits(values_2d) if len(values_2d) >= 2 else {}
-    elif ic.chart_type in {"p", "np", "c", "u"}:
-        result = await db.execute(
-            select(SampleBatch)
-            .where(SampleBatch.ic_id == ic.ic_id)
-            .where(SampleBatch.is_locked == False)
-            .order_by(SampleBatch.sampled_at)
-        )
-        attr_batches = result.scalars().all()
+    baseline = await _trial_batches(db, ic)
+    if ic.chart_type in {"p", "np", "c", "u"}:
+        attr_batches = baseline
         batch_data = [
             {"inspected_count": b.inspected_count, "defect_count": b.defect_count}
             for b in attr_batches
@@ -485,15 +575,19 @@ async def _get_active_control_limits(
         if len(batch_data) < 2:
             return {"status": "insufficient_subgroups"}
         calculator = {"p": calculate_p_limits, "np": calculate_np_limits, "c": calculate_c_limits, "u": calculate_u_limits}
-        limits = calculator[ic.chart_type](batch_data)
+        options = {}
+        if point_batches is not None and ic.chart_type in {"p", "u"}:
+            options["point_batches"] = [{"inspected_count": b.inspected_count} for b in point_batches]
+        limits = calculator[ic.chart_type](batch_data, **options)
         if all(batch["defect_count"] == 0 for batch in batch_data):
             limits["status"] = "zero_variation"
         return limits
-    else:
-        values_1d = []
-        for b in batch_list:
-            values_1d.extend(b["values"])
-        return calculate_imr_limits(values_1d) if len(values_1d) >= 2 else {}
+    readings = await _readings(db, baseline)
+    groups = [values for values in readings.values() if values]
+    if ic.chart_type == "xbar_r":
+        return calculate_xbar_r_limits(groups) if len(groups) >= 2 else {}
+    values = [value for group in groups for value in group]
+    return calculate_imr_limits(values) if len(values) >= 2 else {}
 
 
 async def create_inspection_characteristic(
@@ -794,9 +888,7 @@ async def lock_unlock_control_limits(
         r_ucl = limits.get("r_ucl")
         r_lcl = limits.get("r_lcl")
         r_cl = limits.get("r_cl")
-        baseline = await db.scalars(select(SampleBatch.batch_id).where(
-            SampleBatch.ic_id == ic.ic_id, SampleBatch.is_locked.is_(False),
-        ).order_by(SampleBatch.sampled_at, SampleBatch.batch_id))
+        baseline = [b.batch_id for b in await _trial_batches(db, ic)]
         plan_versions = list(dict.fromkeys(str(version.version_id) for version, _ in await _linked_plan_items(db, ic)))
         snapshot = ControlLimitSnapshot(
             ic_id=ic_id,
@@ -894,10 +986,25 @@ def _defect_count_error(chart_type: str, defects: int, count: int | None) -> str
     return None
 
 
+@dataclass(frozen=True)
+class MESMeasurementActor:
+    connection_id: uuid.UUID
+    external_id: str
+    path: Literal["push", "pull"]
+
+
 async def _create_sample_batch_inner(
-    db: AsyncSession, user_id: uuid.UUID, ic_id: uuid.UUID, data: dict
+    db: AsyncSession, user_id: uuid.UUID | None, ic_id: uuid.UUID, data: dict, *,
+    mes_actor: MESMeasurementActor | None = None,
 ) -> SampleBatch:
     """创建 SampleBatch + SampleValues + AuditLog，flush 但不 commit。"""
+    # Connector identity is supplied separately by the authenticated ingest
+    # path. A payload can neither impersonate a service nor override its actor.
+    if data.get("source") == "mes":
+        if mes_actor is None or user_id is not None:
+            raise ValueError("MES measurements require a connection actor only")
+    elif mes_actor is not None or user_id is None:
+        raise ValueError("Employee samples require an employee actor only")
     ic = await db.get(InspectionCharacteristic, ic_id, with_for_update={"key_share": True}, populate_existing=True)
     if not ic:
         raise ValueError("Inspection characteristic not found")
@@ -946,6 +1053,13 @@ async def _create_sample_batch_inner(
         "sample_record_id": record_id, "unit": unit, "equipment": data.get("equipment"),
         "source": data.get("source", "manual"), "reason": data.get("reason"),
     }
+    if mes_actor is not None:
+        trace.update(actor_type="mes_connection", actor_id=str(mes_actor.connection_id),
+                     external_id=mes_actor.external_id, ingestion_path=mes_actor.path)
+    if trace["source"] == "external" and not record_id:
+        # Older collectors send no record ID. Deduplicate identical normalized observations.
+        fingerprint = hashlib.sha256(json.dumps(trace, sort_keys=True).encode()).hexdigest()
+        record_id = trace["sample_record_id"] = f"external:{fingerprint}"
     digest = hashlib.sha256(json.dumps(trace, sort_keys=True).encode()).hexdigest()
     replaces = data.get("replaces_batch_id")
     existing = None
@@ -1018,7 +1132,7 @@ async def correct_sample_batch(
         await _add_audit_log_no_commit(db, user_id, "CORRECT", "sample_batches", original.batch_id, {
             "replacement_batch_id": str(replacement.batch_id), "reason": data["reason"],
         }, factory_id=ic.factory_id)
-        await _reevaluate_alarms_no_commit(db, ic)
+        await _reevaluate_alarms_no_commit(db, ic, [replacement.batch_id])
     await db.commit()
     await db.refresh(replacement)
     return replacement
@@ -1032,7 +1146,7 @@ async def add_sample_batch(
     if commit:
         ic = await get_inspection_characteristic(db, ic_id)
         if ic:
-            new_alarms = await _reevaluate_alarms_no_commit(db, ic)
+            new_alarms = await _reevaluate_alarms_no_commit(db, ic, [batch.batch_id])
             # Only write outbox if new alarms were actually created
             if new_alarms and ic.product_line:
                 from sqlalchemy import select
@@ -1069,28 +1183,19 @@ async def add_sample_batch(
     return batch
 
 
-async def _compute_chart_data(db: AsyncSession, ic: InspectionCharacteristic) -> Dict[str, Any]:
-    """Compute chart data points and active control limits for an inspection characteristic."""
-    # Fetch all unlocked batches with values ordered by sequence_no for determinism
-    result = await db.execute(
-        select(SampleBatch, SampleValue)
-        .join(SampleValue, SampleBatch.batch_id == SampleValue.batch_id)
-        .where(SampleBatch.ic_id == ic.ic_id)
-        .where(SampleBatch.is_locked == False)
-        .order_by(SampleBatch.sampled_at, SampleValue.sequence_no)
-    )
+async def _compute_chart_data(db: AsyncSession, ic: InspectionCharacteristic, *, batches=None) -> Dict[str, Any]:
+    """Interactive history and finite ingestion windows share the same point calculations."""
+    if batches is None:
+        batches = (await db.scalars(_active_batches(ic).order_by(SampleBatch.sampled_at, SampleBatch.batch_id))).all()
+    attr_batches = None
+    batch_list = []
+    if ic.chart_type in {"p", "np", "c", "u"}:
+        attr_batches = [b for b in batches if b.inspected_count and b.defect_count is not None]
+    else:
+        readings = await _readings(db, batches)
+        batch_list = [{"batch": b, "values": readings[b.batch_id]} for b in batches if readings[b.batch_id]]
 
-    batches: Dict[str, Any] = {}
-    for batch, value in result.all():
-        bid = str(batch.batch_id)
-        if bid not in batches:
-            batches[bid] = {"batch": batch, "values": []}
-        batches[bid]["values"].append(float(value.value))
-
-    batch_list = sorted(batches.values(), key=lambda x: x["batch"].sampled_at)
-
-    # Use the seam: locked -> snapshot, unlocked -> live calculation
-    limits = await _get_active_control_limits(db, ic)
+    limits = await _get_active_control_limits(db, ic, point_batches=attr_batches)
     control_limit_snapshot_id = limits.pop("_snapshot_id", None)
 
     if ic.chart_type == "xbar_r":
@@ -1108,13 +1213,6 @@ async def _compute_chart_data(db: AsyncSession, ic: InspectionCharacteristic) ->
                 "range_alarm_flags": [],
             })
     elif ic.chart_type in {"p", "np", "c", "u"}:
-        attr_result = await db.execute(
-            select(SampleBatch)
-            .where(SampleBatch.ic_id == ic.ic_id)
-            .where(SampleBatch.is_locked == False)
-            .order_by(SampleBatch.sampled_at)
-        )
-        attr_batches = attr_result.scalars().all()
         data_points = []
         for i, b in enumerate(attr_batches):
             if b.inspected_count is None or b.defect_count is None:
@@ -1189,52 +1287,62 @@ def _chart_violations(ic: InspectionCharacteristic, data_points: list[dict], lim
     return violations
 
 
-async def _reevaluate_alarms_no_commit(db: AsyncSession, ic: InspectionCharacteristic) -> list[SPCAlarm]:
-    """计算告警 + 生成 SPCAlarm 记录 + db.flush()，不 commit。
-    批量导入只创建 SPCAlarm，不自动创建 CAPA。
-    返回新创建的告警列表。"""
-    # Serialize a limit switch with alarm evaluation without blocking foreign-key
-    # checks for samples already added to this chart in the same transaction.
+async def _reevaluate_alarms_no_commit(
+    db: AsyncSession, ic: InspectionCharacteristic, changed_ids: list[uuid.UUID],
+) -> list[SPCAlarm]:
+    """Serialize writes with snapshot switches and bound each rule evaluation."""
     await db.refresh(ic, with_for_update={"key_share": True})
-    chart_data = await _compute_chart_data(db, ic)
-    data_points = chart_data["data_points"]
-    new_alarms: list[SPCAlarm] = []
+    new_alarms = []
+    if len(changed_ids) > ALARM_GROUP_SIZE:
+        raise ValueError("SPC alarm group too large")
+    batches, affected = await _affected_batches(db, ic, changed_ids)
+    chart = await _compute_chart_data(db, ic, batches=batches)
+    candidates = {}
+    for alarm in chart["_violations"]:
+        batch_id = chart["data_points"][alarm["batch_index"]]["batch_id"]
+        if batch_id in affected:
+            candidates[batch_id, alarm["rule_no"], alarm["series"]] = alarm["severity"]
+    if not candidates:
+        return []
 
-    # Create alarm records for new violations
-    for alarm in chart_data["_violations"]:
-        dp = data_points[alarm["batch_index"]]
-        batch_id = dp["batch_id"]
-        series = alarm["series"]
-        same_series = SPCAlarm.series == series
-        if series == "main":
-            same_series = or_(same_series, SPCAlarm.series.is_(None))
-        same_rule = (SPCAlarm.ic_id == ic.ic_id, SPCAlarm.factory_id == ic.factory_id,
-                     SPCAlarm.rule_no == alarm["rule_no"], same_series)
-        if await db.scalar(select(SPCAlarm.alarm_id).where(*same_rule, SPCAlarm.batch_id == batch_id).limit(1)):
-            continue
-        previous = await db.scalar(
-            select(SPCAlarm.alarm_id)
-            .join(SampleBatch, SampleBatch.batch_id == SPCAlarm.batch_id)
-            .where(*same_rule, SPCAlarm.status == "closed", SampleBatch.sampled_at < dp["sampled_at"])
-            .order_by(SampleBatch.sampled_at.desc(), SPCAlarm.triggered_at.desc(), SPCAlarm.alarm_id)
-            .limit(1)
+    # Legacy alarms with no series are main-chart alarms. A single
+    # indexed read replaces one existence query per historical violation.
+    series = func.coalesce(SPCAlarm.series, "main")
+    scope = (SPCAlarm.ic_id == ic.ic_id, SPCAlarm.factory_id == ic.factory_id)
+    existing = await db.execute(select(SPCAlarm.batch_id, SPCAlarm.rule_no, series)
+                                .where(*scope, SPCAlarm.batch_id.in_(affected)))
+    for key in existing:
+        candidates.pop(tuple(key), None)
+    if not candidates:
+        return []
+
+    # Only human-closed alarms can be predecessors. Fetch at most one
+    # link per rule and series for each affected point, in a single query.
+    targets = select(SampleBatch.batch_id, SampleBatch.sampled_at).where(
+        SampleBatch.batch_id.in_({key[0] for key in candidates}),
+    ).subquery()
+    previous = (select(SPCAlarm.alarm_id, SPCAlarm.rule_no, series.label("series"))
+        .join(SampleBatch, SampleBatch.batch_id == SPCAlarm.batch_id)
+        .where(*scope, SPCAlarm.status == "closed", SampleBatch.sampled_at < targets.c.sampled_at)
+        .distinct(SPCAlarm.rule_no, series)
+        .order_by(SPCAlarm.rule_no, series, SampleBatch.sampled_at.desc(),
+                  SPCAlarm.triggered_at.desc(), SPCAlarm.alarm_id)
+        .correlate(targets).lateral())
+    links = await db.execute(select(targets.c.batch_id, previous.c.rule_no,
+                                    previous.c.series, previous.c.alarm_id)
+                             .select_from(targets.join(previous, true())))
+    previous_ids = {(bid, n, kind): aid for bid, n, kind, aid in links}
+    for key, severity in candidates.items():
+        batch_id, rule_no, kind = key
+        record = SPCAlarm(
+            ic_id=ic.ic_id, factory_id=ic.factory_id, batch_id=batch_id,
+            previous_alarm_id=previous_ids.get(key),
+            control_limit_snapshot_id=chart["_control_limit_snapshot_id"],
+            rule_no=rule_no, series=kind, rules_version=ic.rules_version,
+            severity=severity, status="open",
         )
-
-        spc_alarm = SPCAlarm(
-            ic_id=ic.ic_id,
-            batch_id=batch_id,
-            previous_alarm_id=previous,
-            control_limit_snapshot_id=chart_data["_control_limit_snapshot_id"],
-            rule_no=alarm["rule_no"],
-            series=series,
-            rules_version=ic.rules_version,
-            severity=alarm["severity"],
-            status="open",
-            factory_id=ic.factory_id,
-        )
-        db.add(spc_alarm)
-        new_alarms.append(spc_alarm)
-
+        db.add(record)
+        new_alarms.append(record)
     await db.flush()
     return new_alarms
 
@@ -1255,8 +1363,9 @@ async def bulk_import_samples(
         return ImportResult(0, [ExcelImportError(0, "", "没有可导入的数据行")])
 
     await db.refresh(ic, with_for_update={"key_share": True})
+    incoming = [str(row.get("batch_no") or "") for row in rows]
     result = await db.execute(
-        select(SampleBatch.batch_no).where(SampleBatch.ic_id == ic.ic_id)
+        select(SampleBatch.batch_no).distinct().where(SampleBatch.ic_id == ic.ic_id, SampleBatch.batch_no.in_(incoming))
     )
     existing_batch_nos = {bn for (bn,) in result.all()}
 
@@ -1369,7 +1478,8 @@ async def bulk_import_samples(
             batch = await _create_sample_batch_inner(db, user_id, ic.ic_id, data)
             created.append(batch)
 
-        await _reevaluate_alarms_no_commit(db, ic)
+        for group in alarm_groups([batch.batch_id for batch in created]):
+            await _reevaluate_alarms_no_commit(db, ic, group)
         await db.commit()
     except ValueError as exc:
         await db.rollback()
@@ -1598,11 +1708,9 @@ async def confirm_alarm_fmea(
     fmea_id: uuid.UUID, node_id: str,
 ) -> None:
     alarm = await db.get(SPCAlarm, alarm_id, with_for_update=True, populate_existing=True)
-    if alarm is None:
+    if alarm is None or (alarm.ic_id, alarm.factory_id) != (ic.ic_id, ic.factory_id):
         raise LookupError("告警不存在")
-    fmea = await db.get(FMEADocument, fmea_id)
-    if not fmea or (fmea.factory_id, fmea.product_line_code) != (ic.factory_id, ic.product_line):
-        raise LookupError("FMEA 不在告警的工厂和产品线范围")
+    fmea = await locked_fmea_link(db, user_id, fmea_id, ic.factory_id, ic.product_line)
     bindings = [
         (version.source_fmea_version_id, item["source_fmea_node_id"])
         for version, item in await _linked_plan_items(db, ic)
@@ -1613,7 +1721,8 @@ async def confirm_alarm_fmea(
         permitted = False
         for bound_version_id, root in bindings:
             bound_version = await db.get(FMEAVersion, bound_version_id) if bound_version_id else None
-            if bound_version and (bound_version.factory_id, bound_version.fmea_id) != (ic.factory_id, fmea_id):
+            if bound_version_id and (not bound_version or
+                    (bound_version.factory_id, bound_version.fmea_id) != (ic.factory_id, fmea_id)):
                 continue
             graph = bound_version.snapshot if bound_version else (fmea.graph_data or {})
             if _failure_mode_belongs_to_step(graph, {root}, node_id):
@@ -1714,6 +1823,23 @@ async def create_capa_from_alarm(
     if not ic:
         raise ValueError("Inspection characteristic not found")
 
+    if alarm.factory_id != ic.factory_id:
+        raise LookupError("告警不存在")
+    if alarm.confirmed_fmea_id or alarm.confirmed_fmea_node_id:
+        fmea = await locked_fmea_link(db, user_id, alarm.confirmed_fmea_id, ic.factory_id, ic.product_line)
+        version_id = await confirmed_alarm_fmea_version(db, alarm)
+        graph = fmea.graph_data or {}
+        if version_id:
+            version = await db.get(FMEAVersion, uuid.UUID(version_id))
+            if not version or (version.fmea_id, version.factory_id) != (fmea.fmea_id, ic.factory_id):
+                raise LookupError("确认的 FMEA 版本不可用")
+            graph = version.snapshot
+        if not alarm.confirmed_fmea_node_id or not any(
+            node.get("type") == "FailureMode" and _extract_node_id(node) == alarm.confirmed_fmea_node_id
+            for node in graph.get("nodes", [])
+        ):
+            raise LookupError("确认的 FMEA 失效模式不可用")
+
     if alarm.linked_capa_id:
         capa = await db.get(CAPAEightD, alarm.linked_capa_id)
         if capa and (capa.factory_id, capa.product_line_code) == (ic.factory_id, ic.product_line):
@@ -1758,19 +1884,24 @@ async def create_capa_from_alarm(
     return capa
 
 
-async def ingest_external_data(db: AsyncSession, data: dict) -> SampleBatch:
-    ic_code = data["ic_code"]
-    result = await db.execute(
-        select(InspectionCharacteristic).where(InspectionCharacteristic.ic_code == ic_code)
+async def ingest_external_data(
+    db: AsyncSession, scope: RequestScope, data: ExternalDataIngestion,
+) -> SampleBatch:
+    # Lock the authorized chart through the sample, alarm and outbox transaction.
+    query = apply_scope_filter(
+        select(InspectionCharacteristic.ic_id).where(InspectionCharacteristic.ic_code == data.ic_code),
+        InspectionCharacteristic, Module.SPC, scope.factory_scope, scope.effective_factory_id,
+        scope.pl_scope, scope.user, db,
     )
-    ic = result.scalar_one_or_none()
-    if not ic:
-        raise ValueError(f"Inspection characteristic with code '{ic_code}' not found")
+    ic_id = await db.scalar(query.with_for_update())
+    if ic_id is None:
+        raise LookupError("检验特性不存在")
 
-    return await add_sample_batch(db, ic.created_by_id, ic.ic_id, {
-        "batch_no": data["batch_no"],
-        "sampled_at": data["sampled_at"],
-        "values": data["values"],
+    return await add_sample_batch(db, scope.user.user_id, ic_id, {
+        "batch_no": data.batch_no,
+        "sampled_at": data.sampled_at,
+        "sample_record_id": data.sample_record_id,
+        "values": data.values,
         "source": "external",
     })
 

@@ -1,0 +1,34 @@
+{
+	admin off
+}
+
+metrics.smartindustry.world {
+	root * /srv
+	header {
+		Content-Security-Policy "default-src 'none'; script-src 'self'; script-src-attr 'none'; connect-src https://a7s.ai/api/event; frame-ancestors https://qms.smartindustry.world; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-same-origin"
+		Cache-Control "no-store"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		Strict-Transport-Security "max-age=31536000"
+	}
+
+	@published {
+		expression `{env.OPENQMS_METRICS_ENABLED} == "true"`
+		method GET HEAD
+	}
+	handle @published {
+		@frame {
+			path /
+			header Sec-Fetch-Dest iframe
+		}
+		handle @frame {
+			file_server
+		}
+		@assets path /bridge.js /a7s-privacy.js /a7s-privacy.LICENSE.txt
+		handle @assets {
+			file_server
+		}
+		respond 404
+	}
+	respond 404
+}

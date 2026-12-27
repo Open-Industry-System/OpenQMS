@@ -18,6 +18,10 @@ PUBLIC = "20261225_r7_pfmea_impact"
 PUBLIC_PARENT = "20261205_r6_main_merge"
 TENANT = "tv026_r7_pfmea_impact"
 TENANT_PARENT = "tv025_r6_main_merge"
+PUBLIC_SECURITY_HEAD = "20261224_mes_scope"
+TENANT_SECURITY_HEAD = "tv028_mes_scope"
+PUBLIC_MERGED_HEAD = "20261227_r7_security_merge"
+TENANT_MERGED_HEAD = "tv029_r7_security_merge"
 R7_TABLES = {
     "agent_pfmea_impact_bindings",
     "agent_pfmea_impact_receipts",
@@ -29,14 +33,16 @@ def test_r7_revision_pair_advances_each_published_head_with_the_same_ddl():
     root = Path(__file__).resolve().parents[2]
     public = root / "alembic/versions" / f"{PUBLIC}.py"
     tenant = root / "alembic_tenant/versions" / f"{TENANT}.py"
-    for directory, head, parent in (
-        ("alembic", PUBLIC, PUBLIC_PARENT), ("alembic_tenant", TENANT, TENANT_PARENT),
+    for directory, revision, parent, security_head, merged_head in (
+        ("alembic", PUBLIC, PUBLIC_PARENT, PUBLIC_SECURITY_HEAD, PUBLIC_MERGED_HEAD),
+        ("alembic_tenant", TENANT, TENANT_PARENT, TENANT_SECURITY_HEAD, TENANT_MERGED_HEAD),
     ):
         config = Config()
         config.set_main_option("script_location", str(root / directory))
         scripts = ScriptDirectory.from_config(config)
-        assert scripts.get_heads() == [head]
-        assert scripts.get_revision(head).down_revision == parent
+        assert scripts.get_heads() == [merged_head]
+        assert scripts.get_revision(revision).down_revision == parent
+        assert set(scripts.get_revision(merged_head).down_revision) == {revision, security_head}
     assert public.read_text().replace(PUBLIC, TENANT).replace(PUBLIC_PARENT, TENANT_PARENT) == tenant.read_text()
 
 
@@ -160,16 +166,42 @@ def test_upgrade_preserves_r6_history_and_nonempty_r7_rejects_downgrade(mig_db_u
         engine.dispose()
 
 
+
+@pytest.mark.parametrize("predecessor", [PUBLIC, PUBLIC_SECURITY_HEAD])
+def test_public_merge_upgrades_both_published_heads_without_rewriting_r7_evidence(mig_db_url, predecessor):
+    config = _migration_config(mig_db_url)
+    command.upgrade(config, predecessor)
+    engine = _sync_engine(mig_db_url)
+    try:
+        if predecessor == PUBLIC:
+            with engine.begin() as db:
+                _insert_ledger(db, _seed_r6(db))
+        command.upgrade(config, "head")
+        with engine.connect() as db:
+            assert db.scalar(sa.text("SELECT version_num FROM alembic_version")) == PUBLIC_MERGED_HEAD
+            assert db.scalar(sa.text("SELECT count(*) FROM agent_pfmea_impact_receipts")) == (3 if predecessor == PUBLIC else 0)
+            assert db.scalar(sa.text("""
+                SELECT EXISTS (SELECT FROM pg_constraint WHERE conname = 'fk_mes_connections_factory_line')
+            """))
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.asyncio
-async def test_empty_and_r6_tenants_match_public_after_upgrade_and_become_current(mig_db_url):
+async def test_empty_and_existing_tenants_match_merged_public_schema(mig_db_url):
     from app.core.tenant_transaction import stable_tenant_lock_key
     from app.services.tenant_migrator import MaintenanceAttempt, maintenance_connection, migrate_if_needed
     from app.services.tenant_schema_diff import load_snapshot_manifest
 
-    await asyncio.to_thread(command.upgrade, _migration_config(mig_db_url), PUBLIC)
+    await asyncio.to_thread(command.upgrade, _migration_config(mig_db_url), "head")
     engine = create_async_engine(mig_db_url)
     try:
-        for existing in (False, True):
+        for predecessor, state in (
+            (None, "empty"),
+            (TENANT_PARENT, "r6_merged_head"),
+            (TENANT_SECURITY_HEAD, "mes_scope_head"),
+            (TENANT, "r7_impact_head"),
+        ):
             schema = f"tenant_r7_{uuid4().hex[:12]}"
             tenant = uuid4()
             attempt = MaintenanceAttempt(tenant, schema, 1, uuid4(), 0, stable_tenant_lock_key(tenant))
@@ -181,11 +213,9 @@ async def test_empty_and_r6_tenants_match_public_after_upgrade_and_become_curren
                     VALUES (:id,'R7 migration',:slug,:slug,:schema,'provisioning',1,:attempt)
                 """), {"id": tenant, "slug": str(tenant), "schema": schema, "attempt": attempt.attempt_id})
             async with maintenance_connection(engine, attempt) as maintenance:
-                if existing:
-                    await maintenance.run_migration(TENANT_PARENT)
-                    assert await maintenance.schema_state() == "r7_predecessor"
-                else:
-                    assert await maintenance.schema_state() == "empty"
+                if predecessor is not None:
+                    await maintenance.run_migration(predecessor)
+                assert await maintenance.schema_state() == state
                 await migrate_if_needed(maintenance, attempt)
                 assert await maintenance.schema_state() == "current"
                 assert await maintenance.compare_schema("public", load_snapshot_manifest()) == []

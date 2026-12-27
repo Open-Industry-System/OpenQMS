@@ -23,6 +23,8 @@ from app.models.agent_runtime_event import AgentResult
 from app.models.agent_task import AgentRun, AgentTask
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
+from app.services.agent.assistant_capacity import AssistantBusy, inference_slot
+from app.services.agent_runtime import task_service
 from app.services.agent_runtime import pfmea_impact_history as history
 from app.services.agent_runtime import pfmea_impact_tasks as tasks
 from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, _no_wait, lock_employee_acl
@@ -75,6 +77,12 @@ async def _operation(db: AsyncSession, *, require_pilot: bool = True):
         if require_pilot and _active_pilot(db, binding) is None:
             raise _unavailable()
         yield binding
+    except task_service.TaskCreationLimit:
+        await db.rollback()
+        raise HTTPException(429, "TASK_CREATION_LIMIT", headers=_NO_STORE) from None
+    except AssistantBusy:
+        await db.rollback()
+        raise HTTPException(429, "MODEL_LAUNCH_BUSY", headers={**_NO_STORE, "Retry-After": "5"}) from None
     except ControlFenceBusy:
         await db.rollback()
         raise HTTPException(503, "Impact assessment unavailable", headers=_NO_STORE) from None
@@ -198,9 +206,14 @@ async def launch_task(
     # The workflow releases its transactions between Pi callbacks. Hold only
     # the actor ID across those rollbacks and resolve all authority again.
     actor = SimpleNamespace(user=SimpleNamespace(user_id=scope.user.user_id))
-    async with _operation(db):
-        await _owned_task(db, actor, report_id, task_id)
-        await launch_impact_task(db, actor, task_id)
+    async with _operation(db) as tenant:
+        task = await _owned_task(db, actor, report_id, task_id)
+        if task.status == "blocked_capability":
+            async with inference_slot(db.bind, tenant.schema_name, actor.user.user_id):
+                await launch_impact_task(db, actor, task_id)
+        else:
+            # Progress and duplicate requests do not start Pi or occupy a slot.
+            await launch_impact_task(db, actor, task_id)
         return await _reply(db, await _current_task_payload(db, actor, report_id, task_id))
 
 

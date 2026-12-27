@@ -12,6 +12,7 @@ import "dayjs/locale/zh-cn";
 import "dayjs/locale/en";
 import i18n from "./i18n";
 import App from "./App";
+import { startAnalytics } from "./utils/a7s";
 import { darkTheme } from "./utils/darkTheme";
 
 // Static messages, notifications and confirmation dialogs mount outside the app provider.
@@ -50,6 +51,8 @@ function I18nConfigProvider({ children }: { children: React.ReactNode }) {
     </ConfigProvider>
   );
 }
+
+startAnalytics();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

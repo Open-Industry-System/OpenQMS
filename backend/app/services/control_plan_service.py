@@ -446,6 +446,31 @@ async def update_control_plan(
     return cp
 
 
+async def stage_legacy_classifications(db: AsyncSession, cp: ControlPlan, changes, *, scope) -> None:
+    """Apply one locked draft edit. The caller commits the SC links with this edit."""
+    from app.core.factory_scope import authorize_object
+    from app.core.permissions import Module, PermissionLevel
+
+    if not changes:
+        return
+    expected = cp.lock_version
+    fresh = await authorize_object(db, scope, ControlPlan, cp.cp_id, Module.PLANNING, PermissionLevel.EDIT, lock=True)
+    if fresh.status != "draft" or fresh.lock_version != expected:
+        raise ValueError("控制计划已变化，请刷新后重试")
+    edits = []
+    for item, new_class in changes:
+        if (item.cp_id != fresh.cp_id or item.factory_id != fresh.factory_id
+                or item.source_characteristic_ref is not None or new_class not in ("CC", "SC")):
+            raise ValueError("仅允许同步同一控制计划的旧版草稿行")
+        edits.append({"item_id": str(item.item_id), "before": item.special_class, "after": new_class})
+    for item, new_class in changes:
+        item.special_class = new_class
+    fresh.lock_version += 1
+    fresh.updated_by = scope.user.user_id
+    await create_audit_log(db, scope.user.user_id, "UPDATE", "control_plans", fresh.cp_id,
+                           {"special_class": edits, "lock_version": fresh.lock_version})
+
+
 async def delete_control_plan(
     db: AsyncSession, cp: ControlPlan, user_id: uuid.UUID, scope=None
 ) -> None:

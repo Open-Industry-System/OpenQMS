@@ -332,10 +332,11 @@ class SPCAlarmListResponse(BaseModel):
 # ============ External Ingestion ============
 
 class ExternalDataIngestion(BaseModel):
-    ic_code: str
-    batch_no: str
-    values: List[float]
+    ic_code: SampleIdentity
+    batch_no: str = Field(min_length=1, max_length=50)
+    values: List[Annotated[FiniteFloat, Field(strict=True)]] = Field(min_length=1, max_length=10)
     sampled_at: datetime
+    sample_record_id: SampleIdentity | None = None
 
 
 # ============ FMEA Match Recommendation ============

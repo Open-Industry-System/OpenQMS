@@ -1,10 +1,12 @@
 import hmac
 import logging
-import time
+import re
 import uuid
-from collections import defaultdict
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,11 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.deps import RequestScope, get_current_user, get_request_scope
 from app.core.factory_scope import get_user_product_line_codes
+from app.core.password_checks import VerificationBusy, check_password
 from app.core.permissions import Module, PermissionLevel, require_permission
 from app.core.security import (
+    TENANT_AUDIENCE,
+    TENANT_ISSUER,
+    blocked_public_password,
     create_access_token,
-    PUBLISHED_DEMO_PASSWORDS,
-    has_published_admin_password,
     decode_refresh_token,
     verify_password,
 )
@@ -33,38 +37,19 @@ from app.schemas.auth import (
     UserResponse,
     UserUpdateRequest,
 )
-from app.services import factory_service, user_service
+from app.services import employee_login_limiter, factory_service, preview_login_limiter, user_service
 from app.services.permission_service import get_role_permissions
 from app.services.refresh_session_service import (
     issue_refresh_session,
-    rotate_refresh_session,
+    legacy_session_id,
     revoke_refresh_session,
+    rotate_refresh_session,
     upgrade_legacy_refresh_token,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 logger = logging.getLogger("app.auth")
-
-# --- Login rate limiting (in-memory, per-IP) ---
-_LOGIN_RATE_LIMIT = 10       # max attempts
-_LOGIN_RATE_WINDOW = 300     # 5-minute window
-_login_attempts: dict[str, list[float]] = defaultdict(list)
-
-
-def _check_login_rate_limit(client_ip: str) -> None:
-    """Raise 429 if client_ip exceeds login rate limit."""
-    now = time.time()
-    cutoff = now - _LOGIN_RATE_WINDOW
-    attempts = _login_attempts[client_ip]
-    # Purge expired entries
-    _login_attempts[client_ip] = [t for t in attempts if t > cutoff]
-    if len(_login_attempts[client_ip]) >= _LOGIN_RATE_LIMIT:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="登录尝试过于频繁，请 5 分钟后再试",
-        )
-    _login_attempts[client_ip].append(now)
 
 
 async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
@@ -127,15 +112,87 @@ async def build_user_response(user: User, db: AsyncSession) -> UserResponse:
     )
 
 
+_COOKIE_PATH = "/api/auth"
+_COOKIE_PREFIX = "oq_refresh_"
+
+
+def _browser_session(request: Request, *, login: bool = False) -> str | None:
+    """Only a same-origin browser with a non-simple header may use a cookie."""
+    headers = request.headers
+    marker = headers.get("x-openqms-browser")
+    origin = headers.get("origin")
+    site = headers.get("sec-fetch-site")
+    if marker is None and site is None and origin is None:
+        return None  # Native clients must supply their own JSON credential.
+    host = headers.get("host")
+    if (not marker or not host or site not in (None, "same-origin")
+            or origin not in (f"https://{host}", f"http://{host}")
+            or (request.url.scheme == "https" and not origin.startswith("https://"))):
+        raise HTTPException(status_code=403, detail="Same-origin browser request required")
+    if login:
+        if marker != "login":
+            raise HTTPException(status_code=403, detail="Invalid browser login")
+    else:
+        try:
+            if str(uuid.UUID(marker)) != marker:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=401, detail="Invalid browser session") from None
+    return marker
+
+
+def _secure_cookie(request: Request) -> bool:
+    return (getattr(settings, "OPENQMS_PROFILE", None) == "production"
+            or request.url.scheme == "https" or request.headers.get("origin", "").startswith("https://"))
+
+
+def _browser_response(request: Request, session_id: uuid.UUID, expires: datetime,
+                      result: TokenResponse | RefreshTokenResponse) -> Response:
+    response = JSONResponse(jsonable_encoder(result, exclude={"refresh_token"}),
+                            headers={"Cache-Control": "no-store"})
+    # Session-specific names isolate late rotation and logout responses from a new login.
+    name = _COOKIE_PREFIX + str(session_id)
+    secure = _secure_cookie(request)
+    if isinstance(result, TokenResponse):
+        for old in request.cookies:
+            if old != name and re.fullmatch(_COOKIE_PREFIX + r"[0-9a-f-]{36}", old):
+                response.delete_cookie(old, path=_COOKIE_PATH, secure=secure, httponly=True, samesite="strict")
+    response.set_cookie(name, result.refresh_token, expires=expires, path=_COOKIE_PATH,
+                        secure=secure, httponly=True, samesite="strict")
+    return response
+
+
+def _refresh_credential(request: Request, req: RefreshTokenRequest | None) -> tuple[str, str | None, dict | None]:
+    sid = _browser_session(request)
+    if sid is None:
+        if req is None:
+            raise HTTPException(status_code=401, detail="Missing refresh token")
+        return req.refresh_token, None, _verified_refresh(request, req.refresh_token)
+    token = request.cookies.get(_COOKIE_PREFIX + sid)
+    claims = _verified_refresh(request, token) if token else None
+    if req is not None or not claims or claims.get("sid") != sid:
+        raise HTTPException(status_code=401, detail="Invalid browser session")
+    return token, sid, claims
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    client_ip = request.client.host if request.client else "unknown"
-    _check_login_rate_limit(client_ip)
+    browser = _browser_session(request, login=True)
+    client_ip = preview_login_limiter.client_source(request)
+    tenant = getattr(request.state, "tenant", None)
+    tenant_id = str(tenant.id) if tenant else None
+    reservations = await employee_login_limiter.reserve(db, req.username, client_ip, tenant_id or "")
     user_agent = request.headers.get("user-agent", "")
     result = await db.execute(select(User).where(User.username == req.username))
     user = result.scalar_one_or_none()
     verified_password_hash = user.password_hash if user is not None else None
-    if user is None or not verify_password(req.password, verified_password_hash):
+    try:
+        valid = await check_password(req.password, verified_password_hash, verify_password)
+    except VerificationBusy:
+        await employee_login_limiter.refund(db, reservations)
+        await db.commit()
+        raise HTTPException(429, "登录请求繁忙，请稍后重试", headers={"Retry-After": "1"}) from None
+    if not valid or user is None:
         logger.warning("AUTH_LOGIN_FAILED username=%s ip=%s ua=%s", req.username, client_ip, user_agent[:200])
         db.add(LoginAuditLog(
             username=req.username, user_id=None, success=False,
@@ -169,11 +226,10 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         ))
         await db.commit()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account deactivated")
-    if (not settings.E2E_MODE and user.role_definition.bypass_row_level_security
-            and req.password in PUBLISHED_DEMO_PASSWORDS):
+    if await blocked_public_password(user, req.password):
         db.add(LoginAuditLog(
             username=user.username, user_id=user.user_id, success=False,
-            failure_reason="Published administrator password requires private reset",
+            failure_reason="Published password requires private reset",
             ip_address=client_ip, user_agent=user_agent,
         ))
         # Invalidate existing refresh families as well as denying a new login.
@@ -182,31 +238,23 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
         user.refresh_token = None
         user.refresh_token_expires = None
         await db.commit()
-        raise HTTPException(status_code=403, detail="管理员密码须通过私密初始化命令更换")
-    # Build JWT payload — include tenant_id when request has a resolved tenant
-    tenant = getattr(request.state, "tenant", None)
-    token_data = {
-        "sub": str(user.user_id),
-        "role_id": str(user.role_id),
-        "factory_id": str(user.factory_id) if user.factory_id else None,
-    }
-    if tenant:
-        token_data["tenant_id"] = str(tenant.id)
-    token = create_access_token(data=token_data)
+        raise HTTPException(status_code=403, detail="公开演示密码不可用，请通过私密渠道重置")
+    session_id = uuid.uuid4()
     refresh_token, _refresh_expires = await issue_refresh_session(
-        db,
-        user.user_id,
-        tenant_id=str(tenant.id) if tenant else None,
+        db, user.user_id, tenant_id=tenant_id, session_id=session_id,
     )
+    token = _session_access(user, session_id, tenant_id)
     db.add(LoginAuditLog(
         username=user.username, user_id=user.user_id, success=True,
         failure_reason=None, ip_address=client_ip, user_agent=user_agent,
     ))
+    await employee_login_limiter.refund(db, reservations)
     await db.commit()
     await db.refresh(user, ["updated_at"])
     logger.info("AUTH_LOGIN_SUCCESS user_id=%s username=%s role=%s ip=%s", user.user_id, user.username, user.role_definition.role_key, client_ip)
     user_resp = await build_user_response(user, db)
-    return TokenResponse(access_token=token, refresh_token=refresh_token, user=user_resp)
+    result = TokenResponse(access_token=token, refresh_token=refresh_token, user=user_resp)
+    return _browser_response(request, session_id, _refresh_expires, result) if browser else result
 
 
 @router.post("/register", response_model=UserResponse)
@@ -340,10 +388,37 @@ async def me(user: User = Depends(get_current_user), db: AsyncSession = Depends(
     return await build_user_response(user, db)
 
 
+def _session_access(user: User, session_id: uuid.UUID, tenant_id: str | None) -> str:
+    claims = {
+        "sub": str(user.user_id),
+        "sid": str(session_id),
+        "jti": str(uuid.uuid4()),
+        "role_id": str(user.role_id),
+        "factory_id": str(user.factory_id) if user.factory_id else None,
+    }
+    if tenant_id:
+        claims["tenant_id"] = tenant_id
+    return create_access_token(data=claims)
+
+
+def _verified_refresh(request: Request, raw_token: str) -> dict | None:
+    payload = decode_refresh_token(raw_token)
+    if payload is None:
+        return None
+    tenant = getattr(request.state, "tenant", None)
+    if tenant is None:
+        return None if payload.get("tenant_id") or payload.get("aud") or payload.get("iss") else payload
+    if payload.get("tenant_id") != str(tenant.id):
+        return None
+    if payload.get("iss") != TENANT_ISSUER or payload.get("aud") != TENANT_AUDIENCE:
+        return None
+    return payload
+
+
 @router.post("/refresh", response_model=RefreshTokenResponse)
-async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSession = Depends(get_db)):
+async def refresh_token(request: Request, req: RefreshTokenRequest | None = None, db: AsyncSession = Depends(get_db)):
+    raw_token, browser_sid, payload = _refresh_credential(request, req)
     client_ip = request.client.host if request.client else "unknown"
-    payload = decode_refresh_token(req.refresh_token)
     if payload is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     user_id = payload.get("sub")
@@ -357,7 +432,7 @@ async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSes
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account deactivated")
 
-    if has_published_admin_password(user):
+    if await blocked_public_password(user):
         from app.services.refresh_session_service import revoke_all_refresh_sessions
         await revoke_all_refresh_sessions(db, user.user_id)
         user.refresh_token = None
@@ -365,17 +440,14 @@ async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSes
         await db.commit()
         raise HTTPException(status_code=401, detail="Invalid refresh token")
 
-    # Preserve multi-tenant claims in refreshed tokens. Prefer the signed claim;
-    # request-resolved tenant is only needed while upgrading legacy tokens.
-    tenant = getattr(request.state, "tenant", None)
-    tenant_id = payload.get("tenant_id") or (str(tenant.id) if tenant else None)
+    tenant_id = payload.get("tenant_id")
     if "sid" in payload:
-        rotated = await rotate_refresh_session(db, user, req.refresh_token, payload)
+        rotated = await rotate_refresh_session(db, user, raw_token, payload)
     else:
         rotated = await upgrade_legacy_refresh_token(
             db,
             user,
-            req.refresh_token,
+            raw_token,
             tenant_id=tenant_id,
         )
     if rotated is None:
@@ -385,23 +457,22 @@ async def refresh_token(req: RefreshTokenRequest, request: Request, db: AsyncSes
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
     new_refresh, _new_expires = rotated
 
-    token_data = {
-        "sub": str(user.user_id),
-        "role_id": str(user.role_id),
-        "factory_id": str(user.factory_id) if user.factory_id else None,
-    }
-    if tenant_id:
-        token_data["tenant_id"] = tenant_id
-    new_access = create_access_token(data=token_data)
+    session_id = uuid.UUID(payload["sid"]) if "sid" in payload else legacy_session_id(raw_token)
+    new_access = _session_access(user, session_id, tenant_id)
     await db.commit()
     logger.info("AUTH_REFRESH_SUCCESS user_id=%s ip=%s", user.user_id, client_ip)
-    return RefreshTokenResponse(access_token=new_access, refresh_token=new_refresh)
+    response = RefreshTokenResponse(access_token=new_access, refresh_token=new_refresh)
+    return _browser_response(request, session_id, _new_expires, response) if browser_sid else response
 
 
 @router.post("/logout", status_code=204)
-async def logout(req: RefreshTokenRequest, db: AsyncSession = Depends(get_db)):
-    payload = decode_refresh_token(req.refresh_token)
+async def logout(request: Request, req: RefreshTokenRequest | None = None, db: AsyncSession = Depends(get_db)):
+    raw_token, browser_sid, payload = _refresh_credential(request, req)
     if payload is not None:
-        await revoke_refresh_session(db, req.refresh_token, payload)
+        await revoke_refresh_session(db, raw_token, payload)
         await db.commit()
-    return Response(status_code=204)
+    response = Response(status_code=204)
+    if browser_sid:
+        response.delete_cookie(_COOKIE_PREFIX + browser_sid, path=_COOKIE_PATH,
+                               secure=_secure_cookie(request), httponly=True, samesite="strict")
+    return response

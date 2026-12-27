@@ -9,7 +9,7 @@ from alembic.config import Config
 MAIN_HEAD = "20261202_agent_scar_drafts"
 R6_HEAD = "20261118_r6_security_merge"
 R6_PREVIEW_HEAD = "20261116_r6_local_capa_sources"
-HEAD = "20261225_r7_pfmea_impact"
+MERGED_HEAD = "20261227_r7_security_merge"
 
 
 def _config(url):
@@ -66,7 +66,7 @@ def test_merge_upgrade_preserves_both_agent_table_families(mig_db_url, predecess
         command.upgrade(config, "head")
         command.upgrade(config, "head")
         with engine.connect() as connection:
-            assert connection.scalars(sa.text("SELECT version_num FROM public.alembic_version")).all() == [HEAD]
+            assert connection.scalars(sa.text("SELECT version_num FROM public.alembic_version")).all() == [MERGED_HEAD]
             if query is not None:
                 assert connection.execute(query, ids).scalar_one() == before
             inspector = sa.inspect(connection)

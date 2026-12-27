@@ -441,8 +441,13 @@ test.describe("Manager 多厂线范围", () => {
   });
 });
 
-test("AUTH-14 同一浏览器实际退出 Admin、登录 Viewer 后清理旧厂线、任务与集团入口", async ({ page }) => {
-  await dashboard(page);
+// This test intentionally revokes a real session. Never log out the stored
+// admin session shared by the other independent browser contexts.
+base("AUTH-14 同一浏览器实际退出 Admin、登录 Viewer 后清理旧厂线、任务与集团入口", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("openqms_locale", "zh-CN"));
+  await page.goto("/login");
+  await login(page, "admin");
+  const previousSession = await authHeaders(page);
   const admin = await me(page);
   expect(admin.role_key).toBe("admin");
   expect((await apiGet(page, "/group/dashboard")).ok()).toBe(true);
@@ -473,6 +478,10 @@ test("AUTH-14 同一浏览器实际退出 Admin、登录 Viewer 后清理旧厂�
     await page.locator("header").getByText(admin.display_name ?? admin.username, { exact: true }).hover();
     await page.getByText("退出登录", { exact: true }).click();
     await login(page, "viewer");
+    await expect.poll(async () => {
+      const response = await page.request.get("/api/auth/me", { headers: previousSession });
+      return response.status();
+    }, { message: "已退出的管理员会话不能再次访问个人资料" }).toBe(401);
   } finally {
     releaseOld();
   }

@@ -26,8 +26,11 @@ def test_r7_policy_requires_exact_private_profile_and_live_installation_pins(mon
     from app.services.agent_runtime.pfmea_impact_tasks import R7_PLUGIN_KEY, R7_PROFILE
 
     tenant_id, installation_id = uuid4(), uuid4()
+    recipient = dict(credential_ref="r5-env:R5_MODEL_CREDENTIAL_R7_TEST", kind="local", provider="openai",
+        api_protocol="chat_completions", model="synthetic", base_url="http://127.0.0.1:1234/v1",
+        allowed_addresses=["127.0.0.1"])
     approval_policy = {
-        "schema_version": 2, "profile": R7_PROFILE,
+        "schema_version": 3, "profile": R7_PROFILE, "model_recipients": [recipient],
         "tenant_id": str(tenant_id), "tenant_generation": 5, "installation_id": str(installation_id),
         "credential_epoch": 2, "plugin_version": "1.0.0",
         "expires_at": (datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
@@ -45,6 +48,7 @@ def test_r7_policy_requires_exact_private_profile_and_live_installation_pins(mon
         plugin_key=R7_PLUGIN_KEY, enabled=True,
     )
     assert pilot.verify(binding, SimpleNamespace(**installation)) is pilot
+    assert [value.model_dump(mode="json") for value in pilot.model_recipients] == [recipient]
     assert pilot.fingerprint() == load().fingerprint()
     for patch in (
         {"plugin_key": "openqms.controlled-d5-model"}, {"credential_epoch": 3},
@@ -58,7 +62,13 @@ def test_r7_policy_requires_exact_private_profile_and_live_installation_pins(mon
     for patch in (
         {"profile": "model_d5_proposal_r6_v1"}, {"schema_version": 1},
         {"tenant_generation": True}, {"unrecognized": "never accepted"},
-        {"expires_at": "invalid"},
+        {"expires_at": "invalid"}, {"model_recipients": []}, {"model_recipients": [recipient, recipient]},
+        {"model_recipients": [recipient | {"profile": R7_PROFILE}]},
+        {"model_recipients": [recipient | {"kind": "cloud"}]},
+        {"model_recipients": [recipient | {"allowed_addresses": ["192.0.2.1"]}]},
+        {"model_recipients": [{key: value for key, value in recipient.items() if key != "api_protocol"}]},
     ):
         current[0] = approval_policy | patch
         assert load() is None
+    current[0] = {key: value for key, value in approval_policy.items() if key != "model_recipients"}
+    assert load() is None

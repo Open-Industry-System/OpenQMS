@@ -63,7 +63,7 @@ def test_paired_protocol_deltas_preserve_published_parents_and_single_heads():
     for directory in ('alembic', 'alembic_tenant'):
         config = Config(); config.set_main_option('script_location', str(root / directory))
         assert ScriptDirectory.from_config(config).get_heads() == [
-            '20261225_r7_pfmea_impact' if directory == 'alembic' else 'tv026_r7_pfmea_impact']
+            '20261227_r7_security_merge' if directory == 'alembic' else 'tv029_r7_security_merge']
 
 
 @pytest.mark.asyncio
@@ -152,7 +152,7 @@ async def test_historical_responses_tenant_protocol_column_has_full_parity(mig_d
 
 @pytest.mark.asyncio
 async def test_current_tenant_protocol_column_has_full_parity(mig_db_url, monkeypatch):
-    await _assert_tenant_protocol_parity(mig_db_url, monkeypatch, 'head', 'tv026_r7_pfmea_impact')
+    await _assert_tenant_protocol_parity(mig_db_url, monkeypatch, 'head', 'tv029_r7_security_merge')
 
 
 async def _assert_tenant_protocol_parity(mig_db_url, monkeypatch, public, tenant_revision):

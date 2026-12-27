@@ -11,6 +11,10 @@ class LoginRequest(BaseModel):
 
 
 def validate_password_complexity(v: str) -> str:
+    from app.core.security import PUBLISHED_DEMO_PASSWORDS
+
+    if v in PUBLISHED_DEMO_PASSWORDS:
+        raise ValueError("不能使用公开演示密码")
     if len(v) < 8:
         raise ValueError("密码长度至少为8位")
     if not re.search(r"[A-Z]", v):
@@ -96,5 +100,5 @@ class RefreshTokenRequest(BaseModel):
 
 class RefreshTokenResponse(BaseModel):
     access_token: str
-    refresh_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"

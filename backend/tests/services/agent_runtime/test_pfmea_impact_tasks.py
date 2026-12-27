@@ -251,3 +251,41 @@ async def test_scope_aba_invalidates_old_approval_and_old_task_binding(impact_ca
         }))
         new = await tasks.load_binding(db, fresh.task_id)
         assert old.target.scope_generation != new.target.scope_generation
+
+
+@pytest.mark.requires_db
+@pytest.mark.asyncio
+async def test_pfmea_and_report_assistant_share_the_final_creation_slot(impact_case, monkeypatch):
+    import asyncio
+
+    from app.models.agent_task import AgentTask
+    from app.services.agent_runtime import pfmea_impact_tasks as tasks, task_service
+
+    c = impact_case
+    employee_tasks = select(func.count()).select_from(AgentTask).where(AgentTask.initiator_id == c.user_id)
+    async with c.session() as db:
+        initial_count = await db.scalar(employee_tasks)
+    assert initial_count >= 1
+    monkeypatch.setattr(task_service, "TASKS_PER_HOUR", initial_count + 1)
+
+    async def create_impact():
+        async with c.session() as db:
+            try:
+                return await tasks.create_task(db, c.impact_scope, c.r7_request)
+            except task_service.TaskCreationLimit:
+                return None
+
+    assistant_request = dict(c.create_body, request_key="r6-competes-for-final-slot")
+    impact, assistant = await asyncio.wait_for(asyncio.gather(
+        create_impact(), c.client.post("/api/agent/tasks", json=assistant_request),
+    ), timeout=15)
+    if impact is None:
+        assert assistant.status_code == 201, assistant.text
+        replay = await c.client.post("/api/agent/tasks", json=assistant_request)
+        assert replay.status_code == 201 and replay.json()["task_id"] == assistant.json()["task_id"]
+    else:
+        assert assistant.status_code == 429 and assistant.json() == {"detail": "TASK_CREATION_LIMIT"}
+        replay = await create_impact()
+        assert replay.replayed and replay.task_id == impact.task_id
+    async with c.session() as db:
+        assert await db.scalar(employee_tasks) == initial_count + 1

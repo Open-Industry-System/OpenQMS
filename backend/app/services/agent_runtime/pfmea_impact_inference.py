@@ -153,15 +153,8 @@ async def infer_action(db, current, recheck):
 
     current = await recheck()
     row = await _deployment(db, current.pilot, deployment_id)
-    model_egress.require_local_impact_recipient(row.kind, row.allowed_addresses)
-    resolver = db.info.get("r5_credential_resolver")
-    secret = resolver(row.credential_ref) if callable(resolver) else None
-    if not isinstance(secret, str) or not secret:
-        raise ImpactRuntimeUnavailable()
-
     messages = await _messages(db, current)
-    options = dict(transport=model_egress.PinnedTransport(row), api_protocol=model_egress._api_protocol(row))
-    client = provider_adapter.build_deployment_client(row.provider, row.model, row.base_url, secret, **options)
+    client = model_egress.build_approved_client(db, current.pilot, row)
     try:
         await db.rollback()
         with suppress_sdk_payload_logs():

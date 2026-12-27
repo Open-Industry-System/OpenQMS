@@ -21,6 +21,7 @@ from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.fmea import FMEADocument
 from app.schemas.pfmea_impact import CapaImpactBinding
+from app.services.agent_runtime import task_service
 from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, _no_wait, lock_employee_acl
 from app.services.agent_runtime.d4_text_delivery import _digest
 from app.services.capa_current_access import current_module_access, require_business_namespace
@@ -283,12 +284,16 @@ async def create_task(db: AsyncSession, scope: RequestScope, request: ImpactTask
     """Create or replay an immutable binding without enabling the old runtime."""
     try:
         activation = await _controlled_activation(db, scope, request)
+        actor_id = scope.user.user_id
+        # Take the shared actor lock before the installation, deployment and
+        # document fences, matching generic Agent task creation.
         with db.no_autoflush:
+            await task_service.lock_task_creation(db, actor_id)
             binding = await _preflight_task(db, scope, request, activation)
-            actor_id = scope.user.user_id
             existing = await _existing(db, scope, request, binding)
         if existing is not None:
             return existing
+        await task_service.require_task_creation_capacity(db, actor_id)
         task_id = uuid4()
         task = AgentTask(task_id=task_id, initiator_id=actor_id, executor_user_id=actor_id,
             preferred_installation_id=activation.installation_id, target_capa_id=binding.capa.report_id,

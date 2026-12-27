@@ -20,11 +20,15 @@ def harness(monkeypatch):
     calls = []
     from app.core.tenant_transaction import TenantBinding
     from app.services.agent_runtime.pfmea_impact_pilot import ImpactPilot
+    from app.services.agent_runtime.r5_executor import ApprovedRecipient
 
     tenant = TenantBinding(UUID(int=70), "tenant_test", 1, "business")
+    recipient = ApprovedRecipient(kind="local", provider="openai", model="synthetic",
+        api_protocol="chat_completions", base_url="http://127.0.0.1:1234", allowed_addresses=("127.0.0.1",),
+        credential_ref="r5-env:R5_MODEL_CREDENTIAL_R7_TEST")
     pilot = ImpactPilot(tenant.tenant_id, tenant.generation, INSTALL, 0, "1",
-        datetime.now(UTC) + timedelta(minutes=1))
-    db = SimpleNamespace(info={"r7_impact_pilot": pilot, "tenant_binding": tenant})
+        datetime.now(UTC) + timedelta(minutes=1), (recipient,))
+    db = SimpleNamespace(info={"r7_impact_pilot": pilot, "tenant_binding": tenant}, bind=object())
 
     async def commit():
         calls.append("commit")
@@ -203,3 +207,54 @@ async def test_progress_detects_expired_run_without_locking_or_relaunching(harne
     assert response.json() == {"taskId": str(TASK), "status": status, "resultId": None}
     statement, = harness.db.execute.await_args.args
     assert "FOR UPDATE" not in str(statement)
+
+
+@pytest.mark.asyncio
+async def test_create_returns_shared_task_quota_error(harness, monkeypatch):
+    async def at_capacity(db, scope, request):
+        raise api.task_service.TaskCreationLimit("Internal count")
+
+    monkeypatch.setattr(api.tasks, "create_task", at_capacity)
+    body = {
+        "fmea_id": str(FMEA), "approved_version_id": str(VERSION),
+        "installation_id": str(INSTALL), "model_deployment_id": str(DEPLOY), "request_key": "limit",
+    }
+    async with httpx.AsyncClient(transport=harness.transport, base_url="http://test") as session:
+        response = await session.post(harness.base + "/tasks", json=body)
+    assert response.status_code == 429
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "TASK_CREATION_LIMIT"}
+    assert harness.calls[-1] == "rollback"
+
+
+@pytest.mark.asyncio
+async def test_launch_admission_is_bounded_but_active_replays_can_read(harness, monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from app.services.agent_runtime import pfmea_impact_runtime
+
+    launch = AsyncMock()
+    monkeypatch.setattr(pfmea_impact_runtime, "launch_impact_task", launch)
+    owned = SimpleNamespace(status="blocked_capability")
+    monkeypatch.setattr(api, "_owned_task", AsyncMock(return_value=owned))
+    monkeypatch.setattr(api, "_current_task_payload", AsyncMock(
+        return_value=api._task_payload(TASK, "running"),
+    ))
+
+    @asynccontextmanager
+    async def no_slot(engine, schema, actor):
+        assert engine is harness.db.bind and schema == "tenant_test" and actor == UUID(int=8)
+        raise api.AssistantBusy()
+        yield
+
+    monkeypatch.setattr(api, "inference_slot", no_slot)
+    async with httpx.AsyncClient(transport=harness.transport, base_url="http://test") as session:
+        response = await session.post(harness.base + f"/tasks/{TASK}/launch")
+        assert response.status_code == 429 and response.headers["retry-after"] == "5"
+        assert response.json() == {"detail": "MODEL_LAUNCH_BUSY"}
+        launch.assert_not_awaited()
+        owned.status = "ready"
+        replay = await session.post(harness.base + f"/tasks/{TASK}/launch")
+        assert replay.status_code == 200
+        assert replay.json() == {"taskId": str(TASK), "status": "running", "resultId": None}

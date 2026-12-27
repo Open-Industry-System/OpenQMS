@@ -166,8 +166,8 @@ def test_single_alembic_head():
     cfg = _cfg("postgresql+asyncpg://unused/metadata_only")
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["20261225_r7_pfmea_impact"], (
-        f"expected single head 20261225_r7_pfmea_impact, got {heads}"
+    assert heads == ["20261227_r7_security_merge"], (
+        f"expected single head 20261227_r7_security_merge, got {heads}"
     )
 
     ancestry = {revision.revision for revision in script.walk_revisions()}

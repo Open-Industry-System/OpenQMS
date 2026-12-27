@@ -164,7 +164,7 @@ export async function triggerImpactAnalysis(
 export async function importBOMToFMEA(
   connectionId: string,
   partNumber: string,
-  body: { fmea_id: string; overwrite?: boolean },
+  body: { fmea_id: string; lock_version: number; overwrite?: boolean },
   params?: { revision?: string; bom_revision?: string },
 ): Promise<PLMBOMImportResponse> {
   const resp = await client.post<PLMBOMImportResponse>(

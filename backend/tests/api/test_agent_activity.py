@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from app.config import settings
-from app.core.security import create_access_token
+from tests.session_tokens import employee_token
 from app.main import app
 from tests.services.agent_runtime.conftest import committed_runtime
 from tests.services.agent_runtime.test_runtime_access import ready_owned,direct_caps
@@ -31,7 +31,7 @@ async def test_real_user_static_routes_activity_strict_queries_and_domain(ready_
     owned=ready_owned
     monkeypatch.setattr(settings,'AGENT_TASK_RUNTIME_ENABLED',True)
     monkeypatch.setattr(database,'tenant_async_session',owned.factory)
-    headers={'Authorization':'Bearer '+create_access_token({'sub':str(owned.user_id),'tenant_id':str(owned.binding.tenant_id)})}
+    headers={'Authorization':'Bearer '+employee_token({'sub':str(owned.user_id),'tenant_id':str(owned.binding.tenant_id)})}
     async with owned.factory(binding=owned.binding) as db:
         report=(await db.get(AgentTask,owned.task_id)).target_capa_id
     await messages(owned,1,2)
@@ -70,7 +70,7 @@ async def test_activity_http_whole_page_denial_and_unsourced_progress_no_leaks(c
     owned=context_delivery
     monkeypatch.setattr(settings,'AGENT_TASK_RUNTIME_ENABLED',True)
     monkeypatch.setattr(database,'tenant_async_session',owned.factory)
-    headers={'Authorization':'Bearer '+create_access_token({'sub':str(owned.user_id),'tenant_id':str(owned.binding.tenant_id)})}
+    headers={'Authorization':'Bearer '+employee_token({'sub':str(owned.user_id),'tenant_id':str(owned.binding.tenant_id)})}
     await write(owned,result_body([(await context(owned))['receipt_id']]))
     await write(owned,event_body([],key='unsafe',kind='progress'),True)
     async with owned.factory(binding=owned.binding) as db:
@@ -102,7 +102,7 @@ async def test_cancelled_activity_keeps_claimed_delivery_and_historical_batch_pr
     owned = delivery
     monkeypatch.setattr(settings, 'AGENT_TASK_RUNTIME_ENABLED', True)
     monkeypatch.setattr(database, 'tenant_async_session', owned.factory)
-    headers = {'Authorization': 'Bearer '+create_access_token({
+    headers = {'Authorization': 'Bearer '+employee_token({
         'sub': str(owned.user_id), 'tenant_id': str(owned.binding.tenant_id)})}
     await append(owned, 'accepted input')
     await append(owned, 'claimed input')

@@ -1,3 +1,4 @@
+import * as analytics from "../../../utils/a7s";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, parsePath } from "react-router-dom";
@@ -176,9 +177,8 @@ describe("FMEAListPage create error", () => {
   });
 
   it("maps duplicate document_no to a Chinese message without tracking creation", async ({ onTestFinished }) => {
-    const tracker = vi.fn();
-    vi.stubGlobal("a7s", tracker);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const tracker = vi.spyOn(analytics, "track");
+    onTestFinished(() => { tracker.mockRestore(); });
     // 后端在文档编号重复时返回 400 + 英文 detail，见 fmea_service.create_fmea
     const detail = "FMEA document number 'PFMEA-2026-001' already exists.";
     mocks.createFMEA.mockRejectedValueOnce({
@@ -246,9 +246,8 @@ describe("FMEAListPage create navigation", () => {
   });
 
   it("tracks creation once and navigates to the PFMEA wizard", async ({ onTestFinished }) => {
-    const tracker = vi.fn();
-    vi.stubGlobal("a7s", tracker);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const tracker = vi.spyOn(analytics, "track");
+    onTestFinished(() => { tracker.mockRestore(); });
     mocks.createFMEA.mockResolvedValue({ fmea_id: "pfmea-1", fmea_type: "PFMEA" });
 
     renderAt("/fmea");
@@ -280,16 +279,15 @@ describe("FMEAListPage dashboard demo entry", () => {
     ]));
     onTestFinished(() => {
       vi.unstubAllEnvs();
-      vi.unstubAllGlobals();
     });
     await i18n.changeLanguage("zh-CN");
   });
 
-  it("opens the existing form, then creates and tracks only after confirmation", async () => {
+  it("opens the existing form, then creates and tracks only after confirmation", async ({ onTestFinished }) => {
     mocks.username = "demo-engineer";
     mocks.createFMEA.mockResolvedValue({ fmea_id: "demo-1", fmea_type: "PFMEA" });
-    const tracker = vi.fn();
-    vi.stubGlobal("a7s", tracker);
+    const tracker = vi.spyOn(analytics, "track");
+    onTestFinished(() => { tracker.mockRestore(); });
     renderAt("/fmea", { startDemoFmea: true });
 
     await vi.waitFor(() => expect(screen.getByText("合成演示样例")).toBeVisible());

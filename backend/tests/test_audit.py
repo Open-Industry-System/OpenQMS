@@ -624,3 +624,15 @@ async def test_get_customer_audit_stats():
     assert "customer_confirmed_count" in stats
     assert "pending_confirmation_count" in stats
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("statuses", [[], ["planned"], ["planned", "cancelled"]])
+async def test_program_no_longer_complete_when_only_pending_or_no_plans(statuses):
+    db = create_mock_db()
+    result = MagicMock()
+    result.all.return_value = [(status,) for status in statuses]
+    db.execute.return_value = result
+    program = AuditProgram(program_id=uuid.uuid4(), status="completed")
+    await audit_service._update_program_status(db, program)
+    assert program.status == "planned"

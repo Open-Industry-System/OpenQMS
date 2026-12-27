@@ -1,10 +1,13 @@
 """Platform-owned R5 recipient resolution; plugins cannot choose body or URL."""
+import asyncio
 from datetime import UTC, datetime, timedelta
 import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import socket
+from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from typing import Literal
@@ -114,6 +117,18 @@ def deployment_pilot(db, row, *, installation_id=None):
     return pilot
 
 
+def _approved_recipient(pilot, row):
+    from app.services.agent_runtime.r5_executor import ApprovedRecipient
+    try:
+        target = ApprovedRecipient.model_validate(row, from_attributes=True)
+    except ValueError:
+        raise PermissionError(UNAVAILABLE) from None
+    matches = [entry for entry in pilot.model_recipients if entry == target]
+    if len(matches) != 1:
+        raise PermissionError(UNAVAILABLE)
+    return matches[0]
+
+
 def deployment_profile(row):
     profile = row.executor_pins.get('profile', R5_PROFILE)
     if profile not in {R5_PROFILE, R6_PROFILE, D4_PROFILE}:
@@ -127,20 +142,20 @@ async def register_deployment(db, actor, request, *, installation_id=None):
     request = DeploymentCreate.model_validate(request)
     if request.kind not in {'local','cloud'} or request.provider != 'openai':
         raise ValueError(UNAVAILABLE)
-    pins = None
-    if request.profile is not None:
-        require_local_impact_recipient(request.kind, request.allowed_addresses)
-        from app.services.agent_runtime.pfmea_impact_activation import pins_for_admin_enrollment
-        pins = await pins_for_admin_enrollment(db)
-    addresses = _addresses(request.base_url)
-    if not addresses or addresses != sorted(set(request.allowed_addresses)):
-        raise ValueError(UNAVAILABLE)
-    if pins is None:
+    if request.profile is None:
         pilot = select_controlled_pilot(db, installation_id=installation_id)
         if pilot is None:
             raise PermissionError(UNAVAILABLE)
         pilot.approval.verify()
         pins = _pins(pilot)
+    else:
+        from app.services.agent_runtime.pfmea_impact_activation import admin_enrollment
+
+        require_local_impact_recipient(request.kind, request.allowed_addresses)
+        pilot, pins = await admin_enrollment(db, installation_id=installation_id)
+    _approved_recipient(pilot, request)
+    if _addresses(request.base_url) != sorted(request.allowed_addresses):
+        raise ValueError(UNAVAILABLE)
     row = AgentModelDeployment(deployment_id=uuid4(), **request.model_dump(exclude={'profile'}),
         tenant_generation=_namespace(db).generation, executor_pins=pins, created_by=actor.user_id,
         enabled=True)
@@ -175,7 +190,8 @@ async def deployment(db, deployment_id, *, lock=False, installation_id=None):
         raise PermissionError(UNAVAILABLE)
     if not hmac.compare_digest(row.config_hmac, _digest(db, row)):
         raise PermissionError(UNAVAILABLE)
-    deployment_pilot(db, row, installation_id=installation_id)
+    pilot = deployment_pilot(db, row, installation_id=installation_id)
+    _approved_recipient(pilot, row)
     try:
         addresses = _addresses(row.base_url)
     except (OSError,ValueError):
@@ -235,9 +251,53 @@ async def is_r5_task(db, task):
     return pinned is not None or key == R5_PLUGIN_KEY
 
 
+# This cap covers the entire JSON envelope, including fields the SDK will
+# discard. The existing 256 KiB limit for retained Responses items still applies.
+_MODEL_RESPONSE_BYTES = 512 * 1024
+_MODEL_TIMEOUT_SECONDS = 30
+_MODEL_SLOTS = BoundedSemaphore(4)
+_JSON_CONTENT_TYPE = re.compile(r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?', re.I | re.ASCII)
+
+
+async def _bounded_response(response: httpx.Response) -> httpx.Response:
+    """Consume the raw stream before httpx or an SDK can decode or buffer it."""
+    headers = response.headers
+    lengths = headers.get_list('content-length')
+    transfer = headers.get('transfer-encoding', '').strip().lower()
+    if (response.status_code != 200
+            or not _JSON_CONTENT_TYPE.fullmatch(headers.get('content-type', '').strip())
+            or headers.get('content-encoding', 'identity').strip().lower() != 'identity'
+            or transfer not in {'', 'chunked'} or (transfer and lengths)):
+        raise PermissionError(UNAVAILABLE)
+    declared = None
+    if lengths:
+        if len(lengths) != 1 or not re.fullmatch('[0-9]{1,20}', lengths[0]):
+            raise PermissionError(UNAVAILABLE)
+        declared = int(lengths[0])
+        if not 0 < declared <= _MODEL_RESPONSE_BYTES:
+            raise PermissionError(UNAVAILABLE)
+
+    limit = declared if declared is not None else _MODEL_RESPONSE_BYTES
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        if len(body) + len(chunk) > limit:
+            raise PermissionError(UNAVAILABLE)
+        body.extend(chunk)
+    if not body or (declared is not None and declared != len(body)) or b'\0' in body:
+        raise PermissionError(UNAVAILABLE)
+    try:
+        body.decode('utf-8')
+    except UnicodeDecodeError:
+        raise PermissionError(UNAVAILABLE) from None
+    # Only the checked identity bytes cross this boundary. Do not replay peer
+    # compression, cookies, transfer framing or SDK retry instructions.
+    return httpx.Response(200, headers={'Content-Type': 'application/json'}, content=bytes(body))
+
+
 class PinnedTransport(httpx.AsyncBaseTransport):
     """No DNS at connect time, redirects, proxies, retries or alternate host."""
     def __init__(self, row):
+        self._sent = False
         self.origin = httpx.URL(row.base_url)
         protocol = _api_protocol(row)
         suffix = '/responses' if protocol == 'responses' else ('/chat/completions' if row.provider == 'openai' else '/messages')
@@ -250,15 +310,26 @@ class PinnedTransport(httpx.AsyncBaseTransport):
                 or request.url.host != self.origin.host or request.url.port != self.origin.port
                 or request.url.path != self.endpoint or request.url.query):
             raise PermissionError(UNAVAILABLE)
-        request.headers['Host'] = self.origin.netloc.decode()
-        request.extensions['sni_hostname'] = self.origin.host
-        pinned = request.url.copy_with(host=self.address)
-        request.url = pinned
-        response = await self.transport.handle_async_request(request)
-        if 300 <= response.status_code < 400:
-            await response.aclose()
+        # One approved delivery attempt owns this transport. Reject excess
+        # requests immediately instead of queuing while holding business locks.
+        if self._sent or not _MODEL_SLOTS.acquire(blocking=False):
             raise PermissionError(UNAVAILABLE)
-        return response
+        self._sent = True
+        try:
+            request.headers['Host'] = self.origin.netloc.decode()
+            request.headers['Accept-Encoding'] = 'identity'
+            request.extensions['sni_hostname'] = self.origin.host
+            request.url = request.url.copy_with(host=self.address)
+            async with asyncio.timeout(_MODEL_TIMEOUT_SECONDS):
+                response = await self.transport.handle_async_request(request)
+                try:
+                    return await _bounded_response(response)
+                finally:
+                    await response.aclose()
+        except TimeoutError:
+            raise PermissionError(UNAVAILABLE) from None
+        finally:
+            _MODEL_SLOTS.release()
 
     async def aclose(self):
         await self.transport.aclose()
@@ -307,6 +378,29 @@ async def infer(db, identity, request):
     return result
 
 
+async def delivery_client(db, task, deployment_id):
+    """Reacquire the original binding after committing the control attempt."""
+    row = await task_deployment(db, task, lock=True)
+    if row.deployment_id != deployment_id:
+        raise PermissionError(UNAVAILABLE)
+    pilot = deployment_pilot(db, row, installation_id=task.preferred_installation_id)
+    return build_approved_client(db, pilot, row)
+
+
+def build_approved_client(db, pilot, row):
+    from app.services.agent import provider_adapter
+
+    recipient = _approved_recipient(pilot, row)
+    resolver = db.info.get('r5_credential_resolver')
+    if not callable(resolver): raise PermissionError(UNAVAILABLE)
+    secret = resolver(recipient)
+    if not isinstance(secret, str) or not secret: raise PermissionError(UNAVAILABLE)
+    options = {'transport': PinnedTransport(row)}
+    if _api_protocol(row) == 'responses':
+        options['api_protocol'] = 'responses'
+    return provider_adapter.build_deployment_client(recipient.provider, recipient.model, recipient.base_url, secret, **options)
+
+
 async def send_context(db, identity, *, snapshot, messages, tools):
     from app.services.agent_runtime import runtime_access, d5_commands
     from app.services import capa_d5_proposals
@@ -316,14 +410,7 @@ async def send_context(db, identity, *, snapshot, messages, tools):
     d5_commands.require_r5_admission(current)
     await require_current_root_use(db, current)
     row = await task_deployment(db, current.task, lock=True)
-    resolver = db.info.get('r5_credential_resolver')
-    if not callable(resolver): raise PermissionError(UNAVAILABLE)
-    secret = resolver(row.credential_ref)
-    if not isinstance(secret, str) or not secret: raise PermissionError(UNAVAILABLE)
-    options = {'transport': PinnedTransport(row)}
-    if _api_protocol(row) == 'responses':
-        options['api_protocol'] = 'responses'
-    client = provider_adapter.build_deployment_client(row.provider, row.model, row.base_url, secret, **options)
+    client = None
     try:
         # The durable control attempt is separate from usable delivered basis.
         # A crash/unknown response can leave an attempt, never a source grant.
@@ -343,7 +430,7 @@ async def send_context(db, identity, *, snapshot, messages, tools):
         await require_current_root_use(db, current)
         if snapshot is not None:
             current, _, _ = await capa_d5_proposals.validate_d5_context_for_release(db, current, snapshot=snapshot)
-        await task_deployment(db, current.task, lock=True)
+        client = await delivery_client(db, current.task, deployment_id)
         from app.services.egress_guard import suppress_sdk_payload_logs
         with suppress_sdk_payload_logs():
             turn = await provider_adapter.chat_with_tools(client, messages, tools)
@@ -360,7 +447,8 @@ async def send_context(db, identity, *, snapshot, messages, tools):
         await db.rollback()
         raise PermissionError(UNAVAILABLE) from None
     finally:
-        await client.client.close()
+        if client is not None:
+            await client.client.close()
     # Closing an actual transport is an await too. Historical delivery remains
     # committed, while a revoked employee receives no derived response.
     current = await runtime_access.refresh_runtime_identity(db, current)

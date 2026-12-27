@@ -14,6 +14,7 @@ from app.models.agent_model_deployment import AgentModelDeployment
 from app.models.agent_plugin import AgentPluginGrant, AgentPluginInstallation
 from app.services.agent_runtime import model_egress
 from app.services.agent_runtime.pfmea_impact_pilot import ImpactPilot
+from app.services.agent_runtime.r5_executor import ApprovedRecipient
 from app.services.agent_runtime.pfmea_impact_tasks import (
     R7_PLUGIN_KEY, R7_PROFILE, ImpactTaskRequest, ImpactTaskUnavailable,
 )
@@ -33,13 +34,14 @@ def control_case(monkeypatch):
         plugin_version="1", credential_epoch=4, enabled=True,
         manifest=dict(protocol_versions=["1"], required_capabilities=list(activation.GRANT_MATRIX),
                       optional_capabilities=[]))
+    recipient = ApprovedRecipient(kind="local", provider="openai", model="synthetic",
+        api_protocol="chat_completions", base_url="http://127.0.0.1:1234", allowed_addresses=("127.0.0.1",),
+        credential_ref="r5-env:R5_MODEL_CREDENTIAL_R7_TEST")
     pilot = ImpactPilot(binding.tenant_id, binding.generation, installation.installation_id,
-        installation.credential_epoch, installation.plugin_version, now + timedelta(hours=1))
+        installation.credential_epoch, installation.plugin_version, now + timedelta(hours=1), (recipient,))
     model = AgentModelDeployment(deployment_id=uuid4(), name="Controlled synthetic recipient", version="2",
-        tenant_generation=binding.generation, kind="local", provider="openai", model="synthetic",
-        api_protocol="chat_completions", base_url="http://127.0.0.1:1234", allowed_addresses=["127.0.0.1"],
-        credential_ref="private-r7-alias", executor_pins=activation.deployment_pins(pilot),
-        enabled=True, created_by=scope.user.user_id)
+        tenant_generation=binding.generation, **recipient.model_dump(mode="json"),
+        executor_pins=activation.deployment_pins(pilot), enabled=True, created_by=scope.user.user_id)
     db = SimpleNamespace(info={"tenant_binding": binding, "r7_impact_pilot": pilot}, no_autoflush=nullcontext())
     model.config_hmac = model_egress._digest(db, model)
     db.get = AsyncMock(side_effect=lambda entity, identifier, **_: next((row for row in (installation, model)
@@ -135,6 +137,24 @@ async def test_model_requires_both_exact_executor_pins_and_pinned_recipient_addr
         c.addresses.assert_not_called()
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [
+    {"credential_ref": "r5-env:R5_MODEL_CREDENTIAL_OTHER"},
+    {"model": "unapproved-model"},
+    {"api_protocol": "responses"},
+    {"base_url": "http://127.0.0.1:1234/v2"},
+    {"allowed_addresses": ["127.0.0.2"]},
+])
+async def test_signed_deployment_cannot_change_the_approved_pair(control_case, changed):
+    c = control_case
+    for field, value in changed.items():
+        setattr(c.model, field, value)
+    c.model.config_hmac = model_egress._digest(c.db, c.model)
+    with pytest.raises(ImpactTaskUnavailable):
+        await c.activation.resolve_activation(c.db, c.scope, c.request)
+    c.addresses.assert_not_called()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind, addresses", [("cloud", ["127.0.0.1"]), ("local", ["192.0.2.1"])])
 async def test_r7_denies_even_signed_recipients_outside_the_local_pilot(control_case, kind, addresses):
     c = control_case
@@ -194,7 +214,10 @@ async def test_admin_can_explicitly_enroll_r7_recipient_without_changing_r5_appr
     with pytest.raises(PermissionError):
         await model_egress.register_deployment(c.db, c.scope.user, {key: value for key, value in body.items() if key != "profile"})
 
-    for invalid in ({"kind": "cloud"}, {"allowed_addresses": ["192.0.2.1"]}):
+    for invalid in (
+        {"kind": "cloud"}, {"allowed_addresses": ["192.0.2.1"]}, {"api_protocol": "responses"},
+        {"credential_ref": "r5-env:R5_MODEL_CREDENTIAL_OTHER"}, {"model": "unapproved-model"},
+    ):
         c.addresses.reset_mock()
         with pytest.raises((PermissionError, ValueError)):
             await model_egress.register_deployment(c.db, c.scope.user, body | invalid)

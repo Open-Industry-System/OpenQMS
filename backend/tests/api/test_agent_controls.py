@@ -7,7 +7,8 @@ from jose import jwt
 from sqlalchemy import select
 
 from app.config import settings
-from app.core.security import create_access_token, create_platform_admin_token, create_refresh_token
+from app.core.security import create_platform_admin_token, create_refresh_token
+from tests.session_tokens import employee_token
 from app.main import app
 from app.models.agent_readonly_control import AgentTaskControl
 from tests.services.agent_runtime.conftest import committed_runtime
@@ -33,7 +34,7 @@ async def test_actual_control_http_current_state_retry_and_strict_body(delivery,
     owned = delivery
     monkeypatch.setattr(settings, "AGENT_TASK_RUNTIME_ENABLED", True)
     monkeypatch.setattr(database, "tenant_async_session", owned.factory)
-    user_token = create_access_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
+    user_token = employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
     path = "/api/agent/tasks/"+str(owned.task_id)+"/control"
     fields = dict(action="pause", run_id=str(owned.run_id), expected_epoch=1, idempotency_key="pause")
     assert not app.dependency_overrides
@@ -73,7 +74,7 @@ async def test_actual_finish_http_domain_registry_terminal_token_and_fixed_failu
                        {"status": "completed", "idempotency_key": "retry"}, {"status": "completed", "task_id": str(owned.task_id)}):
             response = await client.post(path, json=fields, headers=auth)
             assert response.status_code == 422, response.text
-        for token in (create_access_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)}),
+        for token in (employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)}),
                       create_platform_admin_token(str(owned.user_id)), create_refresh_token(str(owned.user_id))[0]):
             response = await client.post(path, json={"status": "completed"}, headers={"X-Tenant-ID": slug, "Authorization": "Bearer "+token})
             assert response.status_code == 401, response.text

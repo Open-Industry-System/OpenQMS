@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
@@ -41,6 +40,8 @@ from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.supplier import Supplier, SupplierSCAR
 from app.models.supplier_risk import SupplierRiskAlert, SupplierRiskConfig
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 INSPECTIONS = "/api/iqc/inspections"
 
@@ -71,6 +72,7 @@ async def add_actor(db, role_label, level, line):
         for module, permission in modules.items()
     ])
     await db.flush()
+    await seed_employee_session(db, user)
     db.add(UserFactory(user_id=user.user_id, factory_id=line.factory_id))
     db.add(UserProductLine(user_id=user.user_id, product_line_code=line.code))
     await db.flush()
@@ -79,9 +81,9 @@ async def add_actor(db, role_label, level, line):
 
 def token_headers(user, tenant=None):
     if tenant:
-        token = create_tenant_user_token(str(user.user_id), str(tenant.id), str(user.role_id))
+        token = tenant_employee_token(str(user.user_id), str(tenant.id), str(user.role_id))
         return {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant.slug}
-    return {"Authorization": f"Bearer {create_access_token({'sub': str(user.user_id)})}"}
+    return {"Authorization": f"Bearer {employee_token({'sub': str(user.user_id)})}"}
 
 
 @dataclass
@@ -202,7 +204,7 @@ async def iqc_case(db, monkeypatch):
 async def create_iqc_schema(sessionmaker):
     schemas = []
     models = (
-        Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine, AuditLog,
+        Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory, UserProductLine, AuditLog,
         Supplier, SupplierSCAR, SupplierRiskAlert, SupplierRiskConfig,
         IqcMaterial, IqcInspection, IqcInspectionItem, IqcItemMeasurement, IqcInspectionTemplate, IqcTemplateItem,
         IqcInventoryEvent, MESConnection, MESProductionOrder,

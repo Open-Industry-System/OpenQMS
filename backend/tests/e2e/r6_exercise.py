@@ -136,10 +136,21 @@ class Exercise:
         expiry = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
         from app.services.agent_runtime.r5_executor import ExecutorApproval
         approval = ExecutorApproval.approve(ROOT / 'backend/examples/d5_proposal_agent.py', sys.executable)
+        recipient = dict(kind='cloud', provider='openai', api_protocol='responses', model='gpt-6.1-terra',
+            base_url='https://api.openai.com/v1', credential_ref='r5-env:R5_MODEL_CREDENTIAL_OPENAI_TRIAL')
+        controlled = self.resource.get('r6_controlled_model')
+        if controlled:
+            if live or urlsplit(controlled['base_url']).hostname != '127.0.0.1':
+                raise ValueError('controlled recipient is loopback-only and cannot be a live substitute')
+            recipient.update(kind='local', api_protocol='chat_completions', model='synthetic',
+                base_url=controlled['base_url'], credential_ref='r5-env:R5_MODEL_CREDENTIAL_SYNTHETIC')
+        endpoint = urlsplit(recipient['base_url'])
+        addresses = sorted({row[4][0] for row in socket.getaddrinfo(endpoint.hostname, endpoint.port or 443, type=socket.SOCK_STREAM)})
         policy = dict(schema_version=2, **{k: str(v) for k, v in vars(approval).items() if v is not None},
             tenant_id=self.data['tenant_id'], tenant_generation=self.data['generation'],
             installation_id=installation, credential_epoch=0, plugin_version=version,
-            platform_port=self.port, expires_at=expiry, profile=profile)
+            platform_port=self.port, expires_at=expiry, profile=profile,
+            model_recipients=[dict(recipient, allowed_addresses=addresses)])
         write_private(self.directory / (profile + '.policy.json'), policy)
         write_private(self.directory / 'policy.json', policy)
         await self.start(live=live, profile=profile)
@@ -152,16 +163,6 @@ class Exercise:
                 grant['derived_source_scope'] = scope
             await self.request('POST', f'/api/admin/agent-plugins/{installation}/grants', grant, actor='admin', expected=201)
         await self.request('PATCH', f'/api/admin/agent-plugins/{installation}', dict(enabled=True), actor='admin')
-        recipient = dict(kind='cloud', provider='openai', api_protocol='responses', model='gpt-6.1-terra',
-            base_url='https://api.openai.com/v1', credential_ref='r5-env:R5_MODEL_CREDENTIAL_OPENAI_TRIAL')
-        controlled = self.resource.get('r6_controlled_model')
-        if controlled:
-            if live or urlsplit(controlled['base_url']).hostname != '127.0.0.1':
-                raise ValueError('controlled recipient is loopback-only and cannot be a live substitute')
-            recipient.update(kind='local', api_protocol='chat_completions', model='synthetic',
-                base_url=controlled['base_url'], credential_ref='r5-env:R5_MODEL_CREDENTIAL_SYNTHETIC')
-        endpoint = urlsplit(recipient['base_url'])
-        addresses = sorted({row[4][0] for row in socket.getaddrinfo(endpoint.hostname, endpoint.port or 443, type=socket.SOCK_STREAM)})
         model = await self.request('POST', '/api/agent/models', dict(name='C9 ' + profile,
             version=version, allowed_addresses=addresses, **recipient), actor='admin', expected=201)
         return dict(profile=profile, installation_id=installation, model_deployment_id=model['deployment_id'],

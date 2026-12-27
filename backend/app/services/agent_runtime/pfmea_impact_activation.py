@@ -180,12 +180,14 @@ def deployment_pins(pilot: ImpactPilot) -> dict:
     return {"profile": R7_PROFILE, "policy_sha256": pilot.fingerprint()}
 
 
-async def pins_for_admin_enrollment(db) -> dict:
-    """Validate the locked, pre-enrolled R7 installation; no recipient fallback."""
+async def admin_enrollment(db, *, installation_id: UUID | None) -> tuple[ImpactPilot, dict]:
+    """Validate the locked, pre-enrolled R7 installation."""
     pilot = _pilot(db)
+    if installation_id is not None and installation_id != pilot.installation_id:
+        raise ImpactTaskUnavailable()
     await require_business_namespace(db)
     await _installation(db, pilot, lock=True)
-    return deployment_pins(pilot)
+    return pilot, deployment_pins(pilot)
 
 
 async def _deployment(db, pilot, deployment_id):
@@ -196,6 +198,7 @@ async def _deployment(db, pilot, deployment_id):
             or not isinstance(row.config_hmac, str) or not hmac.compare_digest(row.config_hmac, model_egress._digest(db, row))):
         raise ImpactTaskUnavailable()
     model_egress.require_local_impact_recipient(row.kind, row.allowed_addresses)
+    model_egress._approved_recipient(pilot, row)
     addresses = await asyncio.to_thread(model_egress._addresses, row.base_url)
     if (not addresses or addresses != sorted(row.allowed_addresses)
             or pilot.expires_at <= datetime.now(UTC)):

@@ -265,3 +265,56 @@ async def test_chat_completions_only_adjusts_terra_function_calls(model, has_too
     options = create.await_args.kwargs
     assert ("tools" in options) == has_tools
     assert options.get("reasoning_effort") == effort
+
+
+async def test_assistant_budgets_cover_user_tenant_and_cluster(db, admin_user, admin_client, providers):
+    from contextlib import AsyncExitStack
+    from uuid import uuid4
+
+    from app.services.agent.assistant_capacity import AssistantBusy, inference_slot
+
+    await grant_task_start(db, admin_user.role_id)
+    model, _ = providers
+    async with AsyncExitStack() as leases:
+        await leases.enter_async_context(inference_slot(db.bind, "public", admin_user.user_id))
+        # A business commit must not release the independent inference slot.
+        await db.commit()
+        denied = await admin_client.post(CHAT, json=QUESTION)
+        assert denied.status_code == 429 and denied.headers["cache-control"] == "no-store"
+        assert "retry-after" in denied.headers
+        model.assert_not_awaited()
+        await leases.enter_async_context(inference_slot(db.bind, "public", uuid4()))
+        with pytest.raises(AssistantBusy):
+            async with inference_slot(db.bind, "public", uuid4()):
+                pytest.fail("tenant budget exceeded")
+        await leases.enter_async_context(inference_slot(db.bind, "tenant-b", admin_user.user_id))
+        await leases.enter_async_context(inference_slot(db.bind, "tenant-b", uuid4()))
+        with pytest.raises(AssistantBusy):
+            async with inference_slot(db.bind, "tenant-c", uuid4()):
+                pytest.fail("global budget exceeded")
+    assert (await admin_client.post(CHAT, json=QUESTION)).status_code == 200
+    model.assert_awaited_once()
+
+
+async def test_assistant_exception_and_cancellation_return_all_capacity(db, admin_user):
+    import asyncio
+
+    from app.services.agent.assistant_capacity import inference_slot
+
+    acquired = asyncio.Event()
+
+    async def run():
+        async with inference_slot(db.bind, "public", admin_user.user_id):
+            acquired.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(run())
+    await asyncio.wait_for(acquired.wait(), timeout=3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    with pytest.raises(RuntimeError):
+        async with inference_slot(db.bind, "public", admin_user.user_id):
+            raise RuntimeError
+    async with inference_slot(db.bind, "public", admin_user.user_id):
+        pass

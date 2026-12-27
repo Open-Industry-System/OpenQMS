@@ -37,9 +37,13 @@
 |------|----------------------|
 | 查看列表/详情 | VIEW (1) |
 | 新建/编辑/状态流转 | CREATE (2) |
+| 新建或编辑发运记录 | EDIT (3) |
+| 删除发运记录 | APPROVE (4) |
 | 关闭客诉/关闭 RMA | APPROVE (4) |
 | SCAR 验证 (verify) / 关闭 (close) | APPROVE (4) |
 | SCAR 开始 (start) / 回复 (respond) | CREATE (2) |
+
+客户按工厂授权。未指定工厂时，列表只汇总获授权的工厂。查看发运记录还需具备对应产品线权限。新增发运前请选择客户所属工厂的有效产品线。编辑时保留原产品线，接口改线要求同时有原线、目标线的访问权，且两条线须属于该客户的工厂。
 
 > 注意：`supplier_qe` 角色对 `customer_quality` 和 `customer_audit` 模块权限为 NONE (0)，即看不到这两个模块的菜单和数据；`customer_qe` 对 `scar` 仅有 VIEW 权限，无法直接操作 SCAR。
 
@@ -133,7 +137,7 @@ responded ──start_investigation──▶ investigating
 | 操作 | API | 说明 |
 |------|-----|------|
 | 关联 CAPA | `POST /api/customer-complaints/{id}/link-capa?capa_ref_id=…` | 将已有 8D/CAPA 报告关联到客诉 |
-| 从客诉创建 CAPA | `POST /api/customer-complaints/{id}/create-capa?document_no=…` | 自动创建 8D 报告，并关联到客诉；客诉状态变为 `investigating` |
+| 从客诉创建 CAPA | `POST /api/customer-complaints/{id}/create-capa?document_no=…` | 客诉和 CAPA 均需 CREATE。创建并关联 8D，客诉转为 `investigating`，同单号重试复用原报告 |
 | 关联 FMEA | `POST /api/customer-complaints/{id}/link-fmea?fmea_ref_id=…` | 保存同范围的正式 FMEA 批准版 |
 | 从客诉创建 SCAR | `POST /api/customer-complaints/{id}/create-scar` | 供应商责任确认后发起草稿，同一问题的关联退货复用该整改单 |
 
@@ -591,9 +595,9 @@ API 使用 `GET /api/scars/{id}/report?format=xlsx`。历史已关单缺少正�
 | POST | `/api/customer-complaints/{id}/mark-responded` | CREATE |
 | POST | `/api/customer-complaints/{id}/close` | APPROVE |
 | POST | `/api/customer-complaints/{id}/cancel` | CREATE |
-| POST | `/api/customer-complaints/{id}/link-capa` | CREATE |
-| POST | `/api/customer-complaints/{id}/create-capa` | CREATE |
-| POST | `/api/customer-complaints/{id}/link-fmea` | CREATE |
+| POST | `/api/customer-complaints/{id}/link-capa` | CREATE + CAPA VIEW |
+| POST | `/api/customer-complaints/{id}/create-capa` | 客户质量 CREATE + CAPA CREATE |
+| POST | `/api/customer-complaints/{id}/link-fmea` | CREATE + FMEA VIEW |
 | POST | `/api/customer-complaints/{id}/create-scar` | CREATE |
 
 ### RMA 管理
@@ -609,8 +613,8 @@ API 使用 `GET /api/scars/{id}/report?format=xlsx`。历史已关单缺少正�
 | POST | `/api/rma-records/{id}/close` | APPROVE |
 | POST | `/api/rma-records/{id}/cancel` | CREATE |
 | POST | `/api/rma-records/{id}/link-complaint` | CREATE |
-| POST | `/api/rma-records/{id}/link-capa` | CREATE |
-| POST | `/api/rma-records/{id}/link-fmea` | CREATE |
+| POST | `/api/rma-records/{id}/link-capa` | CREATE + CAPA VIEW |
+| POST | `/api/rma-records/{id}/link-fmea` | CREATE + FMEA VIEW |
 | POST | `/api/rma-records/{id}/create-scar` | CREATE |
 
 ### SCAR 管理
@@ -648,3 +652,5 @@ API 使用 `GET /api/scars/{id}/report?format=xlsx`。历史已关单缺少正�
 | GET | `/api/customer-quality/dashboard` | VIEW |
 | GET | `/api/customer-quality/customers/{id}/trend` | VIEW |
 | GET | `/api/customer-complaints/by-supplier/{supplier_id}` | VIEW |
+
+仅返回当前工厂范围内、与供应商同厂且产品线可见的客诉。供应商不可见或不存在时返回 404，没有可见产品线时返回空数组。 `page` 1–2147483647, `page_size` 1–100 (默认 20)。

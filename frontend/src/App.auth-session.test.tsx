@@ -1,3 +1,4 @@
+import { startAnalytics } from "./utils/a7s";
 import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -8,12 +9,17 @@ import i18n from "./i18n";
 import type { User } from "./types";
 import { useAuthStore } from "./store/authStore";
 
+const canView = vi.hoisted(() => vi.fn((_module: string) => true));
 vi.mock("./hooks/usePermission", () => ({
-  usePermission: () => ({ canView: () => true, isAdmin: false }),
+  usePermission: () => ({ canView, isAdmin: false }),
 }));
 
 vi.mock("./components/layout/AppLayout", () => ({
   default: () => <div data-testid="app-layout"><Outlet /></div>,
+}));
+
+vi.mock("./pages/dashboard/DashboardPage", () => ({
+  default: () => <h1>Dashboard</h1>,
 }));
 
 vi.mock("./pages/supplierRisk/SupplierRiskPage", () => ({
@@ -78,6 +84,35 @@ beforeEach(async () => {
     logout,
   });
   await i18n.changeLanguage("en-US");
+});
+
+it.each([
+  [true, "Supplier risk alerts", "/modules/supplier"],
+  [false, "Dashboard", "/dashboard"],
+] as const)("reports only the mounted route under StrictMode (supplier access: %s)", async (allowed, heading, expected) => {
+  vi.stubGlobal("location", new URL("https://qms.smartindustry.world/supplier-risk?token=secret"));
+  vi.stubEnv("PROD", true);
+  vi.stubEnv("VITE_A7S_ENABLED", "true");
+  vi.stubEnv("VITE_PUBLIC_DEMO_ENABLED", "true");
+  vi.stubEnv("VITE_PUBLIC_DEMO_USERNAME", "viewer");
+  vi.stubEnv("VITE_PUBLIC_DEMO_PASSWORD", "demo-fixture");
+  const stop = startAnalytics();
+  try {
+    const metrics = "https://metrics.smartindustry.world";
+    const source = document.querySelector("iframe")!.contentWindow!;
+    const post = vi.spyOn(source, "postMessage").mockImplementation(() => {});
+    window.dispatchEvent(new MessageEvent("message", { origin: metrics, source, data: "openqms:ready" }));
+    useAuthStore.setState({ token: jwt({ exp: 4102444800 }), user: bob });
+    canView.mockImplementation(module => allowed || module === "dashboard");
+    renderAt("/supplier-risk", true);
+    expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
+    expect(post.mock.calls).toEqual([[expected, metrics]]);
+  } finally {
+    stop?.();
+    canView.mockReset();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe("protected route bootstrap", () => {

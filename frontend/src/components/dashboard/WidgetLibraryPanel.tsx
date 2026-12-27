@@ -3,6 +3,7 @@ import { Input, Collapse, Button, theme } from "antd";
 import { SearchOutlined, PlusOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { usePermission } from "../../hooks/usePermission";
+import { canViewWidget } from "./dashboardLayoutUtils";
 import { getAllWidgets, getWidgetNameKey } from "./widgets/registry";
 import type { WidgetMeta } from "./widgets/types";
 
@@ -29,7 +30,7 @@ export default function WidgetLibraryPanel({ onAddWidget, disabled }: WidgetLibr
   );
 
   const allWidgets = useMemo(
-    () => getAllWidgets().filter((w) => canView(w.module)),
+    () => getAllWidgets().filter((w) => canViewWidget(w.type, canView)),
     [canView]
   );
 
