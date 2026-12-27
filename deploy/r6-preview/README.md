@@ -4,6 +4,8 @@
 
 在验收计划中同时声明 `r6-chat-d4` 和 `r6-chat-d5` 后，受信队列要求部署具备 R6 能力。宿主依据该 PR 已审核的策略为每个通过 CI 的新版本签发独立授权。缺少授权或初始化失败会阻止发布，避免把只能手工填写的普通预览交给验收人。其他 PR 继续使用常规预览。
 
+共享后端延续预览容器的 512 MiB 内存和 128 PID 上限。关闭附件时也保留[任务创建与推理限制](../../backend/app/services/agent_runtime/README.md#推理与领取并发限制)。收到 429 后按响应中的重试间隔等待，避免反复新建任务。
+
 ## 受信主机准备
 
 在专用 Linux 测试机从已复审的控制器版本安装完整控制器及[中继服务](install-relay.sh)。确认内核支持 Landlock ABI 3 或更高版本，应用以 UID/GID 2002 运行，容器中有 libseccomp。运行真实内核的执行器测试。上游试用凭据由运维从既有测试密钥库置入 root 专属文件 `/etc/openqms/r6-preview/openai-trial.key`（0600），只由 systemd LoadCredential 配给独立的中继账号。宿主不得把上游凭据注入候选应用或通用 CI。

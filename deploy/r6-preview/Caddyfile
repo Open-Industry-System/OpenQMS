@@ -1,8 +1,36 @@
 {
+	servers {
+		trusted_proxies static {$PREVIEW_EDGE_IP:127.0.0.1}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+		timeouts {
+			read_header 10s
+			read_body 130s
+			idle 2m
+		}
+	}
 	admin off
 	auto_https off
 }
 :8080 {
+	# Absolute ceiling includes the 20 MiB attachment plus multipart framing.
+	request_body /api/* {
+		max_size 21037056
+	}
+	@ordinary_api {
+		path /api/*
+		not path /api/agent/tasks/*/attachments /api/agent/tasks/*/attachments/ /api/ppap/*/elements/*/evidence /api/ppap/*/elements/*/evidence/ /api/suppliers/import* /api/iqc/materials/import* /api/spc/inspection-characteristics/*/samples/import* /api/fmea/*
+	}
+	request_body @ordinary_api {
+		max_size 2097152
+	}
+	request_body /api/fmea/* {
+		max_size 3145728
+	}
+	@ppap_evidence path /api/ppap/*/elements/*/evidence /api/ppap/*/elements/*/evidence/
+	request_body @ppap_evidence {
+		max_size 10551296
+	}
 	@excel_imports {
 		method POST
 		path /api/suppliers/import /api/suppliers/import/ /api/iqc/materials/import /api/iqc/materials/import/ /api/spc/inspection-characteristics/*/samples/import /api/spc/inspection-characteristics/*/samples/import/
@@ -114,7 +142,10 @@
 					uri /authorize
 				}
 			}
-			reverse_proxy backend:8000
+			reverse_proxy backend:8000 {
+				header_up X-OpenQMS-Proxy {env.PREVIEW_LOGIN_PROXY_TOKEN}
+				header_up X-OpenQMS-Client {client_ip}
+			}
 		}
 	}
 	handle {

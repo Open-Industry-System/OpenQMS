@@ -79,7 +79,7 @@
     "retain": "Retain",
     "not_applicable": "Not applicable",
     "sourceVersion": "Evidence Source Version",
-    "evidenceFile": "Upload Evidence File (up to 10 MiB)",
+    "evidenceFile": "Upload evidence (PDF, MD or TXT, up to 10 MiB)",
     "internallyApproved": "Internally Approved",
     "awaitingCustomer": "Awaiting Customer Submission",
     "download": "Download Customer Submission Package",

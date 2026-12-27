@@ -140,7 +140,7 @@ describe("auth store and client generation composition", () => {
     ]);
     expect(adapterCalls).toBe(3);
     expect(localStorage.getItem("access_token")).toBe(accessB);
-    expect(localStorage.getItem("refresh_token")).toBe("refresh-B");
+    expect(localStorage.getItem("refresh_token")).toBeNull();
     expect(localStorage.getItem("current_factory_id")).toBe(aliceFactory.id);
     expect(useAuthStore.getState()).toMatchObject({
       token: accessB,

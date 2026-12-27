@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, check_product_line_access, is_factory_visible, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import authorize_object, check_factory_access, check_product_line_access, is_factory_visible, resolve_create_factory_id, validate_factory_invariant
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.core.tenant import tenant_schema
 from app.database import get_db
@@ -354,7 +354,7 @@ async def create_capa(
 
 @router.get("/by-fmea-node/{fmea_id}")
 async def get_capas_by_fmea_node(
-    fmea_id: str,
+    fmea_id: uuid.UUID,
     fmea_node_id: str | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
@@ -362,27 +362,13 @@ async def get_capas_by_fmea_node(
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
 
-    # FMEA visibility: never leak existence. Build a factory-scoped query; missing → 404.
-    fq = select(FMEADocument).where(FMEADocument.fmea_id == fmea_id)
-    if scope.factory_scope.accessible_factory_ids is not None:
-        fq = fq.where(FMEADocument.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    if scope.effective_factory_id is not None:
-        fq = fq.where(FMEADocument.factory_id == scope.effective_factory_id)
-    fmea = (await db.execute(fq)).scalar_one_or_none()
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="目标 FMEA 不存在或不可见")
-
+    fmea = await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     capas = await capa_service.get_capas_by_fmea_node(
-        db, fmea_id, fmea_node_id,
+        db, str(fmea_id), fmea_node_id,
         accessible_factory_ids=scope.factory_scope.accessible_factory_ids,
-        effective_factory_id=scope.effective_factory_id,
+        effective_factory_id=fmea.factory_id,
     )
-    # Filter by product line access
-    if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
-        capas = [c for c in capas if c.get("product_line_code") in scope.pl_scope.codes]
-    elif scope.pl_scope.mode == "NONE":
-        capas = []
-    return capas
+    return [row for row in capas if row.get("product_line_code") == fmea.product_line_code]
 
 
 @router.get("/capabilities")
@@ -439,6 +425,19 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
         raise HTTPException(status_code=403, detail="D4_MATERIAL_UNAVAILABLE") from None
     values = {name: getattr(capa, name) for name in CAPAResponse.model_fields
               if name != "d4_root_cause" and hasattr(capa, name)}
+    if capa.fmea_ref_id or capa.fmea_node_id:
+        from types import SimpleNamespace
+
+        from app.services.agent.permissions.derived_sources import SourceUnavailable
+        from app.services.fmea_agent_sources import visible_fmea_source
+
+        try:
+            actor = SimpleNamespace(user=SimpleNamespace(user_id=actor_id))
+            source = await visible_fmea_source(db, actor, capa.fmea_ref_id)
+            if (source.factory_id, source.product_line_code) != (capa.factory_id, capa.product_line_code):
+                raise SourceUnavailable()
+        except SourceUnavailable:
+            values["fmea_ref_id"] = values["fmea_node_id"] = None
     values["d4_root_cause"] = root
     from app.services.capa_d4_material import material_version
     projection_version=material_fence if material_fence is not None else await material_version(db,capa.report_id)
@@ -1115,6 +1114,8 @@ async def link_fmea(
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
 
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(403, "需要 FMEA 模块的 VIEW 权限")
     await _authorize_capa_root(db, scope, report_id)
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -1146,6 +1147,8 @@ async def get_related_fmea(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
 
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(403, "需要 FMEA 模块的 VIEW 权限")
     await _authorize_capa_root(db, scope, report_id)
     capa = (
         await db.execute(
@@ -1155,18 +1158,16 @@ async def get_related_fmea(
     if not capa:
         raise HTTPException(status_code=404, detail="CAPA not found")
     check_factory_access(capa.factory_id, scope)
+    check_product_line_access(capa.product_line_code, scope)
     if not capa.fmea_ref_id:
         return {"fmea_id": None, "document_no": None, "fmea_node_id": None}
 
-    fmea = (
-        await db.execute(
-            select(FMEADocument).where(FMEADocument.fmea_id == capa.fmea_ref_id)
-        )
-    ).scalar_one_or_none()
-
+    fmea = await authorize_object(db, scope, FMEADocument, capa.fmea_ref_id, Module.FMEA)
+    if (fmea.factory_id, fmea.product_line_code) != (capa.factory_id, capa.product_line_code):
+        raise HTTPException(404, "目标 FMEA 不存在")
     return {
         "fmea_id": str(capa.fmea_ref_id),
-        "document_no": fmea.document_no if fmea else None,
+        "document_no": fmea.document_no,
         "fmea_node_id": capa.fmea_node_id,
     }
 

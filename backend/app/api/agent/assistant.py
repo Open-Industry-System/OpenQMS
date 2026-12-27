@@ -6,6 +6,7 @@ from app.core.deps import RequestScope, get_request_scope
 from app.core.tenant import tenant_schema
 from app.schemas.agent import AssistantQuestion, AssistantReply
 from app.services.agent import assistant
+from app.services.agent.assistant_capacity import AssistantBusy
 from app.services.agent.pi_agent import PiUnavailable
 from app.services.agent.provider_adapter import ProviderNotConfiguredError
 from app.services.egress_guard import GuardedProviderError
@@ -24,6 +25,8 @@ async def chat(
     response.headers.update(headers)
     try:
         return await assistant.answer(body, scope, search, tenant_schema(request))
+    except AssistantBusy:
+        raise HTTPException(429, "AI 助手繁忙，请稍后重试", headers={**headers, "Retry-After": "5"}) from None
     except (PermissionError, LookupError):
         raise HTTPException(403, "当前对话或资料不可用", headers=headers) from None
     except (PiUnavailable, ProviderNotConfiguredError, GuardedProviderError, TimeoutError):

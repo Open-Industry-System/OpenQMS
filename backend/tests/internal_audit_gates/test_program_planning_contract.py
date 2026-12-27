@@ -488,3 +488,23 @@ async def test_ia08_approved_criteria_revision_keeps_prior_results_and_bases(ia_
     assert persisted["approved_by"] == str(case.manager_id)
     actual = await get_plan(case, plan)
     assert actual["audit_criteria"] == CRITERIA_V3 and actual["checklist"] == [revised]
+
+
+async def test_ia01_status_is_read_only_even_on_a_partial_program_update(ia_case):
+    case = ia_case
+    program = await case.add_program(status="planned")
+    await case.add_plan(program, status="planned")
+    path = f"{PROGRAMS}/{program.program_id}"
+    for status in ("completed", "hidden", None):
+        response = await case.api.put(path, headers=case.manager, json={
+            "status": status, "criteria": CRITERIA_V3,
+        })
+        assert response.status_code == 422
+    await case.db.refresh(program)
+    assert program.status == "planned" and program.criteria != CRITERIA_V3
+    logs = select(AuditLog).where(AuditLog.record_id == program.program_id)
+    assert not (await case.db.scalars(logs)).all()
+
+    updated = checked(await case.api.put(path, headers=case.manager, json={"criteria": CRITERIA_V3}))
+    assert updated["criteria"] == CRITERIA_V3 and updated["status"] == "planned"
+    assert set((await case.db.scalars(logs)).one().changed_fields) == {"criteria"}

@@ -403,10 +403,10 @@ describe("DFMEAWizardPage Step 5 优化 — redesigned per reference", () => {
     const statusField = fieldContainer("wizard.optimization.status");
     const select = statusField.querySelector(".ant-select-selector") as HTMLElement;
     fireEvent.mouseDown(select);
-    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
+    const options = within(await screen.findByRole("listbox")).getAllByRole("option");
     const canonical = ["open", "in_progress", "completed", "not_executed"];
     const legacy = ["undecided", "planned", "done", "notExecuted"];
-    const optionTexts = screen.getAllByRole("option").map((o) => o.textContent ?? "");
+    const optionTexts = options.map((o) => o.textContent ?? "");
     expect(optionTexts.some((t) => t.includes("open"))).toBe(true);
     for (const leg of legacy) {
       expect(optionTexts.some((t) => t.includes(leg))).toBe(false);

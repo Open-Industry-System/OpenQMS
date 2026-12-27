@@ -284,3 +284,22 @@ async def test_cq18_exports_current_standalone_rma_from_actual_workflow(cq_case)
     data = check_workbook(BytesIO(reply.content), document_no=rma.rma_no, kind="RMA")
     assert data[RECEIPTS][0]["签收凭证"] == "RCPT-CQ18-01"
     assert data[DISPOSITION][0]["执行凭证"] == "WH-CQ18-01"
+
+
+
+@pytest.mark.requires_db
+async def test_cq18_export_denied_when_archived_corrective_source_is_hidden(cq_case, closed_records):
+    from sqlalchemy import select, update
+
+    from app.core.permissions import Module, PermissionLevel
+    from app.models.role import RolePermission
+    from app.models.user import User
+
+    complaint, rma, _ = closed_records
+    role = select(User.role_id).where(User.user_id == cq_case.engineer_id).scalar_subquery()
+    await cq_case.db.execute(update(RolePermission).where(
+        RolePermission.role_id == role, RolePermission.module == Module.CAPA,
+    ).values(permission_level=PermissionLevel.NONE))
+    for path in (f"/api/customer-complaints/{complaint.complaint_id}", f"/api/rma-records/{rma.rma_id}"):
+        response = await cq_case.api.get(path + "/closeout-report", headers=cq_case.engineer)
+        assert response.status_code == 404 and "8D-PV42-01" not in response.text

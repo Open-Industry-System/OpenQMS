@@ -18,11 +18,25 @@ ssh_permit_open='127.0.0.1:5432 127.0.0.1:25432 127.0.0.1:25433'
 if [[ "$mac_preview" == true ]]; then
   preview_memory=3584m
   ssh_permit_open='127.0.0.1:25432 127.0.0.1:25433'
-  [[ "$(docker network inspect --format '{{.Driver}} {{index .Options "com.docker.network.bridge.name"}} {{.EnableIPv6}}' openqms-preview-build)" == 'bridge br-oq-build false' ]] || {
-    echo 'Provision the filtered Mac build bridge br-oq-build as openqms-preview-build first' >&2
+fi
+# Only this reviewed administrative installation changes the host ruleset.
+install -d -m 0755 -o root -g root /etc/openqms
+install -m 0644 -o root -g root "$repo/deploy/preview-edge-bridge.nft" "$repo/deploy/preview-network.nft" /etc/openqms/
+install -m 0755 -o root -g root "$repo/scripts/preview-edge-bridge-firewall.sh" /usr/local/sbin/openqms-preview-edge-bridge-firewall
+install -m 0644 -o root -g root "$repo/deploy/openqms-preview-edge-bridge-firewall.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable openqms-preview-edge-bridge-firewall.service
+systemctl restart openqms-preview-edge-bridge-firewall.service
+for scope in edge build; do
+  network="openqms-preview-$scope"
+  if ! docker network inspect "$network" >/dev/null 2>&1; then
+    docker network create --driver bridge --opt "com.docker.network.bridge.name=br-oq-$scope" "$network" >/dev/null
+  fi
+  [[ "$(docker network inspect --format '{{.Driver}} {{index .Options "com.docker.network.bridge.name"}} {{.EnableIPv6}}' "$network")" == "bridge br-oq-$scope false" ]] || {
+    echo "Administrator review required for existing preview network $network" >&2
     exit 1
   }
-fi
+done
 install -d -m 0755 /usr/local/lib/openqms
 controller=$(mktemp -d /usr/local/lib/openqms/.oracle-production.XXXXXXXX)
 trap 'if [[ -n "${controller:-}" && -d "$controller" ]]; then rm -rf -- "$controller"; fi' EXIT
@@ -113,30 +127,14 @@ EOF
 sshd -t
 # Reload only after sshd validates; the operator retains their existing admin session.
 systemctl reload ssh
-if ! docker network inspect openqms-preview-edge >/dev/null 2>&1; then
-  edge_options=()
-  if [[ "$mac_preview" == true ]]; then
-    edge_options=(--opt com.docker.network.bridge.name=br-oq-edge)
-  fi
-  docker network create "${edge_options[@]}" openqms-preview-edge >/dev/null
-fi
-if [[ "$mac_preview" == true ]]; then
-  [[ "$(docker network inspect --format '{{.Driver}} {{index .Options "com.docker.network.bridge.name"}} {{.EnableIPv6}}' openqms-preview-edge)" == 'bridge br-oq-edge false' ]] || {
-    echo 'Mac preview requires the guarded br-oq-edge bridge with IPv6 disabled' >&2
-    exit 1
-  }
-fi
 # Resource-bounded isolated preview builder; no production app resources are reset.
 if ! docker buildx inspect openqms-preview-builder >/dev/null 2>&1; then
-  build_options=(--driver-opt "memory=$preview_memory")
-  if [[ "$mac_preview" == true ]]; then
-    build_options+=(--driver-opt network=openqms-preview-build)
-  fi
+  build_options=(--driver-opt "memory=$preview_memory" --driver-opt network=openqms-preview-build)
   docker buildx create --name openqms-preview-builder --driver docker-container "${build_options[@]}" >/dev/null
 fi
 docker buildx inspect --bootstrap openqms-preview-builder >/dev/null
-if [[ "$mac_preview" == true && "$(docker inspect --format '{{.HostConfig.NetworkMode}} {{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' buildx_buildkit_openqms-preview-builder0)" != 'openqms-preview-build openqms-preview-build' ]]; then
-  echo 'Mac preview requires the BuildKit container attached only to openqms-preview-build' >&2
+if [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}} {{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' buildx_buildkit_openqms-preview-builder0)" != 'openqms-preview-build openqms-preview-build' ]]; then
+  echo 'Preview requires the BuildKit container attached only to openqms-preview-build' >&2
   exit 1
 fi
 # Noncanonical CFS fields can override NanoCPUs at runtime even when inspect looks bounded.
@@ -147,6 +145,16 @@ if [[ "$quota" != 0 || "$period" != 0 ]]; then
   exit 1
 fi
 docker update --cpus 2 --memory "$preview_memory" --pids-limit 512 buildx_buildkit_openqms-preview-builder0 >/dev/null
+# Exercise the same read-only checks used by the installed release controller.
+python3 -IB - "$preview_memory" <<'PYVERIFY'
+import runpy
+import sys
+
+remote = runpy.run_path('/usr/local/lib/openqms/oracle-production/scripts/oracle-preview-remote.py')
+remote['PreviewRelease'].require_edge_filter()
+remote['require_host_network']()
+remote['require_builder']({'2g': 2147483648, '3584m': 3758096384}[sys.argv[1]])
+PYVERIFY
 if [[ "$mac_preview" == true ]]; then
   printf '%s\n' 'Trusted Mac preview controller installed; start the dedicated preview gateway and verify the restricted preview key.'
 else

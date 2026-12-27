@@ -2,7 +2,7 @@
 
 Skipped unless E2E_MODE is set, so `make check` (which does NOT set E2E_MODE and
 does not seed_e2e) skips these cleanly instead of failing on a missing e2e router /
-empty e2e DB. Run explicitly with E2E_MODE=1 + TEST_DATABASE_URL (see Task 3/4 steps)."""
+empty e2e DB. Run with the isolated e2e profile, run capability, E2E_MODE=1 and TEST_DATABASE_URL."""
 import os
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-pytest-only")
 # NOTE: do NOT default E2E_MODE here — that would force the e2e router on under `make check`.
@@ -16,7 +16,7 @@ from app.database import async_session
 from app.seed_e2e_constants import E2E_KNOWN_DOCS
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("E2E_MODE"),
+    not os.environ.get("E2E_MODE") or os.environ.get("OPENQMS_PROFILE") != "e2e",
     reason="E2E_MODE not set — e2e endpoints not registered / e2e DB not seeded",
 )
 
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.skipif(
 @pytest.mark.asyncio
 async def test_seed_state_shape():
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(transport=transport, base_url="http://test", headers={"X-OpenQMS-E2E": os.environ["OPENQMS_E2E_TOKEN"]}) as ac:
         r = await ac.get("/api/e2e/seed-state")
     assert r.status_code == 200
     data = r.json()
@@ -126,12 +126,12 @@ async def test_seed_docs_actually_exist_in_db():
 @pytest.mark.asyncio
 async def test_cleanup_deletes_prefixed_only():
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(transport=transport, base_url="http://test", headers={"X-OpenQMS-E2E": os.environ["OPENQMS_E2E_TOKEN"]}) as ac:
         # Seed-state confirms known seed docs exist.
         before = await ac.get("/api/e2e/seed-state")
         assert "PFMEA-E2E-001" in before.json()["used_doc_numbers"]
         # Cleanup a non-existent prefix must be a no-op (and never touch seed).
-        r = await ac.post("/api/e2e/cleanup", params={"prefix": "E2E-NOSUCH"})
+        r = await ac.post("/api/e2e/cleanup", params={"prefix": "PF-GATE-00000000"})
         assert r.status_code == 200
         assert r.json()["deleted"] == {} or all(v == 0 for v in r.json()["deleted"].values())
         # Seed still present.

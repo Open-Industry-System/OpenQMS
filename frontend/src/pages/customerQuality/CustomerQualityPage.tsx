@@ -116,7 +116,7 @@ export default function CustomerQualityPage() {
   const [shipmentForm] = Form.useForm();
   const [editingShipment, setEditingShipment] = useState<ShipmentRecord | null>(null);
 
-  const { canEdit } = usePermission();
+  const { canEdit, canApprove } = usePermission();
   const assigneeId = mineOnly ? user?.user_id : undefined;
 
   const loadData = async () => {
@@ -223,6 +223,10 @@ export default function CustomerQualityPage() {
 
   // Shipment handlers
   const handleSubmitShipment = async () => {
+    if (!selectedCustomerId || (!editingShipment && !productLine)) {
+      message.warning(t("messages.selectCustomerAndProductLine", "请先选择客户和产品线"));
+      return;
+    }
     const values = await shipmentForm.validateFields();
     const payload = {
       shipment_date: values.shipment_date.format("YYYY-MM-DD"),
@@ -230,7 +234,7 @@ export default function CustomerQualityPage() {
       batch_no: values.batch_no,
       destination: values.destination,
       notes: values.notes,
-      product_line_code: productLine || undefined,
+      ...(!editingShipment && { product_line_code: productLine }),
     };
     try {
       if (editingShipment) {
@@ -605,7 +609,7 @@ export default function CustomerQualityPage() {
                         { title: t("table.operations", "操作"), key: "action", render: (_: unknown, record: ShipmentRecord) => (
                           <Space>
                             {canEdit('customer_quality') && <Button size="small" onClick={() => { setEditingShipment(record); shipmentForm.setFieldsValue({ shipment_date: dayjs(record.shipment_date), quantity: record.quantity, batch_no: record.batch_no, destination: record.destination, notes: record.notes }); setShipmentModalOpen(true); }}>{tc("actions.edit", "编辑")}</Button>}
-                            {canEdit('customer_quality') && <Button size="small" danger onClick={() => handleDeleteShipment(record)}>{tc("actions.delete", "删除")}</Button>}
+                            {canApprove('customer_quality') && <Button size="small" danger onClick={() => handleDeleteShipment(record)}>{tc("actions.delete", "删除")}</Button>}
                           </Space>
                         )},
                       ]}

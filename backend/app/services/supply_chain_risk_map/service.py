@@ -211,6 +211,8 @@ async def generate_snapshot(
 
         # Normalize all dimensions to risk_index
         dimensions = normalize_to_risk_index(dimensions)
+        if product_line_code:
+            dimensions["_scar_line"] = product_line_code
 
         # PPM uses a dedicated normalization (min(ppm/50, 100)) instead of raw value
         if dimensions.get("ppm_value", {}).get("raw_value") is not None:
@@ -258,6 +260,17 @@ async def generate_snapshot(
     return count
 
 
+def _visible_dimensions(stored: dict | None, line: str | None) -> dict:
+    """Original snapshots stay immutable. A recalculation proves only its own scope."""
+    stored = stored or {}
+    values = {key: val for key, val in stored.items() if not key.startswith("_")}
+    if line is not None and (not line or stored.get("_scar_line") != line) and "open_scar_count" in values:
+        values["open_scar_count"] = {
+            "raw_value": None, "risk_index": None, "polarity": "higher_is_risk", "source": "missing",
+        }
+    return values
+
+
 async def get_heatmap_data(
     db: AsyncSession,
     product_line_code: Optional[str],
@@ -298,15 +311,13 @@ async def get_heatmap_data(
     for snap in current_rows:
         prev_snap = prev_map.get((snap.supplier_id, snap.product_line_code))
         cells = []
+        dims = _visible_dimensions(snap.dimensions, snap.product_line_code)
+        previous = _visible_dimensions(prev_snap.dimensions, prev_snap.product_line_code) if prev_snap else {}
         for col in HEATMAP_COLUMNS:
-            dims = snap.dimensions or {}
             dim = dims.get(col.key, {})
             raw = dim.get("raw_value")
             ri = dim.get("risk_index")
-            prev_raw = None
-            if prev_snap and prev_snap.dimensions:
-                prev_dim = prev_snap.dimensions.get(col.key, {})
-                prev_raw = prev_dim.get("raw_value")
+            prev_raw = previous.get(col.key, {}).get("raw_value")
             diff_val = None
             if raw is not None and prev_raw is not None:
                 diff_val = raw - prev_raw
@@ -405,7 +416,7 @@ async def get_supplier_detail(
             source_record_numbers=val.get("source_record_numbers", []),
             evidence=val.get("evidence"),
         )
-        for key, val in (snap.dimensions or {}).items() if not key.startswith("_")
+        for key, val in _visible_dimensions(snap.dimensions, snap.product_line_code).items()
     }
 
     # 6-month trend (filtered by product_line_code and up to the selected period)
@@ -432,7 +443,7 @@ async def get_supplier_detail(
     assessment = stored.get("_assessment", {})
     revisions = []
     for raw in (stored, *stored.get("_recalculations", [])):
-        detail = {key: value for key, value in raw.items() if not key.startswith("_")}
+        detail = _visible_dimensions(raw, snap.product_line_code)
         revision = {"dimensions": detail, "rule_version": raw.get("risk_score", {}).get("rule_version")}
         if revision not in revisions:
             revisions.append(revision)
@@ -487,7 +498,7 @@ async def get_comparison(
                 source_record_numbers=val.get("source_record_numbers", []),
                 evidence=val.get("evidence"),
             )
-            for key, val in (snap.dimensions or {}).items() if not key.startswith("_")
+            for key, val in _visible_dimensions(snap.dimensions, snap.product_line_code).items()
         }
         suppliers.append(ComparisonSupplier(
             supplier_id=snap.supplier_id,

@@ -150,10 +150,10 @@ def test_sync_is_installed_and_comment_failure_cannot_ack_refresh():
     assert triggers['schedule']
     assert triggers['issue_comment']['types'] == ['created', 'edited']
     assert workflow['concurrency']['queue'] == 'max'
-    assert "contains(github.event.comment.body, '/preview-accept')" in workflow['jobs']['reconcile']['if']
-    assert "github.event.comment.user.type == 'User'" in workflow['jobs']['reconcile']['if']
+    assert "contains(github.event.comment.body, '/preview-accept')" in workflow['jobs']['comment-preflight']['if']
+    assert "github.event.comment.user.type == 'User'" in workflow['jobs']['comment-preflight']['if']
     steps = workflow['jobs']['reconcile']['steps']
-    reconcile = next(s for s in steps if 'oracle-shared-test.py' in s.get('run', ''))
+    reconcile = next(s for s in steps if s.get('name') == 'Reconcile shared test queue')
     assert reconcile['env']['R6_REFRESH'] == '${{ inputs.r6_refresh }}'
     notification = next(s for s in steps if '--shared-publication-notice' in s.get('run', ''))
     assert notification['continue-on-error'] == "${{ inputs.r6_refresh == '' }}"

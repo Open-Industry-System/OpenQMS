@@ -6,6 +6,7 @@ from typing import Protocol
 from app.config import settings as app_settings
 from app.services.agent.llm_json import MAX_RESPONSE_BYTES
 from app.services.agent.llm_json import extract_json as _extract_json
+from app.services.bounded_http import anthropic_client, bounded_client
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +18,7 @@ class LLMProvider(Protocol):
 class ClaudeProvider:
     def __init__(self, api_key: str, model: str):
         from anthropic import AsyncAnthropic
-        self.client = AsyncAnthropic(api_key=api_key)
+        self.client = AsyncAnthropic(api_key=api_key, http_client=anthropic_client(), max_retries=0)
         self.model = model
 
     async def complete(self, prompt: str, response_schema: dict) -> dict:
@@ -37,7 +38,9 @@ class OpenAIProvider:
         from openai import AsyncOpenAI
         # base_url lets OpenAI-compatible endpoints (DeepSeek, Azure OpenAI,
         # OpenRouter, ...) override the default api.openai.com target.
-        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url or None)
+        self.client = AsyncOpenAI(
+            api_key=api_key, base_url=base_url or None, http_client=bounded_client(), max_retries=0,
+        )
         self.model = model
 
     async def complete(self, prompt: str, response_schema: dict) -> dict:
@@ -69,10 +72,9 @@ class OpenAIProvider:
 
 class LocalProvider:
     def __init__(self, base_url: str, model: str):
-        import httpx
         self.base_url = base_url.rstrip("/")
         self.model = model
-        self.client = httpx.AsyncClient(base_url=base_url, timeout=30)
+        self.client = bounded_client(base_url=base_url)
 
     async def aclose(self):
         await self.client.aclose()

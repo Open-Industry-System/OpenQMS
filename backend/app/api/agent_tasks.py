@@ -50,6 +50,8 @@ def require_task_runtime() -> None:
 
 def runtime_error(exc: Exception) -> HTTPException:
     """Translate business errors without echoing database/driver details."""
+    if isinstance(exc, task_service.TaskCreationLimit):
+        return HTTPException(status_code=429, detail="TASK_CREATION_LIMIT")
     if isinstance(exc, PermissionError):
         return HTTPException(status_code=403, detail="Access denied")
     if isinstance(exc, LookupError):
@@ -359,10 +361,15 @@ async def withdraw_d5_checkpoint_proposals(task_id: UUID, checkpoint_id: UUID, b
 
 @router.post('/{task_id}/launch')
 async def launch_model_task(task_id: UUID, scope: RequestScope=Depends(get_request_scope), db: AsyncSession=Depends(get_db)):
+    from app.services.agent.assistant_capacity import AssistantBusy
     from app.services.agent_runtime import r5_executor
     try:
         result = await r5_executor.managed_run(db, scope, task_id)
         return JSONResponse(jsonable_encoder(result), headers={'Cache-Control':'no-store'})
+    except AssistantBusy:
+        await db.rollback()
+        raise HTTPException(status_code=429, detail='MODEL_LAUNCH_BUSY',
+                            headers={'Retry-After': '5', 'Cache-Control': 'no-store'}) from None
     except (PermissionError, LookupError, ValueError):
         await db.rollback()
         raise HTTPException(status_code=403,detail='Model launch unavailable',headers={'Cache-Control':'no-store'}) from None

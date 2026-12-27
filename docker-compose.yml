@@ -5,10 +5,10 @@ services:
     build: ./docker/postgres
     environment:
       POSTGRES_USER: qms
-      POSTGRES_PASSWORD: qms_dev_2026
+      POSTGRES_PASSWORD: ${OPENQMS_DEV_POSTGRES_PASSWORD:-}
       POSTGRES_DB: qms
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -20,8 +20,11 @@ services:
   redis:
     profiles: ["redis"]
     image: redis:7-alpine
+    environment:
+      REDISCLI_AUTH: ${OPENQMS_DEV_REDIS_PASSWORD:-}
+    command: ["sh", "-ec", 'exec docker-entrypoint.sh redis-server --requirepass "$${REDISCLI_AUTH:?run scripts/init-dev-env.py}"']
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -32,14 +35,21 @@ services:
     build: ./backend
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./backend:/app
     environment:
+      AGENT_TASK_ATTACHMENT_CLAMAV_HOST: clamav
+      RISK_ENCRYPTION_KEY: ${RISK_ENCRYPTION_KEY:-}
+      AI_CONFIG_ENCRYPTION_KEY: ${AI_CONFIG_ENCRYPTION_KEY:-}
       ERP_ALLOWED_ORIGINS: ${ERP_ALLOWED_ORIGINS:-{}}
-      DATABASE_URL: postgresql+asyncpg://qms:qms_dev_2026@db:5432/qms
-      REDIS_URL: redis://redis:6379/0
-      SECRET_KEY: openqms-local-dev-2026-jwt-signing-key
+      MES_ALLOWED_ORIGINS: ${MES_ALLOWED_ORIGINS:-{}}
+      DEMO_ACCOUNT_MODE: ${DEMO_ACCOUNT_MODE:-disabled}
+      DATABASE_URL: postgresql+asyncpg://qms:${OPENQMS_DEV_POSTGRES_PASSWORD:-}@db:5432/qms
+      REDIS_URL: redis://:${OPENQMS_DEV_REDIS_PASSWORD:-}@redis:6379/0
+      SECRET_KEY: ${OPENQMS_DEV_SECRET_KEY:-}
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_PASSWORD: ${OPENQMS_DEV_NEO4J_PASSWORD:-}
       ACCESS_TOKEN_EXPIRE_MINUTES: "120"
     depends_on:
       db:
@@ -49,7 +59,7 @@ services:
     build: ./frontend
     command: npm run dev -- --host 0.0.0.0
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     volumes:
       - ./frontend:/app
       - /app/node_modules
@@ -65,17 +75,17 @@ services:
   neo4j:
     image: neo4j:5-community
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
     environment:
-      NEO4J_AUTH: neo4j/openqms2026
+      NEO4J_AUTH: neo4j/${OPENQMS_DEV_NEO4J_PASSWORD:-}
       NEO4J_server_memory_pagecache_size: 128M
       NEO4J_server_memory_heap_initial__size: 256M
       NEO4J_server_memory_heap_max__size: 512M
     volumes:
       - neo4j_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "cypher-shell -u neo4j -p openqms2026 'RETURN 1'"]
+      test: ["CMD-SHELL", "export NEO4J_PASSWORD=$${NEO4J_AUTH#*/} && cypher-shell -u neo4j 'RETURN 1'"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -89,18 +99,18 @@ services:
       db:
         condition: service_healthy
     environment:
-      SECRET_KEY: openqms-local-dev-2026-jwt-signing-key
-      DATABASE_URL: postgresql+asyncpg://qms:qms_dev_2026@db:5432/qms
+      SECRET_KEY: ${OPENQMS_DEV_SECRET_KEY:-}
+      DATABASE_URL: postgresql+asyncpg://qms:${OPENQMS_DEV_POSTGRES_PASSWORD:-}@db:5432/qms
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: neo4j
-      NEO4J_PASSWORD: openqms2026
+      NEO4J_PASSWORD: ${OPENQMS_DEV_NEO4J_PASSWORD:-}
 
   ollama:
     image: ollama/ollama:latest
     volumes:
       - ollama_data:/root/.ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     deploy:
       resources:
         limits:
@@ -201,5 +211,11 @@ volumes:
   ollama_data:
   agent_attachment_e2e_db:
   agent_attachment_e2e_storage:
+    # Disposable E2E only. Keep private bytes off the host's unbounded data volume.
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=512m,mode=0700"
   agent_attachment_e2e_runtime:
   agent_attachment_clamav_definitions:

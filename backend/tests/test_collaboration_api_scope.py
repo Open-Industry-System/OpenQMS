@@ -299,19 +299,16 @@ async def test_cp_same_factory_explicit_line_view_permission_round_trip(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["heartbeat", "active-users", "leave"])
 @pytest.mark.parametrize("denial", ["missing", "factory", "effective", "line_none", "line_other", "permission", "permission_missing"])
-@pytest.mark.parametrize("kind,module,label,table", [
-    ("control_plan", "planning", "计划", "control_plans"),
-    ("fmea", "fmea", "FMEA", "fmea_documents"),
-])
+@pytest.mark.parametrize("kind,module,label", [("control_plan", "planning", "计划"), ("fmea", "fmea", "FMEA")])
 async def test_collaboration_admission_never_reads_or_mutates_hidden_presence(
-    admin_client, db, default_factory, admin_user, operation, denial, kind, module, label, table,
+    admin_client, db, default_factory, admin_user, operation, denial, kind, module, label,
 ):
     if denial in {"missing", "permission_missing"}:
         document_id = uuid.uuid4()
-    elif kind == "fmea":
-        document_id = (await _make_fmea(db, default_factory.id, admin_user.user_id)).fmea_id
-    else:
+    elif kind == "control_plan":
         document_id = (await _make_cp(db, default_factory.id, admin_user.user_id)).cp_id
+    else:
+        document_id = (await _make_fmea(db, default_factory.id, admin_user.user_id)).fmea_id
     row = await _make_session(db, document_type=kind, document_id=document_id,
         user=admin_user, factory_id=default_factory.id)
     before = (row.user_name, row.action, row.editing_area, row.last_activity, row.factory_id)
@@ -346,6 +343,6 @@ async def test_collaboration_admission_never_reads_or_mutates_hidden_presence(
     assert row.user_name not in response.text
     assert not any("collaboration_sessions" in sql for sql in statements)
     if permission_denied:
-        assert not any(f"FROM {table}" in sql for sql in statements), "module admission precedes every target lookup"
+        assert not any("FROM control_plans" in sql or "FROM fmea_documents" in sql for sql in statements), "module admission precedes every target lookup"
     await db.refresh(row)
     assert (row.user_name, row.action, row.editing_area, row.last_activity, row.factory_id) == before

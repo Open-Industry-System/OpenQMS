@@ -1,6 +1,8 @@
 # Overlay loaded only by the trusted controller for an explicitly enrolled fresh lease.
 services:
   backend:
+    mem_limit: 512m
+    pids_limit: 128
     user: "2002:2002"
     environment:
       TENANT_MODE: dev

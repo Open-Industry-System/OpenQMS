@@ -22,7 +22,8 @@ from datetime import date
 from unittest.mock import AsyncMock
 from sqlalchemy import select, func
 from app.models.user import User
-from app.core.security import hash_password, create_access_token
+from app.core.security import hash_password
+from tests.session_tokens import employee_token, seed_employee_session
 
 
 @pytest.fixture
@@ -55,6 +56,7 @@ async def admin_user(db, default_factory):
     )
     db.add(user)
     await db.commit()
+    await seed_employee_session(db, user)
     await db.refresh(user)
     return user
 
@@ -89,6 +91,7 @@ async def viewer_user(db, default_factory):
     )
     db.add(user)
     await db.commit()
+    await seed_employee_session(db, user)
     await db.refresh(user)
     return user
 
@@ -116,7 +119,7 @@ async def client(db):
 @pytest.fixture
 async def admin_client(client, admin_user):
     """Client with real admin user token."""
-    token = create_access_token({"sub": str(admin_user.user_id)})
+    token = employee_token({"sub": str(admin_user.user_id)})
     client.headers["Authorization"] = f"Bearer {token}"
     return client
 
@@ -124,7 +127,7 @@ async def admin_client(client, admin_user):
 @pytest.fixture
 async def viewer_client(client, viewer_user):
     """Client with real viewer user token."""
-    token = create_access_token({"sub": str(viewer_user.user_id)})
+    token = employee_token({"sub": str(viewer_user.user_id)})
     client.headers["Authorization"] = f"Bearer {token}"
     return client
 
@@ -185,6 +188,7 @@ async def test_field_qe_has_edit_permission(db, client, admin_user, default_fact
     )
     db.add(user)
     await db.commit()
+    await seed_employee_session(db, user)
     await db.refresh(user)
 
     # Override get_request_scope so the field_qe user gets proper factory/PL scope
@@ -200,7 +204,7 @@ async def test_field_qe_has_edit_permission(db, client, admin_user, default_fact
         return mock_scope
     app.dependency_overrides[get_request_scope] = _mock_scope
     with patch("app.core.permissions.get_user_permission", new=AsyncMock(return_value=PermissionLevel.EDIT)):
-        token = create_access_token({"sub": str(user.user_id)})
+        token = employee_token({"sub": str(user.user_id)})
         response = await client.post(
             "/api/supply-chain-risk-map/snapshots/generate",
             headers={"Authorization": f"Bearer {token}"},

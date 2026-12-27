@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, field_validator
 class AIConfigOut(BaseModel):
     """Runtime AI configuration exposed to the admin UI."""
 
+    relay_only: bool = False
     llm_provider: str = ""
     llm_api_key: str = ""  # masked when read from the backend
     llm_model: str = ""

@@ -25,6 +25,9 @@ QUEUE = Path('/var/lib/openqms-shared-test')
 CANDIDATES = Path('/etc/openqms/r6-preview/candidates')
 POLICIES = CANDIDATES.parent / 'policies'
 PROFILES = {'model_d4_candidate_v1': 'r6-d4-acceptance', 'model_d5_proposal_r6_v1': 'r6-d5-acceptance'}
+MODEL_RECIPIENT = dict(kind='cloud', provider='openai', api_protocol='responses', model='gpt-6.1-terra',
+                       base_url='http://127.0.0.1:18563/v1', allowed_addresses=['127.0.0.1'],
+                       credential_ref='r5-env:R5_MODEL_CREDENTIAL_R6_ACCEPTANCE')
 MAX_LIFETIME = 72 * 3600
 # Audited Linux kernel witness, not replaceable with a PR-supplied no-op.
 LINUX_WITNESS_SHA256 = 'd9e9958f7b0a83decc449d7e4dffc9d7a211e87f2fe351a75a839090807a55bd'
@@ -332,7 +335,7 @@ def check_policies(root, approval):
         raise ValueError('incomplete R6 executor policies')
     for entry in entries:
         expected = dict(approval['pins'], schema_version=3, platform_port=8000, credential_epoch=0,
-                        plugin_version=PROFILES[entry['profile']],
+                        plugin_version=PROFILES[entry['profile']], model_recipients=[MODEL_RECIPIENT],
                         expires_at=datetime.fromtimestamp(approval['expires_at'], timezone.utc).isoformat())
         if (set(entry) != {*expected, 'profile', 'tenant_id', 'tenant_generation', 'installation_id'}
                 or type(entry['tenant_generation']) is not int or entry['tenant_generation'] < 0
@@ -460,7 +463,7 @@ def enroll(release, expected, shared_passwords):
         raise ValueError('R6 model approval expired')
     payload = dict(lease=release.shared_lease, expires_at=approval['expires_at'],
         shared_passwords=shared_passwords,
-        model='gpt-6.1-terra', base_url='http://127.0.0.1:18563/v1', api_port=8000,
+        model=MODEL_RECIPIENT['model'], base_url=MODEL_RECIPIENT['base_url'], api_port=8000,
         artifacts={profile:approval['pins'] for profile in PROFILES})
     release.app_command(expected, 'python', '-IB', '-c',
         "import runpy,sys;sys.path.insert(0,'/app');runpy.run_path('/run/r6-enroll.py',run_name='__main__')",

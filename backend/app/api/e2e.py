@@ -2,7 +2,10 @@
 
 Provides a read-only seed-state view and a whitelist-based cleanup for test data.
 Never exposed in production (gated at router registration in main.py)."""
-from fastapi import APIRouter, Depends, Query
+from secrets import compare_digest
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from app.config import settings
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +27,17 @@ from app.models.role import RoleDefinition
 from app.models.user import User
 from app.seed_e2e_constants import E2E_ACCOUNTS, E2E_KNOWN_DOCS
 
-router = APIRouter(prefix="/api/e2e", tags=["e2e"])
+
+def require_test_capability(request: Request) -> None:
+    expected = settings.OPENQMS_E2E_TOKEN.get_secret_value()
+    supplied = request.headers.get("X-OpenQMS-E2E", "")
+    if (settings.OPENQMS_PROFILE != "e2e" or not settings.E2E_MODE or settings.TENANT_MODE == "production"
+            or not expected or not supplied.isascii() or not compare_digest(supplied, expected)):
+        raise HTTPException(status_code=403, detail="Test capability required")
+
+
+router = APIRouter(prefix="/api/e2e", tags=["e2e"], dependencies=[Depends(require_test_capability)])
+TEST_PREFIX = r"^(E2E-(AI-CAPA|AI-REC-CAPA|STORY-CAPA)|DF11-[0-9a-f]{8}-[0-9a-f]{3}|PF-GATE-[0-9a-f]{8})$"
 
 
 @router.get("/seed-state")
@@ -96,7 +109,7 @@ async def _delete_capa_d3_chains(db: AsyncSession, capa_ids: list, deleted: dict
 
 
 @router.post("/cleanup")
-async def cleanup_test_data(prefix: str = Query(..., min_length=4, max_length=20), db: AsyncSession = Depends(get_db)):
+async def cleanup_test_data(prefix: str = Query(..., pattern=TEST_PREFIX), db: AsyncSession = Depends(get_db)):
     """Whitelist-based, FK-ordered delete in a single transaction. Never string-concats table names.
 
     On any failure: rollback (undoes the trigger DISABLE + all deletes) and re-raise.

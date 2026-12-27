@@ -368,6 +368,8 @@ async def test_auth_05_disabling_revokes_session_but_preserves_historical_signat
 
     reenabled = await case.api.patch(route, headers=case.admin, json={"is_active": True})
     assert reenabled.status_code == 200, reenabled.text
+    assert (await case.api.get(path, headers=live)).status_code == 401
+    assert (await case.api.post("/api/auth/refresh", json={"refresh_token": tokens["refresh_token"]})).status_code == 401
     restored = await case.api.post("/api/auth/login", json=credentials)
     assert restored.status_code == 200
     effective = restored.json()["user"]
@@ -582,3 +584,21 @@ async def test_auth_10_invalid_update_does_not_partially_change_role_or_factorie
     response = await case.api.patch(f"{USERS}/{case.viewer_id}", headers=case.admin, json=payload)
     assert response.status_code in {400, 403, 409, 422}, response.text
     assert await account_data(case, case.viewer) == before
+
+
+async def test_auth_06_directory_and_assignment_candidates_have_different_scopes(auth_case):
+    case = auth_case
+    path = "/api/product-lines"
+    candidates = path + "/assignment-candidates"
+    params = {"factory_id": str(case.factory_id)}
+    directory = await case.api.get(path, headers=case.viewer, params=params)
+    assert directory.status_code == 200, directory.text
+    assert {line["code"] for line in directory.json()["items"]} == {case.other_line_code}
+    assert (await case.api.get(candidates, headers=case.viewer, params=params)).status_code == 403
+    assert (await case.api.get(path, headers=case.account_admin, params=params)).json()["items"] == []
+    choices = await case.api.get(candidates, headers=case.account_admin, params=params)
+    assert {line["code"] for line in choices.json()["items"]} == {case.line, case.other_line_code}
+    denied = await case.api.get(candidates, headers=case.account_admin, params={
+        "factory_id": str(case.other_factory_id),
+    })
+    assert denied.status_code == 403

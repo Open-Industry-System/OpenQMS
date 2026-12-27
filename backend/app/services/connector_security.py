@@ -1,4 +1,4 @@
-"""Canonical connector destinations and deployment-controlled ERP egress."""
+"""Canonical connector destinations and deployment-controlled ERP and MES egress."""
 import asyncio
 import ipaddress
 import socket
@@ -49,22 +49,33 @@ def credential_context(config: dict) -> str:
 
 
 async def pinned_erp_destination(base_url: str, path: str) -> tuple[str, str, str]:
+    from app.config import settings
+
+    return await _pinned_destination(base_url, path, settings.ERP_ALLOWED_ORIGINS, "ERP")
+
+
+async def pinned_mes_destination(base_url: str, path: str) -> tuple[str, str, str]:
+    from app.config import settings
+
+    return await _pinned_destination(base_url, path, settings.MES_ALLOWED_ORIGINS, "MES")
+
+
+async def _pinned_destination(
+    base_url: str, path: str, policy: dict[str, list[str]], connector: str,
+) -> tuple[str, str, str]:
     """Resolve once, validate every answer, then use a literal IP (also on retries).
 
     Each exact origin needs explicit CIDRs supplied by the deployment, not by
     module approvers. Private manufacturing networks are supported deliberately.
     """
-    from app.config import settings
-
     origin = canonical_origin(base_url)
     validate_endpoint_path(urlsplit(base_url).path or '/')
     validate_endpoint_path(path)
-    policy = settings.ERP_ALLOWED_ORIGINS
     # Canonicalize deployment keys too, so default ports need not be written.
     allowed = next((networks for configured, networks in policy.items()
                     if canonical_origin(configured) == origin), None)
     if not allowed:
-        raise ValueError('ERP origin is not approved by the deployment allowlist')
+        raise ValueError(f'{connector} origin is not approved by the deployment allowlist')
     networks = [ipaddress.ip_network(value, strict=True) for value in allowed]
     parts = urlsplit(origin)
     host = parts.hostname
@@ -74,11 +85,11 @@ async def pinned_erp_destination(base_url: str, path: str) -> tuple[str, str, st
         answers = await asyncio.get_running_loop().getaddrinfo(host, parts.port, type=socket.SOCK_STREAM)
         addresses = list(dict.fromkeys(ipaddress.ip_address(answer[4][0]) for answer in answers))
     if not addresses or any(not any(address in network for network in networks) for address in addresses):
-        raise ValueError('ERP resolved address is outside approved networks')
+        raise ValueError(f'{connector} resolved address is outside approved networks')
     # These are never useful integration destinations, even under broad CIDRs.
     effective_addresses = [getattr(address, "ipv4_mapped", None) or address for address in addresses]
     if any(address.is_unspecified or address.is_multicast or address.is_link_local or address.is_loopback for address in effective_addresses):
-        raise ValueError('ERP resolved address is an unsafe infrastructure address')
+        raise ValueError(f'{connector} resolved address is an unsafe infrastructure address')
     address = addresses[0]
     ip_host = f'[{address}]' if address.version == 6 else str(address)
     default_port = 443 if parts.scheme == 'https' else 80

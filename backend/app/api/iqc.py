@@ -2,11 +2,12 @@ import uuid
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
+from app.core.authorized_upload import UPLOAD_SCHEMA, read_authorized_upload, reserve_upload
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import (
     check_factory_access,
@@ -41,8 +42,14 @@ from app.schemas.iqc_aql import (
     AqlTriggerRequest,
 )
 from app.services import (
-    iqc_amendment_service, iqc_history_service, iqc_inspection_service, iqc_inventory_service, iqc_material_service,
-    iqc_measurement_service, iqc_report_service, iqc_template_service,
+    iqc_amendment_service,
+    iqc_history_service,
+    iqc_inspection_service,
+    iqc_inventory_service,
+    iqc_material_service,
+    iqc_measurement_service,
+    iqc_report_service,
+    iqc_template_service,
 )
 from app.services.aql_engine import calculate_aql_plan
 from app.services.iqc_aql_service import (
@@ -139,12 +146,12 @@ async def create_material(
         raise HTTPException(400, str(e))
 
 
-@router.post("/materials/import")
+@router.post("/materials/import", openapi_extra=UPLOAD_SCHEMA)
 async def import_materials(
-    file: UploadFile = File(...),
+    request: Request,
     product_line_code: str = Query("DC-DC-100"),
     db: AsyncSession = Depends(get_db),
-    scope: RequestScope = Depends(get_request_scope),
+    scope: RequestScope = Depends(reserve_upload),
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.CREATE:
@@ -154,9 +161,12 @@ async def import_materials(
 
     from fastapi.responses import JSONResponse
 
-    from app.utils.excel import ExcelParseError, parse_upload, read_upload_bounded
+    from app.utils.excel import ExcelParseError, parse_upload
 
-    raw = await read_upload_bounded(file)
+    factory_id = await resolve_create_factory_id(db, scope, product_line_code=product_line_code)
+    check_factory_access(factory_id, scope)
+    check_product_line_access(product_line_code, scope)
+    raw = (await read_authorized_upload(request)).data
 
     header_mapping = {
         "物料号*": "part_no", "名称*": "part_name", "规格": "part_spec",
@@ -168,9 +178,6 @@ async def import_materials(
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 
-    factory_id = await resolve_create_factory_id(db, scope, product_line_code=product_line_code)
-    check_factory_access(factory_id, scope)
-    check_product_line_access(product_line_code, scope)
     result = await iqc_material_service.bulk_import_materials(
         db, rows, product_line_code, scope.user.user_id, factory_id=factory_id,
     )
@@ -269,7 +276,7 @@ async def list_templates(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
 
-    items, total = await iqc_template_service.list_templates(db, page, page_size, material_id)
+    items, total = await iqc_template_service.list_templates(db, page, page_size, material_id, scope=scope)
     return schemas.iqc.IqcTemplateListResponse(
         items=[schemas.iqc.IqcTemplateResponse.model_validate(t) for t in items],
         total=total, page=page, page_size=page_size,
@@ -286,10 +293,6 @@ async def create_template(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
 
-    material = await iqc_material_service.get_material(db, req.material_id)
-    if material is None:
-        raise HTTPException(404, "物料不存在")
-    _check_factory_access(material, scope)
     try:
         template = await iqc_template_service.create_template(
             db,
@@ -297,7 +300,7 @@ async def create_template(
             material_id=req.material_id,
             items=[i.model_dump() for i in req.items],
             user_id=scope.user.user_id,
-            factory_id=material.factory_id,
+            scope=scope,
         )
         return schemas.iqc.IqcTemplateResponse.model_validate(template)
     except ValueError as e:
@@ -314,10 +317,7 @@ async def get_template(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
 
-    template = await iqc_template_service.get_template(db, template_id)
-    if not template:
-        raise HTTPException(404, "模板不存在")
-    _check_factory_access(template, scope)
+    template = await iqc_template_service.get_template(db, template_id, scope=scope)
     return schemas.iqc.IqcTemplateResponse.model_validate(template)
 
 
@@ -332,15 +332,9 @@ async def update_template(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
 
-    # Fetch to check factory access
-    template = await iqc_template_service.get_template(db, template_id)
-    if not template:
-        raise HTTPException(404, "模板不存在")
-    _check_factory_access(template, scope)
-
     try:
         template = await iqc_template_service.update_template(
-            db, template_id, req.template_name,
+            db, template_id, req.template_name, scope=scope, material_id=req.material_id,
             items=[i.model_dump() for i in req.items],
             user_id=scope.user.user_id,
         )
@@ -359,14 +353,8 @@ async def delete_template(
     if level < PermissionLevel.ADMIN:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 ADMIN 权限")
 
-    # Fetch to check factory access
-    template = await iqc_template_service.get_template(db, template_id)
-    if not template:
-        raise HTTPException(404, "模板不存在")
-    _check_factory_access(template, scope)
-
     try:
-        await iqc_template_service.delete_template(db, template_id, scope.user.user_id)
+        await iqc_template_service.delete_template(db, template_id, scope.user.user_id, scope=scope)
         return {"ok": True}
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -1575,7 +1563,7 @@ async def list_aql_configs(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
 
-    configs = await AqlConfigManager.list_all(db, product_line_code)
+    configs = await AqlConfigManager.list_all(db, product_line_code, scope=scope)
     return [AqlConfigResponse.model_validate(c) for c in configs]
 
 
@@ -1592,9 +1580,10 @@ async def update_aql_config(
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 ADMIN 权限")
 
     try:
-        cfg = await AqlConfigManager.set(db, config_key, req.config_value, product_line_code)
+        cfg = await AqlConfigManager.set(db, config_key, req.config_value, product_line_code, scope=scope)
+        result = AqlConfigResponse.model_validate(cfg)
         await db.commit()
-        return AqlConfigResponse.model_validate(cfg)
+        return result
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -1608,6 +1597,7 @@ async def reset_aql_configs(
     if level < PermissionLevel.ADMIN:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 ADMIN 权限")
 
-    configs = await AqlConfigManager.reset_defaults(db)
+    configs = await AqlConfigManager.reset_defaults(db, scope=scope)
+    result = [AqlConfigResponse.model_validate(c) for c in configs]
     await db.commit()
-    return [AqlConfigResponse.model_validate(c) for c in configs]
+    return result

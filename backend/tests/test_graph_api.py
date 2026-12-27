@@ -65,7 +65,7 @@ class StubGraphRepo:
     async def get_cause_chain(self, fmea_id, node_id):
         return {"nodes": [], "edges": []}
 
-    async def get_global_stats(self):
+    async def get_global_stats(self, product_line_codes=None):
         # 模拟跨产品线数据，故意加入敏感字段验证白名单过滤
         return {
             "total_fmeas": 5,
@@ -403,7 +403,7 @@ async def test_similar_nodes_advanced_success(client: AsyncClient):
     from app.core.permissions import PermissionLevel
 
     # 避免测试环境查询真实数据库
-    with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.NONE):
+    with patch("app.api.graph.get_user_permission", side_effect=lambda user, module, db: PermissionLevel.VIEW if module.value == "fmea" else PermissionLevel.NONE):
         resp = await client.post("/api/graph/similar-nodes", json={
             "node_type": "FailureMode",
             "query_text": "焊接",
@@ -441,7 +441,7 @@ async def test_similar_nodes_advanced_scope_downgrade(client: AsyncClient):
     app.dependency_overrides[get_current_user] = lambda: viewer_user
     app.dependency_overrides[get_request_scope] = _viewer_scope_override
     try:
-        with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.NONE):
+        with patch("app.api.graph.get_user_permission", side_effect=lambda user, module, db: PermissionLevel.VIEW if module.value == "fmea" else PermissionLevel.NONE):
             resp = await client.post("/api/graph/similar-nodes", json={
                 "node_type": "FailureMode",
                 "query_text": "焊接",
@@ -451,8 +451,7 @@ async def test_similar_nodes_advanced_scope_downgrade(client: AsyncClient):
         assert resp.status_code == 200
         data = resp.json()
         assert data["effective_scope"] == "current_product_line"
-        assert len(data["matches"]) > 0
-        assert data["matches"][0]["product_line_code"] == "DC-DC-100"
+        assert data["matches"] == []  # No accessible factory despite the explicit line grant.
     finally:
         app.dependency_overrides[get_current_user] = _override_get_current_user
         app.dependency_overrides[get_request_scope] = _override_request_scope
@@ -477,7 +476,7 @@ async def test_similar_nodes_advanced_rejects_unauthorized_product_line(client: 
     app.dependency_overrides[get_current_user] = lambda: viewer_user
     app.dependency_overrides[get_request_scope] = _viewer_scope_override
     try:
-        with patch("app.api.graph.get_user_permission", return_value=PermissionLevel.NONE):
+        with patch("app.api.graph.get_user_permission", side_effect=lambda user, module, db: PermissionLevel.VIEW if module.value == "fmea" else PermissionLevel.NONE):
             resp = await client.post("/api/graph/similar-nodes", json={
                 "node_type": "FailureMode",
                 "query_text": "焊接",

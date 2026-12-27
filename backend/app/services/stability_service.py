@@ -28,6 +28,7 @@ async def list_studies(
     gauge_id: uuid.UUID | None = None,
     factory_id: uuid.UUID | None = None,
     allowed_product_line_codes: list[str] | None = None,
+    allowed_factory_ids: list[uuid.UUID] | None = None,
 ) -> tuple[list[StabilityStudy], int]:
     query = select(StabilityStudy)
     count_query = select(func.count()).select_from(StabilityStudy)
@@ -40,7 +41,10 @@ async def list_studies(
     if factory_id:
         query = query.where(StabilityStudy.factory_id == factory_id)
         count_query = count_query.where(StabilityStudy.factory_id == factory_id)
-    if allowed_product_line_codes:
+    if allowed_factory_ids is not None:
+        query = query.where(StabilityStudy.factory_id.in_(allowed_factory_ids))
+        count_query = count_query.where(StabilityStudy.factory_id.in_(allowed_factory_ids))
+    if allowed_product_line_codes is not None:
         query = query.where(StabilityStudy.product_line_code.in_(allowed_product_line_codes))
         count_query = count_query.where(StabilityStudy.product_line_code.in_(allowed_product_line_codes))
     query = query.order_by(StabilityStudy.created_at.desc()).offset(

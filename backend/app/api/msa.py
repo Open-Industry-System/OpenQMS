@@ -8,7 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, check_product_line_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import (
+    apply_scope_filter,
+    check_factory_access,
+    check_product_line_access,
+    resolve_create_factory_id,
+    validate_factory_invariant,
+)
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.models.attribute import AttributeStudy
@@ -16,6 +22,7 @@ from app.models.bias import BiasStudy
 from app.models.gauge import Gauge
 from app.models.grr import GrrStudy
 from app.models.linearity import LinearityStudy
+from app.models.product_line import ProductLine
 from app.models.spc import InspectionCharacteristic
 from app.models.stability import StabilityStudy
 from app.services.msa_study_service import delete_study
@@ -615,6 +622,42 @@ async def export_bias_report(
 
 # ─── Linearity routes ───
 
+async def _authorize_study(db: AsyncSession, scope: RequestScope, model, study_id: uuid.UUID, *, write=False):
+    required = PermissionLevel.CREATE if write else PermissionLevel.VIEW
+    if await get_user_permission(scope.user, Module.MSA, db) < required:
+        raise HTTPException(status_code=403, detail="权限不足")
+    query = apply_scope_filter(
+        select(model).where(model.study_id == study_id),
+        model, Module.MSA, scope.factory_scope, scope.effective_factory_id, scope.pl_scope, scope.user, db,
+    )
+    if write:
+        query = query.with_for_update()
+    study = await db.scalar(query.execution_options(populate_existing=True))
+    if study is None:
+        raise HTTPException(status_code=404, detail="MSA study not found")
+    return study
+
+
+async def _study_product_line(db, scope, req, factory_id, study=None):
+    """Validate the effective references before a service can commit a change."""
+    code = await grr_service.resolve_study_product_line(
+        db, factory_id, study.product_line_code if study else req.product_line_code,
+        req.gauge_id or getattr(study, "gauge_id", None),
+        req.spc_characteristic_id or getattr(study, "spc_characteristic_id", None),
+        req.characteristic_name or getattr(study, "characteristic_name", ""),
+    )
+    if code is None and scope.pl_scope.mode == "EXPLICIT" and len(scope.pl_scope.codes or []) == 1:
+        code = scope.pl_scope.codes[0]
+    check_product_line_access(code, scope)
+    if code is not None:
+        line = await db.scalar(select(ProductLine.code).where(
+            ProductLine.code == code, ProductLine.factory_id == factory_id, ProductLine.is_active,
+        ).with_for_update(read=True))
+        if line is None:
+            raise ValueError("产品线与研究工厂不匹配或已停用。")
+    return code
+
+
 @linearity_router.get("", response_model=schemas.linearity.LinearityStudyListResponse)
 async def list_linearity(
     page: int = Query(1, ge=1),
@@ -634,7 +677,8 @@ async def list_linearity(
     items, total = await linearity_service.list_studies(
         db, page, page_size, status, gauge_id,
         factory_id=scope.effective_factory_id,
-        allowed_product_line_codes=scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else None,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        allowed_product_line_codes=(scope.pl_scope.codes or []) if scope.pl_scope.mode == "EXPLICIT" else None,
     )
     return schemas.linearity.LinearityStudyListResponse(
         items=[schemas.linearity.LinearityStudyResponse.model_validate(s) for s in items],
@@ -656,8 +700,10 @@ async def create_linearity(
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
+        code = await _study_product_line(db, scope, req, factory_id)
         study = await linearity_service.create_study(
             db,
+            product_line_code=code,
             title=req.title,
             gauge_id=req.gauge_id,
             characteristic_name=req.characteristic_name,
@@ -683,13 +729,7 @@ async def get_linearity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
-    study = await linearity_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="linearity study not found")
-    _check_factory_access(study, scope, "Linearity study")
+    study = await _authorize_study(db, scope, LinearityStudy, study_id)
     return schemas.linearity.LinearityStudyResponse.model_validate(study)
 
 
@@ -700,18 +740,14 @@ async def update_linearity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await linearity_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="linearity study not found")
-    _check_factory_access(study, scope, "Linearity study")
+    study = await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
     try:
+        code = await _study_product_line(db, scope, req, study.factory_id, study)
         study = await linearity_service.update_study(
             db,
             study,
             scope.user.user_id,
+            product_line_code=code,
             title=req.title,
             gauge_id=req.gauge_id,
             characteristic_name=req.characteristic_name,
@@ -733,13 +769,7 @@ async def delete_linearity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await linearity_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="linearity study not found")
-    _check_factory_access(study, scope, "Linearity study")
+    study = await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
     try:
         await delete_study(db, study, scope.user.user_id)
         return {"message": "linearity study deleted"}
@@ -754,13 +784,7 @@ async def upsert_linearity_measurements(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await linearity_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="linearity study not found")
-    _check_factory_access(study, scope, "Linearity study")
+    await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
     try:
         await linearity_service.upsert_measurements(
             db, study_id, [m.model_dump() for m in req.measurements]
@@ -776,13 +800,7 @@ async def get_linearity_measurements(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
-    study = await linearity_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="linearity study not found")
-    _check_factory_access(study, scope, "Linearity study")
+    await _authorize_study(db, scope, LinearityStudy, study_id)
     measurements = await linearity_service.get_measurements(db, study_id)
     return [
         {
@@ -802,13 +820,7 @@ async def compute_linearity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await linearity_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="linearity study not found")
-    _check_factory_access(study, scope, "Linearity study")
+    study = await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
     try:
         measurements = await linearity_service.get_measurements(db, study_id)
         if not measurements:
@@ -826,13 +838,7 @@ async def get_linearity_result(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
-    study = await linearity_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="linearity study not found")
-    _check_factory_access(study, scope, "Linearity study")
+    await _authorize_study(db, scope, LinearityStudy, study_id)
     result = await linearity_service.get_result(db, study_id)
     if not result:
         raise HTTPException(status_code=404, detail="result not computed yet")
@@ -846,13 +852,7 @@ async def complete_linearity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await linearity_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="linearity study not found")
-    _check_factory_access(study, scope, "Linearity study")
+    study = await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
     try:
         study = await linearity_service.complete_study(db, study, scope.user.user_id, accepted)
         return schemas.linearity.LinearityStudyResponse.model_validate(study)
@@ -881,7 +881,8 @@ async def list_stability(
     items, total = await stability_service.list_studies(
         db, page, page_size, status, gauge_id,
         factory_id=scope.effective_factory_id,
-        allowed_product_line_codes=scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else None,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        allowed_product_line_codes=(scope.pl_scope.codes or []) if scope.pl_scope.mode == "EXPLICIT" else None,
     )
     return schemas.stability.StabilityStudyListResponse(
         items=[schemas.stability.StabilityStudyResponse.model_validate(s) for s in items],
@@ -903,8 +904,10 @@ async def create_stability(
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
+        code = await _study_product_line(db, scope, req, factory_id)
         study = await stability_service.create_study(
             db,
+            product_line_code=code,
             title=req.title,
             gauge_id=req.gauge_id,
             characteristic_name=req.characteristic_name,
@@ -929,13 +932,7 @@ async def get_stability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
-    study = await stability_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="stability study not found")
-    _check_factory_access(study, scope, "Stability study")
+    study = await _authorize_study(db, scope, StabilityStudy, study_id)
     return schemas.stability.StabilityStudyResponse.model_validate(study)
 
 
@@ -946,18 +943,14 @@ async def update_stability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await stability_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="stability study not found")
-    _check_factory_access(study, scope, "Stability study")
+    study = await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
     try:
+        code = await _study_product_line(db, scope, req, study.factory_id, study)
         study = await stability_service.update_study(
             db,
             study,
             scope.user.user_id,
+            product_line_code=code,
             title=req.title,
             gauge_id=req.gauge_id,
             characteristic_name=req.characteristic_name,
@@ -978,13 +971,7 @@ async def delete_stability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await stability_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="stability study not found")
-    _check_factory_access(study, scope, "Stability study")
+    study = await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
     try:
         await delete_study(db, study, scope.user.user_id)
         return {"message": "stability study deleted"}
@@ -999,13 +986,7 @@ async def upsert_stability_measurements(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await stability_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="stability study not found")
-    _check_factory_access(study, scope, "Stability study")
+    await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
     try:
         await stability_service.upsert_measurements(
             db, study_id, [m.model_dump() for m in req.measurements]
@@ -1021,13 +1002,7 @@ async def get_stability_measurements(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
-    study = await stability_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="stability study not found")
-    _check_factory_access(study, scope, "Stability study")
+    await _authorize_study(db, scope, StabilityStudy, study_id)
     measurements = await stability_service.get_measurements(db, study_id)
     return [
         {
@@ -1048,13 +1023,7 @@ async def compute_stability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await stability_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="stability study not found")
-    _check_factory_access(study, scope, "Stability study")
+    study = await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
     try:
         measurements = await stability_service.get_measurements(db, study_id)
         if not measurements:
@@ -1072,13 +1041,7 @@ async def get_stability_result(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
-    study = await stability_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="stability study not found")
-    _check_factory_access(study, scope, "Stability study")
+    await _authorize_study(db, scope, StabilityStudy, study_id)
     result = await stability_service.get_result(db, study_id)
     if not result:
         raise HTTPException(status_code=404, detail="result not computed yet")
@@ -1092,13 +1055,7 @@ async def complete_stability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await stability_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="stability study not found")
-    _check_factory_access(study, scope, "Stability study")
+    study = await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
     try:
         study = await stability_service.complete_study(db, study, scope.user.user_id, accepted)
         return schemas.stability.StabilityStudyResponse.model_validate(study)
@@ -1127,7 +1084,8 @@ async def list_attribute(
     items, total = await attribute_service.list_studies(
         db, page, page_size, status, gauge_id,
         factory_id=scope.effective_factory_id,
-        allowed_product_line_codes=scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else None,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+        allowed_product_line_codes=(scope.pl_scope.codes or []) if scope.pl_scope.mode == "EXPLICIT" else None,
     )
     return schemas.attribute.AttributeStudyListResponse(
         items=[schemas.attribute.AttributeStudyResponse.model_validate(s) for s in items],
@@ -1149,8 +1107,10 @@ async def create_attribute(
     try:
         factory_id = await resolve_create_factory_id(db, scope)
         check_factory_access(factory_id, scope)
+        code = await _study_product_line(db, scope, req, factory_id)
         study = await attribute_service.create_study(
             db,
+            product_line_code=code,
             title=req.title,
             gauge_id=req.gauge_id,
             characteristic_name=req.characteristic_name,
@@ -1175,13 +1135,7 @@ async def get_attribute(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
-    study = await attribute_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="attribute study not found")
-    _check_factory_access(study, scope, "Attribute study")
+    study = await _authorize_study(db, scope, AttributeStudy, study_id)
     return schemas.attribute.AttributeStudyResponse.model_validate(study)
 
 
@@ -1192,18 +1146,14 @@ async def update_attribute(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await attribute_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="attribute study not found")
-    _check_factory_access(study, scope, "Attribute study")
+    study = await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
     try:
+        code = await _study_product_line(db, scope, req, study.factory_id, study)
         study = await attribute_service.update_study(
             db,
             study,
             scope.user.user_id,
+            product_line_code=code,
             title=req.title,
             gauge_id=req.gauge_id,
             characteristic_name=req.characteristic_name,
@@ -1224,13 +1174,7 @@ async def delete_attribute(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await attribute_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="attribute study not found")
-    _check_factory_access(study, scope, "Attribute study")
+    study = await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
     try:
         await delete_study(db, study, scope.user.user_id)
         return {"message": "attribute study deleted"}
@@ -1245,13 +1189,7 @@ async def upsert_attribute_measurements(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await attribute_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="attribute study not found")
-    _check_factory_access(study, scope, "Attribute study")
+    await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
     try:
         await attribute_service.upsert_measurements(
             db, study_id, [m.model_dump() for m in req.measurements]
@@ -1267,13 +1205,7 @@ async def get_attribute_measurements(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
-    study = await attribute_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="attribute study not found")
-    _check_factory_access(study, scope, "Attribute study")
+    await _authorize_study(db, scope, AttributeStudy, study_id)
     measurements = await attribute_service.get_measurements(db, study_id)
     return [
         {
@@ -1295,13 +1227,7 @@ async def compute_attribute(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await attribute_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="attribute study not found")
-    _check_factory_access(study, scope, "Attribute study")
+    study = await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
     try:
         measurements = await attribute_service.get_measurements(db, study_id)
         if not measurements:
@@ -1319,13 +1245,7 @@ async def get_attribute_result(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.VIEW:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 VIEW 权限")
-    study = await attribute_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="attribute study not found")
-    _check_factory_access(study, scope, "Attribute study")
+    await _authorize_study(db, scope, AttributeStudy, study_id)
     result = await attribute_service.get_result(db, study_id)
     if not result:
         raise HTTPException(status_code=404, detail="result not computed yet")
@@ -1339,13 +1259,7 @@ async def complete_attribute(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
-    study = await attribute_service.get_study(db, study_id)
-    if not study:
-        raise HTTPException(status_code=404, detail="attribute study not found")
-    _check_factory_access(study, scope, "Attribute study")
+    study = await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
     try:
         study = await attribute_service.complete_study(db, study, scope.user.user_id, accepted)
         return schemas.attribute.AttributeStudyResponse.model_validate(study)
@@ -1389,23 +1303,16 @@ async def list_all_msa_studies(
         query = select(model)
         if status:
             query = query.where(model.status == status)
-        # Factory scope filtering
-        if scope.effective_factory_id and hasattr(model, "factory_id"):
-            query = query.where(model.factory_id == scope.effective_factory_id)
-        elif scope.factory_scope.accessible_factory_ids is not None and hasattr(model, "factory_id"):
-            if scope.factory_scope.accessible_factory_ids:
-                query = query.where(model.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-            else:
-                continue  # No accessible factories, skip
-        # Product line scope filtering
-        if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes and hasattr(model, "product_line_code"):
-            query = query.where(model.product_line_code.in_(scope.pl_scope.codes))
+        query = apply_scope_filter(
+            query, model, Module.MSA, scope.factory_scope, scope.effective_factory_id, scope.pl_scope, scope.user, db,
+        )
         items = (await db.execute(query)).scalars().all()
         for s in items:
             gauge_name = None
             if hasattr(s, "gauge_id") and s.gauge_id:
                 g = await db.get(Gauge, s.gauge_id)
-                gauge_name = g.name if g else None
+                if g and g.factory_id == s.factory_id and g.product_line_code in (None, s.product_line_code):
+                    gauge_name = g.name
             if keyword and not any(
                 keyword in (field or "").casefold() for field in (s.study_no, s.title, gauge_name)
             ):

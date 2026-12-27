@@ -17,7 +17,16 @@ logic live here.
   `decode_refresh_token` / `verify_token`. Tenant and platform tokens
   carry distinct `iss` / `aud` (`TENANT_ISSUER` / `TENANT_AUDIENCE`
   vs `PLATFORM_ISSUER` / `PLATFORM_AUDIENCE`). HS256, 120 min access,
-  `sub` is the user id.
+  `sub` is the user id. Business access tokens must also carry a `sid`.
+  `get_current_user` checks this live browser session in the current
+  tenant before returning a user. Logout and replay revoke one session,
+  while password reset and deactivation revoke all of that user’s sessions.
+- **`password_checks.py`** runs bcrypt in background threads after login
+  throttling. Tenant and platform logins share four slots per process.
+  Missing identities use one dummy check at the normal work factor and return
+  the same HTTP 401 as a wrong password. Two separate slots handle plugin
+  credentials. Busy requests return 429. Cancelling a request leaves its slot
+  reserved until the underlying check finishes.
 - **`permissions.py`** — `PermissionLevel` (IntEnum:
   NONE/VIEW/CREATE/EDIT/APPROVE/ADMIN), `Module` (StrEnum of every
   permission-checked module), `get_current_user` (HTTP Bearer →

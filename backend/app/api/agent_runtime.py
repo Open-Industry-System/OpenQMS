@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.agent_tasks import require_task_runtime, runtime_error
+from app.core.password_checks import VerificationBusy
 from app.database import get_db
 from app.schemas.agent_control import RuntimeFinish, RuntimeFinishOut
 from app.schemas.agent_runtime import EvidenceCapabilityID, EvidenceQuery, ReadonlyCheckpointCreate, ReadonlyCheckpointOut, MessageHistoryHTTPQuery, MessageHistoryOut
@@ -55,6 +56,8 @@ async def claim(body: RunClaim, request: Request, db: AsyncSession = Depends(get
     try:
         return await run_dispatch.claim_run(db, getattr(request.state, "tenant_binding", None),
             body.installation_id, body.secret, body.request_key)
+    except VerificationBusy:
+        raise HTTPException(429, "Claim capacity exceeded", headers={"Retry-After": "60"}) from None
     except (PermissionError, LookupError, ValueError) as exc:
         raise runtime_error(exc) from None
 

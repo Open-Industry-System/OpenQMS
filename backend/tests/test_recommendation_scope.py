@@ -14,7 +14,9 @@ async def _seed_two_types(db, default_factory, request_scope_all):
 
 
 @pytest.mark.asyncio
-async def test_global_returns_none(db, request_scope_all):
+async def test_global_unrestricted_only_without_factory_selection(db, request_scope_all):
+    assert await resolve_product_line_codes("global", None, db, request_scope_all) == ["DC-DC-100"]
+    request_scope_all.effective_factory_id = None
     assert await resolve_product_line_codes("global", "PT-DC-100", db, request_scope_all) is None
 
 
