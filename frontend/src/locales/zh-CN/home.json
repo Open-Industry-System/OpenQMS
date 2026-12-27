@@ -3,7 +3,7 @@
     "ai": "AI 质量智能",
     "capabilities": "核心能力",
     "architecture": "技术架构",
-    "openSource": "开源社区",
+    "openSource": "项目源码",
     "enterSystem": "进入系统"
   },
   "hero": {
@@ -23,7 +23,7 @@
     { "value": "20+", "label": "质量模块" },
     { "value": "AIAG-VDA", "label": "七步法" },
     { "value": "IATF 16949", "label": "核心流程覆盖" },
-    { "value": "MIT", "label": "开源许可" }
+    { "value": "MITNC-1.0", "label": "源码许可" }
   ],
   "ai": {
     "eyebrow": "HOW AI WORKS IN OPENQMS",
@@ -72,7 +72,7 @@
     "demo": "进入演示系统"
   },
   "footer": {
-    "license": "OpenQMS · MIT License",
-    "tagline": "面向制造业的开源质量管理平台"
+    "license": "OpenQMS · MIT + NO CLAUDE License",
+    "tagline": "面向制造业的质量管理平台"
   }
 }

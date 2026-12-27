@@ -7,6 +7,10 @@
 - [#93 预览部署](https://github.com/Open-Industry-System/OpenQMS/actions/runs/51963254217)期间发现镜像启动脚本等待本地套接字，默认健康检查还可能连接到未监听的 IPv6 地址。共享扫描配置现在创建权限为 `0600` 的套接字，预览环境直接探测 IPv4。
 - 在独立网络中从空卷启动并保留病毒库重建，两次健康检查和干净文本扫描均通过。预览与控制器相关测试共 69 项通过。受信配置更新后，按[预览部署说明](docs/oracle-preview-setup.md#preview-release-contract)核对下一次共享预览冷启动。
 
+## 项目许可证 · 2026-12-27
+
+- [LICENSE](LICENSE) 采用 [MIT + NO CLAUDE（MITNC-1.0）](https://github.com/the-shop/mitnc/blob/main/versions/MITNC-1.0/LICENSE)，保留 OpenQMS 版权署名。中英文 README 与公开首页已同步。此前按 MIT 发布的版本仍适用原许可。
+
 ## 公开演示站隔离统计 · 2026-12-26
 
 - [PR #93](https://github.com/Open-Industry-System/OpenQMS/pull/93) 已合入主线。

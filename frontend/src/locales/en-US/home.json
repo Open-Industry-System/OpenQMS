@@ -3,7 +3,7 @@
     "ai": "AI quality intelligence",
     "capabilities": "Core capabilities",
     "architecture": "Architecture",
-    "openSource": "Open source",
+    "openSource": "Source code",
     "enterSystem": "Enter system"
   },
   "hero": {
@@ -23,7 +23,7 @@
     { "value": "20+", "label": "Quality modules" },
     { "value": "AIAG-VDA", "label": "Seven-step method" },
     { "value": "IATF 16949", "label": "Core process coverage" },
-    { "value": "MIT", "label": "Open-source license" }
+    { "value": "MITNC-1.0", "label": "Source-available license" }
   ],
   "ai": {
     "eyebrow": "HOW AI WORKS IN OPENQMS",
@@ -72,7 +72,7 @@
     "demo": "Open demo system"
   },
   "footer": {
-    "license": "OpenQMS · MIT License",
-    "tagline": "Open-source quality management for manufacturing"
+    "license": "OpenQMS · MIT + NO CLAUDE License",
+    "tagline": "Quality management for manufacturing"
   }
 }
