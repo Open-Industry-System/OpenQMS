@@ -83,12 +83,22 @@ jobs:
         with:
           node-version: '20'
       - name: Set up optional private transport
-        if: vars.ORACLE_USE_TAILSCALE == 'true'
+        if: env.RELEASE_KIND == 'preview' && vars.ORACLE_USE_TAILSCALE == 'true'
         uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:openqms-deploy
+      - name: Install verified production SSH proxy
+        if: env.RELEASE_KIND == 'production'
+        run: |
+          set -euo pipefail
+          client="$RUNNER_TEMP/cloudflared-linux-amd64"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64 \
+            --output "$client"
+          printf '%s  %s\n' '758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2' "$client" | sha256sum --check --status
+          sudo install -m 0755 "$client" /usr/local/bin/cloudflared
       - name: Restore trusted source before introducing deployment secrets
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -118,6 +128,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ORACLE_SSH_TARGET: ${{ vars.ORACLE_SSH_TARGET }}
+          ORACLE_PRODUCTION_SSH_TUNNEL: ${{ vars.ORACLE_PRODUCTION_SSH_TUNNEL }}
           ORACLE_WAIT_FOR_DEPLOY_LEASE: ${{ vars.ORACLE_SHARED_TEST_ENABLED }}
         run: |
           set -euo pipefail

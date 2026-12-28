@@ -4,9 +4,15 @@
 
 ## GitHub 配置
 
-创建 `oracle-production` 与 `oracle-preview` environments。两个 environment 配置 `ORACLE_SSH_KEY`（专用部署私钥）与 `ORACLE_KNOWN_HOSTS`（带外核实的主机公钥，禁止运行时盲目信任 ssh-keyscan）。配置 `ORACLE_SSH_TARGET` 为受限部署身份与可达地址；不要复用个人 ubuntu 的无限制密钥。默认 public SSH 22 可以使用，但必须配合限制命令的远端入口或权限足够窄的部署账户。Docker socket/group 等同主机 root 权限，不能作为受限账户方案。
+创建 `oracle-production` 与 `oracle-preview` environments。两个 environment 配置 `ORACLE_SSH_KEY`（专用部署私钥）与 `ORACLE_KNOWN_HOSTS`（带外核实的主机公钥，禁止运行时盲目信任 ssh-keyscan）。配置 `ORACLE_SSH_TARGET` 为 `openqms-deploy@主机标识`，标识须与已核实的主机公钥匹配。不要复用个人管理密钥或授予部署账号 Docker socket 权限。
 
-私网部署可设置 `ORACLE_USE_TAILSCALE=true` 并为两个 environments 配置 `TS_OAUTH_CLIENT_ID` 与 `TS_OAUTH_SECRET`，ACL 仅允许 `tag:openqms-deploy` 到 Oracle SSH。现有个人 Tailscale 会话不能作为 GitHub runner 凭据。缺少 OAuth 配置时不要开启此变量。
+### 生产 SSH 通道
+
+1. 在服务器上为生产部署单独运行仅监听回环地址的 sshd。只接受 `openqms-deploy` 的生产公钥，强制执行 `/usr/local/bin/openqms-deploy-ssh production`，只允许本地转发到 `127.0.0.1:5432`。禁用密码、终端、代理、X11、Unix socket 及远程转发。更换密钥时同步更新该入口的授权文件。
+2. 为该监听地址创建独立的 Cloudflare Tunnel，未知域名返回 404。隧道凭据只保留在服务器上。在 `oracle-production` 环境设置 `ORACLE_PRODUCTION_SSH_TUNNEL` 为专用小写域名，不含协议、端口或路径。工作流校验固定版本的 cloudflared 后用它建立 SSH 连接。`ORACLE_SSH_TARGET` 仅用于选择账号和匹配主机公钥。隧道不可用时发布停止。
+3. 首次切换前保留管理连接。以 main 的自动发布验证租约、传输、备份、构建、数据库转发和上线，核对生产入口日志及发布版本。确认可从 Tailscale 新建管理连接，再关闭公网 TCP 22，复查 HTTPS 和管理连接。发生故障时从管理通道修复隧道并重试当前发布，禁止跳过主机公钥校验。
+
+共享预览沿用独立的 Mac 通道。仅旧版 Oracle 预览可选 `ORACLE_USE_TAILSCALE=true`，需要单独配置预览环境的 `TS_OAUTH_CLIENT_ID`、`TS_OAUTH_SECRET` 和访问规则。生产任务不加入个人 Tailscale 网络。
 
 保护默认分支与工作流/控制脚本 CODEOWNERS，限制 environment 的分支及密钥读取。PR 代码不能提供发布脚本。自动预览仅接受同仓库、仍打开且作者当前具备 write/maintain/admin 权限的 PR；fork、只读作者与过期运行均拒绝。`pull_request_target` 清理仅使用关闭事件编号与受信默认分支的脚本，永不执行 PR checkout。
 
