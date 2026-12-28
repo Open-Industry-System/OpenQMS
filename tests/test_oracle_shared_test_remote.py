@@ -87,6 +87,9 @@ def host(tmp_path, monkeypatch):
     db = tmp_path / 'queue.sqlite3'
     monkeypatch.setattr(remote, 'state_database', lambda: db)
     monkeypatch.setattr(remote, 'time', SimpleNamespace(time=lambda: 100))
+    monkeypatch.setattr(remote, 'prune_preview_cache', Mock())
+    monkeypatch.setattr(remote, 'shutil', SimpleNamespace(
+        disk_usage=Mock(return_value=SimpleNamespace(free=6 << 30))))
     helper = load('oracle-preview')
     helper.mac_shared_profile = Mock(return_value=False)
     helper.ROUTES = tmp_path / 'routes'
@@ -238,20 +241,23 @@ def test_failed_cleanup_preserves_slot_across_retries(host):
 
 def preview_image(tag):
     return {
-        'Id': 'sha256:' + ('1' if '-backend:' in tag else '2') * 64,
+        'Id': 'sha256:' + remote.sha256(tag.encode()).hexdigest(),
         'RepoTags': [tag],
+        'RepoDigests': [tag.split(':')[0] + '@sha256:' + '1' * 64],
         'Config': {'Labels': {'org.opencontainers.image.revision': tag.split(':')[1]}},
     }
 
 
-@pytest.mark.parametrize('kinds', [('backend',), ('backend', 'web')])
+@pytest.mark.parametrize('kinds', [('backend',), ('backend', 'web'), ('verify',), ('backend', 'web', 'verify')])
 def test_failed_release_removes_only_built_images_and_allows_replay(host, kinds):
     slot = run(host, 'tick', eligible=[identity(77)])
     lease, merge = slot['lease'], slot['merge']
     run(host, 'deploy-failed', lease=lease)
-    tags = [f'openqms-pr-77-{kind}:{merge}' for kind in kinds]
+    tags = [f'openqms-pr-77-{kind}:{merge}' for kind in kinds if kind != 'verify']
+    if 'verify' in kinds:
+        tags.append(f'openqms-r6-verify:{merge}')
     other = [f'openqms-pr-7-web:{merge}', 'openqms-pr-77-backend:' + 'a' * 40,
-             f'openqms-r6-verify:{merge}']
+             'openqms-r6-verify:' + 'a' * 40, f'other/openqms-r6-verify:{merge}']
     images = other + tags
 
     def docker(command, resource, action, *args):
@@ -264,7 +270,8 @@ def test_failed_release_removes_only_built_images_and_allows_replay(host, kinds)
         if (resource, action) == ('container', 'ls'):
             return ''
         assert (resource, action) == ('image', 'rm')
-        tag, = args
+        flag, tag = args
+        assert flag == '--no-prune'
         images.remove(tag)
 
     host[0].helper.run.side_effect = docker
@@ -273,18 +280,23 @@ def test_failed_release_removes_only_built_images_and_allows_replay(host, kinds)
     run(host, 'release', lease=lease)
     run(host, 'release', lease=lease)
     assert images == other
+    remote.prune_preview_cache.assert_not_called()
     assert run(host, 'released', lease=lease)['phase'] == 'idle'
+    remote.prune_preview_cache.assert_called_once_with()
 
 
-@pytest.mark.parametrize('reason', ['revision', 'alias', 'container'])
-def test_unsafe_second_image_preserves_both_tags_and_lease(host, reason):
+@pytest.mark.parametrize('reason', ['revision', 'missing', 'alias', 'container'])
+@pytest.mark.parametrize('second', ['openqms-pr-77-web', 'openqms-r6-verify'])
+def test_unsafe_second_image_preserves_both_tags_and_lease(host, reason, second):
     slot = run(host, 'tick', eligible=[identity(77)])
     lease, merge = slot['lease'], slot['merge']
     run(host, 'deploy-failed', lease=lease)
-    tags = [f'openqms-pr-77-{kind}:{merge}' for kind in ('backend', 'web')]
+    tags = [f'openqms-pr-77-backend:{merge}', f'{second}:{merge}']
     images = [preview_image(tag) for tag in tags]
     if reason == 'revision':
         images[1]['Config']['Labels']['org.opencontainers.image.revision'] = '0' * 40
+    if reason == 'missing':
+        images[1]['Config']['Labels'].clear()
     if reason == 'alias':
         images[1]['RepoTags'].append('other:latest')
     docker = host[0].helper.run
@@ -292,7 +304,64 @@ def test_unsafe_second_image_preserves_both_tags_and_lease(host, reason):
     with pytest.raises(ValueError, match='ownership mismatch|still in use'):
         run(host, 'release', lease=lease)
     assert not any('rm' in call.args for call in docker.call_args_list)
+    remote.prune_preview_cache.assert_not_called()
     assert run(host, 'status')['phase'] == 'releasing'
+
+
+def test_verification_image_with_foreign_digest_is_retained(host):
+    slot = run(host, 'tick', eligible=[identity(77)])
+    tag = f'openqms-r6-verify:{slot["merge"]}'
+    image = preview_image(tag)
+    image['RepoDigests'].append('other@sha256:' + '2' * 64)
+    run(host, 'deploy-failed', lease=slot['lease'])
+    host[0].helper.run.side_effect = [tag, json.dumps([image])]
+    with pytest.raises(ValueError, match='unrelated references'):
+        run(host, 'release', lease=slot['lease'])
+    assert run(host, 'status')['phase'] == 'releasing'
+
+
+def test_only_old_preview_cache_is_pruned(monkeypatch):
+    prune = Mock()
+    monkeypatch.setattr(remote.subprocess, 'run', prune)
+    remote.prune_preview_cache()
+    assert prune.call_args.args[0] == [
+        'docker', 'buildx', 'prune', '--builder', 'openqms-preview-builder',
+        '--filter', 'until=2h', '--force',
+    ]
+    assert prune.call_args.kwargs['check'] and prune.call_args.kwargs['timeout'] < 300
+
+
+def test_disk_alerts_do_not_change_active_lease_or_prevent_release(host):
+    eligible = [identity(90)]
+    slot = run(host, 'tick', eligible=eligible)
+    lease = slot['lease']
+    stage_runtime(host, slot)
+    assert run(host, 'status') == slot  # 6 GiB is the threshold.
+    remote.shutil.disk_usage.return_value.free -= 1
+    assert run(host, 'ready', lease=lease, eligible=eligible)['low_disk_mib'] == 6143
+    remote.shutil.disk_usage.return_value.free = 0
+    assert run(host, 'status')['low_disk_mib'] == 0
+    assert run(host, 'tick', eligible=eligible)['lease'] == lease
+    host[0].helper.cleanup.assert_not_called()
+    remote.prune_preview_cache.assert_not_called()
+    run(host, 'passed', lease=lease, eligible=eligible)
+    remote.prune_preview_cache.side_effect = remote.subprocess.TimeoutExpired('buildx', 60)
+    remote.shutil.disk_usage.side_effect = OSError('private host error')
+    run(host, 'release', lease=lease)
+    remote.prune_preview_cache.assert_not_called()
+    result = run(host, 'released', lease=lease)
+    remote.prune_preview_cache.assert_called_once_with()
+    assert result['disk_check_failed'] and result['cache_prune_failed']
+    assert result['phase'] == run(host, 'status')['phase'] == 'idle'
+
+
+def test_disk_warning_reports_smallest_available_filesystem(monkeypatch, tmp_path):
+    (tmp_path / 'docker').mkdir()
+    monkeypatch.setattr(remote, 'Path', lambda _: tmp_path)
+    sizes = {tmp_path: 10 << 30, tmp_path / 'docker': 3 << 30}
+    monkeypatch.setattr(remote, 'shutil', SimpleNamespace(
+        disk_usage=lambda path: SimpleNamespace(free=sizes[path])))
+    assert remote.disk_report({'phase': 'idle'}) == {'phase': 'idle', 'low_disk_mib': 3072}
 
 
 def test_current_deploying_lease_required_and_legacy_cleanup_rejected(host):
