@@ -131,3 +131,20 @@ async def test_supplier_exports_and_import_share_admission(admin_client, admin_u
     invalid = await admin_client.post("/api/suppliers/import", files={"file": ("sheet.xlsx", b"invalid")})
     assert invalid.status_code == 422 and invalid.json()["imported_count"] == 0
     assert not jobs._active
+
+
+@pytest.mark.asyncio
+async def test_streaming_reader_preserves_empty_trailing_columns():
+    # SUP-15 pairs every cell with a header, including unevaluated suppliers.
+    data = await jobs.write_workbook({
+        "供应商质量排名": [["编号", "总分", "评级", "评价记录"], ["S1", None, None, None], ["S2", 80, "A", "R2"]],
+        "扣分明细": [["编号", "来源标识"], ["S1", None]],
+    })
+    book = load_workbook(BytesIO(data), read_only=True, data_only=True)
+    try:
+        header, first, second = book.active.values
+        assert first == ("S1", None, None, None)
+        assert len(first) == len(second) == len(header)
+        assert list(book["扣分明细"].values)[1] == ("S1", None)
+    finally:
+        book.close()

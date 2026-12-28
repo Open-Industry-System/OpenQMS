@@ -33,6 +33,10 @@ def _write(stream):
             width = max(len(str(value or "")) for value in values) + 2
             sheet.column_dimensions[get_column_letter(col)].width = min(40, max(10, width))
         for index, row in enumerate(rows):
+            # Write-only mode omits empty cells and emits no sheet dimensions.
+            # Anchor the final column with an empty inline string (read back as None).
+            if row and row[-1] is None:
+                row[-1] = ""
             cells = []
             for value in row:
                 cell = WriteOnlyCell(sheet, value)
