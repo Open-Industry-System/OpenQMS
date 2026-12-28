@@ -16,6 +16,10 @@
 
 保护默认分支与工作流/控制脚本 CODEOWNERS，限制 environment 的分支及密钥读取。PR 代码不能提供发布脚本。自动预览仅接受同仓库、仍打开且作者当前具备 write/maintain/admin 权限的 PR；fork、只读作者与过期运行均拒绝。`pull_request_target` 清理仅使用关闭事件编号与受信默认分支的脚本，永不执行 PR checkout。
 
+### 生产扫描器
+
+固定的 ClamAV 镜像为 `linux/amd64`。ARM64 宿主需要先验证 x86-64 兼容执行支持，使用 QEMU 时核对对应 binfmt 规则启用了 `F` 标志。生产健康检查向 `127.0.0.1:3310` 发送 PING 并校验 PONG，避免 `localhost` 优先解析到 IPv6。容器重建后按[附件扫描文档](development/agent-task-attachments.md)从后端核对引擎、病毒库、正常文件和 EICAR 测试结果。
+
 ## 发布身份与并发
 
 `oracle-ci-gate.py` 从 GitHub API 获取成功的 `Test OpenQMS` 工作流、当前 attempt 的必要 job、实际 safe receipts。PR 发布 SHA 是当前 merge ref，要求 merge commit 的双亲严格等于当前 base/head，且全部 api/browser/frontend receipts 与该 SHA 一致。不能用 workflow_run.head_sha 代替测试过的 merge SHA。main 必须仍指向成功测试的 push SHA。
