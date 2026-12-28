@@ -154,6 +154,8 @@ When creating a REST connector, the following parameters need to be configured:
 | `config.timeout` | Request timeout (seconds) | 30 |
 | `config.retry` | Retry configuration | `{"max_retries": 3, "backoff_seconds": [1, 2, 4]}` |
 
+ERP and MES REST base URLs require HTTPS, including on private networks. Existing HTTP connections are blocked on probes, syncs and push requests. Update the origin policy, base URL and credentials before resuming jobs. See the [upgrade guide](../../development/security-connectors.md#erp-rest-出口配置).
+
 Both ERP and MES REST connections accept a timeout of 1–30 seconds, 0–3 retries, and 1–3 backoff values of 0.1–10 seconds each. The last value is reused if needed. A numeric `Retry-After` can extend a delay up to 10 seconds. Correct out-of-range legacy settings before synchronizing. Each fetch or push has a 30-second deadline including DNS, pagination and retries. Connection tests have a 10-second deadline and share a limit of 5 per user and 20 per tenant per minute. Wait one minute after HTTP 429 before testing again.
 
 ERP and MES REST endpoints must return uncompressed UTF-8 JSON. The connector requests `Accept-Encoding: identity`, rejects compressed responses and excessive declared lengths before reading, and checks the actual length while streaming. Each page allows up to 1 MiB, 1,000 records, 32,768 JSON values and 12 nesting levels. Each fetch allows up to 4 MiB, 4,096 records and 65,536 JSON values across pages. Bytes read before a retry count toward this limit. Reduce page sizes or sync windows upstream and disable forced compression.

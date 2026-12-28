@@ -280,11 +280,15 @@ async def update_connection(
     if data.config is not None:
         data.config = _validate_rest_config(data.connector_type or conn.connector_type, data.config)
         data.config = _process_credentials(data.config)
+    elif data.connector_type == "rest" and conn.connector_type != "rest":
+        # A mock connection can contain unvalidated settings.
+        _validate_rest_config("rest", conn.config or {})
 
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(conn, field, value)
 
     await db.commit()
+    await db.refresh(conn)
     out = schemas.ERPConnectionOut.model_validate(conn)
     out.config = sanitize_config(out.config)
     return out

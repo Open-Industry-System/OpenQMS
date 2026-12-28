@@ -279,7 +279,8 @@ async def import_samples(
 
     from fastapi.responses import JSONResponse
 
-    from app.utils.excel import ExcelParseError, parse_upload
+    from app.services.excel_jobs import parse_upload
+    from app.utils.excel import ExcelParseError
 
     level = await get_user_permission(scope.user, Module.SPC, db)
     if level < PermissionLevel.CREATE:
@@ -301,7 +302,7 @@ async def import_samples(
     header_mapping.update({"采样记录标识": "sample_record_id", "单位": "unit", "设备": "equipment"})
 
     try:
-        rows = parse_upload(raw, header_mapping, required_headers=["批次号*", "采样时间*"])
+        rows = await parse_upload(scope.user.user_id, raw, header_mapping, required_headers=["批次号*", "采样时间*"])
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 

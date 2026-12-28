@@ -4,14 +4,16 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree
 
-from fastapi import HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
+
+if TYPE_CHECKING:
+    from fastapi import UploadFile
+    from fastapi.responses import StreamingResponse
 
 # ─── 常量 ───
 HEADER_FONT = Font(bold=True, color="FFFFFF")
@@ -59,7 +61,9 @@ def csv_safe_value(value: Any) -> Any:
     return value
 
 
-async def read_upload_bounded(file: UploadFile) -> bytes:
+async def read_upload_bounded(file: "UploadFile") -> bytes:
+    from fastapi import HTTPException
+
     raw = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="文件超过 10MB 限制")
@@ -80,7 +84,9 @@ def workbook_to_bytes(wb: Workbook) -> bytes:
     return output.getvalue()
 
 
-def excel_response(excel_bytes: bytes, filename: str) -> StreamingResponse:
+def excel_response(excel_bytes: bytes, filename: str) -> "StreamingResponse":
+    from fastapi.responses import StreamingResponse
+
     encoded = urllib.parse.quote(filename)
     return StreamingResponse(
         BytesIO(excel_bytes),

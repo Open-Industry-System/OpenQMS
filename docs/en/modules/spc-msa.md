@@ -88,6 +88,8 @@ On the control chart detail page (`/spc/:id`), click the "Enter Data" button:
 
 #### 3.3.2 Batch Import
 
+Sample workbooks are parsed in a separate process before any samples are written. Wait at least five seconds before retrying a 429 or 503 response.
+
 Click the "Import" button, download the Excel template, fill in and upload:
 
 - **Variable template**: Batch number*, sampling time*, sample value 1 ~ sample value N (columns = subgroup size)
@@ -420,7 +422,8 @@ POST /api/msa/attribute
 ### 4.7 Gauge List and Detail Page
 
 **Gauge list page** (`/msa/gauges`):
-- Table displaying all gauges, supporting filtering by status, department, and keyword search
+- Both the register and the expiring list show factory-wide gauges and gauges on permitted lines within authorized factories. Selecting a factory narrows the results to that factory.
+- Status, department and keyword filters, counts and pagination use the same access scope.
 - Columns: Gauge number, name, model, status, resolution, next calibration date
 - Actions: Create gauge, view details, edit, delete
 

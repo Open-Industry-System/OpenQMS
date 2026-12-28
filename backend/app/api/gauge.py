@@ -42,6 +42,7 @@ async def get_expiring_gauges(
     items, total = await gauge_service.list_gauges(
         db, page=1, page_size=100, expiring_days=days,
         factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
         allowed_product_line_codes=scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else None,
     )
     return schemas.gauge.GaugeListResponse(
@@ -77,6 +78,7 @@ async def list_gauges(
     items, total = await gauge_service.list_gauges(
         db, page, page_size, status, department, search,
         factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
         allowed_product_line_codes=allowed_lines,
     )
     return schemas.gauge.GaugeListResponse(

@@ -161,7 +161,8 @@ async def import_materials(
 
     from fastapi.responses import JSONResponse
 
-    from app.utils.excel import ExcelParseError, parse_upload
+    from app.services.excel_jobs import parse_upload
+    from app.utils.excel import ExcelParseError
 
     factory_id = await resolve_create_factory_id(db, scope, product_line_code=product_line_code)
     check_factory_access(factory_id, scope)
@@ -174,7 +175,7 @@ async def import_materials(
         "单位": "unit", "产品线": "product_line_code",
     }
     try:
-        rows = parse_upload(raw, header_mapping, required_headers=["物料号*", "名称*"])
+        rows = await parse_upload(scope.user.user_id, raw, header_mapping, required_headers=["物料号*", "名称*"])
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 

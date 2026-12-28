@@ -22,6 +22,7 @@ from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.models.supplier_shared_profile import SupplierSharedProfile
 from app.services import supplier_quality_service, supplier_service
+from app.services.excel_jobs import excel_slot
 from app.utils.excel import excel_response
 
 router = APIRouter(prefix="/api/suppliers", tags=["suppliers"])
@@ -88,13 +89,14 @@ async def export_suppliers(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
     allowed_pls = scope.pl_scope.allowed_codes
-    excel_bytes = await supplier_service.export_suppliers_excel(
-        db, status, grade, search,
-        allowed_product_line_codes=allowed_pls,
-        factory_id=scope.effective_factory_id,
-        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
-        eligibility=eligibility,
-    )
+    with excel_slot(scope.user.user_id):
+        excel_bytes = await supplier_service.export_suppliers_excel(
+            db, status, grade, search,
+            allowed_product_line_codes=allowed_pls,
+            factory_id=scope.effective_factory_id,
+            allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+            eligibility=eligibility,
+        )
     return excel_response(excel_bytes, f"suppliers_{date_type.today().strftime('%Y%m%d')}.xlsx")
 
 
@@ -112,7 +114,8 @@ async def import_suppliers(
 
     from fastapi.responses import JSONResponse
 
-    from app.utils.excel import ExcelParseError, parse_upload
+    from app.services.excel_jobs import parse_upload
+    from app.utils.excel import ExcelParseError
     from app.utils.excel import ImportError as ExcelImportError
 
     try:
@@ -129,7 +132,7 @@ async def import_suppliers(
         "供货范围": "product_scope",
     }
     try:
-        rows = parse_upload(raw, header_mapping, required_headers=["名称*", "简称*"])
+        rows = await parse_upload(scope.user.user_id, raw, header_mapping, required_headers=["名称*", "简称*"])
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 
@@ -283,13 +286,14 @@ async def export_quality_dashboard(
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
     if product_line_code:
         check_product_line_access(product_line_code, scope)
-    excel_bytes = await supplier_quality_service.export_quality_dashboard_excel(
-        db, start_date, end_date, product_line_code,
-        factory_id=scope.effective_factory_id,
-        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
-        allowed_product_line_codes=scope.pl_scope.allowed_codes,
-        part_no=part_no,
-    )
+    with excel_slot(scope.user.user_id):
+        excel_bytes = await supplier_quality_service.export_quality_dashboard_excel(
+            db, start_date, end_date, product_line_code,
+            factory_id=scope.effective_factory_id,
+            allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+            allowed_product_line_codes=scope.pl_scope.allowed_codes,
+            part_no=part_no,
+        )
     filename = f"supplier_quality_{date_type.today().strftime('%Y%m%d')}.xlsx"
     return StreamingResponse(
         BytesIO(excel_bytes),

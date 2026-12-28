@@ -607,3 +607,24 @@ async def test_connection_probes_share_user_and_tenant_quota(erp_db):
         assert not await allow_probe(db, uuid.uuid4())
         db.info["tenant_binding"] = SimpleNamespace(tenant_id=uuid.uuid4())
         assert await allow_probe(db, user)
+
+
+@pytest.mark.asyncio
+async def test_erp_type_only_update_cannot_activate_mock_http_config(admin_client, db, default_factory, admin_user):
+    connection = ERPConnection(
+        name="Legacy mock", connector_type="mock", config={"base_url": "http://gateway.example/api"},
+        factory_id=default_factory.id, created_by=admin_user.user_id,
+    )
+    db.add(connection)
+    await db.flush()
+    url = f"/api/erp/connections/{connection.connection_id}"
+    refused = await admin_client.put(url, json={"connector_type": "rest"})
+    assert refused.status_code == 400 and "https" in refused.text.lower()
+    await db.refresh(connection)
+    assert connection.connector_type == "mock"
+    repaired = await admin_client.put(url, json={
+        "connector_type": "rest", "config": {"base_url": "https://gateway.example/api"},
+    })
+    assert repaired.status_code == 200
+    await db.refresh(connection)
+    assert connection.connector_type == "rest" and connection.config["base_url"] == "https://gateway.example/api"

@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
@@ -182,7 +183,8 @@ async def export_suppliers_excel(
     allowed_factory_ids: list[uuid.UUID] | None = None,
     eligibility: SupplierEligibilityQuery | None = None,
 ) -> bytes:
-    from app.utils.excel import MAX_EXPORT_ROWS, append_row, create_workbook, workbook_to_bytes
+    from app.services.excel_jobs import write_workbook
+    from app.utils.excel import MAX_EXPORT_ROWS
     items, _ = await list_suppliers(
         db, page=1, page_size=MAX_EXPORT_ROWS, status=status, grade=grade, search=search,
         allowed_product_line_codes=allowed_product_line_codes, factory_id=factory_id,
@@ -196,13 +198,15 @@ async def export_suppliers_excel(
         "供应商编号", "名称", "简称", "联系人", "电话", "邮箱", "地址", "供货范围", "状态", "创建时间",
         "制造地点", "收货工厂", "产品线", "物料", "物料版本", "生效日期", "有效期至", "批准单号", "审批人", "适用客户",
     ]
-    wb, ws = create_workbook("供应商", headers)
-    for s in items:
+    rows = [headers]
+    for index, s in enumerate(items):
+        if index and index % 128 == 0:
+            await asyncio.sleep(0)
         scope, approval = s.approval_scope or {}, s.approval or {}
         display_status = {"approved": "已批准" if approval else "历史档案",
                           "suspended": "已暂停", "rejected": "已驳回",
                           "pending_review": "待审核", "audit_required": "待准入"}.get(s.status, s.status)
-        append_row(ws, [
+        rows.append([
             s.supplier_no, s.name, s.short_name,
             s.contact_name or "", s.contact_phone or "", s.contact_email or "",
             s.address or "", s.product_scope or "",
@@ -211,10 +215,7 @@ async def export_suppliers_excel(
             scope.get("part_no"), scope.get("part_revision"), scope.get("effective_from"), scope.get("effective_to"),
             approval.get("approval_no"), approval.get("approver"), scope.get("customer_name"),
         ])
-        for cell in ws[ws.max_row]:
-            if cell.data_type == "f":
-                cell.data_type = "s"
-    return workbook_to_bytes(wb)
+    return await write_workbook({"供应商": rows})
 
 
 async def bulk_import_suppliers(
