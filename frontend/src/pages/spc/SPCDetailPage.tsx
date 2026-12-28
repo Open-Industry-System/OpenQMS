@@ -19,7 +19,7 @@ import { AlarmReactionDialog, SampleCorrectionDialog } from "./SPCWorkflowDialog
 import ImportExcelDialog from "../../components/shared/ImportExcelDialog";
 import { importSamples, downloadSampleImportTemplate } from "../../api/spc";
 import dayjs from "dayjs";
-import * as echarts from "echarts";
+import * as echarts from "../../config/echarts";
 import {
   getInspectionCharacteristic,
   getChartData,
@@ -39,7 +39,6 @@ import type {
   CapabilityResponse,
   SPCAlarm,
 } from "../../types";
-import { useAuthStore } from "../../store/authStore";
 import { usePermission } from "../../hooks/usePermission";
 import { PageShell, StatusBadge } from "../../components/design";
 
@@ -89,7 +88,6 @@ export default function SPCDetailPage() {
   const mainChartInstance = useRef<echarts.ECharts | null>(null);
   const subChartInstance = useRef<echarts.ECharts | null>(null);
 
-  const _user = useAuthStore((s) => s.user);
   const { canEdit, canApprove } = usePermission();
 
   const chartTypeLabel = (type: string) => t(`chartType.${type}`, { defaultValue: type });
