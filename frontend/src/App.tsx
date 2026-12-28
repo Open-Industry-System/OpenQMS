@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
-import { Routes, Route, Navigate, Outlet } from "react-router-dom";
+import { Routes, Route, Navigate, Outlet, useSearchParams } from "react-router-dom";
 import { Spin } from "antd";
 import { classifyToken } from "./utils/jwt";
+import { a7sLoginPath, trackPage } from "./utils/a7s";
 import { useAuthStore } from "./store/authStore";
 import { usePermission } from "./hooks/usePermission";
 import type { ModuleKey } from "./hooks/usePermission";
@@ -88,6 +89,12 @@ const UserManagementPage = lazy(() => import("./pages/admin/UserManagementPage")
 const LogManagementPage = lazy(() => import("./pages/admin/LogManagementPage"));
 const ReviewSkillsPage = lazy(() => import("./pages/admin/ReviewSkillsPage"));
 
+// Only report routes that actually mounted after lazy loading and access checks.
+function PageMetric({ page }: { page: ModuleKey | "/" | "/login" | null }) {
+  useEffect(() => { trackPage(page); }, [page]);
+  return null;
+}
+
 function ProtectedRoute({ children, requiredModule, requireAdmin }: { children: React.ReactNode; requiredModule?: ModuleKey; requireAdmin?: boolean }) {
   const token = useAuthStore((s) => s.token);
   const loading = useAuthStore((s) => s.loading);
@@ -99,6 +106,7 @@ function ProtectedRoute({ children, requiredModule, requireAdmin }: { children: 
   const refreshAttemptedToken = useRef<string | null>(null);
   const refreshInFlight = useRef(false);
   const tokenState = classifyToken(token);
+  const [landingParams] = useSearchParams();
 
   useEffect(() => {
     const logoutIfCurrent = (candidate: string) => {
@@ -130,7 +138,7 @@ function ProtectedRoute({ children, requiredModule, requireAdmin }: { children: 
   }, [token, tokenState, user, loading, fetchUser, tryRefreshToken, logout]);
 
   if (tokenState === "missing" || tokenState === "malformed") {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={a7sLoginPath(landingParams)} replace />;
   }
 
   if (tokenState === "expired" || !user) {
@@ -144,17 +152,22 @@ function ProtectedRoute({ children, requiredModule, requireAdmin }: { children: 
   if (requiredModule && !canView(requiredModule)) return <Navigate to="/dashboard" replace />;
   if (requireAdmin && !isAdmin) return <Navigate to="/dashboard" replace />;
 
-  return <>{children}</>;
+  return (
+    <>
+      {(requiredModule || requireAdmin) && <PageMetric page={requiredModule ?? null} />}
+      {children}
+    </>
+  );
 }
 
 export default function App() {
   return (
     <Suspense fallback={<div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "100vh" }}><Spin size="large" /></div>}>
       <Routes>
-      <Route path="/" element={<PublicHomePage />} />
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/tenant-suspended" element={<TenantSuspended />} />
-      <Route path="/tenant-deactivated" element={<TenantDeactivated />} />
+      <Route path="/" element={<><PageMetric page="/" /><PublicHomePage /></>} />
+      <Route path="/login" element={<><PageMetric page="/login" /><LoginPage /></>} />
+      <Route path="/tenant-suspended" element={<><PageMetric page={null} /><TenantSuspended /></>} />
+      <Route path="/tenant-deactivated" element={<><PageMetric page={null} /><TenantDeactivated /></>} />
       <Route
         element={
           <ProtectedRoute>
@@ -169,7 +182,7 @@ export default function App() {
         <Route path="/fmea/:id" element={<ProtectedRoute requiredModule="fmea"><FMEAEditorPage /></ProtectedRoute>} />
         <Route path="/capa" element={<ProtectedRoute requiredModule="capa"><CAPAListPage /></ProtectedRoute>} />
         <Route path="/capa/:id" element={<ProtectedRoute requiredModule="capa"><CAPADetailPage /></ProtectedRoute>} />
-        <Route path="/agent/shared-results/:shareId" element={<AgentSharedResultPage />} />
+        <Route path="/agent/shared-results/:shareId" element={<><PageMetric page={null} /><AgentSharedResultPage /></>} />
         <Route path="/control-plans" element={<ProtectedRoute requiredModule="planning"><ControlPlanListPage /></ProtectedRoute>} />
         <Route path="/control-plans/:id" element={<ProtectedRoute requiredModule="planning"><ControlPlanEditorPage /></ProtectedRoute>} />
         <Route path="/quality-goals" element={<ProtectedRoute requiredModule="quality_goal"><QualityGoalListPage /></ProtectedRoute>} />

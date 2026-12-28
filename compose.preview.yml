@@ -134,6 +134,13 @@ services:
     volumes:
       - clamav_definitions:/var/lib/clamav
       - ${CLAMD_CONFIG_PATH:?}:/etc/clamav/clamd.conf:ro
+    # Match the scanner's IPv4 listener even when localhost resolves to ::1.
+    healthcheck:
+      test: ["CMD-SHELL", "echo PING | nc -w 2 127.0.0.1 3310 | grep -qx PONG"]
+      interval: 5s
+      timeout: 4s
+      retries: 5
+      start_period: 90s
     # The application checks every verdict. Cold definition downloads must
     # not prevent unrelated services from starting.
     logging:

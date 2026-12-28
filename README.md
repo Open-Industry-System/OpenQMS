@@ -2,7 +2,7 @@
 
 OpenQMS 是面向制造业的模块化质量管理平台，覆盖 FMEA 风险分析、控制计划、来料检验、统计过程控制和 8D 纠正措施，支持 IATF 16949 相关质量流程。
 
-**[English documentation →](README_EN.md)**
+**[在线体验 OpenQMS](https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_cn&utm_campaign=openqms_demo)** · **[English documentation →](README_EN.md)**
 
 ## 业务模块如何与 AI Agent 协作
 
@@ -444,5 +444,8 @@ git checkout '<previous-release-tag>'
 
 ## 许可证
 
-MIT License — 详见 [LICENSE](LICENSE)。
+OpenQMS 采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)。这是一份源码可用许可证。除第 2 条列明的 Anthropic 及其他被排除方外，用户可按协议使用、修改、分发和商用。再分发时须保留版权声明、许可声明和第 2 条，衍生作品也须遵守该条款。
+
+独立用户可为自身目的选用工具，包括 Claude Code。这不会赋予 Anthropic 留存项目内容、用于训练或评估的权利。此前按 MIT 发布的版本仍适用原许可。
+
 自动部署配置与验收见 [Oracle CI/CD 指南](docs/oracle-automation.md)；生产与预览启用状态以 PROGRESS.md 的实际执行记录为准。
