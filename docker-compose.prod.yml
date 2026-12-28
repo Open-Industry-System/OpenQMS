@@ -115,6 +115,13 @@ services:
     volumes:
       - clamav_definitions:/var/lib/clamav
       - ./docker/clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+    # clamd binds IPv4. The image probe resolves localhost to ::1 on some hosts.
+    healthcheck:
+      test: ["CMD-SHELL", "echo PING | nc -w 2 127.0.0.1 3310 | grep -qx PONG"]
+      interval: 5s
+      timeout: 4s
+      retries: 5
+      start_period: 180s
     # The application checks every verdict. Cold definition downloads must
     # not prevent unrelated services from starting.
     logging:
