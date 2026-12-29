@@ -13,6 +13,7 @@
 - [AI 判断](docs/pr-preview-acceptance.md#ai-判断)经共享测试中继固定使用 `gpt-6.3-astra`。隔离容器实测合成性能优化和审批交互变化分别判为性能优化和业务变化。模型或证据异常保留人工签收。
 - [#104](https://github.com/Open-Industry-System/OpenQMS/pull/104) 合入后，共享测试机已按[宿主说明](docs/shared-test-queue.md#pr-分类模型)同步受信中继和独立队列脚本。使用受限预览账号实测合成性能优化免签，新增导出和提审功能要求人工签收。
 - [#100 的运行记录](https://github.com/Open-Industry-System/OpenQMS/actions/runs/52462024271/job/162292965559)显示部署基线校验提前终止了分类。现将 CI 来源及提交校验与部署资格分开，允许模型分析完整的文件增删和 JSX 变化。主线、PR 基线和提交分别绑定回执，过期基线不能据此免签或部署。
+- [#105](https://github.com/Open-Industry-System/OpenQMS/pull/105) 将工作流和指定验收脚本与产品验收分开。用真实 PR 差异对照，新规则判为免签，当前主线仍要求人工签收。混合 PR 按业务改动判断，代码审查和 CI 保持独立。
 - 本地通过受保护中继实测 [#100](https://github.com/Open-Industry-System/OpenQMS/pull/100) 的 `a23d3f8fd`。Astra 对删除 `InlineRecommendations.tsx` 的默认导出返回 `uncertain`，保留人工验收。待合入后重跑该 PR 的 CI，核对 GitHub 分类制品、评论、标签及必需状态。
 
 ## 生产部署 SSH 通道 · 2026-12-28

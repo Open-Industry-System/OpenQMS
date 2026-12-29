@@ -129,7 +129,8 @@ def test_untrusted_receipt_cannot_waive(review, change, monkeypatch):
 @pytest.mark.parametrize('file', [dict(CODE, status='added'), dict(CODE, changes=3), dict(CODE, status='removed'),
                                   dict(CODE, filename='backend/app/api/report.py'),
                                   dict(REMOVED, changes=2), dict(REMOVED, previous_filename='old.tsx'),
-                                  dict(CODE, filename='scripts/oracle-shared-test.py'),
+                                  dict(CODE, filename='scripts/oracle-shared-test.py', changes=3),
+                                  dict(CODE, filename='scripts/pr-unrecognized.py'),
                                   dict(CODE, patch=CODE['patch']+' permission'),
                                   dict(CODE, patch=CODE['patch']+'x'*125000)])
 def test_hard_boundaries_never_reach_model(review, file):
@@ -138,6 +139,35 @@ def test_hard_boundaries_never_reach_model(review, file):
     run()
     host.assert_not_called()
     assert POLICY['classify'](api, api.pr).human
+
+
+def test_pr_automation_only_skips_product_acceptance_and_model(review):
+    api, host, run = review
+    paths = ['scripts/pr-acceptance-policy.py', 'scripts/pr-preview-acceptance.py',
+             'scripts/oracle-ci-gate.py', 'scripts/oracle-shared-test.py',
+             '.github/workflows/test.yml', 'tests/test_ci.py', 'docs/guide.md']
+    api.files = [dict(CODE, filename=path) for path in paths]
+    api.pr['changed_files'] = len(paths)
+    run()
+    host.assert_not_called()
+    decision = POLICY['classify'](api, api.pr)
+    assert decision.label == 'auto-acceptance' and 'PR 验收自动化' in decision.reason
+    with pytest.raises(SHARED['GATE']['PreviewNotRequired']):
+        SHARED['GATE']['verify'](api, 42, REPO)
+    api.permission = 'read'
+    assert POLICY['classify'](api, api.pr).human
+
+
+@pytest.mark.parametrize('category, human', [('performance', False), ('feature', True), ('uncertain', True)])
+def test_workflow_changes_do_not_hide_product_impact_or_reach_model(review, category, human):
+    api, host, run = review
+    api.files[1] = dict(filename='.github/workflows/check.yaml', status='added', additions=1, changes=1,
+                        patch='@@ -0,0 +1 @@\n+permissions: read-all')
+    host.return_value = dict(ANSWER, category=category)
+    assert POLICY['classify'](api, api.pr).human
+    run()
+    assert [f['filename'] for f in host.call_args.args[0]['files']] == [CODE['filename']]
+    assert POLICY['classify'](api, api.pr).human is human
 
 
 def test_mixed_pr_with_old_base_gets_ai_but_no_waiver_or_deployment(review, monkeypatch):

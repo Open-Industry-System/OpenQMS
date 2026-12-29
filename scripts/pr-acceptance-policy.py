@@ -23,7 +23,11 @@ TEST = re.compile(
     r'(?:(?:backend/)?tests/.+|frontend/e2e/.+|frontend/src/.+\.(?:test|spec)\.tsx?)\Z'
 )
 DOC = re.compile(r'(?:(?:docs/.+|README(?:_EN)?|PROGRESS|NOTE|.+/README)\.md)\Z')
-# These are infrastructure assets, not the workflows that authorize publication.
+# Product acceptance is independent of CI, code review and deployment authorization.
+PR_AUTOMATION = re.compile(
+    r'(?:\.github/workflows/[\w.-]+\.ya?ml|'
+    r'scripts/(?:pr-acceptance-policy|pr-preview-acceptance|oracle-ci-gate|oracle-shared-test)\.py)\Z'
+)
 OPERATIONS = re.compile(
     r'(?:docker/clamav/clamd\.conf|scripts/deploy-oracle-release\.py)\Z'
 )
@@ -99,9 +103,20 @@ def maintenance(path, file, has_tests):
     return None
 
 
+def non_product_change(file):
+    path = file['filename']
+    if DOC.fullmatch(path):
+        return '文档'
+    if TEST.fullmatch(path):
+        return '测试'
+    if PR_AUTOMATION.fullmatch(path) and changed_lines(file) and file['patch'].startswith('@@ '):
+        return '持续集成或 PR 验收自动化'
+    return None
+
+
 def human_reason(path):
-    if path.startswith(('.github/', 'scripts/pr-', 'scripts/oracle-ci-gate', 'scripts/oracle-shared-test.py')):
-        return '工作流、验收或发布控制逻辑变更'
+    if PR_AUTOMATION.fullmatch(path):
+        return '工作流或验收脚本差异不完整'
     if path.startswith('frontend/'):
         return '需核对页面展示、交互和功能入口'
     if path.startswith(('backend/app/api/', 'backend/app/schemas/', 'backend/app/state_machines/',
@@ -121,11 +136,7 @@ def classify_files(files):
         path = file['filename']
         if file['status'] not in ('modified', 'added', 'removed') or file.get('previous_filename'):
             return Decision(True, '涉及重命名或未知变更类型，需确认原有功能是否保留')
-        if DOC.fullmatch(path):
-            reasons.add('文档')
-        elif TEST.fullmatch(path):
-            reasons.add('测试')
-        elif reason := maintenance(path, file, has_tests):
+        if reason := non_product_change(file) or maintenance(path, file, has_tests):
             reasons.add(reason)
         else:
             # A path is untrusted Markdown input. Keep only plain filename characters.
@@ -161,13 +172,13 @@ NO_OTHER_MATCH = 'removed (主线前端 JS/TS 源码中仅本文件含该文件�
 
 def review_files(files):
     # Decide what can be sent, not whether it changes user-visible behavior.
-    # Never omit code to fit a request or send descriptions, labels, docs or tests.
+    # Keep the complete product diff. Never send workflow scripts or PR metadata.
     inputs = []
     for file in files:
         path = file['filename']
         if file['status'] not in ('modified', 'added', 'removed') or file.get('previous_filename'):
             return None
-        if DOC.fullmatch(path) or TEST.fullmatch(path):
+        if non_product_change(file):
             continue
         lines = changed_lines(file)
         if (not REVIEWABLE.fullmatch(path) or not lines or not file['patch'].startswith('@@ ')
