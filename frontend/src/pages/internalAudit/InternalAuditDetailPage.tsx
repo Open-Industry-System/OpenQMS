@@ -1,4 +1,4 @@
-import * as echarts from "echarts";
+import * as echarts from "../../config/echarts";
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Card,
@@ -68,6 +68,40 @@ const statusVariant = (s: string): string => {
   return "info";
 };
 
+// The report tab mounts lazily, often after the findings have already arrived.
+function FindingDistribution({ findings }: { findings: AuditFinding[] }) {
+  const { t } = useTranslation("internalAudit");
+  const chartRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!chartRef.current || findings.length === 0) return;
+    const chartInstance = echarts.init(chartRef.current);
+    const data = [
+      { value: findings.filter((f) => f.finding_type === "major_nc").length, name: t("findingType.major_nc", "严重不符合") },
+      { value: findings.filter((f) => f.finding_type === "minor_nc").length, name: t("findingType.minor_nc", "一般不符合") },
+      { value: findings.filter((f) => f.finding_type === "ofi").length, name: t("findingType.ofi", "改进机会") },
+      { value: findings.filter((f) => f.finding_type === "observation").length, name: t("findingType.observation", "观察项") },
+    ].filter((d) => d.value > 0);
+    chartInstance.setOption({
+      tooltip: { trigger: "item" },
+      legend: { bottom: 0 },
+      series: [
+        {
+          type: "pie",
+          radius: ["40%", "70%"],
+          avoidLabelOverlap: false,
+          itemStyle: { borderRadius: 6, borderColor: "#fff", borderWidth: 2 },
+          label: { show: true, formatter: "{b}: {c}" },
+          data,
+        },
+      ],
+    });
+    return () => chartInstance.dispose();
+  }, [findings, t]);
+
+  return <div ref={chartRef} style={{ width: "100%", height: 300 }} />;
+}
+
 export default function InternalAuditDetailPage() {
   const { t } = useTranslation("internalAudit");
   const { t: tc } = useTranslation("common");
@@ -102,8 +136,6 @@ export default function InternalAuditDetailPage() {
   const [findingForm] = Form.useForm();
   const [followUpFindingId, setFollowUpFindingId] = useState<string | null>(null);
   const selectedFinding = findings.find(finding => finding.finding_id === followUpFindingId);
-
-  const chartRef = useRef<HTMLDivElement>(null);
 
   const fetchPlan = useCallback(async () => {
     if (!id) return;
@@ -143,46 +175,6 @@ export default function InternalAuditDetailPage() {
     fetchReports();
     if (id) listInternalAuditParticipants(id).then(setUsers).catch(() => setUsers([]));
   }, [fetchPlan, fetchFindings, fetchReports, id]);
-
-  // ECharts pie chart for report tab
-  useEffect(() => {
-    if (!chartRef.current || findings.length === 0) return;
-    let chartInstance: any = null;
-    let isCancelled = false;
-
-    const initChart = async () => {
-      if (isCancelled || !chartRef.current) return;
-      chartInstance = echarts.init(chartRef.current);
-      const data = [
-        { value: findings.filter((f) => f.finding_type === "major_nc").length, name: t("findingType.major_nc", "严重不符合") },
-        { value: findings.filter((f) => f.finding_type === "minor_nc").length, name: t("findingType.minor_nc", "一般不符合") },
-        { value: findings.filter((f) => f.finding_type === "ofi").length, name: t("findingType.ofi", "改进机会") },
-        { value: findings.filter((f) => f.finding_type === "observation").length, name: t("findingType.observation", "观察项") },
-      ].filter((d) => d.value > 0);
-      chartInstance.setOption({
-        tooltip: { trigger: "item" },
-        legend: { bottom: 0 },
-        series: [
-          {
-            type: "pie",
-            radius: ["40%", "70%"],
-            avoidLabelOverlap: false,
-            itemStyle: { borderRadius: 6, borderColor: "#fff", borderWidth: 2 },
-            label: { show: true, formatter: "{b}: {c}" },
-            data,
-          },
-        ],
-      });
-    };
-
-    initChart();
-    return () => {
-      isCancelled = true;
-      if (chartInstance) {
-        chartInstance.dispose();
-      }
-    };
-  }, [findings, t]);
 
   const handleUpdateInfo = async (values: Record<string, unknown>) => {
     if (!id) return;
@@ -420,7 +412,6 @@ export default function InternalAuditDetailPage() {
   const majorCount = findings.filter((f) => f.finding_type === "major_nc").length;
   const minorCount = findings.filter((f) => f.finding_type === "minor_nc").length;
   const ofiCount = findings.filter((f) => f.finding_type === "ofi").length;
-  const _obsCount = findings.filter((f) => f.finding_type === "observation").length;
   const openCount = findings.filter((f) => f.status !== "closed").length;
 
   return (
@@ -797,7 +788,7 @@ export default function InternalAuditDetailPage() {
                 <Row gutter={24}>
                   <Col xs={24} lg={12}>
                     <Card title={t("report.findingDistribution", "发现项分布")}>
-                      <div ref={chartRef} style={{ width: "100%", height: 300 }} />
+                      <FindingDistribution findings={findings} />
                     </Card>
                   </Col>
                   <Col xs={24} lg={12}>

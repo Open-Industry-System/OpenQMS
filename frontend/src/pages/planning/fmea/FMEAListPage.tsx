@@ -4,7 +4,7 @@ import { Alert, Table, Button, Tag, Form, Input, Select, Switch, Space, Modal, P
 import { PlusOutlined, FileTextOutlined, DeleteOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { listFMEAs, createFMEA, deleteFMEA } from "../../../api/fmea";
-import { formatFMEAError } from "../../../utils/fmeaError";
+import { readFMEAError } from "../../../utils/fmeaError";
 import { track } from "../../../utils/a7s";
 import type { FMEADocument } from "../../../types";
 import { useAuthStore } from "../../../store/authStore";
@@ -143,8 +143,7 @@ export default function FMEAListPage() {
         navigate(`/fmea/${fmea.fmea_id}`, { state: { showLessonsLearned: true, problemDescription: values.problem_description } });
       }
     } catch (err) {
-      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      message.error(formatFMEAError(detail, t) || t("messages.createFailed"));
+      message.error(readFMEAError(err, t).message || t("messages.createFailed"));
     }
   };
 
@@ -167,8 +166,7 @@ export default function FMEAListPage() {
       message.success(tc("messages.deleteSuccess"));
       fetchData(page);
     } catch (err) {
-      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      message.error(detail || tc("messages.deleteFailed"));
+      message.error(readFMEAError(err, t).message || tc("messages.deleteFailed"));
     }
   };
 

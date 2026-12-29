@@ -182,8 +182,14 @@ def test_scanner_observations_are_extracted_without_private_junit_or_unknown_pro
     assert not list(artifacts.glob('*.xml'))
 
 
+@pytest.mark.parametrize('kind, command', [
+    ('tsc', ['npx', '--no-install', 'tsc', '--noEmit']),
+    ('build', ['npm', 'run', 'build:bundle']),
+])
 @pytest.mark.parametrize('code', [0, 7])
-def test_frontend_cli_retains_real_subprocess_exit_and_sanitized_output_without_backend_dependencies(tmp_path, code):
+def test_frontend_cli_retains_real_subprocess_exit_and_sanitized_output_without_backend_dependencies(
+    tmp_path, code, kind, command,
+):
     root = Path(__file__).resolve().parents[3]
     tools = tmp_path / 'tools'
     tools.mkdir()
@@ -195,15 +201,16 @@ def test_frontend_cli_retains_real_subprocess_exit_and_sanitized_output_without_
     env = {'PATH': str(tools) + os.pathsep + os.defpath, 'PYTHONPATH': str(root / 'backend'),
            'OPENQMS_TEST_ARTIFACTS': str(safe), 'OPENQMS_CI_SHA': SHA,
            'LLM_API_KEY': 'synthetic-frontend-key'}
-    completed = subprocess.run([sys.executable, '-S', '-m', 'tests.ci.acceptance_evidence', 'frontend', 'tsc'],
+    completed = subprocess.run([sys.executable, '-S', '-m', 'tests.ci.acceptance_evidence', 'frontend', kind],
                                cwd=root / 'backend', env=env, text=True, capture_output=True)
     assert completed.returncode == code, completed.stderr
-    payload = json.loads((safe / 'frontend-tsc-receipt.json').read_text())
+    payload = json.loads((safe / f'frontend-{kind}-receipt.json').read_text())
     assert payload['exit_code'] == code
-    assert payload['command'] == ['npx', '--no-install', 'tsc', '--noEmit']
+    assert payload['command'] == command
+    assert payload['check'] == kind
     assert payload['frozen_sha'] == SHA
     assert payload['status'] == ('PASSED' if code == 0 else 'FAILED')
-    output = (safe / 'frontend-tsc.log').read_text()
+    output = (safe / f'frontend-{kind}.log').read_text()
     assert 'actual frontend output' in output
     assert 'synthetic-frontend-key' not in output + completed.stdout
 

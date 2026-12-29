@@ -57,6 +57,7 @@ MODULES = {
         ("pfmea-gates.spec.ts",),
         ("src/utils/pfmeaScores.contract.test.ts", "src/pages/planning/fmea/pfmeaChains.contract.test.tsx",
          "src/pages/planning/fmea/FMEAListPage.test.tsx",
+         "src/pages/planning/fmea/FMEAEditorPage.test.tsx", "src/utils/fmeaError.test.ts",
          "src/components/agent/AgentPFMEADrafts.gate.test.tsx"),
     ),
     "control-plan": module("control-plan", "control_plan", frontend=(
@@ -84,7 +85,9 @@ MODULES = {
         ),
         "tests.capa_8d_gates.seed_browser",
     ),
-    "internal-audit": module("internal-audit", "internal_audit_gates", seed=True),
+    "internal-audit": module("internal-audit", "internal_audit_gates", seed=True, frontend=(
+        "src/pages/internalAudit/InternalAuditDetailPage.test.tsx",
+    )),
     "quality-goal": module("quality-goal", "quality_goal_gates", seed=True),
     "management-review": module("management-review", "management_review_gates", seed=True),
     "quality-workbench": module("quality-workbench", "quality_workbench_gates", seed=True),

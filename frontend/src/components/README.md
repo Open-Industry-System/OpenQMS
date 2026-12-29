@@ -82,7 +82,10 @@ visual category.
 - **Dashboard** — `dashboard/` (grid, KPI card, widget wrapper, widget
   library panel, recent-actions list, risk list, plus a `widgets/`
   bundle holding every concrete widget + a `registry.ts` that maps
-  widget ids to components).
+  widget ids to components). The grid uses types from
+  `react-grid-layout/legacy`. Keep the direct `react-resizable` style
+  dependency aligned with the version used by the grid so both use one
+  installation.
 - **Collaboration & versioning** — `collaboration/` (active-user
   indicator, collaboration bar, conflict modal),
   `version/` (create-version modal, rollback confirm, sync preview
