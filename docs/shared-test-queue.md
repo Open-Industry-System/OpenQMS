@@ -1,6 +1,6 @@
 # 共享测试环境排队
 
-共享测试站一次承载一个 PR，在响应中提供 `X-OpenQMS-Test-PR` 和 `X-OpenQMS-Test-Version`。预览成功后，PR 评论显示本轮已核验的测试地址、版本和验收命令。CI 通过并满足部署门禁的 PR 自动入队，空位分给编号最小的合格 PR。每次发放绑定 GitHub 当前 head、实际 merge SHA 和验收计划摘要。
+共享测试站一次承载一个 PR，在响应中提供 `X-OpenQMS-Test-PR` 和 `X-OpenQMS-Test-Version`。预览成功后，PR 评论显示本轮已核验的测试地址、版本和验收命令。按[验收分类](pr-preview-acceptance.md#自动分类)需要人工签收、CI 通过并满足部署门禁的 PR 自动入队。免签 PR 即使保留了完整的验收计划也不占用测试位。空位分给编号最小的合格 PR。每次发放绑定 GitHub 当前 head、实际 merge SHA 和验收计划摘要。
 
 ## 运行契约
 
@@ -109,6 +109,12 @@ gh workflow run oracle-shared-test.yml --ref main -f retry_pr=45
 
 - PR #45 的第 1 项可在现有公开预览以 Viewer 执行。第 2、3 项依赖已审核的专用 Linux 运行包和合成租户部署。现有 Preview Compose 使用 single 模式和常规应用网络。接入时为当前发放建立独占的候选 API 容器和合成租户库，按 #45 的 controller 合约验证 UID、cgroup、镜像及仅一个 IPv4 回环监听。专用 API 使用 dev 租户策略，单次授予最长一小时。受信宿主服务从已审查的固定包发放任务和 receiver，浏览器只提交固定场景。不要从待测 PR 源码目录启动 root 进程。
 - 用真实浏览器操作合成报告与任务。对正常交付独立读取平台侧记录，核对本轮报告、任务、运行和已接收消息。撤权应针对已领取任务禁用来源 grant，再确认正文读取被拒、交付记录未增加。分别检查无权账号的拒绝路径。清理前核对精确测试位及 receiver、API、数据库身份。浏览器的逐项回执通过可信发布记录关联当前 PR、head、merge、计划和发放。账号发放以及队列接线可以先审批，D4 执行器部署和对应真实浏览器验收目前为 **NOT_RUN**。
+
+## PR 分类模型
+
+共享测试机在分配预览前通过受限的 `preview queue` 命令处理 `review-pr`。该动作不领取、切换或释放测试位。它使用已有固定 Python 镜像、受信控制器内的[模型中继](../deploy/model-relay.py)和预览凭据目录，在一次性只读容器执行 `--pr-review`。只有中继读取上游密钥。分类不开放端口、不使用生产凭据，固定请求并核对 `gpt-6.3-astra`，不切换模型。应用聊天与向量服务的准入规则保持原样。
+
+合入受信主线后，按[控制器同步说明](#自动同步控制器)核对中继版本和本地固定镜像，在部署锁和操作锁内独立更新 `/usr/local/lib/openqms/oracle-shared-test-remote.py`，确认部署角色、文件归属和摘要。旧宿主拒绝新动作时保留人工签收。按[分类规则](pr-preview-acceptance.md#ai-判断)使用一条内部优化和一条需要人工确认的 PR 验证实际工作流。检查 `Oracle shared test` 的分类制品、PR 标签、评论和队列是否一致。制品只存摘要标识、模型名和受限分类证据。
 
 ## PR 换版与模型验收
 

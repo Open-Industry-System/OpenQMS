@@ -18,7 +18,10 @@ concurrency:
 
 jobs:
   authorize:
-    if: github.event.workflow_run.conclusion == 'success' && vars.ORACLE_AUTODEPLOY_ENABLED == 'true'
+    # Shared previews are authorized by the queue after the impact review.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' && vars.ORACLE_AUTODEPLOY_ENABLED == 'true' &&
+      (github.event.workflow_run.event != 'pull_request' || vars.ORACLE_SHARED_TEST_ENABLED != 'true')
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
