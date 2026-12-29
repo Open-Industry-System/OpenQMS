@@ -12,6 +12,8 @@ from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.models.user import User
 from app.schemas.search import QARequest, QAResponse, QASource, SearchResultItem, SemanticSearchResponse
 from app.services.capa_d4_material import ordinary_capa_predicate
+from app.services.fmea_search_source import CURRENT_FMEA
+from app.services.search_budget import ASK_UNITS, MAX_OUTPUT_TOKENS, MAX_PROMPT_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,7 @@ class SearchService:
         self.embedding = embedding_provider
         # Request-local coordinates survive the commit without exposing product
         # lines on the public QASource schema.
+        self._fmea_hits = {}
         self._qa_sources: set[tuple[str, str | None]] = set()
 
     async def require_knowledge(self, scope):
@@ -83,7 +86,35 @@ class SearchService:
             **body.model_dump(), user=scope.user, tenant_schema=tenant_schema,
         ))
 
+    async def _check_fmea_hits(self, user):
+        if not self._fmea_hits:
+            return
+        from types import SimpleNamespace
+        from app.services.capa_current_access import current_module_access
+        from app.services.capa_d4_material import require_current_egress_statement
+
+        await require_current_egress_statement(self.db)
+        levels, factories, lines = await current_module_access(
+            self.db, SimpleNamespace(user=user), Module.KNOWLEDGE_GRAPH, PermissionLevel.VIEW,
+        )
+        if levels.get(Module.FMEA, 0) < PermissionLevel.VIEW:
+            raise PermissionError("SourceUnavailable")
+        rows = await self.db.execute(text(f"""
+            SELECT de.id, de.entity_id, de.node_id, de.chunk_text, de.product_line_code, de.metadata, de.factory_id
+            FROM document_embeddings de WHERE de.id = ANY(:ids) AND de.entity_type = 'fmea_node'
+              AND {CURRENT_FMEA}
+        """), {"ids": list(self._fmea_hits)})
+        allowed = factories.accessible_factory_ids
+        current = {
+            row.id: tuple(row)[1:-1] for row in rows
+            if (allowed is None or row.factory_id in allowed)
+            and (lines.mode == "ALL" or (lines.mode == "EXPLICIT" and row.product_line_code in (lines.codes or [])))
+        }
+        if current != self._fmea_hits:
+            raise PermissionError("SourceUnavailable")
+
     async def require_current_capa_sources(self, user, sources):
+        await self._check_fmea_hits(user)
         from app.services.capa_d4_material import legacy_capa_read_binding
         for source in sources:
             if source.entity_type == 'capa':
@@ -120,7 +151,7 @@ class SearchService:
     ) -> None:
         from app.services.agent import audit as audit_mod
 
-        new_values: dict = {"status": status, "model": model}
+        new_values: dict = {"status": status, "model": model, "reserved_units": ASK_UNITS}
         if error is not None:
             new_values["error"] = error
         await audit_mod.write_audit_raw(
@@ -150,6 +181,7 @@ class SearchService:
         """Hybrid search: vector cosine + fulltext, merged with RRF."""
         start = time.monotonic()
 
+        self._fmea_hits.clear()
         # Derive user's accessible product lines
         user_pls = await self._get_user_product_lines(user)
 
@@ -212,6 +244,7 @@ class SearchService:
             return SemanticSearchResponse(results=[], total=0, query_time_ms=elapsed)
 
         filters.append("entity_type = ANY(:entity_types)")
+        filters.append(f"(de.entity_type <> 'fmea_node' OR {CURRENT_FMEA})")
         filters.append(f"(entity_type <> 'capa' OR ({ordinary_capa_predicate('entity_id')}))")
         params["entity_types"] = allowed
 
@@ -229,7 +262,7 @@ class SearchService:
                         SELECT id, entity_type, entity_id, node_id, entity_field,
                                chunk_text, product_line_code, metadata,
                                1 - (embedding <=> CAST(:query_vector AS vector)) AS score
-                        FROM document_embeddings
+                        FROM document_embeddings de
                         WHERE {where_clause}
                         ORDER BY embedding <=> CAST(:query_vector AS vector)
                         LIMIT :fetch_limit
@@ -246,7 +279,7 @@ class SearchService:
                     SELECT id, entity_type, entity_id, node_id, entity_field,
                            chunk_text, product_line_code, metadata,
                            ts_rank(tsv, query) AS score
-                    FROM document_embeddings,
+                    FROM document_embeddings de,
                          plainto_tsquery('zhcfg', :query) query
                     WHERE tsv @@ query AND {where_clause}
                     ORDER BY ts_rank(tsv, query) DESC
@@ -287,6 +320,9 @@ class SearchService:
             if item['entity_type'] == 'capa':
                 from app.services.capa_d4_material import legacy_capa_read_binding
                 await legacy_capa_read_binding(self.db, user, item['entity_id'])
+            if item["entity_type"] == "fmea_node":
+                self._fmea_hits[item["id"]] = (item["entity_id"], item["node_id"], item["chunk_text"],
+                                               item["product_line_code"], item["metadata"])
             item["score"] = round(scores[item_id], 4)
             results.append(SearchResultItem(**item))
 
@@ -344,6 +380,7 @@ class SearchService:
         bindings = {str(source.entity_id): await legacy_capa_read_binding(self.db, user, source.entity_id)
                     for source in sources if source.entity_type == 'capa'}
         async def check_sources():
+            await self._check_fmea_hits(user)
             for source in sources:
                 if source.entity_type == 'capa' and bindings[str(source.entity_id)] != await legacy_capa_read_binding(
                         self.db, user, source.entity_id):
@@ -382,6 +419,13 @@ class SearchService:
 **必须只返回以下 JSON 格式，不要添加任何其他文本、markdown 围栏或解释：**
 {{"answer": "你的回答内容"}}"""
 
+        if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
+            await check_sources()
+            return QAResponse(answer="检索资料过长，请减少引用数量或缩小范围。", sources=[],
+                              llm_available=True, query_time_ms=int((time.monotonic() - start) * 1000))
+        if isinstance(pc, provider_adapter.ProviderClient):
+            from dataclasses import replace
+            pc = replace(pc, max_output_tokens=MAX_OUTPUT_TOKENS)
         try:
             await check_sources()
             rag_schema = {

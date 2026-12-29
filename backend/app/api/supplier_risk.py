@@ -4,7 +4,7 @@ from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
@@ -521,6 +521,38 @@ def _channel_response(channel):
     )
 
 
+_TENANT_CHANNEL_LIMIT = 256
+_FACTORY_CHANNEL_LIMIT = 64
+_SUPPLIER_CHANNEL_LIMIT = 32
+_PRODUCT_LINE_CHANNEL_LIMIT = 32
+_SCOPE_CHANNEL_LIMIT = 4
+
+
+async def _check_channel_quota(db: AsyncSession, channel: SupplierRiskNotificationChannel) -> None:
+    # Serialize check + insert across processes. Disabled channels count as well,
+    # so toggling enabled cannot evade the limits. Updates cannot move scopes.
+    await db.execute(text(
+        "SELECT pg_advisory_xact_lock(hashtextextended('risk-channels:' || current_schema(), 0))"
+    ))
+    model = SupplierRiskNotificationChannel
+    rows = select(model.factory_id, model.supplier_id, model.product_line_code).limit(_TENANT_CHANNEL_LIMIT).subquery()
+    factory = rows.c.factory_id == channel.factory_id
+    supplier = rows.c.supplier_id == channel.supplier_id
+    line = func.nullif(rows.c.product_line_code, "") == (channel.product_line_code or None)
+    total, by_factory, by_supplier, by_line, by_scope = (await db.execute(select(
+        func.count(),
+        func.count().filter(factory),
+        func.count().filter(supplier),
+        func.count().filter(factory & line),
+        func.count().filter(factory & supplier & line),
+    ).select_from(rows))).one()
+    if (total >= _TENANT_CHANNEL_LIMIT or by_factory >= _FACTORY_CHANNEL_LIMIT
+            or (channel.supplier_id is not None and by_supplier >= _SUPPLIER_CHANNEL_LIMIT)
+            or (channel.product_line_code and by_line >= _PRODUCT_LINE_CHANNEL_LIMIT)
+            or by_scope >= _SCOPE_CHANNEL_LIMIT):
+        raise HTTPException(status_code=429, detail="通知渠道数量已达上限，请删除不再使用的渠道")
+
+
 @router.post("/channels", response_model=ChannelResponse)
 async def create_channel(
     req: ChannelCreateRequest,
@@ -549,6 +581,7 @@ async def create_channel(
         created_by=scope.user.user_id,
         factory_id=factory_id,
     )
+    await _check_channel_quota(db, channel)
     db.add(channel)
     await validate_factory_invariant(channel, db)
     await db.commit()

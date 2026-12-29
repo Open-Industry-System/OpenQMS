@@ -2,9 +2,10 @@
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope
 from app.models.audit_finding import AuditFinding
 from app.models.audit_plan import AuditPlan
 from app.models.audit_program import AuditProgram, AuditProgramTargetFactory
@@ -13,6 +14,7 @@ from app.state_machines.eightd_state import capa_open_clause
 from app.models.factory import Factory
 from app.models.fmea import FMEADocument
 from app.models.iqc_inspection import IqcInspection
+from app.models.product_line import ProductLine
 from app.models.spc import InspectionCharacteristic, SPCAlarm
 from app.models.supplier import Supplier, SupplierSCAR
 from app.models.supplier_risk import SupplierRiskAlert
@@ -218,140 +220,101 @@ async def get_factory_comparison(
     return FactoryComparisonResponse(factories=items, metric_names=metrics)
 
 
-async def get_shared_suppliers(
-    db: AsyncSession,
-    accessible_factory_ids: list[uuid.UUID] | None = None,
-) -> list[SharedSupplierResponse]:
-    """Get suppliers with shared profiles across accessible factories.
+def _group_read_scope(scope: RequestScope):
+    """Return visible factory IDs and allowed (factory, line) pairs. Only ALL skips line checks."""
+    factories = select(Factory.id).where(Factory.is_active.is_(True))
+    accessible = scope.factory_scope.accessible_factory_ids
+    if accessible is not None:
+        factories = factories.where(Factory.id.in_(accessible))
+    if scope.effective_factory_id is not None:
+        factories = factories.where(Factory.id == scope.effective_factory_id)
+    if scope.pl_scope.mode == "ALL":
+        return factories, None
 
-    Args:
-        accessible_factory_ids: None means all factories (GROUP ADMIN), otherwise filter.
-    """
-    # Base query: shared profiles that have suppliers in >1 factory
+    codes = scope.pl_scope.codes if scope.pl_scope.mode == "EXPLICIT" else []
+    lines = select(ProductLine.factory_id, ProductLine.code).where(
+        ProductLine.factory_id.in_(factories),
+        ProductLine.is_active.is_(True),
+        ProductLine.code.in_(codes or []),
+    ).cte("group_lines")
+    return select(lines.c.factory_id), select(lines.c.factory_id, lines.c.code)
+
+
+async def get_shared_suppliers(
+    db: AsyncSession, scope: RequestScope,
+) -> list[SharedSupplierResponse]:
+    """Qualify profiles and build evaluations from the same visible supplier rows."""
+    factories, lines = _group_read_scope(scope)
     stmt = (
         select(
-            SupplierSharedProfile.id,
+            SupplierSharedProfile.id.label("shared_profile_id"),
             SupplierSharedProfile.unified_credit_code,
             SupplierSharedProfile.name,
             SupplierSharedProfile.short_name,
             SupplierSharedProfile.industry,
+            func.jsonb_agg(func.jsonb_build_object(
+                "factory_id", Supplier.factory_id, "factory_code", Factory.code, "grade", Supplier.status,
+            )).label("factory_evaluations"),
         )
         .join(Supplier, Supplier.shared_profile_id == SupplierSharedProfile.id)
-        .group_by(
-            SupplierSharedProfile.id,
-            SupplierSharedProfile.unified_credit_code,
-            SupplierSharedProfile.name,
-            SupplierSharedProfile.short_name,
-            SupplierSharedProfile.industry,
-        )
-        .having(func.count(Supplier.supplier_id) > 1)
+        .join(Factory, Factory.id == Supplier.factory_id)
+        .where(Supplier.factory_id.in_(factories))
+        .group_by(SupplierSharedProfile.id)
+        .having(func.count(Supplier.factory_id.distinct()) > 1)
     )
-    if accessible_factory_ids is not None:
-        stmt = stmt.where(Supplier.factory_id.in_(accessible_factory_ids))
-
-    rows = await db.execute(stmt)
-    profiles = rows.all()
-
-    results = []
-    for pid, credit_code, name, short_name, industry in profiles:
-        supp_stmt = (
-            select(
-                Supplier.factory_id,
-                Factory.code,
-                Supplier.status,
-            )
-            .join(Factory, Supplier.factory_id == Factory.id)
-            .where(Supplier.shared_profile_id == pid)
-        )
-        if accessible_factory_ids is not None:
-            supp_stmt = supp_stmt.where(Supplier.factory_id.in_(accessible_factory_ids))
-        supp_rows = await db.execute(supp_stmt)
-        evaluations = []
-        for fid, fcode, status in supp_rows.all():
-            evaluations.append({
-                "factory_id": str(fid),
-                "factory_code": fcode,
-                "grade": status,
-            })
-
-        results.append(SharedSupplierResponse(
-            shared_profile_id=pid,
-            unified_credit_code=credit_code,
-            name=name,
-            short_name=short_name,
-            industry=industry,
-            factory_evaluations=evaluations,
-        ))
-
-    return results
+    if lines is not None:
+        stmt = stmt.where(tuple_(Supplier.factory_id, Supplier.product_scope).in_(lines))
+    return [SharedSupplierResponse(**row) for row in (await db.execute(stmt)).mappings()]
 
 
 async def get_cross_factory_audits(
-    db: AsyncSession,
-    accessible_factory_ids: list[uuid.UUID] | None = None,
+    db: AsyncSession, scope: RequestScope,
 ) -> list[CrossFactoryAuditResponse]:
-    """Get audit programs that span multiple factories.
+    """Count findings per authorized target, retaining targets with zero visible findings."""
+    factories, lines = _group_read_scope(scope)
+    target = AuditProgramTargetFactory
+    plan_conditions = [
+        AuditPlan.program_id == target.program_id,
+        AuditPlan.factory_id == target.factory_id,
+    ]
+    if lines is not None:
+        plan_conditions.append(tuple_(AuditPlan.factory_id, AuditPlan.product_line_code).in_(lines))
 
-    Args:
-        accessible_factory_ids: None means all factories (GROUP ADMIN), otherwise filter.
-    """
     stmt = (
         select(
-            AuditProgram.program_id,
-            AuditProgram.program_no,
-            AuditProgram.audit_type,
-            AuditProgram.status,
+            AuditProgram.program_id, AuditProgram.program_no, AuditProgram.audit_type, AuditProgram.status,
+            Factory.id, Factory.code, func.count(AuditFinding.finding_id),
         )
-        .join(AuditProgramTargetFactory, AuditProgramTargetFactory.program_id == AuditProgram.program_id)
-        .group_by(
-            AuditProgram.program_id,
-            AuditProgram.program_no,
-            AuditProgram.audit_type,
-            AuditProgram.status,
-        )
-        .having(func.count(AuditProgramTargetFactory.factory_id) > 1)
-    )
-    if accessible_factory_ids is not None:
-        stmt = stmt.where(AuditProgramTargetFactory.factory_id.in_(accessible_factory_ids))
-
-    rows = await db.execute(stmt)
-    programs = rows.all()
-
-    results = []
-    for pid, pno, atype, status in programs:
-        tf_stmt = (
-            select(AuditProgramTargetFactory.factory_id)
-            .where(AuditProgramTargetFactory.program_id == pid)
-        )
-        if accessible_factory_ids is not None:
-            tf_stmt = tf_stmt.where(AuditProgramTargetFactory.factory_id.in_(accessible_factory_ids))
-        tf_rows = await db.execute(tf_stmt)
-        target_ids = [row[0] for row in tf_rows.all()]
-
-        f_rows = await db.execute(
-            select(Factory.id, Factory.code)
-            .where(Factory.id.in_(target_ids))
-        )
-        id_to_code = {row[0]: row[1] for row in f_rows.all()}
-
-        # Count findings via AuditPlan join
-        finding_count = await db.scalar(
-            select(func.count(AuditFinding.finding_id))
-            .join(AuditPlan, AuditFinding.audit_id == AuditPlan.audit_id)
-            .where(AuditPlan.program_id == pid)
-        ) or 0
-
-        results.append(CrossFactoryAuditResponse(
-            program_id=pid,
-            program_no=pno,
-            audit_type=atype,
-            status=status,
-            target_factory_ids=target_ids,
-            target_factory_codes=[id_to_code.get(fid, "") for fid in target_ids],
-            finding_count=finding_count,
+        .select_from(AuditProgram)
+        .join(target, target.program_id == AuditProgram.program_id)
+        .join(Factory, Factory.id == target.factory_id)
+        .outerjoin(AuditPlan, and_(*plan_conditions))
+        .outerjoin(AuditFinding, and_(
+            AuditFinding.audit_id == AuditPlan.audit_id,
+            AuditFinding.factory_id == AuditPlan.factory_id,
         ))
+        .where(AuditProgram.factory_id.in_(factories), target.factory_id.in_(factories))
+        .group_by(AuditProgram.program_id, Factory.id)
+        .order_by(AuditProgram.program_id, Factory.code)
+    )
+    if lines is not None:
+        # Programs without a line may span lines. Their plans must still be authorized.
+        stmt = stmt.where(
+            AuditProgram.product_line_code.is_(None)
+            | tuple_(AuditProgram.factory_id, AuditProgram.product_line_code).in_(lines)
+        )
 
-    return results
+    programs: dict[uuid.UUID, CrossFactoryAuditResponse] = {}
+    for pid, pno, atype, status, fid, code, count in await db.execute(stmt):
+        if pid not in programs:
+            programs[pid] = CrossFactoryAuditResponse(
+                program_id=pid, program_no=pno, audit_type=atype, status=status, target_factory_ids=[],
+            )
+        program = programs[pid]
+        program.target_factory_ids.append(fid)
+        program.target_factory_codes.append(code)
+        program.finding_count += count
+    return [program for program in programs.values() if len(program.target_factory_ids) > 1]
 
 
 async def merge_suppliers(

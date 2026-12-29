@@ -29,6 +29,7 @@ class ProviderClient:
     client: Any  # AsyncOpenAI | AsyncAnthropic | None for local
     model: str
     base_url: str | None = None  # local provider endpoint
+    max_output_tokens: int | None = None
 
 
 @dataclass
@@ -184,12 +185,14 @@ async def _complete_json_request(pc, client, prompt, response_schema):
     if pc.provider == "openai_responses":
         raise ProviderNotConfiguredError("Responses deployments use the approved R5 tool-turn route")
     messages = [{"role": "user", "content": prompt}]
+    limit = getattr(pc, "max_output_tokens", None)
     if pc.provider == "openai":
+        options = {"max_completion_tokens": limit} if limit else {}
         try:
             await _before_physical_request()
             resp = await client.chat.completions.create(
                 model=pc.model, messages=messages,
-                response_format={"type": "json_object"},
+                response_format={"type": "json_object"}, **options,
             )
         except Exception as e:
             await _before_physical_request()
@@ -199,7 +202,7 @@ async def _complete_json_request(pc, client, prompt, response_schema):
                 else:
                     logger.info("LLM rejected response_format=json_object; retrying without it")
                 await _before_physical_request()
-                resp = await client.chat.completions.create(model=pc.model, messages=messages)
+                resp = await client.chat.completions.create(model=pc.model, messages=messages, **options)
             else:
                 raise
         text = resp.choices[0].message.content or ""
@@ -217,6 +220,7 @@ async def _complete_json_request(pc, client, prompt, response_schema):
                     "prompt": prompt,
                     "stream": False,
                     "format": "json",
+                    **({"options": {"num_predict": limit}} if limit else {}),
                 },
             )
         resp.raise_for_status()

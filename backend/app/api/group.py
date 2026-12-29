@@ -180,7 +180,7 @@ async def shared_suppliers(
 ):
     """Get suppliers with shared profiles across accessible factories."""
     await _require_group_view(scope.user, db)
-    return await group_service.get_shared_suppliers(db, accessible_factory_ids=scope.factory_scope.accessible_factory_ids)
+    return await group_service.get_shared_suppliers(db, scope)
 
 
 @router.get("/audits", response_model=list[CrossFactoryAuditResponse])
@@ -190,7 +190,7 @@ async def cross_factory_audits(
 ):
     """Get audit programs that span multiple factories."""
     await _require_group_view(scope.user, db)
-    return await group_service.get_cross_factory_audits(db, accessible_factory_ids=scope.factory_scope.accessible_factory_ids)
+    return await group_service.get_cross_factory_audits(db, scope)
 
 
 @router.post("/suppliers/merge", response_model=MergedSupplierResponse)

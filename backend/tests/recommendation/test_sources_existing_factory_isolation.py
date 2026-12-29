@@ -109,7 +109,8 @@ async def test_semantic_search_omits_factory_filter_when_factory_id_none():
     )
     await src.retrieve(ctx)
 
-    assert "factory_id" not in captured["sql"]
+    assert ":factory_id" not in captured["sql"]
+    assert "f.factory_id = de.factory_id" in captured["sql"]
     assert "factory_id" not in captured["params"]
 
 
@@ -401,14 +402,16 @@ async def test_semantic_search_blocks_cross_factory_rows(db, default_factory, ad
     fmea_b, node_id_b = await _seed_fmea_doc(db, factory_b.id, pl_b.code, admin_user.user_id, suffix_b)
 
     await _seed_embedding(
-        db, dim, "fmea_node", fmea_a.fmea_id, "name", f"desc {suffix_a}",
+        db, dim, "fmea_node", fmea_a.fmea_id, "name", f"cause {suffix_a} desc {suffix_a}",
         default_factory.id, pl_a_code, "test-model", hot_idx=0, node_id=node_id_a,
-        metadata={"node_type": "FailureCause"},
+        metadata={"node_type": "FailureCause", "source_version": fmea_a.lock_version,
+                  "document_no": fmea_a.document_no},
     )
     await _seed_embedding(
-        db, dim, "fmea_node", fmea_b.fmea_id, "name", f"desc {suffix_b}",
+        db, dim, "fmea_node", fmea_b.fmea_id, "name", f"cause {suffix_b} desc {suffix_b}",
         factory_b.id, pl_b.code, "test-model", hot_idx=1, node_id=node_id_b,
-        metadata={"node_type": "FailureCause"},
+        metadata={"node_type": "FailureCause", "source_version": fmea_b.lock_version,
+                  "document_no": fmea_b.document_no},
     )
 
     query_vec = [0.0] * dim

@@ -1,4 +1,6 @@
 from sqlalchemy import text
+
+from app.services.fmea_search_source import CURRENT_FMEA
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.lessons_learned.context import LessonsLearnedContext
@@ -48,7 +50,7 @@ class LessonsSemanticSource(LessonsSource):
                 de.metadata,
                 1 - (de.embedding <=> CAST(:query_vector AS vector)) AS similarity
             FROM document_embeddings de
-            WHERE de.entity_type = 'fmea_node'
+            WHERE de.entity_type = 'fmea_node' AND {CURRENT_FMEA}
               {pl_filter}
             ORDER BY de.embedding <=> CAST(:query_vector AS vector)
             LIMIT :limit

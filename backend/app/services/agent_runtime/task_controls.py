@@ -271,11 +271,16 @@ async def control_task(db: AsyncSession, scope: RequestScope, task_id: UUID,
                 if position:
                     message_id = position[0]
                 else:
+                    from app.services.agent_runtime.message_limits import reserve_message
+                    restart_key = 'd4-restart:' + str(operation.control_id)
+                    sequence = await reserve_message(db, task_id, scope.user.user_id, START_MESSAGE, restart_key)
+                    if sequence != restart_message_watermark + 1:
+                        raise ValueError('Recovery position unavailable')
                     message_id = uuid4()
                     db.add(AgentTaskMessage(message_id=message_id, task_id=task_id,
-                        sequence=restart_message_watermark + 1, author_id=scope.user.user_id,
+                        sequence=sequence, author_id=scope.user.user_id,
                         content=START_MESSAGE, sensitivity='restricted', state='queued',
-                        idempotency_key='d4-restart:' + str(operation.control_id)))
+                        idempotency_key=restart_key))
                     await db.flush()
                     await task_updates.append_update(db, task_id=task_id, kind='message', object_id=message_id)
                 # The control's resulting_run_id FK must reference an inserted run.

@@ -234,3 +234,57 @@ async def test_basic_auth_only_added_at_delivery_and_not_forwarded_on_redirect(m
     with pytest.raises(RuntimeError):
         await notifier._send_webhook(channel, SimpleNamespace(alert_id="a"))
     assert len(calls) == 2
+
+
+async def test_webhook_dns_retains_capacity_until_worker_finishes(upstream, webhook, monkeypatch):
+    from threading import Event, current_thread
+
+    from app.core.tenant_utils import current_tenant_schema
+
+    calls, replies = upstream
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    unblock = Event()
+    workers = []
+
+    def slow_lookup(_):
+        workers.append(current_thread().name)
+        loop.call_soon_threadsafe(started.set)
+        assert unblock.wait(5)
+        return "8.8.8.8"
+
+    monkeypatch.setattr(notifier, "_resolve_public_ip", slow_lookup)
+    monkeypatch.setattr(notifier, "_DNS_WORKERS", 2)
+    monkeypatch.setattr(notifier, "_DNS_PER_TENANT", 1)
+    monkeypatch.setattr(notifier, "_DNS_SECONDS", 0.25)
+    token = current_tenant_schema.set("tenant_a")
+    try:
+        with pytest.raises(RuntimeError, match="超时"):
+            await webhook()
+        assert started.is_set()
+        with pytest.raises(RuntimeError, match="繁忙"):
+            await webhook()
+
+        current_tenant_schema.set("tenant_b")
+        started.clear()
+        pending = asyncio.create_task(webhook())
+        await asyncio.wait_for(started.wait(), timeout=2)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+
+        current_tenant_schema.set("tenant_c")
+        with pytest.raises(RuntimeError, match="繁忙"):
+            await webhook()
+        assert len(workers) == 2 and all(name.startswith("risk-webhook") for name in workers)
+        assert not calls
+    finally:
+        current_tenant_schema.reset(token)
+        unblock.set()
+        async with asyncio.timeout(2):
+            while notifier._dns_inflight:
+                await asyncio.sleep(0.005)
+
+    replies.append(httpx.Response(204, stream=Stream()))
+    await webhook()
+    assert len(calls) == 1

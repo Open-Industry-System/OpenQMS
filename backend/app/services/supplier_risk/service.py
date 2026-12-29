@@ -1,4 +1,5 @@
 """Main service: evaluate supplier risk, handle alerts, create SCAR/CAPA from alerts."""
+import asyncio
 import uuid
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
@@ -428,9 +429,15 @@ async def evaluate_all_suppliers(
     # evaluation transaction open (and the final return is not mid-txn).
     if pending_notifications:
         from app.services.supplier_risk.notifier import send_notifications_by_alert_id
+        # All alert fan-outs share one outbound time budget for this evaluation.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 30
         for alert_id, pl in pending_notifications:
+            if loop.time() >= deadline:
+                __import__("logging").getLogger(__name__).warning("Batch notification deadline reached")
+                break
             try:
-                await send_notifications_by_alert_id(db, alert_id, pl)
+                await send_notifications_by_alert_id(db, alert_id, pl, deadline=deadline)
             except Exception:
                 # Isolate one failed notification so remaining alerts still dispatch.
                 if db.in_transaction():
