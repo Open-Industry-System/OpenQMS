@@ -2,10 +2,16 @@
 
 更新于 2026-12-29。
 
+## PR 验收分流 · 2026-12-29
+
+- [自动分类](docs/pr-preview-acceptance.md#自动分类)按提交差异维护标签和理由，免签 PR 跳过预览计划与部署，其他 PR 继续人工签收。分支更新和合并由其他流程负责。
+- [AI 判断](docs/pr-preview-acceptance.md#ai-判断)经共享测试中继固定使用 `gpt-6.3-astra`。隔离容器实测合成性能优化和审批交互变化分别判为性能优化和业务变化。模型或证据异常保留人工签收。
+- 待合入后按[宿主说明](docs/shared-test-queue.md#pr-分类模型)同步受信中继与独立队列脚本，核对免签和人工各一条真实 PR 的标签、评论、必需状态与共享队列。
+
 ## SPC Excel 计数输入边界 · 2026-12-29
 
-- Excel 的 `TRUE/FALSE` 单元格在 Python 中属于 `bool`（也是 `int` 的子类）。SPC 批量导入的严格整数转换现在明确拒绝布尔值，避免把无效检验数或缺陷数静默写成 1/0。
-- 已补充纯输入回归和合成模糊测试；完整 PostgreSQL 模块门禁需在注册的隔离测试数据库中执行。
+- SPC 批量导入拒绝在检验数或缺陷数中填写 Excel 的 `TRUE/FALSE`。任一行校验失败时整份工作簿不写入样本。
+- [SPC-03](docs/user-stories/US-E2E-02-fmea-lifecycle/spc-human-gates.md)覆盖布尔计数、缺少日期、整批拒绝以及更正后导入。隔离 PostgreSQL 的 SPC 后端门禁 162 项通过，Excel 工具回归 26 项通过。
 
 ## 生产部署 SSH 通道 · 2026-12-28
 

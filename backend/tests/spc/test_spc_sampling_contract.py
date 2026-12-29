@@ -1,6 +1,6 @@
 """SPC-01–04/16: configure, collect and protect manufacturing samples."""
 
-from datetime import datetime
+from datetime import datetime, time
 from io import BytesIO
 from uuid import UUID, uuid4
 
@@ -447,6 +447,49 @@ async def test_spc03_import_can_record_more_defects_than_inspected_items(db, req
     batch_id, = await batch_ids(db, path)
     batch = await db.get(SampleBatch, batch_id)
     assert (batch.inspected_count, batch.defect_count) == (2, 5)
+
+
+@pytest.mark.parametrize(
+    ("invalid_values", "field", "message"),
+    [
+        ((TIMES[1], True, 0), "inspected_count", "检验数必须为整数"),
+        ((TIMES[1], False, 0), "inspected_count", "检验数必须为整数"),
+        ((TIMES[1], 10, True), "defect_count", "缺陷数必须为整数"),
+        ((TIMES[1], 10, False), "defect_count", "缺陷数必须为整数"),
+        ((time(8, 30), 10, 0), "sampled_at", "日期格式无效"),
+    ],
+    ids=["inspected-true", "inspected-false", "defects-true", "defects-false", "time-only"],
+)
+async def test_spc03_invalid_workbook_saves_nothing_and_accepts_corrected_rows(
+    db, request_as, make_chart, invalid_values, field, message,
+):
+    path = await make_chart(chart_type="p")
+    headers = ["批次号*", "采样时间*", "检验数", "缺陷数"]
+    valid_row = ["L1120", TIMES[0], 12, 1]
+    rejected = await request_as(
+        "engineer", "POST", path + "/samples/import",
+        files=workbook_upload(headers, valid_row, ["L1121", *invalid_values]),
+    )
+
+    assert rejected.status_code == 422, rejected.text
+    failure = rejected.json()
+    assert failure["imported_count"] == 0
+    error, = failure["errors"]
+    assert (error["row"], error["field"]) == (3, field)
+    assert message in error["message"]
+    assert await batch_ids(db, path) == set()
+
+    retry = await request_as(
+        "engineer", "POST", path + "/samples/import",
+        files=workbook_upload(headers, valid_row, ["L1121", TIMES[1], 10, 0]),
+    )
+    assert response_json(retry) == {"imported_count": 2, "errors": []}
+    batch_ids_after_retry = await batch_ids(db, path)
+    saved_counts = await db.execute(
+        select(SampleBatch.batch_no, SampleBatch.inspected_count, SampleBatch.defect_count)
+        .where(SampleBatch.batch_id.in_(batch_ids_after_retry))
+    )
+    assert set(saved_counts) == {("L1120", 12, 1), ("L1121", 10, 0)}
 
 
 @pytest.mark.parametrize("chart", ["np", "c"])

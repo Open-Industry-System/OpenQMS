@@ -126,8 +126,11 @@ jobs:
           clean: true
           fetch-depth: 0
           persist-credentials: false
-      - name: Reconcile shared test queue
-        env:
+      - name: Classify ambiguous changes through the protected preview relay
+        id: impact
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository
+        continue-on-error: true
+        env: &sharedTransport
           GH_TOKEN: ${{ github.token }}
           R6_REFRESH: ${{ inputs.r6_refresh }}
           RETRY_PR: ${{ inputs.retry_pr || 0 }}
@@ -135,6 +138,27 @@ jobs:
           ORACLE_SSH_TARGET: ${{ vars.ORACLE_PREVIEW_SSH_TRANSPORT == 'cloudflare' && 'openqms-deploy@ssh-test-openqms.smartindustry.world' || vars.ORACLE_SSH_TARGET }}
           DEPLOY_KEY: ${{ secrets.ORACLE_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$DEPLOY_KEY" && test -n "$KNOWN_HOSTS"
+          export ORACLE_SSH_KEY="$RUNNER_TEMP/shared-test-key"
+          export ORACLE_KNOWN_HOSTS="$RUNNER_TEMP/shared-test-known-hosts"
+          trap 'rm -f "$ORACLE_SSH_KEY" "$ORACLE_KNOWN_HOSTS"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$ORACLE_SSH_KEY"
+          printf '%s\n' "$KNOWN_HOSTS" > "$ORACLE_KNOWN_HOSTS"
+          unset DEPLOY_KEY KNOWN_HOSTS
+          python3 scripts/oracle-shared-test.py --review-ci "$RUNNER_TEMP/pr-impact.json"
+      - name: Publish only the versioned classification
+        if: steps.impact.outputs.review_key != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.impact.outputs.review_key }}
+          path: ${{ runner.temp }}/pr-impact.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Reconcile shared test queue
+        env: *sharedTransport
         run: |
           set -euo pipefail
           umask 077
