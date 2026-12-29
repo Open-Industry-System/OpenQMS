@@ -143,7 +143,7 @@ async def update_control_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING, PermissionLevel.CREATE)
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING, PermissionLevel.EDIT)
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
         raise HTTPException(status_code=404, detail="控制计划不存在")
@@ -190,10 +190,7 @@ async def delete_control_plan(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
-    level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
-    if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING, PermissionLevel.EDIT)
     cp = await control_plan_service.get_control_plan(db, cp_id)
     if cp is None:
         raise HTTPException(status_code=404, detail="控制计划不存在")
@@ -333,10 +330,7 @@ async def sync_csr_endpoint(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await authorize_object(db, scope, ControlPlan, plan_id, Module.PLANNING)
-    level_perm = await get_user_permission(scope.user, Module.PLANNING, db)
-    if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要计划模块的 CREATE 权限")
+    await authorize_object(db, scope, ControlPlan, plan_id, Module.PLANNING, PermissionLevel.EDIT)
     try:
         plan = await control_plan_service.sync_csr_to_control_plan(
             db, plan_id, req.customer_ids, scope.user.user_id, scope=scope

@@ -7,19 +7,20 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import lazyload, selectinload
 
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.erp import ERPConnection, ERPPurchaseOrder, ERPSupplier
 from app.models.iqc_inspection import IqcInspection
-from app.models.iqc_inspection_item import IqcInspectionItem
+from app.models.iqc_inspection_item import IqcInspectionItem, IqcItemMeasurement
 from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.iqc_material import IqcMaterial
 from app.models.supplier import Supplier, SupplierSCAR
-from app.schemas.iqc import IqcJudgmentDocument, IqcJudgmentMeasurementEvidence, IqcReinspectionRequest
+from app.schemas.iqc import MAX_INSPECTION_ITEMS, MAX_INSPECTION_READINGS, MAX_ITEM_READINGS, IqcJudgmentDocument, IqcJudgmentMeasurementEvidence, IqcReinspectionRequest
 from app.services import capa_service, iqc_follow_up_service, iqc_measurement_service, scar_issuance_service, scar_service
 from app.services.aql_engine import calculate_aql_plan
+from app.services.report_budget import ReportBudget, too_large
 from app.services.iqc_template_service import template_for_inspection
 from app.services.embedding_outbox import enqueue_embedding
 from app.services.iqc_inventory_service import has_amended_inspection, has_inventory_history
@@ -170,6 +171,27 @@ async def list_inspections(
         .offset((page - 1) * page_size).limit(page_size)
     )).scalars().all()
     return list(items), total
+
+
+async def inspection_header(db, inspection_id, *, lock=False):
+    # Both relationships default to selectin. Do not hydrate the evidence
+    # before authorization and budget admission.
+    query = select(IqcInspection).where(IqcInspection.inspection_id == inspection_id).options(
+        lazyload(IqcInspection.items)
+    ).execution_options(populate_existing=True)
+    if lock:
+        query = query.with_for_update(read=True)
+    return await db.scalar(query)
+
+
+async def reserve_evidence(db, inspection_id, budget):
+    item_ids = select(IqcInspectionItem.item_id).where(IqcInspectionItem.inspection_id == inspection_id)
+    await budget.reserve(db, select(IqcInspectionItem).where(
+        IqcInspectionItem.inspection_id == inspection_id,
+    ), cap=MAX_INSPECTION_ITEMS)
+    await budget.reserve(db, select(IqcItemMeasurement).where(
+        IqcItemMeasurement.item_id.in_(item_ids),
+    ), cap=MAX_INSPECTION_READINGS)
 
 
 async def get_inspection(
@@ -594,11 +616,26 @@ async def update_items(
     items_data: list[dict],
     user_id: uuid.UUID,
 ) -> IqcInspection:
-    inspection = await get_inspection(db, inspection_id, for_update=True)
-    if not inspection:
+    # Serialize append and replacement requests before counting existing rows.
+    locked = await db.scalar(select(IqcInspection.status).where(
+        IqcInspection.inspection_id == inspection_id,
+    ).with_for_update())
+    if not locked:
         raise ValueError("检验单不存在")
-    if inspection.status != "inspecting":
+    if locked != "inspecting":
         raise ValueError("仅检验中状态可录入结果")
+    if len(items_data) > MAX_INSPECTION_ITEMS:
+        raise too_large()
+    await reserve_evidence(db, inspection_id, ReportBudget(size=64 * 1024**2))
+    inspection = await get_inspection(db, inspection_id)
+    counts = {str(item.item_id): len(item.measurements) for item in inspection.items}
+    for change in items_data:
+        key = str(change.get("item_id"))
+        incoming = change.get("measurements") or []
+        if key in counts and incoming:
+            counts[key] = len(incoming) + (counts[key] if change.get("append_measurements") else 0)
+    if sum(counts.values()) > MAX_INSPECTION_READINGS or any(n > MAX_ITEM_READINGS for n in counts.values()):
+        raise too_large()
 
     items_by_id = {str(item.item_id): item for item in inspection.items}
     updates = []

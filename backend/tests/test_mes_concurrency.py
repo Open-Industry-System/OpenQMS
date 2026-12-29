@@ -103,7 +103,7 @@ def _make_rest_config(**overrides: Any) -> dict:
         },
         "auth_type": "api_key",
         "auth_config": {
-            "inbound_api_key": "test-api-key-12345",
+            "inbound_api_key": "test-only-inbound-credential-of-length-0001",
             "outbound_api_key": "outbound-key-67890",
         },
         "timeout": 30,
@@ -263,7 +263,7 @@ async def test_connection(db: AsyncSession, admin_user: User, mes_session_factor
     auth_config = config.get("auth_config", {})
     inbound_key = auth_config.get("inbound_api_key")
     if inbound_key:
-        auth_config["api_key_hash"] = hash_api_key(inbound_key)
+        auth_config["api_key_hash"] = "v2:" + hash_api_key(inbound_key)
         auth_config.pop("inbound_api_key", None)
     for field in ("outbound_api_key", "token", "password", "secret", "username"):
         plaintext = auth_config.get(field)
@@ -387,7 +387,7 @@ async def api_key_client(test_connection: MESConnection):
     """Return an httpx.AsyncClient with MES API Key auth."""
     transport = ASGITransport(app=app)
     client = httpx.AsyncClient(transport=transport, base_url="http://test")
-    client.headers["X-API-Key"] = "test-api-key-12345"
+    client.headers["X-API-Key"] = "test-only-inbound-credential-of-length-0001"
     client.headers["X-Connection-Id"] = str(test_connection.connection_id)
     yield client
     await client.aclose()
@@ -553,15 +553,10 @@ class TestOutboxConcurrency:
     @pytest.mark.asyncio
     async def test_dual_worker_claim_once(self, db: AsyncSession, test_connection: MESConnection, mes_session_factory):
         """Two workers claim same outbox item; only one should succeed."""
-        outbox = MESPushOutbox(
-            event_type="spc_alarm",
-            connection_id=test_connection.connection_id,
-            payload={"test": "data"},
-            status="pending",
-            next_retry_at=datetime.now(timezone.utc),
-            factory_id=test_connection.factory_id,
+        outbox = await MESPushService.push_event(
+            db, "spc_alarm", test_connection.connection_id, {"test": "data"},
+            test_connection.factory_id, test_connection.product_line_code,
         )
-        db.add(outbox)
         await db.commit()
 
         async def _worker() -> list[uuid.UUID]:
@@ -577,10 +572,7 @@ class TestOutboxConcurrency:
         set2 = set(worker2_items)
         assert set1.isdisjoint(set2), "Workers claimed overlapping outbox items"
 
-        # At most one worker should have claimed our outbox item
-        our_item_claimed = outbox.outbox_id in (set1 | set2)
-        if our_item_claimed:
-            assert outbox.outbox_id not in set1 or outbox.outbox_id not in set2
+        assert outbox.outbox_id in (set1 | set2)
 
     @pytest.mark.asyncio
     async def test_processing_timeout_recovery(self, db: AsyncSession, test_connection: MESConnection):
@@ -714,13 +706,10 @@ class TestIdempotentRedelivery:
         connection_id = test_connection.connection_id
         test_connection.connector_type = "rest"
         test_connection.config = _make_rest_config(auth_type="none", auth_config={})
-        outbox = MESPushOutbox(
-            event_type="spc_alarm", connection_id=connection_id,
-            payload={"ic_code": "TEST-001", "alarm_count": 1}, status="pending",
-            next_retry_at=datetime.now(timezone.utc), retry_count=0,
-            factory_id=test_connection.factory_id,
+        outbox = await MESPushService.push_event(
+            db, "spc_alarm", connection_id, {"ic_code": "TEST-001", "alarm_count": 1},
+            test_connection.factory_id, test_connection.product_line_code,
         )
-        db.add(outbox)
         await db.commit()
         outbox_id = outbox.outbox_id
         requests, claim_tokens, remote_effects = [], [], {}
@@ -776,13 +765,10 @@ class TestIdempotentRedelivery:
         connection_id = test_connection.connection_id
         test_connection.connector_type = "rest"
         test_connection.config = _make_rest_config(auth_type="none", auth_config={})
-        outbox = MESPushOutbox(
-            event_type="spc_alarm", connection_id=connection_id,
-            payload={"ic_code": "TEST-002", "alarm_count": 1}, status="pending",
-            next_retry_at=datetime.now(timezone.utc), retry_count=0,
-            factory_id=test_connection.factory_id,
+        outbox = await MESPushService.push_event(
+            db, "spc_alarm", connection_id, {"ic_code": "TEST-002", "alarm_count": 1},
+            test_connection.factory_id, test_connection.product_line_code,
         )
-        db.add(outbox)
         await db.commit()
         outbox_id = outbox.outbox_id
         requests = []
@@ -1632,3 +1618,75 @@ async def test_measurement_no_write_on_connection_change(db, test_ic, test_conne
         }, authenticated=test_connection)
     assert await db.scalar(select(func.count()).select_from(SampleBatch).where(SampleBatch.ic_id == test_ic.ic_id)) == 0
     await db.rollback()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["legacy", "claim", "send", "acknowledge"])
+async def test_mes_outbox_never_retargets_or_acknowledges_stale_events(
+    phase, isolated_outbox_queue, mes_rest_transport,
+):
+    db, connection, sessions = isolated_outbox_queue
+    connection.connector_type = "rest"
+    connection.config = _make_rest_config(auth_type="none", auth_config={})
+    event = await MESPushService.push_event(
+        db, "spc_alarm", connection.connection_id, {"ic_code": "guard", MESPushService.TARGET: "ignored"},
+        connection.factory_id, connection.product_line_code,
+    )
+    assert event.payload[MESPushService.TARGET]["line"] == connection.product_line_code
+    if phase == "legacy":
+        event.payload = {"ic_code": "legacy"}
+    await db.commit()
+    sent = []
+
+    async def change_target():
+        async with sessions() as other:
+            target = await other.get(MESConnection, connection.connection_id)
+            target.config = {**target.config, "base_url": "https://replacement.example"}
+            await other.commit()
+
+    async def receive(request):
+        assert MESPushService.TARGET not in json.loads(request.content)
+        sent.append(request.url.host)
+        await change_target()
+        return httpx.Response(200, json={"accepted": True})
+
+    mes_rest_transport(receive)
+    if phase == "claim":
+        await change_target()
+    if phase == "send":
+        claimed, = await MESPushService.claim_items(db)
+        await db.commit()
+        await change_target()
+        await MESPushService._process_single_item(claimed)
+    else:
+        await MESPushService.process_outbox(db)
+
+    async with sessions() as other:
+        row = await other.get(MESPushOutbox, event.outbox_id)
+        assert row.status == "cancelled" and row.claim_token is None and row.sent_at is None
+    assert sent == (["10.20.0.10"] if phase == "acknowledge" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["rotate", "update", "deactivate"])
+async def test_mes_target_edits_cancel_pending_and_processing(db, test_connection, auth_client, action):
+    conn = test_connection
+    events = [
+        await MESPushService.push_event(
+            db, "spc_alarm", conn.connection_id, {}, conn.factory_id, conn.product_line_code,
+        ) for _ in range(2)
+    ]
+    events[0].status = "processing"
+    events[0].claim_token = str(uuid.uuid4())
+    await db.commit()
+    path = f"/api/mes/connections/{conn.connection_id}"
+    if action == "rotate":
+        response = await auth_client.post(path + "/rotate-inbound-key")
+    elif action == "deactivate":
+        response = await auth_client.delete(path)
+    else:
+        response = await auth_client.put(path, json={"config": {"push_enabled": False}})
+    assert response.status_code in (200, 204), response.text
+    for event in events:
+        await db.refresh(event)
+        assert event.status == "cancelled" and event.claim_token is None

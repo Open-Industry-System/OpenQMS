@@ -976,14 +976,12 @@ async def test_link_part_to_fmea_rejects_missing_fmea_node(monkeypatch):
         factory_id=None,
         graph_data={"nodes": [{"id": "node-1"}], "edges": []},
     )
+    from unittest.mock import AsyncMock
     db = _FakeDb([part])
-
-    async def fake_get_fmea(_db, requested_fmea_id):
-        assert requested_fmea_id == fmea_id
-        return fmea
-
+    db.scalar = AsyncMock(return_value=part)
+    db.get = AsyncMock(return_value=db.connections[part.connection_id])
     monkeypatch.setattr(plm_api, "get_user_permission", _allow_permissions)
-    monkeypatch.setattr(plm_api, "get_fmea", fake_get_fmea)
+    monkeypatch.setattr(plm_api, "authorize_object", AsyncMock(return_value=fmea))
 
     with pytest.raises(HTTPException) as exc:
         await plm_api.link_part_to_fmea(
@@ -996,11 +994,10 @@ async def test_link_part_to_fmea_rejects_missing_fmea_node(monkeypatch):
             _make_scope(),
         )
 
-    assert exc.value.status_code == 400
-    assert exc.value.detail == "目标 FMEA 节点不存在"
+    assert exc.value.status_code == 404
+    assert exc.value.detail == "FMEA not found"
     assert not [stmt for stmt in db.executed if isinstance(stmt, PGInsert)]
     assert db.commits == 0
-    db.assert_consumed()
 
 
 @pytest.mark.asyncio

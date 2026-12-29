@@ -985,7 +985,8 @@ async def _apply_capa_transition(db, capa, user_id, req, current, target, receip
                 db,
                 event_type="capa_status_change",
                 connection_id=conn.connection_id,
-                factory_id=conn.factory_id,
+                factory_id=capa.factory_id,
+                product_line_code=capa.product_line_code,
                 payload={
                     "capa_id": str(capa.report_id),
                     "old_status": old_status,

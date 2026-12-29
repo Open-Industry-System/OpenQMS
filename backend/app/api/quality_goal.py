@@ -11,7 +11,7 @@ from app.core.factory_scope import (
     is_factory_visible,
     resolve_create_factory_id,
 )
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.models.quality_goal import QualityGoal
 from app.services import quality_goal_follow_up, quality_goal_report, quality_goal_results, quality_goal_service
@@ -175,8 +175,7 @@ async def update_quality_goal(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
-    if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 CREATE 权限")
+    require_edit(level_perm)
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")
@@ -209,8 +208,7 @@ async def delete_quality_goal(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level_perm = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
-    if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要质量目标模块的 CREATE 权限")
+    require_edit(level_perm)
     goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None:
         raise HTTPException(status_code=404, detail="quality goal not found")
@@ -529,7 +527,7 @@ async def propose_follow_up_plan(
     goal_id: uuid.UUID, period: str, req: schemas.quality_goal.QualityGoalFollowUpPlan,
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
-    goal = await _authorized_goal(db, scope, goal_id, PermissionLevel.CREATE)
+    goal = await _authorized_goal(db, scope, goal_id, PermissionLevel.EDIT)
     try:
         return await quality_goal_follow_up.propose_plan(db, goal, period, req, scope.user.user_id)
     except PermissionError as exc:

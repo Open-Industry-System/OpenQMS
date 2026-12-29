@@ -706,3 +706,81 @@ async def test_iqc08_direct_rejudgment_preserves_original_result_and_actor(iqc_c
     assert await detail(case, row) == before
     changes = await case.db.scalars(select(AuditLog).where(AuditLog.record_id == row.inspection_id))
     assert list(changes) == []
+
+
+async def test_iqc04_supplier_line_change_quarantines_history_and_approvals(iqc_case):
+    from app.models.supplier import Supplier
+    from app.services.iqc_aql_service import QualitySnapshotCalculator
+
+    case = iqc_case
+    supply = {"supplier_id": case.supplier_id, "material_id": case.material_id}
+    profile = await seed_aql_profile(case)
+    rec = await seed_reduce_recommendation(case, profile)
+    supplier = await case.db.get(Supplier, UUID(case.supplier_id))
+    supplier.product_scope = case.other_line_code
+    await case.db.flush()
+    path = f"{IQC}/aql-profiles"
+    scoped = supply | {"product_line_code": case.product_line_code}
+    for url, payload in [
+        (path, scoped | {"base_aql": 1.0, "current_aql": 1.0}),
+        (f"{RECOMMENDATIONS}/trigger", supply),
+        (f"{RECOMMENDATIONS}/preview", scoped),
+        (f"{RECOMMENDATIONS}/{rec.recommendation_id}/manager-approve", {"reason": REVIEW_REASON}),
+    ]:
+        result = await case.api.post(url, headers=case.manager, json=payload)
+        assert result.status_code == 404, result.text
+    for url in [path, RECOMMENDATIONS]:
+        result = json_ok(await case.api.get(url, headers=case.manager, params={"supplier_id": case.supplier_id}))
+        assert result["items"] == [] and result["total"] == 0
+    snapshot = f"{IQC}/aql-quality-snapshot/{case.supplier_id}/{case.material_id}"
+    for url in [f"{path}/{profile.profile_id}", f"{path}/{profile.profile_id}/history", snapshot,
+                f"{snapshot}/trend", f"{RECOMMENDATIONS}/{rec.recommendation_id}"]:
+        assert (await case.api.get(url, headers=case.manager)).status_code == 404
+    with pytest.raises(ValueError, match="供货范围"):
+        await QualitySnapshotCalculator.calculate(case.db, supplier.supplier_id, profile.material_id)
+    supplier.product_scope = None
+    await case.db.flush()
+    assert (await case.api.get(f"{path}/{profile.profile_id}", headers=case.manager)).status_code == 200
+
+
+async def test_iqc06_append_and_replace_obey_cumulative_inspection_limit(iqc_case, monkeypatch):
+    from app.services import iqc_inspection_service as service
+
+    row = await iqc_case.add_inspection(inspection_mode="detailed")
+    item = await seed_item(iqc_case, row)
+    another = await seed_item(iqc_case, row, category="尺寸")
+    monkeypatch.setattr(service, "MAX_INSPECTION_READINGS", 3)
+    monkeypatch.setattr(service, "MAX_ITEM_READINGS", 2)
+    first = await item_result(iqc_case, row, item, visual_samples(2))
+    assert first.status_code == 200, first.text
+    third = sample_entry(3, attribute_result="pass")
+    oversized = await item_result(iqc_case, row, item, [third], append_measurements=True)
+    assert oversized.status_code == 422 and oversized.json()["detail"] == "REPORT_LIMIT"
+    readings = [sample_entry(i, measured_value=20) for i in (1, 2)]
+    rejected = await item_result(iqc_case, row, another, readings)
+    assert rejected.status_code == 422 and rejected.json()["detail"] == "REPORT_LIMIT"
+    after = {entry["item_id"]: len(entry["measurements"]) for entry in (await detail(iqc_case, row))["items"]}
+    assert after == {str(item.item_id): 2, str(another.item_id): 0}
+    assert (await item_result(iqc_case, row, item, visual_samples(1))).is_success
+    assert (await item_result(iqc_case, row, another, readings)).is_success
+    for extra in ({"remark": "x" * 501}, {"defects": [{"code": "A"}] * 9}):
+        invalid = await item_result(iqc_case, row, item, [third | extra])
+        assert invalid.status_code == 422
+
+
+async def test_iqc06_concurrent_appends_share_the_last_slot(iqc_committed_case, monkeypatch):
+    import asyncio
+
+    from app.services import iqc_inspection_service as service
+
+    case = iqc_committed_case
+    row = await case.add_inspection(inspection_mode="detailed")
+    item = await seed_item(case, row)
+    await case.db.commit()
+    monkeypatch.setattr(service, "MAX_INSPECTION_READINGS", 1)
+    replies = await asyncio.gather(*(
+        item_result(case, row, item, [sample_entry(i, attribute_result="pass")], append_measurements=True)
+        for i in (1, 2)
+    ))
+    assert sorted(response.status_code for response in replies) == [200, 422]
+    assert len((await detail(case, row))["items"][0]["measurements"]) == 1

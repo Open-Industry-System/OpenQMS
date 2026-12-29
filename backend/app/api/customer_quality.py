@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import schemas
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import check_factory_access, check_product_line_access, resolve_create_factory_id, validate_factory_invariant
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.schemas import complaint_evidence, rma_evidence
 from app.services import complaint_evidence_service, customer_closeout_report_service, customer_quality_service, rma_evidence_service
@@ -102,8 +102,7 @@ async def update_customer(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    require_edit(level)
     customer = await customer_quality_service.get_customer(db, customer_id)
     if customer is None:
         raise HTTPException(status_code=404, detail="customer not found")
@@ -255,8 +254,7 @@ async def update_complaint(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    require_edit(level)
     if {"confirmed_serial_numbers", "confirmation_evidence_ref", "confirmed_shipment_ids", "confirmation_origin"} & req.model_fields_set and level < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="确认不合格产品须由质量审批人员核对证据")
     complaint = await customer_quality_service.get_complaint(db, complaint_id)
@@ -660,8 +658,7 @@ async def update_rma_record(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    require_edit(level)
     rma = await customer_quality_service.get_rma_record(db, rma_id)
     if rma is None:
         raise HTTPException(status_code=404, detail="RMA not found")

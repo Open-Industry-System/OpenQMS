@@ -381,6 +381,10 @@ async def model_workflow_status(task_id: UUID, scope: RequestScope=Depends(get_r
     try:
         result=await model_workflow.status(db,scope,task_id)
         return JSONResponse(jsonable_encoder(result),headers={'Cache-Control':'no-store'})
+    except model_workflow.StatusBusy:
+        await db.rollback()
+        raise HTTPException(status_code=503, detail='Workflow update in progress',
+                            headers={'Cache-Control': 'no-store', 'Retry-After': '1'}) from None
     except (PermissionError, LookupError, ValueError):
         await db.rollback()
         raise HTTPException(status_code=403,detail='Model workflow unavailable',headers={'Cache-Control':'no-store'}) from None

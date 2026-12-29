@@ -15,7 +15,7 @@ from app.core.factory_scope import (
     resolve_create_factory_id,
     validate_factory_invariant,
 )
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.models.attribute import AttributeStudy
 from app.models.bias import BiasStudy
@@ -162,8 +162,7 @@ async def update_grr(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(level)
     study = await grr_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -199,8 +198,7 @@ async def delete_grr(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(level)
     study = await grr_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -425,8 +423,7 @@ async def update_bias(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(level)
     study = await bias_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -457,8 +454,7 @@ async def delete_bias(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(level)
     study = await bias_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")

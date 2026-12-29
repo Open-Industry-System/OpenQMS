@@ -18,11 +18,12 @@ from app.core.factory_scope import (
     resolve_create_factory_id,
     validate_factory_invariant,
 )
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.models.supplier_shared_profile import SupplierSharedProfile
 from app.services import supplier_quality_service, supplier_service
 from app.services.excel_jobs import excel_slot
+from app.services.report_budget import report_slot
 from app.utils.excel import excel_response
 
 router = APIRouter(prefix="/api/suppliers", tags=["suppliers"])
@@ -286,7 +287,7 @@ async def export_quality_dashboard(
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
     if product_line_code:
         check_product_line_access(product_line_code, scope)
-    with excel_slot(scope.user.user_id):
+    async with report_slot(scope.user.user_id):
         excel_bytes = await supplier_quality_service.export_quality_dashboard_excel(
             db, start_date, end_date, product_line_code,
             factory_id=scope.effective_factory_id,
@@ -402,8 +403,7 @@ async def update_supplier(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+    require_edit(level)
     supplier = await _visible_supplier(db, supplier_id, scope, lock=True)
     try:
         product_scope = await _new_product_scope(db, scope, supplier.factory_id, req.product_scope) if req.product_scope is not None else None
@@ -427,8 +427,7 @@ async def delete_supplier(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+    require_edit(level)
     supplier = await _visible_supplier(db, supplier_id, scope, lock=True)
     try:
         await supplier_service.delete_supplier(db, supplier, scope.user.user_id)
@@ -597,8 +596,7 @@ async def update_certification(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+    require_edit(level)
     supplier = await _visible_supplier(db, supplier_id, scope, lock=True)
     cert = await supplier_service.get_certification(db, cert_id)
     if cert is None or (cert.supplier_id, cert.factory_id) != (supplier_id, supplier.factory_id):
@@ -622,8 +620,7 @@ async def delete_certification(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+    require_edit(level)
     supplier = await _visible_supplier(db, supplier_id, scope, lock=True)
     cert = await supplier_service.get_certification(db, cert_id)
     if cert is None or (cert.supplier_id, cert.factory_id) != (supplier_id, supplier.factory_id):

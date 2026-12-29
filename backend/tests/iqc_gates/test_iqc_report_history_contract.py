@@ -355,3 +355,27 @@ async def test_iqc17_concurrent_amendments_cannot_change_same_revision(iqc_commi
     history = (await case.api.get(f"{base}/history", headers=case.manager)).json()
     assert history["amendment_revision"] == 1
     assert len([event for event in history["events"] if event["type"] == "amendment"]) == 1
+
+
+async def test_iqc16_large_history_refused_before_workbook_and_recovery_uses_worker(
+    iqc_case, recorded_history, monkeypatch,
+):
+    from app.services import excel_jobs, iqc_inspection_service
+
+    original, _ = recorded_history
+    path = f"{INSPECTIONS}/{original.inspection_id}/report"
+    calls = []
+    run = excel_jobs._run
+
+    async def track(operation, data):
+        calls.append(operation)
+        return await run(operation, data)
+
+    monkeypatch.setattr(excel_jobs, "_run", track)
+    with monkeypatch.context() as patch:
+        patch.setattr(iqc_inspection_service, "MAX_INSPECTION_READINGS", 2)
+        denied = await iqc_case.api.get(path, headers=iqc_case.viewer)
+        assert denied.status_code == 422 and denied.json()["detail"] == "REPORT_LIMIT"
+        assert not calls
+    assert (await iqc_case.api.get(path, headers=iqc_case.viewer)).is_success
+    assert calls == ["write"]

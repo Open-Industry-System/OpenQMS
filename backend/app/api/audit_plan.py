@@ -225,7 +225,7 @@ async def update_audit_plan(
     scope: RequestScope = Depends(get_request_scope),
 ):
     plan = await get_scoped_audit_plan(db, audit_id, scope)
-    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.EDIT)
     try:
         if plan.audit_category == "internal":
             await internal_audit_service.lock_plan(db, plan)
@@ -295,7 +295,7 @@ async def delete_audit_plan(
     scope: RequestScope = Depends(get_request_scope),
 ):
     plan = await get_scoped_audit_plan(db, audit_id, scope)
-    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.EDIT)
     try:
         if plan.audit_category == "internal":
             await internal_audit_service.lock_plan(db, plan)
@@ -431,7 +431,7 @@ async def confirm_customer_audit(
     scope: RequestScope = Depends(get_request_scope),
 ):
     plan = await get_scoped_audit_plan(db, audit_id, scope)
-    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.EDIT)
     if plan.audit_category != "customer":
         raise HTTPException(status_code=400, detail="not a customer audit")
 

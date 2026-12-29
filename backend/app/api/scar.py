@@ -11,7 +11,7 @@ from app.core.factory_scope import (
     resolve_create_factory_id,
     validate_factory_invariant,
 )
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.models.supplier import SupplierSCAR
 from app.schemas import scar as scar_schemas
@@ -218,8 +218,7 @@ async def update_scar(
     perm_level = await get_user_permission(scope.user, Module.SCAR, db)
     if (req.deadline_change or req.revision_reason) and perm_level < PermissionLevel.APPROVE:
         raise HTTPException(403, "阶段延期与正式更正需要 SCAR 审批权限")
-    if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 scar 模块的 CREATE 权限")
+    require_edit(perm_level)
 
     scar = await scar_service.get_scar(db, scar_id)
     if not scar:

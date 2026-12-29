@@ -1,13 +1,12 @@
 """Bounded D4 rounds retain context only inside the platform."""
 import asyncio
 import json
-import logging
 import time
 from uuid import UUID, uuid4
 
-from app.models.audit import AuditLog
 from app.services.agent import provider_adapter
-from app.services.agent_runtime import model_egress, runtime_access, model_workflow
+from app.services.agent_runtime import model_workflow
+from app.services.agent_runtime.model_egress import send_context
 from app.services import capa_d4_candidates as candidates
 
 UNAVAILABLE = candidates.UNAVAILABLE
@@ -31,52 +30,6 @@ def _active(state):
     if state.stopped or state.deadline<=time.monotonic():
         state.stopped=True
         raise PermissionError(UNAVAILABLE)
-
-
-async def send_context(db, identity, *, snapshot, messages, tools):
-    from app.services.capa_entry_switch import require_generation_enabled
-    require_generation_enabled()
-    current = await candidates.current_inputs(db, identity, snapshot=snapshot, lock=True)
-    row = await model_egress.task_deployment(db, current.task, lock=True)
-    client = None
-    attempt_id = uuid4()
-    ids = dict(task_id=str(current.task.task_id), run_id=str(current.run.run_id), deployment_id=str(row.deployment_id))
-    actor, factory, deployment_id = current.task.executor_user_id, current.task.factory_id, row.deployment_id
-    stage = 'attempt'
-    try:
-        db.add(AuditLog(log_id=attempt_id, table_name='agent_model_deployments', record_id=deployment_id,
-            action='MODEL_EGRESS_ATTEMPT', operated_by=actor, factory_id=factory, changed_fields=ids))
-        await db.commit()
-        stage = 'source_recheck'
-        current = await candidates.current_inputs(db, current, snapshot=snapshot, lock=True)
-        client = await model_egress.delivery_client(db, current.task, deployment_id)
-        from app.services.egress_guard import suppress_sdk_payload_logs
-        stage = 'model_turn'
-        with suppress_sdk_payload_logs():
-            turn = await provider_adapter.chat_with_tools(client, messages, tools)
-        stage = 'delivery_receipt'
-        if snapshot is not None:
-            await candidates.record_delivery(db, current, snapshot)
-        db.add(AuditLog(table_name='agent_model_deployments', record_id=deployment_id,
-            action='MODEL_EGRESS_COMPLETED', operated_by=actor, factory_id=factory,
-            correlation_id=attempt_id, changed_fields=ids))
-        await db.commit()
-        result = dict(content=turn.content, tool_calls=turn.tool_calls, deployment_id=deployment_id, version=row.version)
-        if getattr(turn, 'response_items', None) is not None:
-            result['response_items'] = turn.response_items
-    except Exception as exc:
-        # Record only the failure class and status. Provider bodies and source
-        # material must stay out of the application log.
-        status = getattr(exc, 'status_code', None)
-        logging.getLogger(__name__).warning('D4 model delivery failed stage=%s error=%s http=%s',
-            stage, type(exc).__name__, status if type(status) is int else 'none')
-        await db.rollback()
-        raise PermissionError(UNAVAILABLE) from None
-    finally:
-        if client is not None:
-            await client.client.close()
-    await candidates.current_inputs(db, current, snapshot=snapshot,lock=True)
-    return result
 
 
 async def infer(db, identity):

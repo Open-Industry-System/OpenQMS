@@ -628,3 +628,30 @@ async def test_erp_type_only_update_cannot_activate_mock_http_config(admin_clien
     assert repaired.status_code == 200
     await db.refresh(connection)
     assert connection.connector_type == "rest" and connection.config["base_url"] == "https://gateway.example/api"
+
+
+@pytest.mark.asyncio
+async def test_erp_changed_connection_discards_inflight_pull(erp_db, erp_admin, monkeypatch):
+    from sqlalchemy import update
+
+    from app.services import erp_service
+
+    conn = await _create_connection(erp_db, erp_admin, "changed")
+    checkpoint = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    job = ERPSyncJob(connection_id=conn.connection_id, data_type="suppliers", status="pending",
+                     checkpoint=checkpoint, next_run_at=checkpoint, factory_id=conn.factory_id)
+    erp_db.add(job)
+    await erp_db.flush()
+    async with AsyncSession(bind=erp_db.bind, expire_on_commit=False, join_transaction_mode="create_savepoint") as db:
+        class Connector:
+            async def fetch_suppliers(self, since):
+                await db.execute(update(ERPConnection).where(ERPConnection.connection_id == conn.connection_id)
+                                 .values(updated_at=conn.updated_at + timedelta(seconds=1)))
+                await db.commit()
+                return [dict(external_id="stale", supplier_code="stale", name="stale")]
+
+        monkeypatch.setattr(erp_service, "get_erp_connector", lambda _: Connector())
+        result = await ERPSyncService._run_single_sync_job(db, "suppliers")
+        assert result["status"] == "failed" and "changed" in result["error"]
+        assert (await db.get(ERPSyncJob, job.job_id)).checkpoint == checkpoint
+        assert not await db.scalar(select(ERPSupplier).where(ERPSupplier.connection_id == conn.connection_id))

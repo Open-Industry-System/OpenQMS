@@ -154,3 +154,32 @@ async def test_link_failure_rolls_back_all_fmea_effects(db, admin_client, target
     await db.refresh(doc)
     assert doc.lock_version == 4 and doc.graph_data["nodes"][0]["id"] == "old"
     assert await effects(db, doc.fmea_id) == ([], 0, 1, 0, ["old"])
+
+
+async def test_link_hides_inaccessible_targets_and_persists_factory(
+    db, target, admin_client, admin_user, plm_connection,
+):
+    doc, _, _ = target
+    part = await db.scalar(select(PLMPart).where(
+        PLMPart.connection_id == plm_connection.connection_id, PLMPart.part_number == "CHILD",
+    ))
+    url = f"/api/plm/parts/{part.part_id}/link-fmea"
+    permission = update(RolePermission).where(
+        RolePermission.role_id == admin_user.role_id, RolePermission.module == "fmea",
+    )
+    payload = {"fmea_id": str(doc.fmea_id), "node_id": "old"}
+    await db.execute(permission.values(permission_level=0))
+    for candidate in [payload, payload | {"node_id": "missing"}, payload | {"fmea_id": str(uuid4())}]:
+        reply = await admin_client.post(url, json=candidate)
+        assert reply.status_code == 404 and reply.json() == {"detail": "FMEA not found"}, reply.text
+    await db.execute(permission.values(permission_level=1))
+    for change in [{"node_id": "missing"}, {"fmea_id": str(uuid4())}]:
+        reply = await admin_client.post(url, json=payload | change)
+        assert reply.status_code == 404 and reply.json() == {"detail": "FMEA not found"}
+    query = select(PLMPartFMEALink).where(PLMPartFMEALink.part_id == part.part_id)
+    assert await db.scalar(query) is None
+    for _ in range(2):
+        reply = await admin_client.post(url, json=payload)
+        assert reply.status_code == 200, reply.text
+    link = (await db.scalars(query)).one()
+    assert link.factory_id == part.factory_id and link.link_type == "manual"

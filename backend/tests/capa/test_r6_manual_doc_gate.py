@@ -166,7 +166,10 @@ async def test_normal_rejection_correction_and_manual_reentry_rejects_old_screen
 
         payloads=list(await db.scalars(select(MESPushOutbox.payload)))
         assert payloads
-        assert all(set(p)=={'capa_id','old_status','new_status','changed_at','product_line_code'} for p in payloads)
+        from app.services.mes_service import MESPushService
+        assert all(set(p)=={'capa_id','old_status','new_status','changed_at','product_line_code',
+                            MESPushService.TARGET} for p in payloads)
+        assert all(p[MESPushService.TARGET]["line"] == p["product_line_code"] for p in payloads)
         assert 'restricted local' not in str(payloads) and 'current corrected formal text' not in str(payloads)
 
     frozen=await save_prevention(c,key='after-close')

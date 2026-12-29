@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.authorized_upload import UPLOAD_SCHEMA, read_authorized_upload, reserve_upload
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import check_product_line_access, is_factory_visible, resolve_create_factory_id
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.core.ppap_scan_limits import scan_request
 from app.database import get_db
 from app.schemas import ppap as ppap_schemas
@@ -180,8 +180,7 @@ async def update_ppap(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
+    require_edit(level)
 
     ppap = await _get_scoped_ppap(db, ppap_id, scope)
     if "product_line_code" in req.model_fields_set:
@@ -206,8 +205,7 @@ async def update_ppap_element(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
+    require_edit(level)
     if (req.status in {"approved", "not_applicable"} or req.customer_waiver is not None) and level < PermissionLevel.APPROVE:
         raise HTTPException(403, "材料批准和不适用确认需要 PPAP APPROVE 权限")
 
@@ -237,8 +235,7 @@ async def upload_ppap_evidence(
     scope: RequestScope = Depends(reserve_upload),
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(403, "上传证据需要 PPAP CREATE 权限")
+    require_edit(level)
     ppap = await _get_scoped_ppap(db, ppap_id, scope)
     element = next((item for item in ppap.current_elements if item.element_id == element_id), None)
     if element is None:
@@ -323,8 +320,7 @@ async def delete_ppap(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.PPAP, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 PPAP 模块的 CREATE 权限")
+    require_edit(level)
 
     ppap = await _get_scoped_ppap(db, ppap_id, scope)
     try:

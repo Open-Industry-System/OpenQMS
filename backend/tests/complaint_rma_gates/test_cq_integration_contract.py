@@ -298,6 +298,11 @@ async def test_cq16_link_requires_current_source_view(cq_case, monkeypatch, targ
         assert detail[field] is None and detail.get("fmea_reference") is None
         listing = checked(await case.api.get(path.rsplit("/", 1)[0], headers=case.warehouse))
         assert listing["items"][0][field] is None
+        # CREATE cannot edit an existing object through PUT. Grant EDIT
+        # separately to exercise source redaction even for an authorized editor.
+        denied = await case.api.put(path, headers=case.warehouse, json={field: None})
+        assert denied.status_code == 403
+        await _set_source_permission(case.db, case.warehouse_id, "customer_quality", PermissionLevel.EDIT)
         clear = await case.api.put(path, headers=case.warehouse, json={field: None})
         assert clear.status_code == 404
         # Redaction never changes the reference saved by the authorized caller.

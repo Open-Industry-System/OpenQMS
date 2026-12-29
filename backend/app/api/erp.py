@@ -2,7 +2,7 @@
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import ValidationError
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,8 +38,9 @@ from app.models.supplier import Supplier
 from app.schemas import erp as schemas
 from app.services.connector_retry import allow_probe
 from app.services.erp_connector import test_erp_connection
-from app.services.erp_crypto import encrypt_credential, hash_api_key, sanitize_config
+from app.services.erp_crypto import encrypt_credential, sanitize_config
 from app.services.erp_service import ERPIngestionService, ERPTraceabilityService
+from app.services.ingest_auth import issue_key, reject_submitted_key
 from app.services.integration_health import read_connection_health
 
 router = APIRouter(prefix="/api/erp", tags=["erp"])
@@ -57,8 +58,8 @@ async def _check_factory_access(entity, scope: RequestScope, db: AsyncSession):
         if parent is None:
             raise HTTPException(status_code=404, detail="对象不存在")
         await _check_factory_access(parent, scope, db)
-        if product_line is None:
-            product_line = parent.product_line_code
+        if entity.factory_id != parent.factory_id or product_line != parent.product_line_code:
+            raise HTTPException(status_code=404, detail="对象不存在")
     try:
         check_product_line_access(product_line, scope)
     except HTTPException:
@@ -88,10 +89,6 @@ def _process_credentials(config: dict) -> dict:
     auth_config = config.get("auth_config")
     if not auth_config:
         return config
-    inbound_key = auth_config.get("inbound_api_key")
-    if inbound_key:
-        auth_config["api_key_hash"] = hash_api_key(inbound_key)
-        auth_config.pop("inbound_api_key", None)
     # NOTE: username is NOT encrypted — needed in plaintext for Basic auth
     for field in ("outbound_api_key", "token", "password", "secret"):
         plaintext = auth_config.get(field)
@@ -148,6 +145,7 @@ async def create_connection(
     if level < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="权限不足")
 
+    reject_submitted_key(data.config)
     config = _validate_rest_config(data.connector_type, data.config)
     config = _process_credentials(config)
 
@@ -248,6 +246,25 @@ async def get_connection(
     return out
 
 
+@router.post("/connections/{connection_id}/rotate-inbound-key")
+async def rotate_inbound_key(
+    connection_id: uuid.UUID,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    conn = await authorize_object(
+        db, scope, ERPConnection, connection_id, Module.ERP, PermissionLevel.APPROVE, lock=True,
+    )
+    if not conn.is_active:
+        raise HTTPException(404, "Connection not found")
+    await _check_factory_access(conn, scope, db)
+    token = issue_key(conn, db, scope.user.user_id)
+    await db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"inbound_api_key": token}
+
+
 @router.put("/connections/{connection_id}")
 async def update_connection(
     connection_id: uuid.UUID,
@@ -259,7 +276,7 @@ async def update_connection(
     if level < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="权限不足")
 
-    conn = await db.get(ERPConnection, connection_id)
+    conn = await db.get(ERPConnection, connection_id, with_for_update=True, populate_existing=True)
     if not conn:
         raise HTTPException(status_code=404, detail="Connection not found")
     await _check_factory_access(conn, scope, db)
@@ -277,6 +294,10 @@ async def update_connection(
         if scope.pl_scope.mode == "NONE" or scope.pl_scope.mode == "EXPLICIT" and data.product_line_code not in (scope.pl_scope.codes or []):
             raise HTTPException(status_code=403, detail="无权访问该产品线")
 
+    if ("product_line_code" in data.model_fields_set and data.product_line_code != conn.product_line_code
+            and await ERPIngestionService.has_history(db, conn.connection_id)):
+        raise HTTPException(409, "已有历史数据或正在同步，请新建 ERP 连接")
+    reject_submitted_key(data.config)
     if data.config is not None:
         data.config = _validate_rest_config(data.connector_type or conn.connector_type, data.config)
         data.config = _process_credentials(data.config)
@@ -385,9 +406,12 @@ async def ingest_data(
             "data_type": data.data_type,
             "connection_id": str(connection.connection_id),
             "items": data.items,
-        })
+        }, authenticated=connection)
         await db.commit()
         return result
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(409, "ERP 连接已变更，请重新认证") from exc
     except Exception:
         await db.rollback()
         raise
@@ -401,7 +425,7 @@ def _supplier_scope(query, *, check_target=True):
     """Apply to a scoped ERP connection join. Quarantine invalid legacy links."""
     query = query.where(
         ERPSupplier.factory_id == ERPConnection.factory_id,
-        or_(ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == ERPConnection.product_line_code),
+        ERPSupplier.product_line_code.is_not_distinct_from(ERPConnection.product_line_code),
     )
     if check_target:
         query = query.where(or_(

@@ -15,10 +15,11 @@ from app.core.factory_scope import (
     resolve_create_factory_id,
     validate_factory_invariant,
 )
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.models.spc import SampleBatch, SampleValue, SPCAlarm
 from app.schemas.spc import ControlLimitSnapshotOut
+from app.services.report_budget import report_slot
 from app.services import spc_report_service, spc_service
 
 router = APIRouter(prefix="/api/spc", tags=["SPC"])
@@ -137,8 +138,7 @@ async def update_ic(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+    require_edit(level)
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -165,8 +165,7 @@ async def delete_ic(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SPC, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 spc 模块的 CREATE 权限")
+    require_edit(level)
     ic = await spc_service.get_inspection_characteristic(db, ic_id)
     if not ic:
         raise HTTPException(status_code=404, detail="Inspection characteristic not found")
@@ -388,7 +387,8 @@ async def export_spc_report(ic_id: UUID, db: AsyncSession = Depends(get_db), sco
         raise HTTPException(404, "检验特性不存在")
     _check_factory_access(chart, scope)
     try:
-        report = await spc_report_service.render_monitoring_report(db, ic_id)
+        async with report_slot(scope.user.user_id):
+            report = await spc_report_service.render_monitoring_report(db, ic_id)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return Response(report, media_type="text/markdown", headers={"Content-Disposition": f'attachment; filename="spc-{ic_id}.md"'})

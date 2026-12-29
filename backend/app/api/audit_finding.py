@@ -120,7 +120,7 @@ async def update_audit_finding(
     scope: RequestScope = Depends(get_request_scope),
 ):
     finding, plan = await _get_scoped_finding(db, finding_id, scope)
-    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.EDIT)
     try:
         if plan.audit_category == "customer":
             finding = await customer_audit_service.update_customer_finding(db, plan, finding, req, scope.user.user_id)

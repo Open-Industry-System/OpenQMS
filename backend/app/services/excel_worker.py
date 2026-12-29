@@ -29,6 +29,9 @@ def _write(stream):
     for title in stream:
         sheet = book.create_sheet(json.loads(title)[0])
         rows = [json.loads(line) for line in iter(stream.readline, b"\n")]
+        if rows:
+            sheet.freeze_panes = "B2"
+            sheet.auto_filter.ref = f"A1:{get_column_letter(len(rows[0]))}{len(rows)}"
         for col, values in enumerate(zip(*rows), 1):
             width = max(len(str(value or "")) for value in values) + 2
             sheet.column_dimensions[get_column_letter(col)].width = min(40, max(10, width))

@@ -148,3 +148,23 @@ async def test_streaming_reader_preserves_empty_trailing_columns():
         assert list(book["扣分明细"].values)[1] == ("S1", None)
     finally:
         book.close()
+
+
+@pytest.mark.asyncio
+async def test_report_deadline_includes_database_wait_and_releases_slot(monkeypatch):
+    from app.services import report_budget
+
+    employee = uuid4()
+    with jobs.excel_slot(employee):
+        with pytest.raises(HTTPException) as busy:
+            async with report_budget.report_slot(employee):
+                pytest.fail("must not queue a second report")
+        assert busy.value.status_code == 429
+
+    monkeypatch.setattr(report_budget, "REPORT_TIMEOUT", 0.01)
+    with pytest.raises(HTTPException) as timeout:
+        async with report_budget.report_slot(employee):
+            await asyncio.sleep(10)
+    assert timeout.value.status_code == 503
+    with jobs.excel_slot(employee):
+        pass

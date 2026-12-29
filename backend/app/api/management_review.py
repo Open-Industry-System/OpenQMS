@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import schemas
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import check_factory_access, check_product_line_access, resolve_create_factory_id, validate_factory_invariant
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.core.tenant import tenant_schema
 from app.database import get_db
 from app.models.management_review import ManagementReview
@@ -358,8 +358,7 @@ async def update_review(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 management_review 模块的 CREATE 权限")
+    require_edit(level)
     review = await management_review_service.get_review(db, review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="review not found")
@@ -618,7 +617,7 @@ async def update_output(
         raise HTTPException(status_code=404, detail="output not found")
     try:
         fields = req.model_dump(exclude_unset=True)
-        if level < PermissionLevel.CREATE and (
+        if level < PermissionLevel.EDIT and (
             output.responsible_id != scope.user.user_id
             or set(fields) - {"status", "completion_notes", "implementation_evidence"}
             or review.report_status != "final"

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.factory import Factory
 from app.models.iqc_inspection import IqcInspection
 from app.models.supplier import Supplier, SupplierEvaluation, SupplierSCAR
+from app.services.report_budget import ReportBudget, too_large
 from app.services.supplier_delivery_metrics import delivery_records, summarize_delivery
 from app.services.supplier_receipt_metrics import by_month, by_supplier, receipt_records, summarize_receipts
 from app.services.supplier_service import effective_supplier_evaluation, evaluation_rule_version, supplier_scope_filters
@@ -29,7 +30,11 @@ async def get_quality_dashboard(
     if not end_date:
         end_date = date.today()
     if not start_date:
-        start_date = end_date - timedelta(days=180)
+        start_date = end_date - timedelta(days=min(end_date.toordinal() - 1, 180))
+
+    budget = ReportBudget() if include_export_evidence else None
+    if budget and not 0 <= (end_date - start_date).days < 366:
+        raise too_large()
 
     supplier_filters = supplier_scope_filters(factory_id, allowed_factory_ids, allowed_product_line_codes)
     if product_line_code:
@@ -51,12 +56,12 @@ async def get_quality_dashboard(
 
     if part_no:
         iqc_filter.append(IqcInspection.part_no == part_no)
-    receipts = await receipt_records(db, *iqc_filter)
+    receipts = await receipt_records(db, *iqc_filter, budget=budget)
     intake = summarize_receipts(receipts)
     receipts_by_supplier = by_supplier(receipts)
     deliveries = await delivery_records(
         db, visible_supplier_ids, start_date, end_date,
-        lines=[product_line_code] if product_line_code else allowed_product_line_codes, part_no=part_no,
+        lines=[product_line_code] if product_line_code else allowed_product_line_codes, part_no=part_no, budget=budget,
     )
 
     # A formal issue counts from its issued date. A later closure does not alter period-end history.
@@ -187,16 +192,15 @@ async def get_quality_dashboard(
         "ranking": ranking,
     }
     if include_export_evidence:
-        from app.utils.excel import MAX_EXPORT_ROWS
-
-        summary["export_suppliers"] = (await db.execute(
+        supplier_rows = await budget.fetch(db,
             select(Supplier, Factory.name).join(Factory, Supplier.factory_id == Factory.id)
-            .where(*supplier_filters).order_by(Supplier.supplier_no).limit(MAX_EXPORT_ROWS)
-        )).all()
+            .where(*supplier_filters).order_by(Supplier.supplier_no)
+        )
+        summary["export_suppliers"] = [(row[0], row[1]) for row in supplier_rows]
         summary["receipts_by_supplier"] = receipts_by_supplier
         summary["delivery_by_supplier"] = deliveries
         summary["date_window"] = (start_date.isoformat(), end_date.isoformat())
-        latest_reviews = await db.scalars(
+        latest_reviews = await budget.fetch(db,
             select(SupplierEvaluation).join(
                 latest_eval_subq,
                 and_(SupplierEvaluation.supplier_id == latest_eval_subq.c.supplier_id,
@@ -204,9 +208,10 @@ async def get_quality_dashboard(
             ).join(Supplier, and_(Supplier.supplier_id == SupplierEvaluation.supplier_id,
                                   Supplier.factory_id == SupplierEvaluation.factory_id))
             .where(*supplier_filters, effective_supplier_evaluation())
-            .order_by(SupplierEvaluation.eval_id)
+            .order_by(SupplierEvaluation.eval_id), penalties=True,
         )
-        summary["export_evaluations"] = {entry.supplier_id: entry for entry in latest_reviews}
+        summary["export_evaluations"] = {entry.supplier_id: entry for entry in
+                                         sorted((row[0] for row in latest_reviews), key=lambda e: e.eval_id)}
     return summary
 
 

@@ -96,10 +96,15 @@ class IqcTemplateItemResponse(BaseModel):
 
 # ─── Template ───
 
+MAX_INSPECTION_ITEMS = 256
+MAX_ITEM_READINGS = 2048
+MAX_INSPECTION_READINGS = 4096
+
+
 class IqcTemplateCreate(BaseModel):
     template_name: str
     material_id: uuid.UUID
-    items: list[IqcTemplateItemCreate] = []
+    items: list[IqcTemplateItemCreate] = Field(default_factory=list, max_length=MAX_INSPECTION_ITEMS)
 
 
 class IqcTemplateResponse(BaseModel):
@@ -144,10 +149,10 @@ class IqcItemMeasurementCreate(BaseModel):
     source_inspection_id: uuid.UUID | None = None
     measured_value: FiniteFloat | None = None
     attribute_result: str | None = None
-    remark: str | None = None
+    remark: str | None = Field(None, max_length=500)
     sample_id: SampleLabel | None = None
     position: SampleLabel | None = None
-    defects: list[IqcSampleDefect] = Field(default_factory=list)
+    defects: list[IqcSampleDefect] = Field(default_factory=list, max_length=8)
     unit: MeasurementUnit | None = None
     gauge_id: uuid.UUID | None = None
     requires_msa: bool = False
@@ -205,13 +210,13 @@ class IqcInspectionItemUpdate(BaseModel):
     item_id: uuid.UUID
     defect_qty: int | None = None
     result: str | None = None
-    remark: str | None = None
-    measurements: list[IqcItemMeasurementCreate] | None = None
+    remark: str | None = Field(None, max_length=500)
+    measurements: list[IqcItemMeasurementCreate] | None = Field(None, max_length=MAX_ITEM_READINGS)
     append_measurements: bool = False
 
 
 class IqcBatchItemUpdate(BaseModel):
-    items: list[IqcInspectionItemUpdate]
+    items: list[IqcInspectionItemUpdate] = Field(max_length=MAX_INSPECTION_ITEMS)
 
 
 # ─── Inspection ───

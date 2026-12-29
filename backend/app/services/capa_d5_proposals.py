@@ -308,7 +308,7 @@ async def _check_context(db, current, payload, basis):
 async def record_delivered_basis(db, identity, *, snapshot):
     """Record usable source basis only after a successful exact-context round.
 
-    The platform gateway holds release fences while calling the model, then
+    The platform gateway reacquires release fences after model I/O and
     records this receipt and commits before returning the model output. Unknown
     or failed sends create no usable basis. This is not a provider ACK claim.
     """

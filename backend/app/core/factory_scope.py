@@ -510,7 +510,7 @@ async def authorize_object(db, scope, model, identity, module, level=None, *, lo
 
 
 def apply_integration_scope(query, model, parent, scope):
-    """Match direct-object authorization, including inherited child product lines."""
+    """ERP facts must independently match the parent, including factory-wide NULLs."""
     from sqlalchemy import func
     query = apply_scope_filter(query, parent, "erp" if parent.__tablename__.startswith("erp") else "plm",
                                scope.factory_scope, scope.effective_factory_id, scope.pl_scope, scope.user, None)
@@ -521,6 +521,11 @@ def apply_integration_scope(query, model, parent, scope):
         query = query.where(model.factory_id == scope.effective_factory_id)
     elif scope.factory_scope.accessible_factory_ids is not None:
         query = query.where(model.factory_id.in_(scope.factory_scope.accessible_factory_ids))
+    if parent.__tablename__ == "erp_connections":
+        query = query.where(model.factory_id == parent.factory_id)
+        if hasattr(model, "product_line_code"):
+            query = query.where(model.product_line_code.is_not_distinct_from(parent.product_line_code))
+        return query
     # Sync jobs have no line column. Their parent has already been scoped above.
     if scope.pl_scope.mode == "EXPLICIT" and hasattr(model, "product_line_code"):
         query = query.where(func.coalesce(model.product_line_code, parent.product_line_code).in_(scope.pl_scope.codes or []))

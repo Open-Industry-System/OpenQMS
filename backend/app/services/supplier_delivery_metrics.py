@@ -84,7 +84,7 @@ def _judgment(line, detail: dict) -> tuple[bool | None, str | None]:
 
 async def delivery_records(
     db: AsyncSession, visible_suppliers, start: date, end: date, *,
-    lines: list[str] | None = None, part_no: str | None = None,
+    lines: list[str] | None = None, part_no: str | None = None, budget=None,
 ) -> dict[UUID, list[dict]]:
     query = select(
         ERPSupplier.openqms_supplier_id, ERPPurchaseOrder.po_id, ERPPurchaseOrder.po_number, ERPPurchaseOrder.line_number,
@@ -112,7 +112,8 @@ async def delivery_records(
     if part_no:
         query = query.where(ERPPurchaseOrder.material_code == part_no)
     records = defaultdict(list)
-    for row in await db.execute(query):
+    rows = await budget.fetch(db, query) if budget else await db.execute(query)
+    for row in rows:
         detail = row.erp_raw_data if isinstance(row.erp_raw_data, dict) else {}
         cancelled = row.status == "cancelled" and detail.get("cancellation_approved") is True
         on_time, full_at = (None, None) if cancelled else _judgment(row, detail)

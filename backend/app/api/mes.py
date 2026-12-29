@@ -3,7 +3,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,7 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.mes_deps import require_mes_api_key
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import (
-    authorize_object, check_factory_access, check_product_line_access, validate_factory_invariant,
+    authorize_object,
+    check_factory_access,
+    check_product_line_access,
+    validate_factory_invariant,
 )
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
@@ -19,19 +22,19 @@ from app.models.mes import (
     MESConnection,
     MESEquipmentStatus,
     MESProductionOrder,
-    MESPushOutbox,
     MESScrapRecord,
     MESSyncJob,
 )
 from app.models.product_line import ProductLine
 from app.schemas import mes as schemas
 from app.services.connector_retry import allow_probe
+from app.services.connector_security import credential_context
+from app.services.ingest_auth import issue_key, reject_submitted_key
 from app.services.integration_health import read_connection_health
 from app.services.mes_connector import get_mes_connector_by_config, test_mes_connection
-from app.services.mes_crypto import encrypt_credential, encrypt_bound_credential, hash_api_key, sanitize_config
-from app.services.connector_security import credential_context
+from app.services.mes_crypto import encrypt_bound_credential, encrypt_credential, sanitize_config
 from app.services.mes_measurement_budget import MeasurementBusy
-from app.services.mes_service import MESIngestionService, MESSyncService, valid_mes_line
+from app.services.mes_service import MESIngestionService, MESPushService, MESSyncService, valid_mes_line
 
 router = APIRouter(prefix="/api/mes", tags=["mes"])
 
@@ -72,16 +75,10 @@ def _validate_rest_config(connector_type: str, config: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 def _process_credentials(config: dict) -> dict:
-    """Hash inbound API key, encrypt outbound credentials. Mutates config in place."""
+    """Encrypt outbound credentials. Mutates config in place."""
     auth_config = config.get("auth_config")
     if not auth_config:
         return config
-
-    # Hash inbound API key
-    inbound_key = auth_config.get("inbound_api_key")
-    if inbound_key:
-        auth_config["api_key_hash"] = hash_api_key(inbound_key)
-        auth_config.pop("inbound_api_key", None)
 
     # Encrypt outbound credentials
     for field in ("outbound_api_key", "token", "password", "secret", "username"):
@@ -224,6 +221,7 @@ async def create_connection(
         raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
 
     # Validate REST config first
+    reject_submitted_key(req.config)
     config = _validate_rest_config(req.connector_type, req.config)
 
     # Process credentials
@@ -286,6 +284,26 @@ async def get_connection(
     })
 
 
+@router.post("/connections/{connection_id}/rotate-inbound-key")
+async def rotate_inbound_key(
+    connection_id: uuid.UUID,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    conn = await authorize_object(
+        db, scope, MESConnection, connection_id, Module.MES, PermissionLevel.APPROVE, lock=True,
+    )
+    if not conn.is_active:
+        raise HTTPException(404, "Connection not found")
+    await _locked_line_factory(db, scope, conn.product_line_code, conn.factory_id)
+    token = issue_key(conn, db, scope.user.user_id)
+    await MESPushService.cancel_pending(db, connection_id)
+    await db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"inbound_api_key": token}
+
+
 @router.put("/connections/{connection_id}", response_model=schemas.MESConnectionResponse)
 async def update_connection(
     connection_id: uuid.UUID,
@@ -303,6 +321,7 @@ async def update_connection(
     if req.product_line_code is not None and req.product_line_code != conn.product_line_code:
         await _locked_line_factory(db, scope, req.product_line_code, conn.factory_id)
 
+    reject_submitted_key(req.config)
     # Merge config
     if req.config is not None or req.connector_type is not None:
         try:
@@ -340,6 +359,8 @@ async def update_connection(
     if req.product_line_code is not None:
         conn.product_line_code = req.product_line_code
 
+    if db.is_modified(conn):
+        await MESPushService.cancel_pending(db, connection_id)
     await validate_factory_invariant(conn, db)
     await db.commit()
     await db.refresh(conn)
@@ -360,7 +381,7 @@ async def delete_connection(
     if level < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="需要 mes 模块的 APPROVE 权限")
 
-    conn = await db.get(MESConnection, connection_id)
+    conn = await db.get(MESConnection, connection_id, with_for_update=True, populate_existing=True)
     if not conn or not conn.is_active:
         raise HTTPException(status_code=404, detail="Connection not found")
 
@@ -391,14 +412,7 @@ async def delete_connection(
         .values(status="cancelled")
     )
 
-    # Cancel pending/processing outbox
-    await db.execute(
-        sa_update(MESPushOutbox)
-        .where(MESPushOutbox.connection_id == connection_id)
-        .where(MESPushOutbox.status.in_(["pending", "processing"]))
-        .values(status="cancelled")
-    )
-
+    await MESPushService.cancel_pending(db, connection_id)
     await db.commit()
     return None
 

@@ -174,7 +174,9 @@ async def get_message_history(db: AsyncSession, identity: RuntimeIdentity,
     """
     from app.schemas.agent_runtime import MessageHistoryQuery, MessageHistoryOut
     request = MessageHistoryQuery(after_sequence=after_sequence, limit=limit)
-    current = await runtime_access.lock_runtime_identity(db, identity)
+    # History only projects immutable accepted input. Read committed data,
+    # then verify the signed identity and the same watermark before release.
+    current = await runtime_access.refresh_runtime_identity(db, identity)
     _delivery(current)
     accepted = current.run.accepted_message_seq
     await require_accepted_prefix(db, current.task.task_id, accepted)
@@ -187,6 +189,8 @@ async def get_message_history(db: AsyncSession, identity: RuntimeIdentity,
     if rows:
         _contiguous(rows, request.after_sequence + 1)
     current = await _final_authority(db, current)
+    if current.run.accepted_message_seq != accepted:
+        raise ValueError("Message prefix changed")
     _require_profile_messages(current, rows)
     return MessageHistoryOut(messages=[RuntimeMessage(message_id=row.message_id,
         sequence=row.sequence, content=row.content) for row in rows],

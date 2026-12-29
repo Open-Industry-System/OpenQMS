@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import schemas
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import check_factory_access, check_product_line_access, resolve_create_factory_id, validate_factory_invariant
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.services import gauge_service
 
@@ -152,8 +152,7 @@ async def update_gauge(
 ):
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
-    if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(perm_level)
 
     gauge = await gauge_service.get_gauge(db, gauge_id)
     if gauge is None:
@@ -189,8 +188,7 @@ async def delete_gauge(
 ):
     # Permission check
     perm_level = await get_user_permission(scope.user, Module.MSA, db)
-    if perm_level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(perm_level)
 
     gauge = await gauge_service.get_gauge(db, gauge_id)
     if gauge is None:
