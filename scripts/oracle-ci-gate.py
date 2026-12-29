@@ -185,7 +185,7 @@ def job_evidence(run, job, artifacts):
     return matches[0]['id']
 
 
-def verify(api, run_id, repository):
+def verified_candidate(api, run_id, repository):
     info=api.get('')
     default=info['default_branch']
     run=api.get(f'/actions/runs/{run_id}')
@@ -220,7 +220,12 @@ def verify(api, run_id, repository):
     else:
         require(re.fullmatch('[A-Za-z0-9_./-]+',default) and '..' not in default, 'invalid default branch')
         current=api.get(f'/git/ref/heads/{default}')['object']['sha']
-    plan=resolve(run,repository,default,pr,permission,current)
+    return resolve(run,repository,default,pr,permission,current), pr, run
+
+
+def verify(api, run_id, repository):
+    plan, pr, run = verified_candidate(api, run_id, repository)
+    current = plan['sha']
     if pr is not None:
         import runpy
         from pathlib import Path

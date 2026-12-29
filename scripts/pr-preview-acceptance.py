@@ -18,7 +18,8 @@ from typing import NamedTuple
 from uuid import NAMESPACE_URL, UUID, uuid5
 import zipfile
 
-classify = runpy.run_path(str(Path(__file__).with_name('pr-acceptance-policy.py')))['classify']
+POLICY = runpy.run_path(str(Path(__file__).with_name('pr-acceptance-policy.py')))
+classify = POLICY['classify']
 CLASSIFICATION = '<!-- openqms-pr-classification -->'
 PLAN = 'PR test plan'
 ACCEPT = 'Preview human acceptance'

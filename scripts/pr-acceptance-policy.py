@@ -1,5 +1,10 @@
 """Classify immutable GitHub diffs as data. Never execute candidate code."""
+import hashlib
+import io
+import json
+import os
 import re
+import zipfile
 from typing import NamedTuple
 
 
@@ -129,7 +134,102 @@ def classify_files(files):
     return Decision(False, '仅涉及' + '、'.join(sorted(reasons)))
 
 
-def classify(api, pr):
+MODEL = 'gpt-6.3-astra'
+REASONS = {
+    'refactor': '内部重构，原有行为保持',
+    'performance': '性能优化，原有行为保持',
+    'bugfix': '按原业务定义修复缺陷',
+    'interaction': '页面展示或交互有变化',
+    'feature': '新增用户功能',
+    'removal': '移除用户功能',
+    'business': '权限或业务流程有变化',
+    'uncertain': '无法确认原有行为保持',
+}
+REVIEWABLE = re.compile(
+    r'(?:backend/app/(?:utils|services)/[\w./-]+\.py|'
+    r'frontend/src/(?:utils|hooks|components)/[\w./-]+\.tsx?)\Z'
+)
+SENSITIVE = re.compile(
+    r'permission|authorize|access.control|factory.scope|tenant|credential|password|secret|'
+    r'api.key|private.key|bearer |sk-[a-zA-Z0-9_-]{16}|token|\brole\b|权限|审批', re.I
+)
+
+
+def review_files(files):
+    # Only ambiguous internal edits qualify. Never elide a code change to fit
+    # a request or send PR descriptions, labels, documentation or test data.
+    inputs = []
+    for file in files:
+        path = file['filename']
+        if file['status'] not in ('modified', 'added', 'removed') or file.get('previous_filename'):
+            return None
+        if DOC.fullmatch(path) or TEST.fullmatch(path):
+            continue
+        if (file['status'] != 'modified' or not REVIEWABLE.fullmatch(path)
+                or not changed_lines(file) or not file['patch'].startswith('@@ ')
+                or SENSITIVE.search(path) or SENSITIVE.search(file['patch'])):
+            return None
+        if path.startswith('frontend/') and any(
+                re.search(r'</?[A-Za-z]|on[A-Z]\w*\s*=|navigate\(|addEventListener', line)
+                for line in changed_lines(file)):
+            return None
+        inputs.append(dict(filename=path, status=file['status'], patch=file['patch']))
+    if not inputs or len(inputs) > 40 or len(json.dumps(inputs)) > 120000:
+        return None
+    return inputs
+
+
+def review_key(pr, inputs):
+    identity = [MODEL, pr['base']['repo']['full_name'], pr['number'],
+                pr['base']['sha'], pr['head']['sha'], inputs]
+    return 'pr-impact-' + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def review_decision(answer, inputs):
+    if not isinstance(answer, dict) or set(answer) != {'category', 'file', 'line'}:
+        raise ValueError('invalid review fields')
+    category, path, line = answer['category'], answer['file'], answer['line']
+    patch = next((f['patch'] for f in inputs if f['filename'] == path), '')
+    lines = patch.split('\n')
+    if (not isinstance(category, str) or category not in REASONS or type(line) is not int
+            or not 1 <= line <= len(lines) or not lines[line - 1].startswith(('+', '-'))):
+        raise ValueError('missing review evidence')
+    reason = f'{MODEL} 判断为{REASONS[category]}（`{path}` 差异第 {line} 行）'
+    return Decision(category not in {'refactor', 'performance', 'bugfix'}, reason)
+
+
+def read_review(api, pr, key):
+    # Only the protected main workflow produces authoritative evidence.
+    listing = api.get(f'/actions/artifacts?name={key}&per_page=20')
+    for item in sorted(listing['artifacts'], key=lambda item: item['id'], reverse=True):
+        if item['name'] != key or item['expired']:
+            continue
+        reference = item.get('workflow_run') or {}
+        if reference.get('head_branch') != 'main' or reference.get('head_sha') != pr['base']['sha']:
+            continue
+        run = api.get(f'/actions/runs/{reference["id"]}')
+        if (run.get('id') != reference['id'] or run.get('path') != '.github/workflows/oracle-shared-test.yml'
+                or run.get('event') != 'workflow_run' or run.get('head_branch') != 'main'
+                or run.get('head_sha') != pr['base']['sha']
+                or run['repository']['full_name'] != pr['base']['repo']['full_name']):
+            continue
+        # The same run checks eligibility immediately after uploading the review.
+        if not ((run['status'] == 'completed' and run['conclusion'] == 'success')
+                or (run['status'] == 'in_progress' and str(run['id']) == os.getenv('GITHUB_RUN_ID'))):
+            continue
+        blob = api.get(f'/actions/artifacts/{item["id"]}/zip', raw=True)
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            entry, = archive.infolist()
+            if entry.filename != 'pr-impact.json' or entry.file_size > 4096:
+                raise ValueError('invalid review artifact')
+            receipt = json.loads(archive.read(entry))
+        if receipt.get('key') != key or receipt.get('model') != MODEL:
+            raise ValueError('stale review')
+        return receipt['answer']
+    return None
+
+
+def classify(api, pr, *, reviewer=None):
     if SPECIAL_PLAN.search(pr.get('body') or ''):
         return Decision(True, '声明了专项种子、D4 或 R6 报告验收')
     count = pr.get('changed_files')
@@ -146,9 +246,22 @@ def classify(api, pr):
     if len(files) != count or len({file['filename'] for file in files}) != count:
         return Decision(True, '差异文件列表不完整，无法确认影响范围')
     decision = classify_files(files)
-    if not decision.human:
-        login = pr['user']['login']
-        if (not re.fullmatch(r'[A-Za-z0-9-]+(?:\[bot\])?', login)
-                or api.get(f'/collaborators/{login}/permission')['permission'] not in {'write', 'maintain', 'admin'}):
-            return Decision(True, '作者没有仓库写权限，不能自动免签')
-    return decision
+    inputs = review_files(files) if decision.human else None
+    if decision.human and not inputs:
+        return decision
+    login = pr['user']['login']
+    if (not re.fullmatch(r'[A-Za-z0-9-]+(?:\[bot\])?', login)
+            or api.get(f'/collaborators/{login}/permission')['permission'] not in {'write', 'maintain', 'admin'}):
+        return Decision(True, '作者没有仓库写权限，不能自动免签')
+    if not inputs:
+        return decision
+    key = review_key(pr, inputs)
+    try:
+        answer = read_review(api, pr, key)
+        if (answer is None or answer == {}) and reviewer:
+            answer = reviewer(key, inputs)
+        if answer is not None:
+            return review_decision(answer, inputs)
+    except (ValueError, TypeError, KeyError, AttributeError, zipfile.BadZipFile):
+        return Decision(True, f'{MODEL} 判断不可用或证据无效，保留人工签收')
+    return Decision(True, f'尚无 {MODEL} 的可信判断，暂按人工签收处理。{decision.reason}')
