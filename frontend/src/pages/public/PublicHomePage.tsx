@@ -1,9 +1,10 @@
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import LanguageSwitcher from "../../components/LanguageSwitcher";
 import { getPublicDemoConfig } from "../../config/publicDemo";
 import { useAuthStore } from "../../store/authStore";
-import { a7sLoginPath, track } from "../../utils/a7s";
+import { a7sHomePath, a7sLoginPath, track } from "../../utils/a7s";
 import "./PublicHomePage.css";
 
 interface TranslatedMetric {
@@ -27,6 +28,7 @@ export default function PublicHomePage() {
   const token = useAuthStore((state) => state.token);
   const user = useAuthStore((state) => state.user);
   const [landingParams] = useSearchParams();
+  const [shareState, setShareState] = useState<"idle" | "copied" | "manual">("idle");
   const demoConfig = getPublicDemoConfig();
   const systemPath = token && user ? "/dashboard" : a7sLoginPath(landingParams);
   const githubUrl = "https://github.com/Open-Industry-System/OpenQMS";
@@ -40,12 +42,28 @@ export default function PublicHomePage() {
   const capabilities = t("capabilities.items", { returnObjects: true }) as TranslatedContent[];
   const stack = t("architecture.stack", { returnObjects: true }) as string[];
   const demoPath = demoConfig ? a7sLoginPath(landingParams, true) : null;
+  const shareUrl = `${window.location.origin}/?utm_source=openqms&utm_medium=share&utm_campaign=openqms_demo`;
+
+  useEffect(() => {
+    if (shareState !== "copied") return;
+    const timer = window.setTimeout(() => setShareState("idle"), 2500);
+    return () => window.clearTimeout(timer);
+  }, [shareState]);
+
+  async function copyDemoLink() {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareState("copied");
+    } catch {
+      setShareState("manual");
+    }
+  }
 
   return (
     <div className="public-home">
       <header className="public-home__header">
         <nav className="public-home__nav" aria-label="OpenQMS">
-          <Link className="public-home__brand" to="/">
+          <Link className="public-home__brand" to={a7sHomePath(landingParams)}>
             OpenQMS<span>.</span>
           </Link>
 
@@ -93,7 +111,28 @@ export default function PublicHomePage() {
                 >
                   {t("hero.github")}
                 </a>
+                {demoPath && (
+                  <button
+                    type="button"
+                    className="public-home__button public-home__button--share"
+                    onClick={copyDemoLink}
+                  >
+                    <span aria-live="polite">{t(shareState === "copied" ? "hero.copied" : "hero.share")}</span>
+                  </button>
+                )}
               </div>
+              {demoPath && shareState === "manual" && (
+                <label className="public-home__manual-copy">
+                  <span role="alert">{t("hero.manualCopy")}</span>
+                  <textarea
+                    readOnly
+                    rows={3}
+                    value={shareUrl}
+                    onFocus={(event) => event.currentTarget.select()}
+                    onClick={(event) => event.currentTarget.select()}
+                  />
+                </label>
+              )}
             </div>
 
             <div className="public-home__graph" aria-hidden="true">

@@ -2,7 +2,7 @@
 
 OpenQMS is a modular quality management platform for manufacturers. It supports IATF 16949 quality workflows across FMEA, control plans, incoming inspection, statistical process control, and 8D corrective action.
 
-**[中文文档 →](README.md)**
+**[Try the live demo](https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_en&utm_campaign=openqms_demo)** · **[中文文档 →](README.md)**
 
 ## How business modules work with AI agents
 
@@ -195,4 +195,6 @@ The following seed accounts are for local development only:
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+OpenQMS uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). This source-available license allows use, modification, distribution, and commercial use by everyone except Anthropic and the other parties defined in Section 2. Redistributors must retain the copyright notice, permission notice, and Section 2. Derivative works remain subject to Section 2.
+
+Independent users may choose their own tools, including Claude Code, for their own purposes. This gives Anthropic no right to retain the work or use it for training or evaluation. Versions previously released under MIT remain under MIT.

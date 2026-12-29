@@ -75,6 +75,14 @@ def validate(source):
         if result['RELEASE_KIND'] != 'preview' or not re.fullmatch('[0-9a-f]{32}', shared_lease):
             raise ValueError('invalid shared test lease')
         result['ORACLE_SHARED_TEST_LEASE'] = shared_lease
+    if result['RELEASE_KIND'] == 'production':
+        # ProxyCommand runs via a shell. Accept a DNS name only, never a command or URL.
+        host = source.get('ORACLE_PRODUCTION_SSH_TUNNEL', '')
+        label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+        if (len(host) > 253 or not re.fullmatch(rf'(?:{label}\.)+[a-z]{{2,63}}', host)
+                or host == MAC_PREVIEW_SSH_HOST):
+            raise ValueError('dedicated production SSH tunnel hostname required')
+        result['ORACLE_PRODUCTION_SSH_TUNNEL'] = host
     return result
 
 
@@ -84,7 +92,11 @@ def revalidate(context):
 
 def ssh_args(context):
     args = ['ssh', '-i', context['ORACLE_SSH_KEY'], '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=' + context['ORACLE_KNOWN_HOSTS'], '-o', 'ConnectionAttempts=1', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3']
-    if context.get('ORACLE_PREVIEW_SSH_TRANSPORT') == 'cloudflare':
+    if context['RELEASE_KIND'] == 'production':
+        # Keep the existing known_hosts identity. The proxy is the only network path.
+        host = context['ORACLE_PRODUCTION_SSH_TUNNEL']
+        args += ['-o', f'ProxyCommand=/usr/local/bin/cloudflared access ssh --hostname {host}']
+    elif context.get('ORACLE_PREVIEW_SSH_TRANSPORT') == 'cloudflare':
         args += ['-o', f'ProxyCommand=/usr/local/bin/cloudflared access ssh --hostname {MAC_PREVIEW_SSH_HOST}']
     return args
 

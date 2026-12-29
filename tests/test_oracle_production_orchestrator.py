@@ -29,7 +29,8 @@ def local_config(tmp_path):
     key.chmod(0o600)
     known = tmp_path / 'known'
     known.write_text('host ssh-ed25519 fake')
-    return dict(RELEASE_SHA=SHA, RELEASE_KIND='production', ORACLE_SSH_TARGET='openqms-deploy@oracle.example', ORACLE_SSH_KEY=str(key), ORACLE_KNOWN_HOSTS=str(known), ORACLE_REVALIDATE_CMD='exit 0')
+    return dict(RELEASE_SHA=SHA, RELEASE_KIND='production',
+                ORACLE_PRODUCTION_SSH_TUNNEL='ssh-prod.example.org', ORACLE_SSH_TARGET='openqms-deploy@oracle.example', ORACLE_SSH_KEY=str(key), ORACLE_KNOWN_HOSTS=str(known), ORACLE_REVALIDATE_CMD='exit 0')
 
 
 @pytest.mark.parametrize('field,value', [('RELEASE_SHA', '../unsafe'), ('RELEASE_KIND', 'unknown'), ('ORACLE_SSH_TARGET', 'ubuntu@oracle.example'), ('ORACLE_SSH_TARGET', 'openqms-deploy@host;id'), ('DATABASE_URL', 'production-secret'), ('TEST_DATABASE_URL', 'shared-test'), ('ORACLE_REVALIDATE_CMD', '')])
@@ -257,6 +258,26 @@ def test_production_env_contract_rejects_unsafe_compose_inputs(host, mutation):
     assert not log.exists()
 
 
+@pytest.mark.parametrize('value', [None, 'false', 'true', '', '1', 'TRUE'])
+def test_analytics_opt_in_uses_only_validated_production_file(host, monkeypatch, value):
+    helper, release, *_ = host
+    envfile = helper.APP / '.env.production'
+    if value is not None:
+        envfile.write_text(envfile.read_text() + f'VITE_A7S_ENABLED={value}\n')
+    monkeypatch.setenv('VITE_A7S_ENABLED', 'true')
+    if value not in (None, 'false', 'true'):
+        with pytest.raises(ValueError, match='invalid VITE_A7S_ENABLED'):
+            helper.settings()
+        return
+    assert helper.settings().get('VITE_A7S_ENABLED') == value
+    calls = []
+    monkeypatch.setattr(helper, 'run', lambda argv, **kwargs: calls.append((argv, kwargs)))
+    release.compose('config')
+    argv, options = calls[-1]
+    assert argv[argv.index('--env-file') + 1] == str(envfile)
+    assert 'VITE_A7S_ENABLED' not in options['env']
+
+
 def test_receiver_protocol_scopes_preview_initialization_and_ids():
     receiver = module('oracle-deploy-receiver')
     hashes = ' ' + 'b' * 64 + ' ' + 'c' * 64
@@ -308,6 +329,27 @@ def test_shared_preview_config_requires_pr_and_pins_known_hosts(local_config):
     assert 'UserKnownHostsFile=' + context['ORACLE_KNOWN_HOSTS'] in args
     assert not any(arg.startswith('ProxyCommand=') for arg in args)
     assert '-tt' not in args
+
+
+def test_production_ssh_uses_tunnel_with_existing_host_pin(local_config):
+    local = module('deploy-oracle-release')
+    context = local.validate(local_config)
+    assert context['ORACLE_SSH_TARGET'] == local_config['ORACLE_SSH_TARGET']
+    args = local.ssh_args(context)
+    assert [a for a in args if a.startswith('ProxyCommand=')] == [
+        'ProxyCommand=/usr/local/bin/cloudflared access ssh --hostname ssh-prod.example.org']
+    assert 'StrictHostKeyChecking=yes' in args
+    assert 'UserKnownHostsFile=' + local_config['ORACLE_KNOWN_HOSTS'] in args
+    del context['ORACLE_PRODUCTION_SSH_TUNNEL']
+    with pytest.raises(KeyError):
+        local.ssh_args(context)
+
+
+@pytest.mark.parametrize('host', ['', '127.0.0.1', '-o.example.org', 'ssh.example.org;id',
+                                  'ssh.example.org --url x', 'ssh-test-openqms.smartindustry.world'])
+def test_production_rejects_missing_or_unsafe_tunnel(local_config, host):
+    with pytest.raises(ValueError, match='production SSH tunnel'):
+        module('deploy-oracle-release').validate(dict(local_config, ORACLE_PRODUCTION_SSH_TUNNEL=host))
 
 
 def test_cloudflare_proxy_is_only_for_pinned_mac_preview(local_config):

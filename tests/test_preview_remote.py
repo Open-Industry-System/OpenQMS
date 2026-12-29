@@ -238,6 +238,7 @@ class PreviewRemoteTests(unittest.TestCase):
                 self.assertEqual(backend[-1],str(obj.source/'backend'))
                 self.assertEqual(web[-1],str(obj.source/'.'))
                 self.assertFalse(any(arg.startswith('VITE_PUBLIC_DEMO_') for arg in build_args(backend)))
+                self.assertFalse(any(arg.startswith('VITE_A7S_ENABLED') for arg in build_args(web)))
                 demo_args = [arg for arg in build_args(web) if arg.startswith('VITE_PUBLIC_DEMO_')]
                 if lease is None:
                     self.assertEqual(demo_args, [])
