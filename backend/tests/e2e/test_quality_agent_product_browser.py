@@ -114,7 +114,9 @@ async def wait_for_vite(process, address):
             if process.returncode is not None:
                 pytest.fail("Owned Vite exited during setup")
             try:
-                if (await client.get(address, timeout=1)).status_code == 200:
+                response = await client.get(address, timeout=1)
+                if response.status_code == 200:
+                    assert '/assets/index-' in response.text, "Owned Vite must serve the built app"
                     return
             except httpx.HTTPError:
                 pass
@@ -226,21 +228,31 @@ async def test_quality_agent_product_browser(local_trial_server, tmp_path, monke
         "OPENQMS_AGENT_BROWSER_EXECUTABLE": str(chromium),
     })
 
+    vite_cli = str(frontend / "node_modules/vite/bin/vite.js")
+    assets = str(tmp_path / "frontend")
+    build = vite = browser = None
     with (tmp_path / "vite.log").open("wb") as log:
-        vite = await asyncio.create_subprocess_exec(
-            "node", str(frontend / "node_modules/vite/bin/vite.js"),
-            "--host", "127.0.0.1", "--port", str(port), "--strictPort",
-            cwd=frontend, env=env, stdout=log, stderr=log,
-        )
-        browser = None
         try:
-            await wait_for_vite(vite, address)
-            browser = await asyncio.create_subprocess_exec(
-                "node", str(frontend / "node_modules/@playwright/test/cli.js"),
-                "test", *browser_args,
-                cwd=frontend, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(browser.communicate(), 180)
+            # Bundle once so isolated browser contexts do not repeatedly load the Vite module graph.
+            # Keep the dev tenant header used by the owned backend.
+            async with asyncio.timeout(180):
+                build = await asyncio.create_subprocess_exec(
+                    "node", vite_cli, "build", "--outDir", assets,
+                    cwd=frontend, env={**env, "NODE_ENV": "development"}, stdout=log, stderr=log,
+                )
+                assert await build.wait() == 0, "Owned frontend build failed"
+                vite = await asyncio.create_subprocess_exec(
+                    "node", vite_cli, "preview", "--outDir", assets,
+                    "--host", "127.0.0.1", "--port", str(port), "--strictPort",
+                    cwd=frontend, env=env, stdout=log, stderr=log,
+                )
+                await wait_for_vite(vite, address)
+                browser = await asyncio.create_subprocess_exec(
+                    "node", str(frontend / "node_modules/@playwright/test/cli.js"),
+                    "test", *browser_args,
+                    cwd=frontend, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await browser.communicate()
             (tmp_path / "browser.json").write_bytes(stdout)
             (tmp_path / "browser.stderr.log").write_bytes(stderr)
             report = json.loads(stdout)
@@ -260,6 +272,8 @@ async def test_quality_agent_product_browser(local_trial_server, tmp_path, monke
             if browser is not None and browser.returncode is None:
                 browser.kill()
                 await browser.wait()
-            await stop_vite(vite)
+            for process in (vite, build):
+                if process is not None:
+                    await stop_vite(process)
             for credential in ("installation.secret", "admin.jwt"):
                 (tmp_path / credential).unlink(missing_ok=True)

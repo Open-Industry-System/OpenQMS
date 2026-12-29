@@ -56,7 +56,7 @@ visual category.
   the root.
 - **FMEA family** — `fmea/` (effect-lines editor shared by D/P),
   `dfmea/` (DFMEA wizard sidebar, structure tree, parameter diagram,
-  smart-suggestion dropdown, scope tags, AI inline recs),
+  `SmartSuggestionDropdown.tsx` for field suggestions, scope tags),
   `pfmea/` (PFMEA function-tree editor, guidance card, wizard sidebar,
   risk table).
 - **Persistent Agent tasks** — `agent/` is mounted by AppLayout. Its provider
