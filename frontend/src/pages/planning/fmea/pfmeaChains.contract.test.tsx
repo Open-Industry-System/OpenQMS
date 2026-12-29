@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { App } from "antd";
+import { App, ConfigProvider } from "antd";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -51,6 +51,14 @@ function fmeaRoute(page: ReactElement, visit: string) {
   );
 }
 
+function editorVisit(visit: string) {
+  return (
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      {fmeaRoute(<FMEAEditorPage />, visit)}
+    </ConfigProvider>
+  );
+}
+
 async function openRiskAnalysis() {
   const wizard = within(render(fmeaRoute(<PFMEAWizardPage />, "wizard")).container);
   fireEvent.click(await wizard.findByText("Risk Analysis"));
@@ -81,14 +89,24 @@ it("PF-03 重排 OP20 后，工序与编辑器风险行顺序一致并保留工�
 
 it("PF-04 删除人员起因并保存重开，保留设备起因及两条链共享的后果", { timeout: 12_000 }, async () => {
   let doc = pumpDraft();
+  // Keep the process structure, including the OP30 detection reference, while rendering only the chains under test.
+  const otherRiskNodes = new Set([
+    "op10-mode", "op10-effect", "op10-cause", "op10-pc", "op10-dc",
+    "op30-mode", "op30-effect", "op30-cause", "op30-pc", "op30-dc",
+  ]);
+  doc.graph_data.nodes = doc.graph_data.nodes.filter(({ id }) => !otherRiskNodes.has(id));
+  doc.graph_data.edges = doc.graph_data.edges.filter(({ source, target }) =>
+    !otherRiskNodes.has(source) && !otherRiskNodes.has(target),
+  );
   vi.mocked(getFMEA).mockImplementation(async () => structuredClone(doc));
   vi.mocked(updateFMEA).mockImplementation(async (_, changes) => {
     doc = { ...doc, ...structuredClone(changes) };
     return structuredClone(doc);
   });
-  const visit = render(fmeaRoute(<FMEAEditorPage />, "initial"));
+  // The mocked request resolves immediately. Flush the editor render before querying the risk table.
+  const visit = await act(async () => render(editorVisit("initial")));
   const editor = within(visit.container);
-  const rowA = within((await editor.findByDisplayValue(causeA)).closest("tr")!);
+  const rowA = within(editor.getByDisplayValue(causeA).closest("tr")!);
   const rowB = within(editor.getByDisplayValue(causeB).closest("tr")!);
   expect(rowA.getByDisplayValue("换班点检")).toBeInTheDocument();
   expect(rowA.getByDisplayValue("OP30 下线气密试验")).toBeInTheDocument();
@@ -98,15 +116,17 @@ it("PF-04 删除人员起因并保存重开，保留设备起因及两条链共�
   expect(rowB.getByText("64")).toBeInTheDocument();
 
   fireEvent.click(rowB.getByRole("button", { name: "Delete Failure Cause" }));
-  fireEvent.click(await screen.findByRole("button", { name: "OK" }));
+  const confirmation = screen.getByText("Confirm delete this row?").closest<HTMLElement>(".ant-popconfirm")!;
+  fireEvent.click(within(confirmation).getByRole("button", { name: "OK" }));
+  const actions = within(visit.container.querySelector<HTMLElement>(".qf-page__actions")!);
   await act(async () => {
-    fireEvent.click(editor.getByRole("button", { name: /save/i }));
+    fireEvent.click(actions.getByRole("button", { name: /save$/i }));
   });
   expect(updateFMEA).toHaveBeenCalledOnce();
 
   // A new route visit reloads the saved graph in the same test-owned root.
-  visit.rerender(fmeaRoute(<FMEAEditorPage />, "reopened"));
-  const surviving = within((await editor.findByDisplayValue(causeA)).closest("tr")!);
+  await act(async () => visit.rerender(editorVisit("reopened")));
+  const surviving = within(editor.getByDisplayValue(causeA).closest("tr")!);
   expect(surviving.getByDisplayValue("OP30 下线气密试验")).toBeInTheDocument();
   expect(surviving.getByText("160")).toBeInTheDocument();
   expect(editor.queryByDisplayValue(causeB)).not.toBeInTheDocument();
@@ -114,6 +134,7 @@ it("PF-04 删除人员起因并保存重开，保留设备起因及两条链共�
     severity_plant: 5, severity_customer: 8, severity_user: 6,
   });
   expect(doc.graph_data.edges).toContainEqual({ source: "mode", type: "EFFECT_OF", target: "effect" });
+  expect(doc.graph_data.nodes.find(({ id }) => id === "dc-a")).toMatchObject({ process_step_id: "op30" });
 });
 
 it("PF-05 三方影响为 5、8、6 时综合 S=8，调整 O 或 D 不改变严重度", async () => {
