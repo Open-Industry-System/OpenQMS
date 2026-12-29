@@ -56,7 +56,7 @@ visual category.
   the root.
 - **FMEA family** — `fmea/` (effect-lines editor shared by D/P),
   `dfmea/` (DFMEA wizard sidebar, structure tree, parameter diagram,
-  smart-suggestion dropdown, scope tags, AI inline recs),
+  `SmartSuggestionDropdown.tsx` for field suggestions, scope tags),
   `pfmea/` (PFMEA function-tree editor, guidance card, wizard sidebar,
   risk table).
 - **Persistent Agent tasks** — `agent/` is mounted by AppLayout. Its provider
@@ -82,7 +82,10 @@ visual category.
 - **Dashboard** — `dashboard/` (grid, KPI card, widget wrapper, widget
   library panel, recent-actions list, risk list, plus a `widgets/`
   bundle holding every concrete widget + a `registry.ts` that maps
-  widget ids to components).
+  widget ids to components). The grid uses types from
+  `react-grid-layout/legacy`. Keep the direct `react-resizable` style
+  dependency aligned with the version used by the grid so both use one
+  installation.
 - **Collaboration & versioning** — `collaboration/` (active-user
   indicator, collaboration bar, conflict modal),
   `version/` (create-version modal, rollback confirm, sync preview

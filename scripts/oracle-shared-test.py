@@ -42,8 +42,10 @@ def eligible_releases(api, gate_api, *, only_pr=None):
         )['workflow_runs']
         for run in runs:
             try:
-                plan = ACCEPTANCE['test_plan'](pr.get('body'))
                 authorized = GATE['verify'](gate_api, run['id'], api.repo)
+                plan = ACCEPTANCE['test_plan'](pr.get('body'))
+            except GATE['PreviewNotRequired']:
+                break
             except ValueError as error:
                 print(f'PR #{pr["number"]} is not eligible from CI {run["id"]}: {error}')
                 continue
@@ -120,7 +122,19 @@ def queue_call(payload):
         raise RuntimeError(f'Oracle shared test queue {payload["action"]} rejected')
     if len(result.stdout) > 4096:
         raise ValueError('invalid Oracle queue response size')
-    return json.loads(result.stdout)
+    reply = json.loads(result.stdout)
+    if payload['action'] in {'status', 'ready', 'released'}:
+        if not isinstance(reply, dict):
+            raise ValueError('invalid Oracle queue response')
+        # Keep operational signals out of receipts and never echo SSH output.
+        free = reply.pop('low_disk_mib', None)
+        if type(free) is int and free >= 0:
+            print(f'::warning::共享测试机磁盘可用空间仅剩 {free} MiB，请核对预览存储和构建缓存。')
+        if reply.pop('disk_check_failed', False) is True:
+            print('::warning::共享测试机磁盘检查失败，请在宿主核对可用空间。')
+        if reply.pop('cache_prune_failed', False) is True:
+            print('::warning::共享测试机构建缓存回收失败，请检查 openqms-preview-builder。')
+    return reply
 
 
 def deploy(slot, run_id):
@@ -446,6 +460,32 @@ def reconcile(api, get_eligible, host, deploy_release, check_health, evidence_fi
     print(f'PR #{slot["pr"]} occupies the shared test slot')
 
 
+def review_ci(api, destination):
+    """Only a successful current PR CI event may spend preview model quota."""
+    if os.environ.get('GITHUB_EVENT_NAME') != 'workflow_run' or os.environ.get('GITHUB_REF') != 'refs/heads/main':
+        raise ValueError('trusted CI event required')
+    run_id = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['workflow_run']['id']
+    plan, pr, _ = GATE['verified_candidate'](api, run_id, api.repo)
+    if (plan['kind'] != 'preview' or pr['base']['sha'] != os.environ['GITHUB_SHA']
+            or pr['base']['repo']['full_name'] != api.repo or pr.get('draft')):
+        return
+
+    def review(key, files):
+        try:
+            answer = queue_call(dict(action='review-pr', files=files))
+            ACCEPTANCE['POLICY']['review_decision'](answer, files)
+        except (OSError, RuntimeError, ValueError, TypeError, subprocess.TimeoutExpired):
+            # No raw SSH, prompt, model output or provider details in the receipt.
+            answer = {}
+        receipt = dict(key=key, model=ACCEPTANCE['POLICY']['MODEL'], answer=answer)
+        destination.write_text(json.dumps(receipt))
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            print(f'review_key={key}', file=output)
+        return answer
+
+    ACCEPTANCE['classify'](api, pr, reviewer=review)
+
+
 def retry_pr_number(value):
     # Actions can serialize a whole workflow input as a zero-fraction decimal.
     # Keep exact integer semantics so a fraction cannot select a different PR.
@@ -457,6 +497,7 @@ def retry_pr_number(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--review-ci', type=Path)
     parser.add_argument('--check-comment', action='store_true', help='read-only PR command validation')
     parser.add_argument('--list', action='store_true', help='read-only eligibility check')
     parser.add_argument('--retry-pr', type=retry_pr_number, default=0)
@@ -464,6 +505,8 @@ def main():
     parser.add_argument('--d4-evidence', type=Path)
     args = parser.parse_args()
     api = ACCEPTANCE['API']()
+    if args.review_ci:
+        return review_ci(api, args.review_ci)
     if args.check_comment:
         authorize_comment(api, comment_event())
         return

@@ -680,6 +680,9 @@ def test_rendered_production_compose_contract(tmp_path):
     assert rendered["networks"]["scan"]["internal"]
     assert {name for name, svc in services.items() if "scan" in svc["networks"]} == {"backend", "clamav"}
     assert set(services["clamav"]["networks"]) == {"scan", "scan_updates"}
+    scanner_probe = services["clamav"]["healthcheck"]["test"]
+    assert scanner_probe[0] == "CMD-SHELL"
+    assert "127.0.0.1 3310" in scanner_probe[1] and "PONG" in scanner_probe[1]
     _assert_healthy_dependencies(
         services["graph-worker"]["depends_on"], {"db", "neo4j"}
     )

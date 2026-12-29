@@ -566,3 +566,14 @@ def test_authorize_workflow_step_outputs_only_release_plans(tmp_path, plan):
         assert result.returncode == 0, result.stderr
         assert output.read_text().splitlines() == [f'{key}={plan[key]}' for key in ('sha', 'kind', 'pr')]
         assert not summary.exists()
+
+
+def test_auto_classification_skips_publication_and_blocks_deploy_recheck(monkeypatch, capsys):
+    api = preview_api()
+    api.data['/pulls/7'].update(changed_files=1, body='')
+    api.data[f'/compare/{BASE}...{HEAD}?per_page=1'] = dict(files=[dict(filename='docs/guide.md', status='added')])
+    invoke_gate(monkeypatch, api, '--report-superseded')
+    result = json.loads(capsys.readouterr().out)
+    assert result == dict(outcome='superseded', reason='仅涉及文档')
+    with pytest.raises(gate.PreviewNotRequired):
+        invoke_gate(monkeypatch, api, '--check-only')

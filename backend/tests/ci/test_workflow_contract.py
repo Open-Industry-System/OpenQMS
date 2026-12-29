@@ -179,6 +179,16 @@ def test_backend_uses_a_verified_random_port_database_before_every_database_cons
     _assert_disabled_provider_environment(prepare)
 
 
+def test_frontend_typecheck_must_pass_before_bundling() -> None:
+    steps = _named_steps(_jobs(_load_workflow(AUTOMATIC_PATH))['frontend-checks'])
+    assert list(steps).index('TypeScript check') < list(steps).index('Build check')
+    for name, kind in [('TypeScript check', 'tsc'), ('Build check', 'build')]:
+        step = steps[name]
+        assert f'-m tests.ci.acceptance_evidence frontend {kind}' in str(step['run'])
+        assert not step.get('continue-on-error')
+        assert 'if' not in step
+
+
 def test_frontend_uses_its_lockfile_without_falling_back_to_npm_install() -> None:
     frontend = _jobs(_load_workflow(AUTOMATIC_PATH))['frontend-checks']
     steps = _named_steps(frontend)
