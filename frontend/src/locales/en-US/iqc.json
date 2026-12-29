@@ -1,4 +1,38 @@
 {
+  "investigation": {
+    "prepare": "Prepare investigation",
+    "title": "Incoming inspection investigation advice",
+    "facts": "Formal inspection records",
+    "part": "Part",
+    "lot": "Lot",
+    "date": "Inspection date",
+    "observation": "Recorded observation",
+    "concession": "A concession is recorded. Verify the actual disposition separately.",
+    "original": "Original inspection",
+    "reinspection": "Reinspection",
+    "gaps": "Evidence to verify",
+    "gap": {
+      "part": "Part not recorded",
+      "lot": "Lot not recorded",
+      "observed_date": "Inspection date not recorded",
+      "observation": "Observable defect not recorded",
+      "reinspection": "Verify the reinspection relationship or decision",
+      "amendment": "Review the inspection amendment before drafting"
+    },
+    "step": {
+      "check_existing": "Check for an existing investigation",
+      "review_existing": "Review and supplement the existing investigation",
+      "complete_evidence": "Complete the inspection evidence first",
+      "verify_reinspection": "Verify the reinspection scope and decision first"
+    },
+    "draft": "8D D2 problem description draft",
+    "review": "Review the draft against the formal inspection records. Copying it leaves the 8D and inspection disposition unchanged.",
+    "confirm": "Review and copy the D2 draft",
+    "copied": "D2 draft copied",
+    "manualCopy": "Current version verified. Copy the draft manually.",
+    "unavailable": "Investigation evidence is currently unavailable. Prepare it again.",
+    "retry": "Prepare again"
+  },
   "intake": {
     "receiptSource": "Receipt source",
     "purchase": "ERP purchase order line",

@@ -47,6 +47,48 @@ async function openInspection(page: Page, incomingInspection: IncomingInspection
 test.describe("来料检验判定与历史", () => {
   test.use({ storageState: "e2e/.storage-state/admin.json" });
 
+  test("IQC-19 默认关闭时检验详情不提供准备调查", async ({ page, incomingInspection }) => {
+    const main = await openInspection(page, incomingInspection);
+    await expect(main.getByRole("button", { name: "准备调查" })).toHaveCount(0);
+  });
+
+  test("IQC-19 核对 D2 草稿后复制，旧版本被拒绝时清除内容", async ({ page, context, incomingInspection }) => {
+    const path = `/api/iqc/inspections/${incomingInspection.inspection_id}`;
+    const version = "b".repeat(64);
+    const draft = "合成记录：密封圈批次 L1120 表面黑点，来料检验拒收。";
+    let confirms = 0;
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.route(url => url.pathname === path, async route => {
+      const detail = await route.fetch();
+      await route.fulfill({ response: detail, json: { ...await detail.json(), investigation_available: true } });
+    });
+    await page.route(url => url.pathname === `${path}/investigations/preview`, route => route.fulfill({ json: {
+      version, d2_draft: draft, gaps: [], next_step: "review_existing",
+      facts: { part: "密封圈", lot: "L1120", inspection_date: "2026-12-29", observation: "表面黑点", concession_recorded: false },
+      records: [{ number: incomingInspection.inspection_no, outcome: "rejected", is_reinspection: false }],
+      investigations: [{ number: "SCAR-E2E-001", href: "/scars/00000000-0000-4000-8000-000000000001" }],
+    } }));
+    await page.route(url => url.pathname === `${path}/investigations/confirm`, route => {
+      expect(route.request().postDataJSON()).toEqual({ version });
+      confirms += 1;
+      return confirms === 1 ? route.fulfill({ json: { d2_draft: draft } }) : route.fulfill({ status: 409 });
+    });
+    const main = await openInspection(page, incomingInspection);
+    await main.getByRole("button", { name: "准备调查" }).click();
+    const drawer = page.getByRole("dialog", { name: "来料调查建议" });
+    const text = drawer.getByRole("textbox", { name: "8D D2 问题描述草稿" });
+    await expect(text).toHaveValue(draft);
+    await expect(drawer.getByText("表面黑点", { exact: true })).toBeVisible();
+    await expect(drawer.getByRole("link", { name: "SCAR-E2E-001" })).toBeVisible();
+    expect(confirms).toBe(0);
+    await drawer.getByRole("button", { name: "核对后复制 D2 草稿" }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(draft);
+    await drawer.getByRole("button", { name: "核对后复制 D2 草稿" }).click();
+    await expect(drawer.getByText("调查资料当前不可用，请重新准备。")).toBeVisible();
+    await expect(text).toHaveCount(0);
+    expect(confirms).toBe(2);
+  });
+
   test("IQC-01 新建检验单的末项可达，底部按钮始终在窗口内", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.addInitScript(() => localStorage.setItem("openqms_locale", "zh-CN"));
