@@ -39,6 +39,8 @@ async def _get_scoped_ppap(db: AsyncSession, ppap_id: uuid.UUID, scope: RequestS
 
 def _to_response(ppap) -> ppap_schemas.PPAPResponse:
     """Convert SupplierPPAPSubmission ORM object with loaded supplier and elements to PPAPResponse."""
+    if ppap is None:  # A scope change can invalidate a reference on the post-commit reload.
+        raise HTTPException(404, "PPAP not found")
     return ppap_schemas.PPAPResponse(
         submission_id=ppap.submission_id,
         ppap_no=ppap.ppap_no,

@@ -806,3 +806,58 @@ async def test_iqc04_expiry_requires_elapsed_deadline_even_after_forwarding(iqc_
     assert (await case.api.post(path, headers=case.engineer)).status_code == 400
     await case.db.refresh(profile)
     assert profile.current_aql == 1.0
+
+
+@pytest.mark.parametrize(("actor", "status"), [
+    ("engineer", "pending"), ("manager", "pending"), ("manager", "forwarded"),
+])
+async def test_iqc04_expired_recommendation_cannot_be_approved_before_cleanup(iqc_case, actor, status):
+    case = iqc_case
+    profile = await seed_aql_profile(case)
+    rec = await seed_reduce_recommendation(case, profile)
+    rec.status = status
+    if actor == "engineer":
+        rec.direction = "tighten"
+        rec.approval_level = "engineer"
+        rec.recommended_aql = 0.65
+        rec.evidence = {"target_state": "tightened"}
+    rec.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await case.db.flush()
+    response = await case.api.post(f"{RECOMMENDATIONS}/{rec.recommendation_id}/{actor}-approve",
+                                   headers=getattr(case, actor), json={"reason": REVIEW_REASON})
+    assert response.status_code == 400 and "过期" in response.text, response.text
+    await case.db.refresh(profile)
+    await case.db.refresh(rec)
+    assert rec.status == status and rec.effective_from is None
+    assert rec.manager_decision is None and rec.engineer_decision is None
+    assert profile.current_aql == 1.0
+    assert not await case.db.scalar(select(AuditLog.record_id).where(
+        AuditLog.record_id == rec.recommendation_id, AuditLog.action == "AQL_REC_APPROVE"))
+    if actor == "manager" and status == "pending":
+        forward = await case.api.post(f"{RECOMMENDATIONS}/{rec.recommendation_id}/forward", headers=case.engineer)
+        assert forward.status_code == 400 and "过期" in forward.text
+    expired = await case.api.post(f"{RECOMMENDATIONS}/{rec.recommendation_id}/expired", headers=case.engineer)
+    assert json_ok(expired)["status"] == "expired"
+
+
+async def test_iqc04_expiry_boundary_after_lock_wait(iqc_case, monkeypatch):
+    from app.services import iqc_aql_service as aql
+
+    case = iqc_case
+    rec = await seed_reduce_recommendation(case, await seed_aql_profile(case))
+    original = aql.RecommendationManager._get_rec
+
+    class Deadline(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return rec.expires_at
+
+    async def waited(*args):
+        locked = await original(*args)
+        monkeypatch.setattr(aql, "datetime", Deadline)
+        return locked
+
+    monkeypatch.setattr(aql.RecommendationManager, "_get_rec", staticmethod(waited))
+    response = await case.api.post(f"{RECOMMENDATIONS}/{rec.recommendation_id}/manager-approve",
+                                   headers=case.manager, json={"reason": REVIEW_REASON})
+    assert response.status_code == 400 and "过期" in response.text, response.text

@@ -267,6 +267,20 @@ def _audit(db: AsyncSession, attachment: AgentTaskAttachment, actor_id: UUID, ac
     ))
 
 
+async def admit_upload_attempt(db: AsyncSession, scope: RequestScope, task_id: UUID) -> None:
+    """Authorize before reading the stream. No DB lock spans multipart input."""
+    task = await task_service.get_task_for_view(db, scope, task_id)
+    if task.status not in {"ready", "paused"}:
+        raise AttachmentTaskStateError("task is not accepting attachments")
+    try:
+        await attachment_budget.charge_attempt(db, scope.user.user_id)
+        # A later parser, storage or scanner failure must not refund an attempt.
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise
+
+
 async def reserve_upload(db: AsyncSession, scope: RequestScope, task_id: UUID) -> ReservedAttachment:
     """Reserve task/principal quota and commit without taking scanner capacity."""
     binding = db.info.get("tenant_binding")
@@ -286,6 +300,12 @@ async def reserve_upload(db: AsyncSession, scope: RequestScope, task_id: UUID) -
         if task.status not in {"ready", "paused"}:
             raise AttachmentTaskStateError("task is not accepting attachments")
         now = _now()
+        # Serialized by the task lock. Include rejected, expired and purged
+        # records; those remain part of the immutable lifecycle history.
+        if await db.scalar(select(AgentTaskAttachment.attachment_id).where(
+            AgentTaskAttachment.task_id == task_id,
+        ).offset(attachment_budget.TASK_HISTORY_LIMIT - 1).limit(1)) is not None:
+            raise AttachmentCapacityError("task attachment history full")
         active_count = await db.scalar(
             select(func.count()).select_from(AgentTaskAttachment).where(
                 AgentTaskAttachment.task_id == task.task_id,

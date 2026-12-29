@@ -500,3 +500,131 @@ async def test_ppap16_tenant_boundary_applies_to_listing_details_and_attachment_
         await reader.execute(text(set_search_path_sql(tenant_a.schema_name).replace("SET ", "SET LOCAL ", 1)))
         _, current, audits = await stored_state(reader, submission_a, evidence_a)
     assert current.file_url == evidence_a.file_url and audits == set()
+
+
+async def test_ppap16_supplier_must_cover_the_target_line_before_creation(db, scope, send):
+    users, lines = scope
+    users["creator"] = await add_actor(db, "creator", PermissionLevel.CREATE, lines["pump"])
+    other, _ = await add_submission(db, lines["other_line"], users["other_line"])
+    foreign, _ = await add_submission(db, lines["other_factory"], users["other_factory"])
+    supplier = await db.get(Supplier, other.supplier_id)
+    supplier.product_scope = lines["other_line"].code
+    await db.flush()
+    part_no = f"PV42-{uuid4().hex[:8]}"
+    payload = {"part_no": part_no, "part_name": "泵体", "product_line_code": lines["pump"].code}
+    denied = [await send("creator", "POST", PATH, json=payload | {"supplier_id": str(identity)})
+              for identity in (supplier.supplier_id, foreign.supplier_id, uuid4())]
+    assert all(reply.status_code == 400 for reply in denied)
+    assert len({reply.text for reply in denied}) == 1
+    assert not await db.scalar(select(SupplierPPAPSubmission.submission_id).where(
+        SupplierPPAPSubmission.part_no == part_no,
+    ))
+    assert not await db.scalar(select(AuditLog.log_id).where(
+        AuditLog.operated_by == users["creator"].user_id, AuditLog.table_name == "supplier_ppap_submissions",
+    ))
+    supplier.product_scope = lines["pump"].code
+    await db.flush()
+    created = details(await send("creator", "POST", PATH, json=payload | {"supplier_id": str(supplier.supplier_id)}))
+    assert created["supplier_name"] == supplier.name and created["supplier_no"] == supplier.supplier_no
+
+
+async def test_ppap16_supplier_scope_limits_a_draft_move_even_with_both_lines(db, scope, send):
+    users, lines = scope
+    user = users["engineer"]
+    target = lines["other_line"].code
+    db.add(UserProductLine(user_id=user.user_id, product_line_code=target))
+    submission, evidence = await add_submission(db, lines["pump"], user)
+    supplier = await db.get(Supplier, submission.supplier_id)
+    supplier.product_scope = lines["pump"].code
+    await db.flush()
+    before = await stored_state(db, submission, evidence)
+    url = f"{PATH}/{submission.submission_id}"
+    payload = {"product_line_code": target, "customer_name": "其他客户"}
+    denied = await send("engineer", "PUT", url, json=payload)
+    assert (denied.status_code, await stored_state(db, submission, evidence)) == (400, before)
+    supplier.product_scope = None
+    await db.flush()
+    moved = details(await send("engineer", "PUT", url, json=payload))
+    assert moved["product_line_code"] == target
+
+
+async def test_ppap16_supplier_with_restricted_scope_cannot_bind_an_unassigned_draft(db, scope):
+    from app.services import ppap_service
+
+    users, lines = scope
+    submission, evidence = await add_submission(db, lines["pump"], users["engineer"])
+    supplier = await db.get(Supplier, submission.supplier_id)
+    supplier.product_scope = lines["pump"].code
+    await db.flush()
+    before = await stored_state(db, submission, evidence)
+    with pytest.raises(ValueError, match="供应商"):
+        await ppap_service.update_ppap(db, submission, user_id=users["engineer"].user_id, product_line_code=None)
+    with pytest.raises(ValueError, match="供应商"):
+        await ppap_service.create_ppap(
+            db, supplier_id=supplier.supplier_id, factory_id=supplier.factory_id,
+            user_id=users["engineer"].user_id, part_no="PV42", part_name="泵体",
+        )
+    assert await stored_state(db, submission, evidence) == before
+
+
+@pytest.mark.parametrize("outside", ["other_line", "other_factory"])
+async def test_ppap16_supplier_scope_change_quarantines_historical_references(db, scope, send, outside):
+    users, lines = scope
+    submission, evidence = await add_submission(db, lines["pump"], users["engineer"])
+    supplier = await db.get(Supplier, submission.supplier_id)
+    supplier.factory_id = lines[outside].factory_id
+    supplier.product_scope = lines[outside].code if outside == "other_line" else None
+    await db.flush()
+    before = await stored_state(db, submission, evidence)
+    url = f"{PATH}/{submission.submission_id}"
+    listing = details(await send("viewer", "GET", PATH, params={"supplier_id": str(submission.supplier_id)}))
+    assert (listing["total"], listing["items"]) == (0, [])
+    assert (await send("viewer", "GET", url)).status_code == 404
+    assert (await send("engineer", "PUT", url, json={"notes": "不可见"})).status_code == 404
+    assert await stored_state(db, submission, evidence) == before
+
+
+async def test_ppap16_supplier_change_during_creation_is_checked_under_lock(mig_db_url):
+    from app.services import ppap_service
+
+    engine = create_async_engine(mig_db_url)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(database.Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with sessions() as setup:
+            factory = Factory(code="P16-RACE", name="苏州工厂")
+            setup.add(factory)
+            await setup.flush()
+            line = ProductLine(code="P16-A", name="泵阀线", factory_id=factory.id)
+            other = ProductLine(code="P16-B", name="其他线", factory_id=factory.id)
+            setup.add_all([line, other])
+            await setup.flush()
+            user = await add_actor(setup, "creator", PermissionLevel.CREATE, line)
+            submission, _ = await add_submission(setup, line, user)
+            await setup.commit()
+
+        tag = f"ppap16-{uuid4().hex[:8]}"
+        async with sessions() as writer, sessions() as locker:
+            await writer.execute(text("SELECT set_config('application_name', :tag, true)"), {"tag": tag})
+            cached = await writer.get(Supplier, submission.supplier_id)
+            supplier = await locker.get(Supplier, submission.supplier_id, with_for_update=True)
+            supplier.product_scope = other.code
+            await locker.flush()
+            task = asyncio.create_task(ppap_service.create_ppap(
+                writer, supplier_id=cached.supplier_id, factory_id=factory.id, product_line_code=line.code,
+                user_id=user.user_id, part_no="PV42-RACE", part_name="泵体",
+            ))
+            try:
+                await asyncio.wait_for(wait_until_decisions_overlap(sessions, tag, [task]), timeout=10)
+            finally:
+                await locker.commit()
+                result, = await asyncio.gather(task, return_exceptions=True)
+            assert isinstance(result, ValueError) and "供应商" in str(result)
+
+        async with sessions() as observer:
+            assert not await observer.scalar(select(SupplierPPAPSubmission.submission_id).where(
+                SupplierPPAPSubmission.part_no == "PV42-RACE",
+            ))
+    finally:
+        await engine.dispose()

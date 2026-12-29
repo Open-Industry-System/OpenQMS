@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.permissions import PermissionLevel
 from app.database import get_tenant_aware_session
 from app.models.audit import AuditLog
 from app.models.control_plan import ControlPlan, ControlPlanItem
@@ -23,6 +24,7 @@ from app.schemas.control_plan import (
 )
 from app.services.cp_validation.engine import CPValidationEngine
 from app.services.cp_validation.rule_engine import rule_r001_control_method, rule_r002_reaction_plan
+from app.services.cp_validation.source import require_source
 from app.services.product_line_service import lock_candidate_scopes, validate_product_line
 from app.services.version_service import (
     create_cp_version,
@@ -79,6 +81,7 @@ async def create_control_plan(
     """Create a new ControlPlan. Use provided document_no if given, else auto-generate."""
     await lock_candidate_scopes(db, [(factory_id, data.product_line_code)])
     await validate_product_line(db, data.product_line_code)
+    await require_source(db, user_id, data.fmea_ref_id, factory_id, data.product_line_code, PermissionLevel.CREATE)
     document_no = data.document_no if data.document_no else await generate_document_no(db)
 
     cp = ControlPlan(
@@ -233,6 +236,9 @@ async def update_control_plan(
     if requested_product_line and requested_product_line != observed_product_line:
         if await get_latest_approved_cp_version(db, cp):
             raise ValueError("已发布的控制计划不能迁移产品线，请为目标产品线新建计划。")
+    await require_source(
+        db, user_id, data.fmea_ref_id or fresh.fmea_ref_id, fresh.factory_id, requested_product_line or observed_product_line,
+    )
     if data.items is None and requested_product_line and requested_product_line != observed_product_line:
         existing_items = await db.scalars(select(ControlPlanItem).where(ControlPlanItem.cp_id == cp.cp_id))
         await check_measurement_links(db, cp, requested_product_line, [
@@ -434,6 +440,7 @@ async def update_control_plan(
                 detail={"reason": "User confirmed overwrite after conflict detection"},
             )
 
+    await require_source(db, user_id, cp.fmea_ref_id, cp.factory_id, cp.product_line_code)
     await db.commit()
     await db.refresh(cp, ["updated_at", "items"])
 
@@ -690,7 +697,7 @@ async def revise_control_plan(db: AsyncSession, cp: ControlPlan, reason: str, us
         raise ValueError("控制计划缺少批准快照，无法从正式版本开启修订。")
     if base.header_snapshot.get("product_line_code") not in (None, cp.product_line_code):
         raise ValueError("当前产品线与已批准版本不一致，无法开启修订。")
-    await restore_control_plan_snapshot(db, cp, base, revising=True)
+    await restore_control_plan_snapshot(db, cp, base, revising=True, user_id=user_id)
     cp.status = "draft"
     cp.version = base.major_no + 1
     # Keep the last approval and its PFMEA source available during the revision.

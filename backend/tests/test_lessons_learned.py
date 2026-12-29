@@ -181,7 +181,7 @@ class TestAuditFindingSource:
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_audit_id_is_real_audit_plan_id(self):
+    async def test_audit_id_is_real_audit_plan_id(self, monkeypatch):
         """Verify embed([text]) protocol, CAST(:query_vector AS vector), and real audit_id."""
         from app.services.lessons_learned.sources.audit_finding import AuditFindingSource
 
@@ -193,7 +193,12 @@ class TestAuditFindingSource:
         embedding.embed = AsyncMock(return_value=[[0.1, 0.2, 0.3]])
 
         db = AsyncMock()
-        row = (finding_id, "焊接不良发现", "AP-2026-001", "DC-DC-100", "internal", real_audit_id, 0.85)
+        from app.services.lessons_learned.audit_access import AuditAccess
+
+        monkeypatch.setattr("app.services.lessons_learned.sources.audit_finding.audit_access",
+                            AsyncMock(return_value=AuditAccess(("internal",), None, None)))
+        row = (uuid.uuid4(), finding_id, real_audit_id, uuid.uuid4(), "DC-DC-100",
+               "internal", "AP-2026-001", "焊接不良发现", 0.85)
         db.execute.return_value = MagicMock(fetchall=MagicMock(return_value=[row]))
 
         source = AuditFindingSource(db, embedding)

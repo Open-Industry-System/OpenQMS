@@ -694,6 +694,7 @@ async def rollback_control_plan(
 
 async def restore_control_plan_snapshot(
     db: AsyncSession, cp: ControlPlan, target: ControlPlanVersion, *, revising: bool = False,
+    user_id: uuid.UUID | None = None,
 ) -> None:
     header = target.header_snapshot
     items_snapshot = target.items_snapshot
@@ -718,10 +719,9 @@ async def restore_control_plan_snapshot(
 
     if revising and "fmea_ref_id" in header:
         source_id = uuid.UUID(header["fmea_ref_id"]) if header["fmea_ref_id"] else None
-        if source_id != cp.fmea_ref_id and source_id is not None:
-            source = await db.get(FMEADocument, source_id)
-            if source is None or (source.factory_id, source.product_line_code) != (cp.factory_id, cp.product_line_code):
-                raise ValueError("已批准版本的 PFMEA 来源不可用。")
+        from app.services.cp_validation.source import require_source
+
+        await require_source(db, user_id, source_id, cp.factory_id, cp.product_line_code)
         cp.fmea_ref_id = source_id
 
     for field in (

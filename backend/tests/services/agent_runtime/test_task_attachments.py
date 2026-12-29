@@ -972,3 +972,72 @@ async def test_atomic_deployment_limit_across_tenants(
         finally:
             for item in accepted:
                 await service.abandon_upload(item)
+
+
+@pytest.mark.asyncio
+async def test_task_history_cap_includes_rejected_purged_and_expired_rows(
+    owned_task, attachment_settings, monkeypatch,
+):
+    service = attachment_service()
+    monkeypatch.setattr(service.attachment_budget, "TASK_HISTORY_LIMIT", 4)
+    for status in ("failed_storage", "rejected_malware", "rejected_scanner", "purged"):
+        await seed_attachment(owned_task, status=status, expires_at=datetime.now(UTC) - timedelta(hours=1))
+    with pytest.raises(service.AttachmentCapacityError):
+        await service.reserve_upload(owned_task.db, owned_task.scope, owned_task.task_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["USER", "TENANT", "DEPLOYMENT"])
+async def test_attempt_budget_is_atomic_and_scoped_across_workers(owned_task, monkeypatch, kind):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services.agent_runtime import attachment_budget as budget
+
+    # Distinct namespaces prevent test traffic from consuming real shared keys.
+    prefix = uuid.uuid4().hex
+    key = budget.login_key
+    monkeypatch.setattr(budget, "login_key", lambda value: key(prefix + value))
+    monkeypatch.setattr(budget, kind + "_ATTEMPTS_PER_HOUR", 1)
+    tenant, user = uuid.uuid4(), uuid.uuid4()
+
+    async def attempt(tenant_id, user_id):
+        async with AsyncSession(owned_task.db.bind) as db:
+            db.info["tenant_binding"] = SimpleNamespace(tenant_id=tenant_id)
+            try:
+                async with db.begin():
+                    await budget.charge_attempt(db, user_id)
+            except budget.AttachmentAttemptLimit:
+                return False
+            return True
+
+    assert sorted(await asyncio.gather(attempt(tenant, user), attempt(tenant, user))) == [False, True]
+    assert await attempt(tenant, uuid.uuid4()) == (kind == "USER")
+    assert await attempt(uuid.uuid4(), user) == (kind != "DEPLOYMENT")
+
+
+@pytest.mark.asyncio
+async def test_upload_denies_foreign_task_before_headers_and_rechecks_after_header_wait(owned_task, attachment_settings):
+    from fastapi import HTTPException
+
+    from app.api import agent_task_attachments as api
+
+    owned = owned_task
+    reads = []
+
+    async def change_during_headers():
+        reads.append(True)
+        owned.task.status = "completed"
+        await owned.db.flush()
+        yield b'--ABC\r\nContent-Disposition: form-data; name="file"; filename="report.txt"\r\n\r\n'
+        pytest.fail("a task closed during header validation must not consume file data")
+
+    request = SimpleNamespace(stream=change_during_headers, headers={"content-type": "multipart/form-data; boundary=ABC"})
+    with pytest.raises(HTTPException) as hidden:
+        await api.upload(uuid.uuid4(), request, owned.scope, owned.db)
+    assert hidden.value.status_code == 404 and not reads
+    with pytest.raises(HTTPException) as closed:
+        await api.upload(owned.task_id, request, owned.scope, owned.db)
+    assert closed.value.status_code == 409 and reads == [True]
+    assert not (await owned.db.scalars(select(AgentTaskAttachment.attachment_id).where(
+        AgentTaskAttachment.task_id == owned.task_id
+    ))).all()

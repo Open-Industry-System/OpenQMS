@@ -499,6 +499,11 @@ class QualitySnapshotCalculator:
 # ProfileManager
 # ---------------------------------------------------------------------------
 
+def _require_unexpired(rec: IqcAqlRecommendation) -> None:
+    if rec.expires_at is None or rec.expires_at <= datetime.now(UTC):
+        raise ValueError("建议已过期，请重新评估")
+
+
 class ProfileManager:
     """AQL Profile CRUD + 生效管理"""
 
@@ -629,6 +634,8 @@ class ProfileManager:
             if safety_block or profile.state == "frozen":
                 raise ValueError("当前供货范围的安全缺陷仍处于冻结期，不能放宽抽样")
 
+        # Acquiring the profile lock and checking supply can cross the deadline.
+        _require_unexpired(recommendation)
         # 2. Record old_state
         old_state = profile.state
         old_aql = profile.current_aql
@@ -817,6 +824,7 @@ class RecommendationManager:
         - Manager can approve any recommendation.
         """
         rec = await RecommendationManager._get_rec(db, recommendation_id)
+        _require_unexpired(rec)
 
         if is_engineer:
             if rec.direction == "reduce":
@@ -901,6 +909,7 @@ class RecommendationManager:
     ) -> IqcAqlRecommendation:
         """Forward reduce recommendation to manager."""
         rec = await RecommendationManager._get_rec(db, recommendation_id)
+        _require_unexpired(rec)
 
         if rec.status != "pending":
             raise ValueError(f"当前状态 {rec.status} 不允许提交经理")

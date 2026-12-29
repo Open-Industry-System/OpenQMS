@@ -614,8 +614,12 @@ class RecommendationService:
         )
 
         # 1. Check cache（cache key 包含 scope 和 include_graph）
+        from app.services.lessons_learned.audit_access import audit_access
+
         context_hash = self._compute_context_hash({
             **request.context,
+            "audit_access": await audit_access(self.db, user.user_id),
+            "actor": str(user.user_id),
             "scope": effective_scope,
             "product_line_codes": product_line_codes,
             "include_graph": include_graph,
@@ -1037,7 +1041,7 @@ class RecommendationService:
     ) -> tuple[RecommendResponse, bool] | None:
         from app.services.capa_legacy_cache import load_cache
         await self.require_current_release()
-        cached = await load_cache(self.db, dict(kind='fmea', fmea_id=str(fmea_id),
+        cached = await load_cache(self.db, dict(kind='fmea-audit-v2', fmea_id=str(fmea_id),
             target_state=list(self._release_target_state), trigger_type=trigger_type, context_hash=context_hash),
             (RecommendationCache.fmea_id == fmea_id,
              RecommendationCache.trigger_type == trigger_type,
@@ -1059,7 +1063,7 @@ class RecommendationService:
     ) -> None:
         from app.services.capa_legacy_cache import seal_cache
         await self.require_current_release()
-        envelope = seal_cache(self.db, dict(kind='fmea', fmea_id=str(fmea_id),
+        envelope = seal_cache(self.db, dict(kind='fmea-audit-v2', fmea_id=str(fmea_id),
             target_state=list(self._release_target_state), trigger_type=trigger_type, context_hash=context_hash), self._release_bindings,
             [item.model_dump() for item in response.suggestions],
             dict(source=response.source, llm_available=llm_available))

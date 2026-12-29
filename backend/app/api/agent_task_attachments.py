@@ -5,6 +5,7 @@ import asyncio
 import re
 import unicodedata
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Final
 from uuid import UUID
 
@@ -20,7 +21,7 @@ from app.config import settings
 from app.core.deps import RequestScope, get_request_scope
 from app.database import get_db
 from app.schemas.agent_attachment import AttachmentAvailability, AttachmentList, AttachmentOut
-from app.services.agent_runtime import task_attachments, task_service
+from app.services.agent_runtime import attachment_budget, task_attachments, task_service
 
 
 _MAX_PART_HEADERS: Final = 16 * 1024
@@ -142,7 +143,7 @@ async def _file_part_chunks(
     boundary: bytes,
     metadata: task_attachments.AttachmentUploadMetadata,
 ) -> AsyncIterator[bytes]:
-    """Yield one bounded file part using python-multipart's low-level callbacks."""
+    """Yield an empty header-ready marker, then nonempty file chunks."""
     received = 0
     part_count = 0
     part_ended = False
@@ -192,6 +193,8 @@ async def _file_part_chunks(
         metadata.display_name = parsed.display_name
         metadata.extension = parsed.extension
         metadata.declared_content_type = parsed.declared_content_type
+        # Pause the same parser before any file bytes are handed to storage.
+        output.append(b"")
 
     def on_part_data(data: bytes, start: int, end: int) -> None:
         value = data[start:end]
@@ -223,8 +226,16 @@ async def _file_part_chunks(
             received += len(chunk)
             if received > body_limit:
                 raise task_attachments.AttachmentInputLimitError("multipart body limit exceeded")
-            for offset in range(0, len(chunk), _PARSER_CHUNK_BYTES):
-                parser.write(chunk[offset:offset + _PARSER_CHUNK_BYTES])
+            offset = 0
+            while offset < len(chunk):
+                end = min(len(chunk), offset + _PARSER_CHUNK_BYTES)
+                if metadata.extension is None:
+                    # Bound raw framing too, including whitespace skipped by the parser.
+                    end = min(end, _MULTIPART_OVERHEAD_BYTES - (received - len(chunk)))
+                    if end <= offset:
+                        raise MultipartInputInvalid("multipart prefix too large")
+                parser.write(chunk[offset:end])
+                offset = end
                 while output:
                     yield output.pop(0)
         parser.finalize()
@@ -249,6 +260,8 @@ def _error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=413, detail="ATTACHMENT_INPUT_LIMIT")
     if isinstance(exc, task_attachments.AttachmentSourceChanged | task_attachments.AttachmentTaskStateError):
         return HTTPException(status_code=409, detail="ATTACHMENT_SOURCE_CHANGED")
+    if isinstance(exc, attachment_budget.AttachmentAttemptLimit):
+        return HTTPException(status_code=429, detail="ATTACHMENT_ATTEMPT_LIMIT", headers={"Retry-After": "3600"})
     if isinstance(exc, task_attachments.AttachmentCapacityError):
         return HTTPException(status_code=503, detail="ATTACHMENT_CAPACITY_BUSY")
     if isinstance(exc, (PermissionError, LookupError)):
@@ -302,14 +315,20 @@ async def upload(
 ):
     try:
         boundary = _multipart_boundary(request.headers.get("content-type"))
-        async with await task_attachments.reserve_upload(db, scope, task_id) as reservation:
-            metadata = task_attachments.AttachmentUploadMetadata()
-            async with asyncio.timeout(_UPLOAD_DEADLINE_SECONDS):
-                view = await task_attachments.receive_and_scan(
-                    reservation,
-                    _file_part_chunks(request.stream(), boundary, metadata),
-                    metadata,
-                )
+        await task_attachments.admit_upload_attempt(db, scope, task_id)
+        metadata = task_attachments.AttachmentUploadMetadata()
+        async with asyncio.timeout(_UPLOAD_DEADLINE_SECONDS), aclosing(
+            _file_part_chunks(request.stream(), boundary, metadata)
+        ) as chunks:
+            try:
+                async with asyncio.timeout(10):
+                    if await anext(chunks, None) != b"" or metadata.extension is None:
+                        raise MultipartInputInvalid("missing file metadata")
+            except TimeoutError:
+                raise MultipartInputInvalid("multipart headers timed out") from None
+            # Re-authorize under the task lock after the client-controlled wait.
+            async with await task_attachments.reserve_upload(db, scope, task_id) as reservation:
+                view = await task_attachments.receive_and_scan(reservation, chunks, metadata)
         return _upload_result(view)
     except HTTPException:
         raise
