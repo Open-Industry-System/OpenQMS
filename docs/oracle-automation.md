@@ -34,6 +34,8 @@ GitHub 会保留同一次工作流历次重跑的同名归档。门禁按当前�
 
 控制器在 stage 前与 rollout/publish 前重复授权，等待队列后也重新检查。GitHub concurrency 禁止取消迁移中的发布；主机 flock 进一步约束所有生产与预览操作。GitHub concurrency 队列只保留有限 pending 运行，因此此设计发布最新有效提交，不保证逐个发布所有中间提交。
 
+运行器在配置校验、CI 复核、源码验证、归档打包、受信 Python 环境、独立测试库或主机锁握手阶段失败时，只记录预设的阶段名。独立测试库清理也失败时，清理错误标记为次要失败，保留原始阶段。子进程输出和异常正文可能包含凭据，不会写入这些诊断。
+
 生产保留 [生产部署串行门禁](deployment.md)：不可变 archive、tracked path/hash/mode manifest、image revision/ID、目标运行时数据库身份、独立 GitHub runner 测试库、目标 SSH tunnel，以及 `make deploy-release` 的迁移→检查→preflight→rollout 顺序。测试库必须按照资源注册/标签协议创建，不能复用业务数据库。自动化 `CHECK_CMD` 是受信的实时 CI attestation：必须验证当前成功运行的三个 SDK matrix job，以及 api/browser/frontend 完整 receipts 与精确 SHA。候选分支的 pip/npm/hooks/Makefile/tests 不在持有 SSH 凭据的 runner 上执行；迁移、初始化、preflight 在受限目标应用容器内运行，仅拥有对应数据库凭据，不挂载部署密钥、Docker socket 或控制器源码。人工 `make deploy-release` 的默认 CHECK_CMD 仍是全量 make check。
 
 ## 主机与 DNS 前提

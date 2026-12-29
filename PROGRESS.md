@@ -2,6 +2,11 @@
 
 更新于 2026-12-29。
 
+## 发布失败诊断 · 2026-12-29
+
+- [PR #70](https://github.com/Open-Industry-System/OpenQMS/pull/70) 将发布前的脱敏阶段提示接入主线的有界归档流程。隔离测试模拟了 CI 拒绝、归档失败和测试库清理的次要失败。待当前提交的 CI 和验收状态回写。
+- [旧提交的验收日志](https://github.com/Open-Industry-System/OpenQMS/actions/runs/52448837728/job/162249669528)显示提交状态达到 GitHub 的 SHA 与检查上下文写入上限。当前提交需由受信流程重新判断，旧提交的状态与回执不可沿用。
+
 ## PR 验收分流 · 2026-12-29
 
 - [自动分类](docs/pr-preview-acceptance.md#自动分类)按提交差异维护标签和理由，免签 PR 跳过预览计划与部署，其他 PR 继续人工签收。分支更新和合并由其他流程负责。
