@@ -16,6 +16,11 @@
 - [#105](https://github.com/Open-Industry-System/OpenQMS/pull/105) 将工作流和指定验收脚本与产品验收分开。用真实 PR 差异对照，新规则判为免签，当前主线仍要求人工签收。混合 PR 按业务改动判断，代码审查和 CI 保持独立。
 - 本地通过受保护中继实测 [#100](https://github.com/Open-Industry-System/OpenQMS/pull/100) 的 `a23d3f8fd`。Astra 对删除 `InlineRecommendations.tsx` 的默认导出返回 `uncertain`，保留人工验收。待合入后重跑该 PR 的 CI，核对 GitHub 分类制品、评论、标签及必需状态。
 
+## SPC Excel 计数输入边界 · 2026-12-29
+
+- SPC 批量导入拒绝在检验数或缺陷数中填写 Excel 的 `TRUE/FALSE`。任一行校验失败时整份工作簿不写入样本。
+- [SPC-03](docs/user-stories/US-E2E-02-fmea-lifecycle/spc-human-gates.md)覆盖布尔计数、缺少日期、整批拒绝以及更正后导入。隔离 PostgreSQL 的 SPC 后端门禁 162 项通过，Excel 工具回归 26 项通过。
+
 ## 生产部署 SSH 通道 · 2026-12-28
 
 - 生产发布统一使用专用 Cloudflare Tunnel，保留 SSH 主机密钥校验和受限部署账号。共享预览继续使用独立入口。配置要求及切换顺序见[生产 SSH 通道](docs/oracle-automation.md#生产-ssh-通道)。

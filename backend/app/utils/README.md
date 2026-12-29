@@ -58,7 +58,7 @@ template downloads), and Alembic migration scripts (`vector.py`).
     with the 1-indexed Excel row number, so callers can produce
     actionable error messages (`"第 12 行：缺少必填字段"`).
   - `coerce_int_strict` raises `ValueError` (not `TypeError`) on every
-    failure mode — services translate that into a Chinese
+  failure mode, including boolean spreadsheet cells — services translate that into a Chinese
     `ImportError` row and continue, instead of aborting the whole
     import.
   - `compute_similarity` is symmetric on hit reasons but not on scores
