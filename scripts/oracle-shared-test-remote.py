@@ -33,6 +33,7 @@ REQUEST_LIMIT = 128 * 1024
 DISK_WARNING_MIB = 6 * 1024
 
 ACTION_FIELDS = {
+    'review-pr': {'action', 'files'},
     'status': {'action'},
     'retry': {'action', 'release'},
     'switch': {'action', 'comment_id', 'release', 'eligible'},
@@ -627,9 +628,46 @@ def disk_report(slot):
     return dict(slot, low_disk_mib=free) if free < DISK_WARNING_MIB else slot
 
 
+# Only the trusted relay container can read preview credentials. No PR runtime,
+# preview lease, public socket or general-purpose chat command is required.
+def review_pr(request, preview):
+    files = request['files']
+    if (not isinstance(files, list) or not 1 <= len(files) <= 40
+            or any(not isinstance(item, dict) or set(item) != {'filename', 'status', 'patch'}
+                   or not all(isinstance(value, str) and value for value in item.values()) for item in files)):
+        raise ValueError('invalid review input')
+    # The receiver holds the host locks. Bound requests across ephemeral relays.
+    last = MODE / 'last-pr-review'
+    if last.exists() and time.time() - last.stat().st_mtime < 3:
+        raise ValueError('review rate limit')
+    last.touch(mode=0o600)
+    relay = preview.prod.regular(preview.HERE.parent / 'deploy/model-relay.py')
+    command = [
+        'docker', 'run', '--rm', '--pull=never', '-i', '--read-only', '--cap-drop=ALL',
+        '--security-opt=no-new-privileges', '--pids-limit=32', '--memory=128m', '--cpus=0.25',
+        '--log-driver=none', '-v', f'{relay}:/run/model-relay.py:ro',
+        '-v', '/etc/openqms/model-relay/preview:/run/model-credentials:ro',
+        'python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535',
+        'python', '-IB', '/run/model-relay.py', '--pr-review',
+    ]
+    result = subprocess.run(command, input=json.dumps(files).encode(), timeout=50, capture_output=True)
+    if result.returncode or len(result.stdout) > 1024:
+        raise ValueError('PR review unavailable')
+    answer = json.loads(result.stdout, object_pairs_hook=distinct_fields)
+    if (not isinstance(answer, dict) or set(answer) != {'category', 'file', 'line'}
+            or answer['category'] not in ('interaction', 'feature', 'removal', 'business', 'uncertain',
+                                          'refactor', 'performance', 'bugfix')
+            or answer['file'] not in [item['filename'] for item in files]
+            or type(answer['line']) is not int):
+        raise ValueError('invalid review result')
+    return answer
+
+
 def run(request, preview, queue_type):
     """Reconcile a queue operation with both host deployment locks held."""
     database = state_database()
+    if request['action'] == 'review-pr':
+        return review_pr(request, preview)
     queue = queue_type(database)
     slot = current(queue, database)
     action = request['action']
