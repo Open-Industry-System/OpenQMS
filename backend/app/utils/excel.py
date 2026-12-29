@@ -238,9 +238,11 @@ def coerce_datetime(value: Any) -> datetime | None:
     if isinstance(value, float):
         try:
             from openpyxl.utils.datetime import from_excel
-            return from_excel(value)
-        except Exception:
+            converted = from_excel(value)
+        except (OverflowError, ValueError):
             return None
+        # Fractional serials below one day can decode to a time without a date.
+        return converted if isinstance(converted, datetime) else None
     if isinstance(value, str):
         s = value.strip()
         for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d"):
