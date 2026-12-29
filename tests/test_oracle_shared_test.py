@@ -363,3 +363,26 @@ def test_queue_disk_signals_only_emit_sanitized_warnings(monkeypatch, capsys, ac
     assert len(warnings) == len(expected)
     for line, part in zip(warnings, expected, strict=True):
         assert line.startswith('::warning::') and part in line
+
+
+def test_shared_queue_skips_auto_pr_even_with_a_plan_and_older_ci_runs(monkeypatch):
+    from unittest.mock import Mock
+
+    api = Mock(repo='owner/OpenQMS')
+    api.pages.return_value = [dict(number=7), dict(number=8)]
+    def get(path):
+        if path == '':
+            return dict(default_branch='main')
+        if path.startswith('/pulls/'):
+            return dict(number=int(path.split('/')[-1]), state='open', body='valid plan',
+                        head=dict(sha='a'*40, repo=dict(full_name=api.repo)), merge_commit_sha='b'*40)
+        return dict(workflow_runs=[dict(id=42), dict(id=41)])
+
+    api.get.side_effect = get
+    verify = Mock(side_effect=[client['GATE']['PreviewNotRequired']('仅涉及文档'),
+                               dict(kind='preview', pr=8, sha='b'*40)])
+    monkeypatch.setitem(client['GATE'], 'verify', verify)
+    monkeypatch.setitem(client['ACCEPTANCE'], 'test_plan', lambda body: 'digest')
+    rows = client['eligible_releases'](api, Mock())
+    assert [(slot['pr'], run_id) for slot, run_id, _ in rows] == [(8, 42)]
+    assert verify.call_count == 2

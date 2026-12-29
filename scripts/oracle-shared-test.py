@@ -42,8 +42,10 @@ def eligible_releases(api, gate_api, *, only_pr=None):
         )['workflow_runs']
         for run in runs:
             try:
-                plan = ACCEPTANCE['test_plan'](pr.get('body'))
                 authorized = GATE['verify'](gate_api, run['id'], api.repo)
+                plan = ACCEPTANCE['test_plan'](pr.get('body'))
+            except GATE['PreviewNotRequired']:
+                break
             except ValueError as error:
                 print(f'PR #{pr["number"]} is not eligible from CI {run["id"]}: {error}')
                 continue

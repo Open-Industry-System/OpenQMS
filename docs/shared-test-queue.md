@@ -1,6 +1,6 @@
 # 共享测试环境排队
 
-共享测试站一次承载一个 PR，在响应中提供 `X-OpenQMS-Test-PR` 和 `X-OpenQMS-Test-Version`。预览成功后，PR 评论显示本轮已核验的测试地址、版本和验收命令。CI 通过并满足部署门禁的 PR 自动入队，空位分给编号最小的合格 PR。每次发放绑定 GitHub 当前 head、实际 merge SHA 和验收计划摘要。
+共享测试站一次承载一个 PR，在响应中提供 `X-OpenQMS-Test-PR` 和 `X-OpenQMS-Test-Version`。预览成功后，PR 评论显示本轮已核验的测试地址、版本和验收命令。按[验收分类](pr-preview-acceptance.md#自动分类)需要人工签收、CI 通过并满足部署门禁的 PR 自动入队。免签 PR 即使保留了完整的验收计划也不占用测试位。空位分给编号最小的合格 PR。每次发放绑定 GitHub 当前 head、实际 merge SHA 和验收计划摘要。
 
 ## 运行契约
 

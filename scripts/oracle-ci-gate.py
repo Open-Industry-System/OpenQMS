@@ -25,6 +25,10 @@ RECEIPT_JOBS = {
 REQUIRED_RECEIPTS = set().union(*RECEIPT_JOBS.values())
 
 
+class PreviewNotRequired(ValueError):
+    """An automatically classified PR does not need a preview release."""
+
+
 class StalePRBase(ValueError):
     """The trusted PR base is no longer the default branch tip."""
 
@@ -221,6 +225,9 @@ def verify(api, run_id, repository):
         import runpy
         from pathlib import Path
         acceptance = runpy.run_path(str(Path(__file__).with_name('pr-preview-acceptance.py')))
+        decision = acceptance['classify'](api, pr)
+        if not decision.human:
+            raise PreviewNotRequired(decision.reason)
         acceptance['validate_plan'](api, pr, merge_sha=current)
     jobs=api.get(f'/actions/runs/{run_id}/attempts/{run["run_attempt"]}/jobs?per_page=100')
     require(jobs['total_count'] == len(jobs['jobs']) <= 100, 'incomplete or oversized job list')
@@ -272,7 +279,7 @@ def main():
     repository = os.environ['GITHUB_REPOSITORY']
     try:
         plan = verify(GitHub(repository), args.run_id, repository)
-    except StalePRBase as error:
+    except (StalePRBase, PreviewNotRequired) as error:
         if not args.report_superseded:
             raise
         print(json.dumps(dict(outcome='superseded', reason=str(error))))
