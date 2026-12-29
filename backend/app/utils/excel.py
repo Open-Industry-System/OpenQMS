@@ -244,9 +244,11 @@ def coerce_datetime(value: Any) -> datetime | None:
     if isinstance(value, float):
         try:
             from openpyxl.utils.datetime import from_excel
-            return from_excel(value)
-        except Exception:
+            converted = from_excel(value)
+        except (OverflowError, ValueError):
             return None
+        # Fractional serials below one day can decode to a time without a date.
+        return converted if isinstance(converted, datetime) else None
     if isinstance(value, str):
         s = value.strip()
         for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d"):
@@ -262,6 +264,10 @@ def coerce_datetime(value: Any) -> datetime | None:
 
 
 def coerce_int_strict(value: Any) -> int:
+    # bool is an int subclass, but spreadsheet TRUE/FALSE values are not valid
+    # quantities and must not silently become 1/0 during business imports.
+    if isinstance(value, bool):
+        raise ValueError(f"必须为整数，不能为布尔值: {value}")
     if isinstance(value, int):
         return value
     if isinstance(value, float):

@@ -329,6 +329,31 @@ async def test_msa09_small_slope_does_not_hide_large_bias_at_each_reference(admi
     assert result["conclusion"] == "不可接受"
 
 
+@pytest.mark.asyncio
+@pytest.mark.requires_db
+@pytest.mark.parametrize("scale", [1e-90, 1e90])
+async def test_msa09_linearity_returns_and_persists_results_at_different_scales(admin_client, scale):
+    url = await create_study(admin_client, "linearity", sample_size_per_reference=2)
+    await save_readings(admin_client, url, [
+        {
+            "reference_value": ref * scale,
+            "measured_value": (ref * 1.02 + error) * scale,
+            "sequence_no": idx * 2 + trial,
+        }
+        for idx, ref in enumerate((1, 2, 3))
+        for trial, error in enumerate((-0.01, 0.01), 1)
+    ])
+
+    result = await compute_result(admin_client, url)
+
+    assert result["slope"] == pytest.approx(0.02)
+    assert result["r_squared"] == pytest.approx(8 / 11)
+    assert result["bias_at_upper"] / scale == pytest.approx(0.06)
+    saved = await admin_client.get(url + "/result")
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["r_squared"] == result["r_squared"]
+
+
 async def stability_result(client, means, ranges):
     url = await create_study(client, "stability", unit="mm", subgroup_size=3, reference_value=0.05)
     readings = [

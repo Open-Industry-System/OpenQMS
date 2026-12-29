@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   transitionFMEA: vi.fn(),
   canEdit: vi.fn(),
   warning: vi.fn(),
+  error: vi.fn(),
 }));
 
 // @dnd-kit/core mock：捕获 DndContext 的 handler 供测试直接驱动（jsdom 无法真实激活
@@ -67,7 +68,7 @@ vi.mock("antd", async () => {
     ...actual,
     App: Object.assign(
       ({ children }: { children: React.ReactNode }) => <>{children}</>,
-      { useApp: () => ({ message: { warning: mocks.warning, success: vi.fn(), error: vi.fn() }, modal: {}, notification: {} }) }
+      { useApp: () => ({ message: { warning: mocks.warning, success: vi.fn(), error: mocks.error }, modal: {}, notification: {} }) }
     ),
   };
 });
@@ -237,6 +238,7 @@ describe("FMEAEditorPage Class column", () => {
     mocks.canEdit.mockReturnValue(true);
     mocks.getFMEA.mockReset();
     mocks.updateFMEA.mockReset();
+    mocks.error.mockReset();
   });
 
   it("PFMEA: Class column is read-only and shows CC from ProcessStepFunction.classification", async () => {
@@ -281,6 +283,21 @@ describe("FMEAEditorPage Class column", () => {
     renderEditor();
 
     await waitFor(() => expect(screen.getAllByText("CC").length).toBeGreaterThan(0));
+  });
+
+  it("keeps local edits and shows a plain 409 without offering a version override", async () => {
+    const detail = "当前状态不可编辑（仅草稿/返工可编辑）";
+    mocks.getFMEA.mockResolvedValue({ ...makeDoc("PFMEA", "", ""), status: "draft" });
+    mocks.updateFMEA.mockRejectedValueOnce({ response: { status: 409, data: { detail } } });
+    renderEditor();
+
+    fireEvent.change(await screen.findByDisplayValue("准确贴装"), { target: { value: "精确贴装" } });
+    fireEvent.click(screen.getByRole("button", { name: /actions\.save/i }));
+
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(detail));
+    expect(screen.getByDisplayValue("精确贴装")).toBeInTheDocument();
+    expect(screen.queryByTestId("conflict-resolution")).not.toBeInTheDocument();
+    expect(mocks.getFMEA).toHaveBeenCalledTimes(1);
   });
 
   it("shows a remote structured-characteristic change in the 409 conflict view before force save", async () => {

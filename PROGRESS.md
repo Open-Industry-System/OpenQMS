@@ -1,6 +1,28 @@
 # OpenQMS 当前进度
 
-更新于 2026-12-27。共享预览的 ClamAV 启动修复已通过隔离验证，待合入受信主线。
+更新于 2026-12-29。
+
+## 发布失败诊断 · 2026-12-29
+
+- [PR #70](https://github.com/Open-Industry-System/OpenQMS/pull/70) 将发布前的脱敏阶段提示接入主线的有界归档流程。隔离测试模拟了 CI 拒绝、归档失败和测试库清理的次要失败。待当前提交的 CI 和验收状态回写。
+- [旧提交的验收日志](https://github.com/Open-Industry-System/OpenQMS/actions/runs/52448837728/job/162249669528)显示提交状态达到 GitHub 的 SHA 与检查上下文写入上限。当前提交需由受信流程重新判断，旧提交的状态与回执不可沿用。
+
+## PR 验收分流 · 2026-12-29
+
+- [自动分类](docs/pr-preview-acceptance.md#自动分类)按提交差异维护标签和理由，免签 PR 跳过预览计划与部署，其他 PR 继续人工签收。分支更新和合并由其他流程负责。
+- [AI 判断](docs/pr-preview-acceptance.md#ai-判断)经共享测试中继固定使用 `gpt-6.3-astra`。隔离容器实测合成性能优化和审批交互变化分别判为性能优化和业务变化。模型或证据异常保留人工签收。
+- 待合入后按[宿主说明](docs/shared-test-queue.md#pr-分类模型)同步受信中继与独立队列脚本，核对免签和人工各一条真实 PR 的标签、评论、必需状态与共享队列。
+
+## SPC Excel 计数输入边界 · 2026-12-29
+
+- SPC 批量导入拒绝在检验数或缺陷数中填写 Excel 的 `TRUE/FALSE`。任一行校验失败时整份工作簿不写入样本。
+- [SPC-03](docs/user-stories/US-E2E-02-fmea-lifecycle/spc-human-gates.md)覆盖布尔计数、缺少日期、整批拒绝以及更正后导入。隔离 PostgreSQL 的 SPC 后端门禁 162 项通过，Excel 工具回归 26 项通过。
+
+## 生产部署 SSH 通道 · 2026-12-28
+
+- 生产发布统一使用专用 Cloudflare Tunnel，保留 SSH 主机密钥校验和受限部署账号。共享预览继续使用独立入口。配置要求及切换顺序见[生产 SSH 通道](docs/oracle-automation.md#生产-ssh-通道)。
+- 生产 ClamAV 健康检查改用 IPv4，避免容器优先解析到 IPv6 导致上线检查失败。
+- 自动化测试覆盖错误配置和预览隔离。合入后需以 main 真实发布验证部署通道，确认管理连接正常后再关闭公网 SSH。
 
 ## 共享预览扫描服务 · 2026-12-27
 

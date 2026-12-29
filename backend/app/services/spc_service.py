@@ -1383,14 +1383,15 @@ async def bulk_import_samples(
 
         if not row.get("batch_no"):
             errs.append(ExcelImportError(row_no, "batch_no", "批次号为必填项"))
-        if not row.get("sampled_at"):
+        raw_sampled_at = row.get("sampled_at")
+        if raw_sampled_at is None or raw_sampled_at == "":
             errs.append(ExcelImportError(row_no, "sampled_at", "采样时间为必填项"))
-
-        sampled_at = coerce_datetime(row.get("sampled_at"))
-        if sampled_at is None and row.get("sampled_at"):
-            errs.append(ExcelImportError(row_no, "sampled_at", "日期格式无效"))
-        elif sampled_at:
-            row["sampled_at"] = sampled_at
+        else:
+            sampled_at = coerce_datetime(raw_sampled_at)
+            if sampled_at is None:
+                errs.append(ExcelImportError(row_no, "sampled_at", "日期格式无效"))
+            else:
+                row["sampled_at"] = sampled_at
 
         for field, max_length in (("sample_record_id", 100), ("unit", 32), ("equipment", 100)):
             raw = row.get(field)

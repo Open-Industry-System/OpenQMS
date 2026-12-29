@@ -29,7 +29,8 @@ def local_config(tmp_path):
     key.chmod(0o600)
     known = tmp_path / 'known'
     known.write_text('host ssh-ed25519 fake')
-    return dict(RELEASE_SHA=SHA, RELEASE_KIND='production', ORACLE_SSH_TARGET='openqms-deploy@oracle.example', ORACLE_SSH_KEY=str(key), ORACLE_KNOWN_HOSTS=str(known), ORACLE_REVALIDATE_CMD='exit 0')
+    return dict(RELEASE_SHA=SHA, RELEASE_KIND='production',
+                ORACLE_PRODUCTION_SSH_TUNNEL='ssh-prod.example.org', ORACLE_SSH_TARGET='openqms-deploy@oracle.example', ORACLE_SSH_KEY=str(key), ORACLE_KNOWN_HOSTS=str(known), ORACLE_REVALIDATE_CMD='exit 0')
 
 
 @pytest.mark.parametrize('field,value', [('RELEASE_SHA', '../unsafe'), ('RELEASE_KIND', 'unknown'), ('ORACLE_SSH_TARGET', 'ubuntu@oracle.example'), ('ORACLE_SSH_TARGET', 'openqms-deploy@host;id'), ('DATABASE_URL', 'production-secret'), ('TEST_DATABASE_URL', 'shared-test'), ('ORACLE_REVALIDATE_CMD', '')])
@@ -48,7 +49,65 @@ def test_failed_revalidation_never_executes_source_or_ssh(tmp_path, local_config
     result = subprocess.run([str(ROOT / 'scripts/deploy-oracle-release.sh')], env=env, capture_output=True, text=True)
     assert result.returncode == 1
     assert calls.read_text() == 'denied'
+    assert result.stderr.strip() == 'Oracle release stopped at runner initial CI revalidation'
     assert 'private fake key' not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(('operation', 'stage'), [
+    ('materialize', 'source archive verification'),
+    ('pack_release', 'release archive packaging'),
+])
+def test_archive_failure_reports_safe_stage_before_runner_setup(local_config, monkeypatch, operation, stage):
+    local = module('deploy-oracle-release')
+    local_config['RELEASE_SHA'] = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    monkeypatch.setattr(local, 'validate', lambda _: local_config.copy())
+    monkeypatch.setattr(local, 'revalidate', lambda _: None)
+
+    def fail(*args):
+        raise ValueError('sensitive synthetic archive error')
+
+    original_run = local.run
+
+    def run(argv, **kwargs):
+        assert not any(arg in {'venv', 'pip'} for arg in argv)
+        assert argv[0] not in {'docker', 'ssh'}
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(local, operation, fail)
+    monkeypatch.setattr(local, 'run', run)
+    monkeypatch.setattr(local, 'wait_for_lease', lambda _: pytest.fail('must not reach the host'))
+    with pytest.raises(local.RunnerStepError) as raised:
+        local.deploy()
+    assert str(raised.value) == f'Oracle release stopped at runner {stage}'
+    assert raised.value.__suppress_context__
+
+
+def test_pre_host_failure_keeps_safe_stage_when_test_cleanup_also_fails(local_config, monkeypatch, capsys):
+    local = module('deploy-oracle-release')
+    local_config['RELEASE_SHA'] = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    monkeypatch.setattr(local, 'validate', lambda _: local_config.copy())
+    monkeypatch.setattr(local, 'revalidate', lambda _: None)
+    original_run = local.run
+
+    def run(argv, **kwargs):
+        if argv[:3] == ['python3.11', '-m', 'venv'] or argv[1:4] == ['-m', 'pip', 'install']:
+            return b''
+        return original_run(argv, **kwargs)
+
+    def fail(*args):
+        raise RuntimeError('sensitive synthetic subprocess output')
+
+    monkeypatch.setattr(local, 'run', run)
+    monkeypatch.setattr(local, 'create_test_database', fail)
+    monkeypatch.setattr(local, 'cleanup_test', fail)
+    monkeypatch.setattr(local, 'wait_for_lease', lambda _: pytest.fail('must not reach the host'))
+    with pytest.raises(local.RunnerStepError) as raised:
+        local.deploy()
+    assert str(raised.value) == 'Oracle release stopped at runner isolated test database preparation'
+    assert raised.value.__suppress_context__
+    assert capsys.readouterr().err == 'Oracle release stopped at runner isolated test database cleanup (secondary failure)\n'
 
 
 def test_temporary_release_runner_imports_trusted_virtualenv_dependency(local_config, monkeypatch):
@@ -328,6 +387,27 @@ def test_shared_preview_config_requires_pr_and_pins_known_hosts(local_config):
     assert 'UserKnownHostsFile=' + context['ORACLE_KNOWN_HOSTS'] in args
     assert not any(arg.startswith('ProxyCommand=') for arg in args)
     assert '-tt' not in args
+
+
+def test_production_ssh_uses_tunnel_with_existing_host_pin(local_config):
+    local = module('deploy-oracle-release')
+    context = local.validate(local_config)
+    assert context['ORACLE_SSH_TARGET'] == local_config['ORACLE_SSH_TARGET']
+    args = local.ssh_args(context)
+    assert [a for a in args if a.startswith('ProxyCommand=')] == [
+        'ProxyCommand=/usr/local/bin/cloudflared access ssh --hostname ssh-prod.example.org']
+    assert 'StrictHostKeyChecking=yes' in args
+    assert 'UserKnownHostsFile=' + local_config['ORACLE_KNOWN_HOSTS'] in args
+    del context['ORACLE_PRODUCTION_SSH_TUNNEL']
+    with pytest.raises(KeyError):
+        local.ssh_args(context)
+
+
+@pytest.mark.parametrize('host', ['', '127.0.0.1', '-o.example.org', 'ssh.example.org;id',
+                                  'ssh.example.org --url x', 'ssh-test-openqms.smartindustry.world'])
+def test_production_rejects_missing_or_unsafe_tunnel(local_config, host):
+    with pytest.raises(ValueError, match='production SSH tunnel'):
+        module('deploy-oracle-release').validate(dict(local_config, ORACLE_PRODUCTION_SSH_TUNNEL=host))
 
 
 def test_cloudflare_proxy_is_only_for_pinned_mac_preview(local_config):

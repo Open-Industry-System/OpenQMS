@@ -95,6 +95,21 @@ def test_normal_import_still_reads_values():
     assert excel.parse_upload(workbook([["name"], [" supplier "]]), {"name": "name"}) == [{"_row": 2, "name": "supplier"}]
 
 
+@pytest.mark.parametrize("value", [True, False])
+def test_strict_integer_rejects_boolean_excel_values(value):
+    # openpyxl exposes TRUE/FALSE cells as bool, which is an int subclass in
+    # Python.  Treating them as 1/0 would accept malformed SPC quantities.
+    with pytest.raises(ValueError, match="布尔值"):
+        excel.coerce_int_strict(value)
+
+
+def test_import_preserves_boolean_for_strict_integer_validation():
+    parsed = excel.parse_upload(workbook([["检验数"], [True]]), {"检验数": "inspected_count"})
+    assert parsed == [{"_row": 2, "inspected_count": True}]
+    with pytest.raises(ValueError):
+        excel.coerce_int_strict(parsed[0]["inspected_count"])
+
+
 def replace_sheet(raw, content):
     output = BytesIO()
     with ZipFile(BytesIO(raw)) as original, ZipFile(output, 'w', ZIP_DEFLATED) as target:

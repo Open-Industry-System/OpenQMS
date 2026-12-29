@@ -75,6 +75,14 @@ def validate(source):
         if result['RELEASE_KIND'] != 'preview' or not re.fullmatch('[0-9a-f]{32}', shared_lease):
             raise ValueError('invalid shared test lease')
         result['ORACLE_SHARED_TEST_LEASE'] = shared_lease
+    if result['RELEASE_KIND'] == 'production':
+        # ProxyCommand runs via a shell. Accept a DNS name only, never a command or URL.
+        host = source.get('ORACLE_PRODUCTION_SSH_TUNNEL', '')
+        label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+        if (len(host) > 253 or not re.fullmatch(rf'(?:{label}\.)+[a-z]{{2,63}}', host)
+                or host == MAC_PREVIEW_SSH_HOST):
+            raise ValueError('dedicated production SSH tunnel hostname required')
+        result['ORACLE_PRODUCTION_SSH_TUNNEL'] = host
     return result
 
 
@@ -84,7 +92,11 @@ def revalidate(context):
 
 def ssh_args(context):
     args = ['ssh', '-i', context['ORACLE_SSH_KEY'], '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=' + context['ORACLE_KNOWN_HOSTS'], '-o', 'ConnectionAttempts=1', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3']
-    if context.get('ORACLE_PREVIEW_SSH_TRANSPORT') == 'cloudflare':
+    if context['RELEASE_KIND'] == 'production':
+        # Keep the existing known_hosts identity. The proxy is the only network path.
+        host = context['ORACLE_PRODUCTION_SSH_TUNNEL']
+        args += ['-o', f'ProxyCommand=/usr/local/bin/cloudflared access ssh --hostname {host}']
+    elif context.get('ORACLE_PREVIEW_SSH_TRANSPORT') == 'cloudflare':
         args += ['-o', f'ProxyCommand=/usr/local/bin/cloudflared access ssh --hostname {MAC_PREVIEW_SSH_HOST}']
     return args
 
@@ -102,6 +114,19 @@ def remote_command(context, action):
 
 class RemoteStepError(RuntimeError):
     pass
+
+
+class RunnerStepError(RuntimeError):
+    pass
+
+
+@contextmanager
+def runner_step(stage):
+    try:
+        yield
+    except Exception:
+        # Subprocess output and exception messages may include credentials.
+        raise RunnerStepError(f'Oracle release stopped at runner {stage}') from None
 
 
 def remote(context, action, *, data=None):
@@ -402,41 +427,50 @@ def pack_release(source, files, payload):
 
 
 def deploy():
-    context = validate(os.environ)
-    revalidate(context)  # No source material, target secrets or server mutation before eligibility.
+    with runner_step('configuration validation'):
+        context = validate(os.environ)
+    with runner_step('initial CI revalidation'):
+        revalidate(context)  # No source material, target secrets or server mutation before eligibility.
     with tempfile.TemporaryDirectory(prefix='openqms-production-') as directory:
         private = Path(directory)
         private.chmod(0o700)
-        source = private / 'source'
-        source.mkdir()
-        sha = context['RELEASE_SHA']
-        if run(['git', '-C', str(TRUSTED), 'rev-parse', sha + '^{commit}']).decode().strip() != sha:
-            raise ValueError('release commit unavailable')
-        files = materialize(source, sha)
-        paths = b''.join(name.encode() + b'\0' for name in files if name not in METADATA)
-        manifest = source / '.release-manifest'
-        manifest_data = run([sys.executable, str(TRUSTED / 'scripts/check-release-tree.py'), 'create',
-                             '--root', str(source)], data=paths)
-        write_release_metadata(source, manifest_data, sha)
-        payload = private / 'release.tar'
-        pack_release(source, files, payload)
-        context['manifest_hash'] = sha256(manifest)
-        context['manifest'] = str(manifest)
-        controller = ''.join(f'{sha256(TRUSTED / name)}  {name}\n' for name in sorted(CONTROLLER_FILES))
-        context['controller_hash'] = hashlib.sha256(controller.encode()).hexdigest()
-        context['source_root'] = str(source)
+        with runner_step('source archive verification'):
+            source = private / 'source'
+            source.mkdir()
+            sha = context['RELEASE_SHA']
+            if run(['git', '-C', str(TRUSTED), 'rev-parse', sha + '^{commit}']).decode().strip() != sha:
+                raise ValueError('release commit unavailable')
+            files = materialize(source, sha)
+            paths = b''.join(name.encode() + b'\0' for name in files if name not in METADATA)
+            manifest = source / '.release-manifest'
+            manifest_data = run([sys.executable, str(TRUSTED / 'scripts/check-release-tree.py'), 'create',
+                                 '--root', str(source)], data=paths)
+            write_release_metadata(source, manifest_data, sha)
+        with runner_step('release archive packaging'):
+            payload = private / 'release.tar'
+            pack_release(source, files, payload)
+            context['manifest_hash'] = sha256(manifest)
+            context['manifest'] = str(manifest)
+            controller = ''.join(f'{sha256(TRUSTED / name)}  {name}\n' for name in sorted(CONTROLLER_FILES))
+            context['controller_hash'] = hashlib.sha256(controller.encode()).hexdigest()
+            context['source_root'] = str(source)
         # Only trusted default-branch requirements/controllers execute on the
         # credentialed runner. Source archive is data for the isolated builder.
         context['test_root'] = str(TRUSTED)
-        run(['python3.11', '-m', 'venv', str(private / 'trusted-venv')])
-        context['python'] = str(private / 'trusted-venv/bin/python')
-        run([context['python'], '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-r', str(TRUSTED / 'backend/requirements.txt'), '--index-url', 'https://pypi.org/simple'])
+        with runner_step('trusted Python setup'):
+            run(['python3.11', '-m', 'venv', str(private / 'trusted-venv')])
+            context['python'] = str(private / 'trusted-venv/bin/python')
+            run([context['python'], '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-r', str(TRUSTED / 'backend/requirements.txt'), '--index-url', 'https://pypi.org/simple'])
         tunnel = None
         lease = None
+        release_completed = False
         try:
-            create_test_database(context, private)  # Must succeed before any target schema mutation.
-            revalidate(context)
-            lease = wait_for_lease(context)
+            with runner_step('isolated test database preparation'):
+                create_test_database(context, private)  # Must succeed before any target schema mutation.
+            with runner_step('pre-lock CI revalidation'):
+                revalidate(context)
+            with runner_step('host lock handshake'):
+                lease = wait_for_lease(context)
             if os.environ.get('ORACLE_WAIT_FOR_DEPLOY_LEASE') == 'true':
                 revalidate(context)
             with payload.open('rb') as stream:
@@ -488,6 +522,7 @@ def deploy():
             env.pop('TENANT_MIGRATE_CMD', None)
             run(['make', '--silent', '-f', str(makefile), '-C', str(runner), 'deploy-release'], env=env)
             print('Oracle release completed')
+            release_completed = True
         finally:
             if tunnel is not None:
                 tunnel.terminate()
@@ -503,7 +538,13 @@ def deploy():
                 except subprocess.TimeoutExpired:
                     lease.terminate()
                     lease.wait(timeout=10)
-            cleanup_test(context)
+            try:
+                with runner_step('isolated test database cleanup'):
+                    cleanup_test(context)
+            except RunnerStepError as error:
+                if release_completed:
+                    raise
+                print(f'{error} (secondary failure)', file=sys.stderr)
 
 
 def main():
@@ -524,9 +565,9 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except RemoteStepError as error:
+    except (RunnerStepError, RemoteStepError) as error:
         print(error, file=sys.stderr)
         raise SystemExit(1)
     except Exception:
-        print('Oracle release failed; inspect private runner evidence', file=sys.stderr)
+        print('Oracle release failed outside a named stage', file=sys.stderr)
         raise SystemExit(1)
