@@ -465,9 +465,8 @@ def review_ci(api, destination):
     if os.environ.get('GITHUB_EVENT_NAME') != 'workflow_run' or os.environ.get('GITHUB_REF') != 'refs/heads/main':
         raise ValueError('trusted CI event required')
     run_id = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['workflow_run']['id']
-    plan, pr, _ = GATE['verified_candidate'](api, run_id, api.repo)
-    if (plan['kind'] != 'preview' or pr['base']['sha'] != os.environ['GITHUB_SHA']
-            or pr['base']['repo']['full_name'] != api.repo or pr.get('draft')):
+    default, _, pr, _ = GATE['verified_ci'](api, run_id, api.repo)
+    if default != 'main' or pr is None or pr.get('draft'):
         return
 
     def review(key, files):
@@ -483,7 +482,9 @@ def review_ci(api, destination):
             print(f'review_key={key}', file=output)
         return answer
 
-    ACCEPTANCE['classify'](api, pr, reviewer=review)
+    decision = ACCEPTANCE['classify'](api, pr, reviewer=review, workflow_sha=os.environ['GITHUB_SHA'])
+    print(f'PR #{pr["number"]} · {decision.label} · {decision.reason}')
+    return decision
 
 
 def retry_pr_number(value):
