@@ -182,14 +182,16 @@ async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(
     tenant = getattr(request.state, "tenant", None)
     tenant_id = str(tenant.id) if tenant else None
     reservations = await employee_login_limiter.reserve(db, req.username, client_ip, tenant_id or "")
-    user_agent = request.headers.get("user-agent", "")
+    user_agent = request.headers.get("user-agent", "")[:512]
     result = await db.execute(select(User).where(User.username == req.username))
     user = result.scalar_one_or_none()
     verified_password_hash = user.password_hash if user is not None else None
     try:
+        if not await employee_login_limiter.verification_slot(db, reservations):
+            raise VerificationBusy
         valid = await check_password(req.password, verified_password_hash, verify_password)
     except VerificationBusy:
-        await employee_login_limiter.refund(db, reservations)
+        await employee_login_limiter.refund(db, reservations, busy=True)
         await db.commit()
         raise HTTPException(429, "登录请求繁忙，请稍后重试", headers={"Retry-After": "1"}) from None
     if not valid or user is None:

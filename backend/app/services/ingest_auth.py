@@ -69,6 +69,15 @@ async def authenticate(request, db, model):
     except ValueError:
         identity = None
     conn = await db.get(model, identity) if identity else None
+    # The counters below describe failures only. A known connection ID must
+    # never let another caller deny a valid, active connector its next push.
+    token = request.headers.get("X-API-Key", "")
+    auth = ((conn.config or {}).get("auth_config") or {}) if conn else {}
+    stored = auth.get("api_key_hash") if isinstance(auth, dict) else None
+    if (conn and conn.is_active and len(token) == 43 and isinstance(stored, str)
+            and secrets.compare_digest(stored.encode(), ("v2:" + login_key(token)).encode())):
+        return conn
+
     # Unknown IDs share a bucket. Never allocate a counter per arbitrary UUID.
     target = f"{model.__tablename__}/{identity}" if conn else "unknown"
     budgets = [(login_key(f"ingest/{tenant}/{name}"), cap) for name, cap in
@@ -79,13 +88,6 @@ async def authenticate(request, db, model):
         AND ((key_hash=:tenant AND attempts>=300) OR (key_hash=:ip AND attempts>=30)
              OR (key_hash=:target AND attempts>=10)))
     """), dict(zip(("tenant", "ip", "target"), (k for k, _ in budgets), strict=True)))
-    if not blocked:
-        token = request.headers.get("X-API-Key", "")
-        auth = ((conn.config or {}).get("auth_config") or {}) if conn else {}
-        stored = auth.get("api_key_hash")
-        if (conn and conn.is_active and len(token) == 43 and isinstance(stored, str)
-                and secrets.compare_digest(stored.encode(), ("v2:" + login_key(token)).encode())):
-            return conn
-        if await _charge(db, budgets):
-            raise HTTPException(401, "Invalid API Key")
+    if not blocked and await _charge(db, budgets):
+        raise HTTPException(401, "Invalid API Key")
     raise HTTPException(429, "认证失败次数过多", headers={"Retry-After": "60"})

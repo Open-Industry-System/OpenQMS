@@ -1,4 +1,4 @@
-"""Shared model admission for knowledge queries across workers and tenants."""
+"""Shared model admission for knowledge queries and Agent sessions across workers and tenants."""
 import asyncio
 import logging
 from contextlib import asynccontextmanager
@@ -16,7 +16,8 @@ MAX_OUTPUT_TOKENS = 1024
 # 500 Unicode characters for embedding, plus framing. Reserve two completions
 # including the optional JSON-format fallback, even on early return or failure.
 EMBED_UNITS = 2048
-ASK_UNITS = EMBED_UNITS + 2 * (MAX_PROMPT_BYTES + MAX_OUTPUT_TOKENS + 256)
+TURN_UNITS = MAX_PROMPT_BYTES + MAX_OUTPUT_TOKENS + 256
+ASK_UNITS = EMBED_UNITS + 2 * TURN_UNITS
 # Physical calls/min and conservative token-equivalent units/24h.
 LIMITS = {"user": (30, 15_000_000), "tenant": (120, 75_000_000), "global": (480, 375_000_000)}
 
@@ -47,6 +48,26 @@ def _engine(db):
 
 async def reserve_knowledge(db, tenant, user_id, *, answer):
     calls, units = (3, ASK_UNITS) if answer else (1, EMBED_UNITS)
+    await _reserve(db, tenant, user_id, calls, units)
+
+
+SESSIONS_PER_HOUR = 60
+
+
+async def reserve_session_creation(db, tenant, user_id):
+    # Account for empty conversations independently from model calls, in the
+    # same transaction as the session so that failed inserts do not count.
+    key = login_key(f"user/{tenant}/{user_id}")
+    if await db.scalar(_RESERVE, dict(kind="agent-new", key=key, amount=1, cap=SESSIONS_PER_HOUR,
+                                      seconds=3600)) is None:
+        raise KnowledgeBusy(3600)
+
+
+async def reserve_agent_turn(db, tenant, user_id):
+    await _reserve(db, tenant, user_id, 1, TURN_UNITS)
+
+
+async def _reserve(db, tenant, user_id, calls, units):
     owners = {"global": "global", "tenant": f"tenant/{tenant}", "user": f"user/{tenant}/{user_id}"}
     try:
         # All six counters commit together, independently of the request's
@@ -69,7 +90,14 @@ async def reserve_knowledge(db, tenant, user_id, *, answer):
                         raise KnowledgeBusy(max(1, int(retry or seconds)))
     except (TimeoutError, SQLAlchemyError):
         raise AssistantBusy from None
-    logger.info("Knowledge reservation principal=%s calls=%d units=%d", key, calls, units)
+    logger.info("Model reservation principal=%s calls=%d units=%d", key, calls, units)
+
+
+@asynccontextmanager
+async def agent_turn_slot(db, tenant, user_id):
+    async with inference_slot(_engine(db), tenant, user_id):
+        await reserve_agent_turn(db, tenant, user_id)
+        yield
 
 
 @asynccontextmanager

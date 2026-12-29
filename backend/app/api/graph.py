@@ -12,6 +12,7 @@ from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.graph.deps import get_graph_repository
 from app.graph.repository import FMEAGraphRepository
+from app.graph.similarity import graph_slot
 from app.models.fmea import FMEADocument
 from app.schemas.recommendation import SimilarNodeMatch, SimilarNodesRequest, SimilarNodesResponse
 from app.services.recommendation_scope import resolve_product_line_codes
@@ -234,17 +235,18 @@ async def similar_nodes_advanced(
     has_kg = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) >= PermissionLevel.VIEW
     effective_scope = "current_product_line" if (not has_kg and req.scope in ("global", "current_product_type")) else req.scope
 
-    codes = await resolve_product_line_codes(effective_scope, req.product_line_code, db, scope)
+    async with graph_slot(db, scope.user.user_id):
+        codes = await resolve_product_line_codes(effective_scope, req.product_line_code, db, scope)
 
-    if codes == []:
-        return SimilarNodesResponse(matches=[], total=0, effective_scope=effective_scope)
-    matches = await repo.find_similar_nodes_advanced(
-        node_type=req.node_type,
-        query_text=req.query_text,
-        product_line_codes=codes,
-        limit=req.limit,
-        min_similarity=req.min_similarity,
-    )
+        if codes == []:
+            return SimilarNodesResponse(matches=[], total=0, effective_scope=effective_scope)
+        matches = await repo.find_similar_nodes_advanced(
+            node_type=req.node_type,
+            query_text=req.query_text,
+            product_line_codes=codes,
+            limit=req.limit,
+            min_similarity=req.min_similarity,
+        )
 
     # 防御性脱敏：无全局权限用户的跨产品线节点
     current_pl = req.product_line_code

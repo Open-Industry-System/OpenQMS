@@ -19,6 +19,8 @@ def _limits():
 
 
 def _write(stream):
+    from datetime import datetime
+
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.utils import get_column_letter
@@ -27,7 +29,8 @@ def _write(stream):
 
     book = Workbook(write_only=True)
     for title in stream:
-        sheet = book.create_sheet(json.loads(title)[0])
+        name, date_columns = json.loads(title)
+        sheet = book.create_sheet(name)
         rows = [json.loads(line) for line in iter(stream.readline, b"\n")]
         if rows:
             sheet.freeze_panes = "B2"
@@ -36,6 +39,10 @@ def _write(stream):
             width = max(len(str(value or "")) for value in values) + 2
             sheet.column_dimensions[get_column_letter(col)].width = min(40, max(10, width))
         for index, row in enumerate(rows):
+            if index:
+                for col in date_columns:
+                    if row[col] is not None:
+                        row[col] = datetime.fromisoformat(row[col])
             # Write-only mode omits empty cells and emits no sheet dimensions.
             # Anchor the final column with an empty inline string (read back as None).
             if row and row[-1] is None:

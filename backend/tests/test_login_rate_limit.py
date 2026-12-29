@@ -100,6 +100,7 @@ async def test_login_atomic_and_independent(sessionmaker, monkeypatch, isolated_
         prefix = "preview" if mode == "preview" else "login"
         assert {k: (n, c) for k, n, c in rows} == {
             prefix: (6, 1), prefix + "_ip": (6, 4), prefix + "_id": (6, 3),
+            "verify_ip": (12, 4), "verify_id": (12, 3),
         }
 
 
@@ -112,13 +113,15 @@ async def test_expired_rows_are_deleted_and_late_success_cannot_refund_new_windo
         new = await limiter.reserve(session, "bob", "new-source", "team")
         await limiter.refund(session, old)
         await session.commit()
-        query = text("SELECT key_hash, attempts FROM public.platform_login_attempts WHERE key_hash=ANY(:keys)")
-        assert dict((await session.execute(query, {"keys": list(isolated_limits)})).all()) == {
-            key["digest"]: 1 for key in new
+        query = text("SELECT key_kind, key_hash, attempts FROM public.platform_login_attempts WHERE key_hash=ANY(:keys)")
+        assert set((await session.execute(query, {"keys": list(isolated_limits)})).all()) == {
+            (key["kind"], key["digest"], 1) for key in new
         }
         await limiter.refund(session, new)
         await session.commit()
-        assert not (await session.execute(query, {"keys": list(isolated_limits)})).all()
+        assert set((await session.execute(query, {"keys": list(isolated_limits)})).all()) == {
+            (key["kind"], key["digest"], 1) for key in new if key["kind"].startswith("verify_")
+        }
 
 
 @pytest.mark.parametrize("error", [SQLAlchemyError("unavailable"), TimeoutError()])
@@ -159,3 +162,38 @@ async def test_production_login_refunds_busy_rejects_rotating_sources_before_bcr
         rejected = await other.post(path, json={**credentials, "username": "other-" + tag})
     assert rejected.status_code == 429 and rejected.headers["Retry-After"] == "300"
     assert check.await_count == 2
+
+
+async def test_success_windows_atomic_by_account_and_source(sessionmaker, monkeypatch, isolated_limits):
+    monkeypatch.setattr(limiter, "VERIFY_ACCOUNT_MAX", 2)
+    monkeypatch.setattr(limiter, "VERIFY_SOURCE_MAX", 2)
+
+    async def login(user, source, tenant="left"):
+        async with sessionmaker() as session:
+            try:
+                reservations = await limiter.reserve(session, user, source, tenant)
+            except HTTPException as exc:
+                assert exc.status_code == 429 and exc.headers["Retry-After"] == "60"
+                return False
+            await limiter.refund(session, reservations)
+            await session.commit()
+            return True
+
+    assert sum(await asyncio.gather(*(login("alice", f"ip{i}") for i in range(5)))) == 2
+    assert not await login(" ALICE ", "office")
+    assert await login("alice", "office", tenant="right")
+    assert await login("bob", "office")
+    assert not await login("carol", "office")
+    assert await login("carol", "other")
+
+
+async def test_one_user_cannot_take_all_bcrypt_slots(sessionmaker, isolated_limits):
+    async with sessionmaker() as first, sessionmaker() as second, sessionmaker() as third:
+        one = await limiter.reserve(first, "alice", "ip1", "tenant")
+        two = await limiter.reserve(second, "alice", "ip2", "tenant")
+        three = await limiter.reserve(third, "alice", "ip3", "tenant")
+        assert await limiter.verification_slot(first, one)
+        assert await limiter.verification_slot(second, two)
+        assert not await limiter.verification_slot(third, three)
+        await first.rollback()
+        assert await limiter.verification_slot(third, three)

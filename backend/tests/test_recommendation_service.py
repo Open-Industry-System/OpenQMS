@@ -540,3 +540,16 @@ async def test_recommend_cache_gate_falls_through_when_llm_becomes_available(
     await db.commit()
     assert res2.llm_available is True
     assert res2.source in ("hybrid", "graph_enriched")  # LLM-enhanced, not stale rule
+
+
+@pytest.mark.asyncio
+async def test_graph_suggestion_skips_oversized_context_before_fetch():
+    from unittest.mock import AsyncMock
+
+    repo = AsyncMock()
+    service = RecommendationService(db=None, graph_repo=repo)
+    result = await service._query_graph_similarity(
+        None, "failure_mode", {"function_description": "甲" * 257}, None,
+    )
+    assert result == []
+    repo.find_similar_nodes_advanced.assert_not_awaited()

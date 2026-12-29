@@ -132,8 +132,7 @@ async def test_heatmap_export_neutralizes_all_text_fields(monkeypatch, format):
         supplier_name=payload, cells=[SimpleNamespace(value=-2.5, source=payload)]
     )])
     db = AsyncMock()
-    db.scalars.return_value = []
-    monkeypatch.setattr(service, 'get_heatmap_data', AsyncMock(return_value=heatmap))
+    monkeypatch.setattr(service, '_export_data', AsyncMock(return_value=(heatmap, [])))
     response = await service.export_heatmap(db, None, '2026-11', format)
     chunks = [chunk async for chunk in response.body_iterator]
     if format == 'excel':
@@ -149,3 +148,14 @@ async def test_heatmap_export_neutralizes_all_text_fields(monkeypatch, format):
         rows = list(csv.reader(''.join(chunks).splitlines()))
         assert rows[0][1] == "'" + payload
         assert rows[1] == ["'" + payload, '-2.5', '', "'" + payload]
+
+
+@pytest.mark.asyncio
+async def test_bounded_excel_rejects_truncated_evidence_cell():
+    from fastapi import HTTPException
+
+    from app.services.excel_jobs import write_workbook
+
+    with pytest.raises(HTTPException) as denied:
+        await write_workbook({"来源": [["说明"], ["字" * 32768]]})
+    assert denied.value.status_code == 422

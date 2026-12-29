@@ -85,13 +85,17 @@ def _json_value(value):
     return str(value)
 
 
-def _encode_sheets(sheets):
+def _encode_sheets(sheets, date_columns=None):
     # Count bytes incrementally so repeated user-controlled fields cannot amplify indefinitely.
     payload = bytearray()
     for title, rows in sheets.items():
         if len(rows) > MAX_EXPORT_ROWS + 1:
             raise HTTPException(422, "EXCEL_EXPORT_LIMIT")
-        for record in chain([[title]], rows):
+        metadata = [title, (date_columns or {}).get(title, [])]
+        for record in chain([metadata], rows):
+            # OpenPyXL would silently discard evidence beyond Excel's cell limit.
+            if any(isinstance(cell, str) and len(cell) > 32767 for cell in record):
+                raise HTTPException(422, "EXCEL_EXPORT_LIMIT")
             payload.extend(json.dumps(record, ensure_ascii=False, default=_json_value).encode())
             payload.append(10)
             if len(payload) > _MAX_TRANSFER:
@@ -100,5 +104,6 @@ def _encode_sheets(sheets):
     return bytes(payload)
 
 
-async def write_workbook(sheets: dict[str, list[list]]) -> bytes:
-    return await _run("write", await asyncio.to_thread(_encode_sheets, sheets))
+async def write_workbook(sheets: dict[str, list[list]], *, date_columns: dict[str, list[int]] | None = None) -> bytes:
+    """Optional zero-based date columns are declared by the report, never inferred from text."""
+    return await _run("write", await asyncio.to_thread(_encode_sheets, sheets, date_columns))

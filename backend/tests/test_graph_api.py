@@ -487,3 +487,39 @@ async def test_similar_nodes_advanced_rejects_unauthorized_product_line(client: 
     finally:
         app.dependency_overrides[get_current_user] = _override_get_current_user
         app.dependency_overrides[get_request_scope] = _override_request_scope
+
+
+@pytest.mark.asyncio
+@pytest.mark.requires_db
+@pytest.mark.parametrize("change", [{"query_text": "字" * 257}, {"query_text": ""}, {"node_type": "Unknown"}])
+async def test_graph_input_rejected_before_repository(client, change):
+    with (
+        patch("app.api.graph.get_user_permission", return_value=PermissionLevel.VIEW),
+        patch.object(StubGraphRepo, "find_similar_nodes_advanced", new_callable=AsyncMock) as search,
+    ):
+        response = await client.post("/api/graph/similar-nodes", json={
+            "node_type": "FailureMode", "query_text": "焊接", **change,
+        })
+        assert response.status_code == 422
+        search.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.requires_db
+async def test_similarity_deadline(client, monkeypatch):
+    import asyncio
+    from app.graph import similarity
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(2)
+
+    monkeypatch.setattr(similarity, "QUERY_SECONDS", 0.1)
+    with (
+        patch("app.api.graph.get_user_permission", return_value=PermissionLevel.VIEW),
+        patch.object(StubGraphRepo, "find_similar_nodes_advanced", side_effect=slow) as search,
+    ):
+        response = await client.post("/api/graph/similar-nodes", json={
+            "node_type": "FailureMode", "query_text": "a" * 256,
+        })
+        search.assert_awaited_once()
+        assert response.status_code == 503 and "retry-after" in response.headers

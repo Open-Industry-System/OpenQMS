@@ -2,6 +2,7 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
@@ -15,6 +16,7 @@ from app.core.permissions import Module, PermissionLevel, get_user_permission, r
 from app.database import get_db
 from app.models.quality_goal import QualityGoal
 from app.services import quality_goal_follow_up, quality_goal_report, quality_goal_results, quality_goal_service
+from app.services.report_budget import ReportBudget, report_slot
 
 router = APIRouter(prefix="/api/quality-goals", tags=["quality-goals"])
 
@@ -34,11 +36,26 @@ def _check_goal_line(level: int, product_line_code: str | None, scope: RequestSc
     check_product_line_access(product_line_code, scope)
 
 
-async def _authorized_goal(db: AsyncSession, scope: RequestScope, goal_id: uuid.UUID, required: PermissionLevel) -> QualityGoal:
+async def _authorized_goal(db: AsyncSession, scope: RequestScope, goal_id: uuid.UUID, required: PermissionLevel, *,
+                           bounded: bool = False) -> QualityGoal:
     permission = await get_user_permission(scope.user, Module.QUALITY_GOAL, db)
     if permission < required:
         raise HTTPException(403, "当前权限无法执行质量目标操作")
-    goal = await quality_goal_service.get_quality_goal(db, goal_id)
+    if bounded:
+        # A goal holds the entire version history as JSONB. Reject oversized
+        # legacy objects in PostgreSQL before loading them into the API process.
+        columns = select(QualityGoal.level, QualityGoal.factory_id, QualityGoal.product_line_code, QualityGoal.status)
+        identity = (await db.execute(columns.where(QualityGoal.goal_id == goal_id))).one_or_none()
+        if identity is None or (permission == PermissionLevel.VIEW and identity.status not in _SHARED_GOAL_STATUSES):
+            raise HTTPException(404, "quality goal not found")
+        _check_goal_access(identity, scope)
+        query = select(QualityGoal).where(QualityGoal.goal_id == goal_id)
+        if required >= PermissionLevel.CREATE:
+            query = query.with_for_update()
+        records = await ReportBudget().fetch(db, query)
+        goal = records[0][0] if records else None
+    else:
+        goal = await quality_goal_service.get_quality_goal(db, goal_id)
     if goal is None or (permission == PermissionLevel.VIEW and goal.status not in _SHARED_GOAL_STATUSES):
         raise HTTPException(404, "quality goal not found")
     _check_goal_access(goal, scope)
@@ -438,11 +455,12 @@ async def calculate_period_result(
     goal_id: uuid.UUID, period: str, req: schemas.quality_goal.CalculateQualityGoalResult,
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
-    goal = await _authorized_goal(db, scope, goal_id, PermissionLevel.CREATE)
-    allowed = None if scope.pl_scope.mode == "ALL" else (scope.pl_scope.codes or [])
     try:
-        result = await quality_goal_results.calculate(db, goal, period, req.as_of, scope.user.user_id, allowed)
-        return await _public_result(db, scope, result)
+        async with report_slot(scope.user.user_id):
+            goal = await _authorized_goal(db, scope, goal_id, PermissionLevel.CREATE, bounded=True)
+            allowed = None if scope.pl_scope.mode == "ALL" else (scope.pl_scope.codes or [])
+            result = await quality_goal_results.calculate(db, goal, period, req.as_of, scope.user.user_id, allowed)
+            return await _public_result(db, scope, result)
     except FileExistsError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
@@ -589,15 +607,16 @@ async def verify_follow_up(
 async def download_period_evidence(
     goal_id: uuid.UUID, period: str, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
-    goal = await _authorized_goal(db, scope, goal_id, PermissionLevel.VIEW)
-    modules = {module.value for module in (Module.IQC, Module.CUSTOMER_QUALITY)
-               if await get_user_permission(scope.user, module, db) >= PermissionLevel.VIEW}
-    allowed = None if scope.pl_scope.mode == "ALL" else (scope.pl_scope.codes or [])
     try:
-        quality_goal_results.monthly_window(period)
-        content = await quality_goal_report.render_confirmed_result(db, goal, period, allowed, modules)
-        return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": f'attachment; filename="quality-goal-{goal_id}-{period}.xlsx"'})
+        async with report_slot(scope.user.user_id):
+            goal = await _authorized_goal(db, scope, goal_id, PermissionLevel.VIEW, bounded=True)
+            modules = {module.value for module in (Module.IQC, Module.CUSTOMER_QUALITY)
+                       if await get_user_permission(scope.user, module, db) >= PermissionLevel.VIEW}
+            allowed = None if scope.pl_scope.mode == "ALL" else (scope.pl_scope.codes or [])
+            quality_goal_results.monthly_window(period)
+            content = await quality_goal_report.render_confirmed_result(db, goal, period, allowed, modules)
+            return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={"Content-Disposition": f'attachment; filename="quality-goal-{goal_id}-{period}.xlsx"'})
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     except ValueError as exc:

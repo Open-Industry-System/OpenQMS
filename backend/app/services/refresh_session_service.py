@@ -9,6 +9,8 @@ from app.core.security import create_refresh_token
 from app.models.user import User
 from app.models.user_refresh_session import UserRefreshSession
 
+MAX_ACTIVE_SESSIONS = 16
+
 
 def hash_refresh_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -54,6 +56,25 @@ async def issue_refresh_session(
         .with_for_update()
     )
     await cleanup_expired_refresh_sessions(db, user_id)
+    # The user row serializes all issuance, including one-time legacy upgrades.
+    # Leave space for this login by revoking the oldest families. Revocations
+    # remain until absolute expiry. Login audit history is retained separately.
+    issued_at = datetime.now(UTC)
+    excess = (
+        select(UserRefreshSession.session_id)
+        .where(
+            UserRefreshSession.user_id == user_id,
+            UserRefreshSession.revoked_at.is_(None),
+            UserRefreshSession.expires_at > issued_at,
+        )
+        .order_by(UserRefreshSession.created_at.desc(), UserRefreshSession.session_id.desc())
+        .offset(MAX_ACTIVE_SESSIONS - 1)
+    )
+    await db.execute(
+        update(UserRefreshSession)
+        .where(UserRefreshSession.session_id.in_(excess), UserRefreshSession.revoked_at.is_(None))
+        .values(revoked_at=issued_at)
+    )
     session_id = session_id or uuid.uuid4()
     token, expires = create_refresh_token(
         str(user_id),
@@ -65,6 +86,7 @@ async def issue_refresh_session(
     db.add(
         UserRefreshSession(
             session_id=session_id,
+            created_at=issued_at,
             user_id=user_id,
             token_hash=hash_refresh_token(token),
             expires_at=expires,

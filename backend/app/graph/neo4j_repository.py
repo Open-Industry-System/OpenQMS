@@ -13,7 +13,7 @@ from app.graph.repository import FMEAGraphRepository, risk_statistics, scoped_do
 from app.models.fmea import FMEADocument
 from app.schemas.change_impact import ChangeImpactResult
 from app.utils.fmea_graph import best_risk, mode_severity, rating_or_zero, read_effect_severity
-from app.utils.similarity import compute_similarity
+from app.graph.similarity import MAX_CANDIDATES, MAX_NAME, rank_candidates, too_broad
 
 
 class Neo4jRepository(FMEAGraphRepository):
@@ -30,7 +30,7 @@ class Neo4jRepository(FMEAGraphRepository):
             return {}
         query = scoped_documents(codes).with_only_columns(FMEADocument.fmea_id, FMEADocument.product_line_code)
         if approved:
-            query = query.where(FMEADocument.status == "approved")
+            query = query.where(FMEADocument.status == "approved").limit(MAX_CANDIDATES + 1)
         return {str(doc_id): code for doc_id, code in await self._db.execute(query)}
 
     async def get_impact_chain(self, fmea_id: uuid.UUID, node_id: str) -> dict:
@@ -148,6 +148,8 @@ class Neo4jRepository(FMEAGraphRepository):
         if product_line_codes == []:
             return []
         visible = await self._visible_documents(product_line_codes, approved=True)
+        if visible and len(visible) > MAX_CANDIDATES:
+            raise too_broad()
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
             cypher = """
             MATCH (d:FMEDocument)-[:HAS_NODE]->(n:GraphNode {type: $node_type})
@@ -155,31 +157,16 @@ class Neo4jRepository(FMEAGraphRepository):
               AND d.fmea_id = n.fmea_id
               AND ($codes IS NULL OR n.product_line_code IN $codes)
               AND ($visible IS NULL OR $visible[n.fmea_id] = n.product_line_code)
-            RETURN n.node_id AS node_id, n.name AS name, n.type AS type,
+            RETURN left(n.node_id, 257) AS node_id, left(n.name, $max_name) AS name, n.type AS type,
                    n.fmea_id AS fmea_id, n.product_line_code AS product_line_code,
                    d.document_no AS document_no,
-                   d.product_line_name AS product_line_name
+                   coalesce(d.product_line_name, n.product_line_code) AS product_line_name
+            LIMIT $candidate_limit
             """
-            result = await session.run(cypher, codes=product_line_codes, visible=visible, node_type=node_type)
+            result = await session.run(cypher, codes=product_line_codes, visible=visible, node_type=node_type,
+                                       max_name=MAX_NAME + 1, candidate_limit=MAX_CANDIDATES + 1)
             records = await result.data()
-
-            matches = []
-            for r in records:
-                score, reason = compute_similarity(query_text, r.get("name", ""))
-                if score >= min_similarity:
-                    matches.append({
-                        "node_id": r.get("node_id", ""),
-                        "name": r.get("name", ""),
-                        "type": node_type,
-                        "fmea_id": r.get("fmea_id", ""),
-                        "document_no": r.get("document_no"),
-                        "product_line_code": r.get("product_line_code"),
-                        "product_line_name": r.get("product_line_name", r.get("product_line_code")),
-                        "similarity_score": round(score, 3),
-                        "match_reason": reason,
-                    })
-            matches.sort(key=lambda x: x["similarity_score"], reverse=True)
-            return matches[:limit]
+        return await rank_candidates(records, query_text, limit, min_similarity)
 
     async def analyze_change_impact(
         self,

@@ -22,6 +22,12 @@ analysis with AP (Action Priority) recomputation.
   See the [deployment and recovery guide](../../../docs/deployment.md#postgresql-单存储模式).
 - **`neo4j_repository.py`** — `Neo4jRepository` issues Cypher against
   the projection. Requires the graph sync worker to have caught up.
+- **`similarity.py`** applies shared query admission and off-thread ranking.
+  Advanced search accepts 1–256 characters and supported projection node types.
+  Both backends fetch one extra row to detect overflow and refuse partial
+  rankings above 2,000 candidates. Narrow the scope on HTTP 422. Retry
+  HTTP 429 only after the indicated delay. Recommendations may continue
+  without graph suggestions if the graph budget is unavailable.
 - **`change_impact.py`** — both repositories use the same bounded
   breadth-first traversal and `GraphRisk` simulation. Neo4j supplies
   the five-hop neighbourhood within one document, preserving edge order.

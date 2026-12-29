@@ -12,6 +12,7 @@ from app.models.fmea import FMEADocument
 from app.services.agent import approval, gateway, guardrails, harness, provider_adapter
 from app.services.agent.registry import TOOL_REGISTRY, AgentContext
 from tests.services.agent import demo
+from tests.services.agent_runtime.conftest import grant_task_start
 
 
 @pytest.mark.asyncio
@@ -144,6 +145,7 @@ async def test_acceptance_3_commit_three_states(db, admin_user, default_factory)
 
 @pytest.mark.asyncio
 async def test_acceptance_4_guardrails(db, admin_user, default_factory):
+    await grant_task_start(db, admin_user.role_id)
     # Case 4: malicious input blocked + audited; malicious observation redacted;
     #         unauthorized/unknown tool rejected WITH audit (not silently).
 

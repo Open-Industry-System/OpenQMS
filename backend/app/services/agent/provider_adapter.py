@@ -125,6 +125,8 @@ async def chat_with_tools(
         raise ProviderNotConfiguredError("local provider does not support tool-calling")
     if pc.provider == "openai":
         options = {"tools": tools} if tools else {}
+        if pc.max_output_tokens is not None:
+            options["max_completion_tokens"] = pc.max_output_tokens
         # Terra's Chat Completions endpoint disallows function tools with
         # reasoning enabled. Controlled Responses deployments use their own adapter.
         if tools and pc.model == "gpt-6.1-terra":

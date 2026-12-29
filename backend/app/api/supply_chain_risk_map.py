@@ -19,6 +19,7 @@ from app.schemas.supply_chain_risk_map import (
     SupplierDetailResponse,
     TimelineResponse,
 )
+from app.services.report_budget import report_slot
 from app.services.supply_chain_risk_map.service import (
     RiskMapScope,
     current_period,
@@ -139,5 +140,6 @@ async def export_heatmap_route(
     scope: RequestScope = Depends(get_request_scope),
     _=Depends(require_permission(Module.SUPPLY_CHAIN_RISK_MAP, PermissionLevel.VIEW)),
 ):
-    filters = await _map_scope(db, scope, product_line_code)
-    return await export_heatmap(db, product_line_code, period, format, scope=filters)
+    async with report_slot(scope.user.user_id):
+        filters = await _map_scope(db, scope, product_line_code)
+        return await export_heatmap(db, product_line_code, period, format, scope=filters)

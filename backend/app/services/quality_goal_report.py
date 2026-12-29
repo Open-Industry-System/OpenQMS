@@ -3,10 +3,8 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from io import BytesIO
 from zoneinfo import ZoneInfo
 
-from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,8 +13,11 @@ from app.models.factory import Factory
 from app.models.product_line import ProductLine
 from app.models.quality_goal import QualityGoal
 from app.models.user import User
+from app.services.excel_jobs import write_workbook
 from app.services.quality_goal_results import follow_up_for, stored_results
 from app.services.quality_goal_service import goal_versions, parse_target
+from app.services.report_budget import too_large
+from app.utils.excel import MAX_EXPORT_ROWS
 
 
 REPORT_HEADERS = {
@@ -36,26 +37,6 @@ def _excel_time(timestamp: str) -> datetime:
     return datetime.fromisoformat(timestamp).astimezone(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
 
 
-def _file(rows: dict) -> bytes:
-    book = Workbook()
-    book.remove(book.active)
-    for title, headings in REPORT_HEADERS.items():
-        sheet = book.create_sheet(title)
-        sheet.append(headings)
-        sheet.freeze_panes = "A2"
-        for values in rows[title]:
-            row = sheet.max_row + 1
-            for index, value in enumerate(values, 1):
-                if isinstance(value, str):
-                    sheet.cell(row, index, ILLEGAL_CHARACTERS_RE.sub("", value)).data_type = "s"
-                else:
-                    sheet.cell(row, index, value)
-    content = BytesIO()
-    book.save(content)
-    book.close()
-    return content.getvalue()
-
-
 async def render_confirmed_result(
     db: AsyncSession, goal: QualityGoal, period: str, allowed_lines: list[str] | None, permitted_modules: set[str],
 ) -> bytes:
@@ -63,6 +44,8 @@ async def render_confirmed_result(
     if not result:
         raise ValueError("该统计期间尚无已确认实绩")
     sources = result["sources"]
+    if len(sources) > MAX_EXPORT_ROWS:
+        raise too_large()
     if (any(row["module"] not in permitted_modules for row in sources)
             or (allowed_lines is not None and any(row["product_line_code"] not in allowed_lines for row in sources))):
         raise PermissionError("导出来源证据需要源单据和产品线的读取权限")
@@ -122,4 +105,7 @@ async def render_confirmed_result(
             (goal.doc_no, version["version"], "实绩确认", accounts[result["confirmed_by"]], _excel_time(result["confirmed_at"]), result["result_id"]),
         ],
     }
-    return _file(rows)
+    sheets = {name: [list(REPORT_HEADERS[name]), *[
+        [ILLEGAL_CHARACTERS_RE.sub("", cell) if isinstance(cell, str) else cell for cell in row] for row in values
+    ]] for name, values in rows.items()}
+    return await write_workbook(sheets, date_columns={"实绩": [5, 6], "行动": [6], "历史": [4]})

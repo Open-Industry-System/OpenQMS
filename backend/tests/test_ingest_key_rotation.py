@@ -70,3 +70,36 @@ async def test_unknown_ids_share_failure_budget_across_requests(db):
     with pytest.raises(HTTPException) as other:
         await authenticate(_request(uuid.uuid4(), "invalid"), db, ERPConnection)
     assert other.value.status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module,model", [("erp", ERPConnection), ("mes", MESConnection)])
+async def test_failed_window_never_locks_out_valid_ingestion(admin_client, admin_user, db, module, model):
+    from app.services.ingest_auth import issue_key
+
+    conn = model(name="admission", connector_type="mock", factory_id=admin_user.factory_id,
+                 product_line_code="DC-DC-100", created_by=admin_user.user_id, config={})
+    db.add(conn)
+    await db.flush()
+    token = issue_key(conn, db, admin_user.user_id)
+    await db.flush()
+    await db.refresh(conn)
+    db.info["tenant_binding"] = SimpleNamespace(tenant_id=uuid.uuid4())
+    headers = {"X-Connection-Id": str(conn.connection_id), "X-API-Key": "invalid"}
+    body = ({"data_type": "materials", "connection_id": str(conn.connection_id),
+             "items": [{"external_id": "material-a", "material_code": "M-101", "name": "part"}]}
+            if module == "erp" else {"data_type": "production_order", "order_no": "MO-101"})
+    path = f"/api/{module}/ingest"
+    for _ in range(10):
+        assert (await admin_client.post(path, headers=headers, json=body)).status_code == 401
+    blocked = await admin_client.post(path, headers=headers, json=body)
+    assert blocked.status_code == 429 and blocked.headers["retry-after"] == "60"
+    valid = await admin_client.post(path, headers={**headers, "X-API-Key": token}, json=body)
+    assert valid.status_code == 200, valid.text
+    saved = valid.json()["results"][0] if module == "erp" else valid.json()
+    assert saved["status"] == "success"
+    assert (await admin_client.post(path, headers=headers, json=body)).status_code == 429
+    conn.is_active = False
+    await db.flush()
+    inactive = await admin_client.post(path, headers={**headers, "X-API-Key": token}, json=body)
+    assert inactive.status_code == 429

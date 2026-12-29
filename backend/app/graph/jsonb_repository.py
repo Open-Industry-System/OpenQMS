@@ -15,7 +15,7 @@ from app.models.fmea import FMEADocument
 from app.models.product_line import ProductLine
 from app.schemas.change_impact import ChangeImpactResult
 from app.utils.fmea_graph import GraphRisk
-from app.utils.similarity import compute_similarity
+from app.graph.similarity import MAX_CANDIDATES, MAX_NAME, rank_candidates
 
 
 def _node_query(node_type: str, product_line_codes: list[str] | None):
@@ -128,15 +128,16 @@ class JSONBRepository(FMEAGraphRepository):
             .where(FMEADocument.status == "approved")
         )
 
-        matches = []
-        for row in (await self._db.execute(query)).mappings():
-            score, reason = compute_similarity(query_text, row["name"])
-            if score >= min_similarity:
-                matches.append({**row, "similarity_score": round(score, 3), "match_reason": reason})
-
-        matches.sort(key=lambda x: x["similarity_score"], reverse=True)
-        # 排序截断后再查产品线名称，避免联表改变同分候选的顺序。
-        top = matches[:limit]
+        # Read one sentinel row/character beyond each limit. Refuse overflow
+        # rather than claiming the first subset contains the global top matches.
+        candidates = query.limit(MAX_CANDIDATES + 1).subquery()
+        query = select(
+            func.left(candidates.c.node_id, 257).label("node_id"),
+            func.left(candidates.c.name, MAX_NAME + 1).label("name"),
+            candidates.c.type, candidates.c.fmea_id, candidates.c.document_no, candidates.c.product_line_code,
+        )
+        rows = (await self._db.execute(query)).mappings().all()
+        top = await rank_candidates(rows, query_text, limit, min_similarity)
         names = await self._load_product_line_names({row["product_line_code"] for row in top})
         for row in top:
             code = row["product_line_code"]

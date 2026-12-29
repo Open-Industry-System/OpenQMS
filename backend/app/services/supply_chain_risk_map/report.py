@@ -1,10 +1,8 @@
 """Export the recorded monthly risk assessment and its independently readable evidence."""
 
-from app.models.capa import CAPAEightD
-from app.models.factory import Factory
-from app.models.product_line import ProductLine
-from app.models.supplier import SupplierSCAR
-from app.utils.excel import append_row, auto_width, create_workbook, workbook_to_bytes
+from app.services.excel_jobs import write_workbook
+from app.services.report_budget import too_large
+from app.utils.excel import MAX_EXPORT_ROWS
 
 IDENTIFIER = "风险记录编号"
 REPORT = ["供应商编号", "制造地点", "收货工厂", "产品线", "物料版本", "统计开始", "统计结束",
@@ -29,35 +27,34 @@ def _metric_row(label: str, dimension: dict, *, ppm: bool) -> list:
     return [label, status, None, None, None, dimension.get("source") or "missing", " / ".join(source_rows) or None, reason]
 
 
-async def build_workbook(db, heatmap, records) -> bytes:
-    workbook, summary = create_workbook("风险记录", [IDENTIFIER, *REPORT])
-    metrics = workbook.create_sheet("指标证据")
-    metrics.append([IDENTIFIER, *METRICS])
-    rules = workbook.create_sheet("规则明细")
-    rules.append([IDENTIFIER, *RULES])
-    actions = workbook.create_sheet("处置记录")
-    actions.append([IDENTIFIER, *ACTIONS])
-
-    for snapshot, supplier, alert in records:
+async def build_workbook(heatmap, records) -> bytes:
+    summary = [[IDENTIFIER, *REPORT]]
+    metrics = [[IDENTIFIER, *METRICS]]
+    rules = [[IDENTIFIER, *RULES]]
+    actions = [[IDENTIFIER, *ACTIONS]]
+    remaining = MAX_EXPORT_ROWS - len(heatmap.rows)
+    for record in records:
+        snapshot = record[0]
         dims = snapshot.dimensions or {}
         recorded = dims.get("_assessment") or {}
         outcomes = recorded.get("rule_results")
-        if not supplier or not outcomes:
+        if not outcomes:
             continue
+        remaining -= 3 + len(outcomes) + int(record.alert_id is not None)
+        if remaining < 0:
+            raise too_large()
         ref = str(snapshot.snapshot_id)
         scope = recorded.get("supply_scope") or {}
-        factory = await db.get(Factory, supplier.factory_id)
-        line = await db.get(ProductLine, snapshot.product_line_code) if snapshot.product_line_code else None
         part_and_rev = " ".join(filter(None, (scope.get("part_no"), scope.get("part_revision"))))
         ppm = _metric_row("PPM", dims.get("ppm_value", {}), ppm=True)
         delivery = _metric_row("交付准时率", dims.get("erp_on_time_rate", {}), ppm=False)
         status = "完整" if all(row[1] in {"完整", "无业务"} for row in (ppm, delivery)) else "待核对"
-        handling = "无需处置" if not alert else "已关闭" if alert.status == "closed" else (
-            "已排除" if alert.status == "ignored" else "处理中"
+        handling = "无需处置" if not record.alert_id else "已关闭" if record.status == "closed" else (
+            "已排除" if record.status == "ignored" else "处理中"
         )
         summary.append([
-            ref, supplier.supplier_no, scope.get("manufacturing_site") or "待核对",
-            factory.name if factory else "待核对", line.name if line else "待核对", part_and_rev or "待核对",
+            ref, record.supplier_no, scope.get("manufacturing_site") or "待核对",
+            record.factory_name or "待核对", record.line_name or "待核对", part_and_rev or "待核对",
             recorded["start_date"], recorded["end_date"], recorded["rule_version"],
             snapshot.risk_score if status == "完整" else None,
             {"low": "低", "medium": "中", "high": "高", "critical": "极高"}.get(snapshot.risk_level),
@@ -76,27 +73,18 @@ async def build_workbook(db, heatmap, records) -> bytes:
             has_metric = not metric or (ppm if rule_id == "R01" else delivery)[2] is not None
             result = "待核对" if not has_metric else ("命中" if outcome["triggered"] else "未命中")
             rules.append([ref, rule_id, metric, recorded["rule_version"], comparison, threshold, result, outcome["detail"]])
-        if alert:
-            workflow = alert.workflow_data or {}
+        if record.alert_id:
+            workflow = record.workflow_data or {}
             closure = workflow.get("closure_evidence") or {}
-            scar = await db.get(SupplierSCAR, alert.linked_scar_id) if alert.linked_scar_id else None
-            capa = await db.get(CAPAEightD, alert.linked_capa_id) if alert.linked_capa_id else None
             actions.append([
-                ref, str(alert.alert_id), workflow.get("assignee_id") or (str(alert.handled_by) if alert.handled_by else None),
+                ref, str(record.alert_id), workflow.get("assignee_id") or (str(record.handled_by) if record.handled_by else None),
                 workflow.get("due_at"), closure.get("reviewed_by"), closure.get("reviewed_at"),
-                closure.get("decision_note"), scar.scar_no if scar else None, capa.document_no if capa else None,
+                closure.get("decision_note"), record.scar_no, record.capa_no,
             ])
 
-    heat = workbook.create_sheet("风险热力图")
-    append_row(heat, ["供应商", *[col.label for col in heatmap.columns], *[col.label + "(来源)" for col in heatmap.columns]])
+    heat = [["供应商", *[col.label for col in heatmap.columns], *[col.label + "(来源)" for col in heatmap.columns]]]
     for row in heatmap.rows:
         heat.append([row.supplier_name, *[cell.value for cell in row.cells], *[cell.source for cell in row.cells]])
-    for sheet in workbook:
-        sheet.freeze_panes = "A2"
-        for row in sheet.iter_rows(min_row=2):
-            for cell in row:
-                if cell.data_type == "f":
-                    cell.data_type = "s"
-        if sheet != summary:
-            auto_width(sheet)
-    return workbook_to_bytes(workbook)
+    return await write_workbook({
+        "风险记录": summary, "指标证据": metrics, "规则明细": rules, "处置记录": actions, "风险热力图": heat,
+    })

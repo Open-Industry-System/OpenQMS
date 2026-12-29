@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.deps import RequestScope
 from app.graph.repository import FMEAGraphRepository
+from app.graph.similarity import MAX_QUERY, graph_slot
 from app.models.fmea import FMEADocument
 from app.models.recommendation_cache import RecommendationCache
 from app.models.user import User
@@ -646,9 +647,10 @@ class RecommendationService:
         graph_suggestions: list[SuggestionItem] = []
         if include_graph:
             try:
-                graph_matches = await self._query_graph_similarity(
-                    fmea, request.trigger_type, request.context, product_line_codes
-                )
+                async with graph_slot(self.db, user.user_id):
+                    graph_matches = await self._query_graph_similarity(
+                        fmea, request.trigger_type, request.context, product_line_codes
+                    )
                 graph_suggestions = self._graph_matches_to_suggestions(
                     graph_matches, fmea.product_line_code
                 )
@@ -797,7 +799,7 @@ class RecommendationService:
         else:
             query_text = context.get("failure_mode") or ""
 
-        if product_line_codes == [] or not query_text or len(query_text) < 2:
+        if product_line_codes == [] or not isinstance(query_text, str) or not 2 <= len(query_text) <= MAX_QUERY:
             return []
 
         fm_matches = await self.graph_repo.find_similar_nodes_advanced(
