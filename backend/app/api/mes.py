@@ -30,6 +30,7 @@ from app.schemas import mes as schemas
 from app.services.connector_retry import allow_probe
 from app.services.connector_security import credential_context
 from app.services.ingest_auth import issue_key, reject_submitted_key
+from app.services.ingest_budget import require_storage, reserve_ingest
 from app.services.integration_health import read_connection_health
 from app.services.mes_connector import get_mes_connector_by_config, test_mes_connection
 from app.services.mes_crypto import encrypt_bound_credential, encrypt_credential, sanitize_config
@@ -497,7 +498,8 @@ async def ingest_data(
         detail = errors[0]["msg"] if len(errors) == 1 else errors
         raise HTTPException(status_code=400, detail=detail)
 
-    # Call ingestion service
+    records = len(validated.values) if validated.data_type == "measurement" else 1
+    await reserve_ingest(db, conn, records, len(await request.body()))
     try:
         # Recheck the same authenticated version and server-side scope for every data type.
         result = await MESIngestionService.ingest(db, validated.model_dump(), authenticated=conn)
@@ -506,6 +508,8 @@ async def ingest_data(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    await db.flush()
+    await require_storage(db)
     await db.commit()
     return result
 

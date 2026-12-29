@@ -2,7 +2,7 @@
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +41,7 @@ from app.services.erp_connector import test_erp_connection
 from app.services.erp_crypto import encrypt_credential, sanitize_config
 from app.services.erp_service import ERPIngestionService, ERPTraceabilityService
 from app.services.ingest_auth import issue_key, reject_submitted_key
+from app.services.ingest_budget import require_storage, reserve_ingest
 from app.services.integration_health import read_connection_health
 
 router = APIRouter(prefix="/api/erp", tags=["erp"])
@@ -395,18 +396,22 @@ async def trigger_sync(
 
 @router.post("/ingest")
 async def ingest_data(
+    request: Request,
     data: schemas.ERPIngestRequest,
     db: AsyncSession = Depends(get_db),
     connection: ERPConnection = Depends(require_erp_api_key),
 ):
     if not connection.is_active:
         raise HTTPException(status_code=401, detail="Connection is inactive")
+    await reserve_ingest(db, connection, len(data.items), len(await request.body()))
     try:
         result = await ERPIngestionService.ingest(db, {
             "data_type": data.data_type,
             "connection_id": str(connection.connection_id),
             "items": data.items,
         }, authenticated=connection)
+        await db.flush()
+        await require_storage(db)
         await db.commit()
         return result
     except ValueError as exc:

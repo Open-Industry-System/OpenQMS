@@ -18,6 +18,7 @@ from app.schemas import scar as scar_schemas
 from app.services import (
     scar_closeout_service, scar_effectiveness_service, scar_issuance_service, scar_reply_service, scar_report_service, scar_service,
 )
+from app.services.report_budget import ReportBudget, report_slot
 from app.utils.excel import excel_response
 
 router = APIRouter(prefix="/api/scars", tags=["scars"])
@@ -193,15 +194,20 @@ async def download_scar_report(
 ):
     if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.VIEW:
         raise HTTPException(403, "需要 scar 模块的 VIEW 权限")
-    scar = await scar_service.get_scar(db, scar_id)
-    if scar is None:
-        raise HTTPException(404, "SCAR not found")
-    _check_scar_access(scar, scope)
-    try:
-        can_view_capa = await get_user_permission(scope.user, Module.CAPA, db) >= PermissionLevel.VIEW
-        data = await scar_report_service.build_report(db, scar, can_view_capa=can_view_capa)
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from error
+    async with report_slot(scope.user.user_id):
+        budget = ReportBudget()
+        record = await scar_report_service.report_record(db, scope, budget, scar_id)
+        if not record:
+            raise HTTPException(404, "SCAR not found")
+        scar, supplier_no = record
+        _check_scar_access(scar, scope)
+        try:
+            can_view_capa = await get_user_permission(scope.user, Module.CAPA, db) >= PermissionLevel.VIEW
+            data = await scar_report_service.build_report(
+                db, scar, budget, supplier_no, can_view_capa=can_view_capa,
+            )
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
     response = excel_response(data, f"{scar.scar_no}.{format}")
     response.headers["Cache-Control"] = "private, no-store"
     return response

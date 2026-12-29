@@ -2385,6 +2385,7 @@ export interface CustomerAuditStats {
 }
 
 export interface FindingTransitionRequest {
+  effectiveness_evidence?: string;
   action: "start_progress" | "close";
   customer_confirmed?: boolean;
   customer_confirmation_date?: string;

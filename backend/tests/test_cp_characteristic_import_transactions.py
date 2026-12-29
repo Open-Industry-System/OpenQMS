@@ -84,7 +84,7 @@ async def seed_tenant(sessions, schema, *, identical_ids=None):
         db.add(User(user_id=user_id, username='importer', password_hash='not-used', role_id=role_id,
                     legacy_role='viewer', factory_id=factory_id, is_active=True))
         db.add(ProductLine(code='LINE', name='Same name', factory_id=factory_id))
-        db.add_all([RolePermission(role_id=role_id, module='planning', permission_level=2),
+        db.add_all([RolePermission(role_id=role_id, module='planning', permission_level=3),
                     RolePermission(role_id=role_id, module='fmea', permission_level=1)])
         await db.flush()
         db.add(ControlPlan(cp_id=cp_id, document_no='CP-SAME', title='Same name', factory_id=factory_id,
@@ -294,7 +294,8 @@ async def test_missing_tenant_table_cannot_resolve_from_public(isolated_tenants)
 
 
 @pytest.mark.asyncio
-async def test_revoker_commits_first_waiting_apply_rechecks_permission(isolated_tenants):
+@pytest.mark.parametrize("module,level", [("fmea", 0), ("planning", 2)])
+async def test_revoker_commits_first_waiting_apply_rechecks_permission(isolated_tenants, module, level):
     sessions, schemas = isolated_tenants
     schema = schemas[0]
     ids, body = await seed_tenant(sessions, schema)
@@ -305,7 +306,8 @@ async def test_revoker_commits_first_waiting_apply_rechecks_permission(isolated_
             req = await import_request(reader, ids, body, scope)
         async with sessions() as revoker:
             await revoker.execute(text(f'SET search_path TO "{schema}", public'))
-            await revoker.execute(text("UPDATE role_permissions SET permission_level=0 WHERE role_id=:rid AND module='fmea'"), {'rid': ids[2]})
+            await revoker.execute(text("UPDATE role_permissions SET permission_level=:level WHERE role_id=:rid AND module=:module"),
+                                  {"rid": ids[2], "module": module, "level": level})
             async def applying():
                 async with sessions() as db:
                     scope = await tenant_scope(db, schema, ids[3])

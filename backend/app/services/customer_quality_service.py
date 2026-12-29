@@ -4,7 +4,7 @@ from enum import StrEnum
 from unicodedata import normalize
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -340,11 +340,11 @@ async def _lock_updated_links(db, scope, record, values):
     return await _lock_link_sources(db, scope, record.factory_id, line, clearing=clearing, **links)
 
 
-async def _commit_with_links(db, scope, record, modules):
+async def _commit_with_links(db, scope, record, modules, *, level=PermissionLevel.CREATE):
     if modules:
         await db.flush()
         try:
-            await require_link_access(db, scope, record.factory_id, record.product_line_code, modules)
+            await require_link_access(db, scope, record.factory_id, record.product_line_code, modules, level=level)
         except HTTPException:
             await db.rollback()
             raise
@@ -1365,6 +1365,34 @@ async def create_rma_record(db: AsyncSession, data, scope: RequestScope, *, fact
     return rma
 
 
+async def _lock_rma_complaints(db, scope, rma, complaint_id, *, target_line=None):
+    """Both link routes already hold the RMA lock. Lock old/new flags in a stable order."""
+    target_line = target_line or rma.product_line_code
+    for line in {rma.product_line_code, target_line}:
+        await require_link_access(
+            db, scope, rma.factory_id, line, [Module.CUSTOMER_QUALITY], level=PermissionLevel.EDIT,
+        )
+    if rma.status in {RMAStatus.CLOSED, RMAStatus.CANCELLED}:
+        raise ValueError("已关闭或已取消的退货不可更改客诉关联")
+    links = set()
+    if rma.complaint_id:
+        links.add((rma.complaint_id, rma.product_line_code))
+    if complaint_id:
+        links.add((complaint_id, target_line))
+    if not links:
+        return {}
+    rows = await db.scalars(
+        select(CustomerComplaint).where(
+            CustomerComplaint.factory_id == rma.factory_id,
+            tuple_(CustomerComplaint.complaint_id, CustomerComplaint.product_line_code).in_(links),
+        ).order_by(CustomerComplaint.complaint_id).with_for_update().execution_options(populate_existing=True)
+    )
+    locked = {row.complaint_id: row for row in rows}
+    if len(locked) != len(links):
+        raise ValueError("complaint not found")
+    return locked
+
+
 async def update_rma_record(
     db: AsyncSession,
     rma: RMARecord,
@@ -1389,6 +1417,11 @@ async def update_rma_record(
         customer = await _ensure_customer(db, values["customer_id"])
         if customer.factory_id != rma.factory_id:
             raise ValueError("退货客户不属于当前工厂")
+    locked = None
+    if "complaint_id" in values:
+        locked = await _lock_rma_complaints(
+            db, scope, rma, values["complaint_id"], target_line=values.get("product_line_code"),
+        )
     linked_complaint = None
     effective_link = _effective_rma_link_tuple(rma, values)
     if (
@@ -1396,7 +1429,7 @@ async def update_rma_record(
         and {"complaint_id", "customer_id", "product_line_code", "product_id", "batch_no", "serial_number"} & values.keys()
     ):
         complaint_id, customer_id, product_line_code = effective_link
-        linked_complaint = await _ensure_complaint(db, complaint_id)
+        linked_complaint = locked[complaint_id] if locked is not None else await _ensure_complaint(db, complaint_id)
         _validate_rma_complaint_link(
             customer_id, product_line_code, linked_complaint, factory_id=rma.factory_id,
             product_id=values.get("product_id", rma.product_id), batch_no=values.get("batch_no", rma.batch_no),
@@ -1404,6 +1437,8 @@ async def update_rma_record(
         )
     fmea_id = values.get("fmea_ref_id", rma.fmea_ref_id)
     modules, fmea = await _lock_updated_links(db, scope, rma, values)
+    if locked is not None:
+        modules.append(Module.CUSTOMER_QUALITY)
     next_reference = evidence.fmea_reference
     if fmea_id != rma.fmea_ref_id:
         next_reference = _approved_fmea_reference(fmea) if fmea_id is not None else None
@@ -1454,8 +1489,8 @@ async def update_rma_record(
         "closed_at",
     }
     old_complaint = None
-    if "complaint_id" in values and values["complaint_id"] != rma.complaint_id and rma.complaint_id:
-        old_complaint = await _ensure_complaint(db, rma.complaint_id)
+    if locked is not None and values["complaint_id"] != rma.complaint_id and rma.complaint_id:
+        old_complaint = locked[rma.complaint_id]
 
     changed_fields = _apply_updates(rma, values, allowed)
     if next_reference != evidence.fmea_reference:
@@ -1485,7 +1520,7 @@ async def update_rma_record(
     await _audit(db, "rma_records", rma.rma_id, "UPDATE", user_id, changed_fields)
     await enqueue_embedding(db, "rma", rma.rma_id, rma.product_line_code, rma.factory_id)
     try:
-        await _commit_with_links(db, scope, rma, modules)
+        await _commit_with_links(db, scope, rma, modules, level=PermissionLevel.EDIT)
     except IntegrityError:
         await db.rollback()
         raise ValueError("RMA update violates a database constraint")
@@ -1551,9 +1586,12 @@ async def link_rma_complaint(
     db: AsyncSession,
     rma: RMARecord,
     complaint_id: uuid.UUID,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ) -> RMARecord:
-    complaint = await _ensure_complaint(db, complaint_id)
+    user_id = scope.user.user_id
+    await db.refresh(rma, with_for_update=True)
+    locked = await _lock_rma_complaints(db, scope, rma, complaint_id)
+    complaint = locked[complaint_id]
     _validate_rma_complaint_link(
         rma.customer_id, rma.product_line_code, complaint, factory_id=rma.factory_id,
         product_id=rma.product_id, batch_no=rma.batch_no, serial_number=rma.serial_number,
@@ -1562,7 +1600,7 @@ async def link_rma_complaint(
     old_has_rma = complaint.has_rma
     old_complaint = None
     if old_complaint_id and old_complaint_id != complaint_id:
-        old_complaint = await _ensure_complaint(db, old_complaint_id)
+        old_complaint = locked[old_complaint_id]
     rma.complaint_id = complaint_id
     complaint.has_rma = True
     changed_fields = {
@@ -1589,7 +1627,7 @@ async def link_rma_complaint(
         user_id,
         changed_fields,
     )
-    await db.commit()
+    await _commit_with_links(db, scope, rma, [Module.CUSTOMER_QUALITY], level=PermissionLevel.EDIT)
     await db.refresh(rma)
     return rma
 

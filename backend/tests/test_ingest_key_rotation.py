@@ -103,3 +103,95 @@ async def test_failed_window_never_locks_out_valid_ingestion(admin_client, admin
     await db.flush()
     inactive = await admin_client.post(path, headers={**headers, "X-API-Key": token}, json=body)
     assert inactive.status_code == 429
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module,model", [("erp", ERPConnection), ("mes", MESConnection)])
+async def test_authenticated_push_budget_precedes_persistence(admin_client, admin_user, db, monkeypatch, module, model):
+    import json
+
+    from app.services import ingest_budget as budget
+    from app.services.ingest_auth import issue_key
+
+    conn = model(name="limited", connector_type="mock", factory_id=admin_user.factory_id,
+                 product_line_code="DC-DC-100", created_by=admin_user.user_id, config={})
+    db.add(conn)
+    await db.flush()
+    token = issue_key(conn, db, admin_user.user_id)
+    await db.flush()
+    await db.refresh(conn)
+    db.info["tenant_binding"] = SimpleNamespace(tenant_id=uuid.uuid4())
+    headers = {"X-Connection-Id": str(conn.connection_id), "X-API-Key": token, "Content-Type": "application/json"}
+    body = ({"data_type": "materials", "connection_id": str(conn.connection_id),
+             "items": [{"external_id": "material-b", "material_code": "M-102", "name": "part"}]}
+            if module == "erp" else {"data_type": "production_order", "order_no": "MO-102"})
+    raw = json.dumps(body).encode() + b"   "
+    path = f"/api/{module}/ingest"
+    for limits in [(1, 1, len(raw) - 1), (1, 0, len(raw))]:
+        monkeypatch.setattr(budget, "CONNECTION_LIMITS", limits)
+        blocked = await admin_client.post(path, headers=headers, content=raw)
+        assert blocked.status_code == 429 and blocked.headers["retry-after"] == "60", blocked.text
+    monkeypatch.setattr(budget, "CONNECTION_LIMITS", (1, 1, len(raw)))
+    valid = await admin_client.post(path, headers=headers, content=raw)
+    assert valid.status_code == 200, valid.text
+    assert (await admin_client.post(path, headers=headers, content=raw)).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_shared_push_admission_is_atomic_and_survives_request_rollback(db, monkeypatch):
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services import ingest_budget as budget
+
+    tenant = uuid.uuid4()
+    prefix = str(uuid.uuid4())
+    monkeypatch.setattr(budget, "login_key", lambda key: login_key(prefix + key))
+    monkeypatch.setattr(budget, "TENANT_LIMITS", (100, 3, 1000))
+    monkeypatch.setattr(budget, "GLOBAL_LIMITS", (2, 100, 1000))
+
+    async def push(owner, model):
+        async with AsyncSession(db.bind) as session:
+            session.info["tenant_binding"] = SimpleNamespace(tenant_id=owner)
+            try:
+                await budget.reserve_ingest(session, model(connection_id=uuid.uuid4()), 2, 100)
+            except HTTPException as error:
+                return error.status_code
+            return 200  # closing the session rolls back only its business transaction
+
+    results = await asyncio.gather(push(tenant, ERPConnection), push(tenant, MESConnection))
+    assert sorted(results) == [200, 429]
+    assert await push(tenant, MESConnection) == 429
+    assert await push(uuid.uuid4(), ERPConnection) == 200
+    assert await push(uuid.uuid4(), MESConnection) == 429
+
+
+@pytest.mark.asyncio
+async def test_push_storage_ceiling_and_writer_slot(db, monkeypatch):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services import ingest_budget as budget
+
+    channel = ERPConnection(connection_id=uuid.uuid4())
+    await budget.reserve_ingest(db, channel, 1, 100)
+    async with AsyncSession(db.bind) as other:
+        with pytest.raises(HTTPException) as busy:
+            await budget.reserve_ingest(other, channel, 1, 100)
+        assert busy.value.status_code == 429
+    monkeypatch.setattr(budget.settings, "INGEST_MAX_STORAGE_BYTES", 1)
+    with pytest.raises(HTTPException) as full:
+        await budget.reserve_ingest(db, channel, 1, 100)
+    assert full.value.detail == "INGEST_STORAGE_LIMIT"
+
+
+def test_storage_ceiling_is_a_validated_process_setting(monkeypatch):
+    from pydantic import ValidationError
+
+    from app.services.ingest_budget import IngestSettings
+
+    monkeypatch.setenv("INGEST_MAX_STORAGE_BYTES", "1048576")
+    assert IngestSettings().INGEST_MAX_STORAGE_BYTES == 1048576
+    monkeypatch.setenv("INGEST_MAX_STORAGE_BYTES", "0")
+    with pytest.raises(ValidationError):
+        IngestSettings()

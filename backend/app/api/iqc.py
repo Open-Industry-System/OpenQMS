@@ -1421,10 +1421,11 @@ async def mark_recommendation_expired(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
 
-    # Fetch to check factory access
+    # Check scope against the same locked revision used for expiry.
     from sqlalchemy import select
     result = await db.execute(
         select(IqcAqlRecommendation).where(IqcAqlRecommendation.recommendation_id == recommendation_id)
+        .with_for_update().execution_options(populate_existing=True)
     )
     rec = result.scalar_one_or_none()
     if not rec:

@@ -149,6 +149,7 @@ async def test_ca17_authorized_export_contains_the_selected_audit_and_no_unrelat
     assert {row["条款"] for row in data["发现项"]} == {"OP20-01", "OP20-02", "OP20-03"}
     assert all(row["客户"] == "客户 A" for row in data["客户回复"])
     assert outside_text not in str(data)
+    assert isinstance(audit["审核日期"], date) and any(isinstance(row["期限"], date) for row in data["发现项"])
 
 
 @pytest.mark.requires_db
@@ -160,3 +161,29 @@ async def test_ca18_export_rejects_an_account_with_no_access_to_selected_audit(c
     response = await ca_case.api.get(path, headers=getattr(ca_case, actor))
     assert response.status_code in {403, 404}, response.text
     assert MIME not in response.headers.get("content-type", "")
+
+
+@pytest.mark.requires_db
+async def test_customer_export_limits_across_nested_submissions_and_sheets(ca_case, monkeypatch):
+    from app.api import audit_plan
+    from app.services import audit_report
+    from app.services.excel_jobs import excel_slot
+    from app.services.report_budget import ReportBudget
+
+    plan = await ca_case.add_plan(status="completed")
+    path = f"/api/audit-plans/{plan.audit_id}/export"
+    with excel_slot(ca_case.manager_id):
+        assert (await ca_case.api.get(path, headers=ca_case.manager)).status_code == 429
+    await ca_case.add_finding(plan, customer_audit_data={
+        "submissions": [{"version": 1, "evidence_references": ["record 1", "record 2", "record 3"]}],
+    })
+    # One plan, one factory, one finding and one submission with three references.
+    monkeypatch.setattr(audit_plan, "ReportBudget", lambda: ReportBudget(rows=6))
+    response = await ca_case.api.get(path, headers=ca_case.manager)
+    assert response.status_code == 422 and response.json()["detail"] == "REPORT_LIMIT"
+    monkeypatch.setattr(audit_plan, "ReportBudget", lambda: ReportBudget(rows=7))
+    monkeypatch.setattr(audit_report, "MAX_EXPORT_ROWS", 4)
+    assert (await ca_case.api.get(path, headers=ca_case.manager)).status_code == 422
+    monkeypatch.setattr(audit_report, "MAX_EXPORT_ROWS", 5)
+    response = await ca_case.api.get(path, headers=ca_case.manager)
+    assert response.status_code == 200, response.text

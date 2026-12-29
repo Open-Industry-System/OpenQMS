@@ -23,6 +23,7 @@ def _write(stream):
 
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.utils import get_column_letter
 
     from app.utils.excel import HEADER_ALIGN, HEADER_FILL, HEADER_FONT
@@ -49,6 +50,8 @@ def _write(stream):
                 row[-1] = ""
             cells = []
             for value in row:
+                if isinstance(value, str):
+                    value = ILLEGAL_CHARACTERS_RE.sub("", value)
                 cell = WriteOnlyCell(sheet, value)
                 if isinstance(value, str):
                     cell.data_type = "s"

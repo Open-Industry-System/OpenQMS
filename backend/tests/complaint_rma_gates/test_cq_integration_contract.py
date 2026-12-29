@@ -120,6 +120,120 @@ async def test_cq15_incompatible_record_cannot_replace_existing_link(cq_case, mi
     assert not await audits(case, rma.rma_id, "LINK_COMPLAINT")
 
 
+async def test_cq15_editor_can_replace_then_clear_an_open_rma_link(cq_case):
+    case = cq_case
+    old = await case.add_complaint(has_rma=True)
+    new = await case.add_complaint()
+    rma = await case.add_rma(complaint_id=old.complaint_id)
+    for target in (str(new.complaint_id), None):
+        result = checked(await case.api.put(
+            rma_path(rma), headers=case.engineer, json={"complaint_id": target},
+        ))
+        await case.db.refresh(old)
+        await case.db.refresh(new)
+        assert result["complaint_id"] == target
+        assert not old.has_rma and new.has_rma == (target is not None)
+    assert len(await audits(case, rma.rma_id, "UPDATE")) == 2
+
+
+@pytest.mark.parametrize("status", ["closed", "cancelled"])
+@pytest.mark.parametrize("operation", ["link", "replace", "clear"])
+async def test_cq15_terminal_rma_preserves_complaint_evidence(cq_case, status, operation):
+    case = cq_case
+    old = await case.add_complaint(has_rma=True)
+    new = await case.add_complaint()
+    rma = await case.add_rma(status=status, complaint_id=old.complaint_id)
+    if operation == "link":
+        response = await link_complaint(case, rma, new)
+    else:
+        response = await case.api.put(
+            rma_path(rma), headers=case.manager,
+            json={"complaint_id": None if operation == "clear" else str(new.complaint_id)},
+        )
+    assert response.status_code in CONFLICT, response.text
+    for row in (old, new, rma):
+        await case.db.refresh(row)
+    assert rma.complaint_id == old.complaint_id and old.has_rma and not new.has_rma
+    assert not await audits(case, rma.rma_id, "LINK_COMPLAINT")
+    assert not await audits(case, rma.rma_id, "UPDATE")
+
+
+@pytest.mark.parametrize("operation", ["link", "put"])
+@pytest.mark.parametrize("boundary", ["create_only", "before_commit"])
+async def test_cq15_rma_link_requires_current_edit(cq_case, monkeypatch, operation, boundary):
+    from app.services import customer_quality_service as service
+
+    case = cq_case
+    rma = await case.add_rma()
+    complaint = await case.add_complaint()
+    if boundary == "before_commit":
+        write_audit = service._audit
+        reached = []
+
+        async def revoke(db, *args):
+            await write_audit(db, *args)
+            reached.append(True)
+            await _set_source_permission(db, case.engineer_id, "customer_quality", PermissionLevel.CREATE)
+
+        monkeypatch.setattr(service, "_audit", revoke)
+
+    actor = case.warehouse if boundary == "create_only" else case.engineer
+    target = {"complaint_id": str(complaint.complaint_id)}
+    if operation == "link":
+        response = await case.api.post(f"{rma_path(rma)}/link-complaint", headers=actor, params=target)
+    else:
+        response = await case.api.put(rma_path(rma), headers=actor, json=target)
+    if boundary == "before_commit":
+        assert reached
+    assert response.status_code in DENIED, response.text
+    await case.db.refresh(rma)
+    await case.db.refresh(complaint)
+    assert rma.complaint_id is None and not complaint.has_rma
+    assert not await audits(case, rma.rma_id, "LINK_COMPLAINT")
+    assert not await audits(case, rma.rma_id, "UPDATE")
+
+
+async def test_cq15_link_reloads_rma_after_concurrent_close(cq_tenants, sessionmaker, monkeypatch):
+    from app.core.tenant_utils import slug_to_schema_name
+    from app.models.customer_quality import RMARecord
+    from app.services import customer_quality_service as service
+
+    (case, old, record), _ = cq_tenants
+    schema = slug_to_schema_name(case.engineer["X-Tenant-ID"])
+    path_sql = text(set_search_path_sql(schema).replace("SET ", "SET LOCAL ", 1))
+    entered = asyncio.Event()
+    original = service.link_rma_complaint
+
+    async def after_route(*args):
+        entered.set()
+        return await original(*args)
+
+    monkeypatch.setattr(service, "link_rma_complaint", after_route)
+    async with sessionmaker() as owner:
+        await owner.execute(path_sql)
+        case.db = owner
+        replacement = await case.add_complaint()
+        await owner.commit()
+        await owner.execute(path_sql)
+        held = await owner.get(RMARecord, record.rma_id, with_for_update=True)
+        request = asyncio.create_task(link_complaint(case, record, replacement))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            held.status = "closed"
+            await owner.commit()
+            denied = await asyncio.wait_for(request, timeout=5)
+            assert denied.status_code in CONFLICT, denied.text
+        finally:
+            if not request.done():
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+        await owner.execute(path_sql)
+        await owner.refresh(held)
+        await owner.refresh(replacement)
+        assert held.status == "closed" and held.complaint_id == old.complaint_id and not replacement.has_rma
+        assert not await audits(case, record.rma_id, "LINK_COMPLAINT")
+
+
 async def test_cq16_both_records_can_reuse_same_in_scope_8d(cq_case):
     case = cq_case
     complaint = await case.add_complaint()
@@ -751,24 +865,33 @@ async def test_cq20_repeat_after_response_timeout_reuses_same_reply_and_delivery
     assert [item["delivery_reference"] for item in detail["reply_history"]] == ["FINAL-PV42-V2"]
 
 
-async def test_cq20_failed_relationship_audit_rolls_back_both_sides_then_retries(cq_committed_case):
-    case = cq_committed_case
-    complaint = await case.add_complaint()
-    rma = await case.add_rma()
-    await case.db.commit()
-    await case.db.execute(text(
-        "ALTER TABLE audit_logs ADD CONSTRAINT test_block_rma_link CHECK (action <> 'LINK_COMPLAINT')"
-    ))
-    await case.db.commit()
-    failed = await link_complaint(case, rma, complaint)
-    assert not failed.is_success, failed.text
-    await case.db.refresh(rma)
-    await case.db.refresh(complaint)
-    assert rma.complaint_id is None and not complaint.has_rma
-    assert not await audits(case, rma.rma_id, "LINK_COMPLAINT")
-    await case.db.execute(text("ALTER TABLE audit_logs DROP CONSTRAINT test_block_rma_link"))
-    await case.db.commit()
-    assert checked(await link_complaint(case, rma, complaint))["complaint_id"] == str(complaint.complaint_id)
-    await case.db.refresh(complaint)
-    assert complaint.has_rma
-    assert len(await audits(case, rma.rma_id, "LINK_COMPLAINT")) == 1
+async def test_cq20_failed_relationship_audit_rolls_back_both_sides_then_retries(cq_tenants, sessionmaker):
+    from app.core.tenant_utils import slug_to_schema_name
+
+    # A real tenant binding keeps live permission checks and audit writes in the same schema.
+    (case, _, _), _ = cq_tenants
+    schema = slug_to_schema_name(case.engineer["X-Tenant-ID"])
+    path_sql = text(set_search_path_sql(schema).replace("SET ", "SET LOCAL ", 1))
+    async with sessionmaker() as owner:
+        await owner.execute(path_sql)
+        case.db = owner
+        complaint = await case.add_complaint()
+        rma = await case.add_rma()
+        await owner.execute(text(
+            "ALTER TABLE audit_logs ADD CONSTRAINT test_block_rma_link CHECK (action <> 'LINK_COMPLAINT')"
+        ))
+        await owner.commit()
+        failed = await link_complaint(case, rma, complaint)
+        assert not failed.is_success and failed.status_code not in DENIED, failed.text
+        await owner.execute(path_sql)
+        await owner.refresh(rma)
+        await owner.refresh(complaint)
+        assert rma.complaint_id is None and not complaint.has_rma
+        assert not await audits(case, rma.rma_id, "LINK_COMPLAINT")
+        await owner.execute(text("ALTER TABLE audit_logs DROP CONSTRAINT test_block_rma_link"))
+        await owner.commit()
+        assert checked(await link_complaint(case, rma, complaint))["complaint_id"] == str(complaint.complaint_id)
+        await owner.execute(path_sql)
+        await owner.refresh(complaint)
+        assert complaint.has_rma
+        assert len(await audits(case, rma.rma_id, "LINK_COMPLAINT")) == 1

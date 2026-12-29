@@ -855,17 +855,21 @@ async def export_closure_evidence(
     report_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     from app.services.capa_d4_material import legacy_capa_read_binding
-    from app.services.capa_evidence_export import build_workbook
+    from app.services.capa_evidence_export import build_workbook, reserve_report
     from app.services.capa_r6_local_closure import require_ordinary_full_material
+    from app.services.report_budget import ReportBudget, report_slot
 
     try:
-        before = await legacy_capa_read_binding(db, scope.user, report_id)
-        await require_ordinary_full_material(db, report_id)
-        report = await _evidence_capa(db, report_id, scope, PermissionLevel.VIEW)
-        workbook = await build_workbook(db, report, scope=scope)
-        await require_ordinary_full_material(db, report_id)
-        if before != await legacy_capa_read_binding(db, scope.user, report_id):
-            raise HTTPException(409, "CAPA_MATERIAL_CHANGED", headers={"Cache-Control": "no-store"})
+        async with report_slot(scope.user.user_id):
+            before = await legacy_capa_read_binding(db, scope.user, report_id)
+            await require_ordinary_full_material(db, report_id)
+            budget = ReportBudget()
+            await reserve_report(db, report_id, budget)
+            report = await _evidence_capa(db, report_id, scope, PermissionLevel.VIEW)
+            workbook = await build_workbook(db, report, scope=scope, budget=budget)
+            await require_ordinary_full_material(db, report_id)
+            if before != await legacy_capa_read_binding(db, scope.user, report_id):
+                raise HTTPException(409, "CAPA_MATERIAL_CHANGED", headers={"Cache-Control": "no-store"})
     except PermissionError:
         raise HTTPException(403, "D4_MATERIAL_UNAVAILABLE", headers={"Cache-Control": "no-store"}) from None
     except LookupError:

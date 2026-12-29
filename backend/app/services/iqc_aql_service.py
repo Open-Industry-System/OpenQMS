@@ -932,6 +932,8 @@ class RecommendationManager:
         rec = await RecommendationManager._get_rec(db, recommendation_id)
         if rec.status not in ("pending", "forwarded"):
             raise ValueError(f"当前状态 {rec.status} 不允许标记过期")
+        if rec.expires_at is None or rec.expires_at > datetime.now(UTC):
+            raise ValueError("建议尚未到期")
         rec.status = "expired"
         await db.flush()
         return rec
@@ -944,7 +946,7 @@ class RecommendationManager:
             update(IqcAqlRecommendation)
             .where(
                 IqcAqlRecommendation.status.in_(["pending", "forwarded"]),
-                IqcAqlRecommendation.expires_at < now,
+                IqcAqlRecommendation.expires_at <= now,
             )
             .values(status="expired")
             .returning(IqcAqlRecommendation.recommendation_id)

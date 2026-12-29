@@ -784,3 +784,25 @@ async def test_iqc06_concurrent_appends_share_the_last_slot(iqc_committed_case, 
     ))
     assert sorted(response.status_code for response in replies) == [200, 422]
     assert len((await detail(case, row))["items"][0]["measurements"]) == 1
+
+
+@pytest.mark.parametrize("status", ["pending", "forwarded"])
+async def test_iqc04_expiry_requires_elapsed_deadline_even_after_forwarding(iqc_case, status):
+    case = iqc_case
+    profile = await seed_aql_profile(case)
+    rec = await seed_reduce_recommendation(case, profile)
+    rec.status = status
+    await case.db.flush()
+    path = f"{RECOMMENDATIONS}/{rec.recommendation_id}/expired"
+    early = await case.api.post(path, headers=case.engineer)
+    assert early.status_code == 400, early.text
+    await case.db.refresh(rec)
+    assert rec.status == status and rec.manager_decision is None
+    rec.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await case.db.flush()
+    assert (await case.api.post(path, headers=case.other_line)).status_code in {403, 404}
+    expired = json_ok(await case.api.post(path, headers=case.engineer))
+    assert expired["status"] == "expired" and expired["manager_decision"] is None
+    assert (await case.api.post(path, headers=case.engineer)).status_code == 400
+    await case.db.refresh(profile)
+    assert profile.current_aql == 1.0

@@ -82,6 +82,9 @@ async def create_audit_finding(
             return schemas.audit.AuditFindingResponse.model_validate(finding)
         if parent_plan.audit_category == "internal":
             return await internal_audit_finding_service.create_finding(db, parent_plan, req, scope.user.user_id)
+        parent_plan = await audit_service.lock_supplier_plan(db, parent_plan)
+        if parent_plan.status != "in_progress":
+            raise ValueError("仅执行中的供应商审核可登记发现项")
         finding = await audit_service.create_audit_finding(
             db,
             audit_id=req.audit_id,
@@ -134,6 +137,8 @@ async def update_audit_finding(
                     raise ValueError("修改发现项分级须记录原因")
                 if req.description is not None and req.description != finding.description:
                     raise ValueError("分级更正须保留原始现场事实")
+        else:
+            finding = await audit_service.lock_supplier_finding(db, plan, finding)
         finding = await audit_service.update_audit_finding(
             db,
             finding=finding,
@@ -160,7 +165,7 @@ async def transition_audit_finding(
     scope: RequestScope = Depends(get_request_scope),
 ):
     finding, plan = await _get_scoped_finding(db, finding_id, scope)
-    level = PermissionLevel.APPROVE if plan.audit_category in {"internal", "customer"} and req.action == "close" else PermissionLevel.CREATE
+    level = PermissionLevel.APPROVE if req.action == "close" else PermissionLevel.CREATE
     await require_audit_access(db, scope, plan.audit_category, level)
     try:
         if plan.audit_category == "customer":
@@ -177,6 +182,12 @@ async def transition_audit_finding(
             )):
                 raise ValueError("内部审核发现项不适用客户确认")
             finding = await internal_audit_finding_service.lock_finding(db, plan, finding)
+        else:
+            if req.action == "close":
+                return await audit_service.close_audit_finding(
+                    db, plan, finding, scope.user.user_id, req.effectiveness_evidence,
+                )
+            finding = await audit_service.lock_supplier_finding(db, plan, finding)
         finding = await customer_audit_service.transition_finding(
             db,
             finding,
@@ -188,6 +199,8 @@ async def transition_audit_finding(
             plan=plan if plan.audit_category == "customer" else None,
         )
         return schemas.audit.AuditFindingResponse.model_validate(finding)
+    except PermissionError as error:
+        raise HTTPException(403, "当前无权关闭此发现项") from error
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -308,14 +321,12 @@ async def schedule_customer_finding_followup(
 @router.post("/{finding_id}/close", response_model=schemas.audit.AuditFindingResponse)
 async def close_audit_finding(
     finding_id: uuid.UUID,
+    req: schemas.audit.FindingClosureRequest | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
     finding, plan = await _get_scoped_finding(db, finding_id, scope)
-    await require_audit_access(
-        db, scope, plan.audit_category,
-        PermissionLevel.CREATE if plan.audit_category == "supplier" else PermissionLevel.APPROVE,
-    )
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.APPROVE)
     try:
         if plan.audit_category == "customer":
             finding = await customer_audit_service.lock_customer_finding(db, plan, finding)
@@ -325,8 +336,12 @@ async def close_audit_finding(
         elif plan.audit_category == "internal":
             finding = await internal_audit_finding_service.close_finding(db, plan, finding, scope.user.user_id)
         else:
-            finding = await audit_service.close_audit_finding(db, finding, scope.user.user_id)
+            finding = await audit_service.close_audit_finding(
+                db, plan, finding, scope.user.user_id, req.effectiveness_evidence if req else None,
+            )
         return schemas.audit.AuditFindingResponse.model_validate(finding)
+    except PermissionError as error:
+        raise HTTPException(403, "当前无权关闭此发现项") from error
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -391,6 +406,8 @@ async def create_capa_from_finding(
             finding = await customer_audit_service.lock_customer_finding(db, plan, finding)
         elif plan.audit_category == "internal":
             finding = await internal_audit_finding_service.lock_finding(db, plan, finding)
+        else:
+            finding = await audit_service.lock_supplier_finding(db, plan, finding)
         if plan.audit_category == "internal" and finding.capa_ref_id:
             capa = await internal_audit_finding_service.scoped_capa(db, plan, finding.capa_ref_id)
         else:

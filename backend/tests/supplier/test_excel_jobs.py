@@ -43,7 +43,7 @@ async def test_real_worker_keeps_dates_numeric_and_literal_cells():
     user = uuid4()
     with jobs.excel_slot(user):
         out = await jobs.write_workbook({
-            "供应商": [["名称", "件数"], ["=1+1", 3]],
+            "供应商": [["名称", "件数"], ["=1\x00+1", 3]],
             "明细": [["编号"], ["001"]],
         })
     book = load_workbook(BytesIO(out))
@@ -168,3 +168,34 @@ async def test_report_deadline_includes_database_wait_and_releases_slot(monkeypa
     assert timeout.value.status_code == 503
     with jobs.excel_slot(employee):
         pass
+
+
+def test_workbook_limit_is_shared_across_sheets(monkeypatch):
+    monkeypatch.setattr(jobs, "MAX_EXPORT_ROWS", 2)
+    sheets = {"a": [["id"], [1]], "b": [["id"], [2]]}
+    assert jobs._encode_sheets(sheets)
+    sheets["b"].append([3])
+    with pytest.raises(HTTPException) as exc:
+        jobs._encode_sheets(sheets)
+    assert exc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["fetch", "reserve"])
+async def test_nested_report_units_are_charged_before_transfer(db, admin_user, method):
+    from sqlalchemy import literal, select
+    from sqlalchemy.dialects.postgresql import JSONB
+
+    from app.services.report_budget import ReportBudget
+
+    user = type(admin_user)
+    query = select(user.user_id, literal([{"lots": [1, 2]}, {"lots": []}], type_=JSONB).label("evidence")).where(
+        user.user_id == admin_user.user_id
+    )
+    paths = {"evidence": ["$[*]", "$[*].lots[*]"]}
+    with pytest.raises(HTTPException) as exc:
+        await getattr(ReportBudget(rows=4), method)(db, query, json_paths=paths)
+    assert exc.value.status_code == 422
+    budget = ReportBudget(rows=5)
+    await getattr(budget, method)(db, query, json_paths=paths)
+    assert budget.rows == 0

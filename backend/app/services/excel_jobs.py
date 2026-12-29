@@ -88,8 +88,10 @@ def _json_value(value):
 def _encode_sheets(sheets, date_columns=None):
     # Count bytes incrementally so repeated user-controlled fields cannot amplify indefinitely.
     payload = bytearray()
+    remaining = MAX_EXPORT_ROWS
     for title, rows in sheets.items():
-        if len(rows) > MAX_EXPORT_ROWS + 1:
+        remaining -= max(0, len(rows) - 1)  # one header per sheet
+        if remaining < 0:
             raise HTTPException(422, "EXCEL_EXPORT_LIMIT")
         metadata = [title, (date_columns or {}).get(title, [])]
         for record in chain([metadata], rows):

@@ -12,8 +12,10 @@ from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import check_factory_access, check_product_line_access, resolve_create_factory_id, validate_factory_invariant
 from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
+from app.models.customer_quality import CustomerComplaint, RMARecord
 from app.schemas import complaint_evidence, rma_evidence
 from app.services import complaint_evidence_service, customer_closeout_report_service, customer_quality_service, rma_evidence_service
+from app.services.report_budget import ReportBudget, report_slot
 
 router = APIRouter(tags=["customer-quality"])
 
@@ -286,9 +288,14 @@ async def _get_complaint_or_404(db: AsyncSession, complaint_id: uuid.UUID, scope
     return complaint
 
 
-async def _closeout_response(db, entity, scope) -> Response:
+async def _closeout_response(db, model, identifier, scope) -> Response:
+    budget = ReportBudget()
+    entity = await customer_closeout_report_service.report_record(db, scope, budget, model, identifier)
+    if entity is None:
+        raise HTTPException(404, "customer quality record not found")
+    _check_factory_access(entity, scope)
     try:
-        number, workbook = await customer_closeout_report_service.export_closeout(db, entity, scope)
+        number, workbook = await customer_closeout_report_service.export_closeout(db, entity, scope, budget)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     filename = quote(f"{number}-closeout.xlsx", safe="")
@@ -306,7 +313,8 @@ async def export_complaint_closeout(
     scope: RequestScope = Depends(get_request_scope),
 ):
     await _require_rma_quality_permission(db, scope, PermissionLevel.VIEW)
-    return await _closeout_response(db, await _get_complaint_or_404(db, complaint_id, scope), scope)
+    async with report_slot(scope.user.user_id):
+        return await _closeout_response(db, CustomerComplaint, complaint_id, scope)
 
 
 @router.post(
@@ -696,7 +704,8 @@ async def export_rma_closeout(
     scope: RequestScope = Depends(get_request_scope),
 ):
     await _require_rma_quality_permission(db, scope, PermissionLevel.VIEW)
-    return await _closeout_response(db, await _get_rma_or_404(db, rma_id, scope), scope)
+    async with report_slot(scope.user.user_id):
+        return await _closeout_response(db, RMARecord, rma_id, scope)
 
 
 @router.post("/api/rma-records/{rma_id}/authorizations", response_model=rma_evidence.RMAAuthorization, status_code=201)
@@ -979,12 +988,11 @@ async def link_rma_complaint(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    require_edit(level)
     rma = await _get_rma_or_404(db, rma_id, scope)
     try:
         rma = await customer_quality_service.link_rma_complaint(
-            db, rma, complaint_id, scope.user.user_id
+            db, rma, complaint_id, scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

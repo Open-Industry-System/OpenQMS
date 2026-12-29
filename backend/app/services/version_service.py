@@ -812,7 +812,7 @@ async def _sync_context(db, cp_id, source_version_id, scope, *, expected_lock=No
                          .execution_options(populate_existing=True))
     if cp is None or cp.fmea_ref_id is None:
         raise cps.CharacteristicImportError('控制计划或关联来源不存在', 404)
-    factory_scope, pl_scope = await cps._import_authority(db, scope, lock=False)
+    factory_scope, pl_scope = await cps._import_authority(db, scope, write=lock, lock=False)
     cps._import_check_access(cp, scope, factory_scope, pl_scope)
     if source_version_id is None:
         versions = list((await db.scalars(select(FMEAVersion).where(

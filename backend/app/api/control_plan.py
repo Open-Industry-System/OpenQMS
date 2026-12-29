@@ -231,7 +231,7 @@ async def import_from_fmea(
     selected_candidate_keys. Refresh preview on 409; no latest-source fallback.
     Existing rows are returned unchanged; editing/synchronizing is a separate flow.
     """
-    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING)
+    await authorize_object(db, scope, ControlPlan, cp_id, Module.PLANNING, PermissionLevel.EDIT)
     try:
         items = await control_plan_service.import_from_fmea(
             db, cp_id, req, scope.user.user_id, scope=scope,
