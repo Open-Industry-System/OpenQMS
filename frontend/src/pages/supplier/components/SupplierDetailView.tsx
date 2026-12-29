@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Tabs, Table, Tag, Spin, Row, Col } from "antd";
+import { GRADE_COLORS } from "../gradeColors";
 import { useTranslation } from "react-i18next";
 import { Line } from "@ant-design/charts";
 import { Link, useParams } from "react-router-dom";
@@ -48,8 +49,6 @@ export default function SupplierDetailView() {
     );
   }
 
-  const gradeColors: Record<string, string> = { A: "#52c41a", B: "#1677ff", C: "#faad14", D: "#ff4d4f" };
-
   const ppmTrendConfig = {
     data: data.ppm_trend,
     xField: "month",
@@ -73,7 +72,7 @@ export default function SupplierDetailView() {
           <Col flex="auto">
             <h2 style={{ margin: 0 }}>
               {data.supplier.name}
-              <Tag color={gradeColors[data.stats.grade]} style={{ marginLeft: 8 }}>
+              <Tag color={GRADE_COLORS[data.stats.grade]} style={{ marginLeft: 8 }}>
                 {t("detail.grade", { grade: data.stats.grade })}
               </Tag>
             </h2>
@@ -105,12 +104,12 @@ export default function SupplierDetailView() {
       </DataCard>
 
       <Row gutter={16} style={{ marginBottom: 16 }}>
-        <Col span={12}>
+        <Col xs={24} lg={12}>
           <DataCard title={t("quality.charts.ppmTrendMonthly")}>
             <Line {...ppmTrendConfig} />
           </DataCard>
         </Col>
-        <Col span={12}>
+        <Col xs={24} lg={12}>
           <DataCard title={t("quality.charts.acceptanceTrend")}>
             <Line {...acceptanceTrendConfig} />
           </DataCard>
@@ -125,32 +124,32 @@ export default function SupplierDetailView() {
               label: t("quality.tabs.stats"),
               children: (
                 <Row gutter={[16, 16]}>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.ppm")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>
                       {data.stats.ppm?.toLocaleString(undefined, { maximumFractionDigits: 0 }) ?? t("quality.missingEvidence")}
                     </div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.batchAcceptanceRate")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>
                       {data.stats.batch_acceptance_rate === null ? t("quality.missingEvidence")
                         : `${(data.stats.batch_acceptance_rate * 100).toFixed(1)}%`}
                     </div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.totalInspections")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>{data.stats.total_inspections}</div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.acceptedCount")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>{data.stats.accepted_count}</div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.scarCount")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600 }}>{data.stats.scar_count}</div>
                   </Col>
-                  <Col span={6}>
+                  <Col xs={24} lg={6}>
                     <div style={{ fontSize: 12, color: "#888" }}>{t("quality.kpi.openScar")}</div>
                     <div style={{ fontSize: 20, fontWeight: 600, color: data.stats.open_scar_count > 0 ? "#ff4d4f" : undefined }}>
                       {data.stats.open_scar_count}
@@ -219,7 +218,7 @@ export default function SupplierDetailView() {
                   columns={[
                     { title: t("form.evalPeriod"), dataIndex: "eval_period" },
                     { title: t("quality.column.evalType"), dataIndex: "eval_type" },
-                    { title: t("quality.column.grade"), dataIndex: "grade", render: (g: string) => <Tag color={gradeColors[g]}>{g}</Tag> },
+                    { title: t("quality.column.grade"), dataIndex: "grade", render: (g: string) => <Tag color={GRADE_COLORS[g]}>{g}</Tag> },
                     { title: t("quality.column.totalScore"), dataIndex: "total_score" },
                     { title: t("detail.qualityScore"), dataIndex: "quality_score" },
                     { title: t("detail.deliveryScore"), dataIndex: "delivery_score" },

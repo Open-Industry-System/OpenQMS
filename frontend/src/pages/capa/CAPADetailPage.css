@@ -1,0 +1,25 @@
+.qf-capa-steps {
+  margin-bottom: 24px;
+}
+
+.qf-capa-steps__current {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .qf-capa-steps__current {
+    display: block;
+    margin-bottom: 8px;
+    color: var(--qf-text-primary);
+    font-weight: 600;
+  }
+
+  .qf-capa-steps__viewport {
+    overflow-x: auto;
+  }
+
+  .qf-capa-steps__track {
+    min-width: 70rem;
+    padding: 4px 0 8px;
+  }
+}

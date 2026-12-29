@@ -5,7 +5,7 @@ from sqlalchemy import select
 from app.models.agent import AgentToolCall
 from app.services.agent import gateway, harness
 from app.services.agent.registry import TOOL_REGISTRY, AgentContext, agent_tool
-from app.services.agent.tools import demo  # noqa: F401 — registers tools
+from tests.services.agent import demo  # noqa: F401 — registers demo tools
 
 
 @pytest.mark.asyncio
@@ -99,8 +99,7 @@ async def test_whitelist_required_permission_mismatch_blocks_auto_approve(db, ad
 async def test_whitelist_jsonb_matches_enum_spec_regression(db, admin_user, default_factory):
     """Regression: whitelist JSONB {"module":"fmea","min_level":3} matches a tool spec
     declared with Module.FMEA/PermissionLevel.EDIT (enum), admin (FMEA ADMIN>=EDIT)
-    auto-approved. Uses a throwaway tool registered locally and cleaned up — NOT added
-    to demo.py, to keep Task 5's LLM-visible demo surface at 2 stubs (echo_factory + commit_tag)."""
+    auto-approved. The temporary tool is removed after the test."""
     import uuid as _uuid
 
     from app.core.permissions import Module, PermissionLevel

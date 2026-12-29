@@ -1,8 +1,9 @@
 import { useState, useEffect, ReactNode, useMemo } from "react";
 import { Outlet, useNavigate, useLocation } from "react-router-dom";
-import { Layout, Menu, Button, Avatar, Dropdown, Space, Select, Tooltip, Badge } from "antd";
+import { Layout, Menu, Button, Avatar, Dropdown, Space, Select, Tooltip, Badge, Drawer, Grid } from "antd";
 import { AgentTaskProvider } from "../agent/AgentTaskContext";
 import AgentSidebar from "../agent/AgentSidebar";
+import { PageAssistantProvider } from "../agent/PageAssistant";
 import LanguageSwitcher from "../LanguageSwitcher";
 import type { MenuProps } from "antd";
 import {
@@ -18,6 +19,7 @@ import {
   LogoutOutlined,
   UserOutlined,
   MenuFoldOutlined,
+  MenuOutlined,
   MenuUnfoldOutlined,
   TeamOutlined,
   CustomerServiceOutlined,
@@ -43,6 +45,7 @@ import { useProductLineStore } from "../../store/productLineStore";
 import { usePermission } from "../../hooks/usePermission";
 import type { ModuleKey } from "../../hooks/usePermission";
 import AccountAccessDialog from "./AccountAccessDialog";
+import "./AppLayout.css";
 
 const { Header, Sider, Content } = Layout;
 
@@ -141,11 +144,19 @@ function stripModuleField(items: MenuItem[]): MenuProps["items"] {
   }));
 }
 
-function getSelectedMenuKey(pathname: string): string {
+function getSelectedMenuKey(pathname: string): string | undefined {
   const matched = MENU_KEYS
     .filter((key) => pathname === key || pathname.startsWith(key + "/"))
     .sort((a, b) => b.length - a.length);
-  return matched[0] || "/dashboard";
+  return matched[0];
+}
+
+function findMenuItem(items: MenuItem[], key: string): MenuItem | undefined {
+  for (const item of items) {
+    if (item.key === key) return item;
+    const child = item.children && findMenuItem(item.children, key);
+    if (child) return child;
+  }
 }
 
 function useMenuItems(): MenuItem[] {
@@ -351,6 +362,9 @@ export function SharedD4AcceptanceLink({ username, roleKey, hostname }: {
 
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const narrow = Grid.useBreakpoint().lg === false;
   const [showAccount, setShowAccount] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -364,9 +378,13 @@ export default function AppLayout() {
   const { canView, isAdmin } = usePermission();
   const { t } = useTranslation("layout");
   useEffect(() => { void load(); }, [load, user, currentFactoryId]);
+  useEffect(() => {
+    if (!narrow) setMobileMenuOpen(false);
+  }, [narrow]);
 
   const menuItems = useMenuItems();
-  const selectedKey = getSelectedMenuKey(location.pathname);
+  const pageKey = getSelectedMenuKey(location.pathname);
+  const selectedKey = pageKey || "/dashboard";
   const requiredOpenKeys = MENU_KEY_TO_OPEN_KEYS[selectedKey] || [];
   const [openKeys, setOpenKeys] = useState<string[]>(requiredOpenKeys);
 
@@ -388,119 +406,76 @@ export default function AppLayout() {
     || (factoryScope?.accessible_factory_ids?.length ?? 0) > 1;
   const scopedLines = user?.product_lines.filter((line) => !currentFactoryId || !line.factory_id || line.factory_id === currentFactoryId) ?? [];
 
-  return (
-    <Layout style={{ minHeight: "100vh", background: "var(--qf-bg-base)" }}>
-      <Sider
-        trigger={null}
-        collapsible
-        collapsed={collapsed}
-        width={240}
-        collapsedWidth={72}
-        style={{
-          background: "var(--qf-bg-panel)",
-          borderRight: "1px solid var(--qf-border)",
-          boxShadow: "var(--qf-shadow-md)",
-          zIndex: 10,
+  const menuLabel = t(narrow ? "header.navigation" : collapsed ? "header.expandMenu" : "header.collapseMenu");
+  const navigation = (
+    <nav aria-label={t("header.navigation")}>
+      <Menu
+        mode="inline"
+        inlineCollapsed={!narrow && collapsed}
+        selectedKeys={[selectedKey]}
+        openKeys={openKeys}
+        onOpenChange={setOpenKeys}
+        items={stripModuleField(visibleMenuItems)}
+        onClick={({ key }) => {
+          if (key.startsWith("grp:")) return;
+          setMobileMenuOpen(false);
+          navigate(key);
         }}
-      >
-        <div
-          style={{
-            height: 64,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            borderBottom: "1px solid var(--qf-border)",
-            gap: 8,
-          }}
+        className="qf-menu"
+        theme="dark"
+      />
+    </nav>
+  );
+
+  return (
+    <Layout className="qf-app">
+      {narrow ? (
+        <Drawer
+          title={t("header.navigation")}
+          placement="left"
+          width="min(320px, 90vw)"
+          open={mobileMenuOpen}
+          onClose={() => setMobileMenuOpen(false)}
+          styles={{ body: { padding: 0 } }}
         >
-          <div
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: 6,
-              background: "linear-gradient(135deg, var(--qf-cyan), #00b8d4)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontWeight: 700,
-              fontSize: 14,
-              color: "#0b0d12",
-              boxShadow: "0 0 12px rgba(0, 229, 255, 0.35)",
-              fontFamily: "var(--qf-font-mono)",
-              flexShrink: 0,
-            }}
-          >
-            Q
+          {navigation}
+        </Drawer>
+      ) : (
+        <Sider
+          className="qf-app__sider"
+          trigger={null}
+          collapsible
+          collapsed={collapsed}
+          width={240}
+          collapsedWidth={72}
+        >
+          <div className="qf-app__brand">
+            <span className="qf-app__mark" aria-hidden="true">Q</span>
+            {!collapsed && <span>OpenQMS</span>}
           </div>
-          {!collapsed && (
-            <span
-              style={{
-                fontFamily: "var(--qf-font-display)",
-                fontSize: 18,
-                fontWeight: 600,
-                letterSpacing: "0.04em",
-                color: "var(--qf-text-primary)",
-              }}
-            >
-              OpenQMS
-            </span>
-          )}
-        </div>
-        <Menu
-          mode="inline"
-          inlineCollapsed={collapsed}
-          selectedKeys={[selectedKey]}
-          openKeys={openKeys}
-          onOpenChange={setOpenKeys}
-          items={stripModuleField(visibleMenuItems)}
-          onClick={({ key }) => {
-            if (key.startsWith("grp:")) return;
-            navigate(key);
-          }}
-          className="qf-menu"
-          style={{
-            background: "transparent",
-            borderRight: 0,
-            padding: "8px 0",
-          }}
-          theme="dark"
-        />
-      </Sider>
-      <Layout style={{ background: "var(--qf-bg-base)" }}>
-        <Header
-          style={{
-            height: 64,
-            padding: "0 24px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            background: "var(--qf-bg-panel)",
-            borderBottom: "1px solid var(--qf-border)",
-            position: "sticky",
-            top: 0,
-            zIndex: 9,
-          }}
-        >
-          <Tooltip title={collapsed ? t("header.expandMenu") : t("header.collapseMenu")}>
+          {navigation}
+        </Sider>
+      )}
+      <Layout className="qf-app__main">
+        <Header className="qf-app__header">
+          <Tooltip title={menuLabel}>
             <Button
+              className="qf-app__navigation"
               type="text"
-              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              onClick={() => setCollapsed(!collapsed)}
-              style={{
-                color: "var(--qf-text-secondary)",
-                width: 36,
-                height: 36,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
+              aria-label={menuLabel}
+              aria-expanded={narrow ? mobileMenuOpen : undefined}
+              icon={narrow ? <MenuOutlined /> : collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => {
+                if (narrow) setMobileMenuOpen(true);
+                else setCollapsed(!collapsed);
               }}
             />
           </Tooltip>
-          <Space size="middle">
+          <div className="qf-app__scope">
             {showFactorySwitcher && (
               <Select
                 data-e2e="factory-switcher"
-                style={{ width: 200 }}
+                aria-label={t("header.selectFactory")}
                 value={currentFactoryId || undefined}
                 placeholder={t("header.selectFactory")}
                 onChange={(v) => setCurrentFactoryId(v)}
@@ -518,7 +493,7 @@ export default function AppLayout() {
             {scopedLines.length ? <Select
               allowClear
               placeholder={t("header.allProductLines")}
-              style={{ width: 200 }}
+              aria-label={t("header.allProductLines")}
               value={selected || undefined}
               onChange={(v) => setSelected(v || null)}
             >
@@ -536,6 +511,9 @@ export default function AppLayout() {
               roleKey={user?.is_active ? user.role_key : undefined}
               hostname={window.location.hostname}
             />
+            <div ref={setAssistantHost} />
+          </div>
+          <Space className="qf-app__account" size="small">
             <LanguageSwitcher />
             <Dropdown
               trigger={["hover", "click"]}
@@ -556,7 +534,12 @@ export default function AppLayout() {
                 ],
               }}
             >
-              <Button type="text" aria-haspopup="menu" style={{ height: "auto", padding: "4px 8px" }}>
+              <Button
+                className="qf-app__account-button"
+                type="text"
+                aria-haspopup="menu"
+                aria-label={narrow ? t("header.accountMenu") : undefined}
+              >
                 <Space>
                   <Badge dot color="var(--qf-green)" offset={[-2, 24]}>
                     <Avatar
@@ -568,7 +551,7 @@ export default function AppLayout() {
                       }}
                     />
                   </Badge>
-                  <span style={{ color: "var(--qf-text-primary)", fontWeight: 500 }}>
+                  <span className="qf-app__account-name">
                     {user?.display_name || user?.username}
                   </span>
                 </Space>
@@ -577,10 +560,12 @@ export default function AppLayout() {
             {user && <AccountAccessDialog user={user} open={showAccount} onClose={() => setShowAccount(false)} />}
           </Space>
         </Header>
-        <Content style={{ padding: 24, background: "var(--qf-bg-base)", minWidth: 0 }}>
+        <Content className="qf-app__content">
           <AgentTaskProvider>
-            <AgentSidebar />
-            <Outlet />
+            <PageAssistantProvider launcherHost={assistantHost} pageKey={location.key} menu={pageKey ? findMenuItem(visibleMenuItems, pageKey) : undefined}>
+              <AgentSidebar />
+              <Outlet />
+            </PageAssistantProvider>
           </AgentTaskProvider>
         </Content>
       </Layout>

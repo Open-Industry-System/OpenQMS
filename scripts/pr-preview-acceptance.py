@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -17,6 +18,9 @@ from typing import NamedTuple
 from uuid import NAMESPACE_URL, UUID, uuid5
 import zipfile
 
+POLICY = runpy.run_path(str(Path(__file__).with_name('pr-acceptance-policy.py')))
+classify = POLICY['classify']
+CLASSIFICATION = '<!-- openqms-pr-classification -->'
 PLAN = 'PR test plan'
 ACCEPT = 'Preview human acceptance'
 START = '<!-- preview-test-plan:start -->'
@@ -286,6 +290,7 @@ class API:
     def __init__(self):
         self.repo = os.environ['GITHUB_REPOSITORY']
         self._shared_history = {}
+        self._labels = None
 
     def shared_get(self, path, raw=False):
         # One reconciliation only. Live deployment, PR and permission checks use get().
@@ -317,10 +322,26 @@ class API:
                        target_url=os.environ['GITHUB_SERVER_URL']+'/'+self.repo+'/actions/runs/'+os.environ['GITHUB_RUN_ID'])
         gh_api('--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-', payload=payload)
 
-    def notice(self, number, body, create=True, *, replace_if=None):
+    def classification_label(self, pr, decision):
+        colors = {'auto-acceptance': '2DA44E', 'needs-human-acceptance': 'FBCA04'}
+        wanted = decision.label
+        current = {label['name'] for label in pr['labels']}
+        path = f'repos/{self.repo}/issues/{pr["number"]}/labels'
+        for stale in current.intersection(colors) - {wanted}:
+            gh_api('--method', 'DELETE', f'{path}/{stale}')
+        if wanted not in current:
+            if self._labels is None:
+                self._labels = {label['name'] for label in self.pages('/labels')}
+            if wanted not in self._labels:
+                gh_api('--method', 'POST', f'repos/{self.repo}/labels', '--input', '-',
+                       payload=dict(name=wanted, color=colors[wanted]))
+                self._labels.add(wanted)
+            gh_api('--method', 'POST', path, '--input', '-', payload=dict(labels=[wanted]))
+
+    def notice(self, number, body, create=True, *, replace_if=None, marker=NOTICE):
         comments = self.pages(f'/issues/{number}/comments')
         owned = [c for c in comments if c.get('user', {}).get('login') == 'github-actions[bot]'
-                 and c.get('user', {}).get('type') == 'Bot' and (c.get('body') or '').startswith(NOTICE)]
+                 and c.get('user', {}).get('type') == 'Bot' and (c.get('body') or '').startswith(marker)]
         if len(owned) > 1:
             raise ValueError('Duplicate preview notices; refusing ambiguous update')
         if owned and owned[0]['body'] == body:
@@ -837,8 +858,10 @@ def shared_test_ready_notice(api, pr, run, digest):
         title = '测试环境已就绪，等待验收操作' if waiting_for_browser else '测试站点已就绪，部分验收受阻'
         if waiting_for_browser and prepared.get('r6_progress'):
             title = '🟢 可以开始验收' if prepared['r6_progress']['stage'] == 'ready' else '验收进行中'
-            details = ('先用本轮私密链接授权浏览器，再选择演示工程师 `demo-engineer`，在同一份报告中完成操作。'
-                       '共享站同步时会自动核验操作并生成凭证，随后请在此处人工签收。')
+            url = f'{shared_test_url(receipt).rstrip("/")}/capa/{prepared["r6_progress"]["report_id"]}'
+            details = (f'[打开 8D 报告，体验 AI 根因分析与措施生成]({url})。选择质量工程师 `demo-engineer` 登录，'
+                       '在同一份合成报告中完成操作。'
+                       '以下是上次核验的进度。确认并验证 D4 根因、采纳 D5 措施后，系统会自动核验并在本评论补上签收指令。')
         elif waiting_for_browser:
             details = '完成专用网页上的操作后，机器人会补上本轮验收命令。'
         else:
@@ -852,6 +875,7 @@ def shared_test_ready_notice(api, pr, run, digest):
     if plan.classified and (prepared or not blockers):
         notice += '\n\n' + shared_checkpoint_lines(plan, receipt, proofs, now=now)
     api.notice(pr['number'], notice)
+    return True
 
 
 def shared_publication_notice(api, receipt):
@@ -865,7 +889,9 @@ def shared_publication_notice(api, receipt):
             or run['repository']['full_name'] != api.repo):
         raise ValueError('Invalid shared test publication notification source')
     pr = api.get(f'/pulls/{receipt["pr"]}')
-    shared_test_ready_notice(api, pr, dict(run, shared_test=receipt), receipt['plan'])
+    updated = shared_test_ready_notice(api, pr, dict(run, shared_test=receipt), receipt['plan'])
+    if os.environ.get('R6_REFRESH') and not updated:
+        raise ValueError('R6 refresh notification no longer matches this publication')
 
 
 def shared_test_released_notice(api, slot):
@@ -946,9 +972,36 @@ def invalidate_shared_notice(api, pr, digest, waiting):
     api.notice(number, waiting, create=False, replace_if=replace)
 
 
+def route_acceptance(api, row, summary):
+    number, sha = row['number'], row['head']['sha']
+    api.status(sha, PLAN, 'pending', '正在检查 PR 影响范围')
+    pr = api.get(f'/pulls/{number}')
+    if pr['state'] != 'open' or pr['base']['ref'] != 'main' or pr['head']['sha'] != sha:
+        return
+    decision = classify(api, pr)
+    title = '需要人工签收' if decision.human else '无需人工签收'
+    detail = ('请填写预览验收计划，部署就绪后按本轮指引签收。' if decision.human else
+              '无需填写预览验收计划或排队部署。仍需通过所有必需的 CI 检查。')
+    api.classification_label(pr, decision)
+    api.notice(number, f'{CLASSIFICATION}\n### {title} · `{decision.label}`\n\n'
+               f'{decision.reason}。{detail}\n\n提交 `{sha}`', marker=CLASSIFICATION)
+    summary.append(f'PR #{number} · {title} · {decision.reason}')
+    if decision.human:
+        reconcile(api, pr, summary)
+        return
+    api.status(sha, ACCEPT, 'pending', '正在复核免签版本')
+    api.notice(number, f'{NOTICE}\n本轮无需预览签收，旧的验收命令已失效。', create=False)
+    current = api.get(f'/pulls/{number}')
+    if (current['state'] != 'open' or current['head']['sha'] != sha
+            or current['base']['sha'] != pr['base']['sha'] or current['base']['ref'] != 'main'
+            or current.get('body') != pr.get('body')):
+        return
+    api.status(sha, PLAN, 'success', '无需人工验收计划')
+    api.status(sha, ACCEPT, 'success', f'无需人工签收 · {decision.reason}')
+
+
 def reconcile(api, pr, summary):
     sha = pr['head']['sha']
-    api.status(sha, PLAN, 'pending', '正在检查 PR 验收计划')
     api.status(sha, ACCEPT, 'pending', '等待当前预览部署和人工验收')
     shared = shared_test_enabled()
     waiting = f'{NOTICE}\n### 等待 CI 与预览部署\n\n当前提交：`{sha}`。预览尚未就绪，请等待发布完成。\n\n'
@@ -1065,7 +1118,7 @@ def main():
     summary = []
     for pr in api.pages('/pulls?state=open&base=main'):
         try:
-            reconcile(api, pr, summary)
+            route_acceptance(api, pr, summary)
         except RateLimitExceeded:
             raise
         except Exception as error:

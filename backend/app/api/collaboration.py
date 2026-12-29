@@ -20,27 +20,25 @@ async def _require_document_access(
     document_id: uuid.UUID,
 ) -> uuid.UUID:
     if document_type == "control_plan":
-        level = await get_user_permission(scope.user, Module.PLANNING, db)
-        if level < PermissionLevel.VIEW:
-            raise HTTPException(status_code=403, detail="需要计划模块的 VIEW 权限")
+        module, label = Module.PLANNING, "计划"
+    elif document_type == "fmea":
+        module, label = Module.FMEA, "FMEA"
+    else:
+        raise HTTPException(status_code=404, detail="unsupported_document_type")
+    if await get_user_permission(scope.user, module, db) < PermissionLevel.VIEW:
+        raise HTTPException(status_code=403, detail=f"需要{label}模块的 VIEW 权限")
     try:
-        if document_type == "control_plan":
-            factory_id, product_line_code = await collaboration_service.resolve_document_scope(
-                db, document_type, document_id
-            )
-        else:
-            factory_id = await collaboration_service.resolve_document_factory_id(
-                db, document_type, document_id
-            )
+        factory_id, product_line_code = await collaboration_service.resolve_document_scope(
+            db, document_type, document_id
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     try:
         check_factory_access(factory_id, scope)
-        if document_type == "control_plan":
-            if not is_factory_visible(factory_id, scope):
-                raise HTTPException(status_code=404, detail="document_not_found")
-            check_product_line_access(product_line_code, scope)
+        if not is_factory_visible(factory_id, scope):
+            raise HTTPException(status_code=404, detail="document_not_found")
+        check_product_line_access(product_line_code, scope)
     except HTTPException as exc:
         raise HTTPException(status_code=404, detail="document_not_found") from exc
     return factory_id

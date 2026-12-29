@@ -52,6 +52,7 @@
     "loadFailed": "Failed to load gauge information",
     "listLoadFailed": "Failed to load gauge list",
     "expiryLoadFailed": "Failed to load expiry reminder",
+    "confirmDelete": "Delete gauge {{number}} · {{name}}?",
     "deleteSuccess": "Gauge deleted",
     "createSuccess": "Gauge created",
     "saveSuccess": "Saved successfully",
@@ -245,6 +246,7 @@
       "reject": "Reject",
       "saveMeasurements": "Save Data"
     },
+    "confirmDelete": "Delete study {{number}} · {{name}} and its readings and results?",
     "deleteSuccess": "Study deleted",
     "deleteFailed": "Failed to delete",
     "listLoadFailed": "Failed to load study list"

@@ -13,6 +13,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -22,19 +23,23 @@ from urllib.parse import quote
 
 TRUSTED = Path(__file__).resolve().parents[1]
 MAC_PREVIEW_SSH_HOST = 'ssh-test-openqms.smartindustry.world'
-CONTROLLER_FILES = ('scripts/oracle-production-remote.py', 'scripts/check-release-tree.py', 'docker-compose.prod.yml', 'deploy/preview-edge.override.yml', 'deploy/production-edge-Caddyfile', 'compose.preview.yml', 'scripts/oracle-preview-remote.py', 'scripts/oracle-preview.py', 'scripts/oracle-preview-initialize.py', 'scripts/oracle-preview-db-tunnel.py', 'deploy/preview-Caddyfile', 'scripts/oracle-r6-preview.py', 'deploy/r6-preview/compose.yml', 'deploy/r6-preview/Caddyfile', 'deploy/r6-preview/loopback.py', 'deploy/r6-acceptance/enroll.py')
+CONTROLLER_FILES = (TRUSTED / 'scripts/oracle-controller-files.txt').read_text().splitlines()
 
 
 def run(argv, *, env=None, cwd=None, data=None):
-    result = subprocess.run(argv, input=data, capture_output=True, env=env, cwd=cwd)
+    kwargs = {'stdin': data} if hasattr(data, 'fileno') else {'input': data}
+    result = subprocess.run(argv, capture_output=True, env=env, cwd=cwd, **kwargs)
     if result.returncode:
         # Subprocess output can contain DSNs/production dotenv values. Never relay it.
+        if argv[0] == 'ssh' and b'trusted controller sync failed' in result.stderr.splitlines():
+            raise RemoteStepError('Oracle release stopped at trusted controller sync')
         raise RuntimeError('deployment subprocess failed: ' + Path(argv[0]).name)
     return result.stdout
 
 
 def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def validate(source):
@@ -70,6 +75,14 @@ def validate(source):
         if result['RELEASE_KIND'] != 'preview' or not re.fullmatch('[0-9a-f]{32}', shared_lease):
             raise ValueError('invalid shared test lease')
         result['ORACLE_SHARED_TEST_LEASE'] = shared_lease
+    if result['RELEASE_KIND'] == 'production':
+        # ProxyCommand runs via a shell. Accept a DNS name only, never a command or URL.
+        host = source.get('ORACLE_PRODUCTION_SSH_TUNNEL', '')
+        label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+        if (len(host) > 253 or not re.fullmatch(rf'(?:{label}\.)+[a-z]{{2,63}}', host)
+                or host == MAC_PREVIEW_SSH_HOST):
+            raise ValueError('dedicated production SSH tunnel hostname required')
+        result['ORACLE_PRODUCTION_SSH_TUNNEL'] = host
     return result
 
 
@@ -79,7 +92,11 @@ def revalidate(context):
 
 def ssh_args(context):
     args = ['ssh', '-i', context['ORACLE_SSH_KEY'], '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=' + context['ORACLE_KNOWN_HOSTS'], '-o', 'ConnectionAttempts=1', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3']
-    if context.get('ORACLE_PREVIEW_SSH_TRANSPORT') == 'cloudflare':
+    if context['RELEASE_KIND'] == 'production':
+        # Keep the existing known_hosts identity. The proxy is the only network path.
+        host = context['ORACLE_PRODUCTION_SSH_TUNNEL']
+        args += ['-o', f'ProxyCommand=/usr/local/bin/cloudflared access ssh --hostname {host}']
+    elif context.get('ORACLE_PREVIEW_SSH_TRANSPORT') == 'cloudflare':
         args += ['-o', f'ProxyCommand=/usr/local/bin/cloudflared access ssh --hostname {MAC_PREVIEW_SSH_HOST}']
     return args
 
@@ -118,6 +135,8 @@ def remote(context, action, *, data=None):
         command.append(json.dumps(context['images'], separators=(',', ':')))
     try:
         return run(ssh_args(context) + [context['ORACLE_SSH_TARGET'], shlex.join(command)], data=data)
+    except RemoteStepError:
+        raise
     except RuntimeError as error:
         raise RemoteStepError(f'Oracle release stopped at remote {action}') from error
 
@@ -269,6 +288,144 @@ def write_release_metadata(source, manifest, sha):
         metadata.chmod(0o644)
 
 
+# Keep the standalone forced-command receiver independently bounded. Include
+# release metadata in both counts and byte limits, even for empty source files.
+MAX_FILES = 10_000
+MAX_DIRS = 2_000
+MAX_MEMBERS = 12_000
+MAX_PATH = 512
+MAX_DEPTH = 24
+MAX_PATH_BYTES = 2 * 1024**2
+MAX_FILE_BYTES = 256 * 1024**2
+MAX_CONTENT = 320 * 1024**2
+MAX_TAR = 384 * 1024**2
+METADATA = ('.release-manifest', '.release-sha')
+
+
+def check_inventory(entries):
+    files = {}
+    directories = set()
+    total = path_bytes = 0
+    for name, mode, oid, size in entries:
+        parts = name.split('/')
+        length = len(name.encode('utf-8'))
+        if (length > MAX_PATH or len(parts) > MAX_DEPTH
+                or any(part in ('', '.', '..', '.git') for part in parts)
+                or any(ord(c) < 32 or ord(c) == 127 for c in name)
+                or name in files or name in directories):
+            raise ValueError('invalid release path')
+        if len(parts) > 1 and name.rpartition('/')[0] not in directories:
+            raise ValueError('unlisted release parent')
+        path_bytes += length
+        if mode == '040000':
+            directories.add(name)
+        else:
+            if mode not in ('100644', '100755') or not 0 <= size <= MAX_FILE_BYTES:
+                raise ValueError('unsupported release file')
+            total += size
+            files[name] = (mode, oid, size)
+        if (len(files) > MAX_FILES or len(directories) > MAX_DIRS
+                or len(directories) + len(files) > MAX_MEMBERS
+                or path_bytes > MAX_PATH_BYTES or total > MAX_CONTENT):
+            raise ValueError('release inventory limit exceeded')
+    return files
+
+
+def git_entries(stream):
+    # Bound the NUL-delimited listing before decoding it, including one
+    # arbitrarily long record. Git emits tree entries before their children.
+    raw = stream.read(MAX_PATH_BYTES + MAX_MEMBERS * 96 + 1)
+    if (len(raw) > MAX_PATH_BYTES + MAX_MEMBERS * 96 or not raw.endswith(b'\0')
+            or raw.count(b'\0') + len(METADATA) > MAX_MEMBERS):
+        raise ValueError('release tree listing limit exceeded')
+    for row in raw[:-1].split(b'\0'):
+        header, name = row.split(b'\t', 1)
+        mode, kind, oid, size = header.decode('ascii').split()
+        if (not re.fullmatch('[0-9a-f]{40}', oid) or name.decode() in METADATA
+                or kind != ('tree' if mode == '040000' else 'blob')):
+            raise ValueError('invalid release tree entry')
+        yield name.decode(), mode, oid, 0 if kind == 'tree' else int(size)
+
+
+@contextmanager
+def git_output(command, *, stdin=None):
+    with subprocess.Popen(['git', '--no-replace-objects', '-C', str(TRUSTED), *command],
+                          stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        try:
+            yield proc.stdout
+        except BaseException:
+            proc.kill()
+            raise
+        if proc.wait():
+            raise RuntimeError('release object read failed')
+
+
+def materialize(source, sha):
+    # Read exact Git blobs instead of expanding an intermediate TAR or
+    # applying candidate-controlled export attributes.
+    with git_output(['ls-tree', '-r', '-t', '-l', '-z', sha]) as listing:
+        entries = list(git_entries(listing))
+    # Manifest rows contain a six-byte mode, one space, SHA256, two
+    # spaces, the UTF-8 path and a newline. Reserve both transport files.
+    manifest_size = sum(74 + len(name.encode()) for name, mode, _, _ in entries if mode != '040000')
+    entries.extend([(METADATA[0], '100644', None, manifest_size), (METADATA[1], '100644', None, 41)])
+    files = check_inventory(entries)
+    with tempfile.TemporaryFile() as requests:
+        for _, oid, _ in files.values():
+            if oid:
+                requests.write(oid.encode() + b'\n')
+        requests.seek(0)
+        with git_output(['cat-file', '--batch'], stdin=requests) as blobs:
+            for name, (mode, oid, size) in files.items():
+                if not oid:
+                    continue
+                if blobs.readline(128) != f'{oid} blob {size}\n'.encode():
+                    raise ValueError('invalid release blob header')
+                target = source / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open('xb') as output:
+                    remaining = size
+                    while remaining:
+                        chunk = blobs.read(min(remaining, 1024 * 1024))
+                        if not chunk:
+                            raise ValueError('truncated release blob')
+                        output.write(chunk)
+                        remaining -= len(chunk)
+                if blobs.read(1) != b'\n':
+                    raise ValueError('invalid release blob boundary')
+                target.chmod(int(mode, 8) & 0o777)
+            if blobs.read(1):
+                raise ValueError('unexpected release blob')
+    return files
+
+
+class TarWriter:
+    def __init__(self, output):
+        self.output = output
+        self.remaining = MAX_TAR
+
+    def write(self, data):
+        if len(data) > self.remaining:
+            raise ValueError('release TAR limit exceeded')
+        self.remaining -= len(data)
+        return self.output.write(data)
+
+
+def pack_release(source, files, payload):
+    # No recursive walk. Only the pre-budgeted paths may enter this stream.
+    with payload.open('xb') as output, tarfile.open(fileobj=TarWriter(output), mode='w|') as tar:
+        for name, (mode, _, size) in files.items():
+            path = source / name
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size or stat.S_IMODE(info.st_mode) != int(mode, 8) & 0o777:
+                raise ValueError('release file changed before packing')
+            entry = tarfile.TarInfo(name)
+            entry.size = size
+            entry.mode = stat.S_IMODE(info.st_mode)
+            with path.open('rb') as data:
+                tar.addfile(entry, data)
+
+
 def deploy():
     with runner_step('configuration validation'):
         context = validate(os.environ)
@@ -283,21 +440,15 @@ def deploy():
             sha = context['RELEASE_SHA']
             if run(['git', '-C', str(TRUSTED), 'rev-parse', sha + '^{commit}']).decode().strip() != sha:
                 raise ValueError('release commit unavailable')
-            archive = run(['git', '-C', str(TRUSTED), 'archive', '--format=tar', sha])
-            archive_path = private / 'source.tar'
-            archive_path.write_bytes(archive)
-            # Git archive entries are verified for regular paths/modes before extraction or transfer.
-            with tarfile.open(archive_path) as tar:
-                for entry in tar.getmembers():
-                    parts = Path(entry.name).parts
-                    if entry.name.startswith('/') or '..' in parts or not (entry.isdir() or entry.isfile()):
-                        raise ValueError('unsupported release archive member')
-                tar.extractall(source, filter='data')
-            paths = run(['git', '-C', str(TRUSTED), 'ls-tree', '-r', '-z', '--name-only', sha])
+            files = materialize(source, sha)
+            paths = b''.join(name.encode() + b'\0' for name in files if name not in METADATA)
             manifest = source / '.release-manifest'
             manifest_data = run([sys.executable, str(TRUSTED / 'scripts/check-release-tree.py'), 'create',
                                  '--root', str(source)], data=paths)
             write_release_metadata(source, manifest_data, sha)
+        with runner_step('release archive packaging'):
+            payload = private / 'release.tar'
+            pack_release(source, files, payload)
             context['manifest_hash'] = sha256(manifest)
             context['manifest'] = str(manifest)
             controller = ''.join(f'{sha256(TRUSTED / name)}  {name}\n' for name in sorted(CONTROLLER_FILES))
@@ -312,22 +463,18 @@ def deploy():
             run([context['python'], '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-r', str(TRUSTED / 'backend/requirements.txt'), '--index-url', 'https://pypi.org/simple'])
         tunnel = None
         lease = None
+        release_completed = False
         try:
             with runner_step('isolated test database preparation'):
                 create_test_database(context, private)  # Must succeed before any target schema mutation.
             with runner_step('pre-lock CI revalidation'):
                 revalidate(context)
-            with runner_step('release archive packaging'):
-                payload = private / 'release.tar'
-                with tarfile.open(payload, 'w') as tar:
-                    for path in sorted(source.rglob('*')):
-                        if path.is_file():
-                            tar.add(path, arcname=path.relative_to(source), recursive=False)
             with runner_step('host lock handshake'):
                 lease = wait_for_lease(context)
             if os.environ.get('ORACLE_WAIT_FOR_DEPLOY_LEASE') == 'true':
                 revalidate(context)
-            remote(context, 'stage', data=payload.read_bytes())
+            with payload.open('rb') as stream:
+                remote(context, 'stage', data=stream)
             remote(context, 'backup')  # Pins previous running image IDs before build retags.
             context['images'] = json.loads(remote(context, 'build'))
             credentials = json.loads(remote(context, 'credentials'))
@@ -375,8 +522,8 @@ def deploy():
             env.pop('TENANT_MIGRATE_CMD', None)
             run(['make', '--silent', '-f', str(makefile), '-C', str(runner), 'deploy-release'], env=env)
             print('Oracle release completed')
+            release_completed = True
         finally:
-            release_failed = sys.exc_info()[0] is not None
             if tunnel is not None:
                 tunnel.terminate()
                 try:
@@ -395,7 +542,7 @@ def deploy():
                 with runner_step('isolated test database cleanup'):
                     cleanup_test(context)
             except RunnerStepError as error:
-                if not release_failed:
+                if release_completed:
                     raise
                 print(f'{error} (secondary failure)', file=sys.stderr)
 

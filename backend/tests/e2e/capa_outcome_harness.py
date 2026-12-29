@@ -125,9 +125,6 @@ async def owned_outcome_server(monkeypatch):
     from app.api import auth, capa, product_line, fmea, control_plan, knowledge
     from app.api.capa_review_errors import register_capa_review_errors
     import uvicorn
-    from collections import defaultdict
-    # Isolate limiter storage; the production threshold/check remains unchanged.
-    monkeypatch.setattr(auth, '_login_attempts', defaultdict(list))
 
     target = verify_owned_instance(os.environ)
     database_url = verify_target_database(target)

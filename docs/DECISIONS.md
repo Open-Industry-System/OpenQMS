@@ -138,6 +138,8 @@
   - ⚠️ 双写一致性：依赖 outbox + 重试，未做强校验脚本
   - ⚠️ 部署多一个服务（docker-compose 已含）
 
+**2026-12-13 隔离验证补充**　[单存储模式](deployment.md#postgresql-单存储模式)以 `postgres` 显式关闭图投影。保留原 `jsonb` 模式，避免已有 PostgreSQL 读取环境升级后静默停止维护 Neo4j。FMEA 审计、版本、控制计划与嵌入事件不受影响。单库运行期间的改动不会进入图同步队列，恢复 Neo4j 读取前须停写重建并核对数据。尚未切换生产默认配置。
+
 ## ADR-0011 — Agent 框架不用 pydantic-ai，自研轻量 harness 直接调 openai/anthropic SDK
 
 - **日期**：2026-06-15
@@ -181,16 +183,16 @@
 - **背景**：ADR-0005 的单一 120 分钟 access JWT 无法在过期时无感续期，也无法隔离多个浏览器登录或检测 refresh credential 重放。系统仍不引入第三方 OAuth2/IdP，需要在保留 HS256 access JWT 的同时增加最小、可审计的服务端会话安全状态。
 - **决策**：
   - 每次浏览器登录创建独立 refresh session；JWT 中的稳定 `sid` 标识会话，每次签发生成新的随机 `jti`。数据库仅保存完整 Refresh Token 的 `SHA-256` hash，不保存明文。
-  - 刷新时对 `(sid, user_id)` 的**精确行锁**执行校验与轮换；旧 hash 在一次成功轮换后立即失效，旧 Token replay 重放一律拒绝。刷新期限按成功使用滚动，是 inactivity-based 不活跃期限，而不是固定登录总时长。
+  - 刷新时对 `(sid, user_id)` 的**精确行锁**执行校验与轮换；旧 hash 在一次成功轮换后立即失效，旧 Token replay 重放一律拒绝。当前采用首次签发时的绝对到期时间，已取消滚动的不活跃期限。
   - 不含 `sid` 的 legacy Refresh Token 只允许一次升级：在用户行锁内核对旧值、清除旧列并签发新的 session token，之后不能再次升级或重放。
   - 前端对同一时刻的 `401` 合并刷新，并只在新旧 access JWT 属于同一 identity 时重放原请求；跨标签页同步最新 generation，清空旧身份派生状态，再通过 `/auth/me` 安全恢复用户、权限与工厂/产品线范围。
-  - 密码重置会撤销该用户全部 refresh sessions；已经签发的无状态 access JWT 仍可能继续有效至原 120 分钟过期。通过 token-version 或 denylist 立即撤销 access JWT 的方案延期，未在本决策中实现。
+  - 2026-12-22 更新。密码重置或账号停用撤销该用户全部会话。业务 access JWT 绑定登录或刷新时的 `sid`，每次鉴权在租户内按用户、会话、有效期及撤销状态联表核验。退出登录或刷新凭据重放撤销对应浏览器的会话，其他设备的独立会话仍有效。
   - `user_refresh_sessions` 行是认证安全状态，不是质量/业务 CRUD 记录，因此轮换不写入业务 `AuditLog`。登录成功与失败继续写入 `LoginAuditLog`；管理员密码重置本身仍按用户变更写业务审计。
 - **影响**：
   - ✅ 用户在持续使用期间可自动续期，同时不同浏览器会话互不覆盖
   - ✅ 数据库泄露时不直接暴露可用 refresh credential；精确行锁与 hash 轮换提供一次性使用/replay 防护
   - ✅ 跨标签页竞争不会把旧用户请求重放到新登录身份
-  - ⚠️ 密码重置不是 access JWT 的即时撤销；最高仍有 120 分钟窗口，运维与管理员界面必须明确该边界
+  - ⚠️ 撤销提交后的新请求拒绝旧令牌，已通过鉴权的在途请求可能继续执行。旧版未绑定会话的访问令牌须刷新或重新登录
   - ⚠️ Refresh rotation 属于高频认证安全状态，故意不复制到合规业务 `AuditLog`；安全监控应使用认证日志与异常指标
 
 ## ADR-0015 — Oracle 实例作为公开可写演示环境，特权账号显式公开
@@ -275,3 +277,19 @@
 - **决策正文**：[R6 规格 §3.2](superpowers/specs/2026-11-15-r6-d4-d5-entry-switch-design.md#32-d4-新契约)的验证来源限制技术补齐，以及 [Task 5](superpowers/plans/2026-11-15-r6-d4-d5-entry-switch.md#task-5员工-d4-确认验证分离与来源详情旧采纳历史批-b)。verification 同行JSONB与DB约束记录实际已知ACL限制，读取/更新/审核/导出全集合保护；旧历史不回填为证明。
 - **替代方案**：不采用仅在编辑当刻查旧引用、禁止原引用清空/替换，也不增加需要处理存活marker/FK删除合同的独立sidecar。
 - **影响**：追加public/tenant 019迁移，兼容回退须识别新marker；完整审核源锁/版本与所有真实正文消费者同步适配。验证与正式Root来源、证明及员工确认仍是不同事实，R7来源感知传播不提前实现。
+
+## ADR-0021 — 后端 Agent 统一使用 Pi Agent Core
+
+- **日期**：2026-12-12
+- **状态**：Accepted（用户确认技术选型，待共享站和真实模型验收）
+- **背景**：受管 D4/D5 与通用 Agent 会话曾分别在 Python 中循环调用模型和工具。两条链路的授权、来源与写入要求仍须在 OpenQMS 内独立执行。
+- **决策**：两条标准入口均使用 [Pi Agent Core](https://github.com/earendil-works/pi/tree/main/packages/agent) 驱动模型回合和工具执行。OpenQMS 用自定义模型适配器接入已授权的模型，保留受控出口、业务工具、消息和审计。普通知识检索继续单独提供。Pi 故障时停止该轮，不回退到自写循环。
+- **影响**：后端增加 Node 运行依赖。每轮独立进程只接收不含正文的工具调用编号和状态。上线前按新工件重新登记受控部署，复核两种操作系统的运行边界和员工操作。见 [运行时说明](../backend/app/services/agent_runtime/README.md#pi-agent-core)。
+
+## ADR-0022 — Agent 执行与结果交付
+
+- 2026-12-17 已接受，延续 [ADR-0021](#adr-0021--后端-agent-统一使用-pi-agent-core) 的执行边界。
+- Pi 正常结束时，模型可能只说明证据缺口。过去丢弃这段答复后，员工只能看到空列表，无法判断是否需要补充资料。
+- [公共执行层](../backend/app/services/agent/delivery.py)区分回答、建议、等待补充、无结果和失败。平台凭同一运行的业务保存记录确认建议。受限说明由任务侧按当前授权交付，业务写入仍须员工确认。
+- 按问题措辞强迫保存会在依据不足时产生误导。只保留进程内答复会在重启后丢失结果。采用[受限记录与来源复核](../backend/app/services/agent_runtime/task_delivery.py)会增加读取检查，来源失效后停止交付。
+- 新模块若需多人共享说明或在同一任务交付多种独立产物，重新评估授权与结果结构，保留[结果门禁](../backend/tests/quality_agent_gates/test_pi_delivery.py)。

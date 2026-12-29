@@ -185,7 +185,7 @@ export default function ManagementReviewReportPanel({ review, outputs, onReviewC
   return (
     <DataCard title={t("card.report", "管理评审报告")}>
       <Space direction="vertical" style={{ width: "100%" }}>
-        <Space>
+        <Space wrap>
           <span>{t("report.statusLabel", "报告状态：")}<StatusBadge status={statusColor[review.report_status] || "default"}>{statusMap[review.report_status]}</StatusBadge></span>
           {!readOnly && canCreate("management_review") && (
             <Button type="primary" onClick={handleGenerate} loading={loading}>
@@ -214,8 +214,8 @@ export default function ManagementReviewReportPanel({ review, outputs, onReviewC
           )}
         </Space>
 
-        <div style={{ display: "flex", gap: 16 }}>
-          <div style={{ flex: 1 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 16 }}>
+          <div style={{ flex: "1 1 320px", minWidth: 0 }}>
             {previewVersion ? (
               <Spin spinning={loading}>
                 <Alert
@@ -223,7 +223,7 @@ export default function ManagementReviewReportPanel({ review, outputs, onReviewC
                   type="info"
                   showIcon
                   action={
-                    <Space>
+                    <Space wrap>
                       {!readOnly && canCreate("management_review") && report?.snapshot_id === previewVersion.content.snapshot_id && (
                         <Button size="small" onClick={handleRestorePreview}>{t("actions.restoreDraft", "恢复为草稿")}</Button>
                       )}
@@ -253,7 +253,7 @@ export default function ManagementReviewReportPanel({ review, outputs, onReviewC
             )}
           </div>
           {versions.length > 0 && (
-            <div style={{ width: 240 }}>
+            <div style={{ width: 240, maxWidth: "100%" }}>
               <DataCard title={t("card.historyVersions", "历史版本")} noPadding>
                 <ReportVersionList
                   versions={versions}

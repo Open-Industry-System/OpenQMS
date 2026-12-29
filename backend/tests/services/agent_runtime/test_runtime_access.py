@@ -1,9 +1,9 @@
 """Dedicated lease-bound runtime identity and claim using current server authority."""
 import asyncio
+import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from types import MappingProxyType
-import uuid
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -502,3 +502,77 @@ def test_runtime_capability_projection_is_bounded_enum():
     for projection in ("arbitrary-string", "none", "", 123):
         with pytest.raises(ValidationError):
             RuntimeCapability(**fields, projection=projection)
+
+
+@pytest.mark.asyncio
+async def test_failed_claim_avoids_installation_lock_and_persists_limits(ready_owned, monkeypatch):
+    import threading
+
+    from fastapi import HTTPException
+
+    from app.api.agent_runtime import claim as claim_endpoint
+    from app.schemas.agent_runtime import RunClaim
+    from app.services.agent_runtime import claim_limits, plugin_registry
+
+    owned = ready_owned
+    seen_threads = []
+    monkeypatch.setattr(claim_limits, "INSTALLATION_LIMIT", 2)
+    monkeypatch.setattr(claim_limits, "TENANT_LIMIT", 3)
+
+    def rejected(*args):
+        seen_threads.append(threading.get_ident())
+        return False
+
+    monkeypatch.setattr(plugin_registry, "verify_password", rejected)
+    request = SimpleNamespace(state=SimpleNamespace(tenant_binding=owned.binding))
+
+    async def reject(installation_id, status):
+        async with owned.factory(binding=owned.binding) as db:
+            body = RunClaim(installation_id=installation_id, secret="synthetic-unverified-claim", request_key="test")
+            with pytest.raises(HTTPException) as error:
+                await asyncio.wait_for(claim_endpoint(body, request, db), 3)
+            assert error.value.status_code == status
+            await db.rollback()
+
+    async with owned.factory(binding=owned.binding) as blocker:
+        await blocker.scalar(select(AgentPluginInstallation).where(
+            AgentPluginInstallation.installation_id == owned.plugin_id,
+        ).with_for_update())
+        await reject(owned.plugin_id, 403)
+        await reject(owned.plugin_id, 403)
+        await reject(owned.plugin_id, 429)
+        # A different ID gets its own bucket but shares the same tenant limit.
+        await reject(uuid.uuid4(), 403)
+        await reject(uuid.uuid4(), 429)
+        assert len(seen_threads) == 3 and threading.get_ident() not in seen_threads
+        run = await blocker.get(AgentRun, owned.run_id)
+        assert run.status == "pending" and run.lease_epoch == 0
+
+
+@pytest.mark.asyncio
+async def test_correct_claims_refund_credential_reservations(ready_owned, monkeypatch):
+    from app.services.agent_runtime import claim_limits
+
+    owned = ready_owned
+    monkeypatch.setattr(claim_limits, "INSTALLATION_LIMIT", 1)
+    for _ in range(2):
+        async with owned.factory(binding=owned.binding) as db:
+            result = await dispatch().claim_run(db, owned.binding, owned.plugin_id, owned.secret, "same")
+            assert result.lease_epoch == 1
+
+
+@pytest.mark.asyncio
+async def test_controlled_installation_rejects_remote_claim_before_secret_check(db, pending, monkeypatch):
+    from app.services.agent_runtime import model_egress, plugin_registry
+
+    run, _, plugin, _ = pending
+    plugin.plugin_key = model_egress.R5_PLUGIN_KEY
+    await db.flush()
+
+    def forbidden(*args):
+        pytest.fail("controlled runs must not accept external secret verification")
+
+    monkeypatch.setattr(plugin_registry, "verify_password", forbidden)
+    with pytest.raises(PermissionError, match="Controlled executor required"):
+        await claim(db, pending)
+    assert run.status == "pending" and run.lease_epoch == 0

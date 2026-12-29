@@ -1,5 +1,57 @@
 # 架构概览
 
+> 2026-12-23 更新。正式初始化默认禁用演示账号，升级注意事项见[部署说明](deployment.md#13-公开演示账号与独立-vite)。[SPC 外部采集](modules/spc-msa.md)沿用登录身份、SPC 编辑权限和工厂、产品线范围。[FMEA 图](../backend/app/graph/README.md)在保存、导入和投影时受资源限制。
+
+### 公开演示站统计边界
+
+[主站](../frontend/src/utils/a7s.ts)只在正式公开演示构建显式开启时嵌入独立的 [metrics 静态站](../deploy/metrics/README.md)。A7s 脚本固定版本，仅在统计来源运行。主站保留同源脚本策略及原有认证、CORS 和存储边界。通信双方核验来源和窗口，仅传递预定义的页面代号、事件、推广来源和首页汇总值。主站不接受统计页发出的业务命令。统计失败不阻塞登录和导航。历史访客标识不迁移。
+
+### 数据访问与服务容量
+
+图谱统计、检索和推荐先取用户工厂与产品线权限的交集，Neo4j 再按 PostgreSQL 中的当前文档和产品线核对投影。变更影响记录同时核对记录范围和当前父单。控制计划校验和协作请求在加载内容或创建任务前检查父单权限。
+
+页面助手通过独立 PostgreSQL 事务持有并发名额，单用户、租户和数据库分别最多 1、2、4 个。插件凭据失败计数独立于业务回滚，口令核验使用有并发限制的后台线程。ERP 和 MES 的 [REST 出口策略](development/security-connectors.md)分别维护，默认拒绝。
+
+员工访问令牌携带对应浏览器会话的 `sid`。鉴权在当前租户内同时核验账号与会话，退出登录撤销当前会话，重置密码、停用账号撤销该用户的全部会话。正常刷新保留会话标识。旧版无会话标识的访问令牌需刷新或重新登录。
+
+ERP 和 MES 共用单次连接测试配额，连接、分页、重试与等待共享总时限。ERP 接入的客户映射和发运写回必须与连接工厂、产品线一致。审核方案的常规编辑不允许设置状态。正式环境与共享预览由中继控制模型访问，独立部署的凭据升级见[迁移说明](development/security-connectors.md#ai-凭据升级)。
+
+特殊特性创建及 PLM 确认要校验来源 FMEA 的查看权限、工厂、产品线和节点。删除特殊特性仅删除本模块记录并审计。源图分类由 FMEA 编辑流程维护，再次从原图同步可能恢复该特性。
+
+跨模块读取、推荐和关联按[来源模块权限](permissions.md#跨模块读写)过滤，写入前复核目标工厂、产品线与当前授权。客诉创建 8D 复用 CAPA 创建服务，报告、审计、客诉状态和嵌入同步任务在同一事务中提交。
+
+MES 推送和定时拉取共用数据库采样额度。每个连接每分钟最多 120 次请求和 4096 个测量批次，每连接限 1 个写入事务，全库最多 4 个。审计以已验证的连接 ID 记录操作来源，历史 MES 误归属记录保留原值，在日志中显示为 `MES:legacy`。SPC 入库按采样时间与批次 ID 排序，按判异规则的前后窗口读取数据，批量核对已有报警。未冻结的试算控制限取最近 256 个有效批次，已冻结的控制限继续使用原快照。此限制不删除历史样本。
+
+### 共享预览和文件处理
+
+预览构建与启动前要校验受信的[宿主网络隔离策略](oracle-preview-setup.md)、专用构建网络、入口桥及宿主访问限制。部署主机需先安装匹配版本的规则，检查失败时停止预览。
+
+共享预览的控制器从运行中的入口 Caddy 读取专用网络地址，Web 层只信任这个地址，覆盖客户端提交的来源和内部标头。后端核对按预览实例派生的专用令牌。Uvicorn 不信任外部转发头。更新入口地址时须重新创建预览 Web 服务。入口前如另有转发服务，应先验证其是否保留独立的客户端地址。
+
+正式和预览员工登录在 PostgreSQL 的现有计数表使用各自独立的键。每 5 分钟最多允许每来源 10 次、每租户内账号 20 次、每环境共 1000 次失败或在途请求。验证前原子预留，成功或验证线程繁忙退还本次额度。平台管理员登录单独计数。
+
+Excel 和 PPAP 使用单文件流式接收，预留名额后先查模块与对象权限。单进程同时处理 4 份，每名用户 1 份，读取有 10 秒起始余量，按每秒 96 KiB 计算累计时限，最长 120 秒。Caddy 请求体时限为 130 秒，正式与预览后端每进程并发上限为 128。增加工作进程时按进程数核算内存和总名额。
+
+正式与预览 Compose 只让后端与本实例 ClamAV 共享内部扫描网络。独立的更新网络用于下载病毒库，扫描容器不挂载业务数据，不发布端口。每套环境为扫描器预留最多 3 GiB 内存。首次启动、升级和恢复后须检查病毒库更新时间及扫描器健康状况，使用允许格式的合成文件核验上传、下载和导出。扫描不可用时禁止相关文件操作。开发环境可用 `docker compose up -d clamav` 启动扫描器。详见[证据配额和可接受格式](modules/planning.md#68-附件安全检查)。
+
+PPAP 在读取证据内容前限制每用户、租户和进程同时处理的请求数，分别为 1、2、3。每个进程中的 PPAP 和 Agent 共用一个 ClamAV 扫描名额，各自最多有两个在扫或等待的文件。受控模型[直连响应](development/r5-model-egress.md)在 SDK 解析前限制为 512 KiB，单进程限 4 次并发。扩容时须重新核算扫描器与后端总容量。
+
+升级先备份并验证恢复，按部署流程更新受信脚本、Caddy 和 Compose，在维护窗口暂停附件和采样写入并等待后台任务退出，完成 public 迁移至 `20261224_mes_scope` 和各租户迁移至 `tv028_mes_scope`。按 [MES 厂线复核](development/mes-factory-review.md) 处理已隔离的连接与历史记录。为索引构建预留时间和磁盘空间。升级前核对同一特性、批次、规则和序列的重复报警，旧空序列按主图处理。发现重复时迁移停止，需保留审批、处置及关联记录并由质量人员核实，脚本不会自动删除历史。复核全局 AQL 默认值和 `ERP_SUPPLIER_SCOPE_REVIEW` 审计项。历史异常映射保留并排除出统计，纠正后再验证复合外键。现有超额附件及超过固定预留份额的租户需要人工核对容量。受控模型启用前重新核准宿主启动器摘要和接收方清单。
+
+### HTTP 请求体与批量采集
+
+Caddy 在所有 API 路径设置绝对上限。后端 [ASGI 中间件](../backend/app/core/import_body_limit.py)先检查声明长度，再累加实际到达的分块，超限返回 413。以下为后端完整请求体上限，文件还须通过各模块的类型和大小校验。
+
+| 请求 | 总上限 |
+|---|---|
+| 常规 API | 2 MiB |
+| ERP、MES | 1 MiB |
+| FMEA 文档更新 | 3 MiB，紧凑图数据最多 2 MiB |
+| Excel 导入、PPAP 证据 | 10 MiB 加 64 KiB 表单开销 |
+| 受控任务附件 | 20 MiB 加 64 KiB 表单开销，模块可进一步收紧 |
+
+ERP 每批最多 500 条，MES 每次最多 4096 个量测值。连接器输入最多 12 层、32768 个值，每段文本最多 8192 字符，单个配置或原始数据对象最多 64 KiB。超限时拆批发送。正式后端容器限制为 2 GiB 内存、256 个进程或线程和 256 MiB 临时文件系统。部署时同步受信的 Caddy 配置和 Compose 模板。
+
 > 2026-11-16 安全边界：管理员通过私密终端初始化，公开特权口令在普通认证与刷新时拒绝；refresh 前驱重放撤销家族，退出调用服务端撤销。平台登录限流状态仅保存在 `public.platform_login_attempts`；FMEA/控制计划/特殊特性/历史版本及 ERP/PLM 使用当前模块、工厂和产品线范围。外部连接器凭据绑定目标，ERP REST 使用运维批准的源/CIDR；导入在 multipart 之前限量，导出按文本处理公式前缀。逐项行为、升级要求与验证见[安全修复记录](development/2026-11-16-security-scan-fixes.md)。
 
 > R4b-2 受控任务附件采用单节点私有卷、先有界私有暂存、再以本地流交付 ClamAV 与无直链下载；拓扑和未批准的生产边界见[操作指南](development/agent-task-attachments.md)。
@@ -19,9 +71,9 @@ R6 当前实现事实核对日期为 2026-11-18（Asia/Shanghai）；实际验�
 | 后端 | Python 3.11 / FastAPI 0.115 | async 框架，自动生成 OpenAPI 文档 |
 | ORM | SQLAlchemy 2.0 (async) | UUID v4 主键，异步 session |
 | 数据库 | PostgreSQL 15 | JSONB 图模型存储，GIN 索引 |
-| 缓存 | Redis 7 | 已配置，暂未实现缓存逻辑 |
-| 知识图谱 | Neo4j 5 Community | FMEA/CP 关联可视化与智能推荐 |
-| AI | Ollama | 本地 LLM 推理，用于推荐引擎 |
+| 缓存 | Redis 7 | 开发与 E2E 按需启动，生产和预览保留 Redis |
+| 知识图谱 | PostgreSQL JSONB，可选 Neo4j 5 Community 投影 | [单存储与双存储切换](deployment.md#postgresql-单存储模式)，FMEA 事实始终保存在 PostgreSQL |
+| AI | OpenAI / Ollama | 生产和共享预览默认经[内网中继](deployment.md#43-ai-推荐不可用)调用聊天与向量模型。R6 使用[租约专用中继](../deploy/r6-preview/README.md)。本地支持 Ollama |
 | 前端 | React 18 / TypeScript 5.6 | 单页应用 |
 | 构建 | Vite 5.4 | 开发服务器 + 代理 |
 | UI 框架 | Ant Design 5.21 | 中文本地化 |
@@ -164,6 +216,8 @@ async def create_fmea(...):
 
 ### 4.6 Agent 模块权限内核与任务基础
 
+旧会话网关的[演示工具](../backend/tests/services/agent/demo.py)仅供测试。测试模块显式导入后，装饰器才会向当前进程的 `TOOL_REGISTRY` 注册这四项工具。后端镜像排除测试目录和各层 Python 字节码缓存。正式工具的授权、审批和审计仍由各自的业务入口执行。
+
 本节前半保留 R1–R4/SDK 的实现切片及当时验收，默认 baseline 与历史通过数不能解释为当前 R6 准入或新一轮全量结果；R6 当前路径与边界见本节末。
 
 `backend/app/services/agent/permissions/` 已有纯策略内核：模块能力声明、执行身份与插件/任务授权交集、操作审批等级与员工审批资格、投递外发判断及派生内容来源限制。8D D4 的默认 `baseline` 目录中的上下文与候选命令均为 `DENY`；`authorize()` 重新读取不可原位修改的服务端目录，拒绝未知能力及与目录声明不一致的定义；盘点见[Agent 模块能力清单](development/agent-module-capability-inventory.md)，目标行为见[模块权限设计](superpowers/specs/2026-09-26-qms-agent-module-permissions-design.md)。
@@ -194,13 +248,36 @@ R4b D4 根因本地受控交付在默认关闭的独立 dev、真实回环 profi
 
 ### R6：CAPA 候选、正式材料与入口切换（当前实现，默认关闭）
 
+[共享站 R6 验收](shared-test-queue.md#r6-报告聊天签收)按租约隔离合成报告，复用演示账号及其业务角色。受信入口单独授权浏览器使用真实模型和写入数据。自动凭证关联员工 ID、当前权限、任务和审计，保留最后的人工签收。[控制器与入口](../deploy/r6-preview/README.md#浏览器授权)只适用于获批的新测试租约。
+
+登录后的应用主布局通过 [PageAssistantProvider](../frontend/src/components/agent/PageAssistant.tsx) 提供常驻的「AI 助手」。[对话窗口](../frontend/src/components/agent/AssistantChat.tsx)按[当前权限](permissions.md#ai-助手)提供两种问答方式。打开窗口或切换页面不会触发推理或创建任务。
+
+[登录和当前用户响应](../backend/app/api/auth.py)提供 `agent_task_runtime_enabled`，仅用于避免探测已关闭的任务服务。[任务上下文](../frontend/src/components/agent/AgentTaskContext.tsx)收到 `false` 时取消未完成的检查、清除所选任务并关闭任务抽屉，普通对话及知识问答仍按各自权限开放。收到 `true` 或旧版本未提供字段时，仍须通过 `GET /api/agent/tasks/availability` 才能显示任务入口。开关不授予任何权限，关闭时直接访问任务路由仍返回 404。
+
+- 「AI 对话」要求 `agent_task CREATE` 和当前工厂访问权。页面向 `POST /api/agent/assistant` 发送本次问题和可用的菜单路径或报告 ID。已有编辑或正在分析时，页面可用 `analysis_unavailable` 进一步收窄工具范围。[服务端](../backend/app/services/agent/assistant.py)核验报告访问权，向通用模型提供页面类型、员工问题和[当前可用工具](../backend/app/services/agent/assistant_tools.py)，不自动附加页面正文、报告 ID 或历史对话。Pi 驱动模型直接回答或选择一个或多个不同工具并按顺序执行。检索答案和引用直接返回员工。其余工具只返回操作名称，前端仅展示当前页面仍允许的操作。
+- 「知识问答」仅将输入的问题提交至 `/api/search/ask`。两条路径中的知识检索均需 `knowledge_graph VIEW` 和已配置的向量检索服务，外发和返回前复核 CAPA 来源以及其他引用的模块、工厂和产品线权限。Pi 不可用时 AI 对话停止，不自动切换模式。
+
+手动创建调查从「Agent 任务」中的「以本报告创建任务」进入。切换报告会清除创建表单，已经选中的任务仍绑定原报告。8D 详情按阶段提供分析快捷操作。员工主动发起后，[R6ReportAssistant](../frontend/src/components/capa/R6ReportAssistant.tsx) 经任务 API 发起分析。[受管 Python 客户端](../backend/examples/d5_proposal_agent.py) 领取消息后一次启动 [Pi Agent Core](../backend/pi-agent/agent.mjs)。Pi 负责发起各轮推理、顺序执行工具、等待补充及结束。平台通过 [CAPA 适配器](../backend/app/services/agent_runtime/pi_workflow.py) 在每次交付前复核执行身份、部署与来源。模型消息、工具实参及调用回执留在 Python 服务。通用 Agent 会话也使用同一 Pi 入口，保留工具网关、审批和脱敏。详见 [ADR-0021](DECISIONS.md#adr-0021--后端-agent-统一使用-pi-agent-core)。
+
+受管任务的[工作流进度](../backend/app/services/agent_runtime/model_workflow.py)在模型推理期间通过普通读取复核员工、任务、运行和完整来源，只返回执行状态。模型调用、员工问题和正式结果仍各自按交付权限校验。助手显示本次等待时间，查询超时继续轮询原任务，恢复后自动展示获准结果。撤权时清除结果并停止轮询。见[跨模块进度门禁](user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-26-长推理进度与撤权)。
+
+[Pi 适配器](../backend/app/services/agent/pi_agent.py)要求每个推理回合返回工具调用或[明确结果](../backend/app/services/agent/delivery.py)。任务状态描述执行进度，工作流的 `delivery` 单独描述交付。等待员工输入时继续用原检查点，结束时由[平台](../backend/app/services/agent_runtime/task_delivery.py)在任务锁内核对业务记录。右侧助手和任务侧栏只对已保存的建议展示业务操作。受限说明通过工作流按当前授权重读，不能用历史完成状态绕过来源检查。见 [ADR-0022](DECISIONS.md#adr-0022--agent-执行与结果交付)。
+
+右侧在运行中展示已观察到的分析步骤，完成后默认折叠过程。D4 分列支持依据、反对依据和待补充信息，D5 按条展示措施，员工可逐项查看依据。员工可在对话底部请求重新分析。前端 [r6Feedback](../frontend/src/components/capa/r6Feedback.ts) 在本地识别并预览修改方向。新任务沿用同一报告、安装、模型和 D4 来源选择，使用新的幂等键。首条消息为原始启动标记加 `:revise:` 和一至四个互异的方向代码。[消息策略](../backend/app/services/agent_runtime/message_delivery_policy.py)限定对应 R6 流程、首条位置和指令集，模型只收到服务端确定的修改要求。每次重新获取获准资料，D5 重新绑定当前证明并要求员工确认。既有建议不会自动被替换、撤回或采纳。输入原文和上一轮建议均不作为新来源。
+
 R6 将 D4 Agent 候选持久化、员工正式确认、现场验证和来源证明签发分开。候选不是正式根因，确认不自动生成验证记录或证明。`capa_d4_candidates`、`capa_d4_confirmation` 和 `capa_r6_delivery` 在当前身份、完整来源和材料版本锁下工作；模型每次物理交付前重新确认完整实际来源，证明不足时保留人工 D5 路径。限制随正式 D4 及后续手工改写传播，不能通过清空、替换、旧草稿或未知来源解除。
+
+D4 仍可编辑且已有根因时，[助手工具目录](../backend/app/services/agent/assistant_tools.py)只查询正式根因是否存在，改为提供 `alternative_d4`。员工明确发起后，沿用 [D4 受控工作流](../backend/app/services/agent_runtime/d4_candidate_workflow.py)和固定的 `revise:alternative` 指令。每轮独立授权和保存。模型按鱼骨图 6M 筛查方向，用 5Why 核对原因与现象之间的证据，缺证时停止，列出验证办法。该要求通过模型指令传达，不能据此推定已完成现场验证或排除全部其他原因。
+
+[D4 现场验证](../frontend/src/components/capa/D4VerificationCard.tsx)默认引用已保存的正式根因，员工可以另选其他验证对象。候选确认、现场验证和证明签发各自留痕。页面允许只存验证对象的草稿，补录时更新原记录。提交通过或不通过都要求方法与结果。D2 有工序时，页面还要求通过前提供匹配工序的凭据及根因类型。详见[8D-07](user-stories/US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md#建单遏制与调查)。[验证服务](../backend/app/services/capa_verification_service.py)保留原接口规则，通过时校验方法、结果或证据至少一项，有工序时另验对应凭据。仅凭历史通过状态不能推断方法和结果齐全。
+
+[D5 措施区](../frontend/src/components/capa/D5CorrectiveActions.tsx)将每项正文与执行信息放在一起。「新增措施」由报告编辑权和当前编辑状态决定，不依赖 AI 或已有措施数量。手工新增时正文归结构化措施，既有 `d5_correction` 留作历史正文。已采纳措施沿用独立来源权限和更正历史。[执行登记](../backend/app/services/capa_gate_evidence.py)锁后核验条目版本、来源、根因和重复关联，只保存措施引用与执行信息，避免复制正文后更正不同步或绕过来源权限。更正保留关联，执行信息读取复核权限。Excel 在没有历史摘要时从手工项生成摘要，仍拒绝受限材料。PPT 按完整授权读取当前文本。见[验收场景](user-stories/US-E2E-01-capa-8d-closed-loop/capa-8d-human-gates.md)。
 
 `capa_d5_corrections` 保留原始采纳事实及不可变更正历史，当前措施解析最新正式文本。员工更正绑定条目与整份材料版本；相同版本并发只有一份生效。旧批准材料保持 v1 身份，含正式措施的新材料使用 v2；正文读取、审核、历史、PPT、派生和模型出口各自核验当前完整来源，内部版本 HMAC 不授权读取。CAPA 本地来源保留原对象身份及创建时间，不把 CAPA 当作 FMEA、来源证明或候选目录。
 
 受限材料通过 `capa_r6_local_closure` 完成 CAPA 本地人工预防与真实人工文档影响分析。延期阻塞，豁免沿用既有权限与精确范围；无影响必须有明确分析及员工理由。关闭前明确记录经验提取、知识沉淀、横向传播、供应商风险四通道 `NOT_EXECUTED`，不写下游正文、队列或假完成。跨模块正文传播不在 R6 准入范围。
 
-`capa_entry_switch` 以租户追加账本持久记录 legacy → draining → switched。独立短事务先关闭旧推荐写准入，再排空旧业务事务并核清提交/回滚与审计，最后确定 T；超时、租约到期或操作者进程退出保持 draining。接续须同一受信操作文书，过期需显式安全续期，不能重置账本。switched 后服务端退役旧 D4/D5 推荐、草稿及采纳，普通手工写要求当前 epoch 和材料版本；前端随 phase 单调撤下旧入口。停止新生成与切换状态分别控制，兼容回退不恢复旧入口、不降级数据库，须保留来源保护与正式更正读写。
+`capa_entry_switch` 以租户追加账本持久记录 legacy → draining → switched。独立短事务先关闭旧推荐写准入，再排空旧业务事务并核清提交/回滚与审计，最后确定 T；超时、租约到期或操作者进程退出保持 draining。接续须同一受信操作文书，过期需显式安全续期，不能重置账本。switched 后服务端退役旧 D4/D5 推荐、草稿及采纳，普通手工写要求当前 epoch 和材料版本；8D 详情在所有阶段均移除旧 D4/D5 DAG 推荐和 AI 草稿入口。停止新生成与切换状态分别控制，兼容回退不恢复旧入口、不降级数据库，须保留来源保护与正式更正读写。
 
 运行仍需默认关闭的任务/受控执行总开关、已批准固定安装、不可变模型部署、受控 profile、受管工件与实时授权同时满足。`R6_GENERATION_ENABLED` 自身默认 true，只有总准入全部满足才生效；置 false 仅停止新生成。代码与本地演练不代表生产启用。public 当前 R6 增量为 `20261116_r6_local_capa_sources`，tenant 为 `tv024_r6_local_capa_sources`，已发布增量不可重写；本分支未合入当前 main 的安全迁移，未来合并需追加 public merge revision 并重新做组合回归。切换与回退步骤见 [R6 操作说明](development/r6-entry-switch-operations.md)；C6–C11 证据见 [R6 台账](development/r6-entry-switch.md)及[实施计划](superpowers/plans/2026-11-15-r6-d4-d5-entry-switch.md)。
 
@@ -276,8 +353,13 @@ D1_TEAM → D2_DESCRIPTION → D3_INTERIM → D4_ROOT_CAUSE → D5_CORRECTION
 - `D8_APPROVAL_PENDING → D8_CLOSURE`、 `D8_APPROVAL_PENDING → D7_PREVENTION`（驳回）、`D8_CLOSURE → ARCHIVED` 需 `APPROVE` 权限；
 - 其余推进边（`D1_TEAM → … → D8_APPROVAL_PENDING`）需 `EDIT` 权限。
 
+[D4 现场根因验证卡片](../frontend/src/components/capa/D4VerificationCard.tsx)首次读取和操作后刷新显示加载状态。后台每两秒静默轮询，等待期间保留空列表或已有记录。最新请求失败时清空记录并关闭编辑表单。收到 401、403、404 或 409 时还会清除原因选项并使相关请求失效，旧响应不能恢复已撤回的证据。
+
+[CAPA 详情页](../frontend/src/pages/capa/CAPADetailPage.tsx)仅在 `GET /api/capa/capabilities` 明确返回 `d4_text_preview_enabled: true` 时请求该报告的 `d4-text-preview/availability`，通过权限检查后才显示[正文脱敏预览](development/capa-d4-text-preview.md)。开关关闭、字段缺失或能力查询失败时跳过检查。服务端关闭预览时，直接访问预览接口仍返回 404。此开关独立于 AI 草稿和现场验证轮询。
+
 **关键门控**：
-- `D4_ROOT_CAUSE → D5_CORRECTION`：至少存在一条 `is_verified=true` 的根因验证记录；
+- 从 D4 推进到 D5 要求当前正式根因最新验证通过，其他根因不能仍有待调查的最新结论。
+- 从 D5 推进到 D6 按[现有推进规则](../backend/app/services/capa_service.py)检查每项已确认根因的执行记录。仅当报告没有来源记录、D2 结构化事实或执行记录且已有有效的正式采纳措施时，沿用简化路径。
 - `D7_PREVENTION → D7_COMPLETED`：所有 D7 node-action 已处理（confirmed / skipped / auto_filled）；
 - `D7_COMPLETED → D8_GATE_PENDING → D8_APPROVAL_PENDING`：由 01.7 文档更新门禁衔接；
 - `D8_APPROVAL_PENDING → D8_CLOSURE`：需审批权限并写审计；驳回回退时记录 `reject_reason`。
@@ -315,6 +397,8 @@ ERP/MES/PLM ──→ 看板数据同步
 FMEA 草稿保存与正式送审各自独立。DFMEA 和 PFMEA 首次送审、退回重提都在数据库锁内读取本次分析，检查结构与功能链、失效影响和起因、风险分值、处置及适用的验证依据。通过后才进入待评审并写入版本快照和审计。具备编辑权的工程师可登记原因开启修订，既有批准快照仍可查询。控制计划同步只采用同工厂同产品线的已批准 PFMEA 快照。
 
 控制计划行保存量具与 SPC 控制图关联，校验和批准复用同一套量测证据匹配。发布快照保留量具、控制图、所用 GR&R 研究和计算结果标识。GR&R 正式确认需要 MSA 批准权限和有效校准记录，完成后冻结研究输入、读数及结果。 [量具与 MSA 使用说明](modules/spc-msa.md)
+
+五类 MSA 研究由[同一删除服务](../backend/app/services/msa_study_service.py)在行锁内复核范围和状态，仅允许删除草稿或进行中的研究。[量具删除](../backend/app/services/gauge_service.py)在删除前检查校准记录、计数型研究和控制计划行，防止数据库级联删除或将关联置空。其他受限外键继续由数据库保护。
 
 控制计划修订沿用文档标识，并从最后的批准快照恢复稿件。修订、退回、送审和批准各自保存版本与审计，批准前现场下载和下游查询继续使用上次批准快照。 [控制计划修订门禁](user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md)
 
@@ -397,9 +481,8 @@ D8 关闭后，用户可一键生成 8D 报告 PPT（python-pptx），包含封�
 | 限制 | 说明 |
 |------|------|
 | 测试覆盖持续完善 | 后端已迁移至 pytest（含 factory_id fixtures、多模块回归与 API 守卫测试），前端使用 vitest 覆盖关键工具与页面；部分历史模块仍需补齐 fixture |
-| 无状态 access JWT 撤销窗口 | refresh 按浏览器哈希保存并轮换；密码重置撤销 refresh 会话，已签发 access JWT 仍可持续到原过期时间。前端按身份代次协调刷新；CAPA 私有读取拒绝后不重放旧操作。 |
+| 浏览器会话撤销 | 访问令牌与刷新凭据共用会话 ID。每次业务鉴权核对当前租户、用户和数据库中的有效会话。退出或重放刷新凭据只撤销对应浏览器会话，密码重置或停用账号撤销全部会话。提交前已通过鉴权的请求可能继续完成。前端按身份代次协调刷新；CAPA 私有读取拒绝后不重放旧操作。 |
 | 无登录限速 | 登录接口无速率限制 |
-| Redis 未使用 | 已配置但未实现缓存逻辑 |
 | 前端权限守卫不全 | `/knowledge-graph`、`/change-impact`、MES 路由无 `requiredModule` 守卫 |
 
 ---
@@ -431,6 +514,6 @@ backend保留未配置依赖的实际skip，不把它们记为passed。
 
 自动部署由默认分支上的受信任工作流读取 Test OpenQMS 的实际检查结果，验证受检提交、当前主线或 PR 合并引用、作者权限和收据计数。普通测试阶段没有部署凭据；部署阶段不在 runner 上执行 PR 的安装脚本、Makefile、迁移或应用导入。生产与预览使用独立 GitHub Environment 和绑定角色的 SSH 密钥；服务器接收器只允许固定操作并持有发布及操作锁。
 
-自动化控制器与交互式生产包装器分开保存，执行同等环境和身份校验，通过 `make deploy-release` 串行控制目标身份、迁移、准确 CI 结果确认、初始化、预检和发布。应用操作在受资源限制的容器内执行。预览使用独立数据库、密钥、卷和私有网络，只有 web 加入边缘网络；公开账号仅保留只读 Viewer。生产 Caddy 的管理入口为容器内 Unix socket，预览路由经校验后重载。生产迁移前备份，应用发布失败按已锁定镜像恢复，不自动回退数据库。
+自动化控制器与交互式生产包装器分开保存，执行同等环境和身份校验，通过 `make deploy-release` 串行控制目标身份、迁移、准确 CI 结果确认、初始化、预检和发布。应用操作在受资源限制的容器内执行。预览使用独立数据库、密钥、卷和私有网络，普通预览的 Web 容器只读挂载[本轮受信快照的 Caddy 配置](oracle-preview-setup.md)，R6 浏览器租约使用独立覆盖配置。发布前检查实际挂载路径和只读属性。生产 Caddy 的管理入口为容器内 Unix socket，预览路由经校验后重载。生产迁移前备份，应用发布失败按已锁定镜像恢复，不自动回退数据库。
 
 实现与配置见 [自动部署指南](oracle-automation.md) 和 [服务器控制器](oracle-production-setup.md)。实现存在不代表服务器已安装或开关已启用；执行证据与剩余条件记录在 PROGRESS.md。

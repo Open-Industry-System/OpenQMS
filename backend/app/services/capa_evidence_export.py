@@ -61,7 +61,8 @@ async def build_workbook(db, capa, *, scope) -> bytes:
     )
     team = "、".join(f"{item.get('name') or item.get('display_name') or item.get('user_id', '')} {item.get('role', '')}".strip()
                     for item in (capa.d1_team or []) if isinstance(item, dict))
-    stages = [team, capa.d2_description, capa.d3_interim, capa.d4_root_cause, capa.d5_correction,
+    from app.services.capa_d5_measures import manual_d5_text
+    stages = [team, capa.d2_description, capa.d3_interim, capa.d4_root_cause, capa.d5_correction or manual_d5_text(capa),
               capa.d6_verification, capa.d7_prevention, signed.get("conclusion") or capa.d8_closure]
     if not all(stages):
         raise ValueError("已结案 8D 的阶段摘要不完整")
@@ -109,6 +110,8 @@ async def build_workbook(db, capa, *, scope) -> bytes:
 
     actions = []
     for action in records(capa, "corrective_actions"):
+        if action.get("measure_id"):
+            raise PermissionError("D5_FULL_MATERIAL_UNAVAILABLE")
         owner = await db.get(User, UUID(action["owner_id"]))
         if owner:
             actions.append((action["action_id"], action["verification_id"], action["description"],

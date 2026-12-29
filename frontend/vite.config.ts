@@ -16,7 +16,7 @@ export default defineConfig({
     proxy: {
       "/api": {
         target: backendUrl,
-        changeOrigin: true,
+        changeOrigin: false, // Preserve the browser Host for same-origin auth checks.
       },
     },
   },

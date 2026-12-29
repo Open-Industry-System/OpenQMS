@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Table, Spin } from "antd";
+import { Grid, Table, Spin } from "antd";
 import { useTranslation } from "react-i18next";
 import { getFactoryComparison, type FactoryComparisonResponse } from "../../api/group";
 import { usePermission } from "../../hooks/usePermission";
@@ -7,6 +7,7 @@ import { PageShell, DataCard } from "../../components/design";
 
 export default function FactoryComparisonPage() {
   const { canView } = usePermission();
+  const { md } = Grid.useBreakpoint();
   const { t } = useTranslation("group");
   const { t: tc } = useTranslation("common");
   const [data, setData] = useState<FactoryComparisonResponse | null>(null);
@@ -35,7 +36,7 @@ export default function FactoryComparisonPage() {
 
   const columns = [
     { title: t("factoryComparison.columns.code"), dataIndex: "factory_code", key: "factory_code", fixed: "left" as const, width: 100 },
-    { title: t("factoryComparison.columns.name"), dataIndex: "factory_name", key: "factory_name", fixed: "left" as const, width: 150 },
+    { title: t("factoryComparison.columns.name"), dataIndex: "factory_name", key: "factory_name", fixed: md ? "left" as const : undefined, width: 150 },
     ...data.metric_names.map((name) => ({
       title: name,
       key: name,

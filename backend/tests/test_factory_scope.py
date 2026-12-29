@@ -158,6 +158,7 @@ class TestResolveProductLineScope:
         result = resolve_product_line_scope(user, user_product_line_codes=["DC-DC-100"], factory_scope=scope)
         assert result.mode == "ALL"
         assert result.codes is None
+        assert result.allowed_codes is None
 
     def test_bypass_ignores_product_line_codes(self):
         """Bypass overrides even when product line codes are present."""
@@ -173,6 +174,7 @@ class TestResolveProductLineScope:
         result = resolve_product_line_scope(user, user_product_line_codes=[], factory_scope=scope)
         assert result.mode == "NONE"
         assert result.codes is None
+        assert result.allowed_codes == []
 
     def test_explicit_product_line_codes(self):
         """Has product line codes → mode=EXPLICIT, codes match."""
@@ -181,6 +183,10 @@ class TestResolveProductLineScope:
         result = resolve_product_line_scope(user, user_product_line_codes=["DC-DC-100", "AC-DC-200"], factory_scope=scope)
         assert result.mode == "EXPLICIT"
         assert result.codes == ["DC-DC-100", "AC-DC-200"]
+        assert result.allowed_codes == ["DC-DC-100", "AC-DC-200"]
+
+    def test_empty_explicit_filter_does_not_grant_all_lines(self):
+        assert ProductLineScope(mode="EXPLICIT", codes=[]).allowed_codes == []
 
     def test_factory_admin_bypass_not_cross_factory(self):
         """Factory admin with bypass: product line = ALL but factory scope is still limited.

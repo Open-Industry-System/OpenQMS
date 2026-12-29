@@ -1,4 +1,7 @@
 import { useMemo } from "react";
+import { HolderOutlined } from "@ant-design/icons";
+import { Grid } from "antd";
+import { useTranslation } from "react-i18next";
 import { Responsive, WidthProvider } from "react-grid-layout/legacy";
 import type { LayoutItem, ResponsiveLayouts } from "react-grid-layout/legacy";
 import type { WidgetLayoutItem, DashboardWidgetsData } from "./widgets/types";
@@ -9,7 +12,6 @@ import WidgetWrapper from "./WidgetWrapper";
 const ResponsiveGridLayout = WidthProvider(Responsive);
 
 const GRID_CONFIG = {
-  defaultCols: 12,
   rowHeight: 40,
   margin: [16, 16] as [number, number],
   containerPadding: [0, 0] as [number, number],
@@ -45,7 +47,7 @@ function computeMobileLayout(lgLayout: WidgetLayoutItem[]): WidgetLayoutItem[] {
       ...item,
       x: 0,
       y,
-      w: 6, // Will be overridden by cols for sm/xs
+      w: GRID_CONFIG.cols.xs,
     };
   });
 }
@@ -95,28 +97,32 @@ export default function DashboardGrid({
   onRemoveWidget,
   onRetry,
 }: DashboardGridProps) {
+  const { t } = useTranslation("dashboard");
+  const { md } = Grid.useBreakpoint();
+  const useMoveHandle = isEditing && md === false;
 
   const layouts: ResponsiveLayouts = useMemo(() => {
     // Enrich items with minW/minH/maxW from the registry so react-grid-layout
     // refuses to resize a widget below the backend's WIDGET_MIN_SIZES (which
     // would otherwise 400 on save). clampWidgetSize also self-heals any stale
     // below-min widget loaded from the DB.
-    const toRgl = (items: WidgetLayoutItem[]): LayoutItem[] =>
+    const toRgl = (items: WidgetLayoutItem[], cols = GRID_COLS): LayoutItem[] =>
       items.map((item) => {
         const meta = getWidgetMeta(item.type);
         const clamped = clampWidgetSize(item);
         return {
           ...clamped,
-          minW: meta?.minSize.w ?? 1,
+          w: Math.min(clamped.w, cols),
+          minW: Math.min(meta?.minSize.w ?? 1, cols),
           minH: meta?.minSize.h ?? 1,
-          maxW: GRID_COLS,
+          maxW: cols,
         };
       });
     return {
       lg: toRgl(layout),
       md: toRgl(computeMdLayout(layout)),
-      sm: toRgl(computeSmLayout(layout)),
-      xs: toRgl(computeMobileLayout(layout).map((i) => ({ ...i, w: 4 }))),
+      sm: toRgl(computeSmLayout(layout), GRID_CONFIG.cols.sm),
+      xs: toRgl(computeMobileLayout(layout), GRID_CONFIG.cols.xs),
     };
   }, [layout]);
 
@@ -136,6 +142,7 @@ export default function DashboardGrid({
       compactType="vertical"
       isDraggable={canEdit}
       isResizable={canEdit}
+      draggableHandle={useMoveHandle ? ".dashboard-grid__move" : undefined}
       onLayoutChange={(currentLayout: readonly LayoutItem[], allLayouts: ResponsiveLayouts) => {
         // react-grid-layout onLayoutChange only returns {i,x,y,w,h} — merge 'type' back.
         // Only persist lg layout; edit mode keeps grid at lg breakpoint via minWidth.
@@ -155,6 +162,11 @@ export default function DashboardGrid({
     >
       {layout.map((item) => (
         <div key={item.i}>
+          {useMoveHandle && (
+            <span className="dashboard-grid__move" title={t("actions.moveWidget")}>
+              <HolderOutlined />
+            </span>
+          )}
           <WidgetWrapper
             item={item}
             data={data}

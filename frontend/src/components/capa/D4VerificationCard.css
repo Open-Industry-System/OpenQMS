@@ -1,0 +1,52 @@
+.d4-empty {
+  display: inline-block;
+  margin-inline-end: 12px;
+}
+
+.d4-verification-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.d4-verification-form .ant-form-item {
+  margin: 0;
+  min-width: 0;
+}
+
+.d4-target {
+  display: grid;
+  gap: 6px;
+  border-inline-start: 3px solid var(--ant-color-primary, #13b9c7);
+  padding-inline-start: 12px;
+}
+
+.d4-target-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.d4-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 16px;
+}
+
+.d4-empty.ant-typography,
+.d4-mark,
+.d4-form-note.ant-typography,
+.d4-verification-form .ant-form-item-extra {
+  color: var(--qf-text-secondary);
+  font-size: 13px;
+}
+
+.d4-mark {
+  margin-inline-start: 8px;
+  font-size: 12px;
+}
+
+.d4-condition {
+  color: var(--ant-color-warning-text, #c58a24);
+}

@@ -200,11 +200,11 @@ export default function APQPListPage() {
         </Button>
       }
     >
-      <Row gutter={16} style={{ marginBottom: 16 }}>
-        <Col span={4}><KPICard title={t("kpi.active")} value={stats?.active_count ?? 0} icon={<ProjectOutlined />} color="#1677ff" /></Col>
-        <Col span={4}><KPICard title={t("kpi.pendingApproval")} value={stats?.pending_approval_count ?? 0} icon={<ClockCircleOutlined />} color="#fa8c16" /></Col>
-        <Col span={4}><KPICard title={t("kpi.completed")} value={stats?.completed_count ?? 0} icon={<CheckCircleOutlined />} color="#52c41a" /></Col>
-        <Col span={4}><KPICard title={t("kpi.overdue")} value={stats?.overdue_count ?? 0} icon={<ExclamationCircleOutlined />} color="#ff4d4f" /></Col>
+      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+        <Col xs={12} lg={4}><KPICard title={t("kpi.active")} value={stats?.active_count ?? 0} icon={<ProjectOutlined />} color="#1677ff" /></Col>
+        <Col xs={12} lg={4}><KPICard title={t("kpi.pendingApproval")} value={stats?.pending_approval_count ?? 0} icon={<ClockCircleOutlined />} color="#fa8c16" /></Col>
+        <Col xs={12} lg={4}><KPICard title={t("kpi.completed")} value={stats?.completed_count ?? 0} icon={<CheckCircleOutlined />} color="#52c41a" /></Col>
+        <Col xs={12} lg={4}><KPICard title={t("kpi.overdue")} value={stats?.overdue_count ?? 0} icon={<ExclamationCircleOutlined />} color="#ff4d4f" /></Col>
       </Row>
 
       <DataCard title={t("card.projectList")}>

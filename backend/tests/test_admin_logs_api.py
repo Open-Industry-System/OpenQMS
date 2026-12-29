@@ -75,3 +75,33 @@ async def test_logs_forbidden_for_non_admin(db, default_factory, admin_user):
                 assert r.status_code == 403, (path, r.text)
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_sample_audit_filters_separate_service_legacy_and_employee(admin_client, db, admin_user):
+    from app.models.audit import AuditLog
+
+    connector = str(uuid.uuid4())
+    manual_id, legacy_id, service_id = (uuid.uuid4() for _ in range(3))
+    fields = dict(table_name="sample_batches", action="CREATE", factory_id=admin_user.factory_id)
+    manual = AuditLog(**fields, record_id=manual_id, operated_by=admin_user.user_id, changed_fields={"source": "manual"})
+    old = AuditLog(**fields, record_id=legacy_id, operated_by=admin_user.user_id, changed_fields={"source": "mes"})
+    service = AuditLog(**fields, record_id=service_id, operated_by=None,
+                       changed_fields={"source": "mes", "actor_type": "mes_connection", "actor_id": connector})
+    db.add_all([manual, old, service])
+    await db.flush()
+
+    async def records(operator):
+        response = await admin_client.get("/api/admin/logs/audit", params={
+            "table_name": "sample_batches", "action": "CREATE", "operated_by": operator,
+        })
+        assert response.status_code == 200, response.text
+        return {row["record_id"]: row["operated_by"] for row in response.json()["items"]}
+
+    employee = await records(admin_user.username)
+    assert employee[str(manual_id)] == admin_user.username
+    assert str(legacy_id) not in employee and str(service_id) not in employee
+    assert (await records("MES:legacy"))[str(legacy_id)] == "MES:legacy"
+    assert (await records(f"MES:{connector}"))[str(service_id)] == f"MES:{connector}"
+    await db.refresh(old)
+    assert old.operated_by == admin_user.user_id

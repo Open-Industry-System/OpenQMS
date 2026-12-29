@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # ─── Profile ───
 
@@ -128,14 +128,16 @@ class AqlConfigResponse(BaseModel):
     config_value: str
     value_type: str
     description: Optional[str] = None
-    product_line_code: str
+    product_line_code: str | None
+    factory_id: uuid.UUID | None
     is_editable: bool
 
     model_config = {"from_attributes": True}
 
 
 class AqlConfigUpdate(BaseModel):
-    config_value: str
+    model_config = {"extra": "forbid"}
+    config_value: str = Field(min_length=1, max_length=255)
 
 
 # ─── Trigger / Preview ───

@@ -339,26 +339,27 @@ export default function InternalAuditListPage() {
         </Space>
       }
     >
-      <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col span={6}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+        <Col xs={12} lg={6}>
           <Card>
             <Statistic title={t("stats.annualPrograms", "年度方案数")} value={stats.program_count} />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <Card>
             <Statistic title={t("stats.plannedAudits", "待执行审核")} value={stats.planned_count} valueStyle={{ color: "#1890ff" }} />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <Card>
             <Statistic title={t("stats.openFindings", "开放发现项")} value={stats.open_findings} valueStyle={{ color: "#faad14" }} />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <Card>
             <Statistic title={
-              <Button type="link" style={{ paddingInline: 0 }} aria-pressed={filterOpenMajor} onClick={() => {
+              <Button type="link" style={{ paddingInline: 0, whiteSpace: "normal", height: "auto", maxWidth: "100%", textAlign: "left" }}
+                aria-pressed={filterOpenMajor} onClick={() => {
                 setFilterOpenMajor(active => !active);
                 setActiveTab("all");
                 setPage(1);

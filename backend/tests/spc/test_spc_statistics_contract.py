@@ -566,3 +566,73 @@ class TestSpcStatistics:
         assert source.get("spec_version")
         assert datetime.fromisoformat(source["sampled_from"]) == SAMPLED_AT + timedelta(minutes=1)
         assert datetime.fromisoformat(source["sampled_through"]) == SAMPLED_AT + timedelta(minutes=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.requires_db
+async def test_spc08_bounded_trial_and_frozen_alerts_preserve_history(db, admin_client):
+    """Historical outliers must not turn a single write into a replay of all alerts."""
+    from uuid import UUID
+
+    from sqlalchemy import event, insert
+
+    from app.models.spc import InspectionCharacteristic, SampleBatch, SampleValue
+
+    url = await open_chart(admin_client)
+    ic = await db.get(InspectionCharacteristic, UUID(url.rsplit("/", 1)[1]))
+    keys = [uuid4() for _ in range(420)]
+    extreme = (0.080, 0.081, 0.082)
+
+    async def seed(first, stop):
+        await db.execute(insert(SampleBatch), [
+            dict(batch_id=keys[i], ic_id=ic.ic_id, factory_id=ic.factory_id, batch_no=f"B{i}",
+                 sampled_at=SAMPLED_AT + timedelta(minutes=2 * i), subgroup_size=3)
+            for i in range(first, stop)
+        ])
+        await db.execute(insert(SampleValue), [
+            dict(batch_id=keys[i], factory_id=ic.factory_id, sequence_no=j, value=v)
+            for i in range(first, stop)
+            for j, v in enumerate(PUMP_BASELINE[0] if 44 <= i < 300 else extreme, start=1)
+        ])
+
+    await seed(0, 300)
+    snapshot = await freeze_limits(admin_client, url)
+    assert snapshot["baseline_evidence"]["sample_ids"] == [str(k) for k in keys[44:300]]
+    assert float(snapshot["cl"]) == pytest.approx(0.05)
+    await seed(300, 420)
+    reads = []
+
+    def record_queries(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("SELECT") and "FROM spc_alarms" in statement:
+            reads.append(statement)
+
+    connection = (await db.connection()).sync_connection
+    event.listen(connection, "before_cursor_execute", record_queries)
+    try:
+        appended = await sample(admin_client, url, 841, values=extreme)
+        assert 1 <= len(reads) <= 2
+        reads.clear()
+        late = await sample(admin_client, url, 701, values=extreme)
+        assert 1 <= len(reads) <= 2
+    finally:
+        event.remove(connection, "before_cursor_execute", record_queries)
+    affected = {appended["batch_id"], late["batch_id"], *(str(k) for k in keys[351:365])}
+    assert {a["batch_id"] for a in await alarms(admin_client, url)} == affected
+    chart = accepted(await admin_client.get(url + "/chart-data"))
+    assert chart["total_batches"] == 422
+    assert chart["limits"]["cl"] == pytest.approx(0.05)
+
+
+@pytest.mark.asyncio
+@pytest.mark.requires_db
+async def test_spc08_incremental_rule_seven_keeps_fourteen_predecessors(admin_client):
+    url = await open_chart(admin_client, rules=(7,))
+    await write_subgroups(admin_client, url, PUMP_BASELINE)
+    await freeze_limits(admin_client, url)
+    for number in range(4, 15):
+        await sample(admin_client, url, number, values=PUMP_BASELINE[0])
+    assert not await alarms(admin_client, url)
+    point = await sample(admin_client, url, 15, values=PUMP_BASELINE[0])
+    assert [(alarm["batch_id"], alarm["rule_no"]) for alarm in await alarms(admin_client, url)] == [
+        (point["batch_id"], 7),
+    ]

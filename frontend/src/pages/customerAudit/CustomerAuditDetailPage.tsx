@@ -331,13 +331,13 @@ export default function CustomerAuditDetailPage() {
       }
     >
       <DataCard title={t("detail.basicInfo", "基本信息")}>
-        <Descriptions column={3} bordered size="small">
+        <Descriptions column={{ xs: 1, sm: 1, md: 1, lg: 3, xl: 3, xxl: 3 }} bordered size="small">
           <Descriptions.Item label={t("detail.audit.customerName", "客户名称")}>{plan.customer_name}</Descriptions.Item>
           <Descriptions.Item label={t("detail.audit.customerType", "客户类型")}>{getCustomerTypeLabel(plan.customer_type)}</Descriptions.Item>
           <Descriptions.Item label={t("detail.audit.auditMode", "审核方式")}>{plan.audit_mode ? auditModeMap[plan.audit_mode] : "-"}</Descriptions.Item>
-          <Descriptions.Item label={t("detail.audit.auditScope", "审核范围")} span={2}>{plan.audit_scope}</Descriptions.Item>
+          <Descriptions.Item label={t("detail.audit.auditScope", "审核范围")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>{plan.audit_scope}</Descriptions.Item>
           <Descriptions.Item label={t("detail.audit.plannedDate", "计划日期")}>{plan.planned_date}</Descriptions.Item>
-          <Descriptions.Item label={t("detail.audit.auditCriteria", "审核准则")} span={3}>{plan.audit_criteria}</Descriptions.Item>
+          <Descriptions.Item label={t("detail.audit.auditCriteria", "审核准则")} span={{ xs: 1, sm: 1, md: 1, lg: 3 }}>{plan.audit_criteria}</Descriptions.Item>
         </Descriptions>
       </DataCard>
 
@@ -374,7 +374,7 @@ export default function CustomerAuditDetailPage() {
             children: (
               <div>
                 <Row gutter={16}>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Statistic
                       title={t("kpi.confirmedFindings", "已确认发现项")}
                       value={findings.filter((f) => f.customer_confirmed).length}
@@ -382,14 +382,14 @@ export default function CustomerAuditDetailPage() {
                       valueStyle={{ color: "#52c41a" }}
                     />
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Statistic
                       title={t("kpi.pendingConfirmations", "待确认发现项")}
                       value={findings.filter((f) => !f.customer_confirmed && f.status !== "closed").length}
                       valueStyle={{ color: "#faad14" }}
                     />
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <div style={{ marginTop: 32 }}>
                       {canEdit('customer_audit') && (
                         <Button type="primary" icon={<UploadOutlined />} onClick={() => setPlanConfirmModalOpen(true)}>

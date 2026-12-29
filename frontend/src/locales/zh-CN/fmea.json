@@ -76,7 +76,13 @@
     "titleRequired": "请输入标题",
     "titlePlaceholder": "如 SMT焊接工序PFMEA",
     "problemDescription": "问题描述（可选）",
-    "problemDescriptionPlaceholder": "简述工艺步骤或关注点（可选，用于智能推荐）"
+    "problemDescriptionPlaceholder": "简述工艺步骤或关注点（可选，用于智能推荐）",
+    "demo": {
+      "label": "合成演示样例",
+      "description": "在建档后打开的 PFMEA 向导中，以 PV-42 泵体装配为过程项，分析 OP20 密封圈装配中密封圈未完全入槽的失效。",
+      "exampleTitle": "演示：PV-42 泵体密封圈装配 PFMEA",
+      "fill": "填入示例"
+    }
   },
   "editor": {
     "title": "编辑器",

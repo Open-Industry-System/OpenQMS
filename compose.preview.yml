@@ -24,12 +24,14 @@ x-app-env: &app-env
   GRAPH_REPOSITORY: neo4j
   TENANT_MODE: single
   E2E_MODE: 'false'
+  DEMO_ACCOUNT_MODE: preview
   LLM_PROVIDER: ''
   LLM_API_KEY: ''
   EMBEDDING_PROVIDER: ''
   EMBEDDING_API_KEY: ''
   # Preview never inherits production manufacturing destinations.
   ERP_ALLOWED_ORIGINS: '{}'
+  MES_ALLOWED_ORIGINS: '{}'
 services:
   db:
     <<: *bounded
@@ -88,6 +90,7 @@ services:
     <<: *bounded
     image: neo4j:5-community
     user: neo4j
+    cpuset: "${PREVIEW_NEO4J_CPUSET:-}"
     mem_limit: 1g
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?}
@@ -100,13 +103,74 @@ services:
       interval: 10s
       timeout: 10s
       retries: 30
+  model-relay:
+    <<: *bounded
+    image: python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
+    read_only: true
+    cpus: 0.25
+    mem_limit: 128m
+    pids_limit: 32
+    networks: [model, model_egress]
+    entrypoint: [python, -I, -B, /run/model-relay.py]
+    environment:
+      MODEL_RELAY_TOKEN: ${MODEL_RELAY_TOKEN:?}
+    volumes:
+      - ${MODEL_RELAY_PATH:?}:/run/model-relay.py:ro
+      - /etc/openqms/model-relay/preview:/run/model-credentials:ro
+    healthcheck:
+      test: [CMD, python, -IB, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18564/healthz', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  clamav:
+    image: clamav/clamav:1.4.3_base@sha256:be37f82c9cccf6c2559a44b8fb537e6f11e8547b37988650b169c4540c2f298c
+    labels: *labels
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 3g
+    pids_limit: 96
+    security_opt: [no-new-privileges:true]
+    networks: [scan, scan_updates]
+    volumes:
+      - clamav_definitions:/var/lib/clamav
+      - ${CLAMD_CONFIG_PATH:?}:/etc/clamav/clamd.conf:ro
+    # Match the scanner's IPv4 listener even when localhost resolves to ::1.
+    healthcheck:
+      test: ["CMD-SHELL", "echo PING | nc -w 2 127.0.0.1 3310 | grep -qx PONG"]
+      interval: 5s
+      timeout: 4s
+      retries: 5
+      start_period: 90s
+    # The application checks every verdict. Cold definition downloads must
+    # not prevent unrelated services from starting.
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
   backend:
     <<: *bounded
+    # PR code must start through the guarded release controller after a reboot.
+    restart: 'no'
     image: ${BACKEND_IMAGE:?immutable image ID required}
-    environment: *app-env
+    networks: [private, model, scan]
+    environment:
+      <<: *app-env
+      AGENT_TASK_ATTACHMENT_CLAMAV_HOST: clamav
+      PREVIEW_LOGIN_PROXY_TOKEN: ${PREVIEW_LOGIN_PROXY_TOKEN:?}
+      LLM_PROVIDER: openai
+      AI_RELAY_ONLY: 'true'
+      LLM_API_KEY: ${MODEL_RELAY_TOKEN:?}
+      LLM_MODEL: gpt-6.1-terra
+      LLM_BASE_URL: http://model-relay:18564/v1
+      EMBEDDING_PROVIDER: openai
+      EMBEDDING_API_KEY: ${MODEL_RELAY_TOKEN:?}
+      EMBEDDING_MODEL: text-embedding-3-small
+      EMBEDDING_BASE_URL: http://model-relay:18564/v1
     volumes: ["${PREVIEW_INITIALIZER_PATH:?}:/run/openqms-preview-initialize.py:ro"]
-    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, '8000', --no-proxy-headers]
+    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, '8000', --limit-concurrency=128, --no-proxy-headers]
     depends_on:
+      clamav: {condition: service_started}
+      model-relay: {condition: service_healthy}
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
       neo4j: {condition: service_healthy}
@@ -117,6 +181,8 @@ services:
       retries: 20
   graph-worker:
     <<: *bounded
+    # PR code must start through the guarded release controller after a reboot.
+    restart: 'no'
     image: ${BACKEND_IMAGE:?immutable image ID required}
     environment: *app-env
     command: [python, -m, app.services.graph_sync_worker]
@@ -124,9 +190,14 @@ services:
       backend: {condition: service_healthy}
   web:
     <<: *bounded
+    # PR code must start through the guarded release controller after a reboot.
+    restart: 'no'
     image: ${WEB_IMAGE:?immutable image ID required}
+    environment:
+      PREVIEW_EDGE_IP: ${PREVIEW_EDGE_IP:?}
+      PREVIEW_LOGIN_PROXY_TOKEN: ${PREVIEW_LOGIN_PROXY_TOKEN:?}
     volumes:
-      - /etc/openqms/preview-Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${PREVIEW_CADDYFILE:?}:/etc/caddy/Caddyfile:ro
     networks:
       private: {}
       edge:
@@ -134,13 +205,34 @@ services:
     depends_on:
       backend: {condition: service_healthy}
 networks:
+  scan:
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: "oqp-s${PR_NUMBER:?}"
+    labels: *labels
+  scan_updates:
+    labels: *labels
+  model:
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: "oqp-m${PR_NUMBER:?}"
+    labels: *labels
+  model_egress:
+    labels: *labels
   private:
     internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: "oqp-p${PR_NUMBER:?}"
     labels: *labels
   edge:
     external: true
     name: openqms-preview-edge
 volumes:
+  clamav_definitions:
+    labels: *labels
   pgdata:
     labels: *labels
   neo4jdata:

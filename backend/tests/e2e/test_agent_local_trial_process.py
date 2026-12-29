@@ -53,6 +53,9 @@ async def test_normal_policy_real_cli_rounds_same_run_resume_and_checkpoint_new_
     task = await owned.create()
     owned.task_id = UUID(task['task_id'])
     before = await business_snapshot(owned)
+    history = {row['conclusion']: row['created_at'] for row in before[CapaRootCauseVerification.__tablename__]
+               if row['capa_id'] == owned.report_id and row['root_cause_text'] == MARKER}
+    assert history['pending'] < history['passed']
     code, stdout, stderr = await execute_cli(owned, tmp_path, checkpoint='save')
     assert code == 0 and stderr == '', stderr
     first = json.loads(stdout)

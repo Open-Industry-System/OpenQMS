@@ -11,6 +11,7 @@ import type { PPAPSubmission, PPAPElement, PPAPTransitionRequest } from "../../.
 import PageShell from "../../../components/design/PageShell";
 import DataCard from "../../../components/design/DataCard";
 import StatusBadge from "../../../components/design/StatusBadge";
+import { evidenceUrl } from "./evidenceUrl";
 import PPAPCustomerRecordDialog from "./PPAPCustomerRecordDialog";
 
 const elementStatusVariant = (s: string): string => {
@@ -223,13 +224,14 @@ export default function PPAPDetailPage() {
     { title: t("elementColumn.reviewer"), dataIndex: "reviewed_by", key: "reviewed_by", width: 100, render: (v: string | null) => v || "-" },
     { title: t("elementColumn.reviewTime"), dataIndex: "reviewed_at", key: "reviewed_at", width: 160, render: (v: string | null) => v ? v.split(".")[0].replace("T", " ") : "-" },
     {
-      title: t("elementColumn.file"), key: "file", render: (_: unknown, element: PPAPElement) => (
-        element.evidence_filename ? (
+      title: t("elementColumn.file"), key: "file", render: (_: unknown, element: PPAPElement) => {
+        const href = evidenceUrl(element.file_url);
+        return element.evidence_filename ? (
           <Button type="link" size="small" onClick={() => downloadPPAPEvidence(element).catch(() => message.error(t("package.downloadError")))}>
             {element.evidence_filename}
           </Button>
-        ) : element.file_url ? <a href={element.file_url} target="_blank" rel="noopener noreferrer">{tc("actions.view")}</a> : "-"
-      ),
+        ) : href ? <a href={href} target="_blank" rel="noopener noreferrer">{tc("actions.view")}</a> : "-";
+      },
     },
     { title: t("package.disposition"), dataIndex: "disposition", render: (v: PPAPElement["disposition"]) => v ? t(`package.${v}`) : "—" },
     { title: t("elementColumn.notes"), dataIndex: "notes", key: "notes", ellipsis: true },
@@ -259,7 +261,7 @@ export default function PPAPDetailPage() {
       actions={<Space wrap>{actionButtons()}</Space>}
     >
       <DataCard title={t("label.ppapInfo")} style={{ marginBottom: 16 }}>
-        <Descriptions column={2} bordered size="small">
+        <Descriptions column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }} bordered size="small">
           <Descriptions.Item label={t("column.supplier")}>{ppap.supplier_name || ppap.supplier_id}</Descriptions.Item>
           <Descriptions.Item label={t("column.partNo")}>{ppap.part_no}</Descriptions.Item>
           <Descriptions.Item label={t("column.partName")}>{ppap.part_name}</Descriptions.Item>
@@ -277,7 +279,7 @@ export default function PPAPDetailPage() {
             <Descriptions.Item label={t("package.customerRequirements")}>{ppap.customer_requirement_version || "—"}</Descriptions.Item>
           </>}
           <Descriptions.Item label={t("label.submissionDate")}>{ppap.submission_date || "-"}</Descriptions.Item>
-          <Descriptions.Item label={t("label.notes")} span={2}>{ppap.notes || "-"}</Descriptions.Item>
+          <Descriptions.Item label={t("label.notes")} span={{ xs: 1, sm: 1, md: 1, lg: 2 }}>{ppap.notes || "-"}</Descriptions.Item>
         </Descriptions>
       </DataCard>
 
@@ -359,7 +361,7 @@ export default function PPAPDetailPage() {
           <label htmlFor="ppap-evidence-version">{t("package.sourceVersion")}</label>
           <Input id="ppap-evidence-version" value={editSourceVersion} onChange={(e) => setEditSourceVersion(e.target.value)} maxLength={200} />
           <label htmlFor="ppap-evidence-file">{t("package.evidenceFile")}</label>
-          <Input id="ppap-evidence-file" type="file" onChange={(e) => setEditEvidence(e.target.files?.[0] ?? null)} />
+          <Input id="ppap-evidence-file" type="file" accept=".pdf,.md,.txt" onChange={(e) => setEditEvidence(e.target.files?.[0] ?? null)} />
         </Space>}
         <div style={{ marginBottom: 16 }}>
           <label>{t("label.filePath")}</label>

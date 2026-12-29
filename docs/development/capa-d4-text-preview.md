@@ -6,9 +6,9 @@
 
 ## 1. 默认关闭与普通员工入口
 
-配置 `CAPA_D4_TEXT_PREVIEW_ENABLED=false` 为默认值，关闭时相关端点在租户解析、认证、正文读取和数据库查询前返回404。不改变其他 CAPA 接口或 R4a 开关。只有明确授权的自有环境才设置 true 并重启该环境；本指南与验收本身不授权启用用户/生产环境。
+配置 `CAPA_D4_TEXT_PREVIEW_ENABLED=false` 为默认值，关闭时相关端点在租户解析、认证、正文读取和数据库查询前返回404。R4a 开关保持独立。只有明确授权的自有环境才设置 true 并重启该环境；本指南与验收本身不授权启用用户/生产环境。
 
-员工从 CAPA 详情的 D4 区“正文脱敏候选预览”进入。客户端先调用只含 enabled 的 availability，关闭/无权时不发送正文预览请求。员工需使用正常用户 JWT，并保持 CAPA VIEW 和当前工厂/产品线访问；插件安装 secret、运行 JWT、客户端 owner/schema/classification 或页面选择不能授予读取权。
+员工从 CAPA 详情的 D4 区“正文脱敏候选预览”进入。页面复用 `GET /api/capa/capabilities`。仅当 `d4_text_preview_enabled` 明确为 `true` 时才请求该报告的 `availability`，与 AI 草稿和模型配置无关。开关关闭、旧版服务未返回该字段或能力查询失败时，页面隐藏入口，不探测预览接口。开关仅用于界面显示，报告级检查通过后才显示预览按钮。员工需使用正常用户 JWT，并保持 CAPA VIEW 和当前工厂/产品线访问；插件安装 secret、运行 JWT、客户端 owner/schema/classification 或页面选择不能授予读取权。
 
 ## 2. 字段和来源范围
 

@@ -46,6 +46,7 @@ export default function WidgetWrapper({
         display: "flex",
         flexDirection: "column",
         position: "relative",
+        paddingInlineEnd: isEditing ? 32 : undefined,
       }}
     >
       {/* Edit-mode delete overlay */}

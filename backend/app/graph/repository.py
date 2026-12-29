@@ -7,7 +7,21 @@
 import uuid
 from abc import ABC, abstractmethod
 
+from sqlalchemy import select
+
+from app.models.fmea import FMEADocument
+from app.models.product_line import ProductLine
 from app.schemas.change_impact import ChangeImpactResult
+
+
+def scoped_documents(codes: list[str] | None):
+    query = select(FMEADocument)
+    if codes is None:
+        return query
+    return query.join(
+        ProductLine, (FMEADocument.product_line_code == ProductLine.code)
+        & (FMEADocument.factory_id == ProductLine.factory_id),
+    ).where(ProductLine.code.in_(codes))
 
 
 class FMEAGraphRepository(ABC):
@@ -30,8 +44,8 @@ class FMEAGraphRepository(ABC):
         """跨 FMEA 聚合统计。product_line_code 必填。"""
 
     @abstractmethod
-    async def get_global_stats(self) -> dict:
-        """跨产品线全局统计。返回结构与 get_cross_fmea_stats 相同。"""
+    async def get_global_stats(self, product_line_codes: list[str] | None = None) -> dict:
+        """仅 None 允许全量统计，空列表无可见数据。"""
 
     @abstractmethod
     async def find_similar_nodes_advanced(
@@ -44,7 +58,7 @@ class FMEAGraphRepository(ABC):
     ) -> list[dict]:
         """跨 FMEA 相似节点搜索（增强版）。
 
-        product_line_codes: None = global (no filter); a list = restrict to those codes.
+        product_line_codes: None = unrestricted only; [] = no access.
         返回项包含 node_id, name, type, fmea_id, document_no, product_line_code,
         product_line_name, similarity_score, match_reason。
         """
@@ -59,3 +73,26 @@ class FMEAGraphRepository(ABC):
         new_value: str | None,
     ) -> ChangeImpactResult:
         """分析变更影响范围与风险变化。"""
+
+
+def risk_statistics(total_fmeas: int, type_counts: dict[str, int], modes: list[dict]) -> dict:
+    """Aggregate one real, highest-RPN row per rated mode."""
+    ranked = sorted((m for m in modes if m["ap"]), key=lambda m: m["rpn"], reverse=True)
+    counts = {"H": 0, "M": 0, "L": 0}
+    high = []
+    for mode in ranked:
+        counts[mode["ap"]] += 1
+        if mode["ap"] == "H" and len(high) < 20:
+            high.append(mode)
+    return {
+        "total_fmeas": total_fmeas,
+        "total_nodes": sum(type_counts.values()),
+        "node_type_distribution": type_counts,
+        "ap_distribution": counts,
+        "high_ap_nodes": high,
+        "avg_rpn": round(sum(m["rpn"] for m in ranked) / len(ranked), 1) if ranked else 0,
+        "top_failure_modes": [
+            {key: m[key] for key in ("name", "rpn", "fmea_id", "document_no")}
+            for m in ranked[:10]
+        ],
+    }

@@ -64,6 +64,8 @@
     "reviewSkills": "审查技能管理"
   },
   "header": {
+    "navigation": "导航菜单",
+    "accountMenu": "账号菜单",
     "d4Acceptance": "D4 验收",
     "selectFactory": "选择工厂",
     "allProductLines": "全部产品线",

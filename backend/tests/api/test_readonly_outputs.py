@@ -6,7 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text, update
 
 from app.config import settings
-from app.core.security import create_access_token
+from tests.session_tokens import employee_token
 from app.main import app
 from app.models.agent_plugin import AgentPluginInstallation
 from app.models.agent_task import AgentRun
@@ -43,7 +43,7 @@ async def test_real_http_receipt_writes_user_history_token_domains_and_revocatio
     async with owned.engine.connect() as db:
         slug = await db.scalar(text('SELECT slug FROM public.tenants WHERE id=:id'), {'id': owned.binding.tenant_id})
     runtime = {'Authorization': 'Bearer '+owned.token}
-    user = {'Authorization': 'Bearer '+create_access_token({'sub': str(owned.user_id), 'tenant_id': str(owned.binding.tenant_id)}),
+    user = {'Authorization': 'Bearer '+employee_token({'sub': str(owned.user_id), 'tenant_id': str(owned.binding.tenant_id)}),
         'X-Tenant-ID': slug}
     async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
         receipts = []

@@ -1,3 +1,5 @@
+import hashlib
+import json
 import re
 import uuid
 from copy import deepcopy
@@ -7,6 +9,8 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
+from app.core.fmea_limits import MAX_GRAPH_BYTES, check_graph_limits
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD, CapaD7NodeAction
 from app.models.control_plan import ControlPlan
@@ -20,6 +24,11 @@ from app.services.fmea_submission import validate_fmea_submission
 from app.services.product_line_service import lock_candidate_scopes, validate_product_line
 from app.services.version_service import _create_fmea_version_no_commit
 from app.state_machines.fmea_state import FMEAState, can_transition
+
+
+def _enqueue_graph_sync(db: AsyncSession, fmea_id: uuid.UUID, event_type: str, **payload) -> None:
+    if settings.graph_projection_enabled:
+        db.add(GraphSyncOutbox(aggregate_type="fmea", aggregate_id=fmea_id, event_type=event_type, payload=payload))
 
 
 async def list_fmeas(
@@ -86,7 +95,7 @@ async def list_fmeas(
         for doc in all_docs:
             nodes = doc.graph_data.get("nodes", []) if doc.graph_data else []
             edges = doc.graph_data.get("edges", []) if doc.graph_data else []
-            rows = build_rpn_rows(nodes, edges)
+            rows = build_rpn_rows(nodes, edges, doc.fmea_type)
             has_high = any(
                 r.get("severity", 0) * r.get("occurrence", 0) * r.get("detection", 0) >= 100
                 for r in rows
@@ -181,13 +190,10 @@ async def create_fmea(
     )
     db.add(audit_log)
 
-    # Outbox: enqueue Neo4j projection sync
-    db.add(GraphSyncOutbox(
-        aggregate_type="fmea",
-        aggregate_id=fmea_id,
-        event_type="fmea.created",
-        payload={"version": 1, "product_line_code": product_line_code, "fmea_type": fmea_type},
-    ))
+    _enqueue_graph_sync(
+        db, fmea_id, "fmea.created",
+        version=1, product_line_code=product_line_code, fmea_type=fmea_type,
+    )
 
     await enqueue_embedding(db, "fmea_node", fmea.fmea_id, fmea.product_line_code, fmea.factory_id)
     try:
@@ -219,12 +225,19 @@ def _validate_step6_optimization(graph_data: dict) -> None:
     wizard_scope = graph_data.get("wizardScope") or {}
     requires_verification = bool(wizard_scope.get("scope") or wizard_scope.get("purpose"))
 
-    def _source_of(ra_id):
-        """反向 OPTIMIZED_BY 找 RA 的源节点（FC，或 placeholder 行的 FM）。"""
-        for e in edges:
-            if e.get("type") == "OPTIMIZED_BY" and e.get("target") == ra_id:
-                return node_map.get(e.get("source"))
-        return None
+    # First matching edge wins, as in the previous ordered scans.
+    action_source, cause_mode, max_severity, detection = {}, {}, {}, {}
+    for edge in edges:
+        src, dst = edge.get("source"), edge.get("target")
+        kind = edge.get("type")
+        if kind == "OPTIMIZED_BY":
+            action_source.setdefault(dst, node_map.get(src))
+        elif kind == "CAUSE_OF":
+            cause_mode.setdefault(src, dst)
+        elif kind == "EFFECT_OF" and dst in node_map:
+            max_severity[src] = max(max_severity.get(src, 0), node_map[dst].get("severity") or 0)
+        elif kind == "DETECTED_BY" and dst in node_map:
+            detection.setdefault(src, node_map[dst].get("detection") or 0)
 
     for node in nodes:
         if node.get("type") != "RecommendedAction":
@@ -246,7 +259,7 @@ def _validate_step6_optimization(graph_data: dict) -> None:
                 raise ValueError("step6_completed_fields_required")
             if requires_verification and not (node.get("verification_evidence") or "").strip():
                 raise ValueError("step6_verification_evidence_required")
-        source = _source_of(node.get("id"))
+        source = action_source.get(node.get("id"))
         if status == "not_executed":
             reason_ok = bool(source) and (
                 bool((source.get("control_sufficiency_reason") or "").strip())
@@ -258,30 +271,12 @@ def _validate_step6_optimization(graph_data: dict) -> None:
         # S = 该失效模式各 FailureEffect severity 的最大值（镜像前端 getRowSeverity）；
         # O = 源节点 occurrence；D = 源节点（FC）DETECTED_BY 探测度，回退到 FM。
         if source is not None:
-            fm_id = source.get("id") if source.get("type") == "FailureMode" else None
-            if fm_id is None:
-                for e in edges:
-                    if e.get("source") == source.get("id") and e.get("type") == "CAUSE_OF":
-                        fm_id = e.get("target")
-                        break
+            src_id = source.get("id")
+            fm_id = src_id if source.get("type") == "FailureMode" else cause_mode.get(src_id)
             if fm_id is not None:
-                s = 0
-                for e in edges:
-                    if e.get("source") == fm_id and e.get("type") == "EFFECT_OF":
-                        fe = node_map.get(e.get("target"))
-                        if fe and (fe.get("severity") or 0) > s:
-                            s = fe.get("severity") or 0
+                s = max_severity.get(fm_id, 0)
                 o = source.get("occurrence") or 0
-                d = 0
-                for src_id in (source.get("id"), fm_id):
-                    for e in edges:
-                        if e.get("source") == src_id and e.get("type") == "DETECTED_BY":
-                            dc = node_map.get(e.get("target"))
-                            if dc:
-                                d = dc.get("detection") or 0
-                                break
-                    if d:
-                        break
+                d = detection.get(src_id) or detection.get(fm_id, 0)
                 if s >= 9 and calculate_ap(s, o, d) in ("H", "M"):
                     if not (source.get("management_review_evidence") or "").strip():
                         raise ValueError("step6_management_review_required")
@@ -297,8 +292,11 @@ async def _apply_fmea_update(
     lock_version: int | None = None,
     confirmed_latest_lock_version: int | None = None,
     scope=None,
+    *, plm_import: bool = False,
 ) -> FMEADocument:
     """无提交核心：执行 update_fmea 的全部副作用但不 commit/refresh，供 auto_fill_d7 单事务复用。"""
+    if graph_data is not None:
+        check_graph_limits(graph_data)
     observed_factory_id = fmea.factory_id
     observed_product_line = fmea.product_line_code
     if product_line_code is not None:
@@ -355,11 +353,16 @@ async def _apply_fmea_update(
                 if normalized is not None:
                     node["status"] = normalized
         _validate_step6_optimization(graph_data)
-        import json
-        old_graph = json.dumps(fmea.graph_data, sort_keys=True) if fmea.graph_data else ""
-        new_graph = json.dumps(graph_data, sort_keys=True)
-        if new_graph != old_graph:
-            changed_fields["graph_data"] = graph_data
+        # A BOM reimport also replaces trace links, even when the JSON is unchanged.
+        if plm_import or graph_data != fmea.graph_data:
+            canonical = json.dumps(graph_data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            if len(canonical) > MAX_GRAPH_BYTES:  # Normalization can expand legacy status strings.
+                raise ValueError("FMEA 图超过 2 MiB")
+            changed_fields["graph_data"] = {
+                "node_count": len(graph_data.get("nodes", [])),
+                "edge_count": len(graph_data.get("edges", [])),
+                "sha256": hashlib.sha256(canonical).hexdigest(),
+            }
             fmea.graph_data = graph_data
     if product_line_code is not None and product_line_code != fmea.product_line_code:
         await validate_product_line(db, product_line_code)
@@ -374,11 +377,10 @@ async def _apply_fmea_update(
             action="UPDATE", changed_fields=changed_fields, operated_by=user_id,
             factory_id=fmea.factory_id,
         ))
-        db.add(GraphSyncOutbox(
-            aggregate_type="fmea", aggregate_id=fmea.fmea_id,
-            event_type="fmea.updated",
-            payload={"version": fmea.version, "product_line_code": fmea.product_line_code},
-        ))
+        _enqueue_graph_sync(
+            db, fmea.fmea_id, "fmea.updated",
+            version=fmea.version, product_line_code=fmea.product_line_code,
+        )
         if confirmed_latest_lock_version is not None:
             db.add(AuditLog(
                 table_name="fmea_documents", record_id=fmea.fmea_id,
@@ -467,13 +469,10 @@ async def delete_fmea(
         operated_by=user_id,
     )
     db.add(audit_log)
-    # GraphSync outbox event for Neo4j projection cleanup
-    db.add(GraphSyncOutbox(
-        aggregate_type="fmea",
-        aggregate_id=fmea_id,
-        event_type="fmea.deleted",
-        payload={"product_line_code": fmea.product_line_code, "fmea_type": fmea.fmea_type},
-    ))
+    _enqueue_graph_sync(
+        db, fmea_id, "fmea.deleted",
+        product_line_code=fmea.product_line_code, fmea_type=fmea.fmea_type,
+    )
     # document_embeddings has no FK to fmea_documents (denormalized
     # entity_type/entity_id), so the row delete does not cascade — clean the
     # FMEA's node embeddings explicitly, in the same transaction, BEFORE commit.
@@ -588,13 +587,10 @@ async def transition_fmea(
     )
     db.add(audit_log)
 
-    # Outbox: enqueue Neo4j projection sync
-    db.add(GraphSyncOutbox(
-        aggregate_type="fmea",
-        aggregate_id=fmea.fmea_id,
-        event_type="fmea.approved" if target == FMEAState.APPROVED else "fmea.updated",
-        payload={"version": fmea.version, "product_line_code": fmea.product_line_code, "status": target_status},
-    ))
+    _enqueue_graph_sync(
+        db, fmea.fmea_id, "fmea.approved" if target == FMEAState.APPROVED else "fmea.updated",
+        version=fmea.version, product_line_code=fmea.product_line_code, status=target_status,
+    )
 
     # CP sync_pending outbox — 仅 PFMEA 审批触发（DFMEA 不关联控制计划）。
     if target == FMEAState.APPROVED and version is not None and fmea.fmea_type == "PFMEA":

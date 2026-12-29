@@ -384,14 +384,21 @@ async def test_real_managed_process_reads_opaque_ack_then_saves_candidate(d4_cas
         assert await db.scalar(select(func.count()).select_from(AgentD4InputReceipt))==1
     assert len(c.witness.a.bodies)==3 and c.witness.b.bodies==[]
     frames=c.witness.a.bodies
-    # The child echoes only the acknowledgement; protected inputs are inserted
-    # by the platform into model messages and never emitted as a tool result.
+    # A model sees the evidence as the answer to its own read, never a
+    # synthetic user message. The executor receives no source body.
     if protocol=='responses':
-        assert any(m.get('type')=='function_call_output' and json.loads(m['output'])=={'status':'prepared'} for m in frames[1]['input'])
+        output, = [m for m in frames[1]['input'] if m.get('type') == 'function_call_output']
         assert c.witness.a.frames[0][0] in frames[1]['input']
+        assert output['call_id'] == 'call'
+        value = json.loads(output['output'])
     else:
-        assert any(m.get('role')=='tool' and json.loads(m['content'])=={'status':'prepared'} for m in frames[1]['messages'])
-    assert '孔径测量超出上限' in json.dumps(frames[1],ensure_ascii=False)
+        output, = [m for m in frames[1]['messages'] if m.get('role') == 'tool']
+        assert output['tool_call_id'] == 'call'
+        value = json.loads(output['content'])
+    assert value['status'] == 'read'
+    assert set(value['context']) == {'d2', 'd3', 'fmea'}
+    assert value['context']['d2'] == '孔径测量超出上限'
+    assert json.dumps(frames[1], ensure_ascii=False).count('孔径测量超出上限') == 1
 
 
 @pytest.mark.ci_r5_native

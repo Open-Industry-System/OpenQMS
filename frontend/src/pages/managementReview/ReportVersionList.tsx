@@ -16,7 +16,7 @@ export default function ReportVersionList({ versions, selectedId, onSelect }: Pr
       dataSource={versions}
       renderItem={(v) => (
         <List.Item
-          style={{ cursor: "pointer", background: selectedId === v.report_id ? "#e6f7ff" : undefined }}
+          style={{ cursor: "pointer", background: selectedId === v.report_id ? "var(--qf-cyan-dim)" : undefined }}
           onClick={() => onSelect(v)}
         >
           <StatusBadge status="success">{`v${v.version_no}`}</StatusBadge>

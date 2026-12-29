@@ -10,6 +10,8 @@ from app.models.audit import AuditLog
 from app.models.product_line import ProductLine
 from app.models.supplier import Supplier, SupplierPPAPElement, SupplierPPAPSubmission
 from app.services import ppap_evidence
+from app.services.ppap_attachments import check_revision_evidence, read_clean_evidence
+from app.services.ppap_urls import safe_evidence_url, validate_evidence_url
 
 _UNSET = object()  # sentinel: distinguish omitted args from explicit None
 MANUFACTURING_FIELDS = ("manufacturing_site", "manufacturing_scope", "submission_reason")
@@ -383,12 +385,20 @@ async def update_element(
 
     changed: dict[str, object] = {}
     metadata = dict(element.review_data or {})
+    if file_url is not _UNSET or status == "approved":
+        validate_evidence_url(element.file_url if file_url is _UNSET else file_url)
     if evidence is not _UNSET:
+        if evidence:
+            validate_evidence_url(evidence.get("file_url"))
         metadata["evidence"] = evidence
         changed["evidence"] = evidence
     if customer_waiver is not _UNSET:
+        if customer_waiver:
+            validate_evidence_url(customer_waiver.get("file_url"))
         metadata["customer_waiver"] = customer_waiver
         changed["customer_waiver"] = customer_waiver
+    if status in ("in_review", "approved", "not_applicable"):
+        await read_clean_evidence(db, element.element_id)
     if status == "not_applicable" and parent.review_data is not None:
         reason = (notes if notes is not _UNSET else element.notes) or ""
         if not reason.strip():
@@ -396,6 +406,7 @@ async def update_element(
         if element.required:
             ppap_evidence.validate_waiver(parent, element, metadata.get("customer_waiver"))
     if status == "approved" and metadata.get("evidence"):
+        validate_evidence_url(metadata["evidence"].get("file_url"))
         await ppap_evidence.validate_material(db, parent, element, metadata["evidence"])
     if metadata != element.review_data and metadata:
         element.review_data = metadata
@@ -404,6 +415,11 @@ async def update_element(
         if value is not _UNSET and value != getattr(element, key):
             setattr(element, key, value)
             changed[key] = value
+    if file_url is not _UNSET and file_url != element.file_url:
+        element.file_url = file_url
+        changed["file_url"] = file_url
+        if file_url:
+            element.evidence_revision = parent.revision
     if changed and status is _UNSET:
         status = "pending"
 
@@ -422,11 +438,6 @@ async def update_element(
     if notes is not _UNSET:
         element.notes = notes
         changed["notes"] = notes
-    if file_url is not _UNSET:
-        element.file_url = file_url
-        changed["file_url"] = file_url
-        if file_url:
-            element.evidence_revision = parent.revision
 
     if changed:
         db.add(AuditLog(
@@ -459,6 +470,8 @@ async def transition_ppap(
     if expected_revision is not None and ppap.revision != expected_revision:
         raise ValueError("提交版本已变更，请刷新后重新评审")
     if action in {"register_customer_submission", "register_customer_decision"}:
+        if action == "register_customer_submission":
+            await check_revision_evidence(db, ppap)
         return await _register_customer_record(db, ppap, action, user_id, customer_decision)
     if customer_decision is not None:
         raise ValueError("客户决定须在完成内部评审并登记对客提交后另行录入")
@@ -467,6 +480,8 @@ async def transition_ppap(
         raise ValueError(f"当前状态 {ppap.status} 不允许执行 {action}（需要 {expected_from}）")
 
     metadata = ppap.review_data
+    if action in ("submit", "approve"):
+        await check_revision_evidence(db, ppap)
     if metadata is not None and action == "submit":
         for key, label, value in (
             ("drawing_revision", "图纸版本", ppap.drawing_revision),
@@ -490,10 +505,12 @@ async def transition_ppap(
             if element.status == "not_applicable" and metadata is not None:
                 ppap_evidence.validate_waiver(ppap, element, element.customer_waiver)
                 continue
-            if element.status != "approved" or (metadata is not None and not (element.file_url or element.evidence_filename)):
+            has_evidence = safe_evidence_url(element.file_url) or element.evidence_filename
+            if element.status != "approved" or (metadata is not None and not has_evidence):
                 name = element.element_name.split(" (", 1)[0]
                 not_approved.append(f"{name}（留存）" if element.disposition == "retain" else name)
             if element.evidence:
+                validate_evidence_url(element.evidence.get("file_url"))
                 await ppap_evidence.validate_material(db, ppap, element, element.evidence)
         if not_approved:
             raise ValueError(f"存在未批准的必填元素：{'、'.join(not_approved)}")

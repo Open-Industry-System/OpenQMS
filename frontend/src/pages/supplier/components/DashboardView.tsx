@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Row, Col, Table, Tag, DatePicker, Button, Input, Space, Spin } from "antd";
 import { DownloadOutlined } from "@ant-design/icons";
+import { GRADE_COLORS } from "../gradeColors";
 import { useTranslation } from "react-i18next";
 import { Line, Pie } from "@ant-design/charts";
 import { DataCard, StatusBadge } from "../../../components/design";
@@ -93,10 +94,7 @@ export default function DashboardView() {
       title: t("quality.column.grade"),
       dataIndex: "grade",
       key: "grade",
-      render: (grade: string) => {
-        const colors: Record<string, string> = { A: "#52c41a", B: "#1677ff", C: "#faad14", D: "#ff4d4f" };
-        return <Tag color={colors[grade]}>{grade}</Tag>;
-      },
+      render: (grade: string) => <Tag color={GRADE_COLORS[grade]}>{grade}</Tag>,
     },
     {
       title: "PPM",
@@ -138,7 +136,7 @@ export default function DashboardView() {
         </Button>
       </div>
 
-      <Row gutter={[16, 16]}>
+      <Row gutter={[{ xs: 0, sm: 0, md: 16 }, 16]}>
         <Col xs={24} sm={12} lg={6}>
           <DataCard title={null}>
             <div style={{ fontSize: 14, color: "#888" }}>{t("quality.kpi.totalSuppliers")}</div>
@@ -174,7 +172,7 @@ export default function DashboardView() {
         </Col>
       </Row>
 
-      <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
+      <Row gutter={[{ xs: 0, sm: 0, md: 16 }, 16]} style={{ marginTop: 16 }}>
         <Col xs={24} lg={12}>
           <DataCard title={t("quality.charts.ppmTrend")}>
             {data.ppm_trend.length > 0 ? (

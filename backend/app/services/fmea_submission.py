@@ -5,6 +5,7 @@ from typing import Any
 
 from app.services.action_priority import calculate_ap
 from app.services.recommended_action_status import normalize_action_status
+from app.utils.fmea_graph import effect_severity, require_rating
 
 Node = dict[str, Any]
 
@@ -15,33 +16,6 @@ def _text(value: Any) -> bool:
 
 def _label(node: Node) -> str:
     return node.get("name") or node["id"]
-
-
-def _score(value: Any, field: str, location: str) -> int:
-    if type(value) is not int or not 1 <= value <= 10:
-        raise ValueError(f"{location}：{field}必须为 1 到 10 的整数")
-    return value
-
-
-def _effect_severity(effect: Node, location: str, process_fmea: bool) -> int:
-    if not process_fmea:
-        return _score(effect.get("severity"), "严重度 S", location)
-
-    assessments = effect.get("effect_assessments") or {}
-    scores = []
-    for key, label in (("plant", "本厂"), ("customer", "发运至工厂（客户）"), ("user", "终端用户")):
-        decision = assessments.get(key) or {}
-        status = decision.get("status")
-        if status == "pending_verification":
-            raise ValueError(f"{location}：{label}影响待核实")
-        if status in ("not_applicable", "no_impact"):
-            if not _text(decision.get("evidence")):
-                raise ValueError(f"{location}：{label}影响判定缺少依据")
-            continue
-        scores.append(_score(effect.get(f"severity_{key}"), f"{label}严重度 S", location))
-    if not scores:
-        raise ValueError(f"{location}：缺少可用于评估的严重度 S")
-    return max(scores)
 
 
 def _check_disposition(cause: Node, actions: list[Node], location: str, s: int, o: int, d: int) -> None:
@@ -62,9 +36,9 @@ def _check_disposition(cause: Node, actions: list[Node], location: str, s: int, 
         ):
             if not _text(action.get(field)):
                 raise ValueError(f"{location}：已完成措施缺少{label}")
-        revised_o = _score(action.get("revised_occurrence"), "复评频度 O", location)
-        revised_d = _score(action.get("revised_detection"), "复评探测度 D", location)
-        revised_s = s if action.get("revised_severity") in (None, 0) else _score(
+        revised_o = require_rating(action.get("revised_occurrence"), "复评频度 O", location)
+        revised_d = require_rating(action.get("revised_detection"), "复评探测度 D", location)
+        revised_s = s if action.get("revised_severity") in (None, 0) else require_rating(
             action["revised_severity"], "复评严重度 S", location,
         )
         action["revised_ap"] = calculate_ap(revised_s, revised_o, revised_d)
@@ -186,7 +160,7 @@ def validate_fmea_submission(graph: dict, *, process_fmea: bool) -> None:
         if not effects or any(not _text(effect.get("name")) for effect in effects):
             consequence = "失效影响" if process_fmea else "失效后果"
             raise ValueError(f"{location}：缺少{consequence}")
-        severity = max(_effect_severity(effect, location, process_fmea) for effect in effects)
+        severity = max(effect_severity(effect, location, process_fmea) for effect in effects)
         causes = [nodes[item] for item in incoming[mode_id, "CAUSE_OF"] if nodes[item]["type"] == "FailureCause"]
         if not causes or any(not _text(cause.get("name")) for cause in causes):
             raise ValueError(f"{location}：缺少失效起因")
@@ -212,8 +186,8 @@ def validate_fmea_submission(graph: dict, *, process_fmea: bool) -> None:
                     if control_step is not None and order.get(control_step, -1) < order[owner_id]:
                         raise ValueError(f"{chain}：探测控制不在失效发生工序或后续工序")
 
-            occurrence = _score(cause.get("occurrence"), "频度 O", chain)
-            detection_scores = [_score(control.get("detection"), "探测度 D", chain) for control in detection]
+            occurrence = require_rating(cause.get("occurrence"), "频度 O", chain)
+            detection_scores = [require_rating(control.get("detection"), "探测度 D", chain) for control in detection]
             actions = [
                 nodes[item] for item in outgoing[cause_id, "OPTIMIZED_BY"]
                 if nodes[item]["type"] == "RecommendedAction"

@@ -52,6 +52,7 @@
     "loadFailed": "加载量具信息失败",
     "listLoadFailed": "加载量具列表失败",
     "expiryLoadFailed": "加载到期提醒失败",
+    "confirmDelete": "确认删除量具 {{number}} · {{name}}？",
     "deleteSuccess": "量具已删除",
     "createSuccess": "量具已创建",
     "saveSuccess": "保存成功",
@@ -245,6 +246,7 @@
       "reject": "不通过",
       "saveMeasurements": "保存数据"
     },
+    "confirmDelete": "确认删除研究 {{number}} · {{name}} 及其读数和结果？",
     "deleteSuccess": "研究已删除",
     "deleteFailed": "删除失败",
     "listLoadFailed": "加载研究列表失败"

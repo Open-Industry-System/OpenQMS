@@ -1,9 +1,11 @@
 """A healthy generic preview cannot enroll an old lease or broaden model access."""
+from io import BytesIO
 import json
 from pathlib import Path
 import runpy
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 import yaml
@@ -18,6 +20,15 @@ PINS = dict(artifact='/app/examples/d5_proposal_agent.py',interpreter='/usr/loca
 CANDIDATE = dict(pr=46,sha=SHA,head=HEAD,plan=PLAN,previous_lease=OLD,
                  expires_at=3600,upstream_address='192.0.2.1',pins=PINS)
 SLOT = dict(pr=46,phase='deploying',lease=NEW,head=HEAD,merge=SHA,plan=PLAN)
+
+
+def test_managed_preview_keeps_backend_bounds_even_without_attachments():
+    config = yaml.safe_load((ROOT / 'deploy/r6-preview/compose.yml').read_text())
+    backend = config['services']['backend']
+    assert backend['environment']['AGENT_TASK_RUNTIME_ENABLED'] == 'true'
+    assert backend['environment'].get('AGENT_TASK_ATTACHMENTS_ENABLED', 'false') == 'false'
+    assert backend['mem_limit'] == '512m'
+    assert backend['pids_limit'] == 128
 
 
 def test_only_new_exact_candidate_may_enroll():
@@ -91,7 +102,7 @@ def test_backup_issues_grant_before_provision_and_build_reuses_it(tmp_path, monk
     issued = tmp_path / 'grant.json'
     env = tmp_path / 'preview.env'
     events = []
-    release = SimpleNamespace(pr='46', project=tmp_path, shared_lease=NEW, verify=Mock())
+    release = SimpleNamespace(pr='46', project=tmp_path, shared_lease=NEW, verify=Mock(), require_network=Mock())
     def prepare(subject, active):
         if not issued.exists():
             HOST['require_fresh_project'](subject, active)
@@ -108,7 +119,7 @@ def test_backup_issues_grant_before_provision_and_build_reuses_it(tmp_path, monk
         pass
     def docker_boundary(_):
         raise BuildBoundary
-    monkeypatch.setattr(globals_['prod'], 'digest', docker_boundary)
+    monkeypatch.setattr(globals_['prod'], 'run', docker_boundary)
     methods.backup(release)
     methods.backup(release)
     with pytest.raises(BuildBoundary):
@@ -125,7 +136,6 @@ def test_only_one_off_enrollment_can_write_the_single_policy_mount(tmp_path, mon
     expected = dict(backend='backend-image', web='web-image')
     r6 = PREVIEW['r6']
     monkeypatch.setattr(r6, 'grant', lambda _: (tmp_path, dict(CANDIDATE, expires_at=2**32)))
-    r6.issue_browser_access(tmp_path)
     monkeypatch.setattr(r6, 'private_text', lambda path: 'test-only' if path.name == 'client' else path.read_text())
     monkeypatch.setattr(r6, 'start_relay', Mock())
     monkeypatch.setenv('R6_POLICY_ACCESS', 'rw')
@@ -177,7 +187,7 @@ def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(m
     rows.append(forwarder)
     monkeypatch.setattr(globals_['helper'], 'resources', lambda *_: rows)
     monkeypatch.setattr(globals_['r6'], 'grant', lambda _: (Path('/lease'), {}))
-    browser = dict(R6_BROWSER_GRANT='a'*48, R6_BROWSER_SESSION='b'*48, R6_BROWSER_EXPIRES='3600')
+    browser = dict(R6_REPORT_ID='report', R6_FMEA_ID='source', R6_BROWSER_EXPIRES='3600')
     monkeypatch.setattr(globals_['r6'], 'browser_inputs', lambda *_: browser)
     release = SimpleNamespace(pr='46', control=ROOT, shared_lease=NEW)
     web = rows[2]
@@ -186,6 +196,21 @@ def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(m
     with pytest.raises(ValueError, match='browser gate'):
         verify(release, expected)
     web['Config']['Env'] = [f'{k}={v}' for k,v in dict(browser, R6_LEASE=NEW, R6_TENANT='r6-'+NEW).items()]
+    with monkeypatch.context() as wrong:
+        wrong.setitem(web['Mounts'][0], 'Source', str(ROOT / 'deploy/preview-Caddyfile'))
+        with pytest.raises(ValueError, match='Caddy'):
+            verify(release, expected)
+    with pytest.raises(ValueError, match='identity check missing'):
+        verify(release, expected)
+    access = container('r6-access', 'access-image')
+    access['Config'].update(Image=HOST['LOOPBACK_IMAGE'], Env=['R6_TENANT=r6-' + NEW])
+    access['NetworkSettings'] = {'Networks': {'openqms-pr-46_private': {}}}
+    access['Mounts'] = [dict(Type='bind', Source=str(ROOT / 'deploy/r6-preview/access.py'),
+                             Destination='/run/r6-access.py', RW=False)]
+    rows.append(access)
+    with pytest.raises(ValueError, match='identity check unavailable'):
+        verify(release, expected)
+    access['State']['Health'] = {'Status': 'healthy'}
     with pytest.raises(ValueError, match='loopback unavailable'):
         verify(release, expected)
     forwarder['State']['Health']['Status'] = 'healthy'
@@ -258,14 +283,22 @@ def test_demo_credentials_match_login_build_and_old_employee_input_is_rejected(m
 
 
 def test_browser_approval_rotates_with_lease_and_only_reaches_web(tmp_path, monkeypatch):
-    issue = HOST['issue_browser_access']
-    g = issue.__globals__
+    g = HOST['browser_inputs'].__globals__
     monkeypatch.setitem(g, 'private_text', lambda p: p.read_text())
     previous = None
     for lease in (OLD, NEW):
         root = tmp_path / lease
         root.mkdir()
-        issue(root)
+        current = HOST['browser_inputs'](root, CANDIDATE)
+        assert current == {'R6_REPORT_ID': runpy.run_path(str(ROOT / 'scripts/pr-preview-acceptance.py'))['r6_report_id'](lease),
+                           'R6_FMEA_ID': str(uuid5(NAMESPACE_URL, f'openqms.test/r6/r6-{lease}/fmea')),
+                           'R6_BROWSER_EXPIRES': str(CANDIDATE['expires_at'])}
+        assert not list(root.iterdir())
+        # Existing leases can still be verified and cleaned up without reissuing them.
+        host = ('test-openqms.smartindustry.world' if Path('/etc/openqms/mac-shared-test').exists()
+                else 'test.preview.openqms.smartindustry.world')
+        HOST['write_private'](root / 'browser-link', f'https://{host}/__r6/open#' + lease[0]*48)
+        HOST['write_private'](root / 'browser-session', 'x'*48)
         assert not (root / 'employee').exists()
         assert (root / 'browser-link').stat().st_mode & 0o777 == 0o600
         values = HOST['browser_inputs'](root, CANDIDATE)
@@ -275,7 +308,8 @@ def test_browser_approval_rotates_with_lease_and_only_reaches_web(tmp_path, monk
         assert (root / 'browser-link').read_text().endswith('/__r6/open#' + previous)
         assert values['R6_BROWSER_EXPIRES'] == str(CANDIDATE['expires_at'])
         services = yaml.safe_load((ROOT / 'deploy/r6-preview/compose.yml').read_text())['services']
-        for key in values:
+        assert 'R6_BROWSER_GRANT' not in str(services) and 'R6_BROWSER_SESSION' not in str(services)
+        for key in current:
             assert [k for k, service in services.items() if key in str(service)] == ['web']
         (root / 'browser-session').write_text(previous)
         with pytest.raises(ValueError):
@@ -290,3 +324,79 @@ def test_browser_approval_rotates_with_lease_and_only_reaches_web(tmp_path, monk
         (root / 'grant.json').touch()
         HOST['end_lease'](lease)
         assert list(root.iterdir()) == [root / 'grant.json']
+
+
+@pytest.mark.parametrize('user,role,active,status,allowed', [
+    ('demo-engineer', 'field_qe', True, 200, True),
+    ('viewer', 'viewer', True, 200, False),
+    ('demo-manager', 'manager', True, 200, False),
+    ('engineer', 'field_qe', True, 200, False),
+    ('demo-engineer', 'manager', True, 200, False),
+    ('demo-engineer', 'field_qe', False, 200, False),
+    ('demo-engineer', 'field_qe', True, 401, False),
+])
+def test_report_access_requires_current_demo_engineer(monkeypatch, user, role, active, status, allowed):
+    access = runpy.run_path(str(ROOT / 'deploy/r6-preview/access.py'))
+    connection = MagicMock()
+    monkeypatch.setattr(access['client'], 'HTTPConnection', connection)
+    assert not access['authorized']('', 'r6-' + NEW)
+    connection.assert_not_called()
+    response = connection.return_value.getresponse.return_value.__enter__.return_value
+    response.status = status
+    response.read.return_value = json.dumps(dict(username=user, role_key=role, is_active=active))
+    assert access['authorized']('Bearer synthetic', 'r6-' + NEW) is allowed
+    connection.return_value.request.assert_called_once_with(
+        'GET', '/api/auth/me', headers={'Authorization': 'Bearer synthetic', 'X-Tenant-ID': 'r6-' + NEW})
+    connection.return_value.close.assert_called_once()
+
+
+REPORT_PATH = '/api/capa/12345678-1234-1234-1234-123456789abc'
+
+
+def check_forward_auth(monkeypatch, method, uri, *, allowed=True, output_error=None):
+    access = runpy.run_path(str(ROOT / 'deploy/r6-preview/access.py'))
+    handler = access['Check']
+    connection = MagicMock()
+    monkeypatch.setattr(access['client'], 'HTTPConnection', connection)
+    response = connection.return_value.getresponse.return_value.__enter__.return_value
+    response.status = 200 if allowed else 401
+    response.read.return_value = json.dumps(dict(username='demo-engineer', role_key='field_qe', is_active=True))
+    output = Mock()
+    output.flush.side_effect = output_error
+    monkeypatch.setitem(handler.do_GET.__globals__, 'sys', SimpleNamespace(stdout=output))
+    request = Mock()
+    request.makefile.return_value = BytesIO((
+        'GET /authorize HTTP/1.0\r\nAuthorization: Bearer synthetic\r\n'
+        f'X-Forwarded-Method: {method}\r\nX-Forwarded-Uri: {uri}\r\n\r\n'
+    ).encode())
+    handler(request, ('127.0.0.1', 12345), SimpleNamespace(tenant='r6-' + NEW))
+    assert request.sendall.call_args.args[0].startswith(b'HTTP/1.0 204' if allowed else b'HTTP/1.0 403')
+    return output
+
+
+@pytest.mark.parametrize('method,suffix', [
+    ('POST', '/d4-candidates?secret=hidden'), ('PUT', ''), ('PATCH', '?key=private'),
+    ('DELETE', '/d5-measures/42'),
+])
+def test_forward_auth_emits_only_fixed_write_hint(monkeypatch, capsys, method, suffix):
+    output = check_forward_auth(monkeypatch, method, REPORT_PATH + suffix)
+    output.write.assert_called_once_with('openqms-r6-write\n')
+    output.flush.assert_called_once_with()
+    assert capsys.readouterr() == ('', '')
+
+
+@pytest.mark.parametrize('method,uri,allowed', [
+    ('POST', REPORT_PATH, False), ('GET', REPORT_PATH, True), ('HEAD', REPORT_PATH, True),
+    ('POST', '/api/agent/assistant', True), ('POST', '/api/capa', True),
+    ('PUT', '/api/capa/' + '-' * 36, True), ('DELETE', REPORT_PATH + 'extra', True),
+    ('POST', REPORT_PATH + '\r\nX-Forwarded-Uri: /other', True),
+])
+def test_forward_auth_silent_without_authorized_report_write(monkeypatch, capsys, method, uri, allowed):
+    output = check_forward_auth(monkeypatch, method, uri, allowed=allowed)
+    output.write.assert_not_called()
+    assert capsys.readouterr() == ('', '')
+
+
+def test_forward_auth_survives_broken_write_hint_stream(monkeypatch):
+    output = check_forward_auth(monkeypatch, 'POST', REPORT_PATH, output_error=BrokenPipeError())
+    output.flush.assert_called_once_with()

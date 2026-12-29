@@ -17,13 +17,16 @@ from app.models.agent_task import AgentTaskMessage
 from app.models.audit import AuditLog
 from app.services.agent_runtime import runtime_access, model_egress
 from app.services.agent_runtime.d4_text_delivery import _digest, _lock_authority_inputs
+from app.services.agent_runtime.message_delivery_policy import (
+    D4_START_MESSAGE as START_MESSAGE,
+    is_revision_message, require_profile_message_contents, validate_revision_continuation,
+)
 from app.services.capa_current_access import current_capa_actor_access, current_capa_target_metadata
 from app.services.capa_d4_material import snapshot_report_input, capture_fmea_origin
 from app.services.fmea_agent_sources import visible_fmea_source, failure_cause_version, _NODES
 from app.services.capa_review_guard import assert_reviewed_material_mutable
 
 UNAVAILABLE = 'D4 candidate unavailable'
-START_MESSAGE = 'analyze_d4_candidate_v1'
 FMEA_CAPABILITY = 'capa.d4.fmea_input.masked.v1'
 REQUIRED = ('capa.d2.snapshot.v1', 'capa.d3.snapshot.v1', 'capa.d4.candidate.propose.v1', FMEA_CAPABILITY)
 
@@ -72,6 +75,16 @@ async def bounded_messages(db, identity, command=None):
         raise PermissionError(UNAVAILABLE)
     from app.services.agent_runtime import runtime_messages
     await runtime_messages.require_accepted_prefix(db,identity.task.task_id,identity.run.accepted_message_seq)
+    require_profile_message_contents(model_egress.D4_PROFILE, rows)
+    if rows and is_revision_message(rows[0].content):
+        if command is not None and (rows[0].state != 'accepted' or command.operation == 'replace'):
+            raise PermissionError(UNAVAILABLE)
+        for row in rows[1:]:
+            if row.content != START_MESSAGE:
+                validate_revision_continuation(row.content, rows[0].content)
+                if command is not None and row.state != 'accepted':
+                    raise PermissionError(UNAVAILABLE)
+        return None
     correction = None
     for row in rows:
         if row.content == START_MESSAGE:
@@ -210,6 +223,10 @@ async def build_context(db, identity):
 
 
 async def validate_snapshot(db, identity, snapshot):
+    return await _check_snapshot(db, identity, snapshot, lock_recipient=True)
+
+
+async def _check_snapshot(db, identity, snapshot, *, lock_recipient):
     require_admission(identity)
     values = snapshot.values
     if not hmac.compare_digest(_signature(values), snapshot.signature):
@@ -240,7 +257,7 @@ async def validate_snapshot(db, identity, snapshot):
                 raise PermissionError(UNAVAILABLE)
         elif not hmac.compare_digest(_digest('openqms.fmea.failure-cause-node.v1',snapshot.context['fmea']),origin.version):
             raise PermissionError(UNAVAILABLE)
-    recipient = await model_egress.task_deployment(db, identity.task, lock=True)
+    recipient = await model_egress.task_deployment(db, identity.task, lock=lock_recipient)
     if (str(recipient.deployment_id), recipient.config_hmac) != (values['deployment_id'], values['deployment_config_hmac']):
         raise PermissionError(UNAVAILABLE)
     return sources
@@ -400,15 +417,30 @@ async def save_candidate(db, identity, body):
     return result
 
 
-async def current_inputs(db, identity, *, snapshot=None, lock=False):
-    from app.services.capa_entry_switch import admit
-    await admit(db, "current")
-    current = await (runtime_access.lock_runtime_identity(db, identity) if lock else runtime_access.refresh_runtime_identity(db, identity))
+async def _checked_receipts(db, current):
     require_admission(current)
     await _metadata(db, current)
     receipts = list(await db.scalars(select(AgentD4InputReceipt).where(AgentD4InputReceipt.run_id == current.run.run_id)))
     for receipt in receipts:
         await receipt_sources(db, receipt, actor_id=current.task.executor_user_id, task=current.task, fresh=True)
+    return receipts
+
+
+async def check_progress_inputs(db, current, snapshot):
+    """Check live authority for a status bit only. Never return protected inputs."""
+    await _checked_receipts(db, current)
+    if snapshot is not None:
+        await _check_snapshot(db, current, snapshot, lock_recipient=False)
+    else:
+        await bounded_messages(db, current)
+        await model_egress.task_deployment(db, current.task)
+
+
+async def current_inputs(db, identity, *, snapshot=None, lock=False):
+    from app.services.capa_entry_switch import admit
+    await admit(db, "current")
+    current = await (runtime_access.lock_runtime_identity(db, identity) if lock else runtime_access.refresh_runtime_identity(db, identity))
+    receipts = await _checked_receipts(db, current)
     if lock:
         await db.scalar(select(CAPAEightD.report_id).where(CAPAEightD.report_id == current.task.target_capa_id).with_for_update())
         ids = set()

@@ -11,6 +11,7 @@ export default function AIConfigPage() {
   const { t } = useTranslation("aiConfig");
   const { message } = App.useApp();
   const [form] = Form.useForm();
+  const [relayOnly, setRelayOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -21,6 +22,7 @@ export default function AIConfigPage() {
     setLoading(true);
     try {
       const config = await getAIConfig();
+      setRelayOnly(Boolean(config.relay_only));
       form.setFieldsValue(config);
     } catch (error) {
       message.error(t("messages.loadFailed"));
@@ -103,7 +105,7 @@ export default function AIConfigPage() {
     >
       <Alert
         message={t("notice.title")}
-        description={t("notice.description")}
+        description={t(relayOnly ? "notice.relayOnly" : "notice.description")}
         type="info"
         showIcon
         style={{ marginBottom: 24 }}
@@ -116,7 +118,7 @@ export default function AIConfigPage() {
             label={t("fields.llm_provider.label")}
             tooltip={t("fields.llm_provider.tooltip")}
           >
-            <Select placeholder={t("fields.llm_provider.placeholder")} allowClear>
+            <Select disabled={loading || relayOnly} placeholder={t("fields.llm_provider.placeholder")} allowClear>
               <Option value="">{t("fields.llm_provider.noneOption")}</Option>
               <Option value="claude">Claude (Anthropic)</Option>
               <Option value="openai">OpenAI</Option>
@@ -129,7 +131,7 @@ export default function AIConfigPage() {
             label={t("fields.llm_api_key.label")}
             tooltip={t("fields.llm_api_key.tooltip")}
           >
-            <Input.Password placeholder={t("fields.llm_api_key.placeholder")} autoComplete="new-password" />
+            <Input.Password disabled={loading || relayOnly} placeholder={t("fields.llm_api_key.placeholder")} autoComplete="new-password" />
           </Form.Item>
 
           <Form.Item
@@ -145,10 +147,10 @@ export default function AIConfigPage() {
             label={t("fields.llm_base_url.label")}
             tooltip={t("fields.llm_base_url.tooltip")}
           >
-            <Input placeholder={t("fields.llm_base_url.placeholder")} />
+            <Input disabled={loading || relayOnly} placeholder={t("fields.llm_base_url.placeholder")} />
           </Form.Item>
 
-          <Space style={{ width: "100%" }} size="large">
+          <Space wrap style={{ width: "100%" }} size="large">
             <Form.Item name="llm_timeout" label={t("fields.llm_timeout.label")}>
               <InputNumber min={1} max={120} style={{ width: 140 }} />
             </Form.Item>
@@ -170,7 +172,7 @@ export default function AIConfigPage() {
             label={t("fields.embedding_provider.label")}
             tooltip={t("fields.embedding_provider.tooltip")}
           >
-            <Select placeholder={t("fields.embedding_provider.placeholder")} allowClear>
+            <Select disabled={loading || relayOnly} placeholder={t("fields.embedding_provider.placeholder")} allowClear>
               <Option value="">{t("fields.embedding_provider.followOption")}</Option>
               <Option value="openai">OpenAI</Option>
               <Option value="ollama">Ollama</Option>
@@ -182,7 +184,7 @@ export default function AIConfigPage() {
             label={t("fields.embedding_api_key.label")}
             tooltip={t("fields.embedding_api_key.tooltip")}
           >
-            <Input.Password placeholder={t("fields.embedding_api_key.placeholder")} autoComplete="new-password" />
+            <Input.Password disabled={loading || relayOnly} placeholder={t("fields.embedding_api_key.placeholder")} autoComplete="new-password" />
           </Form.Item>
 
           <Form.Item
@@ -198,7 +200,7 @@ export default function AIConfigPage() {
             label={t("fields.embedding_base_url.label")}
             tooltip={t("fields.embedding_base_url.tooltip")}
           >
-            <Input placeholder={t("fields.embedding_base_url.placeholder")} />
+            <Input disabled={loading || relayOnly} placeholder={t("fields.embedding_base_url.placeholder")} />
           </Form.Item>
 
           <Form.Item
@@ -211,7 +213,7 @@ export default function AIConfigPage() {
         </Card>
 
         <Card title={t("sections.search")}>
-          <Space style={{ width: "100%" }}>
+          <Space wrap style={{ width: "100%" }}>
             <Form.Item
               name="search_vector_weight"
               label={t("fields.search_vector_weight.label")}
@@ -229,11 +231,11 @@ export default function AIConfigPage() {
           </Space>
         </Card>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 12, marginTop: 24 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 12, marginTop: 24 }}>
           <Button icon={<ReloadOutlined />} onClick={loadConfig} disabled={loading}>
             {t("actions.reload")}
           </Button>
-          <Button icon={<ApiOutlined />} onClick={handleTest} loading={testing} disabled={loading}>
+          <Button icon={<ApiOutlined />} onClick={handleTest} loading={testing} disabled={loading || relayOnly}>
             {t("actions.test")}
           </Button>
           <Button type="primary" icon={<SaveOutlined />} onClick={handleSave} loading={saving}>

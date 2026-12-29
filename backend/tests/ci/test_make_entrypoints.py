@@ -111,7 +111,6 @@ def test_backend_shard_keeps_original_collection_and_builds_wheel_only_for_sdk_o
     args = calls[-1]['args']
     assert args[args.index('--pytest-target') + 1] == 'tests'
     assert args[args.index('--backend-shard') + 1] == shard
-    assert '--pytest-arg=--ignore=tests/test_graph_sync_worker.py' in args
-    assert '--pytest-arg=--ignore=tests/test_graph_projection.py' in args
+    assert not any('--ignore' in arg for arg in args)
     assert bool(calls[-1]['wheel']) is (shard == '1')
     assert (tmp_path / 'sdk-calls.jsonl').exists() is (shard == '1')

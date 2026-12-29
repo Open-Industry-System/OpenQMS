@@ -135,6 +135,7 @@ export interface PLMBOMTreeResponse {
 }
 
 export interface PLMBOMImportResponse {
+  lock_version: number;
   imported_nodes: number;
   imported_edges: number;
   root: string;

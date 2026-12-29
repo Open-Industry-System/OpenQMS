@@ -71,7 +71,7 @@ const SupplierDetail: React.FC<SupplierDetailProps> = ({ supplierId, productLine
       </Descriptions>
       {detail.trend.length > 0 && (
         <div style={{ marginTop: 12 }}>
-          <div style={{ fontSize: 12, color: "#666", marginBottom: 8 }}>{t("detail.trendHeader")}</div>
+          <div style={{ fontSize: 12, color: "var(--qf-text-secondary)", marginBottom: 8 }}>{t("detail.trendHeader")}</div>
           <table style={{ width: "100%", fontSize: 11, borderCollapse: "collapse" }}>
             <thead>
               <tr>

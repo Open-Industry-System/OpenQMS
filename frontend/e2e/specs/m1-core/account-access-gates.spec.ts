@@ -1,4 +1,4 @@
-import { expect, test as base, type APIResponse, type Locator, type Page } from "@playwright/test";
+import { expect, test as base, type APIResponse, type Locator, type Page } from "../../fixtures/contrast";
 import { accountPassword, getSeedState } from "../../fixtures/seed-state";
 
 // Fixture identifiers match tests.account_access_gates.seed_browser and its workbench data.
@@ -55,9 +55,17 @@ async function dashboard(page: Page) {
 async function openEdit(page: Page, username: string) {
   await page.goto("/admin/users");
   await expect(page.getByRole("heading", { name: "用户管理", exact: true })).toBeVisible();
+  return openEditDialog(page, username);
+}
+
+async function openEditDialog(page: Page, username: string) {
   await adminRow(page, username).getByRole("button", { name: /编辑$/ }).click();
   const dialog = page.getByRole("dialog", { name: "编辑用户" });
   await expect(dialog).toBeVisible();
+  // The zoom preparation frame has no transform but is still transparent.
+  // Opening Select early anchors its portal to the scaled dialog.
+  await expect(dialog).toHaveCSS("opacity", "1");
+  await expect(dialog).toHaveCSS("transform", "none");
   return dialog;
 }
 
@@ -130,6 +138,7 @@ async function saveEdit(page: Page, dialog: Locator) {
 
 async function closePicker(dialog: Locator) {
   await dialog.getByText("编辑用户", { exact: true }).click();
+  await expect(dialog.page().locator(".ant-select-dropdown:visible")).toHaveCount(0);
 }
 
 async function removeFactory(dialog: Locator, code: string) {
@@ -147,6 +156,41 @@ async function inspectList(page: Page, factoryId: string) {
 async function inspectDetail(page: Page, id: string, factoryId: string) {
   return apiGet(page, `/iqc/inspections/${id}`, { factory_id: factoryId });
 }
+
+test.describe("手机端导航", () => {
+  test.use({ role: "viewer", viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true });
+
+  test("窄屏使用抽屉导航并保留产品线和账号菜单", async ({ page }) => {
+    await dashboard(page);
+    await expect(page.getByRole("heading", { name: title })).toBeInViewport();
+    await expect(lineSelector(page)).toBeInViewport();
+
+    const navigation = page.getByRole("button", { name: "导航菜单" });
+    await expect(navigation).toHaveAttribute("aria-expanded", "false");
+    await navigation.tap();
+    const menu = page.getByRole("dialog", { name: "导航菜单" });
+    await expect(menu).toBeVisible();
+    await menu.locator('[data-e2e="menu-grp:planning"]').tap();
+    await menu.locator('[data-e2e="menu-fmea"]').tap();
+    await expect(page).toHaveURL(/\/fmea$/);
+    await expect(menu).toBeHidden();
+    await expect(navigation).toHaveAttribute("aria-expanded", "false");
+
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(page.getByRole("heading", { name: /FMEA 管理/ })).toBeInViewport();
+    await expect(lineSelector(page)).toBeInViewport();
+    await expect.poll(() => page.evaluate(() =>
+      document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )).toBeLessThanOrEqual(1);
+    const assistant = page.getByRole("button", { name: "AI 助手", exact: true });
+    await expect(assistant).toBeInViewport({ ratio: 1 });
+    const size = await assistant.evaluate(button => ({ width: button.clientWidth, height: button.clientHeight }));
+    await assistant.tap({ trial: true, position: { x: size.width - 8, y: size.height / 2 } });
+    await page.getByRole("button", { name: "账号菜单" }).tap();
+    await expect(page.getByRole("menuitem", { name: "我的权限" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "退出登录" })).toBeVisible();
+  });
+});
 
 test("AUTH-01 业务模块下方从系统设置打开用户管理并编辑范围", async ({ page }) => {
   await dashboard(page);
@@ -285,7 +329,9 @@ test("AUTH-06 只显示有效工厂，产线按当前已选工厂展开", async 
 
 test("AUTH-06 保存前可看到新增和保留的有效范围", async ({ page }) => {
   const dialog = await openEdit(page, "viewer");
-  await chooseOption(page, formSelect(dialog, "可访问工厂"), ningboCode);
+  const menu = await options(page, formSelect(dialog, "可访问工厂"));
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await option(menu, ningboCode).click({ timeout });
   await closePicker(dialog);
   const summary = dialog.getByRole("region", { name: /授权变更|范围预览|生效范围/ });
   await expect(summary, "编辑表单应展示当前修改对有效范围的影响").toBeVisible({ timeout });
@@ -306,7 +352,7 @@ test("AUTH-08 删除工厂后重选不会自动恢复其产品线", async ({ pag
     expect(removed.factory_scope.accessible_factory_ids).toEqual([suzhou]);
     expect.soft(grants(removed), "保存后旧工厂下的线同时撤销").toEqual([line.ctrl]);
 
-    await adminRow(page, username).getByRole("button", { name: /编辑$/ }).click();
+    await openEditDialog(page, username);
     await chooseOption(page, formSelect(dialog, "可访问工厂"), ningboCode);
     await closePicker(dialog);
     const readded = await saveEdit(page, dialog);
@@ -325,10 +371,10 @@ for (const { username, factoryIds } of [
   { username: "auth_e2e_empty", factoryIds: [] },
   { username: "auth_e2e_factory", factoryIds: [suzhou] },
 ]) {
-  test(`AUTH-09 ${username} 显示未分配产品线并返回空业务记录`, async ({ browser }) => {
+  test(`AUTH-09 ${username} 显示未分配产品线并返回空业务记录`, async ({ browser, watchContrast }) => {
     const context = await browser.newContext({ baseURL: "http://localhost:5174" });
     try {
-      const page = await context.newPage();
+      const page = await watchContrast(await context.newPage());
       await page.addInitScript(() => localStorage.setItem("openqms_locale", "zh-CN"));
       await page.goto("/login");
       await login(page, username, "viewer");
@@ -406,8 +452,13 @@ test.describe("Manager 多厂线范围", () => {
   });
 });
 
-test("AUTH-14 同一浏览器实际退出 Admin、登录 Viewer 后清理旧厂线、任务与集团入口", async ({ page }) => {
-  await dashboard(page);
+// This test intentionally revokes a real session. Never log out the stored
+// admin session shared by the other independent browser contexts.
+base("AUTH-14 同一浏览器实际退出 Admin、登录 Viewer 后清理旧厂线、任务与集团入口", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("openqms_locale", "zh-CN"));
+  await page.goto("/login");
+  await login(page, "admin");
+  const previousSession = await authHeaders(page);
   const admin = await me(page);
   expect(admin.role_key).toBe("admin");
   expect((await apiGet(page, "/group/dashboard")).ok()).toBe(true);
@@ -438,6 +489,10 @@ test("AUTH-14 同一浏览器实际退出 Admin、登录 Viewer 后清理旧厂�
     await page.locator("header").getByText(admin.display_name ?? admin.username, { exact: true }).hover();
     await page.getByText("退出登录", { exact: true }).click();
     await login(page, "viewer");
+    await expect.poll(async () => {
+      const response = await page.request.get("/api/auth/me", { headers: previousSession });
+      return response.status();
+    }, { message: "已退出的管理员会话不能再次访问个人资料" }).toBe(401);
   } finally {
     releaseOld();
   }
@@ -458,11 +513,11 @@ test("AUTH-14 同一浏览器实际退出 Admin、登录 Viewer 后清理旧厂�
   await expect.soft(page.getByText(inspection.pv.no, { exact: true }), "浏览器后退不会重新打开旧授权记录").toHaveCount(0, { timeout });
 });
 
-test("AUTH-20 授予与撤销宁波后，管理员设置和同一 Viewer 会话可以回查业务结果", async ({ page, browser }) => {
+test("AUTH-20 授予与撤销宁波后，管理员设置和同一 Viewer 会话可以回查业务结果", async ({ page, browser, watchContrast }) => {
   await page.goto("/admin/users");
   const context = await browser.newContext({ baseURL: "http://localhost:5174" });
   try {
-    const viewer = await context.newPage();
+    const viewer = await watchContrast(await context.newPage());
     await viewer.addInitScript(() => localStorage.setItem("openqms_locale", "zh-CN"));
     await viewer.goto("/login");
     await login(viewer, "auth_e2e_grant", "viewer");
@@ -505,7 +560,7 @@ test("AUTH-20 授予与撤销宁波后，管理员设置和同一 Viewer 会话�
     }
     expect((await apiGet(viewer, "/group/dashboard")).status()).toBe(403);
 
-    await adminRow(page, before.username).getByRole("button", { name: /编辑$/ }).click();
+    await openEditDialog(page, before.username);
     await removeFactory(dialog, ningboCode);
     const afterRemove = await saveEdit(page, dialog);
     expect(afterRemove.factory_scope.accessible_factory_ids).toEqual([suzhou]);
@@ -536,4 +591,70 @@ test("AUTH-20 授予与撤销宁波后，管理员设置和同一 Viewer 会话�
     }
     await context.close();
   }
+});
+
+test("AUTH-03 审查标准加载和保存失败可重试，保留草稿并验证落库", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.name));
+  const list = "**/api/admin/review-skills*";
+  await page.route(list, route => route.fulfill({ status: 500, json: {} }));
+  await page.goto("/admin/review-skills");
+  await expect(page.getByText("审查标准加载失败")).toBeVisible();
+  await page.unroute(list);
+  await page.getByRole("button", { name: /重\s*试/ }).click();
+  const edit = page.getByRole("button", { name: /编\s*辑/ }).first();
+  await edit.click();
+  const drawer = page.getByRole("dialog");
+  const field = drawer.getByRole("textbox");
+  const save = drawer.getByRole("button", { name: /保\s*存/ });
+  await field.fill("  ");
+  await expect(save).toBeDisabled();
+  const draft = "门禁测试专用审查标准";
+  await field.fill(draft);
+  await page.route("**/api/admin/review-skills/*", route => route.fulfill({ status: 500, json: {} }), { times: 1 });
+  await save.click();
+  await expect(page.getByText("保存失败，修改已保留，请重试")).toBeVisible();
+  await expect(field).toHaveValue(draft);
+  await save.click();
+  await expect(page.getByText("审查标准已保存")).toBeVisible();
+  await expect(drawer).toBeHidden();
+  await page.reload();
+  await edit.click();
+  await expect(drawer).toBeInViewport({ ratio: 1 });
+  await expect(field).toHaveValue(draft);
+  expect(errors).toEqual([]);
+});
+
+test("AUTH-03 ERP 追溯拦截空查询和重复回车，失败后可重试", async ({ page }) => {
+  let requests = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/erp/traceability*", async route => {
+    requests++;
+    if (requests === 1) {
+      await pending;
+      return route.fulfill({ status: 500, json: {} });
+    }
+    await route.fulfill({ json: { nodes: [{ id: "lot", type: "erp_lot", label: "测试批次-01" }], edges: [], gaps: [] } });
+  });
+  await page.goto("/erp/traceability");
+  const input = page.getByRole("main").getByRole("textbox").first();
+  const search = page.getByRole("button", { name: /查\s*询/ });
+  await input.fill("   ");
+  await expect(search).toBeDisabled();
+  await input.fill("A1");
+  try {
+    await input.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(input).toBeDisabled();
+    await expect.poll(() => requests).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(page.getByText("追溯查询失败")).toBeVisible();
+  await search.click();
+  await expect(page.getByText("测试批次-01")).toBeVisible();
+  expect(requests).toBe(2);
+  await input.fill("A2");
+  await expect(page.getByText("测试批次-01")).toBeHidden();
 });

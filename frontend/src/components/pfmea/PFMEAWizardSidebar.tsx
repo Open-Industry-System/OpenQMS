@@ -1,7 +1,7 @@
-import { Steps, Tree, Empty } from 'antd';
-import { WarningOutlined } from '@ant-design/icons';
+import { Tree, Empty } from 'antd';
+import WizardStepNavigation from '../fmea/WizardStepNavigation';
 import { useTranslation } from 'react-i18next';
-import type { ReactNode, CSSProperties } from 'react';
+import type { ReactNode } from 'react';
 import type { GraphNode, GraphEdge } from '../../types';
 
 const STRUCTURE_TYPES = ['ProcessItem', 'ProcessStep', 'ProcessWorkElement'];
@@ -76,13 +76,12 @@ export default function PFMEAWizardSidebar({
     t('wizard.steps.6'),
   ];
 
-  const showStructure = currentStep >= 1;
   const treeData = buildTreeData(structureNodes, edges, t);
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', borderRight: '1px solid var(--qf-border)' }}>
+    <div className="qf-fmea-wizard__sidebar-inner">
       {/* 结构树 */}
-      <div style={{ flex: 1, overflow: 'auto', padding: '12px 16px', minHeight: 0 }}>
+      <div className="qf-fmea-wizard__structure">
         {currentStep === 0 ? (
           <Empty
             description={t('wizard.sidebar.structureHint', { defaultValue: '结构树将在第二步后出现' })}
@@ -109,28 +108,16 @@ export default function PFMEAWizardSidebar({
       </div>
 
       {/* 步骤导航 */}
-      <div style={{ borderTop: '1px solid var(--qf-divider)', padding: '12px 16px', flexShrink: 0 }}>
+      <div className="qf-fmea-wizard__steps">
         <SectionHeader>{t('wizard.sidebar.steps', { defaultValue: '步骤' })}</SectionHeader>
-        <Steps
-          direction="vertical"
-          size="small"
-          current={currentStep}
-          items={stepTitles.map((title, i) => ({
-            title,
-            status: warnings.includes(i)
-              ? 'error'
-              : completedSteps.has(i)
-                ? 'finish'
-                : i === currentStep
-                  ? 'process'
-                  : 'wait',
-            icon: warnings.includes(i) ? <WarningOutlined style={{ color: 'var(--qf-amber)' }} /> : undefined,
-          }))}
-          onChange={(step) => {
-            if (step < currentStep || step <= maxReachableStep) {
-              onStepClick(step);
-            }
-          }}
+        <WizardStepNavigation
+          label={t('wizard.sidebar.steps', { defaultValue: '步骤' })}
+          titles={stepTitles}
+          currentStep={currentStep}
+          completedSteps={completedSteps}
+          maxReachableStep={maxReachableStep}
+          warnings={warnings}
+          onStepClick={onStepClick}
         />
       </div>
     </div>

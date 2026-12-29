@@ -162,8 +162,14 @@ async def prepare_tenant(data, *, digest, first):
     return await resume_tenant(existing.id, bootstrap_request=request)
 
 
+def approved_recipient(data):
+    return dict(kind='cloud', provider='openai', api_protocol='responses', model=data['model'],
+        base_url=data['base_url'], allowed_addresses=['127.0.0.1'], credential_ref=CREDENTIAL_REF)
+
+
 def policy_entry(data, binding, installation, profile):
     return dict(data['artifacts'][profile], schema_version=3, profile=profile,
+        model_recipients=[approved_recipient(data)],
         tenant_id=str(binding.tenant_id), tenant_generation=binding.generation,
         installation_id=str(installation.installation_id), credential_epoch=0,
         plugin_version=installation.plugin_version, platform_port=data['api_port'],
@@ -216,9 +222,32 @@ async def prepare_fixture(db, tenant, data):
         for scope in lines:
             db.add_all([UserFactory(user_id=user.user_id, factory_id=scope.factory_id),
                 UserProductLine(user_id=user.user_id, product_line_code=scope.code)])
-    fmea = FMEADocument(fmea_id=fmea_id, document_no='R6-ACCEPTANCE-FMEA', title='验收用 FMEA（合成数据）',
+    # Open the draft in the table, keeping the D4 source bound to CAUSE alone.
+    # The second cause has no detection rating yet and must not show a low AP.
+    fmea = FMEADocument(fmea_id=fmea_id, document_no='R6-ACCEPTANCE-FMEA', title='孔径加工风险分析（合成数据）',
         fmea_type='PFMEA', factory_id=line.factory_id, product_line_code=line.code, created_by=admin.user_id,
-        graph_data={'nodes': [{'id': CAUSE, 'type': 'FailureCause', 'name': '定位销磨损，模拟量测孔径偏大'}], 'edges': []})
+        graph_data={
+            'wizardScope': {'wizard_completed': True},
+            'nodes': [
+                {'id': 'step', 'type': 'ProcessStep', 'name': '加工定位孔'},
+                {'id': 'mode', 'type': 'FailureMode', 'name': '孔径超过 10.05 mm 上限'},
+                {'id': 'rework', 'type': 'FailureEffect', 'name': '装配工位返工',
+                 'severity': 4, 'severity_plant': 4, 'severity_customer': 3, 'severity_user': 2},
+                {'id': 'loose', 'type': 'FailureEffect', 'name': '定位失效导致安全机构松脱',
+                 'severity': 9, 'severity_plant': 4, 'severity_customer': 7, 'severity_user': 9},
+                {'id': CAUSE, 'type': 'FailureCause', 'name': '定位销磨损，模拟量测孔径偏大', 'occurrence': 6},
+                {'id': 'gauge', 'type': 'DetectionControl', 'name': '孔径通止规抽检', 'detection': 5},
+                {'id': 'offset', 'type': 'FailureCause', 'name': '刀具补偿偏差（探测度待评）', 'occurrence': 3},
+            ],
+            'edges': [
+                {'source': 'step', 'type': 'HAS_FAILURE_MODE', 'target': 'mode'},
+                {'source': 'mode', 'type': 'EFFECT_OF', 'target': 'rework'},
+                {'source': 'mode', 'type': 'EFFECT_OF', 'target': 'loose'},
+                {'source': CAUSE, 'type': 'CAUSE_OF', 'target': 'mode'},
+                {'source': CAUSE, 'type': 'DETECTED_BY', 'target': 'gauge'},
+                {'source': 'offset', 'type': 'CAUSE_OF', 'target': 'mode'},
+            ],
+        })
     db.add(fmea)
     await db.flush()
     # Start the isolated synthetic report at D4. No root, verification, source
@@ -291,9 +320,7 @@ async def enroll(data, directory):
                             expires_at=expiry, enabled=True, derived_source_scope=scope))
                 await plugin_registry.set_plugin_enabled(db, admin, installation.installation_id, True)
                 model = await model_egress.register_deployment(db, admin, model_egress.DeploymentCreate(
-                    name=name, version=version, kind='cloud', provider='openai', api_protocol='responses',
-                    model=data['model'], base_url=data['base_url'], allowed_addresses=['127.0.0.1'],
-                    credential_ref=CREDENTIAL_REF), installation_id=installation.installation_id)
+                    name=name, version=version, **approved_recipient(data)), installation_id=installation.installation_id)
             else:
                 deployment_id = (await db.scalars(select(AgentModelDeployment.deployment_id).where(
                     AgentModelDeployment.name == name, AgentModelDeployment.version == version))).one()

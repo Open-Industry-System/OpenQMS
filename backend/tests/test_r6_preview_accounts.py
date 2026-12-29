@@ -9,10 +9,13 @@ from sqlalchemy import delete, select, text, update
 from starlette.requests import Request
 
 from app.api.auth import login
+from app.config import settings
 from app.models.factory import UserFactory
+from app.models.fmea import FMEADocument
 from app.models.role import RolePermission, UserProductLine
 from app.models.user import User
 from app.schemas.auth import LoginRequest
+from app.schemas.fmea import GraphDataSchema
 
 ROOT = Path(__file__).resolve().parents[2]
 ENROLL = runpy.run_path(str(ROOT / "deploy/r6-acceptance/enroll.py"))
@@ -21,6 +24,9 @@ REMOTE = runpy.run_path(str(ROOT / "scripts/oracle-shared-test-remote.py"))
 
 @pytest.mark.requires_db
 async def test_demo_login_scope_and_receipt_follow_current_actor_grants(db, admin_user, monkeypatch):
+    # Mirror compose.preview.yml without bypassing login checks.
+    monkeypatch.setattr(settings, "E2E_MODE", False)
+    monkeypatch.setattr(settings, "DEMO_ACCOUNT_MODE", "preview")
     monkeypatch.setitem(ENROLL["demo_accounts"].__globals__, "INITIALIZER", str(ROOT / "scripts/oracle-preview-initialize.py"))
     admin_user.username = ENROLL["ADMIN_EMAIL"]
     await db.flush()
@@ -30,6 +36,23 @@ async def test_demo_login_scope_and_receipt_follow_current_actor_grants(db, admi
     _, report, fmea_id, created = await seed(db, tenant, inputs)
     assert created and report.status == "D4_ROOT_CAUSE" and not report.d4_root_cause
     assert not (await seed(db, tenant, inputs))[-1]
+    doc = await db.get(FMEADocument, fmea_id)
+    assert (doc.factory_id, doc.product_line_code) == (report.factory_id, report.product_line_code)
+    graph = GraphDataSchema.model_validate(doc.graph_data)
+    assert graph.wizardScope and graph.wizardScope.wizard_completed
+    nodes = {node.id: node for node in graph.nodes}
+    mode, = [e.target for e in graph.edges if e.type == "CAUSE_OF" and e.source == report.fmea_node_id]
+    assert any(e.type == "HAS_FAILURE_MODE" and e.target == mode
+               and nodes[e.source].type == "ProcessStep" for e in graph.edges)
+    effects = [nodes[e.target] for e in graph.edges if e.type == "EFFECT_OF" and e.source == mode]
+    assert [e.severity for e in effects] == [4, 9]
+    assert all(e.severity == max(e.severity_plant, e.severity_customer, e.severity_user) for e in effects)
+    assert nodes[report.fmea_node_id].occurrence == 6
+    assert [nodes[e.target].detection for e in graph.edges
+            if e.type == "DETECTED_BY" and e.source == report.fmea_node_id] == [5]
+    pending, = [e.source for e in graph.edges if e.type == "CAUSE_OF" and e.target == mode
+                and e.source != report.fmea_node_id]
+    assert not any(e.type == "DETECTED_BY" and e.source in (mode, pending) for e in graph.edges)
     assert not await db.scalar(select(User).where(User.username == "r6-staff"))
     assert (await db.get(User, report.created_by)).username == "demo-engineer"
 
@@ -37,6 +60,8 @@ async def test_demo_login_scope_and_receipt_follow_current_actor_grants(db, admi
         request = Request({"type": "http", "headers": [], "client": (str(uuid4()), 0)})
         result = await login(LoginRequest(username=name, password=password), request, db)
         actor = result.user
+        if role == "viewer":
+            assert actor.permissions["fmea"] == 1
         assert actor.role_key == role and not actor.bypass_row_level_security
         assert actor.factory_scope["default_factory_id"] == str(report.factory_id)
         assert {row["product_line_code"] for row in actor.product_lines} == {

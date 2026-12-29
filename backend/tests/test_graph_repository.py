@@ -218,3 +218,96 @@ async def test_jsonb_get_global_stats_aggregates_all_product_lines():
     # top_failure_modes 均包含 document_no（Task 1 修复）
     for tm in stats["top_failure_modes"]:
         assert "document_no" in tm
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(("kind", "s", "rpn", "ap"), [
+    ("PFMEA", 9, 270, "H"),
+    ("DFMEA", 6, 180, "M"),
+])
+def test_risk_is_independent_of_effect_order_and_preserves_cause_controls(reverse, kind, s, rpn, ap):
+    from app.utils.fmea_graph import build_rpn_rows
+
+    nodes = [
+        {"type": "FailureMode", "id": "m"},
+        {"type": "FailureEffect", "id": "a", "severity": 4,
+         "severity_plant": 4, "severity_customer": 3, "severity_user": 2},
+        {"type": "FailureEffect", "id": "b", "severity": 6,
+         "severity_plant": 6, "severity_customer": 9, "severity_user": 2},
+        {"type": "FailureCause", "id": "c1", "occurrence": 6},
+        {"type": "FailureCause", "id": "c2", "occurrence": 9},
+        {"type": "DetectionControl", "id": "d1", "detection": 5},
+        {"type": "DetectionControl", "id": "d2", "detection": 2},
+    ]
+    edges = [
+        {"type": "EFFECT_OF", "source": "m", "target": eid}
+        for eid in ("ba" if reverse else "ab")
+    ] + [
+        {"type": "CAUSE_OF", "source": "c1", "target": "m"},
+        {"type": "CAUSE_OF", "source": "c2", "target": "m"},
+        {"type": "DETECTED_BY", "source": "c1", "target": "d1"},
+        {"type": "DETECTED_BY", "source": "m", "target": "d2"},
+    ]
+    assert build_rpn_rows(nodes, edges, kind) == [
+        {"severity": s, "occurrence": 6, "detection": 5},
+        {"severity": s, "occurrence": 9, "detection": 2},
+    ]
+    doc = _make_mock_fmea(fmea_id="doc", document_no="F", fmea_type=kind,
+                          graph_data={"nodes": nodes, "edges": edges})
+    stats = JSONBRepository(None)._aggregate_stats([doc])
+    assert stats["avg_rpn"] == rpn
+    assert stats["ap_distribution"][ap] == 1
+
+
+@pytest.mark.parametrize(("details", "expected"), [
+    ({}, 9),
+    ({"severity_customer": None}, 0),
+    ({"severity_customer": 4.5}, 0),
+    ({"effect_assessments": {"customer": {"status": "pending_verification"}}}, 0),
+    ({"effect_assessments": {"customer": {"status": "no_impact"}}}, 0),
+    ({"effect_assessments": {"customer": {"status": "no_impact", "evidence": "复核记录"}}}, 6),
+])
+def test_unresolved_effect_prevents_rating_even_with_another_valid_effect(details, expected):
+    from app.utils.fmea_graph import GraphRisk
+
+    nodes = [
+        {"id": "m", "type": "FailureMode"},
+        {"id": "e1", "type": "FailureEffect", "severity": 4},
+        {"id": "e2", "type": "FailureEffect", "severity": 10,
+         "severity_plant": 6, "severity_customer": 9, "severity_user": 5, **details},
+        {"id": "c", "type": "FailureCause", "occurrence": 6},
+        {"id": "d", "type": "DetectionControl", "detection": 5},
+    ]
+    edges = [
+        {"type": "EFFECT_OF", "source": "m", "target": "e1"},
+        {"type": "EFFECT_OF", "source": "m", "target": "e2"},
+        {"type": "CAUSE_OF", "source": "c", "target": "m"},
+        {"type": "DETECTED_BY", "source": "c", "target": "d"},
+    ]
+    risk = GraphRisk(nodes, edges, "PFMEA").metrics("m")
+    assert risk["severity"] == expected
+    assert risk["rpn"] == expected * 30
+    assert risk["ap"] == compute_ap(expected, 6, 5)
+
+
+@pytest.mark.asyncio
+async def test_missing_product_line_cannot_request_global_neo4j_stats():
+    from app.graph.neo4j_repository import Neo4jRepository
+
+    driver = MagicMock()
+    with pytest.raises(ValueError, match="product_line_code"):
+        await Neo4jRepository(driver).get_cross_fmea_stats(None)
+    driver.session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_neo4j_impact_chain_keeps_original_severity_without_projection_fields():
+    from app.graph.neo4j_repository import Neo4jRepository
+
+    driver = MagicMock()
+    session = driver.session.return_value.__aenter__.return_value
+    session.run.return_value.data.return_value = [
+        {"ns": [{"node_id": "e", "severity": 6, "risk_severity": 9}], "rs": []},
+    ]
+    chain = await Neo4jRepository(driver).get_impact_chain("doc", "mode")
+    assert chain["nodes"] == [{"node_id": "e", "severity": 6}]

@@ -22,7 +22,7 @@ import {
   EditOutlined,
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useAuthStore } from "../../store/authStore";
 import { usePermission } from "../../hooks/usePermission";
 import type { Gauge, GaugeCalibration } from "../../types";
@@ -49,7 +49,14 @@ export default function GaugeDetailPage() {
 
   const [gauge, setGauge] = useState<Gauge | null>(null);
   const [loading, setLoading] = useState(true);
-  const [editing, setEditing] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const editing = canEdit("msa") && params.get("edit") === "1";
+  const setEditing = (open: boolean) => {
+    const next = new URLSearchParams(params);
+    if (open) next.set("edit", "1");
+    else next.delete("edit");
+    setParams(next, { replace: true });
+  };
   const [saving, setSaving] = useState(false);
   const [infoForm] = Form.useForm();
 
@@ -110,7 +117,7 @@ export default function GaugeDetailPage() {
   }, [gauge, editing, infoForm]);
 
   const handleSaveInfo = async () => {
-    if (!id) return;
+    if (!id || !editing || saving) return;
     try {
       const values = await infoForm.validateFields();
       setSaving(true);
@@ -215,7 +222,7 @@ export default function GaugeDetailPage() {
               <Space>
                 {editing ? (
                   <>
-                    <Button onClick={handleCancelEdit}>{tc("actions.cancel")}</Button>
+                    <Button disabled={saving} onClick={handleCancelEdit}>{tc("actions.cancel")}</Button>
                     <Button type="primary" loading={saving} onClick={handleSaveInfo}>
                       {tc("actions.save")}
                     </Button>
@@ -230,50 +237,50 @@ export default function GaugeDetailPage() {
           }
         >
           {editing ? (
-            <Form form={infoForm} layout="vertical">
+            <Form form={infoForm} layout="vertical" disabled={saving}>
               <Row gutter={16}>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("gauge.fields.gauge_no")} name="gauge_no" rules={[{ required: true }]}>
                     <Input />
                   </Form.Item>
                 </Col>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("gauge.fields.name")} name="name" rules={[{ required: true }]}>
                     <Input />
                   </Form.Item>
                 </Col>
               </Row>
               <Row gutter={16}>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("gauge.fields.model")} name="model">
                     <Input />
                   </Form.Item>
                 </Col>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("gauge.fields.manufacturer")} name="manufacturer">
                     <Input />
                   </Form.Item>
                 </Col>
               </Row>
               <Row gutter={16}>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("gauge.fields.resolution")} name="resolution">
                     <Input type="number" />
                   </Form.Item>
                 </Col>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("gauge.fields.measuring_range")} name="measuring_range">
                     <Input />
                   </Form.Item>
                 </Col>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("gauge.fields.calibration_cycle_days")} name="calibration_cycle_days">
                     <Input type="number" />
                   </Form.Item>
                 </Col>
               </Row>
               <Row gutter={16}>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("gauge.fields.department")} name="department">
                     <Select allowClear>
                       <Option value="IQC">{t("gauge.department.IQC")}</Option>
@@ -283,14 +290,14 @@ export default function GaugeDetailPage() {
                     </Select>
                   </Form.Item>
                 </Col>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("gauge.fields.location")} name="location">
                     <Input />
                   </Form.Item>
                 </Col>
               </Row>
               <Row gutter={16}>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("gauge.fields.status")} name="status">
                     <Select>
                       <Option value="active">{t("gauge.status.active")}</Option>
@@ -300,7 +307,7 @@ export default function GaugeDetailPage() {
                     </Select>
                   </Form.Item>
                 </Col>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("gauge.fields.next_calibration_date")} name="next_calibration_date">
                     <DatePicker style={{ width: "100%" }} />
                   </Form.Item>
@@ -309,53 +316,53 @@ export default function GaugeDetailPage() {
             </Form>
           ) : (
             <Row gutter={[16, 8]}>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("gauge.fields.gauge_no")}</Text>
                 <div>{gauge.gauge_no}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("gauge.fields.name")}</Text>
                 <div>{gauge.name}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("gauge.fields.model")}</Text>
                 <div>{gauge.model ?? "—"}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("gauge.fields.manufacturer")}</Text>
                 <div>{gauge.manufacturer ?? "—"}</div>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Text type="secondary">{t("gauge.fields.resolution")}</Text>
                 <div>{gauge.resolution ?? "—"}</div>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Text type="secondary">{t("gauge.fields.measuring_range")}</Text>
                 <div>{gauge.measuring_range ?? "—"}</div>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Text type="secondary">{t("gauge.fields.calibration_cycle_days")}</Text>
                 <div>{gauge.calibration_cycle_days ? `${gauge.calibration_cycle_days}${t("gauge.columns.days", { days: gauge.calibration_cycle_days })}` : "—"}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("gauge.fields.department")}</Text>
                 <div>{gauge.department ?? "—"}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("gauge.fields.location")}</Text>
                 <div>{gauge.location ?? "—"}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("gauge.fields.status")}</Text>
                 <div>
                   <StatusBadge status={statusInfo.status}>{statusInfo.label}</StatusBadge>
                 </div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("gauge.fields.next_calibration_date")}</Text>
                 <div>{gauge.next_calibration_date ?? "—"}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("gauge.createdAt")}</Text>
                 <div>{dayjs(gauge.created_at).format("YYYY-MM-DD HH:mm")}</div>
               </Col>

@@ -4,6 +4,7 @@ import {
   Button,
   Tag,
   Space,
+  Flex,
   Input,
   App,
   Modal,
@@ -231,11 +232,11 @@ export default function IqcMaterialListPage() {
       }
     >
       <DataCard title={t("pageTitle.materialList")}>
-        <Space style={{ marginBottom: 16 }}>
+        <Flex wrap gap="small" style={{ marginBottom: 16 }}>
           <Input
             placeholder={t("placeholder.materialSearch")}
             allowClear
-            style={{ width: 280 }}
+            style={{ width: 280, maxWidth: "100%" }}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onPressEnter={handleQuery}
@@ -243,7 +244,7 @@ export default function IqcMaterialListPage() {
           <Button type="primary" onClick={handleQuery}>
             {tc("actions.search")}
           </Button>
-        </Space>
+        </Flex>
 
         <Table
           className="qf-table"

@@ -1,0 +1,52 @@
+.d5-measures,
+.d5-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.d5-item {
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 10px;
+}
+
+.d5-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.d5-text {
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+
+.d5-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  column-gap: 16px;
+}
+
+.d5-item .ant-form-item {
+  margin-bottom: 14px;
+}
+
+.d5-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.d5-facts dt {
+  opacity: .75;
+}
+
+.d5-facts dd {
+  margin: 0;
+  white-space: pre-wrap;
+}

@@ -282,7 +282,7 @@ export default function ImportFromFMEAModal({
       open={open}
       onCancel={close}
       width={900}
-      footer={<Space><Button onClick={close}>{tc("actions.cancel")}</Button>{preview ? (
+      footer={<Space wrap><Button onClick={close}>{tc("actions.cancel")}</Button>{preview ? (
         <Button type="primary" loading={importing} onClick={handleConfirm} disabled={importing || previewBlocked || selectedCandidateKeys.length === 0}>{t("importModal.confirmImport")}</Button>
       ) : (
         <Button type="primary" loading={previewing} onClick={handlePreview} disabled={importing || !selectedVersion || loadingSteps}>{t("importModal.preview")}</Button>

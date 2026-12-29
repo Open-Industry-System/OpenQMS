@@ -91,12 +91,12 @@ class QualityGoalListResponse(BaseModel):
     page_size: int
 
 
-class QualityGoalRejectRequest(BaseModel):
-    reject_reason: str
-
-
-class QualityGoalApproveRequest(BaseModel):
+class QualityGoalDecisionRequest(BaseModel):
     version: int | None = Field(default=None, ge=1)
+
+
+class QualityGoalRejectRequest(QualityGoalDecisionRequest):
+    reject_reason: str
 
 
 class QualityGoalRevisionRequest(BaseModel):

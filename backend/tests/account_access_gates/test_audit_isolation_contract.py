@@ -380,3 +380,26 @@ async def test_auth_20_group_totals_recompute_after_manager_factory_revocation(a
     assert admin_counts[str(auth.factory_id)] == 2
     assert admin_counts[str(auth.other_factory_id)] == 1
     assert (before["totals"]["open_capa_count"], after["totals"]["open_capa_count"]) == (2, 1)
+
+
+async def test_auth_17_refresh_and_logout_respect_the_browser_tenant(auth_tenants):
+    first, second = auth_tenants
+    api = first.api
+    local = {"X-Tenant-ID": first.viewer["X-Tenant-ID"]}
+    remote = {"X-Tenant-ID": second.viewer["X-Tenant-ID"]}
+    credentials = {"username": first.viewer_username, "password": first.password}
+    pair = data(await api.post("/api/auth/login", headers=local, json=credentials))
+    token = {"refresh_token": pair["refresh_token"]}
+    auth = {"Authorization": "Bearer " + pair["access_token"]}
+    assert (await api.get(ME, headers=auth | local)).status_code == 200
+    assert (await api.get(ME, headers=auth | remote)).status_code == 403
+    assert (await api.post("/api/auth/refresh", headers=remote, json=token)).status_code == 401
+    assert (await api.post("/api/auth/logout", headers=remote, json=token)).status_code == 204
+    rotated = data(await api.post("/api/auth/refresh", headers=local, json=token))
+    fresh = {"Authorization": "Bearer " + rotated["access_token"]}
+    assert (await api.get(ME, headers=fresh | local)).status_code == 200
+    logout = await api.post("/api/auth/logout", headers=local, json={"refresh_token": rotated["refresh_token"]})
+    assert logout.status_code == 204
+    for bearer in (auth, fresh):
+        assert (await api.get(ME, headers=bearer | local)).status_code == 401
+    assert (await api.get(ME, headers=second.viewer)).status_code == 200

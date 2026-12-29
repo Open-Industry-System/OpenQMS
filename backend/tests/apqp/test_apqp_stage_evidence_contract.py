@@ -8,7 +8,6 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.apqp import APQPProject
@@ -19,6 +18,7 @@ from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.user import User
 from app.services.version_service import create_cp_version, create_fmea_version
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.requires_db, pytest.mark.asyncio]
 
@@ -65,6 +65,7 @@ async def stage_actors(db, default_factory):
         )
         db.add_all([actor, RolePermission(role_id=definition.id, module=Module.PLANNING, permission_level=level)])
         await db.flush()
+        await seed_employee_session(db, actor)
         db.add_all([
             UserFactory(user_id=actor.user_id, factory_id=line.factory_id),
             UserProductLine(user_id=actor.user_id, product_line_code=line.code),
@@ -90,7 +91,7 @@ async def stage_request(db, stage_actors, monkeypatch):
         transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://apqp-stage-test",
     ) as client:
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(method, path, headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send

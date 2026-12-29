@@ -55,6 +55,6 @@
 - 运行架构和权限：[架构概览](../architecture.md)、[权限参考](../permissions.md)。
 - 安装、服务启动、数据库迁移和演示账号：[部署指南](../deployment.md)。
 - 图模型与表格转换：[图查询说明](../../backend/app/graph/README.md)、[前端工具说明](../../frontend/src/utils/README.md)；共享节点删除和多后果规则也保留在开发入口。
-- 历史问题留在 [PROGRESS.md](../../PROGRESS.md) 并标明需复核；既有决策保留在 [DECISIONS.md](../DECISIONS.md)。
+- [当前进度](../../PROGRESS.md)只保留有效结论、待复核问题、证据入口和下一步。查阅旧验收时按[历史进度](../../PROGRESS-archive-2026-12-13.md)中的版本和日期判断适用范围。既有决策保留在 [DECISIONS.md](../DECISIONS.md)。
 
 迁移不把陈旧版本号、模块数量、性能数字或权限概括重新认定为当前事实；精确行为以代码及验证为准。

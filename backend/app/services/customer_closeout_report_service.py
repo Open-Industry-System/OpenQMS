@@ -5,11 +5,12 @@ from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from sqlalchemy import select
 
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer, CustomerComplaint, RMARecord
 from app.models.user import User
-from app.services import complaint_evidence_service, rma_evidence_service
+from app.services import complaint_evidence_service, customer_quality_service, rma_evidence_service
 
 HEADERS = {
     "结案": (
@@ -213,7 +214,7 @@ def _workbook(rows):
     return output.getvalue()
 
 
-async def export_closeout(db, primary):
+async def export_closeout(db, primary, scope):
     if primary.status != "closed" or primary.closed_at is None:
         raise ValueError("仅已正式结案的单据可导出结案文件")
     if isinstance(primary, CustomerComplaint):
@@ -242,4 +243,10 @@ async def export_closeout(db, primary):
         rows = await _archived_facts(db, primary, complaint, rma, customer, number, kind)
         if rows is None:
             raise ValueError("缺少已归档的正式结案凭证")
+    # Redacting an official workbook would leave an incomplete evidence set.
+    sources = {"8D": Module.CAPA, "FMEA": Module.FMEA}
+    modules = {sources[item["类型"]] for item in rows["关联整改"] if item.get("类型") in sources}
+    await customer_quality_service.require_link_access(
+        db, scope, primary.factory_id, primary.product_line_code, modules, level=PermissionLevel.VIEW,
+    )
     return number, _workbook(rows)

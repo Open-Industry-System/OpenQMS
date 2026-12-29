@@ -156,6 +156,7 @@ class PLMDashboardResponse(BaseModel):
 
 class BOMImportRequest(BaseModel):
     fmea_id: uuid.UUID
+    lock_version: int = Field(ge=0, strict=True)
     overwrite: bool = False
 
 

@@ -125,13 +125,12 @@ export default function SemanticSearchTab() {
 
   return (
     <div style={{ padding: "16px 0" }}>
-      <Space.Compact style={{ width: "100%", marginBottom: 16 }}>
+      <Space.Compact className="knowledge-query" block>
         <Input
           placeholder={t("qa.placeholder")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onPressEnter={handleSearch}
-          style={{ flex: 1 }}
           size="large"
         />
         <Button
@@ -154,14 +153,14 @@ export default function SemanticSearchTab() {
         </Tooltip>
       </Space.Compact>
 
-      <Space style={{ marginBottom: 16 }}>
+      <div className="knowledge-search-filters">
         <Select
           mode="multiple"
           placeholder={t("qa.filterType")}
           options={entityTypeOptions}
           value={entityTypes}
           onChange={setEntityTypes}
-          style={{ minWidth: 300 }}
+          style={{ width: 300 }}
           allowClear
         />
         <Select
@@ -183,7 +182,7 @@ export default function SemanticSearchTab() {
               }
             }
           }}
-          style={{ minWidth: 200 }}
+          style={{ width: 200 }}
           allowClear
         />
         <Select
@@ -191,10 +190,10 @@ export default function SemanticSearchTab() {
           options={productLineOptions}
           value={productLineCode}
           onChange={(value) => useProductLineStore.getState().setSelected(value)}
-          style={{ minWidth: 220 }}
+          style={{ width: 220 }}
           allowClear
         />
-      </Space>
+      </div>
 
       {loading && <Spin style={{ display: "block", margin: "40px auto" }} />}
 

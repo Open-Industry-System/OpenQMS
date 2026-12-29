@@ -12,8 +12,11 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select, text
 
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
 from app.models.quality_goal import QualityGoal
+from app.models.role import RolePermission
+from app.models.user import User
 
 pytestmark = pytest.mark.requires_db
 
@@ -407,3 +410,60 @@ async def test_qg19_failed_audit_write_rolls_back_approval_and_retry_commits_onc
     retried = checked(await case.api.post(location, headers=case.manager))
     assert retried["status"] == "active" and retried["approved_by"] == str(case.manager_id)
     assert len(approved_events(await audit_events(case, goal))) == 1
+
+
+@pytest.mark.parametrize("action", ["withdraw", "reject"])
+async def test_qg04_stale_action_preserves_replacement_and_history(qg, action):
+    goal = await qg.add_goal(status="draft")
+    location = path(goal)
+    previous = checked(await qg.api.post(f"{location}/submit", headers=qg.engineer))
+    checked(await qg.api.post(f"{location}/withdraw", headers=qg.engineer, json={"version": previous["version"]}))
+    current = checked(await qg.api.post(f"{location}/submit", headers=qg.engineer))
+    assert previous["version"] < current["version"]
+    before = len(await audit_events(qg, goal))
+    headers = qg.engineer if action == "withdraw" else qg.manager
+    body = {"reject_reason": "需补充抽样依据"} if action == "reject" else {}
+    response = await qg.api.post(f"{location}/{action}", headers=headers, json=body | {"version": previous["version"]})
+    assert response.status_code in INVALID
+    assert (await get_goal(qg, goal))["status"] == "pending"
+    assert len(await audit_events(qg, goal)) == before
+    result = checked(await qg.api.post(f"{location}/{action}", headers=headers, json=body | {"version": current["version"]}))
+    assert result["status"] == "draft"
+    assert len(await audit_events(qg, goal)) == before + 1
+
+
+async def test_qg04_only_current_owner_can_withdraw(qg):
+    goal = await qg.add_goal(status="pending")
+    denied = await qg.api.post(f"{path(goal)}/withdraw", headers=qg.manager)
+    assert denied.status_code in DENIED
+    assert (await get_goal(qg, goal))["status"] == "pending"
+    assert not await audit_events(qg, goal)
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+async def test_qg17_recheck_approval_rights_after_opening_goal(qg, action):
+    goal = await qg.add_goal(status="pending")
+    pending = await get_goal(qg, goal)
+    actor = await qg.db.get(User, qg.manager_id)
+    permission = await qg.db.scalar(select(RolePermission).where(
+        RolePermission.role_id == actor.role_id, RolePermission.module == Module.QUALITY_GOAL,
+    ))
+    permission.permission_level = PermissionLevel.VIEW
+    await qg.db.flush()
+
+    body = {"version": pending["version"]}
+    if action == "reject":
+        body["reject_reason"] = "补充依据"
+    result = await qg.api.post(f"{path(goal)}/{action}", headers=qg.manager, json=body)
+    assert result.status_code == 403
+    current = checked(await qg.api.get(path(goal), headers=qg.second_manager))
+    assert current == pending
+    assert not await audit_events(qg, goal)
+
+
+async def test_qg04_legacy_pending_version_advances_after_withdrawal(qg):
+    goal = await qg.add_goal(status="pending", goal_data=None)
+    previous = await get_goal(qg, goal)
+    checked(await qg.api.post(f"{path(goal)}/withdraw", headers=qg.engineer))
+    updated = checked(await qg.api.post(f"{path(goal)}/submit", headers=qg.engineer))
+    assert updated["version"] == previous["version"] + 1

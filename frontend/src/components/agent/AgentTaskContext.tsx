@@ -1,20 +1,24 @@
-import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getTaskAvailability } from "../../api/agentTasks";
 import { usePermission } from "../../hooks/usePermission";
 import { useAuthStore } from "../../store/authStore";
 import type { AgentTask } from "../../types/agentTask";
+import { useCapaCredentialIdentity } from "../capa/useCapaViewRequests";
 import { readAgentCredential, readAgentIdentity } from "./useAgentTaskActivity";
 interface AgentTaskContextValue {
   available: boolean;
   canStart: boolean;
   identity: string;
   credential: string;
+  scope: string;
   selectedTask: AgentTask | null;
+  currentReportId: string | null;
+  setCurrentReportId: (id: string | null) => void;
   creationReportId: string | null;
   open: boolean;
   requestEpoch: number;
   setOpen: (open: boolean) => void;
-  beginCreate: (reportId: string) => void;
+  beginCreate: () => void;
   selectTask: (task: AgentTask) => void;
   clearTask: () => void;
   refresh: () => void;
@@ -48,63 +52,80 @@ function IdentitySession({ children, identity, credential }: {
   identity: string;
   credential: string;
 }) {
-  const [available, setAvailable] = useState(false);
+  // Older servers omit the hint. Only the authenticated availability check can enable tasks.
+  const disabled = useAuthStore(state => state.user?.agent_task_runtime_enabled === false);
+  const [confirmed, setAvailable] = useState(false);
+  const available = !disabled && confirmed;
   const [selectedTask, setTask] = useState<AgentTask | null>(null);
-  const [creationReportId, setReport] = useState<string | null>(null);
+  const { identity: scope, current } = useCapaCredentialIdentity();
+  const [report, setReport] = useState<{ id: string; scope: string } | null>(null);
+  const [creating, setCreating] = useState(false);
+  const setCurrentReportId = useCallback((id: string | null) => {
+    setReport(id ? { id, scope } : null);
+    setCreating(false);
+  }, [scope]);
   const [open, setOpen] = useState(false);
   const [requestEpoch, setEpoch] = useState(0);
   const { canCreate } = usePermission();
   const canStart = canCreate("agent_task");
+  const currentReportId = canStart && available && report?.scope === scope ? report.id : null;
   useEffect(() => {
-    if (!canStart) setReport(null);
-  }, [canStart]);
-  useEffect(() => {
+    const reset = () => {
+      setAvailable(false);
+      setTask(null);
+      setCreating(false);
+      setOpen(false);
+    };
+    if (!identity || disabled) return reset();
     const controller = new AbortController();
-    if (identity)
-      void getTaskAvailability(controller.signal).then(() => {
-        if (!controller.signal.aborted && identity === readAgentIdentity())
-          setAvailable(true);
-      }).catch(() => {
-        if (!controller.signal.aborted) {
-          setAvailable(false);
-          setTask(null);
-          setReport(null);
-          setOpen(false);
-        }
-      });
+    void getTaskAvailability(controller.signal).then(() => {
+      if (!controller.signal.aborted && identity === readAgentIdentity()) setAvailable(true);
+    }).catch(() => {
+      if (!controller.signal.aborted) reset();
+    });
     return () => controller.abort();
-  }, [identity]);
+  }, [identity, disabled]);
   const value: AgentTaskContextValue = {
     available,
     canStart,
     identity,
     credential,
     selectedTask,
-    creationReportId: canStart ? creationReportId : null,
+    scope,
+    currentReportId,
+    setCurrentReportId,
+    creationReportId: creating ? currentReportId : null,
     open,
     requestEpoch,
     setOpen,
-    beginCreate: reportId => {
-      if (canStart && available && identity === readAgentIdentity()) {
-        setReport(reportId);
-        setOpen(true);
-      }
+    beginCreate: () => {
+      if (currentReportId && current() && identity === readAgentIdentity()) setCreating(true);
     },
     selectTask: task => {
       if (available && identity === readAgentIdentity()) {
         setTask({ ...task });
-        setReport(null);
+        setCreating(false);
         setOpen(true);
         setEpoch(n => n + 1);
       }
     },
     clearTask: () => {
       setTask(null);
-      setReport(null);
+      setCreating(false);
       setEpoch(n => n + 1);
     },
     refresh: () => setEpoch(n => n + 1),
   };
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
-export const useAgentTaskContext = () => useContext(Context);
+export function useAgentTaskContext(reportId?: string) {
+  const context = useContext(Context);
+  const register = context?.available && context.canStart ? context.setCurrentReportId : undefined;
+  // Only a loaded report owns a creation target. Navigation never selects or clears an existing task.
+  useLayoutEffect(() => {
+    if (!register || !reportId) return;
+    register(reportId);
+    return () => register(null);
+  }, [register, reportId]);
+  return context;
+}

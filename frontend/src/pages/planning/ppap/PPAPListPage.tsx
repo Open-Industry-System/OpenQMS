@@ -158,17 +158,17 @@ export default function PPAPListPage() {
         </Button>
       }
     >
-      <Row gutter={16} style={{ marginBottom: 16 }}>
-        <Col span={6}><DataCard title={null}><div style={{ color: "#999" }}>{t("kpi.total")}</div><div style={{ fontSize: 24, fontWeight: 600 }}>{kpis.total}</div></DataCard></Col>
-        <Col span={6}><DataCard title={null}><div style={{ color: "#999" }}>{t("kpi.pending")}</div><div style={{ fontSize: 24, fontWeight: 600, color: "#1677ff" }}>{kpis.pending}</div></DataCard></Col>
-        <Col span={6}><DataCard title={null}><div style={{ color: "#999" }}>{t("kpi.approved")}</div><div style={{ fontSize: 24, fontWeight: 600, color: "#52c41a" }}>{kpis.approved}</div></DataCard></Col>
-        <Col span={6}><DataCard title={null}><div style={{ color: "#999" }}>{t("kpi.rejected")}</div><div style={{ fontSize: 24, fontWeight: 600, color: "#ff4d4f" }}>{kpis.rejected}</div></DataCard></Col>
+      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+        <Col xs={12} lg={6}><DataCard title={null}><div style={{ color: "#999" }}>{t("kpi.total")}</div><div style={{ fontSize: 24, fontWeight: 600 }}>{kpis.total}</div></DataCard></Col>
+        <Col xs={12} lg={6}><DataCard title={null}><div style={{ color: "#999" }}>{t("kpi.pending")}</div><div style={{ fontSize: 24, fontWeight: 600, color: "#1677ff" }}>{kpis.pending}</div></DataCard></Col>
+        <Col xs={12} lg={6}><DataCard title={null}><div style={{ color: "#999" }}>{t("kpi.approved")}</div><div style={{ fontSize: 24, fontWeight: 600, color: "#52c41a" }}>{kpis.approved}</div></DataCard></Col>
+        <Col xs={12} lg={6}><DataCard title={null}><div style={{ color: "#999" }}>{t("kpi.rejected")}</div><div style={{ fontSize: 24, fontWeight: 600, color: "#ff4d4f" }}>{kpis.rejected}</div></DataCard></Col>
       </Row>
 
       <DataCard title={t("card.ppapList")}>
-        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 16 }}>
-          <Tabs activeKey={activeTab} onChange={setActiveTab} items={statusTabs} />
-          <Space>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between", marginBottom: 16 }}>
+          <Tabs style={{ minWidth: 0, maxWidth: "100%" }} activeKey={activeTab} onChange={setActiveTab} items={statusTabs} />
+          <Space wrap>
             <Select
               allowClear
               showSearch

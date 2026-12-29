@@ -11,7 +11,7 @@ from app.models.factory import Factory
 from app.models.fmea import FMEADocument
 from app.services.agent import approval, gateway, guardrails, harness, provider_adapter
 from app.services.agent.registry import TOOL_REGISTRY, AgentContext
-from app.services.agent.tools import demo  # noqa: F401 — registers demo tools
+from tests.services.agent import demo
 
 
 @pytest.mark.asyncio

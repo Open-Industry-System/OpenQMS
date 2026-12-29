@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Trusted, read-only GitHub release eligibility. Artifact bytes are data only."""
 import argparse
+from datetime import datetime
 from http.client import IncompleteRead
 import io
 import json
@@ -16,12 +17,16 @@ import urllib.request
 import zipfile
 
 
-RECEIPT_ARTIFACTS = {
-    'backend-tests-evidence': {('backend', 'api')},
-    'frontend-checks-evidence': {('frontend', 'tsc'), ('frontend', 'build')},
-    'browser-protection-evidence': {('backend', 'browser')},
+RECEIPT_JOBS = {
+    'backend-tests': {('backend', 'api')},
+    'frontend-checks': {('frontend', 'tsc'), ('frontend', 'build')},
+    'browser-protection': {('backend', 'browser')},
 }
-REQUIRED_RECEIPTS = set().union(*RECEIPT_ARTIFACTS.values())
+REQUIRED_RECEIPTS = set().union(*RECEIPT_JOBS.values())
+
+
+class PreviewNotRequired(ValueError):
+    """An automatically classified PR does not need a preview release."""
 
 
 class StalePRBase(ValueError):
@@ -147,7 +152,40 @@ class GitHub:
         return data if raw else json.loads(data)
 
 
-def verify(api, run_id, repository):
+def job_evidence(run, job, artifacts):
+    name = job['name'] + '-evidence'
+
+    def timestamp(value):
+        try:
+            return datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ')
+        except (TypeError, ValueError):
+            raise ValueError(f'{name}: missing or invalid execution timestamp') from None
+
+    # Artifact listings span all attempts. Inherited jobs keep their execution
+    # times even when GitHub gives them a new ID in the current attempt.
+    attempt_start = timestamp(run.get('run_started_at'))
+    start = timestamp(job.get('started_at'))
+    end = timestamp(job.get('completed_at'))
+    require(start <= end, f'{name}: invalid job execution window')
+    matches = []
+    for artifact in artifacts:
+        if artifact.get('name') != name:
+            continue
+        origin = artifact.get('workflow_run')
+        require(isinstance(origin, dict) and origin.get('id') == run['id']
+                and origin.get('head_sha') == run['head_sha'],
+                f'{name}: workflow run mismatch')
+        created = timestamp(artifact.get('created_at'))
+        if run['run_attempt'] > 1 and created < min(attempt_start, start):
+            continue
+        require(start <= created <= end, f'{name}: outside job execution')
+        matches.append(artifact)
+    require(len(matches) == 1, f'{name}: expected one artifact for this job, found {len(matches)}')
+    require(matches[0].get('expired') is False, f'{name}: expired evidence')
+    return matches[0]['id']
+
+
+def verified_candidate(api, run_id, repository):
     info=api.get('')
     default=info['default_branch']
     run=api.get(f'/actions/runs/{run_id}')
@@ -182,24 +220,33 @@ def verify(api, run_id, repository):
     else:
         require(re.fullmatch('[A-Za-z0-9_./-]+',default) and '..' not in default, 'invalid default branch')
         current=api.get(f'/git/ref/heads/{default}')['object']['sha']
-    plan=resolve(run,repository,default,pr,permission,current)
+    return resolve(run,repository,default,pr,permission,current), pr, run
+
+
+def verify(api, run_id, repository):
+    plan, pr, run = verified_candidate(api, run_id, repository)
+    current = plan['sha']
     if pr is not None:
         import runpy
         from pathlib import Path
         acceptance = runpy.run_path(str(Path(__file__).with_name('pr-preview-acceptance.py')))
+        decision = acceptance['classify'](api, pr)
+        if not decision.human:
+            raise PreviewNotRequired(decision.reason)
         acceptance['validate_plan'](api, pr, merge_sha=current)
     jobs=api.get(f'/actions/runs/{run_id}/attempts/{run["run_attempt"]}/jobs?per_page=100')
-    require(jobs['total_count'] <= 100, 'too many jobs')
-    for name in ('backend-tests','frontend-checks','browser-protection','oracle-automation-checks', 'sdk-checks (3.11)', 'sdk-checks (3.12)', 'sdk-checks (3.13)'):
+    require(jobs['total_count'] == len(jobs['jobs']) <= 100, 'incomplete or oversized job list')
+    required_jobs = {}
+    for name in (*RECEIPT_JOBS, 'oracle-automation-checks', 'sdk-checks (3.11)', 'sdk-checks (3.12)', 'sdk-checks (3.13)'):
         matches=[j for j in jobs['jobs'] if j['name']==name]
         require(len(matches)==1 and matches[0]['conclusion']=='success', 'missing/failed required job')
+        required_jobs[name] = matches[0]
     artifacts=api.get(f'/actions/runs/{run_id}/artifacts?per_page=100')
-    require(artifacts['total_count']<=100,'too many artifacts')
+    require(artifacts['total_count'] == len(artifacts['artifacts']) <= 100, 'incomplete or oversized artifact list')
     receipts=[]
-    for name, expected_keys in RECEIPT_ARTIFACTS.items():
-        matches=[a for a in artifacts['artifacts'] if a['name']==name]
-        require(len(matches)==1 and not matches[0]['expired'], 'missing/duplicate/expired evidence')
-        blob=api.get(f'/actions/artifacts/{matches[0]["id"]}/zip',raw=True)
+    for name, expected_keys in RECEIPT_JOBS.items():
+        artifact_id = job_evidence(run, required_jobs[name], artifacts['artifacts'])
+        blob=api.get(f'/actions/artifacts/{artifact_id}/zip',raw=True)
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
             require(len(archive.infolist())<=1000,'too many artifact entries')
             require(sum(e.file_size for e in archive.infolist()) <= 32*1024*1024, 'expanded artifact too large')
@@ -237,7 +284,7 @@ def main():
     repository = os.environ['GITHUB_REPOSITORY']
     try:
         plan = verify(GitHub(repository), args.run_id, repository)
-    except StalePRBase as error:
+    except (StalePRBase, PreviewNotRequired) as error:
         if not args.report_superseded:
             raise
         print(json.dumps(dict(outcome='superseded', reason=str(error))))

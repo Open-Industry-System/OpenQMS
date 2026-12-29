@@ -43,6 +43,7 @@ import { usePermission } from "../../hooks/usePermission";
 import { useProductLineStore } from "../../store/productLineStore";
 import PageShell from "../../components/design/PageShell";
 import DataCard from "../../components/design/DataCard";
+import "./customerQuality.css";
 import StatusBadge from "../../components/design/StatusBadge";
 
 const { Title, Text } = Typography;
@@ -115,7 +116,7 @@ export default function CustomerQualityPage() {
   const [shipmentForm] = Form.useForm();
   const [editingShipment, setEditingShipment] = useState<ShipmentRecord | null>(null);
 
-  const { canEdit } = usePermission();
+  const { canEdit, canApprove } = usePermission();
   const assigneeId = mineOnly ? user?.user_id : undefined;
 
   const loadData = async () => {
@@ -222,6 +223,10 @@ export default function CustomerQualityPage() {
 
   // Shipment handlers
   const handleSubmitShipment = async () => {
+    if (!selectedCustomerId || (!editingShipment && !productLine)) {
+      message.warning(t("messages.selectCustomerAndProductLine", "请先选择客户和产品线"));
+      return;
+    }
     const values = await shipmentForm.validateFields();
     const payload = {
       shipment_date: values.shipment_date.format("YYYY-MM-DD"),
@@ -229,7 +234,7 @@ export default function CustomerQualityPage() {
       batch_no: values.batch_no,
       destination: values.destination,
       notes: values.notes,
-      product_line_code: productLine || undefined,
+      ...(!editingShipment && { product_line_code: productLine }),
     };
     try {
       if (editingShipment) {
@@ -466,7 +471,7 @@ export default function CustomerQualityPage() {
       title={t("page.title", "客户质量")}
       subtitle={t("page.subtitle", "客诉、RMA 与客户档案")}
       actions={
-        <Space>
+        <Space wrap>
           <Text>{t("actions.myTodos", "我的待办")}</Text>
           <Switch checked={mineOnly} onChange={setMineOnly} />
           <Button icon={<ReloadOutlined />} onClick={loadData}>{tc("actions.refresh", "刷新")}</Button>
@@ -474,14 +479,14 @@ export default function CustomerQualityPage() {
         </Space>
       }
     >
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 12, marginBottom: 16 }}>
+      <div className="customer-quality-kpis">
         <Card><Statistic title={t("kpi.customers", "客户数")} value={customers.length} /></Card>
         <Card><Statistic title={t("kpi.openComplaints", "开放客诉")} value={dashboard?.kpi.open_complaint_count || 0} /></Card>
-        <Card><Statistic title={t("kpi.overdueComplaints", "超期客诉")} value={dashboard?.kpi.overdue_count || 0} valueStyle={{ color: "#cf1322" }} /></Card>
+        <Card><Statistic title={t("kpi.overdueComplaints", "超期客诉")} value={dashboard?.kpi.overdue_count || 0} valueStyle={{ color: "var(--qf-red)" }} /></Card>
         <Card><Statistic title={t("kpi.rmaCount", "RMA 数")} value={dashboard?.kpi.rma_count || 0} /></Card>
         <Card><Statistic title={t("kpi.impactQty", "影响数量")} value={dashboard?.kpi.impact_qty || 0} /></Card>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 12, marginBottom: 16 }}>
+      <div className="customer-quality-kpis customer-quality-kpis--secondary">
         <Card size="small">
           <Statistic
             title={t("kpi.spcCpk", "SPC CPK")}
@@ -500,7 +505,7 @@ export default function CustomerQualityPage() {
             title={t("kpi.customerSatisfaction", "客户满意度")}
             value={dashboard?.avg_satisfaction ?? "-"}
             suffix="/ 10"
-            valueStyle={{ color: dashboard?.avg_satisfaction && dashboard.avg_satisfaction >= 8 ? "#3f8600" : dashboard?.avg_satisfaction && dashboard.avg_satisfaction < 6 ? "#cf1322" : undefined }}
+            valueStyle={{ color: dashboard?.avg_satisfaction && dashboard.avg_satisfaction >= 8 ? "var(--qf-green)" : dashboard?.avg_satisfaction && dashboard.avg_satisfaction < 6 ? "var(--qf-red)" : undefined }}
           />
         </Card>
         <Card size="small">
@@ -516,7 +521,7 @@ export default function CustomerQualityPage() {
       </div>
 
       <DataCard title={t("page.workbenchTitle", "客户质量工作台")}>
-        <div style={{ display: "grid", gridTemplateColumns: "360px 1fr", gap: 16 }}>
+        <div className="customer-quality-workbench">
           <Card styles={{ body: { padding: 0 } }}>
             <Table
               className="qf-table"
@@ -604,7 +609,7 @@ export default function CustomerQualityPage() {
                         { title: t("table.operations", "操作"), key: "action", render: (_: unknown, record: ShipmentRecord) => (
                           <Space>
                             {canEdit('customer_quality') && <Button size="small" onClick={() => { setEditingShipment(record); shipmentForm.setFieldsValue({ shipment_date: dayjs(record.shipment_date), quantity: record.quantity, batch_no: record.batch_no, destination: record.destination, notes: record.notes }); setShipmentModalOpen(true); }}>{tc("actions.edit", "编辑")}</Button>}
-                            {canEdit('customer_quality') && <Button size="small" danger onClick={() => handleDeleteShipment(record)}>{tc("actions.delete", "删除")}</Button>}
+                            {canApprove('customer_quality') && <Button size="small" danger onClick={() => handleDeleteShipment(record)}>{tc("actions.delete", "删除")}</Button>}
                           </Space>
                         )},
                       ]}

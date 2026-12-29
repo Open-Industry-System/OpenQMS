@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "../../fixtures/contrast";
 import { getSeedState } from "../../fixtures/seed-state";
 import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
 

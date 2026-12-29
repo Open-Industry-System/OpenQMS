@@ -77,6 +77,7 @@ async def test_get_widgets_data_returns_only_requested_alert_payloads(monkeypatc
 
     result = await dashboard_service.get_widgets_data(
         db=object(),
+        access=dashboard_service.DashboardAccess(frozenset({"fmea"}), None),
         types=["alert_high_rpn_fmea"],
         product_line_codes=["PL1"],
         user_id="user-1",
@@ -106,6 +107,7 @@ async def test_get_widgets_data_counts_only_latest_mes_equipment_status_rows():
 
     result = await dashboard_service.get_widgets_data(
         db=DB(),
+        access=dashboard_service.DashboardAccess(frozenset({"mes"}), None),
         types=["mes_equipment_status"],
         product_line_codes=["PL1"],
         user_id="user-1",

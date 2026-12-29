@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import async_session, get_tenant_aware_session
 from app.graph.neo4j_driver import ensure_constraints, get_neo4j_driver
 from app.models.graph_sync_outbox import GraphSyncOutbox
@@ -167,6 +168,7 @@ async def _mark_failed(db: AsyncSession, task: GraphSyncOutbox, error: str) -> N
 
 async def run_worker() -> None:
     """Worker 主入口：无限循环轮询 outbox。"""
+    settings.require_graph_projection()
     logging.basicConfig(level=logging.INFO)
     logger.info("GraphSyncWorker starting...")
 

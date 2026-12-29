@@ -31,13 +31,9 @@ def _check_factory_access(entity, scope: RequestScope):
         check_product_line_access(entity.product_line_code, scope)
 
 
-def _resolve_allowed_pls(scope: RequestScope) -> list[str] | None:
-    """Resolve allowed product line codes from scope. Returns None for ALL mode, empty list for NONE."""
-    if scope.pl_scope.mode == "NONE":
-        return []
-    elif scope.pl_scope.mode == "EXPLICIT":
-        return scope.pl_scope.codes
-    return None  # ALL mode — no restriction
+async def _project_record(db, scope, record, response):
+    [result] = await customer_quality_service.project_corrective_links(db, scope, [record], [response])
+    return result
 
 
 @router.get("/api/customers", response_model=schemas.customer_quality.CustomerListResponse)
@@ -53,8 +49,7 @@ async def list_customers(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
     items, total = await customer_quality_service.list_customers(
-        db, page, page_size, q, segment,
-        factory_id=scope.effective_factory_id,
+        db, page, page_size, q, segment, scope=scope,
     )
     return schemas.customer_quality.CustomerListResponse(
         items=[schemas.customer_quality.CustomerResponse.model_validate(item) for item in items],
@@ -147,7 +142,7 @@ async def get_customer_summary(
     try:
         return await customer_quality_service.customer_summary(
             db, customer_id, product_line, date_from, date_to, shipment_qty,
-            allowed_product_lines=_resolve_allowed_pls(scope),
+            allowed_product_lines=scope.pl_scope.allowed_codes,
         )
     except ValueError as e:
         if str(e) == "customer not found":
@@ -175,29 +170,16 @@ async def list_complaints(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
 
-    allowed_pls = _resolve_allowed_pls(scope)
-    if allowed_pls is not None and not allowed_pls:
-        return schemas.customer_quality.ComplaintListResponse(
-            items=[], total=0, page=page, page_size=page_size,
-        )
-
-    # If user passed product_line, intersect with allowed_pls
-    if allowed_pls is not None:
-        if product_line and product_line not in allowed_pls:
-            return schemas.customer_quality.ComplaintListResponse(
-                items=[], total=0, page=page, page_size=page_size,
-            )
-        if not product_line:
-            # Apply scope restriction — pass None to let service use allowed_pls
-            pass
-
     items, total = await customer_quality_service.list_complaints(
         db, page, page_size, product_line, customer_id, status, severity, overdue, assignee_id,
-        allowed_product_line_codes=allowed_pls,
+        allowed_product_line_codes=scope.pl_scope.allowed_codes,
         factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
     return schemas.customer_quality.ComplaintListResponse(
-        items=[schemas.customer_quality.ComplaintResponse.model_validate(item) for item in items],
+        items=await customer_quality_service.project_corrective_links(
+            db, scope, items, [schemas.customer_quality.ComplaintResponse.model_validate(item) for item in items],
+        ),
         total=total,
         page=page,
         page_size=page_size,
@@ -221,22 +203,26 @@ async def create_complaint(
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_factory_access(factory_id, scope)
         check_product_line_access(req.product_line_code, scope)
-        complaint = await customer_quality_service.create_complaint(db, req, scope.user.user_id, factory_id=factory_id)
+        complaint = await customer_quality_service.create_complaint(db, req, scope, factory_id=factory_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return await complaint_evidence_service.detail(db, complaint)
+    return await _project_record(db, scope, complaint, await complaint_evidence_service.detail(db, complaint))
 
 
 @router.get("/api/customer-complaints/by-supplier/{supplier_id}")
 async def get_complaints_by_supplier(
     supplier_id: uuid.UUID,
+    page: int = Query(1, ge=1, le=2_147_483_647),
+    page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
-    return await customer_quality_service.get_complaints_by_supplier(db, supplier_id)
+    return await customer_quality_service.get_complaints_by_supplier(
+        db, supplier_id, scope=scope, page=page, page_size=page_size,
+    )
 
 
 @router.get(
@@ -255,7 +241,7 @@ async def get_complaint(
     if complaint is None:
         raise HTTPException(status_code=404, detail="complaint not found")
     _check_factory_access(complaint, scope)
-    return await complaint_evidence_service.detail(db, complaint)
+    return await _project_record(db, scope, complaint, await complaint_evidence_service.detail(db, complaint))
 
 
 @router.put(
@@ -284,11 +270,11 @@ async def update_complaint(
             raise HTTPException(403, "客诉不能调整到其他工厂的产品线")
     try:
         complaint = await customer_quality_service.update_complaint(
-            db, complaint, req.model_dump(exclude_unset=True), scope.user.user_id
+            db, complaint, req.model_dump(exclude_unset=True), scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return await complaint_evidence_service.detail(db, complaint)
+    return await _project_record(db, scope, complaint, await complaint_evidence_service.detail(db, complaint))
 
 
 async def _get_complaint_or_404(db: AsyncSession, complaint_id: uuid.UUID, scope: RequestScope, *, lock: bool = False):
@@ -302,9 +288,9 @@ async def _get_complaint_or_404(db: AsyncSession, complaint_id: uuid.UUID, scope
     return complaint
 
 
-async def _closeout_response(db, entity) -> Response:
+async def _closeout_response(db, entity, scope) -> Response:
     try:
-        number, workbook = await customer_closeout_report_service.export_closeout(db, entity)
+        number, workbook = await customer_closeout_report_service.export_closeout(db, entity, scope)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     filename = quote(f"{number}-closeout.xlsx", safe="")
@@ -322,7 +308,7 @@ async def export_complaint_closeout(
     scope: RequestScope = Depends(get_request_scope),
 ):
     await _require_rma_quality_permission(db, scope, PermissionLevel.VIEW)
-    return await _closeout_response(db, await _get_complaint_or_404(db, complaint_id, scope))
+    return await _closeout_response(db, await _get_complaint_or_404(db, complaint_id, scope), scope)
 
 
 @router.post(
@@ -344,7 +330,7 @@ async def start_complaint_investigation(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.ComplaintResponse.model_validate(complaint)
+    return await _project_record(db, scope, complaint, schemas.customer_quality.ComplaintResponse.model_validate(complaint))
 
 
 @router.post(
@@ -366,7 +352,7 @@ async def mark_complaint_responded(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.ComplaintResponse.model_validate(complaint)
+    return await _project_record(db, scope, complaint, schemas.customer_quality.ComplaintResponse.model_validate(complaint))
 
 
 @router.post(
@@ -389,7 +375,7 @@ async def cancel_complaint(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.ComplaintResponse.model_validate(complaint)
+    return await _project_record(db, scope, complaint, schemas.customer_quality.ComplaintResponse.model_validate(complaint))
 
 
 @router.post("/api/customer-complaints/{complaint_id}/reopen", response_model=schemas.customer_quality.ComplaintDetailResponse)
@@ -407,7 +393,7 @@ async def reopen_complaint(
         )
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
-    return await complaint_evidence_service.detail(db, complaint)
+    return await _project_record(db, scope, complaint, await complaint_evidence_service.detail(db, complaint))
 
 
 @router.post(
@@ -430,7 +416,7 @@ async def close_complaint(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return await complaint_evidence_service.detail(db, complaint)
+    return await _project_record(db, scope, complaint, await complaint_evidence_service.detail(db, complaint))
 
 
 @router.post("/api/customer-complaints/{complaint_id}/shipment-notifications",
@@ -525,14 +511,16 @@ async def link_complaint_capa(
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
+        raise HTTPException(404, customer_quality_service.SOURCE_NOT_FOUND)
     complaint = await _get_complaint_or_404(db, complaint_id, scope)
     try:
         complaint = await customer_quality_service.link_complaint_capa(
-            db, complaint, capa_ref_id, scope.user.user_id
+            db, complaint, capa_ref_id, scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.ComplaintResponse.model_validate(complaint)
+    return await _project_record(db, scope, complaint, schemas.customer_quality.ComplaintResponse.model_validate(complaint))
 
 
 @router.post(
@@ -548,15 +536,18 @@ async def create_capa_from_complaint(
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.CREATE:
+        raise HTTPException(status_code=403, detail="需要 CAPA 模块的 CREATE 权限")
     complaint = await _get_complaint_or_404(db, complaint_id, scope)
     try:
-        await customer_quality_service.create_capa_from_complaint(
-            db, complaint, document_no, scope.user.user_id
-        )
+        await customer_quality_service.create_capa_from_complaint(db, complaint, document_no, scope)
+    except PermissionError as exc:
+        await db.rollback()
+        raise HTTPException(403, "需要当前工厂和产品线的客诉及 CAPA 创建权限") from exc
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     refreshed = await customer_quality_service.get_complaint(db, complaint_id)
-    return schemas.customer_quality.ComplaintResponse.model_validate(refreshed)
+    return await _project_record(db, scope, refreshed, schemas.customer_quality.ComplaintResponse.model_validate(refreshed))
 
 
 @router.post(
@@ -572,14 +563,16 @@ async def link_complaint_fmea(
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(404, customer_quality_service.SOURCE_NOT_FOUND)
     complaint = await _get_complaint_or_404(db, complaint_id, scope)
     try:
         complaint = await customer_quality_service.link_complaint_fmea(
-            db, complaint, fmea_ref_id, scope.user.user_id
+            db, complaint, fmea_ref_id, scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return await complaint_evidence_service.detail(db, complaint)
+    return await _project_record(db, scope, complaint, await complaint_evidence_service.detail(db, complaint))
 
 
 @router.get("/api/rma-records", response_model=schemas.customer_quality.RMARecordListResponse)
@@ -599,19 +592,16 @@ async def list_rma_records(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
 
-    allowed_pls = _resolve_allowed_pls(scope)
-    if allowed_pls is not None and not allowed_pls:
-        return schemas.customer_quality.RMARecordListResponse(
-            items=[], total=0, page=page, page_size=page_size,
-        )
-
     items, total = await customer_quality_service.list_rma_records(
         db, page, page_size, product_line, customer_id, complaint_id, status, responsibility, assignee_id,
-        allowed_product_line_codes=allowed_pls,
+        allowed_product_line_codes=scope.pl_scope.allowed_codes,
         factory_id=scope.effective_factory_id,
+        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
     )
     return schemas.customer_quality.RMARecordListResponse(
-        items=[schemas.customer_quality.RMARecordResponse.model_validate(item) for item in items],
+        items=await customer_quality_service.project_corrective_links(
+            db, scope, items, [schemas.customer_quality.RMARecordResponse.model_validate(item) for item in items],
+        ),
         total=total,
         page=page,
         page_size=page_size,
@@ -637,10 +627,10 @@ async def create_rma_record(
         factory_id = await resolve_create_factory_id(db, scope, product_line_code=req.product_line_code)
         check_factory_access(factory_id, scope)
         check_product_line_access(req.product_line_code, scope)
-        rma = await customer_quality_service.create_rma_record(db, req, scope.user.user_id, factory_id=factory_id)
+        rma = await customer_quality_service.create_rma_record(db, req, scope, factory_id=factory_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return rma_evidence_service.detail(rma)
+    return await _project_record(db, scope, rma, rma_evidence_service.detail(rma))
 
 
 @router.get(
@@ -655,7 +645,8 @@ async def get_rma_record(
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 VIEW 权限")
-    return rma_evidence_service.detail(await _get_rma_or_404(db, rma_id, scope))
+    rma = await _get_rma_or_404(db, rma_id, scope)
+    return await _project_record(db, scope, rma, rma_evidence_service.detail(rma))
 
 
 @router.put(
@@ -682,11 +673,11 @@ async def update_rma_record(
             if factory_id != rma.factory_id:
                 raise ValueError("不能将退货单转入其他工厂")
         rma = await customer_quality_service.update_rma_record(
-            db, rma, req.model_dump(exclude_unset=True), scope.user.user_id
+            db, rma, req.model_dump(exclude_unset=True), scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.RMARecordResponse.model_validate(rma)
+    return await _project_record(db, scope, rma, schemas.customer_quality.RMARecordResponse.model_validate(rma))
 
 
 async def _get_rma_or_404(db: AsyncSession, rma_id: uuid.UUID, scope: RequestScope, *, lock: bool = False):
@@ -708,7 +699,7 @@ async def export_rma_closeout(
     scope: RequestScope = Depends(get_request_scope),
 ):
     await _require_rma_quality_permission(db, scope, PermissionLevel.VIEW)
-    return await _closeout_response(db, await _get_rma_or_404(db, rma_id, scope))
+    return await _closeout_response(db, await _get_rma_or_404(db, rma_id, scope), scope)
 
 
 @router.post("/api/rma-records/{rma_id}/authorizations", response_model=rma_evidence.RMAAuthorization, status_code=201)
@@ -913,7 +904,7 @@ async def start_rma_analysis(
         rma = await customer_quality_service.transition_rma(db, rma, "start_analysis", scope.user.user_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.RMARecordResponse.model_validate(rma)
+    return await _project_record(db, scope, rma, schemas.customer_quality.RMARecordResponse.model_validate(rma))
 
 
 @router.post(
@@ -935,7 +926,7 @@ async def mark_rma_action_pending(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.RMARecordResponse.model_validate(rma)
+    return await _project_record(db, scope, rma, schemas.customer_quality.RMARecordResponse.model_validate(rma))
 
 
 @router.post(
@@ -956,7 +947,7 @@ async def cancel_rma_record(
         rma = await customer_quality_service.transition_rma(db, rma, "cancel", scope.user.user_id, cancellation=req)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.RMARecordResponse.model_validate(rma)
+    return await _project_record(db, scope, rma, schemas.customer_quality.RMARecordResponse.model_validate(rma))
 
 
 @router.post(
@@ -977,7 +968,7 @@ async def close_rma_record(
         rma = await customer_quality_service.transition_rma(db, rma, "close", scope.user.user_id, closure=req)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.RMARecordResponse.model_validate(rma)
+    return await _project_record(db, scope, rma, schemas.customer_quality.RMARecordResponse.model_validate(rma))
 
 
 @router.post(
@@ -1000,7 +991,7 @@ async def link_rma_complaint(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.RMARecordResponse.model_validate(rma)
+    return await _project_record(db, scope, rma, schemas.customer_quality.RMARecordResponse.model_validate(rma))
 
 
 @router.post(
@@ -1016,12 +1007,14 @@ async def link_rma_capa(
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
+        raise HTTPException(404, customer_quality_service.SOURCE_NOT_FOUND)
     rma = await _get_rma_or_404(db, rma_id, scope)
     try:
-        rma = await customer_quality_service.link_rma_capa(db, rma, capa_ref_id, scope.user.user_id)
+        rma = await customer_quality_service.link_rma_capa(db, rma, capa_ref_id, scope)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return schemas.customer_quality.RMARecordResponse.model_validate(rma)
+    return await _project_record(db, scope, rma, schemas.customer_quality.RMARecordResponse.model_validate(rma))
 
 
 @router.post(
@@ -1037,12 +1030,14 @@ async def link_rma_fmea(
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(404, customer_quality_service.SOURCE_NOT_FOUND)
     rma = await _get_rma_or_404(db, rma_id, scope)
     try:
-        rma = await customer_quality_service.link_rma_fmea(db, rma, fmea_ref_id, scope.user.user_id)
+        rma = await customer_quality_service.link_rma_fmea(db, rma, fmea_ref_id, scope)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return rma_evidence_service.detail(rma)
+    return await _project_record(db, scope, rma, rma_evidence_service.detail(rma))
 
 
 @router.get(
@@ -1067,7 +1062,7 @@ async def get_customer_quality_dashboard(
         return await customer_quality_service.dashboard(
             db, product_line, customer_id, date_from, date_to, shipment_qty,
             factory_id=scope.effective_factory_id,
-            allowed_product_lines=_resolve_allowed_pls(scope), allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+            allowed_product_lines=scope.pl_scope.allowed_codes, allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1099,7 +1094,7 @@ async def get_customer_trend(
         data = await customer_quality_service.dashboard(
             db, product_line, customer_id, date_from, date_to, shipment_qty,
             factory_id=scope.effective_factory_id,
-            allowed_product_lines=_resolve_allowed_pls(scope), allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+            allowed_product_lines=scope.pl_scope.allowed_codes, allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

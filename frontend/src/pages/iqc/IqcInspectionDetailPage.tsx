@@ -308,7 +308,7 @@ export default function IqcInspectionDetailPage() {
             <Steps.Step title={t("steps.closed")} />
           </Steps>
 
-          <Descriptions bordered column={3}>
+          <Descriptions bordered column={{ xs: 1, sm: 1, md: 1, lg: 3, xl: 3, xxl: 3 }}>
             <Descriptions.Item label={t("table.inspectionNo")}>{inspection.inspection_no}</Descriptions.Item>
             <Descriptions.Item label={t("table.partNo")}>{inspection.part_no || "—"}</Descriptions.Item>
             <Descriptions.Item label={t("table.partName")}>{inspection.part_name || "—"}</Descriptions.Item>
@@ -361,7 +361,7 @@ export default function IqcInspectionDetailPage() {
           type="warning" showIcon message={t("intake.verificationPending")}
           description={inspection.receipt_source.verification_issues.join("，")}
         />}
-        <Descriptions column={2}>
+        <Descriptions column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }}>
           <Descriptions.Item label={t("intake.purchase")}>
             {inspection.receipt_source.purchase_order_no} / {inspection.receipt_source.purchase_order_line}
           </Descriptions.Item>
@@ -388,7 +388,7 @@ export default function IqcInspectionDetailPage() {
         <DataCard title={t("detail.judgement")} style={{ marginTop: 16 }}>
           <Form form={judgeForm} onFinish={handleJudge} layout="vertical">
             <Row gutter={16}>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item
                   name="inspection_result"
                   label={t("form.inspectionResult")}
@@ -400,12 +400,12 @@ export default function IqcInspectionDetailPage() {
                   </Select>
                 </Form.Item>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item name="defect_qty" label={t("form.defectQty")} initialValue={0}>
                   <InputNumber min={0} style={{ width: "100%" }} />
                 </Form.Item>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item name="sample_qty" label={t("form.sampleQty")}>
                   <InputNumber min={0} style={{ width: "100%" }} />
                 </Form.Item>

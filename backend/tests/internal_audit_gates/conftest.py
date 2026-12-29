@@ -13,7 +13,6 @@ from app import database
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
@@ -28,6 +27,8 @@ from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 AUDIT_DAY = date(2026, 11, 30)
 SCOPE = "PV-42 B / OP20 换模首件与放行"
@@ -127,6 +128,7 @@ async def make_actor(db, label, level, line, auditor_info):
     }
     db.add_all([RolePermission(role_id=role.id, module=module, permission_level=access) for module, access in levels.items()])
     await db.flush()
+    await seed_employee_session(db, actor)
     db.add_all([
         UserFactory(user_id=actor.user_id, factory_id=line.factory_id),
         UserProductLine(user_id=actor.user_id, product_line_code=line.code),
@@ -137,8 +139,8 @@ async def make_actor(db, label, level, line, auditor_info):
 
 def headers_for(actor, tenant):
     if tenant is None:
-        return {"Authorization": f"Bearer {create_access_token({'sub': str(actor.user_id)})}"}
-    token = create_tenant_user_token(str(actor.user_id), str(tenant.id), str(actor.role_id))
+        return {"Authorization": f"Bearer {employee_token({'sub': str(actor.user_id)})}"}
+    token = tenant_employee_token(str(actor.user_id), str(tenant.id), str(actor.role_id))
     return {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant.slug}
 
 
@@ -198,7 +200,7 @@ async def ia_case(db, monkeypatch):
 async def create_ia_schema(sessionmaker):
     schemas = []
     models = (
-        Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine,
+        Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory, UserProductLine,
         AuditProgram, AuditPlan, AuditFinding, AuditChecklistTemplate, AuditProgramTargetFactory,
         AuditLog, CAPAEightD, EmbeddingSyncOutbox,
     )

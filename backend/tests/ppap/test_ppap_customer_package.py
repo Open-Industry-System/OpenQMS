@@ -9,7 +9,7 @@ from tests.ppap.ppap_package_gate import check_package
 from tests.ppap.test_ppap_scope_contract import add_submission, details, scope, send  # noqa: F401
 
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
+pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db, pytest.mark.usefixtures("evidence_origins", "ppap_scanner")]
 
 FILES = {
     17: ("PSW-PV42 V1", "psw.md", b"PSW for PV-42 / Drawing B / PV42-TR01"),

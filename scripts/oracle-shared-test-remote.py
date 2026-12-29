@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -28,8 +30,10 @@ D4_PREPARE_TIMEOUT = 900
 LEASE = re.compile(r'[0-9a-f]{32}')
 REPOSITORY = 'Open-Industry-System/OpenQMS'
 REQUEST_LIMIT = 128 * 1024
+DISK_WARNING_MIB = 6 * 1024
 
 ACTION_FIELDS = {
+    'review-pr': {'action', 'files'},
     'status': {'action'},
     'retry': {'action', 'release'},
     'switch': {'action', 'comment_id', 'release', 'eligible'},
@@ -39,6 +43,8 @@ ACTION_FIELDS = {
     'r6-chat-evidence': {'action', 'lease'},
     'r6-chat-passed': {'action', 'lease', 'eligible', 'evidence', 'proofs'},
     'tick': {'action', 'eligible'},
+    'require-r6': {'action', 'lease', 'eligible'},
+    'stage-r6': {'action', 'lease', 'eligible'},
     'ready': {'action', 'lease', 'eligible'},
     'passed': {'action', 'lease', 'eligible'},
     'deploy-failed': {'action', 'lease'},
@@ -165,6 +171,24 @@ def verify_rollout(preview, slot):
     return release
 
 
+def require_r6(preview, path, binding):
+    # Both deployment locks are held. Retries must see the very same intent.
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    preview.r6.private_dir(path.parent)
+    if not exists(path):
+        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+            pending = Path(directory) / path.name
+            preview.r6.write_private(pending, json.dumps(binding))
+            pending.rename(path)
+    verify_r6_intent(path, binding)
+
+
+def verify_r6_intent(path, binding):
+    intent = json.loads(private_file(path), object_pairs_hook=distinct_fields)
+    if intent != binding or type(intent['pr']) is not int:
+        raise ValueError('R6 requirement does not match deploying lease')
+
+
 def private_file(path):
     for parent in reversed(path.relative_to(MODE).parents):
         if parent == Path('.'):
@@ -189,6 +213,8 @@ BEGIN READ ONLY;
 SET LOCAL statement_timeout = '5s';
 SELECT schema_name AS schema, generation FROM public.tenants
 WHERE slug = :'slug' AND status = 'active' AND schema_name = :'expected_schema'
+    AND (:'bindings'::jsonb = 'null'::jsonb OR
+        (id = (:'bindings'::jsonb->>'tenant')::uuid AND generation = (:'bindings'::jsonb->>'generation')::bigint))
 \gset
 SET LOCAL search_path TO pg_catalog, :"schema";
 WITH target AS (
@@ -217,6 +243,7 @@ WITH target AS (
     JOIN agent_plugin_grants g ON g.installation_id = i.installation_id
     LEFT JOIN agent_plugin_derived_source_scopes s ON s.plugin_grant_id = g.grant_id
     WHERE m.enabled AND m.tenant_generation = :'generation' AND i.enabled
+        AND (:'bindings'::jsonb = 'null'::jsonb OR i.installation_id = (:'bindings'::jsonb->'installations'->>m.version)::uuid)
         AND i.plugin_key = 'openqms.controlled-d5-model'
         AND m.kind = 'cloud' AND m.provider = 'openai'
         AND m.api_protocol = 'responses' AND m.model = 'gpt-6.1-terra'
@@ -337,8 +364,8 @@ ROLLBACK;
 """
 
 
-def r6_chat_evidence(preview, slot, now):
-    if slot['phase'] != 'testing':
+def r6_chat_evidence(preview, slot, now, *, rollout=None):
+    if slot['phase'] != 'testing' and not (slot['phase'] == 'deploying' and rollout is not None):
         return {}
     lease = slot['lease']
     try:
@@ -346,15 +373,40 @@ def r6_chat_evidence(preview, slot, now):
     except FileNotFoundError:
         return {}
     if (not isinstance(approval, dict) or type(approval.get('expires_at')) is not int
-            or approval['expires_at'] <= now or not isinstance(approval.get('previous_lease'), str)
-            or not LEASE.fullmatch(approval['previous_lease']) or approval['previous_lease'] == lease
+            or approval['expires_at'] <= now or type(approval.get('pr')) is not int
             or any(approval.get(key) != slot[key] for key in ('pr', 'head', 'plan'))
             or approval.get('sha') != slot['merge']):
         return {}
-    release = verify_rollout(preview, slot)
+    if 'lease' in approval:
+        if approval['lease'] != lease or 'previous_lease' in approval:
+            return {}
+    else:
+        previous = approval.get('previous_lease')
+        if not isinstance(previous, str) or not LEASE.fullmatch(previous) or previous == lease:
+            return {}
+    release = rollout if rollout is not None else verify_rollout(preview, slot)
     slug = f'r6-{lease}'
     report_id = str(uuid5(NAMESPACE_URL, f'openqms.test/r6/{slug}/8d'))
-    variables = dict(slug=slug, expected_schema=f'tenant_r6_{lease}', expires_at=approval['expires_at'],
+    # Match the actual tenant generation and BOTH installations to the
+    # executor policy, including D5 while the report is still at D4.
+    bindings = None
+    if exists(MODE / 'r6-required' / f'{lease}.json'):
+        entries = preview.r6.check_policies(MODE / 'r6' / lease, approval)
+        d4 = entries['r6-d4-acceptance']
+        bindings = dict(tenant=d4['tenant_id'], generation=d4['tenant_generation'],
+                        installations={version: row['installation_id'] for version, row in entries.items()})
+    def result_for_queue(**evidence):
+        if rollout is None:
+            return evidence
+        # The public probe must match the same policy used by this SQL query.
+        # Keep the digest out of published progress and acceptance receipts.
+        if not bindings:
+            return {}
+        installations = json.dumps(bindings['installations'], sort_keys=True).encode()
+        return dict(evidence=evidence, installations_sha256=sha256(installations).hexdigest())
+
+    variables = dict(slug=slug, bindings=json.dumps(bindings), expected_schema=f'tenant_r6_{lease}',
+                     expires_at=approval['expires_at'],
                      report_id=report_id, fmea_id=uuid5(NAMESPACE_URL, f'openqms.test/r6/{slug}/fmea'))
     args = ['exec', '-T', 'db', 'psql', '-XqAt', '-U', 'qms', '-d', 'qms_preview', '-v', 'ON_ERROR_STOP=1']
     for name, value in variables.items():
@@ -367,7 +419,7 @@ def r6_chat_evidence(preview, slot, now):
     if not isinstance(record, dict):
         return {}
     if set(record) == {'stage'} and record['stage'] in ('ready', 'confirmed', 'verified'):
-        return dict(report_id=report_id, stage=record['stage'])
+        return result_for_queue(report_id=report_id, stage=record['stage'])
     if (set(record) != {'ids', 'completed_at', 'egress'} or type(record['completed_at']) is not int
             or not 0 < record['completed_at'] <= now
             or not isinstance(record['ids'], list) or len(record['ids']) != 18
@@ -387,8 +439,8 @@ def r6_chat_evidence(preview, slot, now):
     binding = dict(repository=REPOSITORY, pr=slot['pr'], head=slot['head'], sha=slot['merge'],
                    plan=slot['plan'], queue_lease=lease, report_id=report_id, record=record)
     digest = sha256(json.dumps(binding, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    return dict(sha256=digest, completed_at=record['completed_at'], report_id=report_id,
-                model='gpt-6.1-terra', protocol='responses', egress=record['egress'])
+    return result_for_queue(sha256=digest, completed_at=record['completed_at'], report_id=report_id,
+                            model='gpt-6.1-terra', protocol='responses', egress=record['egress'])
 
 
 def d4_evidence(slot, now):
@@ -529,6 +581,7 @@ def shared_image_tags(helper, slot):
     if not re.fullmatch('[0-9a-f]{40}', merge):
         raise ValueError('invalid shared-test image revision')
     expected = {f'openqms-pr-{pr}-{kind}:{merge}' for kind in ('backend', 'web')}
+    expected.add(f'openqms-r6-verify:{merge}')
     present = helper.run('docker', 'image', 'ls', '--format', '{{.Repository}}:{{.Tag}}')
     return sorted(expected.intersection(present.splitlines()))
 
@@ -542,21 +595,84 @@ def cleanup_shared_images(helper, slot):
         labels = image['Config'].get('Labels') or {}
         if image['RepoTags'] != [tag] or labels.get('org.opencontainers.image.revision') != slot['merge']:
             raise ValueError('shared-test image ownership mismatch')
+        if tag.startswith('openqms-r6-verify:') and any(
+                not ref.startswith('openqms-r6-verify@') for ref in image.get('RepoDigests') or []):
+            raise ValueError('shared-test verification image has unrelated references')
         if helper.run('docker', 'container', 'ls', '-aq', '--filter', 'ancestor=' + image['Id']):
             raise ValueError('shared-test image still in use')
     # Remove by exact name without force, after validating the entire inventory.
     for tag in tags:
-        helper.run('docker', 'image', 'rm', tag)
+        helper.run('docker', 'image', 'rm', '--no-prune', tag)
+
+
+def prune_preview_cache():
+    # Buildx --force skips its interactive prompt. Never prune other builders
+    # or relax the age filter, even when the filesystem is nearly full.
+    subprocess.run(
+        ['docker', 'buildx', 'prune', '--builder', 'openqms-preview-builder',
+         '--filter', 'until=2h', '--force'],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        check=True, timeout=60,
+    )
+
+
+def disk_report(slot):
+    # Docker storage can live on a different filesystem from the preview tree.
+    root = Path('/var/lib')
+    try:
+        paths = [root] + [root / name for name in ('docker', 'containerd', 'openqms-previews')
+                          if (root / name).is_dir()]
+        free = min(shutil.disk_usage(path).free for path in paths) // (1 << 20)
+    except OSError:
+        return dict(slot, disk_check_failed=True)
+    return dict(slot, low_disk_mib=free) if free < DISK_WARNING_MIB else slot
+
+
+# Only the trusted relay container can read preview credentials. No PR runtime,
+# preview lease, public socket or general-purpose chat command is required.
+def review_pr(request, preview):
+    files = request['files']
+    if (not isinstance(files, list) or not 1 <= len(files) <= 40
+            or any(not isinstance(item, dict) or set(item) != {'filename', 'status', 'patch'}
+                   or not all(isinstance(value, str) and value for value in item.values()) for item in files)):
+        raise ValueError('invalid review input')
+    # The receiver holds the host locks. Bound requests across ephemeral relays.
+    last = MODE / 'last-pr-review'
+    if last.exists() and time.time() - last.stat().st_mtime < 3:
+        raise ValueError('review rate limit')
+    last.touch(mode=0o600)
+    relay = preview.prod.regular(preview.HERE.parent / 'deploy/model-relay.py')
+    command = [
+        'docker', 'run', '--rm', '--pull=never', '-i', '--read-only', '--cap-drop=ALL',
+        '--security-opt=no-new-privileges', '--pids-limit=32', '--memory=128m', '--cpus=0.25',
+        '--log-driver=none', '-v', f'{relay}:/run/model-relay.py:ro',
+        '-v', '/etc/openqms/model-relay/preview:/run/model-credentials:ro',
+        'python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535',
+        'python', '-IB', '/run/model-relay.py', '--pr-review',
+    ]
+    result = subprocess.run(command, input=json.dumps(files).encode(), timeout=50, capture_output=True)
+    if result.returncode or len(result.stdout) > 1024:
+        raise ValueError('PR review unavailable')
+    answer = json.loads(result.stdout, object_pairs_hook=distinct_fields)
+    if (not isinstance(answer, dict) or set(answer) != {'category', 'file', 'line'}
+            or answer['category'] not in ('interaction', 'feature', 'removal', 'business', 'uncertain',
+                                          'refactor', 'performance', 'bugfix')
+            or answer['file'] not in [item['filename'] for item in files]
+            or type(answer['line']) is not int):
+        raise ValueError('invalid review result')
+    return answer
 
 
 def run(request, preview, queue_type):
     """Reconcile a queue operation with both host deployment locks held."""
     database = state_database()
+    if request['action'] == 'review-pr':
+        return review_pr(request, preview)
     queue = queue_type(database)
     slot = current(queue, database)
     action = request['action']
     if action == 'status':
-        return slot
+        return disk_report(slot)
     helper = preview.helper
     mac = helper.mac_shared_profile()
     fixed_route = helper.ROUTES / 'shared-test.caddy'
@@ -578,39 +694,58 @@ def run(request, preview, queue_type):
     lease = request['lease']
     if slot.get('lease') != lease:
         raise ValueError('stale or unknown shared-test lease')
+    intent = MODE / 'r6-required' / f'{lease}.json'
     now = int(time.time())
     if action == 'd4-evidence':
         return d4_evidence(slot, now)
     if action == 'r6-chat-evidence':
         owned_route(fixed_route, slot, action, mac=mac)
         return r6_chat_evidence(preview, slot, now) if exists(fixed_route) else {}
-    if action == 'ready':
-        if slot['phase'] not in {'deploying', 'testing'}:
+    if action in {'require-r6', 'stage-r6', 'ready'}:
+        if slot['phase'] != 'deploying' and not (action == 'ready' and slot['phase'] == 'testing'):
             raise ValueError('shared-test readiness does not match slot phase')
         identity = {field: slot[field] for field in ('pr', 'head', 'merge', 'plan')}
         queue.snapshot(request['eligible'])
         if identity not in request['eligible']:
             raise ValueError('shared-test version is no longer eligible')
         owned_route(fixed_route, slot, action, mac=mac)
+        binding = dict(identity, lease=lease)
+        if action == 'require-r6':
+            if exists(fixed_route):
+                # A previous runner stopped between staging and public verification.
+                verify_r6_intent(intent, binding)
+                return {'staged': True}
+            require_r6(preview, intent, binding)
+            return {'staged': False}
         legacy_route = helper.ROUTES / f'pr-{slot["pr"]}.caddy'
         if exists(legacy_route) or helper.active_prs() != {str(slot['pr'])}:
             raise ValueError('shared-test runtime inventory is not exclusive')
-        verify_rollout(preview, slot)
+        rollout = verify_rollout(preview, slot)
         roles = preview.shared_account_roles(slot['pr'], slot['merge'], lease)
         if slot['phase'] == 'testing':
             if not exists(fixed_route):
                 raise ValueError('shared-test route is no longer ready')
-            return dict(slot, test_roles=roles)
+            return disk_report(dict(slot, test_roles=roles))
+        if action == 'stage-r6' or exists(intent):
+            verify_r6_intent(intent, binding)
+            evidence = r6_chat_evidence(preview, slot, int(time.time()), rollout=rollout)
+            if 'field_qe' not in roles or not evidence:
+                raise ValueError('R6 report or D4/D5 authorization unavailable')
+            if action == 'ready' and not exists(fixed_route):
+                raise ValueError('R6 release requires a staged route')
         if not exists(fixed_route):
             helper.publish(fixed_route, route(slot, mac=mac), helper.validate, helper.reload)
+        # Keep the lease in deploying until the caller has probed the public route.
+        if action == 'stage-r6':
+            return evidence
         ready = queue.acknowledge(lease, 'ready', eligible=request['eligible'])
-        return dict(ready, test_roles=roles)
+        return disk_report(dict(ready, test_roles=roles))
     if action == 'r6-chat-passed':
         owned_route(fixed_route, slot, action, mac=mac)
         evidence = r6_chat_evidence(preview, slot, now) if exists(fixed_route) else {}
         if not evidence.get('sha256') or evidence != request['evidence']:
             raise ValueError('R6 chat evidence no longer matches active lease')
-    if action in {'passed', 'd4-passed'} and exists(MODE / 'r6' / lease / 'grant.json'):
+    if action in {'passed', 'd4-passed'} and (exists(intent) or exists(MODE / 'r6' / lease / 'grant.json')):
         raise ValueError('R6 leases require R6 chat evidence to pass')
     if action == 'd4-passed' or (action == 'r6-chat-passed' and request['proofs']):
         proofs = request['proofs']
@@ -641,6 +776,9 @@ def run(request, preview, queue_type):
         if exists(d4_allocation):
             raise ValueError('D4 allocation still requires trusted cleanup')
         cleanup_shared_images(helper, slot)
+        if exists(intent):
+            preview.r6.private_dir(intent.parent)
+            intent.unlink()
         return slot
 
     # The notification may fail after physical cleanup. Keep the lease held
@@ -648,7 +786,14 @@ def run(request, preview, queue_type):
     if (exists(fixed_route) or exists(helper.ROUTES / f'pr-{pr}.caddy')
             or exists(preview.BASE / f'pr-{pr}' / 'preview.env')
             or exists(preview.shared_account_path(lease))
-            or exists(d4_allocation)
+            or exists(d4_allocation) or exists(intent)
             or pr in helper.active_prs() or shared_image_tags(helper, slot)):
         raise ValueError('shared-test cleanup is not complete')
-    return queue.acknowledge(lease, 'released')
+    # This separate SSH request has its own timeout budget after container and
+    # D4 cleanup. Both locks still exclude the next deployment during pruning.
+    idle = queue.acknowledge(lease, 'released')
+    try:
+        prune_preview_cache()
+    except (OSError, subprocess.SubprocessError):
+        idle = dict(idle, cache_prune_failed=True)
+    return disk_report(idle)

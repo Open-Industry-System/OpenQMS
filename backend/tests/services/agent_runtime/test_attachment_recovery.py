@@ -481,3 +481,31 @@ async def test_attachment_startup_disables_after_malformed_real_health_reply(mon
     finally:
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_retention_worker_retries_busy_then_resumes_normal_interval(monkeypatch):
+    import asyncio
+
+    from app.services.agent_runtime.task_attachments import AttachmentCapacityError
+
+    recovery = recovery_module()
+    delays = []
+    passes = []
+
+    async def pause(seconds):
+        delays.append(seconds)
+        if len(delays) >= 3:
+            raise asyncio.CancelledError
+
+    async def reconcile(*, due_only):
+        passes.append(due_only)
+        if len(passes) == 1:
+            raise AttachmentCapacityError
+
+    monkeypatch.setattr(recovery, "asyncio", SimpleNamespace(sleep=pause))
+    monkeypatch.setattr(recovery, "reconcile_configured_storage", reconcile)
+    with pytest.raises(asyncio.CancelledError):
+        await recovery.retention_loop()
+    assert delays == [300, 30, 300]
+    assert passes == [True, True]

@@ -95,6 +95,7 @@ const SupplierComparison: React.FC<SupplierComparisonProps> = ({ supplierIds, pr
         columns={columns}
         dataSource={tableData}
         pagination={false}
+        scroll={{ x: "max-content" }}
         size="small"
         rowKey="dimension"
       />

@@ -67,13 +67,6 @@ async def resolve_document_scope(
     return row[0], row[1]
 
 
-async def resolve_document_factory_id(
-    db: AsyncSession, document_type: str, document_id: uuid.UUID
-) -> uuid.UUID:
-    """Keep the existing factory-only resolver contract for FMEA admission."""
-    return (await resolve_document_scope(db, document_type, document_id))[0]
-
-
 async def delete_session(
     db: AsyncSession,
     document_type: str,

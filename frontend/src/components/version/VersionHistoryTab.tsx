@@ -118,7 +118,7 @@ export default function VersionHistoryTab({
         }}
       >
         <Space>
-          <span style={{ color: "#666" }}>{t("history.majorOnly")}</span>
+          <span style={{ color: "var(--qf-text-secondary)" }}>{t("history.majorOnly")}</span>
           <Switch
             checked={majorOnly}
             onChange={setMajorOnly}
@@ -202,7 +202,7 @@ export default function VersionHistoryTab({
                     </Space>
                   </div>
                   {v.change_summary && (
-                    <div style={{ color: "#666", fontSize: 13, marginTop: 4 }}>
+                    <div style={{ color: "var(--qf-text-secondary)", fontSize: 13, marginTop: 4 }}>
                       {v.change_summary}
                     </div>
                   )}

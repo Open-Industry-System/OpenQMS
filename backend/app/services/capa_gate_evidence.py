@@ -148,11 +148,39 @@ async def _confirmed_causes(db: AsyncSession, capa: CAPAEightD) -> list[CapaRoot
     )))
 
 
+async def visible_actions(db: AsyncSession, capa: CAPAEightD, scope) -> list[dict]:
+    from app.services.capa_d5_measures import action_measures
+    from app.services.capa_verification_sources import authorize_verifications
+
+    actions = records(capa, "corrective_actions")
+    visible = None
+    if any(row.get("measure_id") for row in actions):
+        visible = await action_measures(db, scope, capa.report_id)
+        actions = [row for row in actions if not row.get("measure_id")
+                   or visible.get(row["measure_id"]) == row["verification_id"]]
+    for verification_id in {row["verification_id"] for row in actions}:
+        await authorize_verifications(db, capa.report_id, actor_id=scope.user.user_id,
+            verification_id=uuid.UUID(verification_id))
+    if visible is not None and visible != await action_measures(db, scope, capa.report_id):
+        raise PermissionError("D5 view changed")
+    return actions
+
+
 async def add_action(db: AsyncSession, capa: CAPAEightD, request: CorrectiveAction, actor_id: uuid.UUID) -> dict:
     if capa.status != "D5_CORRECTION":
         raise ValueError("永久纠正措施须在 D5 阶段登记")
     from app.services.capa_verification_sources import authorize_verifications
 
+    if request.measure_id:
+        from types import SimpleNamespace
+
+        from app.core.permissions import PermissionLevel
+        from app.services.capa_current_access import current_capa_actor_access
+        from app.services.capa_d5_correction_material import complete_material_version
+        from app.services.capa_d5_measures import action_measures
+
+        scope = SimpleNamespace(user=SimpleNamespace(user_id=actor_id))
+        await complete_material_version(db, scope, capa.report_id, lock=True)
     await authorize_verifications(db, capa.report_id, actor_id=actor_id,
         verification_id=request.verification_id, lock=True)
     cause = await db.scalar(select(CapaRootCauseVerification).where(
@@ -166,16 +194,32 @@ async def add_action(db: AsyncSession, capa: CAPAEightD, request: CorrectiveActi
         raise ValueError("措施必须关联本 8D 已确认的根因")
     if not await active_participant(db, request.owner_id, capa.factory_id, capa.product_line_code):
         raise ValueError("纠正责任人须有当前厂线的有效授权")
-    entry = request.model_dump(mode="json") | {"action_id": str(uuid.uuid4()), "cause": cause.root_cause_text,
-                                               "created_by": str(actor_id), "created_at": datetime.now(UTC).isoformat()}
+    entry = request.model_dump(mode="json", exclude_none=True, exclude={"expected_measure_version"})
+    entry.update(action_id=str(uuid.uuid4()), created_by=str(actor_id), created_at=datetime.now(UTC).isoformat())
+    if request.measure_id:
+        await current_capa_actor_access(db, actor_id, PermissionLevel.EDIT)
+        await action_measures(db, scope, capa.report_id, request=request)
+        if any(row.get("measure_id") == entry["measure_id"] for row in records(capa, "corrective_actions")):
+            raise ValueError("该措施已登记执行信息")
+    else:
+        entry["cause"] = cause.root_cause_text
     _record(capa, "corrective_actions", entry)
-    await _commit(db, capa, actor_id, "D5_ACTION_RECORDED", {"action_id": entry["action_id"], "verification_id": entry["verification_id"]})
+    changes = {key: entry[key] for key in ("action_id", "verification_id", "measure_id") if key in entry}
+    await _commit(db, capa, actor_id, "D5_ACTION_RECORDED", changes)
     return entry
 
 
 async def require_actions(db: AsyncSession, capa: CAPAEightD) -> None:
     causes = await _confirmed_causes(db, capa)
-    actions = {entry["verification_id"] for entry in records(capa, "corrective_actions")}
+    entries = records(capa, "corrective_actions")
+    linked = [entry for entry in entries if entry.get("measure_id")]
+    if linked:
+        from app.services.capa_d5_measures import business_measures
+
+        measures = await business_measures(db, capa.report_id)
+        if any(measures.get(entry["measure_id"]) != entry["verification_id"] for entry in linked):
+            raise ValueError("正式措施与已确认根因的关联无效")
+    actions = {entry["verification_id"] for entry in entries}
     if not causes or any(str(cause.verification_id) not in actions for cause in causes):
         raise ValueError("D5 每项已确认根因都须有永久措施、责任人及验证方式")
 

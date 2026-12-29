@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { expect, test as base, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { expect, test as base, type Locator, type Page, type TestInfo } from "../../fixtures/contrast";
 import { getSeedState } from "../../fixtures/seed-state";
 import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
 import { prepareSupplierAdmission } from "../../helpers/supplier-admission";

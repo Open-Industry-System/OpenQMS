@@ -1,7 +1,7 @@
 import pytest
 
 from app.services.agent import harness
-from app.services.agent.tools import demo
+from tests.services.agent import demo
 
 
 @pytest.mark.asyncio

@@ -1,20 +1,20 @@
 """Durable target-bound task creation; this service never dispatches a run."""
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import RequestScope
 from app.config import settings
-from app.core.tenant_transaction import TenantBinding
+from app.core.deps import RequestScope
 from app.core.permissions import Module, PermissionLevel
+from app.core.tenant_transaction import TenantBinding
+from app.models.agent_d4_recovery import D4TaskParentGrant
+from app.models.agent_derived_source import AgentPluginDerivedSourceScope, AgentTaskDerivedSourceScope
 from app.models.agent_plugin import AgentPluginGrant, AgentPluginInstallation
 from app.models.agent_task import AgentRun, AgentTask, AgentTaskGrant, AgentTaskMessage
 from app.models.agent_task_request import AgentTaskSourceRequest
-from app.models.agent_d4_recovery import D4TaskParentGrant
-from app.models.agent_derived_source import AgentPluginDerivedSourceScope, AgentTaskDerivedSourceScope
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.schemas.agent_plugin import PluginManifest
@@ -22,13 +22,18 @@ from app.schemas.agent_task import ApprovalMode, TaskCreate
 from app.services.agent.permissions.access import authorize
 from app.services.agent.permissions.catalog import EVIDENCE_MODULES, get_capability
 from app.services.agent.permissions.types import AccessAttempt, ApprovalFloor, Grant
-from app.services.capa_current_access import require_business_namespace, current_capa_access, capa_target_filters
 from app.services.agent_runtime import evidence_readers, task_updates
-from app.services.agent_runtime.deployment_profiles import select_runtime_admission
-from app.services.agent_runtime.deployment_profiles import PROFILES
+from app.services.agent_runtime.deployment_profiles import PROFILES, select_runtime_admission
+from app.services.agent_runtime.derived_source_grants import (
+    current_source_for_target,
+    matches_request_fingerprint,
+    request_source_fingerprint,
+    scope_from_row,
+    validate_explicit_source,
+)
 from app.services.agent_runtime.local_d4_text_policy import TEXT_PLUGIN_KEY
-from app.services.agent_runtime.derived_source_grants import (matches_request_fingerprint,
-    request_source_fingerprint, validate_explicit_source, current_source_for_target, scope_from_row)
+from app.services.agent_runtime.message_delivery_policy import START_MESSAGE, revision_instructions
+from app.services.capa_current_access import capa_target_filters, current_capa_access, require_business_namespace
 
 TARGET_SUMMARY = "capa.d4.summary.masked.v1"
 
@@ -252,6 +257,13 @@ async def _existing(db, user_id, request_key, report_id, installation_id, initia
     return task
 
 
+TASKS_PER_HOUR = 60
+
+
+class TaskCreationLimit(ValueError):
+    """The initiating user has exhausted their new-task allowance."""
+
+
 async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
                        installation_id: UUID, request_key: str, initial_text: str,
                        approval_mode: ApprovalMode = "manual", *, derived_source_scope=None, model_deployment_id=None) -> AgentTask:
@@ -267,6 +279,8 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
     selected_model = await model_egress.deployment(
         db, request.model_deployment_id, installation_id=plugin.installation_id
     ) if is_r5 else None
+    profile = None if selected_model is None else model_egress.deployment_profile(selected_model)
+    revision = revision_instructions(request.initial_text, profile)
     is_text = plugin.plugin_key == TEXT_PLUGIN_KEY or is_r5
     fingerprint = None
     requested_source = None
@@ -278,16 +292,32 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
                                                  scope.user.user_id, request)
     elif request.derived_source_scope is not None:
         raise ValueError('Source scope unsupported')
-    existing = await _existing(db, scope.user.user_id, request.request_key,
-        request.report_id, request.installation_id, request.initial_text, fingerprint, request.model_deployment_id, request.approval_mode)
+    # Even attachment-free launches create durable state. Avoid waiting for a
+    # concurrent creation on ordinary retries, then recheck under the lock so
+    # two simultaneous requests for the last slot remain idempotent.
+    lookup = (db, scope.user.user_id, request.request_key, request.report_id, request.installation_id,
+              request.initial_text, fingerprint, request.model_deployment_id, request.approval_mode)
+    existing = await _existing(*lookup)
     if existing is not None:
         return existing
+    await db.execute(text(
+        "SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || '/agent-create/' || :actor, 0))"
+    ), {"actor": str(scope.user.user_id)})
+    existing = await _existing(*lookup)
+    if existing is not None:
+        return existing
+    count = await db.scalar(select(func.count()).select_from(AgentTask).where(
+        AgentTask.initiator_id == scope.user.user_id,
+        AgentTask.created_at >= func.statement_timestamp() - timedelta(hours=1),
+    ))
+    if count >= TASKS_PER_HOUR:
+        raise TaskCreationLimit("task creation capacity reached")
     if is_r5:
         from app.services.capa_entry_switch import admit, require_generation_enabled
         await admit(db, "current")
         require_generation_enabled()
     source_validator = validate_explicit_source
-    if selected_model is not None and model_egress.deployment_profile(selected_model) == model_egress.D4_PROFILE:
+    if profile == model_egress.D4_PROFILE:
         from app.services.agent_runtime.derived_source_grants import validate_d4_input_source
         source_validator = validate_d4_input_source
     if is_text and request.derived_source_scope is not None:
@@ -301,7 +331,7 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
             .execution_options(populate_existing=True))).all()) if is_text else []
     task_id = uuid4()
     trial = trial_for_target(db, plugin, scope.user.user_id, capa)
-    if selected_model is not None and model_egress.deployment_profile(selected_model) == model_egress.D4_PROFILE:
+    if profile == model_egress.D4_PROFILE:
         current_source = requested_source
     else:
         current_source = await current_source_for_target(db, scope, capa) if is_text else None
@@ -309,7 +339,11 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
     # coordinates. Bind it to the one current visible proof, then apply the
     # same source validation and plugin/task intersection as an explicit input.
     # Free chat and the older text profile retain their existing contracts.
-    if (is_r5 and request.initial_text == 'deliver_d4_root_cause_candidate_v1'
+    if revision and profile == model_egress.R6_PROFILE:
+        if current_source is None or requested_source not in (None, current_source):
+            raise PermissionError('D5 source unavailable')
+        requested_source = await validate_explicit_source(db, scope, capa, current_source)
+    elif (is_r5 and request.initial_text == START_MESSAGE
             and request.derived_source_scope is None and current_source is not None):
         requested_source = await validate_explicit_source(db, scope, capa, current_source)
     evidence_scopes = await evidence_readers.grant_scopes(db, plugin_grants) if trial is not None else {}

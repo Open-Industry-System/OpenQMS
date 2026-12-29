@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { expect, test as base, type Page, type TestInfo } from "@playwright/test";
+import { expect, test as base, type Page, type TestInfo } from "../../fixtures/contrast";
 import { getSeedState } from "../../fixtures/seed-state";
 import { dfmeaSession as seededSession } from "../../helpers/dfmea-session";
 
@@ -25,7 +25,7 @@ type Context = {
 };
 
 const test = base.extend<{ cq: Context }>({
-  cq: async ({ page }, use) => {
+  cq: async ({ page }, provideContext) => {
     const seed = await getSeedState();
     const line = seed.product_lines.find(item => item.code === lineCode);
     if (!line) throw new Error("缺少客诉与 RMA 验收产品线");
@@ -57,7 +57,7 @@ const test = base.extend<{ cq: Context }>({
       localStorage.setItem("current_factory_id", factoryId);
       localStorage.setItem("openqms_product_line", line);
     }, { factoryId: line.factory_id, line: line.code });
-    await use({
+    await provideContext({
       admin, factoryId: line.factory_id, customerId: customer.customer_id,
       openComplaint: complaint("OPEN"), respondedComplaint: complaint("RESPONDED"), closedComplaint: complaint("CLOSED"),
       openRma: rma("OPEN"), pendingRma: rma("PENDING"), closedRma: rma("CLOSED"),
@@ -81,20 +81,14 @@ async function openDetail(page: Page, resource: "complaints" | "rma", id: string
   return main;
 }
 
-async function confirmClosureIsBlocked(page: Page, cq: Context, path: string, originalStatus: string) {
-  const close = page.getByRole("main").getByRole("button", { name: /^关\s*闭$/ });
-  if ((await close.count()) && await close.isEnabled()) {
-    const waitForRequest = page.waitForResponse(response =>
-      response.request().method() === "POST" && new URL(response.url()).pathname === `/api${path}/close`,
-    { timeout: 4000 }).catch(() => null);
-    await close.click();
-    const confirm = page.getByRole("dialog").getByRole("button", { name: /^(?:确\s*认|确\s*定|关\s*闭|确认结案)$/ });
-    if (await confirm.isVisible() && await confirm.isEnabled()) await confirm.click();
-    const response = await waitForRequest;
-    if (response) expect.soft(response.ok(), "缺少结案证据时拒绝关闭请求").toBe(false);
-  }
-  const current = await cq.admin.get<{ status: string }>(path, { params: { factory_id: cq.factoryId } });
-  expect(current.data.status, "缺少结案证据时保留原状态").toBe(originalStatus);
+async function expectClosureUnchanged(cq: Context, path: string, originalStatus: string) {
+  const { data } = await cq.admin.get<{ status: string; closed_at: string | null }>(path, {
+    params: { factory_id: cq.factoryId },
+    // 表单操作期间，准备数据时的空闲连接可能已被服务端关闭。回读使用新连接。
+    httpAgent: false,
+  });
+  expect(data.status, "缺少结案证据时保留原状态").toBe(originalStatus);
+  expect(data.closed_at).toBeNull();
 }
 
 async function verifyDownload(page: Page, info: TestInfo, number: string, kind: "客诉" | "RMA") {
@@ -129,8 +123,9 @@ test.describe("客诉与退货业务门禁", () => {
   test("CQ-06 仅标记已回复的客诉不能结案", async ({ page, cq }) => {
     const complaint = cq.respondedComplaint;
     expect(complaint.status, "请初始化独立数据库中的结案负例").toBe("responded");
-    await openDetail(page, "complaints", complaint.complaint_id, complaint.complaint_no);
-    await confirmClosureIsBlocked(page, cq, `/customer-complaints/${complaint.complaint_id}`, "responded");
+    const main = await openDetail(page, "complaints", complaint.complaint_id, complaint.complaint_no);
+    await expect(main.getByRole("button", { name: /^关\s*闭$/ })).toBeDisabled();
+    await expectClosureUnchanged(cq, `/customer-complaints/${complaint.complaint_id}`, "responded");
   });
 
   test("CQ-06 已送达终稿及实际结案凭证可从详情审批结案", async ({ page, cq }) => {
@@ -189,8 +184,23 @@ test.describe("客诉与退货业务门禁", () => {
   test("CQ-14 等待措施的 RMA 缺少实收与处置凭证时不能关闭", async ({ page, cq }) => {
     const rma = cq.pendingRma;
     expect(rma.status, "请初始化独立数据库中的退货结案负例").toBe("action_pending");
-    await openDetail(page, "rma", rma.rma_id, rma.rma_no);
-    await confirmClosureIsBlocked(page, cq, `/rma-records/${rma.rma_id}`, "action_pending");
+    const main = await openDetail(page, "rma", rma.rma_id, rma.rma_no);
+    const path = `/rma-records/${rma.rma_id}`;
+    let closeRequests = 0;
+    page.on("request", request => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === `/api${path}/close`) closeRequests++;
+    });
+    await main.getByRole("button", { name: /^关\s*闭$/ }).click();
+    const dialog = page.getByRole("dialog", { name: "RMA 结案凭证" });
+    await dialog.getByRole("spinbutton", { name: "实收数量" }).fill("2");
+    await dialog.getByRole("spinbutton", { name: "已处置数量" }).fill("2");
+    await dialog.getByRole("textbox", { name: "结案结论" }).fill("缺少实收与处置凭证");
+    await dialog.getByRole("button", { name: "确认结案" }).click();
+    for (const name of ["实收凭证编号", "处置执行凭证编号"]) {
+      await expect(dialog.getByRole("textbox", { name })).toHaveAttribute("aria-invalid", "true");
+    }
+    await expectClosureUnchanged(cq, path, "action_pending");
+    expect(closeRequests, "凭证缺失时表单应阻止提交").toBe(0);
   });
 
   test("CQ-14 审批人核对实收与处置数量后凭证结案", async ({ page, cq }) => {

@@ -21,6 +21,7 @@ import { usePermission } from "../../hooks/usePermission";
 import SupplierBadge from "../../components/cross-links/SupplierBadge";
 import RelatedFMEALink from "../../components/cross-links/RelatedFMEALink";
 import { DataCard, PageShell, StatusBadge } from "../../components/design";
+import "./customerQuality.css";
 import ComplaintEvidencePanel from "./ComplaintEvidencePanel";
 import CloseoutDownloadButton from "./CloseoutDownloadButton";
 import ComplaintImpactPanel from "./ComplaintImpactPanel";
@@ -68,7 +69,8 @@ export default function ComplaintDetailPage() {
   const [decision, setDecision] = useState<"cancel" | "reopen">();
   const [deciding, setDeciding] = useState(false);
 
-  const { canEdit, canApprove } = usePermission();
+  const { canView, canCreate, canEdit, canApprove } = usePermission();
+  const canCreate8D = canEdit("customer_quality") && canCreate("capa");
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -125,9 +127,9 @@ export default function ComplaintDetailPage() {
   const handleLinks = async (values: { capa_ref_id?: string; fmea_ref_id?: string; capa_document_no?: string }) => {
     if (!id) return;
     try {
-      if (values.capa_ref_id) await linkComplaintCAPA(id, values.capa_ref_id);
-      if (values.fmea_ref_id) await linkComplaintFMEA(id, values.fmea_ref_id);
-      if (values.capa_document_no) await createCAPAFromComplaint(id, values.capa_document_no);
+      if (canView("capa") && values.capa_ref_id) await linkComplaintCAPA(id, values.capa_ref_id);
+      if (canView("fmea") && values.fmea_ref_id) await linkComplaintFMEA(id, values.fmea_ref_id);
+      if (canCreate8D && values.capa_document_no) await createCAPAFromComplaint(id, values.capa_document_no);
       message.success(t("messages.linksUpdated", "关联已更新"));
       await load();
     } catch {
@@ -155,7 +157,7 @@ export default function ComplaintDetailPage() {
   return (
     <PageShell
       title={
-        <Space>
+        <Space wrap>
           <Button onClick={() => navigate("/customer-quality")}>{tc("actions.back", "返回")}</Button>
           <span>{data?.complaint_no || t("page.complaintDetailTitle", "客诉详情")}</span>
           {data && <StatusBadge status={severityVariant(data.severity)}>{data.severity}</StatusBadge>}
@@ -166,12 +168,12 @@ export default function ComplaintDetailPage() {
       }
       actions={
         data?.status === "closed" ? (
-          <Space>
+          <Space wrap>
             {canApprove("customer_quality") && <Button onClick={() => setDecision("reopen")}>{t("evidence.reopenComplaint")}</Button>}
             <CloseoutDownloadButton collection="customer-complaints" id={data.complaint_id} number={data.complaint_no} />
           </Space>
         ) : canEdit('customer_quality') && data ? (
-          <Space>
+          <Space wrap>
             <Button onClick={() => runAction(() => startComplaintInvestigation(data.complaint_id), t("messages.investigationStarted", "已进入调查"))}>{t("actions.investigate", "调查")}</Button>
             {canApprove('customer_quality') && data.status === "investigating" && <Button
               onClick={() => runAction(() => markComplaintResponded(data.complaint_id), t("messages.markedResponded", "已标记回复"))}>{t("actions.markResponded", "已回复")}</Button>}
@@ -196,11 +198,11 @@ export default function ComplaintDetailPage() {
           {data.previous_closures.map((row) => <p key={row.closed_at}>{t("evidence.previousClosure")} · {new Date(row.closed_at).toLocaleString()}</p>)}
         </DataCard>
       )}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 360px", gap: 16 }}>
+      <div className="customer-quality-record">
         <DataCard title={t("form.complaint.complaintNo", "投诉信息")}>
           <Spin spinning={loading}>
             <Form form={form} layout="vertical" onFinish={save} disabled={!canEdit('customer_quality')}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+              <div className="customer-quality-fields">
                 <Form.Item name="category" label={t("form.complaint.category", "分类")}><Select options={[
                   { value: "safety", label: t("category.safety", "安全") },
                   { value: "function", label: t("category.function", "功能") },
@@ -233,12 +235,22 @@ export default function ComplaintDetailPage() {
 
         <DataCard title={t("sections.linksAndEvidence", "关联与证据")}>
           <Form form={linkForm} layout="vertical" onFinish={handleLinks} disabled={!canEdit('customer_quality')}>
-            <Form.Item name="capa_ref_id" label={t("form.links.capaRefId", "关联 CAPA ID")}><Input /></Form.Item>
-            <Form.Item name="fmea_ref_id" label={t("form.links.fmeaRefId", "关联 FMEA ID")}><Input /></Form.Item>
-            <Form.Item name="capa_document_no" label={t("form.links.eightDNo", "新建 8D 编号")}><Input placeholder={t("form.links.eightDPlaceholder", "如 8D-2026-010")} /></Form.Item>
-            {canEdit('customer_quality') && <Button type="primary" htmlType="submit">{t("actions.updateLinks", "更新关联")}</Button>}
+            {canView("capa") && (
+              <Form.Item preserve={false} name="capa_ref_id" label={t("form.links.capaRefId", "关联 CAPA ID")}><Input /></Form.Item>
+            )}
+            {canView("fmea") && (
+              <Form.Item preserve={false} name="fmea_ref_id" label={t("form.links.fmeaRefId", "关联 FMEA ID")}><Input /></Form.Item>
+            )}
+            {canCreate8D && (
+              <Form.Item name="capa_document_no" preserve={false} label={t("form.links.eightDNo", "新建 8D 编号")}>
+                <Input placeholder={t("form.links.eightDPlaceholder", "如 8D-2026-010")} />
+              </Form.Item>
+            )}
+            {canEdit("customer_quality") && (canView("capa") || canView("fmea")) && (
+              <Button type="primary" htmlType="submit">{t("actions.updateLinks", "更新关联")}</Button>
+            )}
           </Form>
-          <pre style={{ marginTop: 16, whiteSpace: "pre-wrap" }}>
+          <pre style={{ marginTop: 16, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
             {JSON.stringify(data?.attachments || [], null, 2)}
           </pre>
         </DataCard>

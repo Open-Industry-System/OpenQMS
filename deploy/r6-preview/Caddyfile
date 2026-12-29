@@ -1,8 +1,36 @@
 {
+	servers {
+		trusted_proxies static {$PREVIEW_EDGE_IP:127.0.0.1}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+		timeouts {
+			read_header 10s
+			read_body 130s
+			idle 2m
+		}
+	}
 	admin off
 	auto_https off
 }
 :8080 {
+	# Absolute ceiling includes the 20 MiB attachment plus multipart framing.
+	request_body /api/* {
+		max_size 21037056
+	}
+	@ordinary_api {
+		path /api/*
+		not path /api/agent/tasks/*/attachments /api/agent/tasks/*/attachments/ /api/ppap/*/elements/*/evidence /api/ppap/*/elements/*/evidence/ /api/suppliers/import* /api/iqc/materials/import* /api/spc/inspection-characteristics/*/samples/import* /api/fmea/*
+	}
+	request_body @ordinary_api {
+		max_size 2097152
+	}
+	request_body /api/fmea/* {
+		max_size 3145728
+	}
+	@ppap_evidence path /api/ppap/*/elements/*/evidence /api/ppap/*/elements/*/evidence/
+	request_body @ppap_evidence {
+		max_size 10551296
+	}
 	@excel_imports {
 		method POST
 		path /api/suppliers/import /api/suppliers/import/ /api/iqc/materials/import /api/iqc/materials/import/ /api/spc/inspection-characteristics/*/samples/import /api/spc/inspection-characteristics/*/samples/import/
@@ -11,71 +39,113 @@
 		max_size 10551296
 	}
 
-	# Public demo passwords are not permission to spend the trial budget.
-	# Keep both browser secrets out of the SPA, backend and request logs.
-	handle /__r6/open {
+	# A report deep link must survive the candidate SPA's fixed login redirect.
+	# The query marker affects navigation only. API access always checks the actor.
+	handle /__r6/* {
+		respond 404
+	}
+	@entry {
+		method GET
+		path /capa/{$R6_REPORT_ID}
+		not query r6=1
+	}
+	handle @entry {
 		header Cache-Control no-store
 		header Content-Type "text/html; charset=utf-8"
-		header Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+		header Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'"
 		respond <<HTML
-		<!doctype html><meta charset="utf-8"><title>OpenQMS 共享验收</title>
-		<p>正在验证本轮验收链接…</p>
-		<script>
-		const grant = location.hash.slice(1);
-		history.replaceState(null, "", location.pathname);
-		async function authorize() {
-		  if (location.protocol !== "https:" || !/^[A-Za-z0-9_-]{48}$/.test(grant)) return false;
-		  const result = await fetch("/__r6/authorize", {
-		    method: "POST", headers: {"X-R6-Browser-Grant": grant}, redirect: "error"
-		  });
-		  return result.status === 204;
+		<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>OpenQMS · 8D 报告验收</title>
+		<style>body{margin:0}iframe{display:block;width:100%;height:100dvh;border:0}</style>
+		<body><script>
+		const report = '/capa/{$R6_REPORT_ID}?r6=1';
+		if (localStorage.getItem('access_token')) {
+		  location.replace(report);
+		} else {
+		  const login = document.createElement('iframe');
+		  login.title = '登录 OpenQMS';
+		  login.src = '/login';
+		  document.body.append(login);
+		  const watch = setInterval(() => {
+		    if (login.contentWindow.location.pathname === '/dashboard') {
+		      clearInterval(watch);
+		      location.replace(report);
+		    }
+		  }, 150);
 		}
-		authorize().catch(() => false).then(ok => {
-		  if (ok) location.replace("/login");
-		  else document.querySelector("p").textContent = "验收链接无效或已过期。请向本轮验收负责人获取私密链接。";
-		});
-		</script>
+		</script></body></html>
 		HTML
 	}
-	handle /__r6/authorize {
-		@valid {
-			method POST
-			expression `int({time.now.unix}) < int({env.R6_BROWSER_EXPIRES}) && size({env.R6_BROWSER_GRANT}) == 48 && {http.request.header.X-R6-Browser-Grant} == {env.R6_BROWSER_GRANT}`
-		}
-		header Cache-Control no-store
-		header @valid Set-Cookie "__Host-OpenQMS-R6={env.R6_BROWSER_SESSION}; Path=/; HttpOnly; Secure; SameSite=Strict"
-		respond @valid 204
-		respond 403
-	}
 	handle /api/* {
-		# Permit ordinary demo sign-in and report reads. Some GET requests
-		# (e.g. semantic search) invoke providers, so opt in by route and verb.
-		@locked {
+		# Ordinary business requests use the same backend permissions as a regular
+		# preview. Keep the public lease out of privileged and model services.
+		@expired {
+			not path /api/health /api/auth/logout
+			expression `int({time.now.unix}) >= int({env.R6_BROWSER_EXPIRES})`
+		}
+		@restricted {
+			path /api/admin* /api/platform* /api/e2e* /api/erp* /api/mes* /api/plm*
+			path /api/search* /api/graph/rebuild* /api/graph/similar*
+			path /api/dashboard/widgets/quality-trend/interpret* /api/management-reviews/*/report/generate*
+			path /api/fmea/*/recommend* /api/fmea/*/lessons-learned*
+		}
+		@accountAdmin {
+			path /api/auth*
+			not path /api/auth/login /api/auth/refresh /api/auth/logout /api/auth/me /api/auth/factories
+		}
+		# The host provisions the lease's factory and line.
+		@tenantSetup {
+			not method GET HEAD
+			path /api/product-lines* /api/group/factories*
+		}
+		# The leased report's evidence stays read-only. Only canonical document
+		# URLs may mutate other FMEAs, to avoid alternate UUID spellings.
+		@sourceWrite {
+			not method GET HEAD
+			path /api/fmea/*
 			not {
-				method POST
-				path /api/auth/login /api/auth/refresh /api/auth/logout
+				path_regexp document ^/api/fmea/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(/.*)?$
+				not path /api/fmea/{$R6_FMEA_ID} /api/fmea/{$R6_FMEA_ID}/*
 			}
+		}
+		@controlled {
+			path /api/agent* /api/capa*
 			not {
 				method GET HEAD
-				path /api/health /api/auth/me /api/auth/factories /api/dashboard /api/dashboard/kpi /api/dashboard/trends /api/dashboard/summary /api/dashboard/alerts /api/dashboard/tasks /api/dashboard/recent-actions /api/dashboard/layout /api/dashboard/widgets /api/capa /api/capa/capabilities /api/capa/supplier-options
+				path /api/capa /api/capa/capabilities /api/capa/supplier-options
 			}
 			not {
 				method GET HEAD
 				path_regexp report ^/api/capa/[0-9a-f-]{36}(/(d4-candidates|d5-proposals|d5-measures|root-cause-verifications|related-fmea|participants|local-closure|corrective-actions|effectiveness-verifications|outcome-review|draft/capabilities))?$
 			}
-			expression `int({time.now.unix}) >= int({env.R6_BROWSER_EXPIRES}) || size({env.R6_BROWSER_SESSION}) != 48 || {http.request.cookie.__Host-OpenQMS-R6} != {env.R6_BROWSER_SESSION}`
 		}
-		@signout {
-			method POST
-			path /api/auth/logout
-		}
-		header @signout Set-Cookie "__Host-OpenQMS-R6=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict"
-		header @locked Content-Type application/json
-		respond @locked `{"detail":"此操作需要本轮验收授权，请用当前浏览器打开私密验收链接。"}` 403
-		reverse_proxy backend:8000 {
-			header_up -Cookie
-			header_up -X-R6-Browser-Grant
-			header_up X-Tenant-ID {$R6_TENANT}
+		route {
+			request_header -Cookie
+			request_header -X-R6-Browser-Grant
+			request_header X-Tenant-ID {$R6_TENANT}
+			respond @expired "本轮验收已到期" 403
+			respond @restricted 403
+			respond @accountAdmin 403
+			respond @tenantSetup 403
+			respond @sourceWrite 403
+			route @controlled {
+				@outside {
+					not {
+						method POST
+						path /api/agent/assistant
+					}
+					not path /api/agent/tasks /api/agent/tasks/* /api/agent/models /api/capa/{$R6_REPORT_ID} /api/capa/{$R6_REPORT_ID}/*
+				}
+				respond @outside 403
+				forward_auth r6-access:18565 {
+					uri /authorize
+				}
+			}
+			reverse_proxy backend:8000 {
+				header_up X-OpenQMS-Proxy {env.PREVIEW_LOGIN_PROXY_TOKEN}
+				header_up X-OpenQMS-Client {client_ip}
+			}
 		}
 	}
 	handle {

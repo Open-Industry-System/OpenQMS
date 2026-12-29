@@ -4,15 +4,27 @@
 
 ## GitHub 配置
 
-创建 `oracle-production` 与 `oracle-preview` environments。两个 environment 配置 `ORACLE_SSH_KEY`（专用部署私钥）与 `ORACLE_KNOWN_HOSTS`（带外核实的主机公钥，禁止运行时盲目信任 ssh-keyscan）。配置 `ORACLE_SSH_TARGET` 为受限部署身份与可达地址；不要复用个人 ubuntu 的无限制密钥。默认 public SSH 22 可以使用，但必须配合限制命令的远端入口或权限足够窄的部署账户。Docker socket/group 等同主机 root 权限，不能作为受限账户方案。
+创建 `oracle-production` 与 `oracle-preview` environments。两个 environment 配置 `ORACLE_SSH_KEY`（专用部署私钥）与 `ORACLE_KNOWN_HOSTS`（带外核实的主机公钥，禁止运行时盲目信任 ssh-keyscan）。配置 `ORACLE_SSH_TARGET` 为 `openqms-deploy@主机标识`，标识须与已核实的主机公钥匹配。不要复用个人管理密钥或授予部署账号 Docker socket 权限。
 
-私网部署可设置 `ORACLE_USE_TAILSCALE=true` 并为两个 environments 配置 `TS_OAUTH_CLIENT_ID` 与 `TS_OAUTH_SECRET`，ACL 仅允许 `tag:openqms-deploy` 到 Oracle SSH。现有个人 Tailscale 会话不能作为 GitHub runner 凭据。缺少 OAuth 配置时不要开启此变量。
+### 生产 SSH 通道
+
+1. 在服务器上为生产部署单独运行仅监听回环地址的 sshd。只接受 `openqms-deploy` 的生产公钥，强制执行 `/usr/local/bin/openqms-deploy-ssh production`，只允许本地转发到 `127.0.0.1:5432`。禁用密码、终端、代理、X11、Unix socket 及远程转发。更换密钥时同步更新该入口的授权文件。
+2. 为该监听地址创建独立的 Cloudflare Tunnel，未知域名返回 404。隧道凭据只保留在服务器上。在 `oracle-production` 环境设置 `ORACLE_PRODUCTION_SSH_TUNNEL` 为专用小写域名，不含协议、端口或路径。工作流校验固定版本的 cloudflared 后用它建立 SSH 连接。`ORACLE_SSH_TARGET` 仅用于选择账号和匹配主机公钥。隧道不可用时发布停止。
+3. 首次切换前保留管理连接。以 main 的自动发布验证租约、传输、备份、构建、数据库转发和上线，核对生产入口日志及发布版本。确认可从 Tailscale 新建管理连接，再关闭公网 TCP 22，复查 HTTPS 和管理连接。发生故障时从管理通道修复隧道并重试当前发布，禁止跳过主机公钥校验。
+
+共享预览沿用独立的 Mac 通道。仅旧版 Oracle 预览可选 `ORACLE_USE_TAILSCALE=true`，需要单独配置预览环境的 `TS_OAUTH_CLIENT_ID`、`TS_OAUTH_SECRET` 和访问规则。生产任务不加入个人 Tailscale 网络。
 
 保护默认分支与工作流/控制脚本 CODEOWNERS，限制 environment 的分支及密钥读取。PR 代码不能提供发布脚本。自动预览仅接受同仓库、仍打开且作者当前具备 write/maintain/admin 权限的 PR；fork、只读作者与过期运行均拒绝。`pull_request_target` 清理仅使用关闭事件编号与受信默认分支的脚本，永不执行 PR checkout。
+
+### 生产扫描器
+
+固定的 ClamAV 镜像为 `linux/amd64`。ARM64 宿主需要先验证 x86-64 兼容执行支持，使用 QEMU 时核对对应 binfmt 规则启用了 `F` 标志。生产健康检查向 `127.0.0.1:3310` 发送 PING 并校验 PONG，避免 `localhost` 优先解析到 IPv6。容器重建后按[附件扫描文档](development/agent-task-attachments.md)从后端核对引擎、病毒库、正常文件和 EICAR 测试结果。
 
 ## 发布身份与并发
 
 `oracle-ci-gate.py` 从 GitHub API 获取成功的 `Test OpenQMS` 工作流、当前 attempt 的必要 job、实际 safe receipts。PR 发布 SHA 是当前 merge ref，要求 merge commit 的双亲严格等于当前 base/head，且全部 api/browser/frontend receipts 与该 SHA 一致。不能用 workflow_run.head_sha 代替测试过的 merge SHA。main 必须仍指向成功测试的 push SHA。
+
+GitHub 会保留同一次工作流历次重跑的同名归档。门禁按当前任务清单中的实际执行时间核对后端、前端和浏览器回执。每个任务必须恰有一份在执行期间创建、未过期且工作流 ID 和分支提交均匹配的归档。单独重跑时，未重跑的任务沿用原执行时间。仅忽略同时早于本轮开始和对应任务开始的旧归档。清单不完整、时间缺失、同轮重复或有效回执不合格都会阻止发布，不能用旧的成功回执补缺。
 
 初次授权发现受信 PR 的 base 已落后于默认分支时，运行摘要会记录 `superseded` 并跳过部署。部署前复查仍会拒绝期间失效的候选提交。回执的 SHA、状态或退出码不合格时，门禁按对应字段报告失败。
 
@@ -21,6 +33,8 @@
 重试只重新发起当前 GET 请求，保留每次请求的 30 秒超时。重试提示写入标准错误，标准输出仍供工作流读取 JSON。权限不足、回执不符、提交过期或重试耗尽都会阻止发布。此机制不会重复执行迁移或上线操作。
 
 控制器在 stage 前与 rollout/publish 前重复授权，等待队列后也重新检查。GitHub concurrency 禁止取消迁移中的发布；主机 flock 进一步约束所有生产与预览操作。GitHub concurrency 队列只保留有限 pending 运行，因此此设计发布最新有效提交，不保证逐个发布所有中间提交。
+
+运行器在配置校验、CI 复核、源码验证、归档打包、受信 Python 环境、独立测试库或主机锁握手阶段失败时，只记录预设的阶段名。独立测试库清理也失败时，清理错误标记为次要失败，保留原始阶段。子进程输出和异常正文可能包含凭据，不会写入这些诊断。
 
 生产保留 [生产部署串行门禁](deployment.md)：不可变 archive、tracked path/hash/mode manifest、image revision/ID、目标运行时数据库身份、独立 GitHub runner 测试库、目标 SSH tunnel，以及 `make deploy-release` 的迁移→检查→preflight→rollout 顺序。测试库必须按照资源注册/标签协议创建，不能复用业务数据库。自动化 `CHECK_CMD` 是受信的实时 CI attestation：必须验证当前成功运行的三个 SDK matrix job，以及 api/browser/frontend 完整 receipts 与精确 SHA。候选分支的 pip/npm/hooks/Makefile/tests 不在持有 SSH 凭据的 runner 上执行；迁移、初始化、preflight 在受限目标应用容器内运行，仅拥有对应数据库凭据，不挂载部署密钥、Docker socket 或控制器源码。人工 `make deploy-release` 的默认 CHECK_CMD 仍是全量 make check。
 
@@ -42,6 +56,6 @@
 
 生产与预览共用 `deploy-oracle-release.sh` 的 registered-test-database + target tunnel/runtime identity + `make deploy-release` 串行门禁。预览初始化位于 checks 之后、preflight 之前：只对空用户库执行 seed，随后对所有非 viewer 用户轮换密码、禁用登录并清除 refresh 字段，撤销其全部 UserRefreshSession；包含 engineer、manager、admin、groupadmin 与 system。随机高权限凭据不打印也不保留；公开只读登录为 viewer / Viewer@2026。安装前完成隔离数据库初始化与实际 TLS 生命周期验收；保持 `ORACLE_PREVIEW_ENABLED` 关闭直至验收通过。
 
-本地验证证据：自动化测试通过（最终数量见 PROGRESS.md）；另在 1 CPU/1 GiB/PIDs 128、只读源码、移除 capabilities 的独立容器中对专用 qms_preview 完成全量迁移、首次初始化、所有非 viewer 默认密码失效及 refresh session 撤销、viewer 登录校验、重复初始化，CAPA doc-gate preflight CLEAN（0 breaks）。该本地测试不证明 Oracle SSH、实际 TLS 或生产 rollout 已完成。
+本地自动化测试通过，详见[历史进度](../PROGRESS-archive-2026-12-13.md)第 793–824 行。另在 1 CPU/1 GiB/PIDs 128、只读源码、移除 capabilities 的独立容器中对专用 qms_preview 完成全量迁移、首次初始化、所有非 viewer 默认密码失效及 refresh session 撤销、viewer 登录校验、重复初始化，CAPA doc-gate preflight CLEAN（0 breaks）。该本地测试不证明 Oracle SSH、实际 TLS 或生产 rollout 已完成。
 
 API receipts 沿用标准后端检查的普通可选依赖 skip 语义。例如已成功 CI 的 selected=4977、passed=4973、skipped=4 保持原始计数，不能把 4 个 skip 当作通过。验证要求非负整数、passed>0、全部 outcome 计数之和等于 selected，且 failed/errors/xfailed/xpassed 为零；显式 browser gate 继续额外要求 skipped=0。

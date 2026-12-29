@@ -130,7 +130,7 @@ export default function ManagementReviewListPage() {
       }
     >
       <DataCard title={t("card.reviewList", "评审清单")}>
-        <Space style={{ marginBottom: 16 }}>
+        <Space wrap style={{ marginBottom: 16 }}>
           <Select
             allowClear placeholder={t("filter.statusPlaceholder", "状态筛选")} style={{ width: 150 }}
             value={statusFilter}

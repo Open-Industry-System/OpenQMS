@@ -2,7 +2,7 @@
 
 OpenQMS is a modular quality management platform for manufacturers. It supports IATF 16949 quality workflows across FMEA, control plans, incoming inspection, statistical process control, and 8D corrective action.
 
-**[中文文档 →](README.md)**
+**[Try the live demo](https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_en&utm_campaign=openqms_demo)** · **[中文文档 →](README.md)**
 
 ## How business modules work with AI agents
 
@@ -46,7 +46,7 @@ In the opt-in 8D agent pilot, an employee can select an approved model deploymen
 
 | Layer | Technology |
 |-------|------------|
-| Backend | Python 3.11 / FastAPI 0.115 (async) / SQLAlchemy 2.0 (async) / PostgreSQL 15 / Redis 7 |
+| Backend | Python 3.11 / FastAPI 0.115 (async) / SQLAlchemy 2.0 (async) / PostgreSQL 15 / Redis 7 (optional for development) |
 | Frontend | React 18 / TypeScript 5.6 / Vite 5.4 / Ant Design 5.21 |
 | Infrastructure | Docker Compose / Alembic (migrations) / Neo4j 5 (knowledge graph) / Ollama (AI recommendations) |
 
@@ -59,18 +59,22 @@ In the opt-in 8D agent pilot, an employee can select an approved model deploymen
 - [Docker](https://www.docker.com/get-started) with Docker Compose
 - 4 GB+ available memory (Neo4j + Ollama each use 256–512 MB)
 
+New development stacks need Python 3 to generate credentials. For existing volumes see the [upgrade notes](docs/en/deployment.md).
+
 ### 1. Start Services
 
 ```bash
-git clone https://github.com/your-org/OpenQMS.git
+git clone https://github.com/Open-Industry-System/OpenQMS.git
 cd OpenQMS
-docker compose up -d db redis neo4j
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
+python3 scripts/init-dev-env.py  # fresh checkout only
+docker compose up -d db neo4j
 ```
 
 Wait for all containers to become healthy (about 30 seconds):
 
 ```bash
-docker compose ps   # Confirm db/redis/neo4j are healthy
+docker compose ps   # Confirm db/neo4j are healthy
 ```
 
 ### 2. Initialize the Database
@@ -92,6 +96,8 @@ After applying migrations and importing the demo data, start the complete applic
 ```bash
 docker compose up -d
 ```
+
+Development and E2E skip Redis by default. For Agent short-term memory tests, run `docker compose up -d --wait redis`.
 
 ### 4. Access the System
 
@@ -189,4 +195,6 @@ The following seed accounts are for local development only:
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+OpenQMS uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). This source-available license allows use, modification, distribution, and commercial use by everyone except Anthropic and the other parties defined in Section 2. Redistributors must retain the copyright notice, permission notice, and Section 2. Derivative works remain subject to Section 2.
+
+Independent users may choose their own tools, including Claude Code, for their own purposes. This gives Anthropic no right to retain the work or use it for training or evaluation. Versions previously released under MIT remain under MIT.

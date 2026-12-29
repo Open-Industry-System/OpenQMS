@@ -139,6 +139,23 @@ def test_automatic_workflow_is_secretless_on_main_pushes_and_main_pull_requests(
             assert env.get(key) == ''
 
 
+@pytest.mark.parametrize(('job_name', 'consumer'), [
+    ('backend-gates', 'Run backend module gates'),
+    ('browser-protection', 'Run Agent browser module gate'),
+])
+def test_pi_runtime_is_installed_before_agent_tests(job_name: str, consumer: str) -> None:
+    steps = _named_steps(_jobs(_load_workflow(AUTOMATIC_PATH))[job_name])
+    node = steps['Set up Node.js']
+    pi = steps['Install locked Pi Agent dependencies']
+    assert node['with']['node-version'] == '22.23.2'
+    assert 'backend/pi-agent/package-lock.json' in node['with']['cache-dependency-path'].splitlines()
+    assert 'if' not in node and 'if' not in pi
+    assert pi['working-directory'] == 'backend/pi-agent'
+    assert 'npm ci --omit=dev --ignore-scripts' in pi['run']
+    order = list(steps)
+    assert order.index('Set up Node.js') < order.index('Install locked Pi Agent dependencies') < order.index(consumer)
+
+
 def test_backend_uses_a_verified_random_port_database_before_every_database_consumer() -> None:
     backend = _jobs(_load_workflow(AUTOMATIC_PATH))['backend-gates']
     _postgres_environment(backend, 'backend-gates')
@@ -160,6 +177,16 @@ def test_backend_uses_a_verified_random_port_database_before_every_database_cons
     ]
     assert '-m tests.ci.prepare_database' in (ROOT / 'Makefile').read_text()
     _assert_disabled_provider_environment(prepare)
+
+
+def test_frontend_typecheck_must_pass_before_bundling() -> None:
+    steps = _named_steps(_jobs(_load_workflow(AUTOMATIC_PATH))['frontend-checks'])
+    assert list(steps).index('TypeScript check') < list(steps).index('Build check')
+    for name, kind in [('TypeScript check', 'tsc'), ('Build check', 'build')]:
+        step = steps[name]
+        assert f'-m tests.ci.acceptance_evidence frontend {kind}' in str(step['run'])
+        assert not step.get('continue-on-error')
+        assert 'if' not in step
 
 
 def test_frontend_uses_its_lockfile_without_falling_back_to_npm_install() -> None:
@@ -399,8 +426,8 @@ def _assert_safe_expressions(workflow: Mapping[str, object]) -> None:
         steps = _named_steps(sdk)
         setup = steps['Set up SDK Python']
         upload = steps['Upload SDK safe receipts']
-        assert setup['uses'] == 'actions/setup-python@v5'
-        assert upload['uses'] == 'actions/upload-artifact@v4'
+        assert setup['uses'] == 'actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065'
+        assert upload['uses'] == 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
         assert setup['with']['python-version'] == '${{ matrix.python-version }}'
         assert upload['with']['name'] == 'sdk-checks-${{ matrix.python-version }}-evidence'
         # Exempt only these two validated fields, never the rest of the workflow.
@@ -574,7 +601,7 @@ def test_r5_native_trial_is_manual_and_separate_from_portable_pr_checks() -> Non
     native = _jobs(workflow)['r5-native']
     assert native['needs'] == ['preflight']
     assert 'if' not in native and 'continue-on-error' not in native
-    assert native['runs-on'] == ['self-hosted', 'macOS', 'openqms-r5-sandbox']
+    assert native['runs-on'] == ['self-hosted', 'macOS', 'openqms-r5-sandbox', 'r5-${{ github.run_id }}-${{ github.run_attempt }}']
     checkout = next(step for step in _steps(native) if str(step.get('uses', '')).startswith('actions/checkout@'))
     assert checkout['with']['ref'] == '${{ needs.preflight.outputs.frozen_sha }}'
     _assert_secretless(native)

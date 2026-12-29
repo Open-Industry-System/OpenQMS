@@ -903,7 +903,7 @@ export default function ControlPlanEditorPage() {
         { key: "editor", label: t("pageTitle.controlPlanEditor"), children: <>
 
       {/* Action buttons */}
-      <Space style={{ marginBottom: 16 }}>
+      <Space wrap style={{ marginBottom: 16 }}>
         <Button
           type="primary"
           icon={<SaveOutlined />}
@@ -981,8 +981,8 @@ export default function ControlPlanEditorPage() {
 
       {/* Header info card */}
       <DataCard title={t("card.basicInfo")} style={{ marginBottom: 16 }}>
-        <Row gutter={24}>
-          <Col span={12}>
+        <Row gutter={[24, 12]}>
+          <Col xs={24} md={12}>
             <div style={{ marginBottom: 12 }}>
               <Text type="secondary">{t("form.title")}</Text>
               <Input
@@ -1038,7 +1038,7 @@ export default function ControlPlanEditorPage() {
               />
             </div>
           </Col>
-          <Col span={12}>
+          <Col xs={24} md={12}>
             <div style={{ marginBottom: 12 }}>
               <Text type="secondary">{t("form.orgFactory")}</Text>
               <Input

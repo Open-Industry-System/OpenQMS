@@ -58,8 +58,8 @@ export async function submitQualityGoal(id: string): Promise<QualityGoal> {
   return resp.data;
 }
 
-export async function withdrawQualityGoal(id: string): Promise<QualityGoal> {
-  const resp = await client.post(`/quality-goals/${id}/withdraw`);
+export async function withdrawQualityGoal(id: string, version?: number): Promise<QualityGoal> {
+  const resp = await client.post(`/quality-goals/${id}/withdraw`, { version });
   return resp.data;
 }
 
@@ -68,8 +68,8 @@ export async function approveQualityGoal(id: string, version?: number): Promise<
   return resp.data;
 }
 
-export async function rejectQualityGoal(id: string, reject_reason: string): Promise<QualityGoal> {
-  const resp = await client.post(`/quality-goals/${id}/reject`, { reject_reason });
+export async function rejectQualityGoal(id: string, reject_reason: string, version?: number): Promise<QualityGoal> {
+  const resp = await client.post(`/quality-goals/${id}/reject`, { reject_reason, version });
   return resp.data;
 }
 

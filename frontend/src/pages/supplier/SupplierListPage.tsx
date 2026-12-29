@@ -280,13 +280,13 @@ export default function SupplierListPage() {
         </Space>
       }
     >
-      <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col span={6}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+        <Col xs={12} lg={6}>
           <DataCard title={null}>
             <Statistic title={t("list.stats.total")} value={stats.total_count} />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={null}>
             <Statistic
               title={t("status.pending_review")}
@@ -295,7 +295,7 @@ export default function SupplierListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard title={null}>
             <Statistic
               title={t("status.approved")}
@@ -304,7 +304,7 @@ export default function SupplierListPage() {
             />
           </DataCard>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <DataCard
             title={null}
             style={{ cursor: "pointer" }}

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import check_factory_access, check_product_line_access, is_factory_visible, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import authorize_object, check_factory_access, check_product_line_access, is_factory_visible, resolve_create_factory_id, validate_factory_invariant
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.core.tenant import tenant_schema
 from app.database import get_db
@@ -71,6 +71,7 @@ from app.schemas.capa_d5_staff import D5Adopt, D5Withdraw
 from app.schemas.capa_outcome_review import CapaOutcomeReview
 from app.schemas.capa_ppt import PptExportDetailResponse
 from app.schemas.capa_verification import (
+    D5SourceConfirmation, D5SourceReview,
     AdoptRequest, AdoptResponse, D7AutoFillRequest, D7AutoFillResponse,
     D7NodeActionCreate, D7NodeActionResponse,
     VerificationCreate, VerificationCreatedResponse, VerificationResponse, VerificationUpdate,
@@ -105,13 +106,15 @@ class VerificationDeclarationRoute(APIRoute):
     """Only the new declaration branch suppresses validation input echoes."""
     def get_route_handler(self):
         original = super().get_route_handler()
-        if self.endpoint.__name__ != 'create_verification_ep':
+        if self.endpoint.__name__ not in {'create_verification_ep', 'confirm_d5_source'}:
             return original
 
         async def handle(request):
             try:
                 return await original(request)
             except RequestValidationError as exc:
+                if self.endpoint.__name__ == 'confirm_d5_source':
+                    raise HTTPException(422, 'Invalid source confirmation') from None
                 if isinstance(exc.body, dict) and 'source_declaration' in exc.body:
                     # Pydantic still owns declaration/request structure (422).
                     # Only a well-formed, present declaration with source_ref's
@@ -351,7 +354,7 @@ async def create_capa(
 
 @router.get("/by-fmea-node/{fmea_id}")
 async def get_capas_by_fmea_node(
-    fmea_id: str,
+    fmea_id: uuid.UUID,
     fmea_node_id: str | None = None,
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
@@ -359,27 +362,13 @@ async def get_capas_by_fmea_node(
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
 
-    # FMEA visibility: never leak existence. Build a factory-scoped query; missing → 404.
-    fq = select(FMEADocument).where(FMEADocument.fmea_id == fmea_id)
-    if scope.factory_scope.accessible_factory_ids is not None:
-        fq = fq.where(FMEADocument.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    if scope.effective_factory_id is not None:
-        fq = fq.where(FMEADocument.factory_id == scope.effective_factory_id)
-    fmea = (await db.execute(fq)).scalar_one_or_none()
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="目标 FMEA 不存在或不可见")
-
+    fmea = await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
     capas = await capa_service.get_capas_by_fmea_node(
-        db, fmea_id, fmea_node_id,
+        db, str(fmea_id), fmea_node_id,
         accessible_factory_ids=scope.factory_scope.accessible_factory_ids,
-        effective_factory_id=scope.effective_factory_id,
+        effective_factory_id=fmea.factory_id,
     )
-    # Filter by product line access
-    if scope.pl_scope.mode == "EXPLICIT" and scope.pl_scope.codes:
-        capas = [c for c in capas if c.get("product_line_code") in scope.pl_scope.codes]
-    elif scope.pl_scope.mode == "NONE":
-        capas = []
-    return capas
+    return [row for row in capas if row.get("product_line_code") == fmea.product_line_code]
 
 
 @router.get("/capabilities")
@@ -388,7 +377,7 @@ async def capa_capabilities(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    """获取 AI 草拟功能是否可用及当前 LLM Provider"""
+    """返回 CAPA 页面功能开关。具体报告的预览权限由预览接口独立校验。"""
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
@@ -403,6 +392,7 @@ async def capa_capabilities(
         llm_provider_name = None
     return {
         "ai_draft_enabled": ai_draft_enabled,
+        "d4_text_preview_enabled": settings.CAPA_D4_TEXT_PREVIEW_ENABLED,
         "llm_provider": llm_provider_name,
     }
 
@@ -435,6 +425,19 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
         raise HTTPException(status_code=403, detail="D4_MATERIAL_UNAVAILABLE") from None
     values = {name: getattr(capa, name) for name in CAPAResponse.model_fields
               if name != "d4_root_cause" and hasattr(capa, name)}
+    if capa.fmea_ref_id or capa.fmea_node_id:
+        from types import SimpleNamespace
+
+        from app.services.agent.permissions.derived_sources import SourceUnavailable
+        from app.services.fmea_agent_sources import visible_fmea_source
+
+        try:
+            actor = SimpleNamespace(user=SimpleNamespace(user_id=actor_id))
+            source = await visible_fmea_source(db, actor, capa.fmea_ref_id)
+            if (source.factory_id, source.product_line_code) != (capa.factory_id, capa.product_line_code):
+                raise SourceUnavailable()
+        except SourceUnavailable:
+            values["fmea_ref_id"] = values["fmea_node_id"] = None
     values["d4_root_cause"] = root
     from app.services.capa_d4_material import material_version
     projection_version=material_fence if material_fence is not None else await material_version(db,capa.report_id)
@@ -956,16 +959,12 @@ async def list_corrective_actions(
     report_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     from app.services.capa_d4_material import material_version
-    from app.services.capa_verification_sources import authorize_verifications
 
     await _authorize_capa_root(db, scope, report_id)
     before = await material_version(db, report_id)
     report = await _evidence_capa(db, report_id, scope, PermissionLevel.VIEW)
-    actions = capa_gate_evidence.records(report, "corrective_actions")
     try:
-        for verification_id in {row["verification_id"] for row in actions}:
-            await authorize_verifications(db, report_id, actor_id=scope.user.user_id,
-                verification_id=uuid.UUID(verification_id))
+        actions = await capa_gate_evidence.visible_actions(db, report, scope)
         await _authorize_capa_root(db, scope, report_id)
         if before != await material_version(db, report_id):
             raise HTTPException(409, "CAPA_MATERIAL_CHANGED", headers={"Cache-Control": "no-store"})
@@ -979,6 +978,9 @@ async def record_corrective_action(
     report_id: uuid.UUID, body: CorrectiveAction,
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
+    if body.measure_id:
+        from app.services.capa_entry_switch import admit
+        await admit(db, "current")
     report = await _evidence_capa(db, report_id, scope, PermissionLevel.EDIT)
     try:
         return await capa_gate_evidence.add_action(db, report, body, scope.user.user_id)
@@ -1112,6 +1114,8 @@ async def link_fmea(
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
 
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(403, "需要 FMEA 模块的 VIEW 权限")
     await _authorize_capa_root(db, scope, report_id)
     capa = await capa_service.get_capa(db, report_id)
     if capa is None:
@@ -1143,6 +1147,8 @@ async def get_related_fmea(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 VIEW 权限")
 
+    if await get_user_permission(scope.user, Module.FMEA, db) < PermissionLevel.VIEW:
+        raise HTTPException(403, "需要 FMEA 模块的 VIEW 权限")
     await _authorize_capa_root(db, scope, report_id)
     capa = (
         await db.execute(
@@ -1152,29 +1158,18 @@ async def get_related_fmea(
     if not capa:
         raise HTTPException(status_code=404, detail="CAPA not found")
     check_factory_access(capa.factory_id, scope)
+    check_product_line_access(capa.product_line_code, scope)
     if not capa.fmea_ref_id:
         return {"fmea_id": None, "document_no": None, "fmea_node_id": None}
 
-    fmea = (
-        await db.execute(
-            select(FMEADocument).where(FMEADocument.fmea_id == capa.fmea_ref_id)
-        )
-    ).scalar_one_or_none()
-
+    fmea = await authorize_object(db, scope, FMEADocument, capa.fmea_ref_id, Module.FMEA)
+    if (fmea.factory_id, fmea.product_line_code) != (capa.factory_id, capa.product_line_code):
+        raise HTTPException(404, "目标 FMEA 不存在")
     return {
         "fmea_id": str(capa.fmea_ref_id),
-        "document_no": fmea.document_no if fmea else None,
+        "document_no": fmea.document_no,
         "fmea_node_id": capa.fmea_node_id,
     }
-
-
-def _resolve_allowed_pls(scope: RequestScope) -> list[str] | None:
-    """Resolve allowed product line codes from scope. Returns None for ALL mode."""
-    if scope.pl_scope.mode == "NONE":
-        return []
-    elif scope.pl_scope.mode == "EXPLICIT":
-        return scope.pl_scope.codes
-    return None  # ALL mode — no restriction
 
 
 @router.get("/{report_id}/d7-fmea-recommendations")
@@ -1198,7 +1193,7 @@ async def get_d7_fmea_recommendations(
     check_factory_access(capa.factory_id, scope)
 
     # Resolve product line scope
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     if allowed_pls is not None and not allowed_pls:
         return {"recommendations": []}
 
@@ -1263,7 +1258,7 @@ async def get_d4_fmea_recommendations(
     except PermissionError:
         raise HTTPException(403, "D4_MATERIAL_UNAVAILABLE") from None
 
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     if allowed_pls is not None and not allowed_pls:
         return {"items": []}
 
@@ -1376,7 +1371,7 @@ async def get_d5_fmea_recommendations(
     except PermissionError:
         raise HTTPException(403, "D4_MATERIAL_UNAVAILABLE") from None
 
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     if allowed_pls is not None and not allowed_pls:
         return {"existing_controls": [], "general_suggestions": []}
 
@@ -1612,6 +1607,31 @@ async def _verification_source_response(db,scope,report_id,rec,created=False):
         return response
     except PermissionError:
         raise HTTPException(403,'Verification source unavailable') from None
+
+@router.get("/{report_id}/d5-source-confirmation", response_model=D5SourceReview)
+async def review_d5_source(
+    report_id: uuid.UUID, request: Request, response: Response,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    from app.services.capa_d5_source_confirmation import review
+    response.headers['Cache-Control'] = 'no-store'
+    return await review(db, scope, report_id, request)
+
+
+@router.post("/{report_id}/d5-source-confirmation")
+async def confirm_d5_source(
+    report_id: uuid.UUID, req: D5SourceConfirmation, request: Request,
+    db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
+):
+    from app.services.capa_d5_source_confirmation import confirm
+    from app.services.capa_review_guard import ReviewedContentLocked
+    try:
+        return await confirm(db, scope, report_id, request, req)
+    except (PermissionError, LookupError):
+        raise HTTPException(403, 'Source unavailable') from None
+    except (ValueError, ReviewedContentLocked):
+        raise HTTPException(409, 'Source confirmation changed') from None
+
 
 @router.post("/{report_id}/root-cause-verifications", response_model=VerificationCreatedSourceResponse)
 async def create_verification_ep(

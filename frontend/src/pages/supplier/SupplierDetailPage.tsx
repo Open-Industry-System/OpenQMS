@@ -53,6 +53,7 @@ import DataCard from "../../components/design/DataCard";
 import StatusBadge from "../../components/design/StatusBadge";
 import SupplierDecisionModal, { type SupplierDecision } from "./components/SupplierDecisionModal";
 import dayjs from "dayjs";
+import { GRADE_COLORS } from "./gradeColors";
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -68,13 +69,6 @@ function useStatusMap(): Record<string, { label: string; color: string }> {
     suspended: { label: t("status.suspended"), color: "warning" },
   };
 }
-
-const GRADE_COLORS: Record<string, string> = {
-  A: "green",
-  B: "blue",
-  C: "orange",
-  D: "red",
-};
 
 function statusToStep(status: string): number {
   switch (status) {
@@ -425,7 +419,7 @@ export default function SupplierDetailPage() {
         const daysLeft = dayjs(v).diff(dayjs(), "day");
         const isExpiringSoon = daysLeft <= 30;
         return (
-          <span style={isExpiringSoon ? { color: "red", fontWeight: 500 } : {}}>
+          <span style={isExpiringSoon ? { color: "var(--qf-red)", fontWeight: 500 } : {}}>
             {dayjs(v).format("YYYY-MM-DD")}
             {isExpiringSoon && daysLeft >= 0 && (
               <span style={{ marginLeft: 4, fontSize: 12 }}>({t("messages.daysLeft", { days: daysLeft })})</span>
@@ -492,12 +486,12 @@ export default function SupplierDetailPage() {
           {supplier?.reject_reason && (
             <div
               style={{
-                background: "#fff2f0",
-                border: "1px solid #ffccc7",
+                background: "var(--qf-red-dim)",
+                border: "1px solid var(--qf-red)",
                 borderRadius: 6,
                 padding: "8px 12px",
                 marginBottom: 16,
-                color: "red",
+                color: "var(--qf-red)",
               }}
             >
               <strong>{t("messages.rejectReason")}：</strong>
@@ -507,29 +501,29 @@ export default function SupplierDetailPage() {
           {editing ? (
             <Form form={infoForm} layout="vertical">
               <Row gutter={16}>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("form.supplierName")} name="name" rules={[{ required: true, message: t("form.enterName") }]}>
                     <Input />
                   </Form.Item>
                 </Col>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("form.shortName")} name="short_name" rules={[{ required: true, message: t("form.enterShortName") }]}>
                     <Input />
                   </Form.Item>
                 </Col>
               </Row>
               <Row gutter={16}>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("form.contactName")} name="contact_name">
                     <Input />
                   </Form.Item>
                 </Col>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("form.contactPhone")} name="contact_phone">
                     <Input />
                   </Form.Item>
                 </Col>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("form.contactEmail")} name="contact_email">
                     <Input />
                   </Form.Item>
@@ -540,8 +534,8 @@ export default function SupplierDetailPage() {
               </Form.Item>
               {isNew && (
                 <Row gutter={16}>
-                  <Col span={8}><Form.Item label={t("identity.creditCode")} name="unified_credit_code"><Input maxLength={30} /></Form.Item></Col>
-                  <Col span={8}><Form.Item label={t("identity.externalCode")} name="external_supplier_code"><Input maxLength={100} /></Form.Item></Col>
+                  <Col xs={24} lg={8}><Form.Item label={t("identity.creditCode")} name="unified_credit_code"><Input maxLength={30} /></Form.Item></Col>
+                  <Col xs={24} lg={8}><Form.Item label={t("identity.externalCode")} name="external_supplier_code"><Input maxLength={100} /></Form.Item></Col>
                 </Row>
               )}
               <Form.Item label={t("identity.manufacturingSite")} name="manufacturing_site"><Input maxLength={255} /></Form.Item>
@@ -565,39 +559,39 @@ export default function SupplierDetailPage() {
             </Form>
           ) : supplier && (
             <Row gutter={[16, 8]}>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("detail.supplierNo")}</Text>
                 <div>{supplier.supplier_no}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("detail.supplierName")}</Text>
                 <div>{supplier.name}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("detail.shortName")}</Text>
                 <div>{supplier.short_name}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("identity.manufacturingSite")}</Text>
                 <div>{supplier.manufacturing_site ?? "—"}</div>
               </Col>
-              {supplier.unified_credit_code && <Col span={12}>
+              {supplier.unified_credit_code && <Col xs={24} lg={12}>
                 <Text type="secondary">{t("identity.creditCode")}</Text>
                 <div>{supplier.unified_credit_code}</div>
               </Col>}
-              {supplier.external_supplier_code && <Col span={12}>
+              {supplier.external_supplier_code && <Col xs={24} lg={12}>
                 <Text type="secondary">{t("identity.externalCode")}</Text>
                 <div>{supplier.external_supplier_code}</div>
               </Col>}
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("detail.contactName")}</Text>
                 <div>{supplier.contact_name ?? "-"}</div>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Text type="secondary">{t("detail.contactPhone")}</Text>
                 <div>{supplier.contact_phone ?? "-"}</div>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Text type="secondary">{t("detail.contactEmail")}</Text>
                 <div>{supplier.contact_email ?? "-"}</div>
               </Col>
@@ -651,11 +645,11 @@ export default function SupplierDetailPage() {
                   </div>
                 </Col>
               )}
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("detail.createdAt")}</Text>
                 <div>{dayjs(supplier.created_at).format("YYYY-MM-DD HH:mm")}</div>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Text type="secondary">{t("detail.updatedAt")}</Text>
                 <div>{dayjs(supplier.updated_at).format("YYYY-MM-DD HH:mm")}</div>
               </Col>
@@ -694,7 +688,7 @@ export default function SupplierDetailPage() {
                 ? dayjs(record.expiry_date).diff(dayjs(), "day")
                 : null;
               return {
-                style: daysLeft !== null && daysLeft <= 30 ? { background: "#fff1f0" } : {},
+                style: daysLeft !== null && daysLeft <= 30 ? { background: "var(--qf-red-dim)" } : {},
               };
             }}
           />
@@ -707,7 +701,7 @@ export default function SupplierDetailPage() {
       children: (
         <Row gutter={24}>
           {/* Left: history list */}
-          <Col span={12}>
+          <Col xs={24} lg={12}>
             <Card title={t("detail.evalHistory")} size="small">
               {evalsLoading ? (
                 <div style={{ textAlign: "center", padding: 40 }}>
@@ -725,7 +719,7 @@ export default function SupplierDetailPage() {
                         <Space>
                           <span>{ev.eval_period}</span>
                           <Tag color={GRADE_COLORS[ev.grade]}>{t("detail.grade", { grade: ev.grade })}</Tag>
-                          <span style={{ fontWeight: 400, color: "#666" }}>
+                          <span style={{ fontWeight: 400, color: "var(--qf-text-secondary)" }}>
                             {t("detail.totalScore", { score: ev.total_score })}
                           </span>
                           <Tag>{t(`form.${ev.eval_type}`)}</Tag>
@@ -743,39 +737,39 @@ export default function SupplierDetailPage() {
                       ) : undefined}
                     >
                       <Row gutter={16}>
-                        <Col span={8}>
+                        <Col xs={24} lg={8}>
                           <Text type="secondary">{t("detail.qualityScore")}</Text>
                           <div>{ev.quality_score}</div>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} lg={8}>
                           <Text type="secondary">{t("detail.deliveryScore")}</Text>
                           <div>{ev.delivery_score}</div>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} lg={8}>
                           <Text type="secondary">{t("detail.serviceScore")}</Text>
                           <div>{ev.service_score}</div>
                         </Col>
-                        <Col span={8}>
+                        <Col xs={24} lg={8}>
                           <Text type="secondary">{t("detail.evalTime")}</Text>
                           <div>{dayjs(ev.created_at).format("YYYY-MM-DD")}</div>
                         </Col>
                         {(ev.capa_count > 0 || ev.finding_count > 0 || ev.premium_freight_count > 0 || ev.customer_disruption_count > 0) && (
                           <>
-                            <Col span={8}>
+                            <Col xs={24} lg={8}>
                               <Text type="secondary">{t("detail.capaCount")}</Text>
                               <div>{ev.capa_count}</div>
                             </Col>
-                            <Col span={8}>
+                            <Col xs={24} lg={8}>
                               <Text type="secondary">{t("detail.findingCount")}</Text>
                               <div>{ev.finding_count}</div>
                             </Col>
                             {(ev.premium_freight_count > 0 || ev.customer_disruption_count > 0) && (
                               <>
-                                <Col span={8}>
+                                <Col xs={24} lg={8}>
                                   <Text type="secondary">{t("detail.premiumFreight")}</Text>
                                   <div>{ev.premium_freight_count}</div>
                                 </Col>
-                                <Col span={8}>
+                                <Col xs={24} lg={8}>
                                   <Text type="secondary">{t("detail.customerDisruption")}</Text>
                                   <div>{ev.customer_disruption_count}</div>
                                 </Col>
@@ -807,7 +801,7 @@ export default function SupplierDetailPage() {
 
           {/* Right: inline create form */}
           {canEdit('supplier') && (
-            <Col span={12}>
+            <Col xs={24} lg={12}>
               <Card title={t("detail.newEvaluation")} size="small">
                 <Form
                   form={evalForm}
@@ -820,7 +814,7 @@ export default function SupplierDetailPage() {
                   }}
                 >
                   <Row gutter={16}>
-                    <Col span={12}>
+                    <Col xs={24} lg={12}>
                       <Form.Item
                         label={t("form.evalPeriod")}
                         name="eval_period"
@@ -829,7 +823,7 @@ export default function SupplierDetailPage() {
                         <Input placeholder={t("form.evalPeriodPlaceholder")} />
                       </Form.Item>
                     </Col>
-                    <Col span={12}>
+                    <Col xs={24} lg={12}>
                       <Form.Item
                         label={t("form.evalType")}
                         name="eval_type"
@@ -854,24 +848,24 @@ export default function SupplierDetailPage() {
                   </Form.Item>
 
                   <Row gutter={16}>
-                    <Col span={12}>
+                    <Col xs={24} lg={12}>
                       <Form.Item label={t("form.capaCount")} name="capa_count" initialValue={0}>
                         <InputNumber min={0} style={{ width: "100%" }} />
                       </Form.Item>
                     </Col>
-                    <Col span={12}>
+                    <Col xs={24} lg={12}>
                       <Form.Item label={t("form.findingCount")} name="finding_count" initialValue={0}>
                         <InputNumber min={0} style={{ width: "100%" }} />
                       </Form.Item>
                     </Col>
                   </Row>
                   <Row gutter={16}>
-                    <Col span={12}>
+                    <Col xs={24} lg={12}>
                       <Form.Item label={t("form.premiumFreightCount")} name="premium_freight_count" initialValue={0}>
                         <InputNumber min={0} style={{ width: "100%" }} />
                       </Form.Item>
                     </Col>
-                    <Col span={12}>
+                    <Col xs={24} lg={12}>
                       <Form.Item label={t("form.customerDisruptionCount")} name="customer_disruption_count" initialValue={0}>
                         <InputNumber min={0} style={{ width: "100%" }} />
                       </Form.Item>
@@ -885,8 +879,8 @@ export default function SupplierDetailPage() {
                   {evalPreview !== null && (
                     <div
                       style={{
-                        background: "#f6ffed",
-                        border: "1px solid #b7eb8f",
+                        background: "var(--qf-green-dim)",
+                        border: "1px solid var(--qf-green)",
                         borderRadius: 6,
                         padding: "10px 16px",
                         marginBottom: 12,
@@ -1093,12 +1087,12 @@ export default function SupplierDetailPage() {
           </Form.Item>
           <Form.Item label={t("admission.fields.verification_ref")} name="verification_ref"><Input maxLength={500} /></Form.Item>
           <Row gutter={16}>
-            <Col span={12}>
+            <Col xs={24} lg={12}>
               <Form.Item label={t("form.issueDate")} name="issue_date">
                 <DatePicker style={{ width: "100%" }} />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} lg={12}>
               <Form.Item label={t("form.expiryDate")} name="expiry_date">
                 <DatePicker style={{ width: "100%" }} />
               </Form.Item>

@@ -35,9 +35,13 @@ The permission model uses a **ModuleKey × PermissionLevel × Role** three-tier 
 |------|----------------------|
 | View list/details | VIEW (1) |
 | Create/edit/status transition | CREATE (2) |
+| Create or edit a shipment | EDIT (3) |
+| Delete a shipment | APPROVE (4) |
 | Close complaint / Close RMA | APPROVE (4) |
 | SCAR verify (verify) / close (close) | APPROVE (4) |
 | SCAR start (start) / respond (respond) | CREATE (2) |
+
+Customer lists include only authorized factories, even when no factory is selected. Viewing a shipment also requires access to its product line. Select an active line in the customer’s factory before adding a shipment. The editor preserves the original line. API changes require access to both lines in that same factory.
 
 > Note: The `supplier_qe` role has NONE (0) permission for `customer_quality` and `customer_audit` modules, meaning they cannot see these modules' menus and data; `customer_qe` has only VIEW permission for `scar` and cannot directly operate on SCAR.
 
@@ -126,7 +130,7 @@ When closing a complaint, the system automatically records the `closed_at` times
 | Operation | API | Description |
 |------|-----|------|
 | Link CAPA | `POST /api/customer-complaints/{id}/link-capa?capa_ref_id=…` | Link an existing 8D/CAPA report to the complaint |
-| Create CAPA from complaint | `POST /api/customer-complaints/{id}/create-capa?document_no=…` | Automatically create an 8D report and link it to the complaint; complaint status changes to `investigating` |
+| Create CAPA from complaint | `POST /api/customer-complaints/{id}/create-capa?document_no=…` | Requires CREATE for both Customer Quality and CAPA. Links a new 8D and sets the complaint to `investigating`. Retrying with the same number reuses the report. |
 | Link FMEA | `POST /api/customer-complaints/{id}/link-fmea?fmea_ref_id=…` | Link an FMEA document to the complaint |
 | Create SCAR from complaint | `POST /api/customer-complaints/{id}/create-scar` | Prerequisite: `supplier_responsibility=true` and no existing SCAR link |
 
@@ -541,9 +545,9 @@ If all three are unavailable, PPM returns `null`.
 | POST | `/api/customer-complaints/{id}/mark-responded` | CREATE |
 | POST | `/api/customer-complaints/{id}/close` | APPROVE |
 | POST | `/api/customer-complaints/{id}/cancel` | CREATE |
-| POST | `/api/customer-complaints/{id}/link-capa` | CREATE |
-| POST | `/api/customer-complaints/{id}/create-capa` | CREATE |
-| POST | `/api/customer-complaints/{id}/link-fmea` | CREATE |
+| POST | `/api/customer-complaints/{id}/link-capa` | CREATE + CAPA VIEW |
+| POST | `/api/customer-complaints/{id}/create-capa` | Customer Quality CREATE + CAPA CREATE |
+| POST | `/api/customer-complaints/{id}/link-fmea` | CREATE + FMEA VIEW |
 | POST | `/api/customer-complaints/{id}/create-scar` | CREATE |
 
 ### RMA Management
@@ -559,8 +563,8 @@ If all three are unavailable, PPM returns `null`.
 | POST | `/api/rma-records/{id}/close` | APPROVE |
 | POST | `/api/rma-records/{id}/cancel` | CREATE |
 | POST | `/api/rma-records/{id}/link-complaint` | CREATE |
-| POST | `/api/rma-records/{id}/link-capa` | CREATE |
-| POST | `/api/rma-records/{id}/link-fmea` | CREATE |
+| POST | `/api/rma-records/{id}/link-capa` | CREATE + CAPA VIEW |
+| POST | `/api/rma-records/{id}/link-fmea` | CREATE + FMEA VIEW |
 | POST | `/api/rma-records/{id}/create-scar` | CREATE |
 
 ### SCAR Management
@@ -593,3 +597,5 @@ If all three are unavailable, PPM returns `null`.
 | GET | `/api/customer-quality/dashboard` | VIEW |
 | GET | `/api/customer-quality/customers/{id}/trend` | VIEW |
 | GET | `/api/customer-complaints/by-supplier/{supplier_id}` | VIEW |
+
+Returns only complaints in the supplier’s factory and the caller’s factory and product-line scope. An unknown or inaccessible supplier returns 404. No visible product lines yields an empty array. `page` 1–2147483647, `page_size` 1–100 (default 20).

@@ -38,6 +38,15 @@ class ProductLineScope:
     mode: str               # "ALL" | "EXPLICIT" | "NONE"
     codes: list[str] | None # product line codes for EXPLICIT mode
 
+    @property
+    def allowed_codes(self) -> list[str] | None:
+        """Product line filter for services. None leaves factory limits in force, [] grants no lines."""
+        if self.mode == "NONE":
+            return []
+        if self.mode == "EXPLICIT":
+            return self.codes
+        return None
+
 
 def resolve_factory_scope(
     user: User,
@@ -118,7 +127,6 @@ def apply_scope_filter(
 ):
     """Apply factory + product line scope filtering to a query.
 
-    Replaces the old apply_product_line_filter. Two-layer filtering:
     1. Factory filter: model.factory_id == effective_factory_id (or IN accessible_factory_ids)
     2. Product line filter: based on ProductLineScope mode
     """
@@ -513,6 +521,7 @@ def apply_integration_scope(query, model, parent, scope):
         query = query.where(model.factory_id == scope.effective_factory_id)
     elif scope.factory_scope.accessible_factory_ids is not None:
         query = query.where(model.factory_id.in_(scope.factory_scope.accessible_factory_ids))
-    if scope.pl_scope.mode == "EXPLICIT":
+    # Sync jobs have no line column. Their parent has already been scoped above.
+    if scope.pl_scope.mode == "EXPLICIT" and hasattr(model, "product_line_code"):
         query = query.where(func.coalesce(model.product_line_code, parent.product_line_code).in_(scope.pl_scope.codes or []))
     return query

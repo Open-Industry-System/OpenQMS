@@ -72,7 +72,7 @@ const VersionPanel: React.FC<VersionPanelProps> = ({ icId, onActivated }) => {
           dataSource={snapshots}
           renderItem={(snap) => (
             <List.Item
-              style={{ background: snap.is_active ? "#f0f5ff" : undefined, borderRadius: 4 }}
+              style={{ background: snap.is_active ? "var(--qf-cyan-dim)" : undefined, borderRadius: 4 }}
               actions={[
                 snap.is_active ? (
                   <StatusBadge status="info">{t("versionPanel.current")}</StatusBadge>
@@ -91,7 +91,7 @@ const VersionPanel: React.FC<VersionPanelProps> = ({ icId, onActivated }) => {
                   <span>
                     <Badge
                       count={`v${snap.version_no}`}
-                      style={{ backgroundColor: snap.is_active ? "#1677ff" : "#8c8c8c" }}
+                      style={{ backgroundColor: snap.is_active ? "var(--qf-cyan)" : "var(--qf-text-secondary)", color: "var(--qf-bg-base)" }}
                     />
                     <span style={{ marginLeft: 8 }}>
                       UCL: {snap.ucl} / LCL: {snap.lcl}

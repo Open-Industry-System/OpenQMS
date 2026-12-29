@@ -79,13 +79,67 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  model-relay:
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    image: python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
+    read_only: true
+    cpus: 0.25
+    mem_limit: 128m
+    pids_limit: 32
+    networks: [model, model_egress]
+    entrypoint: [python, -I, -B, /run/model-relay.py]
+    environment:
+      MODEL_RELAY_TOKEN: ${MODEL_RELAY_TOKEN:?}
+    volumes:
+      - ${MODEL_RELAY_PATH:?}:/run/model-relay.py:ro
+      - /etc/openqms/model-relay/production:/run/model-credentials:ro
+    healthcheck:
+      test: [CMD, python, -IB, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18564/healthz', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  clamav:
+    image: clamav/clamav:1.4.3_base@sha256:be37f82c9cccf6c2559a44b8fb537e6f11e8547b37988650b169c4540c2f298c
+    restart: unless-stopped
+    cpus: 1
+    mem_limit: 3g
+    pids_limit: 96
+    security_opt: [no-new-privileges:true]
+    networks: [scan, scan_updates]
+    volumes:
+      - clamav_definitions:/var/lib/clamav
+      - ./docker/clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+    # clamd binds IPv4. The image probe resolves localhost to ::1 on some hosts.
+    healthcheck:
+      test: ["CMD-SHELL", "echo PING | nc -w 2 127.0.0.1 3310 | grep -qx PONG"]
+      interval: 5s
+      timeout: 4s
+      retries: 5
+      start_period: 180s
+    # The application checks every verdict. Cold definition downloads must
+    # not prevent unrelated services from starting.
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
   backend:
+    mem_limit: 2g
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=268435456,mode=1777,nosuid,nodev
     image: openqms-backend:prod
     build:
       context: ./backend
       dockerfile: Dockerfile
       args:
         RELEASE_SHA: ${RELEASE_SHA}
+        OPENQMS_BUILD_PROFILE: production
         PIP_INDEX_URL: https://pypi.org/simple
     restart: unless-stopped
     command:
@@ -95,6 +149,7 @@ services:
       - 0.0.0.0
       - --port
       - "8000"
+      - --limit-concurrency=128
       - --proxy-headers
       - --forwarded-allow-ips=172.30.0.10
     environment:
@@ -110,17 +165,27 @@ services:
       NEO4J_DATABASE: ${NEO4J_DATABASE}
       GRAPH_REPOSITORY: ${GRAPH_REPOSITORY}
       TENANT_MODE: ${TENANT_MODE}
-      E2E_MODE: ${E2E_MODE}
-      LLM_PROVIDER: ${LLM_PROVIDER}
-      LLM_API_KEY: ${LLM_API_KEY}
-      LLM_MODEL: ${LLM_MODEL}
-      LLM_BASE_URL: ${LLM_BASE_URL}
-      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER}
-      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL}
-      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL}
+      OPENQMS_PROFILE: production
+      E2E_MODE: ${E2E_MODE:?}
+      DEMO_ACCOUNT_MODE: ${DEMO_ACCOUNT_MODE:-disabled}
+      LLM_PROVIDER: openai
+      AI_RELAY_ONLY: 'true'
+      AGENT_TASK_ATTACHMENT_CLAMAV_HOST: clamav
+      RISK_ENCRYPTION_KEY: ${RISK_ENCRYPTION_KEY:-}
+      LLM_API_KEY: ${MODEL_RELAY_TOKEN:?}
+      LLM_MODEL: gpt-6.1-terra
+      LLM_BASE_URL: http://model-relay:18564/v1
+      EMBEDDING_PROVIDER: openai
+      EMBEDDING_API_KEY: ${MODEL_RELAY_TOKEN:?}
+      EMBEDDING_MODEL: text-embedding-3-small
+      EMBEDDING_BASE_URL: http://model-relay:18564/v1
       ERP_ALLOWED_ORIGINS: ${ERP_ALLOWED_ORIGINS}
+      MES_ALLOWED_ORIGINS: ${MES_ALLOWED_ORIGINS}
     depends_on:
+      clamav:
+        condition: service_started
+      model-relay:
+        condition: service_healthy
       db:
         condition: service_healthy
       redis:
@@ -133,6 +198,8 @@ services:
       timeout: 5s
       retries: 5
     networks:
+      scan: {}
+      model: {}
       openqms_internal:
         ipv4_address: 172.30.0.20
     logging:
@@ -157,7 +224,8 @@ services:
       NEO4J_DATABASE: ${NEO4J_DATABASE}
       GRAPH_REPOSITORY: ${GRAPH_REPOSITORY}
       TENANT_MODE: ${TENANT_MODE}
-      E2E_MODE: ${E2E_MODE}
+      OPENQMS_PROFILE: production
+      E2E_MODE: ${E2E_MODE:?}
     depends_on:
       db:
         condition: service_healthy
@@ -183,6 +251,7 @@ services:
         VITE_PUBLIC_DEMO_USERNAME: ${VITE_PUBLIC_DEMO_USERNAME}
         VITE_PUBLIC_DEMO_PASSWORD: ${VITE_PUBLIC_DEMO_PASSWORD}
         VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS: ${VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS:-}
+        VITE_A7S_ENABLED: ${VITE_A7S_ENABLED:-false}
     restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS}
@@ -211,6 +280,12 @@ services:
         max-file: "3"
 
 networks:
+  scan:
+    internal: true
+  scan_updates: {}
+  model:
+    internal: true
+  model_egress: {}
   openqms_internal:
     driver: bridge
     ipam:
@@ -218,6 +293,7 @@ networks:
         - subnet: 172.30.0.0/24
 
 volumes:
+  clamav_definitions:
   pgdata_prod:
   neo4j_data_prod:
   caddy_data:

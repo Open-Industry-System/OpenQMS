@@ -13,7 +13,6 @@ from app import database
 from app.config import settings
 from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
-from app.core.security import create_access_token, create_tenant_user_token
 from app.core.tenant_utils import set_search_path_sql, slug_to_schema_name
 from app.database import get_db
 from app.main import app
@@ -35,6 +34,8 @@ from app.models.supplier import Supplier, SupplierSCAR
 from app.models.supplier_risk import SupplierRiskAlert
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.models.user_refresh_session import UserRefreshSession
+from tests.session_tokens import employee_token, seed_employee_session, tenant_employee_token
 
 
 @dataclass
@@ -86,6 +87,7 @@ async def make_actor(db, name, legacy_role, group_level, level, factories, lines
     levels[Module.GROUP] = group_level
     db.add_all([RolePermission(role_id=role.id, module=module, permission_level=permission) for module, permission in levels.items()])
     await db.flush()
+    await seed_employee_session(db, user)
     db.add_all([UserFactory(user_id=user.user_id, factory_id=factory.id) for factory in factories])
     db.add_all([UserProductLine(user_id=user.user_id, product_line_code=line.code) for line in lines])
     await db.flush()
@@ -94,8 +96,8 @@ async def make_actor(db, name, legacy_role, group_level, level, factories, lines
 
 def auth(user, tenant):
     if tenant is None:
-        return {"Authorization": f"Bearer {create_access_token({'sub': str(user.user_id)})}"}
-    token = create_tenant_user_token(str(user.user_id), str(tenant.id), str(user.role_id))
+        return {"Authorization": f"Bearer {employee_token({'sub': str(user.user_id)})}"}
+    token = tenant_employee_token(str(user.user_id), str(tenant.id), str(user.role_id))
     return {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant.slug}
 
 
@@ -146,7 +148,7 @@ async def wb(db, monkeypatch):
 @pytest.fixture
 async def wb_schema(sessionmaker):
     schemas = []
-    models = (Factory, ProductLine, RoleDefinition, RolePermission, User, UserFactory, UserProductLine,
+    models = (Factory, ProductLine, RoleDefinition, RolePermission, User, UserRefreshSession, UserFactory, UserProductLine,
               CAPAEightD, IqcInspection, IqcInspectionItem, IqcInventoryEvent, Supplier, SupplierSCAR,
               ManagementReview, ReviewOutput, AuditLog, EmbeddingSyncOutbox,
               FMEADocument, InspectionCharacteristic, SPCAlarm, SupplierRiskAlert, AuditPlan, AuditFinding)

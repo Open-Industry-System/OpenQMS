@@ -9,6 +9,9 @@ from app.models.agent_task import AgentTask, AgentTaskMessage
 from app.models.audit import AuditLog
 from app.schemas.agent_task import TaskMessageCreate
 from app.services.agent_runtime import task_updates
+from app.services.agent_runtime.message_delivery_policy import (
+    initial_revision_message, is_revision_message, validate_revision_continuation,
+)
 from app.services.agent_runtime.task_service import get_task_for_view, require_current_capa_view
 
 
@@ -44,6 +47,11 @@ async def append_task_message(db: AsyncSession, task: AgentTask, scope: RequestS
             if previous.content != request.content:
                 raise ValueError("idempotency key reused with different content")
             return previous
+        if is_revision_message(request.content):
+            raise ValueError('Revision intent requires a new task')
+        revision = await initial_revision_message(db, task_id)
+        if revision is not None:
+            validate_revision_continuation(request.content, revision)
         next_sequence = (await db.scalar(select(func.coalesce(func.max(AgentTaskMessage.sequence), 0))
             .where(AgentTaskMessage.task_id == task_id))) + 1
     message = AgentTaskMessage(message_id=uuid4(), task_id=task_id,

@@ -68,12 +68,12 @@ function NodeCard({
 }) {
   const bg =
     diffType === "added"
-      ? "#f6ffed"
-      : "#fff2f0";
+      ? "var(--qf-green-dim)"
+      : "var(--qf-red-dim)";
   const border =
     diffType === "added"
-      ? "#b7eb8f"
-      : "#ffccc7";
+      ? "var(--qf-green)"
+      : "var(--qf-red)";
   const label = diffType === "added" ? t("compare.addedTag") : t("compare.deletedTag");
   const tagColor = diffType === "added" ? "green" : "red";
 
@@ -87,7 +87,7 @@ function NodeCard({
         <Text strong>{node.name}</Text>
         {node.type && <Tag>{node.type}</Tag>}
       </SpaceInline>
-      <div style={{ marginTop: 4, fontSize: 12, color: "#666" }}>
+      <div style={{ marginTop: 4, fontSize: 12, color: "var(--qf-text-primary)" }}>
         S={node.severity} O={node.occurrence} D={node.detection}
         {node.ap && ` AP=${node.ap}`}
       </div>
@@ -99,7 +99,7 @@ function ModifiedNodeCard({ node, t }: { node: ModifiedNode; t: (key: string, op
   return (
     <Card
       size="small"
-      style={{ marginBottom: 8, background: "#fffbe6", borderColor: "#ffe58f" }}
+      style={{ marginBottom: 8, background: "var(--qf-amber-dim)", borderColor: "var(--qf-amber)" }}
     >
       <SpaceInline>
         <Tag color="orange">{t("compare.modifiedTag")}</Tag>
@@ -185,8 +185,8 @@ function CPItemCard({
   diffType: "added" | "deleted";
   t: (key: string, options?: Record<string, unknown>) => string;
 }) {
-  const bg = diffType === "added" ? "#f6ffed" : "#fff2f0";
-  const border = diffType === "added" ? "#b7eb8f" : "#ffccc7";
+  const bg = diffType === "added" ? "var(--qf-green-dim)" : "var(--qf-red-dim)";
+  const border = diffType === "added" ? "var(--qf-green)" : "var(--qf-red)";
   const label = diffType === "added" ? t("compare.addedTag") : t("compare.deletedTag");
   const tagColor = diffType === "added" ? "green" : "red";
 
@@ -208,7 +208,7 @@ function CPModifiedCard({ item, t }: { item: CPItemDiff; t: (key: string, option
   return (
     <Card
       size="small"
-      style={{ marginBottom: 8, background: "#fffbe6", borderColor: "#ffe58f" }}
+      style={{ marginBottom: 8, background: "var(--qf-amber-dim)", borderColor: "var(--qf-amber)" }}
     >
       <SpaceInline>
         <Tag color="orange">{t("compare.modifiedTag")}</Tag>

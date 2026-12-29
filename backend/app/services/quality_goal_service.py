@@ -307,6 +307,7 @@ async def update_quality_goal(
 
 
 async def delete_quality_goal(db: AsyncSession, goal: QualityGoal, user_id: uuid.UUID) -> None:
+    goal = await lock_goal(db, goal)
     if goal.status != "draft":
         raise ValueError("only draft goals can be deleted")
 
@@ -338,7 +339,11 @@ async def submit_for_approval(db: AsyncSession, goal: QualityGoal, user_id: uuid
     if goal.definition is not None:
         _validate_definition(goal.definition, goal.target_value, goal.unit)
     events = (goal.goal_data or {}).get("history", [])
-    version = max((entry["version"] for entry in events if entry["event"] == "submitted"), default=0) + 1
+    # A legacy pending goal can be withdrawn or rejected without a recorded submit event.
+    version = 1 + max(
+        (entry["version"] for entry in events if entry["event"] in {"submitted", "withdrawn", "rejected"}),
+        default=0,
+    )
     goal.goal_data = (goal.goal_data or {}) | {"version": version}
     _record_event(goal, "submitted", user_id, snapshot=_snapshot(goal))
     goal.status = "pending"
@@ -356,10 +361,23 @@ async def submit_for_approval(db: AsyncSession, goal: QualityGoal, user_id: uuid
     return goal
 
 
-async def withdraw_submission(db: AsyncSession, goal: QualityGoal, user_id: uuid.UUID) -> QualityGoal:
+async def _lock_submission(
+    db: AsyncSession, goal: QualityGoal, expected_version: int | None,
+) -> QualityGoal:
     goal = await lock_goal(db, goal)
     if goal.status != "pending":
-        raise ValueError("only pending goals can be withdrawn")
+        raise ValueError("目标已不在待审批状态，请刷新")
+    if expected_version is not None and expected_version != goal.version:
+        raise ValueError("送审版本已更新，请刷新后再操作")
+    return goal
+
+
+async def withdraw_submission(
+    db: AsyncSession, goal: QualityGoal, user_id: uuid.UUID, expected_version: int | None = None,
+) -> QualityGoal:
+    goal = await _lock_submission(db, goal, expected_version)
+    if user_id != goal.owner_id:
+        raise PermissionError("只有当前目标负责人可以撤回")
 
     goal.status = "draft"
     _record_event(goal, "withdrawn", user_id)
@@ -379,11 +397,7 @@ async def withdraw_submission(db: AsyncSession, goal: QualityGoal, user_id: uuid
 
 async def approve_goal(db: AsyncSession, goal: QualityGoal, approver_id: uuid.UUID,
                        expected_version: int | None = None) -> QualityGoal:
-    goal = await lock_goal(db, goal)
-    if goal.status != "pending":
-        raise ValueError("only pending goals can be approved")
-    if expected_version is not None and expected_version != goal.version:
-        raise ValueError("送审版本已更新，请刷新后再批准")
+    goal = await _lock_submission(db, goal, expected_version)
 
     now = datetime.now(UTC)
     goal.status = "active"
@@ -410,10 +424,11 @@ async def approve_goal(db: AsyncSession, goal: QualityGoal, approver_id: uuid.UU
     return goal
 
 
-async def reject_goal(db: AsyncSession, goal: QualityGoal, reject_reason: str, approver_id: uuid.UUID) -> QualityGoal:
-    goal = await lock_goal(db, goal)
-    if goal.status != "pending":
-        raise ValueError("only pending goals can be rejected")
+async def reject_goal(
+    db: AsyncSession, goal: QualityGoal, reject_reason: str, approver_id: uuid.UUID,
+    expected_version: int | None = None,
+) -> QualityGoal:
+    goal = await _lock_submission(db, goal, expected_version)
     if not reject_reason or not reject_reason.strip():
         raise ValueError("reject reason is required")
 

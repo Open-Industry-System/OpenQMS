@@ -39,7 +39,7 @@ export default function AffectedNodeList({ nodes }: AffectedNodeListProps) {
                 {node.risk_change && (
                   <div style={{ marginTop: 8 }}>
                     <Text type="secondary">{t("affectedNode.riskChange")}：</Text>
-                    <pre style={{ margin: 0, background: "#f5f5f5", padding: 8, borderRadius: 4 }}>
+                    <pre style={{ margin: 0, background: "var(--qf-bg-input)", padding: 8, borderRadius: 4 }}>
                       {JSON.stringify(node.risk_change, null, 2)}
                     </pre>
                   </div>

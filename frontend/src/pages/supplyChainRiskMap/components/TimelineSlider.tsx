@@ -1,5 +1,5 @@
 import React from "react";
-import { Slider } from "antd";
+import { Grid, Slider } from "antd";
 
 interface TimelineSliderProps {
   periods: string[];
@@ -12,16 +12,17 @@ const TimelineSlider: React.FC<TimelineSliderProps> = ({
   currentPeriod,
   onChange,
 }) => {
+  const { md } = Grid.useBreakpoint();
   if (periods.length === 0) return null;
 
   const currentIndex = periods.indexOf(currentPeriod);
   const marks: Record<number, string> = {};
   periods.forEach((p, i) => {
-    marks[i] = p;
+    if (md || i === 0 || i === periods.length - 1) marks[i] = p;
   });
 
   return (
-    <div style={{ margin: "16px 0" }}>
+    <div style={{ margin: md ? "16px 0" : "16px 24px" }}>
       <Slider
         min={0}
         max={periods.length - 1}

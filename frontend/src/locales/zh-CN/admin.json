@@ -1,5 +1,9 @@
 {
   "reviewSkills": {
+    "saved": "审查标准已保存",
+    "saveFailed": "保存失败，修改已保留，请重试",
+    "retry": "重试",
+    "loadFailed": "审查标准加载失败",
     "title": "审查技能管理",
     "edit": "编辑",
     "save": "保存",

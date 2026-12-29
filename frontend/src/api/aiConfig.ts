@@ -1,6 +1,7 @@
 import client from "./client";
 
 export interface AIConfig {
+  relay_only?: boolean;
   llm_provider: string;
   llm_api_key: string;
   llm_model: string;

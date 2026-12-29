@@ -269,7 +269,7 @@ export default function D7RecPanel({
       title={
         <Space>
           {t("d7.title")}
-          <Badge count={confirmedCount} overflowCount={99} style={{ backgroundColor: "#52c41a" }} />
+          <Badge count={confirmedCount} overflowCount={99} style={{ backgroundColor: "var(--qf-green)", color: "var(--qf-bg-base)" }} />
           <Text type="secondary">/ {recommendations.length}</Text>
         </Space>
       }

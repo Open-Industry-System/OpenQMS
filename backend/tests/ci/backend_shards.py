@@ -191,7 +191,7 @@ def collect_partition(argv):
     from tests.ci.python_isolation import bootstrap
     bootstrap()
     import pytest
-    from tests.e2e.capa_outcome_runner import BACKEND_DIR, BACKEND_IGNORES, build_pytest_command
+    from tests.e2e.capa_outcome_runner import build_pytest_command
 
     class CollectionProof:
         def pytest_collection_finish(self, session):
@@ -212,7 +212,7 @@ def collect_partition(argv):
 
     command = build_pytest_command("api", ("tests",), args.output.with_suffix(".xml"),
                                   args.output.with_suffix(".hooks.json"),
-                                  pytest_args=["--collect-only", *("--ignore=" + name for name in BACKEND_IGNORES)])
+                                  pytest_args=["--collect-only"])
     return int(pytest.main(command[3:], plugins=[CollectionProof()]))
 
 

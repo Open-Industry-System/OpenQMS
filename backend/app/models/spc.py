@@ -51,6 +51,10 @@ class InspectionCharacteristic(Base):
 class SampleBatch(Base):
     __tablename__ = "sample_batches"
     __table_args__ = (
+        sa.Index("ix_spc_open_window", "ic_id", "sampled_at", "batch_id",
+                 postgresql_where=sa.text("is_locked IS FALSE")),
+        sa.Index("ix_spc_inspected_batches", "ic_id", "created_at", "batch_id",
+                 postgresql_where=sa.text("inspected_count > 0")),
         sa.UniqueConstraint("ic_id", "sample_record_id", name="uq_spc_sample_record"),
         sa.UniqueConstraint("replaces_batch_id", name="uq_spc_sample_replacement"),
     )
@@ -79,6 +83,7 @@ class SampleBatch(Base):
 
 class SampleValue(Base):
     __tablename__ = "sample_values"
+    __table_args__ = (sa.Index("ix_spc_values_sequence", "batch_id", "sequence_no"),)
 
     value_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     batch_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("sample_batches.batch_id", ondelete="CASCADE"), nullable=False)
@@ -94,7 +99,14 @@ class SampleValue(Base):
 
 class SPCAlarm(Base):
     __tablename__ = "spc_alarms"
-    __table_args__ = (sa.CheckConstraint("series IN ('main', 'range')", name="ck_spc_alarm_series"),)
+    __table_args__ = (
+        sa.CheckConstraint("series IN ('main', 'range')", name="ck_spc_alarm_series"),
+        sa.Index("ix_spc_closed_alarms", "ic_id", "rule_no", "series", "batch_id",
+                 postgresql_where=sa.text("status = 'closed'")),
+        sa.Index("uq_spc_alarm_batch_rule_series", "ic_id", "batch_id", "rule_no",
+                 sa.text("coalesce(series, 'main')"), unique=True,
+                 postgresql_where=sa.text("batch_id IS NOT NULL")),
+    )
 
     alarm_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     ic_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("inspection_characteristics.ic_id", ondelete="CASCADE"), nullable=False)

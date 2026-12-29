@@ -64,6 +64,20 @@ beforeEach(() => {
 });
 
 describe("401 recovery", () => {
+  it("keeps only campaign tags when an expired session must sign in again", async () => {
+    const client = await loadClient();
+    store.tryRefreshToken.mockResolvedValue(null);
+    client.defaults.adapter = unauthorized;
+    const location = { search: "?utm_source=github&demo=viewer&next=/admin&utm_medium=bad%20value", href: "" };
+    vi.stubGlobal("location", location);
+    try {
+      await expect(client.get("/fmea")).rejects.toMatchObject({ response: { status: 401 } });
+      expect(location.href).toBe("/login?utm_source=github");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("rejects the initiating request when refresh returns null", async () => {
     const client = await loadClient();
     store.tryRefreshToken.mockResolvedValue(null);

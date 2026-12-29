@@ -79,6 +79,14 @@
     "selectPeriod": "选择周期",
     "selectOwner": "选择责任人"
   },
+  "confirm": {
+    "submit": "提交此目标审批？",
+    "withdraw": "撤回本次送审？",
+    "approve": "批准此版本并使目标生效？",
+    "reject": "驳回此版本并退回草稿？",
+    "archive": "停用此目标？",
+    "delete": "永久删除此目标草稿？"
+  },
   "modal": {
     "newGoal": "新建质量目标",
     "editGoal": "编辑质量目标",

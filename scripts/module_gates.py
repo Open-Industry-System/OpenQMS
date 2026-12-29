@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from http.client import HTTPException
 import os
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 import subprocess
@@ -21,6 +22,11 @@ COLLECTION_DB = "postgresql+asyncpg://qms:collection@127.0.0.1:1/openqms_collect
 LAYERS = ("backend", "frontend", "browser")
 AGENT_BROWSER = "tests/e2e/test_quality_agent_product_browser.py"
 AGENT_BACKEND = "tests/quality_agent_gates"
+AGENT_FRONTEND = (
+    "src/components/agent/AssistantChat.test.tsx",
+    "src/components/agent/AgentSidebar.test.tsx",
+    "src/components/capa/R6ReportAssistant.test.tsx",
+)
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,8 @@ MODULES = {
         ("tests/fmea/test_pfmea_*.py",),
         ("pfmea-gates.spec.ts",),
         ("src/utils/pfmeaScores.contract.test.ts", "src/pages/planning/fmea/pfmeaChains.contract.test.tsx",
+         "src/pages/planning/fmea/FMEAListPage.test.tsx",
+         "src/pages/planning/fmea/FMEAEditorPage.test.tsx", "src/utils/fmeaError.test.ts",
          "src/components/agent/AgentPFMEADrafts.gate.test.tsx"),
     ),
     "control-plan": module("control-plan", "control_plan", frontend=(
@@ -65,10 +73,21 @@ MODULES = {
     "scar": module("scar", "scar_gates", frontend=("src/components/agent/AgentSCARDrafts.gate.test.tsx",)),
     "complaint-rma": module("complaint-rma", "complaint_rma_gates", seed=True),
     "customer-audit": module("customer-audit", "customer_audit_gates", seed=True),
-    "capa-8d": module("capa-8d", "capa_8d_gates", seed=True, frontend=(
-        "src/pages/capa/CAPADetailPage.r6.test.tsx", "src/components/capa/R6ReportAssistant.test.tsx",
+    "capa-8d": ModuleGate(
+        ("tests/capa_8d_gates", "tests/test_capa_draft_api.py", "tests/capa/test_r6_d5_corrections.py"),
+        ("capa-8d-gates.spec.ts",),
+        (
+            "src/pages/capa/CAPADetailPage.r6.test.tsx", "src/components/capa/R6ReportAssistant.test.tsx",
+            "src/components/capa/R6ResultPanel.test.tsx", "src/components/capa/D4VerificationCard.test.tsx",
+            "src/components/capa/__tests__/D4VerificationCard.cause.test.tsx",
+            "src/components/capa/CapaStageEvidence.test.tsx", "src/components/capa/D5MeasureCorrection.test.tsx",
+            "src/components/capa/D4TextRedactionPreview.test.tsx", "src/api/capaD4TextPreview.test.ts",
+        ),
+        "tests.capa_8d_gates.seed_browser",
+    ),
+    "internal-audit": module("internal-audit", "internal_audit_gates", seed=True, frontend=(
+        "src/pages/internalAudit/InternalAuditDetailPage.test.tsx",
     )),
-    "internal-audit": module("internal-audit", "internal_audit_gates", seed=True),
     "quality-goal": module("quality-goal", "quality_goal_gates", seed=True),
     "management-review": module("management-review", "management_review_gates", seed=True),
     "quality-workbench": module("quality-workbench", "quality_workbench_gates", seed=True),
@@ -174,8 +193,11 @@ def run_browser(gate: ModuleGate, collect: bool, project: str) -> int:
     if collect:
         return run(browser_args(gate, collect=True), frontend, env)
 
+    env["OPENQMS_E2E_TOKEN"] = secrets.token_hex(32)
     env["E2E_API_BASE_URL"] = "http://127.0.0.1:8001/api"
-    make = ["make", f"E2E_PROJECT={project}"]
+    # Supplier admission and the risk dashboard also submit PPAP evidence.
+    needs_scanner = gate in (MODULES["ppap"], MODULES["supplier"], MODULES["supplier-risk"])
+    make = ["make", f"E2E_PROJECT={project}", f"E2E_PPAP_SCAN={int(needs_scanner)}"]
     result = 1
     try:
         result = run([*make, "e2e-up"], ROOT, env)
@@ -192,6 +214,8 @@ def run_browser(gate: ModuleGate, collect: bool, project: str) -> int:
 
 def run_agent(layer: str, collect: bool) -> int:
     root = Path(os.environ.get("AGENT_GATE_ROOT", str(AGENT_ROOT))).expanduser().resolve()
+    if layer == "frontend":
+        return run_frontend(root, AGENT_FRONTEND, collect)
     key = "AGENT_TEST_DATABASE_URL" if os.environ.get("AGENT_TEST_DATABASE_URL") else "TEST_DATABASE_URL"
     resource = os.environ.get("AGENT_TEST_RESOURCE_FILE") or os.environ.get("OPENQMS_TEST_RESOURCE_FILE")
     env = database_environment(key, collect, backend=root / "backend", resource=resource)
@@ -204,6 +228,11 @@ def run_agent(layer: str, collect: bool) -> int:
                root / "backend", env)
 
 
+def run_frontend(root: Path, paths: tuple[str, ...], collect: bool) -> int:
+    args = ["npx", "--no-install", "vitest", "list" if collect else "run", *paths]
+    return run(args, root / "frontend", test_environment())
+
+
 def run_module(name: str, layer: str, collect: bool, browser_project: str) -> int:
     if name == "agent":
         return run_agent(layer, collect)
@@ -211,8 +240,7 @@ def run_module(name: str, layer: str, collect: bool, browser_project: str) -> in
     if layer == "browser":
         return run_browser(gate, collect, browser_project)
     if layer == "frontend":
-        args = ["npx", "--no-install", "vitest", "list" if collect else "run", *gate.frontend]
-        return run(args, ROOT / "frontend", test_environment())
+        return run_frontend(ROOT, gate.frontend, collect)
     env = database_environment("TEST_DATABASE_URL", collect)
     args = [sys.executable, "-m", "pytest", "-q", *(["--collect-only"] if collect else []), *backend_paths(gate)]
     return run(args, ROOT / "backend", env)
@@ -250,7 +278,7 @@ def main() -> int:
         (name, layer)
         for name in names
         for layer in layers
-        if layer != "frontend" or (name in MODULES and MODULES[name].frontend)
+        if layer != "frontend" or name == "agent" or MODULES[name].frontend
     ]
     if not selected:
         parser.error("No gate test layer matches the selected modules")

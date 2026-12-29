@@ -65,7 +65,7 @@ export default function ERPDashboardPage() {
         title={t("dashboard.syncHealth", "同步健康")}
         style={{ marginBottom: 16 }}
         extra={
-          <Space>
+          <Space wrap>
             {data.sync_health.map((s) => (
               <StatusBadge
                 key={s.data_type}

@@ -5,6 +5,7 @@ configure({ testIdAttribute: "data-e2e" });
 afterAll(() => configure({ testIdAttribute: "data-testid" }));
 import { App, ConfigProvider } from "antd";
 import { MemoryRouter } from "react-router-dom";
+import type { Verification } from "../../types";
 import D4VerificationCard from "./D4VerificationCard";
 
 vi.mock("../../api/capa", () => ({
@@ -30,7 +31,9 @@ describe("D4VerificationCard", () => {
     (createVerification as any).mockResolvedValue({ verification_id: "v2", conclusion: "passed" });
     renderCard();
     fireEvent.click(screen.getByTestId("d4-verification-new"));
-    fireEvent.change(screen.getByTestId("verification-root-cause").querySelector("textarea")!, { target: { value: "rc1" } });
+    expect(screen.queryByTestId("verification-root-cause")).toBeNull();
+    expect(screen.getByTestId("verification-current-root")).toHaveTextContent("rc");
+    expect(createVerification).not.toHaveBeenCalled();
     const methodSelect = screen.getByTestId("verification-method").querySelector(".ant-select-selector")!;
     await user.click(methodSelect);
     await waitFor(() => expect(screen.getByText("Measurement")).toBeInTheDocument());
@@ -38,7 +41,7 @@ describe("D4VerificationCard", () => {
     fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, { target: { value: "ok" } });
     fireEvent.click(screen.getByTestId("verify-pass"));
     await waitFor(() => expect(createVerification).toHaveBeenCalledWith("c1", {
-      root_cause_text: "rc1",
+      root_cause_text: "rc",
       method: "measurement",
       result: "ok",
       conclusion: "passed",
@@ -74,13 +77,92 @@ describe("D4VerificationCard", () => {
     await waitFor(() => expect(updateVerification).toHaveBeenCalledWith("c1", "v1", { conclusion: "passed" }, expect.any(AbortSignal)));
   });
 
-  it("passed submit blocked when all details empty (cross-field validator)", async () => {
-    (listVerifications as any).mockResolvedValue([]);
-    (createVerification as any).mockResolvedValue({ verification_id: "v2", conclusion: "passed" });
+  it.each(["pass", "fail"])("requires method and nonblank result for %s, even with evidence", async decision => {
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    const user = userEvent.setup();
     renderCard();
     fireEvent.click(screen.getByTestId("d4-verification-new"));
+    fireEvent.change(screen.getByTestId("verification-reference").querySelector("input")!, { target: { value: "M1" } });
+    const result = screen.getByTestId("verification-result").querySelector("textarea")!;
+    fireEvent.change(result, { target: { value: "Measured" } });
+    fireEvent.click(screen.getByTestId(`verify-${decision}`));
+    await waitFor(() => expect(screen.getByTestId("verification-method").querySelector("input")).toHaveAttribute("aria-invalid", "true"));
+    expect(createVerification).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("verification-method").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Measurement"));
+    fireEvent.change(result, { target: { value: "   " } });
+    fireEvent.click(screen.getByTestId(`verify-${decision}`));
+    expect(await screen.findByText("Enter the verification result")).toBeInTheDocument();
+    expect(createVerification).not.toHaveBeenCalled();
+  });
+
+  it("uses the D2 process and requires a reference and cause type to pass", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    renderCard({ processStep: "OP20" });
+    fireEvent.click(screen.getByTestId("d4-verification-new"));
+    expect(screen.getByDisplayValue("OP20")).toHaveAttribute("readonly");
+    expect(screen.getAllByText("Required to pass")).toHaveLength(2);
+    await user.click(screen.getByTestId("verification-method").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Observation"));
+    fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, { target: { value: "Observed" } });
     fireEvent.click(screen.getByTestId("verify-pass"));
-    await waitFor(() => expect(createVerification).not.toHaveBeenCalled());
+    expect(await screen.findByText("Select occurrence or escape")).toBeInTheDocument();
+    expect(await screen.findByText("Enter the original evidence ID or link for this operation")).toBeInTheDocument();
+    expect(createVerification).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("verification-cause-type").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Occurrence"));
+    fireEvent.change(screen.getByTestId("verification-reference").querySelector("input")!, { target: { value: " M1 " } });
+    fireEvent.click(screen.getByTestId("verify-pass"));
+    expect(createVerification).toHaveBeenCalledWith("c1", expect.objectContaining({
+      conclusion: "passed", evidence_attachments: [{ process_step: "OP20", cause_type: "occurrence", reference: "M1" }],
+    }), expect.any(AbortSignal));
+  });
+
+  it("allows a failed investigation without D2 proof but never drops a selected type silently", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    renderCard({ processStep: "OP20" });
+    fireEvent.click(screen.getByTestId("d4-verification-new"));
+    await user.click(screen.getByTestId("verification-method").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Observation"));
+    fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, { target: { value: "No match" } });
+    await user.click(screen.getByTestId("verification-cause-type").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Escape"));
+    fireEvent.click(screen.getByTestId("verify-fail"));
+    expect(await screen.findByText(/or clear the type/)).toBeInTheDocument();
+    expect(createVerification).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByTestId("verification-cause-type").querySelector(".ant-select-clear")!);
+    fireEvent.click(screen.getByTestId("verify-fail"));
+    expect(createVerification).toHaveBeenCalledWith("c1", expect.objectContaining({
+      conclusion: "failed", evidence_attachments: [],
+    }), expect.any(AbortSignal));
+  });
+
+  it("completes the original draft without changing its target, source or past evidence", async () => {
+    const user = userEvent.setup();
+    const prior = { filename: "m.jpg", size: 31 };
+    vi.mocked(listVerifications).mockResolvedValue([{
+      verification_id: "v1", capa_id: "c1", root_cause_text: "independent", method: null, result: null,
+      conclusion: "pending", is_verified: false, evidence_attachments: [prior],
+      source_ref: { fmea_id: "f1", cause_node_id: "n1" }, verified_by: null, verified_at: null, created_at: "2026-07-03",
+    }]);
+    renderCard();
+    fireEvent.click(await screen.findByTestId("verification-complete-0"));
+    expect(screen.getByTestId("verification-current-root")).toHaveTextContent("independent");
+    expect(screen.queryByTestId("d4-cause-select")).toBeNull();
+    fireEvent.click(screen.getByTestId("verify-fail"));
+    expect(updateVerification).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("verification-method").querySelector(".ant-select-selector")!);
+    await user.click(await screen.findByText("Reproduction"));
+    fireEvent.change(screen.getByTestId("verification-result").querySelector("textarea")!, { target: { value: "Not reproduced" } });
+    fireEvent.change(screen.getByTestId("verification-reference").querySelector("input")!, { target: { value: "R2" } });
+    fireEvent.click(screen.getByTestId("verify-fail"));
+    expect(updateVerification).toHaveBeenCalledWith("c1", "v1", {
+      method: "reproduction", result: "Not reproduced", conclusion: "failed",
+      evidence_attachments: [prior, { reference: "R2" }],
+    }, expect.any(AbortSignal));
+    expect(createVerification).not.toHaveBeenCalled();
   });
 
   it("renders conclusion three-state tag (draft/passed/failed), not 2-state is_verified", async () => {
@@ -108,6 +190,7 @@ describe("D4VerificationCard", () => {
     (createVerification as any).mockResolvedValue({ verification_id: "v2", conclusion: "pending" });
     renderCard();
     fireEvent.click(screen.getByTestId("d4-verification-new"));
+    fireEvent.click(screen.getByTestId("verification-other-root"));
     fireEvent.change(screen.getByTestId("verification-root-cause").querySelector("textarea")!, { target: { value: "rc1" } });
     fireEvent.click(screen.getByTestId("verify-save-draft"));
     await waitFor(() => expect(createVerification).toHaveBeenCalledWith("c1", {
@@ -118,6 +201,27 @@ describe("D4VerificationCard", () => {
       evidence_attachments: [],
       source_ref: null,
     }, expect.any(AbortSignal)));
+  });
+
+  it("blocks verification until the official text is saved", async () => {
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    renderCard({ rootPending: true });
+    expect(await screen.findByTestId("d4-verification-new")).toBeDisabled();
+  });
+
+  it("requires a nonblank independent cause when D4 has no official text", async () => {
+    vi.mocked(listVerifications).mockResolvedValue([]);
+    renderCard({ currentRootCause: null });
+    fireEvent.click(screen.getByTestId("d4-verification-new"));
+    expect(screen.queryByTestId("verification-other-root")).toBeNull();
+    const field = screen.getByTestId("verification-root-cause").querySelector("textarea")!;
+    fireEvent.change(field, { target: { value: "  " } });
+    fireEvent.click(screen.getByTestId("verify-save-draft"));
+    expect(createVerification).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: "independent" } });
+    fireEvent.click(screen.getByTestId("verify-save-draft"));
+    await waitFor(() => expect(createVerification).toHaveBeenCalledWith("c1",
+      expect.objectContaining({ root_cause_text: "independent", conclusion: "pending" }), expect.any(AbortSignal)));
   });
 
   it("renders method Select with three options", async () => {
@@ -142,11 +246,66 @@ it('retains readonly known source restrictions when current reference is cleared
  expect(screen.getByText(/清空或替换当前引用不解除已知来源限制/)).toBeInTheDocument();
 });
 
-it('clears retained verification evidence after a later read revokes source access',async()=>{
- (listVerifications as any).mockResolvedValue([{verification_id:'v1',capa_id:'c1',root_cause_text:'protected-verification',method:null,result:null,conclusion:'pending',is_verified:false,evidence_attachments:[],source_ref:null,known_source_origins:[],verified_by:null,verified_at:null,created_at:'2026-11-16'}]);
- renderCard({canEdit:false});await screen.findByText('protected-verification');
- (listVerifications as any).mockRejectedValue({response:{status:403}});
- await waitFor(()=>expect(screen.queryByText('protected-verification')).toBeNull(),{timeout:3000});
+it("preserves a draft during refresh and discards it after access is denied", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    vi.mocked(listVerifications)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce({ response: { status: 403 } })
+      .mockResolvedValueOnce([]);
+    await act(async () => { renderCard(); });
+    const open = () => fireEvent.click(screen.getByTestId("d4-verification-new"));
+    const result = () => screen.getByTestId("verification-result").querySelector("textarea")!;
+    const tick = () => act(async () => { vi.advanceTimersByTime(2000); });
+    open();
+    expect(screen.getByTestId("verification-current-root")).toHaveTextContent("rc");
+    fireEvent.change(result(), { target: { value: "unfinished evidence" } });
+    await tick();
+    expect(result()).toHaveValue("unfinished evidence");
+    await tick();
+    expect(screen.queryByTestId("verification-result")).toBeNull();
+    await tick();
+    open();
+    expect(result()).toHaveValue("");
+    expect(screen.getByTestId("verification-current-root")).toHaveTextContent("rc");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps empty and populated views mounted during polls, then clears evidence on denial", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    let publish!: (rows: Verification[]) => void;
+    let deny!: (reason: unknown) => void;
+    vi.mocked(listVerifications)
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(new Promise(resolve => { publish = resolve; }))
+      .mockReturnValueOnce(new Promise((_, reject) => { deny = reject; }));
+
+    await act(async () => { renderCard({ canEdit: false }); });
+    const empty = screen.getByText("No verification records");
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(listVerifications).toHaveBeenCalledTimes(2);
+    expect(empty).toBeInTheDocument();
+
+    await act(async () => publish([{
+      verification_id: "v1", capa_id: "c1", root_cause_text: "protected-verification",
+      method: null, result: null, conclusion: "pending", is_verified: false,
+      evidence_attachments: [], source_ref: null, verified_by: null, verified_at: null,
+      created_at: "2026-11-16",
+    }]));
+    const evidence = screen.getByText("protected-verification");
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(listVerifications).toHaveBeenCalledTimes(3);
+    expect(evidence).toBeInTheDocument();
+
+    await act(async () => deny({ response: { status: 403 } }));
+    expect(screen.queryByText("protected-verification")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('does not restore an older authorized verification body after a newer poll returns 403',async()=>{
@@ -157,4 +316,19 @@ it('does not restore an older authorized verification body after a newer poll re
  await act(async()=>resolve([{verification_id:'old-v',capa_id:'c1',root_cause_text:'revoked-old-root',method:null,result:null,conclusion:'pending',is_verified:false,evidence_attachments:[],source_ref:null,known_source_origins:[{kind:'fmea',fmea_id:'revoked-fmea',cause_node_id:'revoked-cause',factory_id:'factory',product_line_code:'line'}],verified_by:null,verified_at:null,created_at:'2026-11-16'}]));
  expect(screen.queryByText('revoked-old-root')).toBeNull();
  expect(screen.queryByText(/revoked-fmea/)).toBeNull();
+});
+
+it.each([
+  [null, /before proceeding to D5/],
+  [{ fmea_id: "f1", cause_node_id: "cause" }, /If the source is unconfirmed/],
+] as const)("guides the employee before D5 without declaring coverage (%j)", async (source, message) => {
+  vi.mocked(listVerifications).mockResolvedValue([{
+    verification_id: "v1", root_cause_text: "rc", conclusion: "passed",
+    capa_id: "c1", method: "measurement", result: "ok", is_verified: true, evidence_attachments: [],
+    verified_by: null, verified_at: null, created_at: "2026-07-03",
+    source_ref: source,
+  }]);
+  renderCard({ canDeclareSource: true });
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(updateVerification).not.toHaveBeenCalled();
 });

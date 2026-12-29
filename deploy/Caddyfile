@@ -1,10 +1,35 @@
 {
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 130s
+			idle 2m
+		}
+	}
 	admin off
 }
 
 (openqms_app) {
 	encode zstd gzip
 
+	# Absolute ceiling includes the 20 MiB attachment plus multipart framing.
+	request_body /api/* {
+		max_size 21037056
+	}
+	@ordinary_api {
+		path /api/*
+		not path /api/agent/tasks/*/attachments /api/agent/tasks/*/attachments/ /api/ppap/*/elements/*/evidence /api/ppap/*/elements/*/evidence/ /api/suppliers/import* /api/iqc/materials/import* /api/spc/inspection-characteristics/*/samples/import* /api/fmea/*
+	}
+	request_body @ordinary_api {
+		max_size 2097152
+	}
+	request_body /api/fmea/* {
+		max_size 3145728
+	}
+	@ppap_evidence path /api/ppap/*/elements/*/evidence /api/ppap/*/elements/*/evidence/
+	request_body @ppap_evidence {
+		max_size 10551296
+	}
 	@excel_imports {
 		method POST
 		path /api/suppliers/import /api/suppliers/import/ /api/iqc/materials/import /api/iqc/materials/import/ /api/spc/inspection-characteristics/*/samples/import /api/spc/inspection-characteristics/*/samples/import/
@@ -17,13 +42,48 @@
 		reverse_proxy backend:8000
 	}
 
+	@crawl_files path /robots.txt /sitemap.xml
+	handle @crawl_files {
+		@private_robots {
+			path /robots.txt
+			not host qms.smartindustry.world
+		}
+		respond @private_robots "User-agent: *\nDisallow: /\n"
+
+		@private_site not host qms.smartindustry.world
+		respond @private_site 404
+
+		root * /srv
+		file_server
+	}
+
 	handle {
+		@public_home {
+			host qms.smartindustry.world
+			path /
+		}
+		header @public_home Link "<https://qms.smartindustry.world/>; rel=\"canonical\""
+
+		@other_pages {
+			not {
+				host qms.smartindustry.world
+				path /
+			}
+		}
+		header @other_pages {
+			X-Robots-Tag noindex
+			match {
+				header Content-Type text/html*
+			}
+		}
+
 		root * /srv
 		try_files {path} /index.html
 		file_server
 	}
 
 	header {
+		Content-Security-Policy "script-src 'self'; script-src-attr 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; frame-src https://metrics.smartindustry.world"
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
 		X-Frame-Options SAMEORIGIN
@@ -31,6 +91,7 @@
 }
 
 {$SITE_ADDRESS} {
+	header Strict-Transport-Security "max-age=31536000"
 	import openqms_app
 }
 

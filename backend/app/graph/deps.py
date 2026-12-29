@@ -14,6 +14,6 @@ async def get_graph_repository(
         from app.graph.neo4j_driver import get_neo4j_driver
         from app.graph.neo4j_repository import Neo4jRepository
         driver = await get_neo4j_driver()
-        return Neo4jRepository(driver)
+        return Neo4jRepository(driver, db)
     from app.graph.jsonb_repository import JSONBRepository
     return JSONBRepository(db)

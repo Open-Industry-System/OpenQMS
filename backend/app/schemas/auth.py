@@ -11,6 +11,10 @@ class LoginRequest(BaseModel):
 
 
 def validate_password_complexity(v: str) -> str:
+    from app.core.security import PUBLISHED_DEMO_PASSWORDS
+
+    if v in PUBLISHED_DEMO_PASSWORDS:
+        raise ValueError("不能使用公开演示密码")
     if len(v) < 8:
         raise ValueError("密码长度至少为8位")
     if not re.search(r"[A-Z]", v):
@@ -71,6 +75,7 @@ class UserResponse(BaseModel):
     role_key: str = ""
     legacy_role: str | None = None
     permissions: dict[str, int] = Field(default_factory=dict)
+    agent_task_runtime_enabled: bool = False
     product_lines: list[dict] = Field(default_factory=list)
     bypass_row_level_security: bool = False
     auditor_info: dict | None = None
@@ -95,5 +100,5 @@ class RefreshTokenRequest(BaseModel):
 
 class RefreshTokenResponse(BaseModel):
     access_token: str
-    refresh_token: str
+    refresh_token: str | None = None
     token_type: str = "bearer"

@@ -116,6 +116,7 @@ export default function PLMDashboardPage() {
           dataSource={data?.recent_changes ?? []}
           rowKey="change_id"
           pagination={false}
+          scroll={{ x: "max-content" }}
           size="small"
           className="qf-table"
         />

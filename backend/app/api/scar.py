@@ -29,15 +29,6 @@ def _check_scar_access(entity: SupplierSCAR, scope: RequestScope) -> None:
     check_product_line_access(entity.product_line_code, scope)
 
 
-def _resolve_allowed_pls(scope: RequestScope) -> list[str] | None:
-    """Resolve allowed product line codes from scope. Returns None for ALL mode, empty list for NONE."""
-    if scope.pl_scope.mode == "NONE":
-        return []
-    elif scope.pl_scope.mode == "EXPLICIT":
-        return scope.pl_scope.codes
-    return None  # ALL
-
-
 def _to_response(s: SupplierSCAR) -> scar_schemas.SCARResponse:
     return scar_schemas.SCARResponse(
         scar_id=s.scar_id,
@@ -123,7 +114,7 @@ async def list_scars(
         raise HTTPException(status_code=403, detail="需要 scar 模块的 VIEW 权限")
 
     statuses = status.split(",") if status else None
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     if allowed_pls is not None and not allowed_pls:
         return scar_schemas.SCARListResponse(items=[], total=0, page=page, page_size=page_size)
 

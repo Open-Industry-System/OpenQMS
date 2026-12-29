@@ -11,7 +11,15 @@ export interface ModelDeployment {
   version: string;
 }
 export interface ModelChoice extends ModelDeployment { kind: "local" | "cloud"; installation_id?: string; }
-export interface TaskWorkflow { status: string; question: string | null; checkpoint_id: string | null; }
+export interface TaskWorkflow {
+  status: string;
+  question: string | null;
+  checkpoint_id: string | null;
+  delivery?: {
+    kind: 'answer' | 'proposal' | 'needs_input' | 'no_result' | 'failed';
+    message?: string | null;
+  } | null;
+}
 export interface AgentTask {
   model_deployment?: ModelDeployment | null;
   task_id: string;

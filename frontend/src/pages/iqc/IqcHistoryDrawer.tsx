@@ -53,7 +53,7 @@ export default function IqcHistoryDrawer({ inspection, reload, onClose }: {
       setSaving(false);
     }
   };
-  return <Drawer open title={t("history.title")} onClose={onClose} width={760} getContainer={false}
+  return <Drawer open title={t("history.title")} onClose={onClose} width={760}
     loading={!history && !error}>
     {error && <Alert type="error" message={t("history.loadFailed")} />}
     {history && <>

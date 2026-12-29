@@ -36,20 +36,10 @@ def _check_factory_access(entity, scope: RequestScope):
     if getattr(entity, "product_line_code", None):
         check_product_line_access(entity.product_line_code, scope)
     elif isinstance(entity, ManagementReview):
-        codes = ((entity.workflow_data or {}).get("product_line_codes")
-                 or ((entity.data_package or {}).get("scope") or {}).get("product_line_codes"))
-        allowed = _resolve_allowed_pls(scope)
-        if allowed is not None and (not allowed or (codes and not set(codes).issubset(allowed))):
+        codes = input_service.saved_scope(entity)
+        allowed = scope.pl_scope.allowed_codes
+        if allowed is not None and (not codes or not set(codes).issubset(allowed)):
             raise HTTPException(403, "无权访问评审包含的产品线")
-
-
-def _resolve_allowed_pls(scope: RequestScope) -> list[str] | None:
-    """Resolve allowed product line codes from scope. Returns None for ALL mode, empty list for NONE."""
-    if scope.pl_scope.mode == "NONE":
-        return []
-    elif scope.pl_scope.mode == "EXPLICIT":
-        return scope.pl_scope.codes
-    return None  # ALL mode — no restriction
 
 
 async def _scoped_review(db, scope, review_id, minimum):
@@ -87,7 +77,7 @@ async def review_schedule(
     factories = [scope.effective_factory_id] if scope.effective_factory_id else scope.factory_scope.accessible_factory_ids
     if factories is not None:
         line_query = line_query.where(ProductLine.factory_id.in_(factories))
-    allowed = [product_line_code] if product_line_code else _resolve_allowed_pls(scope)
+    allowed = [product_line_code] if product_line_code else scope.pl_scope.allowed_codes
     if allowed is not None:
         line_query = line_query.where(ProductLine.code.in_(allowed))
     items = []
@@ -122,7 +112,7 @@ async def list_eligible_review_people(
     check_factory_access(factory_id, scope)
     await _check_lines(db, scope, factory_id, [product_line_code] if product_line_code else [])
     candidate = ManagementReview(factory_id=factory_id, product_line_code=product_line_code)
-    lines = await input_service.actual_scope(db, candidate, _resolve_allowed_pls(scope))
+    lines = await input_service.actual_scope(db, candidate, scope.pl_scope.allowed_codes)
     return await input_service.eligible_people(db, candidate, lines)
 
 
@@ -139,7 +129,7 @@ async def list_reviews(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 management_review 模块的 VIEW 权限")
 
-    allowed_pls = _resolve_allowed_pls(scope)
+    allowed_pls = scope.pl_scope.allowed_codes
     if product_line_code:
         check_product_line_access(product_line_code, scope)
     if allowed_pls is not None and not allowed_pls:
@@ -178,9 +168,11 @@ async def create_review(
         workflow = req.model_dump(mode="json", exclude_none=True, include={
             "period_start", "period_end", "as_of", "product_line_codes",
         })
-        if not req.product_line_code and not req.product_line_codes:
-            candidate = ManagementReview(factory_id=factory_id, workflow_data=workflow)
-            workflow["product_line_codes"] = await input_service.actual_scope(db, candidate, _resolve_allowed_pls(scope))
+        if not req.product_line_code and req.product_line_codes is None:
+            candidate = ManagementReview(factory_id=factory_id)
+            workflow["product_line_codes"] = await input_service.actual_scope(db, candidate, scope.pl_scope.allowed_codes)
+            if not workflow["product_line_codes"]:
+                raise HTTPException(403, "当前工厂没有可用于评审的授权产品线")
         review = await management_review_service.create_review(
             db,
             title=req.title,
@@ -240,7 +232,7 @@ async def list_review_participants(
     review_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     review = await _scoped_review(db, scope, review_id, PermissionLevel.CREATE)
-    lines = await input_service.actual_scope(db, review, _resolve_allowed_pls(scope))
+    lines = await input_service.actual_scope(db, review, scope.pl_scope.allowed_codes)
     return await input_service.eligible_people(db, review, lines)
 
 
@@ -338,7 +330,7 @@ async def record_additional_review_assessment(
     try:
         if (req.decision == "schedule") != bool(req.scheduled_for) or not req.reason.strip():
             raise ValueError("须说明加审决定，加审时登记计划日期")
-        line_codes = await input_service.actual_scope(db, review, _resolve_allowed_pls(scope))
+        line_codes = await input_service.actual_scope(db, review, scope.pl_scope.allowed_codes)
         await input_service.find_assessment_source(db, review, req, line_codes)
         await input_service.check_person(db, review.factory_id, line_codes, req.owner_id)
         data = dict(review.workflow_data or {})
@@ -425,7 +417,7 @@ async def collect_data(
             db, review, scope.user.user_id, period_from=req.period_start if req and req.period_start else period_from,
             as_of=req.as_of if req and req.as_of else as_of, period=period,
             period_end=req.period_end if req else None, reason=req.reason if req else None,
-            allowed_codes=_resolve_allowed_pls(scope),
+            allowed_codes=scope.pl_scope.allowed_codes,
         )
         return schemas.management_review.ManagementReviewResponse.model_validate(review)
     except ValueError as e:
@@ -454,7 +446,7 @@ async def refresh_data(
             db, review, scope.user.user_id, period_from=req.period_start if req and req.period_start else period_from,
             as_of=req.as_of if req and req.as_of else as_of, period=period,
             period_end=req.period_end if req else None, reason=req.reason if req else None,
-            allowed_codes=_resolve_allowed_pls(scope),
+            allowed_codes=scope.pl_scope.allowed_codes,
         )
         return schemas.management_review.ManagementReviewResponse.model_validate(review)
     except ValueError as e:

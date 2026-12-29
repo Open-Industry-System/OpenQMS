@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import re
@@ -44,12 +45,15 @@ REQUIRED_ENV_KEYS = {
     "EMBEDDING_MODEL",
     "EMBEDDING_BASE_URL",
     "ERP_ALLOWED_ORIGINS",
+    "MES_ALLOWED_ORIGINS",
+    "DEMO_ACCOUNT_MODE",
+    "VITE_A7S_ENABLED",
     "VITE_PUBLIC_DEMO_ENABLED",
     "VITE_PUBLIC_DEMO_USERNAME",
     "VITE_PUBLIC_DEMO_PASSWORD",
     "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS",
 }
-EXPECTED_SERVICES = {"db", "redis", "neo4j", "backend", "graph-worker", "web"}
+EXPECTED_SERVICES = {"db", "redis", "neo4j", "backend", "graph-worker", "web", "model-relay", "clamav"}
 EXPECTED_IPS = {
     "web": "172.30.0.10",
     "backend": "172.30.0.20",
@@ -321,6 +325,19 @@ def test_production_images_require_release_revision_build_arg_and_label():
     assert "image: openqms-backend:prod" in graph_worker_block
 
 
+def _relay_settings(token):
+    return {
+        "LLM_PROVIDER": "openai",
+        "LLM_MODEL": "gpt-6.1-terra",
+        "EMBEDDING_PROVIDER": "openai",
+        "EMBEDDING_MODEL": "text-embedding-3-small",
+        "LLM_API_KEY": token,
+        "EMBEDDING_API_KEY": token,
+        "LLM_BASE_URL": "http://model-relay:18564/v1",
+        "EMBEDDING_BASE_URL": "http://model-relay:18564/v1",
+    }
+
+
 def test_static_production_stack_contract():
     compose = COMPOSE_PATH.read_text()
 
@@ -375,18 +392,14 @@ def test_static_production_stack_contract():
                 "NEO4J_DATABASE",
                 "GRAPH_REPOSITORY",
                 "TENANT_MODE",
-                "E2E_MODE",
-                "LLM_PROVIDER",
-                "LLM_API_KEY",
-                "LLM_MODEL",
-                "LLM_BASE_URL",
-                "EMBEDDING_PROVIDER",
-                "EMBEDDING_API_KEY",
-                "EMBEDDING_MODEL",
-                "EMBEDDING_BASE_URL",
                 "ERP_ALLOWED_ORIGINS",
+                "MES_ALLOWED_ORIGINS",
             )
-        },
+        } | {
+            "E2E_MODE": "${E2E_MODE:?}",
+            "OPENQMS_PROFILE": "production",
+            "RISK_ENCRYPTION_KEY": "${RISK_ENCRYPTION_KEY:-}",
+            "AGENT_TASK_ATTACHMENT_CLAMAV_HOST": "clamav", "DEMO_ACCOUNT_MODE": "${DEMO_ACCOUNT_MODE:-disabled}", "AI_RELAY_ONLY": "'true'"} | _relay_settings("${MODEL_RELAY_TOKEN:?}"),
     )
     _assert_exact_environment(
         _mapping_block(graph_worker, "environment"),
@@ -401,9 +414,8 @@ def test_static_production_stack_contract():
                 "NEO4J_DATABASE",
                 "GRAPH_REPOSITORY",
                 "TENANT_MODE",
-                "E2E_MODE",
             )
-        },
+        } | {"OPENQMS_PROFILE": "production", "E2E_MODE": "${E2E_MODE:?}"},
     )
     _assert_exact_environment(
         _mapping_block(web, "environment"),
@@ -413,6 +425,8 @@ def test_static_production_stack_contract():
         },
     )
     assert _depends_on_conditions(backend) == {
+        "clamav": "service_started",
+        "model-relay": "service_healthy",
         "db": "service_healthy",
         "redis": "service_healthy",
         "neo4j": "service_healthy",
@@ -459,12 +473,13 @@ def test_backend_dockerignore_contract():
         ".venv",
         ".venv312",
         "venv",
-        "__pycache__",
+        "**/__pycache__",
         ".pytest_cache",
         "tests",
-        "*.pyc",
+        "**/*.pyc",
         "*.log",
         ".env*",
+        "pi-agent/node_modules",
     ]
 
 
@@ -486,9 +501,12 @@ def test_production_env_example_and_gitignore_contract():
     assert values["LLM_PROVIDER"] == ""
     assert values["EMBEDDING_PROVIDER"] == ""
     assert values["ERP_ALLOWED_ORIGINS"] == "{}"
-    assert values["VITE_PUBLIC_DEMO_ENABLED"] == "true"
-    assert values["VITE_PUBLIC_DEMO_USERNAME"] == "viewer"
-    assert values["VITE_PUBLIC_DEMO_PASSWORD"] == "Viewer@2026"
+    assert values["MES_ALLOWED_ORIGINS"] == "{}"
+    assert values["DEMO_ACCOUNT_MODE"] == "disabled"
+    assert values["VITE_A7S_ENABLED"] == "false"
+    assert values["VITE_PUBLIC_DEMO_ENABLED"] == "false"
+    assert values["VITE_PUBLIC_DEMO_USERNAME"] == ""
+    assert values["VITE_PUBLIC_DEMO_PASSWORD"] == ""
     assert values["VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS"] == ""
     assert "qms_dev_2026" not in ENV_EXAMPLE_PATH.read_text()
 
@@ -527,6 +545,7 @@ def test_rendered_production_compose_contract(tmp_path):
     assert rendered["name"] == "openqms"
     assert set(services) == EXPECTED_SERVICES
     assert set(rendered["volumes"]) == {
+        "clamav_definitions",
         "pgdata_prod",
         "neo4j_data_prod",
         "caddy_data",
@@ -536,6 +555,9 @@ def test_rendered_production_compose_contract(tmp_path):
         {"subnet": "172.30.0.0/24"}
     ]
 
+    assert services["backend"]["mem_limit"] == "2147483648"
+    assert services["backend"]["pids_limit"] == 256
+    assert services["backend"]["tmpfs"] == ["/tmp:size=268435456,mode=1777,nosuid,nodev"]
     assert services["backend"]["command"] == [
         "uvicorn",
         "app.main:app",
@@ -543,6 +565,7 @@ def test_rendered_production_compose_contract(tmp_path):
         "0.0.0.0",
         "--port",
         "8000",
+        "--limit-concurrency=128",
         "--proxy-headers",
         "--forwarded-allow-ips=172.30.0.10",
     ]
@@ -556,6 +579,7 @@ def test_rendered_production_compose_contract(tmp_path):
     assert "PIP_INDEX_URL" not in services["graph-worker"]
     assert services["backend"]["build"]["args"] == {
         "RELEASE_SHA": RELEASE_SHA,
+        "OPENQMS_BUILD_PROFILE": "production",
         "PIP_INDEX_URL": "https://pypi.org/simple",
     }
     assert Path(services["backend"]["build"]["context"]) == render_root / "backend"
@@ -563,9 +587,10 @@ def test_rendered_production_compose_contract(tmp_path):
     assert services["web"]["build"]["dockerfile"] == "frontend/Dockerfile.prod"
     assert services["web"]["build"]["args"] == {
         "RELEASE_SHA": RELEASE_SHA,
-        "VITE_PUBLIC_DEMO_ENABLED": "true",
-        "VITE_PUBLIC_DEMO_PASSWORD": "Viewer@2026",
-        "VITE_PUBLIC_DEMO_USERNAME": "viewer",
+        "VITE_A7S_ENABLED": "false",
+        "VITE_PUBLIC_DEMO_ENABLED": "false",
+        "VITE_PUBLIC_DEMO_PASSWORD": "",
+        "VITE_PUBLIC_DEMO_USERNAME": "",
         "VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS": "",
     }
     assert services["web"]["environment"] == {
@@ -608,19 +633,24 @@ def test_rendered_production_compose_contract(tmp_path):
         "GRAPH_REPOSITORY",
         "TENANT_MODE",
         "E2E_MODE",
-        "LLM_PROVIDER",
-        "LLM_API_KEY",
-        "LLM_MODEL",
-        "LLM_BASE_URL",
-        "EMBEDDING_PROVIDER",
-        "EMBEDDING_API_KEY",
-        "EMBEDDING_MODEL",
-        "EMBEDDING_BASE_URL",
+        "DEMO_ACCOUNT_MODE",
         "ERP_ALLOWED_ORIGINS",
+        "MES_ALLOWED_ORIGINS",
     )
+    token = hmac.digest(example["SECRET_KEY"].encode(), b"openqms/model-relay/production", "sha256").hex()
+    relay = services["model-relay"]
+    assert relay["environment"] == {"MODEL_RELAY_TOKEN": token}
+    assert set(relay["networks"]) == {"model", "model_egress"}
+    assert rendered["networks"]["model"]["internal"]
+    assert {m["source"] for m in relay["volumes"] if m["read_only"]} == {
+        str(render_root / "deploy/model-relay.py"), "/etc/openqms/model-relay/production"
+    }
     _assert_exact_environment(
         services["backend"]["environment"],
-        {key: example[key] for key in backend_environment_keys},
+        {key: example[key] for key in backend_environment_keys} | {
+            "OPENQMS_PROFILE": "production", "RISK_ENCRYPTION_KEY": example.get("RISK_ENCRYPTION_KEY", ""),
+            "AI_RELAY_ONLY": "true", "AGENT_TASK_ATTACHMENT_CLAMAV_HOST": "clamav",
+        } | _relay_settings(token),
     )
     worker_environment_keys = (
         "DATABASE_URL",
@@ -635,7 +665,7 @@ def test_rendered_production_compose_contract(tmp_path):
     )
     _assert_exact_environment(
         services["graph-worker"]["environment"],
-        {key: example[key] for key in worker_environment_keys},
+        {key: example[key] for key in worker_environment_keys} | {"OPENQMS_PROFILE": "production"},
     )
     assert services["backend"]["environment"]["E2E_MODE"] == "false"
     assert services["backend"]["environment"]["TENANT_MODE"] == "single"
@@ -643,8 +673,16 @@ def test_rendered_production_compose_contract(tmp_path):
     assert services["graph-worker"]["environment"]["E2E_MODE"] == "false"
     assert services["graph-worker"]["environment"]["TENANT_MODE"] == "single"
     _assert_healthy_dependencies(
-        services["backend"]["depends_on"], {"db", "redis", "neo4j"}
+        {k: v for k, v in services["backend"]["depends_on"].items() if k != "clamav"},
+        {"db", "redis", "neo4j", "model-relay"}
     )
+    assert services["backend"]["depends_on"]["clamav"]["condition"] == "service_started"
+    assert rendered["networks"]["scan"]["internal"]
+    assert {name for name, svc in services.items() if "scan" in svc["networks"]} == {"backend", "clamav"}
+    assert set(services["clamav"]["networks"]) == {"scan", "scan_updates"}
+    scanner_probe = services["clamav"]["healthcheck"]["test"]
+    assert scanner_probe[0] == "CMD-SHELL"
+    assert "127.0.0.1 3310" in scanner_probe[1] and "PONG" in scanner_probe[1]
     _assert_healthy_dependencies(
         services["graph-worker"]["depends_on"], {"db", "neo4j"}
     )
@@ -727,6 +765,27 @@ def test_rendered_production_compose_contract(tmp_path):
 
 
 @pytest.mark.skipif(not _compose_cli_available(), reason="Docker Compose CLI unavailable")
+@pytest.mark.parametrize("configured", [None, "true", "false"])
+def test_analytics_build_opt_in_only_comes_from_production_file(tmp_path, configured):
+    repo, _ = _temporary_render_repo(tmp_path)
+    path = repo / ".env.production"
+    setting = f"VITE_A7S_ENABLED={configured}\n" if configured else ""
+    path.write_text(path.read_text().replace("VITE_A7S_ENABLED=false\n", setting))
+    result = subprocess.run(
+        [str(repo / "scripts" / PRODUCTION_COMPOSE_SCRIPT.name), "config", "--format", "json"],
+        cwd=tmp_path,
+        env={**os.environ, "VITE_A7S_ENABLED": "false" if configured == "true" else "true"},
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+    services = json.loads(result.stdout)["services"]
+    assert services["web"]["build"]["args"]["VITE_A7S_ENABLED"] == (configured or "false")
+    assert all("VITE_A7S_ENABLED" not in service.get("environment", {}) for service in services.values())
+
+
+@pytest.mark.skipif(not _compose_cli_available(), reason="Docker Compose CLI unavailable")
 def test_rendered_web_build_uses_optional_public_accounts_from_file(tmp_path):
     repo, _values = _temporary_render_repo(tmp_path)
     accounts = json.dumps([
@@ -788,13 +847,90 @@ def test_rendered_compose_ignores_ambient_test_credentials(tmp_path, monkeypatch
 @pytest.mark.parametrize('policy', [None, '', '{"https://erp.factory.example":["10.20.30.15/32"]}'])
 def test_local_compose_passes_optional_erp_policy_only_to_backend(tmp_path, policy):
     envfile = tmp_path / 'synthetic.env'
-    envfile.write_text('' if policy is None else f'ERP_ALLOWED_ORIGINS={policy}\n')
+    envfile.write_text('' if policy is None else f'ERP_ALLOWED_ORIGINS={policy}\nMES_ALLOWED_ORIGINS={policy}\n')
     environment = {key: value for key,value in os.environ.items() if key in ('PATH','HOME','DOCKER_HOST','DOCKER_CONTEXT')}
     environment['AGENT_ATTACHMENT_BROWSER_NONCE'] = 'synthetic-config-only-nonce'
     result = subprocess.run(['docker','compose','--project-directory',str(ROOT),'--env-file',str(envfile),
-        '-f',str(ROOT / 'docker-compose.yml'),'config','--format','json'],
+        '-f',str(ROOT / 'docker-compose.yml'),'--profile','redis','config','--format','json'],
         env=environment,capture_output=True,text=True,timeout=15)
     assert result.returncode == 0
     services = json.loads(result.stdout)['services']
     assert services['backend']['environment']['ERP_ALLOWED_ORIGINS'] == (policy or '{}')
     assert 'ERP_ALLOWED_ORIGINS' not in services['graph-worker']['environment']
+    assert services['backend']['environment']['MES_ALLOWED_ORIGINS'] == (policy or '{}')
+    assert 'MES_ALLOWED_ORIGINS' not in services['graph-worker']['environment']
+    for name in ('db', 'redis', 'neo4j', 'ollama', 'backend', 'frontend'):
+        for port in services[name].get('ports', []):
+            assert port['host_ip'] == '127.0.0.1'
+
+
+@pytest.mark.skipif(not _compose_cli_available(), reason="Docker Compose CLI unavailable")
+def test_development_credentials_are_private_unique_and_isolated_from_e2e(tmp_path):
+    import sys
+
+    init = [sys.executable, str(ROOT / "scripts/init-dev-env.py")]
+    env_file = tmp_path / ".env"
+    subprocess.run(init, cwd=tmp_path, check=True)
+    original = env_file.read_text()
+    assert env_file.stat().st_mode & 0o077 == 0
+    assert subprocess.run(init, cwd=tmp_path).returncode != 0
+    assert env_file.read_text() == original
+    values = dict(item.split("=", 1) for item in original.splitlines())
+    assert len(set(values.values())) == 4
+    assert all(re.fullmatch("[a-f0-9]{64}", v) for v in values.values())
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(init, cwd=other, check=True)
+    assert all(v not in (other / ".env").read_text() for v in values.values())
+
+    def services(*extra):
+        result = subprocess.run([
+            "docker", "compose", "--env-file", str(env_file), "-f", str(ROOT / "docker-compose.yml"),
+            *extra, "config", "--format", "json",
+        ], env={k: os.environ[k] for k in ("HOME", "PATH") if k in os.environ},
+            capture_output=True, text=True, timeout=15, check=True)
+        return json.loads(result.stdout)["services"]
+
+    assert "redis" not in services()
+    dev = services("--profile", "redis")
+    db = values["OPENQMS_DEV_POSTGRES_PASSWORD"]
+    neo = values["OPENQMS_DEV_NEO4J_PASSWORD"]
+    redis = values["OPENQMS_DEV_REDIS_PASSWORD"]
+    assert dev["db"]["environment"]["POSTGRES_PASSWORD"] == db
+    assert dev["neo4j"]["environment"]["NEO4J_AUTH"] == f"neo4j/{neo}"
+    assert dev["redis"]["environment"]["REDISCLI_AUTH"] == redis
+    assert "--requirepass" in dev["redis"]["command"][-1]
+    assert dev["backend"]["environment"]["REDIS_URL"] == f"redis://:{redis}@redis:6379/0"
+    for name in ("backend", "graph-worker"):
+        cfg = dev[name]["environment"]
+        assert cfg["SECRET_KEY"] == values["OPENQMS_DEV_SECRET_KEY"]
+        assert cfg["DATABASE_URL"] == f"postgresql+asyncpg://qms:{db}@db:5432/qms"
+        assert cfg["NEO4J_PASSWORD"] == neo
+    e2e = services("-f", str(ROOT / "docker-compose.e2e.yml"), "--profile", "e2e", "--profile", "redis")
+    assert e2e["db"]["environment"]["POSTGRES_PASSWORD"] in e2e["backend"]["environment"]["DATABASE_URL"]
+    assert "REDISCLI_AUTH" not in e2e["redis"].get("environment", {})
+    assert all(v not in json.dumps(e2e) for v in values.values())
+
+
+@pytest.mark.skipif(not _compose_cli_available(), reason="Docker Compose is unavailable")
+@pytest.mark.parametrize("keep_credentials", [False, True])
+def test_postgres_compose_removes_neo4j_and_projection_secrets(tmp_path, keep_credentials):
+    repo, values = _temporary_render_repo(tmp_path)
+    shutil.copy2(ROOT / "docker-compose.postgres.yml", repo)
+    values["GRAPH_REPOSITORY"] = "postgres"
+    (repo / ".env.production").write_text("".join(
+        f"{key}={value}\n" for key, value in values.items()
+        if keep_credentials or not key.startswith("NEO4J_")
+    ))
+    result = subprocess.run(
+        [str(repo / "scripts" / PRODUCTION_COMPOSE_SCRIPT.name), "config", "--format", "json"],
+        env={**os.environ, "GRAPH_REPOSITORY": "neo4j", "NEO4J_PASSWORD": "ambient"},
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    rendered = json.loads(result.stdout)
+    assert set(rendered["services"]) == {"db", "redis", "model-relay", "backend", "web", "clamav"}
+    assert "neo4j_data_prod" not in rendered["volumes"]
+    backend = rendered["services"]["backend"]
+    assert set(backend["depends_on"]) == {"db", "redis", "model-relay", "clamav"}
+    assert backend["environment"]["GRAPH_REPOSITORY"] == "postgres"
+    assert not any(k.startswith("NEO4J_") for k in backend["environment"])

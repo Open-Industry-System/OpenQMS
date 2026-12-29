@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { expect, test as base, type Locator, type Page, type Request, type Response } from "@playwright/test";
+import { expect, test as base, type BrowserContext, type Locator, type Page, type Request, type Response } from "../../fixtures/contrast";
 
 // These IDs are the UUIDv5 fixtures in tests.quality_workbench_gates.seed_browser.
 const factory = {
@@ -104,7 +104,22 @@ test.describe("工作台工程师", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     const main = await openWorkbench(page);
     await expectAbove(section(main, "质量数据"), taskSection(main));
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.getByRole("button", { name: "导航菜单" }).click();
+    const menu = page.getByRole("dialog");
+    await expect(menu.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
     await expect(section(main, "集团质量看板")).toHaveCount(0);
+    await expect.poll(() => main.locator(".dashboard-grid").evaluate((grid) => {
+      const { left, right, width } = grid.getBoundingClientRect();
+      const items = Array.from(grid.querySelectorAll(".react-grid-item"));
+      return width >= 240 && items.length > 0 && items.every((item) => {
+        const bounds = item.getBoundingClientRect();
+        return bounds.left >= left - 1 && bounds.right <= right + 1;
+      });
+    })).toBe(true);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   });
 
   test("WB-05 异常来料数字沿用时段和厂线回查原记录", async ({ page }) => {
@@ -304,6 +319,81 @@ test.describe("工作台管理者", () => {
 test.describe("工作台管理员", () => {
   test.use({ role: "admin" });
 
+  test("WB-01 编辑布局时组件库不被网格遮挡，取消后还原", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const main = await openWorkbench(page);
+    const widgets = main.locator(".dashboard-grid .react-grid-item");
+    await expect(widgets.first()).toBeVisible();
+    const original = await widgets.count();
+    await main.getByRole("button", { name: "编辑布局" }).click();
+    const add = main.getByRole("button", { name: /待办事项$/ });
+    await expect(add).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => page.evaluate(() => window.checkLayout())).toEqual([]);
+    await add.click();
+    await expect(widgets).toHaveCount(original + 1);
+    await main.getByRole("button", { name: /取\s*消/ }).click();
+    await expect(widgets).toHaveCount(original);
+    await expect(add).toBeHidden();
+  });
+
+  for (const action of ["完成", "恢复默认"]) {
+    test(`WB-01 ${action}双击只保存一次，区分写入与刷新失败`, async ({ page }) => {
+      const main = await openWorkbench(page);
+      await main.getByRole("button", { name: "编辑布局" }).click();
+      const button = main.getByRole("button", { name: action });
+      let writes = 0;
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/api/dashboard/layout*", async route => {
+        if (route.request().method() !== "PUT") return route.continue();
+        writes++;
+        await pending;
+        if (action === "完成" && writes === 1) return route.fulfill({ status: 500, json: {} });
+        await route.continue();
+      });
+      if (action === "恢复默认") {
+        await page.route("**/api/dashboard/widgets*", route => route.fulfill({ status: 500, json: {} }));
+      }
+      try {
+        await button.dblclick();
+        await expect.poll(() => writes).toBe(1);
+        await expect(button).toBeDisabled();
+        await expect(main.getByRole("button", { name: /取\s*消/ })).toBeDisabled();
+      } finally {
+        release();
+      }
+      if (action === "完成") {
+        await expect(page.getByText("保存失败", { exact: true })).toBeVisible();
+        await button.click();
+        await expect(page.getByText("布局已保存")).toBeVisible();
+        await expect(main.getByRole("button", { name: "编辑布局" })).toBeEnabled();
+        expect(writes).toBe(2);
+      } else {
+        await expect(page.getByText("已恢复默认布局")).toBeVisible();
+        await expect(page.getByText("仪表盘加载失败")).toBeVisible();
+        await expect(page.getByText("恢复失败", { exact: true })).toHaveCount(0);
+        expect(writes).toBe(1);
+      }
+    });
+  }
+
+  test("WB-01 窄屏编辑布局时只横向滚动网格", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const main = await openWorkbench(page);
+    await main.getByRole("button", { name: /编辑布局$/ }).click();
+    const editor = main.getByRole("region", { name: "编辑布局" });
+    await expect(editor).toBeVisible();
+    await expect(editor.getByTitle("拖动组件").first()).toBeVisible();
+    await expect.poll(() => editor.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+    await editor.hover();
+    await page.mouse.wheel(260, 0);
+    await expect.poll(() => editor.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await main.getByRole("button", { name: /取\s*消$/ }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(section(main, "质量数据")).toBeVisible();
+  });
+
   test("WB-15 Admin 的同厂汇总可看到两条苏州授权产品线", async ({ page }) => {
     await openWorkbench(page);
     const response = await apiGet(page, "/group/dashboard");
@@ -316,16 +406,24 @@ test.describe("工作台管理员", () => {
   test("WB-18 同一浏览器从 Admin 切到 Viewer 后旧厂线与集团权限失效", async ({ page }) => {
     await openWorkbench(page);
     expect((await apiGet(page, "/group/dashboard")).ok()).toBe(true);
-    const viewer = JSON.parse(await readFile("e2e/.storage-state/viewer.json", "utf8")) as {
-      origins: { origin: string; localStorage: { name: string; value: string }[] }[];
-    };
-    const session = viewer.origins.find(origin => origin.origin === new URL(page.url()).origin)?.localStorage
-      .filter(entry => ["access_token", "refresh_token"].includes(entry.name));
-    expect(session?.length).toBe(2);
-    await page.evaluate(({ session, obsoleteLine }) => {
-      for (const entry of session) localStorage.setItem(entry.name, entry.value);
+    const viewer = JSON.parse(await readFile("e2e/.storage-state/viewer.json", "utf8")) as
+      Awaited<ReturnType<BrowserContext["storageState"]>>;
+    const storage = viewer.origins.find(origin => origin.origin === new URL(page.url()).origin)?.localStorage ?? [];
+    const access = storage.find(entry => entry.name === "access_token");
+    expect(Boolean(access?.value)).toBe(true);
+    expect(storage.some(entry => entry.name === "refresh_token")).toBe(false);
+    const cookies = viewer.cookies.filter(cookie => cookie.name.startsWith("oq_refresh_"));
+    expect(cookies.length).toBe(1);
+    expect(cookies[0].httpOnly).toBe(true);
+    expect(cookies[0].path).toBe("/api/auth");
+    expect(cookies[0].sameSite).toBe("Strict");
+    // Switch the session through the browser context. Keep the stale admin line for the scope check.
+    await page.context().clearCookies();
+    await page.context().addCookies(cookies);
+    await page.evaluate(({ token, obsoleteLine }) => {
+      localStorage.setItem("access_token", token);
       localStorage.setItem("openqms_product_line", obsoleteLine);
-    }, { session: session!, obsoleteLine: lines.pv });
+    }, { token: access!.value, obsoleteLine: lines.pv });
     await page.reload();
     await expect(section(workbench(page), /^(质量仪表盘|质量工作台)$/)).toBeVisible();
     const current = await apiGet(page, "/auth/me");

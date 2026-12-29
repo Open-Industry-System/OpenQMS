@@ -130,6 +130,11 @@ async def run_chain(exercise, *, live=True, semantic_review=None, chat=False):
     measure = measures[0]['measure_id']
     assert measures[0]['proposal_id'] == a['proposal_id'] and measure == replayed['measure_id']
     current = await exercise.request('GET', exercise.root)
+    # Start with a historical free-text entry. New measures use the unified
+    # editor, while an existing note must still support the versioned PUT.
+    current = await exercise.request('PUT', exercise.root, dict(
+        d5_correction='按既有流程复核合成批次隔离记录。',
+        expected_material_version=current['material_version'], expected_entry_epoch=current['entry_epoch']))
     await exercise.browser('manual', manual_text=MANUAL_D5, adopted_text=ADOPTED_TEXT, entry_epoch=current['entry_epoch'])
     assert (await exercise.request('GET', exercise.root))['d5_correction'] == MANUAL_D5
     await exercise.browser('correct', actor='colleague', measure=measure, final_text=CORRECTED_TEXT, adopted_text=ADOPTED_TEXT)

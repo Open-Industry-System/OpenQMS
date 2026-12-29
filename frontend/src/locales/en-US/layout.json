@@ -64,6 +64,8 @@
     "reviewSkills": "Review Skills"
   },
   "header": {
+    "navigation": "Navigation menu",
+    "accountMenu": "Account menu",
     "d4Acceptance": "D4 Acceptance",
     "selectFactory": "Select Factory",
     "allProductLines": "All Product Lines",

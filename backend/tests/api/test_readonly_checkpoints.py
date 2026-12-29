@@ -6,7 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from app.config import settings
-from app.core.security import create_access_token
+from tests.session_tokens import employee_token
 from app.main import app
 from tests.services.agent_runtime.conftest import committed_runtime
 from tests.services.agent_runtime.test_runtime_access import direct_caps, ready_owned
@@ -36,7 +36,7 @@ async def test_actual_checkpoint_history_http_strict_body_queries_and_domains(co
     receipt = (await context(owned))['receipt_id']
     await append(owned, 'restricted original'); batch = await claim(owned); await ack(owned, batch.batch_id, 1)
     run_auth = {'Authorization': 'Bearer '+owned.token}
-    user_auth = {'Authorization': 'Bearer '+create_access_token({'sub': str(owned.user_id), 'tenant_id': str(owned.binding.tenant_id)})}
+    user_auth = {'Authorization': 'Bearer '+employee_token({'sub': str(owned.user_id), 'tenant_id': str(owned.binding.tenant_id)})}
     async with owned.engine.connect() as conn:
         slug = await conn.scalar(text('SELECT slug FROM public.tenants WHERE id=:id'), {'id': owned.binding.tenant_id})
     body = dict(idempotency_key='cp', receipt_ids=[receipt])

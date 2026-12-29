@@ -88,7 +88,7 @@ export default function QualityGoalPeriodDialog({ goal, onClose, onChanged }: {
       {error && <Alert type="error" message={error} />}
       {busy ? <Spin /> : !result ? <Empty description={t("evidence.empty", "本期暂无统计结果")} /> : (
         <>
-          <Descriptions column={2} bordered size="small">
+          <Descriptions column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2 }} bordered size="small">
             <Descriptions.Item label={t("table.target", "目标")}>{result.target_value}</Descriptions.Item>
             <Descriptions.Item label={t("table.actual", "实际")}>{result.actual_value == null ? "—" : `${result.actual_value}${result.unit}`}</Descriptions.Item>
             <Descriptions.Item label={t("evidence.counts", "计数依据")}>

@@ -2,6 +2,8 @@
 
 This guide separates the Oracle ARM64 production runbook from local development. Repository scripts are authoritative for production; ordinary Docker Compose commands are for the clearly labeled development section only.
 
+Before upgrading, review the [connector policy](../development/security-connectors.md). MES REST calls require their own `MES_ALLOWED_ORIGINS` entry in the production environment file. Both production Caddy templates set one year of HSTS on the public HTTPS host. Check certificate renewal before rollout. Browsers will require HTTPS on this host for the lifetime of the policy.
+
 ---
 
 ## 1. Oracle ARM64 Production Deployment
@@ -17,19 +19,40 @@ This guide separates the Oracle ARM64 production runbook from local development.
 | Public edge | Namecheap BasicDNS `qms` A → `150.230.197.45` → Caddy on `80/443` |
 | Data services | PostgreSQL 15, Redis 7, Neo4j 5 |
 | Application services | backend, graph-worker, web/Caddy |
-| AI | No Ollama in the initial stack; do not configure real LLM/embedding API keys on this publicly writable demo instance |
+| AI | Production omits Ollama. Chat and embeddings default to a private model relay. Keep upstream keys out of the public demo application. |
 
 Caddy has the fixed production address `172.30.0.10`, and backend `--forwarded-allow-ips` trusts only that address. This is the trusted-proxy boundary used for source-IP handling and login rate limiting. Do not change `172.30.0.0/24`, the Caddy address, or the allowlist without rerunning the proxy probe.
 
-`/` is the one explicit exception to the route-protection convention and serves the public home page. `/login` remains the authentication entry. `/dashboard` and every quality/business route remain protected by `ProtectedRoute`, RBAC, factory scope, and product-line scope. A public home page does not expose business data. Access JWTs expire after 120 minutes; password reset revokes refresh sessions, but an already-issued stateless access JWT can remain valid until that original expiry.
+`/` is the one explicit exception to the route-protection convention and serves the public home page. `/login` remains the authentication entry. `/dashboard` and every quality/business route remain protected by `ProtectedRoute`, RBAC, factory scope, and product-line scope. A public home page does not expose business data. Employee access JWTs expire within 120 minutes. Logout revokes the browser session. Password reset or account deactivation revokes all sessions for that employee. Update all API instances together. Access tokens issued without a `sid` receive HTTP 401. Use a valid refresh token or sign in again.
 
-#### A7s on the public demo
+#### Browser scripts and analytics
 
-The [shared entry point](../../frontend/index.html) loads A7s only on `qms.smartindustry.world`. Caddy serves static HTML and FastAPI handles API requests. Collection runs in the browser only. The script tracks page views, scroll depth and outbound links. Keep `data-mask-paths` in sync with new dynamic routes and run the [masking test](../../frontend/src/utils/a7s.test.ts). Standard privacy retains selected UTM values. Keep personal and business data out of campaign links.
+The [application](../../frontend/index.html) runs only same-origin scripts. Analytics is off by default. Only the production public demo can opt in. Host [the isolated frame](../../deploy/metrics/README.md) on a separate static origin at `metrics.smartindustry.world` with its own Caddy instance and `OPENQMS_METRICS_ENABLED=true`. Synchronize the production controller and edge configuration, then set `VITE_A7S_ENABLED=true` in the production environment file and rebuild the public demo. Previews and private hosts remain excluded. Disabling the frame stops new loads. Existing tabs must reload.
 
-The home page reports `system_entry_clicked` with only `position=nav` or `hero`, and `demo_clicked` without properties. Successful login and creation from the FMEA and 8D list pages report `login_succeeded`, `fmea_created` and `capa_created` without business fields.
+##### Campaign links and verification
 
-After deployment, sign in from the home page and check **Verify live site** in A7s. Confirm one page view per path change, masked identifiers on detail pages and no requests to A7s on previews. Review and save the [prefilled funnels](../deployment.md#公开演示站的-a7s-统计) subject to the site's funnel limit.
+Copy the full link for each placement. Use `utm_source` for the source and `utm_medium` to distinguish placements within that source. Public campaigns use `openqms_demo`. For internal checks on production, use `openqms_demo_qa` to separate QA traffic. Keep each tag to 1–64 lowercase letters, digits or underscores. Omit contact details, company names, document IDs and credentials.
+
+| Placement | Link to copy |
+|------|-----------|
+| GitHub About | `https://qms.smartindustry.world/?utm_source=github&utm_medium=about&utm_campaign=openqms_demo` |
+| GitHub README (Chinese) | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_cn&utm_campaign=openqms_demo` |
+| GitHub README (English) | `https://qms.smartindustry.world/?utm_source=github&utm_medium=readme_en&utm_campaign=openqms_demo` |
+| WeChat direct message | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=friend&utm_campaign=openqms_demo` |
+| WeChat group | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=group&utm_campaign=openqms_demo` |
+| WeChat Moments | `https://qms.smartindustry.world/?utm_source=wechat&utm_medium=moments&utm_campaign=openqms_demo` |
+| Feishu | `https://qms.smartindustry.world/?utm_source=feishu&utm_medium=share&utm_campaign=openqms_demo` |
+| Link copied on the demo home page | `https://qms.smartindustry.world/?utm_source=openqms&utm_medium=share&utm_campaign=openqms_demo` |
+| Team sharing | `https://qms.smartindustry.world/?utm_source=openqms_team&utm_medium=share&utm_campaign=openqms_demo` |
+| Partner referral | `https://qms.smartindustry.world/?utm_source=partner&utm_medium=referral&utm_campaign=openqms_demo` |
+| Community | `https://qms.smartindustry.world/?utm_source=community&utm_medium=social&utm_campaign=openqms_demo` |
+| Internal QA | `https://qms.smartindustry.world/?utm_source=internal_qa&utm_medium=internal&utm_campaign=openqms_demo_qa` |
+
+When public demos are enabled, **Share demo link** copies the current site's home page with only the fixed `openqms / share / openqms_demo` tags. If the clipboard is unavailable, copy the link manually. These tags identify the share button. Use the dedicated WeChat links above to distinguish direct messages, groups and Moments.
+
+The home page logo, sign-in links and redirects to sign-in from protected pages or expired sessions carry forward only the three valid UTM fields from the current URL. Successful sign-in opens a clean `/dashboard`. The app does not store tags across visits.
+
+In a fresh browser session, open the internal QA link, follow the home page logo and sign in with a demo account. Verify the three campaign tags on the login page and the clean dashboard URL after sign-in. When disabled, verify that no analytics frame or requests appear. When enabled, only the listed campaign combinations may cross the frame boundary. Filter reports by the analytics hostname. The new anonymous browser ID has no link to the old one. The four module conversions measure the first entry per module within 30 minutes of viewing the dashboard in the same document.
 
 ### 1.2 Environment files and the production wrapper
 
@@ -126,9 +149,12 @@ The `.env.production` container DSN uses the Compose hostname `db:5432`. Host-si
 
 ### 1.3 Public demo accounts and standalone Vite
 
-The production web build exposes only Viewer by default:
+Keep `DEMO_ACCOUNT_MODE=disabled` in production (also the default if omitted), set `VITE_PUBLIC_DEMO_ENABLED=false`, and clear all three frontend credential inputs. Initial seed assigns independent random passwords to disabled engineer, manager and viewer records. On upgrade the single-tenant backend disables legacy business seed accounts with published passwords, revokes refresh sessions and records the change. Login, refresh and access-token checks also reject these credentials. On upgrade, wait for previously issued access tokens to expire before reactivating these accounts. Initialize privileged passwords privately before launch and rotate previously published passwords on upgrade. In a private terminal run `./scripts/production-compose.sh run --rm --no-deps backend python -m app.cli.bootstrap_admin --username admin --replace-existing`. In user management, reset each required business account privately and review its role and grants before activation. Never pass business usernames to the admin command, which grants administrator access.
+
+Synchronize trusted host scripts and Compose templates before rollout. Isolated previews use `preview` in the trusted `compose.preview.yml` for the shared identities. Only on disposable synthetic data, configure the following read-only mode before initial seed. For two extra writable accounts use `public` and the JSON below. Frontend flags cannot enable backend login. Re-running seed does not reset existing users.
 
 ```env
+DEMO_ACCOUNT_MODE=viewer
 VITE_PUBLIC_DEMO_ENABLED=true
 VITE_PUBLIC_DEMO_USERNAME=viewer
 VITE_PUBLIC_DEMO_PASSWORD=Viewer@2026
@@ -260,7 +286,7 @@ Release test database ownership: provision a dedicated pgvector/pgvector:pg15 Do
 
 `deploy-release.sh` runs: distinct-DB guard → target identity → migrate → tenant migrate (when configured) → check → initialize → preflight → rollout. Any failure stops the sequence.
 
-On first deployment, `INITIALIZE_CMD` seeds data. The release script runs initialization before preflight. `--no-print-credentials` keeps privileged demo passwords out of logs. Omit `INITIALIZE_CMD` on later releases once data is initialized. `deploy-release.sh` evaluates command strings on the Mac operator host, so initializer and rollout must explicitly SSH to Oracle, change to `/opt/openqms`, and invoke the remote wrapper; they must not invoke Compose on the Mac.
+On first deployment, `INITIALIZE_CMD` seeds data. The release script runs initialization before preflight. `--no-print-credentials` only controls output. The backend mode controls account policy. Omit `INITIALIZE_CMD` on later releases once data is initialized. `deploy-release.sh` evaluates command strings on the Mac operator host, so initializer and rollout must explicitly SSH to Oracle, change to `/opt/openqms`, and invoke the remote wrapper; they must not invoke Compose on the Mac.
 
 Continue inside `RELEASE_STAGE`. `TARGET_IDENTITY_CMD` first revalidates the Oracle manifest/tree/modes, marker, and backend/web image IDs, then runs database identity; image or source drift therefore blocks before migrate. Initializer and rollout repeat every remote gate before invoking the wrapper:
 
@@ -281,7 +307,7 @@ Do not split migrate, check, preflight, and rollout into parallel commands. `dep
 #### D. Private acceptance, shared demo accounts, proxy probe, and public launch
 
 1. Use the Tailscale endpoint to accept `/`, `/login`, admin login, business permissions, and health.
-2. The public login lists only `viewer`, `engineer`, and `manager`. Keep `admin` and `groupadmin` private because both use the admin role and can change other account passwords; never include them in `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS`. Engineer has no user-management permission and Manager has view-only access, but both can still modify shared quality records. There is no automatic reset; never enter real data or real API keys.
+2. Steps 2 and 3 apply only to disposable demos. The public login lists only `viewer`, `engineer`, and `manager`. Keep `admin` and `groupadmin` private because both use the admin role and can change other account passwords; never include them in `VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS`. Engineer has no user-management permission and Manager has view-only access, but both can still modify shared quality records. There is no automatic reset; never enter real data or real API keys.
 3. On the **Oracle host**, run the proxy/rate-limit probe with the public Viewer password and explicitly target the Tailnet `http://100.84.141.70` site. The script itself uses the fixed production wrapper and checks independent-client quotas plus forged `X-Forwarded-For` behavior. Do not probe the public hostname with default HTTP before certificate issuance: Caddy's 308 HTTPS redirect breaks the expected 401 assertions.
 4. Namecheap BasicDNS has a `qms` A record pointing to `150.230.197.45`; Caddy obtains and terminates HTTPS directly, without a Cloudflare proxy.
 5. Accept `https://qms.smartindustry.world/`, `/login`, API health, and permissions over the public path. If the proxy probe is rerun against the public hostname, set `SITE_SCHEME=https` explicitly.
@@ -387,24 +413,32 @@ The following commands are development-only and are not production instructions.
 | Python | 3.11+ |
 | Node.js | 18+ |
 | PostgreSQL | 15+ |
-| Redis | 7+ |
+| Redis (optional for short-term memory tests) | 7+ |
 
 ### 2.2 Docker development stack
 
 ```bash
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
+python3 scripts/init-dev-env.py  # fresh checkout only
+docker compose up -d db neo4j
+docker compose run --rm backend alembic upgrade head
 docker compose up -d
-docker compose exec backend alembic upgrade head
 docker compose exec backend python -m app.seed
 docker compose ps
 ```
 
-Stop the development stack with `docker compose down`. For a development reset, identify named volumes and use an explicit, auditable removal. Do not copy production rollback procedures into development or development reset procedures into production.
+Run the initializer from the repository root on first setup. It creates four random values and refuses to overwrite an existing `.env`. Keep the file private. Published ports bind to `127.0.0.1` only.
+
+For upgrades, back up the database and configuration. Run the initializer in an empty directory and privately merge the four `OPENQMS_DEV_*` keys into the root `.env`. Existing PostgreSQL and Neo4j volumes keep their passwords. Rotate them in the databases first or temporarily supply their existing values. Use random hex values for URL compatibility. Preserve the existing signing key until any data encrypted with it can be migrated. Update host-side connections, Redis password and application key if running Python separately.
+
+Development and E2E skip Redis by default. Start it with `docker compose up -d --wait redis` when needed. Stop the development stack with `docker compose down`. After opting in or upgrading from an older stack, use `docker compose --profile redis down` to include the Redis container and keep named volumes. For a development reset, identify named volumes and use an explicit, auditable removal. Do not copy production rollback procedures into development or development reset procedures into production.
 
 ### 2.3 Local backend
 
 ```bash
 cd backend
 pip install -r requirements.txt
+export DEMO_ACCOUNT_MODE=public  # isolated demo only
 alembic upgrade head
 python -m app.seed
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
@@ -456,7 +490,11 @@ In production, never run migration separately from the identity gate and serial 
 
 ### 4.3 AI recommendation unavailable
 
-The production stack intentionally omits Ollama. Accept the core quality workflows first, then configure an external provider in the admin AI page. Never place an API key in this guide.
+Install the trusted controller with the [model relay](../../deploy/model-relay.py). Provision separate root-owned files at `/etc/openqms/model-relay/production/openai.key` and `/etc/openqms/model-relay/preview/openai.key` from the respective secret stores. Use mode 0700 on each dedicated directory and 0400 or 0600 on the regular file. Only the relay gets the read-only directory. Keep all eight legacy LLM and embedding fields blank in the production environment file. The templates enforce relay-only mode. Database credentials and provider addresses are ignored. Provision the relay and rotate old provider keys before removing old database credentials with the offline single-tenant command `python -m app.cli.migrate_ai_credentials clear`. Protect historical backups separately.
+
+Self-managed single-tenant installations can supply a dedicated Fernet key as `AI_CONFIG_ENCRYPTION_KEY` through their secret manager. Stop writers and run `python -m app.cli.migrate_ai_credentials encrypt` with that key before restarting. Legacy plaintext and invalid ciphertext cannot be used at runtime. Keep the encryption key separate from application signing keys and database backups. Never enter a provider key in the demo UI.
+
+The backend receives a private relay token. Each relay allows 20 attempts per rolling minute for Terra chat and small embeddings. Set separate provider budgets for shared accounts. R6 has its own lease and spending limits. Inside the relay, check `http://127.0.0.1:18564/healthz` for process health and `/readyz` for credential file checks. Missing or unsafe credentials cause model requests to return 503. Verify provider access separately with synthetic inputs.
 
 ### 4.4 Timer did not run
 

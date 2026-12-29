@@ -1,7 +1,7 @@
 # CAPA 措施实施后的集中结果审核
 
 更新：2026-11-01（本轮日志使用 UTC 2026-10-31）。本文是已实现契约的操作指南，**不是现场验收或生产开放签字**。
-Task 1–8 已完成并通过本片约定的复核及验收：Task 7 是一条真实 provider/HTTP/D8/Chromium/知识/横向主链加两条独立保护链（3 passed、5 warnings、exit 0），不是三条 AI 正向链。真实 ClamAV 专项亦通过（process 7、browser controller 1、exit 0）。Task 8 新鲜完整 `make check` 实际 3450 passed /12 skipped /3 xfailed /2 xpassed /5 warnings，make exit0，1390 个源码/配置/测试文件指纹未变；用户删除的示例文件保留且排除。实际补充门禁、命令、退出码和资源证明见 [PROGRESS](../../PROGRESS.md) 的最新 Task 8 交接及私有 final-closure report。Task 8/整片最终复核已通过，登记核心测试容器与专属卷（含两测试库）已按精确身份和零连接条件完成处置；工作树、用户TEST profile及证据保留。这不是生产开放签字。
+Task 1–8 已完成并通过本片约定的复核及验收：Task 7 是一条真实 provider/HTTP/D8/Chromium/知识/横向主链加两条独立保护链（3 passed、5 warnings、exit 0），不是三条 AI 正向链。真实 ClamAV 专项亦通过（process 7、browser controller 1、exit 0）。Task 8 新鲜完整 `make check` 实际 3450 passed /12 skipped /3 xfailed /2 xpassed /5 warnings，make exit0，1390 个源码/配置/测试文件指纹未变；用户删除的示例文件保留且排除。实际补充门禁、命令、退出码和资源证明见 [历史进度](../../PROGRESS-archive-2026-12-13.md)第 3035–3074 行的 Task 8 交接及私有 final-closure report。Task 8/整片最终复核已通过，登记核心测试容器与专属卷（含两测试库）已按精确身份和零连接条件完成处置；工作树、用户TEST profile及证据保留。这不是生产开放签字。
 
 依据：[当前规格](../superpowers/specs/2026-10-22-capa-d4-internal-review-publication-design.md)、[实施计划](../superpowers/plans/2026-10-23-capa-outcome-review.md)、[权限参考](../permissions.md)。
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import client from "./client";
-import { getTaskActivity, createTask, appendTaskMessage, controlTask, parseActivityPage } from "./agentTasks";
+import { getTaskWorkflow, getTaskActivity, createTask, appendTaskMessage, controlTask, parseActivityPage } from "./agentTasks";
 vi.mock("./client", () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 const id = "00000000-0000-4000-8000-000000000001";
 const task = {
@@ -120,4 +120,18 @@ it('accepts actual TaskOut immutable deployment, strict approved choices and lau
 it('accepts strict control-only D4 recovery checkpoints in actual R5 activity pages',()=>{
   const cp={checkpoint_type:'d4_recovery_v1',checkpoint_id:id,task_id:id,run_id:id,lease_epoch:1,tenant_generation:1,accepted_message_seq:1,update_sequence:1,protocol:'d4-recovery.v1',resume_position:'restart_from_start',created_at:task.created_at};
   expect(()=>parseActivityPage({...page,window_end_sequence:1,items:[{kind:'checkpoint',sequence:1,created_at:task.created_at,data:cp}]})).not.toThrow();
+});
+
+it('checks workflow delivery strictly while accepting legacy responses', async () => {
+  const workflow = { status: 'completed', question: null, checkpoint_id: null };
+  for (const data of [workflow, { ...workflow, delivery: { kind: 'proposal' } },
+    { ...workflow, delivery: { kind: 'answer', message: '核对记录' } }]) {
+    vi.mocked(client.get).mockResolvedValueOnce({ data });
+    await expect(getTaskWorkflow(id)).resolves.toEqual(data);
+  }
+  for (const delivery of [{ kind: 'unknown' }, { kind: 'answer', message: {} },
+    { kind: 'proposal', raw: 'hidden' }, { kind: 'answer', message: 'a'.repeat(4001) }]) {
+    vi.mocked(client.get).mockResolvedValueOnce({ data: { ...workflow, delivery } });
+    await expect(getTaskWorkflow(id)).rejects.toThrow();
+  }
 });

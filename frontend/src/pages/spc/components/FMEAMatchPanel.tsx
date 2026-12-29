@@ -129,8 +129,8 @@ export default function FMEAMatchPanel({ alarmId, visible, onClose, onCreateCAPA
                 key={`${rec.fmea_id}:${rec.node_id}`}
                 title={null}
                 style={{
-                  borderColor: isSelected ? "#1890ff" : undefined,
-                  background: isSelected ? "#e6f7ff" : undefined,
+                  borderColor: isSelected ? "var(--qf-cyan)" : undefined,
+                  background: isSelected ? "var(--qf-cyan-dim)" : undefined,
                 }}
               >
                 <Space direction="vertical" style={{ width: "100%" }}>

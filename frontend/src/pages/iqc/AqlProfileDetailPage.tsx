@@ -99,19 +99,19 @@ export default function AqlProfileDetailPage() {
         </DataCard>
       ) : (
         <>
-          <Row gutter={16} style={{ marginBottom: 24 }}>
-            <Col span={6}>
+          <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+            <Col xs={12} lg={6}>
               <DataCard title={null}><Statistic title={t('table.baseAql')} value={profile.base_aql} /></DataCard>
             </Col>
-            <Col span={6}>
+            <Col xs={12} lg={6}>
               <DataCard title={null}><Statistic title={t('table.currentAql')} value={profile.current_aql} /></DataCard>
             </Col>
-            <Col span={6}>
+            <Col xs={12} lg={6}>
               <DataCard title={null}>
                 <Statistic title={t('table.state')} value={stateCfg?.label || profile.state} />
               </DataCard>
             </Col>
-            <Col span={6}>
+            <Col xs={12} lg={6}>
               <DataCard title={null}>
                 <Statistic
                   title={t('table.effectiveFrom')}
@@ -121,8 +121,8 @@ export default function AqlProfileDetailPage() {
             </Col>
           </Row>
 
-          <Row gutter={16} style={{ marginBottom: 24 }}>
-            <Col span={12}>
+          <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
+            <Col xs={24} lg={12}>
               <DataCard title={t('detail.inspectionStats')}>
                 {snapshot ? (
                   <Descriptions column={1} bordered size="small">
@@ -138,7 +138,7 @@ export default function AqlProfileDetailPage() {
                 )}
               </DataCard>
             </Col>
-            <Col span={12}>
+            <Col xs={24} lg={12}>
               <DataCard title={t('detail.supplierPerformance')}>
                 {snapshot ? (
                   <Descriptions column={1} bordered size="small">

@@ -150,7 +150,7 @@ export default function InlineRecommendations({
         </Space>
       }
       size="small"
-      style={{ marginTop: 16, background: "#fffbe6" }}
+      style={{ marginTop: 16, background: "var(--qf-amber-dim)" }}
     >
       <List
         size="small"

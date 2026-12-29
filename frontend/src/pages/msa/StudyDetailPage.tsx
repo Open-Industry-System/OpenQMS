@@ -585,19 +585,19 @@ export default function StudyDetailPage() {
         <DataCard title={null}>
           <Form form={infoForm} layout="vertical">
             <Row gutter={16}>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Form.Item label={t("study.fields.title")} name="title" rules={[{ required: true, message: tc("messages.confirmOperation") }]}>
                   <Input />
                 </Form.Item>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Form.Item label={t("study.fields.characteristic_name")} name="characteristic_name" rules={[{ required: true, message: tc("messages.confirmOperation") }]}>
                   <Input />
                 </Form.Item>
               </Col>
             </Row>
             <Row gutter={16}>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Form.Item label={t("study.fields.gauge_id")} name="gauge_id">
                   <Select allowClear placeholder={t("study.placeholders.selectGauge")}>
                     {gauges.map((g) => (
@@ -608,7 +608,7 @@ export default function StudyDetailPage() {
                   </Select>
                 </Form.Item>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Form.Item label={t("study.fields.spc_characteristic_id")} name="spc_characteristic_id">
                   <Select allowClear placeholder={t("study.placeholders.selectSpc")}>
                     {spcChars.map((c) => (
@@ -621,12 +621,12 @@ export default function StudyDetailPage() {
               </Col>
             </Row>
             <Row gutter={16}>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item label={t("study.fields.unit")} name="unit">
                   <Input placeholder={t("study.placeholders.unit")} />
                 </Form.Item>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item label={t("study.fields.study_date")} name="study_date">
                   <DatePicker style={{ width: "100%" }} />
                 </Form.Item>
@@ -635,7 +635,7 @@ export default function StudyDetailPage() {
             {studyType === "grr" && (
               <>
                 <Row gutter={16}>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.method")} name="method" initialValue="average_range">
                       <Select>
                         <Option value="average_range">{t("study.method.average_range")}</Option>
@@ -643,29 +643,29 @@ export default function StudyDetailPage() {
                       </Select>
                     </Form.Item>
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.appraiser_count")} name="appraiser_count" initialValue={3}>
                       <InputNumber min={2} max={5} style={{ width: "100%" }} />
                     </Form.Item>
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.part_count")} name="part_count" initialValue={10}>
                       <InputNumber min={2} max={10} style={{ width: "100%" }} />
                     </Form.Item>
                   </Col>
                 </Row>
                 <Row gutter={16}>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.trial_count")} name="trial_count" initialValue={3}>
                       <InputNumber min={2} max={3} style={{ width: "100%" }} />
                     </Form.Item>
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.tolerance_upper")} name="tolerance_upper">
                       <InputNumber style={{ width: "100%" }} />
                     </Form.Item>
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.tolerance_lower")} name="tolerance_lower">
                       <InputNumber style={{ width: "100%" }} />
                     </Form.Item>
@@ -678,12 +678,12 @@ export default function StudyDetailPage() {
             )}
             {studyType === "bias" && (
               <Row gutter={16}>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("study.fields.reference_value")} name="reference_value" rules={[{ required: true }]}>
                     <InputNumber style={{ width: "100%" }} />
                   </Form.Item>
                 </Col>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("study.fields.sample_size")} name="sample_size" initialValue={10}>
                     <InputNumber min={5} style={{ width: "100%" }} />
                   </Form.Item>
@@ -693,17 +693,17 @@ export default function StudyDetailPage() {
             {studyType === "linearity" && (
               <>
                 <Row gutter={16}>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.tolerance_upper")} name="tolerance_upper">
                       <InputNumber style={{ width: "100%" }} />
                     </Form.Item>
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.tolerance_lower")} name="tolerance_lower">
                       <InputNumber style={{ width: "100%" }} />
                     </Form.Item>
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.sample_size_per_reference")} name="sample_size_per_reference" initialValue={5}>
                       <InputNumber min={3} style={{ width: "100%" }} />
                     </Form.Item>
@@ -713,12 +713,12 @@ export default function StudyDetailPage() {
             )}
             {studyType === "stability" && (
               <Row gutter={16}>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("study.fields.reference_value")} name="reference_value">
                     <InputNumber style={{ width: "100%" }} />
                   </Form.Item>
                 </Col>
-                <Col span={8}>
+                <Col xs={24} lg={8}>
                   <Form.Item label={t("study.fields.subgroup_size")} name="subgroup_size" initialValue={5}>
                     <InputNumber min={2} style={{ width: "100%" }} />
                   </Form.Item>
@@ -728,7 +728,7 @@ export default function StudyDetailPage() {
             {studyType === "attribute" && (
               <>
                 <Row gutter={16}>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.method")} name="method" initialValue="risk_analysis">
                       <Select>
                         <Option value="risk_analysis">{t("study.method.risk_analysis")}</Option>
@@ -737,12 +737,12 @@ export default function StudyDetailPage() {
                       </Select>
                     </Form.Item>
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.sample_size")} name="sample_size" initialValue={50}>
                       <InputNumber min={10} style={{ width: "100%" }} />
                     </Form.Item>
                   </Col>
-                  <Col span={8}>
+                  <Col xs={24} lg={8}>
                     <Form.Item label={t("study.fields.known_standard_count")} name="known_standard_count">
                       <InputNumber style={{ width: "100%" }} />
                     </Form.Item>
@@ -1088,19 +1088,19 @@ export default function StudyDetailPage() {
           {editing ? (
             <Form form={infoForm} layout="vertical">
               <Row gutter={16}>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("study.fields.title")} name="title" rules={[{ required: true }]}>
                     <Input />
                   </Form.Item>
                 </Col>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("study.fields.characteristic_name")} name="characteristic_name" rules={[{ required: true }]}>
                     <Input />
                   </Form.Item>
                 </Col>
               </Row>
               <Row gutter={16}>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("study.fields.gauge_id")} name="gauge_id">
                     <Select allowClear>
                       {gauges.map((g) => (
@@ -1111,7 +1111,7 @@ export default function StudyDetailPage() {
                     </Select>
                   </Form.Item>
                 </Col>
-                <Col span={12}>
+                <Col xs={24} lg={12}>
                   <Form.Item label={t("study.fields.spc_characteristic_id")} name="spc_characteristic_id">
                     <Select allowClear>
                       {spcChars.map((c) => (

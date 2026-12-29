@@ -100,6 +100,8 @@
 
 用 Viewer 验证已共享摘要，用 Engineer 验证本人行动，用 Manager 验证授权范围的材料及审批，用 Admin 验证范围分配及变更生效。直接访问详情、附件、源记录、历史版、导出和关闭接口，分别测试同厂其他产品线、跨厂、跨租户及授权被撤销。只分配某条行动的账号可以查看该行动授权的上下文。
 
+使用有创建权限但未获产线授权的账号建档，确认请求被拒绝且未生成评审。核对厂级评审的列表总数、分页、详情、输入快照、行动和正式报告。仅获部分产线授权时，须覆盖评审的全部产线。范围为空或缺失且无法确认时，受限账号不可见。再用仅有旧数据包范围的评审刷新材料，确认新增授权不会扩大已保存的范围。
+
 ### MR-20　并发和失败重试保持单一正式结果
 
 测试两人同时定稿、签核时材料更新、关闭时同时派发、任务写入失败后重试。核对正式签核关联的版本、共享摘要、行动和审计记录一致。同次批准和派发只产生一份有效结果。关键写入失败时保留可重试状态，用户能查到影响的环节。
@@ -112,9 +114,11 @@
 | [会议、措施计划、任务和效果验证](../../../backend/tests/management_review_gates/test_meeting_actions_contract.py) | MR-09 至 MR-15 | 34 / 0 |
 | [人工定稿、报告版本和并发](../../../backend/tests/management_review_gates/test_report_contract.py) | MR-16、MR-17、MR-20 | 13 / 0 |
 | [正式 Markdown 与 Excel 导出](../../../backend/tests/management_review_gates/test_evidence_export_contract.py) | MR-18 | 4 / 0 |
-| [角色、厂线、撤权和租户](../../../backend/tests/management_review_gates/test_access_contract.py) | MR-19 | 17 / 0 |
+| [角色、厂线、撤权和租户](../../../backend/tests/management_review_gates/test_access_contract.py) | MR-19 | 26 / 0 |
 | [Chromium 页面与角色操作](../../../frontend/e2e/specs/m1-core/management-review-gates.spec.ts) | MR-04 至 MR-06、MR-09、MR-10、MR-13、MR-14、MR-16 至 MR-19 | 12 / 0 |
 | [独立 Excel 证据校验器](../../../backend/tests/management_review_gates/evidence_workbook_gate.py) | MR-18 | 18 / 0 |
+
+2026-12-13 在隔离 PostgreSQL 和 Chromium 验证。MR-19 新增 9 项，原实现 1 项通过、8 项失败，修复后全部通过。管理评审后端共 123 项通过，浏览器 12 项通过。原取数用例的厂级评审样本明确保存两条产品线，保留取数与刷新断言。
 
 2026-12-02 在独立 PostgreSQL 库与真实 Chromium 复验。后端 114 项通过，含 18 项离线 Excel 校验。变更前同一后端集合为 44 项通过、70 项失败。Chromium 12 项通过。管理评审、内审、质量目标与既有报告联合回归共 367 项通过。
 

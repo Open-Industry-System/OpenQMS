@@ -29,7 +29,8 @@ def local_config(tmp_path):
     key.chmod(0o600)
     known = tmp_path / 'known'
     known.write_text('host ssh-ed25519 fake')
-    return dict(RELEASE_SHA=SHA, RELEASE_KIND='production', ORACLE_SSH_TARGET='openqms-deploy@oracle.example', ORACLE_SSH_KEY=str(key), ORACLE_KNOWN_HOSTS=str(known), ORACLE_REVALIDATE_CMD='exit 0')
+    return dict(RELEASE_SHA=SHA, RELEASE_KIND='production',
+                ORACLE_PRODUCTION_SSH_TUNNEL='ssh-prod.example.org', ORACLE_SSH_TARGET='openqms-deploy@oracle.example', ORACLE_SSH_KEY=str(key), ORACLE_KNOWN_HOSTS=str(known), ORACLE_REVALIDATE_CMD='exit 0')
 
 
 @pytest.mark.parametrize('field,value', [('RELEASE_SHA', '../unsafe'), ('RELEASE_KIND', 'unknown'), ('ORACLE_SSH_TARGET', 'ubuntu@oracle.example'), ('ORACLE_SSH_TARGET', 'openqms-deploy@host;id'), ('DATABASE_URL', 'production-secret'), ('TEST_DATABASE_URL', 'shared-test'), ('ORACLE_REVALIDATE_CMD', '')])
@@ -50,6 +51,36 @@ def test_failed_revalidation_never_executes_source_or_ssh(tmp_path, local_config
     assert calls.read_text() == 'denied'
     assert result.stderr.strip() == 'Oracle release stopped at runner initial CI revalidation'
     assert 'private fake key' not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(('operation', 'stage'), [
+    ('materialize', 'source archive verification'),
+    ('pack_release', 'release archive packaging'),
+])
+def test_archive_failure_reports_safe_stage_before_runner_setup(local_config, monkeypatch, operation, stage):
+    local = module('deploy-oracle-release')
+    local_config['RELEASE_SHA'] = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    monkeypatch.setattr(local, 'validate', lambda _: local_config.copy())
+    monkeypatch.setattr(local, 'revalidate', lambda _: None)
+
+    def fail(*args):
+        raise ValueError('sensitive synthetic archive error')
+
+    original_run = local.run
+
+    def run(argv, **kwargs):
+        assert not any(arg in {'venv', 'pip'} for arg in argv)
+        assert argv[0] not in {'docker', 'ssh'}
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(local, operation, fail)
+    monkeypatch.setattr(local, 'run', run)
+    monkeypatch.setattr(local, 'wait_for_lease', lambda _: pytest.fail('must not reach the host'))
+    with pytest.raises(local.RunnerStepError) as raised:
+        local.deploy()
+    assert str(raised.value) == f'Oracle release stopped at runner {stage}'
+    assert raised.value.__suppress_context__
 
 
 def test_pre_host_failure_keeps_safe_stage_when_test_cleanup_also_fails(local_config, monkeypatch, capsys):
@@ -98,12 +129,14 @@ def test_temporary_release_runner_imports_trusted_virtualenv_dependency(local_co
         }).encode())
 
     def tunnel(argv, **kwargs):
+        if argv[0] == 'git':
+            return subprocess.Popen(argv, **kwargs)
         Path(argv[argv.index('-S') + 1]).touch()
         return types.SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda **kwargs: 0)
 
     # Only the tunnel is simulated; venv creation and Python imports are real.
     monkeypatch.setattr(local, 'subprocess', types.SimpleNamespace(
-        Popen=tunnel, run=subprocess.run, DEVNULL=subprocess.DEVNULL,
+        Popen=tunnel, run=subprocess.run, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
         TimeoutExpired=subprocess.TimeoutExpired))
     original_run = local.run
 
@@ -156,13 +189,14 @@ def host(tmp_path, monkeypatch):
     (source / '.release-manifest').write_text(manifest)
     (source / 'README.md').chmod(0o644)
     shutil.copyfile(ROOT / 'scripts/check-release-tree.py', control / 'scripts/check-release-tree.py')
-    for path in ('docker-compose.prod.yml', 'deploy/preview-edge.override.yml', 'deploy/production-edge-Caddyfile'):
+    for path in ('docker-compose.prod.yml', 'docker-compose.postgres.yml', 'deploy/preview-edge.override.yml', 'deploy/production-edge-Caddyfile'):
         (control / path).write_text('trusted runtime template\n')
     controller = ''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(control)}\n' for p in sorted(control.rglob('*')) if p.is_file())
     (control / 'controller.sha256').write_text(controller)
     values = dict(POSTGRES_USER='qms', POSTGRES_DB='qms', POSTGRES_PASSWORD='f'*48, SECRET_KEY='e'*96, TENANT_MODE='single', E2E_MODE='false')
     for key in "SITE_ADDRESS TAILSCALE_IP NEO4J_USER NEO4J_URI NEO4J_DATABASE ACCESS_TOKEN_EXPIRE_MINUTES REFRESH_TOKEN_EXPIRE_DAYS GRAPH_REPOSITORY VITE_PUBLIC_DEMO_ENABLED VITE_PUBLIC_DEMO_USERNAME VITE_PUBLIC_DEMO_PASSWORD".split():
         values[key] = 'configured'
+    values['GRAPH_REPOSITORY'] = 'neo4j'
     values['ALGORITHM'] = 'HS256'
     values['REDIS_PASSWORD'] = values['NEO4J_PASSWORD'] = 'd' * 48
     values['REDIS_URL'] = 'redis://:' + values['REDIS_PASSWORD'] + '@redis:6379/0'
@@ -197,8 +231,10 @@ elif args[0]=='compose':
   if state['fail_up']:
    state['fail_up']=False;p.write_text(json.dumps(state));sys.exit(1)
   if any(a.endswith('rollback-images.json') for a in args):
-   state['runtime']=OLD
-  else:state['runtime']={**OLD,'backend':NEW['backend'],'graph-worker':NEW['backend'],'web':NEW['web']}
+   state['runtime']={key:OLD[key] for key in state['runtime']}
+  else:
+   for name in state['runtime']:
+    if name in args:state['runtime'][name]=NEW['backend' if name=='graph-worker' else name]
   p.write_text(json.dumps(state))
 elif args[0]=='run':pass
 else:sys.exit(2)
@@ -264,19 +300,40 @@ def test_success_checks_live_images_before_atomic_current_pointer(host):
     args = [json.loads(line)['args'] for line in log.read_text().splitlines()]
     assert any('preview-edge.override.yml' in part for call in args for part in call)
 
-@pytest.mark.parametrize('mutation', ['unknown_key', 'missing_redis', 'placeholder_algorithm', 'wrong_redis_secret'])
+@pytest.mark.parametrize('mutation', ['unknown_key', 'missing_redis', 'placeholder_algorithm', 'wrong_redis_secret', 'direct_ai'])
 def test_production_env_contract_rejects_unsafe_compose_inputs(host, mutation):
     _, release, source, control, log, state = host
     envfile = release.root.parents[1] / '.env.production'
     text = envfile.read_text()
     if mutation == 'unknown_key': text += 'COMPOSE_FILE=/hostile.yml\n'
     elif mutation == 'missing_redis': text = '\n'.join(line for line in text.splitlines() if not line.startswith('REDIS_PASSWORD=')) + '\n'
+    elif mutation == 'direct_ai': text = text.replace('EMBEDDING_API_KEY=', 'EMBEDDING_API_KEY=must-stay-off-app')
     elif mutation == 'placeholder_algorithm': text = text.replace('ALGORITHM=HS256', 'ALGORITHM=none')
     else: text = text.replace('REDIS_URL=redis://:', 'REDIS_URL=redis://:wrong')
     envfile.write_text(text)
     with pytest.raises(ValueError):
         release.compose('up', '-d', 'backend')
     assert not log.exists()
+
+
+@pytest.mark.parametrize('value', [None, 'false', 'true', '', '1', 'TRUE'])
+def test_analytics_opt_in_uses_only_validated_production_file(host, monkeypatch, value):
+    helper, release, *_ = host
+    envfile = helper.APP / '.env.production'
+    if value is not None:
+        envfile.write_text(envfile.read_text() + f'VITE_A7S_ENABLED={value}\n')
+    monkeypatch.setenv('VITE_A7S_ENABLED', 'true')
+    if value not in (None, 'false', 'true'):
+        with pytest.raises(ValueError, match='invalid VITE_A7S_ENABLED'):
+            helper.settings()
+        return
+    assert helper.settings().get('VITE_A7S_ENABLED') == value
+    calls = []
+    monkeypatch.setattr(helper, 'run', lambda argv, **kwargs: calls.append((argv, kwargs)))
+    release.compose('config')
+    argv, options = calls[-1]
+    assert argv[argv.index('--env-file') + 1] == str(envfile)
+    assert 'VITE_A7S_ENABLED' not in options['env']
 
 
 def test_receiver_protocol_scopes_preview_initialization_and_ids():
@@ -330,6 +387,27 @@ def test_shared_preview_config_requires_pr_and_pins_known_hosts(local_config):
     assert 'UserKnownHostsFile=' + context['ORACLE_KNOWN_HOSTS'] in args
     assert not any(arg.startswith('ProxyCommand=') for arg in args)
     assert '-tt' not in args
+
+
+def test_production_ssh_uses_tunnel_with_existing_host_pin(local_config):
+    local = module('deploy-oracle-release')
+    context = local.validate(local_config)
+    assert context['ORACLE_SSH_TARGET'] == local_config['ORACLE_SSH_TARGET']
+    args = local.ssh_args(context)
+    assert [a for a in args if a.startswith('ProxyCommand=')] == [
+        'ProxyCommand=/usr/local/bin/cloudflared access ssh --hostname ssh-prod.example.org']
+    assert 'StrictHostKeyChecking=yes' in args
+    assert 'UserKnownHostsFile=' + local_config['ORACLE_KNOWN_HOSTS'] in args
+    del context['ORACLE_PRODUCTION_SSH_TUNNEL']
+    with pytest.raises(KeyError):
+        local.ssh_args(context)
+
+
+@pytest.mark.parametrize('host', ['', '127.0.0.1', '-o.example.org', 'ssh.example.org;id',
+                                  'ssh.example.org --url x', 'ssh-test-openqms.smartindustry.world'])
+def test_production_rejects_missing_or_unsafe_tunnel(local_config, host):
+    with pytest.raises(ValueError, match='production SSH tunnel'):
+        module('deploy-oracle-release').validate(dict(local_config, ORACLE_PRODUCTION_SSH_TUNNEL=host))
 
 
 def test_cloudflare_proxy_is_only_for_pinned_mac_preview(local_config):
@@ -491,3 +569,28 @@ def test_shared_runner_umask_preserves_release_metadata_archive_contract(tmp_pat
     with tarfile.open(bundle) as archive:
         assert {entry.name: entry.mode for entry in archive} == dict.fromkeys(expected, 0o644)
         assert {name: archive.extractfile(name).read() for name in expected} == expected
+
+
+@pytest.mark.parametrize('fail', [False, True])
+def test_postgres_rollout_uses_trusted_overlay_and_only_active_services(host, fail):
+    helper, release, _, control, log, state = host
+    path = helper.APP / '.env.production'
+    lines = [line for line in path.read_text().splitlines() if not line.startswith('NEO4J_')]
+    path.write_text(('\n'.join(lines) + '\n').replace('GRAPH_REPOSITORY=neo4j', 'GRAPH_REPOSITORY=postgres'))
+    old = {key: value for key, value in OLD.items() if key != 'graph-worker'}
+    state.write_text(json.dumps({'runtime': old, 'fail_up': fail}))
+    (release.root / 'previous-runtime.json').write_text(json.dumps({'previous_images': old}))
+    if fail:
+        with pytest.raises(RuntimeError, match='prior application images restored'):
+            release.rollout(NEW)
+        rollback = json.loads((release.root / 'rollback-images.json').read_text())
+        assert set(rollback['services']) == {'backend', 'web'}
+        assert release.runtime() == old
+    else:
+        release.rollout(NEW)
+        assert release.runtime() == {**old, **NEW}
+    calls = [json.loads(line)['args'] for line in log.read_text().splitlines()]
+    assert 'graph-worker' not in str(calls)
+    compose = [args for args in calls if args[0] == 'compose']
+    assert len(compose) == (2 if fail else 1)
+    assert all(str(control / 'docker-compose.postgres.yml') in args for args in compose)

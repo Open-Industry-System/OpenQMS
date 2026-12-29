@@ -1,4 +1,4 @@
-import * as echarts from "echarts";
+import * as echarts from "../../config/echarts";
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Card,
@@ -68,6 +68,40 @@ const statusVariant = (s: string): string => {
   return "info";
 };
 
+// The report tab mounts lazily, often after the findings have already arrived.
+function FindingDistribution({ findings }: { findings: AuditFinding[] }) {
+  const { t } = useTranslation("internalAudit");
+  const chartRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!chartRef.current || findings.length === 0) return;
+    const chartInstance = echarts.init(chartRef.current);
+    const data = [
+      { value: findings.filter((f) => f.finding_type === "major_nc").length, name: t("findingType.major_nc", "严重不符合") },
+      { value: findings.filter((f) => f.finding_type === "minor_nc").length, name: t("findingType.minor_nc", "一般不符合") },
+      { value: findings.filter((f) => f.finding_type === "ofi").length, name: t("findingType.ofi", "改进机会") },
+      { value: findings.filter((f) => f.finding_type === "observation").length, name: t("findingType.observation", "观察项") },
+    ].filter((d) => d.value > 0);
+    chartInstance.setOption({
+      tooltip: { trigger: "item" },
+      legend: { bottom: 0 },
+      series: [
+        {
+          type: "pie",
+          radius: ["40%", "70%"],
+          avoidLabelOverlap: false,
+          itemStyle: { borderRadius: 6, borderColor: "#fff", borderWidth: 2 },
+          label: { show: true, formatter: "{b}: {c}" },
+          data,
+        },
+      ],
+    });
+    return () => chartInstance.dispose();
+  }, [findings, t]);
+
+  return <div ref={chartRef} style={{ width: "100%", height: 300 }} />;
+}
+
 export default function InternalAuditDetailPage() {
   const { t } = useTranslation("internalAudit");
   const { t: tc } = useTranslation("common");
@@ -102,8 +136,6 @@ export default function InternalAuditDetailPage() {
   const [findingForm] = Form.useForm();
   const [followUpFindingId, setFollowUpFindingId] = useState<string | null>(null);
   const selectedFinding = findings.find(finding => finding.finding_id === followUpFindingId);
-
-  const chartRef = useRef<HTMLDivElement>(null);
 
   const fetchPlan = useCallback(async () => {
     if (!id) return;
@@ -143,46 +175,6 @@ export default function InternalAuditDetailPage() {
     fetchReports();
     if (id) listInternalAuditParticipants(id).then(setUsers).catch(() => setUsers([]));
   }, [fetchPlan, fetchFindings, fetchReports, id]);
-
-  // ECharts pie chart for report tab
-  useEffect(() => {
-    if (!chartRef.current || findings.length === 0) return;
-    let chartInstance: any = null;
-    let isCancelled = false;
-
-    const initChart = async () => {
-      if (isCancelled || !chartRef.current) return;
-      chartInstance = echarts.init(chartRef.current);
-      const data = [
-        { value: findings.filter((f) => f.finding_type === "major_nc").length, name: t("findingType.major_nc", "严重不符合") },
-        { value: findings.filter((f) => f.finding_type === "minor_nc").length, name: t("findingType.minor_nc", "一般不符合") },
-        { value: findings.filter((f) => f.finding_type === "ofi").length, name: t("findingType.ofi", "改进机会") },
-        { value: findings.filter((f) => f.finding_type === "observation").length, name: t("findingType.observation", "观察项") },
-      ].filter((d) => d.value > 0);
-      chartInstance.setOption({
-        tooltip: { trigger: "item" },
-        legend: { bottom: 0 },
-        series: [
-          {
-            type: "pie",
-            radius: ["40%", "70%"],
-            avoidLabelOverlap: false,
-            itemStyle: { borderRadius: 6, borderColor: "#fff", borderWidth: 2 },
-            label: { show: true, formatter: "{b}: {c}" },
-            data,
-          },
-        ],
-      });
-    };
-
-    initChart();
-    return () => {
-      isCancelled = true;
-      if (chartInstance) {
-        chartInstance.dispose();
-      }
-    };
-  }, [findings, t]);
 
   const handleUpdateInfo = async (values: Record<string, unknown>) => {
     if (!id) return;
@@ -420,7 +412,6 @@ export default function InternalAuditDetailPage() {
   const majorCount = findings.filter((f) => f.finding_type === "major_nc").length;
   const minorCount = findings.filter((f) => f.finding_type === "minor_nc").length;
   const ofiCount = findings.filter((f) => f.finding_type === "ofi").length;
-  const _obsCount = findings.filter((f) => f.finding_type === "observation").length;
   const openCount = findings.filter((f) => f.status !== "closed").length;
 
   return (
@@ -483,29 +474,29 @@ export default function InternalAuditDetailPage() {
         {infoEditing ? (
           <Form form={infoForm} layout="vertical" onFinish={handleUpdateInfo}>
             <Row gutter={16}>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Form.Item name="audit_scope" label={t("form.scope", "审核范围")} rules={[{ required: true }]}>
                   <TextArea rows={2} />
                 </Form.Item>
               </Col>
-              <Col span={12}>
+              <Col xs={24} lg={12}>
                 <Form.Item name="audit_criteria" label={t("form.criteria", "审核准则")} rules={[{ required: true }]}>
                   <TextArea rows={2} />
                 </Form.Item>
               </Col>
             </Row>
             <Row gutter={16}>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item name="planned_date" label={t("form.plannedDate", "计划日期")}>
                   <DatePicker style={{ width: "100%" }} />
                 </Form.Item>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item name="actual_date" label={t("form.actualDate", "实际日期")}>
                   <DatePicker style={{ width: "100%" }} />
                 </Form.Item>
               </Col>
-              <Col span={8}>
+              <Col xs={24} lg={8}>
                 <Form.Item name="lead_auditor" label={t("form.leadAuditor", "审核组长")}>
                   <Select placeholder={t("placeholder.leadAuditor", "选择审核组长")} allowClear>
                     {users.map((u) => (
@@ -533,23 +524,23 @@ export default function InternalAuditDetailPage() {
           </Form>
         ) : (
           <Row gutter={24}>
-            <Col span={6}>
+            <Col xs={24} lg={6}>
               <Text type="secondary">{t("form.scope", "审核范围")}</Text>
               <div>{plan.audit_scope}</div>
             </Col>
-            <Col span={6}>
+            <Col xs={24} lg={6}>
               <Text type="secondary">{t("form.criteria", "审核准则")}</Text>
               <div>{plan.audit_criteria}</div>
             </Col>
-            <Col span={4}>
+            <Col xs={24} lg={4}>
               <Text type="secondary">{t("form.plannedDate", "计划日期")}</Text>
               <div>{plan.planned_date}</div>
             </Col>
-            <Col span={4}>
+            <Col xs={24} lg={4}>
               <Text type="secondary">{t("form.actualDate", "实际日期")}</Text>
               <div>{plan.actual_date ? formatDateTime(plan.actual_date) : "—"}</div>
             </Col>
-            <Col span={4}>
+            <Col xs={24} lg={4}>
               <Text type="secondary">{t("form.leadAuditor", "审核组长")}</Text>
               <div>
                 {plan.lead_auditor
@@ -760,34 +751,34 @@ export default function InternalAuditDetailPage() {
                   canEdit={canEdit("audit")} canSign={canEdit("audit") && user?.user_id === plan.lead_auditor}
                   onSaved={fetchReports}
                 />
-                <Space style={{ marginBottom: 16 }}>
+                <Space wrap style={{ marginBottom: 16 }}>
                   <Button icon={<PrinterOutlined />} onClick={handlePrint}>
                     {t("actions.printReport", "打印报告")}
                   </Button>
                 </Space>
 
                 <Row gutter={16} style={{ marginBottom: 24 }}>
-                  <Col span={4}>
+                  <Col xs={24} lg={4}>
                     <Card>
                       <Statistic title={t("stats.totalFindings", "发现项总数")} value={findings.length} />
                     </Card>
                   </Col>
-                  <Col span={5}>
+                  <Col xs={24} lg={5}>
                     <Card>
                       <Statistic title={t("stats.majorNc", "严重不符合")} value={majorCount} valueStyle={{ color: "#ff4d4f" }} />
                     </Card>
                   </Col>
-                  <Col span={5}>
+                  <Col xs={24} lg={5}>
                     <Card>
                       <Statistic title={t("stats.minorNc", "一般不符合")} value={minorCount} valueStyle={{ color: "#faad14" }} />
                     </Card>
                   </Col>
-                  <Col span={5}>
+                  <Col xs={24} lg={5}>
                     <Card>
                       <Statistic title={t("stats.ofi", "改进机会")} value={ofiCount} valueStyle={{ color: "#1890ff" }} />
                     </Card>
                   </Col>
-                  <Col span={5}>
+                  <Col xs={24} lg={5}>
                     <Card>
                       <Statistic title={t("stats.unclosed", "未关闭")} value={openCount} valueStyle={{ color: openCount > 0 ? "#ff4d4f" : "#52c41a" }} />
                     </Card>
@@ -795,19 +786,19 @@ export default function InternalAuditDetailPage() {
                 </Row>
 
                 <Row gutter={24}>
-                  <Col span={12}>
+                  <Col xs={24} lg={12}>
                     <Card title={t("report.findingDistribution", "发现项分布")}>
-                      <div ref={chartRef} style={{ width: "100%", height: 300 }} />
+                      <FindingDistribution findings={findings} />
                     </Card>
                   </Col>
-                  <Col span={12}>
+                  <Col xs={24} lg={12}>
                     <Card title={t("report.findingList", "发现项清单")}>
                       {findings.length === 0 ? (
                         <Text type="secondary">{t("report.noFindings", "暂无发现项")}</Text>
                       ) : (
                         <Space direction="vertical" style={{ width: "100%" }}>
                           {findings.map((f) => (
-                            <div key={f.finding_id} style={{ padding: "8px 0", borderBottom: "1px solid #f0f0f0" }}>
+                            <div key={f.finding_id} style={{ padding: "8px 0", borderBottom: "1px solid var(--qf-border)" }}>
                               <Space>
                                 <StatusBadge status={FINDING_TYPE_MAP[f.finding_type]?.color === "red" ? "error" : FINDING_TYPE_MAP[f.finding_type]?.color === "orange" ? "warning" : "info"}>{FINDING_TYPE_MAP[f.finding_type]?.label}</StatusBadge>
                                 <Text strong>{f.clause_ref || "—"}</Text>
@@ -914,10 +905,10 @@ export default function InternalAuditDetailPage() {
 
       <style>{`
         .audit-row-nc {
-          background-color: #fff1f0 !important;
+          background-color: var(--qf-red-dim) !important;
         }
         .audit-row-nc:hover > td {
-          background-color: #ffccc7 !important;
+          background-color: var(--qf-red-dim) !important;
         }
         @media print {
           .ant-layout-sider,

@@ -1,0 +1,16 @@
+# Overlay for docker-compose.yml or docker-compose.prod.yml.
+services:
+  neo4j: !reset null
+  graph-worker: !reset null
+  backend:
+    depends_on:
+      neo4j: !reset null
+    environment:
+      GRAPH_REPOSITORY: postgres
+      NEO4J_URI: !reset null
+      NEO4J_USER: !reset null
+      NEO4J_PASSWORD: !reset null
+      NEO4J_DATABASE: !reset null
+volumes:
+  neo4j_data: !reset null
+  neo4j_data_prod: !reset null

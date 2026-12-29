@@ -32,7 +32,7 @@ async def _visible_metadata(db, scope, report_id, access=None):
     # match this report, task and command before any proposal text is selected.
     query = (select(p.proposal_id, p.state, p.created_at, p.revision_id, p.proof_id,
                     p.task_id, p.predecessor_id, p.correction_message_id, revision.write_path,
-                    proof.factory_id, proof.product_line_code, proof.source_projection_id,
+                    proof.verification_id, proof.factory_id, proof.product_line_code, proof.source_projection_id,
                     proof.fmea_id, proof.cause_node_id, proof.node_hmac)
         .join(command, (command.command_id == p.command_id) & (command.proposal_id == p.proposal_id)
               & (command.task_id == p.task_id))
@@ -249,7 +249,7 @@ async def _read(db, scope, report_id, *, kind, page=1, page_size=20, item_id=Non
                 from app.services.capa_d5_correction_material import complete_material_version
                 body = await current_measure(db, keys[row.proposal_id], report_id)
                 from app.core.permissions import Module, PermissionLevel
-                items.append(D5MeasureItem(**body,
+                items.append(D5MeasureItem(**body, verification_id=row.verification_id,
                     can_correct=access[0].get(Module.CAPA, PermissionLevel.NONE) >= PermissionLevel.EDIT and target.status in {'D5_CORRECTION','D6_VERIFICATION','D7_PREVENTION'},
                     material_version=await complete_material_version(db, scope, report_id)))
             else:
@@ -318,6 +318,27 @@ async def _formal_ids(db, report_id):
         return (await db.execute(select(CapaD5Measure.measure_id, CapaD5Measure.proposal_id)
             .join(CapaD5Proposal, CapaD5Proposal.proposal_id == CapaD5Measure.proposal_id)
             .where(CapaD5Proposal.report_id == report_id).order_by(CapaD5Measure.measure_id))).all()
+
+
+async def action_measures(db, scope, report_id, *, request=None, access=None):
+    """Resolve action links under original source ACL without selecting measure text."""
+    target, rows, sources = await _visible_metadata(db, scope, report_id, access)
+    adopted = {row.proposal_id: row for row in rows if row.state == 'adopted'}
+    visible = {item.measure_id: adopted[item.proposal_id] for item in await _formal_ids(db, report_id)
+               if item.proposal_id in adopted}
+    if request is not None:
+        from app.services.capa_d5_corrections import current_measure_version
+
+        row = visible.get(request.measure_id)
+        if row is None:
+            raise PermissionError('D5 measure unavailable')
+        if row.verification_id != request.verification_id:
+            raise ValueError('措施须关联采纳时已确认的根因')
+        if request.expected_measure_version != await current_measure_version(db, request.measure_id, report_id):
+            raise ValueError('措施已更正，请刷新后重新登记')
+        if not await _basis_current(db, scope, target, row, sources[row.proposal_id]):
+            raise ValueError('措施依据已变化，请重新核对')
+    return {str(key): str(row.verification_id) for key, row in visible.items()}
 
 
 async def require_legacy_d5_only(db, report_id):
@@ -392,15 +413,26 @@ async def has_formal_d5(db, capa, *, allow_legacy: bool = True):
     """Business completeness is independent of an employee's filtered view."""
     if allow_legacy and (capa.d5_correction or '').strip():
         return True
+    return bool(await business_measures(db, capa.report_id))
+
+
+async def business_measures(db, report_id):
     from types import SimpleNamespace
     from app.core.permissions import Module, PermissionLevel
     # Qualification is server-owned and does not use an employee's projected
     # item count. Association/source integrity still applies to actual measures.
     business_access = ({Module.FMEA: PermissionLevel.VIEW},
         SimpleNamespace(accessible_factory_ids=None), SimpleNamespace(mode='ALL'))
-    _, rows, _ = await _visible_metadata(db, None, capa.report_id, business_access)
-    valid = {row.proposal_id for row in rows if row.state == 'adopted'}
-    return any(item.proposal_id in valid for item in await _formal_ids(db, capa.report_id))
+    return await action_measures(db, None, report_id, access=business_access)
+
+
+def manual_d5_text(capa):
+    from app.services.capa_gate_evidence import records
+
+    return '\n'.join(dict.fromkeys(value for value in [
+        capa.d5_correction, *(a.get('description') for a in records(capa, 'corrective_actions')
+                              if not a.get('measure_id'))
+    ] if value))
 
 
 def complete_d5_text(legacy, material):

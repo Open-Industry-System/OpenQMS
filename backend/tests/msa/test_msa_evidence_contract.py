@@ -9,7 +9,6 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app.core.permissions import PermissionLevel
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.audit import AuditLog
@@ -24,6 +23,7 @@ from app.models.spc import InspectionCharacteristic
 from app.models.special_characteristic import SpecialCharacteristic
 from app.models.user import User
 from app.services.version_service import create_cp_version
+from tests.session_tokens import employee_token, seed_employee_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -81,6 +81,7 @@ async def actors(db, lines):
         )
         db.add(actor)
         await db.flush()
+        await seed_employee_session(db, actor)
         db.add_all(
             [
                 UserFactory(user_id=actor.user_id, factory_id=lines[0].factory_id),
@@ -99,7 +100,7 @@ async def request_as(db, actors, monkeypatch):
     async with AsyncClient(transport=transport, base_url="http://test") as client:
 
         async def send(actor, method, path, **kwargs):
-            token = create_access_token({"sub": str(actors[actor].user_id)})
+            token = employee_token({"sub": str(actors[actor].user_id)})
             return await client.request(method, f"/api{path}", headers={"Authorization": f"Bearer {token}"}, **kwargs)
 
         yield send
@@ -107,7 +108,7 @@ async def request_as(db, actors, monkeypatch):
 
 @pytest.fixture
 async def make_gauge(db, lines, actors):
-    async def create():
+    async def create(*, calibrated=True):
         gauge = Gauge(
             gauge_no=f"PG-{uuid4().hex[:8]}",
             name="OP20 位移量仪",
@@ -122,6 +123,8 @@ async def make_gauge(db, lines, actors):
         )
         db.add(gauge)
         await db.flush()
+        if not calibrated:
+            return gauge
         db.add(
             GaugeCalibration(
                 gauge_id=gauge.gauge_id,
@@ -615,3 +618,13 @@ async def test_msa14_historical_control_plan_keeps_then_used_study(db, request_a
     snapshot = json.dumps(historical, ensure_ascii=False)
     assert str(first.study_id) in snapshot
     assert str(newer.study_id) not in snapshot
+
+
+async def test_msa14_delete_cannot_clear_control_plan_gauge(db, request_as, required_plan, make_gauge):
+    gauge = await make_gauge(calibrated=False)
+    _, item, _, _ = await required_plan(gauge=gauge)
+    expected_id = gauge.gauge_id
+    response = await request_as("engineer", "DELETE", f"/gauges/{expected_id}")
+    await db.refresh(item)
+    assert response.status_code in {400, 409}, (response.status_code, item.gauge_id)
+    assert item.gauge_id == expected_id

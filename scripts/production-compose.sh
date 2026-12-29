@@ -3,8 +3,10 @@ set +x
 set -euo pipefail
 
 unset SCRIPT_DIR REPO_ROOT ENV_FILE RELEASE_MARKER RELEASE_SHA release_line_count
+unset VITE_A7S_ENABLED seen_VITE_A7S_ENABLED value_VITE_A7S_ENABLED
 unset production_keys expected_database_url expected_redis_url
 unset line key value seen_var value_var
+unset DEMO_ACCOUNT_MODE seen_DEMO_ACCOUNT_MODE value_DEMO_ACCOUNT_MODE
 unset VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS seen_VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS value_VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS
 
 fail() {
@@ -49,7 +51,9 @@ if [[ ! -r "$ENV_FILE" ]]; then
   fail "error: production environment file is not readable"
 fi
 
+unset RISK_ENCRYPTION_KEY seen_RISK_ENCRYPTION_KEY value_RISK_ENCRYPTION_KEY
 unset ERP_ALLOWED_ORIGINS seen_ERP_ALLOWED_ORIGINS value_ERP_ALLOWED_ORIGINS
+unset MES_ALLOWED_ORIGINS seen_MES_ALLOWED_ORIGINS value_MES_ALLOWED_ORIGINS
 
 production_keys=(
   SITE_ADDRESS
@@ -95,8 +99,8 @@ is_production_key() {
     SECRET_KEY|ACCESS_TOKEN_EXPIRE_MINUTES|REFRESH_TOKEN_EXPIRE_DAYS|ALGORITHM|\
     GRAPH_REPOSITORY|TENANT_MODE|E2E_MODE|LLM_PROVIDER|LLM_API_KEY|LLM_MODEL|\
     LLM_BASE_URL|EMBEDDING_PROVIDER|EMBEDDING_API_KEY|EMBEDDING_MODEL|\
-    EMBEDDING_BASE_URL|VITE_PUBLIC_DEMO_ENABLED|VITE_PUBLIC_DEMO_USERNAME|\
-    VITE_PUBLIC_DEMO_PASSWORD|VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS|ERP_ALLOWED_ORIGINS)
+    EMBEDDING_BASE_URL|VITE_A7S_ENABLED|VITE_PUBLIC_DEMO_ENABLED|VITE_PUBLIC_DEMO_USERNAME|\
+    VITE_PUBLIC_DEMO_PASSWORD|VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS|DEMO_ACCOUNT_MODE|ERP_ALLOWED_ORIGINS|MES_ALLOWED_ORIGINS|RISK_ENCRYPTION_KEY)
       return 0
       ;;
     *)
@@ -108,7 +112,7 @@ is_production_key() {
 allows_empty_value() {
   case "$1" in
     LLM_PROVIDER|LLM_API_KEY|LLM_MODEL|LLM_BASE_URL|EMBEDDING_PROVIDER|\
-    EMBEDDING_API_KEY|EMBEDDING_MODEL|EMBEDDING_BASE_URL)
+    EMBEDDING_API_KEY|EMBEDDING_MODEL|EMBEDDING_BASE_URL|VITE_PUBLIC_DEMO_USERNAME|VITE_PUBLIC_DEMO_PASSWORD)
       return 0
       ;;
     *)
@@ -141,13 +145,39 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   printf -v "$value_var" '%s' "$value"
 done < "$ENV_FILE"
 
-for key in "${production_keys[@]}"; do
+# The overlay removes both projection services and their connection settings.
+case "${value_GRAPH_REPOSITORY:-}" in
+  postgres)
+    set -- -f "$REPO_ROOT/docker-compose.postgres.yml" "$@"
+    # Compose interpolates the base file before removing these settings.
+    export NEO4J_USER= NEO4J_PASSWORD= NEO4J_URI= NEO4J_DATABASE=
+    ;;
+  jsonb|neo4j|"") ;;
+  *) fail "error: invalid GRAPH_REPOSITORY" ;;
+esac
+
+for index in "${!production_keys[@]}"; do
+  key=${production_keys[$index]}
   seen_var="seen_${key}"
   if [[ "${!seen_var:-}" != "1" ]]; then
+    if [[ "${value_GRAPH_REPOSITORY:-}" == postgres && "$key" == NEO4J_* ]]; then
+      unset 'production_keys[index]'
+      continue
+    fi
     fail "error: production environment is incomplete"
   fi
 done
+unset index
 
+case "${value_DEMO_ACCOUNT_MODE-disabled}" in
+  disabled|viewer|public) ;;
+  *) fail "error: invalid DEMO_ACCOUNT_MODE" ;;
+esac
+case "${value_VITE_A7S_ENABLED-false}" in
+  true|false) ;;
+  *) fail "error: invalid VITE_A7S_ENABLED" ;;
+esac
+unset seen_VITE_A7S_ENABLED value_VITE_A7S_ENABLED
 if [[ "$value_E2E_MODE" != "false" ]]; then
   fail "error: invalid E2E_MODE"
 fi
@@ -163,14 +193,13 @@ for key in "${production_keys[@]}"; do
   if ! allows_empty_value "$key" && [[ -z "${!value_var}" ]]; then
     fail "error: required production environment value is empty"
   fi
+  case "$key" in
+    POSTGRES_PASSWORD|REDIS_PASSWORD|NEO4J_PASSWORD)
+      [[ "${!value_var}" =~ ^[0-9a-f]{48}$ ]] || fail "error: invalid production secret"
+      ;;
+  esac
 done
 
-for key in POSTGRES_PASSWORD REDIS_PASSWORD NEO4J_PASSWORD; do
-  value_var="value_${key}"
-  if [[ ! "${!value_var}" =~ ^[0-9a-f]{48}$ ]]; then
-    fail "error: invalid production secret"
-  fi
-done
 if [[ ! "$value_SECRET_KEY" =~ ^[0-9a-f]{96}$ ]]; then
   fail "error: invalid production secret"
 fi
@@ -184,22 +213,39 @@ if [[ "$value_REDIS_URL" != "$expected_redis_url" ]]; then
   fail "error: invalid internal Redis URL"
 fi
 
+# Only the relay reads the upstream credential. Never pass a key via argv.
+for key in LLM_PROVIDER LLM_API_KEY LLM_MODEL LLM_BASE_URL EMBEDDING_PROVIDER EMBEDDING_API_KEY EMBEDDING_MODEL EMBEDDING_BASE_URL; do
+  value_var="value_$key"
+  if [[ -n "${!value_var}" ]]; then
+    fail "error: move direct AI settings to the protected model relay"
+  fi
+done
+MODEL_RELAY_TOKEN=$(printf '%s' "$value_SECRET_KEY" | python3 -I -c 'import hmac,sys; print(hmac.digest(sys.stdin.buffer.read(), b"openqms/model-relay/production", "sha256").hex())')
+export MODEL_RELAY_TOKEN MODEL_RELAY_PATH="$REPO_ROOT/deploy/model-relay.py"
+
+mes_allowed_origins='{}'
+if [[ "${seen_MES_ALLOWED_ORIGINS:-}" == "1" && -n "${value_MES_ALLOWED_ORIGINS:-}" ]]; then
+  mes_allowed_origins=$value_MES_ALLOWED_ORIGINS
+fi
 erp_allowed_origins='{}'
 if [[ "${seen_ERP_ALLOWED_ORIGINS:-}" == "1" && -n "${value_ERP_ALLOWED_ORIGINS:-}" ]]; then
   erp_allowed_origins=$value_ERP_ALLOWED_ORIGINS
 fi
+unset RISK_ENCRYPTION_KEY seen_RISK_ENCRYPTION_KEY value_RISK_ENCRYPTION_KEY
 unset ERP_ALLOWED_ORIGINS seen_ERP_ALLOWED_ORIGINS value_ERP_ALLOWED_ORIGINS
+unset MES_ALLOWED_ORIGINS seen_MES_ALLOWED_ORIGINS value_MES_ALLOWED_ORIGINS
 
 for key in "${production_keys[@]}"; do
   unset "seen_${key}" "value_${key}"
 done
 unset production_keys expected_database_url expected_redis_url
 unset line key value seen_var value_var
+unset DEMO_ACCOUNT_MODE seen_DEMO_ACCOUNT_MODE value_DEMO_ACCOUNT_MODE
 unset VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS seen_VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS value_VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS
 unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME OPENQMS_ENV_FILE
 unset RELEASE_MARKER
 
-exec env RELEASE_SHA="$RELEASE_SHA" ERP_ALLOWED_ORIGINS="$erp_allowed_origins" docker compose \
+exec env RELEASE_SHA="$RELEASE_SHA" ERP_ALLOWED_ORIGINS="$erp_allowed_origins" MES_ALLOWED_ORIGINS="$mes_allowed_origins" docker compose \
   --project-name openqms \
   --project-directory "$REPO_ROOT" \
   --env-file "$ENV_FILE" \

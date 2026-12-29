@@ -124,7 +124,7 @@ async def r5_case(d4_text_local_trial, tmp_path):
     from uuid import UUID
     from sqlalchemy import update
     from app.models.role import RolePermission
-    from app.services.agent_runtime.r5_executor import ControlledPilot, ExecutorApproval
+    from app.services.agent_runtime.r5_executor import ApprovedRecipient, ControlledPilot, ExecutorApproval
     c=d4_text_local_trial
     from app.api.admin.agent_models import router as models_router
     c.app.include_router(models_router)
@@ -135,10 +135,20 @@ async def r5_case(d4_text_local_trial, tmp_path):
     assert registered.status_code==201,registered.text
     c.r5_id=UUID(registered.json()['plugin']['installation_id']); c.r5_secret=registered.json()['secret']
     artifact=tmp_path/'controlled_plugin.py'; artifact.write_text('print("synthetic controlled plugin")\n')
+    target = dict(kind='local', provider='openai', model='synthetic', api_protocol='chat_completions',
+        base_url=f'http://127.0.0.1:{c.witness.a.server_port}/v1', allowed_addresses=['127.0.0.1'],
+        credential_ref='r5-env:R5_MODEL_CREDENTIAL_SYNTHETIC')
+    other = dict(target, base_url=f'http://127.0.0.1:{c.witness.b.server_port}/v1',
+        credential_ref='r5-env:R5_MODEL_CREDENTIAL_SECOND')
+    c.model_body = dict(name='synthetic A', version='1', **target)
+    c.other_model_body = dict(name='synthetic B', version='1', **other)
+    approved = tuple(ApprovedRecipient(**item) for item in (
+        target, other, dict(target, api_protocol='responses'),
+        dict(target, api_protocol='responses', model='gpt-6.1-terra')))
     c.pilot=ControlledPilot(ExecutorApproval.approve(artifact,sys.executable), c.binding.tenant_id,c.binding.generation,
-        c.r5_id,0,'1.0.0',c.client.base_url.port,datetime.now(UTC)+timedelta(minutes=10))
+        c.r5_id,0,'1.0.0',c.client.base_url.port,datetime.now(UTC)+timedelta(minutes=10), model_recipients=approved)
     c.app.state.r5_controlled_pilot=c.pilot
-    c.app.state.r5_credential_resolver=lambda ref: 'synthetic-no-real-credential' if ref=='synthetic-test-key' else None
+    c.app.state.r5_credential_resolver=lambda entry: 'synthetic-no-real-credential' if entry in approved else None
     async with c.session() as db:
         await db.execute(update(RolePermission).where(RolePermission.role_id==c.role_id,RolePermission.module=='capa').values(permission_level=3))
         await db.commit()
@@ -148,7 +158,6 @@ async def r5_case(d4_text_local_trial, tmp_path):
         result=await c.admin.post(f'/api/admin/agent-plugins/{c.r5_id}/grants',json=body)
         assert result.status_code==201,result.text
     result=await c.admin.patch(f'/api/admin/agent-plugins/{c.r5_id}',json={'enabled':True}); assert result.status_code==200,result.text
-    c.model_body=dict(name='synthetic A',version='1',kind='local',provider='openai',model='synthetic',base_url=f'http://127.0.0.1:{c.witness.a.server_port}/v1',allowed_addresses=['127.0.0.1'],credential_ref='synthetic-test-key')
     model=await c.admin.post('/api/agent/models',json=c.model_body)
     assert model.status_code==201,model.text
     c.model_id=UUID(model.json()['deployment_id'])
@@ -170,7 +179,7 @@ async def test_actual_task_binding_and_remote_claim_denial(r5_case):
     assert created.json().get('model_deployment') == dict(deployment_id=str(c.model_id), name='synthetic A', version='1',profile='model_d5_proposal_v1')
     claim=await c.client.post('/api/agent/runtime/claim',json=dict(installation_id=str(c.r5_id),secret=c.r5_secret,request_key='remote'))
     assert claim.status_code==403,claim.text
-    changed=await c.admin.post('/api/agent/models',json=dict(c.model_body,name='synthetic B',base_url=f'http://127.0.0.1:{c.witness.b.server_port}/v1'))
+    changed=await c.admin.post('/api/agent/models',json=c.other_model_body)
     assert changed.status_code==201,changed.text
     conflict=await c.client.post('/api/agent/tasks',json=dict(c.create_body,model_deployment_id=changed.json()['deployment_id']))
     assert conflict.status_code==409,conflict.text

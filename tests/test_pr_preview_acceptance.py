@@ -277,8 +277,9 @@ def test_metadata_error_preserves_plan_result_and_blocks_acceptance(monkeypatch,
 
     pr = dict(number=42, head={'sha': 'a' * 40}, body=body)
     api = Mock(repo='owner/repo')
+    api.get.return_value = dict(pr, state='open', base={'ref': 'main'})
     api.pages.side_effect = [[pr], PermissionError('metadata unavailable')]
-    api.notice.side_effect = PermissionError('metadata unavailable')
+    api.notice.side_effect = [None, PermissionError('metadata unavailable')]
     monkeypatch.setattr(m, 'API', lambda: api)
     monkeypatch.setattr(sys, 'argv', ['pr-preview-acceptance.py'])
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
@@ -456,7 +457,7 @@ def test_persistent_rate_limit_stops_reconciliation(monkeypatch):
     monkeypatch.setattr(m.API, 'pages', lambda *_: [dict(number=n, head={'sha': 'a' * 40}) for n in (45, 46)])
     status = Mock()
     monkeypatch.setattr(m.API, 'status', status)
-    monkeypatch.setattr(m, 'reconcile', lambda api, pr, summary: api.get('/actions/runs/42'))
+    monkeypatch.setattr(m, 'route_acceptance', lambda api, pr, summary: api.get('/actions/runs/42'))
     run = Mock(side_effect=subprocess.CalledProcessError(1, 'gh', stderr=b'gh: Too Many Requests (HTTP 429)'))
     sleep = Mock()
     monkeypatch.setattr(subprocess, 'run', run)
@@ -968,8 +969,9 @@ def test_r6_web_progress_requires_complete_current_evidence_then_human_signature
     for stage, hint in [('ready', '🟢 可以开始验收'), ('confirmed', '完成独立验证'), ('verified', 'AI 生成措施')]:
         env['r6_progress'] = dict(report_id=report, stage=stage)
         run, text = notice()
-        assert hint in text and text.count(f'/capa/{report}') == 2
-        assert 'demo-engineer' in text and '私密链接' in text and 'r6-staff' not in text
+        assert hint in text and text.count(f'/capa/{report}') == 3
+        assert 'demo-engineer' in text and '私密链接' not in text and 'r6-staff' not in text
+        assert f'[打开 8D 报告，体验 AI 根因分析与措施生成]({m.MAC_SHARED_TEST_URL}/capa/{report})' in text
         assert '受阻' not in text and '/preview-accept' not in text
         api.comments = [comment(body=body)]
         assert not m.verified_acceptance(api, api.pr, run, digest)
@@ -1001,3 +1003,148 @@ def test_r6_web_progress_requires_complete_current_evidence_then_human_signature
     env['r6_chat']['report_id'] = str(uuid4())
     with pytest.raises(ValueError, match='Invalid R6'):
         notice()
+
+
+def change(filename, patch='+new', status='modified'):
+    additions = sum(row.startswith('+') for row in patch.splitlines())
+    deletions = sum(row.startswith('-') for row in patch.splitlines())
+    return dict(filename=filename, patch=patch, status=status, additions=additions, changes=additions+deletions)
+
+
+def candidate(files, **updates):
+    from unittest.mock import Mock
+    repo = dict(full_name='owner/repo')
+    pr = dict(number=7, head=dict(sha='a'*40, repo=repo), base=dict(sha='b'*40, ref='main', repo=repo),
+              user=dict(login='alice'), state='open', labels=[], changed_files=len(files), body='')
+    pr.update(updates)
+    api = Mock(repo='owner/repo')
+    api.get.side_effect = {
+        '/pulls/7': pr,
+        '/compare/' + 'b'*40 + '...' + 'a'*40 + '?per_page=1': dict(files=files),
+        '/collaborators/alice/permission': dict(permission='write'),
+    }.__getitem__
+    return api, pr
+
+
+@pytest.mark.parametrize('path', ['frontend/src/pages/Editor.tsx', 'frontend/src/pages/Editor.css',
+                                  'backend/app/api/export.py', 'backend/app/state_machines/capa.py',
+                                  'backend/app/services/roles.py', '.github/workflows/test.yml',
+                                  'scripts/pr-acceptance-policy.py', 'unknown.bin'])
+def test_mixed_pr_requires_human_even_with_auto_label(path, monkeypatch):
+    monkeypatch.delenv('ORACLE_SHARED_TEST_ENABLED', raising=False)
+    api, pr = candidate([change('README.md'), change(path, status='removed')], labels=[dict(name='auto-acceptance')])
+    m.route_acceptance(api, pr, [])
+    assert api.classification_label.call_args.args[1].label == 'needs-human-acceptance'
+    assert path in api.notice.call_args_list[0].args[1]
+    assert {args[1]: args[2] for args, kwargs in api.status.call_args_list} == {m.PLAN: 'failure', m.ACCEPT: 'pending'}
+
+
+@pytest.mark.parametrize('body', ['', BODY, '请填写'])
+def test_auto_path_never_needs_plan_or_deployment(body, monkeypatch):
+    monkeypatch.setenv('ORACLE_SHARED_TEST_ENABLED', 'true')
+    api, pr = candidate([change('docs/guide.md'), change('backend/tests/test_input.py'),
+                         change('frontend/src/pages/Editor.test.tsx'), change('docker/clamav/clamd.conf')], body=body)
+    summary = []
+    m.route_acceptance(api, pr, summary)
+    decision = api.classification_label.call_args.args[1]
+    assert decision.label == 'auto-acceptance'
+    assert '部署运维' in decision.reason and '文档' in decision.reason and '测试' in decision.reason
+    assert decision.reason in summary[0] and decision.reason in api.notice.call_args_list[0].args[1]
+    assert {args[1]: args[2] for args, kwargs in api.status.call_args_list} == {m.PLAN: 'success', m.ACCEPT: 'success'}
+    api.pages.assert_not_called()
+
+
+@pytest.mark.parametrize('body', ['| r6-chat-d4 |', '| d4-revoke |', '<!-- openqms-preview-fixture: required -->'])
+def test_special_acceptance_cannot_be_waived(body):
+    api, pr = candidate([change('README.md')], body=body)
+    assert m.classify(api, pr).human
+
+
+def test_truncated_or_untrusted_change_never_exempts():
+    for count in (0, 2, 301):
+        api, pr = candidate([change('README.md')], changed_files=count)
+        assert m.classify(api, pr).human
+    api, pr = candidate([change('README.md', status='renamed')])
+    assert m.classify(api, pr).human
+    api, pr = candidate([change('README.md')])
+    api.get.side_effect = [dict(files=[change('README.md')]), dict(permission='read')]
+    assert m.classify(api, pr).human
+    pr['head']['repo'] = dict(full_name='fork/repo')
+    assert m.classify(api, pr).human
+
+
+def test_existing_parser_fix_requires_complete_patch_and_tests():
+    parser = change('backend/app/utils/excel.py', '''@@ -1,2 +1,4 @@ def coerce_int(value):
++    if isinstance(value, bool):
++        raise ValueError("需要整数")''')
+    test = change('backend/tests/test_import.py')
+    api, pr = candidate([parser, test])
+    assert not m.classify(api, pr).human
+    for files in ([parser], [dict(parser, changes=3), test], [dict(parser, patch=parser['patch']+'\n+    db.save()', changes=3, additions=3), test]):
+        api, pr = candidate(files)
+        assert m.classify(api, pr).human
+
+
+def test_changed_head_during_classification_cannot_pass():
+    files = [change('README.md')]
+    api, pr = candidate(files)
+    api.get.side_effect = [pr, dict(files=files), dict(permission='write'), dict(pr, head=dict(sha='c'*40))]
+    m.route_acceptance(api, pr, [])
+    assert all(args[2] == 'pending' for args, kwargs in api.status.call_args_list)
+
+
+def test_classification_label_replaces_only_owned_label_and_is_idempotent(monkeypatch):
+    from unittest.mock import Mock
+    fake, pr = candidate([change('README.md')], labels=[dict(name='needs-human-acceptance'), dict(name='bug')])
+    decision = m.classify(fake, pr)
+    monkeypatch.setenv('GITHUB_REPOSITORY', fake.repo)
+    api = m.API()
+    monkeypatch.setattr(api, 'pages', lambda path: [])
+    write = Mock()
+    monkeypatch.setattr(m, 'gh_api', write)
+    api.classification_label(pr, decision)
+    delete, create, add = write.call_args_list
+    assert delete.args[1:] == ('DELETE', 'repos/owner/repo/issues/7/labels/needs-human-acceptance')
+    assert create.kwargs['payload']['name'] == 'auto-acceptance'
+    assert add.kwargs['payload'] == {'labels': ['auto-acceptance']}
+    pr['labels'][0]['name'] = 'auto-acceptance'
+    api.classification_label(pr, decision)
+    assert write.call_count == 3
+
+
+def test_import_fix_with_unchanged_columns_and_errors_but_not_new_import_fields():
+    patch = '''@@ -1,4 +1,5 @@ async def bulk_import_samples(
+-    if not row.get("date"):
+-        errs.append(ExcelImportError(row_no, "date", "日期缺失"))
++    raw = row.get("date")
++    if raw is None:
++        errs.append(ExcelImportError(row_no, "date", "日期缺失"))'''
+    for extra, human in [('', False), ('\n+    x = row.get("new_field")', True), ('\n+    await save(row)', True)]:
+        files = [change('backend/app/services/spc_service.py', patch + extra),
+                 change('backend/tests/test_import.py'), change('frontend/package.json', '+  "react": "19.1.0",')]
+        api, pr = candidate(files)
+        assert m.classify(api, pr).human == human
+
+
+def test_classification_notice_updates_one_bot_comment_without_touching_preview(monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'owner/repo')
+    api = m.API()
+    original = [dict(id=i, user=dict(type='Bot', login='github-actions[bot]'), body=marker)
+                for i, marker in enumerate([m.NOTICE, m.CLASSIFICATION], 1)]
+    monkeypatch.setattr(api, 'pages', lambda path: original)
+    write = Mock()
+    monkeypatch.setattr(m, 'gh_api', write)
+    updated = m.CLASSIFICATION + '\n需要人工签收'
+    api.notice(7, updated, marker=m.CLASSIFICATION)
+    assert write.call_args.args[1:3] == ('PATCH', 'repos/owner/repo/issues/comments/2')
+    original[1]['body'] = updated
+    api.notice(7, updated, marker=m.CLASSIFICATION)
+    assert write.call_count == 1
+
+
+def test_compose_healthcheck_can_skip_but_feature_toggle_needs_preview():
+    for patch, human in [('+    healthcheck:\n+      timeout: 5s', False),
+                         ('+    healthcheck:\n+    ENABLE_EXPORT: true', True)]:
+        api, pr = candidate([change('compose.preview.yml', patch)])
+        assert m.classify(api, pr).human == human
