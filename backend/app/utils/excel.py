@@ -256,6 +256,10 @@ def coerce_datetime(value: Any) -> datetime | None:
 
 
 def coerce_int_strict(value: Any) -> int:
+    # bool is an int subclass, but spreadsheet TRUE/FALSE values are not valid
+    # quantities and must not silently become 1/0 during business imports.
+    if isinstance(value, bool):
+        raise ValueError(f"必须为整数，不能为布尔值: {value}")
     if isinstance(value, int):
         return value
     if isinstance(value, float):
