@@ -211,6 +211,11 @@ class Release:
 
     def build(self):
         self.verify()
+        # The trusted controller manifest pins the reviewed recipes and wheel
+        # hashes independently of the candidate's own release manifest.
+        for name in ('backend/Dockerfile', 'backend/requirements.lock', 'frontend/Dockerfile.prod'):
+            if digest(self.source / name) != digest(self.control / name):
+                raise ValueError('production build input differs from trusted controller')
         # Edge configuration is a one-time trusted host installation, never PR content.
         if digest(Path('/etc/openqms/production-edge-Caddyfile')) != digest(self.control / 'deploy/production-edge-Caddyfile'):
             raise ValueError('installed production edge configuration changed')

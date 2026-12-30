@@ -1,3 +1,5 @@
+backend/Dockerfile
+backend/requirements.lock
 compose.preview.yml
 deploy/model-relay.py
 deploy/preview-Caddyfile
@@ -12,6 +14,7 @@ deploy/r6-preview/loopback.py
 docker-compose.postgres.yml
 docker-compose.prod.yml
 docker/clamav/clamd.conf
+frontend/Dockerfile.prod
 scripts/check-release-tree.py
 scripts/oracle-preview-db-tunnel.py
 scripts/oracle-preview-initialize.py

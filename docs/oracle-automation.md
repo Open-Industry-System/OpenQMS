@@ -16,6 +16,14 @@
 
 保护默认分支与工作流/控制脚本 CODEOWNERS，限制 environment 的分支及密钥读取。PR 代码不能提供发布脚本。自动预览仅接受同仓库、仍打开且作者当前具备 write/maintain/admin 权限的 PR；fork、只读作者与过期运行均拒绝。`pull_request_target` 清理仅使用关闭事件编号与受信默认分支的脚本，永不执行 PR checkout。
 
+### 受信构建输入
+
+生产及共享预览的部署运行器需要 Python 3.11 和 Docker Buildx。控制器从受信默认分支复制后端 Dockerfile 与 [requirements.lock](../backend/requirements.lock) 到独立构建目录。Buildx 使用空的主目录，只接收 PATH、HOME 和公开包索引地址。候选源码、GitHub 令牌、SSH 文件和部署配置不进入依赖构建。下载阶段仅允许锁定版本与 SHA-256 匹配的 wheel，安装阶段禁用网络，重新校验哈希并运行 pip check。部署运行器只将导出的库放入不含 pip 的临时虚拟环境，导入检查失败时停止发布。后端镜像从相同安装阶段复制运行时依赖。
+
+更新依赖时，在无部署凭据的环境中用 Python 3.11 从 [requirements.txt](../backend/requirements.txt) 排除 pytest 和 pytest-asyncio，再用 `uv pip compile --only-binary :all: --generate-hashes` 解析完整依赖。分别在 Linux AMD64 和 ARM64 上用 `pip download --require-hashes --only-binary=:all: --no-deps` 下载，核对 PyPI 发布文件与 SHA-256。将两个平台实际使用的 wheel 哈希按精确版本合并到锁文件。复核版本差异、重新构建并运行迁移与应用导入检查，禁止回退到源码安装。
+
+外部基础镜像和数据服务使用 `tag@sha256:摘要`。升级时从官方仓库读取 OCI 索引，核对原始字节的 SHA-256 和所需平台清单，同步更新 Dockerfile、生产及预览 Compose 和部署测试库引用。生产构建前会与受信控制器逐字节比对两个 Dockerfile 和 Python 锁文件。应用服务只使用本机构建的镜像，保留发布版本、实际镜像 ID 及回滚校验。摘要验证保证内容与审核版本一致，上游发布者身份仍需在升级时核对。
+
 ### 生产扫描器
 
 固定的 ClamAV 镜像为 `linux/amd64`。ARM64 宿主需要先验证 x86-64 兼容执行支持，使用 QEMU 时核对对应 binfmt 规则启用了 `F` 标志。生产健康检查向 `127.0.0.1:3310` 发送 PING 并校验 PONG，避免 `localhost` 优先解析到 IPv6。容器重建后按[附件扫描文档](development/agent-task-attachments.md)从后端核对引擎、病毒库、正常文件和 EICAR 测试结果。

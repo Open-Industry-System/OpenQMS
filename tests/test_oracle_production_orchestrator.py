@@ -89,17 +89,11 @@ def test_pre_host_failure_keeps_safe_stage_when_test_cleanup_also_fails(local_co
         ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     monkeypatch.setattr(local, 'validate', lambda _: local_config.copy())
     monkeypatch.setattr(local, 'revalidate', lambda _: None)
-    original_run = local.run
-
-    def run(argv, **kwargs):
-        if argv[:3] == ['python3.11', '-m', 'venv'] or argv[1:4] == ['-m', 'pip', 'install']:
-            return b''
-        return original_run(argv, **kwargs)
+    monkeypatch.setattr(local, 'prepare_release_python', lambda private: 'isolated-python')
 
     def fail(*args):
         raise RuntimeError('sensitive synthetic subprocess output')
 
-    monkeypatch.setattr(local, 'run', run)
     monkeypatch.setattr(local, 'create_test_database', fail)
     monkeypatch.setattr(local, 'cleanup_test', fail)
     monkeypatch.setattr(local, 'wait_for_lease', lambda _: pytest.fail('must not reach the host'))
@@ -134,7 +128,10 @@ def test_temporary_release_runner_imports_trusted_virtualenv_dependency(local_co
         Path(argv[argv.index('-S') + 1]).touch()
         return types.SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda **kwargs: 0)
 
-    # Only the tunnel is simulated; venv creation and Python imports are real.
+    # Simulate the tunnel and BuildKit export, but run the venv and imports.
+    monkeypatch.setenv('GH_TOKEN', 'synthetic-token')
+    monkeypatch.setenv('ORACLE_SSH_KEY', local_config['ORACLE_SSH_KEY'])
+    monkeypatch.setenv('PIP_INDEX_URL', 'https://unexpected.invalid')
     monkeypatch.setattr(local, 'subprocess', types.SimpleNamespace(
         Popen=tunnel, run=subprocess.run, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
         TimeoutExpired=subprocess.TimeoutExpired))
@@ -144,15 +141,26 @@ def test_temporary_release_runner_imports_trusted_virtualenv_dependency(local_co
         pass
 
     def run(argv, **kwargs):
-        if argv[:3] == ['python3.11', '-m', 'venv']:
-            subprocess.run([sys.executable, '-m', 'venv', '--without-pip', argv[3]], check=True)
-            python = Path(argv[3]) / 'bin/python'
-            site = subprocess.check_output([str(python), '-c',
-                'import sysconfig; print(sysconfig.get_path("purelib"))'], text=True).strip()
-            (Path(site) / 'openqms_release_dependency_probe.py').write_text('VALUE = 42\n')
+        assert 'pip' not in argv
+        if argv[0] == 'python3.11' or argv[:3] == ['docker', 'buildx', 'build'] or '-I' in argv:
+            assert set(kwargs['env']) == {'PATH', 'HOME'}
+            assert not list(Path(kwargs['env']['HOME']).iterdir())
+            assert {p.name for p in kwargs['cwd'].iterdir()} == {'Dockerfile', 'requirements.lock'}
+            for source in kwargs['cwd'].iterdir():
+                assert source.read_bytes() == (ROOT / 'backend' / source.name).read_bytes()
+        if argv[0] == 'python3.11':
+            assert argv[1:-1] == ['-I', '-m', 'venv', '--without-pip']
+            return original_run([sys.executable, *argv[1:]], **kwargs)
+        if argv[:3] == ['docker', 'buildx', 'build']:
+            assert argv[3:7] == ['--target', 'release-dependencies', '--build-arg',
+                                 'PIP_INDEX_URL=https://pypi.org/simple']
+            assert argv[-1] == '.' and argv[-3] == '--output'
+            dest = Path(argv[-2].removeprefix('type=local,dest='))
+            assert dest.parts[-3:] == ('lib', 'python3.11', 'site-packages')
+            site = dest.parents[1] / f'python{sys.version_info.major}.{sys.version_info.minor}' / 'site-packages'
+            for module_name in ('alembic', 'asyncpg', 'psycopg', 'sqlalchemy', 'openqms_release_dependency_probe'):
+                (site / (module_name + '.py')).write_text('VALUE = 42\n')
             return b''
-        if argv[1:4] == ['-m', 'pip', 'install']:
-            return b''  # The fixture dependency is already installed without network access.
         if argv[0] == 'make':
             runner = Path(argv[argv.index('-C') + 1])
             result = subprocess.run([str(runner / 'backend/.venv/bin/python'), '-c',
@@ -594,3 +602,48 @@ def test_postgres_rollout_uses_trusted_overlay_and_only_active_services(host, fa
     compose = [args for args in calls if args[0] == 'compose']
     assert len(compose) == (2 if fail else 1)
     assert all(str(control / 'docker-compose.postgres.yml') in args for args in compose)
+
+
+def test_dependency_build_failure_stops_before_database_or_ssh(local_config, monkeypatch):
+    local = module('deploy-oracle-release')
+    local_config['RELEASE_SHA'] = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    monkeypatch.setattr(local, 'validate', lambda _: local_config.copy())
+    monkeypatch.setattr(local, 'revalidate', lambda _: None)
+    original_run = local.run
+    attempted = []
+
+    def run(argv, **kwargs):
+        if argv[0] == 'python3.11':
+            return b''
+        if argv[:3] == ['docker', 'buildx', 'build']:
+            attempted.append(argv)
+            raise RuntimeError('untrusted output')
+        assert argv[0] not in ('docker', 'ssh') and 'pip' not in argv
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(local, 'run', run)
+    monkeypatch.setattr(local, 'create_test_database', lambda *_: pytest.fail('database reached'))
+    with pytest.raises(local.RunnerStepError) as err:
+        local.deploy()
+    assert len(attempted) == 1
+    assert str(err.value) == 'Oracle release stopped at runner trusted Python setup'
+
+
+@pytest.mark.parametrize('changed', ['backend/Dockerfile', 'backend/requirements.lock', 'frontend/Dockerfile.prod'])
+def test_unreviewed_production_build_inputs_fail_before_docker(tmp_path, monkeypatch, changed):
+    remote = module('oracle-production-remote')
+    monkeypatch.setattr(remote, 'BASE', tmp_path)
+    release = remote.Release(SHA, 'b' * 64, 'c' * 64)
+    monkeypatch.setattr(release, 'verify', lambda: None)
+    monkeypatch.setattr(remote, 'run', lambda *_: pytest.fail('must reject before Docker'))
+    approved = (ROOT / 'scripts/oracle-controller-files.txt').read_text().splitlines()
+    for filename in ('backend/Dockerfile', 'backend/requirements.lock', 'frontend/Dockerfile.prod'):
+        assert filename in approved
+        for directory in (release.source, release.control):
+            path = directory / filename
+            path.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(ROOT / filename, path)
+    (release.source / changed).write_text('not approved')
+    with pytest.raises(ValueError, match='differs from trusted controller'):
+        release.build()

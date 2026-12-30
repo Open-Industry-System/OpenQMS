@@ -306,10 +306,13 @@ def test_production_images_require_release_revision_build_arg_and_label():
     assert "ARG RELEASE_SHA=" not in backend_dockerfile
     assert "LABEL org.opencontainers.image.revision=$RELEASE_SHA" in backend_dockerfile
     assert "ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple" in backend_dockerfile
-    assert (
-        'RUN python -m pip install --no-cache-dir --index-url "$PIP_INDEX_URL" '
-        "-r requirements.txt"
-    ) in backend_dockerfile
+    assert 'COPY requirements.lock /requirements.lock' in backend_dockerfile
+    assert 'RUN python -m pip download' in backend_dockerfile
+    assert 'RUN --network=none python -m pip install' in backend_dockerfile
+    assert '--no-index --find-links=/wheels' in backend_dockerfile
+    assert backend_dockerfile.count('--only-binary=:all: --require-hashes --no-deps') == 2
+    assert 'COPY --from=installed /runtime/ /usr/local/' in backend_dockerfile
+    assert '-r requirements.txt' not in backend_dockerfile
     assert not re.search(r"https?://[^\s\"']+@[^\s\"']+", backend_dockerfile)
     assert re.search(
         r"(?ms)^    build:.*?^      args:.*?^        PIP_INDEX_URL: https://pypi\.org/simple$",

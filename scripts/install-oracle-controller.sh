@@ -40,7 +40,7 @@ done
 install -d -m 0755 /usr/local/lib/openqms
 controller=$(mktemp -d /usr/local/lib/openqms/.oracle-production.XXXXXXXX)
 trap 'if [[ -n "${controller:-}" && -d "$controller" ]]; then rm -rf -- "$controller"; fi' EXIT
-install -d -m 0755 "$controller/scripts" "$controller/deploy" "$controller/deploy/r6-preview" "$controller/deploy/r6-acceptance"
+install -d -m 0755 "$controller/backend" "$controller/frontend" "$controller/scripts" "$controller/deploy" "$controller/deploy/r6-preview" "$controller/deploy/r6-acceptance"
 mapfile -t files < "$repo/scripts/oracle-controller-files.txt"
 for name in "${files[@]}"; do
   [[ -f "$repo/$name" && ! -L "$repo/$name" ]] || { echo 'trusted controller file unavailable' >&2; exit 1; }

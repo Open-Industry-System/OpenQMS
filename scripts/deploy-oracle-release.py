@@ -22,6 +22,7 @@ import time
 from urllib.parse import quote
 
 TRUSTED = Path(__file__).resolve().parents[1]
+TEST_DATABASE_IMAGE = 'pgvector/pgvector:pg15@sha256:a5d6858530e7969de86f546e075b1abb7fb875d002a7b3053154576ab7811a1a'
 MAC_PREVIEW_SSH_HOST = 'ssh-test-openqms.smartindustry.world'
 CONTROLLER_FILES = (TRUSTED / 'scripts/oracle-controller-files.txt').read_text().splitlines()
 
@@ -238,17 +239,42 @@ def save(path, context):
     path.chmod(0o600)
 
 
+def prepare_release_python(private):
+    """Export locked libraries from BuildKit without forwarding the job environment."""
+    build = private / 'dependency-input'
+    build.mkdir(mode=0o700)
+    for name in ('Dockerfile', 'requirements.lock'):
+        source = TRUSTED / 'backend' / name
+        if source.is_symlink() or not source.is_file():
+            raise ValueError('trusted dependency input missing')
+        shutil.copyfile(source, build / name)
+
+    # Never send the checkout, candidate archive, SSH files or runner Docker config.
+    home = private / 'builder-home'
+    home.mkdir(mode=0o700)
+    env = {'PATH': os.environ['PATH'], 'HOME': str(home)}
+    venv = private / 'trusted-venv'
+    run(['python3.11', '-I', '-m', 'venv', '--without-pip', str(venv)], env=env, cwd=build)
+    site = venv / 'lib/python3.11/site-packages'
+    run(['docker', 'buildx', 'build', '--target', 'release-dependencies',
+         '--build-arg', 'PIP_INDEX_URL=https://pypi.org/simple',
+         '--output', f'type=local,dest={site}', '.'], env=env, cwd=build)
+    python = str(venv / 'bin/python')
+    run([python, '-I', '-c', 'import alembic, asyncpg, psycopg, sqlalchemy'], env=env, cwd=build)
+    return python
+
+
 def create_test_database(context, private):
     nonce = secrets.token_hex(16)
     name = 'openqms-release-' + nonce
     password = secrets.token_hex(24)
     # Credentials travel only through the child environment; not process arguments/output.
-    env = dict(os.environ, POSTGRES_PASSWORD=password)
-    run(['docker', 'run', '-d', '--name', name, '--label', 'openqms.owner=' + nonce, '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_USER=qms_release', '-e', 'POSTGRES_DB=postgres', '-p', '127.0.0.1::5432', 'pgvector/pgvector:pg15'], env=env)
+    env = {'PATH': os.environ['PATH'], 'HOME': str(private / 'builder-home'), 'POSTGRES_PASSWORD': password}
+    run(['docker', 'run', '-d', '--name', name, '--label', 'openqms.owner=' + nonce, '-e', 'POSTGRES_PASSWORD', '-e', 'POSTGRES_USER=qms_release', '-e', 'POSTGRES_DB=postgres', '-p', '127.0.0.1::5432', TEST_DATABASE_IMAGE], env=env)
     context['test_container'] = name
     context['test_owner'] = nonce
     info = json.loads(run(['docker', 'inspect', name]))[0]
-    if info['Config']['Image'] != 'pgvector/pgvector:pg15' or info['Config'].get('Labels', {}).get('openqms.owner') != nonce or not re.fullmatch(r'[0-9a-f]{64}', info['Id']):
+    if info['Config']['Image'] != TEST_DATABASE_IMAGE or info['Config'].get('Labels', {}).get('openqms.owner') != nonce or not re.fullmatch(r'[0-9a-f]{64}', info['Id']):
         raise ValueError('test container ownership failed')
     mapping = info['NetworkSettings']['Ports']['5432/tcp']
     if len(mapping) != 1 or mapping[0]['HostIp'] != '127.0.0.1' or not re.fullmatch(r'[1-9][0-9]{0,4}', mapping[0]['HostPort']):
@@ -257,7 +283,7 @@ def create_test_database(context, private):
     context['test_container_id'] = info['Id']
     context['test_owner'] = nonce
     registration = private / 'test-resource.json'
-    save(registration, dict(container=name, container_id=info['Id'], owner_nonce=nonce, image='pgvector/pgvector:pg15', host='127.0.0.1', port=port, test_database='qms_test', application_database='postgres'))
+    save(registration, dict(container=name, container_id=info['Id'], owner_nonce=nonce, image=TEST_DATABASE_IMAGE, host='127.0.0.1', port=port, test_database='qms_test', application_database='postgres'))
     context['resource'] = str(registration)
     context['test_url'] = f'postgresql+asyncpg://qms_release:{password}@127.0.0.1:{port}/qms_test'
     for _ in range(60):
@@ -458,9 +484,7 @@ def deploy():
         # credentialed runner. Source archive is data for the isolated builder.
         context['test_root'] = str(TRUSTED)
         with runner_step('trusted Python setup'):
-            run(['python3.11', '-m', 'venv', str(private / 'trusted-venv')])
-            context['python'] = str(private / 'trusted-venv/bin/python')
-            run([context['python'], '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-r', str(TRUSTED / 'backend/requirements.txt'), '--index-url', 'https://pypi.org/simple'])
+            context['python'] = prepare_release_python(private)
         tunnel = None
         lease = None
         release_completed = False

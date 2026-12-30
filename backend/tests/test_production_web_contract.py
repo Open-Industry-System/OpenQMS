@@ -144,7 +144,7 @@ def test_root_context_allowlist_admits_only_required_production_build_inputs():
 def test_production_dockerfile_keeps_disabled_demo_credentials_out_of_vite_and_final_stage_minimal():
     dockerfile = (FRONTEND / "Dockerfile.prod").read_text()
 
-    assert "FROM node:20-alpine AS build" in dockerfile
+    assert re.search(r"^FROM node:20-alpine@sha256:[a-f0-9]{64} AS build$", dockerfile, re.M)
     assert "RUN npm ci" in dockerfile
     assert "COPY frontend/package.json frontend/package-lock.json ./" in dockerfile
     assert "COPY frontend/ ./" in dockerfile

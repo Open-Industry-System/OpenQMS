@@ -1,4 +1,4 @@
-FROM node:20-alpine AS build
+FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS build
 WORKDIR /app
 
 COPY frontend/package.json frontend/package-lock.json ./
@@ -25,7 +25,7 @@ RUN if [ "$VITE_PUBLIC_DEMO_ENABLED" = "true" ]; then \
       VITE_A7S_ENABLED=false VITE_PUBLIC_DEMO_ENABLED=false VITE_PUBLIC_DEMO_USERNAME= VITE_PUBLIC_DEMO_PASSWORD= VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS= npm run build; \
     fi
 
-FROM caddy:2-alpine
+FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 ARG RELEASE_SHA
 LABEL org.opencontainers.image.revision=$RELEASE_SHA
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
