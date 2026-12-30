@@ -198,22 +198,25 @@ def live_statuses(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, 'argv', ['pr-preview-acceptance.py'])
     monkeypatch.setattr(m.time, 'sleep', lambda *_: None)
 
-    def main(name, event, *, failure=429, fail_at=None, fail_write=False):
+    def main(name, event, *, failure=429, fail_at=None, fail_write=False, preceding=()):
         monkeypatch.setenv('GITHUB_EVENT_NAME', name)
         (tmp_path / 'event.json').write_text(json.dumps({'repository': {'full_name': 'owner/repo'}, **event}))
+        heads = {row['head']['sha']: {m.PLAN: 'success', m.ACCEPT: 'success'} for row in preceding}
+        heads[sha] = states
 
         def gh(args, *, input, **_):
             path = args[4] if args[2:4] == ['--method', 'POST'] else args[2]
-            if path.endswith(f'/statuses/{sha}'):
+            if '/statuses/' in path:
                 payload = json.loads(input)
                 timeline.append(('write', payload['context'], payload['state']))
                 if fail_write:
                     raise subprocess.CalledProcessError(1, args, stderr=b'gh: Too Many Requests (HTTP 429)')
-                states[payload['context']] = payload['state']
+                heads[path.rsplit('/', 1)[-1]][payload['context']] = payload['state']
                 return subprocess.CompletedProcess(args, 0, b'', b'')
-            if path.startswith(f'repos/owner/repo/commits/{sha}/statuses?'):
+            if '/commits/' in path and '/statuses?' in path:
+                head = path.split('/commits/')[1].split('/')[0]
                 return subprocess.CompletedProcess(args, 0, json.dumps([
-                    status(context, state, '上一轮成功') for context, state in states.items()
+                    status(context, state, '上一轮成功') for context, state in heads[head].items()
                 ]).encode(), b'')
             if fail_at is not None and fail_at in path:
                 timeline.append(('read-fail', path, states[m.ACCEPT]))
@@ -221,7 +224,7 @@ def live_statuses(monkeypatch, tmp_path):
                     raise KeyboardInterrupt()
                 raise subprocess.CalledProcessError(1, args, stderr=f'gh: API failed (HTTP {failure})'.encode())
             if path.startswith('repos/owner/repo/pulls?'):
-                result = [pr]
+                result = [*preceding, pr]
             elif path.endswith('/pulls/107'):
                 result = pr
             else:
@@ -320,3 +323,54 @@ def test_comment_head_unavailable_never_uses_sha_from_comment(live_statuses, tmp
         main('issue_comment', event, fail_at='/pulls/107')
     assert all(phase != 'write' for phase, _, _ in timeline)
     assert '无法读取受信当前提交' in (tmp_path / 'summary').read_text()
+
+
+@pytest.mark.parametrize('failure', [429, 'interrupt'])
+def test_aborted_full_scan_revokes_later_unchecked_success(live_statuses, failure):
+    pr, states, timeline, main = live_statuses
+    first = dict(pr, number=61, head=dict(pr['head'], sha='d' * 40))
+    # The invalidation event did not reach this run. The later PR still holds
+    # both successes, but its changed plan has not been checked.
+    pr['body'] = BODY.replace('刷新后', '重新登录后')
+    with pytest.raises(m.RateLimitExceeded if failure == 429 else KeyboardInterrupt):
+        main('workflow_dispatch', {}, failure=failure, fail_at='/pulls/61', preceding=[first])
+    assert states[m.ACCEPT] == 'pending'
+    assert ('write', m.ACCEPT, 'pending') in timeline
+
+
+def test_aborted_full_scan_does_not_repeat_writes_for_already_blocked_heads(live_statuses):
+    pr, states, timeline, main = live_statuses
+    first = dict(pr, number=61, head=dict(pr['head'], sha='d' * 40))
+    states[m.ACCEPT] = 'pending'
+    with pytest.raises(m.RateLimitExceeded):
+        main('workflow_dispatch', {}, fail_at='/pulls/61', preceding=[first])
+    assert [entry for entry in timeline if entry[0] == 'write'] == [('write', m.ACCEPT, 'pending')]
+
+
+def test_aborted_full_scan_reports_unchecked_heads_when_writes_also_rate_limit(live_statuses, tmp_path):
+    pr, states, timeline, main = live_statuses
+    first = dict(pr, number=61, head=dict(pr['head'], sha='d' * 40))
+    with pytest.raises(m.RateLimitExceeded):
+        main('workflow_dispatch', {}, fail_at='/pulls/61', preceding=[first], fail_write=True)
+    assert states[m.ACCEPT] == 'success'
+    assert [entry for entry in timeline if entry[0] == 'write'] == [('write', m.ACCEPT, 'pending')]
+    assert '#61, #107 的旧验收' in (tmp_path / 'summary').read_text()
+
+
+@pytest.mark.parametrize('kind', ['plan-edit', 'comment-delete'])
+def test_known_invalidation_precedes_other_prs_and_is_not_written_twice(live_statuses, kind):
+    pr, states, timeline, main = live_statuses
+    first = dict(pr, number=61, head=dict(pr['head'], sha='d' * 40))
+    if kind == 'plan-edit':
+        pr['body'] = BODY.replace('刷新后', '重新登录后')
+        name = 'pull_request_target'
+        event = dict(action='edited', pull_request=pr, changes=dict(body={'from': BODY}))
+    else:
+        name = 'issue_comment'
+        event = dict(action='deleted', issue={'number': 107, 'pull_request': {}},
+                     comment={'body': f'/preview-accept {pr["head"]["sha"]} 42 {m.test_plan(BODY)}'})
+    with pytest.raises(m.RateLimitExceeded):
+        main(name, event, fail_at='/pulls/61', preceding=[first])
+    assert states[m.ACCEPT] == 'pending'
+    assert {state for phase, _, state in timeline if phase == 'read-fail'} == {'pending'}
+    assert [phase for phase, *_ in timeline] == ['write', 'read-fail', 'read-fail', 'read-fail', 'write']

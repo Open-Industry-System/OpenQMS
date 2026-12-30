@@ -327,6 +327,8 @@ def test_workflow_reconciles_ci_events_without_checking_out_the_pr():
     trigger = workflow[True]['workflow_run']
     assert 'Test OpenQMS' in trigger['workflows']
     assert {'in_progress', 'completed'} <= set(trigger['types'])
+    assert workflow['concurrency']['queue'] == 'max'
+    assert workflow['concurrency']['cancel-in-progress'] is False
     checkout, check = workflow['jobs']['reconcile']['steps']
     assert checkout['with']['ref'] == '${{ github.event.repository.default_branch }}'
     assert check['env']['OPENQMS_ACCEPTANCE_SHA'] == '${{ steps.trusted-source.outputs.commit }}'

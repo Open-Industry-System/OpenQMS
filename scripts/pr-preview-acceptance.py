@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import io
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -274,9 +275,10 @@ class StatusQuotaExceeded(RuntimeError):
 RECHECK_ACCEPTANCE = '验收证据需要重新核验'
 
 
-def gh_api(*args, payload=None):
+def gh_api(*args, payload=None, retry=True):
     # Retry only explicit refusals, never an ambiguous write failure.
-    for delay in (60, 120, None):
+    delays = (60, 120, None) if retry else (None,)
+    for delay in delays:
         try:
             return subprocess.run(
                 ['gh', 'api', *args], check=True, stderr=subprocess.PIPE,
@@ -289,7 +291,8 @@ def gh_api(*args, payload=None):
             if not re.search(r'API rate limit exceeded|secondary rate limit|HTTP 429', message, re.I):
                 raise
             if delay is None:
-                raise RateLimitExceeded('GitHub API rate limit persisted after two retries') from error
+                raise RateLimitExceeded('GitHub API rate limit persisted after two retries' if retry
+                                        else 'GitHub API rate limited the recovery request') from error
             print(f'GitHub API rate limited, retrying in {delay}s', file=sys.stderr, flush=True)
             time.sleep(delay)
 
@@ -310,8 +313,9 @@ class API:
             self._shared_history[key] = result
         return self._shared_history[key]
 
-    def get(self, path, raw=False):
-        result = gh_api(f'repos/{self.repo}{path}').stdout
+    def get(self, path, raw=False, *, retry=True):
+        options = {} if retry else {'retry': False}
+        result = gh_api(f'repos/{self.repo}{path}', **options).stdout
         if len(result) > 4 * 1024 * 1024:
             raise ValueError('GitHub response too large')
         return result if raw else json.loads(result)
@@ -325,20 +329,22 @@ class API:
                 return out
         raise ValueError('Too many metadata pages; refusing incomplete authorization')
 
-    def status(self, sha, context, state, message):
+    def status(self, sha, context, state, message, *, retry=True):
         payload = dict(state=state, context=context, description=message[:140],
                        target_url=os.environ['GITHUB_SERVER_URL']+'/'+self.repo+'/actions/runs/'+os.environ['GITHUB_RUN_ID'])
         try:
-            gh_api('--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-', payload=payload)
+            options = {} if retry else {'retry': False}
+            gh_api('--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-', payload=payload, **options)
         except subprocess.CalledProcessError as error:
             if b'This SHA and context has reached the maximum number of statuses.' in (error.stderr or b''):
                 raise StatusQuotaExceeded(context) from error
             raise
 
-    def latest_statuses(self, sha):
+    def latest_statuses(self, sha, *, retry=True):
         latest = {}
         # Use the status history because the combined endpoint omits creator.
-        for status in self.get(f'/commits/{sha}/statuses?per_page=100'):
+        options = {} if retry else {'retry': False}
+        for status in self.get(f'/commits/{sha}/statuses?per_page=100', **options):
             if status['context'] in (PLAN, ACCEPT):
                 latest.setdefault(status['context'], status)
         return latest
@@ -1090,12 +1096,13 @@ class StatusBatch:
         return (creator.get('login') == 'github-actions[bot]' and creator.get('type') == 'Bot'
                 and re.fullmatch(re.escape(target) + r'[0-9]+', status.get('target_url') or ''))
 
-    def write_status(self, context, state, message, summary):
+    def write_status(self, context, state, message, summary, *, retry=True):
+        options = {} if retry else {'retry': False}
         try:
-            self.api.status(self.sha, context, state, message)
+            self.api.status(self.sha, context, state, message, **options)
         except StatusQuotaExceeded:
             # Only the specific stage quota permits the existing draft hold.
-            now = self.api.latest_statuses(self.sha).get(context, {})
+            now = self.api.latest_statuses(self.sha, **options).get(context, {})
             diagnostic = f'PR #{self.row["number"]} · `{self.sha}` · {context} 达到 GitHub 状态写入上限'
             try:
                 blocked = ('当前检查仍阻塞，需更新提交后重试'
@@ -1112,11 +1119,11 @@ class StatusBatch:
             return None
         return True
 
-    def revoke_acceptance(self, summary):
+    def revoke_acceptance(self, summary, *, retry=True):
         # Do not depend on metadata reads to persist the blocking state.
         try:
-            result = self.write_status(ACCEPT, 'pending', RECHECK_ACCEPTANCE, summary)
-        except (ValueError, subprocess.CalledProcessError, RateLimitExceeded, KeyboardInterrupt) as error:
+            result = self.write_status(ACCEPT, 'pending', RECHECK_ACCEPTANCE, summary, retry=retry)
+        except (ValueError, OSError, subprocess.CalledProcessError, RateLimitExceeded, KeyboardInterrupt) as error:
             warning = (f'PR #{self.row["number"]} · `{self.sha}` 无法确认旧验收已撤销，'
                        f'需人工阻止合并（{type(error).__name__}）')
             print(warning, file=sys.stderr, flush=True)
@@ -1210,15 +1217,41 @@ def revoke_from_event(api, name, event, summary):
     return pr['number'], batch.sha
 
 
+def hold_unchecked(api, rows, summary, revoked):
+    # A full scan can be our next chance to observe a missed event. On abort,
+    # don't leave unchecked heads green merely because their turn never came.
+    unverified = (pr for pr in rows if current_repository_head(pr, api.repo)
+                  and (pr['number'], pr['head']['sha']) != revoked)
+    for pr in unverified:
+        batch = StatusBatch(api, pr)
+        try:
+            observed = api.latest_statuses(batch.sha, retry=False).get(ACCEPT, {})
+        except (RateLimitExceeded, ValueError, OSError, subprocess.CalledProcessError):
+            # A read can be throttled even when the status write still works.
+            observed = {}
+        if batch.actions_status(observed) and observed.get('state') in {'pending', 'failure', 'error'}:
+            continue
+        try:
+            batch.revoke_acceptance(summary, retry=False)
+        except (RateLimitExceeded, KeyboardInterrupt):
+            remaining = [f'#{pr["number"]}', *(f'#{row["number"]}' for row in unverified)]
+            warning = f'无法在批次中断后阻塞 {", ".join(remaining)} 的旧验收，需人工阻止合并'
+            print(warning, file=sys.stderr, flush=True)
+            summary.append(warning)
+            return
+        except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError):
+            continue  # revoke_acceptance logged the failed hold; the run still fails.
+
+
 def reconcile_rows(api, rows, summary, revoked=None):
     failures = False
+    rows = iter(rows)
     for pr in rows:
         batch = StatusBatch(api, pr)
         try:
             route_acceptance(batch, pr, summary)
         except (RateLimitExceeded, KeyboardInterrupt):
-            if (pr['number'], batch.sha) != revoked and current_repository_head(pr, api.repo):
-                batch.revoke_acceptance(summary)
+            hold_unchecked(api, chain((pr,), rows), summary, revoked)
             raise
         except Exception as error:
             # Keep a separately validated plan. A partial calculation cannot
@@ -1233,9 +1266,8 @@ def reconcile_rows(api, rows, summary, revoked=None):
         try:
             if batch.flush(summary) is False:
                 failures = True
-        except (RateLimitExceeded, KeyboardInterrupt, ValueError, subprocess.CalledProcessError):
-            if (pr['number'], batch.sha) != revoked and current_repository_head(pr, api.repo):
-                batch.revoke_acceptance(summary)
+        except (RateLimitExceeded, KeyboardInterrupt, ValueError, OSError, subprocess.CalledProcessError):
+            hold_unchecked(api, chain((pr,), rows), summary, revoked)
             raise
     if failures:
         raise RuntimeError('一个或多个 PR 的验收协调失败，请查看工作流摘要')
@@ -1370,7 +1402,13 @@ def main():
         if event_name in {'pull_request_target', 'issue_comment'}:
             revoked = revoke_from_event(api, event_name, json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()),
                                         summary)
-        rows = api.pages('/pulls?state=open&base=main')
+        try:
+            rows = api.pages('/pulls?state=open&base=main')
+        except (RateLimitExceeded, KeyboardInterrupt, ValueError, OSError, subprocess.CalledProcessError):
+            warning = '无法获取完整的开放 PR 列表，需人工核查尚未复核的旧验收状态'
+            print(warning, file=sys.stderr, flush=True)
+            summary.append(warning)
+            raise
         reconcile_rows(api, (pr for pr in rows if ci_head is None or pr['head']['sha'] == ci_head), summary, revoked)
     finally:
         if summary:
