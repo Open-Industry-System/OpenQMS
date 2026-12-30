@@ -3,12 +3,13 @@
 通过 GRAPH_REPOSITORY=jsonb 选择，直接读取业务库。
 """
 import uuid
-from collections import Counter, deque
+from collections import Counter
 
 from sqlalchemy import String, cast, column, func, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.graph.chain import trace_chain
 from app.graph.change_impact import analyze_impact, empty_impact
 from app.graph.repository import FMEAGraphRepository, risk_statistics, scoped_documents
 from app.models.fmea import FMEADocument
@@ -47,13 +48,15 @@ class JSONBRepository(FMEAGraphRepository):
         fmea = await self._get_fmea(fmea_id)
         if not fmea or not fmea.graph_data:
             return {"nodes": [], "edges": []}
-        return self._trace_chain(fmea.graph_data, node_id, direction="downstream")
+        return trace_chain(fmea.graph_data.get("nodes", []), fmea.graph_data.get("edges", []),
+                           node_id, upstream=False)
 
     async def get_cause_chain(self, fmea_id: uuid.UUID, node_id: str) -> dict:
         fmea = await self._get_fmea(fmea_id)
         if not fmea or not fmea.graph_data:
             return {"nodes": [], "edges": []}
-        return self._trace_chain(fmea.graph_data, node_id, direction="upstream")
+        return trace_chain(fmea.graph_data.get("nodes", []), fmea.graph_data.get("edges", []),
+                           node_id, upstream=True)
 
     async def find_similar_nodes(
         self, node_type: str, name_keyword: str, product_line_code: str, limit: int = 20
@@ -149,48 +152,6 @@ class JSONBRepository(FMEAGraphRepository):
             select(FMEADocument).where(FMEADocument.fmea_id == fmea_id)
         )
         return result.scalar_one_or_none()
-
-    def _trace_chain(self, graph_data: dict, start_node_id: str, direction: str) -> dict:
-        """BFS 遍历图，收集影响链或原因链。"""
-        nodes = graph_data.get("nodes", [])
-        edges = graph_data.get("edges", [])
-        node_map = {n["id"]: n for n in nodes}
-
-        visited_nodes = set()
-        result_nodes = []
-        result_edges = []
-        seen_edge_keys = set()
-        queue = deque([start_node_id])
-
-        while queue:
-            current = queue.popleft()
-            if current in visited_nodes:
-                continue
-            visited_nodes.add(current)
-            if current in node_map:
-                result_nodes.append(node_map[current])
-
-            for idx, edge in enumerate(edges):
-                src = edge.get("source", "")
-                tgt = edge.get("target", "")
-                edge_type = edge.get("type", "")
-                # 用 (source, target, type, index) 做唯一标识，因为 edge 没有 id 字段
-                edge_key = (src, tgt, edge_type, idx)
-
-                if direction == "downstream" and src == current and edge_key not in seen_edge_keys:
-                    seen_edge_keys.add(edge_key)
-                    result_edges.append({"source": src, "target": tgt, "type": edge_type, "_key": edge_key})
-                    queue.append(tgt)
-                elif direction == "upstream" and tgt == current and edge_key not in seen_edge_keys:
-                    seen_edge_keys.add(edge_key)
-                    result_edges.append({"source": src, "target": tgt, "type": edge_type, "_key": edge_key})
-                    queue.append(src)
-
-        # 去掉内部 _key
-        for e in result_edges:
-            e.pop("_key", None)
-
-        return {"nodes": result_nodes, "edges": result_edges}
 
     async def analyze_change_impact(
         self,

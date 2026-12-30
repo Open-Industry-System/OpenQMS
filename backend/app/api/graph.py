@@ -128,8 +128,9 @@ async def impact_chain(
     """下游影响链：从指定节点出发追踪失效效应和控制措施。"""
     if await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
-    return await repo.get_impact_chain(fmea_id, node_id)
+    async with graph_slot(db, scope.user.user_id):
+        await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
+        return await repo.get_impact_chain(fmea_id, node_id)
 
 
 @router.get("/fmea/{fmea_id}/cause/{node_id}")
@@ -143,8 +144,9 @@ async def cause_chain(
     """上游原因链：从指定节点出发追踪失效原因。"""
     if await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
-    return await repo.get_cause_chain(fmea_id, node_id)
+    async with graph_slot(db, scope.user.user_id):
+        await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
+        return await repo.get_cause_chain(fmea_id, node_id)
 
 
 @router.get("/similar", response_model=list[SimilarNodeOut])

@@ -67,3 +67,21 @@ async def test_update_cannot_drop_wizard_scope(db, default_factory, admin_user):
             graph_data={"nodes": [], "edges": []},  # wizardScope dropped
             user_id=admin_user.user_id,
         )
+
+
+@pytest.mark.asyncio
+async def test_unchanged_fmea_does_not_schedule_embedding(db, default_factory, admin_user):
+    from app.models.document_embedding import EmbeddingSyncOutbox
+
+    graph = {"nodes": [{"id": "n1", "type": "FailureMode", "name": "x"}], "edges": []}
+    doc = await _make_fmea(db, default_factory.id, admin_user.user_id, graph=graph)
+    events = select(EmbeddingSyncOutbox.id).where(EmbeddingSyncOutbox.entity_id == doc.fmea_id)
+    for title, data, line in [(None, None, None), (doc.title, graph, doc.product_line_code)]:
+        await update_fmea(db, doc, title, data, admin_user.user_id, product_line_code=line)
+    assert not (await db.scalars(events)).all()
+    # A real change and its outbox entry must be visible in the same transaction.
+    async with db.begin_nested() as tx:
+        await _apply_fmea_update(db, doc, None, {"nodes": [], "edges": []}, admin_user.user_id)
+        assert len((await db.scalars(events)).all()) == 1
+        await tx.rollback()
+    assert not (await db.scalars(events)).all()

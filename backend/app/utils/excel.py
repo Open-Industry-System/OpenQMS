@@ -1,4 +1,5 @@
 # backend/app/utils/excel.py
+import posixpath
 import urllib.parse
 import zipfile
 from dataclasses import dataclass
@@ -126,24 +127,35 @@ def _validate_archive(file_bytes: bytes) -> None:
         raise ExcelParseError("文件超过 10MB 限制")
     with zipfile.ZipFile(BytesIO(file_bytes)) as archive:
         entries = archive.infolist()
-        if len(entries) > MAX_ZIP_ENTRIES or len({i.filename for i in entries}) != len(entries):
-            raise ExcelParseError("工作簿 ZIP 条目过多或重复")
+        if len(entries) > MAX_ZIP_ENTRIES:
+            raise ExcelParseError("工作簿 ZIP 条目过多")
+        names = set()
         total = 0
         for entry in entries:
+            # Compare package identities, but read each original ZipInfo verbatim.
+            name = urllib.parse.unquote(entry.filename).replace("\\", "/")
+            key = posixpath.normpath("/" + name.lstrip("/")).casefold()
+            if key in names:
+                raise ExcelParseError("工作簿 ZIP 条目重复")
+            names.add(key)
             total += entry.file_size
             if (entry.file_size > MAX_ZIP_ENTRY_BYTES or total > MAX_ZIP_TOTAL_BYTES
                     or entry.file_size > MAX_ZIP_COMPRESSION_RATIO * max(1, entry.compress_size)):
                 raise ExcelParseError("工作簿解压大小或压缩比超过限制")
-        sheets = [e for e in entries if e.filename.startswith("xl/worksheets/") and e.filename.endswith(".xml")]
-        if len(sheets) > MAX_IMPORT_SHEETS:
+        if sum(n.startswith("/xl/worksheets/") and n.endswith(".xml") for n in names) > MAX_IMPORT_SHEETS:
             raise ExcelParseError("工作表数量超过限制")
+        sheet_counts = {"sheet": 0, "worksheet": 0}
         cell_count = 0
         for entry in entries:
-            if not entry.filename.endswith((".xml", ".rels")):
-                continue
-            # Bounded by metadata above; reject entity declarations in every XML part.
+            # Relationships and content types can direct openpyxl to parts with
+            # arbitrary extensions. Inspect XML there too, leaving binary media alone.
             xml = archive.read(entry)
-            upper = xml.upper().replace(b"\x00", b"")
+            probe = xml.replace(b"\x00", b"")
+            if not entry.filename.casefold().endswith((".xml", ".rels")):
+                probe = probe.removeprefix(b"\xef\xbb\xbf").removeprefix(b"\xff\xfe").removeprefix(b"\xfe\xff")
+                if not probe.lstrip().startswith(b"<"):
+                    continue
+            upper = probe.upper()
             if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
                 raise ExcelParseError("工作簿不允许 XML 实体声明")
             # Inspect all XML parts: relationship targets can use nonstandard paths.
@@ -151,7 +163,13 @@ def _validate_archive(file_bytes: bytes) -> None:
             row_cells = 0
             for _, element in ElementTree.iterparse(BytesIO(xml), events=("end",)):
                 tag = element.tag.rsplit("}", 1)[-1]
-                if tag == "dimension":
+                # Count both workbook references and physical sheets. Several
+                # references can point to the same part outside xl/worksheets.
+                if tag in sheet_counts:
+                    sheet_counts[tag] += 1
+                    if sheet_counts[tag] > MAX_IMPORT_SHEETS:
+                        raise ExcelParseError("工作表数量超过限制")
+                elif tag == "dimension":
                     _, _, max_col, max_row = range_boundaries(element.attrib["ref"])
                     if max_col > MAX_IMPORT_COLUMNS or max_row > MAX_IMPORT_ROWS + 1:
                         raise ExcelParseError("工作表行数或列数超过限制")
@@ -190,6 +208,8 @@ def parse_upload(
         raise ExcelParseError(f"文件格式无效，仅支持 .xlsx 格式: {e}")
 
     try:
+        if len(wb.worksheets) > MAX_IMPORT_SHEETS:
+            raise ExcelParseError("工作表数量超过限制")
         if sheet_index < 0 or sheet_index >= len(wb.worksheets):
             raise ExcelParseError("工作表不存在")
         ws = wb.worksheets[sheet_index]

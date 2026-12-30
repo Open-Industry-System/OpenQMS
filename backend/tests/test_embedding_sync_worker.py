@@ -896,3 +896,77 @@ async def test_fmea_changes_during_provider_work(vector_db, admin_user, default_
         with pytest.raises(PermissionError):
             await SearchService(db, provider).ask("oldnode", admin_user, "public")
         assert doc.graph_data == {"nodes": []}
+
+
+@pytest.mark.asyncio
+async def test_fmea_indexing_yields_between_slices_and_reuses_unchanged_vectors(vector_db, default_factory, admin_user):
+    from app.services.fmea_search_source import CURRENT_FMEA
+
+    db, dim = vector_db
+    nodes = [{"id": str(i), "name": f"node-{i}", "type": "FailureMode"} for i in range(34)]
+    doc = FMEADocument(document_no=uuid.uuid4().hex, title="Large", factory_id=default_factory.id,
+                       product_line_code="DC-DC-100", graph_data={"nodes": nodes})
+    db.add(doc)
+    await db.flush()
+    for _ in range(2):
+        await _seed_outbox(db, "fmea_node", doc.fmea_id, factory_id=default_factory.id)
+
+    batches = []
+
+    class Recording(_FakeProvider):
+        async def embed(self, texts):
+            batches.append(texts)
+            return await super().embed(texts)
+
+    provider = Recording(dim)
+    visible = text(f"SELECT count(*) FROM document_embeddings de WHERE de.entity_id=:id AND {CURRENT_FMEA}")
+    params = {"id": doc.fmea_id}
+    assert len(await process_batch_once(db, provider)) == 2
+    assert list(map(len, batches)) == [32]
+    assert not await db.scalar(visible, params)
+    assert not await process_batch_once(db, provider)
+    await db.execute(text("UPDATE embedding_sync_outbox SET next_attempt_at=NOW() WHERE entity_id=:id"), params)
+    assert await process_batch_once(db, provider)
+    assert list(map(len, batches)) == [32, 2]
+    assert await db.scalar(visible, params) == 34
+
+    for replacement in (nodes, [dict(nodes[0], name="changed"), *nodes[1:]]):
+        doc.graph_data = {"nodes": replacement}
+        doc.lock_version += 1
+        await db.flush()
+        await _seed_outbox(db, "fmea_node", doc.fmea_id, factory_id=default_factory.id)
+        assert await process_batch_once(db, provider)
+        assert await db.scalar(visible, params) == 34
+    assert list(map(len, batches)) == [32, 2, 1]
+    assert batches[-1] == ["changed"]
+
+
+@pytest.mark.asyncio
+async def test_index_worker_marks_only_internal_background_requests(vector_db, default_factory):
+    import httpx
+    from openai import AsyncOpenAI
+    from app.services.embedding_provider import OpenAIEmbeddingProvider
+
+    db, dim = vector_db
+    doc = FMEADocument(document_no=uuid.uuid4().hex, title="Shared", factory_id=default_factory.id,
+                       product_line_code="DC-DC-100", graph_data={"nodes": [{"id": "n", "name": "new"}]})
+    db.add(doc)
+    await db.flush()
+    await _seed_outbox(db, "fmea_node", doc.fmea_id, factory_id=default_factory.id)
+    markers = []
+
+    async def respond(request):
+        markers.append(request.headers.get("X-OpenQMS-Background"))
+        return httpx.Response(200, json={"data": [{"embedding": [0.25] * dim, "index": 0}]})
+
+    url = "http://model-relay:18564/v1"
+    provider = OpenAIEmbeddingProvider("test", base_url=url, dimensions=dim)
+    await provider.aclose()
+    provider._client = AsyncOpenAI(api_key="test", base_url=url,
+                                   http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    try:
+        assert await process_batch_once(db, provider)
+        await provider.embed(["interactive"])
+    finally:
+        await provider.aclose()
+    assert markers == ["1", None]

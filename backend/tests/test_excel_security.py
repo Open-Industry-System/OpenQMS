@@ -174,3 +174,81 @@ async def test_bounded_excel_rejects_truncated_evidence_cell():
     with pytest.raises(HTTPException) as denied:
         await write_workbook({"来源": [["说明"], ["字" * 32768]]})
     assert denied.value.status_code == 422
+
+
+def remap_sheet(name, extra=None):
+    """Point both the workbook relationship and content type at the renamed sheet."""
+    raw = workbook([["name"], ["supplier"]])
+    old = "xl/worksheets/sheet1.xml"
+    out = BytesIO()
+    with ZipFile(BytesIO(raw)) as original, ZipFile(out, "w", ZIP_DEFLATED) as target:
+        for entry in original.namelist():
+            data = original.read(entry)
+            if entry in ("xl/_rels/workbook.xml.rels", "[Content_Types].xml"):
+                data = data.replace(old.encode(), name.encode())
+            target.writestr(name if entry == old else entry, data)
+        if extra:
+            target.writestr(*extra)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("name", ["xl/worksheets/sheet1.XML", "xl/other/sheet.Xml", "xl/other/part.data"])
+def test_relationship_targets_get_the_same_cell_budget(name, monkeypatch):
+    raw = remap_sheet(name)
+    assert excel.parse_upload(raw, {"name": "name"}) == [{"_row": 2, "name": "supplier"}]
+    monkeypatch.setattr(excel, "MAX_IMPORT_CELLS", 1)
+    with patch("openpyxl.load_workbook") as loader:
+        with pytest.raises(excel.ExcelParseError, match="单元格数量"):
+            excel.parse_upload(raw, {})
+        loader.assert_not_called()
+
+
+@pytest.mark.parametrize("part", ["xl/sharedStrings.XML", "xl/_rels/other.ReLs"])
+def test_mixed_case_xml_declarations_are_rejected_before_openpyxl(part):
+    raw = remap_sheet("xl/worksheets/sheet1.xml", (part, b'<!DOCTYPE root><root/>'))
+    with patch("openpyxl.load_workbook") as loader:
+        with pytest.raises(excel.ExcelParseError, match="实体声明"):
+            excel.parse_upload(raw, {})
+        loader.assert_not_called()
+
+
+@pytest.mark.parametrize("alias", ["XL/Worksheets/sheet1.XML", "xl/worksheets/./sheet1.xml"])
+def test_ambiguous_zip_part_names_are_rejected_before_openpyxl(alias):
+    raw = remap_sheet("xl/worksheets/sheet1.xml", (alias, b"<worksheet/>"))
+    with patch("openpyxl.load_workbook") as loader:
+        with pytest.raises(excel.ExcelParseError, match="重复"):
+            excel.parse_upload(raw, {})
+        loader.assert_not_called()
+
+
+def test_sheet_budget_does_not_depend_on_part_directory(monkeypatch):
+    raw = remap_sheet("xl/other/sheet.XML")
+    monkeypatch.setattr(excel, "MAX_IMPORT_SHEETS", 0)
+    with patch("openpyxl.load_workbook") as loader:
+        with pytest.raises(excel.ExcelParseError, match="工作表数量"):
+            excel.parse_upload(raw, {})
+        loader.assert_not_called()
+
+
+def test_physical_sheet_limit_includes_unreferenced_mixed_case_parts(monkeypatch):
+    raw = remap_sheet("xl/worksheets/sheet1.xml", ("XL/WorkSheets/other.XML", b"<empty/>"))
+    monkeypatch.setattr(excel, "MAX_IMPORT_SHEETS", 1)
+    with patch("openpyxl.load_workbook") as loader:
+        with pytest.raises(excel.ExcelParseError, match="工作表数量"):
+            excel.parse_upload(raw, {})
+        loader.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_worker_applies_mixed_case_checks_and_keeps_binary_media():
+    from uuid import uuid4
+
+    from app.services import excel_jobs
+
+    safe = remap_sheet("xl/worksheets/sheet1.XML", ("xl/media/image1.png", b"\x89PNG\r\n\x1a\n"))
+    assert await excel_jobs.parse_upload(uuid4(), safe, {"name": "name"}, ["name"]) == [
+        {"_row": 2, "name": "supplier"}
+    ]
+    rejected = remap_sheet("xl/worksheets/sheet1.XML", ("xl/_rels/extra.RELS", b"<!DOCTYPE root><root/>"))
+    with pytest.raises(excel.ExcelParseError, match="实体声明"):
+        await excel_jobs.parse_upload(uuid4(), rejected, {}, [])

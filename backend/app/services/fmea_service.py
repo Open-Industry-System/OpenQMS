@@ -393,7 +393,9 @@ async def _apply_fmea_update(
             rec_service = RecommendationService(db=db, graph_repo=_NullGraphRepo())
             await rec_service.invalidate_cache_for_fmea(fmea.fmea_id)
 
-    await enqueue_embedding(db, "fmea_node", fmea.fmea_id, fmea.product_line_code, fmea.factory_id)
+        # Search hits are bound to lock_version. Even metadata-only revisions
+        # must rebind retained vectors, but a no-op has no new version to index.
+        await enqueue_embedding(db, "fmea_node", fmea.fmea_id, fmea.product_line_code, fmea.factory_id)
     return fmea
 
 

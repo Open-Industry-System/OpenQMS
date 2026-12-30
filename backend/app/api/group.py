@@ -216,8 +216,8 @@ async def get_audit_factories(
     """Get target factories for an audit program."""
     await _require_group_view(scope.user, db)
     try:
-        return await group_service.get_audit_program_factories(db, program_id, accessible_factory_ids=scope.factory_scope.accessible_factory_ids)
-    except ValueError as e:
+        return await group_service.get_audit_program_factories(db, program_id, scope=scope)
+    except group_service.AuditProgramNotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
 
 
@@ -231,7 +231,9 @@ async def add_audit_factory(
     """Add a factory to an audit program."""
     await _require_group_admin(scope.user, db)
     try:
-        return await group_service.add_factory_to_audit_program(db, program_id, data.factory_id, accessible_factory_ids=scope.factory_scope.accessible_factory_ids)
+        return await group_service.add_factory_to_audit_program(db, program_id, data.factory_id, scope=scope)
+    except group_service.AuditProgramNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -248,7 +250,9 @@ async def remove_audit_factory(
     if level < PermissionLevel.ADMIN:
         raise HTTPException(status_code=403, detail="需要 group 模块的 ADMIN 权限")
     try:
-        return await group_service.remove_factory_from_audit_program(db, program_id, fid, accessible_factory_ids=scope.factory_scope.accessible_factory_ids)
+        return await group_service.remove_factory_from_audit_program(db, program_id, fid, scope=scope)
+    except group_service.AuditProgramNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

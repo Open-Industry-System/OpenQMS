@@ -374,38 +374,50 @@ async def merge_suppliers(
     )
 
 
+class AuditProgramNotFound(ValueError):
+    """Missing and out-of-scope programs have the same external response."""
+
+
+async def _require_program(
+    db: AsyncSession, program_id: uuid.UUID, scope: RequestScope, target: uuid.UUID | None = None,
+) -> None:
+    """Use the aggregate's factory/line pairs and lock the parent until the operation ends."""
+    factories, lines = _group_read_scope(scope)
+    stmt = select(AuditProgram.program_id).where(
+        AuditProgram.program_id == program_id, AuditProgram.factory_id.in_(factories),
+    )
+    if lines is not None:
+        stmt = stmt.where(
+            AuditProgram.product_line_code.is_(None)
+            | tuple_(AuditProgram.factory_id, AuditProgram.product_line_code).in_(lines)
+        )
+    if target is not None:
+        stmt = stmt.where(select(Factory.id).where(Factory.id == target, Factory.id.in_(factories)).exists())
+    if await db.scalar(stmt.with_for_update(read=target is None)) is None:
+        raise AuditProgramNotFound("审核项目不存在")
+
+
 async def get_audit_program_factories(
-    db: AsyncSession,
-    program_id: uuid.UUID,
-    accessible_factory_ids: list[uuid.UUID] | None = None,
+    db: AsyncSession, program_id: uuid.UUID, scope: RequestScope,
 ) -> AuditProgramFactoriesResponse:
-    """Get target factories for an audit program.
+    await _require_program(db, program_id, scope)
+    return await _target_factories(db, program_id, scope)
 
-    Args:
-        accessible_factory_ids: None means all factories (GROUP ADMIN), otherwise filter.
-    """
-    program = await db.get(AuditProgram, program_id)
-    if not program:
-        raise ValueError("审核项目不存在")
 
-    stmt = (
-        select(AuditProgramTargetFactory.factory_id)
-        .where(AuditProgramTargetFactory.program_id == program_id)
-    )
-    if accessible_factory_ids is not None:
-        stmt = stmt.where(AuditProgramTargetFactory.factory_id.in_(accessible_factory_ids))
-    rows = await db.execute(stmt)
-    factory_ids = [row[0] for row in rows.all()]
-
-    f_rows = await db.execute(
-        select(Factory.id, Factory.code).where(Factory.id.in_(factory_ids))
-    )
-    id_to_code = {row[0]: row[1] for row in f_rows.all()}
-
+async def _target_factories(
+    db: AsyncSession, program_id: uuid.UUID, scope: RequestScope,
+) -> AuditProgramFactoriesResponse:
+    factories, _ = _group_read_scope(scope)
+    rows = (await db.execute(
+        select(Factory.id, Factory.code)
+        .join(AuditProgramTargetFactory, AuditProgramTargetFactory.factory_id == Factory.id)
+        .where(AuditProgramTargetFactory.program_id == program_id, Factory.id.in_(factories))
+        .order_by(Factory.code)
+    )).all()
     return AuditProgramFactoriesResponse(
         program_id=program_id,
-        factory_ids=factory_ids,
-        factory_codes=[id_to_code.get(fid, "") for fid in factory_ids],
+        factory_ids=[row.id for row in rows],
+        factory_codes=[row.code for row in rows],
     )
 
 
@@ -413,17 +425,10 @@ async def add_factory_to_audit_program(
     db: AsyncSession,
     program_id: uuid.UUID,
     factory_id: uuid.UUID,
-    accessible_factory_ids: list[uuid.UUID] | None = None,
+    scope: RequestScope,
 ) -> AuditProgramFactoriesResponse:
     """Add a factory to an audit program."""
-    program = await db.get(AuditProgram, program_id)
-    if not program:
-        raise ValueError("审核项目不存在")
-
-    factory = await db.get(Factory, factory_id)
-    if not factory:
-        raise ValueError("工厂不存在")
-
+    await _require_program(db, program_id, scope, factory_id)
     existing = await db.scalar(
         select(AuditProgramTargetFactory)
         .where(AuditProgramTargetFactory.program_id == program_id)
@@ -435,16 +440,17 @@ async def add_factory_to_audit_program(
     db.add(AuditProgramTargetFactory(program_id=program_id, factory_id=factory_id))
     await db.flush()
 
-    return await get_audit_program_factories(db, program_id, accessible_factory_ids=accessible_factory_ids)
+    return await _target_factories(db, program_id, scope)
 
 
 async def remove_factory_from_audit_program(
     db: AsyncSession,
     program_id: uuid.UUID,
     factory_id: uuid.UUID,
-    accessible_factory_ids: list[uuid.UUID] | None = None,
+    scope: RequestScope,
 ) -> AuditProgramFactoriesResponse:
     """Remove a factory from an audit program."""
+    await _require_program(db, program_id, scope, factory_id)
     link = await db.scalar(
         select(AuditProgramTargetFactory)
         .where(AuditProgramTargetFactory.program_id == program_id)
@@ -456,4 +462,4 @@ async def remove_factory_from_audit_program(
     await db.delete(link)
     await db.flush()
 
-    return await get_audit_program_factories(db, program_id, accessible_factory_ids=accessible_factory_ids)
+    return await _target_factories(db, program_id, scope)

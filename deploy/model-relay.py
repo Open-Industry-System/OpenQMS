@@ -91,17 +91,28 @@ class Gateway(server.ThreadingHTTPServer):
             raise ValueError('missing internal token')
         self.bearer = b'Bearer ' + token
         self.attempts = deque()
+        self.embeddings = deque()
+        self.background = deque()
         self.lock = threading.Lock()
         super().__init__(address, Handler)
 
-    def reserve(self):
+    def reserve(self, path, background):
         with self.lock:
             now = time.monotonic()
-            while self.attempts and self.attempts[0] <= now - 60:
-                self.attempts.popleft()
-            if len(self.attempts) >= 20:
-                return False
-            self.attempts.append(now)
+            # Nested ceilings, never additional quota. Background work cannot
+            # consume all interactive search attempts, or embeddings all chat.
+            budgets = [(self.attempts, 20)]
+            if path == EMBED:
+                budgets.append((self.embeddings, 14))
+                if background:
+                    budgets.append((self.background, 8))
+            for attempts, limit in budgets:
+                while attempts and attempts[0] <= now - 60:
+                    attempts.popleft()
+                if len(attempts) >= limit:
+                    return False
+            for attempts, _ in budgets:
+                attempts.append(now)
             return True
 
     def get_request(self):
@@ -156,7 +167,7 @@ class Handler(server.BaseHTTPRequestHandler):
             key = credential()
         except (OSError, ValueError):
             return self.reply(503)
-        if not self.server.reserve():
+        if not self.server.reserve(self.path, 'X-OpenQMS-Background' in self.headers):
             return self.reply(429)
         try:
             result = upstream(self.path, body, key)

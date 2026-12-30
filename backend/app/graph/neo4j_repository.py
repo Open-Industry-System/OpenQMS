@@ -4,16 +4,18 @@
 """
 import uuid
 
-from neo4j import AsyncDriver
+from neo4j import AsyncDriver, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.fmea_limits import MAX_EDGES, MAX_NODES
+from app.graph.chain import trace_chain
 from app.graph.change_impact import analyze_impact, empty_impact
 from app.graph.repository import FMEAGraphRepository, risk_statistics, scoped_documents
 from app.models.fmea import FMEADocument
 from app.schemas.change_impact import ChangeImpactResult
 from app.utils.fmea_graph import best_risk, mode_severity, rating_or_zero, read_effect_severity
-from app.graph.similarity import MAX_CANDIDATES, MAX_NAME, rank_candidates, too_broad
+from app.graph.similarity import MAX_CANDIDATES, MAX_NAME, QUERY_SECONDS, rank_candidates, too_broad
 
 
 class Neo4jRepository(FMEAGraphRepository):
@@ -34,24 +36,32 @@ class Neo4jRepository(FMEAGraphRepository):
         return {str(doc_id): code for doc_id, code in await self._db.execute(query)}
 
     async def get_impact_chain(self, fmea_id: uuid.UUID, node_id: str) -> dict:
-        async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
-            result = await session.run(
-                "MATCH path = (start:GraphNode {fmea_id: $fmea_id, node_id: $node_id})"
-                "-[*1..3]->(end:GraphNode) "
-                "RETURN nodes(path) AS ns, relationships(path) AS rs",
-                fmea_id=str(fmea_id), node_id=node_id,
-            )
-            return await self._path_result_to_dict(result)
+        return await self._read_chain(fmea_id, node_id, upstream=False)
 
     async def get_cause_chain(self, fmea_id: uuid.UUID, node_id: str) -> dict:
+        return await self._read_chain(fmea_id, node_id, upstream=True)
+
+    async def _read_chain(self, fmea_id: uuid.UUID, node_id: str, *, upstream: bool) -> dict:
+        # Read one bounded document instead of enumerating all paths. Limit
+        # before aggregation and keep a sentinel row to reject partial answers.
+        query = Query("""
+            CALL () {
+                MATCH (n:GraphNode {fmea_id: $fid})
+                WITH n LIMIT $node_limit
+                RETURN collect(properties(n)) AS nodes
+            }
+            CALL () {
+                MATCH (a:GraphNode {fmea_id: $fid})-[r]->(b:GraphNode {fmea_id: $fid})
+                WITH a, r, b LIMIT $edge_limit
+                RETURN collect({source: a.node_id, target: b.node_id, type: type(r)}) AS edges
+            }
+            RETURN nodes, edges
+        """, timeout=QUERY_SECONDS)
         async with self._driver.session(database=settings.NEO4J_DATABASE) as session:
-            result = await session.run(
-                "MATCH path = (start:GraphNode {fmea_id: $fmea_id, node_id: $node_id})"
-                "<-[*1..3]-(end:GraphNode) "
-                "RETURN nodes(path) AS ns, relationships(path) AS rs",
-                fmea_id=str(fmea_id), node_id=node_id,
-            )
-            return await self._path_result_to_dict(result)
+            result = await session.run(query, fid=str(fmea_id), node_limit=MAX_NODES + 1,
+                                       edge_limit=MAX_EDGES + 1)
+            record = await result.single()
+        return trace_chain(record["nodes"], record["edges"], node_id, upstream=upstream, projection=True)
 
     async def find_similar_nodes(
         self, node_type: str, name_keyword: str, product_line_code: str, limit: int = 20
@@ -206,33 +216,3 @@ class Neo4jRepository(FMEAGraphRepository):
                 for key in ("severity_plant", "severity_customer", "severity_user"):
                     node.pop(key, None)
         return analyze_impact(data["nodes"], data["edges"], data["kind"], node_id, change_type, field_name, new_value)
-
-    async def _path_result_to_dict(self, result) -> dict:
-        """将 Neo4j path 查询结果转为 {nodes, edges} dict。"""
-        nodes = []
-        edges = []
-        seen_node_ids = set()
-        seen_edge_ids = set()
-
-        records = await result.data()
-        for record in records:
-            ns = record.get("ns", [])
-            rs = record.get("rs", [])
-            for node in ns:
-                props = dict(node)
-                nid = props.get("node_id")
-                if nid and nid not in seen_node_ids:
-                    seen_node_ids.add(nid)
-                    props.pop("risk_severity", None)
-                    nodes.append(props)
-            for rel in rs:
-                edge_key = (rel.start_node.id, rel.end_node.id, rel.type)
-                if edge_key not in seen_edge_ids:
-                    seen_edge_ids.add(edge_key)
-                    edges.append({
-                        "source": dict(rel.start_node).get("node_id", ""),
-                        "target": dict(rel.end_node).get("node_id", ""),
-                        "type": rel.type,
-                    })
-
-        return {"nodes": nodes, "edges": edges}

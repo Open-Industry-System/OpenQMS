@@ -476,3 +476,49 @@ async def test_erp_facts_bind_to_line_and_block_reassignment(db, access, integra
                       data_type="materials", status="running"))
     await db.flush()
     assert (await admin_client.put(url, json={"product_line_code": lines[2].code})).status_code == 409
+
+
+async def test_group_audit_assignments_require_visible_parent(db, admin_client, access):
+    from app.models.audit_program import AuditProgram, AuditProgramTargetFactory
+
+    scope, lines = access
+    await permission(db, scope, Module.GROUP, PermissionLevel.VIEW)
+    programs = [AuditProgram(
+        program_no=uuid4().hex, program_year=2026, audit_type="system", scope="sample",
+        criteria="sample", created_by=scope.user.user_id, factory_id=line.factory_id,
+        product_line_code=line.code,
+    ) for line in lines]
+    db.add_all(programs)
+    await db.flush()
+    for program in programs:
+        for line in (lines[0], lines[3]):
+            db.add(AuditProgramTargetFactory(program_id=program.program_id, factory_id=line.factory_id))
+    await db.flush()
+
+    def path(identity):
+        return f"/api/group/audits/{identity}/factories"
+
+    allowed = path(programs[0].program_id)
+    visible = await admin_client.get(allowed)
+    assert visible.status_code == 200
+    assert visible.json()["factory_ids"] == [str(lines[0].factory_id)]
+    missing = await admin_client.get(path(uuid4()))
+    assert missing.status_code == 404
+    for index in (2, 3):
+        denied = await admin_client.get(path(programs[index].program_id))
+        assert (denied.status_code, denied.json()) == (404, missing.json())
+
+    scope.effective_factory_id = lines[1].factory_id
+    assert (await admin_client.get(allowed)).status_code == 404
+    scope.effective_factory_id = None
+    assert (await admin_client.post(allowed, json={"factory_id": str(lines[1].factory_id)})).status_code == 403
+    await permission(db, scope, Module.GROUP, PermissionLevel.ADMIN)
+    scope.pl_scope = ProductLineScope("NONE", None)
+    assert (await admin_client.get(allowed)).status_code == 404
+    target = str(lines[1].factory_id)
+    assert (await admin_client.post(allowed, json={"factory_id": target})).status_code == 404
+    assert (await admin_client.delete(f"{allowed}/{lines[0].factory_id}")).status_code == 404
+    scope.pl_scope = ProductLineScope("ALL", None)
+    assert (await admin_client.get(allowed)).json()["factory_ids"] == [str(lines[0].factory_id)]
+    assert (await admin_client.post(allowed, json={"factory_id": target})).status_code == 200
+    assert (await admin_client.delete(f"{allowed}/{target}")).status_code == 200

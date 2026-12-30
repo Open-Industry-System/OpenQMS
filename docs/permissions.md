@@ -2,7 +2,7 @@
 
 > R4b-2 任务私有附件始终重查当前任务/CAPA VIEW、本人任务身份与工厂/产品线范围；下载不产生直链，操作约束见[附件指南](development/agent-task-attachments.md)。
 
-> 最后更新: 2026-12-24（Asia/Shanghai，员工登录限流、文档协作、客诉关联和 MES 范围） | 基于代码库权限模型（ModuleKey × PermissionLevel × Role）
+> 最后更新: 2026-12-30（Asia/Shanghai，集团审核计划的工厂与产品线范围） | 基于代码库权限模型（ModuleKey × PermissionLevel × Role）
 
 ---
 
@@ -252,6 +252,8 @@ if target_status == "approved" and user.role_definition.role_key not in ("admin"
 后端通过 `RequestScope` 解析工厂和产品线范围。FMEA（含历史版本）、审核计划和发现项、质量目标、IQC 检验单及 SCAR 的详情、写入和相关列表由后端按该范围检查。创建时先核对目标产线与工厂，再写入业务单据。
 
 [文档协作](../backend/app/api/collaboration.py)的心跳、在线人员查询和离开操作都校验当前模块的 VIEW 权限（FMEA 用 `fmea`，控制计划用 `planning`），再检查文档所属工厂、当前选定工厂与产线范围。无模块权限返回 403，范围外的文档返回 404。协作心跳仅更新在线状态，不能修改文档。
+
+集团审核计划的目标工厂列表要求 `group` 模块 VIEW。添加和移除目标工厂要求 ADMIN。操作前按当前选定工厂、可访问工厂和产品线核验审核计划，查询结果仅显示范围内的目标工厂。计划不存在或超出范围时统一返回 404。
 
 集团管理员（`group` 模块 ADMIN）可跨工厂操作。普通账号的产线授权随其工厂范围缩小。撤掉工厂会在同一事务内删除对应产线授权，再添加工厂时需要重新明确授权这些产线。账号管理页提交时携带读取时的版本，遇到同一账号已被更新的情况会收到 HTTP 409。
 

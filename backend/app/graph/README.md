@@ -22,7 +22,16 @@ analysis with AP (Action Priority) recomputation.
   See the [deployment and recovery guide](../../../docs/deployment.md#postgresql-单存储模式).
 - **`neo4j_repository.py`** — `Neo4jRepository` issues Cypher against
   the projection. Requires the graph sync worker to have caught up.
-- **`similarity.py`** applies shared query admission and off-thread ranking.
+- **`chain.py`** indexes edges once and expands each reachable node at
+  most once. JSONB preserves parallel edges and full reachability. Neo4j
+  reads only the selected document with a five-second transaction timeout,
+  keeps its three-hop horizon and returns distinct edge triples. Both
+  readers reject documents above 2,000 nodes or 5,000 edges with HTTP 422
+  instead of returning a truncated chain.
+- **`similarity.py`** shares admission across impact, cause and advanced
+  similarity requests. Per user, one query may run at a time with 20 per
+  minute. Per tenant, two queries may run at a time with 100 per minute.
+  The query deadline is five seconds (HTTP 503). Ranking runs off-thread.
   Advanced search accepts 1–256 characters and supported projection node types.
   Both backends fetch one extra row to detect overflow and refuse partial
   rankings above 2,000 candidates. Narrow the scope on HTTP 422. Retry

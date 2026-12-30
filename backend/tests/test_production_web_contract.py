@@ -174,7 +174,14 @@ def test_caddy_serves_api_before_spa_fallback_on_all_required_listeners():
     assert "admin off" in caddyfile
     assert "(openqms_app)" in caddyfile
     assert "encode zstd gzip" in caddyfile
-    assert re.search(r"handle /api/\* \{\s+reverse_proxy backend:8000\s+\}", caddyfile)
+    for name in ("Caddyfile", "production-edge-Caddyfile"):
+        config = (DEPLOY / name).read_text()
+        assert re.search(
+            r"handle /api/\* \{\s+(?:#[^\n]+\s+)?@reads method GET HEAD\s+"
+            r"reverse_proxy @reads backend:8000\s+reverse_proxy backend:8000 \{\s+"
+            r"unhealthy_request_count 80\s+transport http \{\s+keepalive off\s+\}\s+\}\s+\}",
+            config,
+        )
     assert "root * /srv" in caddyfile
     assert "try_files {path} /index.html" in caddyfile
     assert "file_server" in caddyfile

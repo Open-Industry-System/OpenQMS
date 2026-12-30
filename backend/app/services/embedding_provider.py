@@ -84,18 +84,20 @@ class OpenAIEmbeddingProvider:
             http_client=bounded_client(limit=EMBEDDING_BYTES),
         )
         self._model = model
+        self._relay = (base_url or "").rstrip("/") == "http://model-relay:18564/v1"
         # dimensions is a reported property (used by the vector/storage layer);
         # it must match the model's actual output dimensionality, not be hardcoded.
         self._dimensions = dimensions
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(self, texts: list[str], *, background: bool = False) -> list[list[float]]:
+        headers = {"X-OpenQMS-Background": "1"} if background and self._relay else {}
         # Keep even a batch of 2000-dimensional float vectors below the wire
         # limit. Recheck delivery authority for each physical request.
         results = []
         for start in range(0, len(texts), 32):
             batch = texts[start:start + 32]
             response = await run_sdk_operation(self._client, lambda client, batch=batch: client.embeddings.create(
-                model=self._model, input=batch, encoding_format="float"))
+                model=self._model, input=batch, encoding_format="float", extra_headers=headers))
             if not isinstance(response.data, list) or len(response.data) != len(batch):
                 raise ValueError("Invalid embedding count")
             for index, item in enumerate(response.data):
