@@ -19,6 +19,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 import zipfile
 
 POLICY = runpy.run_path(str(Path(__file__).with_name('pr-acceptance-policy.py')))
+CI_GATE = runpy.run_path(str(Path(__file__).with_name('oracle-ci-gate.py')))
 classify = POLICY['classify']
 CLASSIFICATION = '<!-- openqms-pr-classification -->'
 PLAN = 'PR test plan'
@@ -978,10 +979,27 @@ def route_acceptance(api, row, summary):
     pr = api.get(f'/pulls/{number}')
     if pr['state'] != 'open' or pr['base']['ref'] != 'main' or pr['head']['sha'] != sha:
         return
-    decision = classify(api, pr)
+    workflow_sha = os.getenv('OPENQMS_ACCEPTANCE_SHA')
+    decision = classify(api, pr, workflow_sha=workflow_sha) if workflow_sha else classify(api, pr)
     title = '需要人工签收' if decision.human else '无需人工签收'
     detail = ('请填写预览验收计划，部署就绪后按本轮指引签收。' if decision.human else
               '无需填写预览验收计划或排队部署。仍需通过所有必需的 CI 检查。')
+    ci = None
+    if gate := decision.backend_ci:
+        api.status(sha, ACCEPT, 'pending', '等待核对当前提交的 CI 与针对性回归门禁')
+        try:
+            ci = CI_GATE['verify_backend_acceptance'](api, pr, workflow_sha=workflow_sha, gate=gate)
+        except CI_GATE['MissingBackendRegression'] as error:
+            decision = POLICY['Decision'](True, str(error))
+            title = '需要人工签收'
+            detail = '请填写预览验收计划，部署就绪后按本轮指引签收。'
+        except ValueError as error:
+            summary.append(f'PR #{number} 等待自动验收 · {error}')
+            title = '等待 CI 证据后自动验收'
+            detail = '无需填写预览验收计划或排队部署。等待当前提交的 CI 与门禁回执。'
+        else:
+            run_id, attempt, _ = ci
+            detail = f'CI 运行 {run_id} 第 {attempt} 次及门禁通过，由工作流自动验收。无需人工签收或排队部署。'
     api.classification_label(pr, decision)
     api.notice(number, f'{CLASSIFICATION}\n### {title} · `{decision.label}`\n\n'
                f'{decision.reason}。{detail}\n\n提交 `{sha}`', marker=CLASSIFICATION)
@@ -989,15 +1007,27 @@ def route_acceptance(api, row, summary):
     if decision.human:
         reconcile(api, pr, summary)
         return
-    api.status(sha, ACCEPT, 'pending', '正在复核免签版本')
+    if not decision.backend_ci:
+        api.status(sha, ACCEPT, 'pending', '正在复核免签版本')
     api.notice(number, f'{NOTICE}\n本轮无需预览签收，旧的验收命令已失效。', create=False)
+    if decision.backend_ci and ci is None:
+        return
     current = api.get(f'/pulls/{number}')
     if (current['state'] != 'open' or current['head']['sha'] != sha
             or current['base']['sha'] != pr['base']['sha'] or current['base']['ref'] != 'main'
             or current.get('body') != pr.get('body')):
         return
+    if ci:
+        if (current.get('draft') or current.get('merge_commit_sha') != ci[2]
+                or api.get('/git/ref/heads/main')['object']['sha'] != workflow_sha):
+            return
+        latest = CI_GATE['latest_pr_ci'](api, sha)
+        if (latest['id'], latest['run_attempt'], latest['status'], latest['conclusion']) != (
+                ci[0], ci[1], 'completed', 'success'):
+            return
     api.status(sha, PLAN, 'success', '无需人工验收计划')
-    api.status(sha, ACCEPT, 'success', f'无需人工签收 · {decision.reason}')
+    reason = 'CI 与门禁通过，已自动验收' if ci else '无需人工签收'
+    api.status(sha, ACCEPT, 'success', f'{reason} · {decision.reason}')
 
 
 def reconcile(api, pr, summary):
@@ -1116,7 +1146,16 @@ def main():
         cleanup_notice(api, args.cleanup_pr, args.cleanup_result)
         return
     summary = []
+    ci_head = None
+    if os.getenv('GITHUB_EVENT_NAME') == 'workflow_run':
+        run = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['workflow_run']
+        if run['name'] == 'Test OpenQMS':
+            if run['event'] != 'pull_request':
+                return
+            ci_head = run['head_sha']
     for pr in api.pages('/pulls?state=open&base=main'):
+        if ci_head is not None and pr['head']['sha'] != ci_head:
+            continue
         try:
             route_acceptance(api, pr, summary)
         except RateLimitExceeded:

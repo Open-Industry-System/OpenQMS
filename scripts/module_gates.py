@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from http.client import HTTPException
+import json
 import os
 import secrets
 from dataclasses import dataclass
@@ -146,11 +147,17 @@ def backend_paths(gate: ModuleGate) -> list[str]:
     return paths
 
 
+def backend_boundary_tests() -> tuple[str, ...]:
+    rules = json.loads((ROOT / "scripts/backend-auto-acceptance.json").read_text())
+    return tuple(sorted({rule["test_path"] for rule in rules.values()}))
+
+
 def ci_backend_groups() -> dict[str, tuple[str, ...]]:
     """Expand the same module targets into files for the CI execution manifest."""
     root = ROOT / "backend"
     paths = {name: backend_paths(gate) for name, gate in MODULES.items()}
     paths["agent"] = [AGENT_BACKEND]
+    paths["internal-boundaries"] = backend_boundary_tests()
     groups = {}
     for name, targets in paths.items():
         files = set()
