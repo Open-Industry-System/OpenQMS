@@ -229,3 +229,50 @@ async def test_committed_capa_close_rechecked_without_root_lock(sync_tenants, mo
             await sync.apply_sync_preview(db, ids[4], request(fresh), ids[3], scope=scope)
     finally:
         current_tenant_schema.reset(token)
+
+
+async def test_edit_waits_for_safety_submission_and_reloads_cached_row(sync_tenants):
+    from fastapi import HTTPException
+    from app.models.role import RolePermission
+    from app.schemas.special_characteristic import SCUpdate
+
+    sessions, schemas = sync_tenants
+    schema = schemas[0]
+    ids, _, _ = await prepared(sessions, schema)
+    token = current_tenant_schema.set(schema)
+    key = uuid.uuid4()
+    try:
+        async with sessions() as db:
+            await tenant_scope(db, schema, ids[3])
+            db.add(RolePermission(role_id=ids[2], module="special_characteristic", permission_level=3))
+            db.add(SpecialCharacteristic(sc_id=key, sc_code="SC-RACE", sc_name="Original", sc_type="CC",
+                source_node_id="", source_type="PFMEA", factory_id=ids[0], product_line_code="LINE",
+                is_safety_related=True, safety_approval_status="pending"))
+            await db.commit()
+
+        async with sessions() as editor, sessions() as reviewer:
+            scope = await tenant_scope(editor, schema, ids[3])
+            cached = await editor.get(SpecialCharacteristic, key)
+            assert cached.safety_approval_status == "pending"
+            await tenant_scope(reviewer, schema, ids[3])
+            row = await reviewer.get(SpecialCharacteristic, key, with_for_update=True)
+            row.safety_approval_status = "submitted"
+            await reviewer.flush()
+            edit = asyncio.create_task(scs.update_special_characteristic(
+                editor, key, SCUpdate(sc_name="Changed"), ids[3], scope=scope,
+            ))
+            try:
+                await _assert_waiting(edit)
+                await reviewer.commit()
+                with pytest.raises(HTTPException) as error:
+                    await asyncio.wait_for(edit, 5)
+                assert error.value.status_code == 409
+            finally:
+                edit.cancel()
+                await asyncio.gather(edit, return_exceptions=True)
+        async with sessions() as db:
+            await tenant_scope(db, schema, ids[3])
+            saved = await db.get(SpecialCharacteristic, key)
+            assert (saved.sc_name, saved.safety_approval_status) == ("Original", "submitted")
+    finally:
+        current_tenant_schema.reset(token)

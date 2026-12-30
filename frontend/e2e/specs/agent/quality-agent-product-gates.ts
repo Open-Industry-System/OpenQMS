@@ -19,6 +19,9 @@ const taskHeaders = { Authorization: `Bearer ${logins.engineer.access_token}`, "
 const taskApi = `${backend}/api/agent/tasks`;
 
 async function enter(page: Page, context: BrowserContext, role: Role, path: string) {
+  // A missing control or response should fail its own step, not stall the serial suite.
+  page.setDefaultTimeout(15_000);
+  page.setDefaultNavigationTimeout(30_000);
   await context.route("**/*", route => {
     const url = route.request().url();
     return url.startsWith("data:") || origins.has(new URL(url).origin) ? route.continue() : route.abort();
@@ -29,9 +32,10 @@ async function enter(page: Page, context: BrowserContext, role: Role, path: stri
     localStorage.setItem("tenant_slug", slug);
     localStorage.setItem("openqms_locale", "zh-CN");
   }, { login: logins[role], slug: tenant });
-  const auth = page.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/me");
-  await page.goto(path);
-  const result = await auth;
+  const [result] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/me"),
+    page.goto(path),
+  ]);
   expect(result.status()).toBe(200);
   const user = await result.json();
   expect(user.role_key).toBe(role === "engineer" ? "field_qe" : "admin");
@@ -56,15 +60,21 @@ async function open(page: Page) {
   await expect(drawer(page)).toBeVisible();
 }
 
+async function closeDrawer(page: Page) {
+  await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
+  await expect(drawer(page)).toHaveCount(0);
+}
+
 async function createFromReport(page: Page, initialText = firstQuestion) {
   await expect(page.getByRole("button", { name: "以本报告创建任务", exact: true })).toHaveCount(0);
   await open(page);
   await drawer(page).getByRole("button", { name: "以本报告创建任务", exact: true }).click();
   await drawer(page).getByRole("textbox", { name: "初始指令", exact: true }).fill(initialText);
-  const response = page.waitForResponse(result =>
-    result.request().method() === "POST" && new URL(result.url()).pathname === "/api/agent/tasks");
-  await drawer(page).getByRole("button", { name: "创建任务", exact: true }).click();
-  const result = await response;
+  const [result] = await Promise.all([
+    page.waitForResponse(response =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === "/api/agent/tasks"),
+    drawer(page).getByRole("button", { name: "创建任务", exact: true }).click(),
+  ]);
   expect(result.status()).toBe(201);
   const task = await result.json();
   expect(task.target_capa_id).toBe(report);
@@ -74,10 +84,12 @@ async function createFromReport(page: Page, initialText = firstQuestion) {
 
 async function append(page: Page, taskId: string, text: string) {
   await drawer(page).getByRole("textbox", { name: "追加指令", exact: true }).fill(text);
-  const response = page.waitForResponse(result =>
-    result.request().method() === "POST" && new URL(result.url()).pathname === `/api/agent/tasks/${taskId}/messages`);
-  await drawer(page).getByRole("button", { name: "发送指令", exact: true }).click();
-  expect((await response).status()).toBe(202);
+  const [response] = await Promise.all([
+    page.waitForResponse(result =>
+      result.request().method() === "POST" && new URL(result.url()).pathname === `/api/agent/tasks/${taskId}/messages`),
+    drawer(page).getByRole("button", { name: "发送指令", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(202);
   await expect(activity(page).getByText(text, { exact: true })).toBeVisible();
 }
 
@@ -141,9 +153,10 @@ test("AG-02 Pi suggests several actions without knowledge search permission or a
   await chat.getByRole("textbox", { name: "输入问题" }).fill("请查看报告历史建议和我的任务进度");
   await expect(chat.getByRole("button", { name: "发送" })).toBeEnabled();
   expect(requests).toEqual([]);
-  const reply = page.waitForResponse(r => new URL(r.url()).pathname === "/api/agent/assistant");
-  await chat.getByRole("textbox", { name: "输入问题" }).press("Enter");
-  const result = await reply;
+  const [result] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === "/api/agent/assistant"),
+    chat.getByRole("textbox", { name: "输入问题" }).press("Enter"),
+  ]);
   expect(result.status()).toBe(200);
   expect((await result.json()).actions).toEqual(["show_history", "open_tasks"]);
   const suggestions = chat.getByRole("log");
@@ -163,12 +176,11 @@ test("AG-01 starts a D4 conversation, reopens it and starts a distinct task", as
   await expect(activity(page).getByText("排队中", { exact: true })).toHaveCount(2);
   await completeRead(page, original);
   await expect(activity(page).getByText("已确认接收", { exact: true })).toHaveCount(2);
-  await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
-  await expect(drawer(page)).toHaveCount(0);
+  await closeDrawer(page);
   await open(page);
   await expect(drawer(page).getByRole("combobox", { name: "选择任务" })).toHaveValue(original);
   await expect(activity(page).getByText(followUp, { exact: true })).toBeVisible();
-  await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
+  await closeDrawer(page);
   const second = await createFromReport(page, "独立追查另一项生产条件");
   expect(second).not.toBe(original);
   await expect(activity(page).getByText(followUp, { exact: true })).toHaveCount(0);
@@ -177,14 +189,14 @@ test("AG-01 starts a D4 conversation, reopens it and starts a distinct task", as
 test("AG-03 FMEA and another report navigation retain the original task target", async ({ page, context }) => {
   await enter(page, context, "engineer", `/capa/${report}`);
   const selected = await createFromReport(page);
-  await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
+  await closeDrawer(page);
   await page.locator('[data-e2e="menu-grp:planning"]').click();
   await page.locator('[data-e2e="menu-fmea"]').click();
   await expect(page).toHaveURL(/\/fmea$/);
   await open(page);
   await expect(drawer(page).getByRole("button", { name: "以本报告创建任务" })).toHaveCount(0);
   await expect(activity(page).getByRole("link", { name: `目标报告 ${report}` })).toBeVisible();
-  await drawer(page).getByRole("button", { name: "关闭任务侧栏" }).click();
+  await closeDrawer(page);
   await page.locator('[data-e2e="menu-capa"]').click();
   await page.locator('[data-e2e="row-8D-AGENT-GATE-B"]').getByRole("button").click();
   await expect(page).toHaveURL(new RegExp(`/capa/${reportB}$`));
@@ -242,10 +254,11 @@ test("AG-08 Admin integration pages distinguish connected ERP, failed MES and un
     if (!await target.isVisible()) {
       await page.locator(`[data-e2e="menu-grp:${system}"]`).click();
     }
-    const query = page.waitForResponse(response => new URL(response.url()).pathname === `/api/${system}/connections`);
-    await target.click();
+    const [response] = await Promise.all([
+      page.waitForResponse(result => new URL(result.url()).pathname === `/api/${system}/connections`),
+      target.click(),
+    ]);
     await expect(page).toHaveURL(new RegExp(`/${system}/connections$`));
-    const response = await query;
     expect(response.status()).toBe(200);
     const data = await response.json();
     if (caption) {
@@ -370,10 +383,11 @@ test("AG-11 AG-20 AG-22 pause, checkpoint restart, plugin revocation and source 
   await expect(analysis).toBeVisible();
   await pause.click();
   await expect(timeline.getByText("任务状态 paused", { exact: true })).toBeVisible();
-  const deniedResume = page.waitForResponse(response =>
-    new URL(response.url()).pathname === `/api/agent/tasks/${taskId}/control` && response.status() === 403);
-  await resume.click();
-  await deniedResume;
+  const [deniedResume] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === `/api/agent/tasks/${taskId}/control`),
+    resume.click(),
+  ]);
+  expect(deniedResume.status()).toBe(403);
   await expect(chooser).toHaveValue("");
   await expect(timeline).toHaveCount(0);
   await expect(chooser.locator(`option[value="${taskId}"]`)).toBeAttached();

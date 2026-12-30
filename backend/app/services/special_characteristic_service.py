@@ -209,16 +209,25 @@ async def prepare_special_characteristic(
     return item
 
 
+async def _lock_characteristic(db: AsyncSession, scope: RequestScope, sc_id: uuid.UUID,
+                               level: PermissionLevel) -> SpecialCharacteristic:
+    # Serialize edits and decisions on the same row. Refresh any instance
+    # already loaded by the request before checking the approval state.
+    return await authorize_object(
+        db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC, level, lock=True,
+    )
+
+
+def _require_unfrozen(sc: SpecialCharacteristic) -> None:
+    if _frozen_safety(sc):
+        raise HTTPException(409, "Safety review in progress or approved")
+
+
 async def update_special_characteristic(
-    db: AsyncSession, sc_id: uuid.UUID, data: SCUpdate, user_id: uuid.UUID, scope=None) -> SCResponse | None:
-    if scope is not None:
-        from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
-    result = await db.execute(select(SpecialCharacteristic).where(SpecialCharacteristic.sc_id == sc_id))
-    item = result.scalar_one_or_none()
-    if not item:
-        return None
+    db: AsyncSession, sc_id: uuid.UUID, data: SCUpdate, user_id: uuid.UUID, *, scope: RequestScope,
+) -> SCResponse:
+    item = await _lock_characteristic(db, scope, sc_id, PermissionLevel.EDIT)
+    _require_unfrozen(item)
     changes = {}
     for field, value in data.model_dump(exclude_unset=True).items():
         if getattr(item, field) != value:
@@ -236,11 +245,8 @@ async def delete_special_characteristic(
 ) -> bool:
     # Only the FMEA editor owns classification changes. Never load or edit a
     # linked graph here, even for historical rows with inconsistent sources.
-    item = await authorize_object(
-        db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.EDIT, lock=True,
-    )
-    if _frozen_safety(item):
-        raise HTTPException(409, "Safety review in progress or approved")
+    item = await _lock_characteristic(db, scope, sc_id, PermissionLevel.EDIT)
+    _require_unfrozen(item)
     try:
         await _create_audit(db, "DELETE", sc_id, user_id, {"sc_code": item.sc_code})
         await db.delete(item)
@@ -678,6 +684,7 @@ async def refresh_msa_status(
                     if study.status == "completed" and study.accepted_by is None:
                         status = "FAIL"
     if status != sc.msa_status:
+        _require_unfrozen(sc)
         db.add(AuditLog(
             table_name="special_characteristics", record_id=sc_id, action="UPDATE",
             changed_fields={"msa_status": {"before": sc.msa_status, "after": status}},
@@ -956,15 +963,10 @@ def _to_response(sc: SpecialCharacteristic, *, source=None, plan=False, study=Fa
 
 
 async def safety_submit(
-    db: AsyncSession, sc_id: uuid.UUID, data: SafetySubmitRequest, user_id: uuid.UUID, scope=None) -> SCResponse:
-    if scope is not None:
-        from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
-    result = await db.execute(select(SpecialCharacteristic).where(SpecialCharacteristic.sc_id == sc_id))
-    sc = result.scalar_one_or_none()
-    if not sc:
-        raise ValueError("Special characteristic not found")
+    db: AsyncSession, sc_id: uuid.UUID, data: SafetySubmitRequest, user_id: uuid.UUID, *, scope: RequestScope,
+) -> SCResponse:
+    sc = await _lock_characteristic(db, scope, sc_id, PermissionLevel.CREATE)
+    _require_unfrozen(sc)
     if not sc.is_safety_related:
         sc.is_safety_related = True
         sc.safety_approval_status = SafetyApprovalStatus.PENDING.value
@@ -981,6 +983,10 @@ async def safety_submit(
     sc.safety_approval_status = SafetyApprovalStatus.SUBMITTED.value
     sc.safety_regulation_ref = data.safety_regulation_ref.strip()
     sc.safety_verification_method = data.safety_verification_method.strip()
+    # The previous rejection remains in the audit log, not on the new submission.
+    sc.safety_approved_by = None
+    sc.safety_approved_at = None
+    sc.safety_approval_comment = None
     sc.safety_submitted_by = user_id
     sc.safety_submitted_at = datetime.utcnow()
     await _create_audit(db, "SAFETY_SUBMIT", sc_id, user_id, {
@@ -997,15 +1003,9 @@ async def safety_submit(
 
 
 async def safety_approve(
-    db: AsyncSession, sc_id: uuid.UUID, data: SafetyApprovalAction, user_id: uuid.UUID, scope=None) -> SCResponse:
-    if scope is not None:
-        from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
-    result = await db.execute(select(SpecialCharacteristic).where(SpecialCharacteristic.sc_id == sc_id))
-    sc = result.scalar_one_or_none()
-    if not sc:
-        raise ValueError("Special characteristic not found")
+    db: AsyncSession, sc_id: uuid.UUID, data: SafetyApprovalAction, user_id: uuid.UUID, *, scope: RequestScope,
+) -> SCResponse:
+    sc = await _lock_characteristic(db, scope, sc_id, PermissionLevel.APPROVE)
     if sc.safety_approval_status != SafetyApprovalStatus.SUBMITTED.value:
         raise ValueError("Can only approve submitted safety characteristics")
     sc.safety_approval_status = SafetyApprovalStatus.APPROVED.value
@@ -1022,15 +1022,9 @@ async def safety_approve(
 
 
 async def safety_reject(
-    db: AsyncSession, sc_id: uuid.UUID, data: SafetyApprovalAction, user_id: uuid.UUID, scope=None) -> SCResponse:
-    if scope is not None:
-        from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
-    result = await db.execute(select(SpecialCharacteristic).where(SpecialCharacteristic.sc_id == sc_id))
-    sc = result.scalar_one_or_none()
-    if not sc:
-        raise ValueError("Special characteristic not found")
+    db: AsyncSession, sc_id: uuid.UUID, data: SafetyApprovalAction, user_id: uuid.UUID, *, scope: RequestScope,
+) -> SCResponse:
+    sc = await _lock_characteristic(db, scope, sc_id, PermissionLevel.APPROVE)
     if sc.safety_approval_status != SafetyApprovalStatus.SUBMITTED.value:
         raise ValueError("Can only reject submitted safety characteristics")
     sc.safety_approval_status = SafetyApprovalStatus.REJECTED.value
@@ -1047,15 +1041,10 @@ async def safety_reject(
 
 
 async def safety_confirm(
-    db: AsyncSession, sc_id: uuid.UUID, user_id: uuid.UUID, scope=None) -> SCResponse:
-    if scope is not None:
-        from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
-    result = await db.execute(select(SpecialCharacteristic).where(SpecialCharacteristic.sc_id == sc_id))
-    sc = result.scalar_one_or_none()
-    if not sc:
-        raise ValueError("Special characteristic not found")
+    db: AsyncSession, sc_id: uuid.UUID, user_id: uuid.UUID, *, scope: RequestScope,
+) -> SCResponse:
+    sc = await _lock_characteristic(db, scope, sc_id, PermissionLevel.CREATE)
+    _require_unfrozen(sc)
     if not sc.is_safety_suggested:
         raise ValueError("Not a safety suggestion")
     sc.is_safety_related = True
@@ -1068,15 +1057,10 @@ async def safety_confirm(
 
 
 async def safety_dismiss(
-    db: AsyncSession, sc_id: uuid.UUID, user_id: uuid.UUID, scope=None) -> SCResponse:
-    if scope is not None:
-        from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
-    result = await db.execute(select(SpecialCharacteristic).where(SpecialCharacteristic.sc_id == sc_id))
-    sc = result.scalar_one_or_none()
-    if not sc:
-        raise ValueError("Special characteristic not found")
+    db: AsyncSession, sc_id: uuid.UUID, user_id: uuid.UUID, *, scope: RequestScope,
+) -> SCResponse:
+    sc = await _lock_characteristic(db, scope, sc_id, PermissionLevel.CREATE)
+    _require_unfrozen(sc)
     if not sc.is_safety_suggested:
         raise ValueError("Not a safety suggestion")
     sc.is_safety_suggested = False
@@ -1087,15 +1071,9 @@ async def safety_dismiss(
 
 
 async def safety_cancel(
-    db: AsyncSession, sc_id: uuid.UUID, user_id: uuid.UUID, scope=None) -> SCResponse:
-    if scope is not None:
-        from app.core.factory_scope import authorize_object
-        from app.core.permissions import Module
-        await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
-    result = await db.execute(select(SpecialCharacteristic).where(SpecialCharacteristic.sc_id == sc_id))
-    sc = result.scalar_one_or_none()
-    if not sc:
-        raise ValueError("Special characteristic not found")
+    db: AsyncSession, sc_id: uuid.UUID, user_id: uuid.UUID, *, scope: RequestScope,
+) -> SCResponse:
+    sc = await _lock_characteristic(db, scope, sc_id, PermissionLevel.APPROVE)
     if not sc.is_safety_related:
         raise ValueError("Not a safety characteristic")
     sc.is_safety_related = False
