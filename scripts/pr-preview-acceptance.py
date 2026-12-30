@@ -267,6 +267,10 @@ class RateLimitExceeded(RuntimeError):
     pass
 
 
+class StatusQuotaExceeded(RuntimeError):
+    pass
+
+
 def gh_api(*args, payload=None):
     # Retry only explicit refusals, never an ambiguous write failure.
     for delay in (60, 120, None):
@@ -321,7 +325,38 @@ class API:
     def status(self, sha, context, state, message):
         payload = dict(state=state, context=context, description=message[:140],
                        target_url=os.environ['GITHUB_SERVER_URL']+'/'+self.repo+'/actions/runs/'+os.environ['GITHUB_RUN_ID'])
-        gh_api('--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-', payload=payload)
+        try:
+            gh_api('--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-', payload=payload)
+        except subprocess.CalledProcessError as error:
+            if b'This SHA and context has reached the maximum number of statuses.' in (error.stderr or b''):
+                raise StatusQuotaExceeded(context) from error
+            raise
+
+    def latest_statuses(self, sha):
+        latest = {}
+        # Use the status history because the combined endpoint omits creator.
+        for status in self.get(f'/commits/{sha}/statuses?per_page=100'):
+            if status['context'] in (PLAN, ACCEPT):
+                latest.setdefault(status['context'], status)
+        return latest
+
+    def hold_draft(self, row, sha):
+        """Block an exhausted head whose old successful status cannot be revoked."""
+        path = f'/pulls/{row["number"]}'
+        pr = self.get(path)
+        if pr['state'] != 'open' or pr['head']['sha'] != sha or pr['base']['ref'] != 'main':
+            return 'PR 已关闭、改换目标或更新提交'
+        if not pr['draft']:
+            gh_api('--method', 'POST', 'graphql', '--input', '-', payload={
+                'query': '''mutation($id: ID!) {
+                  convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } }
+                }''',
+                'variables': {'id': pr['node_id']},
+            })
+            pr = self.get(path)
+            if not pr['draft']:
+                raise ValueError('无法确认 PR 已转为草稿，需立即人工核对旧成功状态')
+        return '草稿已阻止合并，需更新提交后再请求验收'
 
     def classification_label(self, pr, decision):
         colors = {'auto-acceptance': '2DA44E', 'needs-human-acceptance': 'FBCA04'}
@@ -1030,6 +1065,95 @@ def route_acceptance(api, row, summary):
     api.status(sha, ACCEPT, 'success', f'{reason} · {decision.reason}')
 
 
+class StatusBatch:
+    """Collect final intents. Prior GitHub statuses never stand in for evidence."""
+    def __init__(self, api, row):
+        self.api = api
+        self.row = row
+        self.sha = row['head']['sha']
+        self.intents = {}
+
+    def __getattr__(self, name):
+        return getattr(self.api, name)
+
+    def status(self, sha, context, state, message):
+        if sha != self.sha or context not in (PLAN, ACCEPT):
+            raise ValueError('status does not belong to the PR under reconciliation')
+        self.intents[context] = (state, message[:140])
+
+    def actions_status(self, status):
+        creator = status.get('creator') or {}
+        target = f'{os.environ["GITHUB_SERVER_URL"]}/{self.api.repo}/actions/runs/'
+        return (creator.get('login') == 'github-actions[bot]' and creator.get('type') == 'Bot'
+                and re.fullmatch(re.escape(target) + r'[0-9]+', status.get('target_url') or ''))
+
+    def flush(self, summary):
+        if not self.intents:
+            return
+        current = self.api.get(f'/pulls/{self.row["number"]}')
+        if (current['state'] != 'open' or current['head']['sha'] != self.sha
+                or current['base']['ref'] != 'main'):
+            return
+        if any(state == 'success' for state, _ in self.intents.values()):
+            changed = (current['base']['sha'] != self.row['base']['sha'] or any(
+                current.get(key) != self.row.get(key) for key in ('body', 'merge_commit_sha', 'draft')
+            ))
+            if changed:
+                self.intents = dict.fromkeys((PLAN, ACCEPT), ('pending', 'PR 已变化，等待重新核验'))
+        latest = self.api.latest_statuses(self.sha)
+        # Revoke stale success before publishing a different passing check.
+        for context, (state, message) in sorted(self.intents.items(), key=lambda item: item[1][0] == 'success'):
+            observed = latest.get(context, {})
+            if (self.actions_status(observed)
+                    and (observed.get('state'), observed.get('description')) == (state, message)):
+                continue
+            try:
+                self.api.status(self.sha, context, state, message)
+            except StatusQuotaExceeded:
+                # A full context cannot revoke an old green, even by posting
+                # pending. Make the PR nonmergeable without changing any check.
+                now = self.api.latest_statuses(self.sha).get(context, {})
+                diagnostic = f'PR #{self.row["number"]} · `{self.sha}` · {context} 达到 GitHub 状态写入上限'
+                try:
+                    blocked = ('当前检查仍阻塞，需更新提交后重试'
+                               if self.actions_status(now) and now.get('state') in {'pending', 'failure', 'error'}
+                               else self.api.hold_draft(self.row, self.sha))
+                except (ValueError, subprocess.CalledProcessError) as error:
+                    warning = f'{diagnostic}。无法确认合并已阻塞，需立即人工核对旧成功状态（{type(error).__name__}）'
+                    print(warning, file=sys.stderr, flush=True)
+                    summary.append(warning)
+                    return False
+                warning = f'{diagnostic}。{blocked}'
+                print(f'::warning::{warning}', flush=True)
+                summary.append(warning)
+                return True
+        return True
+
+
+def reconcile_rows(api, rows, summary):
+    failures = False
+    for pr in rows:
+        batch = StatusBatch(api, pr)
+        try:
+            route_acceptance(batch, pr, summary)
+        except RateLimitExceeded:
+            raise
+        except Exception as error:
+            # Keep a separately validated plan. A partial calculation cannot
+            # publish acceptance success.
+            pending = ('pending', '预览元数据检查异常，请查看工作流日志后重新核验')
+            batch.intents.setdefault(PLAN, pending)
+            batch.intents[ACCEPT] = pending
+            diagnostic = f'PR #{pr["number"]}: {type(error).__name__}: {error}'
+            print(diagnostic, file=sys.stderr, flush=True)
+            summary.append(diagnostic)
+            failures = True
+        if batch.flush(summary) is False:
+            failures = True
+    if failures:
+        raise RuntimeError('一个或多个 PR 的验收协调失败，请查看工作流摘要')
+
+
 def reconcile(api, pr, summary):
     sha = pr['head']['sha']
     api.status(sha, ACCEPT, 'pending', '等待当前预览部署和人工验收')
@@ -1153,20 +1277,13 @@ def main():
             if run['event'] != 'pull_request':
                 return
             ci_head = run['head_sha']
-    for pr in api.pages('/pulls?state=open&base=main'):
-        if ci_head is not None and pr['head']['sha'] != ci_head:
-            continue
-        try:
-            route_acceptance(api, pr, summary)
-        except RateLimitExceeded:
-            raise
-        except Exception as error:
-            api.status(pr['head']['sha'], ACCEPT, 'pending', '预览元数据检查异常，请查看工作流日志后重新核验')
-            diagnostic = f'PR #{pr["number"]}: {type(error).__name__}: {error}'
-            print(diagnostic)
-            summary.append(diagnostic)
-    with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
-        out.write('\n\n'.join(summary))
+    rows = api.pages('/pulls?state=open&base=main')
+    try:
+        reconcile_rows(api, (pr for pr in rows if ci_head is None or pr['head']['sha'] == ci_head), summary)
+    finally:
+        if summary:
+            with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+                out.write('\n\n'.join(summary))
 
 
 if __name__ == '__main__':

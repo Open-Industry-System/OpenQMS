@@ -275,16 +275,20 @@ def test_metadata_error_preserves_plan_result_and_blocks_acceptance(monkeypatch,
     from unittest.mock import Mock
     import sys
 
-    pr = dict(number=42, head={'sha': 'a' * 40}, body=body)
+    pr = dict(number=42, head={'sha': 'a' * 40}, body=body, state='open',
+              base={'ref': 'main', 'sha': 'b' * 40})
     api = Mock(repo='owner/repo')
-    api.get.return_value = dict(pr, state='open', base={'ref': 'main'})
+    api.get.return_value = pr
+    api.latest_statuses.return_value = {}
     api.pages.side_effect = [[pr], PermissionError('metadata unavailable')]
     api.notice.side_effect = [None, PermissionError('metadata unavailable')]
     monkeypatch.setattr(m, 'API', lambda: api)
     monkeypatch.setattr(sys, 'argv', ['pr-preview-acceptance.py'])
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
+    monkeypatch.setenv('GITHUB_SERVER_URL', 'https://github.com')
 
-    m.main()
+    with pytest.raises(RuntimeError, match='协调失败'):
+        m.main()
 
     states = {context: state for (_, context, state, _), _kwargs in api.status.call_args_list}
     assert states == {m.PLAN: expected, m.ACCEPT: 'pending'}
