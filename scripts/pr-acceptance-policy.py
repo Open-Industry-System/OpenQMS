@@ -1,4 +1,6 @@
 """Classify immutable GitHub diffs as data. Never execute candidate code."""
+import ast
+import base64
 import hashlib
 import io
 import json
@@ -10,9 +12,16 @@ import zipfile
 from typing import NamedTuple
 
 
+class BackendGate(NamedTuple):
+    test_path: str
+    test_id: str
+    cases: int
+
+
 class Decision(NamedTuple):
     human: bool
     reason: str
+    backend_ci: BackendGate | None = None
 
     @property
     def label(self):
@@ -34,6 +43,178 @@ OPERATIONS = re.compile(
 SPECIAL_PLAN = re.compile(
     r'openqms-preview-fixture:\s*required|\|\s*(?:d4-deliver|d4-revoke|r6-chat-d[45])\s*\|'
 )
+
+# Contains reviewed call sites and test ownership. A candidate cannot alter the
+# registry, the evidence producer or any code outside this rule's exact files.
+BOUNDARIES = json.loads(Path(__file__).with_name('backend-auto-acceptance.json').read_text())
+
+
+def tree_files(api, sha):
+    tree = api.get(f'/git/trees/{sha}?recursive=1')
+    if tree.get('truncated') is not False:
+        raise ValueError('incomplete Git tree')
+    return {entry['path']: entry for entry in tree['tree']}
+
+
+def python_blob(api, entry):
+    sha = entry['sha']
+    if not re.fullmatch('[0-9a-f]{40}', sha):
+        raise ValueError('invalid blob revision')
+    blob = api.get(f'/git/blobs/{sha}')
+    if blob['encoding'] != 'base64' or not 0 < blob['size'] <= 64 * 1024 or blob['sha'] != sha:
+        raise ValueError('invalid Python source blob')
+    content = base64.b64decode(blob['content'].replace('\n', ''), validate=True)
+    if len(content) != blob['size']:
+        raise ValueError('incomplete Python source blob')
+    return content.decode('utf-8')
+
+
+def string_boundary_fix(before, after, name, rule):
+    """Insert a type guard after the known empty-input return."""
+    functions = [node for node in ast.parse(before).body if isinstance(node, ast.FunctionDef) and node.name == name]
+    if len(functions) != 1:
+        return False
+    function, = functions
+    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    if not body or not isinstance(body[0], ast.If):
+        return False
+    argument = rule['argument']
+    args = function.args.args
+    if not args or args[0].arg != argument:
+        return False
+    check = body[0]
+    lines = before.splitlines(keepends=True)
+    start, end = check.lineno - 1, check.end_lineno
+    guard = f'    if not isinstance({argument}, str):\n        {rule["raise"]}\n'
+    if rule['empty'] == 'falsy':
+        empty = f'    if not {argument}:\n        return []\n'
+        if ''.join(lines[start:end]) != empty:
+            return False
+        return after == ''.join(lines[:end]) + guard + ''.join(lines[end:])
+    if rule['empty'] != 'none-or-blank' or len(body) < 2:
+        return False
+
+    none = f'    if {argument} is None:\n        return default\n'
+    blank = f'    if {argument}.strip() == "":\n        return default\n'
+    combined = f'    if {argument} is None or {argument}.strip() == "":\n        return default\n'
+    conversion = body[1]
+    if ''.join(lines[start:end]) == none and len(body) > 2 and isinstance(conversion, ast.If):
+        end = conversion.end_lineno
+        conversion = body[2]
+    if ''.join(lines[start:end]) not in (combined, none + blank):
+        return False
+    # The migration and application copy must reuse the existing conversion error.
+    if not isinstance(conversion, ast.Try) or len(conversion.handlers) != 1:
+        return False
+    handler, = conversion.handlers
+    expected = ast.parse(rule['raise']).body[0]
+    if len(handler.body) != 1 or ast.dump(handler.body[0]) != ast.dump(expected):
+        return False
+    return after == ''.join(lines[:start]) + none + guard + blank + ''.join(lines[end:])
+
+
+def regression_functions(source, test_class):
+    body = ast.parse(source).body
+    if test_class:
+        classes = [node for node in body if isinstance(node, ast.ClassDef) and node.name == test_class]
+        if len(classes) != 1:
+            raise ValueError('unknown regression test class')
+        body = classes[0].body
+    return [node for node in body if isinstance(node, ast.FunctionDef)]
+
+
+def regression_test(before, after, rule):
+    """Return the exact test identity and number of cases CI must observe."""
+    pytest_import = 'import pytest\n\n'
+    if after.startswith(pytest_import) and not before.startswith(pytest_import):
+        after = after.removeprefix(pytest_import)
+    test_class = rule['test_class']
+    old = {node.name for node in regression_functions(before, test_class)}
+    added = [node for node in regression_functions(after, test_class) if node.name not in old]
+    if len(added) != 1:
+        return None
+    actual, = added
+    test_name = actual.name
+    if not re.fullmatch(r'test_[a-zA-Z0-9_]+', test_name) or len(actual.decorator_list) != 1:
+        return None
+    decorator, = actual.decorator_list
+    if not isinstance(decorator, ast.Call) or len(decorator.args) != 2:
+        return None
+    values = decorator.args[1]
+    if not isinstance(values, ast.List) or not 5 <= len(values.elts) <= 12:
+        return None
+    samples = ast.literal_eval(values)
+    if {type(value) for value in samples} != {bool, int, float, list, dict}:
+        return None
+    if rule['empty'] == 'falsy' and not all(samples):
+        return None
+    if rule['empty'] == 'none-or-blank' and {value for value in samples if type(value) is bool} != {True, False}:
+        return None
+    lines = after.splitlines(keepends=True)
+    start, end = actual.decorator_list[0].lineno - 1, actual.end_lineno
+    # A separator added with the method can precede or follow it. Module
+    # functions normally use two blank lines and class methods one.
+    spans = [(start, end)]
+    for blanks in (1, 2):
+        if lines[start - blanks:start] == ['\n'] * blanks:
+            spans.append((start - blanks, end))
+        if lines[end:end + blanks] == ['\n'] * blanks:
+            spans.append((start, end + blanks))
+    if not any(''.join(lines[:first] + lines[last:]) == before for first, last in spans):
+        return None
+    actual.name = 'test_inputs'
+    decorator.args[1] = ast.List(elts=[], ctx=ast.Load())
+    if ast.get_docstring(actual) is not None:
+        actual.body.pop(0)
+    params = 'self, raw' if test_class else 'raw'
+    parser = next(iter(rule['functions'].values()))
+    expected = ast.parse(f'''
+@pytest.mark.parametrize("raw", [])
+def test_inputs({params}):
+    with pytest.raises({rule['exception']}, match={rule['match']!r}):
+        {parser}(raw)
+''').body[0]
+    if ast.dump(actual) != ast.dump(expected):
+        return None
+    test_path = rule['test_path']
+    test_id = '::'.join(part for part in (test_path, test_class, test_name) if part)
+    return BackendGate(test_path, test_id, len(samples))
+
+
+def backend_boundary_fix(api, files, base, head, rule):
+    paths = {file['filename']: file for file in files}
+    test_path = f'backend/{rule["test_path"]}'
+    required = {*rule['functions'], test_path}
+    if not required <= paths.keys() or any(
+            path not in required and (not DOC.fullmatch(path) or path.startswith(('frontend/', 'deploy/')))
+            for path in paths):
+        return None
+    if any(file['status'] not in ('added', 'modified') or file.get('previous_filename')
+           or not changed_lines(file) for file in files):
+        return None
+    if any(paths[path]['status'] != 'modified' for path in required):
+        return None
+
+    before, after = tree_files(api, base), tree_files(api, head)
+    # Check the complete tree changes, including file modes and gitlinks that
+    # textual patches cannot represent. Only ordinary files may participate.
+    if {path for path in before.keys() | after.keys()
+            if before.get(path) != after.get(path)
+            and any(entry and entry['type'] != 'tree' for entry in (before.get(path), after.get(path)))} != paths.keys():
+        return None
+    for path, file in paths.items():
+        if (path in before) != (file['status'] == 'modified'):
+            return None
+        entries = [before[path], after[path]] if path in before else [after[path]]
+        if any((entry['mode'], entry['type']) != ('100644', 'blob') for entry in entries):
+            return None
+
+    def sources(path):
+        return python_blob(api, before[path]), python_blob(api, after[path])
+
+    if not all(string_boundary_fix(*sources(path), name, rule) for path, name in rule['functions'].items()):
+        return None
+    return regression_test(*sources(test_path), rule)
 
 
 def changed_lines(file):
@@ -297,14 +478,34 @@ def classify(api, pr, *, reviewer=None, workflow_sha=None):
     files = comparison.get('files', [])
     if len(files) != count or len({file['filename'] for file in files}) != count:
         return Decision(True, '差异文件列表不完整，无法确认影响范围')
-    decision = classify_files(files)
-    inputs = review_files(files) if decision.human else None
-    if decision.human and not inputs:
+    # Ambiguous or mixed edits to an enrolled boundary must not fall through
+    # to the less restrictive legacy maintenance and model classifiers.
+    touched = {path for file in files for path in (file['filename'], file.get('previous_filename'))}
+    boundaries = [rule for rule in BOUNDARIES.values() if touched.intersection(rule['functions'])]
+    if boundaries:
+        decision, inputs = Decision(True, '后端边界改动超出可自动验证的范围'), None
+    else:
+        decision = classify_files(files)
+        inputs = review_files(files) if decision.human else None
+    if decision.human and not inputs and not boundaries:
         return decision
     login = pr['user']['login']
     if (not re.fullmatch(r'[A-Za-z0-9-]+(?:\[bot\])?', login)
             or api.get(f'/collaborators/{login}/permission')['permission'] not in {'write', 'maintain', 'admin'}):
         return Decision(True, '作者没有仓库写权限，不能自动免签')
+    if boundaries:
+        if len(boundaries) != 1:
+            return decision
+        rule, = boundaries
+        main_sha = api.get('/git/ref/heads/main')['object']['sha']
+        if base['ref'] != 'main' or base['sha'] != main_sha or (workflow_sha and workflow_sha != main_sha):
+            return Decision(True, 'PR 基线与当前受信主线不一致，暂不能免签')
+        try:
+            if gate := backend_boundary_fix(api, files, base['sha'], head['sha'], rule):
+                return Decision(False, rule['reason'], backend_ci=gate)
+        except (ValueError, SyntaxError, KeyError, TypeError):
+            return Decision(True, '后端边界差异证据不完整，保留人工签收')
+        return decision
     if not inputs:
         return decision
     try:

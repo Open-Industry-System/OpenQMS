@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import io
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 import zipfile
 
 POLICY = runpy.run_path(str(Path(__file__).with_name('pr-acceptance-policy.py')))
+CI_GATE = runpy.run_path(str(Path(__file__).with_name('oracle-ci-gate.py')))
 classify = POLICY['classify']
 CLASSIFICATION = '<!-- openqms-pr-classification -->'
 PLAN = 'PR test plan'
@@ -266,9 +268,17 @@ class RateLimitExceeded(RuntimeError):
     pass
 
 
-def gh_api(*args, payload=None):
+class StatusQuotaExceeded(RuntimeError):
+    pass
+
+
+RECHECK_ACCEPTANCE = '验收证据需要重新核验'
+
+
+def gh_api(*args, payload=None, retry=True):
     # Retry only explicit refusals, never an ambiguous write failure.
-    for delay in (60, 120, None):
+    delays = (60, 120, None) if retry else (None,)
+    for delay in delays:
         try:
             return subprocess.run(
                 ['gh', 'api', *args], check=True, stderr=subprocess.PIPE,
@@ -281,7 +291,8 @@ def gh_api(*args, payload=None):
             if not re.search(r'API rate limit exceeded|secondary rate limit|HTTP 429', message, re.I):
                 raise
             if delay is None:
-                raise RateLimitExceeded('GitHub API rate limit persisted after two retries') from error
+                raise RateLimitExceeded('GitHub API rate limit persisted after two retries' if retry
+                                        else 'GitHub API rate limited the recovery request') from error
             print(f'GitHub API rate limited, retrying in {delay}s', file=sys.stderr, flush=True)
             time.sleep(delay)
 
@@ -302,8 +313,9 @@ class API:
             self._shared_history[key] = result
         return self._shared_history[key]
 
-    def get(self, path, raw=False):
-        result = gh_api(f'repos/{self.repo}{path}').stdout
+    def get(self, path, raw=False, *, retry=True):
+        options = {} if retry else {'retry': False}
+        result = gh_api(f'repos/{self.repo}{path}', **options).stdout
         if len(result) > 4 * 1024 * 1024:
             raise ValueError('GitHub response too large')
         return result if raw else json.loads(result)
@@ -317,10 +329,43 @@ class API:
                 return out
         raise ValueError('Too many metadata pages; refusing incomplete authorization')
 
-    def status(self, sha, context, state, message):
+    def status(self, sha, context, state, message, *, retry=True):
         payload = dict(state=state, context=context, description=message[:140],
                        target_url=os.environ['GITHUB_SERVER_URL']+'/'+self.repo+'/actions/runs/'+os.environ['GITHUB_RUN_ID'])
-        gh_api('--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-', payload=payload)
+        try:
+            options = {} if retry else {'retry': False}
+            gh_api('--method', 'POST', f'repos/{self.repo}/statuses/{sha}', '--input', '-', payload=payload, **options)
+        except subprocess.CalledProcessError as error:
+            if b'This SHA and context has reached the maximum number of statuses.' in (error.stderr or b''):
+                raise StatusQuotaExceeded(context) from error
+            raise
+
+    def latest_statuses(self, sha, *, retry=True):
+        latest = {}
+        # Use the status history because the combined endpoint omits creator.
+        options = {} if retry else {'retry': False}
+        for status in self.get(f'/commits/{sha}/statuses?per_page=100', **options):
+            if status['context'] in (PLAN, ACCEPT):
+                latest.setdefault(status['context'], status)
+        return latest
+
+    def hold_draft(self, row, sha):
+        """Block an exhausted head whose old successful status cannot be revoked."""
+        path = f'/pulls/{row["number"]}'
+        pr = self.get(path)
+        if pr['state'] != 'open' or pr['head']['sha'] != sha or pr['base']['ref'] != 'main':
+            return 'PR 已关闭、改换目标或更新提交'
+        if not pr['draft']:
+            gh_api('--method', 'POST', 'graphql', '--input', '-', payload={
+                'query': '''mutation($id: ID!) {
+                  convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } }
+                }''',
+                'variables': {'id': pr['node_id']},
+            })
+            pr = self.get(path)
+            if not pr['draft']:
+                raise ValueError('无法确认 PR 已转为草稿，需立即人工核对旧成功状态')
+        return '草稿已阻止合并，需更新提交后再请求验收'
 
     def classification_label(self, pr, decision):
         colors = {'auto-acceptance': '2DA44E', 'needs-human-acceptance': 'FBCA04'}
@@ -978,10 +1023,27 @@ def route_acceptance(api, row, summary):
     pr = api.get(f'/pulls/{number}')
     if pr['state'] != 'open' or pr['base']['ref'] != 'main' or pr['head']['sha'] != sha:
         return
-    decision = classify(api, pr)
+    workflow_sha = os.getenv('OPENQMS_ACCEPTANCE_SHA')
+    decision = classify(api, pr, workflow_sha=workflow_sha) if workflow_sha else classify(api, pr)
     title = '需要人工签收' if decision.human else '无需人工签收'
     detail = ('请填写预览验收计划，部署就绪后按本轮指引签收。' if decision.human else
               '无需填写预览验收计划或排队部署。仍需通过所有必需的 CI 检查。')
+    ci = None
+    if gate := decision.backend_ci:
+        api.status(sha, ACCEPT, 'pending', '等待核对当前提交的 CI 与针对性回归门禁')
+        try:
+            ci = CI_GATE['verify_backend_acceptance'](api, pr, workflow_sha=workflow_sha, gate=gate)
+        except CI_GATE['MissingBackendRegression'] as error:
+            decision = POLICY['Decision'](True, str(error))
+            title = '需要人工签收'
+            detail = '请填写预览验收计划，部署就绪后按本轮指引签收。'
+        except ValueError as error:
+            summary.append(f'PR #{number} 等待自动验收 · {error}')
+            title = '等待 CI 证据后自动验收'
+            detail = '无需填写预览验收计划或排队部署。等待当前提交的 CI 与门禁回执。'
+        else:
+            run_id, attempt, _ = ci
+            detail = f'CI 运行 {run_id} 第 {attempt} 次及门禁通过，由工作流自动验收。无需人工签收或排队部署。'
     api.classification_label(pr, decision)
     api.notice(number, f'{CLASSIFICATION}\n### {title} · `{decision.label}`\n\n'
                f'{decision.reason}。{detail}\n\n提交 `{sha}`', marker=CLASSIFICATION)
@@ -989,15 +1051,226 @@ def route_acceptance(api, row, summary):
     if decision.human:
         reconcile(api, pr, summary)
         return
-    api.status(sha, ACCEPT, 'pending', '正在复核免签版本')
+    if not decision.backend_ci:
+        api.status(sha, ACCEPT, 'pending', '正在复核免签版本')
     api.notice(number, f'{NOTICE}\n本轮无需预览签收，旧的验收命令已失效。', create=False)
+    if decision.backend_ci and ci is None:
+        return
     current = api.get(f'/pulls/{number}')
     if (current['state'] != 'open' or current['head']['sha'] != sha
             or current['base']['sha'] != pr['base']['sha'] or current['base']['ref'] != 'main'
             or current.get('body') != pr.get('body')):
         return
+    if ci:
+        if (current.get('draft') or current.get('merge_commit_sha') != ci[2]
+                or api.get('/git/ref/heads/main')['object']['sha'] != workflow_sha):
+            return
+        latest = CI_GATE['latest_pr_ci'](api, sha)
+        if (latest['id'], latest['run_attempt'], latest['status'], latest['conclusion']) != (
+                ci[0], ci[1], 'completed', 'success'):
+            return
     api.status(sha, PLAN, 'success', '无需人工验收计划')
-    api.status(sha, ACCEPT, 'success', f'无需人工签收 · {decision.reason}')
+    reason = 'CI 与门禁通过，已自动验收' if ci else '无需人工签收'
+    api.status(sha, ACCEPT, 'success', f'{reason} · {decision.reason}')
+
+
+class StatusBatch:
+    """Collect final intents. Prior GitHub statuses never stand in for evidence."""
+    def __init__(self, api, row):
+        self.api = api
+        self.row = row
+        self.sha = row['head']['sha']
+        self.intents = {}
+
+    def __getattr__(self, name):
+        return getattr(self.api, name)
+
+    def status(self, sha, context, state, message):
+        if sha != self.sha or context not in (PLAN, ACCEPT):
+            raise ValueError('status does not belong to the PR under reconciliation')
+        self.intents[context] = (state, message[:140])
+
+    def actions_status(self, status):
+        creator = status.get('creator') or {}
+        target = f'{os.environ["GITHUB_SERVER_URL"]}/{self.api.repo}/actions/runs/'
+        return (creator.get('login') == 'github-actions[bot]' and creator.get('type') == 'Bot'
+                and re.fullmatch(re.escape(target) + r'[0-9]+', status.get('target_url') or ''))
+
+    def write_status(self, context, state, message, summary, *, retry=True):
+        options = {} if retry else {'retry': False}
+        try:
+            self.api.status(self.sha, context, state, message, **options)
+        except StatusQuotaExceeded:
+            # Only the specific stage quota permits the existing draft hold.
+            now = self.api.latest_statuses(self.sha, **options).get(context, {})
+            diagnostic = f'PR #{self.row["number"]} · `{self.sha}` · {context} 达到 GitHub 状态写入上限'
+            try:
+                blocked = ('当前检查仍阻塞，需更新提交后重试'
+                           if self.actions_status(now) and now.get('state') in {'pending', 'failure', 'error'}
+                           else self.api.hold_draft(self.row, self.sha))
+            except (ValueError, subprocess.CalledProcessError) as error:
+                warning = f'{diagnostic}。无法确认合并已阻塞，需立即人工核对旧成功状态（{type(error).__name__}）'
+                print(warning, file=sys.stderr, flush=True)
+                summary.append(warning)
+                return False
+            warning = f'{diagnostic}。{blocked}'
+            print(f'::warning::{warning}', flush=True)
+            summary.append(warning)
+            return None
+        return True
+
+    def revoke_acceptance(self, summary, *, retry=True):
+        # Do not depend on metadata reads to persist the blocking state.
+        try:
+            result = self.write_status(ACCEPT, 'pending', RECHECK_ACCEPTANCE, summary, retry=retry)
+        except (ValueError, OSError, subprocess.CalledProcessError, RateLimitExceeded, KeyboardInterrupt) as error:
+            warning = (f'PR #{self.row["number"]} · `{self.sha}` 无法确认旧验收已撤销，'
+                       f'需人工阻止合并（{type(error).__name__}）')
+            print(warning, file=sys.stderr, flush=True)
+            summary.append(warning)
+            raise
+        if result is False:
+            raise RuntimeError('无法确认旧验收已被阻塞，请查看工作流摘要')
+
+    def flush(self, summary):
+        if not self.intents:
+            return
+        current = self.api.get(f'/pulls/{self.row["number"]}')
+        if (current['state'] != 'open' or current['head']['sha'] != self.sha
+                or current['base']['ref'] != 'main'):
+            return
+        if any(state == 'success' for state, _ in self.intents.values()):
+            changed = (current['base']['sha'] != self.row['base']['sha'] or any(
+                current.get(key) != self.row.get(key) for key in ('body', 'merge_commit_sha', 'draft')
+            ))
+            if changed:
+                self.intents = dict.fromkeys((PLAN, ACCEPT), ('pending', 'PR 已变化，等待重新核验'))
+        latest = self.api.latest_statuses(self.sha)
+        # Revoke stale success before publishing a different passing check.
+        for context, (state, message) in sorted(self.intents.items(), key=lambda item: item[1][0] == 'success'):
+            observed = latest.get(context, {})
+            if (self.actions_status(observed)
+                    and (observed.get('state'), observed.get('description')) == (state, message)):
+                continue
+            result = self.write_status(context, state, message, summary)
+            if result is not True:
+                return result
+        return True
+
+
+def current_repository_head(pr, repository):
+    base = pr.get('base') or {}
+    head = pr.get('head') or {}
+    return (pr.get('state') == 'open' and base.get('ref') == 'main'
+            and (base.get('repo') or {}).get('full_name') == repository
+            and (head.get('repo') or {}).get('full_name') == repository
+            and re.fullmatch('[0-9a-f]{40}', head.get('sha') or ''))
+
+
+def plan_signal(body):
+    try:
+        digest = test_plan(body)
+    except ValueError:
+        digest = None
+    return digest, bool(POLICY['SPECIAL_PLAN'].search(body or ''))
+
+
+def revoke_from_event(api, name, event, summary):
+    """Invalidate only when a trusted event identifies changed evidence."""
+    if event.get('repository', {}).get('full_name') != api.repo:
+        return None
+    action = event.get('action')
+    changes = event.get('changes') or {}
+    if name == 'pull_request_target' and action in {'edited', 'reopened'}:
+        pr = event['pull_request']
+        if (action == 'edited' and 'base' not in changes
+                and ('body' not in changes
+                     or plan_signal(changes['body'].get('from')) == plan_signal(pr.get('body')))):
+            return None
+    elif name == 'issue_comment' and action in {'edited', 'deleted'}:
+        issue = event.get('issue') or {}
+        number = issue.get('number')
+        comment = event.get('comment') or {}
+        prior = (changes.get('body') or {}).get('from') or ''
+        commands = confirmation_commands((prior + '\n' + (comment.get('body') or '')).splitlines())
+        if 'pull_request' not in issue or type(number) is not int or number < 1 or not commands:
+            return None
+        # The command is only a hint. Never write to a SHA supplied in a comment.
+        try:
+            pr = api.get(f'/pulls/{number}')
+        except (ValueError, subprocess.CalledProcessError, RateLimitExceeded, KeyboardInterrupt):
+            warning = f'PR #{number} 无法读取受信当前提交以撤销旧验收，需人工阻止合并'
+            print(warning, file=sys.stderr, flush=True)
+            summary.append(warning)
+            raise
+    else:
+        return None
+    if not current_repository_head(pr, api.repo):
+        return None
+    batch = StatusBatch(api, pr)
+    if name == 'issue_comment':
+        digest, _ = plan_signal(pr.get('body'))
+        command = rf'/preview-accept {batch.sha} [1-9][0-9]* {digest}(?: [0-9a-f]{{32}})?'
+        if not digest or not any(re.fullmatch(command, candidate) for candidate in commands):
+            return None
+    batch.revoke_acceptance(summary)
+    return pr['number'], batch.sha
+
+
+def hold_unchecked(api, rows, summary, revoked):
+    # A full scan can be our next chance to observe a missed event. On abort,
+    # don't leave unchecked heads green merely because their turn never came.
+    unverified = (pr for pr in rows if current_repository_head(pr, api.repo)
+                  and (pr['number'], pr['head']['sha']) != revoked)
+    for pr in unverified:
+        batch = StatusBatch(api, pr)
+        try:
+            observed = api.latest_statuses(batch.sha, retry=False).get(ACCEPT, {})
+        except (RateLimitExceeded, ValueError, OSError, subprocess.CalledProcessError):
+            # A read can be throttled even when the status write still works.
+            observed = {}
+        if batch.actions_status(observed) and observed.get('state') in {'pending', 'failure', 'error'}:
+            continue
+        try:
+            batch.revoke_acceptance(summary, retry=False)
+        except (RateLimitExceeded, KeyboardInterrupt):
+            remaining = [f'#{pr["number"]}', *(f'#{row["number"]}' for row in unverified)]
+            warning = f'无法在批次中断后阻塞 {", ".join(remaining)} 的旧验收，需人工阻止合并'
+            print(warning, file=sys.stderr, flush=True)
+            summary.append(warning)
+            return
+        except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError):
+            continue  # revoke_acceptance logged the failed hold; the run still fails.
+
+
+def reconcile_rows(api, rows, summary, revoked=None):
+    failures = False
+    rows = iter(rows)
+    for pr in rows:
+        batch = StatusBatch(api, pr)
+        try:
+            route_acceptance(batch, pr, summary)
+        except (RateLimitExceeded, KeyboardInterrupt):
+            hold_unchecked(api, chain((pr,), rows), summary, revoked)
+            raise
+        except Exception as error:
+            # Keep a separately validated plan. A partial calculation cannot
+            # publish acceptance success.
+            pending = ('pending', '预览元数据检查异常，请查看工作流日志后重新核验')
+            batch.intents.setdefault(PLAN, pending)
+            batch.intents[ACCEPT] = pending
+            diagnostic = f'PR #{pr["number"]}: {type(error).__name__}: {error}'
+            print(diagnostic, file=sys.stderr, flush=True)
+            summary.append(diagnostic)
+            failures = True
+        try:
+            if batch.flush(summary) is False:
+                failures = True
+        except (RateLimitExceeded, KeyboardInterrupt, ValueError, OSError, subprocess.CalledProcessError):
+            hold_unchecked(api, chain((pr,), rows), summary, revoked)
+            raise
+    if failures:
+        raise RuntimeError('一个或多个 PR 的验收协调失败，请查看工作流摘要')
 
 
 def reconcile(api, pr, summary):
@@ -1116,18 +1389,31 @@ def main():
         cleanup_notice(api, args.cleanup_pr, args.cleanup_result)
         return
     summary = []
-    for pr in api.pages('/pulls?state=open&base=main'):
+    ci_head = None
+    if os.getenv('GITHUB_EVENT_NAME') == 'workflow_run':
+        run = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['workflow_run']
+        if run['name'] == 'Test OpenQMS':
+            if run['event'] != 'pull_request':
+                return
+            ci_head = run['head_sha']
+    try:
+        event_name = os.getenv('GITHUB_EVENT_NAME')
+        revoked = None
+        if event_name in {'pull_request_target', 'issue_comment'}:
+            revoked = revoke_from_event(api, event_name, json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()),
+                                        summary)
         try:
-            route_acceptance(api, pr, summary)
-        except RateLimitExceeded:
+            rows = api.pages('/pulls?state=open&base=main')
+        except (RateLimitExceeded, KeyboardInterrupt, ValueError, OSError, subprocess.CalledProcessError):
+            warning = '无法获取完整的开放 PR 列表，需人工核查尚未复核的旧验收状态'
+            print(warning, file=sys.stderr, flush=True)
+            summary.append(warning)
             raise
-        except Exception as error:
-            api.status(pr['head']['sha'], ACCEPT, 'pending', '预览元数据检查异常，请查看工作流日志后重新核验')
-            diagnostic = f'PR #{pr["number"]}: {type(error).__name__}: {error}'
-            print(diagnostic)
-            summary.append(diagnostic)
-    with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
-        out.write('\n\n'.join(summary))
+        reconcile_rows(api, (pr for pr in rows if ci_head is None or pr['head']['sha'] == ci_head), summary, revoked)
+    finally:
+        if summary:
+            with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+                out.write('\n\n'.join(summary))
 
 
 if __name__ == '__main__':
