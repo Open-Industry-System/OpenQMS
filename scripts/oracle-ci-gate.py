@@ -185,10 +185,12 @@ def job_evidence(run, job, artifacts):
     return matches[0]['id']
 
 
-def verified_candidate(api, run_id, repository):
+def verified_ci(api, run_id, repository):
+    """Verify the CI identity and PR head independently of deployability."""
     info=api.get('')
     default=info['default_branch']
     run=api.get(f'/actions/runs/{run_id}')
+    validate_run(run, repository)
     pr=None; permission=None
     if run.get('event') == 'pull_request':
         linked=run.get('pull_requests', [])
@@ -203,14 +205,20 @@ def verified_candidate(api, run_id, repository):
         number=linked[0]['number']
         require(type(number) is int and number>0, 'invalid PR number')
         pr=api.get(f'/pulls/{number}')
-        base_sha = pr['base']['sha']
-        main_sha = api.get(f'/git/ref/heads/{default}')['object']['sha']
         login=pr['user']['login']
         require(re.fullmatch(r'[A-Za-z0-9-]+(?:\[bot\])?',login), 'invalid author')
         permission=api.get(f'/collaborators/{login}/permission')['permission']
+        validate_preview(run, repository, default, pr, permission)
+    return default, run, pr, permission
+
+
+def verified_candidate(api, run_id, repository):
+    default, run, pr, permission = verified_ci(api, run_id, repository)
+    if pr is not None:
+        number = pr['number']
+        base_sha = pr['base']['sha']
+        main_sha = api.get(f'/git/ref/heads/{default}')['object']['sha']
         if base_sha != main_sha:
-            validate_run(run, repository)
-            validate_preview(run, repository, default, pr, permission)
             require(re.fullmatch('[0-9a-f]{40}', base_sha or '')
                     and re.fullmatch('[0-9a-f]{40}', main_sha or ''), 'invalid PR base or default branch SHA')
             raise StalePRBase('stale PR base')

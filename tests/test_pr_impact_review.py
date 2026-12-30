@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
 import zipfile
@@ -22,6 +23,8 @@ REPO = 'owner/repo'
 CODE = dict(filename='backend/app/services/report.py', status='modified', changes=2, additions=1,
             patch='@@ -1,2 +1,2 @@\n def count(rows):\n-    return len(list(rows))\n+    return len(rows)')
 ANSWER = dict(category='performance', file=CODE['filename'], line=4)
+REMOVED = dict(filename='frontend/src/components/Panel.tsx', status='removed', changes=1, additions=0,
+               patch='@@ -1 +0,0 @@\n-export default function Panel() { return <aside /> }')
 
 
 class API:
@@ -41,13 +44,14 @@ class API:
                        pull_requests=[dict(number=7)], name='Test OpenQMS', path='.github/workflows/test.yml')
         self.receipt = None
         self.permission = 'write'
+        self.main = BASE
 
     def get(self, path, raw=False):
         if path.startswith('/actions/artifacts?'):
             if not self.receipt or f'name={self.receipt["key"]}&' not in path:
                 return dict(artifacts=[])
             return dict(artifacts=[dict(id=99, name=self.receipt['key'], expired=False,
-                                        workflow_run=dict(id=88, head_branch='main', head_sha=BASE))])
+                                        workflow_run=dict(id=88, head_branch='main', head_sha=self.run['head_sha']))])
         if path == '/actions/artifacts/99/zip':
             out = io.BytesIO()
             with zipfile.ZipFile(out, 'w') as archive:
@@ -55,11 +59,11 @@ class API:
             return out.getvalue()
         return {
             '': dict(default_branch='main'), '/pulls/7': self.pr, '/actions/runs/42': self.ci,
-            '/actions/runs/88': self.run, '/git/ref/heads/main': dict(object=dict(sha=BASE)),
+            '/actions/runs/88': self.run, '/git/ref/heads/main': dict(object=dict(sha=self.main)),
             '/git/ref/pull/7/merge': dict(object=dict(sha=MERGE)),
             f'/git/commits/{MERGE}': dict(parents=[dict(sha=BASE), dict(sha=HEAD)]),
             '/collaborators/writer/permission': dict(permission=self.permission),
-            f'/compare/{BASE}...{self.pr["head"]["sha"]}?per_page=1': dict(files=self.files),
+            f'/compare/{self.pr["base"]["sha"]}...{self.pr["head"]["sha"]}?per_page=1': dict(files=self.files),
         }[path]
 
 
@@ -124,8 +128,9 @@ def test_untrusted_receipt_cannot_waive(review, change, monkeypatch):
 
 @pytest.mark.parametrize('file', [dict(CODE, status='added'), dict(CODE, changes=3), dict(CODE, status='removed'),
                                   dict(CODE, filename='backend/app/api/report.py'),
-                                  dict(CODE, filename='frontend/src/components/Edit.tsx', patch=CODE['patch']+' onClick={go}'),
-                                  dict(CODE, filename='scripts/oracle-shared-test.py'),
+                                  dict(REMOVED, changes=2), dict(REMOVED, previous_filename='old.tsx'),
+                                  dict(CODE, filename='scripts/oracle-shared-test.py', changes=3),
+                                  dict(CODE, filename='scripts/pr-unrecognized.py'),
                                   dict(CODE, patch=CODE['patch']+' permission'),
                                   dict(CODE, patch=CODE['patch']+'x'*125000)])
 def test_hard_boundaries_never_reach_model(review, file):
@@ -134,6 +139,110 @@ def test_hard_boundaries_never_reach_model(review, file):
     run()
     host.assert_not_called()
     assert POLICY['classify'](api, api.pr).human
+
+
+def test_pr_automation_only_skips_product_acceptance_and_model(review):
+    api, host, run = review
+    paths = ['scripts/pr-acceptance-policy.py', 'scripts/pr-preview-acceptance.py',
+             'scripts/oracle-ci-gate.py', 'scripts/oracle-shared-test.py',
+             '.github/workflows/test.yml', 'tests/test_ci.py', 'docs/guide.md']
+    api.files = [dict(CODE, filename=path) for path in paths]
+    api.pr['changed_files'] = len(paths)
+    run()
+    host.assert_not_called()
+    decision = POLICY['classify'](api, api.pr)
+    assert decision.label == 'auto-acceptance' and 'PR 验收自动化' in decision.reason
+    with pytest.raises(SHARED['GATE']['PreviewNotRequired']):
+        SHARED['GATE']['verify'](api, 42, REPO)
+    api.permission = 'read'
+    assert POLICY['classify'](api, api.pr).human
+
+
+@pytest.mark.parametrize('category, human', [('performance', False), ('feature', True), ('uncertain', True)])
+def test_workflow_changes_do_not_hide_product_impact_or_reach_model(review, category, human):
+    api, host, run = review
+    api.files[1] = dict(filename='.github/workflows/check.yaml', status='added', additions=1, changes=1,
+                        patch='@@ -0,0 +1 @@\n+permissions: read-all')
+    host.return_value = dict(ANSWER, category=category)
+    assert POLICY['classify'](api, api.pr).human
+    run()
+    assert [f['filename'] for f in host.call_args.args[0]['files']] == [CODE['filename']]
+    assert POLICY['classify'](api, api.pr).human is human
+
+
+def test_mixed_pr_with_old_base_gets_ai_but_no_waiver_or_deployment(review, monkeypatch):
+    api, host, run = review
+    api.main = api.run['head_sha'] = 'd' * 40
+    monkeypatch.setenv('GITHUB_SHA', api.main)
+    api.files.append(REMOVED)
+    api.pr['changed_files'] = len(api.files)
+    host.return_value = dict(category='uncertain', file=REMOVED['filename'], line=2)
+    run()
+    sent = host.call_args.args[0]['files']
+    assert [f['patch'] for f in sent] == [CODE['patch'], REMOVED['patch']]
+    decision = POLICY['classify'](api, api.pr)
+    assert decision.human and 'gpt-6.3-astra' in decision.reason and 'Panel.tsx' in decision.reason
+    with pytest.raises(SHARED['GATE']['StalePRBase']):
+        SHARED['GATE']['verify'](api, 42, REPO)
+    api.pr['base']['sha'] = api.main
+    assert '尚无' in POLICY['classify'](api, api.pr).reason
+
+
+def test_ai_maintenance_on_old_base_is_advisory_only(review, monkeypatch):
+    api, host, run = review
+    api.main = api.run['head_sha'] = 'd' * 40
+    monkeypatch.setenv('GITHUB_SHA', api.main)
+    run()
+    host.assert_called_once()
+    decision = POLICY['classify'](api, api.pr)
+    assert decision.human and '性能优化' in decision.reason and '基线' in decision.reason
+
+
+def test_outdated_workflow_cannot_spend_quota_or_reuse_review(review):
+    api, host, run = review
+    run()
+    api.main = 'd' * 40
+    run()
+    host.assert_called_once()
+    assert '尚无' in POLICY['classify'](api, api.pr).reason
+
+
+def test_interactions_are_reviewed_but_model_cannot_override_event_binding(review):
+    api, host, run = review
+    page = dict(filename='frontend/src/pages/Editor.tsx', status='added', changes=1, additions=1,
+                patch='@@ -0,0 +1 @@\n+export const Editor = () => <Button onClick={save} />')
+    api.files[1] = page
+    run()
+    assert host.call_args.args[0]['files'][1]['patch'] == page['patch']
+    decision = POLICY['classify'](api, api.pr)
+    assert decision.human and '事件绑定' in decision.reason
+
+
+@pytest.mark.parametrize('referenced', [True, False])
+def test_component_hint_only_uses_pinned_main_not_worktree(tmp_path, monkeypatch, referenced):
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=tmp_path, text=True).strip()
+
+    git('init', '-q')
+    component = tmp_path / REMOVED['filename']
+    component.parent.mkdir(parents=True)
+    component.write_text('export default function Panel() { return <aside /> }')
+    caller = tmp_path / 'frontend/src/App.tsx'
+    reference = 'export { default as View } from "./components/Panel";'
+    caller.write_text(reference if referenced else '')
+    git('add', 'frontend')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
+        'commit', '-qm', 'base')
+    caller.write_text('' if referenced else reference)
+    context = POLICY['component_context']
+    monkeypatch.setitem(context.__globals__, '__file__', str(tmp_path / 'scripts/policy.py'))
+    inputs = POLICY['review_files']([REMOVED])
+    context(inputs, git('rev-parse', 'HEAD'))
+    assert ('未排除动态引用' in inputs[0]['status']) == (not referenced)
+    assert inputs[0]['patch'] == REMOVED['patch']
+    answer = dict(category='refactor', file=REMOVED['filename'], line=2)
+    assert POLICY['review_decision'](answer, inputs).human == referenced
+    assert POLICY['review_decision'](dict(answer, category='uncertain'), inputs).human
 
 
 def test_failed_or_stale_ci_never_calls_host(review):
