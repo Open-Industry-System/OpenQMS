@@ -14,7 +14,11 @@ def parse_vector_dimensions(raw: str | None, default: int = 1536) -> int:
     Raises:
         ValueError: If raw is provided but not a valid integer, or out of range (1-2000).
     """
-    if raw is None or raw.strip() == "":
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid vector dimensions: '{raw}'. Must be an integer.")
+    if raw.strip() == "":
         return default
     try:
         dim = int(raw)

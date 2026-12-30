@@ -12,7 +12,11 @@ import logging
 
 def _parse_vector_dimensions(raw: str | None, default: int = 1536) -> int:
     """Parse and validate vector dimensions. Inlined to keep migration self-contained."""
-    if raw is None or raw.strip() == "":
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid vector dimensions: '{raw}'. Must be an integer.")
+    if raw.strip() == "":
         return default
     try:
         dim = int(raw)
