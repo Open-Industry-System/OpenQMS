@@ -271,6 +271,9 @@ class StatusQuotaExceeded(RuntimeError):
     pass
 
 
+RECHECK_ACCEPTANCE = '验收证据需要重新核验'
+
+
 def gh_api(*args, payload=None):
     # Retry only explicit refusals, never an ambiguous write failure.
     for delay in (60, 120, None):
@@ -1087,6 +1090,41 @@ class StatusBatch:
         return (creator.get('login') == 'github-actions[bot]' and creator.get('type') == 'Bot'
                 and re.fullmatch(re.escape(target) + r'[0-9]+', status.get('target_url') or ''))
 
+    def write_status(self, context, state, message, summary):
+        try:
+            self.api.status(self.sha, context, state, message)
+        except StatusQuotaExceeded:
+            # Only the specific stage quota permits the existing draft hold.
+            now = self.api.latest_statuses(self.sha).get(context, {})
+            diagnostic = f'PR #{self.row["number"]} · `{self.sha}` · {context} 达到 GitHub 状态写入上限'
+            try:
+                blocked = ('当前检查仍阻塞，需更新提交后重试'
+                           if self.actions_status(now) and now.get('state') in {'pending', 'failure', 'error'}
+                           else self.api.hold_draft(self.row, self.sha))
+            except (ValueError, subprocess.CalledProcessError) as error:
+                warning = f'{diagnostic}。无法确认合并已阻塞，需立即人工核对旧成功状态（{type(error).__name__}）'
+                print(warning, file=sys.stderr, flush=True)
+                summary.append(warning)
+                return False
+            warning = f'{diagnostic}。{blocked}'
+            print(f'::warning::{warning}', flush=True)
+            summary.append(warning)
+            return None
+        return True
+
+    def revoke_acceptance(self, summary):
+        # Do not depend on metadata reads to persist the blocking state.
+        try:
+            result = self.write_status(ACCEPT, 'pending', RECHECK_ACCEPTANCE, summary)
+        except (ValueError, subprocess.CalledProcessError, RateLimitExceeded, KeyboardInterrupt) as error:
+            warning = (f'PR #{self.row["number"]} · `{self.sha}` 无法确认旧验收已撤销，'
+                       f'需人工阻止合并（{type(error).__name__}）')
+            print(warning, file=sys.stderr, flush=True)
+            summary.append(warning)
+            raise
+        if result is False:
+            raise RuntimeError('无法确认旧验收已被阻塞，请查看工作流摘要')
+
     def flush(self, summary):
         if not self.intents:
             return
@@ -1107,36 +1145,80 @@ class StatusBatch:
             if (self.actions_status(observed)
                     and (observed.get('state'), observed.get('description')) == (state, message)):
                 continue
-            try:
-                self.api.status(self.sha, context, state, message)
-            except StatusQuotaExceeded:
-                # A full context cannot revoke an old green, even by posting
-                # pending. Make the PR nonmergeable without changing any check.
-                now = self.api.latest_statuses(self.sha).get(context, {})
-                diagnostic = f'PR #{self.row["number"]} · `{self.sha}` · {context} 达到 GitHub 状态写入上限'
-                try:
-                    blocked = ('当前检查仍阻塞，需更新提交后重试'
-                               if self.actions_status(now) and now.get('state') in {'pending', 'failure', 'error'}
-                               else self.api.hold_draft(self.row, self.sha))
-                except (ValueError, subprocess.CalledProcessError) as error:
-                    warning = f'{diagnostic}。无法确认合并已阻塞，需立即人工核对旧成功状态（{type(error).__name__}）'
-                    print(warning, file=sys.stderr, flush=True)
-                    summary.append(warning)
-                    return False
-                warning = f'{diagnostic}。{blocked}'
-                print(f'::warning::{warning}', flush=True)
-                summary.append(warning)
-                return True
+            result = self.write_status(context, state, message, summary)
+            if result is not True:
+                return result
         return True
 
 
-def reconcile_rows(api, rows, summary):
+def current_repository_head(pr, repository):
+    base = pr.get('base') or {}
+    head = pr.get('head') or {}
+    return (pr.get('state') == 'open' and base.get('ref') == 'main'
+            and (base.get('repo') or {}).get('full_name') == repository
+            and (head.get('repo') or {}).get('full_name') == repository
+            and re.fullmatch('[0-9a-f]{40}', head.get('sha') or ''))
+
+
+def plan_signal(body):
+    try:
+        digest = test_plan(body)
+    except ValueError:
+        digest = None
+    return digest, bool(POLICY['SPECIAL_PLAN'].search(body or ''))
+
+
+def revoke_from_event(api, name, event, summary):
+    """Invalidate only when a trusted event identifies changed evidence."""
+    if event.get('repository', {}).get('full_name') != api.repo:
+        return None
+    action = event.get('action')
+    changes = event.get('changes') or {}
+    if name == 'pull_request_target' and action in {'edited', 'reopened'}:
+        pr = event['pull_request']
+        if (action == 'edited' and 'base' not in changes
+                and ('body' not in changes
+                     or plan_signal(changes['body'].get('from')) == plan_signal(pr.get('body')))):
+            return None
+    elif name == 'issue_comment' and action in {'edited', 'deleted'}:
+        issue = event.get('issue') or {}
+        number = issue.get('number')
+        comment = event.get('comment') or {}
+        prior = (changes.get('body') or {}).get('from') or ''
+        commands = confirmation_commands((prior + '\n' + (comment.get('body') or '')).splitlines())
+        if 'pull_request' not in issue or type(number) is not int or number < 1 or not commands:
+            return None
+        # The command is only a hint. Never write to a SHA supplied in a comment.
+        try:
+            pr = api.get(f'/pulls/{number}')
+        except (ValueError, subprocess.CalledProcessError, RateLimitExceeded, KeyboardInterrupt):
+            warning = f'PR #{number} 无法读取受信当前提交以撤销旧验收，需人工阻止合并'
+            print(warning, file=sys.stderr, flush=True)
+            summary.append(warning)
+            raise
+    else:
+        return None
+    if not current_repository_head(pr, api.repo):
+        return None
+    batch = StatusBatch(api, pr)
+    if name == 'issue_comment':
+        digest, _ = plan_signal(pr.get('body'))
+        command = rf'/preview-accept {batch.sha} [1-9][0-9]* {digest}(?: [0-9a-f]{{32}})?'
+        if not digest or not any(re.fullmatch(command, candidate) for candidate in commands):
+            return None
+    batch.revoke_acceptance(summary)
+    return pr['number'], batch.sha
+
+
+def reconcile_rows(api, rows, summary, revoked=None):
     failures = False
     for pr in rows:
         batch = StatusBatch(api, pr)
         try:
             route_acceptance(batch, pr, summary)
-        except RateLimitExceeded:
+        except (RateLimitExceeded, KeyboardInterrupt):
+            if (pr['number'], batch.sha) != revoked and current_repository_head(pr, api.repo):
+                batch.revoke_acceptance(summary)
             raise
         except Exception as error:
             # Keep a separately validated plan. A partial calculation cannot
@@ -1148,8 +1230,13 @@ def reconcile_rows(api, rows, summary):
             print(diagnostic, file=sys.stderr, flush=True)
             summary.append(diagnostic)
             failures = True
-        if batch.flush(summary) is False:
-            failures = True
+        try:
+            if batch.flush(summary) is False:
+                failures = True
+        except (RateLimitExceeded, KeyboardInterrupt, ValueError, subprocess.CalledProcessError):
+            if (pr['number'], batch.sha) != revoked and current_repository_head(pr, api.repo):
+                batch.revoke_acceptance(summary)
+            raise
     if failures:
         raise RuntimeError('一个或多个 PR 的验收协调失败，请查看工作流摘要')
 
@@ -1277,9 +1364,14 @@ def main():
             if run['event'] != 'pull_request':
                 return
             ci_head = run['head_sha']
-    rows = api.pages('/pulls?state=open&base=main')
     try:
-        reconcile_rows(api, (pr for pr in rows if ci_head is None or pr['head']['sha'] == ci_head), summary)
+        event_name = os.getenv('GITHUB_EVENT_NAME')
+        revoked = None
+        if event_name in {'pull_request_target', 'issue_comment'}:
+            revoked = revoke_from_event(api, event_name, json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()),
+                                        summary)
+        rows = api.pages('/pulls?state=open&base=main')
+        reconcile_rows(api, (pr for pr in rows if ci_head is None or pr['head']['sha'] == ci_head), summary, revoked)
     finally:
         if summary:
             with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:

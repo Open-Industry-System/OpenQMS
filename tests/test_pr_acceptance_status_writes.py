@@ -1,6 +1,8 @@
 """Exercise status publication with an isolated GitHub API."""
 from copy import deepcopy
+import json
 import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -177,3 +179,144 @@ def test_draft_hold_checks_same_head_and_confirms_the_transition(monkeypatch):
     write.assert_not_called()
     assert '草稿已阻止合并' in api.hold_draft(pr, pr['head']['sha'])
     assert write.call_args.kwargs['payload']['variables'] == {'id': pr['node_id']}
+
+
+@pytest.fixture
+def live_statuses(monkeypatch, tmp_path):
+    pr = pull()
+    pr['head']['repo'] = pr['base']['repo'] = {'full_name': 'owner/repo'}
+    pr['user']['login'] = 'writer'
+    pr['changed_files'] = 1
+    sha = pr['head']['sha']
+    states = {m.PLAN: 'success', m.ACCEPT: 'success'}
+    timeline = []
+    monkeypatch.setenv('GITHUB_SERVER_URL', 'https://github.com')
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'owner/repo')
+    monkeypatch.setenv('GITHUB_RUN_ID', '20')
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
+    monkeypatch.setenv('GITHUB_EVENT_PATH', str(tmp_path / 'event.json'))
+    monkeypatch.setattr(sys, 'argv', ['pr-preview-acceptance.py'])
+    monkeypatch.setattr(m.time, 'sleep', lambda *_: None)
+
+    def main(name, event, *, failure=429, fail_at=None, fail_write=False):
+        monkeypatch.setenv('GITHUB_EVENT_NAME', name)
+        (tmp_path / 'event.json').write_text(json.dumps({'repository': {'full_name': 'owner/repo'}, **event}))
+
+        def gh(args, *, input, **_):
+            path = args[4] if args[2:4] == ['--method', 'POST'] else args[2]
+            if path.endswith(f'/statuses/{sha}'):
+                payload = json.loads(input)
+                timeline.append(('write', payload['context'], payload['state']))
+                if fail_write:
+                    raise subprocess.CalledProcessError(1, args, stderr=b'gh: Too Many Requests (HTTP 429)')
+                states[payload['context']] = payload['state']
+                return subprocess.CompletedProcess(args, 0, b'', b'')
+            if path.startswith(f'repos/owner/repo/commits/{sha}/statuses?'):
+                return subprocess.CompletedProcess(args, 0, json.dumps([
+                    status(context, state, '上一轮成功') for context, state in states.items()
+                ]).encode(), b'')
+            if fail_at is not None and fail_at in path:
+                timeline.append(('read-fail', path, states[m.ACCEPT]))
+                if failure == 'interrupt':
+                    raise KeyboardInterrupt()
+                raise subprocess.CalledProcessError(1, args, stderr=f'gh: API failed (HTTP {failure})'.encode())
+            if path.startswith('repos/owner/repo/pulls?'):
+                result = [pr]
+            elif path.endswith('/pulls/107'):
+                result = pr
+            else:
+                raise AssertionError(path)
+            return subprocess.CompletedProcess(args, 0, json.dumps(result).encode(), b'')
+
+        monkeypatch.setattr(subprocess, 'run', gh)
+        m.main()
+
+    return pr, states, timeline, main
+
+
+@pytest.mark.parametrize('kind,failure', [
+    ('plan-edit', 429), ('comment-delete', 429), ('comment-edit', 'interrupt'), ('plan-edit', 403),
+])
+def test_webhook_revokes_old_success_before_evidence_read(live_statuses, monkeypatch, kind, failure):
+    pr, states, timeline, main = live_statuses
+    if kind == 'plan-edit':
+        pr['body'] = BODY.replace('刷新后', '重新登录后')
+        event = dict(action='edited', pull_request=pr, changes=dict(body={'from': BODY}))
+        # The new plan or its associated preview cannot yet be validated.
+        fail_at = '/compare/'
+        name = 'pull_request_target'
+    else:
+        previous = f'/preview-accept {pr["head"]["sha"]} 42 {m.test_plan(BODY)}\n此前签收通过'
+        event = {
+            'action': 'edited' if kind == 'comment-edit' else 'deleted',
+            'issue': {'number': 107, 'pull_request': {}},
+            'comment': {'body': '已撤回签收' if kind == 'comment-edit' else previous},
+            'changes': {'body': {'from': previous}} if kind == 'comment-edit' else {},
+        }
+        name = 'issue_comment'
+        fail_at = '/issues/107/comments'
+        monkeypatch.setattr(m, 'classify', lambda *_: m.POLICY['Decision'](True, 'manual'))
+        monkeypatch.setattr(m.API, 'classification_label', lambda *_: None)
+    with pytest.raises({429: m.RateLimitExceeded, 403: RuntimeError, 'interrupt': KeyboardInterrupt}[failure]):
+        main(name, event, failure=failure, fail_at=fail_at)
+    assert states[m.ACCEPT] == 'pending'
+    assert {state for phase, _, state in timeline if phase == 'read-fail'} == {'pending'}
+
+
+def test_plan_change_revokes_before_even_the_pr_listing(live_statuses):
+    pr, states, timeline, main = live_statuses
+    pr['body'] = BODY.replace('刷新后', '重新登录后')
+    event = dict(action='edited', pull_request=pr, changes=dict(body={'from': BODY}))
+    with pytest.raises(m.RateLimitExceeded):
+        main('pull_request_target', event, fail_at='/pulls?')
+    assert states[m.ACCEPT] == 'pending'
+    assert timeline[0] == ('write', m.ACCEPT, 'pending')
+
+
+def test_scheduled_read_rate_limit_revokes_when_write_is_available(live_statuses):
+    _, states, timeline, main = live_statuses
+    with pytest.raises(m.RateLimitExceeded):
+        main('workflow_dispatch', {}, fail_at='/compare/')
+    assert states[m.ACCEPT] == 'pending'
+    assert timeline[-1] == ('write', m.ACCEPT, 'pending')
+
+
+@pytest.mark.parametrize('kind', ['title-only', 'same-plan', 'different-head-comment'])
+def test_no_evidence_change_does_not_force_status_write(live_statuses, kind):
+    pr, states, timeline, main = live_statuses
+    if kind == 'title-only':
+        name = 'pull_request_target'
+        event = dict(action='edited', pull_request=pr, changes=dict(title={'from': '旧标题'}))
+    elif kind == 'same-plan':
+        name = 'pull_request_target'
+        pr['body'] = '新增说明\n' + BODY
+        event = dict(action='edited', pull_request=pr, changes=dict(body={'from': BODY}))
+    else:
+        name = 'issue_comment'
+        event = dict(action='deleted', issue={'number': 107, 'pull_request': {}},
+                     comment={'body': f'/preview-accept {"f" * 40} 42 {m.test_plan(BODY)}'})
+    with pytest.raises(m.RateLimitExceeded):
+        main(name, event, fail_at='/pulls?')
+    assert states == {m.PLAN: 'success', m.ACCEPT: 'success'}
+    assert all(phase != 'write' for phase, _, _ in timeline)
+
+
+def test_complete_write_outage_reports_stale_status_without_trying_to_grant_success(live_statuses, tmp_path):
+    pr, states, timeline, main = live_statuses
+    pr['body'] = BODY.replace('刷新后', '重新登录后')
+    event = dict(action='edited', pull_request=pr, changes=dict(body={'from': BODY}))
+    with pytest.raises(m.RateLimitExceeded):
+        main('pull_request_target', event, fail_at='/pulls?', fail_write=True)
+    assert states[m.ACCEPT] == 'success'
+    assert timeline and all(entry == ('write', m.ACCEPT, 'pending') for entry in timeline)
+    assert '需人工阻止合并' in (tmp_path / 'summary').read_text()
+
+
+def test_comment_head_unavailable_never_uses_sha_from_comment(live_statuses, tmp_path):
+    _, _, timeline, main = live_statuses
+    event = dict(action='deleted', issue={'number': 107, 'pull_request': {}},
+                 comment={'body': f'/preview-accept {"a" * 40} 42 {m.test_plan(BODY)}'})
+    with pytest.raises(m.RateLimitExceeded):
+        main('issue_comment', event, fail_at='/pulls/107')
+    assert all(phase != 'write' for phase, _, _ in timeline)
+    assert '无法读取受信当前提交' in (tmp_path / 'summary').read_text()
