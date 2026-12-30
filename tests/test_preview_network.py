@@ -77,10 +77,10 @@ def test_live_policy_must_equal_isolated_reference(remote, monkeypatch, change):
 
     monkeypatch.setattr(remote.prod, 'run', run)
     if change == 'none':
-        remote.require_routed_filter()
+        remote.prod.require_routed_filter()
     else:
         with pytest.raises(ValueError):
-            remote.require_routed_filter()
+            remote.prod.require_routed_filter()
 
 
 def test_firewall_restricts_both_internet_bridges_and_protects_host():
@@ -105,10 +105,10 @@ def test_firewall_restricts_both_internet_bridges_and_protects_host():
 @pytest.mark.parametrize('mutation', ['bridge', 'ipv6', 'internal', 'driver', 'legacy', 'pool', 'ipam'])
 def test_named_but_unfiltered_network_cannot_be_reused(remote, monkeypatch, mutation):
     row = {'Name': 'openqms-preview-edge', 'Driver': 'bridge', 'EnableIPv6': False, 'Internal': False,
-           'IPAM': {'Driver': 'default', 'Config': [remote.EDGE_IPAM.copy()]},
+           'IPAM': {'Driver': 'default', 'Config': [remote.prod.EDGE_IPAM.copy()]},
            'Id': '1' * 64, 'Options': {'com.docker.network.bridge.name': 'br-oq-edge'}}
     monkeypatch.setattr(remote.prod, 'run', lambda argv: result([row]))
-    remote.checked_bridge(row['Name'], 'br-oq-edge')
+    remote.prod.checked_bridge(row['Name'], 'br-oq-edge')
     if mutation == 'bridge':
         row['Options'] = {}
     elif mutation == 'ipv6':
@@ -124,7 +124,7 @@ def test_named_but_unfiltered_network_cannot_be_reused(remote, monkeypatch, muta
     else:
         row['Driver'] = 'macvlan'
     with pytest.raises(ValueError):
-        remote.checked_bridge(row['Name'], 'br-oq-edge')
+        remote.prod.checked_bridge(row['Name'], 'br-oq-edge')
 
 
 def test_recheck_before_second_build_stops_on_policy_drift(remote, monkeypatch):
@@ -133,7 +133,7 @@ def test_recheck_before_second_build_stops_on_policy_drift(remote, monkeypatch):
     monkeypatch.setattr(obj, 'provision', Mock())
     monkeypatch.setattr(remote.prod, 'digest', Mock(return_value='same'))
     monkeypatch.setattr(obj, 'require_network', Mock(side_effect=[None, ValueError('drift')]))
-    monkeypatch.setattr(remote, 'require_builder', Mock())
+    monkeypatch.setattr(remote.prod, 'require_builder', Mock())
     monkeypatch.setattr(remote.prod, 'run', Mock())
     with pytest.raises(ValueError, match='drift'):
         obj.build()
@@ -151,7 +151,7 @@ def test_no_compose_start_when_routed_filter_unavailable(remote, monkeypatch, ve
     monkeypatch.setattr(remote.prod, 'digest', lambda path: 'b' * 64 if path.name == '.release-manifest' else 'c' * 64)
     monkeypatch.setattr(remote.prod, 'run', Mock())
     monkeypatch.setattr(obj, 'require_edge_filter', Mock())
-    monkeypatch.setattr(remote, 'require_routed_filter', Mock(side_effect=RuntimeError('missing policy')))
+    monkeypatch.setattr(remote.prod, 'require_routed_filter', Mock(side_effect=RuntimeError('missing policy')))
     with pytest.raises(RuntimeError, match='missing policy'):
         obj.compose(verb, 'backend')
     remote.prod.run.assert_called_once()
@@ -191,9 +191,9 @@ Driver Options:  memory="2048m" network="openqms-preview-build"
 Status: running
 Platforms: linux/arm64
 """
-    remote.check_builder_node(output)
+    remote.prod.check_builder_node(output)
     with pytest.raises(ValueError):
-        remote.check_builder_node(output.replace(old, new))
+        remote.prod.check_builder_node(output.replace(old, new))
 
 
 def test_gateway_and_web_slots_are_reserved_in_trusted_compose_and_installer(remote):
@@ -213,13 +213,13 @@ def test_gateway_and_web_slots_are_reserved_in_trusted_compose_and_installer(rem
         service = preview[name]
         assert service['cap_drop'] == ['ALL'] and not service.get('cap_add') and not service.get('privileged')
     assert set(remote.WEB_SLOTS) == {'25432', '25433'}
-    reserved = {remote.EDGE_GATEWAY, *remote.WEB_SLOTS.values(), remote.EDGE_IPAM['Gateway']}
+    reserved = {remote.EDGE_GATEWAY, *remote.WEB_SLOTS.values(), remote.prod.EDGE_IPAM['Gateway']}
     assert len(reserved) == 4
     for address in map(ipaddress.ip_address, reserved):
-        assert address in ipaddress.ip_network(remote.EDGE_IPAM['Subnet'])
-        assert address not in ipaddress.ip_network(remote.EDGE_IPAM['IPRange'])
+        assert address in ipaddress.ip_network(remote.prod.EDGE_IPAM['Subnet'])
+        assert address not in ipaddress.ip_network(remote.prod.EDGE_IPAM['IPRange'])
     installer = (ROOT / 'scripts/install-oracle-controller.sh').read_text()
-    assert '--subnet {Subnet} --gateway {Gateway} --ip-range {IPRange}'.format(**remote.EDGE_IPAM) in installer
+    assert '--subnet {Subnet} --gateway {Gateway} --ip-range {IPRange}'.format(**remote.prod.EDGE_IPAM) in installer
     bundle = (ROOT / 'scripts/oracle-controller-files.txt').read_text().splitlines()
     for name in ('preview-edge-bridge.nft', 'preview-network.nft'):
         assert 'deploy/' + name in bundle
@@ -245,3 +245,23 @@ def test_same_bridge_only_accepts_gateway_to_web_and_established_replies(remote)
         'iifname { "br-oq-build", "br-oq-edge" } meta nfproto ipv6 drop',
         *(scope + rule for rule in allow), scope + 'drop',
     ]
+
+
+@pytest.mark.parametrize('profile, limit', [('2g', 2147483648), ('3584m', 3758096384)])
+def test_installer_verifies_both_filters_and_shared_builder(remote, monkeypatch, profile, limit):
+    import runpy
+    import sys
+    from unittest.mock import call
+
+    installer = (ROOT / 'scripts/install-oracle-controller.sh').read_text()
+    verify = installer.split("<<'PYVERIFY'\n")[1].split('\nPYVERIFY')[0]
+    checks = Mock()
+    monkeypatch.setattr(remote.PreviewRelease, 'require_edge_filter', checks.edge)
+    monkeypatch.setattr(remote.prod, 'require_host_network', checks.host)
+    monkeypatch.setattr(remote.prod, 'require_builder', checks.builder)
+    monkeypatch.setattr(sys, 'argv', ['-', profile])
+    loader = Mock(return_value=vars(remote))
+    monkeypatch.setattr(runpy, 'run_path', loader)
+    exec(verify, {})
+    loader.assert_called_once_with('/usr/local/lib/openqms/oracle-production/scripts/oracle-preview-remote.py')
+    assert checks.mock_calls == [call.edge(), call.host(), call.builder(limit)]

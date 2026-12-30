@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shlex
 import signal
 import socket
 import stat
@@ -29,120 +28,9 @@ BASE = Path('/var/lib/openqms-previews')
 SHARED_ACCOUNTS_DIR = Path('/var/lib/openqms-shared-test/credentials')
 SHARED_TEST_ROLES = {'engineer': 'field_qe', 'manager': 'manager'}
 PREVIEW_CADDYFILE = 'deploy/preview-Caddyfile'
-BUILD_NETWORK = 'openqms-preview-build'
-BUILDER = 'openqms-preview-builder'
-NODE = BUILDER + '0'
-CONTAINER = 'buildx_buildkit_' + NODE
-
-
-EDGE_IPAM = {'Subnet': '10.203.101.0/27', 'Gateway': '10.203.101.1', 'IPRange': '10.203.101.16/29'}
 EDGE_GATEWAY = '10.203.101.2'
 # One static web address per existing host-controlled database tunnel slot.
 WEB_SLOTS = {'25432': '10.203.101.8', '25433': '10.203.101.9'}
-
-
-def network_policy(raw, family, table, chains):
-    # nft may reorder anonymous set elements. Rule and expression order matters.
-    def normalize(value):
-        if isinstance(value, dict):
-            if set(value) == {'counter'} and isinstance(value['counter'], dict):
-                return {'counter': {k: v for k, v in value['counter'].items() if k not in {'packets', 'bytes'}}}
-            if set(value) == {'set'} and isinstance(value['set'], list):
-                return {'set': sorted(value['set'], key=lambda item: json.dumps(item, sort_keys=True))}
-            return {key: normalize(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [normalize(item) for item in value]
-        return value
-
-    objects = []
-    for obj in json.loads(raw)['nftables']:
-        if set(obj) == {'metainfo'}:
-            continue
-        kind, = obj
-        if kind not in {'table', 'chain', 'rule'}:
-            raise ValueError('unexpected preview firewall object')
-        objects.append((kind, normalize({k: v for k, v in obj[kind].items() if k != 'handle'})))
-    if not objects or objects[0] != ('table', {'family': family, 'name': table}):
-        raise ValueError('missing or inactive preview network table')
-    if {row['name'] for kind, row in objects if kind == 'chain'} != chains:
-        raise ValueError('missing preview network chains')
-    if not any(kind == 'rule' for kind, _ in objects):
-        raise ValueError('empty preview network policy')
-    return objects
-
-
-def require_filter(filename, family, table, chains):
-    # Compile the protected controller's reference in a fresh, disconnected
-    # network namespace. Never pass a PR file to nft or change the host here.
-    policy = prod.regular(HERE.parent / 'deploy' / filename).read_bytes()
-    query = ['nft', '--json', 'list', 'table', family, table]
-    reference = prod.run(['unshare', '--net', '--', '/bin/sh', '-ec',
-                          'nft --file -; exec "$@"', 'preview-reference', *query], data=policy)
-    expected = network_policy(reference.stdout, family, table, chains)
-    if expected != network_policy(prod.run(query).stdout, family, table, chains):
-        raise ValueError(f'preview {family} firewall changed')
-
-
-def require_routed_filter():
-    require_filter('preview-network.nft', 'inet', 'openqms_preview_v1', {'input', 'forward', 'internet'})
-
-
-def checked_bridge(name, interface, *, internal=False):
-    network, = json.loads(prod.run(['docker', 'network', 'inspect', name]).stdout)
-    if (network['Name'] != name or network['Driver'] != 'bridge' or network['EnableIPv6'] is not False
-            or network['Internal'] is not internal or not re.fullmatch('[a-f0-9]{64}', network['Id'])
-            or network['Options'].get('com.docker.network.bridge.name') != interface):
-        raise ValueError('preview bridge configuration changed')
-    if name == 'openqms-preview-edge':
-        ipam = network.get('IPAM', {})
-        if ipam.get('Driver') != 'default' or ipam.get('Config') != [EDGE_IPAM]:
-            raise ValueError('preview edge requires reserved gateway and web addresses')
-    return network
-
-
-def require_host_network():
-    require_routed_filter()
-    context, = json.loads(prod.run(['docker', 'context', 'inspect']).stdout)
-    if (context['Name'] != 'default'
-            or context['Endpoints']['docker']['Host'] != 'unix:///var/run/docker.sock'):
-        raise ValueError('local preview Docker context required')
-    checked_bridge('openqms-preview-edge', 'br-oq-edge')
-
-
-def require_builder(memory_limit):
-    inspected, = json.loads(prod.run(['docker', 'inspect', CONTAINER]).stdout)
-    builder = inspected['HostConfig']
-    if not (0 < builder.get('Memory', 0) <= memory_limit and 0 < builder.get('NanoCpus', 0) <= 2000000000
-            and 0 < builder.get('PidsLimit', 0) <= 512 and builder.get('CpuQuota') == 0
-            and builder.get('CpuPeriod') == 0):
-        raise ValueError('bounded preview builder required')
-    networks = inspected.get('NetworkSettings', {}).get('Networks', {})
-    if builder.get('NetworkMode') != BUILD_NETWORK or set(networks) != {BUILD_NETWORK}:
-        raise ValueError('preview builder requires its dedicated build network')
-    network = checked_bridge(BUILD_NETWORK, 'br-oq-build')
-    if (networks[BUILD_NETWORK]['NetworkID'] != network['Id'] or not inspected['State']['Running']
-            or set(network['Containers']) != {inspected['Id']} or inspected['Name'] != '/' + CONTAINER):
-        raise ValueError('preview builder bridge membership changed')
-    # A matching local container alone says nothing about extra Buildx nodes.
-    check_builder_node(prod.run(['docker', 'buildx', 'inspect', BUILDER]).stdout.decode())
-
-
-def check_builder_node(output):
-    # Buildx inspect prints a text inventory. Reject duplicates (multiple nodes)
-    # and unknown formats instead of treating an unavailable node as local.
-    fields = {}
-    for line in output.splitlines():
-        key, sep, value = line.strip().partition(':')
-        if sep and key in {'Name', 'Driver', 'Nodes', 'Endpoint', 'Status', 'Driver Options'}:
-            fields.setdefault(key, []).append(value.strip())
-    options = fields.pop('Driver Options', [])
-    endpoints = fields.pop('Endpoint', [])
-    if (fields != {'Name': [BUILDER, NODE], 'Driver': ['docker-container'], 'Nodes': [''], 'Status': ['running']}
-            or endpoints not in (['unix:///var/run/docker.sock'], ['default']) or len(options) != 1):
-        raise ValueError('unexpected preview builder node')
-    networks = [opt for opt in shlex.split(options[0]) if opt.startswith('network=')]
-    if networks != ['network=' + BUILD_NETWORK]:
-        raise ValueError('unexpected preview builder network option')
 
 
 def shared_demo_web_build_args():
@@ -296,14 +184,14 @@ class PreviewRelease:
 
     def require_network(self):
         self.require_edge_filter()
-        require_host_network()
+        prod.require_host_network()
         # Compose creates internal networks on first start. Refuse older
         # pre-existing bridges which would bypass the scoped input hook.
         existing = prod.run(['docker', 'network', 'ls', '--format', '{{.Name}}']).stdout.decode().splitlines()
         for role in ('private', 'model', 'scan'):
             name = f'openqms-pr-{self.pr}_{role}'
             if name in existing:
-                checked_bridge(name, 'oqp-' + role[0] + self.pr, internal=True)
+                prod.checked_bridge(name, 'oqp-' + role[0] + self.pr, internal=True)
 
     @staticmethod
     def require_edge_filter():
@@ -312,7 +200,7 @@ class PreviewRelease:
         active = prod.run(['systemctl','is-active','openqms-preview-edge-bridge-firewall.service']).stdout
         if active.strip() != b'active':
             raise ValueError('preview bridge filtering service unavailable')
-        require_filter('preview-edge-bridge.nft', 'bridge', 'openqms_preview_edge', {'forward'})
+        prod.require_filter('preview-edge-bridge.nft', 'bridge', 'openqms_preview_edge', {'forward'})
 
     def settings(self):
         path = prod.regular(self.project / 'preview.env')
@@ -409,8 +297,8 @@ class PreviewRelease:
             if kind == 'web' and self.shared_lease is not None:
                 build_args = shared_demo_web_build_args()
             self.require_network()
-            require_builder(memory_limit)
-            prod.run(['docker','buildx','build','--builder',BUILDER,'--load','--label','org.opencontainers.image.revision='+self.sha,'--build-arg','RELEASE_SHA='+self.sha,*build_args,'-t',self.tags()[kind],'-f',str(self.source / dockerfile),str(self.source / context)])
+            prod.require_builder(memory_limit)
+            prod.run(['docker','buildx','build','--builder',prod.BUILDER,'--load','--label','org.opencontainers.image.revision='+self.sha,'--build-arg','RELEASE_SHA='+self.sha,*build_args,'-t',self.tags()[kind],'-f',str(self.source / dockerfile),str(self.source / context)])
         ids = self.image_ids()
         self.require_network()
         r6.verify_image(self, ids['backend'])

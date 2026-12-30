@@ -1,7 +1,7 @@
 """Bounded password verification, including unknown subjects."""
 import asyncio
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from threading import BoundedSemaphore
 
 from app.core.security import hash_password
@@ -18,7 +18,9 @@ class VerificationBusy(Exception):
 
 
 async def check_password(
-    password: str, stored: str | None, verify: Callable[[str, str], bool],
+    password: str,
+    stored: str | None | Callable[[], Awaitable[str | None]],
+    verify: Callable[[str, str], bool],
     *, slots: BoundedSemaphore = _LOGIN_SLOTS,
 ) -> bool:
     if not slots.acquire(blocking=False):
@@ -35,6 +37,10 @@ async def check_password(
             return False
 
     try:
+        # A lazy loader can reserve shared state only after local admission.
+        # Rejections and cancellations before dispatch also release this slot.
+        if callable(stored):
+            stored = await stored()
         work = asyncio.get_running_loop().run_in_executor(None, check)
     except BaseException:
         slots.release()

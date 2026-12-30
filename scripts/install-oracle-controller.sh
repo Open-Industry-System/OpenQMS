@@ -22,7 +22,7 @@ fi
 # Refuse legacy address pools before replacing the running ruleset. The
 # administrator drains previews and migrates the edge in a maintenance window.
 if docker network inspect openqms-preview-edge >/dev/null 2>&1; then
-  python3 -B - "$repo/scripts/oracle-preview-remote.py" <<'PYTHON'
+  python3 -B - "$repo/scripts/oracle-production-remote.py" <<'PYTHON'
 import runpy
 import sys
 
@@ -141,7 +141,7 @@ EOF
 sshd -t
 # Reload only after sshd validates; the operator retains their existing admin session.
 systemctl reload ssh
-# Resource-bounded isolated preview builder; no production app resources are reset.
+# Resource-bounded isolated production and preview builder; no production app resources are reset.
 if ! docker buildx inspect openqms-preview-builder >/dev/null 2>&1; then
   build_options=(--driver-opt "memory=$preview_memory" --driver-opt network=openqms-preview-build)
   docker buildx create --name openqms-preview-builder --driver docker-container "${build_options[@]}" >/dev/null
@@ -166,8 +166,8 @@ import sys
 
 remote = runpy.run_path('/usr/local/lib/openqms/oracle-production/scripts/oracle-preview-remote.py')
 remote['PreviewRelease'].require_edge_filter()
-remote['require_host_network']()
-remote['require_builder']({'2g': 2147483648, '3584m': 3758096384}[sys.argv[1]])
+remote['prod'].require_host_network()
+remote['prod'].require_builder({'2g': 2147483648, '3584m': 3758096384}[sys.argv[1]])
 PYVERIFY
 if [[ "$mac_preview" == true ]]; then
   printf '%s\n' 'Trusted Mac preview controller installed; start the dedicated preview gateway and verify the restricted preview key.'

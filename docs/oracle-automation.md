@@ -30,6 +30,10 @@
 
 外部基础镜像和数据服务使用 `tag@sha256:摘要`。升级时从官方仓库读取 OCI 索引，核对原始字节的 SHA-256 和所需平台清单，同步更新 Dockerfile、生产及预览 Compose 和部署测试库引用。生产构建前会与受信控制器逐字节比对两个 Dockerfile 和 Python 锁文件。应用服务只使用本机构建的镜像，保留发布版本、实际镜像 ID 及回滚校验。摘要验证保证内容与审核版本一致，上游发布者身份仍需在升级时核对。
 
+生产自动发布与预览共用隔离构建器 `openqms-preview-builder`。生产控制器在每次构建前核对本地 Docker 上下文、单个 Buildx 节点、独占构建网桥、实时 nftables 规则以及 2 GiB 内存、2 个 CPU、512 个进程的上限。检查失败立即停止。Compose 只解析生产配置，控制器仅向前端传递发布版本与启用演示时的公开参数。
+
+前端 Dockerfile、构建上下文过滤文件、包清单与锁文件均须匹配受信控制器。依赖必须来自 npm 官方仓库且锁定 SHA-512。下载时禁用安装脚本，复制源码后在无网络环境编译。更新依赖后运行 [生产构建回归](../tests/test_oracle_production_orchestrator.py) 及 [前端构建检查](../backend/tests/test_production_web_contract.py)。启用前按[预览网络升级步骤](oracle-preview-setup.md#preview-network-upgrade)确认网桥和规则已由管理员安装。
+
 ### 生产扫描器
 
 固定的 ClamAV 镜像为 `linux/amd64`。ARM64 宿主需要先验证 x86-64 兼容执行支持，使用 QEMU 时核对对应 binfmt 规则启用了 `F` 标志。生产健康检查向 `127.0.0.1:3310` 发送 PING 并校验 PONG，避免 `localhost` 优先解析到 IPv6。容器重建后按[附件扫描文档](development/agent-task-attachments.md)从后端核对引擎、病毒库、正常文件和 EICAR 测试结果。

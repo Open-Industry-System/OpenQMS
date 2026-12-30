@@ -23,26 +23,29 @@ async def test_platform_limit_precedes_password_hashing():
 
 
 @pytest.mark.asyncio
-async def test_platform_counters_normalize_account_and_commit_rejection():
+async def test_platform_ip_rejection_rolls_back_global_and_skips_account():
     from app.services.platform_login_limiter import consume_login_attempt, login_key
     db = AsyncMock()
-    db.execute.return_value = SimpleNamespace(scalar_one=lambda: 11)
+    db.scalar.side_effect = [object(), None]
     assert not await consume_login_attempt(db, "  Ops@Example.COM  ", "192.0.2.1")
-    params = [call.args[1] for call in db.execute.call_args_list if len(call.args) > 1]
-    assert len(params) == 1
-    assert params[0]["key_hash"] == login_key("192.0.2.1")
-    assert all("ops" not in p["key_hash"] for p in params)
-    assert db.commit.await_count == 2
+    params = [call.args[1] for call in db.scalar.call_args_list]
+    assert [p["kind"] for p in params] == ["platform", "ip"]
+    assert params[1]["digest"] == login_key("192.0.2.1")
+    assert all("ops" not in p["digest"] for p in params)
+    db.commit.assert_awaited_once()  # expiry cleanup only
+    db.rollback.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_platform_normalizes_account_after_allowed_ip():
     from app.services.platform_login_limiter import consume_login_attempt, login_key
     db = AsyncMock()
-    db.execute.return_value = SimpleNamespace(scalar_one=lambda: 1)
+    db.scalar.return_value = object()
     assert await consume_login_attempt(db, "  Ops@Example.COM  ", "192.0.2.1")
-    params = [call.args[1] for call in db.execute.call_args_list if len(call.args) > 1]
-    assert params[1]["key_hash"] == login_key("ops@example.com")
+    params = [call.args[1] for call in db.scalar.call_args_list]
+    assert [p["kind"] for p in params] == ["platform", "ip", "account"]
+    assert params[2]["digest"] == login_key("ops@example.com")
+    assert db.commit.await_count == 2
 
 
 def test_platform_migration_skips_tenant_schema():
@@ -138,3 +141,62 @@ async def test_cancelled_verification_does_not_release_a_running_thread():
     assert await asyncio.to_thread(slots.acquire, timeout=3)
     slots.release()
     assert not await check_password("input", None, lambda *_: True, slots=slots)
+
+
+@pytest.mark.parametrize(("email", "password"), [
+    ("no-domain", "example"), ("ops@x@y", "example"), ("ops @internal", "example"),
+    ("a" * 99 + "@x", "example"), ("a\x00@x", "example"),
+    ("ops@example.com", ""), ("ops@example.com", "a" * 73),
+    ("ops@example.com", "密" * 25),
+])
+def test_platform_login_rejects_invalid_identity_or_bcrypt_length(email, password):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        PlatformLoginRequest(email=email, password=password)
+
+
+def test_platform_login_preserves_stored_case_and_bcrypt_boundary():
+    email = "A" * 98 + "@x"
+    login = PlatformLoginRequest(email=email, password="密" * 24)
+    assert login.email == email and login.password == "密" * 24
+
+
+@pytest.mark.asyncio
+async def test_platform_busy_never_allocates_counters_and_rejection_releases_slot(monkeypatch):
+    from threading import BoundedSemaphore
+
+    from app.core.password_checks import check_password
+
+    slot = BoundedSemaphore(1)
+    monkeypatch.setattr(auth, "check_password", lambda *args: check_password(*args, slots=slot))
+    login = PlatformLoginRequest(email="ops@example.com", password="example")
+    request = SimpleNamespace(client=SimpleNamespace(host="192.0.2.1"))
+    consume = AsyncMock(return_value=False)
+    monkeypatch.setattr("app.services.platform_login_limiter.consume_login_attempt", consume)
+    db = AsyncMock()
+    with slot:
+        with pytest.raises(HTTPException) as busy:
+            await auth.platform_login(login, request, db)
+    assert busy.value.status_code == 429 and busy.value.headers["Retry-After"] == "1"
+    consume.assert_not_awaited()
+    db.execute.assert_not_awaited()
+    for _ in range(2):
+        with pytest.raises(HTTPException) as limited:
+            await auth.platform_login(login, request, db)
+        assert limited.value.status_code == 429 and limited.value.headers["Retry-After"] == "300"
+    assert consume.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_platform_limiter_database_timeout_fails_closed():
+    login = PlatformLoginRequest(email="ops@example.com", password="example")
+    request = SimpleNamespace(client=SimpleNamespace(host="192.0.2.1"))
+    db = AsyncMock()
+    db.execute.side_effect = TimeoutError
+    with patch.object(auth, "verify_password") as verify:
+        with pytest.raises(HTTPException) as error:
+            await auth.platform_login(login, request, db)
+    assert error.value.status_code == 503
+    db.rollback.assert_awaited_once()
+    verify.assert_not_called()

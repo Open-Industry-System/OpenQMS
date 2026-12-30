@@ -210,22 +210,22 @@ class PreviewRemoteTests(unittest.TestCase):
                                    (True, 'd' * 32, 3758096384)):
             obj = m.PreviewRelease('12', 'a' * 40, 'b' * 64, 'c' * 64, shared_lease=lease)
             config = {'Memory': memory, 'NanoCpus': 2000000000, 'PidsLimit': 512, 'CpuQuota': 0, 'CpuPeriod': 0}
-            config['NetworkMode'] = m.BUILD_NETWORK
+            config['NetworkMode'] = m.prod.BUILD_NETWORK
             def inspected(argv):
                 if argv[:2] == ['docker', 'inspect']:
                     return Mock(stdout=json.dumps([{
-                        'HostConfig': config, 'Name': '/' + m.CONTAINER, 'Id': 'a' * 64,
-                        'NetworkSettings': {'Networks': {m.BUILD_NETWORK: {'NetworkID': 'f' * 64}}},
+                        'HostConfig': config, 'Name': '/' + m.prod.CONTAINER, 'Id': 'a' * 64,
+                        'NetworkSettings': {'Networks': {m.prod.BUILD_NETWORK: {'NetworkID': 'f' * 64}}},
                         'State': {'Running': True},
                     }]))
                 if argv[:3] == ['docker', 'network', 'inspect']:
                     return Mock(stdout=json.dumps([{
-                        'Name': m.BUILD_NETWORK, 'Driver': 'bridge', 'EnableIPv6': False, 'Internal': False,
+                        'Name': m.prod.BUILD_NETWORK, 'Driver': 'bridge', 'EnableIPv6': False, 'Internal': False,
                         'Options': {'com.docker.network.bridge.name': 'br-oq-build'},
                         'Containers': {'a' * 64: {}}, 'Id': 'f' * 64,
                     }]))
                 if argv[:3] == ['docker', 'buildx', 'inspect']:
-                    self.assertEqual(argv, ['docker', 'buildx', 'inspect', m.BUILDER])
+                    self.assertEqual(argv, ['docker', 'buildx', 'inspect', m.prod.BUILDER])
                     return Mock(stdout=b'Name: openqms-preview-builder\nDriver: docker-container\nNodes:\n'
                                 b'Name: openqms-preview-builder0\nEndpoint: default\nStatus: running\n'
                                 b'Driver Options: network="openqms-preview-build" memory="2g"\n')
@@ -278,7 +278,7 @@ class PreviewRemoteTests(unittest.TestCase):
 
     def _check_builder_networks(self, obj):
         for network_mode, networks in (('bridge', {'bridge': {}}),
-                                       (m.BUILD_NETWORK, {m.BUILD_NETWORK: {}, 'bridge': {}})):
+                                       (m.prod.BUILD_NETWORK, {m.prod.BUILD_NETWORK: {}, 'bridge': {}})):
             config = {'Memory': 2147483648, 'NanoCpus': 2000000000, 'PidsLimit': 512,
                       'CpuQuota': 0, 'CpuPeriod': 0, 'NetworkMode': network_mode}
             builder = {'HostConfig': config, 'NetworkSettings': {'Networks': networks}}

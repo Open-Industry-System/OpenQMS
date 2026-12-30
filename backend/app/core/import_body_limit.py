@@ -7,6 +7,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from starlette.formparsers import MultiPartException
 from starlette.responses import JSONResponse
+from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.utils.excel import MAX_UPLOAD_BYTES
@@ -42,14 +43,20 @@ def request_limit(method: str, path: str) -> int:
         return upload_limit
     if method == "PUT" and re.fullmatch(r"/api/fmea/[^/]+/?", path):
         return MAX_FMEA_REQUEST_BYTES
+    if method == "POST" and path.rstrip("/") == "/api/platform/auth/login":
+        return 4096
     if path.startswith(("/api/erp/", "/api/mes/")):
         return MAX_CONNECTOR_BYTES
     return MAX_API_BYTES
 
 
 async def bounded_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    path = get_route_path(request.scope)
+    if path.rstrip("/") == "/api/platform/auth/login":
+        # FastAPI's default validation response includes rejected credentials.
+        return JSONResponse({"detail": "Invalid login request"}, status_code=422)
     # Never echo an entire rejected graph or connector payload in a validation response.
-    if not request.url.path.startswith(("/api/fmea/", "/api/erp/", "/api/mes/")):
+    if not path.startswith(("/api/fmea/", "/api/erp/", "/api/mes/")):
         return await request_validation_exception_handler(request, exc)
     detail = [
         {"type": error["type"], "loc": error["loc"], "msg": error["msg"][:512]}
@@ -70,7 +77,7 @@ class ImportBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        method, path = scope["method"], scope["path"]
+        method, path = scope["method"], get_route_path(scope)
         importing = method == "POST" and _IMPORT_PATH.fullmatch(path)
         limit = self.max_body_bytes if importing else request_limit(method, path)
         code = "IMPORT_BODY_LIMIT" if importing else "REQUEST_BODY_LIMIT"

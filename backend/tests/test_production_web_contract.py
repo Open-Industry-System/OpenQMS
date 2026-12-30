@@ -145,7 +145,12 @@ def test_production_dockerfile_keeps_disabled_demo_credentials_out_of_vite_and_f
     dockerfile = (FRONTEND / "Dockerfile.prod").read_text()
 
     assert re.search(r"^FROM node:20-alpine@sha256:[a-f0-9]{64} AS build$", dockerfile, re.M)
-    assert "RUN npm ci" in dockerfile
+    assert "RUN npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/" in dockerfile
+    # All RUNs that can see candidate source (including both demo variants)
+    # must execute offline, irrespective of the selected builder.
+    compiled = dockerfile.split("COPY frontend/ ./", 1)[1]
+    commands = re.findall(r"^RUN .*", compiled, re.M)
+    assert commands and all(command.startswith("RUN --network=none ") for command in commands)
     assert "COPY frontend/package.json frontend/package-lock.json ./" in dockerfile
     assert "COPY frontend/ ./" in dockerfile
     assert "EXPOSE 80 443 8080" in dockerfile
@@ -211,7 +216,7 @@ def test_frontend_build_keeps_memory_budget_out_of_runtime_image():
     assert go_memory is not None and 0 < int(go_memory.group(1)) <= 128
     assert budget.get("GOMAXPROCS") == "2"
     assert build_stage.index("RUN npm ci") < build_stage.index("COPY frontend/ ./") < build_env.start()
-    assert build_env.end() < build_stage.index('RUN if [ "$VITE_PUBLIC_DEMO_ENABLED"')
+    assert build_env.end() < build_stage.index('RUN --network=none if [ "$VITE_PUBLIC_DEMO_ENABLED"')
     assert all(name not in final_stage for name in ("NODE_OPTIONS", "GOMEMLIMIT", "GOMAXPROCS"))
 
 

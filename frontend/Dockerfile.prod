@@ -2,7 +2,8 @@ FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb836
 WORKDIR /app
 
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+# Only package metadata is present during retrieval. Never execute install hooks.
+RUN npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
 
 COPY frontend/ ./
 # Leave headroom for Vite's native allocations and the esbuild subprocess.
@@ -15,7 +16,8 @@ ARG VITE_PUBLIC_DEMO_USERNAME=
 ARG VITE_PUBLIC_DEMO_PASSWORD=
 ARG VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS=
 ARG VITE_A7S_ENABLED=false
-RUN if [ "$VITE_PUBLIC_DEMO_ENABLED" = "true" ]; then \
+# All candidate scripts, including prebuild/postbuild, execute offline.
+RUN --network=none if [ "$VITE_PUBLIC_DEMO_ENABLED" = "true" ]; then \
       VITE_PUBLIC_DEMO_ENABLED=$VITE_PUBLIC_DEMO_ENABLED \
       VITE_PUBLIC_DEMO_USERNAME=$VITE_PUBLIC_DEMO_USERNAME \
       VITE_PUBLIC_DEMO_PASSWORD=$VITE_PUBLIC_DEMO_PASSWORD \
