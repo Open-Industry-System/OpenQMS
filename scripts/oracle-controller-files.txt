@@ -3,6 +3,7 @@ backend/requirements.lock
 compose.preview.yml
 deploy/model-relay.py
 deploy/preview-Caddyfile
+deploy/preview-edge-bridge.nft
 deploy/preview-edge.override.yml
 deploy/preview-network.nft
 deploy/production-edge-Caddyfile

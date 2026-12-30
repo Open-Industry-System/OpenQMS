@@ -13,7 +13,9 @@ services:
     volumes:
       - /etc/openqms/mac-preview-edge-Caddyfile:/etc/caddy/Caddyfile:ro
       - /etc/openqms/preview-routes:/etc/openqms/preview-routes:ro
-    networks: [edge]
+    networks:
+      edge:
+        ipv4_address: 10.203.101.2
 networks:
   edge:
     external: true

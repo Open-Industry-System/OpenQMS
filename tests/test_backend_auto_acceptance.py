@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from test_oracle_ci_gate import BASE, HEAD, REPO, SHA, archive, pr as example_pr, preview_api
+from test_oracle_ci_gate import BASE, HEAD, REPO, SHA, archive, pr as example_pr, preview_api, producer_entries
 from test_pr_impact_review import SHARED
 
 
@@ -78,7 +78,7 @@ def files_and_blobs(api, changed):
             api.data[f'/git/blobs/{sha}'] = dict(sha=sha, encoding='base64', size=len(content),
                                                 content=base64.b64encode(content).decode())
     for ref, tree in zip((BASE, HEAD), trees):
-        api.data[f'/git/trees/{ref}?recursive=1'] = dict(tree=tree, truncated=False)
+        api.data[f'/git/trees/{ref}?recursive=1'] = dict(tree=tree + producer_entries(), truncated=False)
     api.data[f'/compare/{BASE}...{HEAD}?per_page=1'] = dict(files=comparison)
     api.data['/pulls/7']['changed_files'] = len(comparison)
     return comparison
@@ -238,7 +238,7 @@ def test_non_text_has_a_stable_error(raw):
 @pytest.mark.parametrize('problem', [
     None, 'newer-failure', 'rerun', 'expired', 'wrong-merge', 'foreign', 'missing-job',
     'forged-origin', 'missing-regression', 'unrelated-tests', 'partial-regression',
-    'skipped-regression', 'no-ci', 'stale-checkout', 'draft',
+    'changed-producer', 'skipped-regression', 'no-ci', 'stale-checkout', 'draft',
 ])
 def test_status_only_completes_after_current_ci_and_no_human_or_queue(api, problem, monkeypatch):
     pr = api.data['/pulls/7']
@@ -249,6 +249,8 @@ def test_status_only_completes_after_current_ci_and_no_human_or_queue(api, probl
         ci_list['workflow_runs'].append(dict(ci_list['workflow_runs'][0], id=43, run_number=51))
         ci_list['total_count'] = 2
         api.data['/actions/runs/43'] = dict(ci, id=43, conclusion='failure')
+    elif problem == 'changed-producer':
+        api.data[f'/git/trees/{SHA}?recursive=1']['tree'][0]['sha'] = 'f' * 40
     elif problem == 'rerun':
         ci['run_attempt'] += 1
     elif problem == 'expired':

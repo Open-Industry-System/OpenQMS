@@ -196,6 +196,7 @@ def verified_ci(api, run_id, repository):
     default=info['default_branch']
     run=api.get(f'/actions/runs/{run_id}')
     validate_run(run, repository)
+    require(run.get('id') == run_id, 'unexpected CI run')
     pr=None; permission=None
     if run.get('event') == 'pull_request':
         linked=run.get('pull_requests', [])
@@ -215,6 +216,88 @@ def verified_ci(api, run_id, repository):
         permission=api.get(f'/collaborators/{login}/permission')['permission']
         validate_preview(run, repository, default, pr, permission)
     return default, run, pr, permission
+
+
+# GitHub serves these objects at immutable revisions. Never consult a manifest,
+# digest or list of changed files supplied by the receipt producer itself.
+CI_PRODUCERS = {
+    '.github/workflows/test.yml', 'Makefile', 'scripts/module_gates.py',
+    'scripts/ci/backend_gate.py', 'scripts/ci/backend_route.py', 'scripts/backend-auto-acceptance.json',
+    'backend/tests/e2e/capa_outcome_runner.py', 'backend/tests/ci/acceptance_evidence.py',
+    'backend/tests/ci/gate_results.py', 'backend/tests/ci/backend_groups.py',
+    'backend/tests/conftest.py', 'backend/requirements.txt',
+    'frontend/package.json', 'frontend/package-lock.json',
+}
+CI_SUPPORT = {
+    'GNUmakefile', 'makefile', 'scripts/__init__.py', 'backend/tests/__init__.py',
+    'backend/tests/e2e/__init__.py', 'backend/pi-agent/package.json',
+    'backend/pi-agent/package-lock.json', 'sdk/python/pyproject.toml',
+}
+
+
+def producer_manifest(api, revision):
+    require(re.fullmatch('[0-9a-f]{40}', revision), 'invalid CI producer revision')
+    result = api.get(f'/git/trees/{revision}?recursive=1')
+    require(result.get('truncated') is False, 'incomplete CI producer tree')
+    manifest = {}
+    for entry in result['tree']:
+        path = entry['path']
+        if entry['type'] == 'tree':
+            continue
+        if not (path in CI_PRODUCERS or path in CI_SUPPORT
+                or path.startswith(('.github/actions/', 'scripts/ci/', 'backend/tests/ci/'))
+                or PurePosixPath(path).name in {
+                    'sitecustomize.py', 'usercustomize.py', 'conftest.py', 'pytest.ini',
+                    'pyproject.toml', 'setup.cfg', '.npmrc', '.gitattributes',
+                }):
+            continue
+        require(path not in manifest and entry['type'] == 'blob'
+                and entry['mode'] in ('100644', '100755')
+                and re.fullmatch('[0-9a-f]{40}', entry['sha']), 'unsafe CI producer entry')
+        manifest[path] = entry['mode'], entry['sha']
+    require(CI_PRODUCERS <= manifest.keys(), 'missing CI producer')
+    return manifest
+
+
+def verify_producers(api, run, base, head, merge):
+    workflow = api.get('/actions/workflows/test.yml')
+    require(workflow.get('path') == run['path'] and type(workflow.get('id')) is int
+            and workflow['id'] == run.get('workflow_id'), 'unexpected CI producer workflow')
+    trusted = producer_manifest(api, base)
+    for revision in (head, merge):
+        require(producer_manifest(api, revision) == trusted,
+                'CI producer changes must land on the trusted default branch before preview')
+
+
+def maintainer(api, login):
+    require(re.fullmatch(r'[A-Za-z0-9-]+(?:\[bot\])?', login), 'invalid review identity')
+    role = api.get(f'/collaborators/{login}/permission')
+    return (role.get('permission') in {'admin', 'maintain'}
+            or role.get('permission') == 'write' and role.get('role_name') == 'maintain')
+
+
+def verify_preview_authority(api, pr, run):
+    """Tested application code still executes on CI runners. A writer alone
+    cannot turn that execution into authority to deploy on protected hosts."""
+    author = pr['user']['login']
+    # Only the original actor counts, never the user requesting a rerun.
+    actor = (run.get('actor') or {}).get('login')
+    require(isinstance(actor, str) and actor, 'missing original CI run actor')
+    if maintainer(api, author) and (author == actor or maintainer(api, actor)):
+        return
+    reviews = api.get(f'/pulls/{pr["number"]}/reviews?per_page=100')
+    require(isinstance(reviews, list) and len(reviews) < 100, 'incomplete preview review history')
+    # The API returns reviews chronologically. Later dismissals or requests
+    # for changes supersede an earlier approval by the same reviewer.
+    latest = {}
+    for review in reviews:
+        if review.get('user') and review['state'] in {'APPROVED', 'DISMISSED', 'CHANGES_REQUESTED'}:
+            latest[review['user']['login'].lower()] = review
+    for login, review in latest.items():
+        if (login not in {author.lower(), actor.lower()} and review['state'] == 'APPROVED'
+                and review['commit_id'] == pr['head']['sha'] and maintainer(api, login)):
+            return
+    raise ValueError('preview requires independent maintainer review of current PR head')
 
 
 def verified_candidate(api, run_id, repository):
@@ -249,7 +332,7 @@ def verify(api, run_id, repository):
             latest = latest_pr_ci(api, pr['head']['sha'])
             if (run['id'], run['run_attempt']) != (latest['id'], latest['run_attempt']):
                 raise PreviewNotRequired('等待当前 CI 尝试，旧回执不参与排队')
-            receipts = verify_ci_evidence(api, run, current, extra_jobs=BACKEND_AUTO_JOBS)
+            receipts = verify_ci_evidence(api, run, current, pr=pr, extra_jobs=BACKEND_AUTO_JOBS)
             if latest_pr_ci(api, pr['head']['sha']) != latest:
                 raise PreviewNotRequired('等待最新 CI 尝试，旧回执不参与排队')
             try:
@@ -263,12 +346,15 @@ def verify(api, run_id, repository):
         elif not decision.human:
             raise PreviewNotRequired(decision.reason)
         acceptance['validate_plan'](api, pr, merge_sha=current)
+        verify_preview_authority(api, pr, run)
     if receipts is None:
-        verify_ci_evidence(api, run, current)
+        verify_ci_evidence(api, run, current, pr=pr)
     return plan
 
 
-def verify_ci_evidence(api, run, current, *, extra_jobs=()):
+def verify_ci_evidence(api, run, current, *, pr, extra_jobs=()):
+    if pr is not None:
+        verify_producers(api, run, pr['base']['sha'], pr['head']['sha'], current)
     run_id = run['id']
     jobs=api.get(f'/actions/runs/{run_id}/attempts/{run["run_attempt"]}/jobs?per_page=100')
     require(jobs['total_count'] == len(jobs['jobs']) <= 100, 'incomplete or oversized job list')
@@ -342,7 +428,7 @@ def verify_backend_acceptance(api, pr, *, workflow_sha, gate):
             and current['base']['sha'] == base and current['head']['sha'] == head
             and current.get('body') == pr.get('body') and not current.get('draft'), 'PR changed or is draft')
     require(run['id'] == latest['id'] and run['run_attempt'] == latest['run_attempt'], 'CI attempt changed')
-    receipts = verify_ci_evidence(api, run, plan['sha'], extra_jobs=BACKEND_AUTO_JOBS)
+    receipts = verify_ci_evidence(api, run, plan['sha'], pr=current, extra_jobs=BACKEND_AUTO_JOBS)
     # Re-read after downloading evidence. The CI may have restarted, or the
     # branch or merge ref may have advanced while the receipts were checked.
     require(latest_pr_ci(api, head) == latest, 'latest CI run changed')

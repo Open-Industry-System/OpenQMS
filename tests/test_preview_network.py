@@ -102,9 +102,10 @@ def test_firewall_restricts_both_internet_bridges_and_protects_host():
     assert internet.endswith('tcp dport { 53, 80, 443 } accept\n        udp dport 53 accept\n        drop')
 
 
-@pytest.mark.parametrize('mutation', ['bridge', 'ipv6', 'internal', 'driver'])
+@pytest.mark.parametrize('mutation', ['bridge', 'ipv6', 'internal', 'driver', 'legacy', 'pool', 'ipam'])
 def test_named_but_unfiltered_network_cannot_be_reused(remote, monkeypatch, mutation):
     row = {'Name': 'openqms-preview-edge', 'Driver': 'bridge', 'EnableIPv6': False, 'Internal': False,
+           'IPAM': {'Driver': 'default', 'Config': [remote.EDGE_IPAM.copy()]},
            'Id': '1' * 64, 'Options': {'com.docker.network.bridge.name': 'br-oq-edge'}}
     monkeypatch.setattr(remote.prod, 'run', lambda argv: result([row]))
     remote.checked_bridge(row['Name'], 'br-oq-edge')
@@ -114,6 +115,12 @@ def test_named_but_unfiltered_network_cannot_be_reused(remote, monkeypatch, muta
         row['EnableIPv6'] = True
     elif mutation == 'internal':
         row['Internal'] = True
+    elif mutation == 'legacy':
+        row.pop('IPAM')
+    elif mutation == 'pool':
+        row['IPAM']['Config'][0]['IPRange'] = '10.203.101.0/27'
+    elif mutation == 'ipam':
+        row['IPAM']['Driver'] = 'other'
     else:
         row['Driver'] = 'macvlan'
     with pytest.raises(ValueError):
@@ -187,3 +194,54 @@ Platforms: linux/arm64
     remote.check_builder_node(output)
     with pytest.raises(ValueError):
         remote.check_builder_node(output.replace(old, new))
+
+
+def test_gateway_and_web_slots_are_reserved_in_trusted_compose_and_installer(remote):
+    def networks(file, service):
+        return yaml.safe_load((ROOT / file).read_text())['services'][service]['networks']
+
+    assert networks('deploy/preview-edge.override.yml', 'web') == {
+        'openqms_internal': {'ipv4_address': '172.30.0.10'},
+        'preview_edge': {'ipv4_address': remote.EDGE_GATEWAY},
+    }
+    assert networks('deploy/mac-preview-edge.compose.yml', 'gateway')['edge']['ipv4_address'] == remote.EDGE_GATEWAY
+    assert networks('compose.preview.yml', 'web')['edge'] == {
+        'ipv4_address': '${PREVIEW_WEB_IP:?}', 'aliases': ['openqms-pr-${PR_NUMBER}-web'],
+    }
+    preview = yaml.safe_load((ROOT / 'compose.preview.yml').read_text())['services']
+    for name in ('web', 'db-tunnel'):
+        service = preview[name]
+        assert service['cap_drop'] == ['ALL'] and not service.get('cap_add') and not service.get('privileged')
+    assert set(remote.WEB_SLOTS) == {'25432', '25433'}
+    reserved = {remote.EDGE_GATEWAY, *remote.WEB_SLOTS.values(), remote.EDGE_IPAM['Gateway']}
+    assert len(reserved) == 4
+    for address in map(ipaddress.ip_address, reserved):
+        assert address in ipaddress.ip_network(remote.EDGE_IPAM['Subnet'])
+        assert address not in ipaddress.ip_network(remote.EDGE_IPAM['IPRange'])
+    installer = (ROOT / 'scripts/install-oracle-controller.sh').read_text()
+    assert '--subnet {Subnet} --gateway {Gateway} --ip-range {IPRange}'.format(**remote.EDGE_IPAM) in installer
+    bundle = (ROOT / 'scripts/oracle-controller-files.txt').read_text().splitlines()
+    for name in ('preview-edge-bridge.nft', 'preview-network.nft'):
+        assert 'deploy/' + name in bundle
+
+
+def test_same_bridge_only_accepts_gateway_to_web_and_established_replies(remote):
+    gateway = remote.EDGE_GATEWAY
+    slots = '{ ' + ', '.join(remote.WEB_SLOTS.values()) + ' }'
+    allow = [
+        f'ip saddr {gateway} ip daddr {slots} tcp dport 8080 ct direction original ct state new,established accept',
+        f'ip saddr {slots} ip daddr {gateway} tcp sport 8080 ct direction reply ct state established accept',
+    ]
+    bridge = (ROOT / 'deploy/preview-edge-bridge.nft').read_text().split('policy accept;', 1)[1]
+    scope = 'meta ibrname "br-oq-edge" meta obrname "br-oq-edge" '
+    assert [line.strip() for line in bridge.splitlines() if line.strip() and not line.strip().startswith(('#', '}'))] == [
+        scope + 'ether type arp accept', *(scope + 'ether type ip ' + rule for rule in allow), scope + 'counter drop',
+    ]
+    forward = RULES.read_text().split('chain forward {', 1)[1].split('policy accept;', 1)[1]
+    scope = 'iifname "br-oq-edge" oifname "br-oq-edge" '
+    before_egress = forward.split('iifname { "br-oq-build", "br-oq-edge" } ct direction reply', 1)[0]
+    assert [line.strip() for line in before_egress.splitlines() if line.strip().endswith(('accept', 'drop'))] == [
+        'iifname "oqp-*" oifname != "oqp-*" drop',
+        'iifname { "br-oq-build", "br-oq-edge" } meta nfproto ipv6 drop',
+        *(scope + rule for rule in allow), scope + 'drop',
+    ]

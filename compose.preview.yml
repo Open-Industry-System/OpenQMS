@@ -201,6 +201,7 @@ services:
     networks:
       private: {}
       edge:
+        ipv4_address: ${PREVIEW_WEB_IP:?}
         aliases: ['openqms-pr-${PR_NUMBER}-web']
     depends_on:
       backend: {condition: service_healthy}

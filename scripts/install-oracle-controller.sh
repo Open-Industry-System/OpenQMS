@@ -19,6 +19,16 @@ if [[ "$mac_preview" == true ]]; then
   preview_memory=3584m
   ssh_permit_open='127.0.0.1:25432 127.0.0.1:25433'
 fi
+# Refuse legacy address pools before replacing the running ruleset. The
+# administrator drains previews and migrates the edge in a maintenance window.
+if docker network inspect openqms-preview-edge >/dev/null 2>&1; then
+  python3 -B - "$repo/scripts/oracle-preview-remote.py" <<'PYTHON'
+import runpy
+import sys
+
+runpy.run_path(sys.argv[1])['checked_bridge']('openqms-preview-edge', 'br-oq-edge')
+PYTHON
+fi
 # Only this reviewed administrative installation changes the host ruleset.
 install -d -m 0755 -o root -g root /etc/openqms
 install -m 0644 -o root -g root "$repo/deploy/preview-edge-bridge.nft" "$repo/deploy/preview-network.nft" /etc/openqms/
@@ -30,7 +40,11 @@ systemctl restart openqms-preview-edge-bridge-firewall.service
 for scope in edge build; do
   network="openqms-preview-$scope"
   if ! docker network inspect "$network" >/dev/null 2>&1; then
-    docker network create --driver bridge --opt "com.docker.network.bridge.name=br-oq-$scope" "$network" >/dev/null
+    ipam=()
+    if [[ "$scope" == edge ]]; then
+      ipam=(--subnet 10.203.101.0/27 --gateway 10.203.101.1 --ip-range 10.203.101.16/29)
+    fi
+    docker network create --driver bridge "${ipam[@]}" --opt "com.docker.network.bridge.name=br-oq-$scope" "$network" >/dev/null
   fi
   [[ "$(docker network inspect --format '{{.Driver}} {{index .Options "com.docker.network.bridge.name"}} {{.EnableIPv6}}' "$network")" == "bridge br-oq-$scope false" ]] || {
     echo "Administrator review required for existing preview network $network" >&2

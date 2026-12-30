@@ -190,7 +190,11 @@ def test_r6_rollout_requires_a_healthy_loopback_in_the_exact_backend_namespace(m
     browser = dict(R6_REPORT_ID='report', R6_FMEA_ID='source', R6_BROWSER_EXPIRES='3600')
     monkeypatch.setattr(globals_['r6'], 'browser_inputs', lambda *_: browser)
     release = SimpleNamespace(pr='46', control=ROOT, shared_lease=NEW)
+    release.settings = lambda: {'PREVIEW_DB_PORT': '25433'}
     web = rows[2]
+    web['HostConfig'] = {'CapDrop': ['ALL']}
+    web['NetworkSettings'] = {'Networks': {'openqms-pr-46_private': {},
+                                           'openqms-preview-edge': {'IPAddress': '10.203.101.9'}}}
     web['Mounts'] = [dict(Type='bind', Source=str(ROOT / 'deploy/r6-preview/Caddyfile'),
                            Destination='/etc/caddy/Caddyfile', RW=False)]
     with pytest.raises(ValueError, match='browser gate'):

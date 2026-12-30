@@ -252,3 +252,94 @@ async def test_worker_applies_mixed_case_checks_and_keeps_binary_media():
     rejected = remap_sheet("xl/worksheets/sheet1.XML", ("xl/_rels/extra.RELS", b"<!DOCTYPE root><root/>"))
     with pytest.raises(excel.ExcelParseError, match="实体声明"):
         await excel_jobs.parse_upload(uuid4(), rejected, {}, [])
+
+
+def xml_parts(*parts):
+    out = BytesIO()
+    with ZipFile(out, "w") as archive:
+        for i, xml in enumerate(parts):
+            archive.writestr(f"custom/{i}.data", xml.encode("utf-16"))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(("limit", "fragment", "message"), [
+    ("MAX_XML_ELEMENTS", "<unknown/>", "元素"),
+    ("MAX_XML_TEXT_CHARS", '<unknown a="字">x<b/>y</unknown>', "文本"),
+    ("MAX_SHARED_STRINGS", '<sst count="0" uniqueCount="0"><si/></sst>', "共享字符串"),
+    ("MAX_RICH_TEXT_RUNS", "<is><r><t>x</t></r></is>", "富文本"),
+    ("MAX_RICH_TEXT_RUNS", "<si><rPh/></si>", "富文本"),
+    ("MAX_STYLE_RECORDS", "<fonts><font/></fonts>", "样式"),
+    ("MAX_STYLE_RECORDS", "<fonts><other/></fonts>", "样式"),
+    ("MAX_STYLE_RECORDS", "<fills><fill/></fills>", "样式"),
+    ("MAX_STYLE_RECORDS", "<borders><border/></borders>", "样式"),
+    ("MAX_STYLE_RECORDS", "<cellXfs><xf/></cellXfs>", "样式"),
+    ("MAX_STYLE_RECORDS", "<cellStyleXfs><xf/></cellStyleXfs>", "样式"),
+    ("MAX_STYLE_RECORDS", "<numFmts><numFmt/></numFmts>", "样式"),
+    ("MAX_STYLE_RECORDS", "<cellStyles><cellStyle/></cellStyles>", "样式"),
+    ("MAX_STYLE_RECORDS", "<dxfs><dxf/></dxfs>", "样式"),
+    ("MAX_DEFINED_NAMES", "<definedNames><definedName/></definedNames>", "定义名称"),
+    ("MAX_PACKAGE_RECORDS", "<Relationships><Relationship/></Relationships>", "关系"),
+    ("MAX_PACKAGE_RECORDS", "<Types><Override/></Types>", "关系"),
+])
+def test_workbook_counts_actual_records_across_xml_parts(monkeypatch, limit, fragment, message):
+    # Each part alone is exactly at its limit, despite the unconventional path and encoding.
+    monkeypatch.setattr(excel, limit, 3 if limit == "MAX_XML_TEXT_CHARS" else 1)
+    excel._validate_archive(xml_parts(fragment))
+    with patch("openpyxl.load_workbook") as loader:
+        with pytest.raises(excel.ExcelParseError, match=message):
+            excel.parse_upload(xml_parts(fragment, fragment), {})
+        loader.assert_not_called()
+
+
+def test_deep_xml_is_rejected_before_openpyxl(monkeypatch):
+    monkeypatch.setattr(excel, "MAX_XML_DEPTH", 2)
+    with patch("openpyxl.load_workbook") as loader:
+        with pytest.raises(excel.ExcelParseError, match="嵌套"):
+            excel.parse_upload(xml_parts("<a><b><c/></b></a>"), {})
+        loader.assert_not_called()
+
+
+def shared_strings_workbook():
+    out = BytesIO()
+    with ZipFile(BytesIO(workbook([["name"], ["supplier"]]))) as original, ZipFile(out, "w") as target:
+        for entry in original.namelist():
+            data = original.read(entry)
+            if entry == "[Content_Types].xml":
+                data = data.replace(
+                    b"</Types>", b'<Override PartName="/custom/strings.bin" ContentType="application/'
+                    b'vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>',
+                )
+            elif entry == "xl/worksheets/sheet1.xml":
+                data = data.replace(b't="inlineStr"><is><t>supplier</t></is>', b't="s"><v>0</v>')
+            target.writestr(entry, data)
+        target.writestr(
+            "custom/strings.bin",
+            b'<s:sst xmlns:s="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="0">'
+            b"<s:si><s:t>vendor</s:t></s:si></s:sst>",
+        )
+    return out.getvalue()
+
+
+def test_content_type_directed_shared_strings_are_bounded(monkeypatch):
+    raw = shared_strings_workbook()
+    assert excel.parse_upload(raw, {"name": "name"}) == [{"_row": 2, "name": "vendor"}]
+    monkeypatch.setattr(excel, "MAX_SHARED_STRINGS", 0)
+    with patch("openpyxl.load_workbook") as loader:
+        with pytest.raises(excel.ExcelParseError, match="共享字符串"):
+            excel.parse_upload(raw, {})
+        loader.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_worker_enforces_style_budget():
+    from uuid import uuid4
+
+    from app.services import excel_jobs
+
+    raw = xml_parts('<cellXfs count="1">' + "<xf/>" * (excel.MAX_STYLE_RECORDS + 1) + "</cellXfs>")
+    user = uuid4()
+    with pytest.raises(excel.ExcelParseError, match="样式"):
+        await excel_jobs.parse_upload(user, raw, {}, [])
+    assert await excel_jobs.parse_upload(user, shared_strings_workbook(), {"name": "name"}, ["name"]) == [
+        {"_row": 2, "name": "vendor"}
+    ]

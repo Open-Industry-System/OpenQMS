@@ -115,7 +115,7 @@ def test_preview_replaces_ambient_settings_and_scopes_to_release(tmp_path, monke
         f'{name}={"d"*64}\n' for name in ('SECRET_KEY', 'NEO4J_PASSWORD', 'POSTGRES_PASSWORD', 'REDIS_PASSWORD')))
     settings.chmod(0o600)
     edge = {'Name': '/openqms-web-1', 'State': {'Running': True},
-            'NetworkSettings': {'Networks': {'openqms-preview-edge': {'IPAddress': '172.25.0.8'}}}}
+            'NetworkSettings': {'Networks': {'openqms-preview-edge': {'IPAddress': '10.203.101.2'}}}}
     monkeypatch.setattr(PREVIEW['prod'], 'run', Mock(return_value=Mock(stdout=json.dumps([edge]))))
     _, env = release.compose_command(['config'])
     assert env['MODEL_RELAY_PATH'] == str(ROOT / 'deploy/model-relay.py')

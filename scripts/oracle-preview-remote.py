@@ -2,7 +2,6 @@
 """Built-in preview host operations for the shared guarded release pipeline."""
 import hashlib
 import hmac
-import ipaddress
 import importlib.util
 import json
 import os
@@ -36,10 +35,18 @@ NODE = BUILDER + '0'
 CONTAINER = 'buildx_buildkit_' + NODE
 
 
-def network_policy(raw):
+EDGE_IPAM = {'Subnet': '10.203.101.0/27', 'Gateway': '10.203.101.1', 'IPRange': '10.203.101.16/29'}
+EDGE_GATEWAY = '10.203.101.2'
+# One static web address per existing host-controlled database tunnel slot.
+WEB_SLOTS = {'25432': '10.203.101.8', '25433': '10.203.101.9'}
+
+
+def network_policy(raw, family, table, chains):
     # nft may reorder anonymous set elements. Rule and expression order matters.
     def normalize(value):
         if isinstance(value, dict):
+            if set(value) == {'counter'} and isinstance(value['counter'], dict):
+                return {'counter': {k: v for k, v in value['counter'].items() if k not in {'packets', 'bytes'}}}
             if set(value) == {'set'} and isinstance(value['set'], list):
                 return {'set': sorted(value['set'], key=lambda item: json.dumps(item, sort_keys=True))}
             return {key: normalize(item) for key, item in value.items()}
@@ -55,24 +62,29 @@ def network_policy(raw):
         if kind not in {'table', 'chain', 'rule'}:
             raise ValueError('unexpected preview firewall object')
         objects.append((kind, normalize({k: v for k, v in obj[kind].items() if k != 'handle'})))
-    if not objects or objects[0] != ('table', {'family': 'inet', 'name': 'openqms_preview_v1'}):
+    if not objects or objects[0] != ('table', {'family': family, 'name': table}):
         raise ValueError('missing or inactive preview network table')
-    if {row['name'] for kind, row in objects if kind == 'chain'} != {'input', 'forward', 'internet'}:
+    if {row['name'] for kind, row in objects if kind == 'chain'} != chains:
         raise ValueError('missing preview network chains')
     if not any(kind == 'rule' for kind, _ in objects):
         raise ValueError('empty preview network policy')
     return objects
 
 
-def require_routed_filter():
+def require_filter(filename, family, table, chains):
     # Compile the protected controller's reference in a fresh, disconnected
     # network namespace. Never pass a PR file to nft or change the host here.
-    policy = prod.regular(HERE.parent / 'deploy/preview-network.nft').read_bytes()
-    query = ['nft', '--json', 'list', 'table', 'inet', 'openqms_preview_v1']
+    policy = prod.regular(HERE.parent / 'deploy' / filename).read_bytes()
+    query = ['nft', '--json', 'list', 'table', family, table]
     reference = prod.run(['unshare', '--net', '--', '/bin/sh', '-ec',
                           'nft --file -; exec "$@"', 'preview-reference', *query], data=policy)
-    if network_policy(reference.stdout) != network_policy(prod.run(query).stdout):
-        raise ValueError('preview routed or host firewall changed')
+    expected = network_policy(reference.stdout, family, table, chains)
+    if expected != network_policy(prod.run(query).stdout, family, table, chains):
+        raise ValueError(f'preview {family} firewall changed')
+
+
+def require_routed_filter():
+    require_filter('preview-network.nft', 'inet', 'openqms_preview_v1', {'input', 'forward', 'internet'})
 
 
 def checked_bridge(name, interface, *, internal=False):
@@ -81,6 +93,10 @@ def checked_bridge(name, interface, *, internal=False):
             or network['Internal'] is not internal or not re.fullmatch('[a-f0-9]{64}', network['Id'])
             or network['Options'].get('com.docker.network.bridge.name') != interface):
         raise ValueError('preview bridge configuration changed')
+    if name == 'openqms-preview-edge':
+        ipam = network.get('IPAM', {})
+        if ipam.get('Driver') != 'default' or ipam.get('Config') != [EDGE_IPAM]:
+            raise ValueError('preview edge requires reserved gateway and web addresses')
     return network
 
 
@@ -296,28 +312,7 @@ class PreviewRelease:
         active = prod.run(['systemctl','is-active','openqms-preview-edge-bridge-firewall.service']).stdout
         if active.strip() != b'active':
             raise ValueError('preview bridge filtering service unavailable')
-        objects = json.loads(prod.run(['nft','--json','list','table','bridge','openqms_preview_edge']).stdout)['nftables']
-        tables = [item['table'] for item in objects if 'table' in item]
-        chains = [item['chain'] for item in objects if 'chain' in item]
-        rules = [item['rule'] for item in objects if 'rule' in item]
-        if len(tables) != 1 or tables[0].get('flags') or tables[0].get('family') != 'bridge' or tables[0].get('name') != 'openqms_preview_edge' or len(chains) != 1 or len(rules) != 4:
-            raise ValueError('preview bridge filtering inventory changed')
-        chain = chains[0]
-        if any(chain.get(key) != value for key,value in dict(family='bridge',table='openqms_preview_edge',name='forward',type='filter',hook='forward',prio=0,policy='accept').items()):
-            raise ValueError('preview bridge filtering hook changed')
-        def match(left, right, op='=='):
-            return {'match':{'op':op,'left':left,'right':right}}
-        scope = [match({'meta':{'key':key}},'br-oq-edge') for key in ('ibrname','obrname')]
-        ipv4 = match({'payload':{'protocol':'ether','field':'type'}},'ip')
-        expected = [
-            scope+[match({'payload':{'protocol':'ether','field':'type'}},'arp'),{'accept':None}],
-            scope+[ipv4,match({'ct':{'key':'state'}},['established','related'],'in'),{'accept':None}],
-            scope+[ipv4,match({'payload':{'protocol':'tcp','field':'dport'}},8080),{'accept':None}],
-            scope+[{'drop':None}],
-        ]
-        for rule, expressions in zip(rules, expected):
-            if any(rule.get(key) != value for key,value in dict(family='bridge',table='openqms_preview_edge',chain='forward').items()) or [expr for expr in rule['expr'] if set(expr) != {'counter'}] != expressions:
-                raise ValueError('preview bridge filtering rules changed')
+        require_filter('preview-edge-bridge.nft', 'bridge', 'openqms_preview_edge', {'forward'})
 
     def settings(self):
         path = prod.regular(self.project / 'preview.env')
@@ -329,7 +324,7 @@ class PreviewRelease:
             values[key] = value
         if set(values) != {'POSTGRES_PASSWORD','REDIS_PASSWORD','NEO4J_PASSWORD','SECRET_KEY','PREVIEW_DB_PORT'}:
             raise ValueError('unexpected preview settings')
-        if values['PREVIEW_DB_PORT'] not in {'25432', '25433'} or any(not re.fullmatch('[0-9a-f]{64}', values[key]) for key in values if key != 'PREVIEW_DB_PORT'):
+        if values['PREVIEW_DB_PORT'] not in WEB_SLOTS or any(not re.fullmatch('[0-9a-f]{64}', values[key]) for key in values if key != 'PREVIEW_DB_PORT'):
             raise ValueError('invalid preview settings values')
         values['MODEL_RELAY_TOKEN'] = prod.model_token(values['SECRET_KEY'], 'preview')
         values['PREVIEW_LOGIN_PROXY_TOKEN'] = hmac.digest(
@@ -344,7 +339,7 @@ class PreviewRelease:
         for env in BASE.glob('pr-*/preview.env'):
             for line in prod.regular(env).read_text().splitlines():
                 if line.startswith('PREVIEW_DB_PORT='): used.add(line.split('=', 1)[1])
-        available = {'25432','25433'} - used
+        available = WEB_SLOTS.keys() - used
         if not available: raise ValueError('preview database slots exhausted')
         port = sorted(available)[0]
         with socket.socket() as probe: probe.bind(('127.0.0.1', int(port)))
@@ -377,7 +372,10 @@ class PreviewRelease:
             if not edge['State']['Running'] or edge['Name'] != '/' + helper.CADDY:
                 raise ValueError('unexpected preview edge')
             address = edge['NetworkSettings']['Networks']['openqms-preview-edge']['IPAddress']
-            env['PREVIEW_EDGE_IP'] = str(ipaddress.IPv4Address(address))
+            if address != EDGE_GATEWAY:
+                raise ValueError('preview edge must use the reserved gateway address')
+            env['PREVIEW_EDGE_IP'] = EDGE_GATEWAY
+            env['PREVIEW_WEB_IP'] = WEB_SLOTS[env['PREVIEW_DB_PORT']]
         env['CLAMD_CONFIG_PATH'] = str(self.control / 'docker/clamav/clamd.conf')
         env['PREVIEW_CADDYFILE'] = str(self.control / PREVIEW_CADDYFILE)
         # Keep the server and cypher-shell on one vCPU during Mac VM cold starts.
@@ -536,6 +534,12 @@ class PreviewRelease:
         grant = r6.grant(self)
         browser = r6.browser_inputs(*grant) if grant else {}
         web = running['web']
+        networks = web['NetworkSettings']['Networks']
+        host = web['HostConfig']
+        if (set(networks) != {'openqms-pr-' + self.pr + '_private', 'openqms-preview-edge'}
+                or networks['openqms-preview-edge']['IPAddress'] != WEB_SLOTS[self.settings()['PREVIEW_DB_PORT']]
+                or host['CapDrop'] != ['ALL'] or host.get('CapAdd') or host.get('Privileged')):
+            raise ValueError('preview web edge isolation changed')
         caddy = self.control / ('deploy/r6-preview/Caddyfile' if browser else PREVIEW_CADDYFILE)
         mounts = [m for m in web.get('Mounts', []) if m.get('Destination') == '/etc/caddy/Caddyfile']
         if (len(mounts) != 1 or mounts[0].get('Source') != str(caddy)

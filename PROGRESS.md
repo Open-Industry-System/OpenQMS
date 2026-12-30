@@ -2,6 +2,12 @@
 
 更新于 2026-12-30。
 
+## 预览隔离、CI 验收、Agent 入口及 Excel 导入 · 2026-12-30
+
+- 预览网关只能主动访问两个固定 Web 地址的 8080 端口。合并后按[网络升级说明](docs/oracle-preview-setup.md#preview-network-upgrade)安排维护窗口，检查网段冲突并迁移旧网桥。
+- [发布门禁](docs/oracle-automation.md#预览发布的-ci-证据)核对主线和候选提交的 CI 生产代码。普通写入者提交的预览须由独立维护者审批当前提交。
+- 本地试用入口覆盖动态证据与 D5 检查点。XLSX 在加载前按整本累计 XML、样式与共享字符串等资源用量。
+
 ## 向量维度参数边界 · 2026-12-30
 
 - 模糊测试发现 `parse_vector_dimensions` 对非字符串异常输入会泄漏 `AttributeError`，与无效值统一抛出 `ValueError` 的契约不一致。工具函数和 Alembic 自包含副本现已先校验类型并保持同一行为。

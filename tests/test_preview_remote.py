@@ -51,11 +51,18 @@ class PreviewRemoteTests(unittest.TestCase):
             self.assertEqual(len(set(values.values())), 7)
             self.assertNotIn(values['PREVIEW_LOGIN_PROXY_TOKEN'], (obj.project / 'preview.env').read_text())
             edge = {'Name': '/' + m.helper.CADDY, 'State': {'Running': True},
-                    'NetworkSettings': {'Networks': {'openqms-preview-edge': {'IPAddress': '172.25.0.8'}}}}
+                    'NetworkSettings': {'Networks': {'openqms-preview-edge': {'IPAddress': '10.203.101.2'}}}}
             with patch.object(obj, 'verify'), patch.object(m.prod, 'run', return_value=Mock(stdout=json.dumps([edge]))):
                 _, env = obj.compose_command(['config'])
-                self.assertEqual(env['PREVIEW_EDGE_IP'], '172.25.0.8')
+                self.assertEqual(env['PREVIEW_EDGE_IP'], '10.203.101.2')
                 self.assertEqual(env['PREVIEW_LOGIN_PROXY_TOKEN'], values['PREVIEW_LOGIN_PROXY_TOKEN'])
+                self.assertEqual(env['PREVIEW_WEB_IP'], m.WEB_SLOTS[values['PREVIEW_DB_PORT']])
+            endpoint = edge['NetworkSettings']['Networks']['openqms-preview-edge']
+            endpoint['IPAddress'] = '10.203.101.9'
+            with patch.object(obj, 'verify'), patch.object(m.prod, 'run', return_value=Mock(stdout=json.dumps([edge]))):
+                with self.assertRaisesRegex(ValueError, 'reserved gateway'):
+                    obj.compose_command(['config'])
+            endpoint['IPAddress'] = m.EDGE_GATEWAY
             edge['State']['Running'] = False
             with patch.object(obj, 'verify'), patch.object(m.prod, 'run', return_value=Mock(stdout=json.dumps([edge]))):
                 with self.assertRaises(ValueError):
@@ -309,9 +316,19 @@ class PreviewRemoteTests(unittest.TestCase):
         web = rows[-1]
         mount = dict(Type='bind', Source=str(obj.control / 'deploy/preview-Caddyfile'),
                      Destination='/etc/caddy/Caddyfile', RW=False)
-        with patch.object(m.helper, 'resources', return_value=rows):
+        endpoint = {'IPAddress': '10.203.101.8'}
+        web['NetworkSettings'] = {'Networks': {'openqms-pr-' + obj.pr + '_private': {},
+                                               'openqms-preview-edge': endpoint}}
+        web['HostConfig'] = {'CapDrop': ['ALL']}
+        with patch.object(m.helper, 'resources', return_value=rows), \
+                patch.object(obj, 'settings', return_value={'PREVIEW_DB_PORT': '25432'}):
             web['Mounts'] = [mount]
             obj.assert_application_running(images)
+            for target, change in [(endpoint, {'IPAddress': '10.203.101.9'}),
+                                   (web['HostConfig'], {'CapAdd': ['NET_RAW']}),
+                                   (web['HostConfig'], {'Privileged': True})]:
+                with patch.dict(target, change), self.assertRaisesRegex(ValueError, 'edge isolation'):
+                    obj.assert_application_running(images)
             for mounts in ([], [mount, mount], [dict(mount, RW=True)], [dict(mount, Type='volume')],
                            [dict(mount, Source=str(obj.source / 'deploy/preview-Caddyfile'))],
                            [dict(mount, Source='/etc/openqms/preview-Caddyfile')]):

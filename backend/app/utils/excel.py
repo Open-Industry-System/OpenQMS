@@ -10,6 +10,7 @@ from xml.etree import ElementTree
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils.cell import column_index_from_string, coordinate_from_string, range_boundaries
 from openpyxl.worksheet.worksheet import Worksheet
 
 if TYPE_CHECKING:
@@ -31,6 +32,24 @@ MAX_ZIP_COMPRESSION_RATIO = 200
 MAX_IMPORT_COLUMNS = 256
 MAX_IMPORT_CELLS = 250000
 MAX_IMPORT_SHEETS = 16
+# read_only streams cells, but openpyxl still materializes workbook metadata.
+MAX_XML_ELEMENTS = 1_000_000  # allow c/is/t for each inline string cell
+MAX_XML_TEXT_CHARS = 8 * 1024 * 1024
+MAX_XML_DEPTH = 128
+MAX_SHARED_STRINGS = 100_000
+MAX_RICH_TEXT_RUNS = 50_000
+MAX_STYLE_RECORDS = 4096
+MAX_DEFINED_NAMES = 1024
+MAX_PACKAGE_RECORDS = 4096
+
+_STYLE_COLLECTIONS = {
+    "fonts", "fills", "borders", "numFmts", "cellXfs", "cellStyleXfs",
+    "cellStyles", "dxfs", "tableStyles", "indexedColors", "mruColors",
+}
+_STYLE_RECORDS = {
+    "font", "fill", "border", "numFmt", "xf", "cellStyle", "dxf",
+    "tableStyle", "tableStyleElement", "rgbColor",
+}
 
 
 def create_workbook(sheet_name: str, headers: list[str]) -> tuple[Workbook, Worksheet]:
@@ -119,9 +138,90 @@ class ExcelParseError(Exception):
     pass
 
 
+class _WorkbookBudget:
+    """Streaming XMLParser target shared by all parts. Never build an XML tree."""
+
+    def __init__(self) -> None:
+        self.stack: list[str] = []
+        self.elements = self.text_chars = 0
+        self.shared_strings = self.rich_runs = self.styles = self.names = self.package_records = 0
+        self.sheet_counts = {"sheet": 0, "worksheet": 0}
+        self.cells = self.rows = self.row_cells = 0
+
+    def data(self, text: str) -> None:
+        self.text_chars += len(text)
+        if self.text_chars > MAX_XML_TEXT_CHARS:
+            raise ExcelParseError("工作簿 XML 文本长度超过限制")
+
+    def start(self, name: str, attrs: dict[str, str]) -> None:
+        self.elements += 1
+        if self.elements > MAX_XML_ELEMENTS:
+            raise ExcelParseError("工作簿 XML 元素数量超过限制")
+        if len(self.stack) >= MAX_XML_DEPTH:
+            raise ExcelParseError("工作簿 XML 嵌套过深")
+        for value in attrs.values():
+            self.data(value)
+        tag = name.rsplit("}", 1)[-1]
+        parent = self.stack[-1] if self.stack else None
+        if parent is None:
+            self.rows = self.row_cells = 0
+        self.stack.append(tag)
+
+        # Count actual records, ignoring declared counts and part names. Some
+        # openpyxl sequences instantiate every child regardless of its tag.
+        if parent in _STYLE_COLLECTIONS or tag in _STYLE_RECORDS:
+            self.styles += 1
+            if self.styles > MAX_STYLE_RECORDS:
+                raise ExcelParseError("工作簿样式记录超过限制")
+        if tag == "si":
+            self.shared_strings += 1
+            if self.shared_strings > MAX_SHARED_STRINGS:
+                raise ExcelParseError("工作簿共享字符串数量超过限制")
+        elif tag in {"r", "rPh"}:
+            self.rich_runs += 1
+            if self.rich_runs > MAX_RICH_TEXT_RUNS:
+                raise ExcelParseError("工作簿富文本片段数量超过限制")
+        elif tag == "definedName":
+            self.names += 1
+            if self.names > MAX_DEFINED_NAMES:
+                raise ExcelParseError("工作簿定义名称数量超过限制")
+        elif tag in {"Relationship", "Default", "Override"}:
+            self.package_records += 1
+            if self.package_records > MAX_PACKAGE_RECORDS:
+                raise ExcelParseError("工作簿关系或内容类型数量超过限制")
+        elif tag in self.sheet_counts:
+            # Multiple references can point to one physical worksheet.
+            self.sheet_counts[tag] += 1
+            if self.sheet_counts[tag] > MAX_IMPORT_SHEETS:
+                raise ExcelParseError("工作表数量超过限制")
+        elif tag == "dimension":
+            _, _, max_col, max_row = range_boundaries(attrs["ref"])
+            if max_col > MAX_IMPORT_COLUMNS or max_row > MAX_IMPORT_ROWS + 1:
+                raise ExcelParseError("工作表行数或列数超过限制")
+        elif tag == "row":
+            self.rows += 1
+            self.row_cells = 0
+            if self.rows > MAX_IMPORT_ROWS + 1 or int(attrs.get("r", self.rows)) > MAX_IMPORT_ROWS + 1:
+                raise ExcelParseError("导入行数超过限制")
+        elif tag == "c":
+            self.cells += 1
+            self.row_cells += 1
+            if self.row_cells > MAX_IMPORT_COLUMNS:
+                raise ExcelParseError("工作表列数超过限制")
+            ref = attrs.get("r")
+            if ref:
+                col, row = coordinate_from_string(ref)
+                if column_index_from_string(col) > MAX_IMPORT_COLUMNS or row > MAX_IMPORT_ROWS + 1:
+                    raise ExcelParseError("工作表单元格范围超过限制")
+            if self.cells > MAX_IMPORT_CELLS:
+                raise ExcelParseError("工作簿单元格数量超过限制")
+
+    def end(self, name: str) -> None:
+        self.stack.pop()
+
+
 def _validate_archive(file_bytes: bytes) -> None:
     """Budget expansion and worksheet dimensions before openpyxl allocates objects."""
-    from openpyxl.utils.cell import coordinate_from_string, column_index_from_string, range_boundaries
 
     if len(file_bytes) > MAX_UPLOAD_BYTES:
         raise ExcelParseError("文件超过 10MB 限制")
@@ -144,8 +244,7 @@ def _validate_archive(file_bytes: bytes) -> None:
                 raise ExcelParseError("工作簿解压大小或压缩比超过限制")
         if sum(n.startswith("/xl/worksheets/") and n.endswith(".xml") for n in names) > MAX_IMPORT_SHEETS:
             raise ExcelParseError("工作表数量超过限制")
-        sheet_counts = {"sheet": 0, "worksheet": 0}
-        cell_count = 0
+        budget = _WorkbookBudget()
         for entry in entries:
             # Relationships and content types can direct openpyxl to parts with
             # arbitrary extensions. Inspect XML there too, leaving binary media alone.
@@ -158,39 +257,9 @@ def _validate_archive(file_bytes: bytes) -> None:
             upper = probe.upper()
             if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
                 raise ExcelParseError("工作簿不允许 XML 实体声明")
-            # Inspect all XML parts: relationship targets can use nonstandard paths.
-            rows = 0
-            row_cells = 0
-            for _, element in ElementTree.iterparse(BytesIO(xml), events=("end",)):
-                tag = element.tag.rsplit("}", 1)[-1]
-                # Count both workbook references and physical sheets. Several
-                # references can point to the same part outside xl/worksheets.
-                if tag in sheet_counts:
-                    sheet_counts[tag] += 1
-                    if sheet_counts[tag] > MAX_IMPORT_SHEETS:
-                        raise ExcelParseError("工作表数量超过限制")
-                elif tag == "dimension":
-                    _, _, max_col, max_row = range_boundaries(element.attrib["ref"])
-                    if max_col > MAX_IMPORT_COLUMNS or max_row > MAX_IMPORT_ROWS + 1:
-                        raise ExcelParseError("工作表行数或列数超过限制")
-                elif tag == "row":
-                    rows += 1
-                    row_cells = 0
-                    if rows > MAX_IMPORT_ROWS + 1 or int(element.attrib.get("r", rows)) > MAX_IMPORT_ROWS + 1:
-                        raise ExcelParseError("导入行数超过限制")
-                elif tag == "c":
-                    cell_count += 1
-                    row_cells += 1
-                    if row_cells > MAX_IMPORT_COLUMNS:
-                        raise ExcelParseError("工作表列数超过限制")
-                    ref = element.attrib.get("r")
-                    if ref:
-                        col, row = coordinate_from_string(ref)
-                        if column_index_from_string(col) > MAX_IMPORT_COLUMNS or row > MAX_IMPORT_ROWS + 1:
-                            raise ExcelParseError("工作表单元格范围超过限制")
-                    if cell_count > MAX_IMPORT_CELLS:
-                        raise ExcelParseError("工作簿单元格数量超过限制")
-                element.clear()
+            parser = ElementTree.XMLParser(target=budget)
+            parser.feed(xml)
+            parser.close()
 
 
 def parse_upload(
