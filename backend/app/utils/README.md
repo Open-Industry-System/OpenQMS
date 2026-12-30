@@ -43,7 +43,8 @@ package.
   "text_similarity")`. Used by the recommendation pipeline.
 - `vector.py` — `parse_vector_dimensions(raw, default=1536)`: validates
   the `-x dimensions=…` argument passed to Alembic for the pgvector
-  embedding column. Raises `ValueError` outside `1..2000`.
+  embedding column. Non-string values and values outside `1..2000`
+  raise `ValueError`; `None` or blank text uses the default.
 
 ## Public Interface
 
