@@ -284,7 +284,7 @@ async def _make_d3_materials(db, capa, user_id, material_code: str):
         is_current=True,
         status="completed",
         imported_types=["iqc"],
-        analysis_context={},
+        analysis_context={"source_scope_version": 1, "product_line_code": capa.product_line_code},
         completed_at=datetime.now(timezone.utc),
         imported_by=user_id,
     )
@@ -401,6 +401,29 @@ async def test_criterion_3_uses_released_rows_while_control_plans_are_under_revi
     assert all("new-source" not in key for key in snapshot.cp_keys)
     hit = next(hit for hit in await match_criteria(db, snapshot) if hit["product_line_code"] == "PL-TGT-REV")
     assert "shared_control_plan" in hit["hit_criteria"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", [
+    {},
+    {"source_scope_version": 1, "product_line_code": "OTHER"},
+    {"source_scope_version": 0, "product_line_code": "PL-SRC-D3"},
+])
+async def test_unverified_d3_reports_cannot_feed_downstream_materials(db, scope):
+    from app.services.knowledge_sink_service import _assemble_d3
+
+    factory, user = await _seed_base(db, "scoped3")
+    await _make_pl(db, "PL-SRC-D3", factory.id, product_type_code="TYPE-D3")
+    capa = await _make_capa(db, factory.id, user.user_id, "PL-SRC-D3")
+    capa.d3_interim = "isolated"
+    run, _ = await _make_d3_materials(db, capa, user.user_id, "MAT-D3")
+    assert (await build_source_snapshot(db, capa)).material_codes == {normalize("MAT-D3")}
+    assert "MAT-D3" in await _assemble_d3(db, capa)
+
+    run.analysis_context = scope
+    await db.flush()
+    assert not (await build_source_snapshot(db, capa)).material_codes
+    assert await _assemble_d3(db, capa) == "isolated"
 
 
 @pytest.mark.asyncio

@@ -91,7 +91,9 @@ async def _make_d3_current_with_lot(db, capa, user_id, lot_no="LOT-E2E-SCAR-001"
         is_current=True,
         status="completed",
         imported_types=["inventory"],
-        analysis_context={"risk_mapping_version": "v1"},
+        analysis_context={
+            "risk_mapping_version": "v1", "source_scope_version": 1, "product_line_code": capa.product_line_code,
+        },
         started_at=now,
         completed_at=now,
         imported_by=user_id,
@@ -146,6 +148,22 @@ async def engineer_client(db, admin_user, default_factory):
     async with _client_for(db, admin_user, scope) as ac:
         yield ac
     app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", [{}, {"source_scope_version": 1, "product_line_code": "OTHER"}])
+async def test_unverified_d3_lots_never_enter_scar(engineer_client, db, default_factory, admin_user, scope):
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id)
+    supplier = await _make_supplier(db, default_factory.id, admin_user.user_id)
+    run, _ = await _make_d3_current_with_lot(db, capa, admin_user.user_id, "OTHER-LINE-LOT")
+    run.analysis_context = scope
+    await db.flush()
+    response = await engineer_client.post(
+        f"/api/capa/{capa.report_id}/trigger-scar",
+        json={"supplier_id": str(supplier.supplier_id)},
+    )
+    assert response.status_code == 200, response.text
+    assert "OTHER-LINE-LOT" not in response.text
 
 
 @pytest.mark.asyncio

@@ -87,7 +87,7 @@ async def build_workbook(db, capa, *, scope, budget: ReportBudget) -> bytes:
     ).join(
         CapaD3ImpactReport, CapaD3ImpactReport.report_id == CapaD3Execution.report_id,
     ).join(CapaD3ImportRun, CapaD3ImportRun.run_id == CapaD3ImpactReport.run_id).where(
-        CapaD3ImportRun.capa_id == capa.report_id, CapaD3ImportRun.factory_id == capa.factory_id,
+        CapaD3ImportRun.in_scope(capa),
         CapaD3ImportRun.is_current.is_(True), CapaD3ImpactReport.is_current.is_(True),
         CapaD3Execution.result_status == "completed",
     ), json_paths={"evidence_refs": ["$[*]"]})

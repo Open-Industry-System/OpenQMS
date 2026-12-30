@@ -9,7 +9,7 @@ from alembic.config import Config
 MAIN_HEAD = "20261202_agent_scar_drafts"
 R6_HEAD = "20261118_r6_security_merge"
 R6_PREVIEW_HEAD = "20261116_r6_local_capa_sources"
-MERGED_HEAD = "20261224_mes_scope"
+MERGED_HEAD = "20261230_d3_history"
 
 
 def _config(url):

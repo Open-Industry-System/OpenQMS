@@ -27,6 +27,7 @@ from app.seed_e2e_constants import (
     D3_E2E_PRODUCT_LINE,
     D3_E2E_SUPPLIER_NO,
 )
+from app.services import capa_d3_budget
 from app.services.agent import provider_adapter
 
 
@@ -96,6 +97,8 @@ async def test_d3_seed_twice_restores_initial_state_without_accumulation(
     """Two consecutive seed calls recover a mutated CAPA to its initial state."""
     monkeypatch.setattr(settings, "E2E_MODE", True)
     monkeypatch.setattr(settings, "TENANT_MODE", "single")
+    # Keep real admission checks on repeated seeds without a minute-long wait.
+    monkeypatch.setattr(capa_d3_budget, "WINDOW_SECONDS", 1)
 
     await _seed_d3_test_capas(db)
 

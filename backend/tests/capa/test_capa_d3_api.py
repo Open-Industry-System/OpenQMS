@@ -978,3 +978,99 @@ async def test_executions_get_returns_current_report(client, capa_d3_with_execut
     capa, _, _ = capa_d3_with_execution_url
     resp = await client.get(f"/api/capa/{capa.report_id}/d3/executions")
     assert resp.status_code == 200 and len(resp.json()) >= 1
+
+
+@pytest.mark.parametrize("context", [{}, {"source_scope_version": 1, "product_line_code": "other"}])
+async def test_unverified_history_is_quarantined(client, db, capa_d3_done_report, context):
+    capa, report, run, user = capa_d3_done_report
+    path = f"/api/capa/{capa.report_id}/d3"
+    run.analysis_context = context
+    await db.flush()
+    assert (await client.get(f"{path}/runs")).json() == []
+    for params in ({}, {"run_id": str(run.run_id)}):
+        assert (await client.get(f"{path}/snapshots", params=params)).json() == []
+        assert (await client.get(f"{path}/report", params=params)).status_code == 404
+    assert (await client.post(f"{path}/report")).status_code == 400
+    assert (await client.post(f"{path}/import", json={})).status_code == 200
+    runs = (await client.get(f"{path}/runs")).json()
+    assert len(runs) == 1 and runs[0]["run_id"] != str(run.run_id)
+    assert await db.get(CapaD3ImpactReport, report.report_id) is not None
+
+
+async def test_import_history_and_snapshot_pages(client, db, capa_d3_imported):
+    capa, run = capa_d3_imported
+    path = f"/api/capa/{capa.report_id}/d3"
+    assert (await client.post(f"{path}/import", json={})).status_code == 200
+    for suffix, maximum, total in [("runs", 50, 2), ("snapshots", 4, 4)]:
+        url = f"{path}/{suffix}"
+        full = (await client.get(url)).json()
+        assert len(full) == total
+        for offset in range(total):
+            page = await client.get(url, params={"limit": 1, "offset": offset})
+            assert page.json() == full[offset:offset + 1]
+        assert (await client.get(url, params={"limit": maximum + 1})).status_code == 422
+        assert (await client.get(url, params={"offset": -1})).status_code == 422
+
+
+@pytest.mark.parametrize("limit,value,expected", [
+    ("MAX_SOURCE_ROWS", 3, "D3_ROW_LIMIT"),
+    ("MAX_VALUES", 33, "D3_VALUE_LIMIT"),
+    ("MAX_SNAPSHOT_BYTES", 5000, "D3_BYTE_LIMIT"),
+    ("MAX_FIELD_CHARS", 4096, "D3_FIELD_LIMIT"),
+])
+async def test_import_rejects_entire_generation(client, db, capa_d3_imported, monkeypatch, limit, value, expected):
+    from app.models.iqc_inspection import IqcInspection
+    from app.services import capa_d3_containment_service as d3
+
+    capa, run = capa_d3_imported
+    path = f"/api/capa/{capa.report_id}/d3"
+    monkeypatch.setattr(d3, limit, value)
+    # One row per source. The byte case fits the character budget but exceeds
+    # the serialized limit in UTF-8, while the field case must not be truncated.
+    iqc = await db.scalar(select(IqcInspection).where(IqcInspection.factory_id == capa.factory_id))
+    if limit == "MAX_SNAPSHOT_BYTES":
+        iqc.defect_description = "坏" * 2000
+    elif limit == "MAX_FIELD_CHARS":
+        iqc.defect_description = "X" * 4097
+    await db.flush()
+    result = await client.post(f"{path}/import", json={})
+    assert result.status_code == 413 and result.json()["detail"] == expected
+    runs = (await client.get(f"{path}/runs")).json()
+    assert len(runs) == 1 and runs[0]["is_current"] and runs[0]["run_id"] == str(run.run_id)
+
+
+async def test_import_deadline_and_admission_order(client, capa_d3_imported, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app.services import capa_d3_budget as budget, capa_d3_containment_service as d3
+
+    capa, run = capa_d3_imported
+    path = f"/api/capa/{capa.report_id}/d3"
+
+    async def slow_source(*args):
+        await asyncio.sleep(60)
+
+    source = AsyncMock(side_effect=slow_source)
+    monkeypatch.setattr(d3, "_query_inventory", source)
+    monkeypatch.setattr(budget, "MAX_RUNS_PER_CAPA", 1)
+    denied = await client.post(f"{path}/import", json={})
+    assert denied.status_code == 409 and "D3_HISTORY_LIMIT" in denied.text
+    source.assert_not_awaited()
+
+    monkeypatch.setattr(budget, "MAX_RUNS_PER_CAPA", 2)
+    monkeypatch.setattr(d3, "IMPORT_SECONDS", 0.5)
+    expired = await client.post(f"{path}/import", json={})
+    assert expired.status_code == 503 and expired.json()["detail"] == "D3_IMPORT_TIMEOUT"
+    source.assert_awaited_once()
+    assert (await client.get(f"{path}/runs")).json()[0]["run_id"] == str(run.run_id)
+
+
+@pytest.mark.parametrize("suffix", ["runs", "snapshots"])
+async def test_page_over_budget_never_returns_partial_data(client, capa_d3_imported, monkeypatch, suffix):
+    from app.api import capa as api
+
+    capa, _ = capa_d3_imported
+    key = "D3_RUN_PAGE_BYTES" if suffix == "runs" else "D3_SNAPSHOT_PAGE_BYTES"
+    monkeypatch.setattr(api, key, 64)
+    result = await client.get(f"/api/capa/{capa.report_id}/d3/{suffix}")
+    assert result.status_code == 413 and result.json()["detail"] == "D3_RESPONSE_LIMIT"

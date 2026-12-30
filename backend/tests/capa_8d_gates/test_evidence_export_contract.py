@@ -143,7 +143,8 @@ async def formal_workbook_evidence(eightd_case, formal_report, reference_rows):
     now = datetime(2026, 11, 17, tzinfo=UTC)
     run = CapaD3ImportRun(
         capa_id=report.report_id, factory_id=report.factory_id, imported_by=case.engineer_id,
-        status="completed", is_current=True, completed_at=now, analysis_context={},
+        status="completed", is_current=True, completed_at=now,
+        analysis_context={"source_scope_version": 1, "product_line_code": report.product_line_code},
     )
     case.db.add(run)
     await case.db.flush()
@@ -192,6 +193,20 @@ async def formal_workbook_evidence(eightd_case, formal_report, reference_rows):
     }
     await case.db.flush()
     return report
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("scope", [{}, {"source_scope_version": 1, "product_line_code": "OTHER"}])
+async def test_8d20_evidence_export_rejects_unverified_d3_run(eightd_case, formal_workbook_evidence, scope):
+    from sqlalchemy import update
+
+    case, report = eightd_case, formal_workbook_evidence
+    await case.db.execute(update(CapaD3ImportRun).where(
+        CapaD3ImportRun.capa_id == report.report_id
+    ).values(analysis_context=scope))
+    response = await case.api.get(f"/api/capa/{report.report_id}/evidence-export", headers=case.engineer)
+    assert response.status_code == 409
+    assert "遏制数量" in response.json()["detail"]
 
 
 @pytest.mark.requires_db

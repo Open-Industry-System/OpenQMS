@@ -35,11 +35,11 @@ async def load_capa_visible_or_404(
     return capa
 
 
-async def load_d3_affected_lots(db: AsyncSession, capa_id: uuid.UUID, *, fresh: bool = False) -> list[str]:
+async def load_d3_affected_lots(db: AsyncSession, capa: CAPAEightD, *, fresh: bool = False) -> list[str]:
     """Current import run → current impact report → batches[].lot_no (non-empty, unique, order preserved)."""
     run = await db.scalar(
         select(CapaD3ImportRun).where(
-            CapaD3ImportRun.capa_id == capa_id,
+            CapaD3ImportRun.in_scope(capa),
             CapaD3ImportRun.is_current == True,  # noqa: E712
         ).execution_options(populate_existing=fresh)
     )
@@ -48,6 +48,7 @@ async def load_d3_affected_lots(db: AsyncSession, capa_id: uuid.UUID, *, fresh: 
     report = await db.scalar(
         select(CapaD3ImpactReport).where(
             CapaD3ImpactReport.run_id == run.run_id,
+            CapaD3ImpactReport.factory_id == capa.factory_id,
             CapaD3ImpactReport.is_current == True,  # noqa: E712
         ).execution_options(populate_existing=fresh)
     )
@@ -170,7 +171,7 @@ async def trigger_scar_from_capa(
         raise ValueError("整改供应商不在 8D 的产品线")
 
     if affected_batches is None:
-        lots = await load_d3_affected_lots(db, capa.report_id)
+        lots = await load_d3_affected_lots(db, capa)
     else:
         lots = list(affected_batches)
 

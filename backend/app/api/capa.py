@@ -7,7 +7,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from sqlalchemy import select
+from sqlalchemy import Text, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -458,7 +458,7 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
                 status=scar.status,
                 supplier_id=scar.supplier_id,
             )
-    lots = await capa_scar_service.load_d3_affected_lots(db, capa.report_id, fresh=fresh)
+    lots = await capa_scar_service.load_d3_affected_lots(db, capa, fresh=fresh)
 
     supplier_no = None
     supplier_name = None
@@ -2014,16 +2014,37 @@ async def d3_import_ep(
     _assert_d3_stage(capa)
     try:
         result = await capa_d3_containment_service.import_containment_data(
-            db, capa.report_id, scope.user, req.model_dump()
+            db, capa.report_id, scope.user, req.model_dump(),
+            expected_scope=(capa.factory_id, capa.product_line_code),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return D3ImportResponse(**result)
 
 
+D3_RUN_PAGE_BYTES = 128 * 1024
+D3_SNAPSHOT_PAGE_BYTES = 2 * 1024 * 1024
+
+
+async def _d3_page(db, query, model, byte_limit, *json_fields):
+    # Check JSONB in PostgreSQL before decoding the page into Python. These
+    # payloads are immutable. Include metadata in the exact wire-size check.
+    size = sum(func.octet_length(field.cast(Text)) for field in json_fields)
+    page = query.with_only_columns(size.label("bytes")).subquery()
+    if (await db.scalar(select(func.sum(page.c.bytes))) or 0) > byte_limit:
+        raise HTTPException(413, "D3_RESPONSE_LIMIT")
+    items = await db.scalars(query)
+    body = b"[" + b",".join(model.model_validate(item).model_dump_json().encode() for item in items) + b"]"
+    if len(body) > byte_limit:
+        raise HTTPException(413, "D3_RESPONSE_LIMIT")
+    return Response(body, media_type="application/json")
+
+
 @router.get("/{report_id}/d3/runs", response_model=list[D3RunResponse])
 async def d3_list_runs_ep(
     report_id: uuid.UUID,
+    limit: int = Query(50, ge=1, le=50),
+    offset: int = Query(0, ge=0, le=50),
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
@@ -2033,37 +2054,31 @@ async def d3_list_runs_ep(
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
-    result = await db.execute(
+    query = (
         select(CapaD3ImportRun)
-        .where(CapaD3ImportRun.capa_id == report_id)
-        .order_by(CapaD3ImportRun.created_at)
+        .where(CapaD3ImportRun.in_scope(capa))
+        .order_by(CapaD3ImportRun.created_at, CapaD3ImportRun.run_id)
+        .limit(limit).offset(offset)
     )
-    return [D3RunResponse.model_validate(r) for r in result.scalars().all()]
+    return await _d3_page(
+        db, query, D3RunResponse, D3_RUN_PAGE_BYTES,
+        CapaD3ImportRun.analysis_context, CapaD3ImportRun.imported_types,
+    )
 
 
 async def _resolve_d3_run(
-    db: AsyncSession, capa_id: uuid.UUID, run_id: uuid.UUID | None
+    db: AsyncSession, capa: CAPAEightD, run_id: uuid.UUID | None
 ) -> CapaD3ImportRun | None:
-    """Resolve the run to query: if run_id given, that specific run (must belong to capa);
-    else the current run. Returns None if not found."""
-    if run_id is not None:
-        return await db.scalar(
-            select(CapaD3ImportRun).where(
-                CapaD3ImportRun.run_id == run_id,
-                CapaD3ImportRun.capa_id == capa_id,
-            )
-        )
-    return await db.scalar(
-        select(CapaD3ImportRun).where(
-            CapaD3ImportRun.capa_id == capa_id, CapaD3ImportRun.is_current == True
-        )
-    )
+    selector = CapaD3ImportRun.run_id == run_id if run_id else CapaD3ImportRun.is_current.is_(True)
+    return await db.scalar(select(CapaD3ImportRun).where(CapaD3ImportRun.in_scope(capa), selector))
 
 
 @router.get("/{report_id}/d3/snapshots", response_model=list[D3SnapshotResponse])
 async def d3_list_snapshots_ep(
     report_id: uuid.UUID,
     run_id: uuid.UUID | None = Query(None),
+    limit: int = Query(4, ge=1, le=4),
+    offset: int = Query(0, ge=0, le=4),
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
@@ -2073,15 +2088,19 @@ async def d3_list_snapshots_ep(
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         return []
-    result = await db.execute(
+    query = (
         select(CapaD3ContainmentSnapshot)
         .where(CapaD3ContainmentSnapshot.run_id == target_run.run_id)
-        .order_by(CapaD3ContainmentSnapshot.created_at)
+        .order_by(CapaD3ContainmentSnapshot.created_at, CapaD3ContainmentSnapshot.snapshot_type)
+        .limit(limit).offset(offset)
     )
-    return [D3SnapshotResponse.model_validate(s) for s in result.scalars().all()]
+    return await _d3_page(
+        db, query, D3SnapshotResponse, D3_SNAPSHOT_PAGE_BYTES,
+        CapaD3ContainmentSnapshot.payload,
+    )
 
 
 @router.get("/{report_id}/d3/report", response_model=D3ReportResponse)
@@ -2097,7 +2116,7 @@ async def d3_get_report_ep(
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         raise HTTPException(status_code=404, detail="当前导入运行不存在")
     # Spec §7: GET returns the "当前代报告" = the is_current=true report (what the
@@ -2155,10 +2174,7 @@ async def d3_generate_report_ep(
     _d3_check_scope(capa, scope)
     _assert_d3_stage(capa)
 
-    current_run = await db.scalar(
-        select(CapaD3ImportRun)
-        .where(CapaD3ImportRun.capa_id == report_id, CapaD3ImportRun.is_current == True)
-    )
+    current_run = await _resolve_d3_run(db, capa, None)
     if current_run is None:
         raise HTTPException(status_code=400, detail="需先导入遏制数据")
 
@@ -2233,10 +2249,7 @@ async def d3_generate_advice_ep(
     _assert_d3_stage(capa)
 
     # Find current run -> current report
-    current_run = await db.scalar(
-        select(CapaD3ImportRun)
-        .where(CapaD3ImportRun.capa_id == report_id, CapaD3ImportRun.is_current == True)
-    )
+    current_run = await _resolve_d3_run(db, capa, None)
     if current_run is None:
         raise HTTPException(status_code=400, detail="需先导入遏制数据")
 
@@ -2315,7 +2328,7 @@ async def d3_get_advice_ep(
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
 
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         return D3AdviceResponse(advice=[])
 
@@ -2476,7 +2489,7 @@ async def d3_list_adoptions_ep(
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
 
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         return []
 
@@ -2548,11 +2561,7 @@ async def d3_record_execution_ep(
 
     try:
         # Find current report
-        current_run = await db.scalar(
-            select(CapaD3ImportRun).where(
-                CapaD3ImportRun.capa_id == capa.report_id, CapaD3ImportRun.is_current == True
-            )
-        )
+        current_run = await _resolve_d3_run(db, capa, None)
         if current_run is None:
             raise HTTPException(status_code=400, detail="需先导入遏制数据")
 
@@ -2636,7 +2645,7 @@ async def d3_list_executions_ep(
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
 
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         return []
 

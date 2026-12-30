@@ -31,7 +31,8 @@ _STORAGE = text("""
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = current_schema() AND c.relkind = 'r'
       AND (left(c.relname, 4) IN ('erp_', 'mes_') OR c.relname IN
-           ('shipment_records', 'sample_values', 'sample_batches', 'spc_alarms'))
+           ('shipment_records', 'sample_values', 'sample_batches', 'spc_alarms',
+            'capa_d3_import_run', 'capa_d3_containment_snapshot'))
 """)
 _USAGE = text("""
     SELECT key_kind, sum(attempts) FROM public.platform_login_attempts
