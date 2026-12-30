@@ -11,6 +11,9 @@ import sys
 
 from tests.ci.gate_results import COUNTS
 
+BOUNDARY_GROUP = 'internal-boundaries'
+TEST_ID = re.compile(r'tests/[a-zA-Z0-9_/]+\.py(?:::[a-zA-Z0-9_]+)*::test_[a-zA-Z0-9_]+\Z')
+
 # Each basic check must actually pass, including on a preview-only docs run.
 BASIC = (
     'tests/test_login_audit_log.py::test_login_success_writes_log',
@@ -122,7 +125,7 @@ def pytest_targets(groups: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
 
 def require_group_execution(
     groups: dict[str, tuple[str, ...]], hooks: Path, summary: dict[str, int],
-) -> tuple[dict[str, int], str]:
+) -> tuple[dict[str, int], str, dict[str, int]]:
     """Check source files, marker-selected identities, and completed reports."""
     try:
         evidence = json.loads(hooks.read_text())['routed']
@@ -167,7 +170,24 @@ def require_group_execution(
             if not counts[name]:
                 raise ValueError(f'backend group did not pass any tests: {name}')
     digest = hashlib.sha256(json.dumps(sorted(selected)).encode()).hexdigest()
-    return counts, digest
+    boundary_files = set(groups.get(BOUNDARY_GROUP, ()))
+    # Parametrized values and IDs stay private. The acceptance classifier names
+    # the test from the immutable diff and knows how many cases it adds.
+    boundary_cases = Counter(
+        node.partition('[')[0] for node in passed if node.split('::', 1)[0] in boundary_files
+    )
+    if boundary_files:
+        verify_boundary_cases(boundary_cases, boundary_files, counts[BOUNDARY_GROUP])
+    return counts, digest, dict(boundary_cases)
+
+
+def verify_boundary_cases(cases, files, count):
+    if (not isinstance(cases, dict) or not cases
+            or any(not TEST_ID.fullmatch(name) or type(value) is not int or value < 1
+                   for name, value in cases.items())
+            or {name.split('::', 1)[0] for name in cases} != files
+            or sum(cases.values()) != count):
+        raise ValueError('internal boundary regression evidence is incomplete')
 
 
 def verify_receipt(receipts: list[dict], expected: str, sha: str) -> None:
@@ -205,6 +225,8 @@ def verify_receipt(receipts: list[dict], expected: str, sha: str) -> None:
         files = [arg for arg in command if arg.startswith('tests/')]
         if files != list(pytest_targets(targets)) or sum(groups.values()) != receipt['passed']:
             raise ValueError('module gate receipt has unexpected tests or counts')
+        verify_boundary_cases(receipt.get('backend_boundary_cases'), set(targets[BOUNDARY_GROUP]),
+                              groups[BOUNDARY_GROUP])
     if 'backend_shard' in receipt:
         raise ValueError('routed backend receipt must be unsharded')
 

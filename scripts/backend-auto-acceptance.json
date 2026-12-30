@@ -1,0 +1,29 @@
+{
+  "vector-dimensions": {
+    "functions": {
+      "backend/app/utils/vector.py": "parse_vector_dimensions",
+      "backend/alembic/versions/20260602_add_vector_search.py": "_parse_vector_dimensions"
+    },
+    "argument": "raw",
+    "empty": "none-or-blank",
+    "exception": "ValueError",
+    "raise": "raise ValueError(f\"Invalid vector dimensions: '{raw}'. Must be an integer.\")",
+    "match": "Must be an integer",
+    "test_path": "tests/test_embedding_provider.py",
+    "test_class": "TestParseVectorDimensions",
+    "reason": "向量维度解析的非字符串异常归一，合法输入、默认值和迁移操作保持一致"
+  },
+  "keyword-text": {
+    "functions": {
+      "backend/app/utils/text.py": "extract_keywords"
+    },
+    "argument": "text",
+    "empty": "falsy",
+    "exception": "TypeError",
+    "raise": "raise TypeError(\"Keyword text must be a string.\")",
+    "match": "Keyword text must be a string",
+    "test_path": "tests/test_text.py",
+    "test_class": null,
+    "reason": "关键词提取统一报告非文本输入的类型错误，保留空值、分词、过滤和顺序"
+  }
+}

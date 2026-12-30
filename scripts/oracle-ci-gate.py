@@ -23,6 +23,7 @@ RECEIPT_JOBS = {
     'browser-protection': {('backend', 'browser')},
 }
 REQUIRED_RECEIPTS = set().union(*RECEIPT_JOBS.values())
+BACKEND_AUTO_JOBS = ('backend-gates', 'docs-check', *(f'module-browser ({shard}/4)' for shard in range(1, 5)))
 
 
 class PreviewNotRequired(ValueError):
@@ -31,6 +32,10 @@ class PreviewNotRequired(ValueError):
 
 class StalePRBase(ValueError):
     """The trusted PR base is no longer the default branch tip."""
+
+
+class MissingBackendRegression(ValueError):
+    """General CI passed, but this completed run cannot grant auto-acceptance."""
 
 
 def require(ok, reason):
@@ -234,18 +239,42 @@ def verified_candidate(api, run_id, repository):
 def verify(api, run_id, repository):
     plan, pr, run = verified_candidate(api, run_id, repository)
     current = plan['sha']
+    receipts = None
     if pr is not None:
         import runpy
         from pathlib import Path
         acceptance = runpy.run_path(str(Path(__file__).with_name('pr-preview-acceptance.py')))
         decision = acceptance['classify'](api, pr)
-        if not decision.human:
+        if gate := decision.backend_ci:
+            latest = latest_pr_ci(api, pr['head']['sha'])
+            if (run['id'], run['run_attempt']) != (latest['id'], latest['run_attempt']):
+                raise PreviewNotRequired('等待当前 CI 尝试，旧回执不参与排队')
+            receipts = verify_ci_evidence(api, run, current, extra_jobs=BACKEND_AUTO_JOBS)
+            if latest_pr_ci(api, pr['head']['sha']) != latest:
+                raise PreviewNotRequired('等待最新 CI 尝试，旧回执不参与排队')
+            try:
+                verify_backend_regression(receipts, gate)
+            except MissingBackendRegression:
+                # Successful general CI can still support the normal manual
+                # path if its completed attempt lacks the exact regression.
+                pass
+            else:
+                raise PreviewNotRequired(decision.reason)
+        elif not decision.human:
             raise PreviewNotRequired(decision.reason)
         acceptance['validate_plan'](api, pr, merge_sha=current)
+    if receipts is None:
+        verify_ci_evidence(api, run, current)
+    return plan
+
+
+def verify_ci_evidence(api, run, current, *, extra_jobs=()):
+    run_id = run['id']
     jobs=api.get(f'/actions/runs/{run_id}/attempts/{run["run_attempt"]}/jobs?per_page=100')
     require(jobs['total_count'] == len(jobs['jobs']) <= 100, 'incomplete or oversized job list')
     required_jobs = {}
-    for name in (*RECEIPT_JOBS, 'oracle-automation-checks', 'sdk-checks (3.11)', 'sdk-checks (3.12)', 'sdk-checks (3.13)'):
+    for name in (*RECEIPT_JOBS, 'oracle-automation-checks', 'sdk-checks (3.11)', 'sdk-checks (3.12)',
+                 'sdk-checks (3.13)', *extra_jobs):
         matches=[j for j in jobs['jobs'] if j['name']==name]
         require(len(matches)==1 and matches[0]['conclusion']=='success', 'missing/failed required job')
         required_jobs[name] = matches[0]
@@ -272,7 +301,56 @@ def verify(api, run_id, repository):
                     receipts.append(receipt)
             require(artifact_keys==expected_keys, 'artifact required receipts missing')
     validate_receipts(receipts,current)
-    return plan
+    return receipts
+
+
+def latest_pr_ci(api, head):
+    listing = api.get(f'/actions/workflows/test.yml/runs?event=pull_request&head_sha={head}&per_page=100')
+    runs = listing['workflow_runs']
+    require(0 < listing['total_count'] == len(runs) <= 100, 'missing or incomplete CI run list')
+    require(all(row['head_sha'] == head and type(row['run_number']) is int for row in runs),
+            'unbound CI run list')
+    latest = max(runs, key=lambda row: row['run_number'])
+    require(sum(row['run_number'] == latest['run_number'] for row in runs) == 1, 'ambiguous latest CI run')
+    return latest
+
+
+def verify_backend_regression(receipts, gate):
+    backend = next(receipt for receipt in receipts if receipt.get('layer') == 'api')
+    cases = backend.get('backend_boundary_cases')
+    groups = backend.get('backend_groups')
+    count = groups.get('internal-boundaries') if isinstance(groups, dict) else None
+    case_count = cases.get(gate.test_id) if isinstance(cases, dict) else None
+    digest = backend.get('backend_selection_sha256')
+    if not (type(count) is int and type(case_count) is int
+            and 0 < case_count == gate.cases <= count <= backend['passed']
+            and all(type(value) is int and value > 0 for value in cases.values())
+            and sum(cases.values()) == count
+            and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
+            and backend['selected'] == backend['passed'] and backend.get('deselected') == 0
+            and gate.test_path in backend['command']):
+        raise MissingBackendRegression('当前通过的 CI 缺少该改动的完整回归证据')
+
+
+def verify_backend_acceptance(api, pr, *, workflow_sha, gate):
+    """Read the latest run only. An older green run cannot cover a later failure."""
+    base, head = pr['base']['sha'], pr['head']['sha']
+    require(workflow_sha == base, 'acceptance checkout is not the PR base')
+    latest = latest_pr_ci(api, head)
+    plan, current, run = verified_candidate(api, latest['id'], api.repo)
+    require(plan['kind'] == 'preview' and plan['pr'] == pr['number']
+            and current['base']['sha'] == base and current['head']['sha'] == head
+            and current.get('body') == pr.get('body') and not current.get('draft'), 'PR changed or is draft')
+    require(run['id'] == latest['id'] and run['run_attempt'] == latest['run_attempt'], 'CI attempt changed')
+    receipts = verify_ci_evidence(api, run, plan['sha'], extra_jobs=BACKEND_AUTO_JOBS)
+    # Re-read after downloading evidence. The CI may have restarted, or the
+    # branch or merge ref may have advanced while the receipts were checked.
+    require(latest_pr_ci(api, head) == latest, 'latest CI run changed')
+    require(api.get('/git/ref/heads/main')['object']['sha'] == base, 'main advanced during verification')
+    require(api.get(f'/git/ref/pull/{pr["number"]}/merge')['object']['sha'] == plan['sha'],
+            'merge ref changed during verification')
+    verify_backend_regression(receipts, gate)
+    return run['id'], run['run_attempt'], plan['sha']
 
 
 def main():
