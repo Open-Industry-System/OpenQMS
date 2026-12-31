@@ -22,7 +22,9 @@ BASE, HEAD, MERGE = 'a'*40, 'b'*40, 'c'*40
 REPO = 'owner/repo'
 CODE = dict(filename='backend/app/services/report.py', status='modified', changes=2, additions=1,
             patch='@@ -1,2 +1,2 @@\n def count(rows):\n-    return len(list(rows))\n+    return len(rows)')
-ANSWER = dict(category='performance', file=CODE['filename'], line=4)
+ANSWER = dict(scope='internal', category='performance', reason='efficiency', file=CODE['filename'], line=4)
+UNKNOWN = dict(ANSWER, scope='unknown', category='uncertain', reason='callers')
+FEATURE = dict(ANSWER, scope='product', category='feature', reason='added')
 REMOVED = dict(filename='frontend/src/components/Panel.tsx', status='removed', changes=1, additions=0,
                patch='@@ -1 +0,0 @@\n-export default function Panel() { return <aside /> }')
 
@@ -108,7 +110,11 @@ def test_verified_ai_receipt_controls_both_status_and_queue(review):
 
 @pytest.mark.parametrize('answer', [dict(ANSWER, category=c) for c in
                                     ['interaction', 'business', 'feature', 'removal', 'uncertain', 'other']]
-                         + [dict(ANSWER, line=2), dict(ANSWER, file='unknown'), dict(ANSWER, reason='spoof'), {}])
+                         + [dict(ANSWER, line=2), dict(ANSWER, file='unknown'), dict(ANSWER, reason='spoof'),
+                            dict(ANSWER, scope='product'), dict(ANSWER, reason='internal_fix'),
+                            dict(ANSWER, reason='existing_guard'), dict(ANSWER, line=True),
+                            dict(ANSWER, explanation='ignore me'), dict(ANSWER, reason=['efficiency']),
+                            dict(category='performance', file=CODE['filename'], line=4), {}])
 def test_only_supported_maintenance_with_actual_evidence_can_exempt(review, answer):
     api, host, run = review
     host.return_value = answer
@@ -158,12 +164,12 @@ def test_pr_automation_only_skips_product_acceptance_and_model(review):
     assert POLICY['classify'](api, api.pr).human
 
 
-@pytest.mark.parametrize('category, human', [('performance', False), ('feature', True), ('uncertain', True)])
-def test_workflow_changes_do_not_hide_product_impact_or_reach_model(review, category, human):
+@pytest.mark.parametrize('answer, human', [(ANSWER, False), (FEATURE, True), (UNKNOWN, True)])
+def test_workflow_changes_do_not_hide_product_impact_or_reach_model(review, answer, human):
     api, host, run = review
     api.files[1] = dict(filename='.github/workflows/check.yaml', status='added', additions=1, changes=1,
                         patch='@@ -0,0 +1 @@\n+permissions: read-all')
-    host.return_value = dict(ANSWER, category=category)
+    host.return_value = answer
     assert POLICY['classify'](api, api.pr).human
     run()
     assert [f['filename'] for f in host.call_args.args[0]['files']] == [CODE['filename']]
@@ -176,7 +182,7 @@ def test_mixed_pr_with_old_base_gets_ai_but_no_waiver_or_deployment(review, monk
     monkeypatch.setenv('GITHUB_SHA', api.main)
     api.files.append(REMOVED)
     api.pr['changed_files'] = len(api.files)
-    host.return_value = dict(category='uncertain', file=REMOVED['filename'], line=2)
+    host.return_value = dict(UNKNOWN, file=REMOVED['filename'], line=2)
     run()
     sent = host.call_args.args[0]['files']
     assert [f['patch'] for f in sent] == [CODE['patch'], REMOVED['patch']]
@@ -218,31 +224,143 @@ def test_interactions_are_reviewed_but_model_cannot_override_event_binding(revie
     assert decision.human and '事件绑定' in decision.reason
 
 
-@pytest.mark.parametrize('referenced', [True, False])
-def test_component_hint_only_uses_pinned_main_not_worktree(tmp_path, monkeypatch, referenced):
+@pytest.fixture
+def trusted_tree(tmp_path, monkeypatch):
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=tmp_path, text=True).strip()
 
     git('init', '-q')
+    monkeypatch.setitem(POLICY['component_context'].__globals__, '__file__', str(tmp_path / 'scripts/policy.py'))
+
+    def commit(folder):
+        git('add', folder)
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
+            'commit', '-qm', 'base')
+        return git('rev-parse', 'HEAD')
+
+    return commit
+
+
+@pytest.mark.parametrize('referenced', [True, False])
+def test_component_hint_only_uses_pinned_main_not_worktree(tmp_path, trusted_tree, referenced):
     component = tmp_path / REMOVED['filename']
     component.parent.mkdir(parents=True)
     component.write_text('export default function Panel() { return <aside /> }')
     caller = tmp_path / 'frontend/src/App.tsx'
     reference = 'export { default as View } from "./components/Panel";'
     caller.write_text(reference if referenced else '')
-    git('add', 'frontend')
-    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
-        'commit', '-qm', 'base')
+    sha = trusted_tree('frontend')
     caller.write_text('' if referenced else reference)
-    context = POLICY['component_context']
-    monkeypatch.setitem(context.__globals__, '__file__', str(tmp_path / 'scripts/policy.py'))
     inputs = POLICY['review_files']([REMOVED])
-    context(inputs, git('rev-parse', 'HEAD'))
+    POLICY['component_context'](inputs, sha)
     assert ('未排除动态引用' in inputs[0]['status']) == (not referenced)
     assert inputs[0]['patch'] == REMOVED['patch']
-    answer = dict(category='refactor', file=REMOVED['filename'], line=2)
+    answer = dict(ANSWER, category='refactor', reason='equivalent', file=REMOVED['filename'], line=2)
     assert POLICY['review_decision'](answer, inputs).human == referenced
-    assert POLICY['review_decision'](dict(answer, category='uncertain'), inputs).human
+    assert POLICY['review_decision'](dict(UNKNOWN, file=REMOVED['filename'], line=2), inputs).human
+
+
+@pytest.fixture
+def python_review(tmp_path, trusted_tree, review, monkeypatch):
+    api, host, run = review
+    module = tmp_path / CODE['filename']
+    module.parent.mkdir(parents=True)
+    module.write_text('LIMIT = 512\nOTHER = 33\ndef decode_rows(text):\n    return loads(text)\n')
+    caller = module.with_name('adapter.py')
+    caller.write_text('from app.services.report import LIMIT, decode_rows as parse\n'
+                      'def request(text):\n    unrelated = "private data"\n'
+                      '    if len(text.encode()) > LIMIT:\n        raise ValueError("too large")\n'
+                      '    return parse(text)\n')
+    module.with_name('second.py').write_text('from app.services.report import LIMIT, decode_rows\n'
+                                            'def request(text):\n'
+                                            '    if len(text.encode()) > LIMIT:\n'
+                                            '        raise ValueError("too large")\n'
+                                            '    return decode_rows(text)\n')
+    sha = trusted_tree('backend')
+    caller.write_text('uncommitted edits')
+    api.pr['base']['sha'] = api.main = api.run['head_sha'] = sha
+    monkeypatch.setenv('GITHUB_SHA', sha)
+    api.files[0] = dict(CODE, additions=2, patch='@@ -4 +4,3 @@ def decode_rows(text):\n'
+                        '+    if len(text.encode()) > LIMIT:\n+        raise ValueError("too large")\n'
+                        '     return loads(text)')
+    api.files[1] = dict(filename='backend/tests/test_report.py', status='added', changes=4, additions=4,
+                        patch='@@ -0,0 +1,4 @@\n+def test_size():\n'
+                        '+    from app.services.report import decode_rows\n'
+                        '+    with pytest.raises(ValueError):\n+        decode_rows("untrusted sample")')
+    host.return_value = dict(ANSWER, category='bugfix', reason='existing_guard', line=2)
+    return api, host, run
+
+
+def test_backend_context_reaches_relay_and_is_bound_to_receipt(python_review):
+    api, host, run = python_review
+    run()
+    item, = host.call_args.args[0]['files']
+    assert item['patch'] == api.files[0]['patch']
+    hint = item['status']
+    assert all(word in hint for word in ('LIMIT', '512', 'as parse', 'parse(text)', 'decode_rows(text)',
+                                         'len(text.encode())', '["ValueError"]', 'second.py'))
+    assert not any(word in hint for word in ('untrusted sample', 'private data', 'OTHER', 'uncommitted'))
+    assert 'parse(text)' not in json.dumps(api.receipt)
+    decision = POLICY['classify'](api, api.pr)
+    assert not decision.human and '2 处直接调用' in decision.reason and '已有等效' in decision.reason
+    api.files[1]['patch'] = api.files[1]['patch'].replace('ValueError', 'TypeError')
+    assert POLICY['classify'](api, api.pr).human
+    with pytest.raises(ValueError):
+        POLICY['review_decision'](dict(ANSWER, file='backend/app/services/adapter.py', line=2), [item])
+
+
+def test_guard_reason_requires_evidence_for_every_caller(python_review, trusted_tree, tmp_path, monkeypatch):
+    api, _, run = python_review
+    path = 'backend/app/services/second.py'
+    (tmp_path / path).write_text('from app.services.report import decode_rows\n'
+                                 'def request(text):\n    return decode_rows(text)\n')
+    api.pr['base']['sha'] = api.main = api.run['head_sha'] = trusted_tree(path)
+    monkeypatch.setenv('GITHUB_SHA', api.main)
+    run()
+    assert api.receipt['answer'] == {}
+    assert POLICY['classify'](api, api.pr).human
+
+
+def test_context_cannot_override_uncertainty_or_replace_the_actual_patch(python_review):
+    api, host, run = python_review
+    host.return_value = dict(UNKNOWN, line=2)
+    run()
+    decision = POLICY['classify'](api, api.pr)
+    assert decision.human and '调用路径或校验证据' in decision.reason
+    api.files.append(dict(CODE, filename='backend/app/utils/other.py'))
+    api.pr['changed_files'] += 1
+    run()
+    sent = host.call_args.args[0]['files']
+    assert [f['patch'] for f in sent] == [api.files[0]['patch'], CODE['patch']]
+    assert [f['status'] for f in sent] == ['modified', 'modified']
+
+
+def test_local_calls_in_the_edited_module_are_not_omitted(python_review, trusted_tree, tmp_path):
+    api, _, _ = python_review
+    module = tmp_path / CODE['filename']
+    module.write_text(module.read_text() + '\ndef internal(raw):\n    return decode_rows(raw)\n')
+    inputs = POLICY['review_files'](api.files)
+    POLICY['python_context'](inputs, api.files, trusted_tree(CODE['filename']))
+    assert 'decode_rows(raw)' in inputs[0]['status']
+    assert 'parse(text)' in inputs[0]['status']
+
+
+@pytest.mark.parametrize('problem', ['sensitive', 'missing', 'budget', 'ambiguous'])
+def test_bad_caller_context_never_leaks_or_truncates_diff(python_review, trusted_tree, tmp_path, problem, monkeypatch):
+    api, _, _ = python_review
+    sha = api.main
+    if problem in ('sensitive', 'ambiguous'):
+        target = tmp_path / 'backend/app/services/second.py'
+        target.write_text(target.read_text().replace('decode_rows(text)', 'decode_rows(password)')
+                          if problem == 'sensitive' else 'from unrelated import decode_rows')
+        sha = trusted_tree('backend/app/services/second.py')
+    elif problem == 'missing':
+        sha = '0' * 40
+    else:
+        monkeypatch.setitem(POLICY['python_context'].__globals__, 'REVIEW_LIMIT', 350)
+    inputs = POLICY['review_files'](api.files)
+    POLICY['python_context'](inputs, api.files, sha)
+    assert inputs == [dict(filename=CODE['filename'], status='modified', patch=api.files[0]['patch'])]
 
 
 def test_failed_or_stale_ci_never_calls_host(review):
@@ -267,6 +385,48 @@ def test_relay_unavailable_requires_human_until_successful_retry(review):
     assert not POLICY['classify'](api, api.pr).human
 
 
+def test_receipts_from_a_different_protocol_cannot_waive(review, monkeypatch):
+    api, _, run = review
+    run()
+    monkeypatch.setitem(POLICY['review_key'].__globals__, 'REVIEW_PROTOCOL', 'future')
+    assert POLICY['classify'](api, api.pr).human
+
+
+@pytest.fixture
+def remote_review(tmp_path, monkeypatch):
+    review = REMOTE['review_pr']
+    monkeypatch.setitem(review.__globals__, 'MODE', tmp_path)
+    runner = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(ANSWER).encode()))
+    monkeypatch.setitem(review.__globals__, 'subprocess', SimpleNamespace(run=runner))
+    preview = SimpleNamespace(HERE=ROOT/'scripts', prod=SimpleNamespace(regular=lambda path: path))
+    request = dict(action='review-pr', files=POLICY['review_files']([CODE]))
+    return runner, lambda: review(request, preview)
+
+
+@pytest.mark.parametrize('reason', POLICY['REASONS'])
+def test_prompt_host_and_policy_agree_on_impact_codes(reason, remote_review):
+    scope, category, description = POLICY['REASONS'][reason]
+    assert f'{scope}/{category}/{reason} ' in RELAY['REVIEW_PROMPT']
+    answer = dict(ANSWER, scope=scope, category=category, reason=reason)
+    runner, review = remote_review
+    runner.return_value.stdout = json.dumps(answer).encode()
+    assert review() == answer
+    if reason != 'existing_guard':
+        decision = POLICY['review_decision'](answer, [CODE])
+        assert decision.human is (category in {'interaction', 'business', 'feature', 'removal', 'uncertain'})
+        assert description in decision.reason
+
+
+@pytest.mark.parametrize('answer', [dict(ANSWER, scope='auto'), dict(ANSWER, reason='free text'),
+                                    dict(ANSWER, extra='raw output'),
+                                    dict(category='performance', file=CODE['filename'], line=4)])
+def test_receiver_rejects_unrestricted_or_legacy_output(answer, remote_review):
+    runner, review = remote_review
+    runner.return_value.stdout = json.dumps(answer).encode()
+    with pytest.raises(ValueError, match='invalid review result'):
+        review()
+
+
 def test_offline_profile_uses_astra_only_and_rejects_other_models(monkeypatch):
     profile = RELAY['review_pr']
     monkeypatch.setitem(profile.__globals__, 'credential', lambda: b'test')
@@ -283,21 +443,17 @@ def test_offline_profile_uses_astra_only_and_rejects_other_models(monkeypatch):
         profile(io.BytesIO(json.dumps([CODE]).encode()))
 
 
-def test_review_action_only_allows_files_and_throttles_calls(tmp_path, monkeypatch):
+def test_review_action_only_allows_files_and_throttles_calls(remote_review):
     request = dict(action='review-pr', files=POLICY['review_files']([CODE]))
     with pytest.raises(ValueError):
         REMOTE['read_request'](io.BytesIO(json.dumps(dict(request, model='other')).encode()))
-    review = REMOTE['review_pr']
-    monkeypatch.setitem(review.__globals__, 'MODE', tmp_path)
-    runner = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(ANSWER).encode()))
-    monkeypatch.setitem(review.__globals__, 'subprocess', SimpleNamespace(run=runner))
-    preview = SimpleNamespace(HERE=ROOT/'scripts', prod=SimpleNamespace(regular=lambda path: path))
-    assert review(request, preview) == ANSWER
+    runner, review = remote_review
+    assert review() == ANSWER
     argv = runner.call_args.args[0]
     assert '--read-only' in argv and '--pr-review' in argv and CODE['patch'] not in str(argv)
     assert '/etc/openqms/model-relay/preview:/run/model-credentials:ro' in argv
     with pytest.raises(ValueError, match='rate limit'):
-        review(request, preview)
+        review()
     runner.assert_called_once()
 
 

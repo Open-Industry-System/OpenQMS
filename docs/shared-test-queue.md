@@ -116,7 +116,7 @@ gh workflow run oracle-shared-test.yml --ref main -f retry_pr=45
 
 共享测试机在分配预览前通过受限的 `preview queue` 命令处理 `review-pr`。该动作不领取、切换或释放测试位。它使用已有固定 Python 镜像、受信控制器内的[模型中继](../deploy/model-relay.py)和预览凭据目录，在一次性只读容器执行 `--pr-review`。只有中继读取上游密钥。分类不开放端口、不使用生产凭据，固定请求并核对 `gpt-6.3-astra`，不切换模型。应用聊天与向量服务的准入规则保持原样。
 
-合入受信主线后，按[控制器同步说明](#自动同步控制器)核对中继版本和本地固定镜像，在部署锁和操作锁内独立更新 `/usr/local/lib/openqms/oracle-shared-test-remote.py`，确认部署角色、文件归属和摘要。旧宿主拒绝新动作时保留人工签收。按[分类规则](pr-preview-acceptance.md#ai-判断)使用一条内部优化和一条需要人工确认的 PR 验证实际工作流。检查 `Oracle shared test` 的分类制品、PR 标签、评论和队列是否一致。制品只存摘要标识、模型名和受限分类证据。
+合入受信主线后，按[控制器同步说明](#自动同步控制器)核对中继版本和本地固定镜像，在部署锁和操作锁内独立更新 `/usr/local/lib/openqms/oracle-shared-test-remote.py`，确认部署角色、文件归属和摘要。中继和宿主接收脚本须同时支持五字段协议（`scope`、`category`、`reason`、`file`、`line`）。版本不一致或仅返回旧三字段时，保留人工签收。核对两个脚本后再重跑目标 PR 的 CI。按[分类规则](pr-preview-acceptance.md#ai-判断)使用一条内部优化和一条需要人工确认的 PR 验证实际工作流。检查 `Oracle shared test` 的分类制品、PR 标签、评论和队列是否一致。制品只存摘要标识、模型名和受限分类证据。
 
 ## PR 换版与模型验收
 

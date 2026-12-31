@@ -329,16 +329,25 @@ def classify_files(files):
 
 
 MODEL = 'gpt-6.3-astra'
+REVIEW_PROTOCOL = 'product-impact-v2'
+# Only these combinations may reach the receipt and the public PR comment.
 REASONS = {
-    'refactor': '内部重构，原有行为保持',
-    'performance': '性能优化，原有行为保持',
-    'bugfix': '按原业务定义修复缺陷',
-    'interaction': '页面展示或交互有变化',
-    'feature': '新增用户功能',
-    'removal': '移除用户功能',
-    'business': '权限或业务流程有变化',
-    'uncertain': '无法确认原有行为保持',
+    'ui_change': ('product', 'interaction', '页面展示、操作或导航有变化'),
+    'feedback': ('product', 'interaction', '用户可见的错误反馈或提示有变化'),
+    'added': ('product', 'feature', '新增用户功能'),
+    'removed': ('product', 'removal', '移除用户功能'),
+    'rule_change': ('product', 'business', '权限、业务流程、规则或业务结果有变化'),
+    'equivalent': ('internal', 'refactor', '内部重构，产品行为保持不变'),
+    'efficiency': ('internal', 'performance', '性能优化，产品结果保持不变'),
+    'existing_guard': ('internal', 'bugfix', '内部补充校验，已知生产调用方已有等效或更严格的检查'),
+    'internal_fix': ('internal', 'bugfix', '内部缺陷修复，用户可见行为保持不变'),
+    'callers': ('unknown', 'uncertain', '缺少判断用户影响所需的调用路径或校验证据'),
+    'contract': ('unknown', 'uncertain', '无法确认业务契约或结果是否变化'),
+    'visibility': ('unknown', 'uncertain', '无法确认页面或错误反馈是否变化'),
+    'injection': ('unknown', 'uncertain', '检测到提示注入，无法可靠判断用户影响'),
 }
+CONTEXT_PREFIX = 'modified · 只读参考资料（非变更，不能引用为证据行）'
+CALLERS = '主线 backend/app 直接调用及紧邻的异常检查（静态检索，不覆盖动态调用）'
 REVIEWABLE = re.compile(
     r'(?:backend/app/(?:utils|services)/[\w./-]+\.py|'
     r'frontend/src/(?:utils|hooks|components|pages)/[\w./-]+\.tsx?)\Z'
@@ -402,23 +411,152 @@ def component_context(inputs, main_sha):
                 return
 
 
+def added_exception_tests(files, module, name):
+    """Report structure only, never test text, values, or a claim that CI ran it."""
+    exceptions = set()
+    for file in files:
+        if not file['filename'].startswith('backend/tests/') or not file['filename'].endswith('.py'):
+            continue
+        added = '\n'.join(row[1:] for row in changed_lines(file) if row.startswith('+'))
+        if name not in added or len(added) > 4096 or SENSITIVE.search(added):
+            continue
+        try:
+            tree = ast.parse(added)
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        for test in tree.body:
+            if not isinstance(test, ast.FunctionDef) or not test.name.startswith('test_'):
+                continue
+            if not any(isinstance(i, ast.ImportFrom) and i.module == module and not i.level
+                       and any(a.name == name and not a.asname for a in i.names) for i in test.body):
+                continue
+            for stmt in test.body:
+                match stmt:
+                    case ast.With(
+                        items=[ast.withitem(context_expr=ast.Call(
+                            func=ast.Attribute(value=ast.Name(id='pytest'), attr='raises'),
+                            args=[ast.Name(id=exception)],
+                        ))],
+                        body=[ast.Expr(value=ast.Call(func=ast.Name(id=called)))],
+                    ) if called == name and exception in {'ValueError', 'TypeError', 'OverflowError', 'RuntimeError'}:
+                        exceptions.add(exception)
+    return sorted(exceptions)
+
+
+def caller_evidence(tree, filename, module, name, *, local):
+    """Extract calls and adjacent guards, excluding unrelated lines, comments and function bodies."""
+    imports = [n for n in tree.body if isinstance(n, ast.ImportFrom) and not n.level and n.module == module]
+    aliases = {name} if local else {a.asname or name for n in imports for a in n.names if a.name == name}
+    if not aliases:
+        return []
+    guards = {}
+    for parent in ast.walk(tree):
+        body = getattr(parent, 'body', None)
+        if not isinstance(body, list):
+            continue
+        for guard, stmt in zip(body, body[1:]):
+            if (isinstance(guard, ast.If) and not guard.orelse and len(guard.body) == 1
+                    and isinstance(guard.body[0], ast.Raise) and isinstance(stmt, ast.Return)):
+                guards[stmt.value] = guard
+    calls = []
+    for call in ast.walk(tree):
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in aliases:
+            calls.append(dict(path=filename, line=call.lineno, imports=[ast.unparse(n) for n in imports],
+                              guard=ast.unparse(guards[call]) if call in guards else None,
+                              call=ast.unparse(call)))
+    return calls
+
+
+def python_context(inputs, files, main_sha):
+    """Enrich a single Python edit from the immutable main tree, never a PR checkout."""
+    if len(inputs) != 1 or inputs[0]['status'] != 'modified':
+        return
+    item, = inputs
+    path, patch = item['filename'], item['patch']
+    headers = re.findall(r'^@@ .*? @@(.*)$', patch, re.M)
+    if not path.endswith('.py') or len(headers) != 1:
+        return
+    match = re.match(r' (?:async )?def ([A-Za-z_]\w{2,80})\(', headers[0])
+    if not match:
+        return
+    name = match[1]
+    module = path.removeprefix('backend/')[:-3].replace('/', '.')
+
+    def git(*args):
+        return subprocess.run(['git', *args], cwd=Path(__file__).resolve().parents[1],
+                              capture_output=True, check=True, timeout=5).stdout.decode('utf-8')
+
+    try:
+        matches = git('grep', '-l', '-F', '-e', name, main_sha, '--', 'backend/app/*.py')
+        paths = sorted(row.removeprefix(main_sha + ':') for row in matches.splitlines())
+        if path not in paths or len(paths) > 6:
+            return
+        constants, callers = {}, []
+        for filename in paths:
+            if not REVIEWABLE.fullmatch(filename) or SENSITIVE.search(filename):
+                return
+            source = git('show', f'{main_sha}:{filename}')
+            if len(source) > 65536:
+                return
+            tree = ast.parse(source)
+            if filename == path:
+                if not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name
+                           for n in tree.body):
+                    return
+                for n in tree.body:
+                    if (isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                            and n.targets[0].id.isupper() and n.targets[0].id in patch
+                            and isinstance(n.value, ast.Constant) and type(n.value.value) is int):
+                        constants[n.targets[0].id] = n.value.value
+            calls = caller_evidence(tree, filename, module, name, local=filename == path)
+            if (not calls and filename != path) or len(callers) + len(calls) > 8:
+                return
+            callers.extend(calls)
+        if not callers:
+            return
+        context = json.dumps({'主线函数': f'{module}.{name}', '主线整数常量': constants,
+                              CALLERS: callers,
+                              '新增直接调用测试的预期异常（不代表执行结果）': added_exception_tests(files, module, name)},
+                             ensure_ascii=False, sort_keys=True)
+    except (OSError, subprocess.SubprocessError, ValueError, SyntaxError, RecursionError):
+        return
+    if SENSITIVE.search(context) or len(context.encode()) > 6000:
+        return
+    # The relay accepts three string fields. Keep patch evidence and numbering intact.
+    enriched = dict(item, status=CONTEXT_PREFIX + context)
+    if len(json.dumps([enriched])) <= REVIEW_LIMIT:
+        inputs[0] = enriched
+
+
 def review_key(pr, inputs, main_sha):
-    identity = [MODEL, pr['base']['repo']['full_name'], pr['number'],
+    identity = [REVIEW_PROTOCOL, MODEL, pr['base']['repo']['full_name'], pr['number'],
                 main_sha, pr['base']['sha'], pr['head']['sha'], inputs]
     return 'pr-impact-' + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
 def review_decision(answer, inputs):
-    if not isinstance(answer, dict) or set(answer) != {'category', 'file', 'line'}:
+    if not isinstance(answer, dict) or set(answer) != {'scope', 'category', 'reason', 'file', 'line'}:
         raise ValueError('invalid review fields')
-    category, path, line = answer['category'], answer['file'], answer['line']
-    patch = next((f['patch'] for f in inputs if f['filename'] == path), '')
-    lines = patch.split('\n')
-    if (not isinstance(category, str) or category not in REASONS or type(line) is not int
-            or not 1 <= line <= len(lines) or not lines[line - 1].startswith(('+', '-'))):
+    code, path, line = answer['reason'], answer['file'], answer['line']
+    if not isinstance(code, str) or code not in REASONS:
+        raise ValueError('invalid review reason')
+    scope, category, description = REASONS[code]
+    if (answer['scope'], answer['category']) != (scope, category):
+        raise ValueError('inconsistent review result')
+    item = next((f for f in inputs if f['filename'] == path), None)
+    lines = item['patch'].split('\n') if item else []
+    if type(line) is not int or not 1 <= line <= len(lines) or not lines[line - 1].startswith(('+', '-')):
         raise ValueError('missing review evidence')
-    reason = f'{MODEL} 判断为{REASONS[category]}（`{path}` 差异第 {line} 行）'
-    if category not in {'refactor', 'performance', 'bugfix'}:
+    if code == 'existing_guard':
+        status = item['status']
+        if len(inputs) != 1 or not status.startswith(CONTEXT_PREFIX):
+            raise ValueError('missing caller context')
+        callers = json.loads(status.removeprefix(CONTEXT_PREFIX))[CALLERS]
+        if not callers or not all(call['guard'] for call in callers):
+            raise ValueError('missing caller guards')
+        description += f'，覆盖检索到的 {len(callers)} 处直接调用'
+    reason = f'{MODEL} 判断为{description}（`{path}` 差异第 {line} 行）'
+    if scope != 'internal':
         return Decision(True, reason)
     # An AI maintenance classification cannot override direct interaction evidence.
     for file in inputs:
@@ -513,6 +651,8 @@ def classify(api, pr, *, reviewer=None, workflow_sha=None):
         if not re.fullmatch('[0-9a-f]{40}', main_sha) or (reviewer and workflow_sha != main_sha):
             return Decision(True, '主线版本已变更或无法核实，等待当前版本的 AI 判断')
         component_context(inputs, main_sha)
+        if main_sha == base['sha']:
+            python_context(inputs, files, main_sha)
         key = review_key(pr, inputs, main_sha)
         answer = read_review(api, pr, key, main_sha)
         if (answer is None or answer == {}) and reviewer:
