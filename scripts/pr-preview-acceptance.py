@@ -324,14 +324,22 @@ class API:
         # REST supplies the live review state but omits edit metadata.
         node_id = review.get('node_id')
         if not re.fullmatch(r'[A-Za-z0-9_+/=-]{1,200}', node_id or ''):
-            return False
+            raise ValueError('CI 签收缺少评审对象标识')
         query = ('query($id: ID!) { node(id: $id) { ... on PullRequestReview '
                  '{ id body state lastEditedAt editor { login } } } }')
         result = gh_api('graphql', '-f', f'query={query}', '-f', f'id={node_id}')
         payload = json.loads(result.stdout)
-        return not payload.get('errors') and payload.get('data') == {'node': dict(
-            id=node_id, body=review['body'], state='APPROVED', lastEditedAt=None, editor=None,
-        )}
+        node = (payload.get('data') or {}).get('node')
+        if (payload.get('errors') or not isinstance(node, dict)
+                or node.keys() != {'id', 'body', 'state', 'lastEditedAt', 'editor'}
+                or (node['id'], node['body'], node['state']) != (node_id, review['body'], 'APPROVED')):
+            raise ValueError('CI 签收无法确认原始评审')
+        if node['lastEditedAt'] is not None:
+            epoch(node['lastEditedAt'])
+            return False
+        if node['editor'] is not None:
+            raise ValueError('CI 签收的评审编辑记录不完整')
+        return True
 
     def pages(self, path):
         out = []
@@ -1138,7 +1146,17 @@ def ci_signoff_run(api, pr):
             or any(linked[0][side]['sha'] != sha or linked[0][side]['repo']['id'] != CI_SIGNOFF_REPOSITORY_ID
                    or linked[0][side]['ref'] != pr[side]['ref'] for side, sha in (('base', base), ('head', head)))):
         raise ValueError('CI 运行与当前 PR、主线或尝试不符')
-    jobs = api.get(f'/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
+    attempt_path = f'/actions/runs/{run_id}/attempts/{attempt}'
+    execution = api.get(attempt_path)
+    CI_GATE['validate_run'](execution, api.repo)
+    if any(execution[key] != run[key] for key in (
+            'id', 'run_attempt', 'workflow_id', 'head_sha', 'event', 'run_started_at')):
+        raise ValueError('CI 签收的尝试元数据与运行不符')
+    attempt_start = epoch(execution['run_started_at'])
+    attempt_end = epoch(execution['updated_at'])
+    if attempt_end < attempt_start:
+        raise ValueError('CI 签收的尝试时间无效')
+    jobs = api.get(f'{attempt_path}/jobs?per_page=100')
     if jobs['total_count'] != len(jobs['jobs']) or len(jobs['jobs']) >= 100:
         raise ValueError('CI 签收缺少完整作业')
     required = [job for job in jobs['jobs'] if job['name'] in CI_SIGNOFF_JOBS]
@@ -1146,7 +1164,11 @@ def ci_signoff_run(api, pr):
             or any((job['status'], job['conclusion'], job['head_sha'], job['run_id'], job['run_attempt'])
                    != ('completed', 'success', head, run_id, attempt) for job in required)):
         raise ValueError('本轮必需 CI 作业尚未完整成功')
-    return run, max(epoch(job['completed_at']) for job in required)
+    # GitHub can relabel inherited jobs with the current attempt number.
+    windows = [(epoch(job['started_at']), epoch(job['completed_at'])) for job in required]
+    if any(not attempt_start <= start <= end <= attempt_end for start, end in windows):
+        raise ValueError('必需 CI 作业不在本次尝试的实际执行时间内')
+    return run, max(end for _, end in windows)
 
 
 def ci_verification(body, binding):
@@ -1203,7 +1225,17 @@ def ci_latest_reviews(api, number):
     return latest
 
 
+class CIManualMergeRequired(ValueError):
+    pass
+
+
+def require_ci_manual_merge(pr):
+    if 'auto_merge' not in pr or pr['auto_merge'] is not None:
+        raise CIManualMergeRequired('CI 签收需要确认 PR 已关闭自动合并')
+
+
 def verified_ci_signoff(api, pr, workflow_sha):
+    require_ci_manual_merge(pr)
     number, head, base = pr['number'], pr['head']['sha'], pr['base']['sha']
     merge = pr.get('merge_commit_sha')
     if (pr.get('draft') is not False or not re.fullmatch('[0-9a-f]{40}', merge or '')
@@ -1235,30 +1267,33 @@ def verified_ci_signoff(api, pr, workflow_sha):
                 or review['commit_id'] != head or epoch(review['submitted_at']) < completed
                 or not ci_verification(review.get('body'), binding)):
             continue
-        if ci_signoff_permission(api, review['user']) in {'admin', 'maintain'}:
+        if (ci_signoff_permission(api, review['user']) in {'admin', 'maintain'}
+                and api.original_ci_review(review)):
             return binding, review
     raise ValueError('等待独立维护者签收当前 CI 尝试及隔离验证')
 
 
 def recheck_ci_signoff(api, pr, binding, review):
     number = pr['number']
-    current = api.get(f'/pulls/{number}')
     latest = CI_GATE['latest_pr_ci'](api, binding['head'])
     reviewer, _ = ci_user(review['user'])
     updated_review = ci_latest_reviews(api, number).get(reviewer)
+    if ((latest['id'], latest['run_attempt'], latest['status'], latest['conclusion'])
+            != (binding['run'], binding['attempt'], 'completed', 'success')
+            or updated_review != review
+            or not api.original_ci_review(updated_review)
+            or ci_signoff_permission(api, pr['user']) not in {'write', 'admin', 'maintain'}
+            or ci_signoff_permission(api, updated_review['user']) not in {'admin', 'maintain'}
+            or api.get('/git/ref/heads/main')['object']['sha'] != binding['base']
+            or api.get(f'/git/ref/pull/{number}/merge')['object']['sha'] != binding['merge']):
+        raise ValueError('CI 签收证据已变化，等待重新核验')
+    current = api.get(f'/pulls/{number}')
+    require_ci_manual_merge(current)
     if (not current_repository_head(current, api.repo)
             or any(current[key] != pr[key] for key in ('id', 'draft', 'body', 'merge_commit_sha'))
             or ci_user(current['user']) != ci_user(pr['user'])
             or any(current[side][key] != pr[side][key] for side in ('base', 'head') for key in ('sha', 'ref'))
-            or any(current[side]['repo']['id'] != CI_SIGNOFF_REPOSITORY_ID for side in ('base', 'head'))
-            or (latest['id'], latest['run_attempt'], latest['status'], latest['conclusion'])
-            != (binding['run'], binding['attempt'], 'completed', 'success')
-            or updated_review != review
-            or not api.original_ci_review(updated_review)
-            or ci_signoff_permission(api, current['user']) not in {'write', 'admin', 'maintain'}
-            or ci_signoff_permission(api, updated_review['user']) not in {'admin', 'maintain'}
-            or api.get('/git/ref/heads/main')['object']['sha'] != binding['base']
-            or api.get(f'/git/ref/pull/{number}/merge')['object']['sha'] != binding['merge']):
+            or any(current[side]['repo']['id'] != CI_SIGNOFF_REPOSITORY_ID for side in ('base', 'head'))):
         raise ValueError('CI 签收证据已变化，等待重新核验')
 
 
@@ -1404,8 +1439,12 @@ class StatusBatch:
             if context == ACCEPT and self.ci_signoff:
                 pr, workflow_sha = self.ci_signoff
                 try:
+                    require_ci_manual_merge(current)
                     binding, review = verified_ci_signoff(self.api, pr, workflow_sha)
                     recheck_ci_signoff(self.api, pr, binding, review)
+                except CIManualMergeRequired as error:
+                    state, message = 'pending', str(error)
+                    summary.append(f'PR #{pr["number"]} · {message}')
                 except (ValueError, KeyError, TypeError, AttributeError):
                     state, message = 'pending', '等待当前版本的独立维护者签收与隔离证据'
                     summary.append(f'PR #{pr["number"]} · 当前 CI 签收证据未通过复核')
