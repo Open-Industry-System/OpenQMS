@@ -331,3 +331,25 @@ async def test_append_hides_task_changed_during_row_lock_wait(committed_runtime,
     async with owned.factory(binding=owned.binding) as observer:
         assert await observer.scalar(select(AgentTaskMessage).where(
             AgentTaskMessage.task_id == owned.task_id, AgentTaskMessage.idempotency_key == 'race')) is None
+
+
+@pytest.mark.asyncio
+async def test_message_capacity_returns_distinct_safe_errors(initiating_client, sample_capa, enabled_plugin, monkeypatch):
+    from app.services.agent_runtime import message_limits
+
+    created = await initiating_client.post('/api/agent/tasks', json=dict(
+        report_id=str(sample_capa.report_id), installation_id=str(enabled_plugin.installation_id),
+        request_key='create-key', initial_text='initial'))
+    url = '/api/agent/tasks/' + created.json()['task_id'] + '/messages'
+    message = dict(content='private', idempotency_key='key')
+    monkeypatch.setattr(message_limits, 'USER_BURST', 3)
+    accepted = await initiating_client.post(url, json=message)
+    assert accepted.status_code == 202
+    busy = await initiating_client.post(url, json=dict(message, idempotency_key='next'))
+    assert busy.status_code == 429 and busy.json() == {'detail': 'TASK_MESSAGE_BUSY'}
+    assert busy.headers['retry-after'] == '60'
+    monkeypatch.setattr(message_limits, 'MAX_MESSAGES', 2)
+    full = await initiating_client.post(url, json=dict(message, idempotency_key='next'))
+    assert full.status_code == 409 and full.json() == {'detail': 'TASK_MESSAGE_LIMIT'}
+    retry = await initiating_client.post(url, json=message)
+    assert retry.status_code == 202 and retry.json() == accepted.json()

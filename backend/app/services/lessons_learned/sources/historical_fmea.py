@@ -1,5 +1,7 @@
 
 from sqlalchemy import select, text
+
+from app.services.fmea_search_source import CURRENT_FMEA
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.fmea import FMEADocument
@@ -43,7 +45,7 @@ class HistoricalFMEASource(LessonsSource):
         embed_stmt = text(f"""
             SELECT DISTINCT de.entity_id
             FROM document_embeddings de
-            WHERE de.entity_type = 'fmea_node'
+            WHERE de.entity_type = 'fmea_node' AND {CURRENT_FMEA}
               AND (de.metadata->>'node_type' = 'FailureMode'
                    OR de.metadata->>'node_type' = 'FailureCause')
               AND ({ilike_clauses})

@@ -13,6 +13,7 @@ from app.services.agent.audit import write_audit_raw
 from app.services.agent.delivery import chat_delivery
 from app.services.capa_current_access import current_module_access
 from app.services.egress_guard import with_delivery_guard
+from app.services.search_budget import reserve_knowledge
 from app.services.search_service import SearchService
 
 _PROMPT = (
@@ -72,6 +73,8 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
         if name not in await discover():
             raise PermissionError
         if name == SEARCH.name:
+            # Pi already holds the shared concurrency slot.
+            await reserve_knowledge(db, tenant, scope.user.user_id, answer=True)
             response = await with_delivery_guard(require_chat, lambda: search.authorized_ask(
                 QARequest(question=body.question), scope, tenant,
             ))

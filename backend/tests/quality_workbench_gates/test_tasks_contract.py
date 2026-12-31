@@ -280,7 +280,7 @@ async def add_scar(case, *, status="responded"):
     tag = uuid4().hex[:9]
     supplier = Supplier(
         supplier_no=f"SUP-WB-{tag}", name="密封圈供应商", short_name=f"WB-{tag}", status="approved",
-        factory_id=case.factory_id, created_by=case.manager_id,
+        factory_id=case.factory_id, product_scope=case.line, created_by=case.manager_id,
     )
     case.db.add(supplier)
     await case.db.flush()
@@ -371,6 +371,19 @@ async def test_wb11_workbench_removes_the_manager_verify_action_after_native_rev
     assert all(item["action_kind"] != "verify" for item in originating_tasks(data["my_tasks"], scar.scar_id))
     closed_next = [item for item in originating_tasks(data["my_tasks"], scar.scar_id) if item.get("action_kind") == "close"]
     assert len(closed_next) == 1 and urlsplit(closed_next[0]["detail_url"]).path == f"/scars/{scar.scar_id}"
+
+
+async def test_wb11_unscoped_supplier_denies_draft_access_and_handoff(wb):
+    scar = await add_scar(wb, status="draft")
+    supplier = await wb.db.get(Supplier, scar.supplier_id)
+    supplier.product_scope = None
+    await wb.db.flush()
+    detail = await wb.api.get(scar_path(scar), headers=wb.manager)
+    submit = await scar_action(wb, scar, "engineer", "submit", approver_id=str(wb.manager_id))
+    assert detail.status_code == submit.status_code == 404
+    await wb.db.refresh(scar)
+    assert scar.status == "draft"
+    assert not await transitions(wb, scar)
 
 
 async def test_wb11_submitting_the_draft_hands_off_the_same_source_to_named_approver(wb):

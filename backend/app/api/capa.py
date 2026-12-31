@@ -7,7 +7,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from sqlalchemy import select
+from sqlalchemy import Text, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -88,7 +88,7 @@ from app.schemas.capa_gate_evidence import (
     ContainmentRelease, CorrectiveAction, EffectivenessVerification, RecurrenceCreate, ReopenRequest,
 )
 from app.services import capa_ppt_review_service, capa_ppt_service, capa_service
-from app.services import capa_scar_service
+from app.services import capa_scar_service, supplier_reference
 from app.services import capa_verification_service
 from app.services.agent.permissions.derived_sources import SourceRevisionConflict, SourceUnavailable
 from app.models.supplier import SupplierSCAR
@@ -349,7 +349,7 @@ async def create_capa(
         await validate_factory_invariant(capa, db)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return CAPAResponse.model_validate(capa)
+    return await _capa_response_with_projections(db, capa, scope.user.user_id)
 
 
 @router.get("/by-fmea-node/{fmea_id}")
@@ -448,28 +448,30 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
     from app.services.capa_entry_switch import status as entry_status
     entry = await entry_status(db)
     resp.entry_phase, resp.entry_epoch = entry.state, entry.epoch
+    # Existing records can refer to a supplier that has since changed scope.
+    # Do not serialize an inaccessible id, label, risk history or SCAR link.
+    async def visible(supplier_id):
+        return await supplier_reference.visible_supplier(
+            db, supplier_id, capa.factory_id, capa.product_line_code, actor_id,
+        )
+
+    supplier = await visible(capa.supplier_id) if capa.supplier_id else None
     linked = None
-    if capa.scar_ref_id is not None:
-        scar = await db.get(SupplierSCAR, capa.scar_ref_id, populate_existing=fresh)
-        if scar is not None:
+    if capa.scar_ref_id is not None and (supplier or not capa.supplier_id):
+        scar = await db.scalar(select(SupplierSCAR).where(
+            SupplierSCAR.scar_id == capa.scar_ref_id,
+            SupplierSCAR.factory_id == capa.factory_id,
+            SupplierSCAR.product_line_code == capa.product_line_code,
+        ).execution_options(populate_existing=True))
+        if scar is not None and (
+            (supplier and supplier.supplier_id == scar.supplier_id)
+            or (not capa.supplier_id and await visible(scar.supplier_id))
+        ):
             linked = LinkedScarSchema(
-                scar_id=scar.scar_id,
-                scar_no=scar.scar_no,
-                status=scar.status,
+                scar_id=scar.scar_id, scar_no=scar.scar_no, status=scar.status,
                 supplier_id=scar.supplier_id,
             )
-    lots = await capa_scar_service.load_d3_affected_lots(db, capa.report_id, fresh=fresh)
-
-    supplier_no = None
-    supplier_name = None
-    if capa.supplier_id is not None:
-        from app.models.supplier import Supplier
-        sup = await db.get(Supplier, capa.supplier_id, populate_existing=fresh)
-        if sup is not None:
-            # Scope: only expose label if same factory (row already CAPA-scoped)
-            if sup.factory_id == capa.factory_id:
-                supplier_no = sup.supplier_no
-                supplier_name = sup.name
+    lots = await capa_scar_service.load_d3_affected_lots(db, capa, fresh=fresh)
 
     supplier_risk_input = None
     from app.models.supplier_risk_capa_input import SupplierRiskCapaInput
@@ -478,7 +480,7 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
     risk_origin = await db.scalar(select(SupplierRiskAlert).where(
         SupplierRiskAlert.linked_capa_id == capa.report_id, SupplierRiskAlert.supplier_id == capa.supplier_id,
         SupplierRiskAlert.factory_id == capa.factory_id, SupplierRiskAlert.product_line_code == capa.product_line_code,
-    ).limit(1))
+    ).limit(1)) if supplier else None
     initial_risk_draft = risk_origin is not None and capa.status == "D1_TEAM"
     if initial_risk_draft:
         lots = list(dict.fromkeys([*lots, *(risk_origin.workflow_data or {}).get("capa_intake_lots", [])]))
@@ -489,17 +491,19 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
             .execution_options(populate_existing=fresh)
         )
     ).scalar_one_or_none()
-    if inp is not None:
+    if supplier and inp and (inp.supplier_id, inp.factory_id, inp.product_line_code) == (
+        supplier.supplier_id, capa.factory_id, capa.product_line_code,
+    ):
         linked_alert = None
         if inp.linked_alert_id is not None:
             alert = await db.get(SupplierRiskAlert, inp.linked_alert_id, populate_existing=fresh)
-            if alert is not None:
+            if alert and (alert.supplier_id, alert.factory_id, alert.product_line_code) == (
+                supplier.supplier_id, capa.factory_id, capa.product_line_code,
+            ):
                 linked_alert = {
                     "alert_id": str(alert.alert_id),
                     "risk_level": alert.risk_level,
                 }
-            else:
-                linked_alert = {"alert_id": str(inp.linked_alert_id), "risk_level": None}
         supplier_risk_input = SupplierRiskInputProjection(
             input_id=inp.input_id,
             status=inp.status,
@@ -528,13 +532,14 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
         raise HTTPException(status_code=409,detail='CAPA_MATERIAL_CHANGED',headers={'Cache-Control':'no-store'})
     return resp.model_copy(
         update={
-            "scar_ref_id": capa.scar_ref_id,
+            "scar_ref_id": linked.scar_id if linked else None,
             "linked_scar": linked,
             "d3_affected_lots": lots,
             "submission_status": "draft" if initial_risk_draft else capa.status,
             "supplier_risk_input": supplier_risk_input,
-            "supplier_no": supplier_no,
-            "supplier_name": supplier_name,
+            "supplier_id": supplier.supplier_id if supplier else None,
+            "supplier_no": supplier.supplier_no if supplier else None,
+            "supplier_name": supplier.name if supplier else None,
             "lateral_diffusion": lateral_diffusion,
             "sources": await capa_gate_evidence.linked_sources(db, capa),
         }
@@ -625,6 +630,8 @@ async def trigger_scar(
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.CREATE:
+        raise HTTPException(403, "需要供应商整改建单权限")
     try:
         scar = await capa_scar_service.trigger_scar_from_capa(
             db,
@@ -855,17 +862,21 @@ async def export_closure_evidence(
     report_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     from app.services.capa_d4_material import legacy_capa_read_binding
-    from app.services.capa_evidence_export import build_workbook
+    from app.services.capa_evidence_export import build_workbook, reserve_report
     from app.services.capa_r6_local_closure import require_ordinary_full_material
+    from app.services.report_budget import ReportBudget, report_slot
 
     try:
-        before = await legacy_capa_read_binding(db, scope.user, report_id)
-        await require_ordinary_full_material(db, report_id)
-        report = await _evidence_capa(db, report_id, scope, PermissionLevel.VIEW)
-        workbook = await build_workbook(db, report, scope=scope)
-        await require_ordinary_full_material(db, report_id)
-        if before != await legacy_capa_read_binding(db, scope.user, report_id):
-            raise HTTPException(409, "CAPA_MATERIAL_CHANGED", headers={"Cache-Control": "no-store"})
+        async with report_slot(scope.user.user_id):
+            before = await legacy_capa_read_binding(db, scope.user, report_id)
+            await require_ordinary_full_material(db, report_id)
+            budget = ReportBudget()
+            await reserve_report(db, report_id, budget)
+            report = await _evidence_capa(db, report_id, scope, PermissionLevel.VIEW)
+            workbook = await build_workbook(db, report, scope=scope, budget=budget)
+            await require_ordinary_full_material(db, report_id)
+            if before != await legacy_capa_read_binding(db, scope.user, report_id):
+                raise HTTPException(409, "CAPA_MATERIAL_CHANGED", headers={"Cache-Control": "no-store"})
     except PermissionError:
         raise HTTPException(403, "D4_MATERIAL_UNAVAILABLE", headers={"Cache-Control": "no-store"}) from None
     except LookupError:
@@ -2010,16 +2021,37 @@ async def d3_import_ep(
     _assert_d3_stage(capa)
     try:
         result = await capa_d3_containment_service.import_containment_data(
-            db, capa.report_id, scope.user, req.model_dump()
+            db, capa.report_id, scope.user, req.model_dump(),
+            expected_scope=(capa.factory_id, capa.product_line_code),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return D3ImportResponse(**result)
 
 
+D3_RUN_PAGE_BYTES = 128 * 1024
+D3_SNAPSHOT_PAGE_BYTES = 2 * 1024 * 1024
+
+
+async def _d3_page(db, query, model, byte_limit, *json_fields):
+    # Check JSONB in PostgreSQL before decoding the page into Python. These
+    # payloads are immutable. Include metadata in the exact wire-size check.
+    size = sum(func.octet_length(field.cast(Text)) for field in json_fields)
+    page = query.with_only_columns(size.label("bytes")).subquery()
+    if (await db.scalar(select(func.sum(page.c.bytes))) or 0) > byte_limit:
+        raise HTTPException(413, "D3_RESPONSE_LIMIT")
+    items = await db.scalars(query)
+    body = b"[" + b",".join(model.model_validate(item).model_dump_json().encode() for item in items) + b"]"
+    if len(body) > byte_limit:
+        raise HTTPException(413, "D3_RESPONSE_LIMIT")
+    return Response(body, media_type="application/json")
+
+
 @router.get("/{report_id}/d3/runs", response_model=list[D3RunResponse])
 async def d3_list_runs_ep(
     report_id: uuid.UUID,
+    limit: int = Query(50, ge=1, le=50),
+    offset: int = Query(0, ge=0, le=50),
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
@@ -2029,37 +2061,31 @@ async def d3_list_runs_ep(
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
-    result = await db.execute(
+    query = (
         select(CapaD3ImportRun)
-        .where(CapaD3ImportRun.capa_id == report_id)
-        .order_by(CapaD3ImportRun.created_at)
+        .where(CapaD3ImportRun.in_scope(capa))
+        .order_by(CapaD3ImportRun.created_at, CapaD3ImportRun.run_id)
+        .limit(limit).offset(offset)
     )
-    return [D3RunResponse.model_validate(r) for r in result.scalars().all()]
+    return await _d3_page(
+        db, query, D3RunResponse, D3_RUN_PAGE_BYTES,
+        CapaD3ImportRun.analysis_context, CapaD3ImportRun.imported_types,
+    )
 
 
 async def _resolve_d3_run(
-    db: AsyncSession, capa_id: uuid.UUID, run_id: uuid.UUID | None
+    db: AsyncSession, capa: CAPAEightD, run_id: uuid.UUID | None
 ) -> CapaD3ImportRun | None:
-    """Resolve the run to query: if run_id given, that specific run (must belong to capa);
-    else the current run. Returns None if not found."""
-    if run_id is not None:
-        return await db.scalar(
-            select(CapaD3ImportRun).where(
-                CapaD3ImportRun.run_id == run_id,
-                CapaD3ImportRun.capa_id == capa_id,
-            )
-        )
-    return await db.scalar(
-        select(CapaD3ImportRun).where(
-            CapaD3ImportRun.capa_id == capa_id, CapaD3ImportRun.is_current == True
-        )
-    )
+    selector = CapaD3ImportRun.run_id == run_id if run_id else CapaD3ImportRun.is_current.is_(True)
+    return await db.scalar(select(CapaD3ImportRun).where(CapaD3ImportRun.in_scope(capa), selector))
 
 
 @router.get("/{report_id}/d3/snapshots", response_model=list[D3SnapshotResponse])
 async def d3_list_snapshots_ep(
     report_id: uuid.UUID,
     run_id: uuid.UUID | None = Query(None),
+    limit: int = Query(4, ge=1, le=4),
+    offset: int = Query(0, ge=0, le=4),
     db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
     if await get_user_permission(scope.user, Module.CAPA, db) < PermissionLevel.VIEW:
@@ -2069,15 +2095,19 @@ async def d3_list_snapshots_ep(
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         return []
-    result = await db.execute(
+    query = (
         select(CapaD3ContainmentSnapshot)
         .where(CapaD3ContainmentSnapshot.run_id == target_run.run_id)
-        .order_by(CapaD3ContainmentSnapshot.created_at)
+        .order_by(CapaD3ContainmentSnapshot.created_at, CapaD3ContainmentSnapshot.snapshot_type)
+        .limit(limit).offset(offset)
     )
-    return [D3SnapshotResponse.model_validate(s) for s in result.scalars().all()]
+    return await _d3_page(
+        db, query, D3SnapshotResponse, D3_SNAPSHOT_PAGE_BYTES,
+        CapaD3ContainmentSnapshot.payload,
+    )
 
 
 @router.get("/{report_id}/d3/report", response_model=D3ReportResponse)
@@ -2093,7 +2123,7 @@ async def d3_get_report_ep(
     if capa is None:
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         raise HTTPException(status_code=404, detail="当前导入运行不存在")
     # Spec §7: GET returns the "当前代报告" = the is_current=true report (what the
@@ -2151,10 +2181,7 @@ async def d3_generate_report_ep(
     _d3_check_scope(capa, scope)
     _assert_d3_stage(capa)
 
-    current_run = await db.scalar(
-        select(CapaD3ImportRun)
-        .where(CapaD3ImportRun.capa_id == report_id, CapaD3ImportRun.is_current == True)
-    )
+    current_run = await _resolve_d3_run(db, capa, None)
     if current_run is None:
         raise HTTPException(status_code=400, detail="需先导入遏制数据")
 
@@ -2229,10 +2256,7 @@ async def d3_generate_advice_ep(
     _assert_d3_stage(capa)
 
     # Find current run -> current report
-    current_run = await db.scalar(
-        select(CapaD3ImportRun)
-        .where(CapaD3ImportRun.capa_id == report_id, CapaD3ImportRun.is_current == True)
-    )
+    current_run = await _resolve_d3_run(db, capa, None)
     if current_run is None:
         raise HTTPException(status_code=400, detail="需先导入遏制数据")
 
@@ -2311,7 +2335,7 @@ async def d3_get_advice_ep(
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
 
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         return D3AdviceResponse(advice=[])
 
@@ -2472,7 +2496,7 @@ async def d3_list_adoptions_ep(
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
 
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         return []
 
@@ -2544,11 +2568,7 @@ async def d3_record_execution_ep(
 
     try:
         # Find current report
-        current_run = await db.scalar(
-            select(CapaD3ImportRun).where(
-                CapaD3ImportRun.capa_id == capa.report_id, CapaD3ImportRun.is_current == True
-            )
-        )
+        current_run = await _resolve_d3_run(db, capa, None)
         if current_run is None:
             raise HTTPException(status_code=400, detail="需先导入遏制数据")
 
@@ -2632,7 +2652,7 @@ async def d3_list_executions_ep(
         raise HTTPException(status_code=404, detail="8D report not found")
     _d3_check_scope(capa, scope)
 
-    target_run = await _resolve_d3_run(db, report_id, run_id)
+    target_run = await _resolve_d3_run(db, capa, run_id)
     if target_run is None:
         return []
 

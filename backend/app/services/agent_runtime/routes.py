@@ -1,4 +1,7 @@
 """Exact dedicated runtime routes; additions must explicitly register admission."""
+import re
+
+
 RUNTIME_ROUTES = frozenset({
     ("POST", "/api/agent/runtime/model/infer"),
     ("POST", "/api/agent/runtime/model/tools"),
@@ -17,5 +20,16 @@ RUNTIME_ROUTES = frozenset({
     ("POST", "/api/agent/runtime/checkpoints"),
     ("GET", "/api/agent/runtime/messages/history"),
 })
-RUNTIME_PATHS = frozenset(path for _, path in RUNTIME_ROUTES)
 RUNTIME_JWT_ROUTES = RUNTIME_ROUTES - {("POST", "/api/agent/runtime/claim")}
+
+# Include routes requiring an already resolved tenant without granting them
+# JWT tenant fallback. Unknown paths retain normal tenant resolution.
+RUNTIME_PATHS = frozenset(path for _, path in RUNTIME_ROUTES) | {
+    "/api/agent/runtime/capa/d5/checkpoints",
+}
+_EVIDENCE_PATH = re.compile(r"/api/agent/runtime/evidence/[^/]+(?:/sources)?")
+
+
+def is_runtime_path(path: str) -> bool:
+    path = path.rstrip("/")
+    return path in RUNTIME_PATHS or _EVIDENCE_PATH.fullmatch(path) is not None

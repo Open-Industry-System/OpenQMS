@@ -5,6 +5,8 @@ The caller is responsible for transaction boundaries.
 """
 
 import asyncio
+import hashlib
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -223,7 +225,7 @@ class MESIngestionService:
                 MESConnection.is_active == True,  # noqa: E712
                 MESConnection.product_line_code == ic.product_line,
                 MESConnection.connection_id != source_connection_id,
-            )
+            ).with_for_update(read=True).execution_options(populate_existing=True)
         )
         connections = conn_result.scalars().all()
 
@@ -245,7 +247,7 @@ class MESIngestionService:
                 outbox = MESPushOutbox(
                     event_type="spc_alarm",
                     connection_id=conn.connection_id,
-                    payload=payload,
+                    payload=MESPushService.bind_payload(conn, payload),
                     factory_id=conn.factory_id,
                 )
                 db.add(outbox)
@@ -774,6 +776,7 @@ class MESSyncService:
                         )
                         connection = conn_result.scalar_one()
                         connection.is_active = False
+                        await MESPushService.cancel_pending(fail_session, connection.connection_id)
 
                         # Create AuditLog
                         audit = AuditLog(
@@ -834,18 +837,62 @@ class MESPushService:
     OUTBOX_TIMEOUT_MINUTES = 10
     BATCH_SIZE = 16  # At 30s per call even one serial group fits the 10-minute lease.
 
+    # Scope metadata lives in a reserved JSONB field for backwards-compatible
+    # deployment. Never accept it from the event producer or send it on the wire.
+    TARGET = "_openqms_delivery_target"
+
+    @staticmethod
+    def _snapshot(conn):
+        config = json.dumps(conn.config, sort_keys=True, separators=(",", ":"))
+        return {
+            "connection": str(conn.connection_id),
+            "factory": str(conn.factory_id),
+            "line": conn.product_line_code,
+            "revision": conn.updated_at.astimezone(UTC).isoformat(),
+            "connector": conn.connector_type,
+            "config_digest": hashlib.sha256(config.encode()).hexdigest(),
+        }
+
+    @classmethod
+    def bind_payload(cls, conn, payload):
+        return {**payload, cls.TARGET: cls._snapshot(conn)}
+
+    @classmethod
+    def _matches(cls, item, conn):
+        return (conn is not None and conn.is_active and item.factory_id == conn.factory_id
+                and item.connection_id == conn.connection_id
+                and (conn.connector_type == "mock" or (conn.config or {}).get("push_enabled"))
+                and item.payload.get(cls.TARGET) == cls._snapshot(conn))
+
+    @staticmethod
+    def _cancel(item):
+        item.status = "cancelled"
+        item.claim_token = item.started_at = None
+        item.last_error = "Delivery target changed or unverified"
+
+    @staticmethod
+    async def cancel_pending(db, connection_id):
+        """Called under the connection write lock, in the same transaction."""
+        await db.execute(sa_update(MESPushOutbox).where(
+            MESPushOutbox.connection_id == connection_id,
+            MESPushOutbox.status.in_(("pending", "processing")),
+        ).values(status="cancelled", claim_token=None, started_at=None,
+                 last_error="Delivery target changed"))
+
     @staticmethod
     async def push_event(
         db: AsyncSession, event_type: str, connection_id: uuid.UUID, payload: dict,
-        factory_id: uuid.UUID | None = None,
-    ) -> MESPushOutbox:
-        """Create outbox record with status='pending'. Caller commits."""
+        factory_id: uuid.UUID, product_line_code: str,
+    ) -> MESPushOutbox | None:
+        """Bind to the actual source scope, serializing with connection updates."""
+        conn = await db.scalar(_active_connection(connection_id).where(
+            MESConnection.factory_id == factory_id, MESConnection.product_line_code == product_line_code,
+        ).with_for_update(read=True).execution_options(populate_existing=True))
+        if conn is None or (conn.connector_type != "mock" and not (conn.config or {}).get("push_enabled")):
+            return None
         outbox = MESPushOutbox(
-            event_type=event_type,
-            connection_id=connection_id,
-            payload=payload,
-            factory_id=factory_id,
-            status="pending",
+            event_type=event_type, connection_id=connection_id, factory_id=factory_id,
+            payload=MESPushService.bind_payload(conn, payload), status="pending",
         )
         db.add(outbox)
         await db.flush()
@@ -900,7 +947,7 @@ class MESPushService:
         now = datetime.now(UTC)
 
         stmt = (
-            select(MESPushOutbox)
+            select(MESPushOutbox, MESConnection)
             .join(MESConnection, MESPushOutbox.connection_id == MESConnection.connection_id)
             .where(
                 valid_mes_line(MESConnection), MESPushOutbox.factory_id == MESConnection.factory_id,
@@ -910,13 +957,16 @@ class MESPushService:
             )
             .order_by(MESPushOutbox.next_retry_at)
             .limit(MESPushService.BATCH_SIZE)
-            .with_for_update(skip_locked=True)
+            .with_for_update(skip_locked=True).execution_options(populate_existing=True)
         )
 
         result = await db.execute(stmt)
-        items = result.scalars().all()
-
-        for item in items:
+        items = []
+        for item, conn in result:
+            if not MESPushService._matches(item, conn):
+                MESPushService._cancel(item)
+                continue
+            items.append(item)
             item.status = "processing"
             item.started_at = now
             item.claim_token = str(uuid.uuid4())
@@ -939,9 +989,9 @@ class MESPushService:
 
         # Step 2: claim items + commit
         items = await MESPushService.claim_items(db)
+        await db.commit()  # Persist quarantined legacy rows even if nothing was claimed.
         if not items:
             return
-        await db.commit()
 
         async def process(item):
             try:
@@ -980,35 +1030,40 @@ class MESPushService:
         await _process_by_connection(items, process)
 
     @staticmethod
+    async def _locked_delivery(db, item):
+        # Use the same lock order as updates. A cancelled or stolen claim must
+        # never be resurrected, even when a remote acknowledgement arrives late.
+        connection = await db.scalar(_active_connection(item.connection_id).with_for_update(read=True))
+        current = await db.scalar(select(MESPushOutbox).where(
+            MESPushOutbox.outbox_id == item.outbox_id,
+            MESPushOutbox.claim_token == item.claim_token,
+            MESPushOutbox.status == "processing",
+        ).with_for_update())
+        if current is None:
+            return None
+        if not MESPushService._matches(current, connection):
+            MESPushService._cancel(current)
+            await db.commit()
+            return None
+        return current, connection
+
+    @staticmethod
     async def _process_single_item(item: MESPushOutbox) -> None:
         """3a: Read config. 3b: HTTP push. 3c: Write result."""
-        # 3a: Copy data to memory (short read tx)
         async with get_tenant_aware_session() as read_session:
-            result = await read_session.execute(
-                select(MESPushOutbox).where(
-                    MESPushOutbox.outbox_id == item.outbox_id,
-                    MESPushOutbox.claim_token == item.claim_token,
-                    MESPushOutbox.status == "processing",
-                )
-            )
-            verified = result.scalar_one_or_none()
-            if verified is None:
-                # Item no longer ours or no longer processing
+            delivery = await MESPushService._locked_delivery(read_session, item)
+            if delivery is None:
                 return
-
-            result = await read_session.execute(
-                _active_connection(item.connection_id).where(MESConnection.factory_id == item.factory_id)
-            )
-            connection = result.scalar_one()
-            connector_type = connection.connector_type
-            config = connection.config
+            verified, connection = delivery
+            connector_type, config = connection.connector_type, connection.config
+            event_type, payload = verified.event_type, dict(verified.payload)
+            payload.pop(MESPushService.TARGET)
 
         # 3b: HTTP push (NO transaction)
         connector = get_mes_connector_by_config(connector_type, config)
         try:
             await run_connector_io(connector.push_quality_event(
-                item.event_type,
-                item.payload,
+                event_type, payload,
                 event_id=str(item.outbox_id),
             ))
             push_success = True
@@ -1022,15 +1077,10 @@ class MESPushService:
 
         # 3c: Write result (short tx)
         async with get_tenant_aware_session() as write_session:
-            result = await write_session.execute(
-                select(MESPushOutbox)
-                .where(MESPushOutbox.outbox_id == item.outbox_id)
-                .with_for_update()
-            )
-            refreshed = result.scalar_one()
-
-            if refreshed.claim_token != item.claim_token:
-                raise ValueError("Outbox claim token mismatch — item was stolen by another worker")
+            delivery = await MESPushService._locked_delivery(write_session, item)
+            if delivery is None:
+                return
+            refreshed, _ = delivery
 
             if push_success:
                 refreshed.status = "sent"

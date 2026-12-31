@@ -398,3 +398,29 @@ async def test_8d22_failed_signoff_rolls_back_knowledge_and_retry_is_single(eigh
     await case.db.commit()
     assert checked(await approve(case, report))["capa"]["status"] == "D8_CLOSURE"
     assert len(await audit_records(case, report, "D8_APPROVED")) == 1
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+async def test_8d16_scar_creation_needs_target_permission(eightd_case, level):
+    from sqlalchemy import update
+    from app.models.role import RolePermission
+    from app.models.supplier import SupplierSCAR
+
+    case = eightd_case
+    report = await prepared_report(case, "D3_INTERIM", supplier_id=UUID(case.supplier_id))
+    role = await case.db.scalar(select(User.role_id).where(User.user_id == case.engineer_id))
+    await case.db.execute(update(RolePermission).where(
+        RolePermission.role_id == role, RolePermission.module == "scar",
+    ).values(permission_level=level))
+    response = await case.api.post(f"{path(report)}/trigger-scar", headers=case.engineer,
+                                   json={"supplier_id": case.supplier_id})
+    await case.db.refresh(report)
+    if level == 2:
+        assert checked(response)["scar_id"] == str(report.scar_ref_id)
+    else:
+        assert response.status_code == 403
+        assert report.scar_ref_id is None
+        assert not await case.db.scalar(select(SupplierSCAR.scar_id).where(
+            SupplierSCAR.capa_ref_id == report.report_id))
+        assert not await case.db.scalar(select(AuditLog.log_id).where(
+            AuditLog.record_id == report.report_id, AuditLog.action == "SCAR_TRIGGERED"))

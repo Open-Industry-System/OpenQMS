@@ -53,6 +53,8 @@ export default function SCDetailPage() {
 
   const _user = useAuthStore((s) => s.user);
   const { canEdit, canApprove } = usePermission();
+  const frozen = !isNew && (sc?.safety_approval_status === "submitted" || sc?.safety_approval_status === "approved");
+  const editable = canEdit('special_characteristic') && !frozen;
 
   useEffect(() => {
     if (!id || isNew) { setLoading(false); return; }
@@ -81,6 +83,7 @@ export default function SCDetailPage() {
   }, [id, isNew]);
 
   const handleSave = async (values: Partial<SpecialCharacteristic>) => {
+    if (!editable) return;
     setSaving(true);
     try {
       if (isNew) {
@@ -126,6 +129,8 @@ export default function SCDetailPage() {
     setApprovalLoading(true);
     try {
       const updated = await safetySubmit(id, values);
+      // Only the persisted values are under review, never unsaved form edits.
+      form.setFieldsValue(updated);
       setSc(updated);
       message.success(t("message.safetySubmitted"));
     } catch (err: any) {
@@ -289,7 +294,7 @@ export default function SCDetailPage() {
               form={form}
               layout="vertical"
               onFinish={handleSave}
-              disabled={!canEdit('special_characteristic')}
+              disabled={!editable}
             >
               {isNew && (
                 <Form.Item
@@ -353,7 +358,7 @@ export default function SCDetailPage() {
                 </Col>
               </Row>
 
-              {!!canEdit('special_characteristic') && (
+              {editable && (
                 <Form.Item>
                   <Button
                     type="primary"
@@ -397,7 +402,7 @@ export default function SCDetailPage() {
                     <Switch
                       checked={sc.is_safety_related}
                       onChange={handleSafetyToggle}
-                      disabled={!canEdit('special_characteristic') || (sc.safety_approval_status === "submitted" && !canApprove('special_characteristic'))}
+                      disabled={!canEdit('special_characteristic') || (sc.is_safety_related && !canApprove('special_characteristic'))}
                     />
                   </Form.Item>
 
@@ -408,7 +413,7 @@ export default function SCDetailPage() {
                         form={safetyForm}
                         layout="vertical"
                         onFinish={handleSafetySubmit}
-                        disabled={!canEdit('special_characteristic') || sc.safety_approval_status === "submitted" || sc.safety_approval_status === "approved"}
+                        disabled={!editable}
                       >
                         <Form.Item
                           name="safety_regulation_ref"
@@ -424,7 +429,7 @@ export default function SCDetailPage() {
                         >
                           <TextArea rows={3} placeholder={t("safety.verificationMethodPlaceholder")} />
                         </Form.Item>
-                        {sc.safety_approval_status === "pending" && !!canEdit('special_characteristic') && (
+                        {editable && (sc.safety_approval_status === "pending" || sc.safety_approval_status === "rejected") && (
                           <Button type="primary" htmlType="submit" loading={approvalLoading}>
                             {t("safety.submitApproval")}
                           </Button>

@@ -13,7 +13,8 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
 from app.config import settings
 from app.models.agent_task import AgentTaskMessage
@@ -399,8 +400,7 @@ async def execute_tool(db, identity, request):
 
 
 async def _check_running(db, current, snapshot):
-    # The provider holds release locks across the network call. A poll must not
-    # join write admission, wait for those locks or authorize any later release.
+    # A progress poll never authorizes later release of protected content.
     from app.services.capa_current_access import require_business_namespace
     await require_business_namespace(db)
     if current.trial is not None and current.trial.profile == model_egress.D4_PROFILE:
@@ -410,9 +410,26 @@ async def _check_running(db, current, snapshot):
         await capa_d5_proposals.check_progress_inputs(db, current, snapshot)
 
 
+class StatusBusy(Exception):
+    """A concurrent update takes precedence over a status poll."""
+
+
 async def status(db, scope, task_id):
+    # Sensitive question delivery still requires a release fence. Bound all
+    # of its waits, including ACL and source locks, within this read request.
+    await db.execute(text("SET LOCAL lock_timeout = '250ms'"))
+    try:
+        return await _status(db, scope, task_id)
+    except DBAPIError as exc:
+        if getattr(exc.orig, 'sqlstate', None) != '55P03':
+            raise
+        raise StatusBusy() from None
+
+
+async def _status(db, scope, task_id):
     from app.models.agent_task import AgentRun
-    from app.services.agent_runtime import plugin_registry, task_service
+    from app.models.agent_plugin import AgentPluginInstallation
+    from app.services.agent_runtime import task_service
 
     async def active_round():
         run = await db.scalar(select(AgentRun).where(
@@ -424,14 +441,16 @@ async def status(db, scope, task_id):
 
     task = await task_service.get_task_for_view(db, scope, task_id)
     run, state = await active_round()
-    # Pi holds the installation lock during inference. Progress reads must not
-    # queue behind it. The finish handoff starts after Pi returns its delivery.
+    # The finish handoff starts after Pi returns its delivery.
     inferring = state is not None and state.pi_started and state.delivery is None and not state.stopped
     if task.status == 'ready' and not inferring:
         # finish_run locks INSTALL before TASK and RUN, then retires the run token.
-        # Wait in the same order and recheck access before choosing a live round.
+        # Take a non-waiting shared fence in the same order for the handoff.
         installation_id = task.preferred_installation_id
-        await plugin_registry._plugin(db, installation_id, lock=True)
+        if await db.scalar(select(AgentPluginInstallation.installation_id).where(
+                AgentPluginInstallation.installation_id == installation_id
+        ).with_for_update(read=True, nowait=True)) is None:
+            raise PermissionError(UNAVAILABLE)
         task = await task_service.get_task_for_view(db, scope, task_id)
         if task.preferred_installation_id != installation_id:
             raise PermissionError(UNAVAILABLE)
@@ -448,7 +467,7 @@ async def status(db, scope, task_id):
     if state is None or state.deadline<=time.monotonic():
         return {'status':'unavailable','question':None,'checkpoint_id':None}
     current=await runtime_access.verify_runtime_identity(db,state.token,db.info['tenant_binding'])
-    if state.question:
+    if state.question and not state.lock.locked():
         # Serialize only question delivery with the tool accepting the reply.
         # If it has already advanced, do not queue behind the next model call.
         async with state.lock:

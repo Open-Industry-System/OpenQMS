@@ -374,6 +374,111 @@ async def test_sup16_unauthorized_writes_keep_scope_grade_certificates_and_audit
     assert reply.status_code in DENIED and unchanged, (operation, reply.status_code, unchanged)
 
 
+async def supplier_plan(db, line, user, category="supplier"):
+    suffix = uuid4().hex[:10]
+    program = AuditProgram(
+        program_no=f"P-{suffix}", program_year=date.today().year, audit_type="process",
+        scope="现场", criteria="质量", factory_id=line.factory_id, product_line_code=line.code,
+        created_by=user.user_id,
+    )
+    db.add(program)
+    await db.flush()
+    plan = AuditPlan(
+        plan_no=f"A-{suffix}", program_id=program.program_id, audit_scope="现场", audit_criteria="质量",
+        planned_date=date.today(), factory_id=line.factory_id, product_line_code=line.code,
+        audit_category=category, created_by=user.user_id,
+    )
+    db.add(plan)
+    await db.flush()
+    return plan
+
+
+@pytest.mark.parametrize("case", ["no_view", "other_factory", "other_line", "internal", "customer", "missing"])
+async def test_sup16_audit_plan_refusal_is_atomic(db, scope_setup, send, case):
+    users, lines = scope_setup
+    editor = users["engineer"]
+    supplier = await add_supplier(db, lines["pump"], editor, status="audit_required")
+    plan = await supplier_plan(db, lines.get(case, lines["pump"]), editor,
+                               case if case in {"internal", "customer"} else "supplier")
+    if case != "no_view":
+        db.add(RolePermission(role_id=editor.role_id, module=Module.AUDIT, permission_level=PermissionLevel.VIEW))
+    await db.flush()
+    before = await stored_state(db, supplier, editor)
+    target = str(uuid4() if case == "missing" else plan.audit_id)
+    denied = await send("engineer", "PUT", path_for(supplier), json={"audit_plan_id": target, "name": "更改"})
+    assert denied.status_code in DENIED
+    assert target not in denied.text and plan.plan_no not in denied.text
+    assert await stored_state(db, supplier, editor) == before
+    await db.refresh(supplier)
+    assert supplier.audit_plan_id is None
+
+
+async def test_sup16_audit_plan_follows_effective_scope_and_can_be_cleared(db, scope_setup, send):
+    users, lines = scope_setup
+    editor = users["engineer"]
+    supplier = await add_supplier(db, lines["pump"], editor, status="audit_required")
+    current = await supplier_plan(db, lines["pump"], editor)
+    other = await supplier_plan(db, lines["other_line"], editor)
+    db.add_all([
+        RolePermission(role_id=editor.role_id, module=Module.AUDIT, permission_level=PermissionLevel.VIEW),
+        UserProductLine(user_id=editor.user_id, product_line_code=lines["other_line"].code),
+    ])
+    await db.flush()
+
+    async def edit(**fields):
+        return await send("engineer", "PUT", path_for(supplier), json=fields)
+
+    assert response_json(await edit(audit_plan_id=str(current.audit_id)))["audit_plan_id"] == str(current.audit_id)
+    assert response_json(await edit(name="新名称"))["audit_plan_id"] == str(current.audit_id)
+    assert (await edit(audit_plan_id=str(other.audit_id))).status_code in DENIED
+    assert (await edit(product_scope=lines["other_line"].code)).status_code in DENIED
+    updated = response_json(await edit(product_scope=lines["other_line"].code, audit_plan_id=str(other.audit_id)))
+    assert updated["audit_plan_id"] == str(other.audit_id)
+    assert response_json(await edit(audit_plan_id=None))["audit_plan_id"] is None
+    await db.refresh(supplier)
+    assert supplier.audit_plan_id is None and supplier.product_scope == lines["other_line"].code
+
+
+async def test_sup16_audit_plan_cannot_target_unapproved_pending_scope(db, scope_setup, send):
+    users, lines = scope_setup
+    editor = users["engineer"]
+    supplier = await add_supplier(db, lines["pump"], editor)
+    plan = await supplier_plan(db, lines["other_line"], editor)
+    db.add_all([
+        RolePermission(role_id=editor.role_id, module=Module.AUDIT, permission_level=PermissionLevel.VIEW),
+        UserProductLine(user_id=editor.user_id, product_line_code=lines["other_line"].code),
+    ])
+    await db.flush()
+    reply = await send("engineer", "PUT", path_for(supplier), json={
+        "audit_plan_id": str(plan.audit_id), "product_scope": lines["other_line"].code, "change_reason": "申请换线",
+    })
+    assert reply.status_code in DENIED
+    await db.refresh(supplier)
+    assert supplier.audit_plan_id is None and not supplier.pending_changes
+
+
+async def test_sup16_audit_plan_stale_links_are_not_projected_or_silently_modified(db, scope_setup, send):
+    users, lines = scope_setup
+    editor = users["engineer"]
+    db.add(RolePermission(role_id=editor.role_id, module=Module.AUDIT, permission_level=PermissionLevel.VIEW))
+    plan = await supplier_plan(db, lines["pump"], editor)
+    visible = await add_supplier(db, lines["pump"], editor)
+    stale = await add_supplier(db, lines["other_line"], editor)
+    db.add(UserProductLine(user_id=editor.user_id, product_line_code=lines["other_line"].code))
+    visible.audit_plan_id = stale.audit_plan_id = plan.audit_id
+    await db.flush()
+    listing = response_json(await send("engineer", "GET", SUPPLIERS))["items"]
+    links = {item["supplier_id"]: item["audit_plan_id"] for item in listing}
+    assert links[str(visible.supplier_id)] == str(plan.audit_id)
+    assert links[str(stale.supplier_id)] is None
+    assert response_json(await send("viewer", "GET", path_for(visible)))["audit_plan_id"] is None
+    assert response_json(await send("engineer", "GET", path_for(stale)))["audit_plan_id"] is None
+    edited = response_json(await send("engineer", "PUT", path_for(stale), json={"name": "修改名称"}))
+    assert edited["audit_plan_id"] is None
+    await db.refresh(stale)
+    assert stale.audit_plan_id == plan.audit_id
+
+
 async def test_sup16_engineer_can_prepare_own_supplier_record(send, visible_and_hidden_suppliers):
     supplier = visible_and_hidden_suppliers["pump"]
     reply = await send("engineer", "PUT", path_for(supplier), json={"contact_name": "林艳"})

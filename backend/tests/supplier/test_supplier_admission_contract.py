@@ -413,6 +413,28 @@ async def test_sup03_incomplete_procurement_feasibility_cannot_enter_audit_stage
     ) == (True, "pending_review", 0), reply.text
 
 
+async def test_sup03_first_audit_plan_link_at_confirmation_requires_audit_view(
+    db, supplier_request, supplier_scope, existing_supplier, audit_for, ppap_for,
+):
+    actors, line, _ = supplier_scope
+    supplier = await existing_supplier(state="audit_required")
+    audit = await audit_for(supplier)
+    ppap = await ppap_for(supplier)
+    supplier.audit_plan_id = None
+    await db.flush()
+    path = supplier_path(supplier) + "/confirm-approved"
+    body = {"approval_scope": approval_scope(line), "audit_plan_id": str(audit.audit_id),
+            "ppap_submission_id": str(ppap.submission_id)}
+    assert (await supplier_request("manager", "POST", path, json=body)).status_code == 403
+    assert not await supplier_audits(db, supplier, "TRANSITION")
+    await db.refresh(supplier)
+    assert supplier.status == "audit_required" and supplier.audit_plan_id is None
+    db.add(RolePermission(role_id=actors["manager"].role_id, module=Module.AUDIT, permission_level=PermissionLevel.VIEW))
+    await db.flush()
+    result = outcome(await supplier_request("manager", "POST", path, json=body))
+    assert result["status"] == "approved" and result["audit_plan_id"] == str(audit.audit_id)
+
+
 async def test_sup03_closed_matching_evidence_can_be_confirmed_by_quality_manager(
     db, supplier_request, supplier_scope, existing_supplier, audit_for, ppap_for,
 ):

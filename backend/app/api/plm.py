@@ -10,13 +10,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
-from app.core.factory_scope import apply_integration_scope, check_product_line_access, check_factory_access, resolve_create_factory_id, validate_factory_invariant
+from app.core.factory_scope import apply_integration_scope, authorize_object, check_product_line_access, check_factory_access, resolve_create_factory_id, validate_factory_invariant
 from app.core.permissions import (
     Module,
     PermissionLevel,
     get_user_permission,
 )
 from app.database import get_db
+from app.models.fmea import FMEADocument
 from app.models.plm import (
     PLMBOM,
     PLMChangeImpactTask,
@@ -733,49 +734,32 @@ async def link_part_to_fmea(
             detail=f"node_id 长度不能超过 {_MAX_NODE_ID_LENGTH}",
         )
 
-    # Fetch part
-    part_result = await db.execute(select(PLMPart).where(PLMPart.part_id == part_id))
-    part = part_result.scalar_one_or_none()
+    part = await db.scalar(select(PLMPart).where(PLMPart.part_id == part_id)
+                           .with_for_update(read=True).execution_options(populate_existing=True))
     if part is None:
-        raise HTTPException(status_code=404, detail="Part not found")
+        raise HTTPException(404, "Part not found")
     await _check_factory_access(part, scope, db, detail="Part not found")
+    parent = await db.get(PLMConnection, part.connection_id, with_for_update={"read": True}, populate_existing=True)
+    if not parent or part.factory_id != parent.factory_id:
+        raise HTTPException(404, "Part not found")
+    await _check_factory_access(parent, scope, db)
+    part_plc = part.product_line_code or parent.product_line_code
 
-    # Resolve part product line
-    part_plc = part.product_line_code
-    if part_plc is None:
-        conn_r = await db.execute(
-            select(PLMConnection.product_line_code).where(
-                PLMConnection.connection_id == part.connection_id
-            )
-        )
-        part_plc = conn_r.scalar_one_or_none()
-    # Enforce PL access on part
-    if scope.pl_scope.mode == "NONE":
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
-    if scope.pl_scope.mode == "EXPLICIT" and part_plc and part_plc not in scope.pl_scope.codes:
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
-
-    # Fetch FMEA
-    fmea = await get_fmea(db, req.fmea_id)
-    if fmea is None:
-        raise HTTPException(status_code=404, detail="FMEA not found")
-    await _check_factory_access(fmea, scope, db, detail="FMEA not found")
-
-    # Enforce PL access on FMEA
-    if scope.pl_scope.mode == "EXPLICIT" and fmea.product_line_code and fmea.product_line_code not in scope.pl_scope.codes:
-        raise HTTPException(status_code=403, detail="无权访问该产品线")
-
-    # Product line match check
-    if part_plc and fmea.product_line_code and part_plc != fmea.product_line_code:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Product line mismatch: part '{part_plc}' vs FMEA '{fmea.product_line_code}'",
-        )
+    # Check module rights before loading the graph, and hide all target misses.
+    try:
+        fmea = await authorize_object(db, scope, FMEADocument, req.fmea_id, Module.FMEA,
+                                      PermissionLevel.VIEW, lock=True)
+    except HTTPException as exc:
+        if exc.status_code not in (403, 404):
+            raise
+        raise HTTPException(404, "FMEA not found") from None
+    if not part_plc or part_plc != fmea.product_line_code or part.factory_id != fmea.factory_id:
+        raise HTTPException(404, "FMEA not found")
 
     graph = fmea.graph_data if isinstance(fmea.graph_data, dict) else {}
     graph_nodes = graph.get("nodes", []) if isinstance(graph.get("nodes"), list) else []
     if not any(isinstance(node, dict) and node.get("id") == req.node_id for node in graph_nodes):
-        raise HTTPException(status_code=400, detail="目标 FMEA 节点不存在")
+        raise HTTPException(404, "FMEA not found")
 
     stmt = (
         pg_insert(PLMPartFMEALink)
@@ -785,13 +769,16 @@ async def link_part_to_fmea(
             fmea_id=req.fmea_id,
             node_id=req.node_id,
             link_type="manual",
+            factory_id=part.factory_id,
         )
         .on_conflict_do_update(
             index_elements=["part_id", "fmea_id", "node_id"],
             set_={"link_type": "manual"},
+            where=PLMPartFMEALink.factory_id == part.factory_id,
         )
     )
-    await db.execute(stmt)
+    if not await db.scalar(stmt.returning(PLMPartFMEALink.link_id)):
+        raise HTTPException(404, "FMEA not found")
     await db.commit()
     return {"status": "linked"}
 

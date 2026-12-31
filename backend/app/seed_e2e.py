@@ -5,6 +5,7 @@ import asyncio
 import uuid
 from datetime import datetime, timezone
 
+from fastapi import HTTPException
 from sqlalchemy import delete, select, text, update
 
 from app.config import settings
@@ -485,7 +486,16 @@ async def _seed_d3_test_capas(db):
     for doc_no in D3_CAPA_NEED_REPORT:
         capa = (await db.execute(select(CAPAEightD).where(
             CAPAEightD.document_no == doc_no))).scalar_one()
-        r = await import_containment_data(db, capa.report_id, user, D3ImportRequest())
+        try:
+            r = await import_containment_data(db, capa.report_id, user, D3ImportRequest())
+        except HTTPException as exc:
+            if exc.status_code != 429 or exc.detail != "D3_IMPORT_RATE_LIMIT":
+                raise
+            # Two consecutive seeds can span the admin's quota. Release the
+            # read transaction and wait one window without resetting counters.
+            await db.commit()
+            await asyncio.sleep(int(exc.headers["Retry-After"]))
+            r = await import_containment_data(db, capa.report_id, user, D3ImportRequest())
         if r["report_status"] == "blocked":
             print(f"[d3 seed] {doc_no} report blocked (no LLM credentials)")
             continue
@@ -1095,7 +1105,10 @@ async def _seed_scar_trigger(db, factory_ids):
         is_current=True,
         status="completed",
         imported_types=["inventory"],
-        analysis_context={"risk_mapping_version": "v1", "seed": "scar_trigger"},
+        analysis_context={
+            "risk_mapping_version": "v1", "seed": "scar_trigger",
+            "source_scope_version": 1, "product_line_code": capa.product_line_code,
+        },
         started_at=now,
         completed_at=now,
         imported_by=admin.user_id,
@@ -1642,7 +1655,8 @@ async def _seed_lateral_diffusion(db, factory_ids):
                 run = CapaD3ImportRun(
                     run_id=uuid.uuid4(), capa_id=capa.report_id, factory_id=factory_id,
                     is_current=True, status="completed", imported_types=["iqc"],
-                    analysis_context={}, completed_at=datetime.now(timezone.utc),
+                    analysis_context={"source_scope_version": 1, "product_line_code": capa.product_line_code},
+                    completed_at=datetime.now(timezone.utc),
                     imported_by=admin.user_id,
                 )
                 db.add(run)

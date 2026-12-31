@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import check_product_line_access, is_factory_visible, resolve_create_factory_id
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.schemas import apqp as apqp_schemas
 from app.services import apqp_report, apqp_service
@@ -214,8 +214,7 @@ async def update_project(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.PLANNING, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 CREATE 权限")
+    require_edit(level)
     project = await _scoped_project(db, project_id, scope)
     if project.project_status != "active":
         raise HTTPException(400, "只能编辑进行中的项目")

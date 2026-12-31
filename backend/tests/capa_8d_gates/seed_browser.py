@@ -62,7 +62,9 @@ async def seed_containment_without_execution(db, report, engineer):
     run = CapaD3ImportRun(
         capa_id=report.report_id, factory_id=report.factory_id, imported_by=engineer.user_id,
         is_current=True, status="completed", completed_at=completed, imported_types=list(sources),
-        analysis_context={"lot_no": "L1120"},
+        analysis_context={
+            "lot_no": "L1120", "source_scope_version": 1, "product_line_code": report.product_line_code,
+        },
     )
     db.add(run)
     await db.flush()

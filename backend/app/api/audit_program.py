@@ -12,7 +12,7 @@ from app.core.factory_scope import (
     resolve_create_factory_id,
     validate_factory_invariant,
 )
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.models.audit_plan import AuditPlan
 from app.models.audit_program import AuditProgram
@@ -167,8 +167,7 @@ async def update_audit_program(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+    require_edit(level)
     program = await audit_service.get_audit_program(db, program_id)
     if program is None:
         raise HTTPException(status_code=404, detail="audit program not found")
@@ -247,8 +246,7 @@ async def delete_audit_program(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.AUDIT, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 audit 模块的 CREATE 权限")
+    require_edit(level)
     program = await audit_service.get_audit_program(db, program_id)
     if program is None:
         raise HTTPException(status_code=404, detail="audit program not found")

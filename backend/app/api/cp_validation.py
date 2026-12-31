@@ -27,15 +27,29 @@ from app.schemas.cp_validation import (
     ValidationSummaryResponse,
 )
 from app.services.cp_validation import CPValidationEngine, ValidationAlreadyRunning
+from app.services.cp_validation.source import (
+    SourceUnavailable,
+    require_source,
+    source_binding,
+    visible_validation_plans,
+)
 
 router = APIRouter(prefix="/api", tags=["cp-validation"])
 
 
 async def _require_control_plan(db, cp_id, scope, *, edit=False):
-    return await authorize_object(
+    cp = await authorize_object(
         db, scope, ControlPlan, cp_id, Module.PLANNING,
-        PermissionLevel.EDIT if edit else PermissionLevel.VIEW, lock=edit,
+        PermissionLevel.EDIT if edit else PermissionLevel.VIEW, lock=True,
     )
+    try:
+        await require_source(
+            db, scope.user.user_id, cp.fmea_ref_id, cp.factory_id, cp.product_line_code,
+            PermissionLevel.EDIT if edit else PermissionLevel.VIEW,
+        )
+    except SourceUnavailable as error:
+        raise HTTPException(404, "校验来源不可用") from error
+    return cp
 
 
 class ValidationSummariesRequest(BaseModel):
@@ -63,6 +77,7 @@ async def batch_validation_summaries(
         ControlPlan, Module.PLANNING, scope.factory_scope, scope.effective_factory_id,
         scope.pl_scope, scope.user, db,
     )
+    req_cp_ids = await visible_validation_plans(db, scope, req_cp_ids)
     from sqlalchemy import func as sql_func
 
     # Latest run per cp_id
@@ -154,6 +169,13 @@ async def batch_validation_summaries(
     return ValidationSummariesResponse(summaries=summaries)
 
 
+def _check_origin(occ, finding, cp):
+    # Never attribute legacy R003 text to the current (possibly replaced)
+    # reference. Regenerating validation creates source-bound occurrences.
+    if finding.rule_id == "R003" and (cp.fmea_ref_id is None or occ.suggestion_data != source_binding(cp)):
+        raise HTTPException(404, "校验来源已变化，请重新校验")
+
+
 def _row_to_result_item(occ: CPValidationOccurrence, finding: CPValidationFinding) -> ValidationResultItem:
     return ValidationResultItem(
         occurrence_id=occ.occurrence_id,
@@ -169,7 +191,7 @@ def _row_to_result_item(occ: CPValidationOccurrence, finding: CPValidationFindin
         affected_items=occ.affected_items or [],
         fmea_node_ids=occ.fmea_node_ids or [],
         suggestion=occ.suggestion,
-        suggestion_data=occ.suggestion_data,
+        suggestion_data=None if finding.rule_id == "R003" else occ.suggestion_data,
         status=finding.status,
         resolved_by=finding.resolved_by,
         resolved_at=finding.resolved_at,
@@ -219,6 +241,10 @@ async def list_validation_results(
     result = await db.execute(query)
     rows = result.all()
 
+    if any(finding.rule_id == "R003" for _, finding in rows):
+        cp = await _require_control_plan(db, cp_id, scope)
+        for occ, finding in rows:
+            _check_origin(occ, finding, cp)
     items = [_row_to_result_item(occ, finding) for occ, finding in rows]
     return ValidationResultsListResponse(items=items, total=len(items))
 
@@ -236,11 +262,11 @@ async def trigger_validation(
     try:
         run = await engine.validate(db, cp_id, scope.user.user_id, trigger="manual")
     except ValidationAlreadyRunning:
-        raise HTTPException(status_code=409, detail="该控制计划的校验正在运行中")
+        raise HTTPException(status_code=409, detail="该控制计划的校验正在运行中") from None
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=404, detail=str(e)) from e
     except Exception:
-        raise HTTPException(status_code=500, detail="校验执行失败")
+        raise HTTPException(status_code=500, detail="校验执行失败") from None
 
     return ValidationRunResponse.model_validate(run)
 
@@ -331,10 +357,24 @@ async def _get_latest_occurrence(db: AsyncSession, finding: CPValidationFinding)
     return result.scalar_one()
 
 
-async def _find_and_respond(db: AsyncSession, finding_id: uuid.UUID) -> ValidationResultItem:
+async def _decide(db, scope, finding_id, status):
+    if await get_user_permission(scope.user, Module.PLANNING, db) < PermissionLevel.EDIT:
+        raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
     finding = await _get_finding(db, finding_id)
+    await _require_control_plan(db, finding.cp_id, scope, edit=True)
     occ = await _get_latest_occurrence(db, finding)
-    return _row_to_result_item(occ, finding)
+    if finding.rule_id == "R003":
+        cp = await _require_control_plan(db, finding.cp_id, scope, edit=True)
+        _check_origin(occ, finding, cp)
+    if status == "open" and finding.status not in ("rejected", "resolved"):
+        raise HTTPException(status_code=400, detail="只能重新打开已拒绝或已解决的项目")
+    finding.status = status
+    finding.resolved_by = None if status == "open" else scope.user.user_id
+    finding.resolved_at = None if status == "open" else datetime.now(UTC)
+    # Return only this authorized occurrence, not a new one fetched after commit.
+    response = _row_to_result_item(occ, finding)
+    await db.commit()
+    return response
 
 
 @router.post("/validation-results/{finding_id}/reject", response_model=ValidationResultItem)
@@ -344,18 +384,7 @@ async def reject_validation_result(
     scope: RequestScope = Depends(get_request_scope),
 ):
     """Reject a validation finding."""
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
-    if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
-
-    finding = await _get_finding(db, finding_id)
-    await _require_control_plan(db, finding.cp_id, scope, edit=True)
-    finding.status = "rejected"
-    finding.resolved_by = scope.user.user_id
-    finding.resolved_at = datetime.now(UTC)
-    await db.commit()
-    return await _find_and_respond(db, finding_id)
+    return await _decide(db, scope, finding_id, "rejected")
 
 
 @router.post("/validation-results/{finding_id}/resolve", response_model=ValidationResultItem)
@@ -365,18 +394,7 @@ async def resolve_validation_result(
     scope: RequestScope = Depends(get_request_scope),
 ):
     """Mark a validation finding as resolved."""
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
-    if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
-
-    finding = await _get_finding(db, finding_id)
-    await _require_control_plan(db, finding.cp_id, scope, edit=True)
-    finding.status = "resolved"
-    finding.resolved_by = scope.user.user_id
-    finding.resolved_at = datetime.now(UTC)
-    await db.commit()
-    return await _find_and_respond(db, finding_id)
+    return await _decide(db, scope, finding_id, "resolved")
 
 
 @router.post("/validation-results/{finding_id}/reopen", response_model=ValidationResultItem)
@@ -386,17 +404,4 @@ async def reopen_validation_result(
     scope: RequestScope = Depends(get_request_scope),
 ):
     """Reopen a rejected or resolved validation finding."""
-    # Permission check
-    perm_level = await get_user_permission(scope.user, Module.PLANNING, db)
-    if perm_level < PermissionLevel.EDIT:
-        raise HTTPException(status_code=403, detail="需要 planning 模块的 EDIT 权限")
-
-    finding = await _get_finding(db, finding_id)
-    await _require_control_plan(db, finding.cp_id, scope, edit=True)
-    if finding.status not in ("rejected", "resolved"):
-        raise HTTPException(status_code=400, detail="只能重新打开已拒绝或已解决的项目")
-    finding.status = "open"
-    finding.resolved_by = None
-    finding.resolved_at = None
-    await db.commit()
-    return await _find_and_respond(db, finding_id)
+    return await _decide(db, scope, finding_id, "open")

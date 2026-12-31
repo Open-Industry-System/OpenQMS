@@ -22,6 +22,7 @@ from app.schemas.agent_task import (
     PFMEADraftCreate, PFMEADraftList, PFMEADraftOut, ResultShareCreate, ResultShareList, ResultShareOut,
     SCARDraftCreate, SCARDraftList, SCARDraftOut, TaskCreate, TaskList, TaskMessageAccepted, TaskMessageCreate, TaskOut,
 )
+from app.services.agent_runtime.message_limits import MessageBusy, TaskMessageLimit
 from app.services.agent_runtime import draft_requests, message_queue, pfmea_drafts, result_shares, task_service, readonly_delivery, scar_drafts, task_controls, checkpoint_service, task_reads, d4_recovery, control_authority_fence
 from app.services.capa_review_guard import ReviewedContentLocked
 
@@ -50,6 +51,10 @@ def require_task_runtime() -> None:
 
 def runtime_error(exc: Exception) -> HTTPException:
     """Translate business errors without echoing database/driver details."""
+    if isinstance(exc, TaskMessageLimit):
+        return HTTPException(status_code=409, detail="TASK_MESSAGE_LIMIT")
+    if isinstance(exc, MessageBusy):
+        return HTTPException(status_code=429, detail="TASK_MESSAGE_BUSY", headers={"Retry-After": "60"})
     if isinstance(exc, task_service.TaskCreationLimit):
         return HTTPException(status_code=429, detail="TASK_CREATION_LIMIT")
     if isinstance(exc, PermissionError):
@@ -381,6 +386,10 @@ async def model_workflow_status(task_id: UUID, scope: RequestScope=Depends(get_r
     try:
         result=await model_workflow.status(db,scope,task_id)
         return JSONResponse(jsonable_encoder(result),headers={'Cache-Control':'no-store'})
+    except model_workflow.StatusBusy:
+        await db.rollback()
+        raise HTTPException(status_code=503, detail='Workflow update in progress',
+                            headers={'Cache-Control': 'no-store', 'Retry-After': '1'}) from None
     except (PermissionError, LookupError, ValueError):
         await db.rollback()
         raise HTTPException(status_code=403,detail='Model workflow unavailable',headers={'Cache-Control':'no-store'}) from None

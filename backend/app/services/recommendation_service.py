@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.deps import RequestScope
 from app.graph.repository import FMEAGraphRepository
+from app.graph.similarity import MAX_QUERY, graph_slot
 from app.models.fmea import FMEADocument
 from app.models.recommendation_cache import RecommendationCache
 from app.models.user import User
@@ -613,8 +614,12 @@ class RecommendationService:
         )
 
         # 1. Check cache（cache key 包含 scope 和 include_graph）
+        from app.services.lessons_learned.audit_access import audit_access
+
         context_hash = self._compute_context_hash({
             **request.context,
+            "audit_access": await audit_access(self.db, user.user_id),
+            "actor": str(user.user_id),
             "scope": effective_scope,
             "product_line_codes": product_line_codes,
             "include_graph": include_graph,
@@ -646,9 +651,10 @@ class RecommendationService:
         graph_suggestions: list[SuggestionItem] = []
         if include_graph:
             try:
-                graph_matches = await self._query_graph_similarity(
-                    fmea, request.trigger_type, request.context, product_line_codes
-                )
+                async with graph_slot(self.db, user.user_id):
+                    graph_matches = await self._query_graph_similarity(
+                        fmea, request.trigger_type, request.context, product_line_codes
+                    )
                 graph_suggestions = self._graph_matches_to_suggestions(
                     graph_matches, fmea.product_line_code
                 )
@@ -797,7 +803,7 @@ class RecommendationService:
         else:
             query_text = context.get("failure_mode") or ""
 
-        if product_line_codes == [] or not query_text or len(query_text) < 2:
+        if product_line_codes == [] or not isinstance(query_text, str) or not 2 <= len(query_text) <= MAX_QUERY:
             return []
 
         fm_matches = await self.graph_repo.find_similar_nodes_advanced(
@@ -1035,7 +1041,7 @@ class RecommendationService:
     ) -> tuple[RecommendResponse, bool] | None:
         from app.services.capa_legacy_cache import load_cache
         await self.require_current_release()
-        cached = await load_cache(self.db, dict(kind='fmea', fmea_id=str(fmea_id),
+        cached = await load_cache(self.db, dict(kind='fmea-audit-v2', fmea_id=str(fmea_id),
             target_state=list(self._release_target_state), trigger_type=trigger_type, context_hash=context_hash),
             (RecommendationCache.fmea_id == fmea_id,
              RecommendationCache.trigger_type == trigger_type,
@@ -1057,7 +1063,7 @@ class RecommendationService:
     ) -> None:
         from app.services.capa_legacy_cache import seal_cache
         await self.require_current_release()
-        envelope = seal_cache(self.db, dict(kind='fmea', fmea_id=str(fmea_id),
+        envelope = seal_cache(self.db, dict(kind='fmea-audit-v2', fmea_id=str(fmea_id),
             target_state=list(self._release_target_state), trigger_type=trigger_type, context_hash=context_hash), self._release_bindings,
             [item.model_dump() for item in response.suggestions],
             dict(source=response.source, llm_available=llm_available))

@@ -200,6 +200,10 @@ def live_statuses(monkeypatch, tmp_path):
 
     def main(name, event, *, failure=429, fail_at=None, fail_write=False, preceding=()):
         monkeypatch.setenv('GITHUB_EVENT_NAME', name)
+        if name == 'issue_comment':
+            writer = dict(type='User', login='writer', id=100)
+            event.update(sender=writer)
+            event['comment'].update(user=writer, id=81)
         (tmp_path / 'event.json').write_text(json.dumps({'repository': {'full_name': 'owner/repo'}, **event}))
         heads = {row['head']['sha']: {m.PLAN: 'success', m.ACCEPT: 'success'} for row in preceding}
         heads[sha] = states
@@ -223,7 +227,12 @@ def live_statuses(monkeypatch, tmp_path):
                 if failure == 'interrupt':
                     raise KeyboardInterrupt()
                 raise subprocess.CalledProcessError(1, args, stderr=f'gh: API failed (HTTP {failure})'.encode())
-            if path.startswith('repos/owner/repo/pulls?'):
+            if path.endswith('/collaborators/writer/permission'):
+                result = {'permission': 'write'}
+            elif path.endswith('/actions/runs/20'):
+                result = {'created_at': m.time.strftime('%Y-%m-%dT%H:%M:%SZ', m.time.gmtime())}
+            elif path.startswith('repos/owner/repo/pulls?'):
+                assert name not in ('issue_comment', 'pull_request_target')
                 result = [*preceding, pr]
             elif path.endswith('/pulls/107'):
                 result = pr
@@ -266,12 +275,12 @@ def test_webhook_revokes_old_success_before_evidence_read(live_statuses, monkeyp
     assert {state for phase, _, state in timeline if phase == 'read-fail'} == {'pending'}
 
 
-def test_plan_change_revokes_before_even_the_pr_listing(live_statuses):
+def test_plan_change_revokes_before_target_refresh(live_statuses):
     pr, states, timeline, main = live_statuses
     pr['body'] = BODY.replace('刷新后', '重新登录后')
     event = dict(action='edited', pull_request=pr, changes=dict(body={'from': BODY}))
     with pytest.raises(m.RateLimitExceeded):
-        main('pull_request_target', event, fail_at='/pulls?')
+        main('pull_request_target', event, fail_at='/pulls/107')
     assert states[m.ACCEPT] == 'pending'
     assert timeline[0] == ('write', m.ACCEPT, 'pending')
 
@@ -299,7 +308,7 @@ def test_no_evidence_change_does_not_force_status_write(live_statuses, kind):
         event = dict(action='deleted', issue={'number': 107, 'pull_request': {}},
                      comment={'body': f'/preview-accept {"f" * 40} 42 {m.test_plan(BODY)}'})
     with pytest.raises(m.RateLimitExceeded):
-        main(name, event, fail_at='/pulls?')
+        main(name, event, fail_at='/pulls/107')
     assert states == {m.PLAN: 'success', m.ACCEPT: 'success'}
     assert all(phase != 'write' for phase, _, _ in timeline)
 
@@ -309,7 +318,7 @@ def test_complete_write_outage_reports_stale_status_without_trying_to_grant_succ
     pr['body'] = BODY.replace('刷新后', '重新登录后')
     event = dict(action='edited', pull_request=pr, changes=dict(body={'from': BODY}))
     with pytest.raises(m.RateLimitExceeded):
-        main('pull_request_target', event, fail_at='/pulls?', fail_write=True)
+        main('pull_request_target', event, fail_at='/pulls/107', fail_write=True)
     assert states[m.ACCEPT] == 'success'
     assert timeline and all(entry == ('write', m.ACCEPT, 'pending') for entry in timeline)
     assert '需人工阻止合并' in (tmp_path / 'summary').read_text()
@@ -358,7 +367,7 @@ def test_aborted_full_scan_reports_unchecked_heads_when_writes_also_rate_limit(l
 
 
 @pytest.mark.parametrize('kind', ['plan-edit', 'comment-delete'])
-def test_known_invalidation_precedes_other_prs_and_is_not_written_twice(live_statuses, kind):
+def test_known_invalidation_only_reconciles_target_and_is_not_written_twice(live_statuses, kind):
     pr, states, timeline, main = live_statuses
     first = dict(pr, number=61, head=dict(pr['head'], sha='d' * 40))
     if kind == 'plan-edit':
@@ -370,7 +379,94 @@ def test_known_invalidation_precedes_other_prs_and_is_not_written_twice(live_sta
         event = dict(action='deleted', issue={'number': 107, 'pull_request': {}},
                      comment={'body': f'/preview-accept {pr["head"]["sha"]} 42 {m.test_plan(BODY)}'})
     with pytest.raises(m.RateLimitExceeded):
-        main(name, event, fail_at='/pulls/61', preceding=[first])
+        main(name, event, fail_at='/compare/', preceding=[first])
     assert states[m.ACCEPT] == 'pending'
     assert {state for phase, _, state in timeline if phase == 'read-fail'} == {'pending'}
-    assert [phase for phase, *_ in timeline] == ['write', 'read-fail', 'read-fail', 'read-fail', 'write']
+    assert [phase for phase, *_ in timeline] == ['write', 'read-fail', 'read-fail', 'read-fail']
+
+
+@pytest.fixture
+def signature_event(api):
+    pr = pull()
+    pr['head']['repo'] = pr['base']['repo'] = {'full_name': api.repo}
+    actor = dict(login='writer', id=48, type='User')
+    comment = dict(id=9, user=actor, created_at='2026-12-31T01:00:00Z', updated_at='2026-12-31T01:00:00Z',
+                   issue_url=f'https://api.github.com/repos/{api.repo}/issues/107',
+                   body=f'/preview-accept {pr["head"]["sha"]} 42 {m.test_plan(BODY)}\n实际测试结果均符合预期')
+    event = dict(action='created', repository=pr['base']['repo'], issue=dict(number=107, pull_request={}),
+                 comment=comment, sender=actor)
+    records = {'/pulls/107': pr, '/issues/comments/9': deepcopy(comment),
+               '/collaborators/writer/permission': {'permission': 'write'},
+               '/actions/runs/20': {'created_at': m.time.strftime('%Y-%m-%dT%H:%M:%SZ', m.time.gmtime())}}
+    api.get.side_effect = lambda path, **kwargs: records[path]
+    return event, records
+
+
+@pytest.mark.parametrize('reason', ['ordinary', 'format', 'issue', 'non-writer', 'bot',
+                                    'wrong-pr', 'changed', 'wrong-head', 'stale'])
+def test_rejected_comment_never_reconciles_or_lists_prs(api, signature_event, monkeypatch, reason):
+    event, records = signature_event
+    if reason == 'ordinary':
+        event['comment']['body'] = '一般讨论'
+    elif reason == 'format':
+        event['comment']['body'] = '/preview-accept something'
+    elif reason == 'issue':
+        del event['issue']['pull_request']
+    elif reason == 'non-writer':
+        records['/collaborators/writer/permission']['permission'] = 'read'
+    elif reason == 'bot':
+        event['sender']['type'] = 'Bot'
+    elif reason == 'wrong-pr':
+        records['/issues/comments/9']['issue_url'] += '2'
+    elif reason == 'changed':
+        records['/issues/comments/9']['body'] = 'edited'
+    elif reason == 'wrong-head':
+        records['/pulls/107']['head']['sha'] = 'a' * 40
+    else:
+        records['/actions/runs/20']['created_at'] = '2001-01-01T00:00:00Z'
+    reconcile = Mock()
+    monkeypatch.setattr(m, 'reconcile_rows', reconcile)
+    m.reconcile_event(api, 'issue_comment', event, [])
+    reconcile.assert_not_called()
+    api.pages.assert_not_called()
+    api.status.assert_not_called()
+    if reason in {'ordinary', 'format', 'issue', 'bot'}:
+        api.get.assert_not_called()
+
+
+def test_comment_preflight_read_only_and_permission_rechecked(api, signature_event, monkeypatch, tmp_path):
+    event, records = signature_event
+    source, output = tmp_path / 'event.json', tmp_path / 'output'
+    source.write_text(json.dumps(event))
+    monkeypatch.setenv('GITHUB_EVENT_NAME', 'issue_comment')
+    monkeypatch.setenv('GITHUB_EVENT_PATH', str(source))
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+    monkeypatch.setattr(m, 'API', lambda: api)
+    monkeypatch.setattr(sys, 'argv', ['pr-preview-acceptance.py', '--check-comment'])
+    reconcile = Mock()
+    monkeypatch.setattr(m, 'reconcile_rows', reconcile)
+    m.main()
+    assert output.read_text() == 'authorized=true\n'
+    reconcile.assert_not_called()
+    api.status.assert_not_called()
+    monkeypatch.setattr(sys, 'argv', ['pr-preview-acceptance.py'])
+    records['/collaborators/writer/permission']['permission'] = 'read'
+    m.main()
+    reconcile.assert_not_called()
+    records['/collaborators/writer/permission']['permission'] = 'write'
+    m.main()
+    reconcile.assert_called_once_with(api, [records['/pulls/107']], [], None)
+    api.pages.assert_not_called()
+
+
+def test_late_withdrawal_only_invalidates_old_signature(api, signature_event, monkeypatch):
+    event, records = signature_event
+    event.update(action='edited', changes={'body': {'from': event['comment']['body']}})
+    event['comment']['body'] = '已撤回'
+    records['/actions/runs/20']['created_at'] = '2001-01-01T00:00:00Z'
+    reconcile = Mock()
+    monkeypatch.setattr(m, 'reconcile_rows', reconcile)
+    m.reconcile_event(api, 'issue_comment', event, [])
+    reconcile.assert_not_called()
+    api.status.assert_called_once()
+    assert api.status.call_args.args[:3] == (records['/pulls/107']['head']['sha'], m.ACCEPT, 'pending')

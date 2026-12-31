@@ -5,7 +5,7 @@ from io import BytesIO
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
@@ -18,10 +18,13 @@ from app.core.factory_scope import (
     resolve_create_factory_id,
     validate_factory_invariant,
 )
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
+from app.models.audit_plan import AuditPlan
 from app.models.supplier_shared_profile import SupplierSharedProfile
 from app.services import supplier_quality_service, supplier_service
+from app.services.excel_jobs import excel_slot
+from app.services.report_budget import report_slot
 from app.utils.excel import excel_response
 
 router = APIRouter(prefix="/api/suppliers", tags=["suppliers"])
@@ -65,8 +68,29 @@ async def _new_product_scope(db: AsyncSession, scope: RequestScope, factory_id: 
     return selected
 
 
-async def _supplier_response(db: AsyncSession, supplier) -> schemas.supplier.SupplierResponse:
-    response = schemas.supplier.SupplierResponse.model_validate(supplier)
+async def _supplier_responses(db: AsyncSession, scope: RequestScope, suppliers):
+    # Pre-existing links may no longer point to a visible supplier audit. Match
+    # the entire authorized supplier scope in one query, even for list pages.
+    responses = [schemas.supplier.SupplierResponse.model_validate(item) for item in suppliers]
+    linked = [item for item in responses if item.audit_plan_id]
+    if linked:
+        visible = set()
+        if await get_user_permission(scope.user, Module.AUDIT, db) >= PermissionLevel.VIEW:
+            keys = [(item.audit_plan_id, item.factory_id, item.product_scope) for item in linked if item.product_scope]
+            visible = set((await db.execute(select(
+                AuditPlan.audit_id, AuditPlan.factory_id, AuditPlan.product_line_code,
+            ).where(
+                AuditPlan.audit_category == "supplier",
+                tuple_(AuditPlan.audit_id, AuditPlan.factory_id, AuditPlan.product_line_code).in_(keys),
+            ))).all())
+        for item in linked:
+            if (item.audit_plan_id, item.factory_id, item.product_scope) not in visible:
+                item.audit_plan_id = None
+    return responses
+
+
+async def _supplier_response(db: AsyncSession, scope: RequestScope, supplier) -> schemas.supplier.SupplierResponse:
+    response, = await _supplier_responses(db, scope, [supplier])
     if supplier.shared_profile_id:
         response.unified_credit_code = await db.scalar(select(SupplierSharedProfile.unified_credit_code).where(
             SupplierSharedProfile.id == supplier.shared_profile_id,
@@ -88,13 +112,14 @@ async def export_suppliers(
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
     allowed_pls = scope.pl_scope.allowed_codes
-    excel_bytes = await supplier_service.export_suppliers_excel(
-        db, status, grade, search,
-        allowed_product_line_codes=allowed_pls,
-        factory_id=scope.effective_factory_id,
-        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
-        eligibility=eligibility,
-    )
+    with excel_slot(scope.user.user_id):
+        excel_bytes = await supplier_service.export_suppliers_excel(
+            db, status, grade, search,
+            allowed_product_line_codes=allowed_pls,
+            factory_id=scope.effective_factory_id,
+            allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+            eligibility=eligibility,
+        )
     return excel_response(excel_bytes, f"suppliers_{date_type.today().strftime('%Y%m%d')}.xlsx")
 
 
@@ -112,7 +137,8 @@ async def import_suppliers(
 
     from fastapi.responses import JSONResponse
 
-    from app.utils.excel import ExcelParseError, parse_upload
+    from app.services.excel_jobs import parse_upload
+    from app.utils.excel import ExcelParseError
     from app.utils.excel import ImportError as ExcelImportError
 
     try:
@@ -129,7 +155,7 @@ async def import_suppliers(
         "供货范围": "product_scope",
     }
     try:
-        rows = parse_upload(raw, header_mapping, required_headers=["名称*", "简称*"])
+        rows = await parse_upload(scope.user.user_id, raw, header_mapping, required_headers=["名称*", "简称*"])
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 
@@ -283,13 +309,14 @@ async def export_quality_dashboard(
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
     if product_line_code:
         check_product_line_access(product_line_code, scope)
-    excel_bytes = await supplier_quality_service.export_quality_dashboard_excel(
-        db, start_date, end_date, product_line_code,
-        factory_id=scope.effective_factory_id,
-        allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
-        allowed_product_line_codes=scope.pl_scope.allowed_codes,
-        part_no=part_no,
-    )
+    async with report_slot(scope.user.user_id):
+        excel_bytes = await supplier_quality_service.export_quality_dashboard_excel(
+            db, start_date, end_date, product_line_code,
+            factory_id=scope.effective_factory_id,
+            allowed_factory_ids=scope.factory_scope.accessible_factory_ids,
+            allowed_product_line_codes=scope.pl_scope.allowed_codes,
+            part_no=part_no,
+        )
     filename = f"supplier_quality_{date_type.today().strftime('%Y%m%d')}.xlsx"
     return StreamingResponse(
         BytesIO(excel_bytes),
@@ -327,7 +354,7 @@ async def list_suppliers(
         eligibility=eligibility,
     )
     return schemas.supplier.SupplierListResponse(
-        items=[schemas.supplier.SupplierResponse.model_validate(s) for s in items],
+        items=await _supplier_responses(db, scope, items),
         total=total, page=page, page_size=page_size,
     )
 
@@ -357,7 +384,7 @@ async def create_supplier(
         await validate_factory_invariant(supplier, db)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return await _supplier_response(db, supplier)
+    return await _supplier_response(db, scope, supplier)
 
 
 @router.get("/{supplier_id}/related")
@@ -387,7 +414,7 @@ async def get_supplier(
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 VIEW 权限")
     supplier = await _visible_supplier(db, supplier_id, scope)
     response.headers["ETag"] = f'"{supplier.updated_at.isoformat()}"'
-    return await _supplier_response(db, supplier)
+    return await _supplier_response(db, scope, supplier)
 
 
 @router.put("/{supplier_id}", response_model=schemas.supplier.SupplierResponse)
@@ -398,8 +425,7 @@ async def update_supplier(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+    require_edit(level)
     supplier = await _visible_supplier(db, supplier_id, scope, lock=True)
     try:
         product_scope = await _new_product_scope(db, scope, supplier.factory_id, req.product_scope) if req.product_scope is not None else None
@@ -407,11 +433,11 @@ async def update_supplier(
             db, supplier=supplier, name=req.name, short_name=req.short_name,
             contact_name=req.contact_name, contact_phone=req.contact_phone,
             contact_email=req.contact_email, address=req.address,
-            product_scope=product_scope, audit_plan_id=req.audit_plan_id,
-            user_id=scope.user.user_id,
+            product_scope=product_scope, audit_plan_id=req.audit_plan_id, scope=scope,
+            clear_audit_plan="audit_plan_id" in req.model_fields_set and req.audit_plan_id is None,
             manufacturing_site=req.manufacturing_site, change_reason=req.change_reason,
         )
-        return schemas.supplier.SupplierResponse.model_validate(supplier)
+        return await _supplier_response(db, scope, supplier)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -423,8 +449,7 @@ async def delete_supplier(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+    require_edit(level)
     supplier = await _visible_supplier(db, supplier_id, scope, lock=True)
     try:
         await supplier_service.delete_supplier(db, supplier, scope.user.user_id)
@@ -448,8 +473,8 @@ async def approve_supplier(
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
     supplier, expected = await _decision_target(db, supplier_id, scope, expected)
     try:
-        return schemas.supplier.SupplierResponse.model_validate(
-            await supplier_service.transition_supplier(
+        return await _supplier_response(
+            db, scope, await supplier_service.transition_supplier(
                 db, supplier, "approve", scope.user.user_id, expected_updated_at=expected, evidence=req,
             )
         )
@@ -470,8 +495,8 @@ async def reject_supplier(
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
     supplier, expected = await _decision_target(db, supplier_id, scope, expected)
     try:
-        return schemas.supplier.SupplierResponse.model_validate(
-            await supplier_service.transition_supplier(db, supplier, "reject", scope.user.user_id, reason=reason, expected_updated_at=expected)
+        return await _supplier_response(
+            db, scope, await supplier_service.transition_supplier(db, supplier, "reject", scope.user.user_id, reason=reason, expected_updated_at=expected)
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -489,9 +514,11 @@ async def confirm_approved(
     if level < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
     supplier, expected = await _decision_target(db, supplier_id, scope, expected)
+    if req and req.audit_plan_id and req.audit_plan_id != supplier.audit_plan_id:
+        await supplier_service.require_supplier_plan(db, scope, supplier, req.audit_plan_id, supplier.product_scope)
     try:
-        return schemas.supplier.SupplierResponse.model_validate(
-            await supplier_service.transition_supplier(
+        return await _supplier_response(
+            db, scope, await supplier_service.transition_supplier(
                 db, supplier, "confirm_approved", scope.user.user_id, expected_updated_at=expected, evidence=req,
             )
         )
@@ -513,8 +540,8 @@ async def suspend_supplier(
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
     supplier, expected = await _decision_target(db, supplier_id, scope, expected)
     try:
-        return schemas.supplier.SupplierResponse.model_validate(
-            await supplier_service.transition_supplier(
+        return await _supplier_response(
+            db, scope, await supplier_service.transition_supplier(
                 db, supplier, "suspend", scope.user.user_id, reason=reason, expected_updated_at=expected, evidence=req,
             )
         )
@@ -535,8 +562,8 @@ async def reinstate_supplier(
         raise HTTPException(status_code=403, detail="需要 supplier 模块的 APPROVE 权限")
     supplier, expected = await _decision_target(db, supplier_id, scope, expected)
     try:
-        return schemas.supplier.SupplierResponse.model_validate(
-            await supplier_service.transition_supplier(
+        return await _supplier_response(
+            db, scope, await supplier_service.transition_supplier(
                 db, supplier, "reinstate", scope.user.user_id, expected_updated_at=expected, evidence=req,
             )
         )
@@ -593,8 +620,7 @@ async def update_certification(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+    require_edit(level)
     supplier = await _visible_supplier(db, supplier_id, scope, lock=True)
     cert = await supplier_service.get_certification(db, cert_id)
     if cert is None or (cert.supplier_id, cert.factory_id) != (supplier_id, supplier.factory_id):
@@ -618,8 +644,7 @@ async def delete_certification(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.SUPPLIER, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 supplier 模块的 CREATE 权限")
+    require_edit(level)
     supplier = await _visible_supplier(db, supplier_id, scope, lock=True)
     cert = await supplier_service.get_certification(db, cert_id)
     if cert is None or (cert.supplier_id, cert.factory_id) != (supplier_id, supplier.factory_id):

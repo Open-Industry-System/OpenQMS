@@ -91,7 +91,9 @@ async def _make_d3_current_with_lot(db, capa, user_id, lot_no="LOT-E2E-SCAR-001"
         is_current=True,
         status="completed",
         imported_types=["inventory"],
-        analysis_context={"risk_mapping_version": "v1"},
+        analysis_context={
+            "risk_mapping_version": "v1", "source_scope_version": 1, "product_line_code": capa.product_line_code,
+        },
         started_at=now,
         completed_at=now,
         imported_by=user_id,
@@ -146,6 +148,22 @@ async def engineer_client(db, admin_user, default_factory):
     async with _client_for(db, admin_user, scope) as ac:
         yield ac
     app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", [{}, {"source_scope_version": 1, "product_line_code": "OTHER"}])
+async def test_unverified_d3_lots_never_enter_scar(engineer_client, db, default_factory, admin_user, scope):
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id)
+    supplier = await _make_supplier(db, default_factory.id, admin_user.user_id)
+    run, _ = await _make_d3_current_with_lot(db, capa, admin_user.user_id, "OTHER-LINE-LOT")
+    run.analysis_context = scope
+    await db.flush()
+    response = await engineer_client.post(
+        f"/api/capa/{capa.report_id}/trigger-scar",
+        json={"supplier_id": str(supplier.supplier_id)},
+    )
+    assert response.status_code == 200, response.text
+    assert "OTHER-LINE-LOT" not in response.text
 
 
 @pytest.mark.asyncio
@@ -1016,6 +1034,7 @@ async def _committed_scar_trigger_fixtures(sessionmaker):
         s.add(user)
         await s.flush()
         s.add(RolePermission(role_id=role.id, module=Module.CAPA, permission_level=PermissionLevel.EDIT))
+        s.add(RolePermission(role_id=role.id, module=Module.SCAR, permission_level=PermissionLevel.CREATE))
         await s.flush()
         supplier = Supplier(
             supplier_id=uuid.uuid4(),
@@ -1229,3 +1248,22 @@ async def test_concurrent_link_capa_one_succeeds_one_400(sessionmaker):
         await _teardown_committed_fixtures(
             sessionmaker, fx, extra_scar_ids=[scar_id], extra_capa_ids=[capa_b_id]
         )
+
+
+@pytest.mark.asyncio
+async def test_shared_scar_service_rechecks_target_grant_after_route_check(db, admin_user, default_factory):
+    from fastapi import HTTPException
+    from app.services.scar_service import _create_scar_without_commit
+
+    scope = _scope_for(admin_user, default_factory)
+    supplier = await _make_supplier(db, default_factory.id, admin_user.user_id)
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id)
+    await _seed_perm(db, admin_user.role_id, "scar", 1)
+    with pytest.raises(HTTPException) as denied:
+        await _create_scar_without_commit(
+            db, scope=scope, issued_by=admin_user.user_id, supplier_id=supplier.supplier_id,
+            factory_id=capa.factory_id, product_line_code=capa.product_line_code,
+            source_type="capa", source_id=capa.report_id, description="not permitted",
+        )
+    assert denied.value.status_code == 403
+    assert not await db.scalar(select(SupplierSCAR.scar_id).where(SupplierSCAR.source_id == capa.report_id))

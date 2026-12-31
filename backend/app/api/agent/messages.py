@@ -12,7 +12,10 @@ from app.core.factory_scope import check_factory_access
 from app.models.agent import AgentSession
 from app.schemas.agent import MessageCreate, MessageOut
 from app.services.agent import harness
+from app.services.agent.assistant_capacity import AssistantBusy
 from app.services.agent.pi_agent import PiUnavailable
+from app.services.agent.provider_adapter import ProviderNotConfiguredError
+from app.services.egress_guard import GuardedProviderError
 
 router = APIRouter(prefix="/sessions", tags=["agent-messages"])
 
@@ -31,13 +34,23 @@ async def post_message(
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
     check_factory_access(session.factory_id, scope)
+    if scope.effective_factory_id is not None and scope.effective_factory_id != session.factory_id:
+        raise HTTPException(403, "无权访问助手会话")
     if session.user_id != scope.user.user_id:
         raise HTTPException(status_code=403, detail="无权操作他人会话")
     try:
         run_result = await harness.run_message(
             db, session, scope.user, redis=None, user_message=req.content
         )
-    except PiUnavailable:
+        await db.commit()
+        await harness.session_access(db, scope.user, session.factory_id, session)
+    except PermissionError:
+        raise HTTPException(403, "无权访问助手会话", headers={"Cache-Control": "no-store"}) from None
+    except AssistantBusy as exc:
+        raise HTTPException(429, "AI 助手繁忙，请稍后重试", headers={
+            "Cache-Control": "no-store", "Retry-After": str(getattr(exc, "retry_after", 5)),
+        }) from None
+    except (PiUnavailable, TimeoutError, ProviderNotConfiguredError, GuardedProviderError):
         await db.rollback()
         raise HTTPException(status_code=503, detail="AI 助手暂不可用") from None
     return MessageOut(

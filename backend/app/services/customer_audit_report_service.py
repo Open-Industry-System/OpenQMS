@@ -1,15 +1,13 @@
 import re
 import uuid
 
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit_finding import AuditFinding
-from app.models.audit_plan import AuditPlan
-from app.models.factory import Factory
 from app.models.user import User
-from app.utils.excel import HEADER_ALIGN, HEADER_FILL, HEADER_FONT, auto_width, create_workbook, workbook_to_bytes
+from app.services.audit_report import AuditWorkbook, factory_label
+from app.services.excel_jobs import write_workbook
 
 HEADERS = {
     "审核": ["审核编号", "客户", "工厂", "产品线", "审核日期", "准则版本", "实际范围", "结论", "当前报告版本", "结案编号", "审批人", "结案日期"],
@@ -29,11 +27,16 @@ FINDING_TYPES = {"major_nc": "重大不符合", "minor_nc": "一般不符合", "
 FINDING_STATUSES = {"open": "待处理", "in_progress": "整改中", "closed": "已关闭"}
 
 
-def _append(sheet, values):
-    sheet.append([ILLEGAL_CHARACTERS_RE.sub("", value) if isinstance(value, str) else value for value in values])
-    for cell in sheet[sheet.max_row]:
-        if isinstance(cell.value, str):
-            cell.data_type = "s"
+PLAN_PATHS = {"customer_audit_data": [
+    "$.reports[*]", "$.report_confirmations[*]", "$.report_confirmations[*].attachments[*]",
+    "$.report_confirmations[*].missing_evidence[*]",
+]}
+FINDING_PATHS = {"customer_audit_data": [
+    "$.remediation.implementation_evidence[*]", "$.verifications[*]", "$.verifications[*].records[*]",
+    "$.submissions[*]", "$.submissions[*].evidence_references[*]", "$.links[*]",
+    "$.confirmation_history[*]", "$.confirmation_history[*].attachments[*]",
+    "$.confirmation_history[*].missing_evidence[*]",
+]}
 
 
 def _filename(attachment):
@@ -53,49 +56,44 @@ def _finding_code(finding):
     return legacy.group(1) if legacy else str(finding.finding_id)
 
 
-async def build_customer_audit_report(db: AsyncSession, plan: AuditPlan) -> bytes:
+async def build_report(db: AsyncSession, plan, budget) -> bytes:
     if plan.status != "completed":
         raise ValueError("正式审核证据包须在结案后下载")
-    factory = await db.get(Factory, plan.factory_id)
-    factory_label = factory.name if factory else str(plan.factory_id)
+    factory_name = await factory_label(db, budget, plan.factory_id)
     data = plan.customer_audit_data or {}
     reports = data.get("reports", [])
     latest = reports[-1] if reports else {}
     closure = data.get("closure") or {}
-    findings = list(await db.scalars(select(AuditFinding).where(
+    findings = await budget.fetch(db, select(
+        AuditFinding.finding_id, AuditFinding.customer_finding_no, AuditFinding.finding_type,
+        AuditFinding.clause_ref, AuditFinding.description, AuditFinding.correction, AuditFinding.due_date,
+        AuditFinding.corrective_action, AuditFinding.status, AuditFinding.customer_audit_data,
+    ).where(
         AuditFinding.audit_id == plan.audit_id, AuditFinding.factory_id == plan.factory_id,
-    ).order_by(AuditFinding.created_at, AuditFinding.finding_id)))
+    ).order_by(AuditFinding.created_at, AuditFinding.finding_id), json_paths=FINDING_PATHS)
 
     actors = [closure.get("approved_by"), *((row.customer_audit_data or {}).get("assignee_id") for row in findings)]
     identities = {uuid.UUID(value) for value in actors if value}
-    users = await db.scalars(select(User).where(User.user_id.in_(identities))) if identities else []
+    users = await budget.fetch(db, select(User.user_id, User.display_name, User.username).where(
+        User.user_id.in_(identities),
+    )) if identities else []
     names = {str(user.user_id): user.display_name or user.username for user in users}
 
-    book, summary = create_workbook("审核", HEADERS["审核"])
-    sheets = {"审核": summary}
-    for sheet_name, headings in HEADERS.items():
-        if sheet_name == "审核":
-            continue
-        sheet = book.create_sheet(sheet_name)
-        sheet.append(headings)
-        for cell in sheet[1]:
-            cell.font, cell.fill, cell.alignment = HEADER_FONT, HEADER_FILL, HEADER_ALIGN
-        sheets[sheet_name] = sheet
-
-    _append(summary, [
-        plan.plan_no, plan.customer_name, factory_label, plan.product_line_code, plan.actual_date,
+    book = AuditWorkbook(HEADERS)
+    book.append("审核", [
+        plan.plan_no, plan.customer_name, factory_name, plan.product_line_code, plan.actual_date,
         plan.audit_criteria, latest.get("actual_scope") or plan.audit_scope,
         CONCLUSIONS.get(latest.get("customer_conclusion")), latest.get("version"), closure.get("number"),
         names.get(closure.get("approved_by"), closure.get("approved_by")), closure.get("closed_at"),
     ])
     for report in reports:
-        _append(sheets["报告"], [
+        book.append("报告", [
             report["version"], _filename(report["attachment"]),
             CONCLUSIONS.get(report["customer_conclusion"], report["customer_conclusion"]), report["actual_scope"],
         ])
     for reply in data.get("report_confirmations", []):
         if reply["decision"] in {"report_received", "final_report_accepted"}:
-            _append(sheets["客户回复"], [
+            book.append("客户回复", [
                 None, None, plan.customer_name, DECISIONS[reply["decision"]], reply.get("confirmer_name"),
                 reply["confirmation_date"], _replies_text(reply),
             ])
@@ -109,7 +107,7 @@ async def build_customer_audit_report(db: AsyncSession, plan: AuditPlan) -> byte
             (entry.get("disposition") or {}).get("evaluation") or finding.correction
         ):
             status = "已评估"
-        _append(sheets["发现项"], [
+        book.append("发现项", [
             number, FINDING_TYPES.get(finding.finding_type, finding.finding_type), finding.clause_ref, finding.description,
             names.get(owner, owner), finding.due_date, finding.corrective_action,
             {"passed": "通过", "failed": "未通过"}.get(entry.get("effectiveness_status")),
@@ -132,24 +130,20 @@ async def build_customer_audit_report(db: AsyncSession, plan: AuditPlan) -> byte
                 elif record := verification_references.get(reference):
                     evidence_type = "有效性验证"
                     detail = f"{reference} / {record['changeover_id']} / {record['outer_diameter_mm']} mm"
-                _append(sheets["证据"], [
-                    number, submission["version"], factory_label, plan.product_line_code, evidence_type, detail,
+                book.append("证据", [
+                    number, submission["version"], factory_name, plan.product_line_code, evidence_type, detail,
                 ])
         for reply in entry.get("confirmation_history", []):
-            _append(sheets["客户回复"], [
+            book.append("客户回复", [
                 number, reply.get("evidence_version"), plan.customer_name, DECISIONS.get(reply["decision"], reply["decision"]),
                 reply.get("confirmer_name"), reply.get("confirmation_date"), _replies_text(reply),
             ])
         for link in entry.get("links", []):
             capa = link["kind"] == "capa"
-            _append(sheets["关联"], [
+            book.append("关联", [
                 number, "8D" if capa else "控制计划", link["document_no"],
                 "D8" if capa and link["requirement_satisfied"] else link.get("revision"),
                 ("已关闭" if capa else "已生效") if link["requirement_satisfied"] else "待核对",
             ])
 
-    for sheet in sheets.values():
-        sheet.freeze_panes = "B2"
-        sheet.auto_filter.ref = sheet.dimensions
-        auto_width(sheet)
-    return workbook_to_bytes(book)
+    return await write_workbook(book.sheets, date_columns={"审核": [4], "发现项": [5]})

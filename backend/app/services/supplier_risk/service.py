@@ -1,4 +1,5 @@
 """Main service: evaluate supplier risk, handle alerts, create SCAR/CAPA from alerts."""
+import asyncio
 import uuid
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
@@ -8,6 +9,7 @@ from typing import Optional
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope
 from app.models.capa import CAPAEightD
 from app.models.audit import AuditLog
 from app.models.iqc_inspection import IqcInspection
@@ -428,9 +430,15 @@ async def evaluate_all_suppliers(
     # evaluation transaction open (and the final return is not mid-txn).
     if pending_notifications:
         from app.services.supplier_risk.notifier import send_notifications_by_alert_id
+        # All alert fan-outs share one outbound time budget for this evaluation.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 30
         for alert_id, pl in pending_notifications:
+            if loop.time() >= deadline:
+                __import__("logging").getLogger(__name__).warning("Batch notification deadline reached")
+                break
             try:
-                await send_notifications_by_alert_id(db, alert_id, pl)
+                await send_notifications_by_alert_id(db, alert_id, pl, deadline=deadline)
             except Exception:
                 # Isolate one failed notification so remaining alerts still dispatch.
                 if db.in_transaction():
@@ -839,6 +847,7 @@ async def create_scar_from_alert(
     db: AsyncSession,
     alert_id: uuid.UUID,
     user_id: uuid.UUID,
+    *, scope: RequestScope,
 ) -> SupplierSCAR:
     """Create a SCAR from an alert atomically."""
     alert = await db.scalar(select(SupplierRiskAlert).where(
@@ -912,7 +921,7 @@ async def create_scar_from_alert(
     draft.evidence_refs.append(f"供应商风险预警 {alert.alert_id}")
     # Create SCAR without commit
     scar = await scar_service._create_scar_without_commit(
-        db,
+        db, scope=scope,
         supplier_id=alert.supplier_id,
         source_type="risk_alert",
         source_id=alert.alert_id,

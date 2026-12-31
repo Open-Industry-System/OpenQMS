@@ -3,14 +3,14 @@
 import json
 import re
 
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from sqlalchemy import select
 
+from app.models.audit_finding import AuditFinding
 from app.models.audit_program import AuditProgram
 from app.models.capa import CAPAEightD
-from app.models.factory import Factory
 from app.services import internal_audit_service as internal
-from app.utils.excel import HEADER_ALIGN, HEADER_FILL, HEADER_FONT, auto_width, create_workbook, workbook_to_bytes
+from app.services.audit_report import AuditWorkbook, factory_label
+from app.services.excel_jobs import write_workbook
 
 HEADERS = {
     "审核": ["审核编号", "年度方案", "工厂", "产品线", "审核类型", "审核日期", "准则版本", "当前报告版本",
@@ -26,11 +26,13 @@ FINDING_TYPES = {"major_nc": "重大不符合", "minor_nc": "一般不符合", "
 FINDING_STATES = {"open": "待处理", "in_progress": "整改中", "closed": "已关闭"}
 
 
-def append(sheet, values):
-    sheet.append([ILLEGAL_CHARACTERS_RE.sub("", value) if isinstance(value, str) else value for value in values])
-    for cell in sheet[sheet.max_row]:
-        if isinstance(cell.value, str):
-            cell.data_type = "s"
+PLAN_PATHS = {"internal_audit_data": [
+    "$.reports[*]", "$.reports[*].recipient_ids[*]", "$.reports[*].actual_scope[*]",
+    "$.reports[*].uncovered_scope[*]", "$.reports[*].findings_snapshot[*]",
+    "$.reports[*].checklist[*]", "$.reports[*].checklist[*].samples[*]",
+    "$.reports[*].checklist[*].samples[*].evidence_refs[*]",
+]}
+FINDING_PATHS = {"internal_audit_data": ["$.verifications[*]", "$.verifications[*].records[*]"]}
 
 
 def finding_number(finding):
@@ -52,22 +54,32 @@ def evidence_by_scope(report):
     return references
 
 
-async def build_internal_audit_report(db, plan):
+async def build_report(db, plan, budget):
     signed = internal.latest_published_report(plan)
     if not signed:
         raise ValueError("审核报告签发后可导出正式证据")
     data = plan.internal_audit_data or {}
     if plan.status == "completed" and data.get("closed_report_version") != signed["version"]:
         raise ValueError("缺少可核对的结案报告版本")
-    factory = await db.get(Factory, plan.factory_id)
-    program = await db.get(AuditProgram, plan.program_id)
-    factory_name = factory.name if factory else str(plan.factory_id)
+    factory_name = await factory_label(db, budget, plan.factory_id)
+    programs = await budget.fetch(db, select(AuditProgram.program_no, AuditProgram.audit_type).where(
+        AuditProgram.program_id == plan.program_id,
+    ))
+    if not programs:
+        raise ValueError("未找到对应的年度方案")
+    program = programs[0]
     line_code = plan.product_line_code
-    findings = {str(row.finding_id): row for row in await internal.plan_findings(db, plan)}
+    rows = await budget.fetch(db, select(
+        AuditFinding.finding_id, AuditFinding.internal_audit_data, AuditFinding.due_date,
+        AuditFinding.corrective_action, AuditFinding.status, AuditFinding.capa_ref_id,
+    ).where(
+        AuditFinding.audit_id == plan.audit_id, AuditFinding.factory_id == plan.factory_id,
+    ), json_paths=FINDING_PATHS)
+    findings = {str(row.finding_id): row for row in rows}
     capa_ids = {row.capa_ref_id for row in findings.values() if row.capa_ref_id}
     capa_labels = {}
     if capa_ids:
-        capas = await db.scalars(select(CAPAEightD).where(
+        capas = await budget.fetch(db, select(CAPAEightD.report_id, CAPAEightD.document_no).where(
             CAPAEightD.report_id.in_(capa_ids), CAPAEightD.factory_id == plan.factory_id,
             CAPAEightD.product_line_code == line_code,
         ))
@@ -77,17 +89,8 @@ async def build_internal_audit_report(db, plan):
     coverage_references = evidence_by_scope(signed)
     deadlines = [plan.planned_date.isoformat(), *(row["follow_up_due_date"] for row in missing)]
     deadlines.extend(row.due_date.isoformat() for row in findings.values() if row.due_date)
-    book, summary = create_workbook("审核", HEADERS["审核"])
-    sheets = {"审核": summary}
-    for name, headers in HEADERS.items():
-        if name == "审核":
-            continue
-        sheet = book.create_sheet(name)
-        sheet.append(headers)
-        for cell in sheet[1]:
-            cell.font, cell.fill, cell.alignment = HEADER_FONT, HEADER_FILL, HEADER_ALIGN
-        sheets[name] = sheet
-    append(summary, [
+    book = AuditWorkbook(HEADERS)
+    book.append("审核", [
         plan.plan_no, program.program_no, factory_name, line_code, TYPES[program.audit_type], plan.actual_date,
         signed["criteria_version"], signed["version"], signed["published_by"], signed["published_at"],
         "、".join(signed["recipient_ids"]), max(deadlines),
@@ -96,12 +99,12 @@ async def build_internal_audit_report(db, plan):
     ])
     for row in actual:
         references = coverage_references.get(internal.scope_key(row), [])
-        append(sheets["覆盖"], [
+        book.append("覆盖", [
             row["process_code"], row["shift"], factory_name, line_code, "已审核",
             "、".join(dict.fromkeys(references)), None, None, None,
         ])
     for row in missing:
-        append(sheets["覆盖"], [
+        book.append("覆盖", [
             row["process_code"], row["shift"], factory_name, line_code, "未覆盖", None,
             row["reason"], row["follow_up_owner_id"], row["follow_up_due_date"],
         ])
@@ -113,14 +116,14 @@ async def build_internal_audit_report(db, plan):
         evidence = finding.internal_audit_data or {}
         attempts = evidence.get("verifications", [])
         latest = attempts[-1] if attempts else {}
-        append(sheets["发现项"], [
+        book.append("发现项", [
             number, FINDING_TYPES[snapshot["finding_type"]], snapshot["clause_ref"], snapshot["description"],
             factory_name, line_code, evidence.get("assignee_id"), finding.due_date,
             finding.corrective_action, FINDING_STATES.get(finding.status, finding.status),
             capa_labels.get(finding.capa_ref_id), latest.get("criteria", {}).get("minimum_changeovers"),
         ])
         for attempt in attempts:
-            append(sheets["验证尝试"], [
+            book.append("验证尝试", [
                 number, attempt["verification_id"], attempt["verified_by"], attempt["verified_at"], attempt["result"],
                 *(json.dumps(attempt[key], ensure_ascii=False) for key in (
                     "implementation", "records", "criteria", "release_block_check",
@@ -131,17 +134,15 @@ async def build_internal_audit_report(db, plan):
             if any(value is None or value == "" for value in proof):
                 continue
             reference, shift, sample_no, result, effective_at = proof
-            append(sheets["验证"], [
+            book.append("验证", [
                 number, reference, factory_name, line_code, shift, sample_no, result,
                 latest["verified_by"], effective_at, "通过" if latest["result"] == "passed" else "未通过",
             ])
     for report in internal.reports(plan):
         if report["status"] != "published":
             continue
-        append(sheets["历史"], [
+        book.append("历史", [
             report["version"], report["published_by"], report["published_at"],
             report.get("change_reason") or "首次签发", "接收管理者：" + "、".join(report["recipient_ids"]),
         ])
-    for sheet in sheets.values():
-        auto_width(sheet)
-    return workbook_to_bytes(book)
+    return await write_workbook(book.sheets, date_columns={"审核": [5], "发现项": [7]})

@@ -29,11 +29,11 @@ def gateway(monkeypatch):
         thread = threading.Thread(target=server.serve_forever, args=(0.01,))
         thread.start()
 
-        def post(body, path=RELAY['CHAT'], token=TOKEN):
+        def post(body, path=RELAY['CHAT'], token=TOKEN, headers=None):
             conn = client.HTTPConnection(*server.server_address, timeout=2)
             try:
                 conn.request('POST', path, json.dumps(body),
-                             {'Content-Type': 'application/json', 'Authorization': b'Bearer ' + token})
+                             {'Content-Type': 'application/json', 'Authorization': b'Bearer ' + token, **(headers or {})})
                 with conn.getresponse() as result:
                     return result.status, result.read()
             finally:
@@ -115,7 +115,7 @@ def test_preview_replaces_ambient_settings_and_scopes_to_release(tmp_path, monke
         f'{name}={"d"*64}\n' for name in ('SECRET_KEY', 'NEO4J_PASSWORD', 'POSTGRES_PASSWORD', 'REDIS_PASSWORD')))
     settings.chmod(0o600)
     edge = {'Name': '/openqms-web-1', 'State': {'Running': True},
-            'NetworkSettings': {'Networks': {'openqms-preview-edge': {'IPAddress': '172.25.0.8'}}}}
+            'NetworkSettings': {'Networks': {'openqms-preview-edge': {'IPAddress': '10.203.101.2'}}}}
     monkeypatch.setattr(PREVIEW['prod'], 'run', Mock(return_value=Mock(stdout=json.dumps([edge]))))
     _, env = release.compose_command(['config'])
     assert env['MODEL_RELAY_PATH'] == str(ROOT / 'deploy/model-relay.py')
@@ -186,3 +186,25 @@ def test_read_only_key_rotation_and_unsafe_files(tmp_path, monkeypatch):
         path.symlink_to(replacement)
         with pytest.raises(OSError):
             credential()
+
+
+def test_background_embedding_quota_preserves_interactive_calls(gateway, monkeypatch):
+    post, upstream = gateway
+    now = [100.]
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: now[0]
+    monkeypatch.setitem(RELAY['Gateway'].reserve.__globals__, 'time', clock)
+    payload = dict(model='text-embedding-3-small', input=['synthetic'])
+    worker = {'X-OpenQMS-Background': '1'}
+    for _ in range(8):
+        assert post(payload, RELAY['EMBED'], headers=worker)[0] == 200
+    assert post(payload, RELAY['EMBED'], headers=worker)[0] == 429
+    for _ in range(6):
+        assert post(payload, RELAY['EMBED'])[0] == 200
+    assert post(payload, RELAY['EMBED'])[0] == 429
+    for _ in range(6):
+        assert post(CHAT)[0] == 200
+    assert post(CHAT)[0] == 429
+    assert upstream.call_count == 20
+    now[0] += 60
+    assert post(payload, RELAY['EMBED'], headers=worker)[0] == 200

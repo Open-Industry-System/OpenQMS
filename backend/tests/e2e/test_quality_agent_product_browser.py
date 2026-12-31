@@ -212,7 +212,10 @@ async def test_quality_agent_product_browser(local_trial_server, tmp_path, monke
     }
     expected_business = await quality_business_snapshot(owned)
     target_contract = os.environ.get("OPENQMS_AGENT_PRODUCT_FULL") == "1"
-    browser_args = ["--config", "playwright.agent.config.ts", "--reporter", "json", "quality-agent-product-gates.ts"]
+    browser_args = [
+        "--config", "playwright.agent.config.ts", "--reporter", "json",
+        "--global-timeout", "180000", "quality-agent-product-gates.ts",
+    ]
     if not target_contract:
         browser_args.extend(("--grep-invert", "@target"))
     env = browser_environment(os.environ, {
@@ -235,7 +238,8 @@ async def test_quality_agent_product_browser(local_trial_server, tmp_path, monke
         try:
             # Bundle once so isolated browser contexts do not repeatedly load the Vite module graph.
             # Keep the dev tenant header used by the owned backend.
-            async with asyncio.timeout(180):
+            # A cold bundle must not consume the time reserved for the serial browser cases.
+            async with asyncio.timeout(120):
                 build = await asyncio.create_subprocess_exec(
                     "node", vite_cli, "build", "--outDir", assets,
                     cwd=frontend, env={**env, "NODE_ENV": "development"}, stdout=log, stderr=log,
@@ -247,6 +251,8 @@ async def test_quality_agent_product_browser(local_trial_server, tmp_path, monke
                     cwd=frontend, env=env, stdout=log, stderr=log,
                 )
                 await wait_for_vite(vite, address)
+            # Let Playwright finish its JSON report before the subprocess watchdog fires.
+            async with asyncio.timeout(195):
                 browser = await asyncio.create_subprocess_exec(
                     "node", str(frontend / "node_modules/@playwright/test/cli.js"),
                     "test", *browser_args,
@@ -256,17 +262,18 @@ async def test_quality_agent_product_browser(local_trial_server, tmp_path, monke
             (tmp_path / "browser.json").write_bytes(stdout)
             (tmp_path / "browser.stderr.log").write_bytes(stderr)
             report = json.loads(stdout)
-            assert not report["errors"], report["errors"]
-            assert report["stats"]["skipped"] == 0, report["stats"]
-            assert await quality_business_snapshot(owned) == expected_business
             outcomes = []
             for suite in report["suites"]:
                 outcomes.extend(
-                    f"{spec['title']} · {spec['tests'][0]['status']}"
+                    f"{spec['title']} · {spec['tests'][0]['status']} · "
+                    f"{sum(result['duration'] for result in spec['tests'][0]['results'])} ms"
                     for spec in suite["specs"]
                 )
-            assert outcomes, "No browser product gates executed"
             print("\n".join(outcomes))
+            assert not report["errors"], report["errors"]
+            assert report["stats"]["skipped"] == 0, report["stats"]
+            assert await quality_business_snapshot(owned) == expected_business
+            assert outcomes, "No browser product gates executed"
             assert browser.returncode == 0, f"{report['stats']} · report {tmp_path / 'browser.json'}"
         finally:
             if browser is not None and browser.returncode is None:

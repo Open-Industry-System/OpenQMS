@@ -796,3 +796,177 @@ async def test_embedding_fixture_never_reaches_retained_database_across_commits(
                 assert database == private and database != retained
                 assert schema == 'public' and queue_is_local is True
                 await getattr(session, boundary)()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["remove", "clear", "move", "partial"])
+async def test_fmea_search_revalidates_before_index_catches_up(
+    vector_db, admin_user, default_factory, change,
+):
+    from app.models.product_line import ProductLine
+    from app.services.search_service import SearchService
+
+    db, dim = vector_db
+    old = {"id": "obsolete", "type": "FailureMode", "name": "quarantineword"}
+    keep = {"id": "keep", "type": "FailureMode", "name": "remaining"}
+    doc = FMEADocument(document_no=uuid.uuid4().hex, title="Scope", factory_id=default_factory.id,
+                       product_line_code="DC-DC-100", graph_data={"nodes": [old, keep]})
+    db.add(doc)
+    await db.flush()
+    provider = _FakeProvider(dim)
+    search = SearchService(db, provider)
+
+    async def refresh():
+        await _seed_outbox(db, "fmea_node", doc.fmea_id, factory_id=default_factory.id)
+        assert await process_batch_once(db, provider)
+
+    async def read(service):
+        return (await service.semantic_search(query="quarantineword", user=admin_user,
+                product_line_code="DC-DC-100", entity_types=["fmea_node"])).results
+
+    await refresh()
+    hits = await read(search)
+    assert {item.node_id for item in hits} == {"obsolete", "keep"}
+    await search.require_current_capa_sources(admin_user, hits)
+    if change == "move":
+        db.add(ProductLine(code="FMEA-B", name="Other", factory_id=default_factory.id))
+        await db.flush()
+        doc.product_line_code = "FMEA-B"
+    else:
+        nodes = {"partial": [keep], "remove": [], "clear": [dict(old, name="")]}[change]
+        doc.graph_data = {"nodes": nodes}
+    await db.flush()
+    # Even before a new outbox event and without a lock_version bump.
+    with pytest.raises(PermissionError):
+        await search.require_current_capa_sources(admin_user, hits)
+    for service in (SearchService(db), SearchService(db, provider)):
+        assert all(hit.node_id != "obsolete" for hit in await read(service))
+    await refresh()
+    rows = (await db.execute(select(DocumentEmbedding.node_id, DocumentEmbedding.product_line_code)
+             .where(DocumentEmbedding.entity_id == doc.fmea_id))).all()
+    if change == "move":
+        assert set(rows) == {("obsolete", "FMEA-B"), ("keep", "FMEA-B")}
+    elif change == "partial":
+        assert rows == [("keep", "DC-DC-100")]
+    else:
+        assert not rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["embedding", "answer"])
+async def test_fmea_changes_during_provider_work(vector_db, admin_user, default_factory, monkeypatch, phase):
+    from app.services.agent import provider_adapter
+    from app.services.egress_guard import before_physical_request
+    from app.services.search_service import SearchService
+
+    db, dim = vector_db
+    doc = FMEADocument(document_no=uuid.uuid4().hex, title="Race", factory_id=default_factory.id,
+                       product_line_code="DC-DC-100", graph_data={"nodes": [
+                           {"id": "one", "type": "FailureMode", "name": "oldnode"}]})
+    db.add(doc)
+    await db.flush()
+    await _seed_outbox(db, "fmea_node", doc.fmea_id, factory_id=default_factory.id)
+    provider = _FakeProvider(dim)
+
+    async def remove_node():
+        doc.graph_data = {"nodes": []}
+        await db.flush()
+
+    if phase == "embedding":
+        async def embed(texts):
+            await remove_node()
+            return await _FakeProvider(dim).embed(texts)
+        monkeypatch.setattr(provider, "embed", embed)
+        await process_batch_once(db, provider)
+        assert not await db.scalar(select(DocumentEmbedding.id).where(DocumentEmbedding.entity_id == doc.fmea_id))
+        assert await db.scalar(select(EmbeddingSyncOutbox.retry_count).where(
+            EmbeddingSyncOutbox.entity_id == doc.fmea_id)) == 1
+    else:
+        await process_batch_once(db, provider)
+        async def build(_db):
+            return object()
+
+        async def send(*args):
+            await remove_node()
+            await before_physical_request()
+            pytest.fail("Obsolete source must be blocked before sending")
+
+        monkeypatch.setattr(provider_adapter, "build_client", build)
+        monkeypatch.setattr(provider_adapter, "complete_json", send)
+        with pytest.raises(PermissionError):
+            await SearchService(db, provider).ask("oldnode", admin_user, "public")
+        assert doc.graph_data == {"nodes": []}
+
+
+@pytest.mark.asyncio
+async def test_fmea_indexing_yields_between_slices_and_reuses_unchanged_vectors(vector_db, default_factory, admin_user):
+    from app.services.fmea_search_source import CURRENT_FMEA
+
+    db, dim = vector_db
+    nodes = [{"id": str(i), "name": f"node-{i}", "type": "FailureMode"} for i in range(34)]
+    doc = FMEADocument(document_no=uuid.uuid4().hex, title="Large", factory_id=default_factory.id,
+                       product_line_code="DC-DC-100", graph_data={"nodes": nodes})
+    db.add(doc)
+    await db.flush()
+    for _ in range(2):
+        await _seed_outbox(db, "fmea_node", doc.fmea_id, factory_id=default_factory.id)
+
+    batches = []
+
+    class Recording(_FakeProvider):
+        async def embed(self, texts):
+            batches.append(texts)
+            return await super().embed(texts)
+
+    provider = Recording(dim)
+    visible = text(f"SELECT count(*) FROM document_embeddings de WHERE de.entity_id=:id AND {CURRENT_FMEA}")
+    params = {"id": doc.fmea_id}
+    assert len(await process_batch_once(db, provider)) == 2
+    assert list(map(len, batches)) == [32]
+    assert not await db.scalar(visible, params)
+    assert not await process_batch_once(db, provider)
+    await db.execute(text("UPDATE embedding_sync_outbox SET next_attempt_at=NOW() WHERE entity_id=:id"), params)
+    assert await process_batch_once(db, provider)
+    assert list(map(len, batches)) == [32, 2]
+    assert await db.scalar(visible, params) == 34
+
+    for replacement in (nodes, [dict(nodes[0], name="changed"), *nodes[1:]]):
+        doc.graph_data = {"nodes": replacement}
+        doc.lock_version += 1
+        await db.flush()
+        await _seed_outbox(db, "fmea_node", doc.fmea_id, factory_id=default_factory.id)
+        assert await process_batch_once(db, provider)
+        assert await db.scalar(visible, params) == 34
+    assert list(map(len, batches)) == [32, 2, 1]
+    assert batches[-1] == ["changed"]
+
+
+@pytest.mark.asyncio
+async def test_index_worker_marks_only_internal_background_requests(vector_db, default_factory):
+    import httpx
+    from openai import AsyncOpenAI
+    from app.services.embedding_provider import OpenAIEmbeddingProvider
+
+    db, dim = vector_db
+    doc = FMEADocument(document_no=uuid.uuid4().hex, title="Shared", factory_id=default_factory.id,
+                       product_line_code="DC-DC-100", graph_data={"nodes": [{"id": "n", "name": "new"}]})
+    db.add(doc)
+    await db.flush()
+    await _seed_outbox(db, "fmea_node", doc.fmea_id, factory_id=default_factory.id)
+    markers = []
+
+    async def respond(request):
+        markers.append(request.headers.get("X-OpenQMS-Background"))
+        return httpx.Response(200, json={"data": [{"embedding": [0.25] * dim, "index": 0}]})
+
+    url = "http://model-relay:18564/v1"
+    provider = OpenAIEmbeddingProvider("test", base_url=url, dimensions=dim)
+    await provider.aclose()
+    provider._client = AsyncOpenAI(api_key="test", base_url=url,
+                                   http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    try:
+        assert await process_batch_once(db, provider)
+        await provider.embed(["interactive"])
+    finally:
+        await provider.aclose()
+    assert markers == ["1", None]

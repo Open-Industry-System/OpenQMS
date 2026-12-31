@@ -15,7 +15,7 @@ from app.core.factory_scope import (
     resolve_create_factory_id,
     validate_factory_invariant,
 )
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.models.attribute import AttributeStudy
 from app.models.bias import BiasStudy
@@ -162,8 +162,7 @@ async def update_grr(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(level)
     study = await grr_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -199,8 +198,7 @@ async def delete_grr(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(level)
     study = await grr_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="GRR study not found")
@@ -425,8 +423,7 @@ async def update_bias(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(level)
     study = await bias_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -457,8 +454,7 @@ async def delete_bias(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.MSA, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 msa 模块的 CREATE 权限")
+    require_edit(level)
     study = await bias_service.get_study(db, study_id, for_update=True)
     if not study:
         raise HTTPException(status_code=404, detail="bias study not found")
@@ -622,8 +618,10 @@ async def export_bias_report(
 
 # ─── Linearity routes ───
 
-async def _authorize_study(db: AsyncSession, scope: RequestScope, model, study_id: uuid.UUID, *, write=False):
-    required = PermissionLevel.CREATE if write else PermissionLevel.VIEW
+async def _authorize_study(
+    db: AsyncSession, scope: RequestScope, model, study_id: uuid.UUID, *, required=PermissionLevel.VIEW,
+):
+    write = required >= PermissionLevel.EDIT
     if await get_user_permission(scope.user, Module.MSA, db) < required:
         raise HTTPException(status_code=403, detail="权限不足")
     query = apply_scope_filter(
@@ -635,6 +633,8 @@ async def _authorize_study(db: AsyncSession, scope: RequestScope, model, study_i
     study = await db.scalar(query.execution_options(populate_existing=True))
     if study is None:
         raise HTTPException(status_code=404, detail="MSA study not found")
+    if write and study.status == "completed":
+        raise HTTPException(status_code=409, detail="已完成的研究须保留，请新建研究。")
     return study
 
 
@@ -740,7 +740,7 @@ async def update_linearity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, LinearityStudy, study_id, required=PermissionLevel.EDIT)
     try:
         code = await _study_product_line(db, scope, req, study.factory_id, study)
         study = await linearity_service.update_study(
@@ -769,7 +769,7 @@ async def delete_linearity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, LinearityStudy, study_id, required=PermissionLevel.EDIT)
     try:
         await delete_study(db, study, scope.user.user_id)
         return {"message": "linearity study deleted"}
@@ -784,10 +784,10 @@ async def upsert_linearity_measurements(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
+    await _authorize_study(db, scope, LinearityStudy, study_id, required=PermissionLevel.EDIT)
     try:
         await linearity_service.upsert_measurements(
-            db, study_id, [m.model_dump() for m in req.measurements]
+            db, study_id, [m.model_dump() for m in req.measurements], user_id=scope.user.user_id,
         )
         return {"message": "measurements saved", "count": len(req.measurements)}
     except ValueError as e:
@@ -820,13 +820,13 @@ async def compute_linearity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, LinearityStudy, study_id, required=PermissionLevel.EDIT)
     try:
         measurements = await linearity_service.get_measurements(db, study_id)
         if not measurements:
             raise ValueError("请先录入测量数据")
         result = linearity_engine.compute_linearity(study, measurements)
-        result = await linearity_service.save_result(db, result)
+        result = await linearity_service.save_result(db, result, user_id=scope.user.user_id)
         return schemas.linearity.LinearityResultResponse.model_validate(result)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -852,7 +852,7 @@ async def complete_linearity(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, LinearityStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, LinearityStudy, study_id, required=PermissionLevel.APPROVE)
     try:
         study = await linearity_service.complete_study(db, study, scope.user.user_id, accepted)
         return schemas.linearity.LinearityStudyResponse.model_validate(study)
@@ -943,7 +943,7 @@ async def update_stability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, StabilityStudy, study_id, required=PermissionLevel.EDIT)
     try:
         code = await _study_product_line(db, scope, req, study.factory_id, study)
         study = await stability_service.update_study(
@@ -971,7 +971,7 @@ async def delete_stability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, StabilityStudy, study_id, required=PermissionLevel.EDIT)
     try:
         await delete_study(db, study, scope.user.user_id)
         return {"message": "stability study deleted"}
@@ -986,10 +986,10 @@ async def upsert_stability_measurements(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
+    await _authorize_study(db, scope, StabilityStudy, study_id, required=PermissionLevel.EDIT)
     try:
         await stability_service.upsert_measurements(
-            db, study_id, [m.model_dump() for m in req.measurements]
+            db, study_id, [m.model_dump() for m in req.measurements], user_id=scope.user.user_id,
         )
         return {"message": "measurements saved", "count": len(req.measurements)}
     except ValueError as e:
@@ -1023,13 +1023,13 @@ async def compute_stability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, StabilityStudy, study_id, required=PermissionLevel.EDIT)
     try:
         measurements = await stability_service.get_measurements(db, study_id)
         if not measurements:
             raise ValueError("请先录入测量数据")
         result = stability_engine.compute_stability(study, measurements)
-        result = await stability_service.save_result(db, result)
+        result = await stability_service.save_result(db, result, user_id=scope.user.user_id)
         return schemas.stability.StabilityResultResponse.model_validate(result)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1055,7 +1055,7 @@ async def complete_stability(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, StabilityStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, StabilityStudy, study_id, required=PermissionLevel.APPROVE)
     try:
         study = await stability_service.complete_study(db, study, scope.user.user_id, accepted)
         return schemas.stability.StabilityStudyResponse.model_validate(study)
@@ -1146,7 +1146,7 @@ async def update_attribute(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, AttributeStudy, study_id, required=PermissionLevel.EDIT)
     try:
         code = await _study_product_line(db, scope, req, study.factory_id, study)
         study = await attribute_service.update_study(
@@ -1174,7 +1174,7 @@ async def delete_attribute(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, AttributeStudy, study_id, required=PermissionLevel.EDIT)
     try:
         await delete_study(db, study, scope.user.user_id)
         return {"message": "attribute study deleted"}
@@ -1189,10 +1189,10 @@ async def upsert_attribute_measurements(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
+    await _authorize_study(db, scope, AttributeStudy, study_id, required=PermissionLevel.EDIT)
     try:
         await attribute_service.upsert_measurements(
-            db, study_id, [m.model_dump() for m in req.measurements]
+            db, study_id, [m.model_dump() for m in req.measurements], user_id=scope.user.user_id,
         )
         return {"message": "measurements saved", "count": len(req.measurements)}
     except ValueError as e:
@@ -1227,13 +1227,13 @@ async def compute_attribute(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, AttributeStudy, study_id, required=PermissionLevel.EDIT)
     try:
         measurements = await attribute_service.get_measurements(db, study_id)
         if not measurements:
             raise ValueError("请先录入测量数据")
         result = attribute_engine.compute_attribute(study, measurements)
-        result = await attribute_service.save_result(db, result)
+        result = await attribute_service.save_result(db, result, user_id=scope.user.user_id)
         return schemas.attribute.AttributeResultResponse.model_validate(result)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1259,7 +1259,7 @@ async def complete_attribute(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
-    study = await _authorize_study(db, scope, AttributeStudy, study_id, write=True)
+    study = await _authorize_study(db, scope, AttributeStudy, study_id, required=PermissionLevel.APPROVE)
     try:
         study = await attribute_service.complete_study(db, study, scope.user.user_id, accepted)
         return schemas.attribute.AttributeStudyResponse.model_validate(study)

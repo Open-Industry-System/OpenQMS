@@ -303,3 +303,45 @@ async def test_cq18_export_denied_when_archived_corrective_source_is_hidden(cq_c
     for path in (f"/api/customer-complaints/{complaint.complaint_id}", f"/api/rma-records/{rma.rma_id}"):
         response = await cq_case.api.get(path + "/closeout-report", headers=cq_case.engineer)
         assert response.status_code == 404 and "8D-PV42-01" not in response.text
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("resource", ["customer-complaints", "rma-records"])
+async def test_cq18_report_requires_slot_before_lookup(cq_case, resource):
+    from uuid import uuid4
+
+    from app.services.excel_jobs import excel_slot
+
+    path = f"/api/{resource}/{uuid4()}/closeout-report"
+    with excel_slot(cq_case.engineer_id):
+        busy = await cq_case.api.get(path, headers=cq_case.engineer)
+    assert busy.status_code == 429 and busy.json()["detail"] == "EXCEL_BUSY"
+    assert busy.headers["Retry-After"] == "5"
+    assert (await cq_case.api.get(path, headers=cq_case.engineer)).status_code == 404
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("limit", ["archive", "related", "bytes", "expanded"])
+async def test_cq18_report_rejects_excess_evidence(cq_case, closed_records, monkeypatch, limit):
+    from app.api import customer_quality
+    from app.services import excel_jobs
+    from app.services.report_budget import ReportBudget
+
+    complaint, rma, _ = closed_records
+    if limit == "archive":
+        # The three source entities and one row per archived category fit, but their nested records do not.
+        monkeypatch.setattr(customer_quality, "ReportBudget", lambda: ReportBudget(rows=3 + len(HEADERS)))
+    elif limit == "related":
+        rma.workflow_evidence = {"receipts": [{"units": [{}] * 60}]}
+        await cq_case.db.flush()
+        monkeypatch.setattr(customer_quality, "ReportBudget", lambda: ReportBudget(rows=50))
+    elif limit == "bytes":
+        monkeypatch.setattr(customer_quality, "ReportBudget", lambda: ReportBudget(size=1))
+    else:
+        monkeypatch.setattr(excel_jobs, "MAX_EXPORT_ROWS", 6)
+    response = await cq_case.api.get(
+        f"/api/customer-complaints/{complaint.complaint_id}/closeout-report", headers=cq_case.viewer,
+    )
+    assert response.status_code == 422, response.text
+    expected = "EXCEL_EXPORT_LIMIT" if limit == "expanded" else "REPORT_LIMIT"
+    assert response.json()["detail"] == expected

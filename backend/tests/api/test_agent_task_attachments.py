@@ -226,11 +226,15 @@ async def test_attachment_lifecycle_exposes_only_safe_metadata_and_descriptor_do
     committed_runtime, monkeypatch, tmp_path,
 ):
     """The HTTP surface preserves Task 3 authority and safe response contracts."""
-    import app.database as database
-    from tests.session_tokens import employee_token
-    from app.models.agent_task_attachment import AgentTaskAttachment
-    from app.services.agent_runtime import task_attachments
     from uuid import UUID
+
+    from sqlalchemy import func, select
+
+    import app.database as database
+    from app.models.agent_task_attachment import AgentTaskAttachment
+    from app.models.audit import AuditLog
+    from app.services.agent_runtime import attachment_budget, task_attachments
+    from tests.session_tokens import employee_token
 
     owned = committed_runtime
     monkeypatch.setattr(database, "tenant_async_session", owned.factory)
@@ -259,6 +263,15 @@ async def test_attachment_lifecycle_exposes_only_safe_metadata_and_descriptor_do
             rejected_name = await client.post(base, content=stream_multipart_without_content_length(5, unsafe_name))
             assert rejected_name.status_code == 422
             assert rejected_name.json() == {"detail": "ATTACHMENT_INPUT_INVALID"}
+        # Even a list-hidden failure would permanently grow the attachment
+        # and audit tables. Check both directly, before the first valid file.
+        async with owned.factory(binding=owned.binding) as db:
+            assert await db.scalar(select(func.count()).select_from(AgentTaskAttachment)) == 0
+            assert await db.scalar(select(func.count()).select_from(AuditLog).where(
+                AuditLog.table_name == "agent_task_attachments"
+            )) == 0
+        assert not (tmp_path / "private-attachments").exists()
+        assert (await client.get(base)).json()["items"] == []
         created = await client.post(base, content=stream_multipart_without_content_length(5, "EVIDENCE.TxT"))
         assert created.status_code == 200, created.text
         attachment = created.json()
@@ -276,26 +289,7 @@ async def test_attachment_lifecycle_exposes_only_safe_metadata_and_descriptor_do
                 "EVIDENCE.TxT", "txt", "application/octet-stream",
             )
         listed = (await client.get(base)).json()["items"]
-        failed, listed_attachment = listed[:-1], listed[-1]
-        assert len(failed) == 3
-        assert all(set(item) == set(attachment) for item in failed)
-        assert [
-            {
-                "display_name": item["display_name"],
-                "extension": item["extension"],
-                "byte_size": item["byte_size"],
-                "status": item["status"],
-            }
-            for item in failed
-        ] == [
-            {
-                "display_name": None,
-                "extension": None,
-                "byte_size": None,
-                "status": "failed_storage",
-            }
-        ] * 3
-        assert listed_attachment == attachment
+        assert listed == [attachment]
 
         downloaded = await client.get(base + "/" + attachment["attachment_id"] + "/download")
         assert downloaded.status_code == 200 and downloaded.content == b"x" * 5
@@ -307,8 +301,26 @@ async def test_attachment_lifecycle_exposes_only_safe_metadata_and_descriptor_do
         deleted = await client.delete(base + "/" + attachment["attachment_id"])
         assert deleted.status_code == 204
         after_delete = (await client.get(base)).json()["items"]
-        assert [item["status"] for item in after_delete] == ["failed_storage"] * 3 + ["purged"]
+        assert [item["status"] for item in after_delete] == ["purged"]
         assert after_delete[-1]["attachment_id"] == attachment["attachment_id"]
+
+        async def reject(reader, **kwargs):
+            assert b"".join([chunk async for chunk in reader]) == b"x" * 5
+            return task_attachments.clamav_scan.ScanResult("found", "test", None)
+
+        monkeypatch.setattr(task_attachments.clamav_scan, "scan_stream", reject)
+        monkeypatch.setattr(attachment_budget, "USER_ATTEMPTS_PER_HOUR", 5)
+        rejected = await client.post(base, content=stream_multipart_without_content_length(5))
+        assert rejected.status_code == 422 and rejected.json()["detail"] == "ATTACHMENT_MALWARE_REJECTED"
+        limited = await client.post(base, content=stream_multipart_without_content_length(5))
+        assert limited.status_code == 429 and "retry-after" in limited.headers
+        listed = (await client.get(base)).json()["items"]
+        assert [item["status"] for item in listed] == ["purged", "rejected_malware"]
+        async with owned.factory(binding=owned.binding) as db:
+            assert await db.scalar(select(func.count()).select_from(AuditLog).where(
+                AuditLog.record_id == UUID(listed[-1]["attachment_id"])
+            )) == 2
+
 
 
 @pytest.mark.asyncio
@@ -374,3 +386,59 @@ async def test_file_part_chunks_uses_low_level_multipart_parser_for_fragmented_b
     assert b"".join(result) == b"payload"
     assert (metadata.display_name, metadata.extension) == ("clean.txt", "txt")
     assert len(constructed) == 1
+
+
+@pytest.mark.asyncio
+async def test_file_part_chunks_rejects_excess_framing_before_file_metadata():
+    from app.api import agent_task_attachments as api
+    from app.services.agent_runtime.task_attachments import AttachmentUploadMetadata
+
+    async def padded_headers():
+        yield b"--ABC\r\nContent-Disposition:"
+        yield b" " * api._MULTIPART_OVERHEAD_BYTES
+        yield b'form-data; name="file"; filename="ok.txt"\r\n\r\n'
+
+    metadata = AttachmentUploadMetadata()
+    with pytest.raises(api.MultipartInputInvalid):
+        await anext(api._file_part_chunks(padded_headers(), b"ABC", metadata))
+    assert metadata.display_name is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.requires_db
+async def test_busy_upload_returns_recoverable_metadata_and_same_file_on_retry(
+    committed_runtime, monkeypatch, tmp_path,
+):
+    import app.database as database
+    from app.services.agent_runtime import task_attachments
+    from app.services.agent_runtime.attachment_scan_queue import scan_turn
+    from tests.session_tokens import employee_token
+
+    owned = committed_runtime
+    monkeypatch.setattr(database, "tenant_async_session", owned.factory)
+    monkeypatch.setattr(settings, "AGENT_TASK_RUNTIME_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENTS_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENT_STORAGE_ROOT", str(tmp_path / "private-attachments"))
+    calls = []
+
+    async def consume(reader, **kwargs):
+        calls.append(b"".join([chunk async for chunk in reader]))
+        return task_attachments.clamav_scan.ScanResult("clean", "test", None)
+
+    monkeypatch.setattr(task_attachments.clamav_scan, "scan_stream", consume)
+    token = employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
+    base = f"/api/agent/tasks/{owned.task_id}/attachments"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
+                           headers={"Authorization": "Bearer " + token}) as client:
+        async with owned.factory(binding=owned.binding) as db, scan_turn(db):
+            waiting = await client.post(base, files={"file": ("private.txt", b"only original bytes")})
+            assert waiting.status_code == 202 and waiting.headers["Retry-After"] == "60"
+            assert waiting.json()["status"] == "scanning" and not calls
+            assert "only original bytes" not in waiting.text
+            url = base + "/" + waiting.json()["attachment_id"]
+            assert (await client.get(url + "/download")).status_code == 404
+        resumed = await client.post(url)
+        assert resumed.status_code == 200 and resumed.json()["status"] == "available"
+        assert resumed.json()["attachment_id"] == waiting.json()["attachment_id"]
+        assert (await client.post(url)).status_code == 404
+        assert calls == [b"only original bytes"]

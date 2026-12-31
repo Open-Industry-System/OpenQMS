@@ -4,6 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
@@ -23,6 +24,7 @@ from app.services import (
     audit_service, customer_audit_evidence_service, customer_audit_report_service, customer_audit_service,
     internal_audit_planning_service, internal_audit_report_service, internal_audit_service,
 )
+from app.services.report_budget import ReportBudget, report_slot
 from app.utils.excel import excel_response
 
 router = APIRouter(prefix="/api/audit-plans", tags=["audit-plans"])
@@ -225,7 +227,7 @@ async def update_audit_plan(
     scope: RequestScope = Depends(get_request_scope),
 ):
     plan = await get_scoped_audit_plan(db, audit_id, scope)
-    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.EDIT)
     try:
         if plan.audit_category == "internal":
             await internal_audit_service.lock_plan(db, plan)
@@ -295,7 +297,7 @@ async def delete_audit_plan(
     scope: RequestScope = Depends(get_request_scope),
 ):
     plan = await get_scoped_audit_plan(db, audit_id, scope)
-    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.EDIT)
     try:
         if plan.audit_category == "internal":
             await internal_audit_service.lock_plan(db, plan)
@@ -344,8 +346,7 @@ async def complete_audit_plan(
     scope: RequestScope = Depends(get_request_scope),
 ):
     plan = await get_scoped_audit_plan(db, audit_id, scope)
-    level = PermissionLevel.CREATE if plan.audit_category == "supplier" else PermissionLevel.APPROVE
-    await require_audit_access(db, scope, plan.audit_category, level)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.APPROVE)
     try:
         if plan.audit_category == "customer":
             plan = await customer_audit_service.complete_customer_audit(db, plan, scope.user.user_id)
@@ -356,6 +357,8 @@ async def complete_audit_plan(
         else:
             plan = await audit_service.complete_audit_plan(db, plan, scope.user.user_id)
         return schemas.audit.AuditPlanResponse.model_validate(plan)
+    except PermissionError as error:
+        raise HTTPException(403, "当前无权完成此审核") from error
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -431,7 +434,7 @@ async def confirm_customer_audit(
     scope: RequestScope = Depends(get_request_scope),
 ):
     plan = await get_scoped_audit_plan(db, audit_id, scope)
-    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.CREATE)
+    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.EDIT)
     if plan.audit_category != "customer":
         raise HTTPException(status_code=400, detail="not a customer audit")
 
@@ -584,15 +587,38 @@ async def schedule_customer_audit(
 async def export_customer_audit(
     audit_id: uuid.UUID, db: AsyncSession = Depends(get_db), scope: RequestScope = Depends(get_request_scope),
 ):
-    plan = await get_scoped_audit_plan(db, audit_id, scope)
-    await require_audit_access(db, scope, plan.audit_category, PermissionLevel.VIEW)
-    try:
-        if plan.audit_category == "internal":
-            report = await internal_audit_report_service.build_internal_audit_report(db, plan)
-        elif plan.audit_category == "customer":
-            report = await customer_audit_report_service.build_customer_audit_report(db, plan)
+    async with report_slot(scope.user.user_id):
+        # Authorize using only fixed-size identity fields before reading the JSON evidence.
+        identity = (await db.execute(select(
+            AuditPlan.audit_category, AuditPlan.factory_id, AuditPlan.product_line_code,
+        ).where(AuditPlan.audit_id == audit_id))).one_or_none()
+        if identity is None or not is_factory_visible(identity.factory_id, scope):
+            raise HTTPException(404, "audit plan not found")
+        check_product_line_access(identity.product_line_code, scope)
+        await require_audit_access(db, scope, identity.audit_category, PermissionLevel.VIEW)
+        if identity.audit_category == "internal":
+            service = internal_audit_report_service
+            evidence = AuditPlan.internal_audit_data
+        elif identity.audit_category == "customer":
+            service = customer_audit_report_service
+            evidence = AuditPlan.customer_audit_data
         else:
             raise HTTPException(404, "无可导出的审核证据")
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from error
-    return excel_response(report, f"{plan.plan_no}.xlsx")
+        budget = ReportBudget()
+        records = await budget.fetch(db, select(
+            AuditPlan.audit_id, AuditPlan.factory_id, AuditPlan.product_line_code, AuditPlan.plan_no,
+            AuditPlan.audit_scope, AuditPlan.audit_criteria, AuditPlan.status, AuditPlan.program_id,
+            AuditPlan.customer_name, AuditPlan.actual_date, AuditPlan.planned_date, evidence,
+        ).where(
+            AuditPlan.audit_id == audit_id, AuditPlan.factory_id == identity.factory_id,
+            AuditPlan.product_line_code.is_not_distinct_from(identity.product_line_code),
+            AuditPlan.audit_category == identity.audit_category,
+        ), json_paths=service.PLAN_PATHS)
+        if not records:
+            raise HTTPException(404, "audit plan not found")
+        plan = records[0]
+        try:
+            report = await service.build_report(db, plan, budget)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        return excel_response(report, f"{plan.plan_no}.xlsx")

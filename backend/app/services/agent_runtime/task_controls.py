@@ -271,11 +271,16 @@ async def control_task(db: AsyncSession, scope: RequestScope, task_id: UUID,
                 if position:
                     message_id = position[0]
                 else:
+                    from app.services.agent_runtime.message_limits import reserve_message
+                    restart_key = 'd4-restart:' + str(operation.control_id)
+                    sequence = await reserve_message(db, task_id, scope.user.user_id, START_MESSAGE, restart_key)
+                    if sequence != restart_message_watermark + 1:
+                        raise ValueError('Recovery position unavailable')
                     message_id = uuid4()
                     db.add(AgentTaskMessage(message_id=message_id, task_id=task_id,
-                        sequence=restart_message_watermark + 1, author_id=scope.user.user_id,
+                        sequence=sequence, author_id=scope.user.user_id,
                         content=START_MESSAGE, sensitivity='restricted', state='queued',
-                        idempotency_key='d4-restart:' + str(operation.control_id)))
+                        idempotency_key=restart_key))
                     await db.flush()
                     await task_updates.append_update(db, task_id=task_id, kind='message', object_id=message_id)
                 # The control's resulting_run_id FK must reference an inserted run.
@@ -368,13 +373,15 @@ async def finish_run(db: AsyncSession, identity: RuntimeIdentity, status: str) -
         await _require_confirmed_inputs(db, current.task.task_id, current.run.accepted_message_seq)
     current = await runtime_access.refresh_runtime_identity(db, current)
     if request.status == "completed":
-        # This last actual-message query occurs after final authority and under
-        # TASK FOR UPDATE. ACK means received, and never proves plugin execution.
+        # Recheck actual messages under TASK FOR UPDATE before fencing the
+        # terminal write. ACK means received and never proves execution.
         await _require_confirmed_inputs(db, current.task.task_id, current.run.accepted_message_seq)
+    # A revocation during the input queries must win. Fence both terminal
+    # statuses before prepare_finish can stage a result or invalidate the run.
+    current = await runtime_access.lock_runtime_identity(db, current, final=True)
+    if request.status == "completed":
         from app.services.agent_runtime.task_delivery import prepare_finish
         delivery = await prepare_finish(db, current)
-        # User/role/grants do not share TASK's lock. A revocation committed during
-        # the last input query must be observed before any terminal writes.
         current = await runtime_access.refresh_runtime_identity(db, current)
     try:
         current.task.status = request.status

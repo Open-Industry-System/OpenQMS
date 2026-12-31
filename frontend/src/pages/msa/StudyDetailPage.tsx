@@ -126,7 +126,7 @@ export default function StudyDetailPage() {
   const selectedLine = useProductLineStore((state) => state.selected);
 
   const isNew = id === "new";
-  const { canEdit, canApprove } = usePermission();
+  const { canCreate, canEdit, canApprove } = usePermission();
 
   const [study, setStudy] = useState<Study | null>(null);
   const [loading, setLoading] = useState(!isNew);
@@ -152,7 +152,7 @@ export default function StudyDetailPage() {
   const isBias = studyType === "bias";
   const canEditStudy = canEdit("msa") && study?.status !== "completed" && (!isBias || study?.status !== "review");
   const canCompleteStudy = isBias ? canApprove("msa") && study?.status === "review"
-    : canEditStudy && (studyType !== "grr" || canApprove("msa"));
+    : canEditStudy && canApprove("msa");
 
   const loadGauges = useCallback(async () => {
     try {
@@ -751,7 +751,7 @@ export default function StudyDetailPage() {
               </>
             )}
             <Form.Item>
-              <Button type="primary" loading={saving} onClick={handleSaveInfo}>
+              <Button type="primary" disabled={!canCreate("msa")} loading={saving} onClick={handleSaveInfo}>
                 {t("study.new")}
               </Button>
             </Form.Item>

@@ -4,8 +4,9 @@ table bridge openqms_preview_edge {
     chain forward {
         type filter hook forward priority 0; policy accept;
         meta ibrname "br-oq-edge" meta obrname "br-oq-edge" ether type arp accept
-        meta ibrname "br-oq-edge" meta obrname "br-oq-edge" ether type ip ct state established,related accept
-        meta ibrname "br-oq-edge" meta obrname "br-oq-edge" ether type ip tcp dport 8080 accept
+        # Only the pinned Caddy endpoint may initiate traffic to the two web slots.
+        meta ibrname "br-oq-edge" meta obrname "br-oq-edge" ether type ip ip saddr 10.203.101.2 ip daddr { 10.203.101.8, 10.203.101.9 } tcp dport 8080 ct direction original ct state new,established accept
+        meta ibrname "br-oq-edge" meta obrname "br-oq-edge" ether type ip ip saddr { 10.203.101.8, 10.203.101.9 } ip daddr 10.203.101.2 tcp sport 8080 ct direction reply ct state established accept
         meta ibrname "br-oq-edge" meta obrname "br-oq-edge" counter drop
     }
 }

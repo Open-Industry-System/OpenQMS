@@ -6,6 +6,8 @@ from typing import Any
 
 from sqlalchemy import distinct, func, select, text
 
+from app.services.fmea_search_source import CURRENT_FMEA
+
 from app.models.audit import AuditLog
 from app.models.fmea import FMEADocument
 from app.models.iqc_inspection import IqcInspection
@@ -458,7 +460,7 @@ class SameTypeProductKBSource:
             JOIN product_lines pl ON de.product_line_code = pl.code
             WHERE pl.product_type_code = :product_type_code
               AND de.product_line_code != :current_pl
-              AND de.entity_type = 'fmea_node'
+              AND de.entity_type = 'fmea_node' AND {CURRENT_FMEA}
               AND (de.metadata->>'node_type' = 'FailureCause'
                    OR de.metadata->>'node_type' = 'FailureMode')
               AND de.factory_id = :factory_id

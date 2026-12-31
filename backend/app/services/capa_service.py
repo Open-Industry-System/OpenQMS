@@ -14,6 +14,7 @@ from app.services.capa_current_access import current_capa_actor_product_line
 from app.services.capa_review_guard import lock_current_material_write
 from app.core.permissions import PermissionLevel
 from app.services.product_line_service import validate_product_line
+from app.services.supplier_reference import require_supplier
 from app.services.capa_d3_containment_service import _d3_to_d4_gate
 from app.state_machines.eightd_state import EightDState, _linear_next, can_transition, capa_open_clause
 
@@ -127,12 +128,7 @@ async def create_capa(
         raise ValueError(f"CAPA report number '{document_no}' already exists.")
 
     if supplier_id is not None:
-        from app.models.supplier import Supplier
-        sup = await db.get(Supplier, supplier_id)
-        if sup is None:
-            raise ValueError("供应商不存在")
-        if sup.factory_id != factory_id:
-            raise ValueError("供应商与 8D 不属于同一工厂")
+        await require_supplier(db, supplier_id, factory_id, product_line_code, user_id)
 
     report_id = uuid.uuid4()
     capa = CAPAEightD(
@@ -209,12 +205,7 @@ async def _create_capa_without_commit(
         raise ValueError(f"CAPA report number '{document_no}' already exists.")
 
     if supplier_id is not None:
-        from app.models.supplier import Supplier
-        sup = await db.get(Supplier, supplier_id)
-        if sup is None:
-            raise ValueError("供应商不存在")
-        if sup.factory_id != factory_id:
-            raise ValueError("供应商与 8D 不属于同一工厂")
+        await require_supplier(db, supplier_id, factory_id, product_line_code, user_id)
 
     report_id = uuid.uuid4()
     capa = CAPAEightD(
@@ -353,12 +344,16 @@ async def update_capa(
         )
         await current_capa_actor_product_line(db, user_id, capa.factory_id, destination, PermissionLevel.EDIT)
 
-    # US-E2E-01.6: supplier_id same-factory + freeze once risk input / D7+
+    # Moving lines must also validate a retained supplier, even when the
+    # request omits supplier_id. An explicit null still clears the reference.
+    if destination != capa.product_line_code and "supplier_id" not in update_data and capa.supplier_id:
+        await require_supplier(db, capa.supplier_id, capa.factory_id, destination, user_id)
+
+    # US-E2E-01.6: freeze supplier_id once risk input / D7+
     # Handle both set and clear (null). Generic setattr loop skips None, so clear
     # is applied explicitly after validation.
     supplier_clear_requested = False
     if "supplier_id" in update_data:
-        from app.models.supplier import Supplier
         from app.models.supplier_risk_capa_input import SupplierRiskCapaInput
         new_supplier_id = update_data["supplier_id"]  # may be None (clear)
         existing_input = await db.scalar(
@@ -372,11 +367,7 @@ async def update_capa(
             EightDState.ARCHIVED.value,
         }
         if new_supplier_id is not None:
-            sup = await db.get(Supplier, new_supplier_id)
-            if sup is None:
-                raise ValueError("供应商不存在")
-            if sup.factory_id != capa.factory_id:
-                raise ValueError("供应商与 8D 不属于同一工厂")
+            await require_supplier(db, new_supplier_id, capa.factory_id, destination, user_id)
             if existing_input is not None and capa.supplier_id != new_supplier_id:
                 raise ValueError("已生成供应商风险输入，不可修改供应商")
             if capa.status in locked_states and capa.supplier_id != new_supplier_id:
@@ -985,7 +976,8 @@ async def _apply_capa_transition(db, capa, user_id, req, current, target, receip
                 db,
                 event_type="capa_status_change",
                 connection_id=conn.connection_id,
-                factory_id=conn.factory_id,
+                factory_id=capa.factory_id,
+                product_line_code=capa.product_line_code,
                 payload={
                     "capa_id": str(capa.report_id),
                     "old_status": old_status,

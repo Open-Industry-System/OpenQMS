@@ -177,6 +177,7 @@ async def test_ia19_product_export_uses_selected_audit_and_signed_evidence(ia_ca
     assert summary["产品线"] in {LINE, case.product_line_code}
     assert summary["准则版本"] == REPORT_CRITERIA and summary["状态"] == "已结案"
     assert outside_fact not in str(workbook)
+    assert isinstance(summary["审核日期"], date) and any(isinstance(row["期限"], date) for row in workbook["发现项"])
 
 
 @pytest.mark.requires_db
@@ -190,3 +191,27 @@ async def test_ia20_export_requires_authorized_factory_and_line(ia_case, actor):
     result = await case.api.get(path, headers=getattr(case, actor))
     assert result.status_code in {403, 404}, result.text
     assert XLSX_MIME not in result.headers.get("content-type", "")
+
+
+@pytest.mark.requires_db
+async def test_internal_export_busy_before_lookup_and_limits_nested_evidence(ia_case, monkeypatch):
+    from uuid import uuid4
+
+    from app.api import audit_plan
+    from app.services.excel_jobs import excel_slot
+    from app.services.report_budget import ReportBudget
+
+    with excel_slot(ia_case.manager_id):
+        response = await ia_case.api.get(f"/api/audit-plans/{uuid4()}/export", headers=ia_case.manager)
+    assert response.status_code == 429 and response.headers["Retry-After"] == "5"
+    plan = await ia_case.add_plan(internal_audit_data={"reports": [{
+        "status": "draft", "checklist": [{"samples": [{"evidence_refs": ["a", "b", "c"]}]}],
+    }]})
+    path = f"/api/audit-plans/{plan.audit_id}/export"
+    monkeypatch.setattr(audit_plan, "ReportBudget", lambda: ReportBudget(rows=6))
+    response = await ia_case.api.get(path, headers=ia_case.manager)
+    assert response.status_code == 422 and response.json()["detail"] == "REPORT_LIMIT"
+    monkeypatch.setattr(audit_plan, "ReportBudget", lambda: ReportBudget(size=20))
+    assert (await ia_case.api.get(path, headers=ia_case.manager)).status_code == 422
+    monkeypatch.setattr(audit_plan, "ReportBudget", ReportBudget)
+    assert (await ia_case.api.get(path, headers=ia_case.manager)).status_code == 409

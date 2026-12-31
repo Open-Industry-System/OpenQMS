@@ -67,7 +67,7 @@ async def test_second_restart_ack_preserves_first_restart_activity_and_replay(d4
 
 
 @pytest.mark.parametrize('acknowledged', [False, True])
-async def test_restart_reuses_unaccepted_start_and_replays_same_control(d4_text_server, acknowledged):
+async def test_restart_reuses_unaccepted_start_and_replays_same_control(d4_text_server, acknowledged, monkeypatch):
     c = d4_text_server
     created = await c.client.post('/api/agent/tasks', json={
         'report_id': str(c.report_id), 'installation_id': str(c.text_id),
@@ -102,6 +102,14 @@ async def test_restart_reuses_unaccepted_start_and_replays_same_control(d4_text_
         body = {'action': 'restart', 'run_id': old['run_id'],
             'expected_epoch': pause.json()['lease_epoch'], 'checkpoint_id': cp.json()['checkpoint_id'],
             'idempotency_key': uuid4().hex}
+        # A fresh recovery instruction must respect the same hard ceiling.
+        # Failure leaves the checkpoint and control key reusable.
+        if acknowledged:
+            from app.services.agent_runtime import message_limits
+            with monkeypatch.context() as patch:
+                patch.setattr(message_limits, 'MAX_MESSAGES', 1)
+                full = await client.post(f'/api/agent/tasks/{task_id}/control', headers=headers, json=body)
+                assert full.status_code == 409 and full.json() == {'detail': 'TASK_MESSAGE_LIMIT'}
         restarted = await client.post(f'/api/agent/tasks/{task_id}/control', headers=headers, json=body)
         assert restarted.status_code == 200, restarted.text
         new = restarted.json()

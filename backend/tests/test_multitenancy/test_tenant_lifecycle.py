@@ -64,6 +64,7 @@ async def test_tenant_suspend_and_reactivate(db):
     middleware = TenantContextMiddleware(mock_inner)
     request = MagicMock()
     request.url.path = "/api/fmea"
+    request.scope = {"path": request.url.path}
     request.headers.get = lambda k, default="": {
         "host": "",
         "X-Tenant-ID": f"suspend-test-{uid}",
@@ -117,6 +118,7 @@ async def test_tenant_deactivation(db):
     middleware = TenantContextMiddleware(mock_inner)
     request = MagicMock()
     request.url.path = "/api/fmea"
+    request.scope = {"path": request.url.path}
     request.headers.get = lambda k, default="": {
         "host": "",
         "X-Tenant-ID": f"deact-test-{uid}",

@@ -1018,7 +1018,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   };
 
   const handleTriggerScar = async () => {
-    if (!id || !credentialsCurrent() || !coreEditable) return;
+    if (!id || !credentialsCurrent() || !coreEditable || !canCreate("scar")) return;
     const request = requests.begin();
     try {
       const values = await scarForm.validateFields();
@@ -1516,7 +1516,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                 >
                   {capa.linked_scar.scar_no} <Tag>{capa.linked_scar.status}</Tag>
                 </a>
-              ) : coreEditable &&
+              ) : coreEditable && canCreate("scar") &&
                 !["D1_TEAM", "D2_DESCRIPTION"].includes(capa.status) ? (
                 <Button data-e2e="capa-trigger-scar" size="small" onClick={openScarModal}>
                   {t("actions.triggerScar", "发起 SCAR")}

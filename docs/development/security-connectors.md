@@ -1,6 +1,6 @@
 # 外部连接器的凭据与出口边界
 
-2026-12-22 安全修复适用于 MES REST、ERP REST 和管理端 AI 配置测试。
+2026-12-28 安全修复适用于 MES REST、ERP REST 和管理端 AI 配置测试。
 
 ## PLM BOM 导入
 
@@ -13,8 +13,14 @@
 MES 与 ERP 分别使用 `MES_ALLOWED_ORIGINS` 和 `ERP_ALLOWED_ORIGINS`，两份策略独立生效。
 同一主机用于两个系统时，须分别批准。两者均执行下述地址校验、DNS 解析及重试策略。
 
+**升级前检查 ERP 和 MES。** REST 出口只接受 HTTPS，包括内网、匿名请求和自定义端口。保存配置时检查协议，每次连接测试、同步或回推在解析 DNS 和读取凭据前再次检查。白名单内的 HTTP 地址也会被拒绝。旧连接保留原配置，不会自动改写地址或降级重试。
+
+1. 清点旧 HTTP 连接及对应的定时任务。先暂停相关任务，在目标系统启用 HTTPS 或接入受信 HTTPS 网关。确保证书链受后端信任且主机名匹配。网关到旧设备的链路也应使用受保护的专网隧道。
+2. 将新的 HTTPS 地址、端口和网段写入对应的部署白名单，移除旧 HTTP 条目并重新加载后端配置。
+3. 修改连接的 `base_url`。轮换曾经明文传输的凭据并重新录入，MES 切换目标时也要重新配置该连接所用的入站密钥。验证连接和小批量同步后，再恢复定时任务。
+
 ERP APPROVE 权限只授权管理业务连接，不授权任意使用后端网络。后端执行
-ERP 测试和定时同步前，使用部署配置 `ERP_ALLOWED_ORIGINS` 检查精确 HTTP(S)
+ERP 测试和定时同步前，使用部署配置 `ERP_ALLOWED_ORIGINS` 检查精确 HTTPS
 origin 及其全部 DNS 解析地址。默认 `{}` 禁止所有 ERP REST 请求；mock 与入站
 ERP 数据接口不受影响。后端可以正常启动，不会因未配置 REST 出口而中断其他模块。
 
@@ -22,7 +28,7 @@ ERP 数据接口不受影响。后端可以正常启动，不会因未配置 RES
 
 ```dotenv
 MES_ALLOWED_ORIGINS={"https://mes.factory.example":["10.20.31.15/32"]}
-ERP_ALLOWED_ORIGINS={"https://erp.factory.example:443":["10.20.30.15/32"],"http://erp-gateway.internal:8080":["192.168.40.0/24"]}
+ERP_ALLOWED_ORIGINS={"https://erp.factory.example:443":["10.20.30.15/32"],"https://erp-gateway.internal:8443":["192.168.40.0/24"]}
 ```
 
 策略由运维维护，不能经连接器 API 修改。优先使用最小的 `/32`、`/128` 或专用

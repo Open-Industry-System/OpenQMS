@@ -23,9 +23,11 @@ table inet openqms_preview_v1 {
         type filter hook forward priority -10; policy accept;
         iifname "oqp-*" oifname != "oqp-*" drop
         iifname { "br-oq-build", "br-oq-edge" } meta nfproto ipv6 drop
+        # Apply the bridge policy before generic replies or public egress.
+        iifname "br-oq-edge" oifname "br-oq-edge" ip saddr 10.203.101.2 ip daddr { 10.203.101.8, 10.203.101.9 } tcp dport 8080 ct direction original ct state new,established accept
+        iifname "br-oq-edge" oifname "br-oq-edge" ip saddr { 10.203.101.8, 10.203.101.9 } ip daddr 10.203.101.2 tcp sport 8080 ct direction reply ct state established accept
+        iifname "br-oq-edge" oifname "br-oq-edge" drop
         iifname { "br-oq-build", "br-oq-edge" } ct direction reply ct state established accept
-        # br_netfilter can send same-bridge IP frames through this hook too.
-        iifname "br-oq-edge" oifname "br-oq-edge" tcp dport 8080 accept
         iifname { "br-oq-build", "br-oq-edge" } jump internet
     }
 }

@@ -15,6 +15,7 @@ from app.models.erp import ERPConnection, ERPSyncJob
 from app.models.iqc_inspection import IqcInspection
 from app.models.quality_goal import QualityGoal
 from app.schemas.quality_goal import QualityGoalAdjustment
+from app.services.report_budget import ReportBudget
 from app.services.quality_goal_service import CUSTOMER_PPM, IQC_METRIC, _record_event, definition_at, lock_goal, parse_target
 
 
@@ -47,19 +48,30 @@ def _source(record_id: uuid.UUID, module: str, line: str, numerator: int, denomi
             "included_in_denominator": denominator > 0, **attributes}
 
 
-async def _iqc_sources(db, factory_id, line, start, end, as_of) -> tuple[list[dict], list[str]]:
+async def _iqc_sources(db, factory_id, line, start, end, as_of, budget=None) -> tuple[list[dict], list[str]]:
     local_end = min(end, as_of.astimezone(start.tzinfo))
-    rows = (await db.scalars(select(IqcInspection).options(noload(IqcInspection.items)).where(
+    budget = budget or ReportBudget()
+    rows = await budget.fetch(db, select(
+        IqcInspection.inspection_id, IqcInspection.supplier_id, IqcInspection.part_no, IqcInspection.part_revision,
+        IqcInspection.lot_no, IqcInspection.inspection_result, IqcInspection.re_inspection,
+        IqcInspection.parent_inspection_id, IqcInspection.status, IqcInspection.judged_at, IqcInspection.inspection_no,
+        IqcInspection.created_at,
+    ).where(
         IqcInspection.factory_id == factory_id, IqcInspection.product_line_code == line,
         IqcInspection.created_at <= as_of,
         func.coalesce(IqcInspection.judged_at, IqcInspection.created_at) >= start,
         func.coalesce(IqcInspection.judged_at, IqcInspection.created_at) < local_end,
     ).order_by(func.coalesce(IqcInspection.judged_at, IqcInspection.created_at),
-               IqcInspection.created_at, IqcInspection.inspection_id))).all()
+               IqcInspection.created_at, IqcInspection.inspection_id))
+    # A CTE joined to the budget totals may change row order.
+    rows.sort(key=lambda row: (row.judged_at or row.created_at, row.created_at, row.inspection_id))
     fields = AuditLog.changed_fields
     original_judgments = {}
     if rows:
-        audits = await db.scalars(select(AuditLog).where(
+        audits = await budget.fetch(db, select(
+            AuditLog.record_id, AuditLog.operated_at, AuditLog.log_id,
+            fields["inspection_result"].astext.label("inspection_result"),
+        ).where(
             AuditLog.table_name == IqcInspection.__tablename__,
             AuditLog.record_id.in_([row.inspection_id for row in rows]),
             or_(AuditLog.factory_id.is_(None), AuditLog.factory_id == factory_id),
@@ -68,14 +80,14 @@ async def _iqc_sources(db, factory_id, line, start, end, as_of) -> tuple[list[di
             fields["inspection_result"].astext.in_(("accepted", "rejected")),
             AuditLog.operated_at <= as_of,
         ).order_by(AuditLog.operated_at, AuditLog.log_id))
-        for audit in audits:
+        for audit in sorted(audits, key=lambda row: (row.operated_at, row.log_id)):
             original_judgments.setdefault(audit.record_id, audit)
     sources = []
     lots = set()
     for row in rows:
         identity = (row.supplier_id, row.part_no, row.part_revision, row.lot_no or str(row.inspection_id))
         original = original_judgments.get(row.inspection_id)
-        judgment = original.changed_fields["inspection_result"] if original else row.inspection_result
+        judgment = original.inspection_result if original else row.inspection_result
         reason = None
         if row.re_inspection or row.parent_inspection_id:
             reason = "复检批次"
@@ -95,22 +107,29 @@ async def _iqc_sources(db, factory_id, line, start, end, as_of) -> tuple[list[di
     return sources, []
 
 
-async def _customer_sources(db, factory_id, line, start, end, as_of) -> tuple[list[dict], list[str]]:
+async def _customer_sources(db, factory_id, line, start, end, as_of, budget) -> tuple[list[dict], list[str]]:
     through = min(end, as_of.astimezone(start.tzinfo))
-    shipments = (await db.scalars(select(ShipmentRecord).where(
+    shipments = await budget.fetch(db, select(
+        ShipmentRecord.shipment_id, ShipmentRecord.shipment_date, ShipmentRecord.quantity, ShipmentRecord.batch_no,
+    ).where(
         ShipmentRecord.factory_id == factory_id, ShipmentRecord.product_line_code == line,
         ShipmentRecord.shipment_date >= start.date(),
         ShipmentRecord.shipment_date < end.date(), ShipmentRecord.shipment_date <= through.date(),
-    ).order_by(ShipmentRecord.shipment_date, ShipmentRecord.shipment_id))).all()
-    complaints = (await db.scalars(select(CustomerComplaint).where(
+    ).order_by(ShipmentRecord.shipment_date, ShipmentRecord.shipment_id))
+    shipments.sort(key=lambda row: (row.shipment_date, row.shipment_id))
+    complaints = await budget.fetch(db, select(
+        CustomerComplaint.complaint_id, CustomerComplaint.received_date, CustomerComplaint.impact_qty,
+        CustomerComplaint.customer_id, CustomerComplaint.serial_number, CustomerComplaint.complaint_no,
+    ).where(
         CustomerComplaint.factory_id == factory_id, CustomerComplaint.product_line_code == line,
         CustomerComplaint.received_date >= start.date(), CustomerComplaint.received_date < end.date(),
         CustomerComplaint.closed_at <= as_of, CustomerComplaint.status == "closed",
-    ).order_by(CustomerComplaint.received_date, CustomerComplaint.complaint_id))).all()
-    coverage = (await db.scalars(select(ERPSyncJob).join(ERPConnection).where(
+    ).order_by(CustomerComplaint.received_date, CustomerComplaint.complaint_id))
+    complaints.sort(key=lambda row: (row.received_date, row.complaint_id))
+    coverage = await budget.fetch(db, select(ERPSyncJob.status, ERPSyncJob.checkpoint).join(ERPConnection).where(
         ERPSyncJob.factory_id == factory_id, ERPConnection.factory_id == factory_id,
         ERPConnection.product_line_code == line, ERPSyncJob.data_type == "shipments",
-    ))).all()
+    ))
     missing = [] if coverage and all(job.status == "completed" and job.checkpoint and job.checkpoint >= through for job in coverage) else ["ERP 发运同步"]
     sources = [
         _source(row.shipment_id, "customer_quality", line, 0, row.quantity, source_number=row.batch_no or str(row.shipment_id))
@@ -126,11 +145,11 @@ async def _customer_sources(db, factory_id, line, start, end, as_of) -> tuple[li
     return sources, missing
 
 
-async def _line_result(db, goal, line, target, start, end, as_of, formula) -> dict:
+async def _line_result(db, goal, line, target, start, end, as_of, formula, budget) -> dict:
     function = {IQC_METRIC: _iqc_sources, CUSTOMER_PPM: _customer_sources}.get(formula)
     if not function:
         raise ValueError("此质量目标未配置可用的来源口径")
-    sources, missing = await function(db, goal.factory_id, line, start, end, as_of)
+    sources, missing = await function(db, goal.factory_id, line, start, end, as_of, budget)
     numerator, denominator = sum(row["numerator"] for row in sources), sum(row["denominator"] for row in sources)
     return {"product_line_code": line, "numerator": numerator, "denominator": denominator, "sources": sources,
             "missing_sources": missing, **_numerical_result(target["target_value"], target["unit"], numerator, denominator, bool(missing))}
@@ -171,6 +190,7 @@ async def calculate(
     db: AsyncSession, goal: QualityGoal, period: str, as_of: datetime, actor_id: uuid.UUID, allowed_lines: list[str] | None,
 ) -> dict:
     goal = await lock_goal(db, goal)
+    budget = ReportBudget()
     existing = stored_results(goal, period)
     if existing and existing[-1].get("method") == "manual":
         raise FileExistsError("自动回补与已批准的人工更正冲突，须复核后另行更正")
@@ -186,13 +206,14 @@ async def calculate(
         "period_ended": as_of >= end, "method": "automatic", "confirmed": False,
     }
     if goal.product_line_code:
-        row = await _line_result(db, goal, goal.product_line_code, target, start, end, as_of, formula)
+        row = await _line_result(db, goal, goal.product_line_code, target, start, end, as_of, formula, budget)
         result |= row | {"scope_complete": not row["missing_sources"], "line_breakdown": []}
     else:
-        children = (await db.scalars(select(QualityGoal).where(
+        child_rows = await budget.fetch(db, select(QualityGoal).where(
             QualityGoal.parent_id == goal.goal_id, QualityGoal.factory_id == goal.factory_id,
             QualityGoal.status.in_(("active", "archived")),
-        ).order_by(QualityGoal.product_line_code, QualityGoal.goal_id))).all()
+        ).order_by(QualityGoal.product_line_code, QualityGoal.goal_id))
+        children = sorted((row[0] for row in child_rows), key=lambda child: (child.product_line_code or "", child.goal_id))
         scope_limited = any(allowed_lines is not None and child.product_line_code not in allowed_lines for child in children)
         breakdown, sources, missing = [], [], []
         seen = set()
@@ -206,7 +227,7 @@ async def calculate(
                 breakdown.append({"product_line_code": line, "status": "not_comparable", "included_in_rollup": False,
                                   "exclusion_reason": "来源口径或单位不一致"})
                 continue
-            row = await _line_result(db, child, line, child_target, start, end, as_of, formula)
+            row = await _line_result(db, child, line, child_target, start, end, as_of, formula, budget)
             incomplete = bool(row["missing_sources"])
             if incomplete:
                 missing.extend(f"{line} {name}" for name in row["missing_sources"])
@@ -225,9 +246,14 @@ async def calculate(
     current = existing[-1] if existing else None
     if current and all(current.get(key) == result[key] for key in ("as_of", "numerator", "denominator", "status", "sources")):
         return current
-    result = _append_result(goal, period, result)
-    _record_event(goal, "calculated", actor_id, at=result["calculated_at"], period=period, result_id=result["result_id"],
-                  source_ids=[row["record_id"] for row in result["sources"]])
+    # The stored JSON also contains older versions and repeats evidence IDs
+    # in the history. Refuse a write that would make the goal unexportable.
+    async with db.begin_nested():
+        result = _append_result(goal, period, result)
+        _record_event(goal, "calculated", actor_id, at=result["calculated_at"], period=period, result_id=result["result_id"],
+                      source_ids=[row["record_id"] for row in result["sources"]])
+        await db.flush()
+        await ReportBudget().reserve(db, select(QualityGoal).where(QualityGoal.goal_id == goal.goal_id))
     await db.commit()
     return result
 

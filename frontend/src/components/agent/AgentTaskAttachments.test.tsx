@@ -7,6 +7,7 @@ vi.mock("../../api/agentTaskAttachments", () => ({
   getAttachmentAvailability: vi.fn(),
   listTaskAttachments: vi.fn(),
   uploadTaskAttachment: vi.fn(),
+  retryTaskAttachmentScan: vi.fn(),
   deleteTaskAttachment: vi.fn(),
   downloadTaskAttachment: vi.fn()
 }));
@@ -41,6 +42,19 @@ describe("AgentTaskAttachments", () => {
     resolveAvailability({ enabled: true });
     await screen.findByText("任务私有附件");
     expect(api.listTaskAttachments).toHaveBeenCalledWith(taskId, expect.any(AbortSignal));
+  });
+
+  it("keeps the same pending attachment disabled until a clean retry", async () => {
+    vi.mocked(api.listTaskAttachments).mockResolvedValue({ items: [{ ...attachment, status: "scanning" }] });
+    vi.mocked(api.retryTaskAttachmentScan).mockResolvedValue(attachment);
+    render(<AgentTaskAttachments taskId={taskId} identity="u1" credential="jwt" />);
+    const retry = await screen.findByRole("button", { name: "重试扫描" });
+    expect(screen.getByRole("button", { name: "下载" })).toBeDisabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole("button", { name: "下载" })).toBeEnabled());
+    expect(api.retryTaskAttachmentScan).toHaveBeenCalledWith(taskId, attachment.attachment_id, expect.any(AbortSignal));
+    expect(api.uploadTaskAttachment).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "重试扫描" })).toBeNull();
   });
 
   it("clears selected file and rows on authorization loss", async () => {

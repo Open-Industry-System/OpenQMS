@@ -325,6 +325,8 @@ Each supplier can have multiple certification records (SupplierCertification) li
 
 #### 4.2.4 Batch Import
 
+Supplier, IQC material and SPC sample imports share capacity with supplier directory and performance exports. Wait at least five seconds before retrying a 429 or 503 response. Export sheets allow up to 10,000 data rows each. Narrow the date range or filters if the server returns `EXCEL_EXPORT_LIMIT`.
+
 Supports batch importing supplier data via Excel. During import, the system automatically validates:
 - Name (`name`) and short name (`short_name`) are required
 - Duplicate names or short names are not allowed (including existing database records)

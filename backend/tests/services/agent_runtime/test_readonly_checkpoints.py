@@ -19,7 +19,7 @@ from app.services.agent_runtime import (
     checkpoint_service, readonly_delivery, run_dispatch, runtime_access, runtime_messages, task_controls,
 )
 from tests.services.agent_runtime.test_runtime_access import direct_caps, ready_owned
-from tests.services.agent_runtime.test_runtime_messages import delivery, append, claim, ack, snapshot
+from tests.services.agent_runtime.test_runtime_messages import delivery, append, claim, ack, seed_message_backlog, snapshot
 from tests.services.agent_runtime.test_readonly_delivery import context_delivery, context
 from tests.services.agent_runtime.test_task_controls import scope, control, wait_lock
 
@@ -315,8 +315,7 @@ async def test_actual_competing_restarts_create_only_one_new_run(context_deliver
 @pytest.mark.asyncio
 async def test_history_bounded_pages_entire_prefix_proof_and_no_second_ack(context_delivery):
     owned = context_delivery
-    for i in range(23):
-        await append(owned, 'original '+str(i))
+    await seed_message_backlog(owned, 23)
     batch = await claim(owned); await ack(owned, batch.batch_id, 20)
     batch2 = await claim(owned); await ack(owned, batch2.batch_id, 22)
     before = await snapshot(owned)

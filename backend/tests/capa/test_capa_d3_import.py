@@ -140,6 +140,8 @@ async def test_import_creates_run_with_4_snapshots(
     assert run.status == "completed"
     assert run.completed_at is not None
     assert run.analysis_context == {
+        "source_scope_version": 1,
+        "product_line_code": db_capa.product_line_code,
         "capa_severity": "serious",
         "risk_mapping_version": CURRENT_RISK_MAPPING_VERSION,
     }

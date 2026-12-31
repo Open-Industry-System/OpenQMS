@@ -68,7 +68,12 @@ async def _pinned_destination(
     Each exact origin needs explicit CIDRs supplied by the deployment, not by
     module approvers. Private manufacturing networks are supported deliberately.
     """
+    # Persisted connections can predate RESTConfig validation. Neither private
+    # CIDRs nor a deployment allowlist entry authorize cleartext transport.
     origin = canonical_origin(base_url)
+    parts = urlsplit(origin)
+    if parts.scheme != "https":
+        raise ValueError(f"{connector} REST connections require HTTPS")
     validate_endpoint_path(urlsplit(base_url).path or '/')
     validate_endpoint_path(path)
     # Canonicalize deployment keys too, so default ports need not be written.
@@ -77,7 +82,6 @@ async def _pinned_destination(
     if not allowed:
         raise ValueError(f'{connector} origin is not approved by the deployment allowlist')
     networks = [ipaddress.ip_network(value, strict=True) for value in allowed]
-    parts = urlsplit(origin)
     host = parts.hostname
     try:
         addresses = [ipaddress.ip_address(host)]
@@ -92,8 +96,7 @@ async def _pinned_destination(
         raise ValueError(f'{connector} resolved address is an unsafe infrastructure address')
     address = addresses[0]
     ip_host = f'[{address}]' if address.version == 6 else str(address)
-    default_port = 443 if parts.scheme == 'https' else 80
-    suffix = '' if parts.port == default_port else f':{parts.port}'
+    suffix = '' if parts.port == 443 else f':{parts.port}'
     authority = f'[{host}]' if ':' in host else host
     target_path = urlsplit(base_url).path.rstrip('/') + path
     url = urlunsplit((parts.scheme, f'{ip_host}{suffix}', target_path, '', ''))

@@ -119,7 +119,13 @@ async def capture_legacy_candidate_bindings(db, candidates, *, actor=None):
     """Freeze server-recalled parents before fusion can discard their metadata."""
     from uuid import UUID
     parents = set()
+    audit_parents = set()
     for candidate in candidates:
+        if candidate.source == "audit_finding":
+            binding = candidate.metadata.get("_audit_binding")
+            if not binding:
+                raise PermissionError("AUDIT_SOURCE_UNAVAILABLE")
+            audit_parents.add(binding)
         for key in ('historical_capa_id', 'source_capa_id', 'capa_id'):
             value = candidate.metadata.get(key)
             if value:
@@ -135,11 +141,21 @@ async def capture_legacy_candidate_bindings(db, candidates, *, actor=None):
             await require_legacy_root_only(db, report_id)
             version = await material_version(db, report_id)
         bindings.append((str(report_id), version))
-    return tuple(bindings)
+    if audit_parents:
+        from app.services.lessons_learned.audit_access import require_audit_bindings
+        await require_audit_bindings(db, audit_parents, actor)
+    return tuple(sorted([*bindings, *audit_parents]))
 
 
 async def require_legacy_candidate_bindings(db, bindings, *, actor=None):
+    bindings = tuple(bindings)
+    audit_parents = [pair for pair in bindings if str(pair[0]).startswith("audit:")]
+    if audit_parents:
+        from app.services.lessons_learned.audit_access import require_audit_bindings
+        await require_audit_bindings(db, audit_parents, actor)
     for report_id, original in bindings:
+        if str(report_id).startswith("audit:"):
+            continue
         from uuid import UUID
         report_id = UUID(str(report_id))
         if actor is not None:

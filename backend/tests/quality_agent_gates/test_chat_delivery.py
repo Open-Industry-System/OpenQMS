@@ -46,6 +46,7 @@ async def test_empty_page_answer_has_no_success_audit(db, admin_user, admin_clie
 
 @pytest.mark.parametrize("exhaust", [False, True])
 async def test_stop_without_answer_never_persists_success(db, admin_user, default_factory, model, exhaust):
+    await grant_task_start(db, admin_user.role_id)
     session = await harness.create_session(db, admin_user, default_factory.id, "public", "copilot")
     if exhaust:
         model.side_effect = [
@@ -61,6 +62,7 @@ async def test_stop_without_answer_never_persists_success(db, admin_user, defaul
 
 
 async def test_pending_action_survives_blank_final_turn(db, admin_user, default_factory, model):
+    await grant_task_start(db, admin_user.role_id)
     session = await harness.create_session(db, admin_user, default_factory.id, "public", "copilot")
     model.side_effect = [
         AssistantTurn("", [{"id": "note", "name": "draft_note", "arguments": {"text": "核对量具"}}]),

@@ -5,9 +5,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.permissions import PermissionLevel
 from app.models.audit import AuditLog
 from app.models.stability import StabilityMeasurement, StabilityResult, StabilityStudy
 from app.services.gauge_service import validate_gauge_for_use
+from app.services.msa_study_service import commit_study_change
 
 
 async def _generate_study_no(db: AsyncSession) -> str:
@@ -91,7 +93,7 @@ async def create_study(
         )
     )
     try:
-        await db.commit()
+        await commit_study_change(db, study, user_id, PermissionLevel.CREATE)
     except IntegrityError as e:
         await db.rollback()
         raise ValueError(f"failed to create stability study: {e}")
@@ -125,7 +127,7 @@ async def update_study(
         )
     )
     try:
-        await db.commit()
+        await commit_study_change(db, study, user_id, PermissionLevel.EDIT)
     except IntegrityError as e:
         await db.rollback()
         raise ValueError(f"failed to update stability study: {e}")
@@ -134,7 +136,7 @@ async def update_study(
 
 
 async def upsert_measurements(
-    db: AsyncSession, study_id: uuid.UUID, measurements: list[dict]
+    db: AsyncSession, study_id: uuid.UUID, measurements: list[dict], *, user_id: uuid.UUID,
 ) -> list[StabilityMeasurement]:
     study = await db.get(StabilityStudy, study_id)
     if not study:
@@ -163,7 +165,7 @@ async def upsert_measurements(
         )
     for item in new_items:
         db.add(item)
-    await db.commit()
+    await commit_study_change(db, study, user_id, PermissionLevel.EDIT)
     return new_items
 
 
@@ -185,13 +187,16 @@ async def get_result(db: AsyncSession, study_id: uuid.UUID) -> StabilityResult |
     return result.scalar_one_or_none()
 
 
-async def save_result(db: AsyncSession, result: StabilityResult) -> StabilityResult:
+async def save_result(db: AsyncSession, result: StabilityResult, *, user_id: uuid.UUID) -> StabilityResult:
+    study = await db.get(StabilityStudy, result.study_id)
+    if study is None or study.status == "completed":
+        raise ValueError("研究不存在或已完成")
     existing = await get_result(db, result.study_id)
     if existing:
         await db.delete(existing)
         await db.flush()
     db.add(result)
-    await db.commit()
+    await commit_study_change(db, study, user_id, PermissionLevel.EDIT)
     await db.refresh(result)
     return result
 
@@ -212,6 +217,6 @@ async def complete_study(
             operated_by=user_id,
         )
     )
-    await db.commit()
+    await commit_study_change(db, study, user_id, PermissionLevel.APPROVE)
     await db.refresh(study)
     return study

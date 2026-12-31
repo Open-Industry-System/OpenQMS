@@ -1,10 +1,10 @@
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import contains_eager, selectinload
 
 from app.models.audit import AuditLog
 from app.models.product_line import ProductLine
@@ -126,6 +126,44 @@ async def _recalculate_elements(db: AsyncSession, submission_id: uuid.UUID, subm
         el.required = el.element_no in required_nos
 
 
+def _supplier_reference(supplier_id, factory_id, product_line_code):
+    return and_(
+        Supplier.supplier_id == supplier_id,
+        Supplier.factory_id == factory_id,
+        or_(Supplier.product_scope.is_(None), Supplier.product_scope == product_line_code),
+    )
+
+
+async def _lock_supplier_reference(
+    db: AsyncSession, supplier_id: uuid.UUID, factory_id: uuid.UUID, product_line_code: str | None,
+) -> None:
+    # Select fresh columns, not a potentially stale identity-map instance. A shared
+    # row lock prevents concurrent supplier reassignment until the PPAP commits.
+    found = await db.scalar(select(Supplier.supplier_id).where(
+        _supplier_reference(supplier_id, factory_id, product_line_code),
+    ).with_for_update(read=True))
+    if found is None:
+        raise ValueError("供应商不存在或不在提交厂线范围内")
+    if product_line_code is not None:
+        line = await db.scalar(select(ProductLine.code).where(
+            ProductLine.code == product_line_code, ProductLine.factory_id == factory_id,
+        ).with_for_update(read=True))
+        if line is None:
+            raise ValueError("产品线与提交工厂不一致")
+
+
+def _visible_submissions():
+    # Fetch supplier details in the same scoped statement. Legacy or subsequently
+    # invalid links must not enter either the result page or the total count.
+    parent = SupplierPPAPSubmission
+    return select(parent).join(Supplier, _supplier_reference(
+        parent.supplier_id, parent.factory_id, parent.product_line_code,
+    )).options(
+        contains_eager(parent.supplier),
+        selectinload(parent.elements),
+    ).execution_options(populate_existing=True)
+
+
 async def list_ppaps(
     db: AsyncSession,
     page: int = 1,
@@ -136,29 +174,19 @@ async def list_ppaps(
     allowed_product_line_codes: list[str] | None = None,
     accessible_factory_ids: list[uuid.UUID] | None = None,
 ) -> tuple[list[SupplierPPAPSubmission], int]:
-    query = select(SupplierPPAPSubmission).options(
-        selectinload(SupplierPPAPSubmission.supplier),
-        selectinload(SupplierPPAPSubmission.elements),
-    )
-    count_query = select(func.count()).select_from(SupplierPPAPSubmission)
-
+    query = _visible_submissions()
     if statuses:
         query = query.where(SupplierPPAPSubmission.status.in_(statuses))
-        count_query = count_query.where(SupplierPPAPSubmission.status.in_(statuses))
     if supplier_id:
         query = query.where(SupplierPPAPSubmission.supplier_id == supplier_id)
-        count_query = count_query.where(SupplierPPAPSubmission.supplier_id == supplier_id)
     if factory_id:
         query = query.where(SupplierPPAPSubmission.factory_id == factory_id)
-        count_query = count_query.where(SupplierPPAPSubmission.factory_id == factory_id)
     if accessible_factory_ids is not None:
-        allowed_factory = SupplierPPAPSubmission.factory_id.in_(accessible_factory_ids)
-        query = query.where(allowed_factory)
-        count_query = count_query.where(allowed_factory)
+        query = query.where(SupplierPPAPSubmission.factory_id.in_(accessible_factory_ids))
     if allowed_product_line_codes is not None:
         query = query.where(SupplierPPAPSubmission.product_line_code.in_(allowed_product_line_codes))
-        count_query = count_query.where(SupplierPPAPSubmission.product_line_code.in_(allowed_product_line_codes))
 
+    count_query = query.with_only_columns(func.count())
     total = (await db.execute(count_query)).scalar() or 0
     query = query.order_by(SupplierPPAPSubmission.created_at.desc())
     query = query.offset((page - 1) * page_size).limit(page_size)
@@ -168,22 +196,14 @@ async def list_ppaps(
 
 
 async def get_ppap(db: AsyncSession, submission_id: uuid.UUID) -> SupplierPPAPSubmission | None:
-    result = await db.execute(
-        select(SupplierPPAPSubmission)
-        .options(
-            selectinload(SupplierPPAPSubmission.supplier),
-            selectinload(SupplierPPAPSubmission.elements),
-        )
-        .where(SupplierPPAPSubmission.submission_id == submission_id)
-        .execution_options(populate_existing=True)
-    )
-    return result.scalar_one_or_none()
+    return await db.scalar(_visible_submissions().where(SupplierPPAPSubmission.submission_id == submission_id))
 
 
 async def create_ppap(
     db: AsyncSession,
     *,
     supplier_id: uuid.UUID,
+    factory_id: uuid.UUID,
     part_no: str,
     part_name: str,
     user_id: uuid.UUID,
@@ -192,7 +212,6 @@ async def create_ppap(
     customer_name: str | None = None,
     product_line_code: str | None = None,
     notes: str | None = None,
-    factory_id: uuid.UUID | None = None,
     submission_direction: str | None = None,
     drawing_revision: str | None = None,
     trial_batch_no: str | None = None,
@@ -202,17 +221,7 @@ async def create_ppap(
     submission_reason: str | None = _UNSET,
     customer_material_requirements: list[dict] | None = _UNSET,
 ) -> SupplierPPAPSubmission:
-    supplier = await db.get(Supplier, supplier_id)
-    if not supplier:
-        raise ValueError("供应商不存在")
-    if factory_id is not None and supplier.factory_id != factory_id:
-        raise ValueError("供应商与提交工厂不一致")
-
-    factory_id = factory_id or supplier.factory_id
-    if product_line_code:
-        line = await db.get(ProductLine, product_line_code)
-        if not line or line.factory_id != factory_id:
-            raise ValueError("产品线与提交工厂不一致")
+    await _lock_supplier_reference(db, supplier_id, factory_id, product_line_code)
     metadata = {key: value for key, value in {
         "manufacturing_site": manufacturing_site, "manufacturing_scope": manufacturing_scope,
         "submission_reason": submission_reason, "customer_material_requirements": customer_material_requirements,
@@ -285,7 +294,14 @@ async def update_ppap(
     submission_reason: str | None = _UNSET,
     customer_material_requirements: list[dict] | None = _UNSET,
 ) -> SupplierPPAPSubmission:
+    expected_scope = ppap.factory_id, ppap.product_line_code, ppap.supplier_id
+    # Lock supplier before submission, in the same order as supplier admission.
+    await _lock_supplier_reference(db, ppap.supplier_id, ppap.factory_id, ppap.product_line_code)
+    if product_line_code is not _UNSET and product_line_code != ppap.product_line_code:
+        await _lock_supplier_reference(db, ppap.supplier_id, ppap.factory_id, product_line_code)
     await db.refresh(ppap, with_for_update=True)
+    if expected_scope != (ppap.factory_id, ppap.product_line_code, ppap.supplier_id):
+        raise ValueError("提交范围已变化，请重新加载")
     if ppap.status != "draft":
         raise ValueError("仅草稿状态可以编辑")
 
@@ -312,10 +328,6 @@ async def update_ppap(
         ppap.customer_name = customer_name
         changed["customer_name"] = customer_name
     if product_line_code is not _UNSET:
-        if product_line_code is not None:
-            line = await db.get(ProductLine, product_line_code)
-            if line is None or line.factory_id != ppap.factory_id:
-                raise ValueError("产品线与提交工厂不一致")
         ppap.product_line_code = product_line_code
         changed["product_line_code"] = product_line_code
     if notes is not _UNSET:

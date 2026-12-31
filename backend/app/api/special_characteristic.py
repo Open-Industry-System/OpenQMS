@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import authorize_object, check_product_line_access, check_factory_access, resolve_create_factory_id
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.schemas.special_characteristic import (
     CPSyncStatusResponse,
@@ -148,8 +148,7 @@ async def update_sc(
     from app.models.special_characteristic import SpecialCharacteristic
     await authorize_object(db, scope, SpecialCharacteristic, sc_id, Module.SPECIAL_CHARACTERISTIC)
     level_perm = await get_user_permission(scope.user, Module.SPECIAL_CHARACTERISTIC, db)
-    if level_perm < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要特殊特性模块的 CREATE 权限")
+    require_edit(level_perm)
     result = await sc_svc.update_special_characteristic(db, sc_id, data, scope.user.user_id, scope=scope)
     if not result:
         raise HTTPException(404, "Special characteristic not found")

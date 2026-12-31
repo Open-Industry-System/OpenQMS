@@ -636,3 +636,20 @@ async def test_spc08_incremental_rule_seven_keeps_fourteen_predecessors(admin_cl
     assert [(alarm["batch_id"], alarm["rule_no"]) for alarm in await alarms(admin_client, url)] == [
         (point["batch_id"], 7),
     ]
+
+
+@pytest.mark.asyncio
+async def test_spc_report_rejects_incomplete_history_and_excessive_output(admin_client, monkeypatch):
+    from app.services import spc_report_service as reports
+
+    url = await open_chart(admin_client)
+    await write_subgroups(admin_client, url, PUMP_BASELINE)
+    await freeze_limits(admin_client, url)
+    await sample(admin_client, url, 4, values=(0.064, 0.065, 0.066))
+    good = await admin_client.get(url + "/report")
+    assert good.status_code == 200 and "过程能力" in good.text and "判异" in good.text
+    for key in ("MAX_BATCHES", "MAX_READINGS", "MAX_SNAPSHOTS", "MAX_ALARMS", "MAX_MARKDOWN"):
+        with monkeypatch.context() as patch:
+            patch.setattr(reports, key, 0)
+            denied = await admin_client.get(url + "/report")
+            assert denied.status_code == 422 and denied.json()["detail"] == "REPORT_LIMIT", (key, denied.text)

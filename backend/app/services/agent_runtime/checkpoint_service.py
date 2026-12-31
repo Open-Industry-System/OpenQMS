@@ -53,7 +53,7 @@ async def save_checkpoint(db: AsyncSession, identity, body) -> dict:
     await runtime_messages.require_accepted_prefix(db, task_id, current.run.accepted_message_seq, no_claimed=True)
     # All reads precede full final identity and source-coordinate admission. No
     # checkpoint, pointer or audit exists yet, including on an idempotent retry.
-    current = await runtime_access.refresh_runtime_identity(db, current)
+    current = await runtime_access.lock_runtime_identity(db, current, final=True)
     _admit(current)
     for receipt in receipts:
         readonly_delivery._recognized_source(receipt, current.task.task_id, current.run.run_id,

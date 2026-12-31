@@ -19,6 +19,16 @@ if [[ "$mac_preview" == true ]]; then
   preview_memory=3584m
   ssh_permit_open='127.0.0.1:25432 127.0.0.1:25433'
 fi
+# Refuse legacy address pools before replacing the running ruleset. The
+# administrator drains previews and migrates the edge in a maintenance window.
+if docker network inspect openqms-preview-edge >/dev/null 2>&1; then
+  python3 -B - "$repo/scripts/oracle-production-remote.py" <<'PYTHON'
+import runpy
+import sys
+
+runpy.run_path(sys.argv[1])['checked_bridge']('openqms-preview-edge', 'br-oq-edge')
+PYTHON
+fi
 # Only this reviewed administrative installation changes the host ruleset.
 install -d -m 0755 -o root -g root /etc/openqms
 install -m 0644 -o root -g root "$repo/deploy/preview-edge-bridge.nft" "$repo/deploy/preview-network.nft" /etc/openqms/
@@ -30,7 +40,11 @@ systemctl restart openqms-preview-edge-bridge-firewall.service
 for scope in edge build; do
   network="openqms-preview-$scope"
   if ! docker network inspect "$network" >/dev/null 2>&1; then
-    docker network create --driver bridge --opt "com.docker.network.bridge.name=br-oq-$scope" "$network" >/dev/null
+    ipam=()
+    if [[ "$scope" == edge ]]; then
+      ipam=(--subnet 10.203.101.0/27 --gateway 10.203.101.1 --ip-range 10.203.101.16/29)
+    fi
+    docker network create --driver bridge "${ipam[@]}" --opt "com.docker.network.bridge.name=br-oq-$scope" "$network" >/dev/null
   fi
   [[ "$(docker network inspect --format '{{.Driver}} {{index .Options "com.docker.network.bridge.name"}} {{.EnableIPv6}}' "$network")" == "bridge br-oq-$scope false" ]] || {
     echo "Administrator review required for existing preview network $network" >&2
@@ -40,7 +54,7 @@ done
 install -d -m 0755 /usr/local/lib/openqms
 controller=$(mktemp -d /usr/local/lib/openqms/.oracle-production.XXXXXXXX)
 trap 'if [[ -n "${controller:-}" && -d "$controller" ]]; then rm -rf -- "$controller"; fi' EXIT
-install -d -m 0755 "$controller/scripts" "$controller/deploy" "$controller/deploy/r6-preview" "$controller/deploy/r6-acceptance"
+install -d -m 0755 "$controller/backend" "$controller/frontend" "$controller/scripts" "$controller/deploy" "$controller/deploy/r6-preview" "$controller/deploy/r6-acceptance"
 mapfile -t files < "$repo/scripts/oracle-controller-files.txt"
 for name in "${files[@]}"; do
   [[ -f "$repo/$name" && ! -L "$repo/$name" ]] || { echo 'trusted controller file unavailable' >&2; exit 1; }
@@ -127,7 +141,7 @@ EOF
 sshd -t
 # Reload only after sshd validates; the operator retains their existing admin session.
 systemctl reload ssh
-# Resource-bounded isolated preview builder; no production app resources are reset.
+# Resource-bounded isolated production and preview builder; no production app resources are reset.
 if ! docker buildx inspect openqms-preview-builder >/dev/null 2>&1; then
   build_options=(--driver-opt "memory=$preview_memory" --driver-opt network=openqms-preview-build)
   docker buildx create --name openqms-preview-builder --driver docker-container "${build_options[@]}" >/dev/null
@@ -152,8 +166,8 @@ import sys
 
 remote = runpy.run_path('/usr/local/lib/openqms/oracle-production/scripts/oracle-preview-remote.py')
 remote['PreviewRelease'].require_edge_filter()
-remote['require_host_network']()
-remote['require_builder']({'2g': 2147483648, '3584m': 3758096384}[sys.argv[1]])
+remote['prod'].require_host_network()
+remote['prod'].require_builder({'2g': 2147483648, '3584m': 3758096384}[sys.argv[1]])
 PYVERIFY
 if [[ "$mac_preview" == true ]]; then
   printf '%s\n' 'Trusted Mac preview controller installed; start the dedicated preview gateway and verify the restricted preview key.'

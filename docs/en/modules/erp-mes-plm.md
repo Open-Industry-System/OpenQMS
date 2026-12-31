@@ -1,10 +1,16 @@
 # ERP / MES / PLM Integration Module — User Manual
 
-> Last updated: 2026-12-22 | Applicable version: OpenQMS v1.0
+> Last updated: 2026-12-29 | Applicable version: OpenQMS v1.0
 
 ---
 
+Before resuming ERP/MES ingestion, an authorized APPROVE user must rotate each inbound key via POST /api/{erp|mes}/connections/{connection_id}/rotate-inbound-key. Store the single-use response securely. Pre-upgrade credentials no longer authenticate. Manual PLM links require FMEA VIEW and matching factory and product line.
+
 ## 1. Feature Overview
+
+**Check history and pending events before switching connections.** An ERP connection with imported rows or an active sync cannot change or clear its product line. Create a new connection instead. Results fetched across a connection change are discarded without advancing the checkpoint. The ERP API quarantines records whose factory or line conflicts with the connection, including missing lines on line-specific connections. Verify original records, back up data and obtain approval before correcting ownership.
+
+MES events are bound to the factory, line and connection revision at enqueue time. Changing or disabling the connection or rotating its key cancels pending and in-progress deliveries. Pause producers and drain the queue before upgrading. Legacy events with no verifiable destination are cancelled. An already dispatched request cannot be recalled. Reconcile IDs with the original receiver before resubmission.
 
 OpenQMS provides three major external system integration modules — ERP, MES, and PLM — using a **Connector** architecture to interface with enterprise systems, linking quality data with supply chain, manufacturing execution, and product lifecycle to achieve full-chain quality traceability.
 
@@ -79,7 +85,7 @@ The system uses a 6-level permission model: NONE(0) / VIEW(1) / CREATE(2) / EDIT
 | Test connection | APPROVE (4) | Only manager, admin |
 | Trigger manual sync | APPROVE (4) | Only manager, admin |
 | Delete connection | ADMIN (5) | Only admin |
-| Ingest API push | API Key authentication | Not subject to role permissions; uses X-API-Key header |
+| Ingest API push | API Key authentication | Not subject to role permissions; uses X-API-Key + X-Connection-Id headers |
 
 #### MES Action Permissions
 
@@ -153,6 +159,8 @@ When creating a REST connector, the following parameters need to be configured:
 | `config.base_url` | ERP system API base URL | `https://erp.example.com/api/v1` |
 | `config.timeout` | Request timeout (seconds) | 30 |
 | `config.retry` | Retry configuration | `{"max_retries": 3, "backoff_seconds": [1, 2, 4]}` |
+
+ERP and MES REST base URLs require HTTPS, including on private networks. Existing HTTP connections are blocked on probes, syncs and push requests. Update the origin policy, base URL and credentials before resuming jobs. See the [upgrade guide](../../development/security-connectors.md#erp-rest-出口配置).
 
 Both ERP and MES REST connections accept a timeout of 1–30 seconds, 0–3 retries, and 1–3 backoff values of 0.1–10 seconds each. The last value is reused if needed. A numeric `Retry-After` can extend a delay up to 10 seconds. Correct out-of-range legacy settings before synchronizing. Each fetch or push has a 30-second deadline including DNS, pagination and retries. Connection tests have a 10-second deadline and share a limit of 5 per user and 20 per tenant per minute. Wait one minute after HTTP 429 before testing again.
 
@@ -678,7 +686,7 @@ External systems can also actively push data to OpenQMS:
 
 | Module | Required Headers |
 |--------|-----------------|
-| ERP | `X-API-Key: <api_key>` |
+| ERP | `X-API-Key: <api_key>` + `X-Connection-Id: <connection_id>` |
 | MES | `X-API-Key: <api_key>` + `X-Connection-Id: <connection_id>` |
 
 **ERP Ingest Request Body:**
@@ -702,7 +710,7 @@ Allowed `data_type` values: `suppliers`, `customers`, `materials`, `locations`, 
 
 ### 6.4 Connection Encryption
 
-All connection authentication information (passwords, tokens, API keys) is stored using Fernet symmetric encryption:
+Outbound credentials are stored using Fernet symmetric encryption.
 
 | Module | Environment Variable | Purpose |
 |--------|----------------------|---------|

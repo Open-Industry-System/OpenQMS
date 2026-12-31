@@ -163,6 +163,10 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
     if baseline_only or predecessor is not None:
+        reference.pop(("index", "capa_d3_import_run.ix_d3_run_history"), None)
+    if predecessor == "tv028_mes_scope":
+        predecessor = None
+    if baseline_only or predecessor is not None:
         for kind in ("constraint", "index"):
             reference.pop((kind, "product_lines.uq_product_lines_factory_code"), None)
         for table in ("mes_connections", "mes_production_orders", "mes_equipment_status",

@@ -496,3 +496,42 @@ async def test_8d07_manual_d5_stays_available_without_agent_source_confirmation(
     correction = "更换磨损的定位销，换模后复测首件外径。"
     read(await case.api.put(url, headers=case.engineer, json={"d5_correction": correction}))
     assert (await detail(case, url))["d5_correction"] == correction
+
+
+@pytest.mark.parametrize("missing_line", [False, True])
+async def test_8d01_supplier_scope_required_for_create_edit_and_historical_projections(eightd_case, missing_line):
+    from app.models.capa import CAPAEightD
+    from app.models.supplier import Supplier
+    case = eightd_case
+    supplier = await case.db.get(Supplier, UUID(case.supplier_id))
+    supplier.product_scope = None if missing_line else case.other_line_code
+    await case.db.flush()
+    number = f"8D-SUP-{uuid4().hex[:8]}"
+    origin = {"kind": "internal_incident", "document_no": "现场异常-PV42", "evidence_ref": "现场原始记录-OP20"}
+    denied = await create_report(case, number, origin)
+    assert denied.status_code == 400, denied.text
+    assert await case.db.scalar(select(CAPAEightD.report_id).where(CAPAEightD.document_no == number)) is None
+    report = await case.add_report()
+    denied = await case.api.put(report_url(report), headers=case.engineer, json={"supplier_id": case.supplier_id})
+    assert denied.status_code == 400, denied.text
+    await case.db.refresh(report)
+    assert report.supplier_id is None
+    report.supplier_id = supplier.supplier_id
+    await case.db.flush()
+    result = await detail(case, report_url(report))
+    listing = await detail(case, CAPA)
+    for row in (result, next(item for item in listing["items"] if item["report_id"] == str(report.report_id))):
+        assert row["supplier_id"] is None and row["supplier_no"] is None and row["supplier_name"] is None
+
+
+async def test_8d01_line_move_must_recheck_retained_supplier(eightd_case):
+    case = eightd_case
+    case.db.add(UserProductLine(user_id=case.engineer_id, product_line_code=case.other_line_code))
+    report = await case.add_report(supplier_id=UUID(case.supplier_id))
+    moved = {"product_line_code": case.other_line_code}
+    denied = await case.api.put(report_url(report), headers=case.engineer, json=moved)
+    assert denied.status_code == 400, denied.text
+    await case.db.refresh(report)
+    assert report.product_line_code == case.product_line_code
+    result = read(await case.api.put(report_url(report), headers=case.engineer, json=moved | {"supplier_id": None}))
+    assert result["product_line_code"] == case.other_line_code and result["supplier_id"] is None

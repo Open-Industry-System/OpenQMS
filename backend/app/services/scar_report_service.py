@@ -1,14 +1,15 @@
 from collections import Counter
 from datetime import UTC, datetime
 
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-from openpyxl.styles import Alignment
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.factory_scope import apply_scope_filter
+from app.core.permissions import Module
+from app.models.capa import CAPAEightD
 from app.models.factory import Factory
 from app.models.iqc_inspection import IqcInspection
-from app.models.supplier import SupplierSCAR
+from app.models.supplier import Supplier, SupplierSCAR
 from app.schemas.scar import (
     SCARClosure, SCARContainmentRecord, SCARCorrectiveReview, SCAREffectiveness,
     SCARIssuanceHistory, SCARIssuedVersion, SCARReplyVersion,
@@ -16,7 +17,9 @@ from app.schemas.scar import (
 from app.services import (
     iqc_inventory_service, scar_closeout_service, scar_effectiveness_service, scar_issuance_service, scar_reply_service,
 )
-from app.utils.excel import HEADER_ALIGN, HEADER_FILL, HEADER_FONT, auto_width, create_workbook, workbook_to_bytes
+from app.services.excel_jobs import write_workbook
+from app.services.report_budget import ReportBudget
+from app.services.supplier_reference import scar_supplier_join
 
 SUMMARY = "整改摘要"
 REVISIONS = "发单与回复"
@@ -49,12 +52,19 @@ STOCK_NAMES = {"supplier_stock": "供应商库存", "in_transit": "在途", "rec
 STATUSES = {"open": "待处理", "in_progress": "处理中", "responded": "待验证", "verified": "已验证", "closed": "已关闭"}
 
 
-def _append(sheet, values) -> None:
-    sheet.append([ILLEGAL_CHARACTERS_RE.sub("", value) if isinstance(value, str) else value for value in values])
-    for cell in sheet[sheet.max_row]:
-        if isinstance(cell.value, str):
-            cell.data_type = "s"
-            cell.alignment = Alignment(vertical="top", wrap_text=True)
+async def report_record(db, scope, budget: ReportBudget, scar_id):
+    query = apply_scope_filter(
+        select(SupplierSCAR, Supplier.supplier_no).join(
+            Supplier, scar_supplier_join(scope.pl_scope.allowed_codes),
+        ).where(SupplierSCAR.scar_id == scar_id),
+        SupplierSCAR, Module.SCAR, scope.factory_scope, scope.effective_factory_id, scope.pl_scope, scope.user, db,
+    )
+    # Include nested versions, lots, actions and measurements before deserializing evidence.
+    records = await budget.fetch(db, query, json_paths={
+        field: ['strict $.** ? (@.type() == "array")[*]']
+        for field in ("issuance_history", "reply_versions", "verification_history")
+    })
+    return records[0][:2] if records else None
 
 
 def _join(values) -> str | None:
@@ -67,22 +77,29 @@ def _iso(value) -> str | None:
 
 async def _source_rows(
     db: AsyncSession, scar: SupplierSCAR, history: SCARIssuanceHistory, issued: SCARIssuedVersion,
-    closure: SCARClosure | None, *, can_view_capa: bool,
+    closure: SCARClosure | None, budget: ReportBudget, *, can_view_capa: bool,
 ) -> list[list]:
     ids = scar_issuance_service.draft_source_ids(scar, issued.scope)
-    inspections = (await db.scalars(select(IqcInspection).where(
+    inspections = await budget.fetch(db, select(
+        IqcInspection.inspection_no, IqcInspection.inspection_id, IqcInspection.judged_at,
+    ).where(
         IqcInspection.inspection_id.in_(ids), IqcInspection.factory_id == scar.factory_id,
         IqcInspection.product_line_code == scar.product_line_code, IqcInspection.supplier_id == scar.supplier_id,
-    ).order_by(IqcInspection.inspection_no))).all()
+    ).order_by(IqcInspection.inspection_no))
     if not inspections or len(inspections) != len(ids):
         raise ValueError("正式发单所依据的来料单据不可核查")
     rows = [["来料检验", item.inspection_no, str(item.inspection_id), _iso(item.judged_at)] for item in inspections]
     if can_view_capa:
         if closure and closure.capa_id and closure.capa_no:
             rows.append(["内部8D", closure.capa_no, str(closure.capa_id), None])
-        capa = await scar_closeout_service.scoped_capa(db, scar) if closure is None else None
-        if capa:
-            rows.append(["内部8D", capa.document_no, str(capa.report_id), None])
+        if closure is None and scar.capa_ref_id:
+            linked = await budget.fetch(db, select(CAPAEightD.document_no, CAPAEightD.report_id).where(
+                CAPAEightD.report_id == scar.capa_ref_id, CAPAEightD.factory_id == scar.factory_id,
+                CAPAEightD.product_line_code == scar.product_line_code,
+                CAPAEightD.supplier_id.is_(None) | (CAPAEightD.supplier_id == scar.supplier_id),
+            ))
+            if linked:
+                rows.append(["内部8D", linked[0].document_no, str(linked[0].report_id), None])
     if history.recurrence:
         prior = history.recurrence
         rows.append(["复发原单", prior.prior_scar_no, str(prior.prior_scar_id), _iso(prior.occurred_at)])
@@ -91,6 +108,7 @@ async def _source_rows(
 
 def _revision_rows(history: SCARIssuanceHistory, replies: list[SCARReplyVersion], adopted: int | None) -> list[list]:
     rows = []
+    versions = {item.version for item in history.versions}
     deliveries = {entry.version: entry for entry in history.deliveries if entry.state == "manual_handover"}
     for issued in history.versions:
         delivery = deliveries.get(issued.version)
@@ -105,7 +123,7 @@ def _revision_rows(history: SCARIssuanceHistory, replies: list[SCARReplyVersion]
                          None, correction.revision_reason, "已批准", correction.description, None, None])
     states = {"sent": "已发送", "failed": "发送失败", "unknown": "投递待确认", "received": "已收回执", "manual_handover": "人工转交"}
     for delivery in history.deliveries:
-        if deliveries.get(delivery.version) == delivery and any(issued.version == delivery.version for issued in history.versions):
+        if deliveries.get(delivery.version) == delivery and delivery.version in versions:
             continue
         rows.append(["外发与接收", delivery.version, _iso(delivery.occurred_at or delivery.received_at or delivery.recorded_at),
                      delivery.recipient, str(delivery.recorded_by), delivery.reference,
@@ -126,6 +144,7 @@ def _containment_rows(records: list[SCARContainmentRecord]) -> list[list]:
     for record in records:
         for position, quantity in record.affected_positions.model_dump().items():
             items = [item for item in record.dispositions if item.position == position]
+            references = {item.reference for item in items}
             amounts = Counter()
             for item in items:
                 amounts[item.result] += item.quantity
@@ -136,9 +155,7 @@ def _containment_rows(records: list[SCARContainmentRecord]) -> list[list]:
                 None if quantity is None else max(0, quantity - counted), record.responsible_person,
                 _iso(record.executed_at), _join([item.reference for item in items] or record.evidence_refs),
                 record.lot_no, record.version, record.source_inspection_no,
-                _join(proof.receipt_reference for proof in record.confirmed_iqc_dispositions if any(
-                    item.reference == proof.reference for item in items
-                )),
+                _join(proof.receipt_reference for proof in record.confirmed_iqc_dispositions if proof.reference in references),
                 "登记的影响范围与 IQC 处置回执" if items and record.complete else "登记的影响范围",
             ])
     return rows
@@ -148,12 +165,13 @@ def _action_rows(review: SCARCorrectiveReview | None) -> list[list]:
     if review is None:
         return []
     causes = {cause.cause_id: cause for cause in review.causes}
+    evidence = {key: _join(cause.evidence_refs) for key, cause in causes.items()}
     rows = []
     for action in review.actions:
         cause = causes[action.cause_id]
         document_decision = "已批准修订" if action.document_decision == "approved_update" else "评估无需修订"
         rows.append([
-            "发生" if cause.kind == "occurrence" else "流出", cause.statement, _join(cause.evidence_refs),
+            "发生" if cause.kind == "occurrence" else "流出", cause.statement, evidence[action.cause_id],
             action.description, review.owner_names[action.owner_id], _iso(action.completed_on), action.evidence_reference,
             _join([document_decision, action.document_reference, action.document_revision]),
             action.document_approval_reference, review.reviewed_by_name,
@@ -186,7 +204,9 @@ def _result_rows(run: SCAREffectiveness | None) -> list[list]:
     return rows
 
 
-async def build_report(db: AsyncSession, scar: SupplierSCAR, *, can_view_capa: bool) -> bytes:
+async def build_report(
+    db: AsyncSession, scar: SupplierSCAR, budget: ReportBudget, supplier_no: str, *, can_view_capa: bool,
+) -> bytes:
     history = scar_issuance_service.history_for(scar)
     if not history.versions:
         raise ValueError("正式发出并登记转交后才能导出整改报告")
@@ -202,7 +222,8 @@ async def build_report(db: AsyncSession, scar: SupplierSCAR, *, can_view_capa: b
     if closure:
         review = next((row for row in history.corrective_reviews if row.version == closure.corrective_review_version), None)
         plan = next((row for row in verification.plans if row.version == closure.verification_plan_version), None)
-        records = [row for row in history.containment_records if row.version in closure.containment_versions]
+        selected_versions = set(closure.containment_versions)
+        records = [row for row in history.containment_records if row.version in selected_versions]
     else:
         review = scar_closeout_service.current_review(history, version)
         plan = scar_effectiveness_service.current_plan(verification, version)
@@ -236,10 +257,9 @@ async def build_report(db: AsyncSession, scar: SupplierSCAR, *, can_view_capa: b
     if not closure:
         pending.append("后续监视与关闭签核待记录")
 
-    factory = await db.get(Factory, scar.factory_id)
-    book, summary = create_workbook(SUMMARY, ["SCAR编号", *HEADERS[SUMMARY]])
-    _append(summary, [
-        scar.scar_no, scar.supplier.supplier_no, issued.scope.manufacturing_site, factory.name if factory else str(scar.factory_id),
+    factories = await budget.fetch(db, select(Factory.name).where(Factory.id == scar.factory_id))
+    summary = [
+        supplier_no, issued.scope.manufacturing_site, factories[0].name if factories else str(scar.factory_id),
         scar.product_line_code, issued.scope.part_no, issued.scope.part_revision, ", ".join(issued.scope.lot_numbers),
         issued.description,
         "已重开" if reopening and scar.status == "in_progress" else "待验证" if amended and scar.status == "verified" else STATUSES[scar.status],
@@ -247,13 +267,14 @@ async def build_report(db: AsyncSession, scar: SupplierSCAR, *, can_view_capa: b
         closure.signed_by_name if closure else None, _iso(closure.signed_at) if closure else None,
         closure.resolution_summary if closure else None, review.similar_scope_review if review else None,
         closure.monitoring_plan if closure else None, None if closure else _join(pending), closure.version if closure else None,
-    ])
+    ]
     plan_rows = [[
         plan.version, str(plan.approved_by), _iso(plan.approved_at), _iso(plan.start_on), _iso(plan.end_on),
         plan.distinct_lot_count, plan.samples_per_lot, plan.max_out_of_spec_per_lot,
         "是" if plan.requires_first_article else "否", plan.reply_version,
     ]] if plan else []
     table_rows = {
+        SUMMARY: [summary],
         REVISIONS: _revision_rows(history, replies, adopted),
         DEADLINES: [[STAGE_NAMES[stage.name], issued.owner_name, _iso(stage.due_at), _iso(stage.received_at),
                     {"awaiting": "待收件", "on_time": "按时", "late": "逾期"}[stage.submission_status],
@@ -262,27 +283,15 @@ async def build_report(db: AsyncSession, scar: SupplierSCAR, *, can_view_capa: b
         ACTION: _action_rows(review),
         PLAN: plan_rows,
         RESULTS: _result_rows(None if amended else run),
-        LINKS: await _source_rows(db, scar, history, issued, closure, can_view_capa=can_view_capa),
+        LINKS: await _source_rows(db, scar, history, issued, closure, budget, can_view_capa=can_view_capa),
         HISTORY: [
             ["签核", entry.version, entry.signed_by_name, _iso(entry.signed_at), entry.resolution_summary, entry.monitoring_plan]
             for entry in history.closures
         ] + [["重开", entry.closure_version, str(entry.reopened_by), _iso(entry.reopened_at), entry.reason, None]
              for entry in history.reopenings],
     }
-    try:
-        for name, rows in table_rows.items():
-            sheet = book.create_sheet(name)
-            sheet.append(["SCAR编号", *HEADERS[name]])
-            for cell in sheet[1]:
-                cell.font = HEADER_FONT
-                cell.fill = HEADER_FILL
-                cell.alignment = HEADER_ALIGN
-            for row in rows:
-                _append(sheet, [scar.scar_no, *row])
-        for sheet in book.worksheets:
-            sheet.freeze_panes = "B2"
-            sheet.auto_filter.ref = sheet.dimensions
-            auto_width(sheet)
-        return workbook_to_bytes(book)
-    finally:
-        book.close()
+    sheets = {name: [["SCAR编号", *headers]] for name, headers in HEADERS.items()}
+    for name, rows in table_rows.items():
+        sheets[name].extend([scar.scar_no, *row] for row in rows)
+    # Official evidence uses ISO strings, including offsets and date-only fields.
+    return await write_workbook(sheets, date_columns={})

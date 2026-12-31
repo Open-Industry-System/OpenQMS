@@ -19,7 +19,7 @@ from app.services.tenant_schema_diff import load_snapshot_manifest
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("predecessor", [None, "tv005_agent_task_attachments", "tv009_r4b_main_merge", "tv025_r6_main_merge", "tv026_security_scope", "tv027_spc_window"], ids=["fresh", "tv005-existing", "tv009-existing", "tv025-existing", "tv026-existing", "tv027-existing"])
+@pytest.mark.parametrize("predecessor", [None, "tv005_agent_task_attachments", "tv009_r4b_main_merge", "tv025_r6_main_merge", "tv026_security_scope", "tv027_spc_window", "tv028_mes_scope"], ids=["fresh", "tv005-existing", "tv009-existing", "tv025-existing", "tv026-existing", "tv027-existing", "tv028-existing"])
 async def test_read_task_delta_owned_tenant_paths(mig_db_url, monkeypatch, predecessor):
     existing = predecessor is not None
     root = Path(__file__).resolve().parents[2]
@@ -28,6 +28,7 @@ async def test_read_task_delta_owned_tenant_paths(mig_db_url, monkeypatch, prede
     config.set_main_option("sqlalchemy.url", mig_db_url)
     await asyncio.to_thread(command.upgrade, config,
                             ({"tv005_agent_task_attachments": "20261009_agent_task_attachments",
+                              "tv028_mes_scope": "20261224_mes_scope",
                               "tv027_spc_window": "20261223_spc_window",
                               "tv026_security_scope": "20261223_attachment_budget",
                               "tv025_r6_main_merge": "20261205_r6_main_merge",
@@ -48,7 +49,7 @@ async def test_read_task_delta_owned_tenant_paths(mig_db_url, monkeypatch, prede
                 f'SELECT to_jsonb(u) - \'factory_grants_registered\' FROM "{schema}".users u ORDER BY user_id'
             ))).scalars().all()
             assert bool(await connection.scalar(text("SELECT to_regclass(:name)"),
-                                               {"name": f"{schema}.user_refresh_sessions"})) is (predecessor in {None, "tv025_r6_main_merge", "tv026_security_scope", "tv027_spc_window"})
+                                               {"name": f"{schema}.user_refresh_sessions"})) is (predecessor in {None, "tv025_r6_main_merge", "tv026_security_scope", "tv027_spc_window", "tv028_mes_scope"})
         if existing:
             generation = tenant.generation
             await asyncio.to_thread(command.upgrade, config, "head")
@@ -57,6 +58,8 @@ async def test_read_task_delta_owned_tenant_paths(mig_db_url, monkeypatch, prede
             assert tenant.generation == generation + 1
         assert tenant.status == "active"
         async with engine.connect() as connection:
+            assert await connection.scalar(text("SELECT to_regclass(:name)"),
+                                           {"name": f"{schema}.ix_d3_run_history"})
             assert await connection.scalar(text(
                 f'SELECT bool_and(factory_grants_registered) FROM "{schema}".users'
             ))

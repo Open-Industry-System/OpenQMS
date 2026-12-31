@@ -122,6 +122,8 @@ class FMEAGraphSource:
 
 from sqlalchemy import text
 
+from app.services.fmea_search_source import CURRENT_FMEA
+
 from app.services.embedding_provider import EmbeddingProvider
 
 
@@ -185,7 +187,7 @@ class SemanticSearchSource:
                    1 - (de.embedding <=> CAST(:query_vector AS vector)) AS similarity,
                    de.product_line_code
             FROM document_embeddings de
-            WHERE de.entity_type = 'fmea_node'
+            WHERE de.entity_type = 'fmea_node' AND {CURRENT_FMEA}
               AND (de.metadata->>'node_type' = 'FailureCause'
                    OR de.metadata->>'node_type' = 'FailureMode')
               {pl_filter}

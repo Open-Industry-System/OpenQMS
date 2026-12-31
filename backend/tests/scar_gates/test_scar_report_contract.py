@@ -292,3 +292,47 @@ async def test_scar16_formal_report_reproduces_receipt_actions_effectiveness_and
     pending = _read_report(await case.api.get(path, headers=case.viewer), scar.scar_no)
     assert pending[SUMMARY][0]["当前状态"] == "已重开" and pending[SUMMARY][0]["关闭人"] is None
     assert not pending[RESULTS]
+
+
+@pytest.mark.requires_db
+async def test_scar16_report_requires_slot_before_lookup(scar_case):
+    from uuid import uuid4
+
+    from app.services.excel_jobs import excel_slot
+
+    path = f"/api/scars/{uuid4()}/report"
+    with excel_slot(scar_case.engineer_id):
+        busy = await scar_case.api.get(path, headers=scar_case.engineer)
+    assert busy.status_code == 429 and busy.json()["detail"] == "EXCEL_BUSY"
+    assert busy.headers["Retry-After"] == "5"
+    assert (await scar_case.api.get(path, headers=scar_case.engineer)).status_code == 404
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("limit", ["history", "bytes", "expanded"])
+async def test_scar16_report_rejects_excess_evidence(scar_case, monkeypatch, limit):
+    from app.api import scar as scar_api
+    from app.services import excel_jobs
+    from app.services.report_budget import ReportBudget
+
+    if limit == "history":
+        # The limit is shared across JSON columns and all levels of nested evidence.
+        scar = await scar_case.add_scar(
+            issuance_history={"containment_records": [{"dispositions": [{}] * 20}]},
+            verification_history={"runs": [{"batches": [{"first_article": {"measurements": [{}] * 20}}]}]},
+            reply_versions=[{"evidence_refs": ["ref"] * 20}],
+        )
+        monkeypatch.setattr(scar_api, "ReportBudget", lambda: ReportBudget(rows=50))
+    elif limit == "bytes":
+        scar = await scar_case.add_scar()
+        monkeypatch.setattr(scar_api, "ReportBudget", lambda: ReportBudget(size=1))
+    else:
+        scar = await _issue_scar(scar_case, await scar_case.add_inspection())
+        monkeypatch.setattr(excel_jobs, "MAX_EXPORT_ROWS", 4)
+    path = f"/api/scars/{scar.scar_id}/report"
+    response = await scar_case.api.get(path, headers=scar_case.viewer)
+    assert response.status_code == 422, response.text
+    expected = "EXCEL_EXPORT_LIMIT" if limit == "expanded" else "REPORT_LIMIT"
+    assert response.json()["detail"] == expected
+    hidden = await scar_case.api.get(path, headers=scar_case.other_factory)
+    assert hidden.status_code in {403, 404}

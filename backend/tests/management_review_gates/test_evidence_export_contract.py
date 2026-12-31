@@ -189,3 +189,51 @@ async def test_mr18_formal_xlsx_replays_the_selected_report_and_open_action(mr):
                               expected_actions={str(output.output_id)})
     assert official["评审"][0]["数据版本"] == SNAPSHOT
     assert official["行动"][0]["状态"] == "执行中"
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("limit", ["busy", "bytes", "items", "records", "expanded"])
+async def test_mr18_xlsx_limits_before_worker(mr, monkeypatch, limit):
+    from app.api import management_review
+    from app.services import excel_jobs, management_review_export_service
+    from app.services.report_budget import ReportBudget
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("rejected review export must not start the worker")
+
+    monkeypatch.setattr(excel_jobs, "_run", unexpected)
+    review, _ = await seed_formal_report(mr)
+    path = f"{review_path(review)}/report/export"
+    if limit == "busy":
+        with excel_jobs.excel_slot(mr.chair_id):
+            denied = await mr.api.get(path, headers=mr.chair, params={"format": "xlsx"})
+            assert denied.status_code == 429 and denied.headers["retry-after"] == "5"
+            markdown = await mr.api.get(path, headers=mr.chair)
+            assert markdown.status_code == 200
+        return
+    if limit == "bytes":
+        monkeypatch.setattr(management_review, "ReportBudget", lambda: ReportBudget(size=512))
+    elif limit == "expanded":
+        monkeypatch.setattr(management_review_export_service, "MAX_EXPORT_ROWS", 11)
+    else:
+        extra = [{}] * management_review_export_service.MAX_EXPORT_ROWS
+        content = {"sections": [{"data_snapshot": {"items": extra}}]} if limit == "items" else {}
+        frozen = {"outputs": [{"verification_history": [{"records": extra}]}]} if limit == "records" else {}
+        await mr.add_report(review, content, version_no=3, snapshot=frozen)
+    response = await mr.api.get(path, headers=mr.chair, params={"format": "xlsx"})
+    assert response.status_code == 422 and response.json()["detail"] == "REPORT_LIMIT", response.text
+
+
+@pytest.mark.requires_db
+async def test_mr18_xlsx_requires_saved_scope_before_signed_content(mr):
+    review, _ = await seed_formal_report(mr)
+    review.product_line_code = None
+    review.data_package = {"scope": {"product_line_codes": [mr.line]}}
+    await mr.db.flush()
+    path = f"{review_path(review)}/report/export?format=xlsx&version_no=1"
+    assert (await mr.api.get(path, headers=mr.chair)).status_code == 200
+    assert (await mr.api.get(path, headers=mr.other_line)).status_code == 403
+    # An explicit workflow scope must take precedence over an older package.
+    review.workflow_data = {"product_line_codes": []}
+    await mr.db.flush()
+    assert (await mr.api.get(path, headers=mr.chair)).status_code == 403

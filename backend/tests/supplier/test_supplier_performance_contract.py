@@ -491,3 +491,32 @@ async def test_sup14_supplier_comparison_can_reproduce_period_rule_and_source(
     assert record["ppm"] == pytest.approx(PPM)
     assert (record.get("eval_period"), record.get("rule_version"), record.get("part_no")) == (PERIOD, RULE, PART)
     assert set(record.get("source_inspections", [])) == {str(row.inspection_id) for row in confirmed_pump_lots}
+
+
+@API_TEST
+async def test_sup14_export_enforces_one_scoped_evidence_budget_before_encoding(
+    request_as, performance_scope, confirmed_pump_lots, approved_evaluation, erp_due_lines, monkeypatch, db,
+):
+    from app.services import excel_jobs, supplier_quality_service
+    from app.services.report_budget import ReportBudget
+
+    async def forbidden(_):
+        pytest.fail("an oversized report must be rejected before XLSX encoding")
+
+    monkeypatch.setattr(excel_jobs, "write_workbook", forbidden)
+    url = f"{PATH}/quality/export"
+    for dates in ({"start_date": "2025-01-01"}, {"end_date": "2025-01-01"}):
+        rejected = await request_as("GET", url, params=filters(performance_scope, **dates))
+        assert rejected.status_code == 422 and rejected.json()["detail"] == "REPORT_LIMIT"
+
+    # Two receipts and five delivery lines share the same budget.
+    for budget in (ReportBudget(rows=1), ReportBudget(rows=6), ReportBudget(size=8)):
+        monkeypatch.setattr(supplier_quality_service, "ReportBudget", lambda b=budget: b)
+        rejected = await request_as("GET", url, params=filters(performance_scope))
+        assert rejected.status_code == 422 and rejected.json()["detail"] == "REPORT_LIMIT"
+
+    approved_evaluation.review_data = {"penalty_details": [{}] * 20}
+    await db.flush()
+    monkeypatch.setattr(supplier_quality_service, "ReportBudget", lambda: ReportBudget(rows=20))
+    rejected = await request_as("GET", url, params=filters(performance_scope))
+    assert rejected.status_code == 422 and rejected.json()["detail"] == "REPORT_LIMIT"

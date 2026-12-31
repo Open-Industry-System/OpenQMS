@@ -83,10 +83,58 @@ async def test_ai_probe_never_substitutes_stored_or_environment_keys(monkeypatch
     assert snapshot.EMBEDDING_API_KEY == ''
 
 
+@pytest.mark.parametrize("kind", ["erp", "mes"])
+def test_rest_requires_https_on_write(kind):
+    from fastapi import HTTPException
+    from app.api import erp
+
+    api = erp if kind == "erp" else mes
+    config = {"base_url": "https://factory.example:8443/api"}
+    if kind == "mes":
+        config["endpoints"] = {
+            name: {"path": "/items", "cursor_field": "since"}
+            for name in ("production_orders", "scrap_records", "measurements", "equipment_status")
+        }
+        config["field_mapping"] = {"source_updated_at": "when"}
+    assert api._validate_rest_config("rest", config)["base_url"] == config["base_url"]
+    config["base_url"] = "http://factory.example:443/api"
+    with pytest.raises(HTTPException) as denied:
+        api._validate_rest_config("rest", config)
+    assert denied.value.status_code == 400
+    assert "https" in str(denied.value.detail).lower()
+
+
+@pytest.mark.parametrize("adapter,policy,auth_method", [
+    (RESTERPConnector, "ERP_ALLOWED_ORIGINS", "_get_auth_headers"),
+    (RESTMESConnector, "MES_ALLOWED_ORIGINS", "_resolve_auth"),
+])
+@pytest.mark.parametrize("auth_type", ["none", "basic", "bearer", "api_key"])
+async def test_legacy_http_blocked_before_dns_auth_or_io(monkeypatch, adapter, policy, auth_method, auth_type):
+    origin = "http://gateway.example:8443"
+    monkeypatch.setattr(settings, policy, {origin: ["10.20.0.10/32"]})
+    lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.0.10", 8443))])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    connector = adapter({"base_url": origin + "/api", "auth_type": auth_type})
+    auth = Mock(return_value={})
+    monkeypatch.setattr(connector, auth_method, auth)
+    send = Mock(side_effect=AssertionError("outbound request attempted"))
+    if connector._client is None:
+        connector._client = httpx.AsyncClient(trust_env=False)
+    monkeypatch.setattr(connector._client, "stream", send)
+    try:
+        with pytest.raises(ValueError, match="HTTPS"):
+            await connector._request("POST", "/events")
+        lookup.assert_not_awaited()
+        auth.assert_not_called()
+        send.assert_not_called()
+    finally:
+        await connector.close()
+
+
 async def test_erp_unconfigured_allowlist_blocks_before_http(monkeypatch):
     from app.config import settings
     monkeypatch.setattr(settings,'ERP_ALLOWED_ORIGINS',{})
-    connector = RESTERPConnector({'base_url':'http://127.0.0.1','auth_type':'none','retry':{'max_retries':0}})
+    connector = RESTERPConnector({'base_url':'https://127.0.0.1','auth_type':'none','retry':{'max_retries':0}})
     connector._client = AsyncMock(is_closed=False)
     with pytest.raises(ValueError, match='approved|allowlist'):
         await connector._request('GET','/items')
@@ -124,7 +172,7 @@ async def test_erp_rejects_dns_answer_outside_approved_network(monkeypatch):
     connector._client.stream.assert_not_called()
 
 
-@pytest.mark.parametrize('url', ['http://127.0.0.1', 'http://[::1]', 'http://169.254.169.254', 'http://[::ffff:127.0.0.1]'])
+@pytest.mark.parametrize('url', ['https://127.0.0.1', 'https://[::1]', 'https://169.254.169.254', 'https://[::ffff:127.0.0.1]'])
 async def test_erp_rejects_infrastructure_destinations_even_with_broad_allowlist(monkeypatch, url):
     from app.config import settings
     monkeypatch.setattr(settings, 'ERP_ALLOWED_ORIGINS', {url:['0.0.0.0/0','::/0']})
@@ -349,7 +397,7 @@ async def test_ai_saved_embedding_whitespace_key_is_sent_verbatim_without_hidden
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "[::1]", "169.254.169.254", "0.0.0.0", "[::ffff:127.0.0.1]"])
 async def test_mes_never_dials_unsafe_destinations(monkeypatch, host):
-    url = f"http://{host}"
+    url = f"https://{host}"
     monkeypatch.setattr(settings, "MES_ALLOWED_ORIGINS", {url: ["0.0.0.0/0", "::/0"]})
     connector = RESTMESConnector({"base_url": url})
     try:

@@ -14,7 +14,7 @@ from app.core import tenant_context
 from app.core.tenant_utils import set_search_path_sql
 from app.main import app
 from app.models.audit import AuditLog
-from app.models.supplier import Supplier
+from app.models.supplier import Supplier, SupplierSCAR
 from app.models.supplier_risk import SupplierRiskAlert
 from app.models.tenant import Tenant
 
@@ -398,3 +398,45 @@ async def test_scar18_failed_linked_audit_rolls_back_decision_and_retry_applies_
     assert body(closed)["status"] == "closed"
     assert len(await audit_for(case, scar.scar_id, "TRANSITION")) == 1
     assert len(await audit_for(case, capa.report_id, "SCAR_STATUS_SYNCED")) == 1
+
+
+@pytest.mark.parametrize("missing_line", [False, True])
+async def test_scar17_supplier_scope_required_for_creation_and_historical_responses(scar_case, missing_line):
+    case = scar_case
+    supplier = await case.db.get(Supplier, UUID(case.supplier_id))
+    supplier.product_scope = None if missing_line else case.other_line_code
+    await case.db.flush()
+    historical = await case.add_scar()
+    created = await case.api.post(SCARS, headers=case.engineer, json=case.scar_payload())
+    assert created.status_code == 400, created.text
+    assert (await case.db.scalars(select(SupplierSCAR.scar_id).where(
+        SupplierSCAR.supplier_id == supplier.supplier_id))).all() == [historical.scar_id]
+    for params in ({}, {"supplier_id": case.supplier_id}):
+        listing = body(await case.api.get(SCARS, headers=case.viewer, params=params))
+        assert listing["items"] == [] and listing["total"] == 0
+    for suffix in ("", "/report"):
+        response = await case.api.get(scar_url(historical) + suffix, headers=case.viewer)
+        assert response.status_code == 404, response.status_code
+        assert supplier.contact_email not in response.text
+    update = await case.api.put(scar_url(historical), headers=case.engineer, json={"description": "changed"})
+    assert update.status_code == 404
+    await case.db.refresh(historical)
+    assert historical.description != "changed"
+
+
+async def test_scar17_supplier_line_change_hides_old_link_without_deleting_it(scar_case):
+    case = scar_case
+    scar = await case.add_scar()
+    capa = await case.add_capa()
+    assert (await bind(case, scar, capa)).is_success
+    url = f"/api/capa/{capa.report_id}"
+    before = body(await case.api.get(url, headers=case.viewer))
+    assert before["linked_scar"]["supplier_id"] == case.supplier_id
+    supplier = await case.db.get(Supplier, UUID(case.supplier_id))
+    supplier.product_scope = case.other_line_code
+    await case.db.flush()
+    after = body(await case.api.get(url, headers=case.viewer))
+    assert after["supplier_id"] is None and after["supplier_name"] is None
+    assert after["linked_scar"] is None and after["scar_ref_id"] is None
+    await case.db.refresh(capa)
+    assert capa.scar_ref_id == scar.scar_id and capa.supplier_id == supplier.supplier_id

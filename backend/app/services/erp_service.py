@@ -68,18 +68,26 @@ class ERPIngestionService:
         return value
 
     @staticmethod
-    async def ingest(db: AsyncSession, data: dict) -> dict:
+    async def ingest(db: AsyncSession, data: dict, *, authenticated: ERPConnection | None = None) -> dict:
         data_type = data.get("data_type")
         connection_id = data.get("connection_id")
         if not connection_id:
             raise ValueError("connection_id is required")
 
-        # Load connection to get factory_id (background sync has no request context)
-        conn_result = await db.execute(
-            select(ERPConnection).where(ERPConnection.connection_id == uuid.UUID(connection_id))
+        query = select(ERPConnection).where(
+            ERPConnection.connection_id == uuid.UUID(connection_id), ERPConnection.is_active.is_(True),
         )
-        connection = conn_result.scalar_one_or_none()
-        factory_id = connection.factory_id if connection else None
+        if authenticated is not None:
+            query = query.where(
+                ERPConnection.connection_id == authenticated.connection_id,
+                ERPConnection.updated_at == authenticated.updated_at,
+                ERPConnection.factory_id == authenticated.factory_id,
+                ERPConnection.product_line_code.is_not_distinct_from(authenticated.product_line_code),
+            )
+        connection = await db.scalar(query.with_for_update(read=True).execution_options(populate_existing=True))
+        if connection is None:
+            raise ValueError("ERP connection changed")
+        factory_id = connection.factory_id
 
         handlers = {
             "suppliers": ERPIngestionService._ingest_suppliers,
@@ -107,6 +115,31 @@ class ERPIngestionService:
         return {"processed": len(items), "results": results}
 
     @staticmethod
+    async def _upsert(db, connection, model, values, keys):
+        # A previously unscoped row cannot be claimed by a line-specific import.
+        values.update(factory_id=connection.factory_id, product_line_code=connection.product_line_code)
+        stmt = pg_insert(model).values(**values).on_conflict_do_update(
+            index_elements=keys,
+            set_={k: v for k, v in values.items() if k not in keys},
+            where=(model.factory_id == connection.factory_id)
+            & model.product_line_code.is_not_distinct_from(connection.product_line_code),
+        )
+        if not (await db.execute(stmt)).rowcount:
+            raise ValueError("Invalid ERP record scope")
+
+    @staticmethod
+    async def has_history(db, connection_id):
+        """Call while holding the connection lock to serialize with ingest."""
+        facts = (ERPSupplier, ERPCustomer, ERPMaterial, ERPLocation, ERPPurchaseOrder,
+                 ERPSalesOrder, ERPInventoryBalance, ERPShipment, ERPCostRecord)
+        return await db.scalar(select(or_(
+            *(select(model.connection_id).where(model.connection_id == connection_id).exists() for model in facts),
+            select(ERPSyncJob.job_id).where(
+                ERPSyncJob.connection_id == connection_id, ERPSyncJob.status == "running",
+            ).exists(),
+        )))
+
+    @staticmethod
     async def _ingest_suppliers(db: AsyncSession, connection_id: uuid.UUID, item: dict, factory_id: uuid.UUID | None = None) -> dict:
         values = {
             "connection_id": connection_id,
@@ -123,14 +156,13 @@ class ERPIngestionService:
         }
         connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
         line = connection.product_line_code
-        values.update(factory_id=connection.factory_id, product_line_code=line)
         # Ignore ownership and target IDs supplied in the payload. Preserve a
         # valid manual mapping when there is no same-scope number match.
         previous = select(ERPSupplier.openqms_supplier_id).where(
             ERPSupplier.connection_id == connection_id,
             ERPSupplier.factory_id == connection.factory_id,
             ERPSupplier.supplier_code == item["supplier_code"],
-            or_(ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == line),
+            ERPSupplier.product_line_code.is_not_distinct_from(line),
         ).scalar_subquery()
         local = Supplier.supplier_no == item["supplier_code"]
         supplier_id = await db.scalar(select(Supplier.supplier_id).where(
@@ -139,24 +171,16 @@ class ERPIngestionService:
             or_(local, Supplier.supplier_id == previous),
         ).order_by(local.desc()).limit(1).with_for_update(read=True))
         values.update(openqms_supplier_id=supplier_id, link_status="linked" if supplier_id else "pending")
-        stmt = pg_insert(ERPSupplier).values(**values).on_conflict_do_update(
-            index_elements=["connection_id", "supplier_code"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "supplier_code")},
-            where=(ERPSupplier.factory_id == connection.factory_id) & or_(
-                ERPSupplier.product_line_code.is_(None), ERPSupplier.product_line_code == line,
-            ),
-        )
-        if not (await db.execute(stmt)).rowcount:
-            raise ValueError("Invalid ERP supplier scope")
+        await ERPIngestionService._upsert(db, connection, ERPSupplier, values, ["connection_id", "supplier_code"])
         return {"external_id": item["external_id"]}
 
     @staticmethod
     async def connection_scope(db: AsyncSession, connection_id: uuid.UUID, factory_id: uuid.UUID | None):
-        """Bind supplier, customer and shipment links to a live, stable integration scope."""
+        """Bind every imported fact to the locked, active connection."""
         connection = await db.scalar(
             select(ERPConnection).where(
                 ERPConnection.connection_id == connection_id,
-                ERPConnection.factory_id == factory_id,
+                ERPConnection.factory_id == factory_id, ERPConnection.is_active.is_(True),
                 or_(ERPConnection.product_line_code.is_(None), select(ProductLine.code).where(
                     ProductLine.code == ERPConnection.product_line_code,
                     ProductLine.factory_id == ERPConnection.factory_id,
@@ -182,12 +206,12 @@ class ERPIngestionService:
             "erp_raw_data": item,
         }
         connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
-        values["factory_id"] = connection.factory_id
         # Keep a previous manual mapping only while its target is still local.
         previous = select(ERPCustomer.openqms_customer_id).where(
             ERPCustomer.connection_id == connection_id,
             ERPCustomer.factory_id == connection.factory_id,
             ERPCustomer.customer_code == item["customer_code"],
+            ERPCustomer.product_line_code.is_not_distinct_from(connection.product_line_code),
         ).scalar_subquery()
         local = Customer.customer_code == item["customer_code"]
         customer_id = await db.scalar(select(Customer.customer_id).where(
@@ -197,15 +221,7 @@ class ERPIngestionService:
         values["openqms_customer_id"] = customer_id
         values["link_status"] = "linked" if customer_id else "pending"
 
-        stmt = pg_insert(ERPCustomer).values(**values).on_conflict_do_update(
-            index_elements=["connection_id", "customer_code"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "customer_code")},
-            where=(ERPCustomer.factory_id == connection.factory_id) & or_(
-                ERPCustomer.product_line_code.is_(None), ERPCustomer.product_line_code == connection.product_line_code,
-            ),
-        )
-        if not (await db.execute(stmt)).rowcount:
-            raise ValueError("Invalid ERP customer scope")
+        await ERPIngestionService._upsert(db, connection, ERPCustomer, values, ["connection_id", "customer_code"])
         return {"external_id": item["external_id"]}
 
     @staticmethod
@@ -225,13 +241,8 @@ class ERPIngestionService:
             "source_updated_at": datetime.now(UTC),
             "erp_raw_data": item,
         }
-        if factory_id is not None:
-            values["factory_id"] = factory_id
-        stmt = pg_insert(ERPMaterial).values(**values).on_conflict_do_update(
-            index_elements=["connection_id", "material_code"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "material_code")}
-        )
-        await db.execute(stmt)
+        connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
+        await ERPIngestionService._upsert(db, connection, ERPMaterial, values, ["connection_id", "material_code"])
         return {"external_id": item["external_id"]}
 
     @staticmethod
@@ -247,13 +258,8 @@ class ERPIngestionService:
             "source_updated_at": datetime.now(UTC),
             "erp_raw_data": item,
         }
-        if factory_id is not None:
-            values["factory_id"] = factory_id
-        stmt = pg_insert(ERPLocation).values(**values).on_conflict_do_update(
-            index_elements=["connection_id", "location_code"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "location_code")}
-        )
-        await db.execute(stmt)
+        connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
+        await ERPIngestionService._upsert(db, connection, ERPLocation, values, ["connection_id", "location_code"])
         return {"external_id": item["external_id"]}
 
     @staticmethod
@@ -276,24 +282,21 @@ class ERPIngestionService:
             "source_updated_at": datetime.now(UTC),
             "erp_raw_data": item,
         }
-        if factory_id is not None:
-            values["factory_id"] = factory_id
+        connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
         # Check reference
         if item.get("supplier_code"):
             sup = await db.execute(select(ERPSupplier).where(
                 ERPSupplier.connection_id == connection_id,
-                ERPSupplier.supplier_code == item["supplier_code"]
+                ERPSupplier.supplier_code == item["supplier_code"],
+                ERPSupplier.factory_id == connection.factory_id,
+                ERPSupplier.product_line_code.is_not_distinct_from(connection.product_line_code),
             ))
             if not sup.scalar_one_or_none():
                 values.setdefault("erp_raw_data", {})["_reference_errors"] = [
                     {"field": "supplier_code", "value": item["supplier_code"], "reason": "not_found"}
                 ]
 
-        stmt = pg_insert(ERPPurchaseOrder).values(**values).on_conflict_do_update(
-            index_elements=["connection_id", "po_number", "line_number"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "po_number", "line_number")}
-        )
-        await db.execute(stmt)
+        await ERPIngestionService._upsert(db, connection, ERPPurchaseOrder, values, ["connection_id", "po_number", "line_number"])
         return {"external_id": item["external_id"]}
 
     @staticmethod
@@ -312,13 +315,8 @@ class ERPIngestionService:
             "source_updated_at": datetime.now(UTC),
             "erp_raw_data": item,
         }
-        if factory_id is not None:
-            values["factory_id"] = factory_id
-        stmt = pg_insert(ERPSalesOrder).values(**values).on_conflict_do_update(
-            index_elements=["connection_id", "so_number", "line_number"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "so_number", "line_number")}
-        )
-        await db.execute(stmt)
+        connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
+        await ERPIngestionService._upsert(db, connection, ERPSalesOrder, values, ["connection_id", "so_number", "line_number"])
         return {"external_id": item["external_id"]}
 
     @staticmethod
@@ -338,13 +336,8 @@ class ERPIngestionService:
             "snapshot_at": datetime.now(UTC),
             "erp_raw_data": item,
         }
-        if factory_id is not None:
-            values["factory_id"] = factory_id
-        stmt = pg_insert(ERPInventoryBalance).values(**values).on_conflict_do_update(
-            index_elements=["connection_id", "material_code", "location_code", "lot_no"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "material_code", "location_code", "lot_no")}
-        )
-        await db.execute(stmt)
+        connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
+        await ERPIngestionService._upsert(db, connection, ERPInventoryBalance, values, ["connection_id", "material_code", "location_code", "lot_no"])
         return {"external_id": item["external_id"]}
 
     @staticmethod
@@ -365,17 +358,8 @@ class ERPIngestionService:
             "erp_raw_data": item,
         }
         connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
-        values.update(factory_id=connection.factory_id, product_line_code=connection.product_line_code,
-                      openqms_shipment_id=None)
-        stmt = pg_insert(ERPShipment).values(**values).on_conflict_do_update(
-            index_elements=["connection_id", "shipment_number", "line_number"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "shipment_number", "line_number")},
-            where=(ERPShipment.factory_id == connection.factory_id) & or_(
-                ERPShipment.product_line_code.is_(None), ERPShipment.product_line_code == connection.product_line_code,
-            ),
-        )
-        if not (await db.execute(stmt)).rowcount:
-            raise ValueError("Invalid ERP shipment scope")
+        values["openqms_shipment_id"] = None
+        await ERPIngestionService._upsert(db, connection, ERPShipment, values, ["connection_id", "shipment_number", "line_number"])
         await ERPIngestionService._link_shipment(db, connection, item)
         return {"external_id": item["external_id"]}
 
@@ -394,7 +378,7 @@ class ERPIngestionService:
                 ERPCustomer.factory_id == factory_id,
                 ERPCustomer.connection_id == connection_id,
                 ERPCustomer.customer_code == item["customer_code"],
-                or_(ERPCustomer.product_line_code.is_(None), ERPCustomer.product_line_code == code),
+                ERPCustomer.product_line_code.is_not_distinct_from(code),
             ).with_for_update(read=True)
         )
         if customer_id is None:
@@ -419,7 +403,7 @@ class ERPIngestionService:
         lines_result = await db.execute(select(ERPShipment).where(
             ERPShipment.connection_id == connection_id,
             ERPShipment.factory_id == factory_id,
-            or_(ERPShipment.product_line_code.is_(None), ERPShipment.product_line_code == code),
+            ERPShipment.product_line_code.is_not_distinct_from(code),
             ERPShipment.customer_code == item["customer_code"],
             ERPShipment.lot_no == lot_no,
             ERPShipment.shipment_date == shipment_date,
@@ -472,13 +456,8 @@ class ERPIngestionService:
             "source_updated_at": datetime.now(UTC),
             "erp_raw_data": item,
         }
-        if factory_id is not None:
-            values["factory_id"] = factory_id
-        stmt = pg_insert(ERPCostRecord).values(**values).on_conflict_do_update(
-            index_elements=["connection_id", "external_id"],
-            set_={k: v for k, v in values.items() if k not in ("connection_id", "external_id")}
-        )
-        await db.execute(stmt)
+        connection = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
+        await ERPIngestionService._upsert(db, connection, ERPCostRecord, values, ["connection_id", "external_id"])
         return {"external_id": item["external_id"]}
 
 
@@ -579,12 +558,13 @@ class ERPSyncService:
 
         # Execute sync
         try:
-            conn_result = await db.execute(select(ERPConnection).where(ERPConnection.connection_id == connection_id))
+            conn_result = await db.execute(select(ERPConnection).where(ERPConnection.connection_id == connection_id).execution_options(populate_existing=True))
             connection = conn_result.scalar_one()
             if not connection.is_active:
                 raise ValueError("Connection is inactive")
 
             factory_id = connection.factory_id
+            revision = (connection.updated_at, connection.product_line_code)
 
             connector = get_erp_connector(connection)
             since = checkpoint or datetime(2000, 1, 1, tzinfo=UTC)
@@ -599,7 +579,10 @@ class ERPSyncService:
                 if hasattr(connector, "close"):
                     await connector.close()
 
-            # Ingest items
+            # Never advance the cursor for results fetched with stale credentials/scope.
+            current = await ERPIngestionService.connection_scope(db, connection_id, factory_id)
+            if (current.updated_at, current.product_line_code) != revision:
+                raise ValueError("ERP connection changed during sync")
             for item in items:
                 await getattr(ERPIngestionService, f"_ingest_{data_type}")(db, connection_id, item, factory_id=factory_id)
 
@@ -687,6 +670,8 @@ class ERPTraceabilityService:
                     if po.supplier_code:
                         sup_result = await db.execute(select(ERPSupplier).where(
                             ERPSupplier.connection_id == po.connection_id,
+                            ERPSupplier.factory_id == po.factory_id,
+                            ERPSupplier.product_line_code.is_not_distinct_from(po.product_line_code),
                             ERPSupplier.supplier_code == po.supplier_code
                         ))
                         sup = sup_result.scalar_one_or_none()
@@ -705,6 +690,8 @@ class ERPTraceabilityService:
                 if ship.customer_code:
                     cust_result = await db.execute(select(ERPCustomer).where(
                         ERPCustomer.connection_id == ship.connection_id,
+                        ERPCustomer.factory_id == ship.factory_id,
+                        ERPCustomer.product_line_code.is_not_distinct_from(ship.product_line_code),
                         ERPCustomer.customer_code == ship.customer_code
                     ))
                     cust = cust_result.scalar_one_or_none()
@@ -728,6 +715,8 @@ class ERPTraceabilityService:
                 if po.supplier_code:
                     sup_result = await db.execute(select(ERPSupplier).where(
                         ERPSupplier.connection_id == po.connection_id,
+                        ERPSupplier.factory_id == po.factory_id,
+                        ERPSupplier.product_line_code.is_not_distinct_from(po.product_line_code),
                         ERPSupplier.supplier_code == po.supplier_code
                     ))
                     sup = sup_result.scalar_one_or_none()

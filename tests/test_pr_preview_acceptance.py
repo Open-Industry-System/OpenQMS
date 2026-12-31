@@ -263,6 +263,9 @@ def test_pr_notification_permissions(name):
     from yaml import safe_load
     config = safe_load((Path(__file__).parents[1] / f'.github/workflows/{name}.yml').read_text())
     permissions = config['jobs']['deploy']['permissions'] if name == 'oracle-deploy' else config['permissions']
+    if name == 'pr-preview-acceptance':
+        assert permissions == {}
+        permissions = config['jobs']['reconcile']['permissions']
     assert permissions['pull-requests'] == 'write'
     assert permissions['issues'] == 'read'
     assert permissions['contents'] == 'read'

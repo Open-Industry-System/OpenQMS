@@ -10,10 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import schemas
 from app.core.deps import RequestScope, get_request_scope
 from app.core.factory_scope import check_factory_access, check_product_line_access, resolve_create_factory_id, validate_factory_invariant
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
+from app.models.customer_quality import CustomerComplaint, RMARecord
 from app.schemas import complaint_evidence, rma_evidence
 from app.services import complaint_evidence_service, customer_closeout_report_service, customer_quality_service, rma_evidence_service
+from app.services.report_budget import ReportBudget, report_slot
 
 router = APIRouter(tags=["customer-quality"])
 
@@ -102,8 +104,7 @@ async def update_customer(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    require_edit(level)
     customer = await customer_quality_service.get_customer(db, customer_id)
     if customer is None:
         raise HTTPException(status_code=404, detail="customer not found")
@@ -255,8 +256,7 @@ async def update_complaint(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    require_edit(level)
     if {"confirmed_serial_numbers", "confirmation_evidence_ref", "confirmed_shipment_ids", "confirmation_origin"} & req.model_fields_set and level < PermissionLevel.APPROVE:
         raise HTTPException(status_code=403, detail="确认不合格产品须由质量审批人员核对证据")
     complaint = await customer_quality_service.get_complaint(db, complaint_id)
@@ -288,9 +288,14 @@ async def _get_complaint_or_404(db: AsyncSession, complaint_id: uuid.UUID, scope
     return complaint
 
 
-async def _closeout_response(db, entity, scope) -> Response:
+async def _closeout_response(db, model, identifier, scope) -> Response:
+    budget = ReportBudget()
+    entity = await customer_closeout_report_service.report_record(db, scope, budget, model, identifier)
+    if entity is None:
+        raise HTTPException(404, "customer quality record not found")
+    _check_factory_access(entity, scope)
     try:
-        number, workbook = await customer_closeout_report_service.export_closeout(db, entity, scope)
+        number, workbook = await customer_closeout_report_service.export_closeout(db, entity, scope, budget)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     filename = quote(f"{number}-closeout.xlsx", safe="")
@@ -308,7 +313,8 @@ async def export_complaint_closeout(
     scope: RequestScope = Depends(get_request_scope),
 ):
     await _require_rma_quality_permission(db, scope, PermissionLevel.VIEW)
-    return await _closeout_response(db, await _get_complaint_or_404(db, complaint_id, scope), scope)
+    async with report_slot(scope.user.user_id):
+        return await _closeout_response(db, CustomerComplaint, complaint_id, scope)
 
 
 @router.post(
@@ -660,8 +666,7 @@ async def update_rma_record(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    require_edit(level)
     rma = await customer_quality_service.get_rma_record(db, rma_id)
     if rma is None:
         raise HTTPException(status_code=404, detail="RMA not found")
@@ -699,7 +704,8 @@ async def export_rma_closeout(
     scope: RequestScope = Depends(get_request_scope),
 ):
     await _require_rma_quality_permission(db, scope, PermissionLevel.VIEW)
-    return await _closeout_response(db, await _get_rma_or_404(db, rma_id, scope), scope)
+    async with report_slot(scope.user.user_id):
+        return await _closeout_response(db, RMARecord, rma_id, scope)
 
 
 @router.post("/api/rma-records/{rma_id}/authorizations", response_model=rma_evidence.RMAAuthorization, status_code=201)
@@ -982,12 +988,11 @@ async def link_rma_complaint(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
+    require_edit(level)
     rma = await _get_rma_or_404(db, rma_id, scope)
     try:
         rma = await customer_quality_service.link_rma_complaint(
-            db, rma, complaint_id, scope.user.user_id
+            db, rma, complaint_id, scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1113,6 +1118,8 @@ async def create_scar_from_complaint_endpoint(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.CREATE:
+        raise HTTPException(403, "需要供应商整改建单权限")
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
@@ -1122,7 +1129,7 @@ async def create_scar_from_complaint_endpoint(
     _check_factory_access(complaint, scope)
     try:
         scar = await customer_quality_service.create_scar_from_complaint(
-            db, complaint_id, req.model_dump(), scope.user.user_id
+            db, complaint_id, req.model_dump(), scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1136,6 +1143,8 @@ async def create_scar_from_rma_endpoint(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.CREATE:
+        raise HTTPException(403, "需要供应商整改建单权限")
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
@@ -1145,7 +1154,7 @@ async def create_scar_from_rma_endpoint(
     _check_factory_access(rma, scope)
     try:
         scar = await customer_quality_service.create_scar_from_rma(
-            db, rma_id, req.model_dump(), scope.user.user_id
+            db, rma_id, req.model_dump(), scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
