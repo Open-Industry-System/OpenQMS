@@ -1,3 +1,29 @@
+### 2026-12-31 — PR #90 对齐自动评估与 D3 历史
+
+- 在[PR #90](https://github.com/Open-Industry-System/OpenQMS/pull/90)接入下述自动评估。仅限宿主明确登记的报告与候选文件，按已验证 D4 和正式采纳的 D5 评估。未启用试点的环境不调用模型。
+- public 与租户迁移分别汇合 FMEA 决策和 D3 历史索引。继承主线按路由路径检查试点开关和统一授权锁，读取历史时保留共享锁。8D-07 的报告准备请求单独建连，避免复用空闲连接，保留断言和原轮询。
+- 下一步核验 PR 检查与人工验收，实际产品和候选文件映射仍须业务确认。
+
+### 2026-12-28 — 8D 报告自动评估设计与过程风险
+
+- 独立工作树基于 PR #90 的 `f55fe9d3` 实现[自动评估、逐份决策和修订跟踪](docs/superpowers/specs/2026-12-28-8d-fmea-impact.md)。保留原提案与手动试点，另附[可交互原型](docs/superpowers/specs/2026-12-28-8d-fmea-impact.html)。
+- 开启[宿主配置](backend/app/services/agent_runtime/README.md#自动评估与工程决策)后，后台核对正式 D4、D5 和各文件批准版。报告页可查看依据、决定是否更新、跟进修订并在新版批准后核实风险。决定独立留痕，沿用 D7 和正式审批，不新增关闭门禁。公共与租户迁移分别接续至 `20261228_fmea_decisions` 和 `tv030_fmea_decisions`。
+- CAPA-8D、Agent、DFMEA 和 PFMEA 三层门禁均通过。隔离 PostgreSQL 15、真实 Pi 进程、合成模型和 Chromium 覆盖单类与混合评估、失败恢复、并发决策、换版、撤权及人工开启修订。仅限已登记的开发试点，未部署。
+- [真实模型复验](docs/superpowers/specs/2026-12-28-8d-fmea-impact.md#2026-12-28-真实模型复验)通过受信中继使用 gpt-6.1-terra。实测发现正向建议误引覆盖回执、组合词匹配失败，已明确提示词中的检索与证据规则。单类、混合、D5 正式更正、两个测试账号分别送审与批准、批准后核实及新版复评均已走通。
+- [检索优化复验](docs/superpowers/specs/2026-12-28-8d-fmea-impact.md#自动评估检索优化)中，后台通过 Pi 预读唯一匹配的范围，并在单次运行内拦截重复查询。混合案例从采纳到两份建议可读的时间由一次对照的 46.45 秒降至三轮中位数 31.21 秒，评估调用从 7 次降至每轮 2 次。
+- [DFMEA 与 PFMEA 并行复验](docs/superpowers/specs/2026-12-28-8d-fmea-impact.md#混合根因并行评估)仍为每份文件一次模型调用。新一轮串行和并行各三次对照，两份可读中位数由 30.95 秒降至 18.40 秒。首份可读由 18.18 秒降至 15.18 秒。共用一个执行人名额，租户和全库按文件计数，容量不足时顺序执行。下一步核对实际产品与候选文件映射。
+
+### 2026-12-27 — PFMEA 试点对齐安全更新后的主线
+
+- 将最新主线同步到 [PR #90](https://github.com/Open-Industry-System/OpenQMS/pull/90)。public 和租户迁移保留 #84 与 R7 两条历史；独立 PostgreSQL 15 验证空库及两个版本起点升级。
+- R7 复用主线的模型接收方核验、响应限制和任务配额。Pi 使用受控测试接收方验证逐措施评估，正式记录保持原值。共享预览仍按本次 PR 提交验收。 [R7 运行约定](backend/app/services/agent_runtime/README.md#r7-pfmea-影响评估内部契约)
+
+### 2026-12-25 — 从 #54 提取 8D 到 PFMEA 影响评估
+
+- 以 `main@c8ac3ae87` 为基线接入默认关闭的 R7 PFMEA 试点。员工从 8D 的 Agent 任务侧栏使用当前正式 D4/D5 和同厂线的批准 PFMEA 快照，查看逐措施建议和授权历史。Pi 驱动任务，平台核对来源与建议回执。 [CAPA 模块说明](docs/modules/capa.md#8d-到-pfmea-影响评估r7-受控试点)
+- public 和 tenant 增量接续主线合流迁移。独立 PostgreSQL 15 上验证了主线升级、租户迁移和批准范围一致性。R7 继续使用独占试点配置。 [验收入口](docs/e2e.md#模块门禁)
+- 等待本 PR 的远端门禁和共享预览人工签收。随后按实际合入版本接入 IQC 调查。 [原实现 PR #54](https://github.com/Open-Industry-System/OpenQMS/pull/54)
+
 # OpenQMS 当前进度
 
 更新于 2026-12-31。

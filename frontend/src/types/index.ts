@@ -2555,6 +2555,7 @@ export interface DraftResponse {
 }
 
 export interface AIDraftCapabilitiesResponse {
+  fmea_impact_enabled?: boolean;
   d4_text_preview_enabled?: boolean;
   ai_draft_enabled: boolean;
   llm_provider: string | null;

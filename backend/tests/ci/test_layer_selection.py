@@ -40,6 +40,10 @@ TARGETS = (
     'tests/capa/test_r6_entry_switch.py',
     'tests/capa/test_r6_legacy_capture.py',
     'tests/services/agent_runtime/test_task_controls.py',
+    'tests/e2e/test_r7_pfmea_impact_process.py',
+    'tests/services/agent_runtime/test_fmea_decisions.py',
+    'tests/e2e/test_r7_pfmea_impact_history_race.py',
+    'tests/e2e/test_r7_pfmea_impact_browser.py',
 )
 
 BROWSER_NODES = (
@@ -429,7 +433,9 @@ def test_r5_platform_credentials_and_pilot_configuration_never_enter_ordinary_ch
 def test_r5_manual_workflow_keeps_supported_host_and_explicit_job_bundle():
     root=Path(__file__).resolve().parents[3]
     job=yaml.safe_load((root/'.github/workflows/r5-native.yml').read_text())['jobs']['r5-native']
-    assert job['runs-on']==['self-hosted','macOS','openqms-r5-sandbox']
+    assert job['runs-on'] == [
+        'self-hosted', 'macOS', 'openqms-r5-sandbox', 'r5-${{ github.run_id }}-${{ github.run_attempt }}',
+    ]
     command=next(step['run'] for step in job['steps'] if step.get('name','').startswith('Run mandatory R5'))
     assert 'tests.ci.r5_native_gate' in command and '$RUNNER_TEMP/openqms-r5-native-job.json' in command
     assert 'continue-on-error' not in job

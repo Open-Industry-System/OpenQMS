@@ -300,6 +300,10 @@ D4 仍可编辑且已有根因时，[助手工具目录](../backend/app/services
 
 运行仍需默认关闭的任务/受控执行总开关、已批准固定安装、不可变模型部署、受控 profile、受管工件与实时授权同时满足。`R6_GENERATION_ENABLED` 自身默认 true，只有总准入全部满足才生效；置 false 仅停止新生成。代码与本地演练不代表生产启用。public 当前 R6 增量为 `20261116_r6_local_capa_sources`，tenant 为 `tv024_r6_local_capa_sources`，已发布增量不可重写；本分支未合入当前 main 的安全迁移，未来合并需追加 public merge revision 并重新做组合回归。切换与回退步骤见 [R6 操作说明](development/r6-entry-switch-operations.md)；C6–C11 证据见 [R6 台账](development/r6-entry-switch.md)及[实施计划](superpowers/plans/2026-11-15-r6-d4-d5-entry-switch.md)。
 
+### R7：8D 到 FMEA 影响评估
+
+试点以正式 D4/D5 材料和同工厂、同产品线的批准快照为依据。启用自动模式后，应用后台核对已登记报告的正式材料、根因归属和候选 DFMEA、PFMEA 的版本，按文件复用 R7 任务和租约。同一报告可将一份 DFMEA 和一份 PFMEA 配对并行，整批占用一个执行人名额，每份文件各占一个租户和全库名额。只有一个可用名额时顺序执行。各文件使用独立的租户会话。Pi 驱动执行，平台复核跨模块来源、读取预算、快照及终态。报告页面轮询只读取获准结果。工程决策独立追加到 `fmea_impact_decisions`，实际修订和审批沿用 FMEA 流程。原手动 PFMEA 试点适用于未登记自动模式的报告。 [运行契约](../backend/app/services/agent_runtime/README.md#自动评估与工程决策) · [产品流程](superpowers/specs/2026-12-28-8d-fmea-impact.md)
+
 ### 4.7 租户事务与独立迁移
 
 多租户业务会话在每次事务开始时重新获取共享事务锁，校验 `public.tenants` 的 active 状态、schema 与 generation，然后设置仅含租户 schema 和 `pg_catalog` 的 `SET LOCAL search_path`。跨 commit 的请求和后台任务沿用捕获的 generation；维护或重建后，旧绑定拒绝继续执行。单租户模式显式使用 public；多租户模式不回退 public。

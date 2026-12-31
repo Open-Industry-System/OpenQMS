@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>8D 报告 · FMEA 自动影响评估</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#18273a;font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",sans-serif}
+header,.row,.split,.step,footer{display:flex;align-items:center;gap:14px}.split,header,footer{justify-content:space-between}
+header{padding:13px 4vw;background:#10263b;color:white}header strong{letter-spacing:.3px;font-size:18px}header .row{font-size:13px;color:#c7d6e7}header b{color:#48dbce}header select{color:white;background:#233c53;border-color:#527086;font-size:14px;padding:5px}
+main{max-width:1240px;margin:22px auto;padding:0 28px}small,.muted,dt{color:#566a80}small{font-size:13px}
+h1,h2,h3,p{margin:0}h1{font-size:26px;margin:5px 0}h2{font-size:18px}h3{font-size:16px}p{margin-top:6px}button,select{font:inherit;border:1px solid #b9c8d4;background:white;color:#16415a;border-radius:7px;padding:8px 14px;cursor:pointer}button{white-space:nowrap;font-weight:550}
+button:hover,select:hover{border-color:#087b74}button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #1677ff;outline-offset:3px}
+button.primary{background:#006e68;color:white;border-color:#006e68}button.primary:hover{background:#035952}button:disabled{background:#e5ebef;color:#53657a;border-color:#d3dfe6;cursor:default}
+button.link{border:0;color:#006c66;padding:4px 2px;background:transparent}button.link:hover{text-decoration:underline}
+.steps{display:flex;margin:20px 0;gap:6px}.step{flex:1;gap:7px;color:#597083;font-size:13px}.step:after{content:"";height:1px;flex:1;background:#ced9e1}.step:last-child{flex:0 0 auto}.step:last-child:after{display:none}
+.step b{display:grid;place-items:center;border-radius:50%;color:#51657c;width:28px;height:28px;font-size:12px;background:#e5ebf1}
+.step.done b{background:#d4ede9;color:#00675f}.step.current b{background:#00746c;color:white}.current{color:#0b5c57;font-weight:650}
+.card,article{border:1px solid #dce4ea;border-radius:12px;background:white;padding:22px 24px}
+.tag{font-size:12px;padding:2px 8px;border-radius:5px;color:#07685d;background:#d9f2ea;font-weight:550;display:inline-block;white-space:nowrap}.warn{color:#87500b;background:#fff0ce}.info{background:#e5efff;color:#2454a4}
+article{margin-top:16px;padding:16px 18px;border-radius:8px}article p{font-size:14px}.record{border-top:1px solid #e1e8ec;margin-top:18px;padding-top:14px}
+dt{font-size:13px}dd{margin:3px 0 15px}dl{margin-bottom:0}aside p{font-size:14px}footer{font-size:13px;color:#53657a;padding:14px 0;flex-wrap:wrap}
+dialog{width:min(560px,100%);height:100dvh;max-width:none;max-height:none;margin:0 0 0 auto;border:none;padding:0;color:inherit}
+dialog::backdrop{background:#0a20394a}dialog[open]{display:flex;flex-direction:column}
+dialog .head{padding:18px 24px;border-bottom:1px solid #dce4ea}dialog .head button{font-size:26px;line-height:1;padding:5px 9px;border:0}
+#body{padding:24px;overflow-y:auto}#body>section+section{margin-top:24px}#body>p{font-size:14px;color:#506478}
+.note{padding:14px;background:#f0f5f9;border-radius:8px;font-size:14px;margin-top:14px;overflow-wrap:anywhere}.note.warn{background:#fff5de}
+details{font-size:14px;margin-top:12px}summary{cursor:pointer;color:#036860;font-weight:600}
+progress{accent-color:#00766d;width:100%;margin:22px 0 10px}
+[hidden]{display:none!important}
+.grid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(375px,1fr);gap:20px;align-items:start}
+aside,.stack{display:grid;gap:16px}
+.card{padding:18px 21px}
+dl{display:grid;grid-template-columns:74px 1fr;gap:5px;margin:12px 0 0;font-size:14px}
+dd{margin:0}dt{font-size:14px}
+#impact{border-color:#94c9bf;box-shadow:0 3px 12px #0066580a}
+.item{border-top:1px solid #e3e8ed;padding-top:13px;margin-top:13px}
+.item p{font-size:14px;margin:6px 0 9px}
+.item button{font-size:14px;padding:6px 12px}
+.item button.link{padding:4px 0}
+.item .split{gap:8px;flex-wrap:wrap}
+.kind{display:inline-block;font:650 12px/1.8 ui-monospace,monospace;letter-spacing:.25px;color:#2152a4;background:#e8effd;padding:0 6px;border-radius:4px}
+.P{background:#e2f4ef;color:#006552}
+#impact h2{display:flex;align-items:center;gap:7px}
+#impact h2 svg{color:#00766d}
+#jump{display:inline-flex;gap:8px;align-items:center;background:#fff5dd;color:#844600;border:1px solid #efcf97;border-radius:7px;font-size:14px;padding:7px 12px}
+#jump.idle{background:#e6f4f1;color:#08665c;border-color:#bbdcd6}
+#jump:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+#impact:focus{outline:3px solid #10877e;outline-offset:3px}
+#cause p,.muted,.detail p{font-size:14px}
+.detail{padding:14px 0;border-bottom:1px solid #e0e7ec}
+.detail:last-child{border-bottom:0;padding-bottom:0}
+.detail h3{margin-top:6px}
+select,textarea{max-width:100%}
+textarea{font:inherit;resize:vertical;border-radius:7px;width:100%;padding:10px;border:1px solid #a9b9cc;display:block;margin:6px 0 12px}
+#body h3{margin:14px 0 4px}
+#body .summary{background:#eef8f6;padding:14px;border-radius:8px;margin-top:14px}
+#body .row{margin-top:12px}
+#body .record{margin-top:20px}
+#body label{display:block;font-weight:550;margin:12px 0}
+#body button{white-space:normal}
+#body input{accent-color:#006e68}
+h1{line-height:1.38}
+#impact .tag{font-size:13px}
+#live{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#10263b;color:white;padding:12px 16px;border-radius:8px;width:max-content;max-width:92%;box-shadow:0 5px 24px #132e4930}
+#live:empty{display:none}
+#live button{color:#95f3e6;margin-left:12px}
+@media(max-width:960px){main{padding:0 16px}.grid{grid-template-columns:minmax(0,1fr) 350px;gap:12px}.card{padding:16px}.steps .step span{display:none}header strong+span{display:none}}
+@media(max-width:780px){.grid{display:flex;flex-direction:column;align-items:stretch}aside{display:contents}#impact{order:-1}.step:last-child{flex:1}.step{justify-content:center}.step:after{display:none}.steps{margin:14px 0}.split{flex-wrap:wrap;gap:8px}.top{gap:10px}.card{padding:15px}#body,dialog .head{padding:16px}header{flex-wrap:wrap;gap:6px}h1{font-size:21px}main{margin:16px auto}header strong{font-size:16px}header select{max-width:175px}#jump{font-size:13px}#impact h2{font-size:17px}#impact .tag{font-size:12px}.item{padding-top:11px;margin-top:11px}.item .row{gap:7px}#live{bottom:12px}footer{gap:8px}}
+
+.comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+.comparison section{background:#f0f5f9;border-radius:8px;padding:14px}
+.comparison section+section{background:#e5f7f2;color:#075749}
+.comparison p{font-size:14px}
+dialog{width:min(680px,100%)}
+#body .row,.split{flex-wrap:wrap}
+#body .tracking{display:flex;gap:14px;flex-wrap:wrap;border:1px solid #a9b9cc;padding:12px;border-radius:8px}
+#body .tracking span{display:block;font-size:13px;color:#53657a}
+#body .tracking b{display:block}
+#theme{background:transparent;color:white;font-size:13px;padding:4px 8px}
+.dark{background:#0b0d12;color:#f0f2f5;color-scheme:dark}
+.dark .card,.dark article,.dark dialog,.dark button:not(.primary,.link,#jump),.dark .note,.dark .comparison section:first-child{background:#14161d;border-color:#343948;color:inherit}
+.dark .comparison section+section,.dark .summary{background:#15363a!important;color:#cffbf5}
+.dark .note.warn{background:#392e14;color:#f8de96}
+.dark .step,.dark .step.current,.dark .muted,.dark small,.dark dt,.dark footer,.dark #body .tracking span{color:#b4bfd1}
+.dark .link,.dark #impact h2 svg{color:#60e9ed}
+.dark .item,.dark .record,.dark .detail,.dark .head{border-color:#343948}
+.dark .primary{background:#00e5ff;color:#122634;border-color:#00e5ff}
+.dark .kind,.dark .info{background:#142b56;color:#b2cbff}
+.dark .P,.dark .tag:not(.warn,.info){background:#10352d;color:#acfaee}
+.dark .tag.warn,.dark #jump:not(.idle){background:#392e14;color:#f8de96}
+@media(max-width:560px){.comparison{grid-template-columns:1fr}header .row{flex-wrap:wrap;gap:8px}}
+</style>
+<header>
+<div class="row"><strong>Open<b>QMS</b></strong><span>／　客户质量　／　8D 报告</span></div>
+<div class="row"><label for="scene">原型走查</label><select id="scene">
+<option value="both">设计与过程并存</option><option value="design">仅产品设计根因</option>
+<option value="process">仅制造过程根因</option><option value="auto" selected>D5 采纳后自动评估</option>
+<option value="early">等待采纳 D5</option><option value="unknown">根因归属待确认</option>
+<option value="gap">设计证据不足</option><option value="empty">缺少 DFMEA 批准版</option>
+<option value="failed">过程评估失败</option><option value="version">设计文件换版</option>
+<option value="reader">同事只读审阅</option><option value="off">无可见权限</option>
+<option value="closed">归档后只读</option><option value="verify">等待 D4 验证</option></select><button id="theme">切换明暗</button></div></header>
+<main>
+<div class="split top">
+<div><small>8D-0268　 /　制动器装配线</small><h1>耐久试验后支架紧固件松动</h1></div>
+<button id="jump" hidden></button>
+</div>
+<div class="steps" id="steps"></div>
+<div class="grid">
+<div class="stack">
+<section class="card" id="d5" tabindex="-1"><div class="split"><h2>D5　永久纠正措施</h2><small id="count"></small></div>
+<div id="measures"></div></section>
+<section class="card"><div class="split"><h2>D4　根因验证</h2><small id="verified">已验证</small></div>
+<div id="cause"></div></section>
+</div>
+<aside>
+<section class="card" id="info"><h2>报告信息</h2>
+<dl><dt>编号</dt><dd>8D-0268</dd><dt>状态</dt><dd id="status">永久纠正措施 · D5</dd><dt>严重等级</dt><dd>一般</dd><dt>期限</dt><dd>2027 年 1 月 8 日</dd><dt>关联 FMEA</dt><dd id="linked"></dd><dt>供应商</dt><dd>未关联</dd></dl></section>
+<section class="card" id="impact" tabindex="-1" aria-label="FMEA 影响评估"></section>
+</aside></div>
+<footer><span>交互原型 · 合成数据 · 决策仅在本次走查中保留</span><button class="link" id="reset">重置当前场景</button></footer>
+</main>
+<div role="status" id="live"></div>
+<dialog aria-labelledby="title"><div class="split head"><h2 id="title">评估详情</h2><button aria-label="关闭" id="close">×</button></div><div id="body"></div></dialog>
+<script>
+const $=id=>document.getElementById(id), dialog=document.querySelector('dialog')
+const data={
+ D:{type:'DFMEA',domain:'产品设计',name:'支架连接结构',doc:'DFMEA-BRK-012',version:'v2.0',
+ cause:'连接面刚度不足，振动后夹紧力下降。',proof:'台架复现 · 按规定扭矩装配后仍发生松动，增加连接面刚度后未复现。',
+ action:'增加支架连接面的刚度，补充振动耐久验证。',node:'连接结构 · 夹紧力保持',
+ evidence:'现有设计验证仅覆盖静载条件，未覆盖振动后的夹紧力保持能力。',
+ suggestion:'补充振动后夹紧力衰减的失效原因和耐久验证要求。',short:'支架连接结构缺少振动耐久验证，建议补充设计控制。'},
+ P:{type:'PFMEA',domain:'制造过程',name:'支架总装',doc:'PFMEA-BRK-004',version:'v1.0',
+ cause:'换型后沿用上一批次的扭矩程序，设备未核对工单。',proof:'生产记录 · OP40 控制器的程序号与当前工单不一致，换型试验可复现。',
+ action:'按工单锁定拧紧程序，程序不匹配时禁止启动。',node:'OP40 · 支架拧紧',
+ evidence:'预防控制规定操作员开机前核对程序，未覆盖换型后自动校验。',
+ suggestion:'在 OP40 增加程序号与工单的自动校验和启动联锁。',short:'OP40 换型后可能选错扭矩程序，建议增加工单校验。'}
+}
+const kinds=k=>'<span class="kind '+k+'">'+data[k].type+'</span>'
+const btn=(label,act,k='',cls='link')=>'<button type="button" class="'+cls+'" data-action="'+act+'" data-key="'+k+'">'+label+'</button>'
+const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const tag=(text,c='')=>'<span class="tag '+c+'">'+text+'</span>'
+const icon='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 3 2 5-7m-5 0h5v5"/></svg>'
+let scene,keys,records,job,notice,hidden
+const version=k=>scene==='version'&&k==='D'?'v3.0':data[k].version
+const readOnly=()=>['reader','closed'].includes(scene)
+const states={pending:'建议更新',yes:'待更新',no:'本版不更新',hold:'待核实',gap:'证据不足',empty:'待补批准版',failed:'暂未生成',running:'自动评估中'}
+function init(){
+ clearTimeout(job);clearTimeout(notice);dialog.close();$('body').replaceChildren();$('live').replaceChildren()
+ scene=$('scene').value;hidden=scene==='off'
+ keys=scene==='design'?['D']:scene==='process'?['P']:['D','P']
+ records={D:{state:'pending'},P:{state:'pending'}}
+ if(scene==='auto')keys.forEach(k=>records[k].state='running')
+ if(scene==='version')records.D.state='running'
+ if(['empty','gap'].includes(scene))records.D.state=scene
+ if(scene==='failed')records.P.state='failed'
+ $('status').textContent=scene==='verify'?'根因验证 · D4':scene==='closed'?'已归档':'永久纠正措施 · D5'
+ $('verified').textContent=scene==='verify'?'待验证':'已验证'
+ const early=['early','verify'].includes(scene), unknown=scene==='unknown'
+ $('linked').textContent=scene==='design'?data.D.doc:unknown?'未关联':data.P.doc
+ $('count').textContent=early?'待采纳':'已采纳 '+(unknown?1:keys.length)+' 项'
+ $('steps').innerHTML=['团队','问题','遏制','根因','纠正','验证','预防','关闭'].map((s,i)=>'<div class="step '+(scene==='closed'||i<(scene==='verify'?3:4)?'done':i===(scene==='verify'?3:4)?'current':'')+'"><b>D'+(i+1)+'</b><span>'+s+'</span></div>').join('')
+ $('measures').innerHTML=unknown?'<article>复核紧固件松动原因并完善耐久验证。</article>':keys.map((k,i)=>'<article><div class="row"><small>措施 0'+(i+1)+'</small>'+tag(early?'待采纳':'已采纳',early?'warn':'')+'</div><p>'+data[k].action+'</p></article>').join('')
+ $('cause').innerHTML=unknown?'<p>振动后夹紧力下降。已有记录无法区分设计刚度与装配扭矩的影响。</p>':keys.map(k=>'<div class="detail">'+tag(data[k].domain,k==='D'?'info':'')+'<h3>'+data[k].cause+'</h3><p class="muted">'+data[k].proof+'</p></div>').join('')
+ render()
+ if(scene==='auto'||scene==='version')job=setTimeout(()=>{
+  if(hidden)return
+  keys.forEach(k=>{if(records[k].state==='running')records[k].state='pending'})
+  render()
+  $('live').innerHTML=(scene==='auto'?'FMEA 评估完成，有两份文件待决策。':'DFMEA 新版评估已完成。')+btn('查看结果','jump')
+  notice=setTimeout(()=>$('live').replaceChildren(),6000)
+ },3200)
+}
+function item(k){
+ const v=data[k],r=records[k],s=r.state
+ const explanation={running:scene==='version'?'批准版已变更，正在重新评估。旧版结论仅供追溯。':'正在核对已验证的根因和已采纳的纠正措施。',
+ empty:'未找到适用的 DFMEA 批准版。请核对设计文件和批准范围。',
+ gap:'缺少连接结构与振动验证范围的对应记录，尚不能判断是否需要更新。',
+ failed:'本轮未生成过程评估结果。系统将重试，设计评估仍可审阅。',
+ yes:'已决定更新，等待责任人按正式流程修订。',no:'本次决定不更新，已记录理由。',hold:'尚需核实，已记录待补充事项。'}
+ const label=readOnly()?'查看依据':({pending:'判断是否更新',yes:'查看后续步骤',no:'查看决策',hold:'继续核实',gap:'查看缺口'})[s]
+ const available=['pending','hold','yes','no','gap'].includes(s)
+ const heading=r.follow||states[s]
+ return '<div class="item"><div class="split"><div class="row">'+kinds(k)+'<b>'+v.domain+'</b></div>'+tag(heading,['pending','hold','gap','empty','failed'].includes(s)&&!readOnly()?'warn':'')+'</div>'+
+ '<p>'+(r.follow?'请核对新版的控制内容和验证记录。':explanation[s]||v.short)+'</p><div class="split"><small>'+(s==='empty'?'待匹配文件':v.doc+' · '+version(k))+'</small>'+
+ (available?btn(label,'review',k,s==='pending'&&!readOnly()?'primary':'link'):'')+'</div></div>'
+}
+function render(){
+ const panel=$('impact'),jump=$('jump')
+ if(hidden){panel.hidden=jump.hidden=true;panel.replaceChildren();jump.textContent='';$('live').replaceChildren();return}
+ panel.hidden=false
+ const waiting=keys.filter(k=>records[k].state==='pending').length
+ const todo=keys.some(k=>['hold','gap','empty','yes','failed'].includes(records[k].state))
+ let hint='',html='',alert=false
+ if(scene==='verify'){hint='等待 D4 验证';html='<p>先核实根因及证据，再结合正式采纳的 D5 措施评估。</p>'}
+ else if(scene==='early'){hint='等待 D5 采纳';html='<p class="muted">采纳纠正措施后，系统将根据已验证的根因自动评估对 FMEA 的影响。</p>'}
+ else if(scene==='unknown'){hint='待确认根因归属';alert=true;html='<p>请在 D4 核实松动来自产品设计、制造过程，还是两者共同作用。确认后将自动评估。</p>'+btn('查看 D4 根因','cause')}
+ else{
+  hint=scene==='closed'?'归档记录':readOnly()?'仅供审阅':waiting?waiting+' 份待决策':keys.some(k=>records[k].state==='running')?'自动评估中':todo?'有待跟进事项':'已完成决策'
+  alert=!readOnly()&&(waiting>0||todo)
+  html=keys.map(item).join('')
+  if(scene==='version')html+='<div class="record">'+btn('查看 DFMEA v2.0 历史评估','history')+'</div>'
+ }
+ jump.hidden=scene==='early';jump.textContent='FMEA · '+hint;jump.className=alert?'':'idle'
+ panel.innerHTML='<div class="split"><h2>'+icon+'FMEA 影响评估</h2>'+tag(hint,alert?'warn':'')+'</div>'+html
+}
+function show(title,html){
+ $('title').textContent=title;$('body').innerHTML=html;$('body').scrollTop=0
+ if(!dialog.open)dialog.showModal()
+ $('close').focus()
+}
+function review(k,again=false){
+ const v=data[k],r=records[k],s=r.state
+ const gap=s==='gap'
+ const evidence=gap?'<div class="note warn">尚缺设计验证记录与该连接结构的对应依据。请核对振动试验的适用范围，补齐正式依据后系统重新评估。</div>':
+ '<h3>'+v.node+'</h3><div class="comparison"><section><b>批准版现有控制</b><p>'+v.evidence+'</p></section><section><b>建议调整</b><p>'+v.suggestion+'</p></section></div>'
+ const details='<h3>D4 · '+v.domain+'根因</h3><p>'+v.cause+'</p><p class="muted">'+v.proof+'</p><h3>D5 · 已采纳措施</h3><p>'+v.action+'</p>'+
+ (gap?'':'<h3>失效链</h3><p>'+v.node+' → 紧固件松动 → '+v.cause+'</p>')
+ let decision=''
+ if(readOnly())decision='<p>当前可查看评估和依据。</p>'+btn('模拟来源撤权','revoke')
+ else if(!gap){
+  if(!again&&['yes','no','hold'].includes(s)){
+   decision='<h3>'+({yes:'已决定更新 · 等待正式修订',no:'本次决定不更新',hold:'待核实'})[s]+'</h3><p>'+esc(r.reason)+'</p>'
+   if(s==='yes'){
+    const action=({草稿:'模拟保存并送审',送审:'模拟经理批准',换版:'返回 D7 核对落实证据'})[r.step]||'前往 FMEA 修订'
+    decision='<h3>修订跟进</h3><div class="tracking"><div><span>人工决定</span><b>需要更新</b></div><div><span>正式修订</span><b>'+(r.follow||'待更新')+'</b></div><div><span>风险处理</span><b>待人工核对</b></div></div><p>'+esc(r.reason)+'</p><div class="note">决定仅针对 '+version(k)+'。请核对修订范围、正式批准版和验证记录，再在 D7 确认落实。</div>'+btn(action,'revision',k)
+   }
+   if(s==='hold')decision+=btn('重新决策','resume',k)
+   decision+= '<div class="row">'+btn('返回报告','back',k,'primary')+'</div>'
+  }else decision='<form id="decision"><h3>是否更新这份 '+v.type+'？</h3>'+
+   '<label><input type="radio" name="choice" required value="yes"> 需要更新，待正式修订</label>'+
+   '<label><input type="radio" name="choice" value="no"> 本次不更新</label>'+
+   '<label><input type="radio" name="choice" value="hold"> 待核实，保留提醒</label>'+
+   '<label for="reason" id="prompt">决策说明</label><textarea rows="2" id="reason" maxlength="300" placeholder="记录判断依据或待核实事项"></textarea>'+
+   '<small>仅记录本次决定，不会自动修改 '+v.type+'。</small><div class="row"><button class="primary" type="submit">保存决定</button>'+btn('稍后处理','back',k)+'</div></form>'
+ }
+ show(v.type+' · '+v.name,'<small>'+v.doc+'　批准版 '+version(k)+'</small>'+evidence+details+'<div class="record">'+decision+'</div>')
+ const form=$('decision')
+ if(form){
+  form.onchange=()=>{$('reason').required=form.elements.choice.value!=='yes';$('prompt').textContent=({no:'本次不更新的理由（必填）',hold:'待核实事项（必填）',yes:'修订说明（选填）'})[form.elements.choice.value]}
+  form.onsubmit=e=>{
+   e.preventDefault()
+   const choice=form.elements.choice.value,reason=$('reason').value.trim()
+   if(!choice||hidden||readOnly()||records[k]!==r)return
+   if(choice!=='yes'&&!reason){$('reason').focus();return}
+   records[k]={state:choice,reason:reason||v.suggestion}
+   render();review(k)
+  }
+ }
+}
+function jumpTo(id){
+ const node=$(id);node.tabIndex=-1;node.focus({preventScroll:true});node.scrollIntoView({block:'center'});$('live').replaceChildren()
+}
+document.body.classList.toggle('dark',matchMedia('(prefers-color-scheme: dark)').matches)
+$('theme').onclick=()=>document.body.classList.toggle('dark')
+$('scene').onchange=init;$('reset').onclick=init;$('jump').onclick=()=>jumpTo('impact')
+$('close').onclick=()=>dialog.close()
+dialog.onclose=()=>{$('body').replaceChildren();if(hidden)$('scene').focus();else if(document.activeElement===document.body)$('impact').focus({preventScroll:true})}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-action]')
+ if(!b||hidden)return
+ e.preventDefault()
+ const k=b.dataset.key
+ switch(b.dataset.action){
+  case 'jump':jumpTo('impact');break
+  case 'cause':jumpTo('cause');break
+  case 'review':review(k);break
+  case 'revision':{
+   const r=records[k],v=data[k]
+   if(!r.step){
+    show(v.doc+' · 正式修订','<p>原型模拟 · 编辑权限</p><h3>修订原因</h3><p>8D-0268　'+esc(r.reason)+'</p><div class="row">'+btn('模拟开启修订','draft',k,'primary')+btn('取消','back')+'</div>')
+   }else if(r.step==='换版'){
+    show('D7 · 防止再发生','<p>比对新批准版和验证记录，核实本次风险是否得到处理。审批不代替 D7 确认。</p>'+btn('返回报告','back'))
+   }else{
+    r.step=r.step==='草稿'?'送审':'换版';r.follow=r.step==='送审'?'已送审':'新版已批准';render();review(k)
+   }
+   break
+  }
+  case 'draft':records[k].step='草稿';records[k].follow='修订草稿';render();review(k);break
+  case 'history':
+   show('DFMEA · 历史评估','<small>DFMEA-BRK-012 · 批准版 v2.0</small><div class="note warn">此版本已过期。当前评估使用 v3.0。</div><h3>原建议</h3><p>'+data.D.suggestion+'</p><h3>当时的决定 · 需要更新</h3><p>在下一次修订时核对耐久验证要求。该决定仅适用于 v2.0。</p>')
+   break
+  case 'back':dialog.close();break
+  case 'resume':review(k,true);break
+  case 'revoke':hidden=true;records={};render();show('评估暂不可用','<p>当前无法查看评估，请返回报告。</p>');break
+ }
+})
+init()
+</script>
+</html>

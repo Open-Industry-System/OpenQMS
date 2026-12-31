@@ -12,6 +12,7 @@ interface AgentTaskContextValue {
   credential: string;
   scope: string;
   selectedTask: AgentTask | null;
+  reportId: string | null;
   currentReportId: string | null;
   setCurrentReportId: (id: string | null) => void;
   creationReportId: string | null;
@@ -68,7 +69,8 @@ function IdentitySession({ children, identity, credential }: {
   const [requestEpoch, setEpoch] = useState(0);
   const { canCreate } = usePermission();
   const canStart = canCreate("agent_task");
-  const currentReportId = canStart && available && report?.scope === scope ? report.id : null;
+  const reportId = available && report?.scope === scope ? report.id : null;
+  const currentReportId = canStart ? reportId : null;
   useEffect(() => {
     const reset = () => {
       setAvailable(false);
@@ -92,6 +94,7 @@ function IdentitySession({ children, identity, credential }: {
     credential,
     selectedTask,
     scope,
+    reportId,
     currentReportId,
     setCurrentReportId,
     creationReportId: creating ? currentReportId : null,
@@ -120,8 +123,8 @@ function IdentitySession({ children, identity, credential }: {
 }
 export function useAgentTaskContext(reportId?: string) {
   const context = useContext(Context);
-  const register = context?.available && context.canStart ? context.setCurrentReportId : undefined;
-  // Only a loaded report owns a creation target. Navigation never selects or clears an existing task.
+  const register = context?.available ? context.setCurrentReportId : undefined;
+  // Only a loaded report owns report-bound views. Navigation preserves the selected task.
   useLayoutEffect(() => {
     if (!register || !reportId) return;
     register(reportId);
