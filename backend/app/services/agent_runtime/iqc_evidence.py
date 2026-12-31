@@ -263,8 +263,10 @@ async def save_worker_result(db, identity, body):
         "idempotency_key": key, "event_type": "query_completed", "receipt_ids": receipts,
         "payload": {"stage": "来料异常取证", "completed": len(receipts), "total": len(receipts)},
     }, commit=False)
+    # Keep the second query event scoped to its own reads. The combined
+    # result also needs the two verified D4 sources from this exact run.
     await readonly_delivery.save_result(db, current, {
-        "idempotency_key": key, "receipt_ids": receipts,
+        "idempotency_key": key, "receipt_ids": [*body.receipt_ids, *receipts],
         "payload": {
             "explanations": ["已按核对清单读取来料异常依据。根因仍需验证，草稿须单独确认。"],
             "support": support,

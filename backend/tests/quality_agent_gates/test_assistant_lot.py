@@ -119,6 +119,27 @@ async def test_real_pi_lot_receipts_and_safe_followup(db, admin_client, investig
     assert doc.version == 5 and cp.version == 6 and current.defect_qty == 3
 
 
+async def test_lot_draft_followup_requires_a_separate_task_and_formal_handoff(db, admin_client, investigation):
+    _, current, doc, cp, _ = investigation
+    before = await db.scalar(select(func.count()).select_from(AgentTask))
+    initial = (await admin_client.post(CHAT, json=QUESTION)).json()
+    receipt = initial["investigation"]["receipt"]
+    for question, expected in [
+        ("帮我起草 SCAR 和 PFMEA 修订草稿", ("未写入草稿", "核对关联 8D", "按拒收记录起草", "控制计划影响")),
+        ("直接发出 SCAR 并提交修订", ("只核对了来料记录", "有权人员")),
+    ]:
+        response = await admin_client.post(CHAT, json={"question": question, "lot_receipt": receipt})
+        assert response.status_code == 200
+        data = response.json()
+        assert data["actions"] == [] and all(text in data["answer"] for text in expected)
+        assert data["investigation"]["linked_report_id"] == str(current.linked_capa_id)
+    other = (await admin_client.post(CHAT, json={"question": "为 L1106 生成 SCAR 草稿"})).json()
+    assert other["investigation"]["linked_report_id"] is None
+    assert "独立任务" not in other["answer"] and "未写入草稿" in other["answer"]
+    assert await db.scalar(select(func.count()).select_from(AgentTask)) == before
+    assert doc.version == 5 and cp.version == 6
+
+
 @pytest.mark.parametrize("change", ["order", "material", "permission"])
 async def test_lot_production_is_bound_to_inspection_and_rechecked(db, admin_user, admin_client, investigation, change):
     from app.models.mes import MESProductionOrder

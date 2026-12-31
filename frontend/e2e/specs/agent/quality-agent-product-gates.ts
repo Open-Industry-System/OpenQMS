@@ -431,6 +431,10 @@ test("AG-09 follows the verified inspection to order, defects and effective draw
   await log.getByRole("button", { name: "核对投入工单、过程不良和当时图纸" }).click();
   await expect(log).toContainText("开工时图纸 DWG-SR42 Rev.A");
   await expect(log).toContainText("本检验单对应的生产追溯");
+  await box.fill("帮我起草 SCAR 和 PFMEA 修订草稿");
+  await box.press("Enter");
+  await expect(log).toContainText("本轮未写入草稿");
+  await expect(log).toContainText("跨模块保存须逐项人工确认");
   await log.getByRole("button", { name: "核对关联 8D 的取证范围" }).last().click();
   const launch = log.getByRole("button", { name: "发起独立取证任务" });
   await expect(launch).toBeDisabled();
@@ -448,6 +452,18 @@ test("AG-09 follows the verified inspection to order, defects and effective draw
   expect(worker.code).toBe(0);
   expect(worker.output?.task_id).toBe(task.task_id);
   const sidebar = drawer(page);
+  const material = sidebar.getByRole("region", { name: "调查材料", exact: true });
+  await material.getByRole("button", { name: "调查材料草稿" }).click();
+  await material.getByRole("button", { name: "申请保存调查材料" }).click();
+  const reference = material.getByText(/^IQC IQC-2026-0118 · 批次 L1120 · 抽检 32 · 不良 3 ·/);
+  await expect(reference).toBeVisible();
+  for (const text of ["供应商 SUP-0028", "PFMEA PFMEA-PV42 v1", "控制计划 CP-PV42 v6"]) {
+    await expect(material.getByText(text, { exact: true })).toBeVisible();
+  }
+  await material.getByRole("button", { name: "批准保存材料" }).click();
+  await expect(material.getByText("已保存 · 人工批准", { exact: true })).toBeVisible();
+  await material.getByText("打开调查材料", { exact: true }).click();
+  await expect(reference).toBeVisible();
   await sidebar.getByRole("button", { name: "PFMEA 控制措施修订" }).click();
   await sidebar.getByLabel("工序", { exact: true }).selectOption("op20");
   await sidebar.getByLabel("失效模式与原因").selectOption("cause-a");
@@ -461,6 +477,8 @@ test("AG-09 follows the verified inspection to order, defects and effective draw
   await expect(sidebar.getByLabel("问题描述")).toHaveValue(/L1120.*32 件.*3 件/);
   await sidebar.getByRole("button", { name: "关闭任务侧栏" }).click();
   await expect(chat).toBeVisible();
+  await expect(log).toContainText("本轮未写入草稿");
+  await log.getByText("查看生产追溯与来源").click();
   await expect(log).toContainText("P1123");
   await chat.getByRole("button", { name: /结束调查/ }).click();
   await expect(log).not.toContainText("P1123");

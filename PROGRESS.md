@@ -1,3 +1,10 @@
+## 质量工作台与 Agent 原型联合验收 · 2026-12-31
+
+- 从[工作台](docs/user-stories/US-E2E-06-quality-workbench/quality-workbench-human-gates.md)打开助手，按批次核对来料、供方历史、已批准的 PFMEA 与控制计划。沿收货关系查 ERP、MES 和开工时的 PLM 版本，历史措施仅作对照。没有关联报告的异常来料先按 IQC 原有条件发起 8D，预填 D2 后仍从 D1 开始。
+- [AG-09](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-09-集成部分失败仍能回答已查到的部分) 在直接关联拒收记录的报告上接续[受管取证](docs/development/agent-local-trial.md#来料异常取证)。最新结果保留同次运行的两条 D4 回执和各项来料回执。材料可按任务模式保存，SCAR 和 PFMEA 仍逐项确认，控制计划仅在批准后核对差异。正式提交、批准和风险核实沿用业务流程。
+- #119 汇集 #111 至 #118，#121 以 #90 为基础。联合分支同时接入 #119、#120 和 #121，采用[公共库与租户合并版本](docs/architecture.md)。分别部署两条迁移前需核对版本，避免只应用一支就开放全部功能。
+- 下一步在已登记的独占环境使用受信中继复验模型选择、审核结果和撤权。按真实报告核对适用文件并由员工验收。开发环境的受控试用不代表共享站已启用。
+
 ### 2026-12-31 — PR #90 对齐自动评估与 D3 历史
 
 - 在[PR #90](https://github.com/Open-Industry-System/OpenQMS/pull/90)接入下述自动评估。仅限宿主明确登记的报告与候选文件，按已验证 D4 和正式采纳的 D5 评估。未启用试点的环境不调用模型。

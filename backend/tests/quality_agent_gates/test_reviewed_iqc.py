@@ -39,7 +39,7 @@ async def owned_local_trial(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-async def reviewed(local_trial_server):
+async def reviewed(local_trial_server):  # noqa: F811
     case = local_trial_server
     common = dict(factory_id=case.factory_id, product_line_code=case.line)
     async with case.session() as db:
@@ -113,7 +113,9 @@ async def run_worker(case, tmp_path, body, *, retry=False):
     assert events[0]["sources"] == first["sources"]
     if retry:
         assert len(events) == 2 and events[1]["event_type"] == "query_completed"
-        assert events[1]["sources"] == last["sources"]
+        assert len(last["sources"]) == len(first["sources"]) + len(events[1]["sources"])
+        assert {s["receipt_id"] for s in last["sources"]} == {
+            s["receipt_id"] for s in first["sources"] + events[1]["sources"]}
     else:
         assert len(events) == 1
     return path, last
@@ -130,7 +132,13 @@ async def test_ag_06_fixed_worker_delivers_one_reviewed_result_for_both_drafts(r
             AgentProjectionReceipt.task_id == case.task_id))).all()
         assert len(ids) == 6
     assert (await case.client.post(BASE, json=case.body | {"reviewed": case.body["reviewed"][:1]})).status_code == 409
-    assert {s["projection_id"]: s["source_object_id"] for s in result["sources"]} == dict(zip(READS, map(str, case.ids)))
+    objects = {s["projection_id"]: s["source_object_id"] for s in result["sources"] if s["projection_id"] in READS}
+    assert objects == dict(zip(READS, map(str, case.ids), strict=True))
+    draft = await case.client.post(f"{path}/investigation-drafts", json=dict(
+        result_id=result["result_id"], expected_mode="manual", idempotency_key=str(uuid4())))
+    assert draft.status_code == 201, draft.text
+    assert draft.json()["status"] == "pending"
+    assert set(draft.json()["receipts"]) == {s["receipt_id"] for s in result["sources"]}
     assert "L1120" in str(result["payload"]["support"])
     inspection, supplier, fmea, _ = map(str, case.ids)
     for route, fields in [

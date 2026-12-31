@@ -262,6 +262,24 @@ def _trace_summary(trace):
 def _focus(reply, question):
     """Summarize only cited facts. Never ask the ordinary model to process evidence."""
     primary = reply.sources[0]
+    # A request in chat is never approval. Only offer the separately authorized
+    # handoff on a direct, readable report relationship.
+    if re.search(r"送审|提交|签发|发出|发布|确认根因|关闭报告|批准修订", question):
+        reply.answer = f"{primary.document_no} · 本轮只核对了来料记录。正式提交、发出和审批请由有权人员在对应单据办理。"
+        return
+    if (re.search(r"起草|拟定|生成|准备|保存|写入|创建|修订", question)
+            and re.search(r"草稿|SCAR|PFMEA|调查材料|待验证", question, re.I)):
+        reply.answer = f"{primary.document_no} · 本轮未写入草稿。"
+        if not reply.investigation.linked_report_id:
+            reply.answer += "请先在检验单核对可用于取证的关联 8D。"
+            return
+        reply.answer += "请先核对关联 8D 的取证范围。获准的独立任务完成后，可用本次回执申请调查材料。"
+        if re.search(r"SCAR", question, re.I):
+            reply.answer += "在「SCAR 草稿」按拒收记录起草，核对供方和更正后的件数。"
+        if re.search(r"PFMEA", question, re.I):
+            reply.answer += "在「PFMEA 控制措施修订」选择工序和现行控制，预览差异与控制计划影响。"
+        reply.answer += "跨模块保存须逐项人工确认。"
+        return
     focus = []
     trace = reply.investigation.production
     if trace and "同类结案" in question and trace.groups[0].lessons:
