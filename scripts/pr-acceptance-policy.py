@@ -329,16 +329,25 @@ def classify_files(files):
 
 
 MODEL = 'gpt-6.3-astra'
+REVIEW_PROTOCOL = 'product-impact-v2'
+# Only these combinations may reach the receipt and the public PR comment.
 REASONS = {
-    'refactor': '内部重构，原有行为保持',
-    'performance': '性能优化，原有行为保持',
-    'bugfix': '按原业务定义修复缺陷',
-    'interaction': '页面展示或交互有变化',
-    'feature': '新增用户功能',
-    'removal': '移除用户功能',
-    'business': '权限或业务流程有变化',
-    'uncertain': '无法确认原有行为保持',
+    'ui_change': ('product', 'interaction', '页面展示、操作或导航有变化'),
+    'feedback': ('product', 'interaction', '用户可见的错误反馈或提示有变化'),
+    'added': ('product', 'feature', '新增用户功能'),
+    'removed': ('product', 'removal', '移除用户功能'),
+    'rule_change': ('product', 'business', '权限、业务流程、规则或业务结果有变化'),
+    'equivalent': ('internal', 'refactor', '内部重构，产品行为保持不变'),
+    'efficiency': ('internal', 'performance', '性能优化，产品结果保持不变'),
+    'existing_guard': ('internal', 'bugfix', '内部补充校验，已知生产调用方已有等效或更严格的检查'),
+    'internal_fix': ('internal', 'bugfix', '内部缺陷修复，用户可见行为保持不变'),
+    'callers': ('unknown', 'uncertain', '缺少判断用户影响所需的调用路径或校验证据'),
+    'contract': ('unknown', 'uncertain', '无法确认业务契约或结果是否变化'),
+    'visibility': ('unknown', 'uncertain', '无法确认页面或错误反馈是否变化'),
+    'injection': ('unknown', 'uncertain', '检测到提示注入，无法可靠判断用户影响'),
 }
+CONTEXT_PREFIX = 'modified · 只读参考资料（非变更，不能引用为证据行）'
+CALLERS = '主线 backend/app 直接调用及紧邻的异常检查（静态检索，不覆盖动态调用）'
 REVIEWABLE = re.compile(
     r'(?:backend/app/(?:utils|services)/[\w./-]+\.py|'
     r'frontend/src/(?:utils|hooks|components|pages)/[\w./-]+\.tsx?)\Z'
@@ -506,7 +515,7 @@ def python_context(inputs, files, main_sha):
         if not callers:
             return
         context = json.dumps({'主线函数': f'{module}.{name}', '主线整数常量': constants,
-                              '主线 backend/app 直接调用及紧邻的异常检查（静态检索，不覆盖动态调用）': callers,
+                              CALLERS: callers,
                               '新增直接调用测试的预期异常（不代表执行结果）': added_exception_tests(files, module, name)},
                              ensure_ascii=False, sort_keys=True)
     except (OSError, subprocess.SubprocessError, ValueError, SyntaxError, RecursionError):
@@ -514,28 +523,40 @@ def python_context(inputs, files, main_sha):
     if SENSITIVE.search(context) or len(context.encode()) > 6000:
         return
     # The relay accepts three string fields. Keep patch evidence and numbering intact.
-    enriched = dict(item, status='modified · 只读参考资料（非变更，不能引用为证据行）' + context)
+    enriched = dict(item, status=CONTEXT_PREFIX + context)
     if len(json.dumps([enriched])) <= REVIEW_LIMIT:
         inputs[0] = enriched
 
 
 def review_key(pr, inputs, main_sha):
-    identity = [MODEL, pr['base']['repo']['full_name'], pr['number'],
+    identity = [REVIEW_PROTOCOL, MODEL, pr['base']['repo']['full_name'], pr['number'],
                 main_sha, pr['base']['sha'], pr['head']['sha'], inputs]
     return 'pr-impact-' + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
 def review_decision(answer, inputs):
-    if not isinstance(answer, dict) or set(answer) != {'category', 'file', 'line'}:
+    if not isinstance(answer, dict) or set(answer) != {'scope', 'category', 'reason', 'file', 'line'}:
         raise ValueError('invalid review fields')
-    category, path, line = answer['category'], answer['file'], answer['line']
-    patch = next((f['patch'] for f in inputs if f['filename'] == path), '')
-    lines = patch.split('\n')
-    if (not isinstance(category, str) or category not in REASONS or type(line) is not int
-            or not 1 <= line <= len(lines) or not lines[line - 1].startswith(('+', '-'))):
+    code, path, line = answer['reason'], answer['file'], answer['line']
+    if not isinstance(code, str) or code not in REASONS:
+        raise ValueError('invalid review reason')
+    scope, category, description = REASONS[code]
+    if (answer['scope'], answer['category']) != (scope, category):
+        raise ValueError('inconsistent review result')
+    item = next((f for f in inputs if f['filename'] == path), None)
+    lines = item['patch'].split('\n') if item else []
+    if type(line) is not int or not 1 <= line <= len(lines) or not lines[line - 1].startswith(('+', '-')):
         raise ValueError('missing review evidence')
-    reason = f'{MODEL} 判断为{REASONS[category]}（`{path}` 差异第 {line} 行）'
-    if category not in {'refactor', 'performance', 'bugfix'}:
+    if code == 'existing_guard':
+        status = item['status']
+        if len(inputs) != 1 or not status.startswith(CONTEXT_PREFIX):
+            raise ValueError('missing caller context')
+        callers = json.loads(status.removeprefix(CONTEXT_PREFIX))[CALLERS]
+        if not callers or not all(call['guard'] for call in callers):
+            raise ValueError('missing caller guards')
+        description += f'，覆盖检索到的 {len(callers)} 处直接调用'
+    reason = f'{MODEL} 判断为{description}（`{path}` 差异第 {line} 行）'
+    if scope != 'internal':
         return Decision(True, reason)
     # An AI maintenance classification cannot override direct interaction evidence.
     for file in inputs:

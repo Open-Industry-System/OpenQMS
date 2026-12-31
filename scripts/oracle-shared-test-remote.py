@@ -654,7 +654,11 @@ def review_pr(request, preview):
     if result.returncode or len(result.stdout) > 1024:
         raise ValueError('PR review unavailable')
     answer = json.loads(result.stdout, object_pairs_hook=distinct_fields)
-    if (not isinstance(answer, dict) or set(answer) != {'category', 'file', 'line'}
+    if (not isinstance(answer, dict) or set(answer) != {'scope', 'category', 'reason', 'file', 'line'}
+            or answer['scope'] not in ('internal', 'product', 'unknown')
+            or answer['reason'] not in ('ui_change', 'feedback', 'added', 'removed', 'rule_change',
+                                        'equivalent', 'efficiency', 'existing_guard', 'internal_fix',
+                                        'callers', 'contract', 'visibility', 'injection')
             or answer['category'] not in ('interaction', 'feature', 'removal', 'business', 'uncertain',
                                           'refactor', 'performance', 'bugfix')
             or answer['file'] not in [item['filename'] for item in files]
