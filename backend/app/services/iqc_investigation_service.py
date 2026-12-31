@@ -1,4 +1,5 @@
-"""Prepare scoped IQC advice. The only confirmation releases text for copying."""
+"""Prepare IQC advice and hand a reviewed description to the formal IQC workflow."""
+import hmac
 import json
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -9,6 +10,7 @@ from sqlalchemy.orm import aliased
 from app.config import settings
 from app.core.factory_scope import is_factory_visible
 from app.core.permissions import Module, PermissionLevel
+from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inspection_item import IqcInspectionItem
@@ -17,16 +19,17 @@ from app.models.product_line import ProductLine
 from app.models.supplier import SupplierSCAR
 from app.models.user import User
 from app.schemas.iqc_investigation import (
-    InvestigationFacts, InvestigationGap, InvestigationLink, InvestigationPreview, InvestigationRecord, InvestigationStep,
+    InvestigationFacts, InvestigationGap, InvestigationHandoff, InvestigationLink, InvestigationPreview,
+    InvestigationRecord, InvestigationStep,
 )
+from app.services import iqc_inspection_service
 from app.services.agent import pi_agent, provider_adapter
 from app.services.agent.assistant_capacity import inference_slot
 from app.services.agent.delivery import chat_delivery
 from app.services.agent_runtime.control_authority_fence import lock_employee_acl
 from app.services.capa_current_access import current_module_access
-from app.services.capa_d4_material import authorize_root
-from app.services.capa_legacy_capture import authorize_bound_sources
 from app.services.egress_guard import with_delivery_guard
+from app.services.supplier_reference import visible_supplier
 
 _FAMILY_LIMIT = 20
 _LINK_LIMIT = 10
@@ -81,25 +84,17 @@ async def _linked(db, scope, row, family, levels):
     scars = []
     if levels.get(Module.SCAR, PermissionLevel.NONE) >= PermissionLevel.VIEW:
         scars = (await db.execute(select(SupplierSCAR.scar_id, SupplierSCAR.scar_no, SupplierSCAR.capa_ref_id)
-            .where(*_same_supply(SupplierSCAR, row), or_(
-                SupplierSCAR.scar_id.in_([member.linked_scar_id for member in family if member.linked_scar_id]),
-                (SupplierSCAR.source_type == "iqc") & SupplierSCAR.source_id.in_(ids),
-            )).order_by(SupplierSCAR.scar_id).limit(_LINK_LIMIT))).all()
+            .where(*_same_supply(SupplierSCAR, row), SupplierSCAR.source_type == "iqc", SupplierSCAR.source_id.in_(ids))
+            .order_by(SupplierSCAR.scar_id).limit(_LINK_LIMIT))).all()
         links.extend(InvestigationLink(number=scar.scar_no, href=f"/scars/{scar.scar_id}") for scar in scars)
     if levels.get(Module.CAPA, PermissionLevel.NONE) >= PermissionLevel.VIEW:
-        direct = [member.linked_capa_id for member in family if member.linked_capa_id]
-        direct.extend(scar.capa_ref_id for scar in scars if scar.capa_ref_id)
+        direct = [scar.capa_ref_id for scar in scars if scar.capa_ref_id]
         candidates = (await db.scalars(select(CAPAEightD.report_id).where(*_same_supply(CAPAEightD, row), or_(
             CAPAEightD.report_id.in_(direct), CAPAEightD.scar_ref_id.in_([scar.scar_id for scar in scars]),
-            *(CAPAEightD.gate_evidence["sources"].contains([{
-                "kind": "iqc_inspection", "record_id": str(member.inspection_id), "document_no": member.inspection_no,
-            }]) for member in family),
+            *(iqc_inspection_service.matches_capa_source(member) for member in family if member.lot_no),
         )).order_by(CAPAEightD.report_id).limit(_LINK_LIMIT))).all()
         for report_id in candidates:
-            try:
-                await authorize_root(db, scope.user.user_id, report_id)
-                await authorize_bound_sources(db, scope.user.user_id, report_id, d_step="d5")
-            except (PermissionError, LookupError):
+            if not await iqc_inspection_service.readable_capa(db, scope.user.user_id, report_id):
                 continue
             number = await db.scalar(select(CAPAEightD.document_no).where(
                 CAPAEightD.report_id == report_id, *_same_supply(CAPAEightD, row)))
@@ -113,7 +108,8 @@ _MEMBER_COLUMNS = (
     IqcInspection.product_line_code, IqcInspection.supplier_id, IqcInspection.status,
     IqcInspection.inspection_result, IqcInspection.parent_inspection_id, IqcInspection.re_inspection,
     IqcInspection.judged_by, IqcInspection.judged_at, IqcInspection.updated_at,
-    IqcInspection.linked_scar_id, IqcInspection.linked_capa_id,
+    IqcInspection.lot_no, IqcInspection.part_no, IqcInspection.part_revision, IqcInspection.has_safety_defect,
+    IqcInspection.workflow_data["follow_up"].label("follow_up"),
 )
 
 
@@ -125,6 +121,7 @@ class Snapshot:
     links: list[InvestigationLink]
     gaps: list[InvestigationGap]
     draft: str | None
+    can_handoff: bool
 
     def next_steps(self) -> list[InvestigationStep]:
         steps: list[InvestigationStep] = ["review_existing" if self.links else "check_existing"]
@@ -135,7 +132,7 @@ class Snapshot:
         return steps
 
 
-async def _snapshot(db, scope, inspection_id) -> Snapshot:
+async def _snapshot(db, scope, inspection_id, *, for_handoff=False) -> Snapshot:
     if not enabled():
         raise PermissionError
     levels, factories, lines = await current_module_access(db, scope, Module.IQC, PermissionLevel.VIEW)
@@ -143,6 +140,10 @@ async def _snapshot(db, scope, inspection_id) -> Snapshot:
         IqcInspection.inspection_id == inspection_id))).one_or_none()
     await _access(db, scope, anchor, levels, factories, lines)
     if not eligible(anchor):
+        raise PermissionError
+    may_create = (levels[Module.IQC] >= PermissionLevel.EDIT
+                  and levels.get(Module.CAPA, PermissionLevel.NONE) >= PermissionLevel.CREATE)
+    if for_handoff and not may_create:
         raise PermissionError
 
     related = select(IqcInspection.inspection_id, IqcInspection.parent_inspection_id).where(
@@ -154,16 +155,23 @@ async def _snapshot(db, scope, inspection_id) -> Snapshot:
         member.parent_inspection_id == related.c.inspection_id,
     )).where(*_same_supply(member, anchor)))
     bounded = select(related.c.inspection_id).limit(_FAMILY_LIMIT + 1).subquery()
-    family = (await db.execute(select(*_MEMBER_COLUMNS).join(bounded,
+    family_query = select(*_MEMBER_COLUMNS).join(bounded,
         IqcInspection.inspection_id == bounded.c.inspection_id,
-    ).order_by(IqcInspection.re_inspection, IqcInspection.inspection_id))).all()
+    ).order_by(IqcInspection.re_inspection, IqcInspection.inspection_id)
+    if for_handoff:
+        # Judgments, amendments and new child lots lock the parent inspection too.
+        family_query = family_query.with_for_update(of=IqcInspection)
+    family = (await db.execute(family_query)).all()
+    if anchor not in family:
+        raise InvestigationChanged
     complete = (len(family) <= _FAMILY_LIMIT and any(row.parent_inspection_id is None and not row.re_inspection
                                                   for row in family))
     family = family if complete else [anchor]
     # Use only the currently scoped formal inspection. Cap text at selection.
     fact = (await db.execute(select(
         IqcInspection.part_no, IqcInspection.part_name, IqcInspection.lot_no, IqcInspection.sample_qty,
-        IqcInspection.inspection_date, func.left(IqcInspection.defect_description, 1500).label("observation"),
+        IqcInspection.inspection_date, IqcInspection.defect_qty,
+        func.left(IqcInspection.defect_description, 1501).label("observation"),
     ).where(IqcInspection.inspection_id == inspection_id, *_same_supply(IqcInspection, anchor),
             IqcInspection.updated_at == anchor.updated_at))).one_or_none()
     if fact is None:
@@ -173,6 +181,9 @@ async def _snapshot(db, scope, inspection_id) -> Snapshot:
         IqcInspectionItem.factory_id == anchor.factory_id,
     ).order_by(IqcInspectionItem.sort_order, IqcInspectionItem.item_id).limit(10))).all()
     observed = (fact.observation or "").strip()
+    if len(observed) > 1500:
+        # Do not turn a truncated sentence into a formal finding.
+        observed = ""
     if anchor.inspection_result == "concession":
         observed = "" if observed.startswith("让步接收原因: ") else observed.split("; 让步接收: ", 1)[0].strip()
     if not observed and items:
@@ -184,9 +195,11 @@ async def _snapshot(db, scope, inspection_id) -> Snapshot:
     ).group_by(IqcInventoryEvent.inspection_id, IqcInventoryEvent.kind)
       .order_by(IqcInventoryEvent.inspection_id, IqcInventoryEvent.kind))).all()
     events = {row.kind for row in event_rows}
-    records = [InvestigationRecord(number=member.inspection_no, outcome=member.inspection_result,
+    records = [InvestigationRecord(number=member.inspection_no, lot=member.lot_no, outcome=member.inspection_result,
                                    is_reinspection=member.re_inspection) for member in family]
-    links = await _linked(db, scope, anchor, family, levels)
+    supplier = await visible_supplier(db, anchor.supplier_id, anchor.factory_id, anchor.product_line_code,
+                                      scope.user.user_id, lock=for_handoff)
+    links = await _linked(db, scope, anchor, family, levels) if supplier else []
     gaps: list[InvestigationGap] = []
     part = fact.part_no or fact.part_name
     concession = anchor.inspection_result == "concession" or any(
@@ -198,26 +211,35 @@ async def _snapshot(db, scope, inspection_id) -> Snapshot:
                        ("observation", observed)):
         if not value or not str(value).strip():
             gaps.append(key)
-    if not complete or any(member.judged_at is None or member.inspection_result == "pending" for member in family):
+    if not complete or any(not member.judged_at or not member.judged_by or member.status not in {"judged", "closed"}
+                           or member.inspection_result not in {"accepted", "rejected", "concession"} for member in family):
         gaps.append("reinspection")
     if "amendment" in events:
         gaps.append("amendment")
     draft = None
     if not gaps:
         sample = str(fact.sample_qty) if fact.sample_qty else "未记录"
+        if fact.sample_qty and fact.defect_qty and 0 < fact.defect_qty <= fact.sample_qty:
+            sample += f"，样本中不合格 {fact.defect_qty} 件"
+        revision = f"（版本 {anchor.part_revision}）" if anchor.part_revision else ""
         outcome = _OUTCOMES[anchor.inspection_result]
         disposition = "有让步记录，实际处置另行核对。" if concession else ""
         draft = (
-            f"{fact.inspection_date}，来料检验单 {anchor.inspection_no} 对物料 {part}、批次 {fact.lot_no} "
+            f"{fact.inspection_date}，来料检验单 {anchor.inspection_no} 对物料 {part}{revision}、批次 {fact.lot_no} "
             f"实施检验，抽样量 {sample}。记录现象：{observed}。正式判定：{outcome}。{disposition}"
             "上述描述仅覆盖该检验记录，原因和实际处置待核对。"
         )
+    can_handoff = bool(draft and supplier and may_create and anchor.product_line_code
+                       and anchor.inspection_result == "rejected"
+                       and iqc_inspection_service.qualifies_for_capa(anchor.has_safety_defect, anchor.follow_up)
+                       and not any(link.href.startswith("/capa/") for link in links))
     binding = db.info["tenant_binding"]
     inputs = (binding.tenant_id, binding.generation, scope.user.user_id, list(fact),
               [list(member) for member in family], items, [list(event) for event in event_rows], gaps, draft,
-              [link.model_dump() for link in links])
-    version = sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()
-    return Snapshot(version, facts, records, links, gaps, draft)
+              [link.model_dump() for link in links], can_handoff)
+    payload = b"iqc-investigation-v1:" + json.dumps(inputs, sort_keys=True, default=str).encode()
+    version = hmac.new(settings.SECRET_KEY.encode(), payload, sha256).hexdigest()
+    return Snapshot(version, facts, records, links, gaps, draft, can_handoff)
 
 
 async def prepare(db, scope, inspection_id) -> InvestigationPreview:
@@ -262,7 +284,8 @@ async def prepare(db, scope, inspection_id) -> InvestigationPreview:
         raise InvestigationChanged
     return InvestigationPreview(version=snapshot.version, facts=snapshot.facts,
                                 records=snapshot.records, investigations=snapshot.links,
-                                gaps=snapshot.gaps, next_step=delivery.message, d2_draft=snapshot.draft)
+                                gaps=snapshot.gaps, next_step=delivery.message, d2_draft=snapshot.draft,
+                                can_handoff=snapshot.can_handoff)
 
 
 async def confirm(db, scope, inspection_id, version: str) -> str:
@@ -270,6 +293,39 @@ async def confirm(db, scope, inspection_id, version: str) -> str:
         raise PermissionError
     await lock_employee_acl(db, (scope.user.user_id,))
     current = await _snapshot(db, scope, inspection_id)
-    if current.version != version or current.draft is None:
+    if not hmac.compare_digest(current.version, version) or current.draft is None:
         raise InvestigationChanged
     return current.draft
+
+
+async def handoff(db, scope, inspection_id, request: InvestigationHandoff):
+    if not enabled():
+        raise PermissionError
+    actor = scope.user.user_id
+    await lock_employee_acl(db, (actor,))
+    current = await _snapshot(db, scope, inspection_id, for_handoff=True)
+    if not current.draft or current.facts.lot != request.lot_no:
+        raise InvestigationChanged
+
+    # Linking changes the inspection version. Only an exact, previously committed
+    # command may recover its receipt, and only while its target remains readable.
+    if not current.can_handoff or not hmac.compare_digest(request.version, current.version):
+        inspection = await db.get(IqcInspection, inspection_id)
+        linked = await iqc_inspection_service.linked_capa_id(db, inspection, actor)
+        if linked and any(link.href == f"/capa/{linked}" for link in current.links):
+            receipt = await db.scalar(select(AuditLog.log_id).where(
+                AuditLog.table_name == IqcInspection.__tablename__, AuditLog.record_id == inspection_id,
+                AuditLog.operated_by == actor, AuditLog.action == "UPDATE",
+                AuditLog.changed_fields.contains({"linked_capa_id": str(linked),
+                    "investigation_version": request.version, "lot_no": request.lot_no, "reason": request.reason}),
+            ))
+            if receipt:
+                return linked
+        raise InvestigationChanged
+    try:
+        inspection = await iqc_inspection_service.trigger_capa(
+            db, inspection_id, actor, request.reason, request.lot_no, reviewed_d2=(current.version, current.draft),
+        )
+    except ValueError:
+        raise InvestigationChanged from None
+    return inspection.linked_capa_id

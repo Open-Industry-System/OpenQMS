@@ -63,7 +63,7 @@ test.describe("来料检验判定与历史", () => {
       await route.fulfill({ response: detail, json: { ...await detail.json(), investigation_available: true } });
     });
     await page.route(url => url.pathname === `${path}/investigations/preview`, route => route.fulfill({ json: {
-      version, d2_draft: draft, gaps: [], next_step: "review_existing",
+      version, d2_draft: draft, gaps: [], next_step: "review_existing", can_handoff: false,
       facts: { part: "密封圈", lot: "L1120", inspection_date: "2026-12-29", observation: "表面黑点", concession_recorded: false },
       records: [{ number: incomingInspection.inspection_no, outcome: "rejected", is_reinspection: false }],
       investigations: [{ number: "SCAR-E2E-001", href: "/scars/00000000-0000-4000-8000-000000000001" }],
@@ -87,6 +87,44 @@ test.describe("来料检验判定与历史", () => {
     await expect(drawer.getByText("调查资料当前不可用，请重新准备。")).toBeVisible();
     await expect(text).toHaveCount(0);
     expect(confirms).toBe(2);
+  });
+
+  test("IQC-19 复核本批并填写发起原因后，打开交接回执对应的 8D", async ({ page, incomingInspection }) => {
+    const path = `/api/iqc/inspections/${incomingInspection.inspection_id}`;
+    const version = "c".repeat(64);
+    const lot = incomingInspection.lot_no;
+    const admin = await seededSession("admin");
+    const { data } = await admin.get<{ items: { report_id: string }[] }>("/capa", {
+      params: { product_line_code: lineCode },
+    });
+    const reportId = data.items[0].report_id;
+    const reason = "核对同批密封圈异常对装配的影响";
+    let commands = 0;
+    await page.route(url => url.pathname === path, async route => {
+      const detail = await route.fetch();
+      await route.fulfill({ response: detail, json: { ...await detail.json(), investigation_available: true } });
+    });
+    await page.route(url => url.pathname === `${path}/investigations/preview`, route => route.fulfill({ json: {
+      version, d2_draft: `合成来料批次 ${lot} 抽检发现尺寸异常`, gaps: [], next_step: "check_existing",
+      can_handoff: true, investigations: [],
+      facts: { part: "密封圈", lot, inspection_date: "2026-12-29", observation: "尺寸异常", concession_recorded: false },
+      records: [{ number: incomingInspection.inspection_no, lot, outcome: "rejected", is_reinspection: false }],
+    } }));
+    await page.route(url => url.pathname === `${path}/investigations/handoff`, route => {
+      expect(route.request().postDataJSON()).toEqual({ version, lot_no: lot, reason });
+      commands += 1;
+      return route.fulfill({ json: { report_id: reportId } });
+    });
+    const main = await openInspection(page, incomingInspection);
+    await main.getByRole("button", { name: "准备调查" }).click();
+    const drawer = page.getByRole("dialog", { name: "来料调查建议" });
+    const submit = drawer.getByRole("button", { name: "确认创建 8D 并带入 D2 草稿" });
+    await expect(submit).toBeDisabled();
+    await drawer.getByLabel("发起 8D 的原因").fill(reason);
+    expect(commands).toBe(0);
+    await submit.click();
+    await expect(page).toHaveURL(new RegExp(`/capa/${reportId}$`));
+    expect(commands).toBe(1);
   });
 
   test("IQC-01 新建检验单的末项可达，底部按钮始终在窗口内", async ({ page }) => {

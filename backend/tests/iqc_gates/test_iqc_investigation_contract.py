@@ -2,7 +2,7 @@
 import os
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -14,8 +14,10 @@ from app.core import tenant_context
 from app.core.permissions import Module, PermissionLevel
 from app.main import app
 from app.models.agent_task import AgentTask
+from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.iqc_inspection import IqcInspection
+from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.role import RoleDefinition, RolePermission
 from app.models.supplier import SupplierSCAR
 from app.models.user import User
@@ -112,6 +114,9 @@ async def test_iqc19_preview_and_repeated_confirm_are_scoped_and_read_only(inves
     assert preview.headers["Cache-Control"] == "no-store"
     result = preview.json()
     assert result["next_step"] == "check_existing" and result["gaps"] == []
+    assert not result["can_handoff"]
+    handoff = {"version": result["version"], "lot_no": result["facts"]["lot"], "reason": "普通单次异常"}
+    assert (await api.post(f"{base}/investigations/handoff", headers=owner.engineer, json=handoff)).status_code == 409
     assert "表面黑点" in result["d2_draft"]
     assert "表面黑点" not in model.await_args.args[1] and str(inspection_id) not in model.await_args.args[1]
     repeated = await api.post(preview_url, headers=owner.engineer)
@@ -169,6 +174,16 @@ async def test_iqc19_preview_and_repeated_confirm_are_scoped_and_read_only(inves
     assert reviews.json()["gaps"] == ["reinspection"] and reviews.json()["d2_draft"] is None
     assert {record["number"] for record in reviews.json()["records"]} >= {"IQC-IQC19-R1", "IQC-IQC19-R2"}
 
+    async with database.tenant_async_session(binding=binding) as db:
+        db.add(IqcInventoryEvent(
+            inspection_id=child.inspection_id, kind="amendment", sequence=1,
+            event_key="correction", payload={}, operated_by=owner.manager_id,
+        ))
+        await db.commit()
+    amended = await api.post(preview_url, headers=owner.engineer)
+    assert amended.json()["gaps"] == ["reinspection", "amendment"]
+    assert not amended.json()["can_handoff"] and amended.json()["d2_draft"] is None
+
 
 async def test_iqc19_missing_pi_or_authority_never_delivers_a_preview(investigation_tenants, monkeypatch, model):
     (binding, owner, inspection_id), _ = investigation_tenants
@@ -179,6 +194,10 @@ async def test_iqc19_missing_pi_or_authority_never_delivers_a_preview(investigat
         patch.setattr(pi_agent.shutil, "which", lambda name: None if name == "node" else find_node(name))
         assert (await owner.api.post(url, headers=owner.engineer)).status_code == 503
     assert model.await_count == 0
+    model.return_value = {"next_step": "check_existing", "d2_draft": "绕过员工确认"}
+    invalid = await owner.api.post(url, headers=owner.engineer)
+    assert invalid.status_code == 503 and "绕过员工确认" not in invalid.text
+    model.reset_mock()
 
     async def revoke_during_turn(*_):
         async with database.tenant_async_session(binding=binding) as db:
@@ -193,3 +212,116 @@ async def test_iqc19_missing_pi_or_authority_never_delivers_a_preview(investigat
     reply = await owner.api.post(url, headers=owner.engineer)
     assert reply.status_code == 404 and "表面黑点" not in reply.text
     assert model.await_count == 1
+
+
+async def test_iqc19_handoff_binds_review_replays_receipt_and_never_updates_report(
+    investigation_tenants, monkeypatch, model,
+):
+    (binding, case, inspection_id), (_, other, _) = investigation_tenants
+    monkeypatch.setattr(settings, "AGENT_R7_IQC_INVESTIGATION_ENABLED", True)
+    url = f"/api/iqc/inspections/{inspection_id}/investigations"
+
+    async def preview():
+        response = await case.api.post(f"{url}/preview", headers=case.engineer)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async with database.tenant_async_session(binding=binding) as db:
+        row = await db.get(IqcInspection, inspection_id)
+        row.has_safety_defect = True
+        row.part_revision = "B"
+        row.sample_qty = 32
+        row.defect_qty = 3
+        row.defect_description = "3 件密封圈截面直径低于下限"
+        await db.commit()
+
+    review = await preview()
+    assert review["can_handoff"] and "3 件密封圈" in review["d2_draft"]
+    body = {"lot_no": row.lot_no, "reason": "核实装配后泄漏与尺寸异常的关系", "version": review["version"]}
+
+    async def submit(headers=case.engineer, **changes):
+        return await case.api.post(f"{url}/handoff", headers=headers, json=body | changes)
+
+    assert (await submit(lot_no="WRONG")).status_code == 409
+    assert (await submit(version="0" * 64)).status_code == 409
+    assert (await submit(d2_draft="未经核对的事实")).status_code == 422
+    assert (await submit(case.manager)).status_code == 409
+    for denied in (case.viewer, case.other_line, case.other_factory, other.engineer):
+        assert (await submit(denied)).status_code == 404
+    async with database.tenant_async_session(binding=binding) as db:
+        current = await db.get(IqcInspection, inspection_id)
+        current.part_revision = "C"
+        await db.commit()
+    assert (await submit()).status_code == 409
+    review = await preview()
+    body["version"] = review["version"]
+    assert "版本 C" in review["d2_draft"] and "抽样量 32，样本中不合格 3 件" in review["d2_draft"]
+    async with database.tenant_async_session(binding=binding) as db:
+        assert not await db.scalar(select(func.count()).select_from(CAPAEightD))
+        user = await db.get(User, case.engineer_id)
+        permission = await db.scalar(select(RolePermission).where(
+            RolePermission.role_id == user.role_id, RolePermission.module == Module.CAPA))
+        permission.permission_level = PermissionLevel.VIEW
+        await db.commit()
+    denied = await submit()
+    assert denied.status_code == 404 and "密封圈" not in denied.text
+    async with database.tenant_async_session(binding=binding) as db:
+        assert not await db.scalar(select(func.count()).select_from(CAPAEightD))
+        grant = await db.get(RolePermission, permission.id)
+        grant.permission_level = PermissionLevel.EDIT
+        await db.commit()
+
+    first = await submit()
+    assert first.status_code == 200, first.text
+    assert first.headers["Cache-Control"] == "no-store"
+    report_id = UUID(first.json()["report_id"])
+    assert (await submit()).json() == first.json()
+    assert (await submit(reason="另一次请求")).status_code == 409
+    detail = await case.api.get(f"/api/capa/{report_id}", headers=case.engineer)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["d2_description"] == review["d2_draft"]
+    assert detail.json()["status"] == "D1_TEAM"
+    assert body["reason"] not in detail.json()["d2_description"]
+    advance = await case.api.post(f"/api/capa/{report_id}/advance", headers=case.engineer,
+                                  json={"target_state": "D2_DESCRIPTION"})
+    assert advance.status_code in (400, 403, 409, 422)
+    async with database.tenant_async_session(binding=binding) as db:
+        linked = await db.get(IqcInspection, inspection_id)
+        assert linked.linked_capa_id == report_id and linked.inspection_result == "rejected"
+        report = (await db.scalars(select(CAPAEightD))).one()
+        assert report.gate_evidence == {
+            "part_no": row.part_no, "part_revision": "C", "lot_no": row.lot_no,
+            "sources": [{"kind": "iqc_inspection", "record_id": str(inspection_id), "document_no": row.inspection_no}],
+        }
+        audit = (await db.scalars(select(AuditLog).where(AuditLog.record_id == inspection_id))).one()
+        assert audit.changed_fields["investigation_version"] == body["version"]
+        assert audit.changed_fields["reason"] == body["reason"] and audit.operated_by == case.engineer_id
+        # Simulate a downstream report that has already advanced beyond D2.
+        report.status = "D3_INTERIM"
+        report.d2_description = "已由工程师确认"
+        await db.commit()
+    model.return_value = {"next_step": "review_existing"}
+    linked_review = await preview()
+    assert not linked_review["can_handoff"]
+    assert linked_review["investigations"] == [{"number": report.document_no, "href": f"/capa/{report_id}"}]
+    assert (await submit()).json() == first.json()
+    assert (await submit(version=linked_review["version"])).status_code == 409
+    inspection_url = f"/api/iqc/inspections/{inspection_id}"
+    assert (await case.api.get(inspection_url, headers=case.engineer)).json()["linked_capa_id"] == str(report_id)
+    manual = await case.api.post(f"{inspection_url}/trigger-capa", headers=case.engineer,
+                                 json={"reason": "重新办理", "lot_no": row.lot_no})
+    assert manual.json()["linked_capa_id"] == str(report_id)
+    async with database.tenant_async_session(binding=binding) as db:
+        saved = (await db.scalars(select(CAPAEightD))).one()
+        assert (saved.status, saved.d2_description) == ("D3_INTERIM", "已由工程师确认")
+        user = await db.get(User, case.engineer_id)
+        permission = await db.scalar(select(RolePermission).where(
+            RolePermission.role_id == user.role_id, RolePermission.module == Module.CAPA))
+        await db.delete(permission)
+        await db.commit()
+    denied = await submit()
+    assert denied.status_code == 404 and str(report_id) not in denied.text
+    assert (await case.api.get(inspection_url, headers=case.engineer)).json()["linked_capa_id"] is None
+    model.return_value = {"next_step": "check_existing"}
+    restricted = await preview()
+    assert not restricted["can_handoff"] and restricted["investigations"] == [] and restricted["gaps"] == []

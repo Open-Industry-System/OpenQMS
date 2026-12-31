@@ -254,12 +254,14 @@ export default function IqcInspectionDetailPage() {
     <PageShell
       title={t("detail.inspectionInfo")}
       actions={
-        <Space>
+        <Space wrap>
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/iqc/inspections")}>
             {t("actions.backToList")}
           </Button>
           <Button onClick={() => setHistoryOpen(true)}>{t("history.title")}</Button>
-          {id === inspection.inspection_id && inspection.investigation_available && <IqcInvestigationDrawer id={id} />}
+          {id === inspection.inspection_id && inspection.investigation_available && (
+            <IqcInvestigationDrawer id={id} allowHandoff={canEdit("iqc") && canCreate("capa")} />
+          )}
           {inspection.status === "pending" && canEdit('iqc') && (
             <Button type="primary" icon={<PlayCircleOutlined />} onClick={handleStart}
               disabled={inspection.receipt_source?.verification_status === "pending_verification"}>

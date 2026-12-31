@@ -1,7 +1,11 @@
 """Short-lived employee review of formal incoming inspection evidence."""
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.database_text import DatabaseTextInput
+from app.schemas.iqc import IqcCapaLinkRequest
 
 InvestigationStep = Literal["check_existing", "review_existing", "complete_evidence", "verify_reinspection"]
 InvestigationGap = Literal["part", "lot", "observed_date", "observation", "reinspection", "amendment"]
@@ -9,6 +13,7 @@ InvestigationGap = Literal["part", "lot", "observed_date", "observation", "reins
 
 class InvestigationRecord(BaseModel):
     number: str
+    lot: str | None
     outcome: str
     is_reinspection: bool
 
@@ -34,6 +39,7 @@ class InvestigationPreview(BaseModel):
     gaps: list[InvestigationGap]
     next_step: InvestigationStep
     d2_draft: str | None
+    can_handoff: bool
 
 
 class InvestigationConfirm(BaseModel):
@@ -44,3 +50,11 @@ class InvestigationConfirm(BaseModel):
 
 class ConfirmedInvestigationDraft(BaseModel):
     d2_draft: str
+
+
+class InvestigationHandoff(InvestigationConfirm, IqcCapaLinkRequest, DatabaseTextInput):
+    """The server reconstructs the reviewed text. Never accept a client draft."""
+
+
+class InvestigationReceipt(BaseModel):
+    report_id: UUID
