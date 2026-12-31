@@ -23,6 +23,9 @@ vi.mock("../../api/agentTasks", async () => ({
   getSharedResult: vi.fn(),
   listTaskDraftRequests: vi.fn().mockResolvedValue({ approval_mode: "manual", items: [], total: 0, page: 1, page_size: 10 }),
   createTask: vi.fn(),
+  listIqcEvidence: vi.fn(),
+  startIqcEvidence: vi.fn(),
+  listSCARDrafts: vi.fn().mockResolvedValue([]),
   appendTaskMessage: vi.fn(),
   controlTask: vi.fn(),
   listModelDeployments: vi.fn(),
@@ -125,6 +128,57 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("global user task sidebar", () => {
+  it("starts a separate IQC inspection only from explicitly reviewed versions and reuses a retry key", async () => {
+    useAuthStore.setState({ user: { user_id: "u1", permissions: { agent_task: 2, iqc: 1, capa: 1, fmea: 3, scar: 3 } } as any });
+    vi.mocked(api.listTaskInstallations).mockResolvedValue({ items: [
+      { installation_id: a, plugin_key: "openqms.local-d4-metadata", plugin_version: "1.0.0" },
+    ] });
+    const sources: api.InspectionOption["sources"] = [
+      { kind: "IQC", label: "IQC-42 · L1120", version: "1".repeat(64) },
+      { kind: "供应商", label: "SUP-28", version: "2".repeat(64) },
+      { kind: "PFMEA", label: "PF-42 v5", version: "3".repeat(64) },
+      { kind: "控制计划", label: "CP-42 v6", version: "4".repeat(64) },
+    ];
+    vi.mocked(api.listIqcEvidence).mockResolvedValue([{ inspection_id: b, sources }]);
+    vi.mocked(api.startIqcEvidence).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(task);
+    const fields = { task_id: a, run_id: run, data_class: "restricted" as const, payload: {
+      explanations: [], support: [], opposition: [], missing_information: [], conditional_recommendations: [],
+    } };
+    const receipt = { source_capa_id: a, projection_digest: "a".repeat(64), data_class: "internal" as const };
+    const capabilities = ["iqc.read_inspection", "supplier.read_quality", "fmea.read_failure_chain", "cp.read_characteristics"] as const;
+    vi.mocked(api.getTaskActivity).mockResolvedValue({ ...page, window_end_sequence: 2, items: [
+      { sequence: 1, kind: "result", created_at: task.created_at, data: { ...fields, result_id: a,
+        sources: [a, b].map(receipt_id => ({ ...receipt, receipt_id, projection_id: "capa.d4.summary.masked.v1" as const })) } },
+      { sequence: 2, kind: "result", created_at: task.created_at, data: { ...fields, result_id: b,
+        sources: capabilities.map(projection_id => ({ ...receipt, receipt_id: crypto.randomUUID(), projection_id,
+          source_object_id: projection_id === "iqc.read_inspection" ? b : a })) } },
+    ] });
+    render(<Harness />);
+    await beginCreate();
+    fireEvent.change(await screen.findByLabelText("已关联的拒收检验单"), { target: { value: b } });
+    const start = screen.getByRole("button", {name: "发起独立取证任务"});
+    expect(start).toBeDisabled();
+    const cp = screen.getByRole("checkbox", {name: /CP-42/});
+    expect(cp).toBeDisabled();
+    for (const source of sources) fireEvent.click(screen.getByRole("checkbox", { name: new RegExp(source.label) }));
+    expect(cp).toBeChecked();
+    expect(api.startIqcEvidence).not.toHaveBeenCalled();
+    fireEvent.click(start);
+    await screen.findByText(/可用相同选择重试/);
+    fireEvent.click(start);
+    await screen.findByText("选中任务 " + a);
+    const calls = vi.mocked(api.startIqcEvidence).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0][0]).toEqual({ report_id: a, installation_id: a, inspection_id: b,
+      reviewed: sources.map(s => s.version), request_key: expect.any(String) });
+    expect(calls[1][0]).toEqual(calls[0][0]);
+    expect(api.createTask).not.toHaveBeenCalled();
+    await screen.findByRole("button", { name: "PFMEA 标题修订草稿" });
+    fireEvent.click(screen.getByRole("button", { name: "SCAR 草稿" }));
+    expect(screen.getByLabelText("来料检验")).toHaveValue(b);
+    expect(screen.getByLabelText("供应商")).toHaveValue(a);
+  });
+
   it.each([401, 403, 404])("directory %s withdraws all activity immediately and ignores an outstanding old poll without a deny loop", async (status) => {
     vi.useFakeTimers();
     const restricted: ActivityPage = {

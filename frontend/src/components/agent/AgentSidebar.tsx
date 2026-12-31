@@ -16,6 +16,7 @@ import AgentDraftApprovals from "./AgentDraftApprovals";
 import AgentResultSharing from "./AgentResultSharing";
 import AgentPFMEADrafts from "./AgentPFMEADrafts";
 import AgentSCARDrafts from "./AgentSCARDrafts";
+import IqcEvidenceLauncher from "./IqcEvidenceLauncher";
 import AgentTaskAttachments from "./AgentTaskAttachments";
 import { useAgentTaskContext } from "./AgentTaskContext";
 import { isControlledInstallation, modelInstallation } from "./controlledModelChoices";
@@ -388,6 +389,8 @@ function ScopedAgentSidebar({ ctx, launcherHost }: { ctx: ReturnType<typeof useA
           onChange={e => setInstallation(e.target.value)}>{pluginOptions?.map(choice => <option key={choice.installation_id} value={choice.installation_id}>{isControlledInstallation(choice) ? "受控模型" : `${choice.plugin_key} · ${choice.plugin_version}`}</option>)}</select>
         </label>
         {installations?.length === 0 && <p>暂无适用于本报告的插件安装，无法创建任务。</p>}
+        {selectedInstallation?.plugin_key === "openqms.local-d4-metadata" && ctx.open &&
+          <IqcEvidenceLauncher reportId={ctx.creationReportId} installationId={installationId} disabled={pending || !!retry} />}
         {needsModel&&<label>新任务类型<select aria-label="新任务类型" value={taskMode} disabled={pending||!!retry} onChange={e=>{setTaskMode(e.target.value as typeof taskMode);setModelId('');}}><option value="d4">D4 根因分析</option><option value="d5">D5 措施建议</option></select></label>}
         {needsModel && <label>新任务模型<select aria-label="新任务模型" value={selectedModel?.deployment_id ?? ""} disabled={pending || retry !== null} onChange={e => setModelId(e.target.value)}>
           <option value="">请选择批准的模型版本</option>{availableModels.map(model => <option key={model.deployment_id} value={model.deployment_id}>{model.name} · {model.version} · {model.kind}</option>)}

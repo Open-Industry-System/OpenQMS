@@ -18,6 +18,8 @@ from app.schemas.agent_control import (TaskControl, TaskControlOut, ActivityHTTP
 from app.schemas import pfmea_control_draft as control
 from app.services.agent_runtime import pfmea_control_drafts
 from app.schemas.agent_runtime import RuntimeResultOut, ReadonlyCheckpointView
+from app.schemas.agent_iqc_evidence import EvidenceOptions, EvidenceQuery, EvidenceStart
+from app.services.agent_runtime import iqc_evidence
 from app.schemas.agent_d4_recovery import D4RecoveryCreate, D4RecoveryView
 from app.schemas.agent_task import (
     DraftRequestCreate, DraftRequestDecision, DraftRequestList, DraftRequestOut, SetApprovalMode,
@@ -110,6 +112,26 @@ async def create_task(body: TaskCreate, scope: RequestScope = Depends(get_reques
     try:
         return await task_service.create_task(db, scope, body.report_id, body.installation_id,
             body.request_key, body.initial_text, approval_mode=body.approval_mode, derived_source_scope=body.derived_source_scope, model_deployment_id=body.model_deployment_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/iqc-evidence/options", response_model=EvidenceOptions)
+async def iqc_options(body: EvidenceQuery, response: Response, scope: RequestScope = Depends(get_request_scope),
+                      db: AsyncSession = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await iqc_evidence.options(db, scope, body)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/iqc-evidence", response_model=TaskOut, status_code=201)
+async def start_iqc_evidence(body: EvidenceStart, scope: RequestScope = Depends(get_request_scope),
+                             db: AsyncSession = Depends(get_db)):
+    try:
+        return await task_service.create_task(db, scope, body.report_id, body.installation_id,
+            str(body.request_key), iqc_evidence.INSTRUCTION, review=body)
     except (PermissionError, LookupError, ValueError) as exc:
         raise runtime_error(exc) from None
 

@@ -28,6 +28,11 @@
 - [8D 任务中的 SCAR 草稿](docs/modules/iqc-supplier.md#334-检验判定)可用同次调查的供应商和检验回执准备问题描述和整改要求。员工可补充后再申请保存。预览不写单，正式审批和发单仍由有权人员办理。
 - [AG-17](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-17跨模块写入逐对象授权)补充换批次、撤权及检验更正。后续联调从批次调查取证到同一任务起草的完整入口。
 
+## 8D 关联来料取证 · 2026-12-31
+
+- [本地受控任务](docs/development/agent-local-trial.md#来料异常取证)支持员工逐项核对已关联的拒收检验单、供方、批准 PFMEA 和控制计划。固定执行器领取后，同一运行的最新结果可交接 SCAR 和 PFMEA 草稿申请。正式审批仍由员工办理。
+- 下一步在获准的本地安装上按 [AG-06](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)复核实际对象授权与交接。普通任务和受控模型流程保持原状。
+
 ## PR 分类的调用方上下文与产品影响判断 · 2026-12-31
 
 - [#108](https://github.com/Open-Industry-System/OpenQMS/pull/108) 的 JSON 解析器改动只展示新增校验。原分类没有看到两个生产调用方已有的同值上限，Astra 返回 `uncertain`。
