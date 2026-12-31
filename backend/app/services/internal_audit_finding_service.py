@@ -193,8 +193,8 @@ async def scoped_capa(db, plan, capa_id):
 
 
 async def link_capa(db, plan, finding, capa_id, user_id):
-    await lock_finding(db, plan, finding)
-    await scoped_capa(db, plan, capa_id)
+    finding = await lock_finding(db, plan, finding)
+    await audit_service.authorized_finding_capa(db, plan, capa_id, user_id, PermissionLevel.VIEW)
     if finding.capa_ref_id == capa_id:
         return finding
     if finding.capa_ref_id is not None:

@@ -1,11 +1,19 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class PlatformLoginRequest(BaseModel):
-    email: str  # Platform admins login with email, not username
-    password: str
+    # Preserve stored case and local domains. Bound inputs before hashing or SQL.
+    email: str = Field(max_length=100, pattern=r"^[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+$")
+    password: str = Field(min_length=1, max_length=72)
+
+    @field_validator("password")
+    @classmethod
+    def bcrypt_length(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password exceeds 72 bytes")
+        return value
 
 
 class PlatformLoginResponse(BaseModel):

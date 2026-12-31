@@ -1,6 +1,9 @@
+backend/Dockerfile
+backend/requirements.lock
 compose.preview.yml
 deploy/model-relay.py
 deploy/preview-Caddyfile
+deploy/preview-edge-bridge.nft
 deploy/preview-edge.override.yml
 deploy/preview-network.nft
 deploy/production-edge-Caddyfile
@@ -12,6 +15,10 @@ deploy/r6-preview/loopback.py
 docker-compose.postgres.yml
 docker-compose.prod.yml
 docker/clamav/clamd.conf
+frontend/Dockerfile.prod
+frontend/Dockerfile.prod.dockerignore
+frontend/package-lock.json
+frontend/package.json
 scripts/check-release-tree.py
 scripts/oracle-preview-db-tunnel.py
 scripts/oracle-preview-initialize.py

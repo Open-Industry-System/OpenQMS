@@ -44,6 +44,7 @@ async def test_platform_route_ignores_x_tenant_id_header():
     # Platform route with X-Tenant-ID header — must be ignored
     request = MagicMock()
     request.url.path = "/api/platform/tenants"
+    request.scope = {"path": request.url.path}
     request.headers.get = lambda k, default="": {
         "host": "",
         "X-Tenant-ID": "acme",
@@ -146,6 +147,7 @@ async def test_x_tenant_id_ignored_in_production():
         # the header should be ignored, and with no tenant resolved, return 400
         request = MagicMock()
         request.url.path = "/api/fmea"
+        request.scope = {"path": request.url.path}
         request.headers.get = lambda k, default="": {
             "host": "",
             "X-Tenant-ID": "acme",  # Should be ignored in production
@@ -179,6 +181,7 @@ async def test_jwt_fallback_resolves_tenant():
 
     request = MagicMock()
     request.url.path = "/api/fmea"
+    request.scope = {"path": request.url.path}
     request.headers.get = lambda k, default="": {
         "host": "",
         "X-Tenant-ID": "",
@@ -209,6 +212,7 @@ async def test_suspended_tenant_returns_503():
     middleware = TenantContextMiddleware(mock_inner)
     request = MagicMock()
     request.url.path = "/api/fmea"
+    request.scope = {"path": request.url.path}
     request.headers.get = lambda k, default="": {
         "host": "",
         "X-Tenant-ID": "acme",
@@ -237,6 +241,7 @@ async def test_deactivated_tenant_returns_410():
     middleware = TenantContextMiddleware(mock_inner)
     request = MagicMock()
     request.url.path = "/api/fmea"
+    request.scope = {"path": request.url.path}
     request.headers.get = lambda k, default="": {
         "host": "",
         "X-Tenant-ID": "deact-corp",

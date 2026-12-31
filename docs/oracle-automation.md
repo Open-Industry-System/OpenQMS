@@ -6,6 +6,12 @@
 
 创建 `oracle-production` 与 `oracle-preview` environments。两个 environment 配置 `ORACLE_SSH_KEY`（专用部署私钥）与 `ORACLE_KNOWN_HOSTS`（带外核实的主机公钥，禁止运行时盲目信任 ssh-keyscan）。配置 `ORACLE_SSH_TARGET` 为 `openqms-deploy@主机标识`，标识须与已核实的主机公钥匹配。不要复用个人管理密钥或授予部署账号 Docker socket 权限。
 
+### 预览发布的 CI 证据
+
+[发布门禁](../scripts/oracle-ci-gate.py)读取 GitHub 的运行和工作流 ID，按当前主线、PR head、实际 merge 三个提交读取完整 Git 树。接受回执前，三份工作流、门禁脚本、用例登记表、回执生成器和受保护的依赖配置须匹配文件模式与 Git 对象 ID。树不完整、关键文件缺失或被替换都会阻止使用这些回执。变更生产回执的代码时先单独评审合入主线，再更新业务分支并重跑 CI。后端内部边界自动验收共用这项核验。
+
+普通预览仍会执行候选应用代码。PR 作者与 CI 原始触发者均有维护或管理权限时可沿用原发布路径。否则须由两人以外的维护者或管理员在 GitHub 上批准当前 head，再重新执行门禁。仅重跑 CI、批准旧提交或撤销评审均无效。评审历史达到 100 条时门禁拒绝基于不完整列表授权。发布授权与用户对预览产品的验收分开进行。
+
 ### 生产 SSH 通道
 
 1. 在服务器上为生产部署单独运行仅监听回环地址的 sshd。只接受 `openqms-deploy` 的生产公钥，强制执行 `/usr/local/bin/openqms-deploy-ssh production`，只允许本地转发到 `127.0.0.1:5432`。禁用密码、终端、代理、X11、Unix socket 及远程转发。更换密钥时同步更新该入口的授权文件。
@@ -15,6 +21,18 @@
 共享预览沿用独立的 Mac 通道。仅旧版 Oracle 预览可选 `ORACLE_USE_TAILSCALE=true`，需要单独配置预览环境的 `TS_OAUTH_CLIENT_ID`、`TS_OAUTH_SECRET` 和访问规则。生产任务不加入个人 Tailscale 网络。
 
 保护默认分支与工作流/控制脚本 CODEOWNERS，限制 environment 的分支及密钥读取。PR 代码不能提供发布脚本。自动预览仅接受同仓库、仍打开且作者当前具备 write/maintain/admin 权限的 PR；fork、只读作者与过期运行均拒绝。`pull_request_target` 清理仅使用关闭事件编号与受信默认分支的脚本，永不执行 PR checkout。
+
+### 受信构建输入
+
+生产及共享预览的部署运行器需要 Python 3.11 和 Docker Buildx。控制器从受信默认分支复制后端 Dockerfile 与 [requirements.lock](../backend/requirements.lock) 到独立构建目录。Buildx 使用空的主目录，只接收 PATH、HOME 和公开包索引地址。候选源码、GitHub 令牌、SSH 文件和部署配置不进入依赖构建。下载阶段仅允许锁定版本与 SHA-256 匹配的 wheel，安装阶段禁用网络，重新校验哈希并运行 pip check。部署运行器只将导出的库放入不含 pip 的临时虚拟环境，导入检查失败时停止发布。后端镜像从相同安装阶段复制运行时依赖。
+
+更新依赖时，在无部署凭据的环境中用 Python 3.11 从 [requirements.txt](../backend/requirements.txt) 排除 pytest 和 pytest-asyncio，再用 `uv pip compile --only-binary :all: --generate-hashes` 解析完整依赖。分别在 Linux AMD64 和 ARM64 上用 `pip download --require-hashes --only-binary=:all: --no-deps` 下载，核对 PyPI 发布文件与 SHA-256。将两个平台实际使用的 wheel 哈希按精确版本合并到锁文件。复核版本差异、重新构建并运行迁移与应用导入检查，禁止回退到源码安装。
+
+外部基础镜像和数据服务使用 `tag@sha256:摘要`。升级时从官方仓库读取 OCI 索引，核对原始字节的 SHA-256 和所需平台清单，同步更新 Dockerfile、生产及预览 Compose 和部署测试库引用。生产构建前会与受信控制器逐字节比对两个 Dockerfile 和 Python 锁文件。应用服务只使用本机构建的镜像，保留发布版本、实际镜像 ID 及回滚校验。摘要验证保证内容与审核版本一致，上游发布者身份仍需在升级时核对。
+
+生产自动发布与预览共用隔离构建器 `openqms-preview-builder`。生产控制器在每次构建前核对本地 Docker 上下文、单个 Buildx 节点、独占构建网桥、实时 nftables 规则以及 2 GiB 内存、2 个 CPU、512 个进程的上限。检查失败立即停止。Compose 只解析生产配置，控制器仅向前端传递发布版本与启用演示时的公开参数。
+
+前端 Dockerfile、构建上下文过滤文件、包清单与锁文件均须匹配受信控制器。依赖必须来自 npm 官方仓库且锁定 SHA-512。下载时禁用安装脚本，复制源码后在无网络环境编译。更新依赖后运行 [生产构建回归](../tests/test_oracle_production_orchestrator.py) 及 [前端构建检查](../backend/tests/test_production_web_contract.py)。启用前按[预览网络升级步骤](oracle-preview-setup.md#preview-network-upgrade)确认网桥和规则已由管理员安装。
 
 ### 生产扫描器
 

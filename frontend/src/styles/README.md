@@ -28,7 +28,7 @@ One file:
 
 - `design-system.css` — the entire stylesheet. ~460 lines covering:
   - `@import` of Chakra Petch and JetBrains Mono (Google Fonts) and
-    优设标题黑 (jsDelivr) for Chinese headings.
+    locally installed 优设标题黑 with system font fallbacks for Chinese headings.
   - `:root` design-token declarations:
     `--qf-bg-*` (background layers), `--qf-border*`, `--qf-divider`,
     accent colours (`--qf-cyan`, `--qf-amber`, `--qf-red`,
@@ -70,11 +70,9 @@ One file:
   elements and AntD components.
 - **All tokens are prefixed `--qf-*`.** This is the "Precision Forge"
   namespace; do not add unprefixed globals.
-- **Imports of web fonts stay at the top.** Some `@import` URLs
-  (notably the Chinese display font on jsDelivr) carry visible
-  latency on cold loads; consider self-hosting if these ever become
-  a problem, but don't sprinkle additional `@import` URLs further
-  down the file — keep the network surface auditable.
+- **Imports of web fonts stay at the top.** Use the local Chinese
+  display font and system fallbacks to avoid a render-blocking
+  request to a second font provider on cold loads.
 - **Dark theme only.** There is no light variant. The
   `prefers-color-scheme` media query is intentionally not honoured;
   this is an industrial-control aesthetic and downstream component

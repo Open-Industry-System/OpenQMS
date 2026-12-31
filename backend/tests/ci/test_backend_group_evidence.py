@@ -35,9 +35,10 @@ def test_all_selected_groups_complete(group_run, tmp_path):
     groups, evidence, summary = group_run
     path = tmp_path / 'hook.json'
     path.write_text(json.dumps({'routed': evidence}))
-    counts, digest = require_group_execution(groups, path, summary)
+    counts, digest, boundary_cases = require_group_execution(groups, path, summary)
     assert counts == {'basic': len(BASIC), 'msa': len(groups['msa'])}
     assert re.fullmatch(r'[0-9a-f]{64}', digest)
+    assert boundary_cases == {}
 
 
 @pytest.mark.parametrize('defect, diagnostic', [
@@ -174,15 +175,19 @@ def test_verified_receipt_is_published_only_from_selected_worker(group_run, monk
         assert not output.exists()
 
 
-@pytest.mark.parametrize('defect', [None, 'missing-module', 'extra-test', 'skipped', 'wrong-count', 'wrong-sha'])
+@pytest.mark.parametrize('defect', [
+    None, 'missing-module', 'extra-test', 'skipped', 'wrong-count', 'wrong-sha', 'incomplete-boundary',
+])
 def test_module_gate_receipt_requires_the_registered_selection(tmp_path, monkeypatch, defect):
     monkeypatch.syspath_prepend(str(BACKEND.parent))
-    from scripts.module_gates import AGENT_BACKEND, MODULES, backend_paths, ci_backend_groups
+    from scripts.module_gates import AGENT_BACKEND, MODULES, backend_boundary_tests, backend_paths, ci_backend_groups
 
     groups = ci_backend_groups()
-    assert set(groups) == {*MODULES, 'agent'}
+    assert set(groups) == {*MODULES, 'agent', 'internal-boundaries'}
+    assert groups['internal-boundaries'] == ('tests/test_embedding_provider.py', 'tests/test_text.py')
     for name, files in groups.items():
-        paths = [AGENT_BACKEND] if name == 'agent' else backend_paths(MODULES[name])
+        paths = [AGENT_BACKEND] if name == 'agent' else (
+            backend_boundary_tests() if name == 'internal-boundaries' else backend_paths(MODULES[name]))
         assert files
         assert all(any(Path(file).is_relative_to(target) for target in paths) for file in files)
     targets = pytest_targets(groups)
@@ -194,6 +199,7 @@ def test_module_gate_receipt_requires_the_registered_selection(tmp_path, monkeyp
         'selected': len(targets), 'passed': len(targets),
         'command': ['python', *targets], 'backend_groups': counts,
         'backend_selection_sha256': 'f' * 64,
+        'backend_boundary_cases': {f'{file}::test_example': 1 for file in backend_boundary_tests()},
     }
     if defect == 'missing-module':
         del counts['agent']
@@ -205,6 +211,8 @@ def test_module_gate_receipt_requires_the_registered_selection(tmp_path, monkeyp
         counts['agent'] += 1
     elif defect == 'wrong-sha':
         receipt['frozen_sha'] = 'b' * 40
+    elif defect == 'incomplete-boundary':
+        del receipt['backend_boundary_cases']['tests/test_text.py::test_example']
     worker = tmp_path / 'backend-gates-evidence'
     worker.mkdir()
     (worker / 'api-receipt.json').write_text(json.dumps(receipt))

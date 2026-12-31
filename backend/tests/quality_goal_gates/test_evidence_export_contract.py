@@ -150,3 +150,69 @@ async def test_qg18_export_requires_authorized_goal_scope(qg, actor):
     denied = await qg.api.get(path, headers=getattr(qg, actor))
     assert denied.status_code in {403, 404}, denied.text
     assert XLSX_MIME not in denied.headers.get("content-type", "")
+
+
+@pytest.mark.requires_db
+async def test_qg18_calculation_over_budget_preserves_entire_previous_result(qg, monkeypatch):
+    from app.services import quality_goal_results
+    from app.services.report_budget import ReportBudget
+    from tests.quality_goal_gates.test_measurement_contract import calculate_result
+
+    goal = await qg.add_goal(doc_no=GOAL)
+    await seed_iqc_result(qg, accepted=2, rejected=0, concession=0)
+    confirmed = await calculate_and_confirm(qg, goal)
+    await seed_iqc_result(qg, accepted=1, rejected=0, concession=0)
+    monkeypatch.setattr(quality_goal_results, "ReportBudget", lambda: ReportBudget(rows=2))
+    denied = await calculate_result(qg, goal)
+    assert denied.status_code == 422 and denied.json()["detail"] == "REPORT_LIMIT"
+    previous = await qg.api.get(result_path(goal), headers=qg.manager)
+    assert previous.json()["result_id"] == confirmed["result_id"]
+    assert previous.json()["confirmed"] and len(previous.json()["sources"]) == 2
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("kind", ["rows", "bytes", "concurrency"])
+async def test_qg18_refuses_oversized_history_and_busy_worker(qg, monkeypatch, kind):
+    from app.api import quality_goal
+    from app.services import excel_jobs, quality_goal_report
+    from app.services.report_budget import ReportBudget
+
+    goal = await qg.add_goal(doc_no=GOAL)
+    await seed_iqc_result(qg, accepted=2, rejected=0, concession=0)
+    await calculate_and_confirm(qg, goal)
+    path = f"{result_path(goal)}/export"
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("must not start Excel worker when report was rejected")
+    monkeypatch.setattr(excel_jobs, "_run", unexpected)
+    if kind == "concurrency":
+        with excel_jobs.excel_slot(qg.manager_id):
+            denied = await qg.api.get(path, headers=qg.manager)
+        assert denied.status_code == 429 and denied.headers["retry-after"] == "5"
+    else:
+        if kind == "rows":
+            monkeypatch.setattr(quality_goal_report, "MAX_EXPORT_ROWS", 1)
+        else:
+            monkeypatch.setattr(quality_goal, "ReportBudget", lambda: ReportBudget(size=32))
+        denied = await qg.api.get(path, headers=qg.manager)
+        assert denied.status_code == 422 and denied.json()["detail"] == "REPORT_LIMIT"
+    assert "content-disposition" not in denied.headers
+
+
+@pytest.mark.requires_db
+async def test_qg18_rejects_aggregate_history_larger_than_download_budget(qg, monkeypatch):
+    from app.models.quality_goal import QualityGoal
+    from app.services import quality_goal_results
+    from app.services.report_budget import ReportBudget
+    from tests.quality_goal_gates.test_measurement_contract import calculate_result
+
+    goal = await qg.add_goal(doc_no=GOAL)
+    goal_id = goal.goal_id
+    await seed_iqc_result(qg, accepted=2, rejected=0, concession=0)
+    # Source fields fit. The versioned result and event history together do not.
+    budgets = iter((ReportBudget(), ReportBudget(size=32)))
+    monkeypatch.setattr(quality_goal_results, "ReportBudget", lambda: next(budgets))
+    denied = await calculate_result(qg, goal)
+    assert denied.status_code == 422 and denied.json()["detail"] == "REPORT_LIMIT"
+    saved = await qg.db.get(QualityGoal, goal_id, populate_existing=True)
+    assert not quality_goal_results.stored_results(saved, PERIOD)

@@ -242,8 +242,9 @@ async def test_dashboard_scopes_connections_jobs_links_and_costs(db, access, int
     for i, conn in enumerate(integrations):
         base = dict(connection_id=conn.connection_id, factory_id=conn.factory_id)
         db.add(ERPSyncJob(**base, data_type=conn.name, status="completed" if i == 0 else "failed"))
-        # Child rows inherit the connection when their own line is absent.
-        for suffix, code in [("local", None), ("outside", lines[2].code)]:
+        # Neither an unknown historical line nor a conflicting line inherits access.
+        for suffix, code in [("local", conn.product_line_code), ("unknown", None),
+                             ("outside", lines[(i + 1) % len(lines)].code)]:
             child = dict(**base, external_id=suffix, product_line_code=code)
             db.add(ERPCustomer(**child, name=suffix, customer_code=suffix, link_status="linked"))
             db.add(ERPSupplier(**child, name=suffix, supplier_code=suffix))
@@ -319,7 +320,7 @@ async def test_erp_shipment_rechecks_legacy_links_and_matches_only_same_factory_
     foreign = await db.scalar(select(Customer).where(Customer.factory_id == lines[1].factory_id))
     cust = ERPCustomer(
         connection_id=conn.connection_id, factory_id=conn.factory_id, external_id="ext",
-        customer_code="code", name="name", openqms_customer_id=foreign.customer_id,
+        customer_code="code", name="name", product_line_code=conn.product_line_code, openqms_customer_id=foreign.customer_id,
     )
     db.add(cust)
     await db.flush()
@@ -422,6 +423,7 @@ async def test_erp_legacy_links_do_not_contribute_to_risk_or_dashboard(db, acces
     await db.flush()
     mapping = ERPSupplier(connection_id=conn.connection_id, factory_id=conn.factory_id,
                           external_id="mapping", supplier_code="mapping", name="mapping", link_status="linked",
+                          product_line_code=conn.product_line_code,
                           openqms_supplier_id=target.supplier_id)
     db.add(mapping)
     for i, line in enumerate(lines[:3]):
@@ -448,3 +450,75 @@ async def test_erp_legacy_links_do_not_contribute_to_risk_or_dashboard(db, acces
     assert (await admin_client.get("/api/erp/dashboard")).json()["kpis"][2]["value"] == "0/0"
     assert (await admin_client.post(url + "/unlink")).status_code == 200
     assert (await admin_client.get(url)).json()["openqms_supplier_id"] is None
+
+
+async def test_erp_facts_bind_to_line_and_block_reassignment(db, access, integrations, admin_client):
+    from app.models.erp import ERPMaterial, ERPSyncJob
+    from app.services.erp_service import ERPIngestionService
+
+    scope, lines = access
+    scope.pl_scope = ProductLineScope("ALL", None)
+    conn = integrations[0]
+    url = f"/api/erp/connections/{conn.connection_id}"
+    item = dict(external_id="mat", material_code="mat", name="known", product_line_code=lines[2].code)
+    await ERPIngestionService._ingest_materials(db, conn.connection_id, item, conn.factory_id)
+    material = await db.scalar(select(ERPMaterial).where(ERPMaterial.connection_id == conn.connection_id))
+    assert material.product_line_code == lines[0].code
+    for dest in (lines[2].code, None):
+        assert (await admin_client.put(url, json={"product_line_code": dest})).status_code == 409
+    material.product_line_code = None
+    await db.flush()
+    with pytest.raises(ValueError, match="record scope"):
+        await ERPIngestionService._ingest_materials(db, conn.connection_id, item, conn.factory_id)
+    assert (await admin_client.get("/api/erp/materials")).json()["total"] == 0
+    await db.delete(material)
+    db.add(ERPSyncJob(connection_id=conn.connection_id, factory_id=conn.factory_id,
+                      data_type="materials", status="running"))
+    await db.flush()
+    assert (await admin_client.put(url, json={"product_line_code": lines[2].code})).status_code == 409
+
+
+async def test_group_audit_assignments_require_visible_parent(db, admin_client, access):
+    from app.models.audit_program import AuditProgram, AuditProgramTargetFactory
+
+    scope, lines = access
+    await permission(db, scope, Module.GROUP, PermissionLevel.VIEW)
+    programs = [AuditProgram(
+        program_no=uuid4().hex, program_year=2026, audit_type="system", scope="sample",
+        criteria="sample", created_by=scope.user.user_id, factory_id=line.factory_id,
+        product_line_code=line.code,
+    ) for line in lines]
+    db.add_all(programs)
+    await db.flush()
+    for program in programs:
+        for line in (lines[0], lines[3]):
+            db.add(AuditProgramTargetFactory(program_id=program.program_id, factory_id=line.factory_id))
+    await db.flush()
+
+    def path(identity):
+        return f"/api/group/audits/{identity}/factories"
+
+    allowed = path(programs[0].program_id)
+    visible = await admin_client.get(allowed)
+    assert visible.status_code == 200
+    assert visible.json()["factory_ids"] == [str(lines[0].factory_id)]
+    missing = await admin_client.get(path(uuid4()))
+    assert missing.status_code == 404
+    for index in (2, 3):
+        denied = await admin_client.get(path(programs[index].program_id))
+        assert (denied.status_code, denied.json()) == (404, missing.json())
+
+    scope.effective_factory_id = lines[1].factory_id
+    assert (await admin_client.get(allowed)).status_code == 404
+    scope.effective_factory_id = None
+    assert (await admin_client.post(allowed, json={"factory_id": str(lines[1].factory_id)})).status_code == 403
+    await permission(db, scope, Module.GROUP, PermissionLevel.ADMIN)
+    scope.pl_scope = ProductLineScope("NONE", None)
+    assert (await admin_client.get(allowed)).status_code == 404
+    target = str(lines[1].factory_id)
+    assert (await admin_client.post(allowed, json={"factory_id": target})).status_code == 404
+    assert (await admin_client.delete(f"{allowed}/{lines[0].factory_id}")).status_code == 404
+    scope.pl_scope = ProductLineScope("ALL", None)
+    assert (await admin_client.get(allowed)).json()["factory_ids"] == [str(lines[0].factory_id)]
+    assert (await admin_client.post(allowed, json={"factory_id": target})).status_code == 200
+    assert (await admin_client.delete(f"{allowed}/{target}")).status_code == 200

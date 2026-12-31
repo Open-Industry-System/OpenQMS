@@ -9,18 +9,21 @@ from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inventory_event import IqcInventoryEvent
 
 
-async def receipt_records(db: AsyncSession, *filters) -> list[dict]:
+async def receipt_records(db: AsyncSession, *filters, budget=None) -> list[dict]:
     scope = [*filters, IqcInspection.parent_inspection_id.is_(None), IqcInspection.re_inspection.is_not(True)]
-    records = (await db.execute(select(
+    query = select(
         IqcInspection.inspection_id, IqcInspection.inspection_no, IqcInspection.supplier_id,
         IqcInspection.part_no, IqcInspection.lot_no, IqcInspection.inspection_date,
         IqcInspection.lot_qty, IqcInspection.sample_qty, IqcInspection.defect_qty,
         IqcInspection.status, IqcInspection.inspection_result,
-    ).where(*scope).order_by(IqcInspection.inspection_date, IqcInspection.inspection_id))).all()
+    ).where(*scope).order_by(IqcInspection.inspection_date, IqcInspection.inspection_id)
+    records = await budget.fetch(db, query) if budget else (await db.execute(query)).all()
     amendments = set(await db.scalars(select(IqcInventoryEvent.inspection_id).where(
-        IqcInventoryEvent.inspection_id.in_(select(IqcInspection.inspection_id).where(*scope)),
+        IqcInventoryEvent.inspection_id.in_(
+            [row.inspection_id for row in records] if budget else select(IqcInspection.inspection_id).where(*scope)
+        ),
         IqcInventoryEvent.kind == "amendment",
-    ))) if records else set()
+    ).distinct())) if records else set()
     results = []
     for record in records:
         decision = "rejected" if record.inspection_result == "reject" else record.inspection_result

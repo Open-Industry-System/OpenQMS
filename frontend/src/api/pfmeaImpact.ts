@@ -1,4 +1,5 @@
 import http from "./client";
+import type { ImpactChoice, ImpactOverview } from "../types/fmeaImpact";
 import type {
   ImpactOption, ImpactRecommendation, ImpactResultChoice, ImpactTarget, ImpactTaskStatusView, PfmeaImpactClients,
 } from "../types/pfmeaImpact";
@@ -36,12 +37,15 @@ const past = object({
   createdAt: val => typeof val === "string" && Number.isFinite(Date.parse(val)),
 });
 const source = object({ id: uuid, label: text });
+const measure = {
+  measureId: uuid, formalRevision: optional(uuid), text, conclusion: verdict, facts: list(text),
+  inference: text, reason: text, adjustments: list(text), gaps: list(text), evidence: list(source),
+};
+const legacyMeasure = object(measure);
+const reviewedMeasure = object({ ...measure, currentControls: list(text) });
 const recommendation = object({
   reportVersionLabel: text, approvedVersionLabel: text, freshness, conclusion: verdict,
-  measures: list(object({
-    measureId: uuid, formalRevision: optional(uuid), text, conclusion: verdict, facts: list(text),
-    inference: text, reason: text, adjustments: list(text), gaps: list(text), evidence: list(source),
-  }), 32),
+  measures: list(value => legacyMeasure(value) || reviewedMeasure(value), 32),
 });
 const evidence = object({ label: text, text });
 
@@ -133,3 +137,18 @@ export const pfmeaImpactClient: PfmeaImpactClients = {
     () => http.get(`${resultPath(reportId, key)}/sources/${path(sourceId)}`, { signal }), evidence,
   ),
 };
+
+export async function getImpactOverview(reportId: string, signal: AbortSignal) {
+  const { data } = await http.get<ImpactOverview>(
+    `${base(reportId)}/overview`, { signal },
+  );
+  return data;
+}
+
+export async function saveImpactDecision(reportId: string, input: {
+  taskId: string; resultId: string; choice: ImpactChoice;
+  reason: string; expectedCount: number; latestVersionId?: string;
+}, signal: AbortSignal) {
+  const { data } = await http.post(`${base(reportId)}/decisions`, input, { signal });
+  if (data?.saved !== true) throw new Error("Missing decision receipt");
+}

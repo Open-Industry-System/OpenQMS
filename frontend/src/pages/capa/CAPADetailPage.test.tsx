@@ -630,13 +630,25 @@ describe("CAPADetailPage trigger SCAR", () => {
     vi.mocked(capaApi.getD3Executions).mockResolvedValue([]);
   });
 
+  it.each([0, 1])("hides SCAR creation for CAPA editors with SCAR level %i", async (scar) => {
+    useAuthStore.setState({
+      user: { user_id: "u1", permissions: { capa: 3, scar } } as any, token: "test-token",
+    });
+    vi.mocked(capaApi.getCAPA).mockResolvedValue({
+      ...mockCapa, status: "D3_INTERIM", linked_scar: null,
+    } as any);
+    renderPage();
+    await screen.findAllByText("8D-2026-001");
+    expect(screen.queryByTestId("capa-trigger-scar")).not.toBeInTheDocument();
+  });
+
   it("shows trigger button at D3 with edit permission and no linked SCAR", async () => {
     useAuthStore.setState({
       user: {
         user_id: "u1",
         username: "engineer",
         role_key: "quality_engineer",
-        permissions: { capa: 3 },
+        permissions: { capa: 3, scar: 2 },
       } as any,
       token: "test-token",
     });
@@ -664,7 +676,7 @@ describe("CAPADetailPage trigger SCAR", () => {
         user_id: "u1",
         username: "engineer",
         role_key: "quality_engineer",
-        permissions: { capa: 3 },
+        permissions: { capa: 3, scar: 2 },
       } as any,
       token: "test-token",
     });
@@ -686,7 +698,7 @@ describe("CAPADetailPage trigger SCAR", () => {
         user_id: "u1",
         username: "engineer",
         role_key: "quality_engineer",
-        permissions: { capa: 3 },
+        permissions: { capa: 3, scar: 2 },
       } as any,
       token: "test-token",
     });
@@ -714,7 +726,7 @@ describe("CAPADetailPage trigger SCAR", () => {
         user_id: "u1",
         username: "viewer",
         role_key: "viewer",
-        permissions: { capa: 1 },
+        permissions: { capa: 1, scar: 2 },
       } as any,
       token: "test-token",
     });
@@ -737,7 +749,7 @@ describe("CAPADetailPage trigger SCAR", () => {
         user_id: "u1",
         username: "engineer",
         role_key: "quality_engineer",
-        permissions: { capa: 3 },
+        permissions: { capa: 3, scar: 2 },
       } as any,
       token: "test-token",
     });

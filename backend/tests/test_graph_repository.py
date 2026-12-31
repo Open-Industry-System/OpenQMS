@@ -306,8 +306,60 @@ async def test_neo4j_impact_chain_keeps_original_severity_without_projection_fie
 
     driver = MagicMock()
     session = driver.session.return_value.__aenter__.return_value
-    session.run.return_value.data.return_value = [
-        {"ns": [{"node_id": "e", "severity": 6, "risk_severity": 9}], "rs": []},
-    ]
+    session.run.return_value.single.return_value = {
+        "nodes": [{"node_id": "mode"}, {"node_id": "e", "severity": 6, "risk_severity": 9}],
+        "edges": [{"source": "mode", "target": "e", "type": "EFFECT_OF"}],
+    }
     chain = await Neo4jRepository(driver).get_impact_chain("doc", "mode")
-    assert chain["nodes"] == [{"node_id": "e", "severity": 6}]
+    assert chain["nodes"] == [{"node_id": "mode"}, {"node_id": "e", "severity": 6}]
+
+
+@pytest.mark.parametrize("direction", ["impact", "cause"])
+async def test_chains_index_edges_once_and_preserve_parallel_edges(direction):
+    class Edges(list):
+        passes = 0
+
+        def __iter__(self):
+            self.passes += 1
+            return super().__iter__()
+
+    nodes = [{"id": str(i)} for i in range(64)]
+    edges = Edges({"source": str(i), "target": str(j), "type": "HAS_CHILD"}
+                  for i in range(64) for j in range(64) if i != j)
+    edges.append(edges[0].copy())
+    doc = types.SimpleNamespace(graph_data={"nodes": nodes, "edges": edges})
+    repo = JSONBRepository(None)
+    repo._get_fmea = AsyncMock(return_value=doc)
+    result = await getattr(repo, f"get_{direction}_chain")("doc", "0")
+    assert len(result["nodes"]) == len(nodes)
+    assert len(result["edges"]) == len(edges)
+    assert edges.passes == 1
+
+
+@pytest.mark.parametrize("direction", ["impact", "cause"])
+async def test_neo4j_chains_bounded_in_both_directions(direction):
+    from fastapi import HTTPException
+    from app.core.fmea_limits import MAX_NODES, MAX_EDGES
+    from app.graph.neo4j_repository import Neo4jRepository
+
+    driver = MagicMock()
+    session = driver.session.return_value.__aenter__.return_value
+    nodes = [{"node_id": str(i)} for i in range(5)]
+    edges = [{"source": str(i), "target": str(i+1), "type": "HAS_CHILD"} for i in range(4)]
+    record = {"nodes": nodes, "edges": edges + edges}
+    session.run.return_value.single.return_value = record
+    chain = getattr(Neo4jRepository(driver), f"get_{direction}_chain")
+    downstream = direction == "impact"
+    result = await chain("doc", "0" if downstream else "4")
+    assert result["nodes"] == (nodes[:4] if downstream else nodes[:0:-1])
+    assert result["edges"] == (edges[:3] if downstream else edges[:0:-1])
+    query = session.run.call_args.args[0]
+    assert 0 < query.timeout <= 5 and "[*" not in str(query)
+    assert "LIMIT $node_limit" in str(query) and "LIMIT $edge_limit" in str(query)
+    assert str(query).count("fmea_id: $fid") >= 3
+    assert session.run.call_args.kwargs == dict(fid="doc", node_limit=MAX_NODES+1, edge_limit=MAX_EDGES+1)
+    for key, cap in (("nodes", MAX_NODES), ("edges", MAX_EDGES)):
+        session.run.return_value.single.return_value = {**record, key: [record[key][0]] * (cap+1)}
+        with pytest.raises(HTTPException) as error:
+            await chain("doc", "0")
+        assert error.value.status_code == 422

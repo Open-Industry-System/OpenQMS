@@ -25,8 +25,8 @@ async def chat(
     response.headers.update(headers)
     try:
         return await assistant.answer(body, scope, search, tenant_schema(request))
-    except AssistantBusy:
-        raise HTTPException(429, "AI 助手繁忙，请稍后重试", headers={**headers, "Retry-After": "5"}) from None
+    except AssistantBusy as exc:
+        raise HTTPException(429, "AI 助手繁忙，请稍后重试", headers={**headers, "Retry-After": str(getattr(exc, "retry_after", 5))}) from None
     except (PermissionError, LookupError):
         raise HTTPException(403, "当前对话或资料不可用", headers=headers) from None
     except (PiUnavailable, ProviderNotConfiguredError, GuardedProviderError, TimeoutError):

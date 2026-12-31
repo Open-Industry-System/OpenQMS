@@ -1,4 +1,6 @@
 """Search API routes: semantic search, RAG Q&A, reindex."""
+from contextlib import nullcontext
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
@@ -6,6 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope, get_request_scope
 from app.core.permissions import Module, PermissionLevel, get_current_user, get_user_permission
+from app.core.tenant import tenant_schema
+from app.services.agent.assistant_capacity import AssistantBusy
+from app.services.search_budget import knowledge_slot
 from app.database import get_db
 from app.models.user import User
 from app.schemas.search import (
@@ -30,6 +35,7 @@ def _get_search_service(
 
 @router.get("/semantic", response_model=SemanticSearchResponse)
 async def semantic_search(
+    request: Request,
     q: str = Query(..., min_length=1, max_length=500),
     entity_types: str | None = Query(None, description="Comma-separated entity types"),
     product_line_code: str | None = Query(None),
@@ -45,15 +51,21 @@ async def semantic_search(
         raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
     parsed_types = entity_types.split(",") if entity_types else None
     try:
-        res = await service.semantic_search(
-            query=q,
-            user=user,
-            product_line_code=product_line_code,
-            product_type_code=product_type_code,
-            entity_types=parsed_types,
-            limit=limit,
-        )
+        slot = knowledge_slot(db, tenant_schema(request), user.user_id, answer=False) if service.embedding else nullcontext()
+        async with slot:
+            res = await service.semantic_search(
+                query=q,
+                user=user,
+                product_line_code=product_line_code,
+                product_type_code=product_type_code,
+                entity_types=parsed_types,
+                limit=limit,
+            )
         await service.require_current_capa_sources(user, res.results)
+    except AssistantBusy as exc:
+        raise HTTPException(429, "知识检索繁忙，请稍后重试", headers={
+            "Cache-Control": "no-store", "Retry-After": str(getattr(exc, "retry_after", 5)),
+        }) from None
     except PermissionError:
         raise HTTPException(status_code=403, detail="D4_SEARCH_MATERIAL_UNAVAILABLE", headers={"Cache-Control": "no-store"}) from None
     return JSONResponse(content=jsonable_encoder(res), headers={"Cache-Control": "no-store"})
@@ -77,14 +89,19 @@ async def ask_question(
         raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
     if not service.embedding:
         raise HTTPException(status_code=503, detail="搜索服务未配置（无 embedding provider）")
-    from app.core.tenant import tenant_schema
     try:
-        res = await service.authorized_ask(body, scope, tenant_schema(request))
+        tenant = tenant_schema(request)
+        async with knowledge_slot(db, tenant, user.user_id, answer=True):
+            res = await service.authorized_ask(body, scope, tenant)
         await db.commit()
         await service.require_knowledge(scope)
         await service.require_current_capa_sources(user, res.sources)
     except GuardedProviderError:
         raise HTTPException(status_code=503, detail="知识问答暂不可用", headers={"Cache-Control": "no-store"}) from None
+    except AssistantBusy as exc:
+        raise HTTPException(429, "知识检索繁忙，请稍后重试", headers={
+            "Cache-Control": "no-store", "Retry-After": str(getattr(exc, "retry_after", 5)),
+        }) from None
     except PermissionError:
         raise HTTPException(status_code=403, detail="D4_SEARCH_MATERIAL_UNAVAILABLE", headers={"Cache-Control": "no-store"}) from None
     return JSONResponse(content=jsonable_encoder(res), headers={"Cache-Control": "no-store"})

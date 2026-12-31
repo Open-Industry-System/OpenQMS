@@ -21,6 +21,7 @@ from app.services.agent.permissions.access import authorize
 from app.services.agent.permissions.catalog import EVIDENCE_MODULES, get_capability
 from app.services.agent.permissions.delivery import DeliveryAttempt, can_deliver
 from app.services.agent.permissions.types import AccessAttempt, ApprovalFloor, Grant
+from app.services.agent_runtime import control_authority_fence as fence
 from app.services.agent_runtime import evidence_readers, run_auth, task_service
 from app.services.capa_agent_capabilities import D4_FMEA_INPUT_CONTRACT
 from app.services.agent_runtime.trial_policy import TrialAdmission
@@ -245,12 +246,18 @@ async def refresh_runtime_identity(db: AsyncSession, identity: RuntimeIdentity) 
     return await verify_runtime_identity(db, identity._token, identity.binding)
 
 
-async def lock_runtime_identity(db: AsyncSession, identity: RuntimeIdentity) -> RuntimeIdentity:
-    """Mutation fence shared by later delivery/ack/output; INSTALL→TASK→RUN."""
+async def lock_runtime_identity(db: AsyncSession, identity: RuntimeIdentity, *,
+                                final: bool = False) -> RuntimeIdentity:
+    """INSTALL → TASK → RUN. Fence mutable ACLs only at final delivery.
+
+    Slow reads and inference must leave revocation free to win. Once those
+    reads finish, serialize sensitive handoff or mutation with ACL writers,
+    then resolve canonical authority again under the transaction locks.
+    """
     claims = run_auth._claims(identity._token)
     await run_auth._require_tenant(db, claims, identity.binding)
     with db.no_autoflush:
-        await db.scalar(select(AgentPluginInstallation).where(
+        installation = await db.scalar(select(AgentPluginInstallation).where(
             AgentPluginInstallation.installation_id == claims["installation_id"]).with_for_update()
             .execution_options(populate_existing=True))
         # Derive the lock target from this signed run, never mutable cached
@@ -260,12 +267,20 @@ async def lock_runtime_identity(db: AsyncSession, identity: RuntimeIdentity) -> 
             AgentRun.run_id == claims["run_id"], AgentRun.installation_id == claims["installation_id"]))
         if task_id is None:
             raise PermissionError(run_auth.INVALID_TOKEN)
-        await db.scalar(select(AgentTask).where(AgentTask.task_id == task_id)
+        task = await db.scalar(select(AgentTask).where(AgentTask.task_id == task_id)
             .with_for_update().execution_options(populate_existing=True))
         locked_run = await db.scalar(select(AgentRun).where(AgentRun.run_id == claims["run_id"])
             .with_for_update().execution_options(populate_existing=True))
-        if locked_run is None or locked_run.task_id != task_id:
+        if installation is None or task is None or locked_run is None or locked_run.task_id != task_id:
             raise PermissionError(run_auth.INVALID_TOKEN)
+        if final:
+            try:
+                await fence.lock_control_target(db, task)
+                await fence.lock_employee_acl(db, (task.executor_user_id,))
+                await fence.lock_restart_grants(db, task, installation)
+            except fence.ControlFenceBusy:
+                # No partially loaded output or pending ACK may escape a race.
+                raise PermissionError(run_auth.INVALID_TOKEN) from None
     return await refresh_runtime_identity(db, identity)
 
 

@@ -29,17 +29,20 @@ async def list_gauges(
     expiring_days: int | None = None,
     factory_id: uuid.UUID | None = None,
     allowed_product_line_codes: list[str] | None = None,
+    *,
+    allowed_factory_ids: list[uuid.UUID] | None,
 ) -> tuple[list[Gauge], int]:
-    query = select(Gauge)
-    count_query = select(func.count()).select_from(Gauge)
-
-    if factory_id:
-        query = query.where(Gauge.factory_id == factory_id)
-        count_query = count_query.where(Gauge.factory_id == factory_id)
+    # Factory-wide gauges have no product line, but still need a factory grant.
+    scope = []
+    if allowed_factory_ids is not None:
+        scope.append(Gauge.factory_id.in_(allowed_factory_ids))
+    if factory_id is not None:
+        scope.append(Gauge.factory_id == factory_id)
     if allowed_product_line_codes is not None:
-        line_filter = or_(Gauge.product_line_code.is_(None), Gauge.product_line_code.in_(allowed_product_line_codes))
-        query = query.where(line_filter)
-        count_query = count_query.where(line_filter)
+        scope.append(or_(Gauge.product_line_code.is_(None), Gauge.product_line_code.in_(allowed_product_line_codes)))
+
+    query = select(Gauge).where(*scope)
+    count_query = select(func.count()).select_from(Gauge).where(*scope)
 
     if status:
         query = query.where(Gauge.status == status)

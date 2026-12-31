@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from datetime import date, timedelta
 from typing import List, Optional
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.factory import Factory
 from app.models.iqc_inspection import IqcInspection
 from app.models.supplier import Supplier, SupplierEvaluation, SupplierSCAR
+from app.services.report_budget import ReportBudget, too_large
 from app.services.supplier_delivery_metrics import delivery_records, summarize_delivery
 from app.services.supplier_receipt_metrics import by_month, by_supplier, receipt_records, summarize_receipts
 from app.services.supplier_service import effective_supplier_evaluation, evaluation_rule_version, supplier_scope_filters
@@ -28,7 +30,11 @@ async def get_quality_dashboard(
     if not end_date:
         end_date = date.today()
     if not start_date:
-        start_date = end_date - timedelta(days=180)
+        start_date = end_date - timedelta(days=min(end_date.toordinal() - 1, 180))
+
+    budget = ReportBudget() if include_export_evidence else None
+    if budget and not 0 <= (end_date - start_date).days < 366:
+        raise too_large()
 
     supplier_filters = supplier_scope_filters(factory_id, allowed_factory_ids, allowed_product_line_codes)
     if product_line_code:
@@ -50,12 +56,12 @@ async def get_quality_dashboard(
 
     if part_no:
         iqc_filter.append(IqcInspection.part_no == part_no)
-    receipts = await receipt_records(db, *iqc_filter)
+    receipts = await receipt_records(db, *iqc_filter, budget=budget)
     intake = summarize_receipts(receipts)
     receipts_by_supplier = by_supplier(receipts)
     deliveries = await delivery_records(
         db, visible_supplier_ids, start_date, end_date,
-        lines=[product_line_code] if product_line_code else allowed_product_line_codes, part_no=part_no,
+        lines=[product_line_code] if product_line_code else allowed_product_line_codes, part_no=part_no, budget=budget,
     )
 
     # A formal issue counts from its issued date. A later closure does not alter period-end history.
@@ -186,16 +192,15 @@ async def get_quality_dashboard(
         "ranking": ranking,
     }
     if include_export_evidence:
-        from app.utils.excel import MAX_EXPORT_ROWS
-
-        summary["export_suppliers"] = (await db.execute(
+        supplier_rows = await budget.fetch(db,
             select(Supplier, Factory.name).join(Factory, Supplier.factory_id == Factory.id)
-            .where(*supplier_filters).order_by(Supplier.supplier_no).limit(MAX_EXPORT_ROWS)
-        )).all()
+            .where(*supplier_filters).order_by(Supplier.supplier_no)
+        )
+        summary["export_suppliers"] = [(row[0], row[1]) for row in supplier_rows]
         summary["receipts_by_supplier"] = receipts_by_supplier
         summary["delivery_by_supplier"] = deliveries
         summary["date_window"] = (start_date.isoformat(), end_date.isoformat())
-        latest_reviews = await db.scalars(
+        latest_reviews = await budget.fetch(db,
             select(SupplierEvaluation).join(
                 latest_eval_subq,
                 and_(SupplierEvaluation.supplier_id == latest_eval_subq.c.supplier_id,
@@ -203,9 +208,10 @@ async def get_quality_dashboard(
             ).join(Supplier, and_(Supplier.supplier_id == SupplierEvaluation.supplier_id,
                                   Supplier.factory_id == SupplierEvaluation.factory_id))
             .where(*supplier_filters, effective_supplier_evaluation())
-            .order_by(SupplierEvaluation.eval_id)
+            .order_by(SupplierEvaluation.eval_id), penalties=True,
         )
-        summary["export_evaluations"] = {entry.supplier_id: entry for entry in latest_reviews}
+        summary["export_evaluations"] = {entry.supplier_id: entry for entry in
+                                         sorted((row[0] for row in latest_reviews), key=lambda e: e.eval_id)}
     return summary
 
 
@@ -377,7 +383,7 @@ async def export_quality_dashboard_excel(
     allowed_product_line_codes: list[str] | None = None,
     part_no: str | None = None,
 ) -> bytes:
-    from app.utils.excel import auto_width, create_workbook, workbook_to_bytes
+    from app.services.excel_jobs import write_workbook
 
     dashboard_data = await get_quality_dashboard(
         db, start_date, end_date, product_line_code, factory_id=factory_id,
@@ -391,13 +397,13 @@ async def export_quality_dashboard_excel(
         "到期交付行", "准时交付行", "交付准时率", "质量得分", "交付得分", "服务得分", "总分", "评级",
         "后续行动", "批次合格率", "开放SCAR", "统计起日", "统计止日", "评价记录",
     ]
-    wb, ws = create_workbook("供应商质量排名", headers)
+    ws = [headers]
 
-    receipt_sheet = wb.create_sheet("收货明细")
+    receipt_sheet = []
     receipt_sheet.append(["供应商编号", "收货单", "来料批次", "收货件数", "确认不合格件数", "检验依据", "接收日期"])
-    delivery_sheet = wb.create_sheet("交付明细")
+    delivery_sheet = []
     delivery_sheet.append(["供应商编号", "计划行", "到期时间", "足量收货时间", "计划状态", "源行标识"])
-    penalty_sheet = wb.create_sheet("扣分明细")
+    penalty_sheet = []
     penalty_sheet.append(["供应商编号", "事件编号", "类别", "责任状态", "本次扣分", "来源类型", "来源标识"])
 
     evaluations = dashboard_data["export_evaluations"]
@@ -408,7 +414,9 @@ async def export_quality_dashboard_excel(
     ))
     ranking = {row["supplier_id"]: row for row in dashboard_data["ranking"]}
     ranked = 0
-    for supplier, factory_name in supplier_rows:
+    for index, (supplier, factory_name) in enumerate(supplier_rows):
+        if index and index % 128 == 0:
+            await asyncio.sleep(0)
         supplier_id = supplier.supplier_id
         scope = supplier.approval_scope or {}
         receipts = dashboard_data["receipts_by_supplier"].get(supplier_id, [])
@@ -465,17 +473,12 @@ async def export_quality_dashboard_excel(
                 event["deduction"], event["source_type"], event["source_id"],
             ])
 
-    ws2 = wb.create_sheet("PPM月度趋势")
+    ws2 = []
     ws2.append(["月份", "PPM"])
     for point in dashboard_data["ppm_trend"]:
         ws2.append([point["month"], round(point["ppm"], 2) if point["ppm"] is not None else None])
 
-    for sheet in wb:
-        for row in sheet.iter_rows(min_row=2):
-            for cell in row:
-                if cell.data_type == "f":
-                    cell.data_type = "s"
-        if sheet != ws:
-            auto_width(sheet)
-
-    return workbook_to_bytes(wb)
+    return await write_workbook({
+        "供应商质量排名": ws, "收货明细": receipt_sheet, "交付明细": delivery_sheet,
+        "扣分明细": penalty_sheet, "PPM月度趋势": ws2,
+    })

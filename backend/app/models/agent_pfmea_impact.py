@@ -88,3 +88,21 @@ class AgentPfmeaImpactResultReceipt(Base):
     receipt_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), sa.ForeignKey("agent_pfmea_impact_receipts.receipt_id"), primary_key=True,
     )
+
+
+class FmeaImpactDecision(Base):
+    __tablename__ = "fmea_impact_decisions"
+    __table_args__ = (
+        sa.UniqueConstraint("result_id", "sequence", name="uq_impact_decision_sequence"),
+        sa.CheckConstraint("sequence > 0 AND choice IN ('update','skip','verify','resolved') "
+                           "AND (choice = 'update' OR length(btrim(reason)) > 0)", name="ck_impact_decision"),
+    )
+
+    decision_id: Mapped[UUID] = mapped_column(PG_UUID(), primary_key=True, default=uuid4)
+    result_id: Mapped[UUID] = mapped_column(sa.ForeignKey("agent_results.result_id"))
+    sequence: Mapped[int] = mapped_column(sa.Integer)
+    actor_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.user_id"))
+    choice: Mapped[str] = mapped_column(sa.String(12))
+    reason: Mapped[str] = mapped_column(sa.String(500))
+    reviewed_version_id: Mapped[UUID] = mapped_column(sa.ForeignKey("fmea_versions.version_id"))
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())

@@ -294,6 +294,11 @@ async def run_chain(exercise, *, live=True, semantic_review=None, chat=False):
         states={state.value for state in EightDState}
         assert mes
         for item in mes:
+            # Only the wire event belongs in evidence. Existing snapshots may predate routing metadata.
+            if '_openqms_delivery_target' in item:
+                target = item.pop('_openqms_delivery_target')
+                assert set(target) == {'connection', 'factory', 'line', 'revision', 'connector', 'config_digest'}
+                assert target['line'] == item['product_line_code']
             assert set(item)=={'capa_id','old_status','new_status','changed_at','product_line_code'}
             assert UUID(item['capa_id'])==UUID(exercise.data['report_id'])
             assert item['product_line_code']==exercise.data['line']

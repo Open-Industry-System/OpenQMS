@@ -14,6 +14,7 @@ from app.core.factory_scope import FactoryScope, ProductLineScope
 from app.main import app
 from app.models.audit import AuditLog
 from app.services.agent import provider_adapter
+from tests.services.agent_runtime.conftest import grant_task_start
 
 pytestmark = pytest.mark.requires_db
 
@@ -30,8 +31,10 @@ def _scope_for(user, default_factory, accessible_factory_ids=None, pl_mode="ALL"
 
 
 @pytest.fixture
-def stub_llm(monkeypatch):
+async def stub_llm(monkeypatch, db, admin_user):
     """Stub provider_adapter so the agent loop runs locally."""
+
+    await grant_task_start(db, admin_user.role_id)
 
     async def _fake_chat(pc, messages, tools):
         return provider_adapter.AssistantTurn(content="ok", tool_calls=[])
@@ -249,3 +252,147 @@ async def test_action_decision_viewer_same_factory_forbidden(admin_client, viewe
     finally:
         pass  # admin_client fixture teardown clears overrides
     assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_missing_agent_create_denies_new_and_existing_sessions(admin_client, admin_user, db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import delete
+
+    from app.core.permissions import Module
+    from app.models.role import RolePermission
+
+    await grant_task_start(db, admin_user.role_id)
+    created = await admin_client.post("/api/agent/sessions", json={})
+    sid = created.json()["session_id"]
+    await db.execute(delete(RolePermission).where(
+        RolePermission.role_id == admin_user.role_id, RolePermission.module == Module.AGENT_TASK,
+    ))
+    build = AsyncMock()
+    monkeypatch.setattr(provider_adapter, "build_client", build)
+    assert (await admin_client.post("/api/agent/sessions", json={})).status_code == 403
+    assert (await admin_client.get("/api/agent/sessions")).status_code == 403
+    response = await admin_client.post(f"/api/agent/sessions/{sid}/messages", json={"content": "检查"})
+    assert response.status_code == 403
+    build.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before_send", "after_send", "after_commit"])
+async def test_session_revocation_stops_inference_or_delivery(
+    admin_client, admin_user, db, stub_llm, monkeypatch, when,
+):
+    from sqlalchemy import delete
+
+    from app.core.permissions import Module
+    from app.models.role import RolePermission
+    from app.services.egress_guard import before_physical_request
+
+    created = await admin_client.post("/api/agent/sessions", json={})
+    sid = created.json()["session_id"]
+    sent = []
+
+    async def revoke():
+        await db.execute(delete(RolePermission).where(
+            RolePermission.role_id == admin_user.role_id, RolePermission.module == Module.AGENT_TASK,
+        ))
+
+    async def chat(pc, messages, tools):
+        assert pc.max_output_tokens == 1024
+        if when == "before_send":
+            await revoke()
+        await before_physical_request()
+        sent.append(True)
+        if when == "after_send":
+            await revoke()
+        return provider_adapter.AssistantTurn("受限内容", [])
+
+    monkeypatch.setattr(provider_adapter, "chat_with_tools", chat)
+    if when == "after_commit":
+        original = db.commit
+
+        async def commit():
+            await original()
+            await revoke()
+
+        monkeypatch.setattr(db, "commit", commit)
+    response = await admin_client.post(f"/api/agent/sessions/{sid}/messages", json={"content": "检查"})
+    assert sent == ([] if when == "before_send" else [True])
+    assert response.status_code == 403 and "受限内容" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_session_shares_page_inference_slots_and_usage_limits(
+    admin_client, admin_user, db, stub_llm, monkeypatch,
+):
+    from unittest.mock import AsyncMock
+
+    from app.services import search_budget
+    from app.services.agent import pi_agent
+    from app.services.agent.assistant_capacity import inference_slot
+
+    created = await admin_client.post("/api/agent/sessions", json={})
+    url = "/api/agent/sessions/" + created.json()["session_id"] + "/messages"
+    body = {"content": "查一下"}
+    start = AsyncMock(wraps=pi_agent.run_agent)
+    monkeypatch.setattr(pi_agent, "run_agent", start)
+    assert (await admin_client.post(url, json={"content": "字" * 501})).status_code == 422
+    async with inference_slot(db.bind, "public", admin_user.user_id):
+        response = await admin_client.post(url, json=body)
+        assert response.status_code == 429 and int(response.headers["retry-after"]) > 0
+    async with inference_slot(db.bind, "public", uuid.uuid4()), inference_slot(db.bind, "public", uuid.uuid4()):
+        assert (await admin_client.post(url, json=body)).status_code == 429
+    start.assert_not_awaited()
+    monkeypatch.setitem(search_budget.LIMITS, "user", (30, search_budget.TURN_UNITS))
+    assert (await admin_client.post(url, json=body)).status_code == 200
+    response = await admin_client.post(url, json=body)
+    assert response.status_code == 429 and int(response.headers["retry-after"]) > 60
+    start.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_session_budget_precedes_every_tool_turn(admin_client, monkeypatch, stub_llm):
+    from unittest.mock import AsyncMock
+
+    from app.services import search_budget
+
+    created = await admin_client.post("/api/agent/sessions", json={})
+    url = "/api/agent/sessions/" + created.json()["session_id"] + "/messages"
+    monkeypatch.setitem(search_budget.LIMITS, "user", (1, search_budget.TURN_UNITS * 2))
+    chat = AsyncMock(return_value=provider_adapter.AssistantTurn("", [
+        {"id": "one", "name": "unknown_tool", "arguments": {}},
+    ]))
+    monkeypatch.setattr(provider_adapter, "chat_with_tools", chat)
+    response = await admin_client.post(url, json={"content": "检查"})
+    assert response.status_code == 429
+    chat.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_authorized_session_survives_separate_request_transactions(
+    db, admin_client, stub_llm, monkeypatch,
+):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.database import get_db
+    from app.models.agent import AgentMessage
+    from app.services import search_budget
+
+    conn = await db.connection()
+
+    async def request_db():
+        async with AsyncSession(bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint") as tx:
+            yield tx
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, request_db)
+    monkeypatch.setattr(search_budget, "SESSIONS_PER_HOUR", 1)
+    created = await admin_client.post("/api/agent/sessions", json={})
+    sid = created.json()["session_id"]
+    assert (await admin_client.post("/api/agent/sessions", json={})).status_code == 429
+    page = await admin_client.get("/api/agent/sessions", params={"limit": 1})
+    assert page.json()[0]["session_id"] == sid
+    response = await admin_client.post(f"/api/agent/sessions/{sid}/messages", json={"content": "复核"})
+    assert response.status_code == 200
+    messages = await db.scalars(select(AgentMessage.role).where(AgentMessage.session_id == uuid.UUID(sid)))
+    assert sorted(messages) == ["assistant", "user"]

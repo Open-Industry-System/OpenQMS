@@ -162,6 +162,20 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     strict_tenant_search_path_sql(tenant_schema)
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
+    # D3 and R7 branch independently from the MES scope revision.
+    if baseline_only or (predecessor is not None and predecessor != "tv029_d3_history"):
+        reference.pop(("index", "capa_d3_import_run.ix_d3_run_history"), None)
+    if predecessor == "tv030_fmea_decisions":
+        predecessor = None
+    if baseline_only or predecessor is not None:
+        reference = {key: value for key, value in reference.items()
+                     if key[1].split(".", 1)[0] != "fmea_impact_decisions"}
+        # Compare against the exact old approval trigger, including its PFMEA-only predicate.
+        fn = ("function", "r7_impact_approval_generation()")
+        if fn in reference:
+            reference[fn] = reference[fn].replace("fmea_type IN ('PFMEA','DFMEA')", "fmea_type='PFMEA'")
+    if predecessor == "tv029_r7_security_merge":
+        predecessor = None
     if baseline_only or (predecessor is not None and predecessor != "tv026_r7_pfmea_impact"):
         r7_tables = {
             "agent_pfmea_impact_bindings",
@@ -184,7 +198,7 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
             key: value for key, value in reference.items()
             if key[1].split(".", 1)[0] not in r7_tables and key not in r7_objects
         }
-    if predecessor == "tv028_mes_scope":
+    if predecessor in {"tv028_mes_scope", "tv029_d3_history"}:
         predecessor = None
     if baseline_only or predecessor is not None:
         for kind in ("constraint", "index"):

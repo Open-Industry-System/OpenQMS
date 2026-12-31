@@ -1,16 +1,38 @@
-"""Deletion rules shared by all five MSA study types."""
+"""Shared MSA study authorization and deletion rules."""
 
 import uuid
+from types import SimpleNamespace
 
+from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.permissions import Module, PermissionLevel
 from app.models.attribute import AttributeStudy
 from app.models.audit import AuditLog
 from app.models.bias import BiasStudy
 from app.models.grr import GrrStudy
 from app.models.linearity import LinearityStudy
 from app.models.stability import StabilityStudy
+from app.services.capa_current_access import current_module_access
+
+
+async def commit_study_change(db: AsyncSession, study, user_id: uuid.UUID, required: PermissionLevel) -> None:
+    """Refresh grants after any row-lock wait and flush, before committing the study and its audit."""
+    await db.flush()
+    try:
+        _, factories, lines = await current_module_access(
+            db, SimpleNamespace(user=SimpleNamespace(user_id=user_id)), Module.MSA, required,
+        )
+        allowed = factories.accessible_factory_ids
+        if allowed is not None and study.factory_id not in allowed:
+            raise PermissionError
+        if lines.mode != "ALL" and (lines.mode != "EXPLICIT" or study.product_line_code not in (lines.codes or [])):
+            raise PermissionError
+    except PermissionError:
+        await db.rollback()
+        raise HTTPException(403, "当前账号无权执行此研究操作") from None
+    await db.commit()
 
 
 async def delete_study(
@@ -36,7 +58,7 @@ async def delete_study(
     ))
     await db.delete(current)
     try:
-        await db.commit()
+        await commit_study_change(db, current, user_id, PermissionLevel.EDIT)
     except IntegrityError as exc:
         await db.rollback()
         raise ValueError("研究仍有关联记录，无法删除") from exc

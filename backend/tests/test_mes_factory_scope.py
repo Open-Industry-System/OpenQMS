@@ -152,3 +152,19 @@ async def test_ingestion_does_not_relabel_legacy_order(db, lines):
         )
     await db.refresh(order)
     assert (order.planned_qty, order.product_line_code) == (3, codes[2])
+
+
+async def test_line_change_cancels_queued_event_and_rejects_stale_source(db, lines, admin_client):
+    conn, codes, *_ = lines
+    event = await mes_service.MESPushService.push_event(
+        db, "capa_status_change", conn.connection_id, {}, conn.factory_id, codes[0],
+    )
+    assert event.status == "pending"
+    response = await admin_client.put(f"/api/mes/connections/{conn.connection_id}",
+                                      json={"product_line_code": codes[1]})
+    assert response.status_code == 200
+    await db.refresh(event)
+    assert event.status == "cancelled"
+    assert await mes_service.MESPushService.push_event(
+        db, "capa_status_change", conn.connection_id, {}, conn.factory_id, codes[0],
+    ) is None

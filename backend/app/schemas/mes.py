@@ -100,7 +100,7 @@ class MESRetentionConfig(BaseModel):
 
 
 class RESTConfig(RESTTiming):
-    base_url: str = Field(..., pattern=r"^https?://")
+    base_url: str = Field(..., pattern=r"^https://")
     endpoints: dict[str, RESTEndpointConfig]
     field_mapping: dict[str, str]
     auth_type: Literal["none", "basic", "bearer", "api_key"] = "none"

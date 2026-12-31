@@ -273,3 +273,86 @@ async def test_delete_policy_and_audit(db, admin_client, admin_user, other_admin
     if case == "referenced":
         await db.refresh(child)
         assert child.parent_sc_id == key
+
+
+@pytest.mark.parametrize("status", ["submitted", "approved"])
+async def test_reviewed_content_stays_frozen_until_authorized_cancel(
+    db, admin_client, admin_user, default_factory, status,
+):
+    item = SpecialCharacteristic(
+        sc_code=uuid.uuid4().hex, sc_name="Gauge", sc_type="CC", source_type="PFMEA",
+        source_node_id="", product_line_code="DC-DC-100", factory_id=default_factory.id,
+        spec_requirement="10 mm", msa_status="PASS", is_safety_suggested=True,
+    )
+    db.add(item)
+    await db.flush()
+    url = f"{BASE}/{item.sc_id}"
+    submission = {"safety_regulation_ref": "SR-1", "safety_verification_method": "Measure"}
+    assert (await admin_client.post(f"{url}/safety-submit", json=submission)).status_code == 200
+    if status == "approved":
+        decision = await admin_client.post(f"{url}/safety-approve", json={"comment": "Verified"})
+        assert decision.status_code == 200
+    await db.refresh(item)
+    before = {column.name: getattr(item, column.name) for column in item.__table__.columns}
+    actions = select(AuditLog.action).where(AuditLog.record_id == item.sc_id).order_by(AuditLog.action)
+    history = list(await db.scalars(actions))
+    changes = {"sc_name": "New", "spec_requirement": "20 mm", "sop_ref": "SOP-2",
+               "msa_status": "FAIL", "is_supplier_shared": True, "supplier_code": "S1"}
+    await permission(db, admin_user, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.EDIT)
+    assert (await admin_client.put(url, json=changes)).status_code == 409
+    assert (await admin_client.post(f"{url}/safety-cancel")).status_code == 403
+    assert (await admin_client.post(f"{BASE}/msa-callback/{item.sc_id}?grr_percent=20")).status_code == 409
+    # Legacy rows can still carry the suggestion flag after submission.
+    for action in ("confirm", "dismiss"):
+        assert (await admin_client.post(f"{url}/safety-{action}")).status_code == 409
+    await permission(db, admin_user, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.APPROVE)
+    assert (await admin_client.put(url, json=changes)).status_code == 409
+    await db.refresh(item)
+    assert {key: getattr(item, key) for key in before} == before
+    assert list(await db.scalars(actions)) == history
+
+    assert (await admin_client.post(f"{url}/safety-cancel")).status_code == 200
+    await permission(db, admin_user, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.EDIT)
+    assert (await admin_client.put(url, json=changes)).status_code == 200
+    await db.refresh(item)
+    assert item.safety_approval_status is item.safety_approved_at is item.safety_approved_by is None
+    assert item.safety_approval_comment is None
+    assert all(getattr(item, key) == value for key, value in changes.items())
+    assert sorted(await db.scalars(actions)) == sorted([*history, "SAFETY_CANCEL", "UPDATE"])
+
+
+@pytest.mark.parametrize("status", [None, "pending", "rejected"])
+async def test_editable_characteristic_requires_edit_and_can_be_resubmitted(
+    db, admin_client, admin_user, default_factory, status,
+):
+    item = SpecialCharacteristic(
+        sc_code=uuid.uuid4().hex, sc_name="Gauge", sc_type="CC", source_type="PFMEA",
+        source_node_id="", product_line_code="DC-DC-100", factory_id=default_factory.id,
+        is_safety_related=status is not None, safety_approval_status="pending" if status else None,
+    )
+    db.add(item)
+    await db.flush()
+    url = f"{BASE}/{item.sc_id}"
+    if status == "rejected":
+        assert (await admin_client.post(f"{url}/safety-submit", json={
+            "safety_regulation_ref": "SR-1", "safety_verification_method": "Check",
+        })).status_code == 200
+        assert (await admin_client.post(f"{url}/safety-reject", json={"comment": "Revise"})).status_code == 200
+    await permission(db, admin_user, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.CREATE)
+    assert (await admin_client.put(url, json={"sc_name": "No"})).status_code == 403
+    await permission(db, admin_user, Module.SPECIAL_CHARACTERISTIC, PermissionLevel.EDIT)
+    assert (await admin_client.put(url, json={"sc_name": "Changed"})).status_code == 200
+    response = await admin_client.post(f"{url}/safety-submit", json={
+        "safety_regulation_ref": "SR-2", "safety_verification_method": "Check",
+    })
+    assert response.status_code == 200
+    assert response.json()["sc_name"] == "Changed"
+    assert response.json()["safety_approval_status"] == "submitted"
+    assert response.json()["safety_approval_comment"] is None
+    assert response.json()["safety_approved_by"] is None
+    assert response.json()["safety_approved_at"] is None
+    if status == "rejected":
+        rejection = await db.scalar(select(AuditLog).where(
+            AuditLog.record_id == item.sc_id, AuditLog.action == "SAFETY_REJECT",
+        ))
+        assert rejection.changed_fields["comment"] == "Revise"

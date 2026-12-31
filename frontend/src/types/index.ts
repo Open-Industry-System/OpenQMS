@@ -2385,6 +2385,7 @@ export interface CustomerAuditStats {
 }
 
 export interface FindingTransitionRequest {
+  effectiveness_evidence?: string;
   action: "start_progress" | "close";
   customer_confirmed?: boolean;
   customer_confirmation_date?: string;
@@ -2554,6 +2555,7 @@ export interface DraftResponse {
 }
 
 export interface AIDraftCapabilitiesResponse {
+  fmea_impact_enabled?: boolean;
   d4_text_preview_enabled?: boolean;
   ai_draft_enabled: boolean;
   llm_provider: string | null;

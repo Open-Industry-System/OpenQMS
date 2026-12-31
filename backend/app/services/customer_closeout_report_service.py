@@ -1,16 +1,20 @@
 from datetime import datetime
-from io import BytesIO
 
-from openpyxl import Workbook
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from sqlalchemy import select
 
+from app.core.factory_scope import apply_scope_filter
 from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.customer_quality import Customer, CustomerComplaint, RMARecord
 from app.models.user import User
 from app.services import complaint_evidence_service, customer_quality_service, rma_evidence_service
+from app.services.excel_jobs import write_workbook
+from app.services.report_budget import ReportBudget
+
+# Strict descent counts each item once, including serials, receipt units and reply history.
+ARRAY_ITEMS = 'strict $.** ? (@.type() == "array")[*]'
+WORKFLOW = {"workflow_evidence": [ARRAY_ITEMS]}
 
 HEADERS = {
     "结案": (
@@ -34,13 +38,23 @@ STAGE = {"acknowledgement": "接收确认", "preliminary": "初步回复", "fina
 DELIVERY = {"draft": "草稿", "sent": "已发出", "delivered": "已发出", "returned_mail": "失败", "delivery_unknown": "待核实"}
 
 
-async def _archived_facts(db, primary, complaint, rma, customer, number, kind):
+async def report_record(db, scope, budget: ReportBudget, model, identifier):
+    key = model.complaint_id if model is CustomerComplaint else model.rma_id
+    query = apply_scope_filter(
+        select(model).where(key == identifier), model, Module.CUSTOMER_QUALITY, scope.factory_scope,
+        scope.effective_factory_id, scope.pl_scope, scope.user, db,
+    )
+    records = await budget.fetch(db, query, json_paths=WORKFLOW)
+    return records[0][0] if records else None
+
+
+async def _archived_facts(db, budget, primary, complaint, rma, customer, number, kind):
     record_id = primary.complaint_id if kind == "客诉" else primary.rma_id
-    evidence = await db.scalars(select(AuditLog).where(
+    evidence = await budget.fetch(db, select(AuditLog.changed_fields).where(
         AuditLog.table_name == primary.__tablename__, AuditLog.record_id == record_id,
         AuditLog.factory_id == primary.factory_id, AuditLog.operated_by.is_not(None),
         AuditLog.action == "CLOSEOUT_EVIDENCE_RECORDED",
-    ))
+    ), json_paths={"changed_fields": [ARRAY_ITEMS]})
     rows = {}
     for event in evidence:
         payload = event.changed_fields or {}
@@ -68,14 +82,7 @@ async def _archived_facts(db, primary, complaint, rma, customer, number, kind):
     return rows
 
 
-async def _user_name(db, identifier, users):
-    if identifier not in users:
-        user = await db.get(User, identifier)
-        users[identifier] = user.display_name or user.username if user else str(identifier)
-    return users[identifier]
-
-
-async def _current_facts(db, primary, complaint, rma, customer, number, kind):
+async def _current_facts(db, budget, primary, complaint, rma, customer, number, kind):
     cq = complaint_evidence_service.workflow(complaint) if complaint else None
     returns = rma_evidence_service.workflow(rma) if rma else None
     cq_close = cq.closure_history[-1] if cq and cq.closure_history else None
@@ -97,7 +104,19 @@ async def _current_facts(db, primary, complaint, rma, customer, number, kind):
         # The RMA may close before its complaint, so the report must not include later complaint evidence.
         if any(item.delivered_at and item.delivered_at > return_close.approved_at for item in cq.reply_history):
             raise ValueError("关联客诉含有退货结案之后形成的回复证据")
-    users = {}
+    signer = closure.closed_by if kind == "客诉" else closure.approved_by
+    identifiers = {signer}
+    if returns:
+        identifiers.add(returns.authorization.approved_by)
+        identifiers.update(item.received_by for item in returns.receipts)
+        identifiers.update(item.analyst_id for item in returns.analysis_records)
+        identifiers.update(item.approved_by for item in returns.responsibility_decisions)
+        identifiers.update(item.executed_by for item in returns.dispositions)
+    users = {identifier: str(identifier) for identifier in identifiers}
+    for person in await budget.fetch(db, select(User.user_id, User.display_name, User.username).where(
+        User.user_id.in_(identifiers),
+    )):
+        users[person.user_id] = person.display_name or person.username
     rows = {sheet: [] for sheet in HEADERS}
     confirmation = cq_close.customer_confirmation if cq_close else None
     confirmation_fact = next(
@@ -122,7 +141,7 @@ async def _current_facts(db, primary, complaint, rma, customer, number, kind):
         "实收数量": return_close.received_qty if returns else 0, "送检数量": return_close.received_qty if returns else 0,
         "处置数量": return_close.disposed_qty if returns else 0, "责任": responsible,
         "整改要求": "需要" if cq_close and cq_close.corrective_evidence.status == "verified" and complaint.capa_ref_id else "无需",
-        "结案人": await _user_name(db, closure.closed_by if cq_close and kind == "客诉" else closure.approved_by, users),
+        "结案人": users[signer],
         "结案时间": primary.closed_at, "结案依据": closure.closure_basis if kind == "客诉" else closure.conclusion,
     }
     rows["结案"].append(summary)
@@ -140,107 +159,116 @@ async def _current_facts(db, primary, complaint, rma, customer, number, kind):
             "发出时间": reply.delivered_at, "交付凭证": reply.delivery_reference,
         } for reply in cq.reply_history]
         if complaint.capa_ref_id:
-            corrective = await db.get(CAPAEightD, complaint.capa_ref_id)
+            correctives = await budget.fetch(db, select(
+                CAPAEightD.factory_id, CAPAEightD.product_line_code, CAPAEightD.document_no,
+            ).where(CAPAEightD.report_id == complaint.capa_ref_id))
+            corrective = correctives[0] if correctives else None
             if corrective is None or (corrective.factory_id, corrective.product_line_code) != (primary.factory_id, primary.product_line_code):
                 raise ValueError("关联整改超出结案范围")
             rows["关联整改"].append({"类型": "8D", "单号": corrective.document_no, "问题来源": complaint.complaint_no,
                                "当时状态": cq_close.corrective_evidence.status})
     if returns:
-        await _return_facts(db, rows, rma, returns, return_close, users)
+        _return_facts(rows, rma, returns, return_close, users)
     return rows
 
 
-async def _return_facts(db, rows, rma, history, closure, users):
+def _return_facts(rows, rma, history, closure, users):
     authorization = history.authorization
     rows["退货授权"].append({
         "RMA单号": rma.rma_no, "申请数量": rma.return_qty, "批准数量": authorization.authorized_qty,
-        "批准序列号": ",".join(authorization.serial_numbers), "批准人": await _user_name(db, authorization.approved_by, users),
+        "批准序列号": ",".join(authorization.serial_numbers), "批准人": users[authorization.approved_by],
         "授权凭证": str(authorization.authorization_id),
     })
     for receipt in history.receipts:
         for unit in receipt.units:
             rows["实收"].append({
                 "序列号": unit.serial_number, "制造批": receipt.batch_no or authorization.batch_no if unit.accepted else receipt.batch_no,
-                "实收时间": receipt.received_at, "签收人": await _user_name(db, receipt.received_by, users),
+                "实收时间": receipt.received_at, "签收人": users[receipt.received_by],
                 "签收凭证": receipt.receipt_reference, "收货范围": "授权范围" if unit.accepted else "异常收货",
                 "异常依据": unit.exception_reason,
             })
+    decision_ids, analysis_ids = set(closure.responsibility_decision_ids), set(closure.analysis_ids)
     decisions = {serial: row for row in history.responsibility_decisions
-                 if row.decision_id in closure.responsibility_decision_ids for serial in row.serial_numbers}
-    analyses = {serial: row for row in history.analysis_records if row.analysis_id in closure.analysis_ids
+                 if row.decision_id in decision_ids for serial in row.serial_numbers}
+    analyses = {serial: row for row in history.analysis_records if row.analysis_id in analysis_ids
                 for serial in row.serial_numbers}
+    # A single analysis or decision may cover many serials. Share its text until encoding.
+    trials = {row.analysis_id: f"{row.evidence_reference} · {row.condition} · {' / '.join(row.raw_values)}"
+              for row in history.analysis_records if row.analysis_id in analysis_ids}
+    reasons = {row.decision_id: f"{row.evidence_reference} · {row.evidence}"
+               for row in history.responsibility_decisions if row.decision_id in decision_ids}
     for serial, analysis in analyses.items():
         decision = decisions.get(serial)
         if decision is None or decision.responsibility != rma.responsibility:
             raise ValueError("结案文件无法将逐件责任与正式结论对账")
         rows["分析和责任"].append({
             "序列号": serial, "检验方法": analysis.method,
-            "试验记录": f"{analysis.evidence_reference} · {analysis.condition} · {' / '.join(analysis.raw_values)}",
-            "检验人员": await _user_name(db, analysis.analyst_id, users), "分析结论": OUTCOME[analysis.outcome],
-            "责任": RESPONSIBILITY[decision.responsibility], "归责依据": f"{decision.evidence_reference} · {decision.evidence}",
-            "批准人": await _user_name(db, decision.approved_by, users), "批准时间": decision.approved_at,
+            "试验记录": trials[analysis.analysis_id],
+            "检验人员": users[analysis.analyst_id], "分析结论": OUTCOME[analysis.outcome],
+            "责任": RESPONSIBILITY[decision.responsibility], "归责依据": reasons[decision.decision_id],
+            "批准人": users[decision.approved_by], "批准时间": decision.approved_at,
         })
     for disposition in history.dispositions:
         for serial in disposition.serial_numbers:
             rows["处置"].append({
                 "序列号": serial, "处置决定": METHOD[disposition.method], "批准凭证": disposition.decision_reference,
-                "执行人": await _user_name(db, disposition.executed_by, users), "执行时间": disposition.executed_at,
+                "执行人": users[disposition.executed_by], "执行时间": disposition.executed_at,
                 "执行凭证": disposition.execution_reference,
             })
 
 
-def _workbook(rows):
-    workbook = Workbook()
-    workbook.remove(workbook.active)
+async def _workbook(rows):
+    # Archived and live reports both preserve the timezone in ISO timestamp strings.
+    sheets = {name: [list(headers)] for name, headers in HEADERS.items()}
     for name, headers in HEADERS.items():
-        sheet = workbook.create_sheet(name)
-        sheet.append(headers)
-        sheet.freeze_panes = "A2"
-        for row_number, row in enumerate(rows[name], start=2):
-            for column, field in enumerate(headers, start=1):
+        for row in rows[name]:
+            values = []
+            for field in headers:
                 value = row.get(field)
                 if isinstance(value, datetime):
                     value = value.isoformat()
                 if not isinstance(value, (str, int, float, bool, type(None))):
                     raise ValueError("结案文件含有不可导出的凭证值")
-                if isinstance(value, str):
-                    # Preserve source and comment text as data, including strings beginning with "=".
-                    sheet.cell(row_number, column, ILLEGAL_CHARACTERS_RE.sub("", value)).data_type = "s"
-                else:
-                    sheet.cell(row_number, column, value)
-    output = BytesIO()
-    workbook.save(output)
-    workbook.close()
-    return output.getvalue()
+                values.append(value)
+            sheets[name].append(values)
+    return await write_workbook(sheets, date_columns={})
 
 
-async def export_closeout(db, primary, scope):
+async def export_closeout(db, primary, scope, budget: ReportBudget):
     if primary.status != "closed" or primary.closed_at is None:
         raise ValueError("仅已正式结案的单据可导出结案文件")
     if isinstance(primary, CustomerComplaint):
         kind, number, complaint = "客诉", primary.complaint_no, primary
-        candidates = list(await db.scalars(select(RMARecord).where(RMARecord.complaint_id == primary.complaint_id)))
+        candidates = await budget.fetch(db, select(RMARecord).where(
+            RMARecord.complaint_id == primary.complaint_id,
+        ), json_paths=WORKFLOW)
         if len(candidates) > 1:
             raise ValueError("这张客诉关联多张退货单，当前结案文件无法完整核对")
-        rma = candidates[0] if candidates else None
+        rma = candidates[0][0] if candidates else None
     else:
         kind, number, rma = "RMA", primary.rma_no, primary
-        complaint = await db.get(CustomerComplaint, rma.complaint_id) if rma.complaint_id else None
+        candidates = await budget.fetch(db, select(CustomerComplaint).where(
+            CustomerComplaint.complaint_id == rma.complaint_id,
+        ), json_paths=WORKFLOW) if rma.complaint_id else []
+        complaint = candidates[0][0] if candidates else None
     related = rma if isinstance(primary, CustomerComplaint) else complaint
     if related is not None and (related.factory_id, related.product_line_code, related.customer_id, related.product_id,
                                 related.batch_no) != (
         primary.factory_id, primary.product_line_code, primary.customer_id, primary.product_id, primary.batch_no,
     ):
         raise ValueError("结案文件含有超出本单范围的关联对象")
-    customer = await db.get(Customer, primary.customer_id)
+    customers = await budget.fetch(db, select(Customer.factory_id, Customer.customer_code).where(
+        Customer.customer_id == primary.customer_id,
+    ))
+    customer = customers[0] if customers else None
     if customer is None or customer.factory_id != primary.factory_id:
         raise ValueError("结案客户与工厂范围不一致")
     formal = (complaint_evidence_service.workflow(primary).closure_history if kind == "客诉"
               else rma_evidence_service.workflow(primary).closure)
     if formal:
-        rows = await _current_facts(db, primary, complaint, rma, customer, number, kind)
+        rows = await _current_facts(db, budget, primary, complaint, rma, customer, number, kind)
     else:
-        rows = await _archived_facts(db, primary, complaint, rma, customer, number, kind)
+        rows = await _archived_facts(db, budget, primary, complaint, rma, customer, number, kind)
         if rows is None:
             raise ValueError("缺少已归档的正式结案凭证")
     # Redacting an official workbook would leave an incomplete evidence set.
@@ -249,4 +277,4 @@ async def export_closeout(db, primary, scope):
     await customer_quality_service.require_link_access(
         db, scope, primary.factory_id, primary.product_line_code, modules, level=PermissionLevel.VIEW,
     )
-    return number, _workbook(rows)
+    return number, await _workbook(rows)

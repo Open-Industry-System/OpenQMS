@@ -1040,3 +1040,63 @@ async def test_browser_old_logout_cannot_revoke_new_login(admin_client, db, defa
     assert (await admin_client.post("/api/auth/logout", headers=headers)).status_code == 401
     headers["X-OpenQMS-Browser"] = second_sid
     assert (await admin_client.post("/api/auth/refresh", headers=headers)).status_code == 200
+
+
+@pytest.mark.parametrize("mode", ["disabled", "preview"])
+async def test_success_budget_stops_before_bcrypt_and_session_issue(browser, db, default_factory, monkeypatch, mode):
+    from unittest.mock import AsyncMock
+
+    from app.services import employee_login_limiter as limiter
+
+    monkeypatch.setattr(settings, "DEMO_ACCOUNT_MODE", mode)
+    monkeypatch.setattr(limiter, "VERIFY_ACCOUNT_MAX", 1)
+    user = await make_loginable_viewer(db, default_factory, f"work_{uuid.uuid4().hex[:8]}")
+    credentials = {"username": user.username, "password": VALID_PASSWORD}
+    assert (await browser.post("/api/auth/login", json=credentials)).status_code == 200
+    check, issue = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(auth_api, "check_password", check)
+    monkeypatch.setattr(auth_api, "issue_refresh_session", issue)
+    denied = await browser.post("/api/auth/login", json=credentials)
+    assert denied.status_code == 429 and denied.headers["Retry-After"] == "60"
+    check.assert_not_awaited()
+    issue.assert_not_awaited()
+
+
+async def test_session_capacity_revokes_oldest_and_retains_audit(browser, db, default_factory, monkeypatch):
+    from app.services import refresh_session_service
+
+    monkeypatch.setattr(refresh_session_service, "MAX_ACTIVE_SESSIONS", 2)
+    user = await make_loginable_viewer(db, default_factory, f"bounded_{uuid.uuid4().hex[:8]}")
+    pairs = [await _login_browser(browser, user) for _ in range(3)]
+    assert [await _me(browser, pair["access_token"]) for pair in pairs] == [401, 200, 200]
+    denied = await browser.post("/api/auth/refresh", json={"refresh_token": pairs[0]["refresh_token"]})
+    assert denied.status_code == 401
+    audit = await db.scalars(select(LoginAuditLog).where(LoginAuditLog.user_id == user.user_id))
+    assert [entry.success for entry in audit] == [True] * 3
+
+
+async def test_concurrent_session_issuance_is_bounded(sessionmaker, monkeypatch):
+    from app.services import refresh_session_service
+
+    monkeypatch.setattr(refresh_session_service, "MAX_ACTIVE_SESSIONS", 2)
+    user_id = uuid.uuid4()
+    async with sessionmaker() as db:
+        role = await db.scalar(select(RoleDefinition).where(RoleDefinition.role_key == "viewer"))
+        db.add(User(user_id=user_id, username=f"cap_{user_id.hex}", display_name="Test",
+                    password_hash="unused", role_id=role.id, legacy_role="viewer", is_active=True))
+        await db.commit()
+
+    async def issue():
+        async with sessionmaker() as db:
+            await issue_refresh_session(db, user_id)
+            await db.commit()
+
+    try:
+        await asyncio.gather(*(issue() for _ in range(5)))
+        async with sessionmaker() as db:
+            rows = await db.scalars(select(UserRefreshSession).where(UserRefreshSession.user_id == user_id))
+            assert sum(row.revoked_at is None for row in rows) == 2
+    finally:
+        async with sessionmaker() as db:
+            await db.execute(delete(User).where(User.user_id == user_id))
+            await db.commit()

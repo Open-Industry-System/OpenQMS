@@ -66,3 +66,60 @@ async def test_study_object_scope_follows_live_row(admin_client, db, default_fac
     allowed = (await admin_client.get(url)).json()
     assert allowed["title"] == "Allowed" and allowed["product_line_code"] == b and allowed["gauge_id"] is None
     assert (await admin_client.delete(url)).status_code == 200
+
+
+async def _set_msa(db, user, level):
+    from app.models.role import RolePermission
+
+    grant = await db.execute(update(RolePermission).where(
+        RolePermission.role_id == user.role_id, RolePermission.module == "msa",
+    ).values(permission_level=level))
+    assert grant.rowcount == 1
+
+
+@pytest.mark.parametrize("kind", ["linearity", "stability", "attribute"])
+async def test_create_does_not_grant_existing_study_writes(admin_client, db, admin_user, kind):
+    from app.core.permissions import PermissionLevel
+
+    await _set_msa(db, admin_user, PermissionLevel.CREATE)
+    base = f"/api/msa/{kind}"
+    created = await admin_client.post(base, json={"title": "Original", "characteristic_name": "Length"})
+    assert created.status_code == 200, created.text
+    url = f"{base}/{created.json()['study_id']}"
+    for method, suffix, data in (
+        ("put", "", {"title": "Denied"}), ("post", "/measurements", {"measurements": []}),
+        ("post", "/compute", None), ("post", "/complete", None), ("delete", "", None),
+    ):
+        response = await admin_client.request(method, url + suffix, json=data)
+        assert response.status_code == 403, (method, suffix, response.text)
+    assert (await admin_client.get(url)).json() == created.json()
+    assert (await admin_client.get(url + "/measurements")).json() == []
+    await _set_msa(db, admin_user, PermissionLevel.EDIT)
+    assert (await admin_client.put(url, json={"title": "Edited"})).status_code == 200
+    assert (await admin_client.delete(url)).status_code == 200
+
+
+@pytest.mark.parametrize("kind", ["linearity", "stability", "attribute"])
+async def test_edit_grant_lost_after_locked_read_rejects_write(admin_client, db, admin_user, kind, monkeypatch):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.api import msa
+    from app.core.permissions import PermissionLevel
+    from app.database import get_db
+
+    base = f"/api/msa/{kind}"
+    created = await admin_client.post(base, json={"title": "Original", "characteristic_name": "Length"})
+    url = f"{base}/{created.json()['study_id']}"
+    original = msa._study_product_line
+
+    async def revoke(*args):
+        code = await original(*args)
+        await _set_msa(args[0], admin_user, PermissionLevel.CREATE)
+        return code
+
+    monkeypatch.setattr(msa, "_study_product_line", revoke)
+    async with AsyncSession(await db.connection(), join_transaction_mode="create_savepoint") as request_db:
+        monkeypatch.setitem(app.dependency_overrides, get_db, lambda: request_db)
+        response = await admin_client.put(url, json={"title": "Denied"})
+        assert response.status_code == 403
+        assert (await admin_client.get(url)).json()["title"] == "Original"

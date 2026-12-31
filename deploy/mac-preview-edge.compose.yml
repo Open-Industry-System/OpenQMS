@@ -1,7 +1,7 @@
 name: openqms-mac-preview-edge
 services:
   gateway:
-    image: caddy:2-alpine
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     container_name: openqms-web-1
     restart: unless-stopped
     cpus: 0.5
@@ -13,7 +13,9 @@ services:
     volumes:
       - /etc/openqms/mac-preview-edge-Caddyfile:/etc/caddy/Caddyfile:ro
       - /etc/openqms/preview-routes:/etc/openqms/preview-routes:ro
-    networks: [edge]
+    networks:
+      edge:
+        ipv4_address: 10.203.101.2
 networks:
   edge:
     external: true

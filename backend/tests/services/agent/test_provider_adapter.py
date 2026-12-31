@@ -69,6 +69,14 @@ def test_extract_json_tolerates_prose_wrapper():
     assert extract_json("suggestions: [1, 2]") == [1, 2]
 
 
+def test_extract_json_rejects_oversize_response_before_parsing():
+    from app.services.agent.llm_json import MAX_RESPONSE_BYTES, extract_json
+
+    oversized = '{"x": "' + "a" * MAX_RESPONSE_BYTES + '"}'
+    with pytest.raises(ValueError, match="too large"):
+        extract_json(oversized)
+
+
 @pytest.mark.asyncio
 async def test_complete_json_openai_success(monkeypatch):
     pc = ProviderClient(provider="openai", client=object(), model="m")

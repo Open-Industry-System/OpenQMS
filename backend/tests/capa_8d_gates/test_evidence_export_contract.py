@@ -143,7 +143,8 @@ async def formal_workbook_evidence(eightd_case, formal_report, reference_rows):
     now = datetime(2026, 11, 17, tzinfo=UTC)
     run = CapaD3ImportRun(
         capa_id=report.report_id, factory_id=report.factory_id, imported_by=case.engineer_id,
-        status="completed", is_current=True, completed_at=now, analysis_context={},
+        status="completed", is_current=True, completed_at=now,
+        analysis_context={"source_scope_version": 1, "product_line_code": report.product_line_code},
     )
     case.db.add(run)
     await case.db.flush()
@@ -195,6 +196,20 @@ async def formal_workbook_evidence(eightd_case, formal_report, reference_rows):
 
 
 @pytest.mark.requires_db
+@pytest.mark.parametrize("scope", [{}, {"source_scope_version": 1, "product_line_code": "OTHER"}])
+async def test_8d20_evidence_export_rejects_unverified_d3_run(eightd_case, formal_workbook_evidence, scope):
+    from sqlalchemy import update
+
+    case, report = eightd_case, formal_workbook_evidence
+    await case.db.execute(update(CapaD3ImportRun).where(
+        CapaD3ImportRun.capa_id == report.report_id
+    ).values(analysis_context=scope))
+    response = await case.api.get(f"/api/capa/{report.report_id}/evidence-export", headers=case.engineer)
+    assert response.status_code == 409
+    assert "遏制数量" in response.json()["detail"]
+
+
+@pytest.mark.requires_db
 async def test_8d20_product_excel_export_matches_formal_closure(eightd_case, formal_workbook_evidence):
     case = eightd_case
     response = await case.api.get(f"/api/capa/{formal_workbook_evidence.report_id}/evidence-export", headers=case.engineer)
@@ -206,6 +221,8 @@ async def test_8d20_product_excel_export_matches_formal_closure(eightd_case, for
     assert evidence["结案"][0]["产品线"] in {LINE, case.product_line_code}
     assert evidence["遏制"][0]["隔离量"] == 500
     assert len(evidence["验证"]) == 3
+    for sheet, name in (("结案", "审批日期"), ("结案", "生成日期"), ("措施", "实施日期"), ("验证", "日期")):
+        assert isinstance(evidence[sheet][0][name], datetime)
 
 
 @pytest.mark.requires_db
@@ -222,3 +239,80 @@ async def test_8d20_manual_actions_supply_d5_without_retyping_summary(eightd_cas
     content = await generate_content(case.db, report.report_id)
     assert content.pages[5].sections[0]["value"] == summary
     assert summary.splitlines() == [row["措施"] for row in evidence["措施"]]
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("limit", ["busy", "bytes", "lots", "containment", "attachments", "expanded"])
+async def test_8d20_evidence_export_bounded_before_worker(eightd_case, formal_workbook_evidence, monkeypatch, limit):
+    from sqlalchemy import select, update
+
+    from app.services import capa_evidence_export, excel_jobs, report_budget
+    from app.services.report_budget import ReportBudget
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("rejected 8D export must not start the worker")
+
+    monkeypatch.setattr(excel_jobs, "_run", unexpected)
+    case, report = eightd_case, formal_workbook_evidence
+    path = f"/api/capa/{report.report_id}/evidence-export"
+    if limit == "busy":
+        with excel_jobs.excel_slot(case.engineer_id):
+            response = await case.api.get(path, headers=case.engineer)
+        assert response.status_code == 429 and response.headers["retry-after"] == "5"
+        return
+    if limit == "bytes":
+        monkeypatch.setattr(report_budget, "ReportBudget", lambda: ReportBudget(size=64))
+    elif limit == "expanded":
+        monkeypatch.setattr(capa_evidence_export, "MAX_EXPORT_ROWS", 12)
+    else:
+        # Many tiny evidence entries fit the byte cap but exceed the shared row budget.
+        extra = [{}] * capa_evidence_export.MAX_EXPORT_ROWS
+        if limit == "lots":
+            verification = report.gate_evidence["effectiveness_verifications"][0]
+            report.gate_evidence = {**report.gate_evidence, "effectiveness_verifications": [{**verification, "lots": extra}]}
+            await case.db.flush()
+        elif limit == "containment":
+            await case.db.execute(update(CapaD3Execution).where(CapaD3Execution.report_id.in_(
+                select(CapaD3ImpactReport.report_id).join(
+                    CapaD3ImportRun, CapaD3ImportRun.run_id == CapaD3ImpactReport.run_id,
+                ).where(CapaD3ImportRun.capa_id == report.report_id),
+            )).values(evidence_refs=extra))
+        else:
+            await case.db.execute(update(CapaRootCauseVerification).where(
+                CapaRootCauseVerification.capa_id == report.report_id,
+            ).values(evidence_attachments=extra))
+    response = await case.api.get(path, headers=case.engineer)
+    assert response.status_code == 422 and response.json()["detail"] == "REPORT_LIMIT", response.text
+
+
+@pytest.mark.requires_db
+async def test_8d20_rechecks_linked_document_scope_after_worker(eightd_case, formal_workbook_evidence, monkeypatch):
+    from sqlalchemy import select, update
+
+    from app.models.fmea import FMEADocument
+    from app.services import capa_evidence_export
+
+    case, report = eightd_case, formal_workbook_evidence
+    fmea = FMEADocument(document_no="PFMEA-V2", title="PFMEA", product_line_code=report.product_line_code,
+                        factory_id=report.factory_id)
+    case.db.add(fmea)
+    await case.db.flush()
+    approval = await case.db.scalar(select(AuditLog).where(
+        AuditLog.record_id == report.report_id, AuditLog.action == "D8_APPROVED",
+    ))
+    approval.changed_fields = {**approval.changed_fields, "documents": [
+        {"doc_type": "fmea", "doc_id": str(fmea.fmea_id), "version_after_id": "V2"},
+    ]}
+    await case.db.flush()
+    rendered = []
+
+    async def move_after_render(sheets, **kwargs):
+        rendered.extend(sheets["关联"][1:])
+        await case.db.execute(update(FMEADocument).where(FMEADocument.fmea_id == fmea.fmea_id)
+                              .values(product_line_code=case.other_line_code))
+        return b"must not be returned"
+
+    monkeypatch.setattr(capa_evidence_export, "write_workbook", move_after_render)
+    response = await case.api.get(f"/api/capa/{report.report_id}/evidence-export", headers=case.engineer)
+    assert rendered == [["FMEA", "PFMEA-V2", "V2", "结案时已审核"]]
+    assert response.status_code == 403 and response.headers["cache-control"] == "no-store"

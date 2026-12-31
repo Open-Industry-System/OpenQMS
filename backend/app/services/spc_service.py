@@ -1168,7 +1168,8 @@ async def add_sample_batch(
                         db,
                         event_type="spc_alarm",
                         connection_id=conn.connection_id,
-                        factory_id=conn.factory_id,
+                        factory_id=ic.factory_id,
+                        product_line_code=ic.product_line,
                         payload={
                             "ic_id": str(ic.ic_id),
                             "ic_code": ic.ic_code,
@@ -1183,7 +1184,7 @@ async def add_sample_batch(
     return batch
 
 
-async def _compute_chart_data(db: AsyncSession, ic: InspectionCharacteristic, *, batches=None) -> Dict[str, Any]:
+async def _compute_chart_data(db: AsyncSession, ic: InspectionCharacteristic, *, batches=None, readings=None) -> Dict[str, Any]:
     """Interactive history and finite ingestion windows share the same point calculations."""
     if batches is None:
         batches = (await db.scalars(_active_batches(ic).order_by(SampleBatch.sampled_at, SampleBatch.batch_id))).all()
@@ -1192,7 +1193,8 @@ async def _compute_chart_data(db: AsyncSession, ic: InspectionCharacteristic, *,
     if ic.chart_type in {"p", "np", "c", "u"}:
         attr_batches = [b for b in batches if b.inspected_count and b.defect_count is not None]
     else:
-        readings = await _readings(db, batches)
+        if readings is None:
+            readings = await _readings(db, batches)
         batch_list = [{"batch": b, "values": readings[b.batch_id]} for b in batches if readings[b.batch_id]]
 
     limits = await _get_active_control_limits(db, ic, point_batches=attr_batches)
@@ -1506,11 +1508,11 @@ async def get_chart_data(db: AsyncSession, ic_id: uuid.UUID) -> Dict[str, Any]:
     return chart_data
 
 
-async def calculate_capability(db: AsyncSession, ic_id: uuid.UUID) -> Dict[str, Any]:
+async def calculate_capability(db: AsyncSession, ic_id: uuid.UUID, *, batches=None, readings=None) -> Dict[str, Any]:
     ic = await db.get(InspectionCharacteristic, ic_id, with_for_update={"read": True}, populate_existing=True)
     if not ic:
         raise ValueError("Inspection characteristic not found")
-    chart = await _compute_chart_data(db, ic)
+    chart = await _compute_chart_data(db, ic, batches=batches, readings=readings)
     criterion = ic.capability_criterion
     points = chart["data_points"]
     source = {
@@ -1523,10 +1525,13 @@ async def calculate_capability(db: AsyncSession, ic_id: uuid.UUID) -> Dict[str, 
     if ic.chart_type in {"p", "np", "c", "u"}:
         reason = "计数图不适用计量型能力指数"
         if ic.chart_type in {"p", "np"} and criterion and criterion.get("method") == "batch_conformance":
-            observed = (await db.execute(select(SampleBatch.inspected_count, SampleBatch.defect_count).where(
-                SampleBatch.ic_id == ic_id, SampleBatch.is_locked.is_(False),
-                SampleBatch.inspected_count > 0, SampleBatch.defect_count.is_not(None),
-            ))).all()
+            if batches is not None:
+                observed = [b for b in batches if (b.inspected_count or 0) > 0 and b.defect_count is not None]
+            else:
+                observed = (await db.execute(select(SampleBatch.inspected_count, SampleBatch.defect_count).where(
+                    SampleBatch.ic_id == ic_id, SampleBatch.is_locked.is_(False),
+                    SampleBatch.inspected_count > 0, SampleBatch.defect_count.is_not(None),
+                ))).all()
             result["alternative_evidence"] = {
                 "method": "batch_conformance", "criterion_version": criterion["version"], "batch_count": len(observed),
                 "inspected_count": sum(row.inspected_count for row in observed),
@@ -1537,7 +1542,7 @@ async def calculate_capability(db: AsyncSession, ic_id: uuid.UUID) -> Dict[str, 
                 reason = "批次数不足，批次符合性证据待评估"
         return result | {"reason": reason, "advice": reason}
 
-    groups = await active_sample_groups(db, ic_id)
+    groups = readings if readings is not None else await active_sample_groups(db, ic_id)
     values = [value for group in groups.values() for value in group]
     lower = float(ic.spec_lower) if ic.spec_lower is not None else None
     upper = float(ic.spec_upper) if ic.spec_upper is not None else None

@@ -1,14 +1,15 @@
-"""Project a server-selected PFMEA step from an already authorized snapshot.
+"""Project a server-selected design element or process step from an already authorized snapshot.
 
 This module does not authorize reads or issue receipts. The runtime must resolve
 the step through the formal material contract and supply confirmed page keys
 from the same run, lease epoch, snapshot and scope.
 """
 
+import json
+import re
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from hashlib import sha256
-import json
 from typing import Iterable
 from uuid import UUID
 
@@ -22,14 +23,13 @@ from app.models.fmea_version import FMEAVersion
 from app.services.fmea_agent_sources import visible_fmea_source
 from app.services.version_service import compute_pg_jsonb_hash, compute_snapshot_hash
 
-
 FMEA_IMPACT_TARGET_CAPABILITY = "fmea.pfmea_impact.target.v1"
 FMEA_IMPACT_QUERY_CAPABILITY = "fmea.pfmea_impact.query.v1"
 FMEA_SNAPSHOT_PROJECTION = "fmea.pfmea_impact.snapshot.v1"
 
 
 class ImpactTargetUnavailable(LookupError):
-    """No currently authorized approved PFMEA target."""
+    """No currently authorized approved FMEA target."""
 
 
 class IncompleteImpactScope(ValueError):
@@ -71,6 +71,7 @@ class ApprovedImpactSnapshot:
     major_no: int
     sha256_hash: str
     graph: dict
+    fmea_type: str = "PFMEA"
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +84,7 @@ class ApprovedImpactTarget:
     document_no: str
     title: str
     has_unapproved_revision: bool
+    fmea_type: str = "PFMEA"
 
 
 async def read_approved_target(
@@ -99,19 +101,19 @@ async def read_approved_target(
     try:
         visible = await visible_fmea_source(db, scope, fmea_id)
     except (PermissionError, LookupError):
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable") from None
+        raise ImpactTargetUnavailable("Approved FMEA unavailable") from None
     if (visible.factory_id, visible.product_line_code) != (factory_id, product_line_code):
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable")
+        raise ImpactTargetUnavailable("Approved FMEA unavailable")
     doc = FMEADocument
-    statement = select(doc.document_no, doc.title, doc.status, doc.r7_scope_generation).where(
-        doc.fmea_id == fmea_id, doc.fmea_type == "PFMEA", doc.factory_id == factory_id,
+    statement = select(doc.document_no, doc.title, doc.status, doc.r7_scope_generation, doc.fmea_type).where(
+        doc.fmea_id == fmea_id, doc.fmea_type.in_(("PFMEA", "DFMEA")), doc.factory_id == factory_id,
         doc.product_line_code == product_line_code,
     )
     if lock:
         statement = statement.with_for_update(read=True)
     target = (await db.execute(statement)).one_or_none()
     if target is None or target.r7_scope_generation is None:
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable")
+        raise ImpactTargetUnavailable("Approved FMEA unavailable")
 
     approved = FMEAVersion
     approved_statement = select(approved.version_id, approved.major_no, approved.sha256_hash,
@@ -120,11 +122,11 @@ async def read_approved_target(
     ).order_by(approved.major_no.desc()).limit(2)
     latest = (await db.execute(approved_statement)).all()
     if not latest or (len(latest) == 2 and latest[0].major_no == latest[1].major_no):
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable")
+        raise ImpactTargetUnavailable("Approved FMEA unavailable")
     version_id, major_no, stored_hash, approval_generation = latest[0]
     if (approval_generation != target.r7_scope_generation
             or not stored_hash or expected_version_id is not None and expected_version_id != version_id):
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable")
+        raise ImpactTargetUnavailable("Approved FMEA unavailable")
     publication = (await db.execute(
         select(AuditLog.factory_id, AuditLog.changed_fields).where(
             AuditLog.table_name == "fmea_versions",
@@ -133,7 +135,7 @@ async def read_approved_target(
         ).limit(2)
     )).all()
     if len(publication) != 1:
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable")
+        raise ImpactTargetUnavailable("Approved FMEA unavailable")
     published_factory, published_fields = publication[0]
     if (
         published_factory != factory_id or not isinstance(published_fields, dict)
@@ -143,25 +145,25 @@ async def read_approved_target(
             "product_line_code": product_line_code, "snapshot_hash": stored_hash,
         }
     ):
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable")
+        raise ImpactTargetUnavailable("Approved FMEA unavailable")
     submitted = await db.scalar(select(approved.version_id).where(
         approved.fmea_id == fmea_id, approved.factory_id == factory_id,
         approved.change_type == "submit", approved.major_no == major_no,
     ).limit(1))
     try:
         if await visible_fmea_source(db, scope, fmea_id) != visible:
-            raise ImpactTargetUnavailable("Approved PFMEA unavailable")
+            raise ImpactTargetUnavailable("Approved FMEA unavailable")
     except PermissionError:
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable") from None
+        raise ImpactTargetUnavailable("Approved FMEA unavailable") from None
     if not lock:
         # A picker does not retain an update lock on each candidate. Recheck
         # after ACL waits so an away-and-back scope move cannot reuse a label.
         generation = await db.scalar(select(doc.r7_scope_generation).where(doc.fmea_id == fmea_id))
         if generation != approval_generation or (await db.execute(approved_statement)).all() != latest:
-            raise ImpactTargetUnavailable("Approved PFMEA unavailable")
+            raise ImpactTargetUnavailable("Approved FMEA unavailable")
     return ApprovedImpactTarget(
         fmea_id, version_id, major_no, stored_hash, approval_generation, target.document_no,
-        target.title, target.status != "approved" or submitted is not None,
+        target.title, target.status != "approved" or submitted is not None, target.fmea_type,
     )
 
 
@@ -182,11 +184,11 @@ async def read_approved_snapshot(
         approved.version_id == target.version_id, approved.fmea_id == fmea_id,
     ))
     if not isinstance(graph, dict):
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable")
+        raise ImpactTargetUnavailable("Approved FMEA unavailable")
     actual = await compute_pg_jsonb_hash(db, graph)
     if target.sha256_hash != actual and target.sha256_hash != compute_snapshot_hash(graph):
-        raise ImpactTargetUnavailable("Approved PFMEA unavailable")
-    return ApprovedImpactSnapshot(target.version_id, target.major_no, target.sha256_hash, graph)
+        raise ImpactTargetUnavailable("Approved FMEA unavailable")
+    return ApprovedImpactSnapshot(target.version_id, target.major_no, target.sha256_hash, graph, target.fmea_type)
 
 
 _FUNCTION_KINDS = {"ProcessStepFunction", "ProcessWorkElementFunction"}
@@ -200,6 +202,25 @@ _EDGE_KINDS = {
     "PREVENTED_BY": ({"FailureCause", "FailureMode"}, {"PreventionControl"}),
     "DETECTED_BY": ({"FailureCause", "FailureMode"}, {"DetectionControl"}),
 }
+_DESIGN_OWNERS = {"System", "Subsystem", "Component"}
+_DESIGN_FUNCTIONS = _FUNCTION_KINDS | {"Function", "ProcessItemFunction"}
+_DESIGN_EDGE_KINDS = {
+    **_EDGE_KINDS,
+    "HAS_PROCESS_STEP": ({"System"}, {"Subsystem"}),
+    "HAS_WORK_ELEMENT": ({"Subsystem"}, {"Component"}),
+    "HAS_FUNCTION": (_DESIGN_OWNERS, _DESIGN_FUNCTIONS),
+    "HAS_FAILURE_MODE": (_DESIGN_OWNERS | _DESIGN_FUNCTIONS, {"FailureMode"}),
+}
+
+
+def scope_kinds(fmea_type: str) -> set[str]:
+    if fmea_type == "DFMEA":
+        return _DESIGN_OWNERS
+    if fmea_type == "PFMEA":
+        return {"ProcessStep"}
+    raise IncompleteImpactScope("Unsupported FMEA type")
+
+
 _REQUIRED_INCOMING = {
     "FailureEffect": "EFFECT_OF",
     "PreventionControl": "PREVENTED_BY",
@@ -220,14 +241,15 @@ def _coordinates(row: dict, key: str) -> str:
     return _identifier(row.get(key))
 
 
-def _snapshot_indexes(snapshot: dict):
+def _snapshot_indexes(snapshot: dict, fmea_type: str):
+    edge_kinds = _DESIGN_EDGE_KINDS if fmea_type == "DFMEA" else _EDGE_KINDS
     nodes: dict[str, tuple[str, str]] = {}
     outgoing = defaultdict(list)
     incoming = defaultdict(list)
     if not isinstance(snapshot, dict) or any(
         not isinstance(snapshot.get(key), list) for key in ("nodes", "edges")
     ):
-        raise IncompleteImpactScope("Invalid PFMEA snapshot")
+        raise IncompleteImpactScope("Invalid FMEA snapshot")
     for row in snapshot["nodes"]:
         if not isinstance(row, dict):
             raise IncompleteImpactScope("Invalid graph node")
@@ -242,10 +264,10 @@ def _snapshot_indexes(snapshot: dict):
         if not isinstance(row, dict):
             raise IncompleteImpactScope("Invalid graph edge")
         kind = _coordinates(row, "type")
-        if kind not in _EDGE_KINDS:
+        if kind not in edge_kinds:
             continue
         source, target = _coordinates(row, "source"), _coordinates(row, "target")
-        allowed_source, allowed_target = _EDGE_KINDS[kind]
+        allowed_source, allowed_target = edge_kinds[kind]
         if (
             source not in nodes or target not in nodes
             or nodes[source][0] not in allowed_source or nodes[target][0] not in allowed_target
@@ -264,8 +286,51 @@ class StepDiscovery:
     next_offset: int | None
 
 
+def initial_search_term(snapshot: ApprovedImpactSnapshot, evidence: Iterable[str]) -> str | None:
+    """Pick a lookup hint only if signed text matches one approved owner.
+
+    Overlapping Chinese character pairs work without a segmentation dictionary.
+    A hint never establishes applicability, evidence or coverage.
+    """
+    def terms(text):
+        for word in re.findall(r"[a-z0-9]+(?:[-_][a-z0-9]+)*|[\u3400-\u9fff]+", text.casefold()):
+            if word.isascii():
+                if 3 <= len(word) <= 120 and not word.isdigit():
+                    yield word
+            else:
+                for i in range(len(word) - 1):
+                    yield word[i:i + 2]
+
+    nodes = snapshot.graph.get("nodes")
+    if not isinstance(nodes, list):
+        return None
+    texts = [text.casefold() for text in evidence]
+    clues = {term for text in texts for term in terms(text)}
+    kinds = scope_kinds(snapshot.fmea_type)
+    exact, partial = [], []
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") not in kinds:
+            continue
+        fields = [node.get("name")]
+        if snapshot.fmea_type == "PFMEA":
+            fields.insert(0, node.get("process_number"))
+        for field in fields:
+            if not isinstance(field, str):
+                continue
+            hit = next((term for term in terms(field) if term in clues), None)
+            if hit:
+                # A full part name outweighs a shared substring in its parent assembly.
+                if len(field.encode("utf-8")) <= 120 and any(field.casefold() in text for text in texts):
+                    exact.append(field)
+                else:
+                    partial.append(hit)
+                break
+    matches = exact or partial
+    return matches[0] if len(matches) == 1 else None
+
+
 def discover_snapshot_steps(
-    snapshot: dict, *, term: str, offset: int = 0, page_size: int = 25,
+    snapshot: dict, *, term: str, offset: int = 0, page_size: int = 25, fmea_type: str = "PFMEA",
 ) -> StepDiscovery:
     """List step candidates. The last discovery page is not coverage evidence."""
     if (
@@ -274,10 +339,22 @@ def discover_snapshot_steps(
     ):
         raise ValueError("Invalid step search")
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("nodes"), list):
-        raise IncompleteImpactScope("Invalid PFMEA snapshot")
+        raise IncompleteImpactScope("Invalid FMEA snapshot")
 
     term = term.strip().casefold()
-    steps: dict[str, str] = {}
+    kinds = scope_kinds(fmea_type)
+    steps: dict[str, ImpactElement] = {}
+    matching_owners = set()
+    if fmea_type == "DFMEA":
+        # Function names often describe the issue more precisely than a part number.
+        nodes, _, incoming = _snapshot_indexes(snapshot, fmea_type)
+        for node, (kind, name) in nodes.items():
+            if kind in _DESIGN_FUNCTIONS and term in name.casefold():
+                parents = incoming["HAS_FUNCTION", node]
+                if len(parents) != 1:
+                    raise IncompleteImpactScope("Ambiguous design function owner")
+                matching_owners.add(parents[0])
+
     seen = set()
     for row in snapshot["nodes"]:
         if not isinstance(row, dict):
@@ -286,29 +363,31 @@ def discover_snapshot_steps(
         if node_id in seen:
             raise IncompleteImpactScope("Ambiguous graph node")
         seen.add(node_id)
-        if row.get("type") != "ProcessStep":
+        if row.get("type") not in kinds:
             continue
         name = row.get("name")
         if not isinstance(name, str):
-            raise IncompleteImpactScope("Invalid process step")
-        number = row.get("process_number")
-        if term in name.casefold() or (isinstance(number, str) and term == number.casefold()):
-            steps[node_id] = name
+            raise IncompleteImpactScope("Invalid scope name")
+        number = row.get("process_number") if fmea_type == "PFMEA" else None
+        if node_id in matching_owners or term in name.casefold() or (
+            isinstance(number, str) and term == number.casefold()
+        ):
+            steps[node_id] = ImpactElement(kind=row["type"], node_id=node_id, name=name)
     candidates = sorted(steps)
-    elements = tuple(ImpactElement(kind="ProcessStep", node_id=node_id, name=steps[node_id])
-                     for node_id in candidates[offset:offset + page_size])
+    elements = tuple(steps[node_id] for node_id in candidates[offset:offset + page_size])
     return StepDiscovery(elements, offset + page_size if offset + page_size < len(candidates) else None)
 
 
 def plan_step_coverage(
-    snapshot: dict, *, step_id: str, snapshot_digest: str, page_size: int = 25,
+    snapshot: dict, *, step_id: str, snapshot_digest: str, page_size: int = 25, fmea_type: str = "PFMEA",
 ) -> tuple[ImpactPage, ...]:
     """Plan canonical pages for one formally identified step, with no filtering."""
     if type(page_size) is not int or not 1 <= page_size <= 25 or not snapshot_digest:
         raise ValueError("Invalid page plan binding")
-    nodes, outgoing, incoming = _snapshot_indexes(snapshot)
-    if step_id not in nodes or nodes[step_id][0] != "ProcessStep":
-        raise IncompleteImpactScope("No exact process step")
+    kinds = scope_kinds(fmea_type)
+    nodes, outgoing, incoming = _snapshot_indexes(snapshot, fmea_type)
+    if step_id not in nodes or nodes[step_id][0] not in kinds:
+        raise IncompleteImpactScope("No exact design element or process step")
 
     selected_nodes = {step_id}
     selected_edges: set[tuple[str, str, str]] = set()
@@ -322,6 +401,13 @@ def plan_step_coverage(
 
     def owner_step(owner: str) -> str:
         kind = nodes[owner][0]
+        if fmea_type == "DFMEA":
+            if kind in _DESIGN_OWNERS:
+                return owner
+            parents = incoming["HAS_FUNCTION", owner]
+            if len(parents) != 1:
+                raise IncompleteImpactScope("Ambiguous design function owner")
+            return parents[0]
         if kind in _FUNCTION_KINDS:
             structural_owners = incoming["HAS_FUNCTION", owner]
             expected_kind = {
@@ -352,7 +438,9 @@ def plan_step_coverage(
             if relation is not None and not incoming[relation, node_id]:
                 raise IncompleteImpactScope("Unmapped effect or control")
 
-    owners = [step_id, *follow("HAS_WORK_ELEMENT", step_id)]
+    owners = [step_id]
+    if fmea_type == "PFMEA":
+        owners.extend(follow("HAS_WORK_ELEMENT", step_id))
     functions = [node_id for owner in owners for node_id in follow("HAS_FUNCTION", owner)]
     modes = {mode for owner in (*owners, *functions) for mode in follow("HAS_FAILURE_MODE", owner)}
     if not modes:

@@ -8,13 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.audit import AuditLog
 from app.models.audit_finding import AuditFinding
 from app.models.audit_plan import AuditPlan
-from app.models.capa import CAPAEightD
 from app.models.control_plan import ControlPlan, ControlPlanItem
 from app.models.customer_quality import Customer
 from app.core.factory_scope import get_user_factory_ids, get_user_product_line_codes
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.models.user import User
 from app.schemas import audit as inputs
+from app.services.audit_service import authorized_finding_capa
 from app.services.customer_audit_service import lock_customer_finding, lock_customer_plan
 
 
@@ -335,16 +335,16 @@ async def create_reaudit(db, plan, request: inputs.CustomerReauditRequest, user_
 
 async def record_finding_link(db, plan, finding, request: inputs.CustomerAuditLinkRequest, user_id):
     finding = await lock_customer_finding(db, plan, finding)
-    model = CAPAEightD if request.kind == "capa" else ControlPlan
-    related = await db.get(model, request.record_id)
-    if not related or related.factory_id != plan.factory_id or related.product_line_code != plan.product_line_code:
-        raise ValueError("关联单据须属于本审核工厂和产品线")
     if request.kind == "capa":
+        related = await authorized_finding_capa(db, plan, request.record_id, user_id, PermissionLevel.VIEW)
         if finding.capa_ref_id and finding.capa_ref_id != related.report_id:
             raise ValueError("发现项已关联另一份 8D")
         finding.capa_ref_id = related.report_id
         fulfilled = related.status == "D8_CLOSURE"
     else:
+        related = await db.get(ControlPlan, request.record_id)
+        if not related or related.factory_id != plan.factory_id or related.product_line_code != plan.product_line_code:
+            raise ValueError("关联单据须属于本审核工厂和产品线")
         item = await db.get(ControlPlanItem, request.control_item_id) if request.control_item_id else None
         shopfloor = request.shopfloor_evidence or {}
         fulfilled = bool(

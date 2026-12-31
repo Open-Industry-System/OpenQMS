@@ -16,14 +16,12 @@ from app.core.factory_scope import (
     resolve_create_factory_id,
     validate_factory_invariant,
 )
-from app.core.permissions import Module, PermissionLevel, get_user_permission
+from app.core.permissions import Module, PermissionLevel, get_user_permission, require_edit
 from app.database import get_db
 from app.models.iqc_aql_profile import IqcAqlProfile
 from app.models.iqc_aql_quality_snapshot import IqcAqlQualitySnapshot
 from app.models.iqc_aql_recommendation import IqcAqlRecommendation
 from app.models.iqc_inspection import IqcInspection
-from app.models.iqc_material import IqcMaterial
-from app.models.supplier import Supplier
 from app.schemas.iqc_aql import (
     AqlConfigResponse,
     AqlConfigUpdate,
@@ -59,7 +57,10 @@ from app.services.iqc_aql_service import (
     QualitySnapshotCalculator,
     RecommendationManager,
     RuleEngine,
+    require_supply,
+    valid_profile_supply,
 )
+from app.services.report_budget import report_slot
 from app.utils.excel import excel_response
 
 router = APIRouter(prefix="/api/iqc", tags=["iqc"])
@@ -161,7 +162,8 @@ async def import_materials(
 
     from fastapi.responses import JSONResponse
 
-    from app.utils.excel import ExcelParseError, parse_upload
+    from app.services.excel_jobs import parse_upload
+    from app.utils.excel import ExcelParseError
 
     factory_id = await resolve_create_factory_id(db, scope, product_line_code=product_line_code)
     check_factory_access(factory_id, scope)
@@ -174,7 +176,7 @@ async def import_materials(
         "单位": "unit", "产品线": "product_line_code",
     }
     try:
-        rows = parse_upload(raw, header_mapping, required_headers=["物料号*", "名称*"])
+        rows = await parse_upload(scope.user.user_id, raw, header_mapping, required_headers=["物料号*", "名称*"])
     except ExcelParseError as e:
         return JSONResponse(status_code=422, content={"imported_count": 0, "errors": [{"row": 0, "field": "", "message": str(e)}]})
 
@@ -220,8 +222,7 @@ async def update_material(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+    require_edit(level)
 
     # Fetch to check factory access
     material = await iqc_material_service.get_material(db, material_id)
@@ -329,8 +330,7 @@ async def update_template(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+    require_edit(level)
 
     try:
         template = await iqc_template_service.update_template(
@@ -661,14 +661,15 @@ async def download_inspection_report(
     level = await get_user_permission(scope.user, Module.IQC, db)
     if level < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 VIEW 权限")
-    inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
-    if not inspection:
-        raise HTTPException(status_code=404, detail="检验单不存在")
-    _check_factory_access(inspection, scope)
-    try:
-        report = await iqc_report_service.build_inspection_report(db, inspection)
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
+    async with report_slot(scope.user.user_id):
+        inspection = await iqc_inspection_service.inspection_header(db, inspection_id, lock=True)
+        if not inspection:
+            raise HTTPException(status_code=404, detail="检验单不存在")
+        _check_factory_access(inspection, scope)
+        try:
+            report = await iqc_report_service.build_inspection_report(db, inspection)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
     return excel_response(report, f"{inspection.inspection_no}.{format}")
 
 
@@ -680,8 +681,7 @@ async def update_inspection(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+    require_edit(level)
 
     # Fetch to check factory access
     inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
@@ -769,11 +769,10 @@ async def update_items(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+    require_edit(level)
 
     # Fetch to check factory access
-    inspection = await iqc_inspection_service.get_inspection(db, inspection_id)
+    inspection = await iqc_inspection_service.inspection_header(db, inspection_id)
     if not inspection:
         raise HTTPException(404, "检验单不存在")
     _check_factory_access(inspection, scope)
@@ -938,7 +937,7 @@ async def trigger_scar(
 
     try:
         inspection = await iqc_inspection_service.trigger_scar(
-            db, inspection_id, scope.user.user_id, req.scar_id if req else None,
+            db, inspection_id, scope.user.user_id, req.scar_id if req else None, scope=scope,
         )
         return schemas.iqc.IqcInspectionResponse.model_validate(inspection)
     except ValueError as e:
@@ -967,14 +966,21 @@ async def trigger_capa(
 # ─── AQL Profile routes ───
 
 async def _check_aql_supply(db, scope, supplier_id, material_id, product_line_code=None):
-    material = await db.get(IqcMaterial, material_id)
-    supplier = await db.get(Supplier, supplier_id)
-    if not material or not supplier or material.factory_id != supplier.factory_id:
-        raise HTTPException(404, "供货范围不存在")
+    try:
+        material = await require_supply(db, supplier_id, material_id, product_line_code)
+    except ValueError as exc:
+        raise HTTPException(404, "供货范围不存在") from exc
     _check_factory_access(material, scope)
-    if product_line_code is not None and product_line_code != material.product_line_code:
-        raise HTTPException(404, "产品线与当前供货范围不符")
     return material
+
+
+async def _check_profile_supply(db, scope, profile):
+    _check_factory_access(profile, scope)
+    material = await _check_aql_supply(
+        db, scope, profile.supplier_id, profile.material_id, profile.product_line_code,
+    )
+    if material.factory_id != profile.factory_id:
+        raise HTTPException(404, "供货范围不存在")
 
 
 async def _check_recommendation_access(db, scope, recommendation):
@@ -984,7 +990,7 @@ async def _check_recommendation_access(db, scope, recommendation):
         profile.factory_id, profile.supplier_id, profile.material_id
     ) != (recommendation.factory_id, recommendation.supplier_id, recommendation.material_id):
         raise HTTPException(404, "建议档案不存在")
-    _check_factory_access(profile, scope)
+    await _check_profile_supply(db, scope, profile)
 
 
 @router.get("/aql-profiles", response_model=AqlProfileListResponse)
@@ -1016,8 +1022,8 @@ async def list_aql_profiles(
         effective_pl = None  # will be handled via allowed_pls below
 
     from sqlalchemy import func, select
-    q = select(IqcAqlProfile)
-    count_q = select(func.count(IqcAqlProfile.profile_id))
+    q = select(IqcAqlProfile).where(valid_profile_supply())
+    count_q = select(func.count(IqcAqlProfile.profile_id)).where(valid_profile_supply())
 
     # Factory filter
     if scope.effective_factory_id:
@@ -1070,7 +1076,7 @@ async def create_aql_profile(
         profile = await ProfileManager.get_or_create_profile(
             db, req.supplier_id, req.material_id, req.product_line_code, scope.user.user_id,
         )
-        _check_factory_access(profile, scope)
+        await _check_profile_supply(db, scope, profile)
         if profile.factory_id != material.factory_id or profile.product_line_code != req.product_line_code:
             raise HTTPException(404, "抽样档案与当前供货范围不符")
         await validate_factory_invariant(profile, db)
@@ -1095,7 +1101,7 @@ async def get_aql_profile(
     profile = result.scalar_one_or_none()
     if not profile:
         raise HTTPException(404, "AQL档案不存在")
-    _check_factory_access(profile, scope)
+    await _check_profile_supply(db, scope, profile)
     return AqlProfileResponse.model_validate(profile)
 
 
@@ -1107,15 +1113,14 @@ async def update_aql_profile(
     scope: RequestScope = Depends(get_request_scope),
 ):
     level = await get_user_permission(scope.user, Module.IQC, db)
-    if level < PermissionLevel.CREATE:
-        raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
+    require_edit(level)
 
     from sqlalchemy import select
     result = await db.execute(select(IqcAqlProfile).where(IqcAqlProfile.profile_id == profile_id))
     profile = result.scalar_one_or_none()
     if not profile:
         raise HTTPException(404, "AQL档案不存在")
-    _check_factory_access(profile, scope)
+    await _check_profile_supply(db, scope, profile)
     changed = {}
     for key, val in req.model_dump(exclude_none=True).items():
         old = getattr(profile, key)
@@ -1151,12 +1156,13 @@ async def get_aql_profile_history(
     profile = result.scalar_one_or_none()
     if not profile:
         raise HTTPException(404, "AQL档案不存在")
-    _check_factory_access(profile, scope)
+    await _check_profile_supply(db, scope, profile)
     snapshots = (await db.execute(
         select(IqcAqlQualitySnapshot)
         .where(
             IqcAqlQualitySnapshot.supplier_id == profile.supplier_id,
             IqcAqlQualitySnapshot.material_id == profile.material_id,
+            IqcAqlQualitySnapshot.factory_id == profile.factory_id,
         )
         .order_by(IqcAqlQualitySnapshot.snapshot_at.desc())
     )).scalars().all()
@@ -1194,8 +1200,8 @@ async def list_aql_recommendations(
         & (IqcAqlRecommendation.supplier_id == IqcAqlProfile.supplier_id)
         & (IqcAqlRecommendation.material_id == IqcAqlProfile.material_id)
     )
-    q = select(IqcAqlRecommendation).join(IqcAqlProfile, profile_join)
-    count_q = select(func.count(IqcAqlRecommendation.recommendation_id)).join(IqcAqlProfile, profile_join)
+    q = select(IqcAqlRecommendation).join(IqcAqlProfile, profile_join).where(valid_profile_supply())
+    count_q = select(func.count(IqcAqlRecommendation.recommendation_id)).join(IqcAqlProfile, profile_join).where(valid_profile_supply())
 
     # Factory filter
     if scope.effective_factory_id:
@@ -1415,10 +1421,11 @@ async def mark_recommendation_expired(
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 IQC 模块的 CREATE 权限")
 
-    # Fetch to check factory access
+    # Check scope against the same locked revision used for expiry.
     from sqlalchemy import select
     result = await db.execute(
         select(IqcAqlRecommendation).where(IqcAqlRecommendation.recommendation_id == recommendation_id)
+        .with_for_update().execution_options(populate_existing=True)
     )
     rec = result.scalar_one_or_none()
     if not rec:
@@ -1513,6 +1520,11 @@ async def get_quality_snapshot(
             IqcAqlQualitySnapshot.supplier_id == supplier_id,
             IqcAqlQualitySnapshot.material_id == material_id,
             IqcAqlQualitySnapshot.factory_id == material.factory_id,
+            select(IqcAqlProfile.profile_id).where(
+                IqcAqlProfile.supplier_id == supplier_id, IqcAqlProfile.material_id == material_id,
+                IqcAqlProfile.factory_id == material.factory_id,
+                IqcAqlProfile.product_line_code == material.product_line_code,
+            ).exists(),
         )
         .order_by(IqcAqlQualitySnapshot.snapshot_at.desc())
         .limit(1)
@@ -1543,6 +1555,11 @@ async def get_quality_snapshot_trend(
             IqcAqlQualitySnapshot.supplier_id == supplier_id,
             IqcAqlQualitySnapshot.material_id == material_id,
             IqcAqlQualitySnapshot.factory_id == material.factory_id,
+            select(IqcAqlProfile.profile_id).where(
+                IqcAqlProfile.supplier_id == supplier_id, IqcAqlProfile.material_id == material_id,
+                IqcAqlProfile.factory_id == material.factory_id,
+                IqcAqlProfile.product_line_code == material.product_line_code,
+            ).exists(),
         )
         .order_by(IqcAqlQualitySnapshot.snapshot_at.desc())
     )).scalars().all()

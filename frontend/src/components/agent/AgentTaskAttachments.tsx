@@ -5,6 +5,7 @@ import {
   downloadTaskAttachment,
   getAttachmentAvailability,
   listTaskAttachments,
+  retryTaskAttachmentScan,
   uploadTaskAttachment,
 } from "../../api/agentTaskAttachments";
 import type { AgentTaskAttachment } from "../../types/agentAttachment";
@@ -73,22 +74,27 @@ export default function AgentTaskAttachments({ taskId, identity, credential = ""
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
-  async function upload() {
-    if (!file || !enabled || pending) return;
+  async function upload(input: File | string | null) {
+    if (!input || !enabled || pending) return;
     const controller = newController();
     const captured = session;
     setPending(true);
     setMessage("");
     try {
-      const item = await uploadTaskAttachment(taskId, file, controller.signal);
+      const item = typeof input === "string"
+        ? await retryTaskAttachmentScan(taskId, input, controller.signal)
+        : await uploadTaskAttachment(taskId, input, controller.signal);
       if (controller.signal.aborted || captured !== sessionRef.current) return;
-      setRows(current => [item, ...current]);
-      setFile(null);
-      if (inputRef.current) inputRef.current.value = "";
+      setRows(current => [item, ...current.filter(row => row.attachment_id !== item.attachment_id)]);
+      if (item.status === "scanning") setMessage("扫描繁忙，文件已暂存。请稍后重试扫描，无需重新上传。");
+      if (typeof input !== "string") {
+        setFile(null);
+        if (inputRef.current) inputRef.current.value = "";
+      }
     } catch (error) {
       if (controller.signal.aborted || captured !== sessionRef.current) return;
       if (denied(error)) { clear(); setWithdrawn(true); }
-      else setMessage("上传失败，请稍后重试。");
+      else setMessage(typeof input === "string" ? "扫描未完成，请刷新附件列表后重试。" : "上传失败，请稍后重试。");
     } finally {
       controllers.current.delete(controller);
       if (!controller.signal.aborted && captured === sessionRef.current) setPending(false);
@@ -141,12 +147,15 @@ export default function AgentTaskAttachments({ taskId, identity, credential = ""
     <p>附件仅用于当前任务；完成病毒扫描前不可用，且不会发送给插件或模型。</p>
     {!enabled && !message && <Spin size="small" />}
     <label>选择附件<input type="file" ref={inputRef} disabled={!enabled || pending} onChange={event => setFile(event.target.files?.[0] ?? null)} /></label>
-    <Button disabled={!enabled || !file || pending} onClick={() => void upload()}>上传附件</Button>
+    <Button disabled={!enabled || !file || pending} onClick={() => void upload(file)}>上传附件</Button>
     {file && <p>{file.name}</p>}
     <ul>{rows.map(item => <li key={item.attachment_id}>
       <span>{item.display_name ?? "未命名附件"} · {item.status}</span>
+      {item.status === "scanning" && item.byte_size !== null && (
+        <Button disabled={pending} onClick={() => void upload(item.attachment_id)}>重试扫描</Button>
+      )}
       <Button aria-label="下载" disabled={item.status !== "available"} onClick={() => void download(item)}>下载</Button>
-      <Button aria-label="删除" disabled={pending} onClick={() => void remove(item.attachment_id)}>删除</Button>
+      <Button aria-label="删除" disabled={pending || item.status !== "available"} onClick={() => void remove(item.attachment_id)}>删除</Button>
     </li>)}</ul>
     <p role="status" aria-live="polite">{message}</p>
   </section>;

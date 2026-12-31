@@ -35,16 +35,19 @@ LEGACY_INVENTORY_EVENTS = {
 }
 
 
-async def inventory_events(db: AsyncSession, inspection: IqcInspection) -> list[IqcInventoryEvent]:
-    return list(await db.scalars(select(IqcInventoryEvent).where(
+async def inventory_events(db: AsyncSession, inspection: IqcInspection, *, budget=None) -> list[IqcInventoryEvent]:
+    query = select(IqcInventoryEvent).where(
         IqcInventoryEvent.inspection_id == inspection.inspection_id,
-    ).order_by(IqcInventoryEvent.sequence)))
+    ).order_by(IqcInventoryEvent.sequence)
+    if budget:
+        return sorted((row[0] for row in await budget.fetch(db, query)), key=lambda event: event.sequence)
+    return list(await db.scalars(query))
 
 
-async def confirmed_legacy_receipts(db: AsyncSession, inspection: IqcInspection) -> list[ERPPushOutbox]:
+async def confirmed_legacy_receipts(db: AsyncSession, inspection: IqcInspection, *, budget=None) -> list[ERPPushOutbox]:
     if not inspection.lot_no or not inspection.product_line_code:
         return []
-    receipts = await db.scalars(select(ERPPushOutbox).join(ERPConnection).where(
+    query = select(ERPPushOutbox).join(ERPConnection).where(
         ERPPushOutbox.factory_id == inspection.factory_id, ERPConnection.factory_id == inspection.factory_id,
         or_(ERPConnection.product_line_code.is_(None), ERPConnection.product_line_code == inspection.product_line_code),
         ERPPushOutbox.event_type.in_(LEGACY_INVENTORY_EVENTS), ERPPushOutbox.status == "sent",
@@ -52,7 +55,11 @@ async def confirmed_legacy_receipts(db: AsyncSession, inspection: IqcInspection)
         ERPPushOutbox.payload["inspection_id"].astext == str(inspection.inspection_id),
         ERPPushOutbox.payload["lot_no"].astext == inspection.lot_no,
         ERPPushOutbox.payload["product_line_code"].astext == inspection.product_line_code,
-    ).order_by(ERPPushOutbox.sent_at, ERPPushOutbox.outbox_id))
+    ).order_by(ERPPushOutbox.sent_at, ERPPushOutbox.outbox_id)
+    if budget:
+        receipts = sorted((row[0] for row in await budget.fetch(db, query)), key=lambda r: (r.sent_at, r.outbox_id))
+    else:
+        receipts = await db.scalars(query)
     return [receipt for receipt in receipts if (
         isinstance(receipt.payload.get("event_id"), str) and receipt.payload["event_id"].strip()
         and type(receipt.payload.get("quantity")) is int and receipt.payload["quantity"] >= 0
@@ -263,11 +270,11 @@ async def _has_warehouse_integration(db, inspection):
     ).limit(1)) is not None
 
 
-async def received_part_revision(db: AsyncSession, inspection: IqcInspection) -> str | None:
+async def received_part_revision(db: AsyncSession, inspection: IqcInspection, *, budget=None) -> str | None:
     if not (inspection.lot_no and inspection.part_no and inspection.product_line_code):
         return None
     erp_revision = ERPPurchaseOrder.erp_raw_data["part_revision"].astext
-    recorded = await db.scalars(select(erp_revision).select_from(ERPPurchaseOrder).join(ERPConnection).join(
+    query = select(erp_revision.label("revision")).select_from(ERPPurchaseOrder).join(ERPConnection).join(
         Supplier, ERPPurchaseOrder.supplier_code == Supplier.supplier_no,
     ).where(
         Supplier.supplier_id == inspection.supplier_id, Supplier.factory_id == inspection.factory_id,
@@ -277,7 +284,8 @@ async def received_part_revision(db: AsyncSession, inspection: IqcInspection) ->
         ERPPurchaseOrder.product_line_code == inspection.product_line_code,
         ERPPurchaseOrder.material_code == inspection.part_no, ERPPurchaseOrder.lot_no == inspection.lot_no,
         ERPPurchaseOrder.received_quantity > 0, func.jsonb_typeof(ERPPurchaseOrder.erp_raw_data["part_revision"]) == "string",
-    ).distinct())
+    ).distinct()
+    recorded = [row[0] for row in await budget.fetch(db, query)] if budget else await db.scalars(query)
     revisions = {value.strip() for value in recorded if value.strip()}
     if inspection.part_revision:
         revisions.add(inspection.part_revision)

@@ -80,6 +80,7 @@ async def run_retrievers(
     # declares `stage_runs` but the test/CI schema lags that column — pre-existing
     # migration drift. Calling the orchestrator here would always error in tests,
     # so we query the lessons sources directly per the brief's fallback contract.
+    from app.services.lessons_learned.audit_access import audit_access
     from app.services.lessons_learned.sources.audit_finding import AuditFindingSource
     from app.services.lessons_learned.sources.historical_capa import LessonsCAPASource
     from app.services.lessons_learned.sources.rule_engine import LessonsRuleSource
@@ -94,9 +95,10 @@ async def run_retrievers(
         nonlocal captured_parents
         sources = [
             LessonsCAPASource(db, embedding),
-            AuditFindingSource(db, embedding),
             LessonsRuleSource(),
         ]
+        if await audit_access(db, user.user_id) is not None:
+            sources.insert(1, AuditFindingSource(db, embedding))
         cands: list = []
         for src in sources:
             try:

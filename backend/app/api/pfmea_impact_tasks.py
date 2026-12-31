@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -23,11 +24,12 @@ from app.models.agent_runtime_event import AgentResult
 from app.models.agent_task import AgentRun, AgentTask
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
+from app.services import fmea_impact_review as review
 from app.services.agent.assistant_capacity import AssistantBusy, inference_slot
-from app.services.agent_runtime import task_service
 from app.services.agent_runtime import pfmea_impact_history as history
 from app.services.agent_runtime import pfmea_impact_tasks as tasks
-from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, _no_wait, lock_employee_acl
+from app.services.agent_runtime import task_service
+from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, lock_nowait, lock_employee_acl
 from app.services.agent_runtime.pfmea_impact_pilot import ImpactPilot
 from app.services.agent_runtime.pfmea_impact_runtime import NO_RESULT_CODE
 from app.services.capa_current_access import current_module_access
@@ -129,7 +131,7 @@ async def _owned_task(
         AgentTask.factory_id == current.factory_id, AgentTask.initiator_id == reader.user.user_id,
         AgentTask.executor_user_id == reader.user.user_id,
     ).execution_options(populate_existing=True)
-    task = (await _no_wait(db, query)).scalar_one_or_none() if lock else await db.scalar(query)
+    task = (await lock_nowait(db, query)).scalar_one_or_none() if lock else await db.scalar(query)
     if task is None:
         raise tasks.ImpactTaskUnavailable()
     return task
@@ -143,6 +145,8 @@ async def availability(
         return JSONResponse({"available": False, "canGenerate": False}, headers=_NO_STORE)
     async with _operation(db, require_pilot=False) as tenant:
         report = await tasks._report_scope(db, scope, report_id)
+        if review.enrollment(db, report_id) is not None:
+            return await _reply(db, {"available": False, "canGenerate": False})
         can_generate = _active_pilot(db, tenant) is not None
         if can_generate:
             try:
@@ -190,6 +194,8 @@ async def create_task(
     scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db),
 ):
     async with _operation(db):
+        if body.request_key.startswith("auto-v1:") or review.enrollment(db, report_id) is not None:
+            raise _unavailable()
         outcome = await tasks.create_task(db, scope, tasks.ImpactTaskRequest(report_id=report_id, **body.model_dump()))
         if outcome.replayed:
             return await _reply(db, await _current_task_payload(db, scope, report_id, outcome.task_id))
@@ -208,6 +214,8 @@ async def launch_task(
     actor = SimpleNamespace(user=SimpleNamespace(user_id=scope.user.user_id))
     async with _operation(db) as tenant:
         task = await _owned_task(db, actor, report_id, task_id)
+        if review.enrollment(db, report_id) is not None:
+            raise _unavailable()
         if task.status == "blocked_capability":
             async with inference_slot(db.bind, tenant.schema_name, actor.user.user_id):
                 await launch_impact_task(db, actor, task_id)
@@ -278,18 +286,18 @@ async def cancel_task(
         prior = await _owned_task(db, scope, report_id, task_id)
         installation_id = prior.preferred_installation_id
         await tasks.load_binding(db, task_id)
-        if (await _no_wait(db, select(AgentPluginInstallation.installation_id).where(
+        if (await lock_nowait(db, select(AgentPluginInstallation.installation_id).where(
             AgentPluginInstallation.installation_id == installation_id,
         ))).scalar_one_or_none() is None:
             raise tasks.ImpactTaskUnavailable()
         task = await _owned_task(db, scope, report_id, task_id, lock=True)
         if task.preferred_installation_id != installation_id:
             raise tasks.ImpactTaskUnavailable()
-        run = (await _no_wait(db, select(AgentRun).where(
+        run = (await lock_nowait(db, select(AgentRun).where(
             AgentRun.task_id == task_id, AgentRun.installation_id == installation_id,
             AgentRun.status.in_(("pending", "active", "paused")),
         ).execution_options(populate_existing=True))).scalar_one_or_none()
-        if (await _no_wait(db, select(CAPAEightD.report_id).where(
+        if (await lock_nowait(db, select(CAPAEightD.report_id).where(
             CAPAEightD.report_id == report_id, CAPAEightD.factory_id == task.factory_id,
         ))).scalar_one_or_none() is None:
             raise tasks.ImpactTaskUnavailable()
@@ -387,3 +395,37 @@ async def _history_page(db, scope, report_id, factory_id, *, page, page_size):
                     "freshness": "stale" if entry.stale else "current", "createdAt": entry.created_at.isoformat(),
                 })
             visible_count += 1
+
+
+class ImpactDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    taskId: UUID
+    resultId: UUID
+    choice: Literal["update", "verify", "skip", "resolved"]
+    expectedCount: int = Field(ge=0, strict=True)
+    reason: str = Field(default="", max_length=500)
+    latestVersionId: UUID | None = None
+
+
+@router.get("/overview")
+async def report_impact(report_id: UUID, scope: RequestScope = Depends(get_request_scope),
+                        db: AsyncSession = Depends(get_db)):
+    if _enabled():
+        try:
+            return await _reply(db, await review.overview(db, scope, report_id))
+        except ControlFenceBusy:
+            await db.rollback()
+            return JSONResponse({"enabled": True, "items": [], "notices": []}, headers=_NO_STORE)
+        except (PermissionError, LookupError):
+            await db.rollback()
+    return JSONResponse({"enabled": False}, headers=_NO_STORE)
+
+
+@router.post("/decisions", dependencies=_ENABLED)
+async def record_decision(report_id: UUID, body: ImpactDecision, scope: RequestScope = Depends(get_request_scope),
+                          db: AsyncSession = Depends(get_db)):
+    if body.choice != "update" and not body.reason:
+        raise HTTPException(422, "请填写判断依据或待核实事项。", headers=_NO_STORE)
+    async with _operation(db, require_pilot=False):
+        await review.decide(db, scope, report_id, body)
+        return await _reply(db, {"saved": True})

@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit import AuditLog
@@ -23,6 +23,35 @@ from app.models.supplier import Supplier, SupplierEvaluation, SupplierSCAR
 from app.services.aql_engine import AQL_VALUES
 
 logger = logging.getLogger(__name__)
+
+
+def supply_matches():
+    return and_(
+        Supplier.factory_id == IqcMaterial.factory_id,
+        or_(Supplier.product_scope.is_(None), Supplier.product_scope == IqcMaterial.product_line_code),
+    )
+
+
+def valid_profile_supply():
+    """Quarantine stale profiles before filtering, pagination and aggregation."""
+    return select(1).select_from(IqcMaterial).join(Supplier, supply_matches()).where(
+        Supplier.supplier_id == IqcAqlProfile.supplier_id,
+        IqcMaterial.material_id == IqcAqlProfile.material_id,
+        IqcMaterial.factory_id == IqcAqlProfile.factory_id,
+        IqcMaterial.product_line_code == IqcAqlProfile.product_line_code,
+    ).exists()
+
+
+async def require_supply(db, supplier_id, material_id, product_line_code=None):
+    # Serialize scope changes until a snapshot or approval is committed.
+    material = await db.scalar(
+        select(IqcMaterial).join(Supplier, supply_matches()).where(
+            Supplier.supplier_id == supplier_id, IqcMaterial.material_id == material_id,
+        ).with_for_update(read=True).execution_options(populate_existing=True)
+    )
+    if not material or (product_line_code is not None and material.product_line_code != product_line_code):
+        raise ValueError("供货范围不存在")
+    return material
 
 
 # ---------------------------------------------------------------------------
@@ -284,10 +313,9 @@ class QualitySnapshotCalculator:
 
         # 1. Load profile or use defaults
         profile = await ProfileManager.get_profile(db, supplier_id, material_id)
-        material = await db.get(IqcMaterial, material_id) if not profile else None
-        scope_owner = profile or material
-        factory_id = scope_owner.factory_id if scope_owner else None
-        product_line_code = product_line_code or (scope_owner.product_line_code if scope_owner else None)
+        material = await require_supply(db, supplier_id, material_id, product_line_code)
+        factory_id = material.factory_id
+        product_line_code = material.product_line_code
         inspection_scope = (
             IqcInspection.supplier_id == supplier_id, IqcInspection.material_id == material_id,
             IqcInspection.factory_id == factory_id, IqcInspection.product_line_code == product_line_code,
@@ -322,7 +350,10 @@ class QualitySnapshotCalculator:
         # 5. Get supplier rating (latest evaluation grade)
         eval_result = await db.execute(
             select(SupplierEvaluation.grade)
-            .where(SupplierEvaluation.supplier_id == supplier_id)
+            .join(Supplier, Supplier.supplier_id == SupplierEvaluation.supplier_id)
+            .where(SupplierEvaluation.supplier_id == supplier_id,
+                   SupplierEvaluation.factory_id == factory_id, Supplier.factory_id == factory_id,
+                   or_(Supplier.product_scope.is_(None), Supplier.product_scope == product_line_code))
             .order_by(SupplierEvaluation.created_at.desc())
             .limit(1)
         )
@@ -468,6 +499,11 @@ class QualitySnapshotCalculator:
 # ProfileManager
 # ---------------------------------------------------------------------------
 
+def _require_unexpired(rec: IqcAqlRecommendation) -> None:
+    if rec.expires_at is None or rec.expires_at <= datetime.now(UTC):
+        raise ValueError("建议已过期，请重新评估")
+
+
 class ProfileManager:
     """AQL Profile CRUD + 生效管理"""
 
@@ -482,7 +518,12 @@ class ProfileManager:
         if for_update:
             query = query.with_for_update().execution_options(populate_existing=True)
         result = await db.execute(query)
-        return result.scalar_one_or_none()
+        profile = result.scalar_one_or_none()
+        if profile:
+            material = await require_supply(db, supplier_id, material_id, profile.product_line_code)
+            if material.factory_id != profile.factory_id:
+                raise ValueError("供货范围不存在")
+        return profile
 
     @staticmethod
     async def get_or_create_profile(
@@ -493,6 +534,7 @@ class ProfileManager:
         user_id: uuid.UUID | None = None,
     ) -> IqcAqlProfile:
         """Get existing profile or create with base_aql from material.default_aql or config fallback."""
+        material = await require_supply(db, supplier_id, material_id, product_line_code)
         profile = await ProfileManager.get_profile(db, supplier_id, material_id)
         if profile:
             return profile
@@ -502,11 +544,6 @@ class ProfileManager:
         profile = await ProfileManager.get_profile(db, supplier_id, material_id)
         if profile:
             return profile
-
-        material = await db.get(IqcMaterial, material_id)
-        supplier = await db.get(Supplier, supplier_id)
-        if not material or not supplier or material.product_line_code != product_line_code or supplier.factory_id != material.factory_id:
-            raise ValueError("供应商和物料必须属于抽样档案的同一供货范围")
 
         if material.default_aql is not None:
             base_aql = material.default_aql
@@ -578,8 +615,13 @@ class ProfileManager:
             .with_for_update().execution_options(populate_existing=True)
         )
         profile = result.scalar_one_or_none()
-        if not profile:
+        if not profile or (profile.supplier_id, profile.material_id, profile.factory_id) != (
+            recommendation.supplier_id, recommendation.material_id, recommendation.factory_id,
+        ):
             raise ValueError("AQL档案不存在")
+        material = await require_supply(db, profile.supplier_id, profile.material_id, profile.product_line_code)
+        if profile.factory_id != material.factory_id:
+            raise ValueError("供货范围不存在")
         if recommendation.direction == "reduce":
             freeze_days = await AqlConfigManager.get_int(db, "safety_defect_freeze_days", profile.product_line_code, factory_id=profile.factory_id)
             safety_block = await db.scalar(select(IqcInspection.inspection_id).where(
@@ -592,6 +634,8 @@ class ProfileManager:
             if safety_block or profile.state == "frozen":
                 raise ValueError("当前供货范围的安全缺陷仍处于冻结期，不能放宽抽样")
 
+        # Acquiring the profile lock and checking supply can cross the deadline.
+        _require_unexpired(recommendation)
         # 2. Record old_state
         old_state = profile.state
         old_aql = profile.current_aql
@@ -780,6 +824,7 @@ class RecommendationManager:
         - Manager can approve any recommendation.
         """
         rec = await RecommendationManager._get_rec(db, recommendation_id)
+        _require_unexpired(rec)
 
         if is_engineer:
             if rec.direction == "reduce":
@@ -864,6 +909,7 @@ class RecommendationManager:
     ) -> IqcAqlRecommendation:
         """Forward reduce recommendation to manager."""
         rec = await RecommendationManager._get_rec(db, recommendation_id)
+        _require_unexpired(rec)
 
         if rec.status != "pending":
             raise ValueError(f"当前状态 {rec.status} 不允许提交经理")
@@ -895,6 +941,8 @@ class RecommendationManager:
         rec = await RecommendationManager._get_rec(db, recommendation_id)
         if rec.status not in ("pending", "forwarded"):
             raise ValueError(f"当前状态 {rec.status} 不允许标记过期")
+        if rec.expires_at is None or rec.expires_at > datetime.now(UTC):
+            raise ValueError("建议尚未到期")
         rec.status = "expired"
         await db.flush()
         return rec
@@ -907,7 +955,7 @@ class RecommendationManager:
             update(IqcAqlRecommendation)
             .where(
                 IqcAqlRecommendation.status.in_(["pending", "forwarded"]),
-                IqcAqlRecommendation.expires_at < now,
+                IqcAqlRecommendation.expires_at <= now,
             )
             .values(status="expired")
             .returning(IqcAqlRecommendation.recommendation_id)
@@ -926,6 +974,9 @@ class RecommendationManager:
         rec = result.scalar_one_or_none()
         if not rec:
             raise ValueError("建议记录不存在")
+        profile = await ProfileManager.get_profile(db, rec.supplier_id, rec.material_id)
+        if not profile or profile.profile_id != rec.profile_id or profile.factory_id != rec.factory_id:
+            raise ValueError("建议档案不存在")
         return rec
 
 
@@ -951,26 +1002,14 @@ class AqlService:
     ) -> IqcAqlRecommendation | None:
         """Trigger rule evaluation after inspection judgment."""
         # 1. Get or create profile
-        # Need product_line_code — resolve from inspection → material → fallback
-        product_line_code: str | None = None
+        material = await require_supply(db, supplier_id, material_id)
+        product_line_code = material.product_line_code
         if inspection_id:
-            insp_result = await db.execute(
-                select(IqcInspection).where(IqcInspection.inspection_id == inspection_id)
-            )
-            inspection = insp_result.scalar_one_or_none()
-            if inspection and inspection.product_line_code:
-                product_line_code = inspection.product_line_code
-
-        if not product_line_code and material_id:
-            mat_result = await db.execute(
-                select(IqcMaterial.product_line_code).where(IqcMaterial.material_id == material_id)
-            )
-            mat_plc = mat_result.scalar_one_or_none()
-            if mat_plc:
-                product_line_code = mat_plc
-
-        if not product_line_code:
-            product_line_code = "DC-DC-100"
+            inspection = await db.get(IqcInspection, inspection_id)
+            if not inspection or (
+                inspection.factory_id, inspection.product_line_code, inspection.supplier_id, inspection.material_id,
+            ) != (material.factory_id, product_line_code, supplier_id, material_id):
+                raise ValueError("检验单与供货范围不符")
 
         profile = await ProfileManager.get_or_create_profile(
             db, supplier_id, material_id, product_line_code

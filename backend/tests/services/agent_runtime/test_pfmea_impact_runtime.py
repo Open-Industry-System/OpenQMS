@@ -114,3 +114,83 @@ def test_model_reads_exact_confirmed_page_even_when_accounting_keys_are_sorted_d
     released.payload["payload_digest"] = "b" * 64
     with pytest.raises(PermissionError):
         service._page_context(None, released)
+
+
+def test_automatic_read_history_keeps_signed_continuations_and_new_runs_separate():
+    from app.services.agent_runtime.pfmea_impact_inference import ReadHistory
+
+    history = ReadHistory()
+    first = dict(kind="search", term="OP40", cursor=None)
+    assert history.accept(first)
+    assert not history.accept(dict(first, term=" op40 "))
+    assert history.accept(dict(first, cursor="continuation"))
+    page = dict(kind="page", scope_ref="approved", cursor=None)
+    assert history.accept(page)
+    assert not history.accept(page)
+    assert history.accept(dict(page, cursor="page-2"))
+    assert history.accept(dict(page, scope_ref="another"))
+    assert ReadHistory().accept(first)
+
+
+@pytest.mark.requires_db
+@pytest.mark.asyncio
+async def test_mixed_report_serial_fallback_and_cancellation_join_both_files(db, monkeypatch):
+    import asyncio
+
+    from app.services import fmea_impact_worker as worker
+    from app.services.agent.assistant_capacity import AssistantBusy, inference_slot
+
+    actor = SimpleNamespace(user=SimpleNamespace(user_id=uuid4()))
+    tenant = SimpleNamespace(schema_name="public")
+    pending = {"DFMEA": ["design", "next-design"], "PFMEA": ["process"]}
+    started = []
+    finished = []
+    stopping = asyncio.Event()
+    both = asyncio.Event()
+    serial = True
+
+    async def assess(engine, binding, scope, state, task_id):
+        started.append(task_id)
+        if serial:
+            await asyncio.sleep(0)
+            assert len(started) == len(finished) + 1
+        else:
+            if len(started) == 2:
+                both.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                finished.append(task_id)
+                await stopping.wait()
+            return
+        finished.append(task_id)
+
+    monkeypatch.setattr(worker, "_run_file", assess)
+    async with inference_slot(db.bind, tenant.schema_name, uuid4()):
+        await worker._dispatch(db.bind, tenant, actor, None, pending)
+    assert finished == ["design", "process", "next-design"]
+
+    started.clear()
+    finished.clear()
+    serial = False
+    batch = asyncio.create_task(worker._dispatch(db.bind, tenant, actor, None, pending))
+    try:
+        async with asyncio.timeout(5):
+            await both.wait()
+            batch.cancel()
+            while len(finished) < 2:
+                await asyncio.sleep(0.01)
+            with pytest.raises(AssistantBusy):
+                async with inference_slot(db.bind, tenant.schema_name, uuid4()):
+                    pytest.fail("capacity released before child cleanup")
+    finally:
+        stopping.set()
+        if not batch.cancelling():
+            batch.cancel()
+        await asyncio.gather(batch, return_exceptions=True)
+    assert batch.cancelled() and set(finished) == {"design", "process"}
+    async with (
+        inference_slot(db.bind, tenant.schema_name, actor.user.user_id),
+        inference_slot(db.bind, tenant.schema_name, uuid4()),
+    ):
+        pass

@@ -101,7 +101,7 @@ def test_github_does_not_retry_permanent_errors_or_excessive_waits(github_transp
 
 
 def run(event='pull_request'):
-    return dict(id=42, run_started_at='2026-12-24T03:58:43Z', name='Test OpenQMS', path='.github/workflows/test.yml', status='completed', conclusion='success', event=event, head_sha=HEAD, head_branch='feature', repository={'full_name':REPO}, head_repository={'full_name':REPO}, pull_requests=[{'number':7}])
+    return dict(id=42, workflow_id=39, actor={'login': 'alice'}, run_started_at='2026-12-24T03:58:43Z', name='Test OpenQMS', path='.github/workflows/test.yml', status='completed', conclusion='success', event=event, head_sha=HEAD, head_branch='feature', repository={'full_name':REPO}, head_repository={'full_name':REPO}, pull_requests=[{'number':7}])
 
 def pr():
     return dict(number=7, body='<!-- preview-test-plan:start -->\n### 影响范围\n质量报告列表与只读权限。\n### 验收步骤\n| 检查项 | 操作步骤 | 预期结果 |\n| --- | --- | --- |\n| 列表筛选 | 登录并筛选报告状态 | 只显示对应状态报告 |\n### 权限与回归\n只读用户修改应拒绝，刷新后列表筛选保持。\n<!-- preview-test-plan:end -->', state='open', draft=False, user={'login':'alice'}, head={'sha':HEAD,'repo':{'full_name':REPO}}, base={'sha':BASE,'ref':'main','repo':{'full_name':REPO}}, merge_commit_sha=SHA)
@@ -401,14 +401,8 @@ def test_ignored_log_metadata_still_validated(unsafe):
 
 
 def test_missing_preview_plan_blocks_publication():
-    api = API()
-    ci = run(); ci.update(run_attempt=2)
-    api.data['/actions/runs/42'] = ci
-    api.data['/pulls/7'] = dict(pr(), body='No acceptance plan')
-    api.data['/git/ref/heads/main'] = {'object': {'sha': BASE}}
-    api.data['/collaborators/alice/permission'] = {'permission': 'write'}
-    api.data['/git/ref/pull/7/merge'] = {'object': {'sha': SHA}}
-    api.data[f'/git/commits/{SHA}'] = {'parents': [{'sha': BASE}, {'sha': HEAD}]}
+    api = preview_api()
+    api.data['/pulls/7']['body'] = 'No acceptance plan'
     with pytest.raises(ValueError, match='验收计划'):
         gate.verify(api, 42, REPO)
 
@@ -432,10 +426,9 @@ def test_required_preview_fixture_must_match_head_and_deployed_merge(change):
         head_entry['mode'] = '120000'
     elif change == 'changed-merge':
         merge_entry['sha'] = 'e' * 40
-    api.data[f'/git/trees/{HEAD}?recursive=1'] = {'truncated': False, 'tree': [head_entry]}
-    api.data[f'/git/trees/{SHA}?recursive=1'] = {
-        'truncated': False, 'tree': [] if change == 'missing-merge' else [merge_entry],
-    }
+    api.data[f'/git/trees/{HEAD}?recursive=1']['tree'].append(head_entry)
+    if change != 'missing-merge':
+        api.data[f'/git/trees/{SHA}?recursive=1']['tree'].append(merge_entry)
     if change == 'none':
         assert gate.verify(api, 42, REPO)['sha'] == SHA
     else:
@@ -444,12 +437,27 @@ def test_required_preview_fixture_must_match_head_and_deployed_merge(change):
 
 
 
+def producer_entries():
+    paths = [
+        '.github/workflows/test.yml', 'Makefile', 'scripts/module_gates.py',
+        'scripts/ci/backend_gate.py', 'scripts/ci/backend_route.py', 'scripts/backend-auto-acceptance.json',
+        'backend/tests/e2e/capa_outcome_runner.py', 'backend/tests/ci/acceptance_evidence.py',
+        'backend/tests/ci/gate_results.py', 'backend/tests/ci/backend_groups.py',
+        'backend/tests/conftest.py', 'frontend/package.json', 'frontend/package-lock.json',
+        'backend/requirements.txt',
+    ]
+    return [dict(path=path, type='blob', mode='100644', sha=f'{i+1:040x}') for i, path in enumerate(paths)]
+
+
 def preview_api():
     api = API(preview=True)
     api.data.update({
         '/pulls/7': pr(),
         '/git/ref/heads/main': {'object': {'sha': BASE}},
-        '/collaborators/alice/permission': {'permission': 'write'},
+        '/collaborators/alice/permission': {'permission': 'admin'},
+        '/actions/workflows/test.yml': dict(id=39, path='.github/workflows/test.yml'),
+        **{f'/git/trees/{ref}?recursive=1': dict(truncated=False, tree=producer_entries())
+           for ref in (BASE, HEAD, SHA)},
         '/git/ref/pull/7/merge': {'object': {'sha': SHA}},
         f'/git/commits/{SHA}': {'parents': [{'sha': BASE}, {'sha': HEAD}]},
     })
@@ -577,3 +585,68 @@ def test_auto_classification_skips_publication_and_blocks_deploy_recheck(monkeyp
     assert result == dict(outcome='superseded', reason='仅涉及文档')
     with pytest.raises(gate.PreviewNotRequired):
         invoke_gate(monkeypatch, api, '--check-only')
+
+
+@pytest.mark.parametrize('ref', [HEAD, SHA])
+@pytest.mark.parametrize('entry', producer_entries(), ids=lambda item: item['path'])
+def test_green_receipts_cannot_authorize_a_changed_ci_producer(ref, entry):
+    api = preview_api()
+    tree = api.data[f'/git/trees/{ref}?recursive=1']['tree']
+    tree[tree.index(entry)]['sha'] = 'f' * 40
+    api.get = Mock(wraps=api.get)
+    with pytest.raises(ValueError, match='CI producer'):
+        gate.verify(api, 42, REPO)
+    assert not any('artifacts' in c.args[0] for c in api.get.call_args_list)
+
+
+@pytest.mark.parametrize('change', ['truncated', 'absent', 'missing', 'symlink', 'mode', 'added', 'workflow', 'run'])
+def test_producer_proof_fails_closed(change):
+    api = preview_api()
+    tree = api.data[f'/git/trees/{SHA}?recursive=1']
+    if change == 'truncated':
+        tree['truncated'] = True
+    elif change == 'absent':
+        for ref in (BASE, HEAD, SHA):
+            api.data[f'/git/trees/{ref}?recursive=1']['tree'].pop(0)
+    elif change == 'missing':
+        tree['tree'].pop()
+    elif change in ('symlink', 'mode'):
+        tree['tree'][0]['mode'] = '120000' if change == 'symlink' else '100755'
+    elif change == 'added':
+        tree['tree'].append(dict(tree['tree'][0], path='scripts/ci/sitecustomize.py'))
+    elif change == 'workflow':
+        api.data['/actions/runs/42']['workflow_id'] = 40
+    else:
+        api.data['/actions/runs/42']['id'] = 43
+    with pytest.raises(ValueError, match='CI producer|CI run'):
+        gate.verify(api, 42, REPO)
+
+
+@pytest.mark.parametrize('case', ['missing', 'stale', 'self', 'writer', 'dismissed', 'rejected', 'truncated', 'approved'])
+def test_writer_cannot_self_authorize_preview_with_candidate_code(case):
+    api = preview_api()
+    api.data['/collaborators/alice/permission'] = dict(permission='write')
+    api.data['/actions/runs/42']['triggering_actor'] = dict(login='bob')
+    api.data['/collaborators/bob/permission'] = dict(permission='write', role_name='write' if case == 'writer' else 'maintain')
+    review = dict(user=dict(login='alice' if case == 'self' else 'bob'),
+                  commit_id=BASE if case == 'stale' else HEAD, state='APPROVED')
+    reviews = [] if case == 'missing' else [review]
+    if case in ('dismissed', 'rejected'):
+        reviews.append(dict(review, state='DISMISSED' if case == 'dismissed' else 'CHANGES_REQUESTED'))
+    api.data['/pulls/7/reviews?per_page=100'] = reviews * (100 if case == 'truncated' else 1)
+    if case == 'approved':
+        assert gate.verify(api, 42, REPO)['sha'] == SHA
+    else:
+        with pytest.raises(ValueError, match='review'):
+            gate.verify(api, 42, REPO)
+
+
+def test_writer_push_to_maintainer_pr_requires_review_even_after_trusted_rerun():
+    api = preview_api()
+    api.data['/actions/runs/42'].update(actor=dict(login='bob'), triggering_actor=dict(login='alice'))
+    api.data['/collaborators/bob/permission'] = dict(permission='write')
+    api.data['/pulls/7/reviews?per_page=100'] = [
+        dict(user=dict(login='alice'), commit_id=HEAD, state='APPROVED'),
+    ]
+    with pytest.raises(ValueError, match='review'):
+        gate.verify(api, 42, REPO)

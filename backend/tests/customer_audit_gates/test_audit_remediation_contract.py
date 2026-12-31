@@ -10,11 +10,14 @@ from datetime import date
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.control_plan import ControlPlan, ControlPlanItem
+from app.models.role import RolePermission
+from app.models.user import User
 
 PLANS = "/api/audit-plans"
 FINDINGS = "/api/audit-findings"
@@ -231,6 +234,32 @@ async def test_ca08_nonconforming_verification_is_retained_and_stays_unverified(
     detail = await get_finding(case, finding)
     assert detail["status"] != "closed" and detail["effectiveness_status"] != "passed"
     assert detail["pending_action"]["assignee_id"] == str(case.engineer_id)
+
+
+async def test_ca09_capa_creation_and_linking_require_distinct_target_permissions(ca_case):
+    case = ca_case
+    _, finding = await prepared_major(case)
+    target = await case.add_capa()
+    path = finding_path(finding)
+    payload = {"kind": "capa", "record_id": str(target.report_id)}
+    grant = update(RolePermission).where(
+        RolePermission.role_id == select(User.role_id).where(User.user_id == case.engineer_id).scalar_subquery(),
+        RolePermission.module == Module.CAPA,
+    )
+    await case.db.execute(grant.values(permission_level=PermissionLevel.NONE))
+    denied = await case.api.post(f"{path}/links", headers=case.engineer, json=payload)
+    assert denied.status_code == 403 and target.document_no not in denied.text
+    assert (await get_finding(case, finding))["capa_ref_id"] is None
+    await case.db.execute(grant.values(permission_level=PermissionLevel.VIEW))
+    count = select(func.count()).select_from(CAPAEightD)
+    before = await case.db.scalar(count)
+    assert (await case.api.post(f"{path}/create-capa", headers=case.engineer)).status_code == 403
+    assert await case.db.scalar(count) == before
+    assert (await get_finding(case, finding))["capa_ref_id"] is None
+    linked = checked(await case.api.post(f"{path}/links", headers=case.engineer, json=payload))
+    assert linked["document_no"] == target.document_no
+    await case.db.execute(grant.values(permission_level=PermissionLevel.NONE))
+    assert (await case.api.post(f"{path}/links", headers=case.engineer, json=payload)).status_code == 403
 
 
 async def test_ca09_create_eight_d_preserves_factory_line_and_single_link(ca_case):

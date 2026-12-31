@@ -1,7 +1,10 @@
 import hashlib
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.graph.similarity import MAX_QUERY
+from app.services.graph_projection_service import ALLOWED_NODE_TYPES
 
 
 def compute_recommendation_id(trigger_type: str, anchor: str, name: str, source: str) -> str:
@@ -77,12 +80,19 @@ class SuggestionList(BaseModel):
 # --- 独立调试端点 schema ---
 
 class SimilarNodesRequest(BaseModel):
-    node_type: str
-    query_text: str
+    node_type: str = Field(max_length=64)
+    query_text: str = Field(min_length=1, max_length=MAX_QUERY)
     scope: Literal["global", "current_product_type", "current_product_line"] = "global"
-    product_line_code: str | None = None   # now optional; codes resolved server-side
+    product_line_code: str | None = Field(None, max_length=20)
     limit: int = Field(10, ge=1, le=100)
     min_similarity: float = Field(0.3, ge=0.0, le=1.0)
+
+    @field_validator("node_type")
+    @classmethod
+    def known_type(cls, value):
+        if value not in ALLOWED_NODE_TYPES:
+            raise ValueError("不支持的节点类型")
+        return value
 
 
 class SimilarNodeMatch(BaseModel):

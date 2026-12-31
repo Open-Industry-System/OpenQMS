@@ -267,7 +267,7 @@ async def test_revoked_authority_between_preview_and_apply(db, admin_client, doc
     user = User(user_id=uuid.uuid4(), username=uuid.uuid4().hex, password_hash='not-used', legacy_role='viewer', role_id=role.id, factory_id=None)
     db.add(user)
     await db.flush()
-    permissions = [RolePermission(role_id=role.id, module='planning', permission_level=2), RolePermission(role_id=role.id, module='fmea', permission_level=1)]
+    permissions = [RolePermission(role_id=role.id, module='planning', permission_level=3), RolePermission(role_id=role.id, module='fmea', permission_level=1)]
     factory_grant = UserFactory(user_id=user.user_id, factory_id=documents[0].factory_id)
     line_grant = UserProductLine(user_id=user.user_id, product_line_code='DC-DC-100')
     db.add_all([*permissions, factory_grant, line_grant])
@@ -567,3 +567,25 @@ async def test_new_cp_create_response_eagerly_loads_empty_items(admin_client, ad
     assert response.status_code == 201, response.text
     assert response.json()["items"] == []
     assert response.json()["sync_pending"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", [1, 2])
+async def test_import_preview_readable_but_apply_requires_edit(db, admin_client, documents, admin_user, level):
+    from sqlalchemy import update
+
+    from app.models.role import RolePermission
+
+    await db.execute(update(RolePermission).where(
+        RolePermission.role_id == admin_user.role_id, RolePermission.module == "planning",
+    ).values(permission_level=level))
+    response = await preview(admin_client, documents)
+    assert response.status_code == 200, response.text
+    denied = await apply(admin_client, documents, response.json())
+    assert denied.status_code == 403
+    cp = documents[0]
+    await db.refresh(cp)
+    assert cp.lock_version == 0 and cp.fmea_ref_id is None
+    assert await rows(db, cp.cp_id) == []
+    for model, key in [(ControlPlanVersion, ControlPlanVersion.cp_id), (AuditLog, AuditLog.record_id)]:
+        assert await db.scalar(select(func.count()).select_from(model).where(key == cp.cp_id)) == 0

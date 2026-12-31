@@ -77,10 +77,10 @@ def test_live_policy_must_equal_isolated_reference(remote, monkeypatch, change):
 
     monkeypatch.setattr(remote.prod, 'run', run)
     if change == 'none':
-        remote.require_routed_filter()
+        remote.prod.require_routed_filter()
     else:
         with pytest.raises(ValueError):
-            remote.require_routed_filter()
+            remote.prod.require_routed_filter()
 
 
 def test_firewall_restricts_both_internet_bridges_and_protects_host():
@@ -102,22 +102,29 @@ def test_firewall_restricts_both_internet_bridges_and_protects_host():
     assert internet.endswith('tcp dport { 53, 80, 443 } accept\n        udp dport 53 accept\n        drop')
 
 
-@pytest.mark.parametrize('mutation', ['bridge', 'ipv6', 'internal', 'driver'])
+@pytest.mark.parametrize('mutation', ['bridge', 'ipv6', 'internal', 'driver', 'legacy', 'pool', 'ipam'])
 def test_named_but_unfiltered_network_cannot_be_reused(remote, monkeypatch, mutation):
     row = {'Name': 'openqms-preview-edge', 'Driver': 'bridge', 'EnableIPv6': False, 'Internal': False,
+           'IPAM': {'Driver': 'default', 'Config': [remote.prod.EDGE_IPAM.copy()]},
            'Id': '1' * 64, 'Options': {'com.docker.network.bridge.name': 'br-oq-edge'}}
     monkeypatch.setattr(remote.prod, 'run', lambda argv: result([row]))
-    remote.checked_bridge(row['Name'], 'br-oq-edge')
+    remote.prod.checked_bridge(row['Name'], 'br-oq-edge')
     if mutation == 'bridge':
         row['Options'] = {}
     elif mutation == 'ipv6':
         row['EnableIPv6'] = True
     elif mutation == 'internal':
         row['Internal'] = True
+    elif mutation == 'legacy':
+        row.pop('IPAM')
+    elif mutation == 'pool':
+        row['IPAM']['Config'][0]['IPRange'] = '10.203.101.0/27'
+    elif mutation == 'ipam':
+        row['IPAM']['Driver'] = 'other'
     else:
         row['Driver'] = 'macvlan'
     with pytest.raises(ValueError):
-        remote.checked_bridge(row['Name'], 'br-oq-edge')
+        remote.prod.checked_bridge(row['Name'], 'br-oq-edge')
 
 
 def test_recheck_before_second_build_stops_on_policy_drift(remote, monkeypatch):
@@ -126,7 +133,7 @@ def test_recheck_before_second_build_stops_on_policy_drift(remote, monkeypatch):
     monkeypatch.setattr(obj, 'provision', Mock())
     monkeypatch.setattr(remote.prod, 'digest', Mock(return_value='same'))
     monkeypatch.setattr(obj, 'require_network', Mock(side_effect=[None, ValueError('drift')]))
-    monkeypatch.setattr(remote, 'require_builder', Mock())
+    monkeypatch.setattr(remote.prod, 'require_builder', Mock())
     monkeypatch.setattr(remote.prod, 'run', Mock())
     with pytest.raises(ValueError, match='drift'):
         obj.build()
@@ -144,7 +151,7 @@ def test_no_compose_start_when_routed_filter_unavailable(remote, monkeypatch, ve
     monkeypatch.setattr(remote.prod, 'digest', lambda path: 'b' * 64 if path.name == '.release-manifest' else 'c' * 64)
     monkeypatch.setattr(remote.prod, 'run', Mock())
     monkeypatch.setattr(obj, 'require_edge_filter', Mock())
-    monkeypatch.setattr(remote, 'require_routed_filter', Mock(side_effect=RuntimeError('missing policy')))
+    monkeypatch.setattr(remote.prod, 'require_routed_filter', Mock(side_effect=RuntimeError('missing policy')))
     with pytest.raises(RuntimeError, match='missing policy'):
         obj.compose(verb, 'backend')
     remote.prod.run.assert_called_once()
@@ -184,6 +191,77 @@ Driver Options:  memory="2048m" network="openqms-preview-build"
 Status: running
 Platforms: linux/arm64
 """
-    remote.check_builder_node(output)
+    remote.prod.check_builder_node(output)
     with pytest.raises(ValueError):
-        remote.check_builder_node(output.replace(old, new))
+        remote.prod.check_builder_node(output.replace(old, new))
+
+
+def test_gateway_and_web_slots_are_reserved_in_trusted_compose_and_installer(remote):
+    def networks(file, service):
+        return yaml.safe_load((ROOT / file).read_text())['services'][service]['networks']
+
+    assert networks('deploy/preview-edge.override.yml', 'web') == {
+        'openqms_internal': {'ipv4_address': '172.30.0.10'},
+        'preview_edge': {'ipv4_address': remote.EDGE_GATEWAY},
+    }
+    assert networks('deploy/mac-preview-edge.compose.yml', 'gateway')['edge']['ipv4_address'] == remote.EDGE_GATEWAY
+    assert networks('compose.preview.yml', 'web')['edge'] == {
+        'ipv4_address': '${PREVIEW_WEB_IP:?}', 'aliases': ['openqms-pr-${PR_NUMBER}-web'],
+    }
+    preview = yaml.safe_load((ROOT / 'compose.preview.yml').read_text())['services']
+    for name in ('web', 'db-tunnel'):
+        service = preview[name]
+        assert service['cap_drop'] == ['ALL'] and not service.get('cap_add') and not service.get('privileged')
+    assert set(remote.WEB_SLOTS) == {'25432', '25433'}
+    reserved = {remote.EDGE_GATEWAY, *remote.WEB_SLOTS.values(), remote.prod.EDGE_IPAM['Gateway']}
+    assert len(reserved) == 4
+    for address in map(ipaddress.ip_address, reserved):
+        assert address in ipaddress.ip_network(remote.prod.EDGE_IPAM['Subnet'])
+        assert address not in ipaddress.ip_network(remote.prod.EDGE_IPAM['IPRange'])
+    installer = (ROOT / 'scripts/install-oracle-controller.sh').read_text()
+    assert '--subnet {Subnet} --gateway {Gateway} --ip-range {IPRange}'.format(**remote.prod.EDGE_IPAM) in installer
+    bundle = (ROOT / 'scripts/oracle-controller-files.txt').read_text().splitlines()
+    for name in ('preview-edge-bridge.nft', 'preview-network.nft'):
+        assert 'deploy/' + name in bundle
+
+
+def test_same_bridge_only_accepts_gateway_to_web_and_established_replies(remote):
+    gateway = remote.EDGE_GATEWAY
+    slots = '{ ' + ', '.join(remote.WEB_SLOTS.values()) + ' }'
+    allow = [
+        f'ip saddr {gateway} ip daddr {slots} tcp dport 8080 ct direction original ct state new,established accept',
+        f'ip saddr {slots} ip daddr {gateway} tcp sport 8080 ct direction reply ct state established accept',
+    ]
+    bridge = (ROOT / 'deploy/preview-edge-bridge.nft').read_text().split('policy accept;', 1)[1]
+    scope = 'meta ibrname "br-oq-edge" meta obrname "br-oq-edge" '
+    assert [line.strip() for line in bridge.splitlines() if line.strip() and not line.strip().startswith(('#', '}'))] == [
+        scope + 'ether type arp accept', *(scope + 'ether type ip ' + rule for rule in allow), scope + 'counter drop',
+    ]
+    forward = RULES.read_text().split('chain forward {', 1)[1].split('policy accept;', 1)[1]
+    scope = 'iifname "br-oq-edge" oifname "br-oq-edge" '
+    before_egress = forward.split('iifname { "br-oq-build", "br-oq-edge" } ct direction reply', 1)[0]
+    assert [line.strip() for line in before_egress.splitlines() if line.strip().endswith(('accept', 'drop'))] == [
+        'iifname "oqp-*" oifname != "oqp-*" drop',
+        'iifname { "br-oq-build", "br-oq-edge" } meta nfproto ipv6 drop',
+        *(scope + rule for rule in allow), scope + 'drop',
+    ]
+
+
+@pytest.mark.parametrize('profile, limit', [('2g', 2147483648), ('3584m', 3758096384)])
+def test_installer_verifies_both_filters_and_shared_builder(remote, monkeypatch, profile, limit):
+    import runpy
+    import sys
+    from unittest.mock import call
+
+    installer = (ROOT / 'scripts/install-oracle-controller.sh').read_text()
+    verify = installer.split("<<'PYVERIFY'\n")[1].split('\nPYVERIFY')[0]
+    checks = Mock()
+    monkeypatch.setattr(remote.PreviewRelease, 'require_edge_filter', checks.edge)
+    monkeypatch.setattr(remote.prod, 'require_host_network', checks.host)
+    monkeypatch.setattr(remote.prod, 'require_builder', checks.builder)
+    monkeypatch.setattr(sys, 'argv', ['-', profile])
+    loader = Mock(return_value=vars(remote))
+    monkeypatch.setattr(runpy, 'run_path', loader)
+    exec(verify, {})
+    loader.assert_called_once_with('/usr/local/lib/openqms/oracle-production/scripts/oracle-preview-remote.py')
+    assert checks.mock_calls == [call.edge(), call.host(), call.builder(limit)]

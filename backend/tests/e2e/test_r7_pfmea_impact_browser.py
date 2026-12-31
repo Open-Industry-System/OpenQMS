@@ -21,8 +21,10 @@ from app.models.product_line import ProductLine
 from app.models.role import RoleDefinition, RolePermission, UserProductLine
 from app.models.user import User
 from tests.ci.browser_runtime import browser_environment, resolve_browser
+from tests.e2e import r7_automatic as automatic
 from tests.e2e.agent_local_trial_harness import PASSWORD, business_snapshot
 from tests.e2e.test_r7_pfmea_impact_process import (  # noqa: F401
+    _employee_http,
     adopted_case,
     d4_text_local_trial,
     native_impact,
@@ -129,18 +131,26 @@ async def test_real_employee_browser_r7_two_measures_history_and_archived_report
         steps.append(action)
         return {"ok": True}
 
+    await _run_browser(c, fixture.employee, nonce, tmp_path, "r7-pfmea-impact.spec.ts",
+        binding=fixture.request, approvedLabel="v1.0")
+    assert steps == ["archive", "archive-reviewed", "revoke-source"]
+    assert await _business_facts(c) == snapshots["revoked"]
+    assert c.witness.a.actions == ["search", "page", "page", "complete"] * 2
+    assert c.witness.b.bodies == []
+
+
+async def _run_browser(c, employee, nonce, tmp_path, spec, **fields):
     frontend = Path(__file__).resolve().parents[3] / "frontend"
     chromium = resolve_browser(frontend, os.environ)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    backend = str(fixture.employee.base_url).rstrip("/")
+    backend = str(employee.base_url).rstrip("/")
     origin = f"http://127.0.0.1:{port}"
     env = browser_environment(os.environ, {
         "BACKEND_URL": backend, "AGENT_BACKEND_URL": backend, "AGENT_BROWSER_URL": origin,
         "AGENT_BROWSER_TENANT": c.slug, "AGENT_BROWSER_REPORT": str(c.report_id),
-        "AGENT_BROWSER_LOGIN": json.dumps({"password": PASSWORD, "nonce": nonce,
-            "binding": fixture.request, "approvedLabel": "v1.0"}),
+        "AGENT_BROWSER_LOGIN": json.dumps({"password": PASSWORD, "nonce": nonce, **fields}),
         "AGENT_BROWSER_ARTIFACTS": str(tmp_path / "playwright"),
         "OPENQMS_AGENT_BROWSER_EXECUTABLE": str(chromium),
     })
@@ -156,15 +166,72 @@ async def test_real_employee_browser_r7_two_measures_history_and_archived_report
             await _wait_for_vite(origin, vite)
             browser = await asyncio.create_subprocess_exec(
                 "node", str(frontend / "node_modules/@playwright/test/cli.js"), "test",
-                "--config", "playwright.agent.config.ts", "r7-pfmea-impact.spec.ts",
+                "--config", "playwright.agent.config.ts", spec,
                 cwd=frontend, env=env, stdout=errors, stderr=errors,
             )
-            assert await asyncio.wait_for(browser.wait(), 240) == 0, f"Inspect owned browser log {log}"
+            assert await asyncio.wait_for(browser.wait(), 340) == 0, f"Inspect owned browser log {log}"
         assert "1 passed" in log.read_text()
-        assert steps == ["archive", "archive-reviewed", "revoke-source"]
-        assert await _business_facts(c) == snapshots["revoked"]
-        assert c.witness.a.actions == ["search", "page", "page", "complete"] * 2
-        assert c.witness.b.bodies == []
     finally:
         await _stop(browser)
         await _stop(vite)
+
+
+@pytest.mark.parametrize("r6_delivery", [automatic.case(automatic.MIXED)], indirect=True, ids=["mixed"])
+async def test_real_employee_browser_r7_auto_impact(r6_delivery, tmp_path, monkeypatch):  # noqa: F811
+    c = r6_delivery
+    await automatic.prepare(c, monkeypatch, tmp_path)
+    caps = await c.client.get("/api/capa/capabilities")
+    assert caps.status_code == 200 and caps.json()["fmea_impact_enabled"]
+    status = await automatic.overview(c)
+    assert status["enabled"] and any("D5" in n for n in status["notices"]), status
+    for router in (product_line.router, knowledge.router):
+        c.app.include_router(router)
+    async with c.session() as db:
+        db.add(ProductLine(code="SOURCE_RESTRICTED", name="另一个产品线", factory_id=c.factory_id))
+        await db.commit()
+    nonce = uuid4().hex
+    steps = []
+    before = {}
+    scans = []
+
+    @c.app.post("/__r7_browser/{action}")
+    async def transition(action: str, x_acceptance_nonce: str | None = Header(None)):
+        if x_acceptance_nonce != nonce:
+            raise HTTPException(404)
+        if action == "adopt" and not steps:
+            await automatic.adopt(c, automatic.MIXED)
+            before.update(await _business_facts(c))
+            scans.append(asyncio.create_task(automatic.scan(c)))
+        elif action == "rescan" and steps == ["adopt"]:
+            await scans[0]
+            await automatic.scan(c)
+            assert c.witness.a.actions.count("complete") == 2
+        elif action == "check" and steps == ["adopt", "rescan"]:
+            after = await _business_facts(c)
+            for name in before:
+                if name.startswith(("capa", "fmea")) and "decision" not in name:
+                    assert before[name] == after[name], name
+            current = await automatic.overview(c)
+            assert {row["type"]: [d["choice"] for d in row["decisions"]] for row in current["items"]} == {
+                "DFMEA": ["update"], "PFMEA": ["verify"],
+            }
+        elif action == "revoke-source" and steps == ["adopt", "rescan", "check"]:
+            async with c.session() as db:
+                assert (await db.get(FMEADocument, c.targets["DFMEA"])).status == "rework"
+                assert (await db.get(FMEADocument, c.targets["PFMEA"])).status == "approved"
+                await db.execute(update(FMEADocument).where(FMEADocument.fmea_id == c.fmea_id)
+                    .values(product_line_code="SOURCE_RESTRICTED"))
+                await db.commit()
+        else:
+            raise HTTPException(409)
+        steps.append(action)
+        return {"ok": True}
+
+    try:
+        async with _employee_http(c) as employee:
+            await _run_browser(c, employee, nonce, tmp_path, "r7-auto-impact.spec.ts", design=str(c.targets["DFMEA"]))
+        assert steps == ["adopt", "rescan", "check", "revoke-source"]
+        assert c.witness.a.actions == ["complete"] * 2
+        assert not c.witness.a.failures and not c.witness.b.bodies
+    finally:
+        await asyncio.gather(*scans)

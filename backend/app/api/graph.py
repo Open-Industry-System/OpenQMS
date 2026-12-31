@@ -12,8 +12,10 @@ from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.graph.deps import get_graph_repository
 from app.graph.repository import FMEAGraphRepository
+from app.graph.similarity import MAX_QUERY, graph_slot
 from app.models.fmea import FMEADocument
 from app.schemas.recommendation import SimilarNodeMatch, SimilarNodesRequest, SimilarNodesResponse
+from app.services.graph_projection_service import ALLOWED_NODE_TYPES
 from app.services.recommendation_scope import resolve_product_line_codes
 
 
@@ -127,8 +129,9 @@ async def impact_chain(
     """下游影响链：从指定节点出发追踪失效效应和控制措施。"""
     if await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
-    return await repo.get_impact_chain(fmea_id, node_id)
+    async with graph_slot(db, scope.user.user_id):
+        await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
+        return await repo.get_impact_chain(fmea_id, node_id)
 
 
 @router.get("/fmea/{fmea_id}/cause/{node_id}")
@@ -142,14 +145,15 @@ async def cause_chain(
     """上游原因链：从指定节点出发追踪失效原因。"""
     if await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) < PermissionLevel.VIEW:
         raise HTTPException(status_code=403, detail="需要 knowledge_graph 模块的 VIEW 权限")
-    await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
-    return await repo.get_cause_chain(fmea_id, node_id)
+    async with graph_slot(db, scope.user.user_id):
+        await authorize_object(db, scope, FMEADocument, fmea_id, Module.FMEA)
+        return await repo.get_cause_chain(fmea_id, node_id)
 
 
 @router.get("/similar", response_model=list[SimilarNodeOut])
 async def similar_nodes(
-    node_type: str = Query(..., description="节点类型，如 FailureMode"),
-    name_keyword: str = Query(..., min_length=1, description="名称关键词"),
+    node_type: str = Query(..., max_length=64, description="节点类型，如 FailureMode"),
+    name_keyword: str = Query(..., min_length=1, max_length=MAX_QUERY, description="名称关键词"),
     product_line_code: str = Query(..., min_length=1, description="产品线代码（必填，租户隔离）"),
     limit: int = Query(20, ge=1, le=100),
     repo: FMEAGraphRepository = Depends(get_graph_repository),
@@ -164,11 +168,14 @@ async def similar_nodes(
     name_keyword = name_keyword.strip()
     if not product_line_code:
         raise HTTPException(status_code=422, detail="product_line_code cannot be empty")
-    if not name_keyword:
-        raise HTTPException(status_code=422, detail="name_keyword cannot be empty")
+    if node_type not in ALLOWED_NODE_TYPES:
+        raise HTTPException(status_code=422, detail="unsupported node_type")
+    if not name_keyword or "\0" in name_keyword:
+        raise HTTPException(status_code=422, detail="invalid name_keyword")
     if not await resolve_product_line_codes("current_product_line", product_line_code, db, scope):
         raise HTTPException(status_code=403, detail="No access to this product line")
-    return await repo.find_similar_nodes(node_type, name_keyword, product_line_code, limit)
+    async with graph_slot(db, scope.user.user_id):
+        return await repo.find_similar_nodes(node_type, name_keyword, product_line_code, limit)
 
 
 @router.get("/stats", response_model=CrossFmeaStatsOut)
@@ -187,7 +194,8 @@ async def cross_fmea_stats(
         raise HTTPException(status_code=422, detail="product_line_code cannot be empty")
     if not await resolve_product_line_codes("current_product_line", product_line_code, db, scope):
         raise HTTPException(status_code=403, detail="No access to this product line")
-    return await repo.get_cross_fmea_stats(product_line_code)
+    async with graph_slot(db, scope.user.user_id):
+        return await repo.get_cross_fmea_stats(product_line_code)
 
 
 @router.get("/global-stats", response_model=GlobalStatsOut, response_model_exclude_none=True)
@@ -209,7 +217,8 @@ async def global_stats(
             detail="product_line_code is not accepted for global stats",
         )
     codes = await resolve_product_line_codes("global", None, db, scope)
-    raw = await repo.get_global_stats(codes)
+    async with graph_slot(db, scope.user.user_id):
+        raw = await repo.get_global_stats(codes)
     return _sanitize_global_stats(raw)
 
 
@@ -234,17 +243,18 @@ async def similar_nodes_advanced(
     has_kg = await get_user_permission(scope.user, Module.KNOWLEDGE_GRAPH, db) >= PermissionLevel.VIEW
     effective_scope = "current_product_line" if (not has_kg and req.scope in ("global", "current_product_type")) else req.scope
 
-    codes = await resolve_product_line_codes(effective_scope, req.product_line_code, db, scope)
+    async with graph_slot(db, scope.user.user_id):
+        codes = await resolve_product_line_codes(effective_scope, req.product_line_code, db, scope)
 
-    if codes == []:
-        return SimilarNodesResponse(matches=[], total=0, effective_scope=effective_scope)
-    matches = await repo.find_similar_nodes_advanced(
-        node_type=req.node_type,
-        query_text=req.query_text,
-        product_line_codes=codes,
-        limit=req.limit,
-        min_similarity=req.min_similarity,
-    )
+        if codes == []:
+            return SimilarNodesResponse(matches=[], total=0, effective_scope=effective_scope)
+        matches = await repo.find_similar_nodes_advanced(
+            node_type=req.node_type,
+            query_text=req.query_text,
+            product_line_codes=codes,
+            limit=req.limit,
+            min_similarity=req.min_similarity,
+        )
 
     # 防御性脱敏：无全局权限用户的跨产品线节点
     current_pl = req.product_line_code

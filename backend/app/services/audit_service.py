@@ -1,11 +1,13 @@
 import uuid
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import RequestScope
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
 from app.models.audit_finding import AuditFinding
 from app.models.audit_plan import AuditPlan
@@ -16,6 +18,7 @@ from app.models.factory import UserFactory
 from app.models.product_line import ProductLine
 from app.models.role import UserProductLine
 from app.models.user import User
+from app.services.capa_current_access import current_capa_actor_product_line, current_module_access
 from app.services.embedding_outbox import enqueue_embedding
 
 # ───────────────────────────────────────────────
@@ -464,9 +467,10 @@ async def update_audit_plan(
     team_members: list | None,
     checklist: list | None,
     user_id: uuid.UUID,
-    status: str | None = None,
     product_line_code: str | None = None,
 ) -> AuditPlan:
+    if plan.audit_category == "supplier":
+        plan = await lock_supplier_plan(db, plan)
     changed = {}
 
     # Auditor qualification check
@@ -494,9 +498,6 @@ async def update_audit_plan(
     if checklist is not None and checklist != plan.checklist:
         changed["checklist"] = {"before": plan.checklist, "after": checklist}
         plan.checklist = checklist
-    if status is not None and status != plan.status:
-        changed["status"] = {"before": plan.status, "after": status}
-        plan.status = status
     if product_line_code is not None and product_line_code != plan.product_line_code:
         changed["product_line_code"] = {"before": plan.product_line_code, "after": product_line_code}
         plan.product_line_code = product_line_code
@@ -520,18 +521,12 @@ async def update_audit_plan(
         raise ValueError(f"failed to update audit plan: {e}")
     await db.refresh(plan)
 
-    # Update parent program status if status changed
-    if "status" in changed:
-        program = await db.get(AuditProgram, plan.program_id)
-        if program:
-            await _update_program_status(db, program)
-            await db.commit()
-            await db.refresh(program)
-
     return plan
 
 
 async def delete_audit_plan(db: AsyncSession, plan: AuditPlan, user_id: uuid.UUID) -> None:
+    if plan.audit_category == "supplier":
+        plan = await lock_supplier_plan(db, plan)
     result = await db.execute(
         select(func.count()).where(AuditFinding.audit_id == plan.audit_id)
     )
@@ -570,6 +565,8 @@ async def delete_audit_plan(db: AsyncSession, plan: AuditPlan, user_id: uuid.UUI
 
 
 async def start_audit_plan(db: AsyncSession, plan: AuditPlan, user_id: uuid.UUID) -> AuditPlan:
+    if plan.audit_category == "supplier":
+        plan = await lock_supplier_plan(db, plan)
     if plan.status != "planned":
         raise ValueError("only planned audits can be started")
 
@@ -600,7 +597,47 @@ async def start_audit_plan(db: AsyncSession, plan: AuditPlan, user_id: uuid.UUID
     return plan
 
 
+async def lock_supplier_plan(db: AsyncSession, plan: AuditPlan) -> AuditPlan:
+    """Serialize finding changes with completion and reject scope changes while waiting."""
+    current = await db.scalar(select(AuditPlan).where(
+        AuditPlan.audit_id == plan.audit_id, AuditPlan.audit_category == "supplier",
+        AuditPlan.factory_id == plan.factory_id,
+        AuditPlan.product_line_code.is_not_distinct_from(plan.product_line_code),
+    ).with_for_update().execution_options(populate_existing=True))
+    if current is None or current.status not in {"planned", "in_progress"}:
+        raise ValueError("供应商审核计划已结束或范围已变更")
+    return current
+
+
+async def lock_supplier_finding(db: AsyncSession, plan: AuditPlan, finding: AuditFinding) -> AuditFinding:
+    plan = await lock_supplier_plan(db, plan)
+    current = await db.scalar(select(AuditFinding).where(
+        AuditFinding.audit_id == plan.audit_id, AuditFinding.factory_id == plan.factory_id,
+        AuditFinding.finding_id == finding.finding_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if plan.status != "in_progress" or current is None or current.status not in {"open", "in_progress"}:
+        raise ValueError("仅执行中的供应商审核可处理未关闭的发现项")
+    return current
+
+
+async def _require_supplier_approval(db: AsyncSession, plan: AuditPlan, user_id: uuid.UUID) -> None:
+    _, factories, lines = await current_module_access(
+        db, SimpleNamespace(user=SimpleNamespace(user_id=user_id)), Module.AUDIT, PermissionLevel.APPROVE,
+    )
+    allowed = factories.accessible_factory_ids
+    if ((allowed is not None and plan.factory_id not in allowed)
+            or (lines.mode != "ALL" and plan.product_line_code not in (lines.codes or []))):
+        raise PermissionError
+
+
 async def complete_audit_plan(db: AsyncSession, plan: AuditPlan, user_id: uuid.UUID) -> AuditPlan:
+    if plan.audit_category == "supplier":
+        plan = await lock_supplier_plan(db, plan)
+        if await db.scalar(select(AuditFinding.finding_id).where(
+            AuditFinding.audit_id == plan.audit_id, AuditFinding.status != "closed",
+        ).limit(1)):
+            raise ValueError("供应商审核仍有未关闭的发现项")
+        await _require_supplier_approval(db, plan, user_id)
     if plan.status != "in_progress":
         raise ValueError("only in-progress audits can be completed")
 
@@ -611,23 +648,23 @@ async def complete_audit_plan(db: AsyncSession, plan: AuditPlan, user_id: uuid.U
         record_id=plan.audit_id,
         action="TRANSITION",
         changed_fields={"status": {"before": "in_progress", "after": "completed"}},
-        operated_by=user_id,
+        operated_by=user_id, factory_id=plan.factory_id,
     )
     db.add(audit_log)
 
-    await db.commit()
-    await db.refresh(plan)
-
-    program = await db.get(AuditProgram, plan.program_id)
+    await db.flush()
+    program = await db.get(AuditProgram, plan.program_id, with_for_update=True)
     if program:
         await _update_program_status(db, program)
-        await db.commit()
-        await db.refresh(program)
+    await db.commit()
+    await db.refresh(plan)
 
     return plan
 
 
 async def cancel_audit_plan(db: AsyncSession, plan: AuditPlan, user_id: uuid.UUID) -> AuditPlan:
+    if plan.audit_category == "supplier":
+        plan = await lock_supplier_plan(db, plan)
     if plan.status != "planned":
         raise ValueError("only planned audits can be cancelled")
 
@@ -789,7 +826,6 @@ async def update_audit_finding(
     corrective_action: str | None,
     due_date: date | None,
     user_id: uuid.UUID,
-    status: str | None = None,
     change_reason: str | None = None,
 ) -> AuditFinding:
     changed = {}
@@ -812,9 +848,6 @@ async def update_audit_finding(
     if corrective_action is not None and corrective_action != finding.corrective_action:
         changed["corrective_action"] = {"before": finding.corrective_action, "after": corrective_action}
         finding.corrective_action = corrective_action
-    if status is not None and status != finding.status:
-        changed["status"] = {"before": finding.status, "after": status}
-        finding.status = status
     if due_date is not None and due_date != finding.due_date:
         changed["due_date"] = {"before": finding.due_date.isoformat() if finding.due_date else None, "after": due_date.isoformat()}
         finding.due_date = due_date
@@ -843,29 +876,58 @@ async def update_audit_finding(
     return finding
 
 
-async def close_audit_finding(db: AsyncSession, finding: AuditFinding, user_id: uuid.UUID) -> AuditFinding:
-    if finding.status != "open":
-        raise ValueError("only open findings can be closed")
+async def close_audit_finding(
+    db: AsyncSession, plan: AuditPlan, finding: AuditFinding, user_id: uuid.UUID,
+    effectiveness_evidence: str | None,
+) -> AuditFinding:
+    finding = await lock_supplier_finding(db, plan, finding)
+    evidence = (effectiveness_evidence or "").strip()
+    if not all((field or "").strip() for field in (
+        finding.root_cause, finding.correction, finding.corrective_action, evidence,
+    )):
+        raise ValueError("关闭供应商审核发现项前须记录根因、纠正、纠正措施和有效性验证依据")
+    if finding.capa_ref_id is not None:
+        status = await db.scalar(select(CAPAEightD.status).where(
+            CAPAEightD.report_id == finding.capa_ref_id,
+            CAPAEightD.factory_id == plan.factory_id,
+            CAPAEightD.product_line_code == plan.product_line_code,
+        ).with_for_update())
+        if status != "D8_CLOSURE":
+            raise ValueError("关联 8D 须属于同厂同产品线且已结案")
 
-    now = datetime.now(UTC)
+    await _require_supplier_approval(db, plan, user_id)
+    previous = finding.status
     finding.status = "closed"
-    finding.closed_at = now
-
-    audit_log = AuditLog(
-        table_name="audit_findings",
-        record_id=finding.finding_id,
-        action="TRANSITION",
+    finding.closed_at = datetime.now(UTC)
+    db.add(AuditLog(
+        table_name="audit_findings", record_id=finding.finding_id, action="TRANSITION",
         changed_fields={
-            "status": {"before": "open", "after": "closed"},
-            "closed_at": now.isoformat(),
+            "status": {"before": previous, "after": "closed"},
+            "closed_at": finding.closed_at.isoformat(), "effectiveness_evidence": evidence,
         },
-        operated_by=user_id,
-    )
-    db.add(audit_log)
-
+        operated_by=user_id, factory_id=plan.factory_id,
+    ))
     await db.commit()
     await db.refresh(finding)
     return finding
+
+
+async def authorized_finding_capa(
+    db: AsyncSession, plan: AuditPlan, capa_id: uuid.UUID, user_id: uuid.UUID, required: PermissionLevel,
+):
+    """Resolve only link metadata in the locked plan's scope, including replays."""
+    await current_capa_actor_product_line(db, user_id, plan.factory_id, plan.product_line_code, required)
+    target = (await db.execute(
+        select(CAPAEightD.report_id, CAPAEightD.document_no, CAPAEightD.status)
+        .where(CAPAEightD.report_id == capa_id, CAPAEightD.factory_id == plan.factory_id,
+               CAPAEightD.product_line_code == plan.product_line_code)
+        .with_for_update()
+    )).one_or_none()
+    # The target lock can wait while a role or product-line grant is withdrawn.
+    await current_capa_actor_product_line(db, user_id, plan.factory_id, plan.product_line_code, required)
+    if target is None:
+        raise ValueError("关联 8D 必须属于同一工厂和产品线")
+    return target
 
 
 async def create_capa_from_finding(
@@ -889,6 +951,9 @@ async def create_capa_from_finding(
     if finding.factory_id is None or product_line_code is None:
         raise ValueError("audit finding coordinates unavailable")
 
+    await current_capa_actor_product_line(
+        db, user_id, finding.factory_id, product_line_code, PermissionLevel.CREATE,
+    )
     year = datetime.now().year
     doc_no = await _generate_8d_no(db, year)
     title = f"【审核发现】{finding.clause_ref or ''} - {finding.description[:50]}"
@@ -929,6 +994,9 @@ async def create_capa_from_finding(
     )
     db.add(audit_log)
 
+    await current_capa_actor_product_line(
+        db, user_id, finding.factory_id, product_line_code, PermissionLevel.CREATE,
+    )
     try:
         await db.commit()
     except IntegrityError as e:

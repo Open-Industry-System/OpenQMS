@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_tenant_aware_session
 from app.models.document_embedding import EmbeddingSyncOutbox
-from app.services.embedding_provider import create_embedding_provider
+from app.services.embedding_provider import OpenAIEmbeddingProvider, create_embedding_provider
+from app.services.fmea_search_source import embedding_slice, replace_snapshot, snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -42,14 +43,24 @@ async def claim_batch(db: AsyncSession, batch_size: int) -> list[dict]:
     """Claim a batch of pending outbox events using FOR UPDATE SKIP LOCKED."""
     result = await db.execute(
         text("""
+            -- Claim either ordinary events or one FMEA and its coalesced events.
+            -- Never expand an entire batch into dozens of complete graphs.
+            WITH first_ready AS (
+                SELECT entity_type, entity_id FROM embedding_sync_outbox
+                WHERE status = 'pending' AND next_attempt_at <= NOW()
+                ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+            )
             UPDATE embedding_sync_outbox
             SET status = 'processing', locked_at = NOW()
             WHERE id IN (
-                SELECT id FROM embedding_sync_outbox
-                WHERE status = 'pending' AND next_attempt_at <= NOW()
-                ORDER BY next_attempt_at
+                SELECT o.id FROM embedding_sync_outbox o CROSS JOIN first_ready f
+                WHERE o.status = 'pending' AND o.next_attempt_at <= NOW()
+                  AND ((f.entity_type <> 'fmea_node' AND o.entity_type <> 'fmea_node')
+                    OR (f.entity_type = 'fmea_node' AND o.entity_type = 'fmea_node'
+                        AND o.entity_id = f.entity_id))
+                ORDER BY o.next_attempt_at, o.id
                 LIMIT :batch_size
-                FOR UPDATE SKIP LOCKED
+                FOR UPDATE OF o SKIP LOCKED
             )
             RETURNING id, entity_type, entity_id, product_line_code, retry_count,
                       max_attempts, content_hash
@@ -60,9 +71,13 @@ async def claim_batch(db: AsyncSession, batch_size: int) -> list[dict]:
     return [dict(row._mapping) for row in result.fetchall()]
 
 
+def _fmea_ids(events):
+    return sorted({e["entity_id"] for e in events if e["entity_type"] == "fmea_node"})
+
+
 async def fetch_chunks(db: AsyncSession, events: list[dict]) -> list[dict]:
     """For each event, fetch the text chunks to embed."""
-    chunks = []
+    chunks = await snapshot(db, _fmea_ids(events))
     for event in events:
         entity_type = event["entity_type"]
         entity_id = event["entity_id"]
@@ -72,49 +87,7 @@ async def fetch_chunks(db: AsyncSession, events: list[dict]) -> list[dict]:
         except PermissionError:
             continue
 
-        if entity_type == "fmea_node":
-            result = await db.execute(
-                text("""
-                    SELECT node->>'id' as node_id,
-                           node->>'type' as node_type,
-                           node->>'name' as name,
-                           COALESCE(node->>'description', '') as description,
-                           COALESCE(node->>'requirement', '') as requirement,
-                           COALESCE(node->>'specification', '') as specification,
-                           fmea.product_line_code,
-                           fmea.document_no,
-                           fmea.factory_id
-                    FROM fmea_documents fmea,
-                         jsonb_array_elements(fmea.graph_data->'nodes') node
-                    WHERE fmea.fmea_id = :fmea_id
-                """),
-                {"fmea_id": entity_id},
-            )
-            for row in result.fetchall():
-                row = row._mapping
-                text_parts = [row["name"]]
-                if row.get("description"):
-                    text_parts.append(row["description"])
-                if row["requirement"]:
-                    text_parts.append(row["requirement"])
-                if row["specification"]:
-                    text_parts.append(row["specification"])
-                chunk_text = " ".join(text_parts)
-                if chunk_text.strip():
-                    chunks.append({
-                        "entity_type": "fmea_node",
-                        "entity_id": entity_id,
-                        "node_id": row["node_id"],
-                        "entity_field": "name",
-                        "chunk_text": chunk_text,
-                        "product_line_code": row["product_line_code"],
-                        "factory_id": row["factory_id"],
-                        "metadata": {
-                            "document_no": row["document_no"],
-                            "node_type": row["node_type"],
-                        },
-                    })
-        else:
+        if entity_type != "fmea_node":
             # (table_from, pk_expr, plc_expr, doc_no_expr, fid_expr, fields)
             table_field_map = {
                 "capa": ("capa_eightd", "report_id", "product_line_code", "document_no", "factory_id", [
@@ -229,7 +202,10 @@ async def upsert_embeddings(db: AsyncSession, chunks: list[dict], vectors: list[
         vec_str = "[" + ",".join(str(v) for v in vector) + "]"
 
         # Delete existing embedding for this entity (if any)
-        if chunk.get("node_id"):
+        if chunk["entity_type"] == "fmea_node":
+            # Replaced nodes were deleted under the source lock.
+            pass
+        elif chunk.get("node_id"):
             await db.execute(
                 text("""
                     DELETE FROM document_embeddings
@@ -382,6 +358,7 @@ async def process_batch_once(db: AsyncSession, provider) -> list[dict] | None:
 
     logger.info(f"Processing {len(events)} embedding events")
 
+    fmea_ids = _fmea_ids(events)
     parent_bindings = ()
     try:
         from app.services.capa_d4_material import require_legacy_embedding_source
@@ -392,7 +369,13 @@ async def process_batch_once(db: AsyncSession, provider) -> list[dict] | None:
             except PermissionError:
                 await delete_embeddings_for_entity(db, event['entity_type'], event['entity_id'])
         chunks = await fetch_chunks(db, events)
+        expected = [c for c in chunks if c["entity_type"] == "fmea_node"]
+        keep, more = [], False
+        if fmea_ids and expected:
+            doc_id, = fmea_ids
+            keep, chunks, more = await embedding_slice(db, doc_id, expected, provider.model_name)
         if not chunks:
+            await replace_snapshot(db, fmea_ids, expected, keep)
             await mark_completed(db, [str(e["id"]) for e in events])
             return events
 
@@ -408,15 +391,23 @@ async def process_batch_once(db: AsyncSession, provider) -> list[dict] | None:
         parent_bindings = tuple([(parent, await material_version(db, parent)) for parent in sorted(parents, key=str)])
         async def embedding_fence():
             await require_current_egress_statement(db)
+            if await snapshot(db, fmea_ids) != expected:
+                raise PermissionError("SourceUnavailable")
             for parent, original in parent_bindings:
                 await require_legacy_root_only(db, parent)
                 if await material_version(db, parent) != original:
                     raise PermissionError('SourceUnavailable')
         from app.services.egress_guard import with_delivery_guard
         texts = [c["chunk_text"] for c in chunks]
+
+        async def embed():
+            if isinstance(provider, OpenAIEmbeddingProvider):
+                return await provider.embed(texts, background=True)
+            return await provider.embed(texts)
+
         try:
-            vectors = (await with_delivery_guard(embedding_fence, lambda: provider.embed(texts))
-                if parent_bindings else await provider.embed(texts))
+            vectors = (await with_delivery_guard(embedding_fence, embed)
+                if parent_bindings or expected else await embed())
         except PermissionError:
             # No vector was accepted. Cancel newly controlled input events;
             # unrelated changed inputs retry with metadata-only failure state.
@@ -450,6 +441,17 @@ async def process_batch_once(db: AsyncSession, provider) -> list[dict] | None:
         if parents:
             await db.execute(select(CAPAEightD.report_id).where(CAPAEightD.report_id.in_(parents))
                 .order_by(CAPAEightD.report_id).with_for_update())
+        if len(vectors) != len(chunks):
+            raise ValueError("Embedding batch size mismatch")
+        await replace_snapshot(db, fmea_ids, expected, keep, publish=not more)
+        if more:
+            # Commit staged vectors and rescheduling together. Release the DB
+            # connection and give other entities a turn instead of sleeping.
+            chunks = [dict(c, metadata=dict(c["metadata"], source_version=None)) for c in chunks]
+            await db.execute(update(EmbeddingSyncOutbox)
+                .where(EmbeddingSyncOutbox.id.in_([e["id"] for e in events]))
+                .values(status="pending", locked_at=None, retry_count=0,
+                        next_attempt_at=datetime.now(UTC) + timedelta(seconds=8)))
         retained, retained_vectors = [], []
         for chunk, vector in zip(chunks, vectors):
             try:
@@ -460,14 +462,15 @@ async def process_batch_once(db: AsyncSession, provider) -> list[dict] | None:
             retained.append(chunk)
             retained_vectors.append(vector)
         await upsert_embeddings(db, retained, retained_vectors, provider.model_name)
-        await mark_completed(db, [str(e["id"]) for e in events])
+        if not more:
+            await mark_completed(db, [str(e["id"]) for e in events])
 
         logger.info(f"Embedded {len(chunks)} chunks from {len(events)} events")
         return events
     except Exception as e:
         from app.services.egress_guard import safe_provider_error
-        error = safe_provider_error(e) if parent_bindings else e
-        logger.error("Batch error: %s", error, exc_info=not bool(parent_bindings))
+        error = safe_provider_error(e) if parent_bindings or fmea_ids else e
+        logger.error("Batch error: %s", error, exc_info=not bool(parent_bindings or fmea_ids))
         # claim_batch already committed status=processing. Roll back any
         # failed in-batch work (upsert mid-tx abort) so mark_failed can commit.
         # Pure-Python failures (e.g. provider.embed) leave the session healthy;

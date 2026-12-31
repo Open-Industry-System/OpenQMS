@@ -19,8 +19,8 @@ class AssistantReply(QAResponse):
 
 
 class SessionCreate(BaseModel):
-    scenario: str = "copilot"
-    related_entity_type: str | None = None
+    scenario: str = Field(default="copilot", min_length=1, max_length=20)
+    related_entity_type: str | None = Field(default=None, max_length=50)
     related_entity_id: uuid.UUID | None = None
 
 
@@ -35,7 +35,7 @@ class SessionOut(BaseModel):
 
 
 class MessageCreate(BaseModel):
-    content: str
+    content: str = Field(min_length=1, max_length=500)
 
 
 class MessageOut(BaseModel):

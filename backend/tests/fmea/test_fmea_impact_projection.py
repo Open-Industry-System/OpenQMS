@@ -193,11 +193,17 @@ def test_coverage_check_uses_server_serialized_page_not_the_acknowledgement_byte
     from uuid import uuid4
 
     from app.services.agent_runtime.pfmea_impact_release import (
-        PageConfirmationMismatch, PageRelease, PageScope, confirm_page,
-        confirmed_page_keys, verify_page_payload,
+        PageConfirmationMismatch,
+        PageRelease,
+        PageScope,
+        confirm_page,
+        confirmed_page_keys,
+        verify_page_payload,
     )
     from app.services.fmea_impact_projection import (
-        canonical_page_digests, coverage_complete, plan_step_coverage,
+        canonical_page_digests,
+        coverage_complete,
+        plan_step_coverage,
     )
 
     pages = plan_step_coverage(_snapshot(), step_id="step", snapshot_digest="version-a", page_size=4)
@@ -242,3 +248,49 @@ def test_discovery_rejects_duplicate_id_even_if_the_other_node_is_not_a_step():
     graph["nodes"].append({"id": "step", "type": "RecommendedAction", "name": "Unrelated"})
     with pytest.raises(IncompleteImpactScope):
         discover_snapshot_steps(graph, term="Tightening")
+
+
+@pytest.mark.parametrize("function_kind", ["ProcessWorkElementFunction", "Function"])
+def test_design_scope_finds_verified_function_owner_and_never_crosses_into_process(function_kind):
+    from app.services.fmea_impact_projection import (
+        IncompleteImpactScope,
+        discover_snapshot_steps,
+        plan_step_coverage,
+    )
+
+    graph = _snapshot()
+    for node, kind, name in zip(graph["nodes"][:3], ("Subsystem", "Component", function_kind),
+                                ("车架", "连接支架", "保持连接刚度"), strict=True):
+        node.update(type=kind, name=name)
+    for term in ("刚度", "支架"):
+        item, = discover_snapshot_steps(graph, term=term, fmea_type="DFMEA").elements
+        assert (item.kind, item.node_id) == ("Component", "element")
+    assert not discover_snapshot_steps(graph, term="刚度").elements
+    pages = plan_step_coverage(graph, step_id="element", fmea_type="DFMEA", snapshot_digest="approved")
+    assert {entry.kind for page in pages for entry in page.elements} >= {
+        "Component", function_kind, "FailureMode", "FailureCause", "PreventionControl", "DetectionControl",
+    }
+    with pytest.raises(IncompleteImpactScope):
+        plan_step_coverage(graph, step_id="element", snapshot_digest="approved")
+    graph["edges"].append({"source": "step", "target": "fn", "type": "HAS_FUNCTION"})
+    with pytest.raises(IncompleteImpactScope):
+        plan_step_coverage(graph, step_id="element", fmea_type="DFMEA", snapshot_digest="approved")
+
+
+def test_prefetch_requires_a_unique_owner_clue_and_prefers_an_explicit_name():
+    from uuid import uuid4
+
+    from app.services.fmea_impact_projection import ApprovedImpactSnapshot, initial_search_term
+
+    snapshot = ApprovedImpactSnapshot(uuid4(), 1, "digest", {"nodes": [
+        {"type": "Subsystem", "name": "紧固连接组件"},
+        {"type": "Component", "name": "支架连接面"},
+        {"type": "FailureCause", "name": "刚度不足"},
+    ]}, "DFMEA")
+    assert initial_search_term(snapshot, ["支架连接面刚度不足"]) == "支架连接面"
+    assert initial_search_term(snapshot, ["连接强度不足"]) is None
+    assert initial_search_term(snapshot, ["刚度不足"]) is None
+    assert initial_search_term(snapshot, ["紧固连接组件", "支架连接面"]) is None
+    process = ApprovedImpactSnapshot(uuid4(), 1, "digest", _snapshot())
+    assert initial_search_term(process, ["op40 工序异常"]) == "op40"
+    assert initial_search_term(process, ["Controller"]) is None

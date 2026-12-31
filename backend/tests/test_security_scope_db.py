@@ -154,6 +154,13 @@ async def test_integration_child_list_and_direct_parent_parity(db, admin_user, d
     sc = restricted_scope(admin_user, default_factory.id)
     sc.pl_scope = ProductLineScope("EXPLICIT", ["DC-DC-100"])
     visible = (await db.execute(apply_integration_scope(select(child_model), child_model, parent_model, sc))).scalars().all()
+    if kind == "erp":
+        assert children[0] not in visible
+        with pytest.raises(HTTPException):
+            await api._check_factory_access(children[0], sc, db)
+        children[0].product_line_code = parents[0].product_line_code
+        await db.flush()
+        visible = (await db.execute(apply_integration_scope(select(child_model), child_model, parent_model, sc))).scalars().all()
     assert children[0] in visible
     assert children[1] not in visible
     await api._check_factory_access(children[0], sc, db)

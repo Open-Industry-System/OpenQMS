@@ -181,3 +181,24 @@ def test_evidence_check_must_explicitly_approve_the_reference():
 
     with pytest.raises(CompletionError):
         validate_completion(MEASURES, [SHARED], [IMPACT, INSUFFICIENT], verifier=IndeterminateVerifier())
+
+
+def test_pi_gap_resubmission_drops_unproven_text_and_preserves_positive_evidence():
+    from app.services.agent_runtime.pfmea_impact_completion import NoImpactEvidenceMissing
+    from app.services.agent_runtime.pfmea_impact_pi import _record_gaps
+    from app.services.agent_runtime.pfmea_impact_results import ImpactResultSubmission
+
+    shared = replace(SHARED, reason="No impact", inference="No updates required")
+    submission = ImpactResultSubmission("same-operation", (shared,), (IMPACT, replace(NO_IMPACT, exclusion_refs=())))
+    with pytest.raises(NoImpactEvidenceMissing) as error:
+        validate_completion(MEASURES, submission.analyses, submission.assessments, verifier=Verifier())
+    corrected = _record_gaps(submission, error.value)
+    assert corrected.operation_key == submission.operation_key
+    assert corrected.assessments[0] == IMPACT
+    gap = corrected.assessments[1]
+    assert gap.conclusion == Conclusion.INSUFFICIENT_EVIDENCE and gap.missing_information
+    assert gap.measure_key == (M2, R4) and not gap.coverage_refs and not gap.exclusion_refs
+    assert corrected.analyses[0].fact_refs == shared.fact_refs
+    assert shared.reason not in repr(corrected) and shared.inference not in repr(corrected)
+    assert validate_completion(MEASURES, corrected.analyses, corrected.assessments,
+                               verifier=Verifier()) == Conclusion.IMPACT_FOUND

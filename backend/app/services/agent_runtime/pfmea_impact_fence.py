@@ -23,7 +23,7 @@ from app.services.agent_runtime.pfmea_impact_results import (
     PublicationContext,
 )
 from app.services.agent_runtime.pfmea_impact_runtime import ImpactRuntime, target_source, validate_run_lifecycle
-from app.services.fmea_impact_projection import ImpactElement, ImpactPage
+from app.services.fmea_impact_projection import ImpactElement, ImpactPage, scope_kinds
 
 _ADJUSTABLE = {"FailureMode", "FailureCause", "FailureEffect", "PreventionControl", "DetectionControl"}
 
@@ -126,15 +126,16 @@ def _search_nodes(current, row, refs, target, approved_nodes) -> set[str]:
     if re.fullmatch(r"search:[0-9a-f]{64}", row.payload["scope_ref"]) is None or target not in refs:
         raise ImpactPublicationDenied("Invalid target search evidence")
     nodes = set()
+    kinds = scope_kinds(current.snapshot.fmea_type)
     for ref in refs - {target}:
-        if (ref.node_id is None or approved_nodes.get(ref.node_id, (None, None))[0] != "ProcessStep"
+        if (ref.node_id is None or approved_nodes.get(ref.node_id, (None, None))[0] not in kinds
                 or ref != target_source(current.binding, ref.node_id)):
             raise ImpactPublicationDenied("Invalid target search evidence")
         nodes.add(ref.node_id)
     if len(nodes) > 25:
         raise ImpactPublicationDenied("Invalid target search evidence")
     directory = _scope(current, "directory")
-    elements = [ImpactElement(kind="ProcessStep", node_id=node, name=approved_nodes[node][1])
+    elements = [ImpactElement(kind=approved_nodes[node][0], node_id=node, name=approved_nodes[node][1])
                 for node in sorted(nodes)]
     candidates = [
         {**asdict(element), "source_id": str(target_source(current.binding, element.node_id).source_id),

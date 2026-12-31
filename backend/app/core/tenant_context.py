@@ -6,6 +6,7 @@ from fastapi import Request
 from sqlalchemy import select, text
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
+from starlette.routing import get_route_path
 
 from app.config import settings
 from app.core.agent_local_trial import is_local_trial_path, local_trial_peer_allowed
@@ -13,7 +14,7 @@ from app.core.security import verify_token
 from app.core.tenant_transaction import TenantBinding
 from app.database import async_session
 from app.models.tenant import Tenant
-from app.services.agent_runtime.routes import RUNTIME_PATHS, RUNTIME_JWT_ROUTES
+from app.services.agent_runtime.routes import RUNTIME_JWT_ROUTES, is_runtime_path
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         # Hide the default-off feature before auth, validation or tenant lookups.
-        path = request.url.path
+        path = get_route_path(request.scope)
         impact_path = re.fullmatch(r"/api/capa/[^/]+/pfmea-impact(?:/([^/]+).*)?", path)
         if impact_path and impact_path[1] != "availability":
             if not (settings.AGENT_TASK_RUNTIME_ENABLED and settings.AGENT_R7_PFMEA_IMPACT_ENABLED
@@ -45,7 +46,7 @@ class TenantContextMiddleware(BaseHTTPMiddleware):
         if (not (settings.AGENT_TASK_RUNTIME_ENABLED and settings.AGENT_TASK_ATTACHMENTS_ENABLED)
                 and re.fullmatch(r'/api/agent/tasks/[^/]+/attachments(?:/[^/]+(?:/download)?)?/?', path)):
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
-        if not settings.AGENT_TASK_RUNTIME_ENABLED and (path in RUNTIME_PATHS or any(
+        if not settings.AGENT_TASK_RUNTIME_ENABLED and (is_runtime_path(path) or any(
             path == prefix or path.startswith(prefix + "/")
             for prefix in ("/api/agent/tasks", "/api/admin/agent-plugins", "/api/agent/models")
         )):

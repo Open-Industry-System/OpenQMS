@@ -39,7 +39,15 @@
 	}
 
 	handle /api/* {
-		reverse_proxy backend:8000
+		# Leave room below the 128-connection API ceiling for reads and health.
+		@reads method GET HEAD
+		reverse_proxy @reads backend:8000
+		reverse_proxy backend:8000 {
+			unhealthy_request_count 80
+			transport http {
+				keepalive off
+			}
+		}
 	}
 
 	@crawl_files path /robots.txt /sitemap.xml

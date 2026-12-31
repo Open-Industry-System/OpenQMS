@@ -4,6 +4,7 @@ import asyncio
 import json
 import socket
 import sys
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler
@@ -23,7 +24,8 @@ from app.models.agent_runtime_event import AgentResult
 from app.models.agent_task import AgentRun, AgentTask
 from app.models.fmea import FMEADocument
 from app.services.agent import pi_agent, provider_adapter
-from app.services.agent_runtime import pfmea_impact_activation, pfmea_impact_projections as projection
+from app.services.agent_runtime import pfmea_impact_activation
+from app.services.agent_runtime import pfmea_impact_projections as projection
 from app.services.agent_runtime.pfmea_impact_pilot import load_impact_pilot
 from app.services.agent_runtime.pfmea_impact_tasks import R7_PLUGIN_KEY, R7_PROFILE
 from app.services.version_service import _create_fmea_version_no_commit
@@ -34,6 +36,7 @@ from tests.capa.test_capa_impact_material import (  # noqa: F401
     r5_case,
     r6_delivery,
 )
+from tests.e2e import r7_automatic as automatic
 from tests.e2e.agent_local_trial_harness import business_snapshot
 from tests.fmea.test_fmea_impact_projection import _snapshot
 
@@ -157,7 +160,7 @@ async def _seed_approved_target(c):
     return doc.fmea_id, approved.version_id, submitted.version_id
 
 
-async def _enroll(c, tmp_path, fmea_id, monkeypatch):
+async def _enroll(c, tmp_path, fmea_id, monkeypatch, *, additional_targets=()):
     response = await c.admin.post("/api/admin/agent-plugins", json={
         "plugin_key": R7_PLUGIN_KEY, "plugin_version": "1",
         "manifest": {"protocol_versions": ["1"], "required_capabilities": list(pfmea_impact_activation.GRANT_MATRIX)},
@@ -195,12 +198,13 @@ async def _enroll(c, tmp_path, fmea_id, monkeypatch):
     response = await c.admin.patch(f"/api/admin/agent-plugins/{installation_id}", json={"enabled": True})
     assert response.status_code == 200, response.text
     for capability, owner in pfmea_impact_activation.GRANT_MATRIX.items():
-        granted = await c.admin.post(f"/api/admin/agent-plugins/{installation_id}/grants", json={
-            "capability_id": capability, "enabled": True, "expires_at": expires.isoformat(),
-            "object_ids": [str(c.report_id if owner == "report" else fmea_id)],
-            "factory_ids": [str(c.factory_id)], "product_line_codes": [c.line],
-        })
-        assert granted.status_code == 201, granted.text
+        for target in (c.report_id,) if owner == "report" else (fmea_id, *additional_targets):
+            granted = await c.admin.post(f"/api/admin/agent-plugins/{installation_id}/grants", json={
+                "capability_id": capability, "enabled": True, "expires_at": expires.isoformat(),
+                "object_ids": [str(target)],
+                "factory_ids": [str(c.factory_id)], "product_line_codes": [c.line],
+            })
+            assert granted.status_code == 201, granted.text
     model = await c.admin.post("/api/agent/models", json=model_body)
     assert model.status_code == 201, model.text
     return installation_id, model.json()["deployment_id"]
@@ -233,11 +237,23 @@ async def native_impact(adopted_case, monkeypatch, tmp_path):  # noqa: F811 - py
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", inspect_pi)
 
+    install_id, deploy_id = await _enroll(c, tmp_path, fmea_id, monkeypatch)
+    async with _employee_http(c) as employee:
+        request = {
+            "installation_id": install_id, "model_deployment_id": deploy_id,
+            "fmea_id": str(fmea_id), "approved_version_id": str(approved_id),
+            "request_key": f"r7-native-{uuid4().hex}",
+        }
+        yield SimpleNamespace(owned=c, employee=employee, pi_frames=frames, request=request,
+            base=f"/api/capa/{c.report_id}/pfmea-impact", draft_id=draft_id, fmea_id=fmea_id)
+
+
+@asynccontextmanager
+async def _employee_http(c):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen()
         port = sock.getsockname()[1]
-        install_id, deploy_id = await _enroll(c, tmp_path, fmea_id, monkeypatch)
         server = uvicorn.Server(uvicorn.Config(c.app, log_level="error", access_log=False,
             lifespan="off", proxy_headers=False))
         runner = asyncio.create_task(server.serve(sockets=[sock]))
@@ -251,13 +267,7 @@ async def native_impact(adopted_case, monkeypatch, tmp_path):  # noqa: F811 - py
             assert server.started
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
                     headers=c.client.headers, timeout=130, trust_env=False) as employee:
-                request = {
-                    "installation_id": install_id, "model_deployment_id": deploy_id,
-                    "fmea_id": str(fmea_id), "approved_version_id": str(approved_id),
-                    "request_key": f"r7-native-{uuid4().hex}",
-                }
-                yield SimpleNamespace(owned=c, employee=employee, pi_frames=frames, request=request,
-                    base=f"/api/capa/{c.report_id}/pfmea-impact", draft_id=draft_id, fmea_id=fmea_id)
+                yield employee
         finally:
             server.should_exit = True
             await asyncio.wait_for(runner, 10)
@@ -604,15 +614,94 @@ async def test_r7_native_incomplete_reads_cannot_prove_no_impact(native_impact, 
     assert c.owned.witness.a.actions == (
         ["search", "page", "complete"] if case == "incomplete_chain" else ["search", "complete"]
     )
+    assert response.status_code == 200, (response.text, c.owned.witness.a.failures)
+    saved = await c.employee.get(f"{task_url}/results/{response.json()['resultId']}")
+    assert saved.status_code == 200, saved.text
+    payload = saved.json()
+    assert payload["conclusion"] == "insufficient_evidence"
+    assert len(payload["measures"]) == 2
     if conclusion == "no_impact_found":
-        assert response.status_code == 404
-        receipts = await _failed_run_without_result(c, task_id)
-        assert all(receipt.kind == "release" for receipt in receipts)
-    else:
-        assert response.status_code == 200, (response.text, c.owned.witness.a.failures)
-        saved = await c.employee.get(f"{task_url}/results/{response.json()['resultId']}")
-        assert saved.status_code == 200, saved.text
-        payload = saved.json()
-        assert payload["conclusion"] == "insufficient_evidence"
-        assert len(payload["measures"]) == 2
-        assert all(not measure["adjustments"] for measure in payload["measures"])
+        assert all("正式排除依据" in measure["gaps"][0] for measure in payload["measures"])
+    assert all(not measure["adjustments"] for measure in payload["measures"])
+
+
+@pytest.mark.parametrize("r6_delivery,root,kind", [
+    pytest.param(automatic.case(automatic.DESIGN), automatic.DESIGN, "DFMEA", id="design"),
+    pytest.param(automatic.case(automatic.PROCESS), automatic.PROCESS, "PFMEA", id="process"),
+], indirect=["r6_delivery"])
+async def test_auto_impact_routes_only_verified_root_and_reassesses_new_approval(
+    r6_delivery, root, kind, monkeypatch, tmp_path,  # noqa: F811
+):
+    c = r6_delivery
+    await automatic.prepare(c, monkeypatch, tmp_path)
+    await automatic.scan(c)
+    assert not c.witness.a.actions
+    await automatic.adopt(c, root)
+    await automatic.scan(c)
+    assert not c.witness.a.failures, c.witness.a.failures
+    assert c.witness.a.actions == ["complete"]
+    context, = c.witness.a.bodies
+    lookup, page = context["pfmea_readings"]
+    assert lookup["term"] == ("支架" if kind == "DFMEA" else "拧紧")
+    assert lookup["candidates"][0]["scope_ref"] == page["scope_ref"]
+    assert page["node_sources"]["control-a"]
+    assert context["remaining_query_budget"]["calls"] == 14
+    assert len(context["complete_coverage"]) == 1
+    first = await automatic.overview(c)
+    assert [(i["type"], i["status"]) for i in first["items"]] == [(kind, "completed")], first
+    original = first["items"][0]
+    assert original["approvedVersionLabel"] == "v1.0"
+    assert original["review"]["conclusion"] == "impact_found"
+    await automatic.scan(c)
+    assert await automatic.overview(c) == first
+    url = f"/api/capa/{c.report_id}/pfmea-impact/decisions"
+    decision = dict(taskId=original["taskId"], resultId=original["resultId"], choice="skip",
+                    expectedCount=0, reason="   ")
+    assert (await c.client.post(url, json=decision)).status_code in (409, 422)
+    decision["reason"] = "复核同批振动试验，沿用现行控制。"
+    saved = await c.client.post(url, json=decision)
+    assert saved.status_code == 200 and saved.json()["saved"], saved.text
+    assert (await c.client.post(url, json=decision)).status_code == 409
+    assert c.witness.a.actions == ["complete"]
+    async with c.session() as db:
+        doc = await db.get(FMEADocument, c.targets[kind])
+        await _create_fmea_version_no_commit(db, doc, "approve", "换版核对", c.admin_user_id)
+        await db.commit()
+    await automatic.scan(c)
+    items = (await automatic.overview(c))["items"]
+    assert len(items) == 2
+    prior, = [row for row in items if row["taskId"] == original["taskId"]]
+    assert prior["status"] == "stale" and prior["resultId"] == original["resultId"]
+    assert prior["decisions"][0]["reason"] == decision["reason"]
+    assert not prior["canDecide"]
+    current, = [row for row in items if row["status"] == "completed"]
+    assert current["canDecide"] and current["decisions"] == []
+    assert current["approvedVersionLabel"] == "v2.0" and current["resultId"] != prior["resultId"]
+    assert c.witness.a.actions == ["complete"] * 2
+
+    if kind == "PFMEA":
+        measure = current["review"]["measures"][0]
+        path = f"/api/capa/{c.report_id}/d5-measures/{measure['measureId']}"
+        existing = await c.client.get(path)
+        assert existing.status_code == 200, existing.text
+        revised = "工单自动匹配扭矩程序，不一致时禁止启动"
+        change = await c.client.post(path + "/corrections", json={
+            "operation_key": "correct-program-interlock",
+            "expected_measure_version": existing.json()["current_version"],
+            "expected_material_version": existing.json()["material_version"],
+            "final_text": revised, "reason": "补充不匹配时的阻断条件",
+        })
+        assert change.status_code == 200, change.text
+        assert all(row["status"] == "stale" for row in (await automatic.overview(c))["items"])
+        await automatic.scan(c)
+        latest = (await automatic.overview(c))["items"]
+        assert len(latest) == 3
+        fresh, = [row for row in latest if row["status"] == "completed"]
+        assert fresh["review"]["measures"][0]["text"] == revised
+        assert fresh["approvedVersionLabel"] == "v2.0"
+        assert all(row["review"]["measures"][0]["text"] == automatic.MEASURES[root]
+                   for row in latest if row["status"] == "stale")
+        # The correction no longer names the step. Pi asks the model for a search term.
+        assert c.witness.a.actions == ["complete", "complete", "search", "complete"]
+        assert not c.witness.a.bodies[-2]["pfmea_readings"]
+        assert c.witness.a.bodies[-1]["pfmea_readings"][0]["term"] == "OP40"

@@ -43,7 +43,24 @@ class CapaD3ImportRun(Base):
     """Import generation root - contains analysis context for deterministic reports."""
 
     __tablename__ = "capa_d3_import_run"
+
+    @classmethod
+    def in_scope(cls, capa):
+        """Only imports made with scoped source queries can supply evidence.
+
+        Legacy runs have no reliable per-line provenance. Preserve them for
+        audit, but never infer their scope from today's parent CAPA.
+        """
+        return (
+            (cls.capa_id == capa.report_id)
+            & (cls.factory_id == capa.factory_id)
+            & cls.analysis_context["product_line_code"].astext.is_not(None)
+            & cls.analysis_context.contains({"source_scope_version": 1})
+            & (cls.analysis_context["product_line_code"].astext == capa.product_line_code)
+        )
+
     __table_args__ = (
+        Index("ix_d3_run_history", "capa_id", "created_at", "run_id"),
         # Partial UQ: at most one current run per CAPA
         Index(
             "uq_d3_run_current",

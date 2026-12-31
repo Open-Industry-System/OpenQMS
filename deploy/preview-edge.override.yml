@@ -4,7 +4,8 @@ services:
     networks:
       openqms_internal:
         ipv4_address: 172.30.0.10
-      preview_edge: {}
+      preview_edge:
+        ipv4_address: 10.203.101.2
     volumes:
       - /etc/openqms/preview-routes:/etc/openqms/preview-routes:ro
       - /etc/openqms/production-edge-Caddyfile:/etc/caddy/Caddyfile:ro

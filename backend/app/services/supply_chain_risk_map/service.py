@@ -1,4 +1,5 @@
 """Supply chain risk map service: snapshot generation, heatmap queries, export."""
+import asyncio
 import json
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -10,11 +11,14 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.deps import RequestScope
 from app.core.factory_scope import check_product_line_access
+from app.models.capa import CAPAEightD
+from app.models.factory import Factory
 from app.models.product_line import ProductLine
-from app.models.supplier import Supplier
+from app.models.supplier import Supplier, SupplierSCAR
 from app.models.supplier_risk import SupplierRiskAlert
 from app.models.supply_chain_risk_map import SupplyChainRiskSnapshot
 from app.schemas.supply_chain_risk_map import (
@@ -29,6 +33,7 @@ from app.schemas.supply_chain_risk_map import (
     SupplierDimensionTrend,
     TimelineResponse,
 )
+from app.services.report_budget import MAX_SOURCE_BYTES, ReportBudget, too_large
 from app.services.supplier_risk.service import calculate_all_supplier_scores, evaluate_supplier_risk_in_tx
 from app.services.supplier_service import supplier_scope_filters
 from app.services.supply_chain_risk_map.aggregator import (
@@ -307,6 +312,10 @@ async def get_heatmap_data(
     for row in prev_rows:
         prev_map[row.supplier_id, row.product_line_code] = row
 
+    return _assemble_heatmap(period, product_line_code, current_rows, supplier_name_map, prev_map)
+
+
+def _assemble_heatmap(period, product_line_code, current_rows, supplier_name_map, prev_map):
     rows = []
     for snap in current_rows:
         prev_snap = prev_map.get((snap.supplier_id, snap.product_line_code))
@@ -337,7 +346,7 @@ async def get_heatmap_data(
 
     return HeatmapResponse(
         period=period,
-        prev_period=prev,
+        prev_period=_prev_period(period),
         product_line_code=product_line_code,
         columns=HEATMAP_COLUMNS,
         rows=rows,
@@ -509,6 +518,69 @@ async def get_comparison(
     return ComparisonResponse(period=period, suppliers=suppliers)
 
 
+async def _export_data(db, product_line_code, period, scope, *, details):
+    # Neither format displays previous-period differences. Read current snapshots
+    # and names exactly once, with the same access filters as the interactive map.
+    snapshot = SupplyChainRiskSnapshot
+    vendor = aliased(Supplier)
+    query = _snapshot_query(select(snapshot, vendor.name.label("supplier_name"))
+                            .join(vendor, vendor.supplier_id == snapshot.supplier_id), scope, product_line_code)
+    query = query.where(snapshot.snapshot_period == period).order_by(snapshot.supplier_id, snapshot.snapshot_id)
+    if details:
+        start = date.fromisoformat(f"{period}-01")
+        end = date(start.year + (start.month == 12), start.month % 12 + 1, 1)
+        alert = SupplierRiskAlert
+        latest = aliased(SupplierRiskAlert)
+        line = aliased(ProductLine)
+        key = func.coalesce(snapshot.product_line_code, vendor.product_scope)
+        alert_id = select(latest.alert_id).where(
+            latest.supplier_id == vendor.supplier_id, latest.factory_id == vendor.factory_id,
+            latest.product_line_code.is_not_distinct_from(key),
+            latest.snapshot_date >= start, latest.snapshot_date < end,
+        ).order_by(latest.snapshot_date.desc(), latest.created_at.desc(), latest.alert_id).limit(1).correlate(
+            snapshot, vendor,
+        ).scalar_subquery()
+        query = (query.add_columns(
+            vendor.supplier_no, Factory.name.label("factory_name"), line.name.label("line_name"),
+            alert.alert_id, alert.status, alert.workflow_data, alert.handled_by,
+            SupplierSCAR.scar_no, CAPAEightD.document_no.label("capa_no"),
+        ).outerjoin(Factory, Factory.id == vendor.factory_id)
+            .outerjoin(line, (line.code == snapshot.product_line_code) & (line.factory_id == vendor.factory_id))
+            .outerjoin(alert, alert.alert_id == alert_id)
+            .outerjoin(SupplierSCAR, (SupplierSCAR.scar_id == alert.linked_scar_id)
+                       & (SupplierSCAR.factory_id == vendor.factory_id) & (SupplierSCAR.supplier_id == vendor.supplier_id))
+            .outerjoin(CAPAEightD, (CAPAEightD.report_id == alert.linked_capa_id)
+                       & (CAPAEightD.factory_id == vendor.factory_id)))
+    records = await ReportBudget().fetch(db, query)
+    names = {record[0].supplier_id: record.supplier_name for record in records}
+    heatmap = _assemble_heatmap(period, product_line_code, [record[0] for record in records], names, {})
+    return heatmap, records
+
+
+def _csv(heatmap):
+    import csv
+    from io import StringIO
+
+    output = StringIO()
+    writer = csv.writer(output)
+    remaining = MAX_SOURCE_BYTES
+    def write(values):
+        nonlocal remaining
+        start = output.tell()
+        writer.writerow([csv_safe_value(value) for value in values])
+        output.seek(start)
+        remaining -= len(output.read().encode("utf-8"))
+        if remaining < 0:
+            raise too_large()
+
+    write(["供应商"] + [c.label for c in heatmap.columns] + [c.label + "(来源)" for c in heatmap.columns])
+    for row in heatmap.rows:
+        write([row.supplier_name, *[cell.value if cell.value is not None else "" for cell in row.cells],
+               "", *[cell.source for cell in row.cells]])
+    output.seek(0)
+    return output
+
+
 async def export_heatmap(
     db: AsyncSession,
     product_line_code: Optional[str],
@@ -517,48 +589,18 @@ async def export_heatmap(
     *,
     scope: RiskMapScope | RequestScope | None = None,
 ) -> StreamingResponse:
-    """Export heatmap as CSV or Excel with conditional formatting."""
-    heatmap = await get_heatmap_data(db, product_line_code, period, scope=scope)
-
+    """Stream only after the entire authorized export fits the budget."""
+    heatmap, records = await _export_data(db, product_line_code, period or current_period(), scope, details=format == "excel")
     if format == "excel":
         from app.services.supply_chain_risk_map.report import build_workbook
 
-        snapshots = await db.scalars(
-            _snapshot_query(select(SupplyChainRiskSnapshot), scope, product_line_code)
-            .where(SupplyChainRiskSnapshot.snapshot_period == heatmap.period)
-            .order_by(SupplyChainRiskSnapshot.supplier_id)
-        )
-        records = []
-        for snapshot in snapshots:
-            supplier = await db.get(Supplier, snapshot.supplier_id)
-            alert = await _snapshot_alert(db, snapshot, supplier)
-            records.append((snapshot, supplier, alert))
-        buf = BytesIO(await build_workbook(db, heatmap, records))
         return StreamingResponse(
-            buf,
+            BytesIO(await build_workbook(heatmap, records)),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f"attachment; filename=risk_map_{heatmap.period}.xlsx"},
         )
-
-    # CSV fallback
-    import csv
-    from io import StringIO
-
-    output = StringIO()
-    writer = csv.writer(output)
-    headers = ["供应商"] + [c.label for c in heatmap.columns] + [c.label + "(来源)" for c in heatmap.columns]
-    writer.writerow([csv_safe_value(value) for value in headers])
-    for row in heatmap.rows:
-        values = [row.supplier_name]
-        sources = [""]
-        for cell in row.cells:
-            values.append(cell.value if cell.value is not None else "")
-            sources.append(cell.source)
-        writer.writerow([csv_safe_value(value) for value in values + sources])
-
-    output.seek(0)
     return StreamingResponse(
-        output,
+        await asyncio.to_thread(_csv, heatmap),
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename=risk_map_{heatmap.period}.csv"},
     )

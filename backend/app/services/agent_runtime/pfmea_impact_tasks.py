@@ -22,7 +22,7 @@ from app.models.capa import CAPAEightD
 from app.models.fmea import FMEADocument
 from app.schemas.pfmea_impact import CapaImpactBinding
 from app.services.agent_runtime import task_service
-from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, _no_wait, lock_employee_acl
+from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, lock_nowait, lock_employee_acl
 from app.services.agent_runtime.d4_text_delivery import _digest
 from app.services.capa_current_access import current_module_access, require_business_namespace
 from app.services.capa_impact_material import authorize_history, read_material
@@ -82,6 +82,7 @@ class ImpactTargetBinding(_DTO):
 
 class ImpactTaskBinding(_DTO):
     contract_version: Literal[1] = 1
+    applicable_root_indices: tuple[int, ...] = ()
     capa: CapaImpactBinding
     target: ImpactTargetBinding
     activation: ImpactActivation
@@ -168,20 +169,20 @@ async def list_targets(db, scope, report_id, *, page=1, page_size=20) -> dict:
         raise ImpactTaskUnavailable() from None
 
 
-async def _lock_activation(db, request, activation):
+async def _lock_activation(db, request, activation, *, shared=False):
     if (activation.installation_id != request.installation_id
             or activation.deployment_id != request.model_deployment_id):
         raise ImpactTaskUnavailable()
     tenant = _namespace(db)
     plugin = AgentPluginInstallation
     model = AgentModelDeployment
-    # Serialize requests for the same installation before locking report or
-    # employee rows. No current runtime can turn this blocked task into a run.
+    # Task creation serializes on the installation. Existing runs may
+    # share the activation fence, always before report and employee locks.
     installation_row = (await db.execute(select(plugin.plugin_key, plugin.plugin_version, plugin.credential_epoch,
-        plugin.enabled).where(plugin.installation_id == activation.installation_id).with_for_update())).one_or_none()
+        plugin.enabled).where(plugin.installation_id == activation.installation_id).with_for_update(read=shared))).one_or_none()
     deployment_row = (await db.execute(select(model.version, model.config_hmac, model.tenant_generation,
         model.enabled, model.executor_pins["profile"].astext)
-        .where(model.deployment_id == activation.deployment_id).with_for_update())).one_or_none()
+        .where(model.deployment_id == activation.deployment_id).with_for_update(read=shared))).one_or_none()
     if (installation_row is None or tuple(installation_row) != (
             R7_PLUGIN_KEY, activation.plugin_version, activation.credential_epoch, True)
             or deployment_row is None or tuple(deployment_row) != (
@@ -196,16 +197,37 @@ async def _lock_business_sources(db, request, scope, capa):
     target = await visible_fmea_source(db, scope, request.fmea_id)
     if (target.factory_id, target.product_line_code) != (capa.factory_id, capa.product_line_code):
         raise ImpactTaskUnavailable()
-    if (await _no_wait(db, select(report.report_id).where(
+    if (await lock_nowait(db, select(report.report_id).where(
             report.report_id == capa.report_id, report.factory_id == capa.factory_id,
             report.product_line_code == capa.product_line_code), read=True)).scalar_one_or_none() is None:
         raise ImpactTaskUnavailable()
     sources = {ref.object_id for ref in capa.sources if ref.module == "fmea"} | {request.fmea_id}
     for fmea_id in sorted(sources):
-        if (await _no_wait(db, select(FMEADocument.fmea_id).where(
+        if (await lock_nowait(db, select(FMEADocument.fmea_id).where(
                 FMEADocument.fmea_id == fmea_id), read=True)).scalar_one_or_none() is None:
             raise ImpactTaskUnavailable()
     await lock_employee_acl(db, (scope.user.user_id,), read=True)
+
+
+async def automatic_indices(db, request, scope, material, target):
+    from app.services.fmea_impact_routing import classify, request_key
+    from app.state_machines.eightd_state import is_capa_open_value
+
+    if not request.request_key.startswith("auto-v1:"):
+        if target.fmea_type != "PFMEA":
+            raise ImpactTaskUnavailable()
+        return ()
+    auto = db.info["r7_impact_pilot"].automation
+    report = await _report_scope(db, scope, request.report_id)
+    if (not auto or auto.actor_id != scope.user.user_id or not is_capa_open_value(report.status)
+            or request.fmea_id not in (auto.targets(report.report_id) or ())
+            or request.model_deployment_id != auto.deployment_id
+            or request.request_key not in {request_key(material, target, auto, i) for i in range(2)}):
+        raise ImpactTaskUnavailable()
+    indices = classify(material.root_cause).get(target.fmea_type)
+    if not indices:
+        raise ImpactTaskUnavailable()
+    return indices
 
 
 async def _preflight_task(db, scope, request, activation):
@@ -215,14 +237,16 @@ async def _preflight_task(db, scope, request, activation):
     # Predecessor history locks its task/run before document and employee rows.
     await _authorize_previous_result(db, scope, request)
     await _lock_business_sources(db, request, scope, initial)
-    current = (await read_material(db, scope, request.report_id, expected=initial)).binding
+    material = await read_material(db, scope, request.report_id, expected=initial)
+    current = material.binding
     target = await read_approved_target(db, scope, request.fmea_id, factory_id=current.factory_id,
         product_line_code=current.product_line_code, expected_version_id=request.approved_version_id)
     await read_approved_snapshot(db, scope, request.fmea_id, factory_id=current.factory_id,
         product_line_code=current.product_line_code, expected_version_id=target.version_id)
     if await _controlled_activation(db, scope, request) != activation:
         raise ImpactTaskUnavailable()
-    return ImpactTaskBinding(capa=current, target=ImpactTargetBinding(fmea_id=target.fmea_id,
+    indices = await automatic_indices(db, request, scope, material, target)
+    return ImpactTaskBinding(capa=current, applicable_root_indices=indices, target=ImpactTargetBinding(fmea_id=target.fmea_id,
         approved_version_id=target.version_id, major_no=target.major_no, snapshot_hash=target.sha256_hash,
         scope_generation=target.scope_generation), activation=activation, previous_result_id=request.previous_result_id)
 

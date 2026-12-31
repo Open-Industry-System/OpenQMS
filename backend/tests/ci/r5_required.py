@@ -38,7 +38,14 @@ R5_REQUIRED = {'api': {'tests.migrations.test_r5_responses_delta': [
                                                   'test_model_delta_pair_is_static_and_has_actual_T4_predecessors',
                                                   'test_immutable_config_task_pin_and_nonempty_downgrade',
                                                   'test_current_tenant_models_match_public']},
- 'r5-api': {'tests.e2e.test_r7_pfmea_impact_process': [
+ 'r5-api': {'tests.services.agent_runtime.test_fmea_decisions': [
+                 'test_review_serializes_choices_and_binds_confirmation_to_new_approval[design]',
+                 'test_background_worker_publishes_partial_results_without_page_reads[mixed]',
+                 'test_automatic_search_miss_is_visible_and_cannot_spend_budget_twice[process]',
+             ],
+             'tests.e2e.test_r7_pfmea_impact_process': [
+                 'test_auto_impact_routes_only_verified_root_and_reassesses_new_approval[design]',
+                 'test_auto_impact_routes_only_verified_root_and_reassesses_new_approval[process]',
                  'test_r7_pi_completes_paginated_assessment_and_preserves_business_state',
                  'test_r7_pi_no_result_does_not_publish',
                  'test_r7_pi_unavailable_stops_before_inference',
@@ -126,6 +133,7 @@ R5_REQUIRED = {'api': {'tests.migrations.test_r5_responses_delta': [
                                                                    'test_actual_managed_child_cannot_reach_B_but_calls_platform_model_A',
                                                                    'test_R5_checkpoint_history_is_paged_typed_current_and_keeps_original_positions']},
  'r5-browser': {'tests.e2e.test_r7_pfmea_impact_browser': [
+                    'test_real_employee_browser_r7_auto_impact[mixed]',
                     'test_real_employee_browser_r7_two_measures_history_and_archived_report',
                 ],
                 'tests.e2e.test_r5_d5_browser': ['test_browser_explicit_correction_and_selected_checkpoint_withdrawal'],

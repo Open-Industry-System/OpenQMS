@@ -185,8 +185,7 @@ async def build_source_snapshot(db, capa: CAPAEightD) -> SourceSnapshot:
     material_codes: set[str] = set()
     run = await db.scalar(
         select(CapaD3ImportRun).where(
-            CapaD3ImportRun.capa_id == capa.report_id,
-            CapaD3ImportRun.factory_id == capa.factory_id,
+            CapaD3ImportRun.in_scope(capa),
             CapaD3ImportRun.is_current.is_(True),
         )
     )
@@ -194,6 +193,7 @@ async def build_source_snapshot(db, capa: CAPAEightD) -> SourceSnapshot:
         rpt = await db.scalar(
             select(CapaD3ImpactReport).where(
                 CapaD3ImpactReport.run_id == run.run_id,
+                CapaD3ImpactReport.factory_id == capa.factory_id,
                 CapaD3ImpactReport.is_current.is_(True),
                 CapaD3ImpactReport.status == "done",
             )

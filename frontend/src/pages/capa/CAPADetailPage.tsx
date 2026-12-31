@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useMemo, useCallback } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import {
-  Alert, Button, Space, Tag, Typography, Steps, Form, Input,
+  Alert, Button, Space, Tag, Typography, Steps, Form, Input, Grid,
   Select, App, Spin, Empty, Row, Col, Table, Divider, Modal, DatePicker,
 } from "antd";
 import { ArrowLeftOutlined, ArrowRightOutlined, LinkOutlined, PlusOutlined, DeleteOutlined, UndoOutlined, CheckOutlined, FileExcelOutlined, FilePptOutlined, ReloadOutlined } from "@ant-design/icons";
@@ -20,6 +20,7 @@ import RelatedFMEALink from "../../components/cross-links/RelatedFMEALink";
 import CapaOutcomeReviewPanel from "../../components/capa/CapaOutcomeReviewPanel";
 import { useCapaViewRequests, useCapaCredentialIdentity } from "../../components/capa/useCapaViewRequests";
 import type { CapaOutcomeReview } from "../../types/capaOutcomeReview";
+import { useFmeaImpact } from "../../components/capa/FmeaImpactCard";
 import D4VerificationCard from "../../components/capa/D4VerificationCard";
 import D4TextRedactionPreview from "../../components/capa/D4TextRedactionPreview";
 import R6ReportAssistant, { R6SuggestionHistory } from '../../components/capa/R6ReportAssistant';
@@ -116,6 +117,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const entryPhase = laterEntryPhase(observedEntryPhase, capa?.entry_phase);
   const [loading, setLoading] = useState(true);
   const agentTasks = useAgentTaskContext(loading ? undefined : capa?.report_id);
+  const desktop = Grid.useBreakpoint().lg;
   const [d5DraftPending, setD5DraftPending] = useState(false);
   const [d5MeasuresRevision, setD5MeasuresRevision] = useState(0);
   const [_saving, setSaving] = useState(false);
@@ -288,6 +290,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   const canDownloadEvidence = reviewedState && !!outcomeReview && !hasRestrictedOutcome;
 
   const [capabilities, setCapabilities] = useState<AIDraftCapabilitiesResponse>();
+  const impact = useFmeaImpact(!loading && capabilities?.fmea_impact_enabled ? capa?.report_id : undefined);
 
   const {
     loading: draftLoading,
@@ -1018,7 +1021,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
   };
 
   const handleTriggerScar = async () => {
-    if (!id || !credentialsCurrent() || !coreEditable) return;
+    if (!id || !credentialsCurrent() || !coreEditable || !canCreate("scar")) return;
     const request = requests.begin();
     try {
       const values = await scarForm.validateFields();
@@ -1141,6 +1144,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
     <Space wrap size="middle">
       <span style={{ fontFamily: "var(--qf-font-mono)", color: "var(--qf-text-secondary)" }}>{capa.document_no}</span>
       <StatusBadge status={severityMap[capa.severity] || "warning"}>{capa.severity}</StatusBadge>
+      {impact.summary}
     </Space>
   );
 
@@ -1162,6 +1166,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
         </div>
       </div>
 
+      {impact.detail}
+      {!desktop && impact.card}
       <Row gutter={[{ xs: 0, md: 16 }, 16]}>
         <Col xs={24} lg={16}>
           {["D8_APPROVAL_PENDING", "D8_CLOSURE", "ARCHIVED"].includes(capa.status) && (
@@ -1443,7 +1449,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.status", "状态")}:</Text> <span data-e2e="capa-status" data-testid="capa-status">{capa.status}</span></p>
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.severity", "严重等级")}:</Text> <StatusBadge status={severityMap[capa.severity] || "warning"}>{capa.severity}</StatusBadge></p>
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.dueDate", "期限")}:</Text> {capa.due_date || t("detail.notSet", "未设定")}</p>
-            <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.relatedFMEA", "关联 FMEA")}:</Text> {capa.fmea_ref_id || t("detail.notLinked", "未关联")}</p>
+            <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.relatedFMEA", "关联 FMEA")}:</Text> {capa.fmea_ref_id ? "已关联" : t("detail.notLinked", "未关联")}</p>
             <div data-e2e="capa-supplier-row" style={{ marginBottom: "1em" }}>
               <Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.supplier", "关联供应商")}:</Text>{" "}
               {supplierEditable ? (
@@ -1516,7 +1522,7 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
                 >
                   {capa.linked_scar.scar_no} <Tag>{capa.linked_scar.status}</Tag>
                 </a>
-              ) : coreEditable &&
+              ) : coreEditable && canCreate("scar") &&
                 !["D1_TEAM", "D2_DESCRIPTION"].includes(capa.status) ? (
                 <Button data-e2e="capa-trigger-scar" size="small" onClick={openScarModal}>
                   {t("actions.triggerScar", "发起 SCAR")}
@@ -1567,6 +1573,8 @@ function CAPADetailView({ credentialIdentity, credentialsCurrent }: { credential
             />
             <p><Text strong style={{ color: "var(--qf-text-secondary)" }}>{t("detail.createdAt", "创建时间")}:</Text> {formatDateTime(capa.created_at)}</p>
           </DataCard>
+
+          {desktop && impact.card}
 
           {isKnowledgeStatus && (
             <div data-e2e="capa-knowledge-card" style={{ marginTop: 16 }}>

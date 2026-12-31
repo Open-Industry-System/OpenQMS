@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database
 from app.models.audit import AuditLog
@@ -793,3 +794,68 @@ async def test_webhook_channel_capabilities_never_cross_the_read_boundary(risk_c
     await case.db.flush()
     legacy = json_ok(await case.api.get(route, headers=case.viewer))
     assert legacy[0]["config"] == {"url": "***", "requires_reconfiguration": True}
+
+
+@pytest.mark.parametrize("scope", ["TENANT", "FACTORY", "SUPPLIER", "PRODUCT_LINE", "SCOPE"])
+async def test_sr10_channel_quota_counts_disabled_rows_and_releases_on_delete(risk_case, monkeypatch, scope):
+    from cryptography.fernet import Fernet
+
+    from app.api import supplier_risk as routes
+
+    case = risk_case
+    route = f"{RISK}/channels"
+    monkeypatch.setenv("RISK_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setattr(routes, f"_{scope}_CHANNEL_LIMIT", 1)
+    payload = {"channel_type": "webhook", "config": {"url": "https://example.invalid/hook"},
+               "product_line_code": case.product_line_code, "supplier_id": case.supplier_id}
+    row = json_ok(await case.api.post(route, json={**payload, "enabled": False}, headers=case.manager))
+    assert (await case.api.post(route, json=payload, headers=case.manager)).status_code == 429
+    deleted = await case.api.delete(f"{route}/{row['channel_id']}", headers=case.manager)
+    assert deleted.status_code in {200, 204}
+    assert json_ok(await case.api.post(route, json=payload, headers=case.manager))["enabled"]
+
+
+async def test_sr10_legacy_fanout_is_filtered_before_limit_and_deduplicated(risk_case, monkeypatch):
+    case = risk_case
+    monkeypatch.setattr(notifier, "_MAX_CHANNELS_PER_ALERT", 2)
+    sender = AsyncMock()
+    monkeypatch.setattr(notifier, "_send_email", sender)
+    alert = await seed_alert(case)
+    for _ in range(3):
+        await seed_email_channel(case, "other@example.invalid", line=case.other_line_code)
+        critical = await seed_email_channel(case, "critical@example.invalid")
+        critical.min_risk_level = "critical"
+    channels = [await seed_email_channel(case, f"{i}@example.invalid") for i in range(5)]
+    await case.db.commit()
+    for _ in range(2):
+        await notifier.send_notifications(case.db, alert, case.product_line_code)
+    delivered = {args[0].channel_id for args, _ in sender.await_args_list}
+    assert sender.await_count == len(delivered) == 2
+    assert delivered <= {channel.channel_id for channel in channels}
+
+
+async def test_sr10_shared_deadline_stops_fanout_and_records_timeout(risk_case, monkeypatch):
+    case = risk_case
+    alert = await seed_alert(case)
+    for _ in range(3):
+        await seed_email_channel(case, "risk@example.invalid")
+    await case.db.commit()
+
+    async def stall(*args):
+        await asyncio.Event().wait()
+
+    sender = AsyncMock(side_effect=stall)
+    monkeypatch.setattr(notifier, "_send_email", sender)
+    # The outer fixture maps commit to flush. Give dispatch real savepoint commits.
+    async with AsyncSession(
+        bind=await case.db.connection(), expire_on_commit=False, join_transaction_mode="create_savepoint",
+    ) as session:
+        async with asyncio.timeout(3):
+            await notifier.send_notifications_by_alert_id(
+                session, alert.alert_id, case.product_line_code, deadline=asyncio.get_running_loop().time() + 0.5,
+            )
+        sender.assert_awaited_once()
+        assert not session.in_transaction()
+    await case.db.refresh(alert)
+    deliveries = alert.workflow_data["notification_deliveries"]
+    assert [(attempt["status"], attempt["error"]) for attempt in deliveries] == [("failed", "TimeoutError")]

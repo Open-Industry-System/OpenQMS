@@ -367,7 +367,11 @@ class AuditStatsResponse(BaseModel):
     closure_rate: float = 0
 
 
-class FindingTransitionRequest(BaseModel):
+class FindingClosureRequest(BaseModel):
+    effectiveness_evidence: str | None = Field(default=None, max_length=2000)
+
+
+class FindingTransitionRequest(FindingClosureRequest):
     action: str
     customer_confirmed: bool | None = None
     customer_confirmation_date: date | None = None

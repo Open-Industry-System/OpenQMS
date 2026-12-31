@@ -84,7 +84,7 @@ async def test_neo4j_scopes_every_aggregate_and_approved_match(db, documents):
     await repo.find_similar_nodes_advanced("FailureMode", "fault", ["GRAPH-1"])
     assert session.run.await_count == 4
     for call in session.run.await_args_list:
-        assert "IN $codes" in call.args[0] and "$visible[" in call.args[0]
+        assert "IN $codes" in str(call.args[0]) and "$visible[" in str(call.args[0])
         assert call.kwargs["codes"] == ["GRAPH-1"]
         assert call.kwargs["visible"] == {str(docs[0].fmea_id): "GRAPH-1"}
     session.run.reset_mock()
@@ -202,3 +202,27 @@ async def test_graph_sources_checked_before_repository_after_role_revocation(
                     assert (await admin_client.get(url)).status_code == 403
     finally:
         app.dependency_overrides.pop(get_graph_repository, None)
+
+
+@pytest.mark.parametrize("direction", ["impact", "cause"])
+async def test_chain_shares_similarity_admission_and_deadline(admin_client, documents, direction, monkeypatch):
+    import asyncio
+    from app.graph import similarity
+    from app.graph.jsonb_repository import JSONBRepository
+
+    _, docs = documents
+    prefix = uuid.uuid4().hex
+    original = similarity.login_key
+    monkeypatch.setattr(similarity, "login_key", lambda key: original(prefix + key))
+    monkeypatch.setattr(similarity, "USER_RATE", 1)
+    monkeypatch.setattr(similarity, "QUERY_SECONDS", 0.1)
+
+    async def delayed(*args):
+        await asyncio.sleep(0.5)
+        return {"nodes": [], "edges": []}
+
+    monkeypatch.setattr(JSONBRepository, f"get_{direction}_chain", delayed)
+    path = f"/api/graph/fmea/{docs[0].fmea_id}/{direction}/fm"
+    assert (await admin_client.get(path)).status_code == 503
+    retry = await admin_client.get(path)
+    assert retry.status_code == 429 and retry.headers["Retry-After"] == "60"

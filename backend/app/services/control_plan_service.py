@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.permissions import PermissionLevel
 from app.database import get_tenant_aware_session
 from app.models.audit import AuditLog
 from app.models.control_plan import ControlPlan, ControlPlanItem
@@ -23,6 +24,7 @@ from app.schemas.control_plan import (
 )
 from app.services.cp_validation.engine import CPValidationEngine
 from app.services.cp_validation.rule_engine import rule_r001_control_method, rule_r002_reaction_plan
+from app.services.cp_validation.source import require_source
 from app.services.product_line_service import lock_candidate_scopes, validate_product_line
 from app.services.version_service import (
     create_cp_version,
@@ -79,6 +81,7 @@ async def create_control_plan(
     """Create a new ControlPlan. Use provided document_no if given, else auto-generate."""
     await lock_candidate_scopes(db, [(factory_id, data.product_line_code)])
     await validate_product_line(db, data.product_line_code)
+    await require_source(db, user_id, data.fmea_ref_id, factory_id, data.product_line_code, PermissionLevel.CREATE)
     document_no = data.document_no if data.document_no else await generate_document_no(db)
 
     cp = ControlPlan(
@@ -233,6 +236,9 @@ async def update_control_plan(
     if requested_product_line and requested_product_line != observed_product_line:
         if await get_latest_approved_cp_version(db, cp):
             raise ValueError("已发布的控制计划不能迁移产品线，请为目标产品线新建计划。")
+    await require_source(
+        db, user_id, data.fmea_ref_id or fresh.fmea_ref_id, fresh.factory_id, requested_product_line or observed_product_line,
+    )
     if data.items is None and requested_product_line and requested_product_line != observed_product_line:
         existing_items = await db.scalars(select(ControlPlanItem).where(ControlPlanItem.cp_id == cp.cp_id))
         await check_measurement_links(db, cp, requested_product_line, [
@@ -434,6 +440,7 @@ async def update_control_plan(
                 detail={"reason": "User confirmed overwrite after conflict detection"},
             )
 
+    await require_source(db, user_id, cp.fmea_ref_id, cp.factory_id, cp.product_line_code)
     await db.commit()
     await db.refresh(cp, ["updated_at", "items"])
 
@@ -690,7 +697,7 @@ async def revise_control_plan(db: AsyncSession, cp: ControlPlan, reason: str, us
         raise ValueError("控制计划缺少批准快照，无法从正式版本开启修订。")
     if base.header_snapshot.get("product_line_code") not in (None, cp.product_line_code):
         raise ValueError("当前产品线与已批准版本不一致，无法开启修订。")
-    await restore_control_plan_snapshot(db, cp, base, revising=True)
+    await restore_control_plan_snapshot(db, cp, base, revising=True, user_id=user_id)
     cp.status = "draft"
     cp.version = base.major_no + 1
     # Keep the last approval and its PFMEA source available during the revision.
@@ -806,13 +813,14 @@ async def _import_tenant_boundary(db: AsyncSession, *, extra_tables=()) -> str:
     return actual
 
 
-async def _import_authority(db: AsyncSession, scope, *, lock: bool):
+async def _import_authority(db: AsyncSession, scope, *, write: bool, lock: bool):
     """Re-resolve authority; neither digest nor cached RequestScope grants access.
 
     UPDATE locks on user/role also exclude FK insertions into absent grant
     sets (first explicit factory grant replaces fallback-own semantics). Positive
     grant rows are SHARE locked against revocation, in deterministic key order.
     """
+    from app.core.permissions import PermissionLevel
     from sqlalchemy.orm import lazyload
     from sqlalchemy.orm.attributes import set_committed_value
     from app.core.factory_scope import resolve_factory_scope, resolve_product_line_scope
@@ -838,8 +846,9 @@ async def _import_authority(db: AsyncSession, scope, *, lock: bool):
         RolePermission.module.in_(["planning", "fmea", "group"]),
     ).order_by(RolePermission.module))).scalars().all()
     levels = {p.module: p.permission_level for p in permissions}
-    if levels.get("planning", 0) < 2 or levels.get("fmea", 0) < 1:
-        raise CharacteristicImportError("需要计划写权限和 FMEA 查看权限", 403)
+    required = PermissionLevel.EDIT if write else PermissionLevel.VIEW
+    if levels.get("planning", 0) < required or levels.get("fmea", 0) < PermissionLevel.VIEW:
+        raise CharacteristicImportError("需要计划编辑和 FMEA 查看权限" if write else "需要计划和 FMEA 查看权限", 403)
     factories = (await fresh(select(UserFactory).where(UserFactory.user_id == user.user_id)
                              .order_by(UserFactory.factory_id))).scalars().all()
     lines = (await fresh(select(UserProductLine).where(UserProductLine.user_id == user.user_id)
@@ -868,6 +877,7 @@ async def _characteristic_import_context(db, cp_id, req, scope, *, lock=False):
     from app.services.version_service import lock_version_parents_in_order, verify_fmea_version
 
     tenant = await _import_tenant_boundary(db)
+    factory_scope, pl_scope = await _import_authority(db, scope, write=lock, lock=False)
     if req.source_fmea_version_id is None or req.expected_lock_version is None:
         raise CharacteristicImportError("缺少预览上下文，请重新 preview / 预览后导入")
     cp = await db.scalar(select(ControlPlan).where(ControlPlan.cp_id == cp_id)
@@ -888,7 +898,8 @@ async def _characteristic_import_context(db, cp_id, req, scope, *, lock=False):
         await db.refresh(fmea)
         if observed != (cp.factory_id, cp.product_line_code, fmea.factory_id, fmea.product_line_code):
             raise CharacteristicImportError("资源范围已变化，请重新预览")
-    factory_scope, pl_scope = await _import_authority(db, scope, lock=lock)
+        # Keep scope/parent/authority lock ordering and check for intervening revocation.
+        factory_scope, pl_scope = await _import_authority(db, scope, write=True, lock=True)
     for entity in (cp, fmea):
         _import_check_access(entity, scope, factory_scope, pl_scope)
     if cp.factory_id != fmea.factory_id or cp.product_line_code != fmea.product_line_code:

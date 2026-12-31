@@ -105,11 +105,16 @@ async def material_projection(db, current: ImpactRuntime) -> dict:
     return response
 
 
+def search_reference(term: str) -> str:
+    return "search:" + sha256(term.encode("utf-8")).hexdigest()
+
+
 async def search_projection(db, current: ImpactRuntime, *, term: str, cursor: str | None) -> dict:
     # Keep the cursor term-specific without retaining raw model query text in the ledger.
-    scope = _scope(current, "search:" + sha256(term.encode("utf-8")).hexdigest())
+    scope = _scope(current, search_reference(term))
     offset = 0 if cursor is None else read_cursor(scope, "search", cursor)
-    page = discover_snapshot_steps(current.snapshot.graph, term=term, offset=offset)
+    page = discover_snapshot_steps(current.snapshot.graph, term=term, offset=offset,
+                                   fmea_type=current.snapshot.fmea_type)
     directory = _scope(current, "directory")
     sources = [target_source(current.binding)]
     candidates = []
@@ -125,6 +130,8 @@ async def search_projection(db, current: ImpactRuntime, *, term: str, cursor: st
     receipt_id = await record_release(db, scope, module="fmea", body=body,
         element_keys=(e.accounting_key for e in page.elements), sources=sources, next_cursor=next_cursor)
     response = release_envelope(scope, receipt_id, body, cursor=next_cursor)
+    if cursor is None and page.next_offset is None and len(candidates) == 1:
+        response["single_scope_ref"] = candidates[0]["scope_ref"]
     await db.commit()
     return response
 
@@ -132,7 +139,7 @@ async def search_projection(db, current: ImpactRuntime, *, term: str, cursor: st
 def _step_plan(current: ImpactRuntime, scope_ref: str):
     step_id = read_step_handle(_scope(current, "directory"), scope_ref)
     return plan_step_coverage(current.snapshot.graph, step_id=step_id,
-                              snapshot_digest=current.binding.target.snapshot_hash)
+                              snapshot_digest=current.binding.target.snapshot_hash, fmea_type=current.snapshot.fmea_type)
 
 
 async def page_projection(db, current: ImpactRuntime, *, scope_ref: str, cursor: str | None) -> dict:

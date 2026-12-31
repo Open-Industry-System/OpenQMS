@@ -356,3 +356,100 @@ async def test_access_and_state_are_rechecked_after_waiting_for_task_lock(commit
                 if not job.done():
                     job.cancel()
                 await asyncio.gather(job, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["count", "bytes"])
+async def test_task_limit_counts_initial_and_accepted_messages_in_utf8(db, message_context, monkeypatch, boundary):
+    from app.models.agent_readonly_control import AgentTaskUpdate
+    from app.services.agent_runtime import message_limits
+
+    task, scope = message_context
+    initial = await db.scalar(select(AgentTaskMessage).where(AgentTaskMessage.task_id == task.task_id))
+    initial.state = 'accepted'
+    await db.flush()
+    if boundary == "count":
+        monkeypatch.setattr(message_limits, 'MAX_MESSAGES', 2)
+    else:
+        size = len((initial.content + initial.idempotency_key + '新😀键').encode())
+        monkeypatch.setattr(message_limits, 'MAX_BYTES', size)
+        with pytest.raises(message_limits.TaskMessageLimit):
+            await queue().append_task_message(db, task, scope, '新😀!', '键')
+    saved = await queue().append_task_message(db, task, scope, '新😀', '键')
+    retry = await queue().append_task_message(db, task, scope, '新😀', '键')
+    assert saved.message_id == retry.message_id
+    with pytest.raises(message_limits.TaskMessageLimit):
+        await queue().append_task_message(db, task, scope, 'x', 'y')
+    assert await counts(db, task.task_id) == (2, 1)
+    assert await db.scalar(select(func.count()).select_from(AgentTaskUpdate).where(
+        AgentTaskUpdate.task_id == task.task_id, AgentTaskUpdate.kind == 'message')) == 2
+
+
+@pytest.mark.asyncio
+async def test_task_last_slot_race(committed_runtime, monkeypatch):
+    from app.services.agent_runtime import message_limits
+
+    monkeypatch.setattr(message_limits, 'MAX_MESSAGES', 1)
+    results = await concurrent_appends(committed_runtime, [('one', 'a'), ('two', 'b')])
+    assert sum(isinstance(r, message_limits.TaskMessageLimit) for r in results) == 1
+    assert sum(isinstance(r, tuple) and r[1] == 1 for r in results) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scope_limit', ['USER_BURST', 'TENANT_BURST', 'GLOBAL_BURST'])
+async def test_message_rate_limit_is_atomic_across_tasks(db, message_context, monkeypatch, scope_limit):
+    from app.services.agent_runtime import message_limits
+
+    task, scope = message_context
+    second = await create_task(db, scope, task.target_capa_id, task.preferred_installation_id,
+                               uuid.uuid4().hex, 'other')
+    # Isolate counters from other committed test tenants in the same database.
+    prefix, digest = uuid.uuid4().hex, message_limits.login_key
+    monkeypatch.setattr(message_limits, 'login_key', lambda name: digest(prefix + name))
+    monkeypatch.setattr(message_limits, scope_limit, 3)
+    with pytest.raises(message_limits.MessageBusy):
+        await queue().append_task_message(db, task, scope, 'x' * 4096, 'key')
+    accepted = await queue().append_task_message(db, task, scope, 'first', 'key')
+    snapshot = text("""SELECT key_hash, expires_at FROM public.platform_login_attempts
+                       WHERE key_kind = 'task-msg' ORDER BY key_hash""")
+    before = (await db.execute(snapshot)).all()
+    with pytest.raises(message_limits.MessageBusy):
+        await queue().append_task_message(db, second, scope, 'other', 'new')
+    retry = await queue().append_task_message(db, task, scope, 'first', 'key')
+    assert accepted.message_id == retry.message_id
+    assert (await db.execute(snapshot)).all() == before
+    assert await counts(db, second.task_id) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_failed_activity_refunds_all_budgets(db, message_context, monkeypatch):
+    from app.services.agent_runtime import message_limits, task_updates
+
+    task, scope = message_context
+    monkeypatch.setattr(message_limits, 'USER_BURST', 3)
+    original = task_updates.append_update
+
+    async def fail_after_flush(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise RuntimeError('injected after activity')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(task_updates, 'append_update', fail_after_flush)
+        with pytest.raises(RuntimeError, match='injected'):
+            await queue().append_task_message(db, task, scope, 'durable', 'key')
+    assert await counts(db, task.task_id) == (1, 0)
+    saved = await queue().append_task_message(db, task, scope, 'durable', 'key')
+    assert saved.sequence == 2
+
+
+@pytest.mark.asyncio
+async def test_other_transaction_cannot_take_user_writer_slot(committed_runtime):
+    from app.services.agent_runtime import message_limits
+
+    c = committed_runtime
+    async with c.factory(binding=c.binding) as holder, c.factory(binding=c.binding) as other:
+        await message_limits._reserve_writes(holder, c.user_id, 1)
+        with pytest.raises(message_limits.MessageBusy):
+            await asyncio.wait_for(message_limits._reserve_writes(other, c.user_id, 1), 2)
+        await holder.rollback()
+        await message_limits._reserve_writes(other, c.user_id, 1)

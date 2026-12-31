@@ -6,13 +6,20 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
-
 # An uncorrected, immutable CAPA measure has no correction revision.
 MeasureKey = tuple[UUID, UUID | None]
 
 
 class CompletionError(ValueError):
     """The submitted assessment cannot complete the task."""
+
+
+class NoImpactEvidenceMissing(CompletionError):
+    """Only the listed measures lack applicable coverage or exclusion facts."""
+
+    def __init__(self, measures: set[MeasureKey]):
+        super().__init__("A no-impact result requires complete coverage and formal applicable exclusion evidence")
+        self.measures = measures
 
 
 class Conclusion(StrEnum):
@@ -99,8 +106,14 @@ def validate_completion(
     if any(not analysis.analysis_ref.strip() or not analysis.reason.strip() for analysis in analyses):
         raise CompletionError("Each analysis needs a reference and rationale")
 
+    rejected = set()
     for item in assessments:
-        _validate_assessment(item, by_ref[item.analysis_ref], verifier)
+        try:
+            _validate_assessment(item, by_ref[item.analysis_ref], verifier)
+        except NoImpactEvidenceMissing:
+            rejected.add(item.measure_key)
+    if rejected:
+        raise NoImpactEvidenceMissing(rejected)
 
     conclusions = {item.conclusion for item in assessments}
     if Conclusion.IMPACT_FOUND in conclusions:
@@ -122,11 +135,11 @@ def _validate_assessment(item: Assessment, analysis: Analysis, verifier: Evidenc
         if item.node_adjustments:
             raise CompletionError("A no-impact result cannot propose node adjustments")
         if not item.coverage_refs or verifier.verify_coverage(measure, item.coverage_refs) is not True:
-            raise CompletionError("A no-impact result requires complete applicable coverage")
+            raise NoImpactEvidenceMissing({measure})
         if not item.exclusion_refs or verifier.verify_exclusion(
             measure, item.exclusion_refs, item.coverage_refs,
         ) is not True:
-            raise CompletionError("A no-impact result requires formal applicable exclusion evidence")
+            raise NoImpactEvidenceMissing({measure})
         return
 
     if item.coverage_refs or item.exclusion_refs:

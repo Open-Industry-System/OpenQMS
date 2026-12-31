@@ -55,6 +55,8 @@ export default function RMADetailPage() {
   const [showCancellation, setShowCancellation] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const { canView, canEdit, canApprove } = usePermission();
+  const canUpdateLinks = !!data && data.rma_id === id && canEdit("customer_quality")
+    && !["closed", "cancelled"].includes(data.status);
   const formalClosure = !!data && (data.receipts.length > 0 || !!data.authorization || data.analysis_records.length > 0
     || data.responsibility_decisions.length > 0 || data.dispositions.length > 0);
 
@@ -138,7 +140,7 @@ export default function RMADetailPage() {
   };
 
   const handleLinks = async (values: { complaint_id?: string; capa_ref_id?: string; fmea_ref_id?: string }) => {
-    if (!id) return;
+    if (!id || !canUpdateLinks) return;
     try {
       if (values.complaint_id) await linkRMAComplaint(id, values.complaint_id);
       if (canView("capa") && values.capa_ref_id) await linkRMACAPA(id, values.capa_ref_id);
@@ -197,7 +199,7 @@ export default function RMADetailPage() {
           </Form>
         </DataCard>
         <DataCard title={t("sections.linksAndEvidence", "关联与证据")}>
-          <Form form={linkForm} layout="vertical" onFinish={handleLinks} disabled={!canEdit('customer_quality')}>
+          <Form form={linkForm} layout="vertical" onFinish={handleLinks} disabled={!canUpdateLinks}>
             <Form.Item name="complaint_id" label={t("form.links.complaintId", "关联客诉 ID")}><Input /></Form.Item>
             {canView("capa") && (
               <Form.Item preserve={false} name="capa_ref_id" label={t("form.links.capaRefId", "关联 CAPA ID")}><Input /></Form.Item>
@@ -205,7 +207,7 @@ export default function RMADetailPage() {
             {canView("fmea") && (
               <Form.Item preserve={false} name="fmea_ref_id" label={t("form.links.fmeaRefId", "关联 FMEA ID")}><Input /></Form.Item>
             )}
-            {canEdit('customer_quality') && <Button type="primary" htmlType="submit">{t("actions.updateLinks", "更新关联")}</Button>}
+            {canUpdateLinks && <Button type="primary" htmlType="submit">{t("actions.updateLinks", "更新关联")}</Button>}
           </Form>
           <pre style={{ marginTop: 16, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
             {JSON.stringify(data?.attachments || [], null, 2)}

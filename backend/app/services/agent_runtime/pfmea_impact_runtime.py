@@ -30,7 +30,6 @@ from app.services.fmea_impact_projection import (
     read_approved_target,
 )
 
-
 NO_RESULT_CODE = "pfmea_impact_no_result"
 
 
@@ -103,7 +102,7 @@ async def _resolve_bound_business(db, task, binding):
     # Confirm the saved coordinates still describe the complete live authority
     # before locking any cross-module source rows, then resolve again under all locks.
     await read_material(db, scope, request.report_id, expected=binding.capa)
-    await pfmea_impact_tasks._lock_activation(db, request, binding.activation)
+    await pfmea_impact_tasks._lock_activation(db, request, binding.activation, shared=True)
     await pfmea_impact_tasks._lock_business_sources(db, request, scope, binding.capa)
     material = await read_material(db, scope, request.report_id, expected=binding.capa)
     target = await read_approved_target(
@@ -122,14 +121,18 @@ async def _resolve_bound_business(db, task, binding):
         raise ImpactRuntimeUnavailable()
     if await pfmea_impact_tasks._controlled_activation(db, scope, request) != binding.activation:
         raise ImpactRuntimeUnavailable()
+    if await pfmea_impact_tasks.automatic_indices(db, request, scope, material, target) != binding.applicable_root_indices:
+        raise ImpactRuntimeUnavailable()
     return material, snapshot
 
 
 async def _lock_entities(db, installation_id, task_id, run_id=None):
     with db.no_autoflush:
+        # Claims serialize as before. Running assessments only read the
+        # installation. FOR SHARE still conflicts with revocation/rotation.
         installation = await db.scalar(select(AgentPluginInstallation).where(
             AgentPluginInstallation.installation_id == installation_id,
-        ).with_for_update().execution_options(populate_existing=True))
+        ).with_for_update(read=run_id is not None).execution_options(populate_existing=True))
         task = await db.scalar(select(AgentTask).where(
             AgentTask.task_id == task_id, AgentTask.preferred_installation_id == installation_id,
         ).with_for_update().execution_options(populate_existing=True))
@@ -205,7 +208,7 @@ async def launch_impact_task(db, scope, task_id: UUID):
             ))).one_or_none()
         if stale is not None:
             await r5_executor.fail_claimed_run(
-                db, task_id=task_id, run_id=stale.run_id, lease_epoch=stale.lease_epoch, actor_id=actor_id,
+                db, task_id=task_id, run_id=stale.run_id, lease_epoch=stale.lease_epoch, actor_id=actor_id, failure_code="impact_retryable",
             )
         else:
             await db.rollback()
@@ -249,7 +252,14 @@ async def launch_impact_task(db, scope, task_id: UUID):
         if status != "completed":
             raise ImpactRuntimeUnavailable()
     except (Exception, asyncio.CancelledError) as exc:
-        await r5_executor.fail_claimed_run(db, task_id=task_id, run_id=run_id, lease_epoch=1, actor_id=actor_id)
+        from openai import APIConnectionError, InternalServerError, RateLimitError
+
+        from app.services.agent.pi_agent import PiUnavailable
+
+        retryable = isinstance(exc, (APIConnectionError, InternalServerError, RateLimitError,
+                                     TimeoutError, asyncio.CancelledError, PiUnavailable))
+        await r5_executor.fail_claimed_run(db, task_id=task_id, run_id=run_id, lease_epoch=1, actor_id=actor_id,
+            failure_code="impact_retryable" if retryable else "managed_child_failed")
         if isinstance(exc, asyncio.CancelledError):
             raise
         raise ImpactRuntimeUnavailable() from None

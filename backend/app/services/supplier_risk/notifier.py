@@ -11,12 +11,14 @@ import ipaddress
 import json
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Lock
 from typing import Optional
 from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 try:
@@ -29,11 +31,24 @@ try:
 except ImportError:
     Fernet = None
 
+from app.core.tenant_utils import current_tenant_schema
 from app.schemas.supplier_risk import WebhookConfig
 from app.models.supplier_risk import SupplierRiskAlert, SupplierRiskNotificationChannel
 from app.services.bounded_http import WEBHOOK_BYTES, ResponseLimitError, bounded_client
 
 logger = logging.getLogger(__name__)
+
+
+# An alert can match supplier-specific and factory-wide channels, each
+# with either a specific product line or all lines (four scopes of four).
+_MAX_CHANNELS_PER_ALERT = 16
+_ALERT_SECONDS = 15
+_DNS_SECONDS = 3
+_DNS_WORKERS = 4
+_DNS_PER_TENANT = 2
+_dns_pool = ThreadPoolExecutor(max_workers=_DNS_WORKERS, thread_name_prefix="risk-webhook")
+_dns_lock = Lock()
+_dns_inflight: dict[str | None, int] = {}
 
 
 class SSRFError(Exception):
@@ -168,6 +183,33 @@ def _safe_webhook_target(url: str) -> tuple[str, dict]:
     return connect_url, {"Host": host_header}
 
 
+async def _resolve_webhook_target(url: str) -> tuple[str, dict]:
+    """Bound even getaddrinfo calls that outlive cancellation of their waiter."""
+    tenant = current_tenant_schema.get()
+    with _dns_lock:
+        active = _dns_inflight.get(tenant, 0)
+        if active >= _DNS_PER_TENANT or sum(_dns_inflight.values()) >= _DNS_WORKERS:
+            raise RuntimeError("Webhook 解析繁忙")
+        # Reserve before submit, never enqueue outside the shared budget.
+        _dns_inflight[tenant] = active + 1
+
+    def release(_):
+        with _dns_lock:
+            _dns_inflight[tenant] -= 1
+            if not _dns_inflight[tenant]:
+                del _dns_inflight[tenant]
+
+    try:
+        job = _dns_pool.submit(_safe_webhook_target, url)
+    except Exception:
+        release(None)
+        raise RuntimeError("Webhook 解析不可用") from None
+    # Only the concurrent future knows when the resolver actually stopped.
+    job.add_done_callback(release)
+    async with asyncio.timeout(_DNS_SECONDS):
+        return await asyncio.wrap_future(job)
+
+
 def _sign_payload(secret: str, payload: bytes) -> str:
     return hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
 
@@ -243,7 +285,7 @@ async def _post_webhook(channel: SupplierRiskNotificationChannel, alert: Supplie
 
     # Resolve once → connect to validated IP (Host header keeps original name).
     # Closes DNS-rebinding window between check and HTTPX's own lookup.
-    connect_url, host_headers = await asyncio.to_thread(_safe_webhook_target, url)
+    connect_url, host_headers = await _resolve_webhook_target(url)
 
     secret = config.secret or ""
     payload = json.dumps(_alert_to_dict(alert), ensure_ascii=False).encode()
@@ -293,6 +335,7 @@ async def send_notifications_by_alert_id(
     db: AsyncSession,
     alert_id,
     product_line_code: Optional[str] = None,
+    *, deadline: float | None = None,
 ) -> None:
     """Load alert by id then dispatch. Used by batch eval so callers never pass a live ORM.
 
@@ -304,7 +347,7 @@ async def send_notifications_by_alert_id(
         if alert is None:
             logger.warning("Notification skipped: alert %s not found", alert_id)
             return
-        await send_notifications(db, alert, product_line_code)
+        await send_notifications(db, alert, product_line_code, deadline=deadline)
     except Exception:
         if db.in_transaction():
             try:
@@ -328,8 +371,9 @@ async def send_notifications(
     db: AsyncSession,
     alert: SupplierRiskAlert,
     product_line_code: Optional[str] = None,
+    *, deadline: float | None = None,
 ) -> None:
-    """Send notifications for an alert via all matching enabled channels.
+    """Send a bounded set of matching notifications within one shared deadline.
 
     Queries channels where:
     - enabled is True
@@ -339,6 +383,9 @@ async def send_notifications(
     Channel rows are loaded first; the read transaction is closed before any
     webhook/SMTP network I/O so the eval session is never held open for seconds.
     """
+    loop = asyncio.get_running_loop()
+    alert_deadline = loop.time() + _ALERT_SECONDS
+    deadline = alert_deadline if deadline is None else min(deadline, alert_deadline)
     level_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
     alert_level = level_order.get(alert.risk_level, 0)
 
@@ -353,21 +400,16 @@ async def send_notifications(
     try:
         # Scope channels to the alert's factory; supplier-scoped channels only
         # match the same supplier (NULL supplier_id = factory-wide channel).
-        query = select(SupplierRiskNotificationChannel).where(
-            SupplierRiskNotificationChannel.enabled.is_(True),
-            SupplierRiskNotificationChannel.factory_id == alert.factory_id,
-        )
-        if alert.supplier_id is not None:
-            from sqlalchemy import or_
-            query = query.where(
-                or_(
-                    SupplierRiskNotificationChannel.supplier_id.is_(None),
-                    SupplierRiskNotificationChannel.supplier_id == alert.supplier_id,
-                )
-            )
-        else:
-            query = query.where(SupplierRiskNotificationChannel.supplier_id.is_(None))
-
+        model = SupplierRiskNotificationChannel
+        levels = [level for level, rank in level_order.items() if rank <= alert_level]
+        query = select(model).where(
+            model.enabled.is_(True),
+            model.factory_id == alert.factory_id,
+            or_(model.supplier_id.is_(None), model.supplier_id == alert.supplier_id),
+            or_(model.product_line_code.is_(None), model.product_line_code == "",
+                model.product_line_code == product_line_code),
+            model.min_risk_level.in_(levels),
+        ).order_by(model.created_at, model.channel_id).limit(_MAX_CHANNELS_PER_ALERT + 1)
         result = await db.execute(query)
         channels = list(result.scalars().all())
         # Force-load channel attrs before closing the txn.
@@ -389,16 +431,13 @@ async def send_notifications(
                 pass
         raise
 
-    for channel in channels:
-        channel_level = level_order.get(channel.min_risk_level, 0)
-        if channel_level > alert_level:
-            continue
-
-        # Product line matching: if channel has a PL set, it must match
-        if channel.product_line_code and channel.product_line_code != product_line_code:
-            continue
-
-        await _deliver(db, alert.alert_id, channel)
+    if len(channels) > _MAX_CHANNELS_PER_ALERT:
+        logger.warning("Channel limit reached for alert %s", alert.alert_id)
+    for channel in channels[:_MAX_CHANNELS_PER_ALERT]:
+        if loop.time() >= deadline:
+            logger.warning("Notification deadline reached for alert %s", alert.alert_id)
+            break
+        await _deliver(db, alert.alert_id, channel, deadline=deadline)
 
 
 async def _locked_alert(db: AsyncSession, alert_id: UUID) -> SupplierRiskAlert:
@@ -410,7 +449,10 @@ async def _locked_alert(db: AsyncSession, alert_id: UUID) -> SupplierRiskAlert:
     return alert
 
 
-async def _deliver(db: AsyncSession, alert_id: UUID, channel: SupplierRiskNotificationChannel, retry_of=None) -> None:
+async def _deliver(
+    db: AsyncSession, alert_id: UUID, channel: SupplierRiskNotificationChannel,
+    retry_of=None, *, deadline: float | None = None,
+) -> None:
     alert = await _locked_alert(db, alert_id)
     if not channel.enabled or channel.factory_id != alert.factory_id or (
         channel.product_line_code and channel.product_line_code != alert.product_line_code
@@ -424,8 +466,12 @@ async def _deliver(db: AsyncSession, alert_id: UUID, channel: SupplierRiskNotifi
                        and row["channel_id"] == channel_id), None)
         if not failed or any(row.get("retry_of") == retry_of and row["status"] != "failed" for row in deliveries):
             raise ValueError("通知尚未失败或已有重试记录")
-    elif any(row["channel_id"] == channel_id and row["risk_level"] == alert.risk_level for row in deliveries):
-        return
+    else:
+        sent = {row["channel_id"] for row in deliveries
+                if row["risk_level"] == alert.risk_level and not row.get("retry_of")}
+        if channel_id in sent or len(sent) >= _MAX_CHANNELS_PER_ALERT:
+            await db.commit()
+            return
     attempt = {
         "id": str(uuid4()), "channel_id": channel_id, "channel_type": channel.channel_type,
         "risk_level": alert.risk_level, "status": "sending", "started_at": datetime.now(UTC).isoformat(),
@@ -438,7 +484,12 @@ async def _deliver(db: AsyncSession, alert_id: UUID, channel: SupplierRiskNotifi
         sender = {"email": _send_email, "webhook": _send_webhook}.get(channel.channel_type)
         if sender is None:
             raise ValueError("不支持的通知渠道类型")
-        await sender(channel, alert)
+        # Keep the final status write outside the network timeout so the
+        # failed attempt is visible and can be retried by an operator.
+        if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError
+        async with asyncio.timeout_at(deadline):
+            await sender(channel, alert)
     except Exception as error:
         status, failure = "failed", str(error) if isinstance(error, RuntimeError) else type(error).__name__
         logger.warning("Risk notification %s failed for channel %s", attempt["id"], channel_id)

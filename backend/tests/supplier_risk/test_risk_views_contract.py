@@ -224,3 +224,35 @@ async def test_sr16_read_only_user_cannot_generate_snapshot(historical_map):
     response = await case.api.post(f"{RISK_MAP}/snapshots/generate", headers=case.viewer,
                                    params={"product_line_code": case.product_line_code})
     assert response.status_code in {403, 404}, response.text
+
+
+@pytest.mark.parametrize("format", ["csv", "excel"])
+@pytest.mark.parametrize("kind", ["rows", "bytes", "output", "concurrency"])
+async def test_sr15_rejects_excess_before_sending_partial_report(historical_map, monkeypatch, format, kind):
+    from app.services import excel_jobs
+    from app.services.report_budget import ReportBudget
+    from app.services.supply_chain_risk_map import report, service
+
+    case = historical_map
+    params = {"product_line_code": case.product_line_code, "period": OCTOBER, "format": format}
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("must not start Excel worker when report was rejected")
+
+    monkeypatch.setattr(excel_jobs, "_run", unexpected)
+    if kind == "concurrency":
+        with excel_jobs.excel_slot(case.manager_id):
+            denied = await case.api.get(f"{RISK_MAP}/export", headers=case.manager, params=params)
+        assert denied.status_code == 429 and denied.headers["retry-after"] == "5"
+    else:
+        if kind == "rows":
+            monkeypatch.setattr(service, "ReportBudget", lambda: ReportBudget(rows=0))
+        elif kind == "bytes":
+            monkeypatch.setattr(service, "ReportBudget", lambda: ReportBudget(size=32))
+        elif format == "excel":
+            monkeypatch.setattr(report, "MAX_EXPORT_ROWS", 5)
+        else:
+            monkeypatch.setattr(service, "MAX_SOURCE_BYTES", 100)
+        denied = await case.api.get(f"{RISK_MAP}/export", headers=case.manager, params=params)
+        assert denied.status_code == 422 and denied.json()["detail"] == "REPORT_LIMIT"
+    assert "content-disposition" not in denied.headers

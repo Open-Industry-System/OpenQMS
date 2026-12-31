@@ -109,7 +109,7 @@ export default function InternalAuditDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
-  const { canEdit, canApprove } = usePermission();
+  const { canView, canCreate, canEdit, canApprove } = usePermission();
   const STATUS_MAP = useAuditStatusMap();
   const FINDING_TYPE_MAP = useFindingTypeMap();
   const FINDING_STATUS_MAP = useFindingStatusMap();
@@ -699,7 +699,7 @@ export default function InternalAuditDetailPage() {
                       title: t("table.capa", "CAPA"),
                       width: 120,
                       render: (_: unknown, record: AuditFinding) =>
-                        record.capa_ref_id ? (
+                        !canView("capa") ? "—" : record.capa_ref_id ? (
                           <Button
                             size="small"
                             type="link"
@@ -728,7 +728,7 @@ export default function InternalAuditDetailPage() {
                               {t("actions.closeFinding", "关闭")}
                             </Button>
                           )}
-                          {!record.capa_ref_id && record.status !== "closed" && plan.status === "in_progress" && canEdit('audit') && (
+                          {!record.capa_ref_id && canCreate("capa") && record.status !== "closed" && plan.status === "in_progress" && canEdit('audit') && (
                             <Button size="small" onClick={() => handleCreateCAPA(record.finding_id)}>
                               {t("actions.createCapa", "创建CAPA")}
                             </Button>

@@ -116,7 +116,8 @@ export default function CustomerQualityPage() {
   const [shipmentForm] = Form.useForm();
   const [editingShipment, setEditingShipment] = useState<ShipmentRecord | null>(null);
 
-  const { canEdit, canApprove } = usePermission();
+  const { canEdit, canApprove, canCreate, canView } = usePermission();
+  const canCreateScar = canCreate("customer_quality") && canCreate("scar");
   const assigneeId = mineOnly ? user?.user_id : undefined;
 
   const loadData = async () => {
@@ -167,8 +168,16 @@ export default function CustomerQualityPage() {
 
   // Load suppliers for SCAR modal
   useEffect(() => {
-    listSuppliers({ page_size: 200 }).then((r) => setSuppliers(r.items)).catch(() => {});
-  }, []);
+    if (!canCreateScar) {
+      setSuppliers([]);
+      setScarTarget(null);
+      setScarModalOpen(false);
+      return;
+    }
+    let active = true;
+    listSuppliers({ page_size: 200 }).then((r) => { if (active) setSuppliers(r.items); }).catch(() => {});
+    return () => { active = false; };
+  }, [canCreateScar]);
 
   // Fetch shipment records when customer selected
   const fetchShipments = async () => {
@@ -203,7 +212,7 @@ export default function CustomerQualityPage() {
 
   const handleConfirmSCAR = async () => {
     const values = await scarForm.validateFields();
-    if (!scarTarget) return;
+    if (!scarTarget || !canCreateScar) return;
     try {
       const data = { ...values, due_date: values.due_date?.format("YYYY-MM-DD") };
       if (scarTarget.type === "complaint") {
@@ -426,10 +435,10 @@ export default function CustomerQualityPage() {
       render: (_: unknown, record: CustomerComplaint) => (
         <Space>
           <Button type="link" onClick={() => navigate(`/customer-quality/complaints/${record.complaint_id}`)}>{t("actions.handle", "处理")}</Button>
-          {record.supplier_responsibility && !record.scar_ref_id && (
+          {canCreateScar && record.supplier_responsibility && !record.scar_ref_id && (
             <Button size="small" onClick={() => handleCreateSCAR("complaint", record)}>{t("actions.createScar", "创建SCAR")}</Button>
           )}
-          {record.scar_ref_id && (
+          {canView("scar") && record.scar_ref_id && (
             <Button size="small" type="link" onClick={() => navigate(`/scars/${record.scar_ref_id}`)}>{t("actions.viewScar", "查看SCAR")}</Button>
           )}
         </Space>
@@ -455,10 +464,10 @@ export default function CustomerQualityPage() {
       render: (_: unknown, record: RMARecord) => (
         <Space>
           <Button type="link" onClick={() => navigate(`/customer-quality/rma/${record.rma_id}`)}>{t("actions.analyze", "分析")}</Button>
-          {record.responsibility === "supplier" && !record.scar_ref_id && (
+          {canCreateScar && record.responsibility === "supplier" && !record.scar_ref_id && (
             <Button size="small" onClick={() => handleCreateSCAR("rma", record)}>{t("actions.createScar", "创建SCAR")}</Button>
           )}
-          {record.scar_ref_id && (
+          {canView("scar") && record.scar_ref_id && (
             <Button size="small" type="link" onClick={() => navigate(`/scars/${record.scar_ref_id}`)}>{t("actions.viewScar", "查看SCAR")}</Button>
           )}
         </Space>

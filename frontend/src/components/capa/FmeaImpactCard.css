@@ -1,0 +1,103 @@
+#fmea-impact {
+  margin-top: 16px;
+  scroll-margin-block: 24px;
+  overflow-wrap: anywhere;
+}
+#fmea-impact:focus-visible {
+  outline: 2px solid var(--qf-cyan);
+  outline-offset: 4px;
+}
+#fmea-impact .qf-card__header,
+#fmea-impact .qf-card__body {
+  padding: 16px;
+}
+#fmea-impact .qf-card__header,
+.impact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#fmea-impact article + article,
+#fmea-impact details,
+.impact-detail article,
+.impact-record {
+  border-top: 1px solid var(--qf-border);
+  margin-top: 16px;
+  padding-top: 16px;
+}
+#fmea-impact .ant-tag:last-child,
+.impact-detail .ant-tag {
+  margin-inline-end: 0;
+}
+#fmea-impact p,
+.impact-detail p {
+  margin: 8px 0 12px;
+  line-height: 1.6;
+}
+#fmea-impact article p {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+#fmea-impact small,
+.impact-subtle {
+  font-size: 13px;
+  color: var(--qf-text-secondary);
+}
+#fmea-impact summary,
+.impact-detail summary {
+  cursor: pointer;
+  color: var(--qf-cyan);
+}
+#fmea-impact details article {
+  margin-top: 12px;
+}
+.impact-detail {
+  overflow-wrap: anywhere;
+}
+.impact-detail p {
+  white-space: pre-wrap;
+}
+.impact-detail h4 {
+  margin: 16px 0 8px;
+}
+.impact-detail details .ant-btn {
+  white-space: normal;
+  text-align: start;
+  padding-inline: 0;
+  height: auto;
+}
+.impact-detail label:not(.ant-radio-wrapper) {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.impact-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.impact-compare section,
+.impact-notice {
+  padding: 12px;
+  border-radius: var(--qf-radius-md);
+  background: var(--qf-bg-elevated);
+}
+.impact-compare section + section {
+  background: var(--qf-cyan-dim);
+}
+.impact-notice {
+  background: var(--qf-amber-dim);
+}
+.impact-compare p:last-child {
+  margin-bottom: 0;
+}
+@media (max-width: 991px) {
+  #fmea-impact {
+    margin: 0 0 16px;
+  }
+}

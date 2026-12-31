@@ -188,6 +188,12 @@ class TestParseVectorDimensions:
         with pytest.raises(ValueError, match="Must be an integer"):
             parse_vector_dimensions("abc")
 
+    @pytest.mark.parametrize("raw", [True, False, 768, 1.5, [], {}])
+    def test_non_string_dimensions_raise_value_error(self, raw):
+        """异常类型输入也按解析契约返回 ValueError，而不是泄漏 AttributeError。"""
+        with pytest.raises(ValueError, match="Must be an integer"):
+            parse_vector_dimensions(raw)
+
     def test_out_of_range_raises(self):
         """超范围直接 raise。"""
         with pytest.raises(ValueError, match="Must be 1-2000"):

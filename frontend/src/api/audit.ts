@@ -109,8 +109,11 @@ export async function updateAuditFinding(id: string, data: Partial<AuditFinding>
   return resp.data;
 }
 
-export async function closeAuditFinding(id: string): Promise<AuditFinding> {
-  const resp = await client.post(`/audit-findings/${id}/close`);
+export async function closeAuditFinding(
+  id: string,
+  data?: { effectiveness_evidence: string },
+): Promise<AuditFinding> {
+  const resp = await client.post(`/audit-findings/${id}/close`, data);
   return resp.data;
 }
 

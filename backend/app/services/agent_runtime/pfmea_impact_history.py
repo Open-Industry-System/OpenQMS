@@ -19,7 +19,7 @@ from app.models.fmea import FMEADocument
 from app.models.fmea_version import FMEAVersion
 from app.schemas.pfmea_impact import ImpactSourceRef
 from app.services import capa_impact_material
-from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, _no_wait, lock_employee_acl
+from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, lock_nowait, lock_employee_acl
 from app.services.agent_runtime.pfmea_impact_completion import Conclusion
 from app.services.agent_runtime.pfmea_impact_results import (
     RESULT_CONTRACT,
@@ -149,11 +149,11 @@ async def _lock_history(db: AsyncSession, reader: RequestScope, record: _Resolve
         ),
     )
     for statement in required:
-        if (await _no_wait(db, statement, read=True)).scalar_one_or_none() is None:
+        if (await lock_nowait(db, statement, read=True)).scalar_one_or_none() is None:
             raise ImpactHistoryUnavailable()
     fmea_ids = {target.fmea_id} | {ref.object_id for ref in capa.sources if ref.module == "fmea"}
     for fmea_id in sorted(fmea_ids):
-        if (await _no_wait(db, select(FMEADocument.fmea_id).where(
+        if (await lock_nowait(db, select(FMEADocument.fmea_id).where(
             FMEADocument.fmea_id == fmea_id,
         ), read=True)).scalar_one_or_none() is None:
             raise ImpactHistoryUnavailable()
@@ -164,11 +164,12 @@ async def _assert_historical_target(db: AsyncSession, record: _ResolvedHistory) 
     """Verify the exact historic approved scope and hash without returning a graph."""
     capa, target = record.binding.capa, record.binding.target
     if await db.scalar(select(FMEADocument.fmea_id).where(
-        FMEADocument.fmea_id == target.fmea_id, FMEADocument.fmea_type == "PFMEA",
+        FMEADocument.fmea_id == target.fmea_id, FMEADocument.fmea_type.in_(("DFMEA", "PFMEA")),
+        FMEADocument.r7_scope_generation == target.scope_generation,
         FMEADocument.factory_id == capa.factory_id, FMEADocument.product_line_code == capa.product_line_code,
     )) is None:
         raise ImpactHistoryUnavailable()
-    logs = (await _no_wait(db, select(AuditLog.factory_id, AuditLog.changed_fields).where(
+    logs = (await lock_nowait(db, select(AuditLog.factory_id, AuditLog.changed_fields).where(
         AuditLog.table_name == "fmea_versions", AuditLog.record_id == target.approved_version_id,
         AuditLog.action == "CREATE",
     ).limit(2), read=True)).all()
@@ -290,27 +291,33 @@ async def resolve_history_source(
 FMEA_IMPACT_PROJECTION = "fmea.pfmea_impact.snapshot.v1"
 
 
-async def _approved_node_name(db: AsyncSession, binding: ImpactTaskBinding, node_id: str) -> str:
-    """Extract one stable name from the exact approved snapshot, with bounded text."""
+async def _approved_nodes(
+    db: AsyncSession, binding: ImpactTaskBinding, node_ids: set[str],
+) -> dict[str, tuple[str, str]]:
+    """Only return bounded names and types of released nodes from the exact approved revision."""
     from sqlalchemy import text
 
+    if not node_ids:
+        return {}
     rows = (await db.execute(text("""
-        SELECT CASE WHEN octet_length(n->>'name') <= 16384 THEN n->>'name' END AS name
+        SELECT n->>'id' AS node_id, left(n->>'type', 64) AS kind,
+               CASE WHEN octet_length(n->>'name') <= 16384 THEN n->>'name' END AS name
         FROM fmea_versions AS version
         CROSS JOIN LATERAL jsonb_array_elements(
             CASE WHEN jsonb_typeof(version.snapshot->'nodes') = 'array'
               THEN version.snapshot->'nodes' ELSE '[]'::jsonb END
         ) AS nodes(n)
         WHERE version.version_id = :version_id AND version.fmea_id = :fmea_id
-          AND version.sha256_hash = :digest AND n->>'id' = :node_id
-        LIMIT 2
+          AND version.sha256_hash = :digest AND n->>'id' = ANY(CAST(:node_ids AS text[]))
+        LIMIT :bound
     """), {
         "version_id": binding.target.approved_version_id, "fmea_id": binding.target.fmea_id,
-        "digest": binding.target.snapshot_hash, "node_id": node_id,
+        "digest": binding.target.snapshot_hash, "node_ids": list(node_ids), "bound": len(node_ids) + 1,
     })).all()
-    if len(rows) != 1 or not isinstance(rows[0].name, str) or len(rows[0].name.encode()) > 16 * 1024:
+    if (len(rows) != len(node_ids) or {row.node_id for row in rows} != node_ids
+            or any(not isinstance(row.name, str) for row in rows)):
         raise ImpactHistoryUnavailable()
-    return rows[0].name
+    return {row.node_id: (row.kind, row.name) for row in rows}
 
 
 async def authorize_history_projection_sources(
@@ -339,7 +346,7 @@ async def authorize_history_projection_sources(
         else:
             if ref.source_id != uuid5(target.approved_version_id, "node:" + ref.node_id):
                 return False
-            await _approved_node_name(db, binding, ref.node_id)
+    await _approved_nodes(db, binding, {ref.node_id for ref in sources if ref.node_id is not None})
     return True
 
 
@@ -362,9 +369,9 @@ async def _historical_measure_text(db: AsyncSession, report_id: UUID, measure) -
     return value
 
 
-def _source_label(source: ImpactSourceRef, binding: ImpactTaskBinding) -> str:
+def _source_label(source: ImpactSourceRef, binding: ImpactTaskBinding, fmea_type: str) -> str:
     if source.projection_id == FMEA_IMPACT_PROJECTION:
-        version = f"PFMEA v{binding.target.major_no}.0"
+        version = f"{fmea_type} v{binding.target.major_no}.0"
         return version if source.node_id is None else f"{version} · {source.node_id}"
     return source.projection_id
 
@@ -384,6 +391,21 @@ def _cited_refs(analysis: dict, entry: dict) -> dict[str, None]:
     return dict.fromkeys((*analysis["fact_refs"], *entry["evidence_refs"], *entry["exclusion_refs"]))
 
 
+def _chain_labels(fmea_type: str, cited_nodes: list[tuple[str, str]]) -> list[str]:
+    labels = {
+        "System": "系统", "Subsystem": "子系统", "Component": "零部件",
+        "ProcessStep": "工序", "ProcessWorkElement": "工作要素",
+        "Function": "设计功能", "ProcessItemFunction": "功能", "ProcessStepFunction": "功能",
+        "ProcessWorkElementFunction": "功能", "FailureMode": "失效模式", "FailureCause": "失效原因",
+        "FailureEffect": "失效后果", "PreventionControl": "预防控制",
+        "DetectionControl": "验证控制" if fmea_type == "DFMEA" else "探测控制",
+    }
+    # The model may list citations in arbitrary order. Use the approved node's kind and
+    # name to display them in business order without inferring any extra edges.
+    return [f"{label} · {name}" for kind, label in labels.items()
+            for node_kind, name in cited_nodes if node_kind == kind]
+
+
 async def read_history_review(
     db: AsyncSession, reader: RequestScope, lookup: HistoryLookup, *, authorize: HistorySourceAuthority,
 ) -> dict:
@@ -394,6 +416,13 @@ async def read_history_review(
     sources = {str(ref.source_id): ref for ref in record.sources}
     if len(sources) != len(record.sources):
         raise ImpactHistoryUnavailable()
+    fmea_type = await db.scalar(select(FMEADocument.fmea_type).where(
+        FMEADocument.fmea_id == binding.target.fmea_id,
+    ))
+    nodes = await _approved_nodes(db, binding, {
+        ref.node_id for ref in record.sources
+        if ref.projection_id == FMEA_IMPACT_PROJECTION and ref.node_id is not None
+    })
     expected_measures = {(str(item.measure_id), None if item.formal_revision is None else str(item.formal_revision)): item
         for item in binding.capa.measures}
     try:
@@ -406,7 +435,7 @@ async def read_history_review(
             consumed.add(key)
             measure = expected_measures[key]
             analysis = analyses[entry["analysis_ref"]]
-            facts = [_source_label(sources[ref], binding) for ref in analysis["fact_refs"]]
+            facts = [_source_label(sources[ref], binding, fmea_type) for ref in analysis["fact_refs"]]
             references = _cited_refs(analysis, entry)
             measures.append({
                 "measureId": str(measure.measure_id),
@@ -414,11 +443,15 @@ async def read_history_review(
                 "text": await _historical_measure_text(db, lookup.report_id, measure),
                 "conclusion": Conclusion(entry["conclusion"]).value,
                 "facts": facts,
+                "currentControls": _chain_labels(fmea_type, [
+                    nodes[source.node_id] for source in (sources[ref] for ref in references)
+                    if source.projection_id == FMEA_IMPACT_PROJECTION and source.node_id is not None
+                ]),
                 "inference": analysis["inference"],
                 "reason": analysis["reason"],
                 "adjustments": [item["proposal"] for item in entry["node_adjustments"]],
                 "gaps": entry["missing_information"],
-                "evidence": [{"id": ref, "label": _source_label(sources[ref], binding)} for ref in references],
+                "evidence": [{"id": ref, "label": _source_label(sources[ref], binding, fmea_type)} for ref in references],
             })
         if consumed != expected_measures.keys():
             raise ImpactHistoryUnavailable()
@@ -451,7 +484,13 @@ async def read_history_evidence(
     if not cited:
         raise ImpactHistoryUnavailable()
     ref = matches[0]
-    label = _source_label(ref, record.binding)
-    if ref.projection_id == FMEA_IMPACT_PROJECTION and ref.node_id is not None:
-        return {"label": label, "text": await _approved_node_name(db, record.binding, ref.node_id)}
+    if ref.projection_id != FMEA_IMPACT_PROJECTION:
+        return {"label": ref.projection_id, "text": ref.version}
+    fmea_type = await db.scalar(select(FMEADocument.fmea_type).where(
+        FMEADocument.fmea_id == record.binding.target.fmea_id,
+    ))
+    label = _source_label(ref, record.binding, fmea_type)
+    if ref.node_id is not None:
+        nodes = await _approved_nodes(db, record.binding, {ref.node_id})
+        return {"label": label, "text": nodes[ref.node_id][1]}
     return {"label": label, "text": ref.version}

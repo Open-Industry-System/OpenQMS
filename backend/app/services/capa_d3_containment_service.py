@@ -6,11 +6,15 @@ Implements deterministic calculations: batch_key, impact_qty, customer_impact, t
 
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
+from fastapi import HTTPException
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy import select, and_, or_, update, text, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,11 +29,12 @@ from app.models.capa_d3 import (
 )
 from app.models.capa import CAPAEightD
 from app.models.audit import AuditLog
+from app.services import capa_d3_budget
 from app.services.agent import provider_adapter
 from app.services.agent.provider_adapter import ProviderNotConfiguredError
 from app.models.erp import ERPConnection, ERPInventoryBalance, ERPShipment, ERPSyncJob
 from app.models.iqc_inspection import IqcInspection
-from app.models.spc import SPCAlarm
+from app.models.spc import InspectionCharacteristic, SPCAlarm
 from app.models.customer_quality import Customer, ShipmentRecord
 from app.models.supplier import Supplier
 from app.services.capa_d3_risk_mappings import CURRENT_RISK_MAPPING_VERSION, RISK_MAPPINGS
@@ -303,6 +308,17 @@ async def _current_advice_generation(db, report_id):
     )
 
 
+async def _scoped_run(db, run_id):
+    # Re-resolve against the current parent, including after transaction
+    # boundaries in report and advice generation.
+    return await db.scalar(
+        select(CapaD3ImportRun)
+        .join(CAPAEightD, CapaD3ImportRun.in_scope(CAPAEightD))
+        .where(CapaD3ImportRun.run_id == run_id)
+        .execution_options(populate_existing=True)
+    )
+
+
 async def _d3_to_d4_gate(db, capa):
     """Fail-closed gate: require current run, 4 snapshot types, done report, valid execution."""
     # 1. Current import run for this CAPA (partial UQ guarantees at most one)
@@ -321,15 +337,14 @@ async def _d3_to_d4_gate(db, capa):
     if run.factory_id != capa.factory_id:
         raise ValueError("工厂不一致")
 
+    if await _scoped_run(db, run.run_id) is None:
+        raise ValueError("需按当前产品线重新导入遏制数据")
+
     # 3. All 4 snapshot types must be present
-    snapshots = (
-        await db.execute(
-            select(CapaD3ContainmentSnapshot).where(
-                CapaD3ContainmentSnapshot.run_id == run.run_id
-            )
-        )
-    ).scalars().all()
-    present_types = {s.snapshot_type for s in snapshots}
+    present_types = set(await db.scalars(
+        select(CapaD3ContainmentSnapshot.snapshot_type)
+        .where(CapaD3ContainmentSnapshot.run_id == run.run_id)
+    ))
     if present_types != {"inventory", "shipment", "iqc", "spc"}:
         raise ValueError("需 4 类数据齐全")
 
@@ -467,7 +482,7 @@ async def _report_phase1_create_running(db, run_id, user):
     except ProviderNotConfiguredError:
         return {"status": "blocked"}, None
 
-    run = await db.get(CapaD3ImportRun, run_id)
+    run = await _scoped_run(db, run_id)
     if run is None:
         return {"status": "failed", "error": "run_not_found"}, None
 
@@ -648,7 +663,7 @@ async def _report_phase3_cas(db, capa_id, run_id, report_id, attempt_token, phas
             )
         )
 
-    run = await db.get(CapaD3ImportRun, run_id)
+    run = await _scoped_run(db, run_id)
     if run is None or not run.is_current:
         res = await db.execute(
             update(CapaD3ImpactReport)
@@ -894,6 +909,7 @@ async def import_containment_data(
     capa_id: uuid.UUID,
     user: "User",
     request: dict | None = None,
+    *, expected_scope: tuple[uuid.UUID, str] | None = None,
 ) -> dict:
     """Import containment data for a CAPA (Transaction A: 4 source queries + 5-step run promotion).
 
@@ -911,66 +927,16 @@ async def import_containment_data(
     Returns:
         dict with run_id, snapshots list, and summary
     """
-    # Get CAPA with factory info
-    capa = await db.get(CAPAEightD, capa_id)
-    if not capa:
-        raise ValueError(f"CAPA {capa_id} not found")
-
-    # Serialize concurrent imports: lock the CAPA row so two parallel imports
-    # don't both demote the old current run and then collide on the partial
-    # UQ uq_d3_run_current. The second import waits, then sees the new current
-    # run and demotes it cleanly.
-    await db.execute(
-        text("SELECT 1 FROM capa_eightd WHERE report_id=:cid FOR UPDATE"),
-        {"cid": capa_id},
-    )
-
-    factory_id = capa.factory_id
-    product_line_code = capa.product_line_code
-    capa_severity = _normalize_severity(capa.severity)
-
-    # Query 4 data sources
-    inventory_records = await _query_inventory(db, factory_id, product_line_code)
-    iqc_records = await _query_iqc(db, factory_id, product_line_code)
-    shipment_records = await _query_shipment(db, factory_id, product_line_code, inventory_records + iqc_records)
-    shipment_source_status = await _shipment_source_status(db, factory_id, product_line_code, shipment_records)
-    spc_records = await _query_spc(db, factory_id, product_line_code)
-
-    # 5-step run promotion (atomic)
-    run, snapshots = await _promote_run(
-        db=db,
-        capa_id=capa_id,
-        factory_id=factory_id,
-        user_id=user.user_id,
-        capa_severity=capa_severity,
-        inventory_records=inventory_records,
-        shipment_records=shipment_records,
-        iqc_records=iqc_records,
-        spc_records=spc_records,
-        shipment_source_status=shipment_source_status,
-    )
-
-    # Transaction A success: audit D3_DATA_IMPORTED before Transaction B.
-    # Per spec §8: record snapshot_types + record_counts (per type). We do
-    # NOT write report_status here because it is "pending" until Transaction B
-    # completes; writing a stale "pending" would be inaccurate if Transaction
-    # B later succeeds or fails.
-    snapshot_types = [s.snapshot_type for s in snapshots]
-    record_counts = {s.snapshot_type: s.record_count for s in snapshots}
-    db.add(
-        AuditLog(
-            table_name="capa_eightd",
-            record_id=capa_id,
-            action="D3_DATA_IMPORTED",
-            changed_fields={
-                "run_id": str(run.run_id),
-                "snapshot_types": snapshot_types,
-                "record_counts": record_counts,
-            },
-            operated_by=user.user_id,
-            operated_at=datetime.now(timezone.utc),
-        )
-    )
+    try:
+        async with asyncio.timeout(IMPORT_SECONDS):
+            async with db.begin_nested():
+                run, snapshots = await _import_snapshots(db, capa_id, user, expected_scope)
+    except TimeoutError:
+        raise HTTPException(503, "D3_IMPORT_TIMEOUT", headers={"Retry-After": "5"}) from None
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) == "55P03":
+            raise HTTPException(429, "D3_IMPORT_BUSY", headers={"Retry-After": "5"}) from None
+        raise
     await db.commit()
 
     # Transaction B: generate impact report (isolated from Transaction A)
@@ -1000,34 +966,130 @@ async def import_containment_data(
     }
 
 
-async def _query_inventory(
-    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str
-) -> list[dict]:
-    """Query inventory balance records for the factory + product line."""
-    from app.models.erp import ERPConnection
-
-    # Get ERP connections for this factory
-    result = await db.execute(
-        select(ERPConnection.connection_id).where(ERPConnection.factory_id == factory_id)
+async def _import_snapshots(db, capa_id, user, expected_scope):
+    # Reload under the parent lock. A line or workflow change since API
+    # authorization must not switch the source of this import.
+    capa = await db.scalar(
+        select(CAPAEightD).where(CAPAEightD.report_id == capa_id)
+        .with_for_update(nowait=True).execution_options(populate_existing=True)
     )
-    connection_ids = [row[0] for row in result.fetchall()]
+    if not capa or not capa.product_line_code or capa.status != "D3_INTERIM":
+        raise ValueError("需在 D3 阶段为指定产品线导入")
+    if expected_scope is not None and expected_scope != (capa.factory_id, capa.product_line_code):
+        raise ValueError("报告范围已变更，请刷新后重试")
 
-    if not connection_ids:
-        return []
+    factory_id = capa.factory_id
+    product_line_code = capa.product_line_code
+    capa_severity = _normalize_severity(capa.severity)
 
-    # Query inventory balances
-    result = await db.execute(
-        select(ERPInventoryBalance).where(
-            and_(
-                ERPInventoryBalance.connection_id.in_(connection_ids),
-            )
+    await capa_d3_budget.reserve_import(db, capa_id, user.user_id)
+    budget = _SnapshotBudget()
+    inventory_records = await _query_inventory(db, factory_id, product_line_code, budget)
+    iqc_records = await _query_iqc(db, factory_id, product_line_code, budget)
+    shipment_records = await _query_shipment(db, factory_id, product_line_code, budget, inventory_records + iqc_records)
+    shipment_source_status = await _shipment_source_status(db, factory_id, product_line_code, shipment_records)
+    spc_records = await _query_spc(db, factory_id, product_line_code, budget)
+
+    # 5-step run promotion (atomic)
+    run, snapshots = await _promote_run(
+        db=db,
+        capa_id=capa_id,
+        factory_id=factory_id,
+        user_id=user.user_id,
+        capa_severity=capa_severity,
+        product_line_code=product_line_code,
+        inventory_records=inventory_records,
+        shipment_records=shipment_records,
+        iqc_records=iqc_records,
+        spc_records=spc_records,
+        shipment_source_status=shipment_source_status,
+    )
+
+    # Transaction A success: audit D3_DATA_IMPORTED before Transaction B.
+    # Per spec §8: record snapshot_types + record_counts (per type). We do
+    # NOT write report_status here because it is "pending" until Transaction B
+    # completes; writing a stale "pending" would be inaccurate if Transaction
+    # B later succeeds or fails.
+    snapshot_types = [s.snapshot_type for s in snapshots]
+    record_counts = {s.snapshot_type: s.record_count for s in snapshots}
+    db.add(
+        AuditLog(
+            table_name="capa_eightd",
+            record_id=capa_id,
+            action="D3_DATA_IMPORTED",
+            changed_fields={
+                "run_id": str(run.run_id),
+                "snapshot_types": snapshot_types,
+                "record_counts": record_counts,
+            },
+            operated_by=user.user_id,
+            operated_at=datetime.now(timezone.utc),
         )
     )
-    records = result.scalars().all()
+    await db.flush()
+    await capa_d3_budget.require_storage(db)
+    return run, snapshots
 
-    payload = []
-    for rec in records:
-        payload.append({
+
+IMPORT_SECONDS = 10
+MAX_SOURCE_ROWS = 1000
+MAX_VALUES = 12000
+MAX_FIELD_CHARS = 4096
+MAX_SNAPSHOT_BYTES = 1024 * 1024
+
+
+class _SnapshotBudget:
+    """One allowance for all four arrays, including both shipment sources."""
+
+    def __init__(self):
+        self.rows = self.values = 0
+        self.size = 8  # four [] pairs
+
+    async def collect(self, db, query, encode):
+        records = []
+        query = query.limit(MAX_SOURCE_ROWS - self.rows + 1).execution_options(yield_per=32)
+        rows = await db.stream(query)
+        try:
+            async for row in rows:
+                self.rows += 1
+                if self.rows > MAX_SOURCE_ROWS:
+                    raise HTTPException(413, "D3_ROW_LIMIT")
+                record = encode(row)
+                self.values += len(record)
+                if self.values > MAX_VALUES:
+                    raise HTTPException(413, "D3_VALUE_LIMIT")
+                if any(isinstance(v, str) and len(v) > MAX_FIELD_CHARS for v in record.values()):
+                    raise HTTPException(413, "D3_FIELD_LIMIT")
+                data = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                self.size += len(data.encode("utf-8")) + 1  # allow for comma
+                if self.size > MAX_SNAPSHOT_BYTES:
+                    raise HTTPException(413, "D3_BYTE_LIMIT")
+                records.append(record)
+        finally:
+            await rows.close()
+        return records
+
+
+async def _query_inventory(
+    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str, budget: _SnapshotBudget
+) -> list[dict]:
+    """Query inventory balance records for the factory + product line."""
+    query = (
+        select(
+            ERPInventoryBalance.balance_id, ERPInventoryBalance.material_code,
+            ERPInventoryBalance.lot_no, ERPInventoryBalance.quantity,
+            ERPInventoryBalance.unit, ERPInventoryBalance.location_code,
+        )
+        .join(ERPConnection, ERPConnection.connection_id == ERPInventoryBalance.connection_id)
+        .where(
+            ERPConnection.factory_id == factory_id,
+            ERPConnection.product_line_code == product_line_code,
+            ERPInventoryBalance.factory_id == factory_id,
+            ERPInventoryBalance.product_line_code == product_line_code,
+        )
+    )
+    def encode(rec):
+        return {
             "record_key": f"inv:{rec.balance_id}",
             "source_id": str(rec.balance_id),
             "material_code": rec.material_code,
@@ -1036,90 +1098,81 @@ async def _query_inventory(
             "unit": rec.unit or "pcs",
             "location_code": rec.location_code,
             "snapshot_type": "inventory",
-        })
+        }
 
-    return payload
+    return await budget.collect(db, query.order_by(ERPInventoryBalance.balance_id), encode)
 
 
 async def _shipment_source_status(db, factory_id, product_line_code, shipments):
+    incomplete = or_(
+        ERPSyncJob.status.is_distinct_from("completed"),
+        ERPSyncJob.checkpoint.is_(None), ERPSyncJob.completed_at.is_(None),
+    )
     jobs = (
-        await db.scalars(
-            select(ERPSyncJob)
-            .join(ERPConnection, ERPConnection.connection_id == ERPSyncJob.connection_id)
-            .where(
-                ERPSyncJob.factory_id == factory_id,
-                ERPSyncJob.data_type == "shipments",
-                ERPConnection.factory_id == factory_id,
-                ERPConnection.is_active.is_(True),
-                or_(ERPConnection.product_line_code == product_line_code, ERPConnection.product_line_code.is_(None)),
-            )
+        select(ERPSyncJob.connection_id)
+        .join(ERPConnection, ERPConnection.connection_id == ERPSyncJob.connection_id)
+        .where(
+            ERPSyncJob.factory_id == factory_id,
+            ERPSyncJob.data_type == "shipments",
+            ERPConnection.factory_id == factory_id,
+            ERPConnection.is_active.is_(True),
+            ERPConnection.product_line_code == product_line_code,
         )
-    ).all()
-    if not jobs:
+    )
+    any_jobs, failed = (await db.execute(select(jobs.exists(), jobs.where(incomplete).exists()))).one()
+    if not any_jobs:
         return None
-    if any(job.status != "completed" or not job.checkpoint or not job.completed_at for job in jobs):
+    if failed:
         return "unavailable"
     return "verified" if shipments else "verified_zero"
 
 
 async def _query_shipment(
-    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str, lot_sources: list[dict],
+    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str, budget: _SnapshotBudget, lot_sources: list[dict],
 ) -> list[dict]:
     """Query shipment records for the factory + product line."""
     # Query shipments
-    result = await db.execute(
-        select(ERPShipment).where(
-            and_(
-                ERPShipment.factory_id == factory_id,
-                or_(
-                    ERPShipment.product_line_code == product_line_code,
-                    ERPShipment.product_line_code.is_(None),
-                ),
-            )
+    query = (
+        select(
+            ERPShipment.erp_shipment_id, ERPShipment.openqms_shipment_id,
+            ERPShipment.material_code, ERPShipment.lot_no, ERPShipment.quantity,
+            ERPShipment.customer_code, ERPShipment.shipment_date,
+            func.left(ERPShipment.erp_raw_data["unit"].astext, MAX_FIELD_CHARS + 1).label("unit"),
+            func.left(ERPShipment.erp_raw_data["arrival_status"].astext, 32).label("arrival"),
+            Customer.name, Customer.segment,
+        )
+        .outerjoin(Customer, and_(
+            Customer.factory_id == factory_id, Customer.customer_code == ERPShipment.customer_code,
+        ))
+        .join(ERPConnection, ERPConnection.connection_id == ERPShipment.connection_id)
+        .where(
+            ERPConnection.factory_id == factory_id,
+            ERPConnection.product_line_code == product_line_code,
+            ERPShipment.factory_id == factory_id,
+            ERPShipment.product_line_code == product_line_code,
         )
     )
-    shipments = result.scalars().all()
+    linked_ids = set()
 
-    payload = []
-    for ship in shipments:
-        # Extract unit from erp_raw_data or default to 'unknown'
-        raw_data = ship.erp_raw_data or {}
-        unit = raw_data.get("unit", "unknown")
-
-        # Extract and validate arrival_status
-        arrival_status = raw_data.get("arrival_status", "unknown")
-        if arrival_status not in VALID_ARRIVAL_STATUSES:
-            arrival_status = "unknown"
-
-        # Get customer info
-        customer_segment = None
-        customer_name = None
-        if ship.customer_code:
-            cust_result = await db.execute(
-                select(Customer).where(
-                    Customer.factory_id == factory_id, Customer.customer_code == ship.customer_code
-                )
-            )
-            customer = cust_result.scalar_one_or_none()
-            if customer:
-                customer_segment = customer.segment
-                customer_name = customer.name
-
-        payload.append({
+    def encode(ship):
+        if ship.openqms_shipment_id is not None:
+            linked_ids.add(ship.openqms_shipment_id)
+        return {
             "record_key": f"ship:{ship.erp_shipment_id}",
             "source_id": str(ship.erp_shipment_id),
             "material_code": ship.material_code,
             "lot_no": ship.lot_no,
             "quantity": ship.quantity,
-            "unit": unit,
+            "unit": ship.unit or "unknown",
             "customer_code": ship.customer_code,
-            "customer_name": customer_name,
-            "customer_segment": customer_segment,
-            "arrival_status": arrival_status,
+            "customer_name": ship.name,
+            "customer_segment": ship.segment,
+            "arrival_status": ship.arrival if ship.arrival in VALID_ARRIVAL_STATUSES else "unknown",
             "shipment_date": str(ship.shipment_date) if ship.shipment_date else None,
             "snapshot_type": "shipment",
-        })
+        }
 
+    payload = await budget.collect(db, query.order_by(ERPShipment.erp_shipment_id), encode)
     materials_by_lot: dict[str, set[str]] = {}
     for source in lot_sources:
         lot = source.get("lot_no")
@@ -1130,9 +1183,11 @@ async def _query_shipment(
     if not known_lots:
         return payload
 
-    linked_ids = {shipment.openqms_shipment_id for shipment in shipments}
-    native_shipments = await db.execute(
-        select(ShipmentRecord, Customer)
+    native = (
+        select(
+            ShipmentRecord.shipment_id, ShipmentRecord.batch_no, ShipmentRecord.quantity,
+            ShipmentRecord.shipment_date, Customer.customer_code, Customer.name, Customer.segment,
+        )
         .join(Customer, Customer.customer_id == ShipmentRecord.customer_id)
         .where(
             ShipmentRecord.factory_id == factory_id,
@@ -1141,66 +1196,62 @@ async def _query_shipment(
             Customer.factory_id == factory_id,
         )
     )
-    for shipment, customer in native_shipments:
-        if shipment.shipment_id in linked_ids:
-            continue
-        payload.append({
+    if linked_ids:
+        native = native.where(ShipmentRecord.shipment_id.not_in(linked_ids))
+
+    def encode_native(shipment):
+        return {
             "record_key": f"shipment:{shipment.shipment_id}",
             "source_id": str(shipment.shipment_id),
             "material_code": known_lots[shipment.batch_no],
             "lot_no": shipment.batch_no,
             "quantity": shipment.quantity,
             "unit": "pcs",
-            "customer_code": customer.customer_code,
-            "customer_name": customer.name,
-            "customer_segment": customer.segment,
+            "customer_code": shipment.customer_code,
+            "customer_name": shipment.name,
+            "customer_segment": shipment.segment,
             "arrival_status": "unknown",
             "shipment_date": shipment.shipment_date.isoformat(),
             "snapshot_type": "shipment",
             "business_shipment": True,
-        })
+        }
 
+    payload.extend(await budget.collect(db, native.order_by(ShipmentRecord.shipment_id), encode_native))
     return payload
 
 
 async def _query_iqc(
-    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str
+    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str, budget: _SnapshotBudget
 ) -> list[dict]:
     """Query IQC inspection records for the factory + product line.
 
-    Filters by factory_id and product_line_code. product_line_code is nullable,
-    so records with NULL product_line_code (legacy data) are included while
-    records from other product lines are excluded.
+    Legacy rows without a product line cannot establish scope.
     """
-    result = await db.execute(
-        select(IqcInspection).where(
-            and_(
-                IqcInspection.factory_id == factory_id,
-                IqcInspection.linked_capa_id.is_(None),
-                IqcInspection.product_line_code == product_line_code,
-            )
+    query = (
+        select(
+            IqcInspection.inspection_id, IqcInspection.inspection_no, IqcInspection.supplier_id,
+            IqcInspection.part_no, IqcInspection.lot_no, IqcInspection.lot_qty,
+            IqcInspection.defect_qty, IqcInspection.inspection_result, IqcInspection.inspection_date,
+            func.left(IqcInspection.defect_description, MAX_FIELD_CHARS + 1).label("defect_description"),
+            Supplier.name,
+        )
+        .outerjoin(Supplier, and_(
+            Supplier.supplier_id == IqcInspection.supplier_id, Supplier.factory_id == factory_id,
+        ))
+        .where(
+            IqcInspection.factory_id == factory_id,
+            IqcInspection.linked_capa_id.is_(None),
+            IqcInspection.product_line_code == product_line_code,
         )
     )
-    inspections = result.scalars().all()
 
-    payload = []
-    for insp in inspections:
-        # Get supplier name
-        supplier_name = None
-        if insp.supplier_id:
-            sup_result = await db.execute(
-                select(Supplier).where(Supplier.supplier_id == insp.supplier_id)
-            )
-            supplier = sup_result.scalar_one_or_none()
-            if supplier:
-                supplier_name = supplier.name
-
-        payload.append({
+    def encode(insp):
+        return {
             "record_key": f"iqc:{insp.inspection_id}",
             "source_id": str(insp.inspection_id),
             "inspection_no": insp.inspection_no,
             "supplier_id": str(insp.supplier_id) if insp.supplier_id else None,
-            "supplier_name": supplier_name,
+            "supplier_name": insp.name,
             "part_no": insp.part_no,
             "lot_no": insp.lot_no,
             "lot_qty": insp.lot_qty,
@@ -1209,38 +1260,31 @@ async def _query_iqc(
             "inspection_result": insp.inspection_result,
             "inspection_date": str(insp.inspection_date) if insp.inspection_date else None,
             "snapshot_type": "iqc",
-        })
+        }
 
-    return payload
+    return await budget.collect(db, query.order_by(IqcInspection.inspection_id), encode)
 
 
 async def _query_spc(
-    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str
+    db: AsyncSession, factory_id: uuid.UUID, product_line_code: str, budget: _SnapshotBudget
 ) -> list[dict]:
-    """Query SPC alarm records for the factory (30-day window).
-
-    Note: SPCAlarm has FK to inspection_characteristics (ic_id).
-    We use a LEFT JOIN pattern by querying linked_capa_id first,
-    then falling back to recent alarms in the factory.
-    """
-    from datetime import timezone
-
-    thirty_days_ago = datetime.now(timezone.utc) - timedelta(days=30)
-
-    # Query SPC alarms linked to this CAPA or in the factory
-    result = await db.execute(
-        select(SPCAlarm).where(
-            and_(
-                SPCAlarm.factory_id == factory_id,
-                SPCAlarm.triggered_at >= thirty_days_ago,
-            )
+    """Resolve the alarm product line through its inspection characteristic."""
+    query = (
+        select(
+            SPCAlarm.alarm_id, SPCAlarm.ic_id, SPCAlarm.rule_no, SPCAlarm.severity,
+            SPCAlarm.status, SPCAlarm.triggered_at,
+        )
+        .join(InspectionCharacteristic, InspectionCharacteristic.ic_id == SPCAlarm.ic_id)
+        .where(
+            SPCAlarm.factory_id == factory_id,
+            InspectionCharacteristic.factory_id == factory_id,
+            InspectionCharacteristic.product_line == product_line_code,
+            SPCAlarm.triggered_at >= datetime.now(timezone.utc) - timedelta(days=30),
         )
     )
-    alarms = result.scalars().all()
 
-    payload = []
-    for alarm in alarms:
-        payload.append({
+    def encode(alarm):
+        return {
             "record_key": f"spc:{alarm.alarm_id}",
             "source_id": str(alarm.alarm_id),
             "ic_id": str(alarm.ic_id),
@@ -1249,9 +1293,9 @@ async def _query_spc(
             "status": alarm.status,
             "triggered_at": str(alarm.triggered_at),
             "snapshot_type": "spc",
-        })
+        }
 
-    return payload
+    return await budget.collect(db, query.order_by(SPCAlarm.alarm_id), encode)
 
 
 async def _promote_run(
@@ -1260,6 +1304,7 @@ async def _promote_run(
     factory_id: uuid.UUID,
     user_id: uuid.UUID,
     capa_severity: str,
+    product_line_code: str,
     inventory_records: list[dict],
     shipment_records: list[dict],
     iqc_records: list[dict],
@@ -1272,7 +1317,7 @@ async def _promote_run(
     2. Create new run with is_current=false (to avoid CHECK constraint)
     3. Create 4 snapshots linked to new run
     4. Update run status to completed with completed_at
-    5. Set is_current=true and commit
+    5. Set is_current=true. Caller flushes with audit and checks storage before commit.
 
     Returns (run, snapshots) tuple.
     """
@@ -1303,6 +1348,8 @@ async def _promote_run(
         imported_types=[],
         analysis_context={
             "capa_severity": capa_severity,
+            "source_scope_version": 1,
+            "product_line_code": product_line_code,
             "risk_mapping_version": CURRENT_RISK_MAPPING_VERSION,
             **({"shipment_source_status": shipment_source_status} if shipment_source_status else {}),
         },
@@ -1337,18 +1384,10 @@ async def _promote_run(
     # Step 4: Update run status to completed with completed_at
     run.status = "completed"
     run.completed_at = completed_at
-    run.imported_types = [s.snapshot_type for s in snapshots if s.record_count > 0 or True]
+    run.imported_types = [s.snapshot_type for s in snapshots]
 
     # Step 5: Set is_current=true (now satisfies CHECK: completed + completed_at)
     run.is_current = True
-
-    # Commit
-    await db.commit()
-
-    # Refresh to get IDs
-    for s in snapshots:
-        await db.refresh(s)
-    await db.refresh(run)
 
     return run, snapshots
 
@@ -1584,7 +1623,7 @@ async def _advice_phase1_create_running(db, capa_id, report_id, user):
     if report is None or report.status != "done":
         return {"status": "failed", "error": "report_not_done"}, None
 
-    run = await db.get(CapaD3ImportRun, report.run_id)
+    run = await _scoped_run(db, report.run_id)
     if run is None or run.capa_id != capa_id:
         return {"status": "failed", "error": "capa_mismatch"}, None
 
@@ -1804,7 +1843,7 @@ async def _advice_phase3_cas(db, capa_id, report_id, gen_id, attempt_token, phas
     )
 
     report = await db.get(CapaD3ImpactReport, report_id)
-    run = await db.get(CapaD3ImportRun, report.run_id) if report else None
+    run = await _scoped_run(db, report.run_id) if report else None
 
     superseded = (
         report is None
@@ -2091,7 +2130,7 @@ async def adopt_advice(db, capa_id, advice_id, decision, adopted_text, user):
     if report is None:
         raise LookupError("报告不存在")
 
-    run = await db.get(CapaD3ImportRun, report.run_id)
+    run = await _scoped_run(db, report.run_id)
     if run is None or run.capa_id != capa_id:
         raise LookupError("建议不属于该 CAPA")
 
@@ -2232,7 +2271,7 @@ async def record_execution(
     if report is None:
         raise LookupError("报告不存在")
 
-    run = await db.get(CapaD3ImportRun, report.run_id)
+    run = await _scoped_run(db, report.run_id)
     if run is None or run.capa_id != capa_id:
         raise LookupError("报告不属于该 CAPA")
 
@@ -2361,7 +2400,7 @@ async def update_execution(
     if report is None:
         raise LookupError("报告不存在")
 
-    run = await db.get(CapaD3ImportRun, report.run_id)
+    run = await _scoped_run(db, report.run_id)
     if run is None or run.capa_id != capa_id:
         raise LookupError("执行记录不属于该 CAPA")
 

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import Module, PermissionLevel, get_user_permission
@@ -14,6 +16,9 @@ from app.services.agent import gateway, guardrails, pi_agent, provider_adapter
 from app.services.agent.audit import write_audit
 from app.services.agent.delivery import chat_delivery
 from app.services.agent.registry import TOOL_REGISTRY, AgentContext
+from app.services.capa_current_access import current_module_access
+from app.services.egress_guard import with_delivery_guard
+from app.services.search_budget import MAX_OUTPUT_TOKENS, MAX_PROMPT_BYTES, agent_turn_slot, reserve_agent_turn
 
 
 @dataclass
@@ -31,8 +36,43 @@ _SYSTEM_PROMPT = (
 _MAX_ITER = 6
 
 
+async def session_access(db, user, factory_id=None, session=None):
+    """Reload identity and grants, never trust the role cached at request start."""
+    levels, factories, _ = await current_module_access(
+        db, SimpleNamespace(user=user), Module.AGENT_TASK, PermissionLevel.CREATE,
+    )
+    allowed = factories.accessible_factory_ids
+    if factory_id is not None and allowed is not None and factory_id not in allowed:
+        raise PermissionError
+    if session is not None:
+        binding = db.info.get("tenant_binding")
+        tenant = binding.schema_name if binding else "public"
+        if session.tenant_schema != tenant or not await db.scalar(select(AgentSession.session_id).where(
+            AgentSession.session_id == session.session_id,
+            AgentSession.factory_id == factory_id,
+            AgentSession.user_id == user.user_id,
+            AgentSession.tenant_schema == tenant,
+            AgentSession.status == "active",
+        )):
+            raise PermissionError
+    return levels, allowed
+
+
 async def run_message(db, session, user, redis, user_message: str) -> RunResult:
+    await session_access(db, user, session.factory_id, session)
+    # Charge before Pi startup. Provider/transaction failures do not refund usage.
+    async with agent_turn_slot(db, session.tenant_schema, user.user_id):
+        result = await _run_admitted(db, session, user, user_message)
+    await session_access(db, user, session.factory_id, session)
+    return result
+
+
+async def _run_admitted(db, session, user, user_message: str) -> RunResult:
     ctx = await build_context(db, session, user)
+
+    async def require_session():
+        levels, _ = await session_access(db, user, ctx.factory_id, session)
+        ctx.permission_levels = levels
 
     # guardrails: input
     gr = guardrails.check_input(user_message)
@@ -49,7 +89,7 @@ async def run_message(db, session, user, redis, user_message: str) -> RunResult:
     db.add(AgentMessage(message_id=uuid.uuid4(), session_id=session.session_id,
                         factory_id=session.factory_id, role="user", content=user_message))
 
-    pc = await provider_adapter.build_client(db)
+    pc = replace(await provider_adapter.build_client(db), max_output_tokens=MAX_OUTPUT_TOKENS)
     specs = list(TOOL_REGISTRY.values())
     tools = provider_adapter.tools_schema_for(pc, specs)
     # P0 minimal: system + current user message (short-term history can be prepended in P2)
@@ -65,7 +105,14 @@ async def run_message(db, session, user, redis, user_message: str) -> RunResult:
         if anthropic_results:
             messages.append({"role": "user", "content": list(anthropic_results)})
             anthropic_results.clear()
-        turn = await provider_adapter.chat_with_tools(pc, messages, tools)
+        if len(json.dumps([messages, tools], ensure_ascii=False).encode("utf-8")) > MAX_PROMPT_BYTES:
+            raise pi_agent.PiUnavailable()
+        if index:
+            await require_session()
+            await reserve_agent_turn(db, ctx.tenant_schema, ctx.user_id)
+        turn = await with_delivery_guard(
+            require_session, lambda: provider_adapter.chat_with_tools(pc, messages, tools),
+        )
         if not turn.tool_calls:
             return chat_delivery(turn.content, pending=bool(pending))
         if pc.provider == "openai":
@@ -89,6 +136,7 @@ async def run_message(db, session, user, redis, user_message: str) -> RunResult:
         return [{"name": "invoke", "call": c} for c in turn.tool_calls]
 
     async def execute(issued):
+        await require_session()
         call = issued["call"]
         result = await gateway.invoke(ctx, call["name"], call.get("arguments") or {})
         if result.status == "pending" and result.action_id:
@@ -102,6 +150,7 @@ async def run_message(db, session, user, redis, user_message: str) -> RunResult:
 
     delivery = await pi_agent.run_agent(["invoke"], infer, execute, max_turns=_MAX_ITER + 1, timeout=120)
 
+    await require_session()
     # guardrails: output (sanitize before persisting/returning)
     assistant_text = guardrails._redact(delivery.message, ctx.factory_id)
 

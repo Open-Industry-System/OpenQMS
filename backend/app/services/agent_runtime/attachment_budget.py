@@ -1,12 +1,14 @@
 """Retention admission. The caller owns every transaction and the file lifecycle."""
 from pathlib import Path
 from shutil import disk_usage
+from uuid import UUID
 
 from sqlalchemy import case, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.agent_task_attachment import AgentTaskAttachment as File
+from app.services.platform_login_limiter import login_key
 
 MIB = 1024 * 1024
 # Limits are independent of the per-task and in-flight limits.
@@ -14,11 +16,46 @@ USER_LIMIT = (25, 250 * MIB)
 TENANT_LIMIT = (250, 2048 * MIB)
 DEPLOYMENT_LIMIT = (2000, 8192 * MIB)
 MIN_FREE = 128 * MIB
+# File quotas are released after unlink. Attempts and historical metadata
+# must stay bounded even when every upload fails or is immediately deleted.
+TASK_HISTORY_LIMIT = 128
+USER_ATTEMPTS_PER_HOUR = 60
+TENANT_ATTEMPTS_PER_HOUR = 600
+DEPLOYMENT_ATTEMPTS_PER_HOUR = 2400
 RETAINED = ("scanning", "promoting", "available", "purging")
 
 
 class AttachmentCapacityError(ValueError):
     """No upload capacity. Do not expose other tenants' usage."""
+
+
+class AttachmentAttemptLimit(AttachmentCapacityError):
+    """The caller must wait before starting another upload."""
+
+
+_CHARGE = text("""
+    INSERT INTO public.platform_login_attempts AS a (key_kind, key_hash, attempts, expires_at)
+    VALUES ('task-file', :key, 1, statement_timestamp() + interval '1 hour')
+    ON CONFLICT (key_kind, key_hash) DO UPDATE SET
+        attempts = CASE WHEN a.expires_at <= statement_timestamp() THEN 1 ELSE a.attempts + 1 END,
+        expires_at = CASE WHEN a.expires_at <= statement_timestamp()
+            THEN excluded.expires_at ELSE a.expires_at END
+    WHERE a.expires_at <= statement_timestamp() OR a.attempts < :cap
+    RETURNING attempts
+""")
+
+
+async def charge_attempt(db: AsyncSession, user_id: UUID) -> None:
+    """Use fixed server-derived keys, never task IDs or client metadata."""
+    binding = db.info.get("tenant_binding")
+    tenant = binding.tenant_id if binding else "single"
+    for key, cap in (
+        (f"user/{tenant}/{user_id}", USER_ATTEMPTS_PER_HOUR),
+        (f"tenant/{tenant}", TENANT_ATTEMPTS_PER_HOUR),
+        ("deployment", DEPLOYMENT_ATTEMPTS_PER_HOUR),
+    ):
+        if await db.scalar(_CHARGE, {"key": login_key(key), "cap": cap}) is None:
+            raise AttachmentAttemptLimit("attachment attempt limit reached")
 
 
 def _check(files, used, limit, requested):

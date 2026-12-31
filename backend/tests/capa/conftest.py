@@ -30,12 +30,42 @@ from app.models.product_line import ProductLine
 from app.models.spc import InspectionCharacteristic, SPCAlarm
 from app.models.supplier import Supplier
 from app.models.user import User
+from app.services import capa_d3_budget
 from app.services.agent import provider_adapter
 from app.services.agent.provider_adapter import ProviderNotConfiguredError
 from app.services.capa_d3_containment_service import (
     generate_impact_report,
     import_containment_data,
 )
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def isolated_counters(request, monkeypatch):
+    """Each DB test gets its own counter namespace across all its connections."""
+    keys = set()
+    if "db" not in request.fixturenames and "sessionmaker" not in request.fixturenames:
+        yield keys
+        return
+    sessionmaker = request.getfixturevalue("sessionmaker")
+    tag = uuid.uuid4().hex
+    original = capa_d3_budget.login_key
+
+    def key(value):
+        digest = original(tag + value)
+        keys.add(digest)
+        return digest
+
+    monkeypatch.setattr(capa_d3_budget, "login_key", key)
+    try:
+        yield keys
+    finally:
+        if keys:
+            async with sessionmaker() as session:
+                await session.execute(text("""
+                    DELETE FROM public.platform_login_attempts
+                    WHERE key_kind='d3-import' AND key_hash=ANY(:keys)
+                """), {"keys": list(keys)})
+                await session.commit()
 
 
 # ===== Test-only helpers =====
@@ -164,6 +194,7 @@ async def _seed_d3_source_data(db: AsyncSession, factory_id: uuid.UUID, user_id:
         connector_type="mock",
         config={},
         factory_id=factory_id,
+        product_line_code="DC-DC-100",
         created_by=user_id,
     )
     db.add(erp_conn)
@@ -179,6 +210,7 @@ async def _seed_d3_source_data(db: AsyncSession, factory_id: uuid.UUID, user_id:
         quantity=100.0,
         unit="pcs",
         factory_id=factory_id,
+        product_line_code="DC-DC-100",
     )
     db.add(inv)
     await db.flush()
@@ -205,6 +237,7 @@ async def _seed_d3_source_data(db: AsyncSession, factory_id: uuid.UUID, user_id:
         lot_no="L1",
         quantity=30,
         factory_id=factory_id,
+        product_line_code="DC-DC-100",
         erp_raw_data={"arrival_status": arrival_status, "unit": "pcs"},
     )
     db.add(shipment)
@@ -322,6 +355,7 @@ async def capa_d3_imported_huge(db: AsyncSession, capa_d3_setup, monkeypatch):
             quantity=1.0,
             unit="pcs",
             factory_id=capa.factory_id,
+            product_line_code=capa.product_line_code,
         )
         db.add(inv)
     await db.flush()
@@ -554,6 +588,7 @@ async def capa_d3_two_shipment_batches_report(db: AsyncSession, capa_d3_setup, m
         connector_type="mock",
         config={},
         factory_id=capa.factory_id,
+        product_line_code=capa.product_line_code,
         created_by=user.user_id,
     )
     db.add(erp_conn)
@@ -569,6 +604,7 @@ async def capa_d3_two_shipment_batches_report(db: AsyncSession, capa_d3_setup, m
         quantity=100.0,
         unit="pcs",
         factory_id=capa.factory_id,
+        product_line_code=capa.product_line_code,
     )
     inv2 = ERPInventoryBalance(
         balance_id=uuid.uuid4(),
@@ -579,6 +615,7 @@ async def capa_d3_two_shipment_batches_report(db: AsyncSession, capa_d3_setup, m
         quantity=50.0,
         unit="pcs",
         factory_id=capa.factory_id,
+        product_line_code=capa.product_line_code,
     )
     db.add(inv1)
     db.add(inv2)
@@ -614,6 +651,7 @@ async def capa_d3_two_shipment_batches_report(db: AsyncSession, capa_d3_setup, m
         lot_no="L1",
         quantity=30,
         factory_id=capa.factory_id,
+        product_line_code=capa.product_line_code,
         erp_raw_data={"arrival_status": "signed", "unit": "pcs"},
     )
     shipment2 = ERPShipment(
@@ -626,6 +664,7 @@ async def capa_d3_two_shipment_batches_report(db: AsyncSession, capa_d3_setup, m
         lot_no="L2",
         quantity=20,
         factory_id=capa.factory_id,
+        product_line_code=capa.product_line_code,
         erp_raw_data={"arrival_status": "in_transit", "unit": "pcs"},
     )
     db.add(shipment1)
@@ -655,6 +694,7 @@ async def capa_d3_two_shipment_batches_report(db: AsyncSession, capa_d3_setup, m
         defect_description="scratch",
         inspection_result="reject",
         factory_id=capa.factory_id,
+        product_line_code=capa.product_line_code,
     )
     db.add(iqc)
     await db.flush()

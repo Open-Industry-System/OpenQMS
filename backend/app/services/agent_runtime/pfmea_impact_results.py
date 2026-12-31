@@ -1,10 +1,10 @@
 """Internal R7 result publication within the caller's transaction."""
 
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
-import json
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
@@ -12,7 +12,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.agent_pfmea_impact import (
-    AgentPfmeaImpactBinding, AgentPfmeaImpactReceipt, AgentPfmeaImpactResultReceipt,
+    AgentPfmeaImpactBinding,
+    AgentPfmeaImpactReceipt,
+    AgentPfmeaImpactResultReceipt,
 )
 from app.models.agent_plugin import AgentPluginInstallation
 from app.models.agent_runtime_event import AgentResult
@@ -21,7 +23,13 @@ from app.models.audit import AuditLog
 from app.schemas.pfmea_impact import ImpactSourceRef
 from app.services.agent_runtime import pfmea_impact_tasks, task_updates
 from app.services.agent_runtime.pfmea_impact_completion import (
-    Analysis, Assessment, CompletionError, Conclusion, EvidenceVerifier, MeasureKey, NodeAdjustment,
+    Analysis,
+    Assessment,
+    CompletionError,
+    Conclusion,
+    EvidenceVerifier,
+    MeasureKey,
+    NodeAdjustment,
     validate_completion,
 )
 
@@ -152,10 +160,11 @@ def _submission_payload(submission: ImpactResultSubmission) -> tuple[dict, str]:
 
 
 async def _lock_publication(db: AsyncSession, scope: PublicationScope):
-    # Re-read after waits in the established mutation order.
+    # Keep the runtime's shared installation fence without a lock upgrade.
+    # Publication writes only the individually locked task and run.
     installation = await db.scalar(select(AgentPluginInstallation).where(
         AgentPluginInstallation.installation_id == scope.installation_id,
-    ).with_for_update().execution_options(populate_existing=True))
+    ).with_for_update(read=True).execution_options(populate_existing=True))
     task = await db.scalar(select(AgentTask).where(
         AgentTask.task_id == scope.task_id,
     ).with_for_update().execution_options(populate_existing=True))

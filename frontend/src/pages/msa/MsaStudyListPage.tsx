@@ -46,7 +46,7 @@ export default function MsaStudyListPage() {
   const [deleting, setDeleting] = useState(false);
   const { t: tc } = useTranslation("common");
   const _user = useAuthStore((s) => s.user);
-  const { canEdit } = usePermission();
+  const { canCreate, canEdit } = usePermission();
 
   const [studies, setStudies] = useState<MsaStudyOverview[]>([]);
   const [loading, setLoading] = useState(false);
@@ -264,7 +264,7 @@ export default function MsaStudyListPage() {
         title={t("study.title")}
         extra={
           <Space>
-            {canEdit('msa') && (
+            {canCreate('msa') && (
               <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateModalOpen(true)}>
                 {t("study.new")}
               </Button>

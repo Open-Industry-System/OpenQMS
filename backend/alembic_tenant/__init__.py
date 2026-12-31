@@ -26,7 +26,8 @@ REVIEWED_REVISIONS = (
     "tv022_r6_local_snapshot", "tv023_r6_legacy_capture", "tv024_r6_local_capa_sources",
     "tv015_module_gate_evidence", "tv016_agent_product_gates", "tv025_r6_main_merge",
     "tv026_security_scope", "tv027_spc_window", "tv028_mes_scope",
-    "tv026_r7_pfmea_impact", "tv029_r7_security_merge",
+    "tv026_r7_pfmea_impact", "tv029_r7_security_merge", "tv030_fmea_decisions",
+    "tv029_d3_history", "tv031_r7_d3_merge",
 )
 
 

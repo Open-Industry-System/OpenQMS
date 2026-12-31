@@ -72,8 +72,7 @@ async def _assemble_d3(db: AsyncSession, capa: CAPAEightD) -> str:
         run = await db.scalar(
             select(CapaD3ImportRun)
             .where(
-                CapaD3ImportRun.capa_id == capa.report_id,
-                CapaD3ImportRun.factory_id == capa.factory_id,
+                CapaD3ImportRun.in_scope(capa),
                 CapaD3ImportRun.is_current == True,  # noqa: E712
             )
             .limit(1)

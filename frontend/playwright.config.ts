@@ -3,7 +3,7 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e/specs",
   // Owned-runtime acceptance uses its own configuration and fixture.
-  testIgnore: ["**/characteristic-correction.spec.ts", "**/r7-pfmea-impact.spec.ts"],
+  testIgnore: ["**/characteristic-correction.spec.ts", "**/r7-pfmea-impact.spec.ts", "**/r7-auto-impact.spec.ts"],
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

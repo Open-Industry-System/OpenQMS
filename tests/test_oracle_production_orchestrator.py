@@ -89,17 +89,11 @@ def test_pre_host_failure_keeps_safe_stage_when_test_cleanup_also_fails(local_co
         ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     monkeypatch.setattr(local, 'validate', lambda _: local_config.copy())
     monkeypatch.setattr(local, 'revalidate', lambda _: None)
-    original_run = local.run
-
-    def run(argv, **kwargs):
-        if argv[:3] == ['python3.11', '-m', 'venv'] or argv[1:4] == ['-m', 'pip', 'install']:
-            return b''
-        return original_run(argv, **kwargs)
+    monkeypatch.setattr(local, 'prepare_release_python', lambda private: 'isolated-python')
 
     def fail(*args):
         raise RuntimeError('sensitive synthetic subprocess output')
 
-    monkeypatch.setattr(local, 'run', run)
     monkeypatch.setattr(local, 'create_test_database', fail)
     monkeypatch.setattr(local, 'cleanup_test', fail)
     monkeypatch.setattr(local, 'wait_for_lease', lambda _: pytest.fail('must not reach the host'))
@@ -134,7 +128,10 @@ def test_temporary_release_runner_imports_trusted_virtualenv_dependency(local_co
         Path(argv[argv.index('-S') + 1]).touch()
         return types.SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda **kwargs: 0)
 
-    # Only the tunnel is simulated; venv creation and Python imports are real.
+    # Simulate the tunnel and BuildKit export, but run the venv and imports.
+    monkeypatch.setenv('GH_TOKEN', 'synthetic-token')
+    monkeypatch.setenv('ORACLE_SSH_KEY', local_config['ORACLE_SSH_KEY'])
+    monkeypatch.setenv('PIP_INDEX_URL', 'https://unexpected.invalid')
     monkeypatch.setattr(local, 'subprocess', types.SimpleNamespace(
         Popen=tunnel, run=subprocess.run, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
         TimeoutExpired=subprocess.TimeoutExpired))
@@ -144,15 +141,26 @@ def test_temporary_release_runner_imports_trusted_virtualenv_dependency(local_co
         pass
 
     def run(argv, **kwargs):
-        if argv[:3] == ['python3.11', '-m', 'venv']:
-            subprocess.run([sys.executable, '-m', 'venv', '--without-pip', argv[3]], check=True)
-            python = Path(argv[3]) / 'bin/python'
-            site = subprocess.check_output([str(python), '-c',
-                'import sysconfig; print(sysconfig.get_path("purelib"))'], text=True).strip()
-            (Path(site) / 'openqms_release_dependency_probe.py').write_text('VALUE = 42\n')
+        assert 'pip' not in argv
+        if argv[0] == 'python3.11' or argv[:3] == ['docker', 'buildx', 'build'] or '-I' in argv:
+            assert set(kwargs['env']) == {'PATH', 'HOME'}
+            assert not list(Path(kwargs['env']['HOME']).iterdir())
+            assert {p.name for p in kwargs['cwd'].iterdir()} == {'Dockerfile', 'requirements.lock'}
+            for source in kwargs['cwd'].iterdir():
+                assert source.read_bytes() == (ROOT / 'backend' / source.name).read_bytes()
+        if argv[0] == 'python3.11':
+            assert argv[1:-1] == ['-I', '-m', 'venv', '--without-pip']
+            return original_run([sys.executable, *argv[1:]], **kwargs)
+        if argv[:3] == ['docker', 'buildx', 'build']:
+            assert argv[3:7] == ['--target', 'release-dependencies', '--build-arg',
+                                 'PIP_INDEX_URL=https://pypi.org/simple']
+            assert argv[-1] == '.' and argv[-3] == '--output'
+            dest = Path(argv[-2].removeprefix('type=local,dest='))
+            assert dest.parts[-3:] == ('lib', 'python3.11', 'site-packages')
+            site = dest.parents[1] / f'python{sys.version_info.major}.{sys.version_info.minor}' / 'site-packages'
+            for module_name in ('alembic', 'asyncpg', 'psycopg', 'sqlalchemy', 'openqms_release_dependency_probe'):
+                (site / (module_name + '.py')).write_text('VALUE = 42\n')
             return b''
-        if argv[1:4] == ['-m', 'pip', 'install']:
-            return b''  # The fixture dependency is already installed without network access.
         if argv[0] == 'make':
             runner = Path(argv[argv.index('-C') + 1])
             result = subprocess.run([str(runner / 'backend/.venv/bin/python'), '-c',
@@ -594,3 +602,144 @@ def test_postgres_rollout_uses_trusted_overlay_and_only_active_services(host, fa
     compose = [args for args in calls if args[0] == 'compose']
     assert len(compose) == (2 if fail else 1)
     assert all(str(control / 'docker-compose.postgres.yml') in args for args in compose)
+
+
+def test_dependency_build_failure_stops_before_database_or_ssh(local_config, monkeypatch):
+    local = module('deploy-oracle-release')
+    local_config['RELEASE_SHA'] = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    monkeypatch.setattr(local, 'validate', lambda _: local_config.copy())
+    monkeypatch.setattr(local, 'revalidate', lambda _: None)
+    original_run = local.run
+    attempted = []
+
+    def run(argv, **kwargs):
+        if argv[0] == 'python3.11':
+            return b''
+        if argv[:3] == ['docker', 'buildx', 'build']:
+            attempted.append(argv)
+            raise RuntimeError('untrusted output')
+        assert argv[0] not in ('docker', 'ssh') and 'pip' not in argv
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(local, 'run', run)
+    monkeypatch.setattr(local, 'create_test_database', lambda *_: pytest.fail('database reached'))
+    with pytest.raises(local.RunnerStepError) as err:
+        local.deploy()
+    assert len(attempted) == 1
+    assert str(err.value) == 'Oracle release stopped at runner trusted Python setup'
+
+
+BUILD_INPUTS = ('backend/Dockerfile', 'backend/requirements.lock', 'frontend/Dockerfile.prod',
+                'frontend/Dockerfile.prod.dockerignore', 'frontend/package.json', 'frontend/package-lock.json')
+
+
+@pytest.mark.parametrize('changed', BUILD_INPUTS)
+def test_unreviewed_production_build_inputs_fail_before_docker(tmp_path, monkeypatch, changed):
+    remote = module('oracle-production-remote')
+    monkeypatch.setattr(remote, 'BASE', tmp_path)
+    release = remote.Release(SHA, 'b' * 64, 'c' * 64)
+    monkeypatch.setattr(release, 'verify', lambda: None)
+    monkeypatch.setattr(remote, 'run', lambda *_: pytest.fail('must reject before Docker'))
+    approved = (ROOT / 'scripts/oracle-controller-files.txt').read_text().splitlines()
+    for filename in BUILD_INPUTS:
+        assert filename in approved
+        for directory in (release.source, release.control):
+            path = directory / filename
+            path.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(ROOT / filename, path)
+    (release.source / changed).write_text('not approved')
+    with pytest.raises(ValueError, match='differs from trusted controller'):
+        release.build()
+
+
+@pytest.mark.parametrize('fault', [None, 'demo-off', 'absent', 'foreign-network', 'unbounded', 'remote', 'policy-drift'])
+def test_production_uses_only_verified_builder_for_each_image(tmp_path, monkeypatch, fault):
+    remote = module('oracle-production-remote')
+    release = remote.Release(SHA, 'b' * 64, 'c' * 64)
+    monkeypatch.setattr(release, 'verify', lambda: None)
+    monkeypatch.setattr(release, 'image_ids', lambda: NEW)
+    monkeypatch.setattr(remote, 'digest', lambda _: 'trusted')
+    release.control = ROOT
+    monkeypatch.setattr(remote.Path, 'is_dir', lambda _: True)
+    monkeypatch.setenv('SECRET_KEY', 'cannot-enter-build')
+    monkeypatch.setenv('BUILDX_BUILDER', 'ambient')
+    public = dict(VITE_PUBLIC_DEMO_ENABLED='true', VITE_PUBLIC_DEMO_USERNAME='viewer',
+                  VITE_PUBLIC_DEMO_PASSWORD='demo', VITE_PUBLIC_DEMO_ADDITIONAL_ACCOUNTS='[]',
+                  VITE_A7S_ENABLED='true')
+    if fault == 'demo-off':
+        public['VITE_PUBLIC_DEMO_ENABLED'] = 'false'
+    spec = dict(services=dict(web=dict(build=dict(args=dict(public, RELEASE_SHA=SHA)),
+                                       environment=dict(SECRET_KEY='cannot-enter-build'))))
+    def config(*args):
+        assert args == ('config', '--format', 'json')
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(spec).encode())
+    monkeypatch.setattr(release, 'compose', config)
+    builds = []
+    policies = []
+    def policy():
+        policies.append(True)
+        if len(policies) == 2 and fault == 'policy-drift':
+            raise ValueError('changed rules')
+    monkeypatch.setattr(remote, 'require_routed_filter', policy, raising=False)
+    network = 'openqms-preview-build'
+    builder = 'openqms-preview-builder'
+    def run(argv, *, env=None):
+        def result(payload):
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([payload]).encode())
+        if argv[:3] == ['docker', 'context', 'inspect']:
+            return result(dict(Name='default', Endpoints=dict(docker=dict(Host='unix:///var/run/docker.sock'))))
+        if argv[:3] == ['docker', 'network', 'inspect']:
+            edge = argv[3] == 'openqms-preview-edge'
+            return result(dict(Name=argv[3], Id='d'*64, Driver='bridge', EnableIPv6=False, Internal=False,
+                               Options={'com.docker.network.bridge.name': 'br-oq-edge' if edge else 'br-oq-build'},
+                               Containers={'e'*64: {}}, IPAM=dict(Driver='default', Config=[remote.EDGE_IPAM])))
+        if argv[:2] == ['docker', 'inspect']:
+            if fault == 'absent':
+                raise RuntimeError('builder missing')
+            networks = {network: dict(NetworkID='d'*64)}
+            if fault == 'foreign-network':
+                networks['bridge'] = {}
+            limits = dict(NetworkMode=network, CpuQuota=0, CpuPeriod=0, NanoCpus=2000000000,
+                          PidsLimit=512, Memory=0 if fault == 'unbounded' else 2147483648)
+            return result(dict(HostConfig=limits, NetworkSettings=dict(Networks=networks),
+                               State=dict(Running=True), Id='e'*64, Name='/buildx_buildkit_'+builder+'0'))
+        if argv == ['docker', 'buildx', 'inspect', builder]:
+            endpoint = 'ssh://other' if fault == 'remote' else 'default'
+            output = (f'Name: {builder}\nDriver: docker-container\nNodes:\nName: {builder}0\n'
+                      f'Endpoint: {endpoint}\nStatus: running\nDriver Options: network="{network}"\n')
+            return subprocess.CompletedProcess(argv, 0, stdout=output.encode())
+        assert argv[:6] == ['docker', 'buildx', 'build', '--builder', builder, '--load']
+        assert not {'--secret', '--ssh', '--allow', '--env-file', '--network'} & set(argv)
+        assert 'cannot-enter-build' not in repr((argv, env)) and 'ambient' not in repr((argv, env))
+        assert env is not None and set(env) <= {'PATH', 'HOME'}
+        assert 'RELEASE_SHA='+SHA in argv
+        builds.append(argv)
+    monkeypatch.setattr(remote, 'run', run)
+    if fault not in (None, 'demo-off'):
+        with pytest.raises((ValueError, RuntimeError)):
+            release.build()
+        assert len(builds) == (1 if fault == 'policy-drift' else 0)
+    else:
+        assert release.build() == NEW
+        assert len(policies) == 2
+        backend, web = builds
+        assert 'openqms-backend:prod' in backend and 'OPENQMS_BUILD_PROFILE=production' in backend
+        assert 'PIP_INDEX_URL=https://pypi.org/simple' in backend
+        assert 'openqms-web:prod' in web
+        if fault == 'demo-off':
+            assert not any(arg.startswith('VITE_') for arg in web)
+        else:
+            assert all(f'{key}={value}' in web for key, value in public.items())
+
+
+@pytest.mark.parametrize('change', [
+    {'resolved': 'https://example.org/library.tgz'}, {'link': True},
+    {'integrity': ''}, {'integrity': 'sha512-short'}, {'version': '../different'},
+])
+def test_production_refuses_unverified_dependency_sources(change):
+    remote = module('oracle-production-remote')
+    lock = json.loads((ROOT / 'frontend/package-lock.json').read_text())
+    lock['packages']['node_modules/axios'].update(change)
+    with pytest.raises(ValueError, match='unapproved production web dependency'):
+        remote.verify_web_lock(lock)

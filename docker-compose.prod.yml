@@ -1,6 +1,6 @@
 services:
   db:
-    image: pgvector/pgvector:pg15
+    image: pgvector/pgvector:pg15@sha256:a5d6858530e7969de86f546e075b1abb7fb875d002a7b3053154576ab7811a1a
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -25,7 +25,7 @@ services:
         max-file: "3"
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     user: redis
     restart: unless-stopped
     environment:
@@ -56,7 +56,7 @@ services:
         max-file: "3"
 
   neo4j:
-    image: neo4j:5-community
+    image: neo4j:5-community@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5
     restart: unless-stopped
     environment:
       NEO4J_AUTH: ${NEO4J_USER}/${NEO4J_PASSWORD}
@@ -134,6 +134,7 @@ services:
     tmpfs:
       - /tmp:size=268435456,mode=1777,nosuid,nodev
     image: openqms-backend:prod
+    pull_policy: never
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -210,6 +211,7 @@ services:
 
   graph-worker:
     image: openqms-backend:prod
+    pull_policy: never
     restart: unless-stopped
     command:
       - python
@@ -242,6 +244,7 @@ services:
 
   web:
     image: openqms-web:prod
+    pull_policy: never
     build:
       context: .
       dockerfile: frontend/Dockerfile.prod

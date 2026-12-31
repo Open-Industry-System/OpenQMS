@@ -263,6 +263,9 @@ def test_pr_notification_permissions(name):
     from yaml import safe_load
     config = safe_load((Path(__file__).parents[1] / f'.github/workflows/{name}.yml').read_text())
     permissions = config['jobs']['deploy']['permissions'] if name == 'oracle-deploy' else config['permissions']
+    if name == 'pr-preview-acceptance':
+        assert permissions == {}
+        permissions = config['jobs']['reconcile']['permissions']
     assert permissions['pull-requests'] == 'write'
     assert permissions['issues'] == 'read'
     assert permissions['contents'] == 'read'
@@ -275,16 +278,20 @@ def test_metadata_error_preserves_plan_result_and_blocks_acceptance(monkeypatch,
     from unittest.mock import Mock
     import sys
 
-    pr = dict(number=42, head={'sha': 'a' * 40}, body=body)
+    pr = dict(number=42, head={'sha': 'a' * 40}, body=body, state='open',
+              base={'ref': 'main', 'sha': 'b' * 40})
     api = Mock(repo='owner/repo')
-    api.get.return_value = dict(pr, state='open', base={'ref': 'main'})
+    api.get.return_value = pr
+    api.latest_statuses.return_value = {}
     api.pages.side_effect = [[pr], PermissionError('metadata unavailable')]
     api.notice.side_effect = [None, PermissionError('metadata unavailable')]
     monkeypatch.setattr(m, 'API', lambda: api)
     monkeypatch.setattr(sys, 'argv', ['pr-preview-acceptance.py'])
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(tmp_path / 'summary'))
+    monkeypatch.setenv('GITHUB_SERVER_URL', 'https://github.com')
 
-    m.main()
+    with pytest.raises(RuntimeError, match='协调失败'):
+        m.main()
 
     states = {context: state for (_, context, state, _), _kwargs in api.status.call_args_list}
     assert states == {m.PLAN: expected, m.ACCEPT: 'pending'}
@@ -1018,21 +1025,24 @@ def candidate(files, **updates):
               user=dict(login='alice'), state='open', labels=[], changed_files=len(files), body='')
     pr.update(updates)
     api = Mock(repo='owner/repo')
-    api.get.side_effect = {
+    responses = {
         '/pulls/7': pr,
+        '/git/ref/heads/main': dict(object=dict(sha='b'*40)),
         '/compare/' + 'b'*40 + '...' + 'a'*40 + '?per_page=1': dict(files=files),
         '/collaborators/alice/permission': dict(permission='write'),
-    }.__getitem__
+    }
+    api.get.side_effect = lambda path: dict(artifacts=[]) if path.startswith('/actions/artifacts?') else responses[path]
     return api, pr
 
 
 @pytest.mark.parametrize('path', ['frontend/src/pages/Editor.tsx', 'frontend/src/pages/Editor.css',
                                   'backend/app/api/export.py', 'backend/app/state_machines/capa.py',
-                                  'backend/app/services/roles.py', '.github/workflows/test.yml',
-                                  'scripts/pr-acceptance-policy.py', 'unknown.bin'])
+                                  'backend/app/services/roles.py', '.github/workflows/unknown.sh',
+                                  'scripts/pr-acceptance-policy.py.bak', 'unknown.bin'])
 def test_mixed_pr_requires_human_even_with_auto_label(path, monkeypatch):
     monkeypatch.delenv('ORACLE_SHARED_TEST_ENABLED', raising=False)
-    api, pr = candidate([change('README.md'), change(path, status='removed')], labels=[dict(name='auto-acceptance')])
+    api, pr = candidate([change('scripts/pr-acceptance-policy.py', '@@ -1 +1 @@\n-old\n+new'),
+                         change(path, '@@ -1 +0,0 @@\n-old', status='removed')], labels=[dict(name='auto-acceptance')])
     m.route_acceptance(api, pr, [])
     assert api.classification_label.call_args.args[1].label == 'needs-human-acceptance'
     assert path in api.notice.call_args_list[0].args[1]
@@ -1042,7 +1052,8 @@ def test_mixed_pr_requires_human_even_with_auto_label(path, monkeypatch):
 @pytest.mark.parametrize('body', ['', BODY, '请填写'])
 def test_auto_path_never_needs_plan_or_deployment(body, monkeypatch):
     monkeypatch.setenv('ORACLE_SHARED_TEST_ENABLED', 'true')
-    api, pr = candidate([change('docs/guide.md'), change('backend/tests/test_input.py'),
+    api, pr = candidate([change('.github/workflows/old.yml', '@@ -1 +0,0 @@\n-old', status='removed'),
+                         change('docs/guide.md'), change('backend/tests/test_input.py'),
                          change('frontend/src/pages/Editor.test.tsx'), change('docker/clamav/clamd.conf')], body=body)
     summary = []
     m.route_acceptance(api, pr, summary)

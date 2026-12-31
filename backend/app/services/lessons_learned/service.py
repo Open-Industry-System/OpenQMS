@@ -12,6 +12,7 @@ from app.models.fmea import FMEADocument
 from app.models.recommendation_cache import RecommendationCache
 from app.models.user import User
 from app.schemas.lessons_learned import LessonCard, LessonCategories, LessonsLearnedResponse
+from app.services.lessons_learned.audit_access import audit_access
 from app.services.lessons_learned.context import LessonsLearnedContext
 from app.services.lessons_learned.fusion import LessonsFusionEngine
 from app.services.lessons_learned.sources.audit_finding import AuditFindingSource
@@ -70,7 +71,8 @@ class LessonsLearnedService:
 
         context.actor_id = user.user_id
         # 2. Check cache
-        context_hash = self._compute_context_hash(context, skip_fmea_sources)
+        access = await audit_access(self.db, user.user_id)
+        context_hash = self._compute_context_hash(context, skip_fmea_sources, access)
         cached = await self._get_cached(context_hash)
         if cached:
             await self.require_current_release()
@@ -79,9 +81,10 @@ class LessonsLearnedService:
         # 3. Retrieve from all sources
         sources: list = [
             LessonsCAPASource(self.db, self.embedding),
-            AuditFindingSource(self.db, self.embedding),
             LessonsRuleSource(),
         ]
+        if access is not None:
+            sources.insert(1, AuditFindingSource(self.db, self.embedding))
         if not skip_fmea_sources:
             sources.insert(0, HistoricalFMEASource(self.db))
             sources.insert(3, LessonsSemanticSource(self.db, self.embedding))
@@ -174,8 +177,11 @@ class LessonsLearnedService:
                 fmea_ref_id=doc.fmea_ref_id,
             )
 
-    def _compute_context_hash(self, context: LessonsLearnedContext, skip_fmea_sources: bool = False) -> str:
+    def _compute_context_hash(self, context: LessonsLearnedContext, skip_fmea_sources: bool = False, access=None) -> str:
         raw = json.dumps({
+            "audit_access": access,
+            "actor": str(context.actor_id),
+            "target": str(context.doc_id),
             "query_text": context.query_text,
             "product_line_code": context.product_line_code,
             "doc_type": context.doc_type,
@@ -189,7 +195,7 @@ class LessonsLearnedService:
     async def _get_cached(self, context_hash: str) -> LessonsLearnedResponse | None:
         from app.services.capa_legacy_cache import load_cache
         await self.require_current_release()
-        cached = await load_cache(self.db, dict(kind='lessons', context_hash=context_hash, target_type=self._release_target[0],
+        cached = await load_cache(self.db, dict(kind='lessons-audit-v2', context_hash=context_hash, target_type=self._release_target[0],
             target_id=str(self._release_target[1]), target_version=list(self._release_version)),
             (RecommendationCache.trigger_type == 'lessons_learned',
              RecommendationCache.context_hash == context_hash,
@@ -212,7 +218,7 @@ class LessonsLearnedService:
         await self.require_current_release()
         cards = [c.model_dump() for c in self._flatten(response)]
         from app.services.capa_legacy_cache import seal_cache
-        envelope = seal_cache(self.db, dict(kind='lessons', context_hash=context_hash, target_type=self._release_target[0],
+        envelope = seal_cache(self.db, dict(kind='lessons-audit-v2', context_hash=context_hash, target_type=self._release_target[0],
             target_id=str(self._release_target[1]), target_version=list(self._release_version)),
             self._release_bindings, cards, dict(source=response.source))
         stmt = (
@@ -274,7 +280,7 @@ class LessonsLearnedService:
                 severity=c.metadata.get("severity"),
                 metadata={k: v for k, v in c.metadata.items() if k not in {
                     "fmea_id", "capa_id", "finding_id", "document_no", "product_line_code",
-                    "root_cause", "action", "severity", "source_type",
+                    "root_cause", "action", "severity", "source_type", "_audit_binding",
                 }},
             )
             if source_type == "fmea":

@@ -1,6 +1,6 @@
 """Platform-owned R5 recipient resolution; plugins cannot choose body or URL."""
 import asyncio
-from datetime import UTC, datetime, timedelta
+from dataclasses import asdict, dataclass
 import hashlib
 import hmac
 import ipaddress
@@ -14,7 +14,7 @@ from typing import Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.models.agent_model_deployment import AgentModelDeployment, AgentTaskModelBinding
 from app.models.audit import AuditLog
@@ -338,7 +338,6 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 async def infer(db, identity, request):
     from app.services.agent_runtime import runtime_access, d5_commands
     from app.services import capa_d5_proposals
-    from app.services.agent import provider_adapter
     request = InferenceRequest.model_validate(request)
     profile = None if identity.trial is None else identity.trial.profile
     if request.operation == 'agent':
@@ -401,61 +400,124 @@ def build_approved_client(db, pilot, row):
     return provider_adapter.build_deployment_client(recipient.provider, recipient.model, recipient.base_url, secret, **options)
 
 
-async def send_context(db, identity, *, snapshot, messages, tools):
-    from app.services.agent_runtime import runtime_access, d5_commands
-    from app.services import capa_d5_proposals
-    from app.services.agent import provider_adapter
+@dataclass(frozen=True)
+class _Attempt:
+    """Only immutable scalars survive the transaction boundary, never live ORM authority."""
+    task_id: str
+    run_id: str
+    lease_epoch: int
+    accepted_sequence: int
+    deployment_id: str
+    version: str
+    config_hmac: str
+    authority_version: str
+    snapshot_hmac: str | None
+
+
+# xmin is compared only across a single, time-bounded turn. Detect an ACL
+# revoke/restore even when the final visible permissions are identical. It
+# supplements (never replaces) full identity, policy and source authorization.
+_AUTHORITY_VERSIONS = text("""
+    SELECT
+        (SELECT xmin::text FROM users WHERE user_id=:actor),
+        (SELECT xmin::text FROM role_definitions WHERE id=:role),
+        ARRAY(SELECT xmin::text FROM role_permissions WHERE role_id=:role ORDER BY id),
+        ARRAY(SELECT xmin::text FROM user_factories WHERE user_id=:actor ORDER BY id),
+        ARRAY(SELECT xmin::text FROM user_product_lines WHERE user_id=:actor ORDER BY id),
+        (SELECT xmin::text FROM agent_plugin_installations WHERE installation_id=:plugin),
+        ARRAY(SELECT xmin::text FROM agent_plugin_grants WHERE installation_id=:plugin ORDER BY grant_id),
+        ARRAY(SELECT xmin::text FROM agent_task_grants WHERE task_id=:task ORDER BY grant_id),
+        ARRAY(SELECT xmin::text FROM agent_plugin_derived_source_scopes WHERE plugin_grant_id IN
+            (SELECT grant_id FROM agent_plugin_grants WHERE installation_id=:plugin) ORDER BY scope_id),
+        ARRAY(SELECT xmin::text FROM agent_task_derived_source_scopes WHERE task_grant_id IN
+            (SELECT grant_id FROM agent_task_grants WHERE task_id=:task) ORDER BY scope_id),
+        ARRAY(SELECT xmin::text FROM agent_d4_task_parent_grants WHERE task_grant_id IN
+            (SELECT grant_id FROM agent_task_grants WHERE task_id=:task) ORDER BY task_grant_id)
+""")
+
+
+async def _admit_attempt(db, identity, snapshot, expected=None):
+    from app.services import capa_d4_candidates, capa_d5_proposals
+    from app.services.agent_runtime import d5_commands, runtime_access
+    from app.services.agent_runtime.d4_text_delivery import _lock_authority_inputs
     from app.services.capa_r6_delivery import require_current_root_use
-    current = await runtime_access.lock_runtime_identity(db, identity)
-    d5_commands.require_r5_admission(current)
-    await require_current_root_use(db, current)
-    row = await task_deployment(db, current.task, lock=True)
-    client = None
-    try:
-        # The durable control attempt is separate from usable delivered basis.
-        # A crash/unknown response can leave an attempt, never a source grant.
+
+    if identity.trial is not None and identity.trial.profile == D4_PROFILE:
+        from app.services.capa_entry_switch import require_generation_enabled
+        require_generation_enabled()
+        current = await capa_d4_candidates.current_inputs(db, identity, snapshot=snapshot, lock=True)
+    else:
         if snapshot is not None:
-            await capa_d5_proposals.validate_d5_context_for_release(db, current, snapshot=snapshot)
-        attempt_id = uuid4()
-        deployment_id, version = row.deployment_id, row.version
-        actor_id, factory_id, run_id, task_id = current.task.executor_user_id, current.task.factory_id, current.run.run_id, current.task.task_id
-        db.add(AuditLog(log_id=attempt_id, table_name='agent_model_deployments', record_id=deployment_id,
-            action='MODEL_EGRESS_ATTEMPT', operated_by=actor_id, factory_id=factory_id, correlation_id=run_id,
-            changed_fields=dict(task_id=str(task_id), run_id=str(run_id), deployment_id=str(deployment_id),
-                version=version, snapshot_hmac=None if snapshot is None else snapshot.signature)))
-        await db.commit()
-        # Commit released locks: reacquire and recheck the same snapshot and
-        # selected recipient immediately before actual transport sends anything.
-        current = await runtime_access.lock_runtime_identity(db, current)
+            current, _, _ = await capa_d5_proposals.validate_d5_context_for_release(db, identity, snapshot=snapshot)
+        else:
+            current = await runtime_access.lock_runtime_identity(db, identity)
+            await _lock_authority_inputs(db, current)
+            current = await runtime_access.refresh_runtime_identity(db, current)
+        d5_commands.require_r5_admission(current)
         await require_current_root_use(db, current)
-        if snapshot is not None:
-            current, _, _ = await capa_d5_proposals.validate_d5_context_for_release(db, current, snapshot=snapshot)
-        client = await delivery_client(db, current.task, deployment_id)
-        from app.services.egress_guard import suppress_sdk_payload_logs
-        with suppress_sdk_payload_logs():
-            turn = await provider_adapter.chat_with_tools(client, messages, tools)
-        if snapshot is not None:
-            await capa_d5_proposals.record_delivered_basis(db, current, snapshot=snapshot)
-        db.add(AuditLog(table_name='agent_model_deployments', record_id=deployment_id,
-            action='MODEL_EGRESS_COMPLETED', operated_by=actor_id, factory_id=factory_id, correlation_id=attempt_id,
-            changed_fields=dict(task_id=str(task_id), run_id=str(run_id), deployment_id=str(deployment_id), version=version)))
+    row = await task_deployment(db, current.task, lock=True)
+    versions = (await db.execute(_AUTHORITY_VERSIONS, dict(
+        actor=current.task.executor_user_id, role=current.scope.user.role_id,
+        plugin=current.installation.installation_id, task=current.task.task_id,
+    ))).one()
+    pin = _Attempt(
+        str(current.task.task_id), str(current.run.run_id), current.run.lease_epoch,
+        current.run.accepted_message_seq, str(row.deployment_id), row.version, row.config_hmac,
+        hashlib.sha256(json.dumps(list(versions)).encode()).hexdigest(),
+        None if snapshot is None else snapshot.signature,
+    )
+    if expected is not None and pin != expected:
+        raise PermissionError(UNAVAILABLE)
+    return current, pin
+
+
+async def send_context(db, identity, *, snapshot, messages, tools):
+    from app.services import capa_d4_candidates, capa_d5_proposals
+    from app.services.agent import provider_adapter
+    from app.services.egress_guard import suppress_sdk_payload_logs
+
+    current, attempt = await _admit_attempt(db, identity, snapshot)
+    deployment_id = UUID(attempt.deployment_id)
+    audit = dict(table_name='agent_model_deployments', record_id=deployment_id,
+                 operated_by=current.task.executor_user_id, factory_id=current.task.factory_id)
+    attempt_id = uuid4()
+    try:
+        db.add(AuditLog(**audit, log_id=attempt_id, action='MODEL_EGRESS_ATTEMPT',
+                        correlation_id=current.run.run_id, changed_fields=asdict(attempt)))
         await db.commit()
-        result = dict(content=turn.content, tool_calls=turn.tool_calls, deployment_id=deployment_id, version=version)
-        if getattr(turn, 'response_items', None) is not None:
-            result['response_items'] = turn.response_items
+        current, _ = await _admit_attempt(db, current, snapshot, attempt)
+        client = await delivery_client(db, current.task, deployment_id)
+        try:
+            # Release INSTALL, TASK, RUN, source, ACL and deployment locks.
+            # Neither the provider request nor transport shutdown owns a transaction.
+            await db.commit()
+            with suppress_sdk_payload_logs():
+                turn = await provider_adapter.chat_with_tools(client, messages, tools)
+            current, _ = await _admit_attempt(db, current, snapshot, attempt)
+            if snapshot is not None:
+                if current.trial.profile == D4_PROFILE:
+                    await capa_d4_candidates.record_delivery(db, current, snapshot)
+                else:
+                    await capa_d5_proposals.record_delivered_basis(db, current, snapshot=snapshot)
+            db.add(AuditLog(**audit, action='MODEL_EGRESS_COMPLETED', correlation_id=attempt_id,
+                            changed_fields=dict(task_id=attempt.task_id, run_id=attempt.run_id,
+                                                deployment_id=attempt.deployment_id, version=attempt.version)))
+            await db.commit()
+        except BaseException:
+            # Do not keep failed receipt locks across transport cleanup.
+            await db.rollback()
+            raise
+        finally:
+            await client.client.close()
+        # Receipt persistence is not permission to release the response to Pi.
+        await _admit_attempt(db, current, snapshot, attempt)
     except Exception:
         await db.rollback()
         raise PermissionError(UNAVAILABLE) from None
-    finally:
-        if client is not None:
-            await client.client.close()
-    # Closing an actual transport is an await too. Historical delivery remains
-    # committed, while a revoked employee receives no derived response.
-    current = await runtime_access.refresh_runtime_identity(db, current)
-    await require_current_root_use(db, current)
-    await task_deployment(db, current.task)
-    if snapshot is not None:
-        await capa_d5_proposals.validate_d5_context_for_release(db, current, snapshot=snapshot)
+    result = dict(content=turn.content, tool_calls=turn.tool_calls,
+                  deployment_id=deployment_id, version=attempt.version)
+    if getattr(turn, 'response_items', None) is not None:
+        result['response_items'] = turn.response_items
     return result
 
 

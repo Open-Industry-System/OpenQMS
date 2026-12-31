@@ -489,7 +489,7 @@ async def test_msa11_missing_reject_population_is_not_a_zero_miss_rate(admin_cli
 @pytest.mark.asyncio
 @pytest.mark.requires_db
 @pytest.mark.parametrize("kind", ["stability", "linearity", "attribute"])
-async def test_msa12_completed_study_cannot_be_deleted(admin_client, kind):
+async def test_msa12_completed_study_cannot_be_deleted(admin_client, kind, db, admin_user):
     if kind == "stability":
         url = await create_study(admin_client, kind, unit="mm", subgroup_size=3, reference_value=0.05)
         readings = [
@@ -507,13 +507,24 @@ async def test_msa12_completed_study_cannot_be_deleted(admin_client, kind):
     else:
         url = await create_study(admin_client, kind, sample_size=10)
         readings = [attribute_record(i, value, value) for i, value in enumerate(["接受", "拒绝"] * 5)]
+    from app.core.permissions import PermissionLevel
+    from tests.msa.test_msa_scope_contract import _set_msa
+
+    await _set_msa(db, admin_user, PermissionLevel.EDIT)
     await save_readings(admin_client, url, readings)
     await compute_result(admin_client, url)
+    for accepted in ("true", "false"):
+        assert (await admin_client.post(url + "/complete?accepted=" + accepted)).status_code == 403
+    await _set_msa(db, admin_user, PermissionLevel.APPROVE)
     completed = await admin_client.post(url + "/complete")
     assert completed.status_code == 200, completed.text
     paths = [url, url + "/measurements", url + "/result"]
     before = [await admin_client.get(p) for p in paths]
     assert all(r.is_success for r in before)
+    for method, suffix, data in (
+        ("put", "", {"title": "Rejected"}), ("post", "/compute", None), ("post", "/complete", None),
+    ):
+        assert (await admin_client.request(method, url + suffix, json=data)).status_code in REJECTION
     response = await admin_client.delete(url)
     after = [await admin_client.get(p) for p in paths]
     assert response.status_code in REJECTION, (response.status_code, [r.status_code for r in after])

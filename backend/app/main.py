@@ -456,6 +456,10 @@ async def lifespan(app: FastAPI):
     _log_handler = DBLogHandler(_log_queue, asyncio.get_running_loop())
     logging.getLogger().addHandler(_log_handler)
 
+    impact_worker = None
+    if app.state.r7_impact_pilot and app.state.r7_impact_pilot.automation:
+        from app.services.fmea_impact_worker import worker
+        impact_worker = asyncio.create_task(worker(app.state), name="fmea-impact")
     retention = None
     if attachments_ready:
         from app.services.agent_runtime.attachment_recovery import retention_loop
@@ -463,6 +467,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if impact_worker is not None:
+            impact_worker.cancel()
+            await asyncio.gather(impact_worker, return_exceptions=True)
         if retention is not None:
             retention.cancel()
             await asyncio.gather(retention, return_exceptions=True)

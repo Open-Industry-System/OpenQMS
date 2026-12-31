@@ -10,11 +10,13 @@ from app.models.factory import Factory
 from app.models.iqc_inspection import IqcInspection
 from app.models.iqc_inspection_template import IqcTemplateItem
 from app.models.supplier import Supplier
-from app.services.iqc_inspection_service import get_inspection
-from app.services.iqc_template_service import template_for_inspection
+from app.schemas.iqc import MAX_INSPECTION_ITEMS
+from app.services.excel_jobs import write_workbook
+from app.services.iqc_inspection_service import get_inspection, inspection_header, reserve_evidence
 from app.services.iqc_inventory_service import confirmed_legacy_receipts, inventory_events, received_part_revision
 from app.services.iqc_measurement_service import effective_value, failed_sample
-from app.utils.excel import HEADER_ALIGN, HEADER_FILL, HEADER_FONT, auto_width, create_workbook, workbook_to_bytes
+from app.services.iqc_template_service import template_for_inspection
+from app.services.report_budget import ReportBudget
 
 REPORT = "检验报告"
 ITEMS = "检验项目"
@@ -41,9 +43,6 @@ RECORDED_SPECIMEN = re.compile(r"(?:^|[，,；;\n])\s*样件(?:编号)?\s*[:：]
 
 def _append_row(sheet, values):
     sheet.append([ILLEGAL_CHARACTERS_RE.sub("", value) if isinstance(value, str) else value for value in values])
-    for cell in sheet[sheet.max_row]:
-        if isinstance(cell.value, str):
-            cell.data_type = "s"
 
 
 def _marked_value(pattern, remark):
@@ -51,7 +50,7 @@ def _marked_value(pattern, remark):
     return match.group(1) if match else None
 
 
-async def _disposition_rows(db: AsyncSession, inspection: IqcInspection, original_decision: str):
+async def _disposition_rows(db: AsyncSession, inspection: IqcInspection, original_decision: str, budget: ReportBudget):
     rows = [[
         inspection.inspection_no, str(inspection.inspection_id), "正式判定", inspection.lot_no, None,
         inspection.lot_qty, str(inspection.judged_by) if inspection.judged_by else None,
@@ -59,7 +58,7 @@ async def _disposition_rows(db: AsyncSession, inspection: IqcInspection, origina
         inspection.inspection_no,
     ]]
     if inspection.inspection_result == "concession":
-        audits = await db.scalars(
+        audits = await budget.fetch(db,
             select(AuditLog)
             .where(
                 AuditLog.table_name == "iqc_inspections",
@@ -68,15 +67,15 @@ async def _disposition_rows(db: AsyncSession, inspection: IqcInspection, origina
             )
             .order_by(AuditLog.operated_at)
         )
-        for audit in audits:
+        for audit in sorted((row[0] for row in audits), key=lambda entry: entry.operated_at):
             rows.append([
                 inspection.inspection_no, str(audit.log_id), "让步决定", inspection.lot_no, None, None,
                 str(audit.operated_by) if audit.operated_by else None,
                 audit.operated_at.isoformat(), audit.changed_fields.get("reason"), inspection.inspection_no,
             ])
-    receipts = await confirmed_legacy_receipts(db, inspection)
+    receipts = await confirmed_legacy_receipts(db, inspection, budget=budget)
     exported = set()
-    inventory = await inventory_events(db, inspection)
+    inventory = await inventory_events(db, inspection, budget=budget)
     by_id = {event.event_id: event for event in inventory}
     for event in inventory:
         detail = event.payload
@@ -156,10 +155,11 @@ async def build_inspection_report(db: AsyncSession, inspection: IqcInspection) -
     if inspection.inspection_result not in DECISIONS or inspection.status not in {"judged", "closed", "completed"}:
         raise ValueError("检验单完成正式判定后才能下载报告")
 
+    budget = ReportBudget()
     records = [inspection]
     parent_no = None
     if inspection.parent_inspection_id:
-        parent = await get_inspection(db, inspection.parent_inspection_id)
+        parent = await inspection_header(db, inspection.parent_inspection_id, lock=True)
         reinspection = (inspection.workflow_data or {}).get("reinspection", {}).get("request", {})
         source_lot = reinspection.get("source_lot_no", inspection.lot_no)
         if (
@@ -171,21 +171,19 @@ async def build_inspection_report(db: AsyncSession, inspection: IqcInspection) -
             records.append(parent)
             parent_no = parent.inspection_no
 
-    book, summary_sheet = create_workbook(REPORT, HEADERS[REPORT])
-    sheets = {REPORT: summary_sheet}
-    for name in (ITEMS, MEASUREMENTS, EVENTS):
-        sheet = book.create_sheet(name)
-        for column, title in enumerate(HEADERS[name], start=1):
-            cell = sheet.cell(1, column, title)
-            cell.font = HEADER_FONT
-            cell.fill = HEADER_FILL
-            cell.alignment = HEADER_ALIGN
-        sheets[name] = sheet
+    sheets = {name: [headers] for name, headers in HEADERS.items()}
+    for record in records:
+        await reserve_evidence(db, record.inspection_id, budget)
+        if record.template_id:
+            await budget.reserve(db, select(IqcTemplateItem).where(
+                IqcTemplateItem.template_id == record.template_id,
+            ), cap=MAX_INSPECTION_ITEMS)
 
     factory = await db.get(Factory, inspection.factory_id)
     supplier = await db.get(Supplier, inspection.supplier_id)
     supplier_no = supplier.supplier_no if supplier and supplier.factory_id == inspection.factory_id else None
-    for record in records:
+    for header in records:
+        record = await get_inspection(db, header.inspection_id)
         workflow = record.workflow_data or {}
         receipt = workflow.get("receipt_source", {})
         reinspection = workflow.get("reinspection", {}).get("request", {})
@@ -209,7 +207,7 @@ async def build_inspection_report(db: AsyncSession, inspection: IqcInspection) -
             record.inspection_no, supplier_no,
             receipt.get("supplier_site"), factory.name if factory else None, record.product_line_code,
             purchase_ref, receipt_ref, reinspection.get("source_lot_no", record.lot_no), reinspection.get("lot_no"),
-            record.part_no, record.part_revision or await received_part_revision(db, record), record.lot_qty,
+            record.part_no, record.part_revision or await received_part_revision(db, record, budget=budget), record.lot_qty,
             record.sampling_standard, template_version, record.inspection_level,
             "全数检验" if sampling.get("full_inspection") else sampling.get("table"),
             sampling.get("resolved_code_letter", record.code_letter),
@@ -248,11 +246,7 @@ async def build_inspection_report(db: AsyncSession, inspection: IqcInspection) -
                     "、".join(defect["code"] for defect in evidence.get("defects", [])) or None,
                     evidence.get("msa_certificate_id"),
                 ])
-        for row in await _disposition_rows(db, record, original_decision):
+        for row in await _disposition_rows(db, record, original_decision, budget):
             _append_row(sheets[EVENTS], row)
 
-    for sheet in sheets.values():
-        sheet.freeze_panes = "B2"
-        sheet.auto_filter.ref = sheet.dimensions
-        auto_width(sheet)
-    return workbook_to_bytes(book)
+    return await write_workbook(sheets)

@@ -67,6 +67,7 @@ async def test_single_tenant_mode_skips_resolution():
     middleware = TenantContextMiddleware(mock_inner)
     request = MagicMock()
     request.url.path = "/api/fmea"
+    request.scope = {"path": request.url.path}
     request.headers.get = lambda k, default="": ""
     request.app = MagicMock()
     request.app.state.tenant_domain = None
@@ -105,6 +106,7 @@ async def test_x_tenant_id_ignored_in_production():
     middleware = TenantContextMiddleware(mock_inner)
     request = MagicMock()
     request.url.path = "/api/fmea"
+    request.scope = {"path": request.url.path}
     request.headers.get = lambda k, default="": "acme" if k == "X-Tenant-ID" else default
     request.app = MagicMock()
     request.app.state.tenant_domain = None

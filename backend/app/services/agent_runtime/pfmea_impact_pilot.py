@@ -1,9 +1,11 @@
 """Server-owned enrollment for a single PFMEA impact pilot installation."""
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
-import json
 from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.tenant_transaction import TenantBinding
 from app.services.agent_runtime.model_egress import require_local_impact_recipient
@@ -17,6 +19,30 @@ _POLICY_FIELDS = {
 }
 
 
+class ImpactReport(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    report_id: UUID
+    fmea_ids: tuple[UUID, ...] = Field(max_length=32)
+
+
+class ImpactAutomation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    actor_id: UUID
+    deployment_id: UUID
+    reports: tuple[ImpactReport, ...] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def unique_scope(self):
+        if len({r.report_id for r in self.reports}) != len(self.reports) or any(
+            len(set(r.fmea_ids)) != len(r.fmea_ids) for r in self.reports
+        ):
+            raise ValueError("Duplicate impact scope")
+        return self
+
+    def targets(self, report_id):
+        return next((r.fmea_ids for r in self.reports if r.report_id == report_id), None)
+
+
 @dataclass(frozen=True, slots=True)
 class ImpactPilot:
     tenant_id: UUID
@@ -26,6 +52,8 @@ class ImpactPilot:
     plugin_version: str
     expires_at: datetime
     model_recipients: tuple[ApprovedRecipient, ...] = field(repr=False)
+
+    automation: ImpactAutomation | None = None
 
     def fingerprint(self) -> str:
         # Deployment HMACs pin each recipient. Live matching handles host
@@ -59,6 +87,9 @@ def load_impact_pilot(
 
     try:
         data = json.loads(_read_policy(path), object_pairs_hook=_unique_keys)
+        automation = None
+        if isinstance(data, dict) and "automation" in data:
+            automation = ImpactAutomation.model_validate(data.pop("automation"))
         if (
             not isinstance(data, dict) or data.keys() != _POLICY_FIELDS
             or type(data["schema_version"]) is not int or data["schema_version"] != 3
@@ -81,7 +112,7 @@ def load_impact_pilot(
             require_local_impact_recipient(recipient.kind, recipient.allowed_addresses)
         return ImpactPilot(
             UUID(data["tenant_id"]), data["tenant_generation"], UUID(data["installation_id"]),
-            data["credential_epoch"], data["plugin_version"], expiry, recipients,
+            data["credential_epoch"], data["plugin_version"], expiry, recipients, automation,
         )
     except (OSError, ValueError, TypeError, AttributeError):
         return None

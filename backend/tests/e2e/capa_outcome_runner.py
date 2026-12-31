@@ -460,8 +460,12 @@ def run_pytest_layer(
                                 raise ValueError('module gate tests were deselected')
                         if summary['xpassed']:
                             raise ValueError('routed backend run has XPASS')
-                        groups, selection_sha = require_group_execution(backend_groups, private_hooks, summary)
+                        groups, selection_sha, boundary_cases = require_group_execution(
+                            backend_groups, private_hooks, summary,
+                        )
                         receipt.update(backend_groups=groups, backend_selection_sha256=selection_sha)
+                        if boundary_cases:
+                            receipt['backend_boundary_cases'] = boundary_cases
             except ValueError:
                 pass
             else:

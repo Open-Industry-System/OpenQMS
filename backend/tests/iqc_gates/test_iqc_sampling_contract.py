@@ -706,3 +706,158 @@ async def test_iqc08_direct_rejudgment_preserves_original_result_and_actor(iqc_c
     assert await detail(case, row) == before
     changes = await case.db.scalars(select(AuditLog).where(AuditLog.record_id == row.inspection_id))
     assert list(changes) == []
+
+
+async def test_iqc04_supplier_line_change_quarantines_history_and_approvals(iqc_case):
+    from app.models.supplier import Supplier
+    from app.services.iqc_aql_service import QualitySnapshotCalculator
+
+    case = iqc_case
+    supply = {"supplier_id": case.supplier_id, "material_id": case.material_id}
+    profile = await seed_aql_profile(case)
+    rec = await seed_reduce_recommendation(case, profile)
+    supplier = await case.db.get(Supplier, UUID(case.supplier_id))
+    supplier.product_scope = case.other_line_code
+    await case.db.flush()
+    path = f"{IQC}/aql-profiles"
+    scoped = supply | {"product_line_code": case.product_line_code}
+    for url, payload in [
+        (path, scoped | {"base_aql": 1.0, "current_aql": 1.0}),
+        (f"{RECOMMENDATIONS}/trigger", supply),
+        (f"{RECOMMENDATIONS}/preview", scoped),
+        (f"{RECOMMENDATIONS}/{rec.recommendation_id}/manager-approve", {"reason": REVIEW_REASON}),
+    ]:
+        result = await case.api.post(url, headers=case.manager, json=payload)
+        assert result.status_code == 404, result.text
+    for url in [path, RECOMMENDATIONS]:
+        result = json_ok(await case.api.get(url, headers=case.manager, params={"supplier_id": case.supplier_id}))
+        assert result["items"] == [] and result["total"] == 0
+    snapshot = f"{IQC}/aql-quality-snapshot/{case.supplier_id}/{case.material_id}"
+    for url in [f"{path}/{profile.profile_id}", f"{path}/{profile.profile_id}/history", snapshot,
+                f"{snapshot}/trend", f"{RECOMMENDATIONS}/{rec.recommendation_id}"]:
+        assert (await case.api.get(url, headers=case.manager)).status_code == 404
+    with pytest.raises(ValueError, match="供货范围"):
+        await QualitySnapshotCalculator.calculate(case.db, supplier.supplier_id, profile.material_id)
+    supplier.product_scope = None
+    await case.db.flush()
+    assert (await case.api.get(f"{path}/{profile.profile_id}", headers=case.manager)).status_code == 200
+
+
+async def test_iqc06_append_and_replace_obey_cumulative_inspection_limit(iqc_case, monkeypatch):
+    from app.services import iqc_inspection_service as service
+
+    row = await iqc_case.add_inspection(inspection_mode="detailed")
+    item = await seed_item(iqc_case, row)
+    another = await seed_item(iqc_case, row, category="尺寸")
+    monkeypatch.setattr(service, "MAX_INSPECTION_READINGS", 3)
+    monkeypatch.setattr(service, "MAX_ITEM_READINGS", 2)
+    first = await item_result(iqc_case, row, item, visual_samples(2))
+    assert first.status_code == 200, first.text
+    third = sample_entry(3, attribute_result="pass")
+    oversized = await item_result(iqc_case, row, item, [third], append_measurements=True)
+    assert oversized.status_code == 422 and oversized.json()["detail"] == "REPORT_LIMIT"
+    readings = [sample_entry(i, measured_value=20) for i in (1, 2)]
+    rejected = await item_result(iqc_case, row, another, readings)
+    assert rejected.status_code == 422 and rejected.json()["detail"] == "REPORT_LIMIT"
+    after = {entry["item_id"]: len(entry["measurements"]) for entry in (await detail(iqc_case, row))["items"]}
+    assert after == {str(item.item_id): 2, str(another.item_id): 0}
+    assert (await item_result(iqc_case, row, item, visual_samples(1))).is_success
+    assert (await item_result(iqc_case, row, another, readings)).is_success
+    for extra in ({"remark": "x" * 501}, {"defects": [{"code": "A"}] * 9}):
+        invalid = await item_result(iqc_case, row, item, [third | extra])
+        assert invalid.status_code == 422
+
+
+async def test_iqc06_concurrent_appends_share_the_last_slot(iqc_committed_case, monkeypatch):
+    import asyncio
+
+    from app.services import iqc_inspection_service as service
+
+    case = iqc_committed_case
+    row = await case.add_inspection(inspection_mode="detailed")
+    item = await seed_item(case, row)
+    await case.db.commit()
+    monkeypatch.setattr(service, "MAX_INSPECTION_READINGS", 1)
+    replies = await asyncio.gather(*(
+        item_result(case, row, item, [sample_entry(i, attribute_result="pass")], append_measurements=True)
+        for i in (1, 2)
+    ))
+    assert sorted(response.status_code for response in replies) == [200, 422]
+    assert len((await detail(case, row))["items"][0]["measurements"]) == 1
+
+
+@pytest.mark.parametrize("status", ["pending", "forwarded"])
+async def test_iqc04_expiry_requires_elapsed_deadline_even_after_forwarding(iqc_case, status):
+    case = iqc_case
+    profile = await seed_aql_profile(case)
+    rec = await seed_reduce_recommendation(case, profile)
+    rec.status = status
+    await case.db.flush()
+    path = f"{RECOMMENDATIONS}/{rec.recommendation_id}/expired"
+    early = await case.api.post(path, headers=case.engineer)
+    assert early.status_code == 400, early.text
+    await case.db.refresh(rec)
+    assert rec.status == status and rec.manager_decision is None
+    rec.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await case.db.flush()
+    assert (await case.api.post(path, headers=case.other_line)).status_code in {403, 404}
+    expired = json_ok(await case.api.post(path, headers=case.engineer))
+    assert expired["status"] == "expired" and expired["manager_decision"] is None
+    assert (await case.api.post(path, headers=case.engineer)).status_code == 400
+    await case.db.refresh(profile)
+    assert profile.current_aql == 1.0
+
+
+@pytest.mark.parametrize(("actor", "status"), [
+    ("engineer", "pending"), ("manager", "pending"), ("manager", "forwarded"),
+])
+async def test_iqc04_expired_recommendation_cannot_be_approved_before_cleanup(iqc_case, actor, status):
+    case = iqc_case
+    profile = await seed_aql_profile(case)
+    rec = await seed_reduce_recommendation(case, profile)
+    rec.status = status
+    if actor == "engineer":
+        rec.direction = "tighten"
+        rec.approval_level = "engineer"
+        rec.recommended_aql = 0.65
+        rec.evidence = {"target_state": "tightened"}
+    rec.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await case.db.flush()
+    response = await case.api.post(f"{RECOMMENDATIONS}/{rec.recommendation_id}/{actor}-approve",
+                                   headers=getattr(case, actor), json={"reason": REVIEW_REASON})
+    assert response.status_code == 400 and "过期" in response.text, response.text
+    await case.db.refresh(profile)
+    await case.db.refresh(rec)
+    assert rec.status == status and rec.effective_from is None
+    assert rec.manager_decision is None and rec.engineer_decision is None
+    assert profile.current_aql == 1.0
+    assert not await case.db.scalar(select(AuditLog.record_id).where(
+        AuditLog.record_id == rec.recommendation_id, AuditLog.action == "AQL_REC_APPROVE"))
+    if actor == "manager" and status == "pending":
+        forward = await case.api.post(f"{RECOMMENDATIONS}/{rec.recommendation_id}/forward", headers=case.engineer)
+        assert forward.status_code == 400 and "过期" in forward.text
+    expired = await case.api.post(f"{RECOMMENDATIONS}/{rec.recommendation_id}/expired", headers=case.engineer)
+    assert json_ok(expired)["status"] == "expired"
+
+
+async def test_iqc04_expiry_boundary_after_lock_wait(iqc_case, monkeypatch):
+    from app.services import iqc_aql_service as aql
+
+    case = iqc_case
+    rec = await seed_reduce_recommendation(case, await seed_aql_profile(case))
+    original = aql.RecommendationManager._get_rec
+
+    class Deadline(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return rec.expires_at
+
+    async def waited(*args):
+        locked = await original(*args)
+        monkeypatch.setattr(aql, "datetime", Deadline)
+        return locked
+
+    monkeypatch.setattr(aql.RecommendationManager, "_get_rec", staticmethod(waited))
+    response = await case.api.post(f"{RECOMMENDATIONS}/{rec.recommendation_id}/manager-approve",
+                                   headers=case.manager, json={"reason": REVIEW_REASON})
+    assert response.status_code == 400 and "过期" in response.text, response.text

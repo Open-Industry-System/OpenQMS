@@ -635,7 +635,11 @@ async def test_mes_factory_isolation(db, default_factory, admin_user):
     await db.flush()
 
     conn_a = _make_mes_connection(db, default_factory.id, admin_user, "MES-CONN-A")
+    other_line = ProductLine(code="MES-OTHER", name="Other line", factory_id=other.id)
+    db.add(other_line)
+    await db.flush()
     conn_b = _make_mes_connection(db, other.id, admin_user, "MES-CONN-B")
+    conn_b.product_line_code = other_line.code
     await db.flush()
 
     scrap_a = _make_scrap_record(
@@ -671,6 +675,7 @@ async def test_mes_factory_isolation(db, default_factory, admin_user):
         equipment_code="P1-B",
         downtime_reason="气压不足",
     )
+    scrap_b.product_line_code = equip_b.product_line_code = other_line.code
     await db.flush()
 
     src = MESSource(db)
@@ -836,9 +841,10 @@ async def test_same_type_retrieves_cross_pl(db, default_factory, admin_user):
 
     doc, node_id = await _seed_fmea_doc(db, default_factory.id, pl_other.code, admin_user.user_id, f"CROSS-{suffix}")
     await _seed_embedding(
-        db, dim, "fmea_node", doc.fmea_id, "name", "螺栓尺寸超差",
+        db, dim, "fmea_node", doc.fmea_id, "name", f"cause CROSS-{suffix} desc CROSS-{suffix}",
         default_factory.id, pl_other.code, "test-model", hot_idx=0, node_id=node_id,
-        metadata={"node_type": "FailureCause"},
+        metadata={"node_type": "FailureCause", "source_version": doc.lock_version,
+                  "document_no": doc.document_no},
     )
 
     query_vec = [0.0] * dim
@@ -863,6 +869,11 @@ async def test_same_type_retrieves_cross_pl(db, default_factory, admin_user):
     assert all(c.metadata.get("factory_id") == str(default_factory.id) for c in cands)
     returned_doc_nos = {c.metadata.get("fmea_document_no") for c in cands}
     assert doc.document_no in returned_doc_nos
+
+    # Same line and node, but an older source version must no longer be cited.
+    doc.lock_version += 1
+    await db.flush()
+    assert await src.retrieve(ctx) == []
 
 
 @pytest.mark.asyncio
@@ -890,14 +901,16 @@ async def test_same_type_factory_isolation(db, default_factory, admin_user):
     fmea_b, node_id_b = await _seed_fmea_doc(db, factory_b.id, pl_other_b.code, admin_user.user_id, f"ISO-B-{suffix}")
 
     await _seed_embedding(
-        db, dim, "fmea_node", fmea_a.fmea_id, "name", "问题 A",
+        db, dim, "fmea_node", fmea_a.fmea_id, "name", f"cause ISO-A-{suffix} desc ISO-A-{suffix}",
         default_factory.id, pl_other_a.code, "test-model", hot_idx=0, node_id=node_id_a,
-        metadata={"node_type": "FailureCause"},
+        metadata={"node_type": "FailureCause", "source_version": fmea_a.lock_version,
+                  "document_no": fmea_a.document_no},
     )
     await _seed_embedding(
-        db, dim, "fmea_node", fmea_b.fmea_id, "name", "问题 B",
+        db, dim, "fmea_node", fmea_b.fmea_id, "name", f"cause ISO-B-{suffix} desc ISO-B-{suffix}",
         factory_b.id, pl_other_b.code, "test-model", hot_idx=1, node_id=node_id_b,
-        metadata={"node_type": "FailureCause"},
+        metadata={"node_type": "FailureCause", "source_version": fmea_b.lock_version,
+                  "document_no": fmea_b.document_no},
     )
 
     query_vec = [0.0] * dim

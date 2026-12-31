@@ -148,6 +148,12 @@ async def get_user_permission(
     return PermissionLevel(level) if level is not None else PermissionLevel.NONE
 
 
+def require_edit(level: PermissionLevel) -> None:
+    """Editing or deleting a persisted object requires more than CREATE."""
+    if level < PermissionLevel.EDIT:
+        raise HTTPException(status_code=403, detail="修改已有记录需要 EDIT 权限")
+
+
 def require_permission(module: Module, min_level: PermissionLevel):
     async def _check(
         user: User = Depends(get_current_user),
