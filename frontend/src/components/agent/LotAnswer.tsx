@@ -4,6 +4,7 @@ import { checkLot, type LotContext, type LotInvestigation } from "../../api/agen
 import type { QAResponse } from "../../api/search";
 import { registerCapaRequest } from "../../api/capaRequestOwnership";
 import { useCapaCredentialIdentity } from "../capa/useCapaViewRequests";
+import ProductionEvidence from "../../pages/erp/ProductionEvidence";
 
 const records = new Map([
   ["iqc", "/iqc/inspections"], ["supplier", "/suppliers"], ["capa", "/capa"],
@@ -59,7 +60,11 @@ export default function LotAnswer({ answer, panel, reportId, pageKey, onAsk, onE
   return (
     <div style={{ display: "grid", gap: 10, minWidth: 0 }}>
       <Typography.Text strong>{panel.choices.length ? "选择检验单" : "已有数据 · 只读调查"}</Typography.Text>
-      <div>{answer.answer}</div>
+      <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{answer.answer}</div>
+      {panel.production && <details>
+        <summary style={{ cursor: "pointer", fontWeight: 500 }}>查看生产追溯与来源</summary>
+        <ProductionEvidence trace={panel.production} />
+      </details>}
       {panel.choices.map(choice => (
         <Button key={choice.inspection_id} style={{ height: "auto", whiteSpace: "normal", textAlign: "left" }}
           onClick={() => onAsk("调查所选检验单", { ...context, lot_choice: choice.inspection_id })}>

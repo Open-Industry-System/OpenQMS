@@ -3,6 +3,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.production_trace import ProductionTrace
 from app.schemas.search import QAResponse
 
 
@@ -20,6 +21,7 @@ class LotChoice(BaseModel):
 class LotInvestigation(BaseModel):
     receipt: str
     lot_no: str
+    production: ProductionTrace | None = None
     choices: list[LotChoice] = Field(default_factory=list)
     unknown: list[str] = Field(default_factory=list)
     checks: list[str] = Field(default_factory=list)

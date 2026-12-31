@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from hashlib import sha256
 from json import dumps
+from uuid import UUID
 
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -264,7 +265,7 @@ async def _drawings(db, group, orders):
 
 
 async def trace_lot(db: AsyncSession, scope: RequestScope, lot_no: str, *,
-                    product_line_code: str | None = None) -> ProductionTrace:
+                    product_line_code: str | None = None, purchase_id: UUID | None = None) -> ProductionTrace:
     lot_no = lot_no.strip()
     if not lot_no or len(lot_no) > 100 or "\x00" in lot_no or "\x00" in (product_line_code or ""):
         raise ValueError("请输入有效的来料批次")
@@ -285,6 +286,8 @@ async def trace_lot(db: AsyncSession, scope: RequestScope, lot_no: str, *,
         query = query.where(ERPPurchaseOrder.product_line_code.in_(lines.allowed_codes))
     if product_line_code is not None:
         query = query.where(ERPPurchaseOrder.product_line_code == product_line_code)
+    if purchase_id is not None:
+        query = query.where(ERPPurchaseOrder.po_id == purchase_id)
     grouped = defaultdict(list)
     for po in await _rows(db, query.order_by(ERPPurchaseOrder.po_id), limit=12):
         grouped[(po.factory_id, po.product_line_code, po.material_code)].append(po)

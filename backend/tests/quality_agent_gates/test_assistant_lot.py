@@ -117,6 +117,42 @@ async def test_real_pi_lot_receipts_and_safe_followup(db, admin_client, investig
     assert doc.version == 5 and cp.version == 6 and current.defect_qty == 3
 
 
+@pytest.mark.parametrize("change", ["order", "material", "permission"])
+async def test_lot_production_is_bound_to_inspection_and_rechecked(db, admin_user, admin_client, investigation, change):
+    from app.models.mes import MESProductionOrder
+    from tests.account_access_gates.production_sample import seed_trace
+
+    model, current, *_ = investigation
+    _, mes, _ = await seed_trace(db, current.factory_id, current.product_line_code, admin_user.user_id,
+                                 inspection=current)
+    response = await admin_client.post(CHAT, json=QUESTION)
+    assert response.status_code == 200, response.text
+    panel = response.json()["investigation"]
+    assert panel["production"] is not None, response.text
+    for expected in ("3 次低于下限", "工装压伤", "逐件气密测试", "PO-2026-0812", "P1123", "F-03", "12/240", "Rev.A",
+                     "ECN-2026-0142", "Rev.B"):
+        assert expected in response.text
+    assert "PRIVATE" not in response.text and "unit_price" not in response.text
+    question = {"question": panel["followups"][-1], "lot_receipt": panel["receipt"]}
+    answer = await admin_client.post(CHAT, json=question)
+    assert "P1123" in answer.json()["answer"]
+    assert all("P1123" not in str(call.args) for call in model.await_args_list)
+    if change == "order":
+        await db.execute(update(MESProductionOrder).where(MESProductionOrder.connection_id == mes.connection_id)
+                         .values(actual_qty=241))
+    elif change == "material":
+        current.part_no = "OTHER"
+        await db.flush()
+    else:
+        await revoke(db, admin_user, Module.MES)
+    assert (await admin_client.post(CHECK, json={"receipt": panel["receipt"]})).status_code == 403
+    assert (await admin_client.post(CHAT, json=question)).status_code == 403
+    fresh = await admin_client.post(CHAT, json=QUESTION)
+    assert fresh.status_code == 200
+    if change != "order":
+        assert "P1123" not in fresh.text and "Rev.A" not in fresh.text
+
+
 async def test_choice_is_bound_to_visible_matches_and_stale_receipt_fails(db, admin_client, investigation):
     model, current, _, _, supplier = investigation
     other = IqcInspection(factory_id=current.factory_id, product_line_code=current.product_line_code,

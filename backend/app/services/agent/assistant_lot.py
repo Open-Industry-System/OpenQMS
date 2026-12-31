@@ -22,6 +22,7 @@ from app.services.agent import assistant_lot_evidence as evidence
 from app.services.agent_runtime import task_service
 from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, lock_employee_acl
 from app.services.capa_current_access import current_module_access
+from app.services.production_trace import trace_lot
 
 _CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_./-]*")
 _QUOTED = re.compile(r"(?:批号|批次|检验单号|lot)\s*[:：]?\s*[「“\"]([^」”\"]{1,50})[」”\"]", re.I)
@@ -91,6 +92,35 @@ class LotRead:
         ))
 
 
+async def _production(read, scope, row, panel):
+    """Admit only a verified receipt for this inspection, never a lot-number coincidence."""
+    if not read.allowed(Module.ERP) or not read.allowed(Module.SUPPLIER):
+        return
+    if not row.purchase_id:
+        panel.unknown.append("尚未核实这张检验单对应的采购收货记录。")
+        return
+    try:
+        trace = await trace_lot(read.db, scope, row.lot_no, product_line_code=row.product_line_code,
+                                purchase_id=UUID(row.purchase_id))
+    except ValueError:
+        panel.unknown.append("无法完整核对投入记录，请在批次追溯页复核。")
+        return
+    for group in trace.groups:
+        if (group.factory_id != row.factory_id or group.material_code != row.part_no
+                or not any(f.kind == "inspection" and f.source_id == row.inspection_id for f in group.facts)):
+            continue
+        group.facts = [f for f in group.facts if f.kind != "inspection" or f.source_id == row.inspection_id]
+        panel.production = trace
+        read.digest.update(trace.model_dump_json().encode())
+        if group.gaps or any(s.state != "current" for s in group.sync):
+            panel.unknown.append("追溯链路有缺口或同步状态待核实，请查看追溯明细。")
+        panel.followups.append("核对投入工单、过程不良和当时图纸")
+        if group.lessons:
+            panel.followups.append("查看同类结案措施和验证记录")
+        return
+    panel.unknown.append("尚未核实这张检验单对应的采购收货记录。")
+
+
 async def _inspect(db, scope, lookup, *, lock):
     levels, factories, lines = await current_module_access(db, scope, Module.AGENT_TASK, PermissionLevel.CREATE)
     read = LotRead(db, levels, lock)
@@ -100,6 +130,7 @@ async def _inspect(db, scope, lookup, *, lock):
     codes = [code.upper() for code in lookup.codes]
     query = select(
         i.inspection_id, i.inspection_no, i.lot_no, i.factory_id, i.product_line_code, i.part_no,
+        i.workflow_data["receipt_source"]["erp_purchase_order_id"].astext.label("purchase_id"),
         i.part_name, i.supplier_id, i.linked_capa_id, i.sample_qty, i.defect_qty, i.status,
         i.inspection_result, i.updated_at, Factory.name.label("factory_name"), ProductLine.name.label("line_name"),
     ).join(Factory, Factory.id == i.factory_id).join(ProductLine, and_(
@@ -156,6 +187,9 @@ async def _inspect(db, scope, lookup, *, lock):
             panel.followups.append("核对失效原因与控制方法")
         if any(source.entity_type == "fmea" for source in read.sources):
             summary += "关联 PFMEA 中的潜在原因仅供排查，尚未验证。"
+        await _production(read, scope, row, panel)
+        if panel.production:
+            summary += "已核对采购收货记录。" + _trace_summary(panel.production)
     reply = AssistantReply(answer=summary, sources=read.sources, investigation=panel,
                            llm_available=True, query_time_ms=0)
     return reply, read.digest.hexdigest()
@@ -183,10 +217,40 @@ async def investigate(db, scope, tenant, report_id, lookup, question):
     return reply
 
 
+def _trace_summary(trace):
+    lines = []
+    for fact in trace.groups[0].facts:
+        values = fact.fields
+        if fact.kind == "order":
+            labels = [str(values[key]) for key in ("order_no", "production_lot", "station_code", "equipment_code")
+                      if values.get(key)]
+            lines.append("投入工单 " + " · ".join(labels))
+        elif fact.kind == "defect":
+            count = values.get("defect_qty", "待核")
+            total = values.get("total_qty", "待核")
+            lines.append(f"过程记录 {values.get('defect_type') or '不良'} {count}/{total} 件")
+        elif fact.kind == "drawing":
+            lines.append(f"开工时图纸 {values['drawing_no']} {values['revision']}")
+        elif fact.kind == "change":
+            lines.append(f"后续变更 {values['change_number']}")
+    if len(lines) > 6:
+        lines = [*lines[:6], "其余记录见追溯明细"]
+    return "".join(f"\n{line}" for line in lines)
+
+
 def _focus(reply, question):
     """Summarize only cited facts. Never ask the ordinary model to process evidence."""
     primary = reply.sources[0]
     focus = []
+    trace = reply.investigation.production
+    if trace and "同类结案" in question and trace.groups[0].lessons:
+        reply.answer = "历史措施仅供参考，须在本批验证。\n" + "\n".join(
+            f"{item.document_no} · {item.symptom} · {item.action[:180]} · 验证 {item.verification[:180]}"
+            for item in trace.groups[0].lessons)
+        return
+    if trace and re.search(r"投入工单|过程不良|当时图纸", question):
+        reply.answer = "本检验单对应的生产追溯" + (_trace_summary(trace) or "尚无可核对的生产记录。")
+        return
     if re.search(r"失效原因|控制方法|反应计划|失效链", question):
         focus = [source for source in reply.sources if source.entity_type in {"fmea", "control_plan"}]
     elif re.search(r"同类异常|供应商近|历史异常", question):

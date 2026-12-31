@@ -486,7 +486,14 @@ it("resolves an ambiguous lot, checks evidence on a page change and clears it on
     ...lotReply, answer: "请选择", sources: [],
     investigation: { ...lotReply.investigation, lot_no: "", receipt: "choose", followups: [],
       choices: [{ inspection_id: "document-id", label: "IQC-118 · QA-3" }] },
-  } }).mockResolvedValueOnce({ data: lotReply }).mockResolvedValueOnce({ status: 204 });
+  } }).mockResolvedValueOnce({ data: {
+    ...lotReply, investigation: { ...lotReply.investigation, production: {
+      lot_no: "QA-3", product_line_code: "test", groups: [{
+        factory_id: "factory-a", product_line_code: "test", material_code: "SEAL", gaps: [], sync: [], lessons: [],
+        facts: [{ kind: "order", source_id: "order-id", version: "v1", fields: { production_lot: "P1123" } }],
+      }],
+    } },
+  } }).mockResolvedValueOnce({ status: 204 });
   const view = render(<AssistantChat page="/dashboard" />);
   await input.type(screen.getByRole("textbox", { name: "输入问题" }), "查一下 QA-3 批次{Enter}");
   await input.click(await screen.findByRole("button", { name: "IQC-118 · QA-3" }));
@@ -495,6 +502,8 @@ it("resolves an ambiguous lot, checks evidence on a page change and clears it on
   });
   expect(post.mock.calls[1][2]?.params).toEqual({ factory_id: "factory-a" });
   expect(await screen.findByText("截面直径低于下限")).toBeVisible();
+  await input.click(screen.getByText("查看生产追溯与来源"));
+  expect(screen.getByText("P1123")).toBeVisible();
   expect(screen.getByRole("link", { name: /查看原单/ })).toHaveAttribute("href", "/iqc/inspections/document-id");
   expect(screen.getByText("整批数量待核实")).toBeVisible();
   expect(screen.getByText("更换批次做对照")).toBeVisible();
@@ -503,8 +512,9 @@ it("resolves an ambiguous lot, checks evidence on a page change and clears it on
   expect(post.mock.calls[2].slice(0, 2)).toEqual(["/agent/assistant/lot/check", { receipt: "protected" }]);
   post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 403 } });
   fireEvent.focus(window);
-  expect(await screen.findByRole("alert")).toHaveTextContent("调查依据已失效");
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("调查依据已失效"));
   expect(screen.queryByText("截面直径低于下限")).toBeNull();
+  expect(screen.queryByText("P1123")).toBeNull();
   expect(screen.queryByRole("link")).toBeNull();
 });
 

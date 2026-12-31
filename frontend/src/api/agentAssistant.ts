@@ -1,8 +1,10 @@
 import client from "./client";
 import type { QAResponse } from "./search";
+import type { ProductionTrace } from "../types/erp";
 import { useAuthStore } from "../store/authStore";
 
 export interface LotInvestigation {
+  production?: ProductionTrace | null;
   receipt: string;
   lot_no: string;
   choices: { inspection_id: string; label: string }[];

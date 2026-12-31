@@ -14,13 +14,17 @@ from app.services.mes_service import MESIngestionService
 from app.services.plm_service import PLMIngestionService
 
 
-async def seed_trace(db, factory, line, actor):
+async def seed_trace(db, factory, line, actor, *, inspection=None):
     scope = dict(factory_id=factory, product_line_code=line)
     connections = [model(name=f"Trace {model.__name__}", connector_type="rest", created_by=actor, **scope)
                    for model in (ERPConnection, MESConnection, PLMConnection)]
     erp, mes, plm = connections
-    supplier = Supplier(factory_id=factory, supplier_no="SUP-0028", name="华东精密密封件",
-                        short_name="华东精密", product_scope=line, created_by=actor)
+    if inspection is None:
+        supplier = Supplier(factory_id=factory, supplier_no="SUP-0028", name="华东精密密封件",
+                            short_name="华东精密", product_scope=line, created_by=actor)
+    else:
+        supplier = await db.get(Supplier, inspection.supplier_id)
+    material = inspection.part_no if inspection else "MAT-SR42"
     db.add_all([supplier, *connections])
     await db.flush()
     now = datetime.now(UTC)
@@ -35,7 +39,7 @@ async def seed_trace(db, factory, line, actor):
     await db.flush()
     for kind, item in [
         ("suppliers", dict(name=supplier.name, tax_id="PRIVATE")),
-        ("purchase_orders", dict(po_number="PO-2026-0812", lot_no="L1120", material_code="MAT-SR42",
+        ("purchase_orders", dict(po_number="PO-2026-0812", lot_no="L1120", material_code=material,
                                  receipt_no="GR-2026-1120", received_quantity=500, status="received",
                                  actual_delivery_date="2026-11-20", unit_price=9999)),
     ]:
@@ -49,10 +53,13 @@ async def seed_trace(db, factory, line, actor):
                   lot_no=po.lot_no, factory_id=str(factory), product_line_code=line, receipt_no="GR-2026-1120",
                   receipt_line="1", verification_status="verified")
     started = datetime(2026, 11, 23, 9, tzinfo=UTC)
-    db.add(IqcInspection(inspection_no=f"IQC-TRACE-{uuid4().hex[:8]}", supplier_id=supplier.supplier_id,
-                         part_no=po.material_code, lot_no=po.lot_no, lot_qty=500, sample_qty=32, defect_qty=3,
-                         judged_by=actor, judged_at=started - timedelta(days=2), status="judged",
-                         inspection_result="rejected", workflow_data={"receipt_source": source}, **scope))
+    if inspection is None:
+        inspection = IqcInspection(inspection_no=f"IQC-TRACE-{uuid4().hex[:8]}", supplier_id=supplier.supplier_id,
+                                   part_no=po.material_code, lot_no=po.lot_no, lot_qty=500, sample_qty=32, defect_qty=3,
+                                   judged_by=actor, judged_at=started - timedelta(days=2), status="judged",
+                                   inspection_result="rejected", **scope)
+        db.add(inspection)
+    inspection.workflow_data = {**(inspection.workflow_data or {}), "receipt_source": source}
     await db.flush()
     order = dict(connection_id=mes.connection_id, order_no="WO-2026-0420", source_updated_at=started)
     await MESIngestionService.ingest(db, dict(
