@@ -1066,11 +1066,21 @@ CI_SIGNOFF_JOBS = {
 CI_SIGNOFF_CHECKS = ('base', 'candidate', 'composition', 'negative-cases')
 
 
-def ci_leaf_tree(api, sha):
-    response = api.get(f'/git/trees/{sha}?recursive=1')
+def ci_commit_root(commit, commit_sha):
+    if commit.get('sha') != commit_sha:
+        raise ValueError('CI 签收的提交身份不符')
+    tree = commit.get('tree')
+    root = tree.get('sha') if isinstance(tree, dict) else None
+    if not isinstance(root, str) or not re.fullmatch('[0-9a-f]{40}', root):
+        raise ValueError('CI 签收缺少有效的提交根树')
+    return root
+
+
+def ci_leaf_tree(api, root):
+    response = api.get(f'/git/trees/{root}?recursive=1')
     files = {}
     paths = set()
-    if response.get('sha') != sha or response.get('truncated') is not False or not response.get('tree'):
+    if response.get('sha') != root or response.get('truncated') is not False or not response.get('tree'):
         raise ValueError('CI 签收缺少完整树')
     for item in response['tree']:
         path, mode, kind, oid = (item[key] for key in ('path', 'mode', 'type', 'sha'))
@@ -1083,21 +1093,27 @@ def ci_leaf_tree(api, sha):
 
 
 def ci_signoff_scope(api, pr, workflow_sha):
+    """Return the admitted head root for independent CI signoff, if any."""
     if (api.repo != CI_SIGNOFF_REPOSITORY or pr.get('changed_files') != len(CI_SIGNOFF_FILES)
             or not current_repository_head(pr, api.repo)
             or POLICY['SPECIAL_PLAN'].search(pr.get('body') or '')):
-        return False
+        return None
     base, head = pr['base'], pr['head']
     if (not re.fullmatch('[0-9a-f]{40}', workflow_sha or '') or base['sha'] != workflow_sha
             or any((ref.get('repo') or {}).get('id') != CI_SIGNOFF_REPOSITORY_ID for ref in (base, head))):
-        return False
-    before, after = (ci_leaf_tree(api, ref['sha']) for ref in (base, head))
+        return None
+    # Use explicit tree objects for the diff and bind the admitted root to the merge check.
+    base_root, head_root = (ci_commit_root(api.get(f'/git/commits/{sha}'), sha)
+                            for sha in (base['sha'], head['sha']))
+    before, after = (ci_leaf_tree(api, root) for root in (base_root, head_root))
     changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
-    return changed == CI_SIGNOFF_FILES.keys() and all(
+    if changed == CI_SIGNOFF_FILES.keys() and all(
         before.get(path) == (('100644', 'blob', old) if old else None)
         and after.get(path) == ('100644', 'blob', new)
         for path, (old, new) in CI_SIGNOFF_FILES.items()
-    )
+    ):
+        return head_root
+    return None
 
 
 def ci_user(user):
@@ -1234,7 +1250,7 @@ def require_ci_manual_merge(pr):
         raise CIManualMergeRequired('CI 签收需要确认 PR 已关闭自动合并')
 
 
-def verified_ci_signoff(api, pr, workflow_sha):
+def verified_ci_signoff(api, pr, workflow_sha, admitted_head_root):
     require_ci_manual_merge(pr)
     number, head, base = pr['number'], pr['head']['sha'], pr['base']['sha']
     merge = pr.get('merge_commit_sha')
@@ -1245,9 +1261,9 @@ def verified_ci_signoff(api, pr, workflow_sha):
         raise ValueError('当前合并引用已变更')
     if ci_signoff_permission(api, pr['user']) not in {'write', 'maintain', 'admin'}:
         raise ValueError('CI 签收需要 PR 作者当前有仓库写权限')
-    participants, head_tree = ci_commit_participants(api, base, head)
+    participants, compared_head_root = ci_commit_participants(api, base, head)
     combined = api.get(f'/git/commits/{merge}')
-    if (combined['sha'] != merge or combined['tree']['sha'] != head_tree
+    if (compared_head_root != admitted_head_root or ci_commit_root(combined, merge) != admitted_head_root
             or [entry['sha'] for entry in combined['parents']] != [base, head]):
         raise ValueError('合并树未绑定当前已审查差异')
     related = api.get(f'/commits/{head}/pulls?per_page=100')
@@ -1304,8 +1320,8 @@ def route_acceptance(api, row, summary):
     if pr['state'] != 'open' or pr['base']['ref'] != 'main' or pr['head']['sha'] != sha:
         return
     workflow_sha = os.getenv('OPENQMS_ACCEPTANCE_SHA')
-    if ci_signoff_scope(api, pr, workflow_sha):
-        api.ci_signoff = (pr, workflow_sha)
+    if head_root := ci_signoff_scope(api, pr, workflow_sha):
+        api.ci_signoff = (pr, workflow_sha, head_root)
         api.status(sha, PLAN, 'success', '已登记固定 CI 差异与隔离验证要求')
         api.status(sha, ACCEPT, 'pending', '等待独立维护者签收')
         summary.append(f'PR #{number} · 固定 CI 差异需独立维护者签收')
@@ -1437,10 +1453,10 @@ class StatusBatch:
         # Revoke stale success before publishing a different passing check.
         for context, (state, message) in sorted(self.intents.items(), key=lambda item: item[1][0] == 'success'):
             if context == ACCEPT and self.ci_signoff:
-                pr, workflow_sha = self.ci_signoff
+                pr, workflow_sha, head_root = self.ci_signoff
                 try:
                     require_ci_manual_merge(current)
-                    binding, review = verified_ci_signoff(self.api, pr, workflow_sha)
+                    binding, review = verified_ci_signoff(self.api, pr, workflow_sha, head_root)
                     recheck_ci_signoff(self.api, pr, binding, review)
                 except CIManualMergeRequired as error:
                     state, message = 'pending', str(error)

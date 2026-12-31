@@ -15,7 +15,7 @@ spec = importlib.util.spec_from_file_location(
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
-BASE, HEAD, MERGE, TREE = (char * 40 for char in 'abcd')
+BASE, HEAD, MERGE, BASE_TREE, TREE = (char * 40 for char in 'abcde')
 PR = 71
 RUN = 84
 REVIEW = 90
@@ -64,9 +64,11 @@ class API:
             commits=[dict(sha=HEAD, parents=[{'sha': BASE}], author=user(2), committer=user(3),
                           commit=dict(message='CI only', tree={'sha': TREE}))],
         )
-        self.trees = {sha: dict(sha=sha, truncated=False, tree=[dict(
-            path='backend/app/main.py', sha='e' * 40, mode='100644', type='blob',
-        )]) for sha in (BASE, HEAD)}
+        roots = {BASE: BASE_TREE, HEAD: TREE}
+        self.commits = {sha: dict(sha=sha, tree={'sha': root}) for sha, root in roots.items()}
+        self.trees = {sha: dict(sha=root, truncated=False, tree=[dict(
+            path='backend/app/main.py', sha='f' * 40, mode='100644', type='blob',
+        )]) for sha, root in roots.items()}
         for path, blobs in m.CI_SIGNOFF_FILES.items():
             for sha, blob in zip((BASE, HEAD), blobs):
                 if blob:
@@ -92,6 +94,8 @@ class API:
             f'/pulls/{PR}': self.pr,
             '/git/ref/heads/main': {'object': {'sha': BASE}},
             f'/git/ref/pull/{PR}/merge': {'object': {'sha': MERGE}},
+            f'/git/commits/{BASE}': self.commits[BASE],
+            f'/git/commits/{HEAD}': self.commits[HEAD],
             f'/git/commits/{MERGE}': self.actual_merge,
             f'/compare/{BASE}...{HEAD}?per_page=100': self.comparison,
             f'/commits/{HEAD}/pulls?per_page=100': [self.pr, *self.extra_prs],
@@ -103,8 +107,8 @@ class API:
             f'/actions/runs/{RUN}/attempts/{self.run["run_attempt"]}/jobs?per_page=100': {
                 'total_count': len(self.jobs), 'jobs': self.jobs,
             },
-            f'/git/trees/{BASE}?recursive=1': self.trees[BASE],
-            f'/git/trees/{HEAD}?recursive=1': self.trees[HEAD],
+            f'/git/trees/{BASE_TREE}?recursive=1': self.trees[BASE],
+            f'/git/trees/{TREE}?recursive=1': self.trees[HEAD],
         }
         if path == f'/pulls/{PR}':
             self.pr_reads += 1
@@ -319,7 +323,8 @@ def test_review_api_failure_revokes_old_success(api, monkeypatch):
     'author', 'commit-author', 'committer', 'actor', 'rerun-actor', 'unattributed-commit', 'coauthor',
     'wrong-run', 'wrong-base', 'wrong-head', 'wrong-merge', 'wrong-pr', 'wrong-repository',
     'old-attempt', 'old-review', 'bad-evidence', 'rerun', 'wrong-workflow', 'old-job', 'missing-job',
-    'foreign-run', 'missing-pr-binding', 'changed-merge-tree', 'duplicate-head', 'truncated-reviews', 'reopened',
+    'foreign-run', 'missing-pr-binding', 'changed-merge-tree', 'compared-and-merged-wrong-root',
+    'wrong-merge-parents', 'wrong-merge-identity', 'duplicate-head', 'truncated-reviews', 'reopened',
 ])
 def test_stale_missing_or_nonindependent_evidence_revokes_old_success(api, defect):
     m.reconcile_rows(api, [deepcopy(api.pr)], [])
@@ -371,6 +376,13 @@ def test_stale_missing_or_nonindependent_evidence_revokes_old_success(api, defec
         api.run['pull_requests'] = []
     elif defect == 'changed-merge-tree':
         api.actual_merge['tree']['sha'] = BASE
+    elif defect == 'compared-and-merged-wrong-root':
+        api.comparison['commits'][0]['commit']['tree']['sha'] = BASE_TREE
+        api.actual_merge['tree']['sha'] = BASE_TREE
+    elif defect == 'wrong-merge-parents':
+        api.actual_merge['parents'].reverse()
+    elif defect == 'wrong-merge-identity':
+        api.actual_merge['sha'] = HEAD
     elif defect == 'duplicate-head':
         api.extra_prs.append(api.pr | {'id': 192})
     elif defect == 'truncated-reviews':
@@ -417,12 +429,34 @@ def test_ambiguous_success_write_reuses_existing_pending_recovery(api):
     assert api.statuses[m.ACCEPT]['state'] == 'pending'
 
 
-def test_incomplete_tree_revokes_old_success(api):
+@pytest.mark.parametrize('side', [BASE, HEAD], ids=['base', 'head'])
+@pytest.mark.parametrize(('source', 'field', 'value'), [
+    ('commits', 'sha', '0' * 40),
+    ('commits', 'sha', None),
+    ('commits', 'tree', None),
+    ('commits', 'tree', {'sha': 'malformed'}),
+    ('trees', 'sha', '0' * 40),
+    ('trees', 'sha', None),
+    ('trees', 'tree', None),
+    ('trees', 'truncated', True),
+])
+def test_invalid_commit_or_tree_revokes_old_success(api, side, source, field, value):
     m.reconcile_rows(api, [api.pr], [])
-    api.trees[HEAD]['truncated'] = True
+    assert api.statuses[m.ACCEPT]['state'] == 'success'
+    payload = getattr(api, source)[side]
+    if value is None:
+        del payload[field]
+    else:
+        payload[field] = value
     with pytest.raises(RuntimeError, match='协调失败'):
         m.reconcile_rows(api, [api.pr], [])
     assert api.statuses[m.ACCEPT]['state'] == 'pending'
+
+
+def test_tree_response_must_match_the_requested_root_not_the_commit(api):
+    api.trees[HEAD]['sha'] = HEAD
+    with pytest.raises(ValueError, match='缺少完整树'):
+        m.ci_signoff_scope(api, api.pr, BASE)
 
 
 def test_unavailable_status_service_requires_manual_merge_hold(api, monkeypatch):
