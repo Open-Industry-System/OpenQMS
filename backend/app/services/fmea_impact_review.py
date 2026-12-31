@@ -1,4 +1,5 @@
 """Report-level engineering review. All display data is encoded under live source locks."""
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -18,7 +19,8 @@ from app.services.agent_runtime.control_authority_fence import ControlFenceBusy,
 from app.services.capa_current_access import current_module_access
 from app.services.capa_d4_provenance import verification_version
 from app.services.capa_impact_material import ImpactMaterialNotReady, read_material
-from app.services.fmea_impact_projection import read_approved_snapshot, read_approved_target
+from app.services import fmea_impact_mapping as mapping
+from app.services.fmea_impact_projection import read_approved_snapshot
 from app.services.fmea_impact_routing import classify, request_key, root_parts
 from app.state_machines.eightd_state import is_capa_open_value
 
@@ -100,6 +102,27 @@ async def _result(db, scope, report, doc, latest, lookup, levels, current):
                 latestVersionLabel=f"v{latest.major_no}.0" if latest else None)
 
 
+async def change_mapping(db, scope, report_id, body):
+    if enrollment(db, report_id) is None:
+        raise PermissionError()
+    await tasks._report_scope(db, scope, report_id)
+    await current_module_access(db, scope, Module.CAPA, PermissionLevel.EDIT)
+    # Serialize changes on the report, including the first decision for a file.
+    # Active releases already hold its shared lock until the transaction ends.
+    await db.scalar(select(CAPAEightD.report_id).where(CAPAEightD.report_id == report_id).with_for_update())
+    await lock_employee_acl(db, (scope.user.user_id,), read=True)
+    report = await tasks._report_scope(db, scope, report_id)
+    await current_module_access(db, scope, Module.CAPA, PermissionLevel.EDIT)
+    if not is_capa_open_value(report.status) or db.info["r7_impact_pilot"].expires_at <= datetime.now(UTC):
+        raise PermissionError()
+    try:
+        await read_material(db, scope, report_id)
+    except ImpactMaterialNotReady as exc:
+        if exc.reason != "d5_not_adopted":
+            raise
+    await mapping.record(db, scope, report, body)
+
+
 async def overview(db, scope, report_id, *, only=None):
     identifiers = enrollment(db, report_id)
     if identifiers is None:
@@ -108,6 +131,8 @@ async def overview(db, scope, report_id, *, only=None):
     await lock_employee_acl(db, (scope.user.user_id,), read=True)
     report = await tasks._report_scope(db, scope, report_id)
     levels, _, _ = await current_module_access(db, scope, Module.FMEA, PermissionLevel.VIEW)
+    if getattr(scope, "effective_factory_id", None) not in (None, report.factory_id):
+        raise PermissionError()
     docs = await _documents(db, report, identifiers)
     pilot = db.info["r7_impact_pilot"]
     notices, items, keys, latest = [], [], {}, {}
@@ -118,32 +143,33 @@ async def overview(db, scope, report_id, *, only=None):
         notices.append("等待恢复自动评估授权。")
     routes = {}
     material = None
+    awaiting_adoption = False
     try:
         material = await read_material(db, scope, report_id)
         routes = classify(material.root_cause)
         if active and ("unknown" in routes or not routes):
             notices.append("请在 D4 核实根因归属，区分设计原因和制造原因。")
     except ImpactMaterialNotReady as exc:
+        awaiting_adoption = exc.reason == "d5_not_adopted"
         if active:
             notices.append(_WAITING[exc.reason])
     except PermissionError:
         # Historical results require their own complete original source check.
         if active:
             notices.append("请核实正式材料及来源。")
+    links = await mapping.candidates(db, scope, report) if material or awaiting_adoption else {}
+    editable = active and levels[Module.CAPA] >= PermissionLevel.EDIT and pilot.expires_at > datetime.now(UTC)
+    candidates = [link.display(identifiers, editable) for link in links.values()]
     for kind in ("DFMEA", "PFMEA"):
-        if active and kind in routes and not any(doc.fmea_type == kind for doc in docs.values()):
-            notices.append(f"未找到匹配的 {kind}，请核实文件适用范围。")
-    for doc in docs.values():
-        try:
-            target = await read_approved_target(db, scope, doc.fmea_id, factory_id=report.factory_id,
-                                                product_line_code=report.product_line_code)
-        except LookupError:
-            if active and doc.fmea_type in routes:
-                notices.append(f"{doc.document_no} 缺少可核验的批准版本。")
+        if active and kind in routes and not any(link.target.fmea_type == kind for link in links.values()):
+            notices.append(f"请核对 {kind} 适用关系及授权范围。")
+    for identifier, link in links.items():
+        target = link.target
+        if identifier not in docs or not link.mapping_id:
             continue
-        latest[doc.fmea_id] = target
-        if doc.fmea_type in routes:
-            keys[doc.fmea_id] = {request_key(material, target, pilot.automation, i) for i in range(2)}
+        latest[identifier] = target
+        if target.fmea_type in routes:
+            keys[identifier] = {request_key(material, target, pilot.automation, i, link.mapping_id) for i in range(2)}
 
     query = select(AgentTask.task_id, AgentTask.status, AgentTask.request_key, AgentResult.result_id).join(
         AgentPfmeaImpactBinding, AgentPfmeaImpactBinding.task_id == AgentTask.task_id,
@@ -170,6 +196,15 @@ async def overview(db, scope, report_id, *, only=None):
                 if not db.in_transaction():
                     raise ControlFenceBusy() from None
                 continue
+            if fields["canResolve"]:
+                # Only an approval change may bridge the original assessment
+                # to a resolution. A later re-link starts a separate review.
+                original = replace(latest[doc.fmea_id], version_id=binding.target.approved_version_id,
+                                   sha256_hash=binding.target.snapshot_hash)
+                fields["canResolve"] = bool(material and key in {
+                    request_key(material, original, pilot.automation, i, links[doc.fmea_id].mapping_id)
+                    for i in range(2)
+                })
         elif current and active:
             fields = dict(status="running" if status in ("ready", "blocked_capability", "queued", "running") else "failed",
                           canDecide=False, decisions=[], canResolve=False)
@@ -184,7 +219,8 @@ async def overview(db, scope, report_id, *, only=None):
             notices.append(f"另有 {len(waiting)} 份文件等待评估。")
         else:
             notices.append("等待自动评估。若长时间未完成，请联系质量负责人核实文件范围及授权。")
-    return dict(enabled=True, notices=notices, items=items)
+    report_no = await db.scalar(select(CAPAEightD.document_no).where(CAPAEightD.report_id == report_id))
+    return dict(enabled=True, notices=notices, items=items, candidates=candidates, reportNo=report_no)
 
 
 async def decide(db, scope, report_id, body):

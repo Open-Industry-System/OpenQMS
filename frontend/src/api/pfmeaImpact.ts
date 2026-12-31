@@ -145,6 +145,13 @@ export async function getImpactOverview(reportId: string, signal: AbortSignal) {
   return data;
 }
 
+export async function setImpactMapping(reportId: string, input: {
+  fmeaId: string; versionId: string; token: string; confirm: boolean;
+}, signal: AbortSignal) {
+  const { data } = await http.post(`${base(reportId)}/mappings`, input, { signal });
+  if (data?.saved !== true) throw new Error("Missing mapping receipt");
+}
+
 export async function saveImpactDecision(reportId: string, input: {
   taskId: string; resultId: string; choice: ImpactChoice;
   reason: string; expectedCount: number; latestVersionId?: string;

@@ -90,6 +90,24 @@ class AgentPfmeaImpactResultReceipt(Base):
     )
 
 
+class FmeaImpactMapping(Base):
+    __tablename__ = "fmea_impact_mappings"
+    __table_args__ = (
+        sa.UniqueConstraint("report_id", "fmea_id", "sequence", name="uq_impact_mapping_sequence"),
+        sa.CheckConstraint("sequence > 0", name="ck_impact_mapping_sequence"),
+    )
+
+    mapping_id: Mapped[UUID] = mapped_column(PG_UUID(), primary_key=True, default=uuid4)
+    report_id: Mapped[UUID] = mapped_column(sa.ForeignKey("capa_eightd.report_id"))
+    fmea_id: Mapped[UUID] = mapped_column(sa.ForeignKey("fmea_documents.fmea_id"))
+    sequence: Mapped[int] = mapped_column(sa.Integer)
+    actor_id: Mapped[UUID] = mapped_column(sa.ForeignKey("users.user_id"))
+    version_id: Mapped[UUID] = mapped_column(sa.ForeignKey("fmea_versions.version_id"))
+    basis_hash: Mapped[str] = mapped_column(sa.String(64))
+    confirmed: Mapped[bool] = mapped_column(sa.Boolean)
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+
+
 class FmeaImpactDecision(Base):
     __tablename__ = "fmea_impact_decisions"
     __table_args__ = (

@@ -30,10 +30,10 @@ def classify(text: str) -> dict[str, tuple[int, ...]]:
     return {key: tuple(indices) for key, indices in grouped.items()}
 
 
-def request_key(material, target, automation, attempt):
+def request_key(material, target, automation, attempt, mapping_id):
     """A change of the report's other targets must not invalidate this one."""
     from hashlib import sha256
 
     identity = (material.binding.model_dump_json(), target.fmea_id, target.version_id,
-                target.sha256_hash, target.scope_generation, target.fmea_type, automation.deployment_id)
+                target.sha256_hash, target.scope_generation, target.fmea_type, automation.deployment_id, mapping_id)
     return "auto-v1:" + sha256(repr(identity).encode()).hexdigest() + f":{attempt}"
