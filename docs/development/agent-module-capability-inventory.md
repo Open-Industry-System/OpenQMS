@@ -15,4 +15,8 @@
 
 任务发起单独检查 `agent_task` 权限。结果分享绑定具体接收人，访问时重查其当前权限。检查点可预览关联的业务草稿补偿项，由具备权限的人在业务模块处理。
 
+`fmea.save_revision_draft` 的[控制措施修订](../../backend/app/services/agent_runtime/pfmea_control_drafts.py)只接受任务发起员工的请求。员工需要当前任务创建权、PFMEA 编辑权、结果各来源的查看权及对应对象授权。调用 `/api/agent/tasks/{task_id}/pfmea-control-drafts/` 下的 `choices`、`preview`、`save`，按结果、文件、批准快照、工序、失效原因和控制节点绑定一项变更。后续建议可以预填措施与原因，仍需重新预览和人工确认。版本快照和审计保留原批准版及回执关联。
+
+修订依据只列出本次重新核对的 8D、IQC、供应商、所选 PFMEA 和控制计划回执。外部集成的历史回执没有保存可复查的精确查询条件，不作为本次修订依据。任务权限、控制计划查看范围和正式审批权限保持独立。
+
 兼容的内部 `agent.read_task_service` 仍仅接受 `TENANT_MODE=single`。运行交付按租户事务绑定执行，并在读取历史时重查当前业务权限及全部来源授权。 [当前架构](../architecture.md#46-agent-模块权限内核与任务基础)

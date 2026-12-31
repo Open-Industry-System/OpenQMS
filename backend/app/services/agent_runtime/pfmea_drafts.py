@@ -29,7 +29,7 @@ async def _scope(db, scope, task):
     return levels, factories, lines, report.product_line_code
 
 
-async def _command_authority(db, scope, task, fmea_id):
+async def _command_authority(db, scope, task, fmea_id, *, check_stage=True):
     levels, factories, lines, target_line = await _scope(db, scope, task)
     if levels.get(Module.FMEA, PermissionLevel.NONE) < PermissionLevel.EDIT:
         raise PermissionError("Current PFMEA edit permission required")
@@ -39,7 +39,7 @@ async def _command_authority(db, scope, task, fmea_id):
             FMEADocument.fmea_type == "PFMEA").with_for_update().execution_options(populate_existing=True))
     if fmea is None:
         raise LookupError("PFMEA unavailable")
-    if fmea.status not in {"draft", "approved"}:
+    if check_stage and fmea.status not in {"draft", "approved"}:
         raise ValueError("PFMEA cannot be drafted at its current stage")
     levels, factories, lines, target_line = await _scope(db, scope, task)
     if target_line != fmea.product_line_code:
@@ -106,7 +106,14 @@ async def list_drafts(db, scope, task_id):
     current_levels, _, _, current_line = await _scope(db, scope, task)
     if current_levels.get(Module.FMEA, PermissionLevel.NONE) < PermissionLevel.VIEW or current_line != line:
         raise PermissionError("Current PFMEA view permission required")
-    return {"items": items}
+    visible = []
+    for item in items:
+        try:
+            await readonly_delivery.get_result_for_view(db, scope, task_id, item.result_id)
+        except (PermissionError, LookupError):
+            continue
+        visible.append(item)
+    return {"items": visible}
 
 
 async def request_draft(db, scope, task_id, request):
@@ -117,6 +124,7 @@ async def request_draft(db, scope, task_id, request):
     previous = await db.scalar(select(AgentPFMEARevisionDraft).where(
         AgentPFMEARevisionDraft.task_id == task_id, AgentPFMEARevisionDraft.idempotency_key == request.idempotency_key))
     if previous is not None:
+        await readonly_delivery.get_result_for_view(db, scope, task_id, previous.result_id)
         if (previous.result_id, previous.fmea_id, previous.proposed_title) != (request.result_id, request.fmea_id, request.proposed_title):
             raise ValueError("Request key reused with different arguments")
         return previous
@@ -142,6 +150,8 @@ async def decide_draft(db, scope, task_id, draft_id, request):
         raise LookupError("Draft unavailable")
     fmea, _ = await _command_authority(db, scope, task, draft.fmea_id)
     decided = "draft" if request.decision == "save" else "cancelled"
+    if draft.status == decided or request.decision == "cancel":
+        await readonly_delivery.get_result_for_view(db, scope, task_id, draft.result_id)
     if draft.status == decided:
         return draft
     if draft.status != "pending":

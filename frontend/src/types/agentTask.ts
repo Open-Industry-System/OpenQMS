@@ -278,3 +278,67 @@ export interface SCARDraft {
   requested_action: string;
   created_at: string;
 }
+
+
+export interface PFMEAControlSource {
+  result_id: string;
+  fmea_id: string;
+}
+
+export interface PFMEAControl {
+  step_id: string;
+  step: string;
+  mode: string;
+  cause_id: string;
+  cause: string;
+  control_id: string;
+  kind: "PreventionControl" | "DetectionControl";
+  name: string;
+  shared: boolean;
+  detection_step_id: string | null;
+  detection_step: string | null;
+}
+
+export interface PFMEAControlReceipt extends PFMEAControlSource {
+  task_id: string;
+  document_no: string;
+  version_id: string;
+  version: string;
+}
+
+export interface PFMEAControlChoices extends PFMEAControlReceipt {
+  title: string;
+  controls: PFMEAControl[];
+  saved: PFMEAControlReceipt | null;
+}
+
+export interface PFMEAControlProposal extends PFMEAControlSource {
+  version_id: string;
+  step_id: string;
+  cause_id: string;
+  control_id: string;
+  proposed: string;
+  reason: string;
+}
+
+export interface PFMEAControlPreview extends PFMEAControlProposal, PFMEAControlReceipt {
+  control: PFMEAControl;
+  evidence: string[];
+  impacts: {
+    cp_id: string;
+    document_no: string;
+    version: number;
+    item_id: string;
+    step_id: string;
+    step_no: string | null;
+    characteristic_no: string | null;
+    product_characteristic: string | null;
+    process_characteristic: string | null;
+    special_class: string | null;
+    control_method: string | null;
+    sample_frequency: string | null;
+    reaction_plan: string | null;
+  }[];
+  preview_token: string;
+  expires_at: number;
+}

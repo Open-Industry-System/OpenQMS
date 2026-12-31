@@ -1,4 +1,4 @@
-"""Module-owned employee workflow for PFMEA title revision drafts."""
+"""Module-owned employee workflow for PFMEA title and control revision drafts."""
 
 from app.core.permissions import Module, PermissionLevel
 from app.services.agent.permissions.types import ApprovalFloor, CapabilitySpec

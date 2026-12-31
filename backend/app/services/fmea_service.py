@@ -520,6 +520,31 @@ async def transition_fmea(
     reason: str | None = None,
     scope=None,
 ) -> FMEADocument:
+    fmea = await _stage_transition(db, fmea, target_status, user_id, reason, scope)
+    await db.commit()
+    await db.refresh(fmea)
+    return fmea
+
+
+async def stage_control_revision(db, fmea, graph, user_id, reason, *, scope):
+    """Open and snapshot a working revision in the caller's audit transaction."""
+    if fmea.fmea_type != "PFMEA" or fmea.status != "approved" or not reason.strip():
+        raise ValueError("PFMEA cannot be revised")
+    lock = fmea.lock_version
+    fmea = await _stage_transition(db, fmea, "rework", user_id, reason, scope)
+    await db.flush()
+    await _apply_fmea_update(db, fmea, None, graph, user_id, lock_version=lock, scope=scope)
+    return await _create_fmea_version_no_commit(db, fmea, "manual", "控制措施修订草稿", user_id)
+
+
+async def _stage_transition(
+    db: AsyncSession,
+    fmea: FMEADocument,
+    target_status: str,
+    user_id: uuid.UUID,
+    reason: str | None = None,
+    scope=None,
+) -> FMEADocument:
     original_scope = (fmea.factory_id, fmea.product_line_code)
     original_status = fmea.status
     fmea = (
@@ -604,7 +629,4 @@ async def transition_fmea(
             payload={"user_id": str(user_id)},
         ))
 
-    await db.commit()
-
-    await db.refresh(fmea)
     return fmea

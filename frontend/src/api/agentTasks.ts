@@ -4,7 +4,7 @@ import type {
   ActivityPage, ActivityQuery, AgentTask, ApprovalMode, DraftRequest, DraftRequestPage,
   InstallationChoice, ModelChoice, PFMEARevisionDraft, ReadonlyCheckpoint, ResultShare, RuntimeResult,
   SCARDraft, TaskCapability, TaskControl, TaskControlOut, TaskCreate, TaskMessageAccepted, TaskMessageCreate,
-  TaskWorkflow,
+  TaskWorkflow, PFMEAControlSource, PFMEAControlProposal, PFMEAControlPreview, PFMEAControlChoices, PFMEAControlReceipt,
 } from "../types/agentTask";
 // Validate every user read before retaining restricted content. Unknown keys and
 // union variants fail closed, including axios' raw invalid-JSON string fallback.
@@ -393,5 +393,54 @@ export async function requestSCARDraft(taskId: string, body: SCARPreview & {
 export async function decideSCARDraft(taskId: string, draftId: string, decision: "save" | "cancel", signal: AbortSignal) {
   const data = parse<SCARDraft>((await client.post(`${scarDraftPath(taskId)}/${draftId}/decision`, { decision }, { signal })).data, scarDraft);
   if (data.task_id !== taskId || data.draft_id !== draftId) throw new Error("Invalid SCAR draft");
+  return data;
+}
+
+
+const revisionFields = { task_id: uuid, result_id: uuid, fmea_id: uuid, document_no: str(50), version_id: uuid, version: str(32) };
+const revisionReceipt = object(revisionFields);
+const targetFields = { step_id: str(256), cause_id: str(256), control_id: str(256) };
+const controlChoice = object({
+  ...targetFields, step: str(), mode: str(), cause: str(), kind: lit("PreventionControl", "DetectionControl"),
+  name: str(), shared: lit(true, false), detection_step_id: nullable(str(256)), detection_step: nullable(str()),
+});
+const controlChoices = object({
+  ...revisionFields, title: str(200), controls: list(controlChoice, 0, 5000), saved: nullable(revisionReceipt),
+});
+const controlPreview = object({
+  ...revisionFields, ...targetFields, proposed: str(500), reason: str(500), control: controlChoice,
+  impacts: list(object({
+    cp_id: uuid, document_no: str(50), version: int(), item_id: uuid, step_id: str(256), step_no: nullable(str(50)),
+    characteristic_no: nullable(str(50)), product_characteristic: nullable(str(200)), process_characteristic: nullable(str(200)),
+    special_class: nullable(str(20)), control_method: nullable(str(200)), sample_frequency: nullable(str(50)), reaction_plan: nullable(str(200)),
+  }), 0, 500),
+  evidence: list(str(), 1, 20), preview_token: sourceFields.projection_digest, expires_at: int(1),
+});
+
+function matchesRevision(data: PFMEAControlReceipt, taskId: string, source: PFMEAControlSource) {
+  return data.task_id === taskId && data.result_id === source.result_id && data.fmea_id === source.fmea_id;
+}
+
+const controlPath = (taskId: string) => `${base}/${taskId}/pfmea-control-drafts`;
+
+export async function getPFMEAControls(taskId: string, body: PFMEAControlSource, signal: AbortSignal) {
+  const data = parse<PFMEAControlChoices>((await client.post(`${controlPath(taskId)}/choices`, body, { signal })).data, controlChoices);
+  if (!matchesRevision(data, taskId, body) || (data.saved && !matchesRevision(data.saved, taskId, body)))
+    throw new Error("Invalid revision");
+  return data;
+}
+
+export async function previewPFMEAControl(taskId: string, body: PFMEAControlProposal, signal: AbortSignal) {
+  const data = parse<PFMEAControlPreview>((await client.post(`${controlPath(taskId)}/preview`, body, { signal })).data, controlPreview);
+  if (!matchesRevision(data, taskId, body) || (Object.keys(body) as (keyof PFMEAControlProposal)[]).some(key => data[key] !== body[key])
+    || data.control.step_id !== body.step_id || data.control.cause_id !== body.cause_id || data.control.control_id !== body.control_id)
+    throw new Error("Invalid revision preview");
+  return data;
+}
+
+export async function savePFMEAControl(taskId: string, proposal: PFMEAControlProposal, preview: PFMEAControlPreview, signal: AbortSignal) {
+  const body = { ...proposal, preview_token: preview.preview_token, expires_at: preview.expires_at, confirm: "save_revision" };
+  const data = parse<PFMEAControlReceipt>((await client.post(`${controlPath(taskId)}/save`, body, { signal })).data, revisionReceipt);
+  if (!matchesRevision(data, taskId, body) || data.version_id === proposal.version_id) throw new Error("Invalid revision receipt");
   return data;
 }

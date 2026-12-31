@@ -560,3 +560,54 @@ async def test_cp13_sync_cannot_overwrite_the_approved_plan(db, new_source, make
 
     assert response.status_code in VALIDATION_ERRORS, response.text
     assert await saved_state(db, plan) == before
+
+
+async def test_cp13_approved_control_change_requires_review_and_keeps_execution_and_safety(
+    db, actors, make_fmea, make_plan, request_as,
+):
+    from app.models.special_characteristic import SpecialCharacteristic
+    from app.services.fmea_service import stage_control_revision
+
+    doc, original = await make_fmea()
+    rows = [accepted_control(original, step, f"{step}-function", plan_items()[0])
+            for step in ("op20", "op30")]
+    plan = await make_plan(fmea_ref_id=doc.fmea_id, source_fmea_version_id=original.version_id, items=rows)
+    safety = SpecialCharacteristic(sc_code="SC-AG18", sc_name="密封圈装配到位", sc_type="SC",
+        source_fmea_id=doc.fmea_id, source_node_id="op20-function", source_type="PFMEA",
+        cp_item_id=plan.items[0].item_id, product_line_code=doc.product_line_code,
+        factory_id=doc.factory_id, is_safety_related=True, safety_approval_status="approved",
+        safety_approved_by=actors["manager"].user_id)
+    db.add(safety)
+    await db.flush()
+    graph = deepcopy(original.snapshot)
+    node(graph, "dc-a")["name"] = "气密试验复核并记录泄漏量"
+    await stage_control_revision(db, doc, graph, actors["engineer"].user_id, "复核气密检测", scope=None)
+    await db.commit()
+    path = plan_path(plan)
+    transition = f"/fmea/{doc.fmea_id}/transition"
+    body(await request_as("engineer", "POST", transition, json={"target_status": "in_review"}))
+    assert (await request_as("engineer", "POST", transition, json={"target_status": "approved"})).status_code == 403
+    assert not await sync_notifications(db, doc)
+    assert not body(await request_as("engineer", "GET", path + "/sync-preview"))["items"]
+
+    body(await request_as("manager", "POST", transition, json={"target_status": "approved"}))
+    assert await cp_sync_worker.process_cp_sync_outbox_batch(db) == 1
+    await db.refresh(plan)
+    assert plan.sync_pending
+    preview = body(await request_as("engineer", "GET", path + "/sync-preview"))
+    assert {item["step_no"] for item in preview["items"]} == {"OP20", "OP30"}
+    for change in preview["items"]:
+        assert change["diff_fields"] == ["controls"]
+        assert "下线气密试验" in change["base_value"]["controls"]
+        assert "复核并记录" in change["fmea_new_value"]["controls"]
+        assert change["current_value"]["reaction_plan"] == rows[0]["reaction_plan"]
+    body(await request_as("engineer", "POST", path + "/sync-from-fmea",
+                          json=sync_payload(preview, *preview["items"])))
+    current = body(await request_as("engineer", "GET", path))
+    assert not current["sync_pending"] and current["status"] == "draft"
+    for row in current["items"]:
+        for key in ("evaluation_method", "control_method", "sample_frequency", "reaction_plan"):
+            assert row[key] == rows[0][key]
+    await db.refresh(safety)
+    assert safety.safety_approval_status == "approved" and safety.is_safety_related
+    assert str(safety.cp_item_id) in {row["item_id"] for row in current["items"]}
