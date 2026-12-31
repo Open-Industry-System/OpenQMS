@@ -176,16 +176,21 @@ test.describe("手机端导航", () => {
     await expect(menu).toBeHidden();
     await expect(navigation).toHaveAttribute("aria-expanded", "false");
 
-    await page.setViewportSize({ width: 320, height: 640 });
-    await expect(page.getByRole("heading", { name: /FMEA 管理/ })).toBeInViewport();
-    await expect(lineSelector(page)).toBeInViewport();
-    await expect.poll(() => page.evaluate(() =>
-      document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    )).toBeLessThanOrEqual(1);
-    const assistant = page.getByRole("button", { name: "AI 助手", exact: true });
-    await expect(assistant).toBeInViewport({ ratio: 1 });
-    const size = await assistant.evaluate(button => ({ width: button.clientWidth, height: button.clientHeight }));
-    await assistant.tap({ trial: true, position: { x: size.width - 8, y: size.height / 2 } });
+    for (const width of [390, 375, 320]) {
+      await page.setViewportSize({ width, height: 640 });
+      await expect(page.getByRole("heading", { name: /FMEA 管理/ })).toBeInViewport();
+      await expect(lineSelector(page)).toBeInViewport();
+      await expect.poll(() => page.evaluate(() =>
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )).toBeLessThanOrEqual(1);
+      const assistant = page.getByRole("button", { name: "AI 助手", exact: true });
+      await expect(assistant).toBeInViewport({ ratio: 1 });
+      const size = await assistant.evaluate(button => ({ width: button.clientWidth, height: button.clientHeight }));
+      await assistant.tap({ trial: true, position: { x: size.width - 8, y: size.height / 2 } });
+      await assistant.tap({ trial: true, position: { x: 8, y: size.height / 2 } });
+      await navigation.tap({ trial: true });
+      await page.getByRole("button", { name: "账号菜单" }).tap({ trial: true });
+    }
     await page.getByRole("button", { name: "账号菜单" }).tap();
     await expect(page.getByRole("menuitem", { name: "我的权限" })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "退出登录" })).toBeVisible();
