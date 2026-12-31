@@ -1193,7 +1193,7 @@ async def _cp_has_handled_approval(db, cp, event_version_id) -> bool:
         # baseline. Current local values may differ as a permitted nonblocking
         # override; neither explicit acknowledgment nor notification rewrites it.
         if (base is None or base.source_ref.work_element_id != ref.work_element_id
-                or base.fields != expected.fields):
+                or base.fields != expected.fields or base.controls != expected.controls):
             return False
         covered.add(key)
     return covered == set(target)

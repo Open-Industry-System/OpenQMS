@@ -15,6 +15,8 @@ from app.core.deps import RequestScope, get_request_scope
 from app.database import get_db
 from app.schemas.agent_control import (TaskControl, TaskControlOut, ActivityHTTPQuery, ActivityPage,
     InstallationDirectoryQuery, InstallationDirectory, AvailabilityQuery, RuntimeAvailability, TaskCapabilityDirectory)
+from app.schemas import pfmea_control_draft as control
+from app.services.agent_runtime import pfmea_control_drafts
 from app.schemas.agent_runtime import RuntimeResultOut, ReadonlyCheckpointView
 from app.schemas.agent_d4_recovery import D4RecoveryCreate, D4RecoveryView
 from app.schemas.agent_task import (
@@ -222,6 +224,31 @@ async def decide_scar_draft(task_id: UUID, draft_id: UUID, body: DraftRequestDec
         return await scar_drafts.decide_draft(db, scope, task_id, draft_id, body)
     except (PermissionError, LookupError, ValueError) as exc:
         raise runtime_error(exc) from None
+
+
+async def _control_review(db, scope, task_id, body):
+    try:
+        return await pfmea_control_drafts.review(db, scope, task_id, body)
+    except (PermissionError, LookupError, ValueError, control_authority_fence.ControlFenceBusy) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/pfmea-control-drafts/choices", response_model=control.Choices)
+async def choices_pfmea_control(task_id: UUID, body: control.Source,
+        scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    return await _control_review(db, scope, task_id, body)
+
+
+@router.post("/{task_id}/pfmea-control-drafts/preview", response_model=control.Preview)
+async def preview_pfmea_control(task_id: UUID, body: control.Proposal,
+        scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    return await _control_review(db, scope, task_id, body)
+
+
+@router.post("/{task_id}/pfmea-control-drafts/save", response_model=control.Saved)
+async def save_pfmea_control(task_id: UUID, body: control.Confirmation,
+        scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    return await _control_review(db, scope, task_id, body)
 
 
 @router.get("/{task_id}/pfmea-revision-drafts", response_model=PFMEADraftList)

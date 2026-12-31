@@ -201,3 +201,20 @@ describe("final review regressions", () => {
     await waitFor(() => expect(mocks.applySyncFromFMEA).toHaveBeenCalledTimes(2));
   });
 });
+
+
+it("requires explicit review before accepting a PFMEA control change", async () => {
+  mocks.getSyncPreview.mockResolvedValueOnce({ ...preview, items: [{
+    ...preview.items[1], diff_fields: ["controls"], base_value: { controls: "换班检查" },
+    fmea_new_value: { controls: "换班复核导向间隙" }, current_value: { reaction_plan: "停线隔离" },
+  }] });
+  renderDrawer();
+  const change = await screen.findByText("Controls: 换班复核导向间隙");
+  expect(screen.getByText("Reaction plan: 停线隔离")).toBeVisible();
+  const check = within(change.closest("tr")!).getByRole("checkbox");
+  expect(check).not.toBeChecked();
+  fireEvent.click(check);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm sync" }));
+  await waitFor(() => expect(mocks.applySyncFromFMEA).toHaveBeenCalledWith("cp-1",
+    expect.objectContaining({ selected_candidate_keys: ["sync"] })));
+});
