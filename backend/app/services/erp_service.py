@@ -36,6 +36,24 @@ from app.services.erp_connector import get_erp_connector
 # Ingestion Service
 # ---------------------------------------------------------------------------
 
+def supplier_scope(query, *, check_target=True):
+    """Apply to a scoped ERP connection join. Quarantine invalid legacy links."""
+    query = query.where(
+        ERPSupplier.factory_id == ERPConnection.factory_id,
+        ERPSupplier.product_line_code.is_not_distinct_from(ERPConnection.product_line_code),
+    )
+    if check_target:
+        query = query.where(or_(
+            ERPSupplier.openqms_supplier_id.is_(None),
+            select(Supplier.supplier_id).where(
+                Supplier.supplier_id == ERPSupplier.openqms_supplier_id,
+                Supplier.factory_id == ERPSupplier.factory_id,
+                Supplier.product_scope.is_not_distinct_from(ERPConnection.product_line_code),
+            ).exists(),
+        ))
+    return query
+
+
 class ERPIngestionService:
     @staticmethod
     def _coerce_date(value):

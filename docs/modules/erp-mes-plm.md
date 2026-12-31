@@ -1,6 +1,6 @@
 # ERP / MES / PLM 集成模块 — 用户手册
 
-> 最后更新: 2026-12-22 | 适用版本: OpenQMS v1.0
+> 最后更新: 2026-12-31 | 适用版本: OpenQMS v1.0
 
 ---
 
@@ -304,6 +304,25 @@ ERP 同步采用 **4 阶段 DAG 调度**：
 ```
 
 `gaps` 字段标识追溯链中的断点，提醒用户关注数据不完整的环节。
+
+#### 跨系统追溯
+
+在「系统设置 → 系统集成 → ERP 集成 → 批次追溯」选择「跨系统追溯」，输入来料批次并查询。先核对工厂和产品线。同批次的不同物料分组展示，采购行、工单和不良记录各自保留。工单不良数只代表该工单的记录，不能直接推断来料造成的不良数或根因。展开「查看来源、版本与同步时间」可核对证据。
+
+页面读取本租户已同步的记录。按期同步、快照已过期、来源不可用和时效未确认分别表示同步已完成且未到下次执行时间、已到期或正在刷新、连接停用或任务失败、没有可信的成功时间。即使记录仍可查到，时效不足时也应先确认影响范围。查询无结果只表示当前范围未命中。已显示的结果每 30 秒重查，失败时撤下。切换批次、账号、工厂或产品线会清空结果。
+
+| 来源 | 用于关联的字段与判定 |
+|---|---|
+| ERP 采购与供应商 | 采购行的 `lot_no`、`material_code`、`po_number`、`line_number`、`received_quantity`、`actual_delivery_date` 和原始行的 `receipt_no`。同一连接的 `supplier_code` 关联供方，已有映射还要核对本地档案范围。 |
+| IQC | 已映射供应商、零件和批次均一致，`workflow_data.receipt_source` 已核实且指向同一厂线与采购行。展示有判定时间的原判定。样本不合格件数按检验历史的最新正式更正取值，更正记录 ID、版本、时间计入来源凭据。件数更正不自动改变判定。 |
+| MES | 工单 `raw_data.input_lots` 同一个元素包含匹配的 `lot_no` 和 `material_code`。单一产出批次、工位、设备分别取 `raw_data.production_lot`、`station_code`、`equipment_code`，工序取 `process_route`。过程不良按连接、工单 ID 和工单号关联，逐条保留设备、时间和数量。 |
+| PLM | 零件号与物料号一致。零件同步行提供 `drawing_no`、明确的 `revision`、带时区的 ISO 时间 `effective_from` 与 `effective_to`。未限定失效时间的有效版显式传 `null`。按实际开工时间 `started_at` 匹配左闭右开区间，缺时间或命中多版时不选当前版。后续变更检查 `affected_part_numbers`、已实施状态与 `actual_implementation_date`，可附 `to_revision`。计划日期不作为实施证据。 |
+
+历史经验只在有知识图谱和 CAPA 查看权时自动检索。对同厂线、同零件、不同批次且 D2 包含本工单正数不良类型的记录，每组最多核验最近更新的三条有效知识。原 8D 须已结案或归档、允许传播、D2 与 D5 同知识条目一致，且当前审核回执和全部来源仍可核验。展示原单号、匹配依据、已审 D5 和 D6，采用前需独立验证。没有匹配证据时不显示推荐。
+
+**只读接口** `GET /api/erp/production-trace?lot_no=...` 可按 `factory_id`、`product_line_code` 进一步收窄。返回 `groups[].facts`、`gaps`、`sync`、`lessons`。事实的 `source_id`、`parent_id`、`connection_id` 及投影摘要 `version` 用于核对关联与变化。历史措施另带审核版本、知识条目 ID 和内容摘要。一次最多查 12 条采购行，每组最多 30 个工单，过量时拒绝返回截断链路。
+
+后续受信调用方可复用 [trace_lot](../../backend/app/services/production_trace.py)，传入当前租户会话、服务端解析的 `RequestScope`、批次和可选产线。交付前以接收人的当前上下文执行 `recheck_trace(db, scope, previous)`，只使用成功重查的返回值。首次结果和摘要均不能充当授权。此接口没有注册助手工具，不向模型进程交付正文。
 
 ---
 
