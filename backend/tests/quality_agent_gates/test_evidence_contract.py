@@ -24,6 +24,7 @@ from app.models.control_plan import ControlPlan, ControlPlanItem
 from app.models.erp import ERPConnection, ERPPurchaseOrder, ERPSyncJob
 from app.models.fmea import FMEADocument
 from app.models.iqc_inspection import IqcInspection
+from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.mes import MESConnection, MESProductionOrder, MESSyncJob
 from app.models.plm import PLMConnection, PLMPart, PLMSyncJob
 from app.models.role import RolePermission
@@ -376,6 +377,8 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
     expiry = datetime.now(UTC) + timedelta(minutes=15)
     employee = employee_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
     path = f"/api/agent/tasks/{case.task_id}/scar-drafts"
+    preview_path = f"{path}/preview"
+    source = {"supplier_id": str(supplier_id), "inspection_id": str(inspection_id), "result_id": saved["result_id"]}
     grant_path = f"/api/admin/agent-plugins/{case.plugin_id}/grants"
     body = {"supplier_id": str(supplier_id), "inspection_id": str(inspection_id), "result_id": saved["result_id"],
             "description": "L1120 截面尺寸异常", "requested_action": "复核当批量具并反馈复测记录",
@@ -384,6 +387,7 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
     async with AsyncClient(transport=client_transport, base_url="http://127.0.0.1",
                           headers={"Authorization": f"Bearer {employee}", "X-Tenant-ID": case.slug}) as client:
         assert (await client.post(path, json=body)).status_code == 403
+        assert (await client.post(preview_path, json=source)).status_code == 403
         grant_body = {
             "capability_id": "scar.save_draft", "factory_ids": [iqc["factory_id"]],
             "product_line_codes": [iqc["product_line_code"]], "object_ids": [str(supplier_id)],
@@ -394,6 +398,30 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
         assert granted.status_code == 201, granted.text
         assert (await client.post(path, json={**body, "supplier_id": str(uuid4())})).status_code == 404
         assert (await client.post(path, json={**body, "inspection_id": str(uuid4())})).status_code == 403
+        assert (await client.post(preview_path, json={**source, "inspection_id": str(uuid4())})).status_code == 403
+        assert (await client.post(preview_path, json={**source, "description": "override"})).status_code == 422
+        preview = await client.post(preview_path, json=source)
+        assert preview.status_code == 200, preview.text
+        batches = await client.get(f"{path}/batches", params={"result_id": saved["result_id"]})
+        assert batches.json() == [{**source, "lot_no": "L1120", "supplier_no": "SUP-L1120", "inspection_no": "IQC-L1120"}]
+        assert (await client.get(f"{path}/batches", params={"result_id": str(uuid4())})).status_code == 404
+        async with case.factory(binding=case.binding) as db:
+            read_grant = await db.scalar(select(AgentPluginGrant).where(
+                AgentPluginGrant.installation_id == case.plugin_id,
+                AgentPluginGrant.capability_id == TRIAL_READS["IQC"],
+            ))
+            read_grant.enabled = False
+            await db.commit()
+            assert (await client.get(f"{path}/batches", params={"result_id": saved["result_id"]})).status_code == 403
+            assert (await client.post(preview_path, json=source)).status_code == 403
+            read_grant.enabled = True
+            await db.commit()
+        copy = preview.json()
+        assert all(item in copy["description"] for item in ("IQC-L1120", "PV42", "L1120", "32 件", "3 件", "拒收"))
+        assert "隔离" in copy["requested_action"] and "验证" in copy["requested_action"]
+        assert "SECRET" not in preview.text
+        assert (await client.get(path)).json()["items"] == []
+        body.update(description=copy["description"], requested_action=copy["requested_action"] + "请补交复测记录。")
         assert (await client.post(path, json=body, headers={"Authorization": f"Bearer {case.token}"})).status_code == 401
         submitted = await client.post(path, json=body)
         assert submitted.status_code == 201, submitted.text
@@ -410,6 +438,7 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
             grant.expires_at = datetime.now(UTC) - timedelta(seconds=1)
             await db.commit()
         assert (await client.post(decision, json={"decision": "save"})).status_code == 403
+        assert (await client.post(preview_path, json=source)).status_code == 403
         async with case.factory(binding=case.binding) as db:
             grant = await db.get(AgentPluginGrant, grant_id)
             grant.expires_at = expiry
@@ -426,6 +455,7 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
             "draft", None, None, [], [],
         )
         assert row["source_id"] == body["inspection_id"] and row["lot_numbers"] == ["L1120"]
+        assert row["description"] == body["description"] and row["requested_action"] == body["requested_action"]
         stale = (await client.post(path, json={**body, "idempotency_key": "source-must-stay-current"})).json()
         async with case.factory(binding=case.binding) as db:
             audits = (await db.scalars(select(AuditLog).where(
@@ -439,6 +469,40 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
         listed = await client.get(path)
         assert listed.status_code == 200, listed.text
         assert {item["status"] for item in listed.json()["items"]} == {"pending", "saved"}
+        assert (await client.post(preview_path, json=source)).status_code == 409
+
+
+async def test_scar_amendment_invalidates_original_quantities(cross_evidence):
+    case = cross_evidence
+    iqc = await _read_source(case, "IQC")
+    supplier = await _read_source(case, "供应商")
+    saved = await investigation_result(case, [iqc["receipt_id"], supplier["receipt_id"]])
+    source = {"supplier_id": str(case.objects["供应商"]), "inspection_id": str(case.objects["IQC"]),
+              "result_id": saved["result_id"]}
+    employee = employee_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
+    path = f"/api/agent/tasks/{case.task_id}/scar-drafts"
+    async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 31000)), base_url="http://127.0.0.1",
+                           headers={"Authorization": f"Bearer {employee}", "X-Tenant-ID": case.slug}) as client:
+        grant = await client.post(f"/api/admin/agent-plugins/{case.plugin_id}/grants", json={
+            "capability_id": "scar.save_draft", "factory_ids": [iqc["factory_id"]],
+            "product_line_codes": [iqc["product_line_code"]], "object_ids": [source["supplier_id"]],
+            "expires_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(), "enabled": True,
+        })
+        assert grant.status_code == 201
+        preview = await client.post(f"{path}/preview", json=source)
+        assert preview.status_code == 200
+        request = await client.post(path, json={**preview.json(), "idempotency_key": "before-correction"})
+        assert request.status_code == 201
+        async with case.factory(binding=case.binding) as db:
+            db.add(IqcInventoryEvent(inspection_id=case.objects["IQC"], kind="amendment", sequence=1,
+                event_key="correction", operated_by=case.user_id, payload={
+                    "request": {"change": {"sample_defect_qty": {"before": 3, "after": 2}}}, "revision": 1,
+                }))
+            await db.commit()
+        assert (await client.post(f"{path}/preview", json=source)).status_code == 409
+        decision = f"{path}/{request.json()['draft_id']}/decision"
+        assert (await client.post(decision, json={"decision": "save"})).status_code == 409
+        assert (await client.get(path)).json()["items"][0]["status"] == "pending"
 
 
 async def test_ag_09_partial_investigation_keeps_known_evidence_and_missing_information(context_delivery):

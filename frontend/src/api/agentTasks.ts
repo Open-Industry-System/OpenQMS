@@ -357,9 +357,32 @@ export async function listSCARDrafts(taskId: string, signal: AbortSignal): Promi
   return data.items;
 }
 
-export async function requestSCARDraft(taskId: string, body: {
-  result_id: string; supplier_id: string; inspection_id: string; description: string;
-  requested_action: string; idempotency_key: string;
+type SCARSource = Pick<SCARDraft, "result_id" | "supplier_id" | "inspection_id">;
+type SCARPreview = SCARSource & Pick<SCARDraft, "description" | "requested_action">;
+export type SCARBatch = SCARSource & { supplier_no: string; inspection_no: string; lot_no: string };
+
+export async function listSCARBatches(result: RuntimeResult, signal: AbortSignal) {
+  const response = await client.get(`${scarDraftPath(result.task_id)}/batches`, {
+    params: { result_id: result.result_id }, signal,
+  });
+  const bound = (kind: string): Check => value => result.sources.some(source =>
+    source.projection_id === kind && "source_object_id" in source && source.source_object_id === value);
+  return parse<SCARBatch[]>(response.data, list(object({
+    result_id: lit(result.result_id), supplier_id: bound("supplier.read_quality"),
+    inspection_id: bound("iqc.read_inspection"), supplier_no: str(50), inspection_no: str(50), lot_no: str(50),
+  }), 0, 20));
+}
+
+export async function previewSCARDraft(taskId: string, body: SCARSource, signal: AbortSignal) {
+  const response = await client.post(`${scarDraftPath(taskId)}/preview`, body, { signal });
+  return parse<SCARPreview>(response.data, object({
+    result_id: lit(body.result_id), supplier_id: lit(body.supplier_id), inspection_id: lit(body.inspection_id),
+    description: str(2000), requested_action: str(2000),
+  }));
+}
+
+export async function requestSCARDraft(taskId: string, body: SCARPreview & {
+  idempotency_key: string;
 }, signal: AbortSignal): Promise<SCARDraft> {
   const data = parse<SCARDraft>((await client.post(scarDraftPath(taskId), body, { signal })).data, scarDraft);
   if (data.task_id !== taskId || data.result_id !== body.result_id || data.supplier_id !== body.supplier_id
