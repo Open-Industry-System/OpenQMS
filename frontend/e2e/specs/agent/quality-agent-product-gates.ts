@@ -133,6 +133,23 @@ test.afterEach(async ({ request }) => {
   }
 });
 
+test("AG-06 investigates a lot from the workbench and follows the evidence without writes", async ({ page, context }) => {
+  await enter(page, context, "engineer", "/dashboard");
+  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+  const chat = page.getByRole("dialog", { name: "AI 助手" });
+  const box = chat.getByRole("textbox", { name: "输入问题" });
+  await box.fill("查一下 L1120 批次泄漏，看看来料、供应商历史和 PFMEA 有没有关联");
+  await box.press("Enter");
+  const log = chat.getByRole("log");
+  await expect(log).toContainText("抽检 32 件，记录不合格 3 件");
+  await expect(log.getByRole("link", { name: "查看原单 · IQC-2026-0118" })).toHaveAttribute("href", /^\/iqc\/inspections\//);
+  await expect(log).toContainText("尚未确定");
+  await log.getByRole("button", { name: "核对实测值和规格限" }).click();
+  await expect(log).toContainText("需补充检验项目与实测记录");
+  await chat.getByRole("button", { name: /结束调查/ }).click();
+  await expect(log).not.toContainText("IQC-2026-0118");
+});
+
 test("AG-02 Pi suggests several actions without knowledge search permission or automatic writes", async ({ page, context, request }) => {
   const requests: string[] = [];
   page.on("request", req => {
