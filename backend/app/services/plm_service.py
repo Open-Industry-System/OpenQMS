@@ -87,6 +87,12 @@ class PLMIngestionService:
 
     async def _ingest_part(self, connection_id: uuid.UUID, data: dict, factory_id: uuid.UUID | None = None) -> None:
         raw_fields = _extract_raw(data, _PART_COLUMNS)
+        # The legacy parts list defaults to revision A. That default must
+        # never create an effective historical revision for a trace query.
+        if "effective_from" in raw_fields and not (
+            isinstance(data.get("revision"), str) and data["revision"].strip()
+        ):
+            raise ValueError("PLM 生效区间必须提供明确版本")
         values = {
             "part_id": uuid.uuid4(),
             "connection_id": connection_id,

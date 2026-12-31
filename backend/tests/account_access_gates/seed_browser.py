@@ -5,10 +5,12 @@ import asyncio
 from sqlalchemy import delete, select
 
 from app.database import async_session
+from app.models.erp import ERPConnection
 from app.models.factory import Factory, UserFactory
 from app.models.product_line import ProductLine
 from app.models.role import UserProductLine
 from app.models.user import User
+from tests.account_access_gates.production_sample import seed_trace
 from tests.quality_workbench_gates.seed_browser import fixture_id
 from tests.quality_workbench_gates.seed_browser import seed as seed_workbench
 
@@ -18,6 +20,11 @@ async def seed() -> None:
     await seed_workbench()
     async with async_session() as db:
         viewer = (await db.scalars(select(User).where(User.username == "viewer"))).one()
+        if not await db.scalar(select(ERPConnection.connection_id).where(
+            ERPConnection.factory_id == fixture_id("SZ"), ERPConnection.name == "Trace ERPConnection",
+        )):
+            engineer = await db.scalar(select(User.user_id).where(User.username == "engineer"))
+            await seed_trace(db, fixture_id("SZ"), "WB-E2E-PV", engineer)
         inactive_factory = fixture_id("AUTH-BLOCKED")
         await db.merge(Factory(
             id=inactive_factory, code="AUTH-E2E-BLOCKED", name="停用工厂", is_active=False,

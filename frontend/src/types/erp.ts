@@ -168,6 +168,45 @@ export interface TraceabilityResponse {
   gaps: TraceabilityGap[];
 }
 
+export interface ProductionTrace {
+  lot_no: string;
+  product_line_code: string | null;
+  groups: {
+    factory_id: string;
+    product_line_code: string;
+    material_code: string | null;
+    facts: {
+      kind: "purchase" | "supplier" | "inspection" | "order" | "defect" | "drawing" | "change";
+      source_id: string;
+      parent_id: string | null;
+      connection_id: string | null;
+      version: string;
+      updated_at: string | null;
+      fields: Record<string, string | number>;
+    }[];
+    gaps: string[];
+    sync: {
+      system: string;
+      data_type: string;
+      state: "current" | "stale" | "unverified" | "unavailable";
+      connection_id: string | null;
+      job_id: string | null;
+      completed_at: string | null;
+    }[];
+    lessons: {
+      entry_id: string;
+      content_hash: string;
+      document_no: string;
+      report_id: string;
+      revision: string;
+      evidence_id: string;
+      symptom: string;
+      action: string;
+      verification: string;
+    }[];
+  }[];
+}
+
 export interface ERPDashboardData {
   sync_health: Array<{ data_type: string; status: string; last_sync: string | null }>;
   coq_summary: Record<string, number>;
