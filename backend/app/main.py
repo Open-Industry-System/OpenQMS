@@ -13,6 +13,7 @@ from app.api.capa_d4_text_preview import router as capa_d4_text_preview_router
 from app.api.agent_tasks import router as agent_tasks_router
 from app.api.agent_task_attachments import router as agent_task_attachments_router
 from app.api.agent_runtime import router as agent_runtime_router
+from app.api.pfmea_impact_tasks import router as pfmea_impact_tasks_router
 from app.api.admin.agent_plugins import router as admin_agent_plugins_router
 from app.api.admin import ai_config as admin_ai_config_api
 from app.api.admin import logs as admin_logs_api
@@ -130,6 +131,13 @@ async def lifespan(app: FastAPI):
         tenant_mode=settings.TENANT_MODE)
     app.state.r5_credential_resolver = resolve_credential
     logger.info('R5_CONTROLLED_READY' if app.state.r5_controlled_pilot else 'R5_CONTROLLED_DISABLED')
+    from app.services.agent_runtime.pfmea_impact_pilot import load_impact_pilot
+    app.state.r7_impact_pilot = load_impact_pilot(
+        settings.AGENT_R7_PFMEA_IMPACT_POLICY_FILE,
+        enabled=settings.AGENT_R7_PFMEA_IMPACT_ENABLED,
+        runtime_enabled=settings.AGENT_TASK_RUNTIME_ENABLED,
+        tenant_mode=settings.TENANT_MODE,
+    )
     attachments_ready = await initialize_attachment_runtime(app)
     # Accounts are created only by the host-invoked private bootstrap CLI or
     # explicit demo seeding. Startup must never publish an installation secret.
@@ -448,6 +456,10 @@ async def lifespan(app: FastAPI):
     _log_handler = DBLogHandler(_log_queue, asyncio.get_running_loop())
     logging.getLogger().addHandler(_log_handler)
 
+    impact_worker = None
+    if app.state.r7_impact_pilot and app.state.r7_impact_pilot.automation:
+        from app.services.fmea_impact_worker import worker
+        impact_worker = asyncio.create_task(worker(app.state), name="fmea-impact")
     retention = None
     if attachments_ready:
         from app.services.agent_runtime.attachment_recovery import retention_loop
@@ -455,6 +467,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if impact_worker is not None:
+            impact_worker.cancel()
+            await asyncio.gather(impact_worker, return_exceptions=True)
         if retention is not None:
             retention.cancel()
             await asyncio.gather(retention, return_exceptions=True)
@@ -566,6 +581,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(fmea_router)
 app.include_router(capa_r6_router)
+app.include_router(pfmea_impact_tasks_router)
 app.include_router(capa_router)
 app.include_router(capa_d4_text_preview_router)
 app.include_router(dashboard_router)

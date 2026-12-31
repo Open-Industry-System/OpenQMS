@@ -318,3 +318,42 @@ async def test_assistant_exception_and_cancellation_return_all_capacity(db, admi
             raise RuntimeError
     async with inference_slot(db.bind, "public", admin_user.user_id):
         pass
+
+
+async def test_impact_pair_reserves_one_actor_and_two_shared_slots(db, admin_user):
+    from contextlib import AsyncExitStack
+    from uuid import uuid4
+
+    from app.services.agent.assistant_capacity import AssistantBusy, impact_batch_slots, inference_slot
+
+    actor = admin_user.user_id
+    async with AsyncExitStack() as other:
+        # Three existing requests leave one global slot. The partial second
+        # reservation must roll back without losing the first one.
+        for name in ("tenant-a", "tenant-b", "tenant-c"):
+            await other.enter_async_context(inference_slot(db.bind, name, uuid4()))
+        async with impact_batch_slots(db.bind, "public", actor, paired=True) as release_extra:
+            assert release_extra is None
+            with pytest.raises(AssistantBusy):
+                async with inference_slot(db.bind, "other", uuid4()):
+                    pytest.fail("global limit exceeded")
+    async with (
+        inference_slot(db.bind, "public", uuid4()),
+        impact_batch_slots(db.bind, "public", actor, paired=True) as release_extra,
+    ):
+        assert release_extra is None
+    async with inference_slot(db.bind, "public", actor):
+        with pytest.raises(AssistantBusy):
+            async with impact_batch_slots(db.bind, "public", actor, paired=True):
+                pytest.fail("actor already busy")
+    async with impact_batch_slots(db.bind, "public", actor, paired=True) as release_extra:
+        assert release_extra is not None
+        with pytest.raises(AssistantBusy):
+            async with inference_slot(db.bind, "public", uuid4()):
+                pytest.fail("second file did not reserve tenant capacity")
+        await release_extra()
+        async with inference_slot(db.bind, "public", uuid4()):
+            pass
+        with pytest.raises(AssistantBusy):
+            async with inference_slot(db.bind, "public", actor):
+                pytest.fail("actor released before the second file finished")

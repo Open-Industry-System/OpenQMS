@@ -37,6 +37,8 @@ const test = base.extend<{ cases: Cases }>({
     const admin = await seededSession("admin");
     const { data } = await admin.get<{ items: Report[] }>("/capa", {
       params: { factory_id: line.factory_id, page_size: 1000 },
+      // 前一个用例可能等待多轮页面轮询，读取验收单时不要复用已空闲的连接。
+      httpAgent: false,
     });
     const reports = Object.fromEntries(Object.entries(reportNumbers).map(([key, number]) => {
       const item = data.items.find(report => report.document_no === number);

@@ -393,6 +393,7 @@ async def capa_capabilities(
     return {
         "ai_draft_enabled": ai_draft_enabled,
         "d4_text_preview_enabled": settings.CAPA_D4_TEXT_PREVIEW_ENABLED,
+        "fmea_impact_enabled": bool(getattr(db.info.get("r7_impact_pilot"), "automation", None)),
         "llm_provider": llm_provider_name,
     }
 

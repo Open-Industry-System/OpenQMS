@@ -162,9 +162,43 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     strict_tenant_search_path_sql(tenant_schema)
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
-    if baseline_only or predecessor is not None:
+    # D3 and R7 branch independently from the MES scope revision.
+    if baseline_only or (predecessor is not None and predecessor != "tv029_d3_history"):
         reference.pop(("index", "capa_d3_import_run.ix_d3_run_history"), None)
-    if predecessor == "tv028_mes_scope":
+    if predecessor == "tv030_fmea_decisions":
+        predecessor = None
+    if baseline_only or predecessor is not None:
+        reference = {key: value for key, value in reference.items()
+                     if key[1].split(".", 1)[0] != "fmea_impact_decisions"}
+        # Compare against the exact old approval trigger, including its PFMEA-only predicate.
+        fn = ("function", "r7_impact_approval_generation()")
+        if fn in reference:
+            reference[fn] = reference[fn].replace("fmea_type IN ('PFMEA','DFMEA')", "fmea_type='PFMEA'")
+    if predecessor == "tv029_r7_security_merge":
+        predecessor = None
+    if baseline_only or (predecessor is not None and predecessor != "tv026_r7_pfmea_impact"):
+        r7_tables = {
+            "agent_pfmea_impact_bindings",
+            "agent_pfmea_impact_receipts",
+            "agent_pfmea_impact_result_receipts",
+        }
+        r7_objects = {
+            ("column", "fmea_documents.r7_scope_generation"),
+            ("column", "fmea_versions.r7_approved_scope_generation"),
+            ("trigger", "fmea_documents.r7_impact_target_generation"),
+            ("trigger", "fmea_versions.r7_impact_approval_generation"),
+            ("function", "r7_impact_ledger_guard()"),
+            ("trigger", "agent_results.r7_impact_result_guard"),
+            ("function", "r7_impact_result_guard()"),
+            ("function", "r7_impact_target_generation()"),
+            ("function", "r7_impact_approval_generation()"),
+        }
+        # A partial tenant migration must still produce unexpected objects.
+        reference = {
+            key: value for key, value in reference.items()
+            if key[1].split(".", 1)[0] not in r7_tables and key not in r7_objects
+        }
+    if predecessor in {"tv028_mes_scope", "tv029_d3_history"}:
         predecessor = None
     if baseline_only or predecessor is not None:
         for kind in ("constraint", "index"):
@@ -191,7 +225,7 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
             reference.pop((kind, key), None)
         for kind, key, definition in delta["replaced"]:
             reference[(kind, key)] = definition
-    if predecessor == "tv025_r6_main_merge":
+    if predecessor in {"tv025_r6_main_merge", "tv026_r7_pfmea_impact"}:
         predecessor = None
     # Project the two migration branches independently. Historical tenants
     # can have either branch, and their own catalog must stay unfiltered.
