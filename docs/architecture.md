@@ -271,6 +271,8 @@ R4b D4 根因本地受控交付在默认关闭的独立 dev、真实回环 profi
 
 登录后的应用主布局通过 [PageAssistantProvider](../frontend/src/components/agent/PageAssistant.tsx) 提供常驻的「AI 助手」。[对话窗口](../frontend/src/components/agent/AssistantChat.tsx)按[当前权限](permissions.md#ai-助手)提供两种问答方式。打开窗口或切换页面不会触发推理或创建任务。
 
+[工作台调查列表](../backend/app/services/workbench_agent_tasks.py)在当前有效厂线范围内，按任务 ID 连接本人发起并执行的调查与目标 8D。查询沿用任务历史和报告来源授权，任务服务关闭时不投影调查。进行中调查参与个人排序，已完成、失败和取消的调查归入历史。共享视图只返回按接收人和来源复核过的结果入口。团队视图不扩大任务可见范围。工作台关联链接指向当前单据，实际读取凭据与当时的投影摘要由任务活动接口单独复核。
+
 [登录和当前用户响应](../backend/app/api/auth.py)提供 `agent_task_runtime_enabled`，仅用于避免探测已关闭的任务服务。[任务上下文](../frontend/src/components/agent/AgentTaskContext.tsx)收到 `false` 时取消未完成的检查、清除所选任务并关闭任务抽屉，普通对话及知识问答仍按各自权限开放。收到 `true` 或旧版本未提供字段时，仍须通过 `GET /api/agent/tasks/availability` 才能显示任务入口。开关不授予任何权限，关闭时直接访问任务路由仍返回 404。
 
 - 「AI 对话」要求 `agent_task CREATE` 和当前工厂访问权。页面向 `POST /api/agent/assistant` 发送本次问题和可用的菜单路径或报告 ID。已有编辑或正在分析时，页面可用 `analysis_unavailable` 进一步收窄工具范围。[服务端](../backend/app/services/agent/assistant.py)核验报告访问权，向通用模型提供页面类型、员工问题和[当前可用工具](../backend/app/services/agent/assistant_tools.py)，不自动附加页面正文、报告 ID 或历史对话。Pi 驱动模型直接回答或选择一个或多个不同工具并按顺序执行。检索答案和引用直接返回员工。其余工具只返回操作名称，前端仅展示当前页面仍允许的操作。

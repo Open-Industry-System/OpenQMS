@@ -2,6 +2,12 @@
 
 更新于 2026-12-31。
 
+## 工作台调查与跨页任务 · 2026-12-31
+
+- [质量工作台](docs/user-stories/US-E2E-06-quality-workbench/quality-workbench-human-gates.md#wb-08-任务事项能直接说明下一步)可选 8D 发起调查，按原任务返回对话和调用证据。当前单据链接、历史和已共享结果分别按现有权限过滤。内审、质量目标和管理评审移到「质量治理」。
+- 修复手机顶栏的语言切换器遮挡 AI 助手的问题。[账号权限门禁](docs/user-stories/US-E2E-07-system-settings/account-access-human-gates.md#工厂和产品线分配)覆盖 320px、375px 和 390px 的触控区域。
+- 联调时在同一份报告下新建两项调查，按 [AG-03](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-03-切换质量页面保留原任务对象) 复查跨页面返回、共享撤回和来源权限变化。
+
 ## 供应商与跨模块单据授权 · 2026-12-31
 
 - 按[跨模块读写矩阵](docs/permissions.md#跨模块读写)复核供应商、审核计划、CAPA 与 SCAR，覆盖新建、关联、复用及存量引用显示。

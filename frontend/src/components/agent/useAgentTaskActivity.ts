@@ -19,6 +19,7 @@ interface Snapshot {
   key: string;
   page: ActivityPage | null;
   status: ActivityStatus;
+  revoked?: boolean;
 }
 export function useAgentTaskActivity({ taskId, identity, credential, open, requestEpoch }: Options) {
   const [visible, setVisible] = useState(!document.hidden);
@@ -95,7 +96,7 @@ export function useAgentTaskActivity({ taskId, identity, credential, open, reque
           };
         })?.response?.status;
         const denied = status === 401 || status === 403 || status === 404;
-        setSnapshot({ key, page: null, status: denied ? "denied" : "interrupted" });
+        setSnapshot({ key, page: null, status: denied ? "denied" : "interrupted", revoked: status === 403 || status === 404 });
         if (denied)
           return;
         delay = 5000;
@@ -114,5 +115,5 @@ export function useAgentTaskActivity({ taskId, identity, credential, open, reque
   // Gate presentation synchronously as well as at promise completion. No effect
   // can flash one user's retained body during another user's render.
   const current = snapshot.key === key && identity === readAgentIdentity() && credential === readAgentCredential() && open && visible && !document.hidden;
-  return { page: current ? snapshot.page : null, status: current ? snapshot.status : "loading" as ActivityStatus };
+  return { revoked: current && snapshot.revoked, page: current ? snapshot.page : null, status: current ? snapshot.status : "loading" as ActivityStatus };
 }

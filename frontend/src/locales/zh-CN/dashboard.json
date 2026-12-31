@@ -24,9 +24,27 @@
     }
   },
   "tasks": { "iqcImpactReview": "来料检验更正影响复核" },
+  "investigate": {
+    "start": "发起调查",
+    "choose": "选择一份 8D 报告作为调查目标",
+    "empty": "当前范围没有可用的 8D 报告",
+    "unscheduled": "未设期限",
+    "current": "当前调查",
+    "review": "查看记录",
+    "return": "返回调查",
+    "resume": "继续调查",
+    "calls": "调用证据",
+    "failedRead": "读取失败，请重试",
+    "blocked_capability": "能力受限",
+    "ready": "已就绪",
+    "paused": "已暂停",
+    "completed": "已完成",
+    "cancelled": "已取消",
+    "failed": "失败"
+  },
   "page": {
-    "title": "质量仪表盘",
-    "subtitle": "全局质量态势 · KPI · 预警 · 近期动态"
+    "title": "质量工作台",
+    "subtitle": "查看当前厂线的质量数据，跟进任务与调查"
   },
   "demoFmea": {
     "title": "首次体验 FMEA",

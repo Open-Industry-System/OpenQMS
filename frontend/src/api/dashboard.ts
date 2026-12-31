@@ -41,7 +41,8 @@ export async function getWorkbenchQuality(productLine?: string) {
 
 export type WorkbenchTaskView = "team" | "shared" | "history";
 
-export interface WorkbenchTaskSummary {
+export type WorkbenchTaskSummary = import("../components/dashboard/widgets/types").InvestigationTask | {
+  task_kind?: "management_review" | "management_review_shared" | "agent_shared_result";
   task_id: string;
   title: string;
   source_record_no?: string;
@@ -52,11 +53,11 @@ export interface WorkbenchTaskSummary {
   next_action?: string;
 }
 
-export async function getWorkbenchTaskView(view: WorkbenchTaskView, productLine?: string) {
+export async function getWorkbenchTaskView(view: WorkbenchTaskView, productLine?: string, page = 1) {
   const response = await client.get<{ items: WorkbenchTaskSummary[]; total: number }>("/dashboard/tasks", {
-    params: { view, product_line: productLine, page_size: 100 },
+    params: { view, product_line: productLine, page, page_size: 20 },
   });
-  return response.data.items;
+  return response.data;
 }
 
 export async function getDashboardAlerts(productLine?: string): Promise<DashboardAlerts> {

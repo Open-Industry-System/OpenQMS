@@ -34,17 +34,20 @@ export default function WorkbenchQualityData({ factoryId, productLine, revision 
       {!failed && !data && <Spin />}
       {data?.scope_status === "no_access" && <Empty description={t("workbench.noScope")} />}
       {data?.scope_status === "available" && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))", gap: 12 }}>
+        <div className="workbench-metrics">
           {metrics.map((key) => {
             const metric = data.quality_data?.[key];
             if (!metric) return null;
             const count = metric.status === "known" ? metric.count : t("workbench.unavailable");
             return (
-              <div key={key} style={{ padding: 12, border: "1px solid var(--qf-border, #dedede)", borderRadius: 6 }}>
+              <div key={key} className="workbench-metric">
                 <Space direction="vertical" size={3}>
                   {metric.count === null
                     ? <strong>{t(`workbench.metrics.${key}`)} · {count}</strong>
-                    : <Link to={metric.detail_url}>{t(`workbench.metrics.${key}`)} · {count}</Link>}
+                    : <Link to={metric.detail_url}>
+                        {t(`workbench.metrics.${key}`)}
+                        <strong className="workbench-metric-count">{count}</strong>
+                      </Link>}
                   <small>{metric.period_start} – {metric.period_end}</small>
                   {metric.status === "partial" && <small>{t("workbench.knownSubtotal", { count: metric.known_count })}</small>}
                   {metric.reason && <small>{metric.reason}</small>}
