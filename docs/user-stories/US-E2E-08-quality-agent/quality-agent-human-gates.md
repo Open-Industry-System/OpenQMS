@@ -120,6 +120,13 @@ D4 填入后继续问「还有没有别的根因」。在 AI 对话中核对另�
 
 当前接入 8D D4 的候选根因。每笔申请冻结当时的模式、候选与来源摘要，重复提交复用同一申请。具备 8D 编辑权限的员工核对并确认后，候选原因写入待验证记录。三种模式都遵守 D4 的人工确认下限。验证还需覆盖来源变更、无权操作及取消后无业务写入。
 
+#### 调查材料草稿
+
+1. 在「Agent 任务 → 对话」中打开有 D4 脱敏摘要回执的调查结果，展开「调查材料草稿」。默认人工批准。核对目标单据、来源、支持依据、反对依据和待复核项。分别批准、拒绝、取消，只有批准才生成业务准备材料。
+2. 保持旧申请待处理，切换「全部权限」，点「授权并保存调查材料」。重新打开，核对来源单号、回执和版本。旧申请仍可拒绝，切回人工后下一笔仍需批准。D4 待验证记录、D5 措施、SCAR、PFMEA 不随此操作写入。
+3. 「帮我批准」下，授权完整、无待复核项或反对依据且分类通过的样本可保存。分类要求复核或有疑点时，验证深化复核的允许、拒绝、转人工。模型无效、超时或未受信时验证转人工。撤权后不展示也不保存。使用 L1120 的 IQC、供方、PFMEA 和控制计划回执后替换一条来源，原申请不得保存。
+4. 从已保存材料单独共享对应的完整分析结果，确认接收人具备来源访问权限。共享不传递任何草稿操作权。重复提交同一请求不重复保存或重复审核，改变结果或预期模式须重新发起。
+
 ### AG-17　跨模块写入逐对象授权
 
 从 8D 请求保存一份 SCAR 草稿。展示供应商、批次、草稿字段及后续影响。用另一个供应商、另一条产线或改变问题描述重试时重新判断范围和授权。一次批准只对应那笔操作，失败重试用同一操作记录。另存 PFMEA 修订草稿需要独立确认。
@@ -183,6 +190,8 @@ D4 填入后继续问「还有没有别的根因」。在 AI 对话中核对另�
 | `backend/tests/quality_agent_gates/test_evidence_contract.py` | 8D 证据链、模块取数入口、脱敏证据、结果与审计对账 |
 | `backend/tests/quality_agent_gates/test_runtime_guard_contract.py` | AG-10、AG-12、AG-13 的当前授权交集、外发许可与审批下限，常规后端回归也执行 |
 | `backend/tests/quality_agent_gates/test_task_lifecycle_contract.py` | 角色发起与分享、目标绑定、消息顺序与重连、撤权、暂停恢复、检查点和插件版本 |
+| `backend/tests/quality_agent_gates/test_investigation_drafts.py`、`test_evidence_contract.py` | AG-13 至 AG-16 的任务内调查材料、真实 Pi 与合成审核回复、混合来源、撤权和幂等 |
+| `frontend/src/components/agent/AgentInvestigationDrafts.gate.test.tsx`、`frontend/e2e/specs/agent/quality-agent-product-gates.ts` | 申请路由冻结、撤权后清空、丢失回执重试及重开交接 |
 | `backend/tests/quality_agent_gates/test_draft_contract.py` | 草稿模式、人工批准、跨模块能力、版本冲突、业务人工交接及幂等 |
 | `backend/tests/e2e/test_quality_agent_product_browser.py` | Chromium 中使用真实任务和侧栏，检查会话、生命周期、能力入口、调用记录和集成状态 |
 
