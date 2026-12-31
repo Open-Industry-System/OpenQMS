@@ -18,6 +18,7 @@ from app.models.agent_task_request import AgentTaskSourceRequest
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.schemas.agent_plugin import PluginManifest
+from app.schemas.agent_iqc_evidence import EvidenceStart
 from app.schemas.agent_task import ApprovalMode, TaskCreate
 from app.services.agent.permissions.access import authorize
 from app.services.agent.permissions.catalog import EVIDENCE_MODULES, get_capability
@@ -231,7 +232,7 @@ async def _installation(db, installation_id):
     return plugin, PluginManifest.model_validate(plugin.manifest)
 
 
-async def _existing(db, user_id, request_key, report_id, installation_id, initial_text, fingerprint=None, model_deployment_id=None, initial_mode="manual"):
+async def _existing(db, user_id, request_key, report_id, installation_id, initial_text, fingerprint=None, model_deployment_id=None, initial_mode="manual", review=None):
     with db.no_autoflush:
         task = await db.scalar(select(AgentTask).where(AgentTask.initiator_id == user_id,
             AgentTask.request_key == request_key).execution_options(populate_existing=True))
@@ -245,6 +246,11 @@ async def _existing(db, user_id, request_key, report_id, installation_id, initia
             or task.initial_approval_mode != initial_mode
             or fingerprint is not None and not matches_request_fingerprint(source_request, fingerprint)):
         raise ValueError("Request key reused with different arguments")
+    from app.services.agent_runtime import iqc_evidence
+    if review is not None or initial_text == iqc_evidence.INSTRUCTION:
+        expected = iqc_evidence.fingerprint(review.inspection_id, review.reviewed) if review is not None else None
+        if await iqc_evidence.recorded_review(db, task) != expected:
+            raise ValueError("Request key reused with different sources")
     from app.models.agent_model_deployment import AgentTaskModelBinding
     existing_model = await db.get(AgentTaskModelBinding, task.task_id, populate_existing=True)
     if (None if existing_model is None else existing_model.deployment_id) != model_deployment_id:
@@ -266,12 +272,19 @@ class TaskCreationLimit(ValueError):
 
 async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
                        installation_id: UUID, request_key: str, initial_text: str,
-                       approval_mode: ApprovalMode = "manual", *, derived_source_scope=None, model_deployment_id=None) -> AgentTask:
+                       approval_mode: ApprovalMode = "manual", *, derived_source_scope=None, model_deployment_id=None,
+                       review: EvidenceStart | None = None) -> AgentTask:
     request = TaskCreate(report_id=report_id, installation_id=installation_id,
         request_key=request_key, initial_text=initial_text, approval_mode=approval_mode, derived_source_scope=derived_source_scope, model_deployment_id=model_deployment_id)
     levels, factories, lines = await _task_start_access(db, scope)
     capa = await _target(db, request.report_id, factories, lines)
     plugin, manifest = await _installation(db, request.installation_id)
+    if review is not None:
+        from app.services.agent_runtime import iqc_evidence
+        if (plugin.plugin_key != "openqms.local-d4-metadata" or initial_text != iqc_evidence.INSTRUCTION
+                or approval_mode != "manual" or report_id != review.report_id
+                or installation_id != review.installation_id):
+            raise PermissionError("Review unavailable")
     from app.services.agent_runtime import model_egress
     is_r5 = plugin.plugin_key == model_egress.R5_PLUGIN_KEY
     if is_r5 != (request.model_deployment_id is not None):
@@ -296,7 +309,7 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
     # concurrent creation on ordinary retries, then recheck under the lock so
     # two simultaneous requests for the last slot remain idempotent.
     lookup = (db, scope.user.user_id, request.request_key, request.report_id, request.installation_id,
-              request.initial_text, fingerprint, request.model_deployment_id, request.approval_mode)
+              request.initial_text, fingerprint, request.model_deployment_id, request.approval_mode, review)
     existing = await _existing(*lookup)
     if existing is not None:
         return existing
@@ -352,6 +365,12 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
         plugin_source_scopes={row.plugin_grant_id: scope_from_row(row) for row in source_rows}, evidence_scopes=evidence_scopes)
     if is_text and not ready:
         grants = [grant for grant in grants if grant.capability_id != 'capa.d4.root_cause_candidate.masked.v1']
+    review_audit = {}
+    if review is not None:
+        if not ready:
+            raise PermissionError("Review unavailable")
+        grants = await iqc_evidence.pin_review(db, capa, trial, grants, review)
+        review_audit[iqc_evidence.MARKER] = iqc_evidence.fingerprint(review.inspection_id, review.reviewed)
     task = AgentTask(task_id=task_id, initiator_id=scope.user.user_id,
         executor_user_id=scope.user.user_id, preferred_installation_id=plugin.installation_id,
         target_capa_id=capa.report_id, factory_id=capa.factory_id,
@@ -395,7 +414,7 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
                 factory_id=capa.factory_id, changed_fields={
                     "task_id": str(task_id), "target_capa_id": str(capa.report_id),
                     "installation_id": str(plugin.installation_id), "status": task.status,
-                    "approval_mode": task.approval_mode}))
+                    "approval_mode": task.approval_mode, **review_audit}))
             await db.flush()
             # The inserted Task is exclusively ours until this transaction ends.
             await task_updates.append_update(db, task_id=task_id, kind="message", object_id=message.message_id)
@@ -411,8 +430,7 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
         _, factories, lines = await _task_start_access(db, scope)
         await _target(db, request.report_id, factories, lines)
         await _installation(db, request.installation_id)
-        existing = await _existing(db, scope.user.user_id, request.request_key,
-            request.report_id, request.installation_id, request.initial_text, fingerprint, request.model_deployment_id, request.approval_mode)
+        existing = await _existing(*lookup)
         if existing is None:
             raise
         return existing
@@ -422,11 +440,15 @@ async def create_task(db: AsyncSession, scope: RequestScope, report_id: UUID,
         current_plugin, _ = await _installation(db, request.installation_id)
         if trial_for_target(db, current_plugin, scope.user.user_id, current_target) != trial:
             raise PermissionError("Trial admission changed")
-        if is_text and ready:
+        if (is_text or review is not None) and ready:
             # Re-read the actual P/T rows, current proof and source-owner ACL
             # after every intervening write/await, before publishing ready.
             from app.services.agent_runtime.runtime_access import authorize_task
-            await authorize_task(db, task, current_plugin)
+            authority = await authorize_task(db, task, current_plugin)
+            if review is not None and (levels.get(Module.AGENT_TASK, PermissionLevel.NONE) < PermissionLevel.CREATE
+                    or any(not ids <= authority.evidence_objects.get(cap, set())
+                           for cap, ids in iqc_evidence.granted_objects(grants).items())):
+                raise PermissionError("Review unavailable")
     await db.commit()
     from app.services.capa_d4_candidates import authorize_task_history
     await authorize_task_history(db, scope.user.user_id, task)

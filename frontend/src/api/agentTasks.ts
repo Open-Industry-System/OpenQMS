@@ -224,6 +224,27 @@ export async function getTaskCapabilities(taskId: string, reportId: string, sign
 export async function createTask(body: TaskCreate, signal?: AbortSignal): Promise<AgentTask> {
   return parse((await client.post(base, body, { signal })).data, task);
 }
+type IqcQuery = { report_id: string; installation_id: string; inspection_id?: string };
+export type InspectionOption = {
+  inspection_id: string;
+  sources: { kind: "IQC" | "供应商" | "PFMEA" | "控制计划"; label: string; version: string }[];
+};
+export async function listIqcEvidence(body: IqcQuery, signal: AbortSignal): Promise<InspectionOption[]> {
+  const source = object({ kind: lit("IQC", "供应商", "PFMEA", "控制计划"), label: str(512),
+    version: v => typeof v === "string" && /^[0-9a-f]{64}$/.test(v) });
+  const option = object({ inspection_id: body.inspection_id ? lit(body.inspection_id) : uuid, sources: list(source, 1, 1000) });
+  const value = parse<{items: InspectionOption[]}>((await client.post(`${base}/iqc-evidence/options`, body, { signal })).data,
+    object({ items: list(option, 0, 1000) }));
+  if (value.items.some(item => item.sources[0].kind !== "IQC")) throw new Error("Invalid IQC evidence");
+  return value.items;
+}
+export async function startIqcEvidence(body: Required<IqcQuery> & { request_key: string; reviewed: string[] },
+  signal: AbortSignal): Promise<AgentTask> {
+  const value = parse<AgentTask>((await client.post(`${base}/iqc-evidence`, body, { signal })).data, task);
+  if (value.target_capa_id !== body.report_id || value.preferred_installation_id !== body.installation_id ||
+      value.model_deployment) throw new Error("Invalid IQC task");
+  return value;
+}
 const draft = object({
   request_id: uuid, task_id: uuid, result_id: uuid, recommendation_index: int(0, 19),
   approval_mode: approvalMode, status: lit("pending", "saved", "cancelled"), proposed_text: str(2000),
