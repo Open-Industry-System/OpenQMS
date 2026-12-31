@@ -191,3 +191,26 @@ nav > .qf-menu.ant-menu {
     padding-inline: 9px;
   }
 }
+
+/* On phones keep navigation and account controls together. Let the authorized
+   assistant buttons wrap as a group when they cannot fit beside the scope. */
+@media (max-width: 480px) {
+  .qf-app .qf-app__header {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .qf-app__account {
+    margin-inline-start: auto;
+  }
+
+  .qf-app__scope {
+    order: 1;
+    flex-basis: 136px;
+  }
+
+  .qf-app__assistants {
+    order: 2;
+    margin-inline-start: auto;
+  }
+}
