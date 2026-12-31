@@ -21,6 +21,8 @@ class LotChoice(BaseModel):
 class LotInvestigation(BaseModel):
     receipt: str
     lot_no: str
+    inspection_id: uuid.UUID | None = None
+    linked_report_id: uuid.UUID | None = None
     production: ProductionTrace | None = None
     choices: list[LotChoice] = Field(default_factory=list)
     unknown: list[str] = Field(default_factory=list)

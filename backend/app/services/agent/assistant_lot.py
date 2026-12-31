@@ -22,6 +22,7 @@ from app.services.agent import assistant_lot_evidence as evidence
 from app.services.agent_runtime import task_service
 from app.services.agent_runtime.control_authority_fence import ControlFenceBusy, lock_employee_acl
 from app.services.capa_current_access import current_module_access
+from app.services.iqc_inspection_service import readable_capa
 from app.services.production_trace import trace_lot
 
 _CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_./-]*")
@@ -62,16 +63,25 @@ def identify(question):
 
 
 class LotRead:
-    def __init__(self, db, levels, lock):
+    def __init__(self, db, levels, lock, actor_id):
         self.db = db
         self.levels = levels
         self.lock = lock
+        self.actor_id = actor_id
+        self._readable_reports = {}
         self.sources = []
         self.digest = hashlib.sha256()
         self.limited = False
 
     def allowed(self, module):
         return self.levels.get(module, 0) >= PermissionLevel.VIEW
+
+    async def can_reference(self, report_id):
+        if report_id not in self._readable_reports:
+            visible = await readable_capa(self.db, self.actor_id, report_id)
+            self._readable_reports[report_id] = visible
+            self.digest.update(report_id.bytes + bytes([visible]))
+        return self._readable_reports[report_id]
 
     async def rows(self, query, limit):
         # Re-read exactly the projected fields for delivery and for later checks.
@@ -123,7 +133,7 @@ async def _production(read, scope, row, panel):
 
 async def _inspect(db, scope, lookup, *, lock):
     levels, factories, lines = await current_module_access(db, scope, Module.AGENT_TASK, PermissionLevel.CREATE)
-    read = LotRead(db, levels, lock)
+    read = LotRead(db, levels, lock, scope.user.user_id)
     if not read.allowed(Module.IQC):
         raise PermissionError
     i = IqcInspection
@@ -163,6 +173,17 @@ async def _inspect(db, scope, lookup, *, lock):
     else:
         row = matches[0]
         panel.lot_no = row.lot_no
+        panel.inspection_id = row.inspection_id
+        if (row.linked_capa_id and read.allowed(Module.CAPA)
+                and row.status in {"judged", "closed"} and row.inspection_result == "rejected"):
+            # A similar report cited by failure_controls isn't a task target.
+            c = CAPAEightD
+            linked = await read.rows(select(c.report_id, c.document_no, c.updated_at).where(
+                c.report_id == row.linked_capa_id, c.factory_id == row.factory_id,
+                c.product_line_code == row.product_line_code,
+            ), 1)
+            if linked and await read.can_reference(row.linked_capa_id):
+                panel.linked_report_id = linked[0].report_id
         amendment = (await evidence.latest_amendments(read, matches)).get(row.inspection_id)
         summary = f"{row.factory_name} / {row.line_name} · {evidence.inspection_text(row, amendment)}。"
         details = await evidence.measurements(read, row)

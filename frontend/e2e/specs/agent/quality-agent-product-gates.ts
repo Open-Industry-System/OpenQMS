@@ -402,6 +402,37 @@ test("AG-09 follows the verified inspection to order, defects and effective draw
   await log.getByRole("button", { name: "核对投入工单、过程不良和当时图纸" }).click();
   await expect(log).toContainText("开工时图纸 DWG-SR42 Rev.A");
   await expect(log).toContainText("本检验单对应的生产追溯");
+  await log.getByRole("button", { name: "核对关联 8D 的取证范围" }).last().click();
+  const launch = log.getByRole("button", { name: "发起独立取证任务" });
+  await expect(launch).toBeDisabled();
+  for (const kind of ["IQC", "供应商", "PFMEA", "控制计划"]) {
+    await log.getByRole("checkbox", { name: new RegExp("^" + kind) }).check();
+  }
+  const [created] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/api/agent/tasks/iqc-evidence") && r.request().method() === "POST"),
+    launch.click(),
+  ]);
+  expect(created.status()).toBe(201);
+  const task = await created.json();
+  expect(task.target_capa_id).toBe(report);
+  const worker = await fixture<WorkerResult<TrialResult>>(page, "run");
+  expect(worker.code).toBe(0);
+  expect(worker.output?.task_id).toBe(task.task_id);
+  const sidebar = drawer(page);
+  await sidebar.getByRole("button", { name: "PFMEA 控制措施修订" }).click();
+  await sidebar.getByLabel("工序", { exact: true }).selectOption("op20");
+  await sidebar.getByLabel("失效模式与原因").selectOption("cause-a");
+  await sidebar.getByLabel("现行控制").selectOption("pc-a");
+  await sidebar.getByLabel("拟改措施").fill("换班复核导向间隙并记录");
+  await sidebar.getByLabel("修订原因").fill("核对装配风险");
+  await sidebar.getByRole("button", { name: "预览差异与控制计划影响" }).click();
+  await expect(sidebar.getByText("反应计划 · 停线隔离，质量复核后恢复")).toBeVisible();
+  await sidebar.getByRole("button", { name: "SCAR 草稿", exact: true }).click();
+  await sidebar.getByRole("button", { name: "按拒收记录起草" }).click();
+  await expect(sidebar.getByLabel("问题描述")).toHaveValue(/L1120.*32 件.*3 件/);
+  await sidebar.getByRole("button", { name: "关闭任务侧栏" }).click();
+  await expect(chat).toBeVisible();
+  await expect(log).toContainText("P1123");
   await chat.getByRole("button", { name: /结束调查/ }).click();
   await expect(log).not.toContainText("P1123");
 });

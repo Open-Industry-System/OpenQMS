@@ -26,6 +26,7 @@ vi.mock("../../api/agentTasks", async () => ({
   listIqcEvidence: vi.fn(),
   startIqcEvidence: vi.fn(),
   listSCARDrafts: vi.fn().mockResolvedValue([]),
+  listSCARBatches: vi.fn().mockResolvedValue([]),
   appendTaskMessage: vi.fn(),
   controlTask: vi.fn(),
   listModelDeployments: vi.fn(),
@@ -174,9 +175,13 @@ describe("global user task sidebar", () => {
     expect(calls[1][0]).toEqual(calls[0][0]);
     expect(api.createTask).not.toHaveBeenCalled();
     await screen.findByRole("button", { name: "PFMEA 标题修订草稿" });
+    vi.mocked(api.listSCARBatches).mockResolvedValueOnce([{
+      result_id: b, inspection_id: b, supplier_id: a, supplier_no: "SUP-28", inspection_no: "IQC-42", lot_no: "L1120",
+    }]);
     fireEvent.click(screen.getByRole("button", { name: "SCAR 草稿" }));
-    expect(screen.getByLabelText("来料检验")).toHaveValue(b);
-    expect(screen.getByLabelText("供应商")).toHaveValue(a);
+    expect(await screen.findByLabelText("来料检验")).toHaveValue(b);
+    expect(api.listSCARBatches).toHaveBeenCalledWith(expect.objectContaining({ result_id: b }), expect.any(AbortSignal));
+    expect(screen.getByRole("link", { name: "核对供应商" })).toHaveAttribute("href", "/suppliers/" + a);
   });
 
   it.each([401, 403, 404])("directory %s withdraws all activity immediately and ignores an outstanding old poll without a deny loop", async (status) => {

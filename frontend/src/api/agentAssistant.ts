@@ -4,6 +4,8 @@ import type { ProductionTrace } from "../types/erp";
 import { useAuthStore } from "../store/authStore";
 
 export interface LotInvestigation {
+  inspection_id?: string | null;
+  linked_report_id?: string | null;
   production?: ProductionTrace | null;
   receipt: string;
   lot_no: string;

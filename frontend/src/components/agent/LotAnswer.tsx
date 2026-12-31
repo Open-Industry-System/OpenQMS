@@ -5,6 +5,8 @@ import type { QAResponse } from "../../api/search";
 import { registerCapaRequest } from "../../api/capaRequestOwnership";
 import { useCapaCredentialIdentity } from "../capa/useCapaViewRequests";
 import ProductionEvidence from "../../pages/erp/ProductionEvidence";
+import IqcEvidenceLauncher from "./IqcEvidenceLauncher";
+import { useAgentTaskContext } from "./AgentTaskContext";
 
 const records = new Map([
   ["iqc", "/iqc/inspections"], ["supplier", "/suppliers"], ["capa", "/capa"],
@@ -23,12 +25,19 @@ interface Props {
 export default function LotAnswer({ answer, panel, reportId, pageKey, onAsk, onExpire }: Props) {
   const { token } = theme.useToken();
   const credential = useCapaCredentialIdentity();
+  const tasks = useAgentTaskContext();
+  const [review, setReview] = useState<string>();
   const current = useRef(credential.current);
   useLayoutEffect(() => { current.current = credential.current; });
-  const [checkedPage, setCheckedPage] = useState(pageKey);
+  const [checkedPage, setCheckedPage] = useState<string | undefined | null>(pageKey);
   const { receipt } = panel;
 
   useLayoutEffect(() => {
+    if (tasks?.open) {
+      setCheckedPage(null);
+      setReview(undefined);
+      return;
+    }
     const controller = new AbortController();
     const owns = () => !controller.signal.aborted && current.current();
     registerCapaRequest(controller.signal, owns);
@@ -53,9 +62,9 @@ export default function LotAnswer({ answer, panel, reportId, pageKey, onAsk, onE
       window.clearInterval(timer);
       window.removeEventListener("focus", verify);
     };
-  }, [checkedPage, onExpire, pageKey, receipt, reportId]);
+  }, [checkedPage, onExpire, pageKey, receipt, reportId, tasks?.open]);
 
-  if (checkedPage !== pageKey) return <div role="status">正在核对调查依据…</div>;
+  if (tasks?.open || checkedPage !== pageKey) return <div role="status">正在核对调查依据…</div>;
   const context = { lot_receipt: receipt };
   return (
     <div style={{ display: "grid", gap: 10, minWidth: 0 }}>
@@ -92,6 +101,14 @@ export default function LotAnswer({ answer, panel, reportId, pageKey, onAsk, onE
       <Space wrap>{panel.followups.map(question => (
         <Button size="small" key={question} onClick={() => onAsk(question, context)}>{question}</Button>
       ))}</Space>
+      {tasks?.available && tasks.canStart && panel.inspection_id && panel.linked_report_id && (
+        <div>
+          <Button aria-expanded={review === receipt} onClick={() => setReview(review === receipt ? undefined : receipt)}>
+            核对关联 8D 的取证范围
+          </Button>
+          {review === receipt && <IqcEvidenceLauncher reportId={panel.linked_report_id} inspectionId={panel.inspection_id} />}
+        </div>
+      )}
     </div>
   );
 }

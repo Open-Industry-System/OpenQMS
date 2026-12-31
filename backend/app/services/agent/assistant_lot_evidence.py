@@ -194,6 +194,7 @@ async def failure_controls(read, row, supplier):
             linked, c.factory_id == row.factory_id, c.product_line_code == row.product_line_code,
             c.fmea_ref_id.is_not(None),
         ).order_by(c.report_id), 5)
+        reports = [report for report in reports if await read.can_reference(report.report_id)]
         fmea_ids.update(report.fmea_ref_id for report in reports)
     else:
         reports = []

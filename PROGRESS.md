@@ -2,6 +2,11 @@
 
 更新于 2026-12-31。
 
+## 从批次调查交接至受管任务 · 2026-12-31
+
+- 从工作台 AI 助手查询来料批次，核对生产投入、工单不良和开工时图纸。拒收检验单直接关联可读 8D 时，可按[来料异常取证](docs/development/agent-local-trial.md#来料异常取证)核对并发起独立任务。任务关闭后先复核原调查，撤权或变更时不再展示旧依据。
+- [AG-09](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-09-集成部分失败仍能回答已查到的部分)联调使用同一运行结果准备 SCAR 和 PFMEA 修订，分别由员工决定是否保存。生产数据、真实模型与正式审批仍需按受控环境验收。
+
 ## 工作台调查与跨页任务 · 2026-12-31
 
 - [质量工作台](docs/user-stories/US-E2E-06-quality-workbench/quality-workbench-human-gates.md#wb-08-任务事项能直接说明下一步)可选 8D 发起调查，按原任务返回对话和调用证据。当前单据链接、历史和已共享结果分别按现有权限过滤。内审、质量目标和管理评审移到「质量治理」。
@@ -15,7 +20,7 @@
 ## 常驻助手批次调查 · 2026-12-31
 
 - 从工作台或业务页输入批号，Pi 只读查询检验单、供应商 90 天同类异常及实际关联的 PFMEA 与控制计划。重号先选单，展开依据回查，追问复核当前权限和版本。[AG-06](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-06-harness-根据结果继续查并留下调用记录)
-- 检验单有已核验的收货关系时，可展开[跨系统追溯](docs/modules/erp-mes-plm.md#跨系统追溯)核对 ERP、MES、PLM 和有权复用的结案措施。结果只供调查，无自动建任务或业务写入。后续联合验收真实模型与受管任务交接。
+- 检验单有已核验的收货关系时，可展开[跨系统追溯](docs/modules/erp-mes-plm.md#跨系统追溯)核对 ERP、MES、PLM 和有权复用的结案措施。结果只供调查，无自动建任务或业务写入。受管任务由员工核对后独立发起。后续验收真实模型。
 
 ## Agent 撤权、图查询和验收资源保护 · 2026-12-31
 
@@ -26,7 +31,7 @@
 ## 从已签核的来料拒收记录起草 SCAR · 2026-12-31
 
 - [8D 任务中的 SCAR 草稿](docs/modules/iqc-supplier.md#334-检验判定)可用同次调查的供应商和检验回执准备问题描述和整改要求。员工可补充后再申请保存。预览不写单，正式审批和发单仍由有权人员办理。
-- [AG-17](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-17跨模块写入逐对象授权)补充换批次、撤权及检验更正。后续联调从批次调查取证到同一任务起草的完整入口。
+- [AG-17](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-17跨模块写入逐对象授权)补充换批次、撤权及检验更正。受管任务最新一份结果可用于起草，预览不发单。
 
 ## 8D 关联来料取证 · 2026-12-31
 

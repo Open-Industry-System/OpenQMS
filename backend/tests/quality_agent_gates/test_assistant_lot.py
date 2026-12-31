@@ -100,6 +100,8 @@ async def test_real_pi_lot_receipts_and_safe_followup(db, admin_client, investig
     for excluded in ("IQC-OLD", "IQC-OTHER", "IQC-RE", "PFMEA-OTHER", "CP-OTHER", "无失效链", "secret-"):
         assert excluded not in response.text
     assert result["sources"][0]["entity_id"] == str(current.inspection_id)
+    assert result["investigation"]["inspection_id"] == str(current.inspection_id)
+    assert result["investigation"]["linked_report_id"] == str(current.linked_capa_id)
     receipt = result["investigation"]["receipt"]
     assert (await admin_client.post(CHECK, json={"receipt": receipt})).status_code == 204
     followup = {"question": "核对失效原因与控制方法", "lot_receipt": receipt}
@@ -193,8 +195,14 @@ async def test_lot_missing_grants_no_disclosure_or_model_substitution(db, admin_
     model, _, _, _, _ = investigation
     for module in (Module.SUPPLIER, Module.FMEA, Module.PLANNING):
         await revoke(db, admin_user, module)
+    linked = (await admin_client.post(CHAT, json=QUESTION)).json()
+    assert [s["entity_type"] for s in linked["sources"]] == ["iqc"]
+    assert linked["investigation"]["linked_report_id"] == str(investigation[1].linked_capa_id)
+    await revoke(db, admin_user, Module.CAPA)
+    assert (await admin_client.post(CHECK, json={"receipt": linked["investigation"]["receipt"]})).status_code == 403
     res = await admin_client.post(CHAT, json=QUESTION)
     assert res.status_code == 200 and len(res.json()["sources"]) == 1
+    assert res.json()["investigation"]["linked_report_id"] is None
     assert all(name not in res.text for name in ("SUP-0028", "IQC-B", "供应商", "控制方法", "PFMEA"))
     model.return_value = provider_adapter.AssistantTurn("伪造超差记录", [])
     res = await admin_client.post(CHAT, json=QUESTION)
@@ -203,7 +211,17 @@ async def test_lot_missing_grants_no_disclosure_or_model_substitution(db, admin_
     assert (await admin_client.post(CHAT, json=QUESTION)).status_code == 403
     await revoke(db, admin_user, Module.IQC)
     assert (await admin_client.post(CHAT, json=QUESTION)).status_code == 403
-    assert model.await_count == 3
+    assert model.await_count == 4
+
+
+async def test_linked_report_loses_inherited_source_access(admin_client, investigation, monkeypatch):
+    panel = (await admin_client.post(CHAT, json=QUESTION)).json()["investigation"]
+    assert panel["linked_report_id"]
+    monkeypatch.setattr(assistant_lot, "readable_capa", AsyncMock(return_value=False))
+    assert (await admin_client.post(CHECK, json={"receipt": panel["receipt"]})).status_code == 403
+    fresh = (await admin_client.post(CHAT, json=QUESTION)).json()
+    assert fresh["investigation"]["linked_report_id"] is None
+    assert all(s["entity_type"] != "capa" for s in fresh["sources"])
 
 
 async def test_other_line_hidden_and_expired_receipt(db, admin_user, admin_client, investigation, monkeypatch):
