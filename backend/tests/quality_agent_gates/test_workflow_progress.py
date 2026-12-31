@@ -67,10 +67,13 @@ async def _check_progress(c, monkeypatch, marker, read, revoke):
                 (AgentModelDeployment.deployment_id, c.model_id),
             ):
                 assert await db.scalar(select(column).where(column == value).with_for_update(nowait=True))
-            history = await asyncio.wait_for(c.client.get(
-                '/api/agent/runtime/messages/history', headers=headers), timeout=5)
-            assert history.status_code == 200, history.text
-            assert history.json()['complete']
+        # Release the probe's own locks before history takes its final
+        # authorization fence. The provider remains paused throughout.
+        assert not inference.done()
+        history = await asyncio.wait_for(c.client.get(
+            '/api/agent/runtime/messages/history', headers=headers), timeout=5)
+        assert history.status_code == 200, history.text
+        assert history.json()['complete']
         progress = await asyncio.wait_for(c.client.get(url), timeout=10)
         assert progress.status_code == 200, progress.text
         assert progress.headers['cache-control'] == 'no-store'

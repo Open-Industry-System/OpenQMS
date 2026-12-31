@@ -174,3 +174,43 @@ async def test_ag_11_inflight_revocation_denies_message_claim_without_side_effec
                 await runtime_messages.claim_messages(db, identity)
         await db.commit()
     assert await snapshot(case) == before
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_ag_11_history_waits_for_installation_then_rechecks_grant(context_delivery, revoke):
+    """A concurrent change must finish before history can leave the service."""
+    import asyncio
+    from sqlalchemy import text
+
+    from app.models.agent_plugin import AgentPluginInstallation
+    from app.services.agent_runtime import runtime_access, runtime_messages
+    from tests.services.agent_runtime.test_runtime_messages import ack, append, claim
+
+    case = context_delivery
+    await append(case, "private instructions")
+    batch = await claim(case)
+    await ack(case, batch.batch_id, 1)
+    async with case.factory(binding=case.binding) as db, case.factory(binding=case.binding) as writer:
+        identity = await runtime_access.verify_runtime_identity(db, case.token, case.binding)
+        reader_pid = await db.scalar(text("SELECT pg_backend_pid()"))
+        await writer.execute(select(AgentPluginInstallation.installation_id).where(
+            AgentPluginInstallation.installation_id == case.plugin_id).with_for_update())
+        history = asyncio.create_task(runtime_messages.get_message_history(db, identity))
+        try:
+            async with asyncio.timeout(10):
+                while not await writer.scalar(text(
+                    "SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"), {"pid": reader_pid}):
+                    assert not history.done()
+                    await asyncio.sleep(0.02)
+                if revoke:
+                    await writer.execute(delete(AgentTaskGrant).where(AgentTaskGrant.task_id == case.task_id))
+                await writer.commit()
+                if revoke:
+                    with pytest.raises(PermissionError):
+                        await history
+                else:
+                    assert (await history).messages[0].content == "private instructions"
+        finally:
+            history.cancel()
+            await asyncio.gather(history, return_exceptions=True)
