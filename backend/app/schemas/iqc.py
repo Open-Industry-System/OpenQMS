@@ -496,6 +496,7 @@ class IqcInspectionDetailResponse(IqcInspectionResponse):
     dispositions: list[IqcDispositionState] = Field(default_factory=list)
     concession: IqcConcessionState | None = None
     release_review_required: bool = False
+    investigation_available: bool = False
 
 
 class IqcConcessionResponse(IqcInspectionResponse):

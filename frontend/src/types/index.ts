@@ -1723,6 +1723,7 @@ export interface IqcInspectionDetail extends IqcInspection {
   dispositions: IqcDispositionState[];
   concession: IqcConcessionState | null;
   release_review_required: boolean;
+  investigation_available?: boolean;
 }
 
 export interface IqcAmendmentRequest {

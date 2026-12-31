@@ -19,6 +19,11 @@
 - [AI 判断](docs/pr-preview-acceptance.md#ai-判断)现可从受信主线提取 Python 直接调用、别名、相邻异常检查和整数常量，附带新增测试的预期异常类型。参考资料参与回执匹配，判断依据仍须指向原始差异。旧提示词在补充上下文后仍返回 `uncertain`。
 - 新协议按产品入口判断影响，返回范围、分类、固定理由和差异位置。隔离调用真实 `gpt-6.3-astra` 复判 #108 得到 `internal / bugfix / existing_guard`，两处直接调用已有校验。用户可见错误提示变更对照得到 `product / interaction / feedback`。待 [#109](https://github.com/Open-Industry-System/OpenQMS/pull/109) 合入并[同步分类中继和宿主脚本](docs/shared-test-queue.md#pr-分类模型)后重跑 #108，核对正式回执、标签和验收状态。
 
+## 异常 IQC 调查与 8D D2 交接 · 2026-12-31
+
+- 整合候选 `74ac6caa`。从[来料检验详情](docs/modules/iqc-supplier.md#8-从异常检验单准备调查)核对原检、复检和已授权的调查。Pi 仅选择复核事项，D2 草稿使用正式检验事实。
+- 安全缺陷或已确认重复异常的正式拒收单，由有权员工确认后创建一张 8D，从 D1 办理。同一请求重试回查原单，不改写后续报告。[IQC-19](docs/user-stories/US-E2E-03-supplier-quality/iqc-human-gates.md#iqc-19-从异常检验单准备调查) 覆盖撤权、错批和来源版本变化。独占开发租户双开关默认关闭，下一步在授权环境核对真实模型与员工操作。
+
 ## LLM JSON 响应边界 · 2026-12-31
 
 - 有界模糊测试发现共享 `extract_json` 工具虽然声明 10 KiB 响应上限，但直接调用会先完整解析超限 JSON；现在在解析前按 UTF-8 字节数拒绝超限输入。既有 provider 调用方的上限保持不变，并补充回归用例。
