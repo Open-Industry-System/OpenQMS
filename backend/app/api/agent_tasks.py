@@ -20,7 +20,8 @@ from app.schemas.agent_d4_recovery import D4RecoveryCreate, D4RecoveryView
 from app.schemas.agent_task import (
     DraftRequestCreate, DraftRequestDecision, DraftRequestList, DraftRequestOut, SetApprovalMode,
     PFMEADraftCreate, PFMEADraftList, PFMEADraftOut, ResultShareCreate, ResultShareList, ResultShareOut,
-    SCARDraftCreate, SCARDraftList, SCARDraftOut, TaskCreate, TaskList, TaskMessageAccepted, TaskMessageCreate, TaskOut,
+    SCARDraftBatch, SCARDraftCreate, SCARDraftList, SCARDraftOut, SCARDraftPreview, SCARDraftSource,
+    TaskCreate, TaskList, TaskMessageAccepted, TaskMessageCreate, TaskOut,
 )
 from app.services.agent_runtime.message_limits import MessageBusy, TaskMessageLimit
 from app.services.agent_runtime import draft_requests, message_queue, pfmea_drafts, result_shares, task_service, readonly_delivery, scar_drafts, task_controls, checkpoint_service, task_reads, d4_recovery, control_authority_fence
@@ -202,6 +203,24 @@ async def list_scar_drafts(task_id: UUID, scope: RequestScope = Depends(get_requ
                           db: AsyncSession = Depends(get_db)):
     try:
         return await scar_drafts.list_drafts(db, scope, task_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.get("/{task_id}/scar-drafts/batches", response_model=list[SCARDraftBatch])
+async def list_scar_batches(task_id: UUID, result_id: UUID, scope: RequestScope = Depends(get_request_scope),
+                            db: AsyncSession = Depends(get_db)):
+    try:
+        return await scar_drafts.list_batches(db, scope, task_id, result_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/scar-drafts/preview", response_model=SCARDraftPreview)
+async def preview_scar_draft(task_id: UUID, body: SCARDraftSource, scope: RequestScope = Depends(get_request_scope),
+                             db: AsyncSession = Depends(get_db)):
+    try:
+        return await scar_drafts.preview_draft(db, scope, task_id, body)
     except (PermissionError, LookupError, ValueError) as exc:
         raise runtime_error(exc) from None
 
