@@ -320,6 +320,19 @@ class API:
             raise ValueError('GitHub response too large')
         return result if raw else json.loads(result)
 
+    def original_ci_review(self, review):
+        # REST supplies the live review state but omits edit metadata.
+        node_id = review.get('node_id')
+        if not re.fullmatch(r'[A-Za-z0-9_+/=-]{1,200}', node_id or ''):
+            return False
+        query = ('query($id: ID!) { node(id: $id) { ... on PullRequestReview '
+                 '{ id body state lastEditedAt editor { login } } } }')
+        result = gh_api('graphql', '-f', f'query={query}', '-f', f'id={node_id}')
+        payload = json.loads(result.stdout)
+        return not payload.get('errors') and payload.get('data') == {'node': dict(
+            id=node_id, body=review['body'], state='APPROVED', lastEditedAt=None, editor=None,
+        )}
+
     def pages(self, path):
         out = []
         for page in range(1, 11):
@@ -1017,6 +1030,238 @@ def invalidate_shared_notice(api, pr, digest, waiting):
     api.notice(number, waiting, create=False, replace_if=replace)
 
 
+CI_SIGNOFF_REPOSITORY = 'Open-Industry-System/OpenQMS'
+CI_SIGNOFF_REPOSITORY_ID = 1264706707
+CI_SIGNOFF_WORKFLOW_ID = 295249457
+# Exact ordinary blobs reviewed at 62085298. Updating the envelope requires
+# a separate change on trusted main, including when a rebase changes a blob.
+CI_SIGNOFF_FILES = {
+    'backend/tests/ci/fmea_impact_gates.py': (None, 'aef0418119f9233f418490d98f873d2fbff95418'),
+    'backend/tests/ci/r5_required.py': (
+        '191ef8a1852ff42945ef73df461ba2de3f93cc90', 'd66db1a03d65e6910d055294c86594b74c234350',
+    ),
+    'backend/tests/ci/test_backend_group_evidence.py': (
+        'f24f10556d633d12708f0f021f514dff6da51072', 'e25b3291278bb8a7d33f691b03e86b8a6d60ac5e',
+    ),
+    'backend/tests/ci/test_layer_selection.py': (
+        'cc61472c7485c084ce395bb464d3b1c66a3c601a', 'e9022a94462e87e511868386a25294a0f7d16ce6',
+    ),
+    'docs/e2e.md': ('d2eb716a375b4a3678a3705530a21b6221a902db', 'c09d6d2e8dfcc998863577b76553e88b284b4235'),
+    'scripts/module_gates.py': ('45e6c5203974ed10e489f4387c9107d6bffb706f', 'de29a5de206f599292ed5fbff08a50a6a97f5c39'),
+    'tests/test_fmea_impact_gate_selection.py': (None, '51c60ba3dbf963228dba983df075f2789aff80b1'),
+}
+CI_SIGNOFF_JOBS = {
+    *CI_GATE['BACKEND_AUTO_JOBS'], *CI_GATE['RECEIPT_JOBS'],
+    'backend-route', 'oracle-automation-checks',
+    *(f'sdk-checks ({version})' for version in ('3.11', '3.12', '3.13')),
+}
+CI_SIGNOFF_CHECKS = ('base', 'candidate', 'composition', 'negative-cases')
+
+
+def ci_leaf_tree(api, sha):
+    response = api.get(f'/git/trees/{sha}?recursive=1')
+    files = {}
+    paths = set()
+    if response.get('sha') != sha or response.get('truncated') is not False or not response.get('tree'):
+        raise ValueError('CI 签收缺少完整树')
+    for item in response['tree']:
+        path, mode, kind, oid = (item[key] for key in ('path', 'mode', 'type', 'sha'))
+        if path in paths or not re.fullmatch('[0-9a-f]{40}', oid):
+            raise ValueError('CI 签收的树条目无效')
+        paths.add(path)
+        if (mode, kind) != ('040000', 'tree'):
+            files[path] = (mode, kind, oid)
+    return files
+
+
+def ci_signoff_scope(api, pr, workflow_sha):
+    if (api.repo != CI_SIGNOFF_REPOSITORY or pr.get('changed_files') != len(CI_SIGNOFF_FILES)
+            or not current_repository_head(pr, api.repo)
+            or POLICY['SPECIAL_PLAN'].search(pr.get('body') or '')):
+        return False
+    base, head = pr['base'], pr['head']
+    if (not re.fullmatch('[0-9a-f]{40}', workflow_sha or '') or base['sha'] != workflow_sha
+            or any((ref.get('repo') or {}).get('id') != CI_SIGNOFF_REPOSITORY_ID for ref in (base, head))):
+        return False
+    before, after = (ci_leaf_tree(api, ref['sha']) for ref in (base, head))
+    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    return changed == CI_SIGNOFF_FILES.keys() and all(
+        before.get(path) == (('100644', 'blob', old) if old else None)
+        and after.get(path) == ('100644', 'blob', new)
+        for path, (old, new) in CI_SIGNOFF_FILES.items()
+    )
+
+
+def ci_user(user):
+    if (not isinstance(user, dict) or user.get('type') != 'User'
+            or type(user.get('id')) is not int or user['id'] < 1
+            or not re.fullmatch('[A-Za-z0-9-]+', user.get('login') or '')):
+        raise ValueError('CI 签收缺少可核验的 GitHub 用户')
+    return user['id'], user['login'].lower()
+
+
+def ci_commit_participants(api, base, head):
+    result = api.get(f'/compare/{base}...{head}?per_page=100')
+    commits = result['commits']
+    if (result['merge_base_commit']['sha'] != base or result['status'] != 'ahead'
+            or not 0 < len(commits) == result['ahead_by'] == result['total_commits'] < 100):
+        raise ValueError('CI 签收需要完整且基于当前主线的提交历史')
+    parent = base
+    participants = set()
+    seen = {base}
+    for commit in commits:
+        if ([entry['sha'] for entry in commit['parents']] != [parent]
+                or not re.fullmatch('[0-9a-f]{40}', commit['sha']) or commit['sha'] in seen
+                or re.search(r'^\s*co-authored-by\s*:', commit['commit']['message'], re.I | re.M)):
+            raise ValueError('CI 签收需要可核验的线性提交和参与者')
+        parent = commit['sha']
+        seen.add(parent)
+        participants.update(ci_user(commit[role]) for role in ('author', 'committer'))
+    if parent != head:
+        raise ValueError('CI 签收提交历史与 head 不符')
+    return participants, commits[-1]['commit']['tree']['sha']
+
+
+def ci_signoff_run(api, pr):
+    base, head = (pr[side]['sha'] for side in ('base', 'head'))
+    latest = CI_GATE['latest_pr_ci'](api, head)
+    run_id, attempt = latest['id'], latest['run_attempt']
+    if any(type(value) is not int or value < 1 for value in (run_id, attempt)):
+        raise ValueError('CI 签收缺少运行或尝试编号')
+    run = api.get(f'/actions/runs/{run_id}')
+    CI_GATE['validate_run'](run, api.repo)
+    linked = run['pull_requests']
+    if (run['id'] != run_id or run['run_attempt'] != attempt or run['head_sha'] != head
+            or run['workflow_id'] != CI_SIGNOFF_WORKFLOW_ID or run['event'] != 'pull_request'
+            or any(run[key]['id'] != CI_SIGNOFF_REPOSITORY_ID for key in ('repository', 'head_repository'))
+            or len(linked) != 1 or linked[0]['id'] != pr['id'] or linked[0]['number'] != pr['number']
+            or any(linked[0][side]['sha'] != sha or linked[0][side]['repo']['id'] != CI_SIGNOFF_REPOSITORY_ID
+                   or linked[0][side]['ref'] != pr[side]['ref'] for side, sha in (('base', base), ('head', head)))):
+        raise ValueError('CI 运行与当前 PR、主线或尝试不符')
+    jobs = api.get(f'/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
+    if jobs['total_count'] != len(jobs['jobs']) or len(jobs['jobs']) >= 100:
+        raise ValueError('CI 签收缺少完整作业')
+    required = [job for job in jobs['jobs'] if job['name'] in CI_SIGNOFF_JOBS]
+    if ({job['name'] for job in required} != CI_SIGNOFF_JOBS or len(required) != len(CI_SIGNOFF_JOBS)
+            or any((job['status'], job['conclusion'], job['head_sha'], job['run_id'], job['run_attempt'])
+                   != ('completed', 'success', head, run_id, attempt) for job in required)):
+        raise ValueError('本轮必需 CI 作业尚未完整成功')
+    return run, max(epoch(job['completed_at']) for job in required)
+
+
+def ci_verification(body, binding):
+    if not isinstance(body, str) or not body.startswith('openqms-ci-signoff-v1\n') or len(body) > 12000:
+        return False
+    def unique_fields(fields):
+        result = dict(fields)
+        if len(result) != len(fields):
+            raise ValueError('duplicate verification field')
+        return result
+
+    try:
+        evidence = json.loads(body.split('\n', 1)[1], object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(evidence, dict):
+        return False
+    checks = evidence.pop('checks', None)
+    environment = evidence.pop('environment', None)
+    # Require the version and check descriptions in the authenticated review,
+    # without fetching reviewer-supplied URLs or trusting candidate artifacts.
+    return (evidence.keys() == binding.keys()
+            and all(type(evidence[key]) is type(value) and evidence[key] == value
+                    for key, value in binding.items())
+            and isinstance(environment, str) and bool(environment.strip())
+            and isinstance(checks, dict) and checks.keys() == set(CI_SIGNOFF_CHECKS)
+            and all(isinstance(check, dict) and check.keys() == {'command', 'exit_code', 'result'}
+                    and type(check['exit_code']) is int and check['exit_code'] == 0
+                    and all(isinstance(check[key], str) and check[key].strip() for key in ('command', 'result'))
+                    for check in checks.values()))
+
+
+def ci_signoff_permission(api, user):
+    identity, login = ci_user(user)
+    permission = api.get(f'/collaborators/{login}/permission')
+    if ci_user(permission['user']) != (identity, login):
+        raise ValueError('CI 签收权限与用户不符')
+    level = permission['permission']
+    return 'maintain' if level == 'write' and permission.get('role_name') == 'maintain' else level
+
+
+def ci_latest_reviews(api, number):
+    reviews = api.get(f'/pulls/{number}/reviews?per_page=100')
+    if (not isinstance(reviews, list) or len(reviews) >= 100
+            or any(type(row.get('id')) is not int or row['id'] < 1 for row in reviews)
+            or len({review['id'] for review in reviews}) != len(reviews)):
+        raise ValueError('CI 签收审查记录不完整')
+    latest = {}
+    for review in reviews:
+        if review['state'] in {'APPROVED', 'DISMISSED', 'CHANGES_REQUESTED'}:
+            latest[ci_user(review['user'])[0]] = review
+    if any(review['state'] == 'CHANGES_REQUESTED' for review in latest.values()):
+        raise ValueError('CI 签收有待处理的修改请求')
+    return latest
+
+
+def verified_ci_signoff(api, pr, workflow_sha):
+    number, head, base = pr['number'], pr['head']['sha'], pr['base']['sha']
+    merge = pr.get('merge_commit_sha')
+    if (pr.get('draft') is not False or not re.fullmatch('[0-9a-f]{40}', merge or '')
+            or api.get('/git/ref/heads/main')['object']['sha'] != base or base != workflow_sha):
+        raise ValueError('等待当前主线及可签收的合并版本')
+    if api.get(f'/git/ref/pull/{number}/merge')['object']['sha'] != merge:
+        raise ValueError('当前合并引用已变更')
+    if ci_signoff_permission(api, pr['user']) not in {'write', 'maintain', 'admin'}:
+        raise ValueError('CI 签收需要 PR 作者当前有仓库写权限')
+    participants, head_tree = ci_commit_participants(api, base, head)
+    combined = api.get(f'/git/commits/{merge}')
+    if (combined['sha'] != merge or combined['tree']['sha'] != head_tree
+            or [entry['sha'] for entry in combined['parents']] != [base, head]):
+        raise ValueError('合并树未绑定当前已审查差异')
+    related = api.get(f'/commits/{head}/pulls?per_page=100')
+    if (len(related) >= 100 or [row['id'] for row in related if current_repository_head(row, api.repo)
+                                and row['head']['sha'] == head] != [pr['id']]):
+        raise ValueError('当前 head 没有唯一的同仓库开放 PR')
+    run, completed = ci_signoff_run(api, pr)
+    if not deployment_after_reopen(api, pr, run):
+        raise ValueError('等待 PR 重新打开后的 CI')
+    participants.update(ci_user(user) for user in (pr['user'], run['actor'], run['triggering_actor']))
+    excluded_ids, excluded_logins = (set(values) for values in zip(*participants))
+    binding = dict(repository=CI_SIGNOFF_REPOSITORY_ID, pr=number, base=base, head=head, merge=merge,
+                   run=run['id'], attempt=run['run_attempt'])
+    for review in ci_latest_reviews(api, number).values():
+        reviewer, login = ci_user(review['user'])
+        if (review['state'] != 'APPROVED' or reviewer in excluded_ids or login in excluded_logins
+                or review['commit_id'] != head or epoch(review['submitted_at']) < completed
+                or not ci_verification(review.get('body'), binding)):
+            continue
+        if ci_signoff_permission(api, review['user']) in {'admin', 'maintain'}:
+            return binding, review
+    raise ValueError('等待独立维护者签收当前 CI 尝试及隔离验证')
+
+
+def recheck_ci_signoff(api, pr, binding, review):
+    number = pr['number']
+    current = api.get(f'/pulls/{number}')
+    latest = CI_GATE['latest_pr_ci'](api, binding['head'])
+    reviewer, _ = ci_user(review['user'])
+    updated_review = ci_latest_reviews(api, number).get(reviewer)
+    if (not current_repository_head(current, api.repo)
+            or any(current[key] != pr[key] for key in ('id', 'draft', 'body', 'merge_commit_sha'))
+            or ci_user(current['user']) != ci_user(pr['user'])
+            or any(current[side][key] != pr[side][key] for side in ('base', 'head') for key in ('sha', 'ref'))
+            or any(current[side]['repo']['id'] != CI_SIGNOFF_REPOSITORY_ID for side in ('base', 'head'))
+            or (latest['id'], latest['run_attempt'], latest['status'], latest['conclusion'])
+            != (binding['run'], binding['attempt'], 'completed', 'success')
+            or updated_review != review
+            or not api.original_ci_review(updated_review)
+            or ci_signoff_permission(api, current['user']) not in {'write', 'admin', 'maintain'}
+            or ci_signoff_permission(api, updated_review['user']) not in {'admin', 'maintain'}
+            or api.get('/git/ref/heads/main')['object']['sha'] != binding['base']
+            or api.get(f'/git/ref/pull/{number}/merge')['object']['sha'] != binding['merge']):
+        raise ValueError('CI 签收证据已变化，等待重新核验')
+
+
 def route_acceptance(api, row, summary):
     number, sha = row['number'], row['head']['sha']
     api.status(sha, PLAN, 'pending', '正在检查 PR 影响范围')
@@ -1024,6 +1269,12 @@ def route_acceptance(api, row, summary):
     if pr['state'] != 'open' or pr['base']['ref'] != 'main' or pr['head']['sha'] != sha:
         return
     workflow_sha = os.getenv('OPENQMS_ACCEPTANCE_SHA')
+    if ci_signoff_scope(api, pr, workflow_sha):
+        api.ci_signoff = (pr, workflow_sha)
+        api.status(sha, PLAN, 'success', '已登记固定 CI 差异与隔离验证要求')
+        api.status(sha, ACCEPT, 'pending', '等待独立维护者签收')
+        summary.append(f'PR #{number} · 固定 CI 差异需独立维护者签收')
+        return
     decision = classify(api, pr, workflow_sha=workflow_sha) if workflow_sha else classify(api, pr)
     title = '需要人工签收' if decision.human else '无需人工签收'
     detail = ('请填写预览验收计划，部署就绪后按本轮指引签收。' if decision.human else
@@ -1081,6 +1332,7 @@ class StatusBatch:
         self.row = row
         self.sha = row['head']['sha']
         self.intents = {}
+        self.ci_signoff = None
 
     def __getattr__(self, name):
         return getattr(self.api, name)
@@ -1145,14 +1397,33 @@ class StatusBatch:
             ))
             if changed:
                 self.intents = dict.fromkeys((PLAN, ACCEPT), ('pending', 'PR 已变化，等待重新核验'))
+                self.ci_signoff = None
         latest = self.api.latest_statuses(self.sha)
         # Revoke stale success before publishing a different passing check.
         for context, (state, message) in sorted(self.intents.items(), key=lambda item: item[1][0] == 'success'):
+            if context == ACCEPT and self.ci_signoff:
+                pr, workflow_sha = self.ci_signoff
+                try:
+                    binding, review = verified_ci_signoff(self.api, pr, workflow_sha)
+                    recheck_ci_signoff(self.api, pr, binding, review)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    state, message = 'pending', '等待当前版本的独立维护者签收与隔离证据'
+                    summary.append(f'PR #{pr["number"]} · 当前 CI 签收证据未通过复核')
+                else:
+                    state = 'success'
+                    message = f'独立维护者已签收 · CI {binding["run"]}/{binding["attempt"]} · 审查 {review["id"]}'
             observed = latest.get(context, {})
             if (self.actions_status(observed)
                     and (observed.get('state'), observed.get('description')) == (state, message)):
                 continue
-            result = self.write_status(context, state, message, summary)
+            try:
+                result = self.write_status(context, state, message, summary)
+            except (RateLimitExceeded, ValueError, OSError, subprocess.CalledProcessError):
+                if self.ci_signoff and context == ACCEPT and state == 'success':
+                    # A failed response can hide a committed success. Revoke
+                    # it without relying on an eventually consistent read.
+                    self.revoke_acceptance(summary, retry=False)
+                raise
             if result is not True:
                 return result
         return True

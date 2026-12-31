@@ -9,6 +9,8 @@ on:
   workflow_run:
     workflows: [Oracle deployment, Oracle shared test, Test OpenQMS]
     types: [in_progress, completed]
+  schedule:
+    - cron: '17,47 * * * *'
   workflow_dispatch:
 
 permissions: {}
