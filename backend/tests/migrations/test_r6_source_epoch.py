@@ -22,7 +22,7 @@ def test_source_epoch_pair_preserves_published_parents():
         assert (root / directory / 'versions' / f'{revision}.py').exists(), 'R6 capture epoch migration missing'
         cfg = Config()
         cfg.set_main_option('script_location', str(root / directory))
-        expected = '20261231_impact_mappings' if directory == 'alembic' else 'tv032_impact_mappings'
+        expected = '20261231_qms_prototype_merge' if directory == 'alembic' else 'tv033_qms_prototype_merge'
         assert ScriptDirectory.from_config(cfg).get_heads() == [expected]
     public = (root / 'alembic/versions' / f'{PUBLIC}.py').read_text()
     tenant = (root / 'alembic_tenant/versions' / f'{TENANT}.py').read_text()

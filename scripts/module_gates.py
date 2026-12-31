@@ -28,6 +28,7 @@ AGENT_FRONTEND = (
     "src/components/agent/AgentSidebar.test.tsx",
     "src/components/agent/PfmeaImpactPanel.test.tsx",
     "src/api/pfmeaImpact.test.ts",
+    "src/components/agent/AgentInvestigationDrafts.gate.test.tsx",
     "src/components/capa/R6ReportAssistant.test.tsx",
 )
 

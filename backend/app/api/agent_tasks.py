@@ -21,6 +21,8 @@ from app.schemas.agent_runtime import RuntimeResultOut, ReadonlyCheckpointView
 from app.schemas.agent_iqc_evidence import EvidenceOptions, EvidenceQuery, EvidenceStart
 from app.services.agent_runtime import iqc_evidence
 from app.schemas.agent_d4_recovery import D4RecoveryCreate, D4RecoveryView
+from app.schemas.investigation_draft import InvestigationCreate, InvestigationDecision, InvestigationList, InvestigationOut
+from app.services.agent_runtime import investigation_drafts
 from app.schemas.agent_task import (
     DraftRequestCreate, DraftRequestDecision, DraftRequestList, DraftRequestOut, SetApprovalMode,
     PFMEADraftCreate, PFMEADraftList, PFMEADraftOut, ResultShareCreate, ResultShareList, ResultShareOut,
@@ -192,6 +194,33 @@ async def set_approval_mode(task_id: UUID, body: SetApprovalMode,
     try:
         return await draft_requests.set_approval_mode(db, scope, task_id, body)
     except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.get("/{task_id}/investigation-drafts", response_model=InvestigationList)
+async def list_investigations(task_id: UUID, page: int = Query(1, ge=1), page_size: int = Query(5, ge=1, le=10),
+                              scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await investigation_drafts.list_drafts(db, scope, task_id, page, page_size)
+    except (PermissionError, LookupError, ValueError, control_authority_fence.ControlFenceBusy) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/investigation-drafts", response_model=InvestigationOut, status_code=201)
+async def request_investigation(task_id: UUID, body: InvestigationCreate,
+                                scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await investigation_drafts.request_draft(db, scope, task_id, body)
+    except (PermissionError, LookupError, ValueError, control_authority_fence.ControlFenceBusy) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/investigation-drafts/{draft_id}/decision", response_model=InvestigationOut)
+async def decide_investigation(task_id: UUID, draft_id: UUID, body: InvestigationDecision,
+                               scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await investigation_drafts.decide(db, scope, task_id, draft_id, body)
+    except (PermissionError, LookupError, ValueError, control_authority_fence.ControlFenceBusy) as exc:
         raise runtime_error(exc) from None
 
 

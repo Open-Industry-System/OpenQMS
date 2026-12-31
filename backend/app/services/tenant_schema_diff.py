@@ -164,8 +164,12 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     reference = await _objects(connection, reference_schema)
     if baseline_only or predecessor is not None:
         reference = {key: value for key, value in reference.items()
-                     if key[1].split(".", 1)[0] != "fmea_impact_mappings"}
-    if predecessor == "tv031_r7_d3_merge":
+                     if (predecessor == "tv032_impact_mappings" or key[1].split(".", 1)[0] != "fmea_impact_mappings")
+                     and (predecessor == "tv030_investigation_draft" or key[1].split(".", 1)[0] != "agent_investigation_drafts")}
+    # Translate the two branches to the exact schema before their respective additions.
+    if predecessor == "tv030_investigation_draft":
+        predecessor = "tv029_d3_history"
+    if predecessor in {"tv031_r7_d3_merge", "tv032_impact_mappings"}:
         predecessor = None
     # D3 and R7 branch independently from the MES scope revision.
     if baseline_only or (predecessor is not None and predecessor != "tv029_d3_history"):

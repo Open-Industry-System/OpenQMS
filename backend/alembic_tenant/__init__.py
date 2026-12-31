@@ -27,7 +27,7 @@ REVIEWED_REVISIONS = (
     "tv015_module_gate_evidence", "tv016_agent_product_gates", "tv025_r6_main_merge",
     "tv026_security_scope", "tv027_spc_window", "tv028_mes_scope",
     "tv026_r7_pfmea_impact", "tv029_r7_security_merge", "tv030_fmea_decisions",
-    "tv029_d3_history", "tv031_r7_d3_merge", "tv032_impact_mappings",
+    "tv029_d3_history", "tv031_r7_d3_merge", "tv032_impact_mappings", "tv030_investigation_draft", "tv033_qms_prototype_merge",
 )
 
 

@@ -731,3 +731,40 @@ async def test_ag18_detection_rechecks_sources_and_authority(control_case, chang
     async with case.factory(binding=case.binding) as db:
         assert not await db.scalar(select(AuditLog).where(AuditLog.action == "SAVE_AGENT_PFMEA_CONTROL"))
         assert proposal["proposed"] not in str((await db.get(FMEADocument, case.objects["PFMEA"])).graph_data)
+
+
+async def test_ag15_mixed_evidence_requires_every_live_object_and_version(cross_evidence):
+    case = cross_evidence
+    async with case.factory(binding=case.binding) as db:
+        report = await db.get(CAPAEightD, case.report_id)
+        report.status = "D4_ROOT_CAUSE"
+        await db.commit()
+    sources = [await context(case)]
+    for module in ("IQC", "供应商", "PFMEA", "控制计划"):
+        sources.append(await _read_source(case, module))
+    result = await investigation_result(case, [source["receipt_id"] for source in sources])
+    employee = employee_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
+    url = f"/api/agent/tasks/{case.task_id}/investigation-drafts"
+    body = dict(result_id=result["result_id"], expected_mode="manual", idempotency_key=str(uuid4()))
+    async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 31000)), base_url="http://127.0.0.1",
+                           headers={"Authorization": f"Bearer {employee}", "X-Tenant-ID": case.slug}) as client:
+        request = await client.post(url, json=body)
+        assert request.status_code == 201, request.text
+        assert "SECRET" not in request.text and "L1120" in request.text
+        assert any("抽检 32" in s and "不良 3" in s for s in request.json()["references"])
+        assert any("PFMEA-PV42 v5" in s for s in request.json()["references"])
+        endpoint = f"{url}/{request.json()['draft_id']}/decision"
+        async with case.factory(binding=case.binding) as db:
+            inspection = await db.get(IqcInspection, case.objects["IQC"])
+            inspection.sample_qty = 33
+            await db.commit()
+        assert (await client.post(endpoint, json={"decision": "save"})).status_code == 409
+        assert (await client.get(url)).json()["items"] == []
+        async with case.factory(binding=case.binding) as db:
+            await db.execute(update(RolePermission).where(
+                RolePermission.role_id == case.role_id, RolePermission.module == Module.IQC,
+            ).values(permission_level=PermissionLevel.NONE))
+            await db.commit()
+        hidden = await client.get(url)
+        assert hidden.status_code == 403
+        assert "L1120" not in hidden.text and "IQC" not in hidden.text

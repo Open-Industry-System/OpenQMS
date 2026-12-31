@@ -132,6 +132,7 @@ OpenQMS 使用**角色 + 模块权限等级 + 工厂/产品线范围**三级权�
 | `/api/agent/tasks` 创建、列表、详情 | 当前用户及角色启用，具备 CAPA VIEW，目标报告在授权厂线内。发起另需 `agent_task` CREATE。列表和详情仅返回本人发起并执行的任务。 |
 | `/api/agent/tasks/{task_id}/messages` | 同上，且任务未终止；任务锁等待后再次检查。消息默认 restricted；重复请求不新增消息或审计。 |
 | `/api/agent/tasks/{task_id}/approval-mode` 和草稿申请 | 仅任务本人可切换模式。员工确认草稿时重查对应业务模块及对象权限，已发起申请保留原模式。正式流程由业务模块授权。 |
+| `/api/agent/tasks/{task_id}/investigation-drafts` 和逐笔决定 | 仅本人发起且执行、`agent_task CREATE`、CAPA VIEW、当前厂线、启用安装、任务和插件的全部来源授权均有效。员工只授权在本任务整理已获准的 D4 元数据结果，不给插件写权限。重试、打开和决定均重新校验。无权人和运行令牌不能操作。 |
 | `/api/agent/tasks/shared-results/{share_id}` | 仅授权接收人可读取。每次访问重查当前报告与证据范围，授权撤回后停止返回内容。 |
 | `/api/admin/agent-plugins` 及启停、轮换、grants | 当前角色键为 admin 且 PERMISSION_MGMT 达到 ADMIN；写操作等待行锁后再次检查。注册和轮换只返回一次 secret，列表与详情不含凭据 hash。 |
 | `/api/admin/agent-plugins/{installation_id}/revoke-local-trial` | 当前 admin + PERMISSION_MGMT ADMIN，安装锁等待后再次检查；严格 expected epoch 的 CAS 关闭/换 hash/提升 epoch/一次审计。无需有效试用策略；不取消任务、不返回新密钥。 |

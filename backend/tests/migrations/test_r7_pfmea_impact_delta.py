@@ -40,10 +40,13 @@ def test_r7_revision_pair_advances_each_published_head_with_the_same_ddl():
         config = Config()
         config.set_main_option("script_location", str(root / directory))
         scripts = ScriptDirectory.from_config(config)
-        head = "20261231_impact_mappings" if directory == "alembic" else "tv032_impact_mappings"
+        head = "20261231_qms_prototype_merge" if directory == "alembic" else "tv033_qms_prototype_merge"
+        mapping = "20261231_impact_mappings" if directory == "alembic" else "tv032_impact_mappings"
+        draft = "20261231_investigation_draft" if directory == "alembic" else "tv030_investigation_draft"
+        assert set(scripts.get_revision(head).down_revision) == {mapping, draft}
         assert scripts.get_heads() == [head]
         decisions = "20261228_fmea_decisions" if directory == "alembic" else "tv030_fmea_decisions"
-        merge = scripts.get_revision(head).down_revision
+        merge = scripts.get_revision(mapping).down_revision
         assert decisions in scripts.get_revision(merge).down_revision
         assert scripts.get_revision(decisions).down_revision == merged_head
         assert scripts.get_revision(revision).down_revision == parent
@@ -172,7 +175,8 @@ def test_upgrade_preserves_r6_history_and_nonempty_r7_rejects_downgrade(mig_db_u
 
 
 
-@pytest.mark.parametrize("predecessor", [PUBLIC, PUBLIC_SECURITY_HEAD, PUBLIC_MERGED_HEAD, "20261228_fmea_decisions", "20261230_d3_history", "20261231_r7_d3_merge"])
+@pytest.mark.parametrize("predecessor", [PUBLIC, PUBLIC_SECURITY_HEAD, PUBLIC_MERGED_HEAD, "20261228_fmea_decisions", "20261230_d3_history", "20261231_r7_d3_merge",
+                                           "20261231_impact_mappings", "20261231_investigation_draft"])
 def test_public_merge_upgrades_published_heads_without_rewriting_r7_evidence(mig_db_url, predecessor):
     config = _migration_config(mig_db_url)
     command.upgrade(config, predecessor)
@@ -183,7 +187,7 @@ def test_public_merge_upgrades_published_heads_without_rewriting_r7_evidence(mig
                 _insert_ledger(db, _seed_r6(db))
         command.upgrade(config, "head")
         with engine.connect() as db:
-            assert db.scalar(sa.text("SELECT version_num FROM alembic_version")) == "20261231_impact_mappings"
+            assert db.scalar(sa.text("SELECT version_num FROM alembic_version")) == "20261231_qms_prototype_merge"
             assert db.scalar(sa.text("SELECT count(*) FROM agent_pfmea_impact_receipts")) == (3 if predecessor == PUBLIC else 0)
             assert db.scalar(sa.text("""
                 SELECT EXISTS (SELECT FROM pg_constraint WHERE conname = 'fk_mes_connections_factory_line')
@@ -210,6 +214,8 @@ async def test_empty_and_existing_tenants_match_merged_public_schema(mig_db_url)
             ("tv029_d3_history", "d3_history_head"),
             ("tv030_fmea_decisions", "fmea_decisions_head"),
             ("tv031_r7_d3_merge", "r7_d3_head"),
+            ("tv032_impact_mappings", "impact_mappings_head"),
+            ("tv030_investigation_draft", "investigation_draft_head"),
         ):
             schema = f"tenant_r7_{uuid4().hex[:12]}"
             tenant = uuid4()

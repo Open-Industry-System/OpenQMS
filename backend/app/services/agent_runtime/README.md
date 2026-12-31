@@ -32,6 +32,14 @@
 
 受管任务的 `answer` 和 `no_result` 在结束事务内写入受限 AgentResult。完整性签名绑定租户与代次、执行人、任务、运行、报告、配置、租约和来源回执。重读要求任务所有者通过报告、来源及版本复核。无来源回执时仅给出平台固定提示。旧任务缺少交付记录时提示重新分析。完成审计只增记结果类型，说明不进入共享投影。详见[跨模块门禁](../../../tests/quality_agent_gates/test_pi_delivery.py)。
 
+## 调查材料
+
+[独立服务](investigation_drafts.py)只接收任务路径、结果 ID、预期模式和请求键。员工点击授权后在安装、任务、报告、账号及授权锁内复核所有来源。读取沿用受限结果交付，保存的材料只含脱敏来源摘要、支持与反对依据、待复核项及回执。仅接受可重建版本的 8D D4 元数据，可附加 IQC、供方、PFMEA、控制计划。ERP、MES、PLM 回执未保存原查询条件，混合结果整体不可申请。受管 D4/D5 模型交付继续执行各自契约。
+
+[审核器](investigation_review.py)仅在部署启用 `AI_RELAY_ONLY`、配置受保护的 `LLM_BASE_URL` 且 OpenAI 兼容客户端模型与部署指定的 `LLM_MODEL` 一致时工作。复用模型并发名额、每轮额度、物理请求检查和出口限制。模型仅接收操作类型、权限已核对标记、业务阶段、影响、回执数与各类条目数。Pi 只收到控制句柄。审核期间释放业务锁，申请模式冻结。先分类，若标记复核、没有支持依据、有反对依据或待复核项，Pi 再请求深化复核。无效响应、超时、额度不足或缺少 Pi 时转人工。重试不会触发第二次推理，进程中断后仍在审核的申请可取消后重提。
+
+申请、决定与保存按任务和请求键去重，审计记录操作人、策略、审核路线、模型、来源摘要和状态，不记录证据正文。重开时逐笔校验。版本已变化的材料停止展示，请从当前结果重新申请。员工可另行共享该材料对应的完整分析结果，接收人按既有共享策略获取来源，不获得任务权限。
+
 ## Controlled attachments
 
 `attachment_storage.py` is a private filesystem primitive for scan-gated task attachments. It accepts only validated, server-generated namespaces and attachment UUIDs; it never accepts or returns filenames, storage keys, or paths. The storage root and namespace directories are `0700`, staging files are `0600`, symlinks are rejected, and `promote`/`open_clean` revalidate the caller-provided SHA-256 and size.

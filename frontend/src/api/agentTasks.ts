@@ -245,6 +245,62 @@ export async function startIqcEvidence(body: Required<IqcQuery> & { request_key:
       value.model_deployment) throw new Error("Invalid IQC task");
   return value;
 }
+
+
+export interface Investigation {
+  draft_id: string;
+  task_id: string;
+  result_id: string;
+  approval_mode: ApprovalMode;
+  status: "reviewing" | "pending" | "saved" | "rejected" | "cancelled";
+  review: "manual" | "direct" | "reviewing" | "clear" | "allow" | "deny" | "human" | "unavailable";
+  created_at: string;
+  document_no: string;
+  source_digest: string;
+  receipts: string[];
+  references: string[];
+  evidence: string[];
+  opposition: string[];
+  follow_up: string[];
+}
+
+const investigation = object({
+  task_id: uuid, draft_id: uuid, result_id: uuid, approval_mode: approvalMode,
+  status: lit("reviewing", "pending", "saved", "rejected", "cancelled"),
+  review: lit("manual", "direct", "reviewing", "clear", "allow", "deny", "human", "unavailable"),
+  created_at: date, document_no: str(100), receipts: list(uuid, 1, 20),
+  source_digest: v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
+  references: list(str(2000), 1, 20), evidence: analysis, opposition: analysis, follow_up: analysis,
+});
+export async function listInvestigations(taskId: string, page: number, signal: AbortSignal) {
+  const response = await client.get(`${base}/${taskId}/investigation-drafts`, { params: { page }, signal });
+  const value = parse<{ items: Investigation[]; total: number; page: number; page_size: number }>(
+    response.data, object({ items: list(investigation, 0, 5), total: int(), page: int(1), page_size: lit(5) }));
+  if (value.page !== page || value.items.some(item => item.task_id !== taskId))
+    throw new Error("Invalid investigation page");
+  return value;
+}
+
+export async function prepareInvestigation(taskId: string, body: {
+  result_id: string; idempotency_key: string; expected_mode: ApprovalMode;
+}, signal: AbortSignal) {
+  const response = await client.post(`${base}/${taskId}/investigation-drafts`, body, { signal, timeout: 30000 });
+  const value = parse<Investigation>(response.data, investigation);
+  if (value.task_id !== taskId || value.result_id !== body.result_id || value.approval_mode !== body.expected_mode)
+    throw new Error("Invalid investigation receipt");
+  return value;
+}
+
+export async function decideInvestigation(item: Investigation, decision: "save" | "reject" | "cancel", signal: AbortSignal) {
+  const response = await client.post(`${base}/${item.task_id}/investigation-drafts/${item.draft_id}/decision`, { decision }, { signal });
+  const value = parse<Investigation>(response.data, investigation);
+  const expected = { save: "saved", reject: "rejected", cancel: "cancelled" }[decision];
+  if (value.task_id !== item.task_id || value.draft_id !== item.draft_id || value.result_id !== item.result_id ||
+      value.source_digest !== item.source_digest || value.approval_mode !== item.approval_mode || value.status !== expected)
+    throw new Error("Invalid investigation decision");
+  return value;
+}
+
 const draft = object({
   request_id: uuid, task_id: uuid, result_id: uuid, recommendation_index: int(0, 19),
   approval_mode: approvalMode, status: lit("pending", "saved", "cancelled"), proposed_text: str(2000),

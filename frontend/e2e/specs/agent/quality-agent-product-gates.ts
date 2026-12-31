@@ -336,16 +336,29 @@ test("AG-16 changing task mode preserves a pending employee draft request", { ta
   await expect(modes).toHaveValue("manual");
   await expect(modes.locator("option")).toHaveText(["帮我批准", "人工批准", "全部权限"]);
 
-  await completeRead(page, taskId);
+  const result = await completeRead(page, taskId);
   const request = drafts.getByRole("button", { name: "申请保存待验证草稿", exact: true });
   await request.click();
   const old = drafts.getByText("待人工批准 · 提出时的模式 人工批准", { exact: true });
   await expect(old).toBeVisible();
+
+  // AG-13–16: the same sourced result may prepare a private note, but D4 always waits.
+  const area = drawer(page).getByRole("region", { name: "调查材料", exact: true });
+  const toggle = area.getByRole("button", { name: "调查材料草稿" });
+  const apply = area.getByRole("button", { name: "申请保存调查材料" });
+  await toggle.click();
+  await apply.click();
+  await expect(area.getByText("待人工批准 · 人工批准", { exact: true })).toBeVisible();
+  await expect(area.getByText("待复核项", { exact: true })).toBeVisible();
   await modes.selectOption("full");
   await expect(modes).toHaveValue("full");
   await expect(old).toBeVisible();
   await expect(drafts.getByRole("button", { name: "批准保存草稿", exact: true })).toBeEnabled();
 
+  await area.getByRole("button", { name: "授权并保存调查材料" }).click();
+  await expect(area.getByText("已保存 · 全部权限 · 按任务授权直接保存", { exact: true })).toBeVisible();
+  await area.getByRole("button", { name: "拒绝保存材料" }).click();
+  await expect(area.getByText("已拒绝 · 人工批准", { exact: true })).toBeVisible();
   await drafts.getByRole("button", { name: "取消申请", exact: true }).click();
   await expect(drafts.getByText("已取消 · 提出时的模式 人工批准", { exact: true })).toBeVisible();
   await request.click();
@@ -353,6 +366,22 @@ test("AG-16 changing task mode preserves a pending employee draft request", { ta
   await expect(current).toBeVisible();
   await modes.selectOption("manual");
   await expect(modes).toHaveValue("manual");
+  await expect(current).toBeVisible();
+
+  await modes.selectOption("auto");
+  await expect(modes).toHaveValue("auto");
+  await apply.click();
+  await expect(area.getByText("待人工批准 · 帮我批准 · 自动审核未完成，转人工", { exact: true })).toBeVisible();
+  await area.getByRole("button", { name: "批准保存材料" }).click();
+  await expect(area.getByText("已保存 · 帮我批准 · 自动审核未完成，转人工", { exact: true })).toBeVisible();
+  await toggle.click();
+  await toggle.click();
+  const saved = area.getByRole("article").filter({ hasText: "全部权限" });
+  await saved.getByText("打开调查材料").click();
+  const { sources } = await readTaskResult(page, result);
+  for (const source of sources) await expect(saved.getByText(/来源回执/)).toContainText(source.receipt_id);
+  await expect(saved.getByRole("button", { name: "共享分析结果" })).toBeVisible();
+  await expect(saved.getByRole("button", { name: "批准保存材料" })).toHaveCount(0);
   await expect(current).toBeVisible();
 });
 

@@ -7,8 +7,8 @@ from alembic.script import ScriptDirectory
 
 from app.services import tenant_migrator, tenant_schema_diff
 
-PUBLIC_HEAD = "20261231_impact_mappings"
-TENANT_HEAD = "tv032_impact_mappings"
+PUBLIC_HEAD = "20261231_qms_prototype_merge"
+TENANT_HEAD = "tv033_qms_prototype_merge"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -17,7 +17,9 @@ def test_integrated_public_head_retains_both_existing_branches():
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     assert script.get_heads() == [PUBLIC_HEAD]
-    assert script.get_revision(PUBLIC_HEAD).down_revision == "20261231_r7_d3_merge"
+    assert set(script.get_revision(PUBLIC_HEAD).down_revision) == {"20261231_impact_mappings", "20261231_investigation_draft"}
+    assert script.get_revision("20261231_investigation_draft").down_revision == "20261230_d3_history"
+    assert script.get_revision("20261231_impact_mappings").down_revision == "20261231_r7_d3_merge"
     assert set(script.get_revision("20261231_r7_d3_merge").down_revision) == {"20261228_fmea_decisions", "20261230_d3_history"}
     assert script.get_revision("20261230_d3_history").down_revision == "20261224_mes_scope"
     assert script.get_revision("20261228_fmea_decisions").down_revision == "20261227_r7_security_merge"
@@ -47,7 +49,9 @@ def test_integrated_tenant_head_is_reviewed_and_preserves_frozen_chain():
     cfg.set_main_option("script_location", str(ROOT / "alembic_tenant"))
     script = ScriptDirectory.from_config(cfg)
     assert script.get_heads() == [TENANT_HEAD]
-    assert script.get_revision(TENANT_HEAD).down_revision == "tv031_r7_d3_merge"
+    assert set(script.get_revision(TENANT_HEAD).down_revision) == {"tv032_impact_mappings", "tv030_investigation_draft"}
+    assert script.get_revision("tv030_investigation_draft").down_revision == "tv029_d3_history"
+    assert script.get_revision("tv032_impact_mappings").down_revision == "tv031_r7_d3_merge"
     assert set(script.get_revision("tv031_r7_d3_merge").down_revision) == {"tv030_fmea_decisions", "tv029_d3_history"}
     assert script.get_revision("tv029_d3_history").down_revision == "tv028_mes_scope"
     assert script.get_revision("tv030_fmea_decisions").down_revision == "tv029_r7_security_merge"
@@ -73,7 +77,7 @@ def test_integrated_tenant_head_is_reviewed_and_preserves_frozen_chain():
         "tv015_module_gate_evidence", "tv016_agent_product_gates", "tv025_r6_main_merge",
         "tv026_security_scope", "tv027_spc_window", "tv028_mes_scope",
         "tv026_r7_pfmea_impact", "tv029_r7_security_merge", "tv030_fmea_decisions",
-        "tv029_d3_history", "tv031_r7_d3_merge", TENANT_HEAD,
+        "tv029_d3_history", "tv031_r7_d3_merge", "tv032_impact_mappings", "tv030_investigation_draft", TENANT_HEAD,
     )
     assert tenant_migrator.REVISION == TENANT_HEAD
 

@@ -9,7 +9,7 @@ from alembic.config import Config
 MAIN_HEAD = "20261202_agent_scar_drafts"
 R6_HEAD = "20261118_r6_security_merge"
 R6_PREVIEW_HEAD = "20261116_r6_local_capa_sources"
-MERGED_HEAD = "20261231_impact_mappings"
+MERGED_HEAD = "20261231_qms_prototype_merge"
 
 
 def _config(url):
@@ -76,7 +76,7 @@ def test_merge_upgrade_preserves_both_agent_table_families(mig_db_url, predecess
                 "agent_task_messages", "agent_plugin_installations", "agent_plugin_grants",
                 "agent_task_attachments", "tenant_attachment_storage_disposals",
                 "agent_draft_requests", "agent_result_shares", "agent_pfmea_revision_drafts",
-                "agent_scar_drafts", "iqc_inventory_events",
+                "agent_scar_drafts", "agent_investigation_drafts", "iqc_inventory_events",
                 "capa_r6_source_origins", "capa_r6_legacy_captures", "capa_r6_local_sources",
             } <= tables
             assert any(
