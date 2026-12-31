@@ -2,7 +2,7 @@ import uuid
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,17 +39,26 @@ from app.schemas.iqc_aql import (
     AqlRecommendationResponse,
     AqlTriggerRequest,
 )
+from app.schemas.iqc_investigation import (
+    ConfirmedInvestigationDraft, InvestigationConfirm, InvestigationHandoff, InvestigationPreview, InvestigationReceipt,
+)
 from app.services import (
     iqc_amendment_service,
     iqc_history_service,
     iqc_inspection_service,
     iqc_inventory_service,
+    iqc_investigation_service,
     iqc_material_service,
     iqc_measurement_service,
     iqc_report_service,
     iqc_template_service,
 )
+from app.services.agent.assistant_capacity import AssistantBusy
+from app.services.agent.pi_agent import PiUnavailable
+from app.services.agent.provider_adapter import ProviderNotConfiguredError
+from app.services.agent_runtime.control_authority_fence import ControlFenceBusy
 from app.services.aql_engine import calculate_aql_plan
+from app.services.egress_guard import GuardedProviderError
 from app.services.iqc_aql_service import (
     AqlConfigManager,
     AqlService,
@@ -538,6 +547,7 @@ async def get_inspection(
         include_mes=await get_user_permission(scope.user, Module.MES, db) >= PermissionLevel.VIEW,
     )
     values = schemas.iqc.IqcInspectionResponse.model_validate(inspection).model_dump()
+    values["linked_capa_id"] = await iqc_inspection_service.linked_capa_id(db, inspection, scope.user.user_id)
     if inspection.inspection_result == "rejected" and not inspection.part_revision:
         values["part_revision"] = await iqc_inventory_service.received_part_revision(db, inspection)
     return schemas.iqc.IqcInspectionDetailResponse(
@@ -547,7 +557,50 @@ async def get_inspection(
         containment=containment, dispositions=[ledger.disposition_state(event) for event in ledger.dispositions],
         concession=ledger.concession_state(),
         release_review_required=bool(ledger.amendments),
+        investigation_available=await iqc_investigation_service.available(db, scope, inspection),
     )
+
+
+def _investigation_error(error: Exception) -> HTTPException:
+    headers = {"Cache-Control": "no-store"}
+    if isinstance(error, PermissionError):
+        return HTTPException(404, "调查建议不可用", headers=headers)
+    if isinstance(error, iqc_investigation_service.InvestigationChanged):
+        return HTTPException(409, "检验资料已变化或草稿未就绪，请重新准备", headers=headers)
+    return HTTPException(503, "暂时无法准备调查，请稍后重试", headers=headers)
+
+
+@router.post("/inspections/{inspection_id}/investigations/preview", response_model=InvestigationPreview)
+async def preview_investigation(inspection_id: uuid.UUID, response: Response,
+                                db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await iqc_investigation_service.prepare(db, scope, inspection_id)
+    except (PermissionError, iqc_investigation_service.InvestigationChanged, AssistantBusy, ControlFenceBusy,
+            PiUnavailable, ProviderNotConfiguredError, GuardedProviderError, TimeoutError) as error:
+        raise _investigation_error(error) from None
+
+
+@router.post("/inspections/{inspection_id}/investigations/confirm", response_model=ConfirmedInvestigationDraft)
+async def confirm_investigation(inspection_id: uuid.UUID, body: InvestigationConfirm, response: Response,
+                                db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        draft = await iqc_investigation_service.confirm(db, scope, inspection_id, body.version)
+    except (PermissionError, iqc_investigation_service.InvestigationChanged, ControlFenceBusy) as error:
+        raise _investigation_error(error) from None
+    return ConfirmedInvestigationDraft(d2_draft=draft)
+
+
+@router.post("/inspections/{inspection_id}/investigations/handoff", response_model=InvestigationReceipt)
+async def handoff_investigation(inspection_id: uuid.UUID, body: InvestigationHandoff, response: Response,
+                                db=Depends(get_db), scope: RequestScope = Depends(get_request_scope)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        report_id = await iqc_investigation_service.handoff(db, scope, inspection_id, body)
+    except (PermissionError, ControlFenceBusy, iqc_investigation_service.InvestigationChanged) as error:
+        raise _investigation_error(error) from None
+    return InvestigationReceipt(report_id=report_id)
 
 
 @router.get("/inspections/{inspection_id}/history", response_model=schemas.iqc.IqcInspectionHistory)
