@@ -202,7 +202,7 @@ class OwnedTrial(SimpleNamespace):
 
 
 @pytest_asyncio.fixture
-async def owned_local_trial(monkeypatch, tmp_path, *, tenant_slug=None):
+async def owned_local_trial(monkeypatch, tmp_path, *, tenant_slug=None, optional_capabilities=()):
     import app.database as database
     import app.main as main
     from app.api import auth, agent_tasks, agent_runtime, capa
@@ -293,7 +293,7 @@ async def owned_local_trial(monkeypatch, tmp_path, *, tenant_slug=None):
             response = await admin_client.post('/api/admin/agent-plugins', json={
                 'plugin_key': 'openqms.local-d4-metadata', 'plugin_version': '1.0.0', 'manifest': {
                     'protocol_versions': ['1'], 'required_capabilities': [SUMMARY],
-                    'optional_capabilities': [], 'supports_resume': False}})
+                    'optional_capabilities': list(optional_capabilities), 'supports_resume': False}})
             assert response.status_code == 201, response.text
             registered = response.json()
             owned.installation_id = registered['plugin']['installation_id']

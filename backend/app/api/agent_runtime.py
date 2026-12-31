@@ -19,6 +19,7 @@ from app.schemas.agent_runtime import MessageAck, MessageAckOut, MessageBatch, M
 from app.services.agent_runtime import run_dispatch, runtime_access, runtime_messages, readonly_delivery, task_controls, checkpoint_service, d4_text_delivery
 
 from app.services.agent_runtime import model_egress, model_workflow
+from app.services.agent_runtime import iqc_evidence
 
 router = APIRouter(prefix="/api/agent/runtime", tags=["agent-runtime"],
     dependencies=[Depends(require_task_runtime)])
@@ -140,7 +141,7 @@ async def record_event(body: RuntimeEventCreate, identity=Depends(get_runtime_id
 async def save_result(body: RuntimeResultCreate, identity=Depends(get_runtime_identity),
                       db: AsyncSession = Depends(get_db)):
     try:
-        return await readonly_delivery.save_result(db, identity, body)
+        return await iqc_evidence.save_worker_result(db, identity, body)
     except (PermissionError, LookupError, ValueError) as exc:
         raise runtime_error(exc) from None
 
