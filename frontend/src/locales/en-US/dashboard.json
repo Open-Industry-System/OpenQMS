@@ -24,9 +24,27 @@
     }
   },
   "tasks": { "iqcImpactReview": "Incoming inspection correction impact review" },
+  "investigate": {
+    "start": "Start investigation",
+    "choose": "Select an 8D report to investigate",
+    "empty": "No 8D reports in this scope",
+    "unscheduled": "No due date",
+    "current": "Current investigation",
+    "review": "Review",
+    "return": "Return",
+    "resume": "Continue",
+    "calls": "Evidence",
+    "failedRead": "Unable to load. Try again.",
+    "blocked_capability": "Blocked",
+    "ready": "Ready",
+    "paused": "Paused",
+    "completed": "Completed",
+    "cancelled": "Cancelled",
+    "failed": "Failed"
+  },
   "page": {
-    "title": "Quality Dashboard",
-    "subtitle": "Global Quality Status · KPI · Alerts · Recent Activity"
+    "title": "Quality Workbench",
+    "subtitle": "Review quality data, tasks and investigations in your current scope"
   },
   "demoFmea": {
     "title": "Try your first FMEA",

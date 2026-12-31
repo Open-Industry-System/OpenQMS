@@ -35,6 +35,8 @@ import {
   filterLayoutByPermission,
   clampWidgetSize,
 } from "../../components/dashboard/dashboardLayoutUtils";
+import { useAgentTaskContext } from "../../components/agent/AgentTaskContext";
+import { StartInvestigation, InvestigationRow } from "./WorkbenchInvestigation";
 import WorkbenchGroupData from "./WorkbenchGroupData";
 import WorkbenchQualityData from "./WorkbenchQualityData";
 import "./DashboardPage.css";
@@ -86,6 +88,12 @@ function createEmptyData(): DashboardWidgetsData {
 }
 
 export default function DashboardPage() {
+  const tasks = useAgentTaskContext();
+  return <ScopedDashboard key={tasks?.scope} />;
+}
+
+function ScopedDashboard() {
+  const tasks = useAgentTaskContext();
   const { t } = useTranslation("dashboard");
   const { t: tc } = useTranslation("common");
   const { t: tScar } = useTranslation("scar");
@@ -95,6 +103,7 @@ export default function DashboardPage() {
   const userId = useAuthStore((s) => s.user?.user_id);
   const username = useAuthStore((s) => s.user?.username);
   const { canEdit, canView, canApprove } = usePermission();
+  const investigations = !!tasks?.available && canView("capa");
   const canEditDashboard = canEdit("dashboard");
   const canStartDemoFmea = canEdit("fmea") && isConfiguredWritableDemoAccount(username);
   const canSeeGroup = canView("group") && (canApprove("group") || canApprove("dashboard"));
@@ -111,8 +120,19 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [taskView, setTaskView] = useState<"mine" | WorkbenchTaskView>();
-  const activeTaskView = taskView ?? (data.my_tasks?.length === 0 ? "shared" : "mine");
-  const [otherTasks, setOtherTasks] = useState<WorkbenchTaskSummary[]>();
+
+  const [taskPage, setTaskPage] = useState(1);
+  const [otherTasks, setOtherTasks] = useState<{ items: WorkbenchTaskSummary[]; total: number }>();
+  const [taskRevision, setTaskRevision] = useState(0);
+  const refreshTasks = useCallback(() => {
+    setData(previous => ({ ...previous, my_tasks: previous.my_tasks?.filter(task => task.task_kind !== "agent_investigation") }));
+    setOtherTasks(undefined);
+    setTaskRevision(n => n + 1);
+  }, []);
+  const mine = data.my_tasks?.filter(task => investigations || task.task_kind !== "agent_investigation");
+  const activeTaskView = taskView ?? (mine?.length === 0 ? "shared" : "mine");
+  const others = otherTasks?.items.filter(task => investigations ||
+    (task.task_kind !== "agent_investigation" && task.task_kind !== "agent_shared_result"));
   const [otherTaskError, setOtherTaskError] = useState(false);
   const requestNumber = useRef(0);
 
@@ -158,15 +178,37 @@ export default function DashboardPage() {
   }, [fetchData, refreshRevision]);
 
   useEffect(() => {
+    if (!investigations || tasks.open || isEditing) return;
+    const check = () => setTaskRevision(n => n + 1);
+    window.addEventListener("focus", check);
+    const timer = window.setInterval(() => { if (!document.hidden) check(); }, 30000);
+    return () => {
+      window.removeEventListener("focus", check);
+      window.clearInterval(timer);
+    };
+  }, [investigations, tasks?.open, isEditing]);
+
+  useEffect(() => {
+    if (!investigations || (tasks.open && tasks.selectedTask) || loading || (!taskRevision && !tasks.requestEpoch)) return;
+    let live = true;
+    getDashboardWidgets([], productLine || undefined).then(({ my_tasks }) => {
+      if (live) setData(previous => ({ ...previous, my_tasks }));
+    }).catch(() => {
+      if (live) setData(previous => ({ ...previous, my_tasks: previous.my_tasks?.filter(task => task.task_kind !== "agent_investigation") }));
+    });
+    return () => { live = false; };
+  }, [investigations, tasks?.open, tasks?.selectedTask, tasks?.requestEpoch, taskRevision, productLine, loading]);
+
+  useEffect(() => {
     setOtherTasks(undefined);
     setOtherTaskError(false);
     if (activeTaskView === "mine") return;
     let cancelled = false;
-    getWorkbenchTaskView(activeTaskView, productLine || undefined).then((records) => {
+    getWorkbenchTaskView(activeTaskView, productLine || undefined, taskPage).then((records) => {
       if (!cancelled) setOtherTasks(records);
     }).catch(() => { if (!cancelled) setOtherTaskError(true); });
     return () => { cancelled = true; };
-  }, [activeTaskView, factoryId, productLine, userId, refreshRevision]);
+  }, [activeTaskView, factoryId, productLine, userId, refreshRevision, taskRevision, taskPage, tasks?.requestEpoch]);
 
   const handleEdit = () => {
     setEditLayout([...layout]);
@@ -260,15 +302,71 @@ export default function DashboardPage() {
           aria-label={isEditing ? t("actions.editLayout", "编辑布局") : undefined}
           tabIndex={isEditing ? 0 : undefined}
         >
-          {!isEditing && canStartDemoFmea && (
-            <DataCard title={t("demoFmea.title")}>
-              <Space wrap>
-                <span>{t("demoFmea.description")}</span>
-                <Link to="/fmea" state={{ startDemoFmea: true }}>{t("demoFmea.action")}</Link>
-              </Space>
-            </DataCard>
-          )}
           {!isEditing && <WorkbenchQualityData factoryId={factoryId} productLine={productLine} revision={refreshRevision} />}
+          {!isEditing && (
+            <section className="qf-card" aria-labelledby="workbench-personal-tasks">
+              <div className="qf-card__header">
+                <Space>
+                  <h3 className="qf-card__title" id="workbench-personal-tasks">{t("tasks.personal", "我的任务")}</h3>
+                  {activeTaskView === "mine" && mine && !loading && <Tag>{mine.length}</Tag>}
+                </Space>
+                {investigations && tasks.canStart && <StartInvestigation productLine={productLine} />}
+              </div>
+              <div className="qf-card__body">
+              <div className="dashboard-task-views">
+                <Segmented<"mine" | WorkbenchTaskView>
+                  value={activeTaskView}
+                  onChange={(selected) => { setTaskPage(1); setTaskView(selected); }}
+                  options={[
+                    { label: t("workbench.mine"), value: "mine" },
+                    { label: t("workbench.shared"), value: "shared" },
+                    ...(canApprove("dashboard") ? [{ label: t("workbench.team"), value: "team" as const }] : []),
+                    { label: t("workbench.history"), value: "history" },
+                  ]}
+                />
+              </div>
+              {activeTaskView === "mine" ? <List dataSource={mine ?? []}
+                locale={{ emptyText: t("workbench.noTasks") }} rowKey={task => task.task_kind ? task.task_id : task.scar_id} renderItem={task => (
+                <List.Item>
+                  {task.task_kind === "agent_investigation" ? <InvestigationRow task={task} onDenied={refreshTasks} /> : <Space wrap>
+                    {task.task_kind === "quality_goal_follow_up" ? <>
+                      <Button type="link" onClick={() => setQualityTask(task)}>{task.title}</Button>
+                      {task.due_date}
+                    </> : task.task_kind === "iqc_impact_review" ? <>
+                      <Link to={task.record_url}>{task.inspection_no}</Link>
+                      {t("tasks.iqcImpactReview")}
+                    </> : !("scar_id" in task) ? <>
+                      <Link to={task.record_url}>{task.title}</Link>
+                      {task.due_date}
+                      {task.reason}
+                      {task.status === "overdue" && <Tag color="red">{tScar("issuance.overdue")}</Tag>}
+                    </> : <>
+                      <Link to={task.record_url}>{task.scar_no}</Link>
+                      {tScar(`issuance.deadline_${task.stage}`)} {new Date(task.due_at).toLocaleString()}
+                      {task.overdue && <Tag color="red">{tScar("issuance.overdue")}</Tag>}
+                    </>}
+                  </Space>}
+                </List.Item>
+              )} /> : otherTaskError ? <Empty description={t("workbench.unavailable")} /> : (
+                <List dataSource={others ?? []} loading={!otherTasks} rowKey="task_id"
+                  pagination={{ current: taskPage, pageSize: 20, total: otherTasks?.total,
+                    hideOnSinglePage: true, showSizeChanger: false, simple: true, onChange: setTaskPage }}
+                  locale={{ emptyText: t("workbench.noTasks") }} renderItem={(task) => (
+                  <List.Item>
+                    {task.task_kind === "agent_investigation" ? <InvestigationRow task={task} onDenied={refreshTasks} /> : <Space wrap>
+                      {task.record_url ? <Link to={task.record_url}>{task.title}</Link> : <span>{task.title}</span>}
+                      {task.source_record_no}
+                      {task.due_date}
+                      {task.next_action}
+                      {task.due_state === "overdue" && <Tag color="red">{tScar("issuance.overdue")}</Tag>}
+                    </Space>}
+                  </List.Item>
+                )} />
+              )}
+              </div>
+            </section>
+          )}
+          {!isEditing && canSeeGroup && <WorkbenchGroupData factoryId={factoryId} productLine={productLine} revision={refreshRevision} />}
           {!isEditing && Boolean(data.quality_goals?.length) && (
             <DataCard title={t("tasks.goalResults", "目标实绩")}>
               <Button onClick={() => setShowQualityGoals((visible) => !visible)} aria-expanded={showQualityGoals}>
@@ -292,64 +390,14 @@ export default function DashboardPage() {
               ))}
             </DataCard>
           )}
-          {!isEditing && (
-            <section className="qf-card" aria-labelledby="workbench-personal-tasks">
-              <div className="qf-card__header">
-                <h3 className="qf-card__title" id="workbench-personal-tasks">{t("tasks.personal", "我的任务")}</h3>
-              </div>
-              <div className="qf-card__body">
-              <div className="dashboard-task-views">
-                <Segmented<"mine" | WorkbenchTaskView>
-                  value={activeTaskView}
-                  onChange={(selected) => setTaskView(selected)}
-                  options={[
-                    { label: t("workbench.mine"), value: "mine" },
-                    { label: t("workbench.shared"), value: "shared" },
-                    ...(canApprove("dashboard") ? [{ label: t("workbench.team"), value: "team" as const }] : []),
-                    { label: t("workbench.history"), value: "history" },
-                  ]}
-                />
-              </div>
-              {activeTaskView === "mine" ? <List dataSource={data.my_tasks ?? []}
-                locale={{ emptyText: t("workbench.noTasks") }} rowKey={task => task.task_kind ? task.task_id : task.scar_id} renderItem={task => (
-                <List.Item>
-                  <Space wrap>
-                    {task.task_kind === "quality_goal_follow_up" ? <>
-                      <Button type="link" onClick={() => setQualityTask(task)}>{task.title}</Button>
-                      {task.due_date}
-                    </> : task.task_kind === "iqc_impact_review" ? <>
-                      <Link to={task.record_url}>{task.inspection_no}</Link>
-                      {t("tasks.iqcImpactReview")}
-                    </> : !("scar_id" in task) ? <>
-                      <Link to={task.record_url}>{task.title}</Link>
-                      {task.due_date}
-                      {task.reason}
-                      {task.status === "overdue" && <Tag color="red">{tScar("issuance.overdue")}</Tag>}
-                    </> : <>
-                      <Link to={task.record_url}>{task.scar_no}</Link>
-                      {tScar(`issuance.deadline_${task.stage}`)} {new Date(task.due_at).toLocaleString()}
-                      {task.overdue && <Tag color="red">{tScar("issuance.overdue")}</Tag>}
-                    </>}
-                  </Space>
-                </List.Item>
-              )} /> : otherTaskError ? <Empty description={t("workbench.unavailable")} /> : (
-                <List dataSource={otherTasks ?? []} loading={!otherTasks} rowKey="task_id"
-                  locale={{ emptyText: t("workbench.noTasks") }} renderItem={(task) => (
-                  <List.Item>
-                    <Space wrap>
-                      {task.record_url ? <Link to={task.record_url}>{task.title}</Link> : <span>{task.title}</span>}
-                      {task.source_record_no}
-                      {task.due_date}
-                      {task.next_action}
-                      {task.due_state === "overdue" && <Tag color="red">{tScar("issuance.overdue")}</Tag>}
-                    </Space>
-                  </List.Item>
-                )} />
-              )}
-              </div>
-            </section>
+          {!isEditing && canStartDemoFmea && (
+            <DataCard title={t("demoFmea.title")}>
+              <Space wrap>
+                <span>{t("demoFmea.description")}</span>
+                <Link to="/fmea" state={{ startDemoFmea: true }}>{t("demoFmea.action")}</Link>
+              </Space>
+            </DataCard>
           )}
-          {!isEditing && canSeeGroup && <WorkbenchGroupData factoryId={factoryId} productLine={productLine} revision={refreshRevision} />}
           {/* Keep the 12-column editing canvas scrollable without shrinking the widget library. */}
           <div style={{ minWidth: isEditing ? 1200 : 0 }}>
             <DashboardGrid

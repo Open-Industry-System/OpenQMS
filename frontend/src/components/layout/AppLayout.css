@@ -137,3 +137,57 @@ nav > .qf-menu.ant-menu {
     padding: 12px;
   }
 }
+
+.qf-app__assistants {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.qf-app__assistants > :empty {
+  display: none;
+}
+.agent-task-drawer .ant-drawer-body {
+  overflow-wrap: anywhere;
+}
+.agent-task-drawer :is(select, textarea) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-height: 34px;
+  margin: 6px 0 12px;
+  border: 1px solid var(--qf-border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: var(--qf-bg-panel);
+  color: var(--qf-text-primary);
+}
+.agent-task-drawer textarea {
+  min-height: 84px;
+}
+.agent-task-drawer .ant-drawer-body .ant-btn {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 32px;
+  margin: 3px 4px 3px 0;
+}
+.agent-task-drawer section {
+  margin-block: 16px;
+}
+.agent-task-current {
+  padding: 12px;
+  margin-block: 16px;
+  border-inline-start: 3px solid var(--qf-cyan);
+  background: var(--qf-bg-elevated);
+}
+@media (max-width: 991px) {
+  .qf-app__assistants {
+    grid-column: 2;
+    grid-row: 1;
+    justify-content: center;
+  }
+  .qf-app__assistants .ant-btn {
+    padding-inline: 9px;
+  }
+}

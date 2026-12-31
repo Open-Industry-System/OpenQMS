@@ -9,8 +9,17 @@ import { readAgentCredential, readAgentIdentity } from "./useAgentTaskActivity";
 export default function AgentSharedResultPage() {
   const { shareId } = useParams();
   const context = useAgentTaskContext();
-  const identity = context?.identity ?? "";
-  const credential = context?.credential ?? "";
+  // A bookmarked share must follow the same runtime switch and scope as the workbench.
+  if (!context?.available || !shareId) return <p>尚未确认共享结果访问权限</p>;
+  return <SharedResult key={JSON.stringify([shareId, context.scope])} shareId={shareId}
+    identity={context.identity} credential={context.credential} />;
+}
+
+function SharedResult({ shareId, identity, credential }: {
+  shareId: string;
+  identity: string;
+  credential: string;
+}) {
   const key = JSON.stringify([shareId, identity, credential]);
   const [snapshot, setSnapshot] = useState<{ key: string; result: RuntimeResult | null }>();
 
@@ -21,7 +30,7 @@ export default function AgentSharedResultPage() {
     const live = () => !controller.signal.aborted && identity === readAgentIdentity() && credential === readAgentCredential();
     async function refresh() {
       try {
-        const result = await getSharedResult(shareId!, controller.signal);
+        const result = await getSharedResult(shareId, controller.signal);
         if (live()) setSnapshot({ key, result });
       } catch {
         if (live()) setSnapshot({ key, result: null });
