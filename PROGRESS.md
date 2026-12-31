@@ -2,17 +2,23 @@
 
 更新于 2026-12-31。
 
+## Agent 撤权、图查询和验收资源保护 · 2026-12-31
+
+- Agent 交付和状态提交在权限锁内复核，附件分段校验下载权限。[附件扫描](docs/development/agent-task-attachments.md)按租户排队并限制扫描时间。发布时暂停上传，等旧扫描进程退出后再切换。
+- FMEA 统计和旧版相似搜索共用并发、频率及执行时限。超出数据范围时拒绝整次请求，避免返回部分统计。
+- [D4 门户](deploy/d4-acceptance/README.md#门户限流与升级)需同步更新网关和服务单元。[PR 验收](docs/pr-preview-acceptance.md#评论触发范围)先只读校验签收评论，再按目标 PR 复核。
+
 ## PR 分类的调用方上下文与产品影响判断 · 2026-12-31
 
 - [#108](https://github.com/Open-Industry-System/OpenQMS/pull/108) 的 JSON 解析器改动只展示新增校验。原分类没有看到两个生产调用方已有的同值上限，Astra 返回 `uncertain`。
 - [AI 判断](docs/pr-preview-acceptance.md#ai-判断)现可从受信主线提取 Python 直接调用、别名、相邻异常检查和整数常量，附带新增测试的预期异常类型。参考资料参与回执匹配，判断依据仍须指向原始差异。旧提示词在补充上下文后仍返回 `uncertain`。
 - 新协议按产品入口判断影响，返回范围、分类、固定理由和差异位置。隔离调用真实 `gpt-6.3-astra` 复判 #108 得到 `internal / bugfix / existing_guard`，两处直接调用已有校验。用户可见错误提示变更对照得到 `product / interaction / feedback`。待 [#109](https://github.com/Open-Industry-System/OpenQMS/pull/109) 合入并[同步分类中继和宿主脚本](docs/shared-test-queue.md#pr-分类模型)后重跑 #108，核对正式回执、标签和验收状态。
 
-## Agent 撤权、图查询和验收资源保护 · 2026-12-31
+## 向量维度参数边界 · 2026-12-30
 
-- Agent 交付和状态提交在权限锁内复核，附件分段校验下载权限。[附件扫描](docs/development/agent-task-attachments.md)按租户排队并限制扫描时间。发布时暂停上传，等旧扫描进程退出后再切换。
-- FMEA 统计和旧版相似搜索共用并发、频率及执行时限。超出数据范围时拒绝整次请求，避免返回部分统计。
-- [D4 门户](deploy/d4-acceptance/README.md#门户限流与升级)需同步更新网关和服务单元。[PR 验收](docs/pr-preview-acceptance.md#评论触发范围)先只读校验签收评论，再按目标 PR 复核。
+- 模糊测试发现 `parse_vector_dimensions` 对非字符串异常输入会泄漏 `AttributeError`，与无效值统一抛出 `ValueError` 的契约不一致。工具函数和 Alembic 自包含副本现已先校验类型并保持同一行为。
+- 已补充 `True`、数字、列表和字典输入的回归用例；仅修复解析边界，不改变合法字符串、默认值和范围校验。
+- 本地实现以受信登记表统一选择后端边界规则和 CI 回归。已覆盖向量维度解析及 Alembic 副本、关键词文本归一化。规则、登记表和回执生产链一起进入主线后，符合[后端内部边界修复条件](docs/pr-preview-acceptance.md#后端内部边界修复)的 PR 可凭当前 CI 的具体回归用例完成验收。
 
 ## D3 遏制数据导入 · 2026-12-30
 
@@ -29,12 +35,6 @@
 - 预览网关只能主动访问两个固定 Web 地址的 8080 端口。合并后按[网络升级说明](docs/oracle-preview-setup.md#preview-network-upgrade)安排维护窗口，检查网段冲突并迁移旧网桥。
 - [发布门禁](docs/oracle-automation.md#预览发布的-ci-证据)核对主线和候选提交的 CI 生产代码。普通写入者提交的预览须由独立维护者审批当前提交。
 - 本地试用入口覆盖动态证据与 D5 检查点。XLSX 在加载前按整本累计 XML、样式与共享字符串等资源用量。
-
-## 向量维度参数边界 · 2026-12-30
-
-- 模糊测试发现 `parse_vector_dimensions` 对非字符串异常输入会泄漏 `AttributeError`，与无效值统一抛出 `ValueError` 的契约不一致。工具函数和 Alembic 自包含副本现已先校验类型并保持同一行为。
-- 已补充 `True`、数字、列表和字典输入的回归用例；仅修复解析边界，不改变合法字符串、默认值和范围校验。
-- 本地实现以受信登记表统一选择后端边界规则和 CI 回归。已覆盖向量维度解析及 Alembic 副本、关键词文本归一化。规则、登记表和回执生产链一起进入主线后，符合[后端内部边界修复条件](docs/pr-preview-acceptance.md#后端内部边界修复)的 PR 可凭当前 CI 的具体回归用例完成验收。
 
 ## API 并发、FMEA、导入及审核范围 · 2026-12-30
 
