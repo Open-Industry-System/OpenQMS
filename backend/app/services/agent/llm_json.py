@@ -23,6 +23,8 @@ def extract_json(text: str) -> Any:
     text = (text or "").strip()
     if not text:
         raise json.JSONDecodeError("Expecting value", text, 0)
+    if len(text.encode("utf-8")) > MAX_RESPONSE_BYTES:
+        raise ValueError("LLM response too large")
 
     if text.startswith("```"):
         lines = text.splitlines()
