@@ -616,6 +616,31 @@ async def test_ag18_control_revision_is_atomic_and_forks_shared_node(control_cas
         assert proposal["proposed"] not in str(audit.changed_fields)
 
 
+async def test_ag18_amended_iqc_blocks_preview_and_confirmation(control_case):
+    from app.schemas.iqc import IqcAmendmentRequest
+    from app.services.iqc_amendment_service import amend_inspection
+
+    case, client, path, proposal, _ = control_case
+    _, decision = await preview_control(client, path, proposal)
+    async with case.factory(binding=case.binding) as db:
+        inspection = await db.get(IqcInspection, case.objects["IQC"], with_for_update=True)
+        amendment = IqcAmendmentRequest(
+            reason="复核原始抽检记录", evidence_ref="IQC-RECHECK", affected_lot=inspection.lot_no,
+            change={"sample_defect_qty": {"before": 3, "after": 4}},
+        )
+        await amend_inspection(db, inspection, amendment, case.user_id, None)
+        await db.refresh(inspection)
+        assert inspection.defect_qty == 3
+
+    for endpoint, payload in (("/preview", proposal), ("/save", decision)):
+        response = await client.post(path + endpoint, json=payload)
+        assert response.status_code == 409, response.text
+        assert "L1120" not in response.text and "不良 3" not in response.text
+    async with case.factory(binding=case.binding) as db:
+        assert (await db.get(FMEADocument, case.objects["PFMEA"])).status == "approved"
+        assert not await db.scalar(select(AuditLog).where(AuditLog.action == "SAVE_AGENT_PFMEA_CONTROL"))
+
+
 @pytest.mark.parametrize("changed", ["inspection", "reaction", "grant", "permission", "working_copy"])
 async def test_ag18_detection_rechecks_sources_and_authority(control_case, changed):
     case, client, path, proposal, grant_id = control_case

@@ -19,7 +19,7 @@ from app.models.control_plan import ControlPlan, ControlPlanItem
 from app.models.fmea_version import FMEAVersion
 from app.models.supplier import SupplierEvaluation
 from app.schemas.pfmea_control_draft import Confirmation, Proposal, Saved
-from app.services import capa_agent_projection, fmea_service, pfmea_controls, version_service
+from app.services import capa_agent_projection, fmea_service, iqc_inventory_service, pfmea_controls, version_service
 from app.services.agent.permissions.review import can_employee_approve
 from app.services.agent_runtime import control_authority_fence as fence
 from app.services.agent_runtime import evidence_readers, pfmea_drafts, readonly_delivery, runtime_access, task_service
@@ -27,6 +27,7 @@ from app.services.fmea_agent_capabilities import PFMEA_REVISION_DRAFT
 
 SAVE_ACTION = "SAVE_AGENT_PFMEA_CONTROL"
 CP_READ = "cp.read_characteristics"
+IQC_READ = "iqc.read_inspection"
 PREVIEW_SECONDS = 900
 
 
@@ -68,6 +69,10 @@ async def _lock_sources(db, task, sources):
 
 async def _evidence(db, task, fmea, sources):
     """Only reproducible local projections can be cited. No guessed external lookups."""
+    # IQC amendments leave the original inspection and its receipt digest intact.
+    inspection_ids = {UUID(s["source_object_id"]) for s in sources if s["projection_id"] == IQC_READ}
+    if inspection_ids and await iqc_inventory_service.has_amended_inspection(db, inspection_ids):
+        raise ValueError("Source changed")
     evidence, receipts = [], []
     binding = db.info.get("tenant_binding")
     for source in sources:
@@ -85,7 +90,7 @@ async def _evidence(db, task, fmea, sources):
             digest = capa_agent_projection.projection_digest(evidence_readers.evidence_projection(
                 body, capability, task.target_capa_id, oid, task.factory_id, fmea.product_line_code, None))
             record = body["records"][0]
-            if capability == "iqc.read_inspection":
+            if capability == IQC_READ:
                 sample = record["sample_qty"] if record["sample_qty"] is not None else "未记录"
                 label = (f'{record["inspection_no"]} · 批次 {record["lot_no"] or "未记录"} · '
                          f'抽样 {sample} · 不良 {record["defect_qty"]}')
