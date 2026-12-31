@@ -32,6 +32,28 @@ class AgentTask(Base):
     updated_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now())
 
 
+class AgentInvestigationDraft(Base):
+    """One employee request, with a private material snapshot only after approval."""
+    __tablename__ = "agent_investigation_drafts"
+    __table_args__ = (
+        sa.UniqueConstraint("task_id", "idempotency_key", name="uq_investigation_request"),
+        sa.CheckConstraint("approval_mode IN ('manual','full','auto')", name="ck_investigation_mode"),
+        sa.CheckConstraint("status IN ('reviewing','pending','saved','rejected','cancelled')", name="ck_investigation_status"),
+        sa.CheckConstraint("(status = 'saved') = (material IS NOT NULL)", name="ck_investigation_saved"),
+    )
+
+    draft_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    task_id: Mapped[UUID] = mapped_column(sa.ForeignKey("agent_tasks.task_id"), nullable=False)
+    result_id: Mapped[UUID] = mapped_column(sa.ForeignKey("agent_results.result_id"), nullable=False)
+    idempotency_key: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    approval_mode: Mapped[str] = mapped_column(sa.String(8), nullable=False)
+    status: Mapped[str] = mapped_column(sa.String(12), nullable=False)
+    review: Mapped[str] = mapped_column(sa.String(16), nullable=False)
+    source_digest: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    material: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), server_default=sa.func.now())
+
+
 class AgentDraftRequest(Base):
     __tablename__ = "agent_draft_requests"
     __table_args__ = (

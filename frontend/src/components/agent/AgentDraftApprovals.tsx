@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "antd";
 import { Link } from "react-router-dom";
 import { decideTaskDraft, listTaskDraftRequests, requestTaskDraft, setDraftApprovalMode } from "../../api/agentTasks";
+import AgentInvestigationDrafts from "./AgentInvestigationDrafts";
 import { usePermission } from "../../hooks/usePermission";
 import type { AgentTask, ApprovalMode, DraftRequestPage, RuntimeResult } from "../../types/agentTask";
 import { readAgentCredential, readAgentIdentity } from "./useAgentTaskActivity";
@@ -15,7 +16,7 @@ export default function AgentDraftApprovals({ task, result, identity, credential
   identity: string;
   credential: string;
 }) {
-  const { canEdit } = usePermission();
+  const { canEdit, canCreate } = usePermission();
   const [page, setPage] = useState(1);
   const [revision, refresh] = useState(0);
   const [snapshot, setSnapshot] = useState<DraftRequestPage | null>(null);
@@ -77,11 +78,19 @@ export default function AgentDraftApprovals({ task, result, identity, credential
     <label>草稿权限模式<select aria-label="草稿权限模式" value={mode} disabled={!snapshot || pending}
       onChange={event => {
         const value = event.target.value as ApprovalMode;
-        void execute(signal => setDraftApprovalMode(taskId, value, signal));
+        void execute(async signal => {
+          const updated = await setDraftApprovalMode(taskId, value, signal);
+          if (!signal.aborted && currentIdentity())
+            setSnapshot(previous => previous && { ...previous, approval_mode: updated.approval_mode });
+        });
       }}>
       {Object.entries(modeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select></label>
     <p>模式用于之后的新申请。8D 待验证草稿在三种模式下均需人工批准。</p>
+    {mode === "full" && <p>自动保存范围内草稿。跨模块草稿仍须逐项确认。</p>}
+    {canCreate("agent_task") && !task.model_deployment && <AgentInvestigationDrafts task={task} result={result}
+      identity={identity} credential={credential} mode={mode} disabled={!snapshot || pending}
+      reloadMode={() => refresh(value => value + 1)} />}
     {canRequest && result && candidates.length > 0 && <>
       <label>候选建议<select value={candidateIndex} onChange={event => select(event.target.value)}>
         {candidates.map((candidate, index) => <option key={index} value={index}>{candidate}</option>)}

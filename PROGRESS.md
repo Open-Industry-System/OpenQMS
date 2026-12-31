@@ -23,6 +23,11 @@
 
 - 有界模糊测试发现共享 `extract_json` 工具虽然声明 10 KiB 响应上限，但直接调用会先完整解析超限 JSON；现在在解析前按 UTF-8 字节数拒绝超限输入。既有 provider 调用方的上限保持不变，并补充回归用例。
 
+## Agent 任务内调查材料 · 2026-12-31
+
+- [AG-13 至 AG-16](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#调查材料草稿)在获准的 D4 元数据任务内提供调查材料草稿。人工批准逐笔确认，全部权限直接保存，帮我批准通过 Pi 分两阶段审核，无受信审核器时转人工。重开复核完整来源，交接走独立的分析结果共享。
+- 升级 public 至 `20261231_investigation_draft`、各租户至 `tv030_investigation_draft`。待在受信中继验证真实分类与深化复核，核对模型版本、审计及撤权。D4、D5、SCAR 和 PFMEA 审批下限保持不变。
+
 ## 向量维度参数边界 · 2026-12-30
 
 - 模糊测试发现 `parse_vector_dimensions` 对非字符串异常输入会泄漏 `AttributeError`，与无效值统一抛出 `ValueError` 的契约不一致。工具函数和 Alembic 自包含副本现已先校验类型并保持同一行为。

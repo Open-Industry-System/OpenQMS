@@ -26,6 +26,7 @@ AGENT_BACKEND = "tests/quality_agent_gates"
 AGENT_FRONTEND = (
     "src/components/agent/AssistantChat.test.tsx",
     "src/components/agent/AgentSidebar.test.tsx",
+    "src/components/agent/AgentInvestigationDrafts.gate.test.tsx",
     "src/components/capa/R6ReportAssistant.test.tsx",
 )
 
