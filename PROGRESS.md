@@ -2,6 +2,12 @@
 
 更新于 2026-12-31。
 
+## PR 分类的调用方上下文与产品影响判断 · 2026-12-31
+
+- [#108](https://github.com/Open-Industry-System/OpenQMS/pull/108) 的 JSON 解析器改动只展示新增校验。原分类没有看到两个生产调用方已有的同值上限，Astra 返回 `uncertain`。
+- [AI 判断](docs/pr-preview-acceptance.md#ai-判断)现可从受信主线提取 Python 直接调用、别名、相邻异常检查和整数常量，附带新增测试的预期异常类型。参考资料参与回执匹配，判断依据仍须指向原始差异。旧提示词在补充上下文后仍返回 `uncertain`。
+- 新协议按产品入口判断影响，返回范围、分类、固定理由和差异位置。隔离调用真实 `gpt-6.3-astra` 复判 #108 得到 `internal / bugfix / existing_guard`，两处直接调用已有校验。用户可见错误提示变更对照得到 `product / interaction / feedback`。待 [#109](https://github.com/Open-Industry-System/OpenQMS/pull/109) 合入并[同步分类中继和宿主脚本](docs/shared-test-queue.md#pr-分类模型)后重跑 #108，核对正式回执、标签和验收状态。
+
 ## Agent 撤权、图查询和验收资源保护 · 2026-12-31
 
 - Agent 交付和状态提交在权限锁内复核，附件分段校验下载权限。[附件扫描](docs/development/agent-task-attachments.md)按租户排队并限制扫描时间。发布时暂停上传，等旧扫描进程退出后再切换。
