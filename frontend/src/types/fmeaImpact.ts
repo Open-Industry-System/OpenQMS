@@ -26,7 +26,24 @@ export interface FileImpact {
   decisions: { choice: ImpactChoice; reason: string; at: string; by: string }[];
 }
 
+export interface ImpactCandidate {
+  fmeaId: string;
+  type: FileImpact["type"];
+  documentNo: string;
+  title: string;
+  versionId: string;
+  versionLabel: string;
+  basis: string;
+  token: string;
+  confirmed: boolean;
+  confirmedAt?: string;
+  canChange: boolean;
+  enrolled: boolean;
+}
+
 export interface ImpactOverview {
+  candidates?: ImpactCandidate[];
+  reportNo?: string;
   enabled: boolean;
   notices?: string[];
   items?: FileImpact[];

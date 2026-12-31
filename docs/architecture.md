@@ -302,7 +302,7 @@ D4 仍可编辑且已有根因时，[助手工具目录](../backend/app/services
 
 ### R7：8D 到 FMEA 影响评估
 
-试点以正式 D4/D5 材料和同工厂、同产品线的批准快照为依据。启用自动模式后，应用后台核对已登记报告的正式材料、根因归属和候选 DFMEA、PFMEA 的版本，按文件复用 R7 任务和租约。同一报告可将一份 DFMEA 和一份 PFMEA 配对并行，整批占用一个执行人名额，每份文件各占一个租户和全库名额。只有一个可用名额时顺序执行。各文件使用独立的租户会话。Pi 驱动执行，平台复核跨模块来源、读取预算、快照及终态。报告页面轮询只读取获准结果。工程决策独立追加到 `fmea_impact_decisions`，实际修订和审批沿用 FMEA 流程。原手动 PFMEA 试点适用于未登记自动模式的报告。 [运行契约](../backend/app/services/agent_runtime/README.md#自动评估与工程决策) · [产品流程](superpowers/specs/2026-12-28-8d-fmea-impact.md)
+试点以正式 D4/D5 材料和同工厂、同产品线的批准快照为依据。[适用文件服务](../backend/app/services/fmea_impact_mapping.py)核对报告直接关联、零件与图纸、策划项目、生产件批准及量产控制计划，按当前权限展示候选。业务确认与解除逐笔追加到 `fmea_impact_mappings`，每次执行均复核。启用自动模式后，应用后台核对已登记报告的正式材料、根因归属、业务确认和候选 DFMEA、PFMEA 的版本，按文件复用 R7 任务和租约。同一报告可将一份 DFMEA 和一份 PFMEA 配对并行，整批占用一个执行人名额，每份文件各占一个租户和全库名额。只有一个可用名额时顺序执行。各文件使用独立的租户会话。Pi 驱动执行，平台复核跨模块来源、读取预算、快照及终态。报告页面轮询只读取获准结果。工程决策独立追加到 `fmea_impact_decisions`，实际修订和审批沿用 FMEA 流程。原手动 PFMEA 试点适用于未登记自动模式的报告。 [运行契约](../backend/app/services/agent_runtime/README.md#自动评估与工程决策) · [产品流程](superpowers/specs/2026-12-28-8d-fmea-impact.md)
 
 ### 4.7 租户事务与独立迁移
 

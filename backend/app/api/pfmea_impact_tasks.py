@@ -397,6 +397,22 @@ async def _history_page(db, scope, report_id, factory_id, *, page, page_size):
             visible_count += 1
 
 
+class MappingChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fmeaId: UUID
+    versionId: UUID
+    token: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirm: bool = Field(strict=True)
+
+
+@router.post("/mappings", dependencies=_ENABLED)
+async def change_mapping(report_id: UUID, body: MappingChoice, scope: RequestScope = Depends(get_request_scope),
+                         db: AsyncSession = Depends(get_db)):
+    async with _operation(db):
+        await review.change_mapping(db, scope, report_id, body)
+        return await _reply(db, {"saved": True})
+
+
 class ImpactDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     taskId: UUID

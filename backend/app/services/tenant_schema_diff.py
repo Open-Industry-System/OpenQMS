@@ -162,6 +162,11 @@ async def compare_business_schema(connection: AsyncConnection, reference_schema:
     strict_tenant_search_path_sql(tenant_schema)
     verify_snapshot_checksum(manifest)
     reference = await _objects(connection, reference_schema)
+    if baseline_only or predecessor is not None:
+        reference = {key: value for key, value in reference.items()
+                     if key[1].split(".", 1)[0] != "fmea_impact_mappings"}
+    if predecessor == "tv031_r7_d3_merge":
+        predecessor = None
     # D3 and R7 branch independently from the MES scope revision.
     if baseline_only or (predecessor is not None and predecessor != "tv029_d3_history"):
         reference.pop(("index", "capa_d3_import_run.ix_d3_run_history"), None)

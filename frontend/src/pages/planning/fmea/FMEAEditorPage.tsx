@@ -22,6 +22,7 @@ import { getFMEAVersion } from "../../../api/version";
 import { syncFromFMEA, getSeverityWarnings } from "../../../api/specialCharacteristic";
 import type { Characteristic, FMEADocument, GraphNode, GraphEdge, LessonsLearnedResponse } from "../../../types";
 import CharacteristicEditor from "../../../components/fmea/CharacteristicEditor";
+import { ImpactHandoff } from "../../../components/fmea/ImpactHandoff";
 import LessonsLearnedModal from "../../../components/lessons/LessonsLearnedModal";
 import { getFMEALessons } from "../../../api/lessonsLearned";
 import axios from "axios";
@@ -1715,6 +1716,8 @@ export default function FMEAEditorPage() {
         </>
       }
     >
+      {location.state?.impact && canEdit("fmea") && fmea.fmea_id === id &&
+        <ImpactHandoff fmeaId={fmea.fmea_id} source={location.state.impact} />}
       <Modal
         title={t(fmea.status === "approved" ? "transition.startRevision" : "transition.rework")}
         open={reworkReason !== null}

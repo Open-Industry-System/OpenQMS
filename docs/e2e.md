@@ -71,7 +71,7 @@ Compose 按模块名排序后轮流分给各组，同一模块的种子、用例
 
 自动业务测试不再包含清单以外的技术回归。按改动另跑 `make check-backend`（含迁移、权限、并发和进程测试）及 `make check-browser`（含只读恢复、CAPA 与 D4 专项）。D8 发布前预检仍可单独运行 `make doc-gate-preflight`。[调整前的分支、用例与耗时盘点](development/ci-inventory-2026-12-14.md)
 
-R7 自动模式与 Agent、CAPA-8D、DFMEA、PFMEA 共同验收。单类用例验证正式采纳后自动评估、重复扫描、拒绝空理由、批准换版和旧决定留存。混合场景在 Chromium 中观察两份建议，分别待核实和决定更新，人工进入编辑器开启修订，最后撤回来源权限。刷新不发起任务。决策专项同时检查临时故障恢复、并发写入、换版后的显式确认和审计。
+R7 自动模式与 Agent、CAPA-8D、DFMEA、PFMEA 共同验收。[适用文件门禁](../backend/tests/capa_8d_gates/test_impact_mappings.py)检查直接关联、零件及图纸、策划项目、量产控制计划、批准范围、并发旧版本与撤权。宿主名单中的同线文件未经业务确认不得生成评估。业务确认后仍需宿主逐文件登记和精确授权。对 PPAP 撤权、批准版变化和解除关联分别检查自动评估范围。Chromium 从报告逐份确认，进入指定修订页后核对 D5、原控制及调整建议，确保未串入另一份文件的建议。单类用例验证正式采纳后自动评估、重复扫描、拒绝空理由、批准换版和旧决定留存。混合场景在 Chromium 中观察两份建议，分别待核实和决定更新，人工进入编辑器开启修订，最后撤回来源权限。刷新不发起任务。决策专项同时检查临时故障恢复、并发写入、换版后的显式确认和审计。
 
 [混合评估专项](../backend/tests/services/agent_runtime/test_fmea_decisions.py)要求两个 Pi 进程都到达模型调用处，保持过程评估未返回，验证设计建议先发布且再次巡检不会重复执行。[并发名额测试](../backend/tests/quality_agent_gates/test_assistant_permission_contract.py)与[运行时测试](../backend/tests/services/agent_runtime/test_pfmea_impact_runtime.py)覆盖租户或全库只剩一个名额、执行人繁忙、取消时等待清理、同类型文件排队。真实模型复验按同一报告的两次上游请求的时间交集判断是否真正并行，单独记录首份和全部可读耗时。
 

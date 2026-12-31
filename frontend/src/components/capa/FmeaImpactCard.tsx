@@ -2,8 +2,8 @@ import { Alert, App, Button, Drawer, Input, Radio, Space, Tag, theme } from "ant
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { getImpactOverview, pfmeaImpactClient, saveImpactDecision } from "../../api/pfmeaImpact";
-import type { FileImpact, ImpactChoice, ImpactOverview } from "../../types/fmeaImpact";
+import { getImpactOverview, pfmeaImpactClient, saveImpactDecision, setImpactMapping } from "../../api/pfmeaImpact";
+import type { FileImpact, ImpactCandidate, ImpactChoice, ImpactOverview } from "../../types/fmeaImpact";
 import type { ImpactEvidence } from "../../types/pfmeaImpact";
 import { formatDateTime } from "../../utils/dateTime";
 import { DataCard } from "../design";
@@ -129,15 +129,16 @@ export function useFmeaImpact(reportId?: string) {
     };
   }, [reportId, requests, message, generation]);
 
-  if (!reportId || !view?.enabled || (!view.items?.length && !view.notices?.length)) return {};
+  if (!reportId || !view?.enabled || (!view.items?.length && !view.notices?.length && !view.candidates?.length)) return {};
   const items = view.items ?? [];
   const active = items.filter(f => f.status !== "stale" || f.canResolve);
   const history = items.filter(f => f.status === "stale" && !f.canResolve);
+  const unconfirmed = view.candidates?.filter(candidate => !candidate.confirmed).length;
   const pending = new Set(active.filter(f => canDecide(f) && !latest(f)).map(f => f.fmeaId)).size;
   const follow = active.some(f => f.canResolve || latest(f) === "verify" || latest(f) === "update");
   const wait = view.notices?.find(note => note.startsWith("等待"));
   const label = pending ? `${pending} 份待决策` : active.some(f => f.status === "running") ? "自动评估中"
-    : follow ? "待跟进" : wait ? "等待评估" : view.notices?.length || active.some(f => f.status === "failed"
+    : unconfirmed ? `${unconfirmed} 份待确认关联` : follow ? "待跟进" : wait ? "等待评估" : view.notices?.length || active.some(f => f.status === "failed"
       || (!latest(f) && f.review?.conclusion === "insufficient_evidence")) ? "待核实"
     : active.length ? "查看评估" : "历史评估";
   const file = items.find(f => f.taskId === selected);
@@ -163,6 +164,12 @@ export function useFmeaImpact(reportId?: string) {
     card: <section id="fmea-impact" aria-label="FMEA 影响评估" tabIndex={-1} data-e2e="fmea-impact" style={colors}>
       <DataCard title="FMEA 影响评估" extra={<span role="status">{label}</span>}>
         {view.notices?.map((text, i) => <p className="impact-notice" key={i}>{text}</p>)}
+        {!!view.candidates?.length && <details open={!!unconfirmed}>
+          <summary>适用文件 · 已确认 {view.candidates.length - (unconfirmed ?? 0)} / {view.candidates.length}</summary>
+          <p>逐份核对适用关系。确认后仅在宿主登记、授权及正式根因和措施均符合要求时自动评估。</p>
+          {view.candidates.map(candidate => <Mapping key={candidate.token} reportId={reportId}
+            candidate={candidate} reload={invalidate} />)}
+        </details>}
         {active.map(row)}
         {history.length > 0 && <details><summary>历史评估（{history.length}）</summary>{history.map(row)}</details>}
       </DataCard>
@@ -171,6 +178,42 @@ export function useFmeaImpact(reportId?: string) {
         reportId={reportId} file={file} onClose={() => setSelected(undefined)} onDenied={invalidate}
         onSaved={() => { requests.invalidate(); setGeneration(value => value + 1); }} />,
   };
+}
+
+function Mapping({ reportId, candidate, reload }: {
+  reportId: string; candidate: ImpactCandidate; reload: () => void;
+}) {
+  const { fmeaId, versionId, token, confirmed } = candidate;
+  const requests = useCapaChildRequests(reportId, token);
+  const { message } = App.useApp();
+  const [saving, setSaving] = useState(false);
+
+  async function change() {
+    if (saving) return;
+    const request = requests.begin();
+    setSaving(true);
+    try {
+      await setImpactMapping(reportId, { fmeaId, versionId, token, confirm: !confirmed }, request.signal);
+      if (request.current()) void message.success(confirmed ? "已解除关联" : "已确认关联");
+    } catch {
+      if (request.current()) void message.warning("关联未确认，请核对最新文件和依据。");
+    } finally {
+      if (request.current()) reload();
+      request.finish();
+    }
+  }
+
+  return <article aria-label={`适用文件 ${candidate.documentNo}`}>
+    <strong>{candidate.type} · {candidate.documentNo} · {candidate.versionLabel}</strong>
+    <div>{candidate.title}</div>
+    <div>{candidate.basis}</div>
+    <div className="impact-row">
+      <small>{confirmed ? `已确认关联 · ${formatDateTime(candidate.confirmedAt!)}` : "待确认关联"}
+        {!candidate.enrolled && " · 待宿主登记"}</small>
+      {candidate.canChange && <Button size="small" loading={saving} onClick={() => void change()}>
+        {confirmed ? "解除关联" : "确认关联"}</Button>}
+    </div>
+  </article>;
 }
 
 function ImpactDetail({ reportId, file, onClose, onSaved, onDenied }: {
@@ -263,7 +306,11 @@ function ImpactDetail({ reportId, file, onClose, onSaved, onDenied }: {
         <h4>正式修订 · {revisions[file.revision ?? "pending"]}</h4>
         {file.revision === "approved" ? <p>请核对 {file.latestVersionLabel} 控制与实际验证记录。批准后仍需确认风险得到处理。</p> :
           <p>由有编辑权限的工程师在 FMEA 中开启修订、更新控制并送审。决定不代替正式审批或 D7 确认。</p>}
-        {file.canEdit && (file.status !== "stale" || file.revision === "approved") && <Button onClick={() => navigate(`/fmea/${file.fmeaId}`)}>
+        {file.canEdit && (file.status !== "stale" || file.revision === "approved") && <Button onClick={() => navigate(`/fmea/${file.fmeaId}`, {
+          state: file.status === "completed" ? { impact: {
+            reportId, taskId: file.taskId, resultId: file.resultId, versionId: file.latestVersionId,
+          } } : undefined,
+        })}>
           {file.revision === "approved" ? "查看新版 FMEA" : "前往 FMEA 修订"}</Button>}
       </section>}
       {(canDecide(file) || file.canResolve) && <section className="impact-record">
