@@ -108,6 +108,8 @@ test.describe("工作台工程师", () => {
     await page.getByRole("button", { name: "导航菜单" }).click();
     const menu = page.getByRole("dialog");
     await expect(menu.getByRole("menu")).toBeVisible();
+    await menu.getByText("质量治理", { exact: true }).click();
+    await expect(menu.getByText("管理评审", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
     await expect(section(main, "集团质量看板")).toHaveCount(0);

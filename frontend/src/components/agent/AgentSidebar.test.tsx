@@ -1,9 +1,13 @@
 import { render, screen, fireEvent, act, waitFor, cleanup, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { useAuthStore } from "../../store/authStore";
 import { AgentTaskProvider, useAgentTaskContext } from "./AgentTaskContext";
 import AgentSidebar from "./AgentSidebar";
+import AgentSharedResultPage from "./AgentSharedResultPage";
+import { InvestigationRow, StartInvestigation } from "../../pages/dashboard/WorkbenchInvestigation";
+import { listCAPAs } from "../../api/capa";
+vi.mock("../../api/capa", async () => ({ ...await vi.importActual("../../api/capa"), listCAPAs: vi.fn() }));
 import type { ActivityPage } from "../../types/agentTask";
 import * as api from "../../api/agentTasks";
 import * as proposals from "../../api/d5Proposals";
@@ -15,6 +19,8 @@ vi.mock("../../api/agentTasks", async () => ({
   listTaskInstallations: vi.fn(),
   listTasks: vi.fn(),
   getTaskActivity: vi.fn(),
+  getTask: vi.fn(),
+  getSharedResult: vi.fn(),
   listTaskDraftRequests: vi.fn().mockResolvedValue({ approval_mode: "manual", items: [], total: 0, page: 1, page_size: 10 }),
   createTask: vi.fn(),
   appendTaskMessage: vi.fn(),
@@ -606,4 +612,137 @@ it('never paints a late FMEA cause from a previous creation report',async()=>{
  await act(async()=>resolve({graph_data:{nodes:[{id:'old-cause',type:'FailureCause',name:'旧报告受限原因'}]}}));
  expect(screen.queryByText('旧报告受限原因')).toBeNull();
  expect(screen.getByLabelText('D4 输入原因节点')).toHaveValue('');
+});
+
+describe("workbench investigation", () => {
+  const row = {
+    task_kind: "agent_investigation", task_id: b, source_id: a, source_record_no: "8D-42",
+    record_url: "/capa/" + a, title: "调查 · 密封圈泄漏", owner_name: "林妍", factory_name: "苏州",
+    product_line_code: "PV", relationship: "assigned", status: "ready", updated_at: task.updated_at,
+    next_action: "核对调查依据", related_records: [{ module: "fmea" as const, number: "PF-42", url: "/fmea/" + run, version: 5 }],
+  } as const;
+
+  function Workbench({ onDenied = vi.fn() }) {
+    return <MemoryRouter><AgentTaskProvider>
+      <AgentSidebar />
+      <StartInvestigation productLine="PV" />
+      <InvestigationRow task={{ ...row, related_records: [...row.related_records] }} onDenied={onDenied} />
+    </AgentTaskProvider></MemoryRouter>;
+  }
+
+  it("gates bookmarked shares and clears the result immediately when tasks are disabled", async () => {
+    const runtime = (enabled: boolean) => useAuthStore.setState(state => ({
+      user: { ...state.user!, agent_task_runtime_enabled: enabled },
+    }));
+    runtime(false);
+    vi.mocked(api.getSharedResult).mockResolvedValueOnce({
+      result_id: b, task_id: a, run_id: run, data_class: "restricted",
+      payload: { explanations: ["已授权分析"], support: [], opposition: [], missing_information: [], conditional_recommendations: [] },
+      sources: [{ receipt_id: b, source_capa_id: a, projection_id: "capa.d4.summary.masked.v1",
+        projection_digest: "5".repeat(64), data_class: "internal" }],
+    });
+    render(<MemoryRouter initialEntries={["/agent/shared-results/" + b]}>
+      <AgentTaskProvider><Routes>
+        <Route path="/agent/shared-results/:shareId" element={<AgentSharedResultPage />} />
+      </Routes></AgentTaskProvider>
+    </MemoryRouter>);
+    expect(api.getSharedResult).not.toHaveBeenCalled();
+    act(() => runtime(true));
+    await screen.findByText("已授权分析");
+    const [id, signal] = vi.mocked(api.getSharedResult).mock.calls[0];
+    expect(id).toBe(b);
+    act(() => runtime(false));
+    expect(signal.aborted).toBe(true);
+    expect(screen.queryByText("已授权分析")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("starts only after selection and discards the workbench target on closing", async () => {
+    vi.mocked(listCAPAs).mockResolvedValue({
+      items: [{ report_id: b, document_no: "8D-42", title: "密封圈泄漏" } as any], page: 1, total: 1, page_size: 8,
+    });
+    render(<Workbench />);
+    await screen.findByRole("button", { name: "Agent 任务" });
+    fireEvent.click(screen.getByRole("button", { name: "Start investigation" }));
+    fireEvent.click(await screen.findByRole("button", { name: /8D-42 · 密封圈泄漏/ }));
+    await screen.findByText("创建目标报告 " + b);
+    expect(api.listTaskInstallations).toHaveBeenCalledWith(b, expect.any(AbortSignal));
+    expect(api.createTask).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("关闭任务侧栏"));
+    await waitFor(() => expect(screen.queryByText("创建目标报告 " + b)).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Agent 任务" }));
+    expect(screen.queryByText("以本报告创建任务")).toBeNull();
+  });
+
+  it("restores the exact task outside the directory page, with only its own receipt", async () => {
+    vi.mocked(api.getTask).mockResolvedValueOnce({ ...task, task_id: b });
+    vi.mocked(api.getTaskActivity).mockResolvedValue({ ...page, task_id: b, window_end_sequence: 1, items: [{
+      kind: "event", sequence: 1, created_at: task.created_at, data: {
+        event_id: run, task_id: b, run_id: run, event_type: "query_completed", data_class: "restricted",
+        payload: { stage: null, message: null, completed: null, total: null },
+        sources: [{ receipt_id: run, source_capa_id: a, projection_id: "iqc.read_inspection", source_object_id: b,
+          projection_digest: "f".repeat(64), data_class: "internal" }],
+      },
+    }] });
+    render(<Workbench />);
+    await screen.findByRole("button", { name: "Agent 任务" });
+    expect(screen.getByRole("link", { name: "PF-42 · v5" })).toHaveAttribute("href", "/fmea/" + run);
+    fireEvent.click(screen.getByRole("button", { name: "Evidence" }));
+    await waitFor(() => expect(screen.getByText("读取凭据 " + run)).toBeVisible());
+    expect(screen.getByLabelText("选择任务")).toHaveValue(b);
+    expect(screen.getByText("打开当前单据")).toHaveAttribute("href", "/iqc/inspections/" + b);
+    expect(api.getTask).toHaveBeenCalledWith(b, expect.any(AbortSignal));
+    act(() => useAuthStore.setState(state => ({ user: { ...state.user!, permissions: { capa: 0 } } })));
+    expect(screen.queryByText("读取凭据 " + run)).toBeNull();
+    expect(screen.queryByLabelText("选择任务")).toBeNull();
+  });
+
+  it("ignores an earlier row while the last clicked investigation is still authorizing", async () => {
+    let first!: (value: typeof task) => void;
+    let second!: (value: typeof task) => void;
+    vi.mocked(api.getTask)
+      .mockReturnValueOnce(new Promise(resolve => { first = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { second = resolve; }));
+    render(<MemoryRouter><AgentTaskProvider>
+      <AgentSidebar />
+      {[a, b].map(id => <InvestigationRow key={id}
+        task={{ ...row, task_id: id, related_records: [] }} onDenied={vi.fn()} />)}
+    </AgentTaskProvider></MemoryRouter>);
+    await screen.findByRole("button", { name: "Agent 任务" });
+    const buttons = screen.getAllByRole("button", { name: "Continue" });
+    fireEvent.click(buttons[0]);
+    fireEvent.click(buttons[1]);
+    await act(async () => first(task));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    vi.mocked(api.getTaskActivity).mockResolvedValue({ ...page, task_id: b });
+    await act(async () => second({ ...task, task_id: b }));
+    expect(await screen.findByLabelText("选择任务")).toHaveValue(b);
+    expect(api.getTaskActivity).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the selected investigation and its controls on activity revocation", async () => {
+    vi.mocked(api.getTaskActivity).mockRejectedValueOnce({ response: { status: 403 } });
+    vi.mocked(api.listTasks).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 });
+    render(<Harness />);
+    await screen.findByRole("button", { name: "Agent 任务" });
+    fireEvent.click(screen.getByText("选择 A"));
+    await screen.findByText("任务访问已失效");
+    expect(screen.getByText("选中任务 无")).toBeVisible();
+    expect(screen.getByLabelText("选择任务")).toHaveValue("");
+    expect(screen.queryByLabelText("追加指令")).toBeNull();
+  });
+
+  it("rejects another task on the same report, and handles a withdrawn target", async () => {
+    const denied = vi.fn();
+    vi.mocked(api.getTask).mockResolvedValueOnce(task).mockRejectedValueOnce({ response: { status: 403 } });
+    render(<Workbench onDenied={denied} />);
+    await screen.findByRole("button", { name: "Agent 任务" });
+    for (const count of [1, 2]) {
+      const resume = screen.getByRole("button", { name: "Continue" });
+      await waitFor(() => expect(resume).toBeEnabled());
+      fireEvent.click(resume);
+      await waitFor(() => expect(denied).toHaveBeenCalledTimes(count));
+    }
+    expect(api.getTaskActivity).not.toHaveBeenCalled();
+  });
 });

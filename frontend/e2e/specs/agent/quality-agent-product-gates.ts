@@ -209,6 +209,37 @@ test("AG-03 FMEA and another report navigation retain the original task target",
   await expect(activity(page).getByRole("link", { name: `目标报告 ${reportB}` })).toHaveCount(0);
 });
 
+test("WB-08 AG-03 create an investigation and reopen its receipts from the workbench", async ({ page, context }) => {
+  await enter(page, context, "engineer", "/dashboard");
+  await page.getByRole("button", { name: "发起调查" }).click();
+  await page.getByRole("button", { name: /8D-OWNED-TRIAL/ }).click();
+  await expect(drawer(page)).toContainText(`创建目标报告 ${report}`);
+  await drawer(page).getByRole("textbox", { name: "初始指令" }).fill(firstQuestion);
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/agent/tasks"),
+    drawer(page).getByRole("button", { name: "创建任务", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(201);
+  const { task_id: id, target_capa_id: target } = await response.json();
+  expect(target).toBe(report);
+  const result = await readTaskResult(page, await completeRead(page, id));
+  expect(result.sources.length).toBeGreaterThan(0);
+  await closeDrawer(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  const row = page.getByRole("listitem").filter({ has: page.getByTitle(id, { exact: true }) });
+  await expect(row.getByRole("link", { name: "8D-OWNED-TRIAL" })).toHaveAttribute("href", "/capa/" + report);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await row.getByRole("button", { name: "调用证据" }).click();
+  await expect(drawer(page).getByRole("combobox", { name: "选择任务" })).toHaveValue(id);
+  const calls = drawer(page).getByRole("region", { name: "调用记录" });
+  for (const source of result.sources) {
+    await expect(calls.getByText("读取凭据 " + source.receipt_id)).toBeVisible();
+  }
+  await sectionButton(drawer(page), "对话").click();
+  await expect(activity(page).getByText(firstQuestion)).toBeVisible();
+});
+
 test("AG-05 sidebar capability catalog opens and explains the D4 read capability", { tag: "@target" }, async ({ page, context }) => {
   await enter(page, context, "engineer", `/capa/${report}`);
   await createFromReport(page);
