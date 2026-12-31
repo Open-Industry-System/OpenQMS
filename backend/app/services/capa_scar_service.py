@@ -16,7 +16,7 @@ from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.capa_d3 import CapaD3ImpactReport, CapaD3ImportRun
 from app.models.iqc_inspection import IqcInspection
-from app.models.supplier import Supplier, SupplierSCAR
+from app.models.supplier import SupplierSCAR
 from app.schemas.scar import SCARDraftFacts
 from app.services import scar_issuance_service, scar_service
 
@@ -160,15 +160,11 @@ async def trigger_scar_from_capa(
     if capa.scar_ref_id is not None:
         raise ValueError("该 8D 已关联 SCAR")
 
-    supplier = await db.get(Supplier, supplier_id)
-    if supplier is None:
-        raise ValueError("供应商不存在")
-    if supplier.factory_id != capa.factory_id:
-        raise ValueError("供应商与 8D 必须同厂")
+    supplier = await scar_service.require_scar_target(
+        db, scope, user_id, supplier_id, capa.factory_id, capa.product_line_code,
+    )
     if capa.supplier_id and capa.supplier_id != supplier_id:
         raise ValueError("整改供应商必须与 8D 的已确认供应商相同")
-    if supplier.product_scope and supplier.product_scope != capa.product_line_code:
-        raise ValueError("整改供应商不在 8D 的产品线")
 
     if affected_batches is None:
         lots = await load_d3_affected_lots(db, capa)
@@ -205,7 +201,7 @@ async def trigger_scar_from_capa(
             scar_issuance_service.link_source(db, scar, "capa", capa.report_id, user_id)
         else:
             scar = await scar_service._create_scar_without_commit(
-                db,
+                db, scope=scope,
                 supplier_id=supplier_id,
                 source_type="capa",
                 source_id=capa.report_id,
@@ -249,6 +245,13 @@ async def trigger_scar_from_capa(
     if await binding() != committed_binding:
         raise PermissionError('D4_MATERIAL_CHANGED')
     result = await scar_service.get_scar(db, scar.scar_id)
+    if not result or (result.supplier_id, result.factory_id, result.product_line_code) != (
+        supplier_id, capa.factory_id, capa.product_line_code,
+    ):
+        raise LookupError("SCAR not found")
+    await scar_service.require_scar_target(
+        db, scope, user_id, result.supplier_id, result.factory_id, result.product_line_code,
+    )
     if await binding() != committed_binding:
         raise PermissionError('D4_MATERIAL_CHANGED')
     return result

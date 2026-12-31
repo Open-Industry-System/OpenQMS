@@ -1034,6 +1034,7 @@ async def _committed_scar_trigger_fixtures(sessionmaker):
         s.add(user)
         await s.flush()
         s.add(RolePermission(role_id=role.id, module=Module.CAPA, permission_level=PermissionLevel.EDIT))
+        s.add(RolePermission(role_id=role.id, module=Module.SCAR, permission_level=PermissionLevel.CREATE))
         await s.flush()
         supplier = Supplier(
             supplier_id=uuid.uuid4(),
@@ -1247,3 +1248,22 @@ async def test_concurrent_link_capa_one_succeeds_one_400(sessionmaker):
         await _teardown_committed_fixtures(
             sessionmaker, fx, extra_scar_ids=[scar_id], extra_capa_ids=[capa_b_id]
         )
+
+
+@pytest.mark.asyncio
+async def test_shared_scar_service_rechecks_target_grant_after_route_check(db, admin_user, default_factory):
+    from fastapi import HTTPException
+    from app.services.scar_service import _create_scar_without_commit
+
+    scope = _scope_for(admin_user, default_factory)
+    supplier = await _make_supplier(db, default_factory.id, admin_user.user_id)
+    capa = await _make_capa(db, default_factory.id, admin_user.user_id)
+    await _seed_perm(db, admin_user.role_id, "scar", 1)
+    with pytest.raises(HTTPException) as denied:
+        await _create_scar_without_commit(
+            db, scope=scope, issued_by=admin_user.user_id, supplier_id=supplier.supplier_id,
+            factory_id=capa.factory_id, product_line_code=capa.product_line_code,
+            source_type="capa", source_id=capa.report_id, description="not permitted",
+        )
+    assert denied.value.status_code == 403
+    assert not await db.scalar(select(SupplierSCAR.scar_id).where(SupplierSCAR.source_id == capa.report_id))

@@ -892,6 +892,8 @@ async def test_scar_waiter_rechecks_before_loading_body_and_creating_copy(r6_cas
     actor = case.actor('edit')
     supplier_id = uuid4()
     async with case.session() as db:
+        from app.models.role import RolePermission
+        db.add(RolePermission(role_id=actor.role_id, module='scar', permission_level=2))
         db.add(Supplier(supplier_id=supplier_id, supplier_no='R6-SCAR-' + supplier_id.hex[:8],
             name='Owned source supplier', short_name='Owned', factory_id=case.factory_id, created_by=actor.user_id))
         report = await db.get(CAPAEightD, case.report_id)

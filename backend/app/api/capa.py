@@ -88,7 +88,7 @@ from app.schemas.capa_gate_evidence import (
     ContainmentRelease, CorrectiveAction, EffectivenessVerification, RecurrenceCreate, ReopenRequest,
 )
 from app.services import capa_ppt_review_service, capa_ppt_service, capa_service
-from app.services import capa_scar_service
+from app.services import capa_scar_service, supplier_reference
 from app.services import capa_verification_service
 from app.services.agent.permissions.derived_sources import SourceRevisionConflict, SourceUnavailable
 from app.models.supplier import SupplierSCAR
@@ -349,7 +349,7 @@ async def create_capa(
         await validate_factory_invariant(capa, db)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return CAPAResponse.model_validate(capa)
+    return await _capa_response_with_projections(db, capa, scope.user.user_id)
 
 
 @router.get("/by-fmea-node/{fmea_id}")
@@ -448,28 +448,30 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
     from app.services.capa_entry_switch import status as entry_status
     entry = await entry_status(db)
     resp.entry_phase, resp.entry_epoch = entry.state, entry.epoch
+    # Existing records can refer to a supplier that has since changed scope.
+    # Do not serialize an inaccessible id, label, risk history or SCAR link.
+    async def visible(supplier_id):
+        return await supplier_reference.visible_supplier(
+            db, supplier_id, capa.factory_id, capa.product_line_code, actor_id,
+        )
+
+    supplier = await visible(capa.supplier_id) if capa.supplier_id else None
     linked = None
-    if capa.scar_ref_id is not None:
-        scar = await db.get(SupplierSCAR, capa.scar_ref_id, populate_existing=fresh)
-        if scar is not None:
+    if capa.scar_ref_id is not None and (supplier or not capa.supplier_id):
+        scar = await db.scalar(select(SupplierSCAR).where(
+            SupplierSCAR.scar_id == capa.scar_ref_id,
+            SupplierSCAR.factory_id == capa.factory_id,
+            SupplierSCAR.product_line_code == capa.product_line_code,
+        ).execution_options(populate_existing=True))
+        if scar is not None and (
+            (supplier and supplier.supplier_id == scar.supplier_id)
+            or (not capa.supplier_id and await visible(scar.supplier_id))
+        ):
             linked = LinkedScarSchema(
-                scar_id=scar.scar_id,
-                scar_no=scar.scar_no,
-                status=scar.status,
+                scar_id=scar.scar_id, scar_no=scar.scar_no, status=scar.status,
                 supplier_id=scar.supplier_id,
             )
     lots = await capa_scar_service.load_d3_affected_lots(db, capa, fresh=fresh)
-
-    supplier_no = None
-    supplier_name = None
-    if capa.supplier_id is not None:
-        from app.models.supplier import Supplier
-        sup = await db.get(Supplier, capa.supplier_id, populate_existing=fresh)
-        if sup is not None:
-            # Scope: only expose label if same factory (row already CAPA-scoped)
-            if sup.factory_id == capa.factory_id:
-                supplier_no = sup.supplier_no
-                supplier_name = sup.name
 
     supplier_risk_input = None
     from app.models.supplier_risk_capa_input import SupplierRiskCapaInput
@@ -478,7 +480,7 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
     risk_origin = await db.scalar(select(SupplierRiskAlert).where(
         SupplierRiskAlert.linked_capa_id == capa.report_id, SupplierRiskAlert.supplier_id == capa.supplier_id,
         SupplierRiskAlert.factory_id == capa.factory_id, SupplierRiskAlert.product_line_code == capa.product_line_code,
-    ).limit(1))
+    ).limit(1)) if supplier else None
     initial_risk_draft = risk_origin is not None and capa.status == "D1_TEAM"
     if initial_risk_draft:
         lots = list(dict.fromkeys([*lots, *(risk_origin.workflow_data or {}).get("capa_intake_lots", [])]))
@@ -489,17 +491,19 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
             .execution_options(populate_existing=fresh)
         )
     ).scalar_one_or_none()
-    if inp is not None:
+    if supplier and inp and (inp.supplier_id, inp.factory_id, inp.product_line_code) == (
+        supplier.supplier_id, capa.factory_id, capa.product_line_code,
+    ):
         linked_alert = None
         if inp.linked_alert_id is not None:
             alert = await db.get(SupplierRiskAlert, inp.linked_alert_id, populate_existing=fresh)
-            if alert is not None:
+            if alert and (alert.supplier_id, alert.factory_id, alert.product_line_code) == (
+                supplier.supplier_id, capa.factory_id, capa.product_line_code,
+            ):
                 linked_alert = {
                     "alert_id": str(alert.alert_id),
                     "risk_level": alert.risk_level,
                 }
-            else:
-                linked_alert = {"alert_id": str(inp.linked_alert_id), "risk_level": None}
         supplier_risk_input = SupplierRiskInputProjection(
             input_id=inp.input_id,
             status=inp.status,
@@ -528,13 +532,14 @@ async def _capa_response_with_projections(db: AsyncSession, capa: CAPAEightD, ac
         raise HTTPException(status_code=409,detail='CAPA_MATERIAL_CHANGED',headers={'Cache-Control':'no-store'})
     return resp.model_copy(
         update={
-            "scar_ref_id": capa.scar_ref_id,
+            "scar_ref_id": linked.scar_id if linked else None,
             "linked_scar": linked,
             "d3_affected_lots": lots,
             "submission_status": "draft" if initial_risk_draft else capa.status,
             "supplier_risk_input": supplier_risk_input,
-            "supplier_no": supplier_no,
-            "supplier_name": supplier_name,
+            "supplier_id": supplier.supplier_id if supplier else None,
+            "supplier_no": supplier.supplier_no if supplier else None,
+            "supplier_name": supplier.name if supplier else None,
             "lateral_diffusion": lateral_diffusion,
             "sources": await capa_gate_evidence.linked_sources(db, capa),
         }
@@ -625,6 +630,8 @@ async def trigger_scar(
     level = await get_user_permission(scope.user, Module.CAPA, db)
     if level < PermissionLevel.EDIT:
         raise HTTPException(status_code=403, detail="需要 capa 模块的 EDIT 权限")
+    if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.CREATE:
+        raise HTTPException(403, "需要供应商整改建单权限")
     try:
         scar = await capa_scar_service.trigger_scar_from_capa(
             db,

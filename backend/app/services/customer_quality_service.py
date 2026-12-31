@@ -2136,14 +2136,14 @@ async def create_scar_from_complaint(
     db: AsyncSession,
     complaint_id: uuid.UUID,
     req_data: dict,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ):
     complaint = await _ensure_complaint(db, complaint_id)
     await db.refresh(complaint, with_for_update=True)
     if not complaint.supplier_responsibility:
         raise ValueError("该客诉未判定为供应商责任，无法创建 SCAR")
     supplier_id = _resolve_responsible_supplier(complaint, req_data.get("supplier_id"))
-    scar = await _reuse_or_stage_scar(db, complaint, supplier_id, req_data, user_id)
+    scar = await _reuse_or_stage_scar(db, complaint, supplier_id, req_data, scope)
     await db.commit()
     return scar
 
@@ -2152,8 +2152,9 @@ async def create_scar_from_rma(
     db: AsyncSession,
     rma_id: uuid.UUID,
     req_data: dict,
-    user_id: uuid.UUID,
+    scope: RequestScope,
 ):
+    user_id = scope.user.user_id
     rma = await db.get(RMARecord, rma_id)
     if not rma:
         raise ValueError("RMA 不存在")
@@ -2177,7 +2178,7 @@ async def create_scar_from_rma(
         raise ValueError("客诉与退货已有关联不同的整改单，须复核已有证据")
     if rma.scar_ref_id is not None and source.scar_ref_id is None:
         raise ValueError("已有退货整改单，须先复核与客诉的现有关系")
-    scar = await _reuse_or_stage_scar(db, source, supplier_id, req_data, user_id)
+    scar = await _reuse_or_stage_scar(db, source, supplier_id, req_data, scope)
     if source is not rma and rma.scar_ref_id is None:
         _record_scar_link(db, rma, scar, user_id, "LINK_SCAR")
     await db.commit()
@@ -2204,12 +2205,17 @@ def _record_scar_link(db, source, scar, user_id, action):
     ))
 
 
-async def _reuse_or_stage_scar(db, source, supplier_id, req_data, user_id):
+async def _reuse_or_stage_scar(db, source, supplier_id, req_data, scope: RequestScope):
+    user_id = scope.user.user_id
+    await require_link_access(db, scope, source.factory_id, source.product_line_code, [Module.SCAR])
     is_complaint = isinstance(source, CustomerComplaint)
     source_type = "complaint" if is_complaint else "rma"
     source_id = source.complaint_id if is_complaint else source.rma_id
     if source.scar_ref_id is not None:
-        existing = await db.get(SupplierSCAR, source.scar_ref_id)
+        existing = await db.get(SupplierSCAR, source.scar_ref_id, with_for_update=True, populate_existing=True)
+        await scar_service.require_scar_target(
+            db, scope, user_id, supplier_id, source.factory_id, source.product_line_code,
+        )
         if existing is None or (existing.factory_id, existing.product_line_code, existing.supplier_id) != (
             source.factory_id, source.product_line_code, supplier_id,
         ):
@@ -2219,7 +2225,7 @@ async def _reuse_or_stage_scar(db, source, supplier_id, req_data, user_id):
     revision = history.intake.product_revision if is_complaint else history.product_revision
     description = source.defect_desc if is_complaint else source.defect_type
     scar = await scar_service._create_scar_without_commit(
-        db, supplier_id=supplier_id, source_type=source_type, source_id=source_id,
+        db, scope=scope, supplier_id=supplier_id, source_type=source_type, source_id=source_id,
         description=req_data.get("description") or description, requested_action=req_data.get("requested_action"),
         due_date=req_data.get("due_date"), issued_by=user_id, product_line_code=source.product_line_code,
         factory_id=source.factory_id,

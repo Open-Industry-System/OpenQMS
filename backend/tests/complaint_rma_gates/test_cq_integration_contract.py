@@ -895,3 +895,33 @@ async def test_cq20_failed_relationship_audit_rolls_back_both_sides_then_retries
         await owner.refresh(complaint)
         assert complaint.has_rma
         assert len(await audits(case, rma.rma_id, "LINK_COMPLAINT")) == 1
+
+
+@pytest.mark.parametrize("source", ["complaint", "rma", "linked_rma"])
+@pytest.mark.parametrize("level", [0, 1, 2])
+async def test_cq16_scar_target_permission_checked_even_when_reusing(cq_case, source, level):
+    case = cq_case
+    complaint = await case.add_complaint(supplier_id=UUID(case.supplier_id), supplier_responsibility=True, has_rma=True)
+    request = {"supplier_id": case.supplier_id}
+    if source == "linked_rma":
+        record = await case.add_rma(complaint_id=complaint.complaint_id, responsibility="supplier")
+        path = rma_path(record)
+        checked(await case.api.post(f"{complaint_path(complaint)}/create-scar", headers=case.engineer, json=request))
+    elif source == "rma":
+        record = await case.add_rma(responsibility="supplier")
+        path = rma_path(record)
+    else:
+        record, path = complaint, complaint_path(complaint)
+    role = await case.db.scalar(select(User.role_id).where(User.user_id == case.engineer_id))
+    await case.db.execute(update(RolePermission).where(
+        RolePermission.role_id == role, RolePermission.module == Module.SCAR,
+    ).values(permission_level=level))
+    response = await case.api.post(f"{path}/create-scar", headers=case.engineer, json=request)
+    await case.db.refresh(record)
+    if level == 2:
+        assert checked(response)["scar_id"] == str(record.scar_ref_id)
+    else:
+        assert response.status_code == 403
+        assert record.scar_ref_id is None
+        assert await case.db.scalar(select(func.count()).select_from(SupplierSCAR).where(
+            SupplierSCAR.supplier_id == UUID(case.supplier_id))) == int(source == "linked_rma")

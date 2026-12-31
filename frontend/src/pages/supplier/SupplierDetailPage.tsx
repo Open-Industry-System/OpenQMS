@@ -104,7 +104,8 @@ export default function SupplierDetailPage() {
   const { t: tc } = useTranslation("common");
   const STATUS_MAP = useStatusMap();
 
-  const { canEdit, canApprove } = usePermission();
+  const { canEdit, canApprove, canView } = usePermission();
+  const canViewAudits = canView("audit");
 
   const [supplier, setSupplier] = useState<Supplier | null>(null);
   const isNew = id === "new";
@@ -128,7 +129,11 @@ export default function SupplierDetailPage() {
   const [evaluationToReturn, setEvaluationToReturn] = useState<SupplierEvaluation>();
   const [evaluationReturnReason, setEvaluationReturnReason] = useState("");
 
-  const [auditPlans, setAuditPlans] = useState<AuditPlan[]>([]);
+  const [plans, setAuditPlans] = useState<AuditPlan[]>([]);
+  const auditPlans = canViewAudits && supplier?.product_scope
+    ? plans.filter(plan => plan.audit_category === "supplier" && plan.factory_id === supplier.factory_id
+      && plan.product_line_code === supplier.product_scope)
+    : [];
 
   const [rejectModalVisible, setRejectModalVisible] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
@@ -184,13 +189,15 @@ export default function SupplierDetailPage() {
   }, [id]);
 
   const loadAuditPlans = useCallback(async () => {
+    setAuditPlans([]);
+    if (!canViewAudits) return;
     try {
-      const resp = await listAuditPlans({ page_size: 200 });
+      const resp = await listAuditPlans({ page_size: 200, audit_category: "supplier" });
       setAuditPlans(resp.items);
     } catch {
-      // non-critical
+      // The supplier can still be edited without an audit link.
     }
-  }, []);
+  }, [canViewAudits]);
 
   const loadRelated = useCallback(async () => {
     if (!id || id === "new") return;
@@ -218,10 +225,10 @@ export default function SupplierDetailPage() {
         address: supplier.address,
         manufacturing_site: supplier.manufacturing_site,
         product_scope: supplier.product_scope,
-        audit_plan_id: supplier.audit_plan_id,
+        audit_plan_id: canViewAudits ? supplier.audit_plan_id : undefined,
       });
     }
-  }, [supplier, editing, infoForm]);
+  }, [supplier, editing, infoForm, canViewAudits]);
 
   const handleSaveInfo = async () => {
     if (!id && !isNew) return;
@@ -233,6 +240,7 @@ export default function SupplierDetailPage() {
         message.success(t("messages.createSuccess"));
         navigate(`/suppliers/${created.supplier_id}`, { replace: true });
       } else {
+        if (values.audit_plan_id === supplier?.audit_plan_id) delete values.audit_plan_id;
         const updated = await updateSupplier(id!, values);
         setSupplier(updated);
         setEditing(false);
@@ -545,8 +553,8 @@ export default function SupplierDetailPage() {
               {supplier && ["approved", "suspended"].includes(supplier.status) && (
                 <Form.Item label={t("admission.fields.change_reason")} name="change_reason"><Input maxLength={500} /></Form.Item>
               )}
-              {supplier?.status === "audit_required" && (
-                <Form.Item label={t("form.auditPlan")} name="audit_plan_id">
+              {canViewAudits && supplier?.status === "audit_required" && (
+                <Form.Item label={t("form.auditPlan")} name="audit_plan_id" normalize={value => value ?? null}>
                   <Select allowClear placeholder={t("form.selectAuditPlan")}>
                     {auditPlans.map((p) => (
                       <Option key={p.audit_id} value={p.audit_id}>
@@ -636,12 +644,12 @@ export default function SupplierDetailPage() {
                   <div>{supplier.suspension.in_transit_disposition}</div>
                 </Col>
               )}
-              {supplier?.status === "audit_required" && (
+              {canViewAudits && supplier?.status === "audit_required" && (
                 <Col span={24}>
                   <Text type="secondary">{t("detail.auditPlan")}</Text>
                   <div>
                     {auditPlans.find((p) => p.audit_id === supplier.audit_plan_id)?.plan_no ??
-                      (supplier.audit_plan_id ? supplier.audit_plan_id : t("messages.notSpecified"))}
+                      t("messages.notSpecified")}
                   </div>
                 </Col>
               )}

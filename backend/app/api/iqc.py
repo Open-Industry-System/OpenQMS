@@ -937,7 +937,7 @@ async def trigger_scar(
 
     try:
         inspection = await iqc_inspection_service.trigger_scar(
-            db, inspection_id, scope.user.user_id, req.scar_id if req else None,
+            db, inspection_id, scope.user.user_id, req.scar_id if req else None, scope=scope,
         )
         return schemas.iqc.IqcInspectionResponse.model_validate(inspection)
     except ValueError as e:

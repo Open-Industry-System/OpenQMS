@@ -47,7 +47,7 @@ export default function CustomerAuditDetailPage() {
   const { message } = App.useApp();
   const navigate = useNavigate();
   const { user: _user } = useAuthStore();
-  const { canEdit, canApprove } = usePermission();
+  const { canView, canCreate, canEdit, canApprove } = usePermission();
 
   const statusMap = useAuditStatusMap();
   const statusColor = useAuditStatusColor();
@@ -256,7 +256,7 @@ export default function CustomerAuditDetailPage() {
         return <StatusBadge status="warning">{t("status.pendingConfirmation", "待确认")}</StatusBadge>;
       } },
     { title: t("table.finding.capa", "CAPA"), dataIndex: "capa_ref_id", key: "capa_ref_id", width: 80,
-      render: (v: string) => v ? <Button type="link" size="small" onClick={() => navigate(`/capa/${v}`)}>{tc("actions.view", "查看")}</Button> : "-" },
+      render: (v: string) => v && canView("capa") ? <Button type="link" size="small" onClick={() => navigate(`/capa/${v}`)}>{tc("actions.view", "查看")}</Button> : "-" },
     {
       title: t("table.operations", "操作"),
       key: "finding_actions",
@@ -286,7 +286,7 @@ export default function CustomerAuditDetailPage() {
               {t("actions.customerConfirm", "客户确认")}
             </Button>
           )}
-          {!record.capa_ref_id && canEdit('customer_audit') && record.finding_type === "major_nc" && (
+          {!record.capa_ref_id && canCreate("capa") && canEdit('customer_audit') && record.finding_type === "major_nc" && (
             <Popconfirm title={t("messages.confirmCreateCapa", "是否创建 CAPA？")} onConfirm={async () => {
               try { await createCAPAFromFinding(record.finding_id); message.success(t("messages.capaCreated", "CAPA 已创建")); fetchPlan(); }
               catch (e: unknown) { message.error((e as Error).message || t("messages.capaCreateFailed", "创建失败")); }

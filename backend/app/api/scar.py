@@ -28,6 +28,11 @@ def _check_scar_access(entity: SupplierSCAR, scope: RequestScope) -> None:
     if not is_factory_visible(entity.factory_id, scope):
         raise HTTPException(status_code=404, detail="SCAR not found")
     check_product_line_access(entity.product_line_code, scope)
+    supplier = entity.supplier
+    if (not supplier or supplier.factory_id != entity.factory_id
+            or (supplier.product_scope is None and scope.pl_scope.mode != "ALL")
+            or (supplier.product_scope is not None and supplier.product_scope != entity.product_line_code)):
+        raise HTTPException(404, "SCAR not found")
 
 
 def _to_response(s: SupplierSCAR) -> scar_schemas.SCARResponse:
@@ -55,7 +60,10 @@ def _to_response(s: SupplierSCAR) -> scar_schemas.SCARResponse:
     )
 
 
-def _to_detail(s: SupplierSCAR) -> scar_schemas.SCARDetailResponse:
+def _to_detail(s: SupplierSCAR, scope: RequestScope) -> scar_schemas.SCARDetailResponse:
+    # Actions reload their response after commit. Recheck the current supplier
+    # before including any personal contact fields from the refreshed record.
+    _check_scar_access(s, scope)
     replies = scar_reply_service.reply_history(s)
     latest_reply = replies[-1].version if replies else None
     verification = scar_effectiveness_service.verification_history(s)
@@ -145,8 +153,7 @@ async def get_scar(
     scar = await scar_service.get_scar(db, scar_id)
     if not scar:
         raise HTTPException(404, "SCAR not found")
-    _check_scar_access(scar, scope)
-    return _to_detail(scar)
+    return _to_detail(scar, scope)
 
 
 @router.post("", response_model=scar_schemas.SCARDetailResponse)
@@ -180,7 +187,7 @@ async def create_scar(
             prior_scar_id=req.prior_scar_id, recurrence_at=req.recurrence_at,
         )
         await validate_factory_invariant(scar, db)
-        return _to_detail(scar)
+        return _to_detail(scar, scope)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -199,8 +206,8 @@ async def download_scar_report(
         record = await scar_report_service.report_record(db, scope, budget, scar_id)
         if not record:
             raise HTTPException(404, "SCAR not found")
+        # report_record applies both SCAR and supplier scope in one query.
         scar, supplier_no = record
-        _check_scar_access(scar, scope)
         try:
             can_view_capa = await get_user_permission(scope.user, Module.CAPA, db) >= PermissionLevel.VIEW
             data = await scar_report_service.build_report(
@@ -239,7 +246,7 @@ async def update_scar(
             due_date=req.due_date,
             details=req,
         )
-        return _to_detail(scar)
+        return _to_detail(scar, scope)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -294,7 +301,7 @@ async def transition_scar(
         scar = await scar_service.transition_scar(
             db, scar, req.action, user_id=scope.user.user_id, details=req, request_key=idempotency_key,
         )
-        return _to_detail(scar)
+        return _to_detail(scar, scope)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -322,6 +329,7 @@ async def link_capa(
         scar = await scar_service.link_capa(
             db, scar, req.capa_ref_id, scope.user.user_id, scope
         )
+        _check_scar_access(scar, scope)
         return _to_response(scar)
     except LookupError as e:
         raise HTTPException(404, str(e))

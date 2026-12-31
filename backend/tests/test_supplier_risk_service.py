@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select, func
 
+from tests.conftest import _scope_for
 from app.models.supplier import Supplier
 from app.models.supplier_risk import SupplierRiskAlert, SupplierRiskConfig
 from app.schemas.supplier_risk import AlertClosureEvidence
@@ -217,10 +218,10 @@ async def test_config_priority_resolution(db, seed_config_priority, seed_supplie
 
 
 @pytest.mark.asyncio
-async def test_create_scar_from_alert_atomic(db, seed_open_alert, admin_user):
+async def test_create_scar_from_alert_atomic(db, seed_open_alert, admin_user, default_factory):
     """Creating a SCAR from an alert links it and updates status."""
     scar = await create_scar_from_alert(
-        db, seed_open_alert.alert_id, admin_user.user_id
+        db, seed_open_alert.alert_id, admin_user.user_id, scope=_scope_for(admin_user, default_factory)
     )
 
     assert scar.scar_id is not None

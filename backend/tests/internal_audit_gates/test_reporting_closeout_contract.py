@@ -10,9 +10,13 @@ from datetime import UTC, date, datetime
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
+from app.models.capa import CAPAEightD
+from app.models.role import RolePermission
+from app.models.user import User
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.requires_db]
 
@@ -308,6 +312,77 @@ async def test_ia12_limited_report_preserves_unexamined_scope_and_signed_history
     assert by_version[first["version"]]["conclusion"] == first["conclusion"]
     assert by_version[revised["version"]]["supersedes_version"] == first["version"]
     assert (await close_plan(case, plan, version=revised["version"])).status_code in REJECTED
+
+
+async def set_engineer_capa_level(case, level):
+    await case.db.execute(update(RolePermission).where(
+        RolePermission.role_id == select(User.role_id).where(User.user_id == case.engineer_id).scalar_subquery(),
+        RolePermission.module == Module.CAPA,
+    ).values(permission_level=level))
+
+
+@pytest.mark.parametrize("category", ["internal", "supplier"])
+async def test_ia13_creation_needs_capa_create_even_for_an_audit_editor(ia_case, category):
+    case = ia_case
+    plan = await case.add_plan(audit_category=category, status="in_progress")
+    finding = await case.add_finding(plan)
+    path = f"{finding_path(finding)}/create-capa"
+    count = select(func.count()).select_from(CAPAEightD)
+    before = await case.db.scalar(count)
+    await set_engineer_capa_level(case, PermissionLevel.VIEW)
+    assert (await case.api.post(path, headers=case.engineer)).status_code == 403
+    assert await case.db.scalar(count) == before
+    assert (await read_finding(case, finding))["capa_ref_id"] is None
+    await set_engineer_capa_level(case, PermissionLevel.CREATE)
+    created = checked(await case.api.post(path, headers=case.engineer))
+    assert await case.db.scalar(count) == before + 1
+    if category == "internal":
+        await set_engineer_capa_level(case, PermissionLevel.NONE)
+        retry = await case.api.post(path, headers=case.engineer)
+        assert retry.status_code == 403
+        assert created["document_no"] not in retry.text and created["capa_id"] not in retry.text
+
+
+async def test_ia13_revocation_during_numbering_rolls_back_new_capa_and_link(ia_case, monkeypatch):
+    from app.services import audit_service
+
+    case = ia_case
+    plan = await case.add_plan(status="in_progress")
+    finding = await case.add_finding(plan)
+    issue_number = audit_service._generate_8d_no
+
+    async def revoke_after_initial_check(db, year):
+        number = await issue_number(db, year)
+        await db.execute(update(RolePermission).where(
+            RolePermission.role_id == select(User.role_id).where(User.user_id == case.engineer_id).scalar_subquery(),
+            RolePermission.module == Module.CAPA,
+        ).values(permission_level=PermissionLevel.VIEW))
+        return number
+
+    monkeypatch.setattr(audit_service, "_generate_8d_no", revoke_after_initial_check)
+    count = select(func.count()).select_from(CAPAEightD)
+    before = await case.db.scalar(count)
+    denied = await case.api.post(f"{finding_path(finding)}/create-capa", headers=case.engineer)
+    assert denied.status_code == 403
+    assert await case.db.scalar(count) == before
+    assert (await read_finding(case, finding))["capa_ref_id"] is None
+
+
+async def test_ia13_existing_link_requires_current_capa_view_on_initial_and_repeat_requests(ia_case):
+    case = ia_case
+    plan = await case.add_plan(status="in_progress")
+    finding = await case.add_finding(plan)
+    target = await case.add_capa()
+    path = f"{finding_path(finding)}/capa-link"
+    payload = {"capa_id": str(target.report_id)}
+    await set_engineer_capa_level(case, PermissionLevel.NONE)
+    assert (await case.api.put(path, headers=case.engineer, json=payload)).status_code == 403
+    assert (await read_finding(case, finding))["capa_ref_id"] is None
+    await set_engineer_capa_level(case, PermissionLevel.VIEW)
+    linked = checked(await case.api.put(path, headers=case.engineer, json=payload))
+    assert linked["capa_ref_id"] == str(target.report_id)
+    await set_engineer_capa_level(case, PermissionLevel.NONE)
+    assert (await case.api.put(path, headers=case.engineer, json=payload)).status_code == 403
 
 
 async def test_ia13_major_capa_creation_reuses_the_link_and_keeps_source_scope(ia_case):

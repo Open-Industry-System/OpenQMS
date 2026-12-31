@@ -227,7 +227,7 @@ async def create_scar_from_alert_route(
         raise HTTPException(403, "需要供应商整改建单权限")
 
     try:
-        scar = await create_scar_from_alert(db, alert_id, scope.user.user_id)
+        scar = await create_scar_from_alert(db, alert_id, scope.user.user_id, scope=scope)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"scar_id": str(scar.scar_id)}

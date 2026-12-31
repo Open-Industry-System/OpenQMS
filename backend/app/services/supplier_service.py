@@ -2,12 +2,17 @@ import asyncio
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
+from fastapi import HTTPException
 from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope
+from app.core.factory_scope import authorize_object
+from app.core.permissions import Module
 from app.models.audit import AuditLog
+from app.models.audit_plan import AuditPlan
 from app.models.factory import Factory
 from app.models.supplier import Supplier, SupplierCertification, SupplierEvaluation, SupplierSCAR
 from app.models.supplier_shared_profile import SupplierSharedProfile
@@ -366,6 +371,16 @@ async def create_supplier(
     return supplier
 
 
+async def require_supplier_plan(
+    db: AsyncSession, scope: RequestScope, supplier: Supplier, plan_id: uuid.UUID, line: str | None,
+) -> None:
+    # Keep the plan's scope stable until the supplier update commits.
+    plan = await authorize_object(db, scope, AuditPlan, plan_id, Module.AUDIT, lock=True)
+    if (plan.audit_category != "supplier" or plan.factory_id != supplier.factory_id
+            or not line or plan.product_line_code != line):
+        raise HTTPException(404, "对象不存在")
+
+
 async def update_supplier(
     db: AsyncSession,
     supplier: Supplier,
@@ -377,12 +392,23 @@ async def update_supplier(
     address: str | None,
     product_scope: str | None,
     audit_plan_id: uuid.UUID | None,
-    user_id: uuid.UUID,
+    scope: RequestScope,
     *,
+    clear_audit_plan: bool = False,
     manufacturing_site: str | None = None,
     change_reason: str | None = None,
 ) -> Supplier:
     changed = {}
+    user_id = scope.user.user_id
+    # For an approved supplier a requested line is only a pending change.
+    # Moving a draft must not silently carry an incompatible plan to its new line.
+    line = supplier.product_scope
+    if product_scope is not None and supplier.status not in {"approved", "suspended"}:
+        line = product_scope
+    if audit_plan_id is not None:
+        await require_supplier_plan(db, scope, supplier, audit_plan_id, line)
+    elif not clear_audit_plan and supplier.audit_plan_id and line != supplier.product_scope:
+        await require_supplier_plan(db, scope, supplier, supplier.audit_plan_id, line)
 
     protected = {
         key: {"before": getattr(supplier, key), "after": value}
@@ -427,10 +453,10 @@ async def update_supplier(
     if product_scope is not None and product_scope != supplier.product_scope:
         changed["product_scope"] = {"before": supplier.product_scope, "after": product_scope}
         supplier.product_scope = product_scope
-    if audit_plan_id is not None and audit_plan_id != supplier.audit_plan_id:
+    if (audit_plan_id is not None or clear_audit_plan) and audit_plan_id != supplier.audit_plan_id:
         changed["audit_plan_id"] = {
             "before": str(supplier.audit_plan_id) if supplier.audit_plan_id else None,
-            "after": str(audit_plan_id),
+            "after": str(audit_plan_id) if audit_plan_id else None,
         }
         supplier.audit_plan_id = audit_plan_id
 

@@ -9,6 +9,7 @@ from typing import Optional
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import RequestScope
 from app.models.capa import CAPAEightD
 from app.models.audit import AuditLog
 from app.models.iqc_inspection import IqcInspection
@@ -846,6 +847,7 @@ async def create_scar_from_alert(
     db: AsyncSession,
     alert_id: uuid.UUID,
     user_id: uuid.UUID,
+    *, scope: RequestScope,
 ) -> SupplierSCAR:
     """Create a SCAR from an alert atomically."""
     alert = await db.scalar(select(SupplierRiskAlert).where(
@@ -919,7 +921,7 @@ async def create_scar_from_alert(
     draft.evidence_refs.append(f"供应商风险预警 {alert.alert_id}")
     # Create SCAR without commit
     scar = await scar_service._create_scar_without_commit(
-        db,
+        db, scope=scope,
         supplier_id=alert.supplier_id,
         source_type="risk_alert",
         source_id=alert.alert_id,

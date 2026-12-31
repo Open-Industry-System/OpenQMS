@@ -19,6 +19,7 @@ from app.services import (
 )
 from app.services.excel_jobs import write_workbook
 from app.services.report_budget import ReportBudget
+from app.services.supplier_reference import scar_supplier_join
 
 SUMMARY = "整改摘要"
 REVISIONS = "发单与回复"
@@ -53,9 +54,9 @@ STATUSES = {"open": "待处理", "in_progress": "处理中", "responded": "待�
 
 async def report_record(db, scope, budget: ReportBudget, scar_id):
     query = apply_scope_filter(
-        select(SupplierSCAR, Supplier.supplier_no).join(Supplier, (
-            (Supplier.supplier_id == SupplierSCAR.supplier_id) & (Supplier.factory_id == SupplierSCAR.factory_id)
-        )).where(SupplierSCAR.scar_id == scar_id),
+        select(SupplierSCAR, Supplier.supplier_no).join(
+            Supplier, scar_supplier_join(scope.pl_scope.allowed_codes),
+        ).where(SupplierSCAR.scar_id == scar_id),
         SupplierSCAR, Module.SCAR, scope.factory_scope, scope.effective_factory_id, scope.pl_scope, scope.user, db,
     )
     # Include nested versions, lots, actions and measurements before deserializing evidence.

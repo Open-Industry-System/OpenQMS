@@ -2,19 +2,24 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import contains_eager
 
-from app.core.factory_scope import check_product_line_access
+from app.core.factory_scope import check_product_line_access, is_factory_visible
+from app.core.permissions import Module, PermissionLevel
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.iqc_inspection import IqcInspection
+from app.models.role import RoleDefinition, RolePermission
 from app.models.supplier import Supplier, SupplierSCAR
+from app.models.user import User
 from app.schemas.scar import SCARDraftFacts, SCARIssuanceHistory, SCARRecurrence, SCARTransitionRequest, SCARUpdate
 from app.services import scar_closeout_service, scar_containment_service, scar_effectiveness_service, scar_issuance_service, scar_reply_service
 from app.services.embedding_outbox import enqueue_embedding
+from app.services import supplier_reference
 
 if TYPE_CHECKING:
     from app.core.deps import RequestScope
@@ -61,8 +66,10 @@ async def list_scars(
     *,
     allowed_factory_ids: list[uuid.UUID] | None = None,
 ) -> tuple[list[SupplierSCAR], int]:
-    query = select(SupplierSCAR).options(selectinload(SupplierSCAR.supplier))
-    count_query = select(func.count()).select_from(SupplierSCAR)
+    supplier_join = supplier_reference.scar_supplier_join(allowed_product_line_codes)
+    query = (select(SupplierSCAR).join(Supplier, supplier_join)
+             .options(contains_eager(SupplierSCAR.supplier)).execution_options(populate_existing=True))
+    count_query = select(func.count()).select_from(SupplierSCAR).join(Supplier, supplier_join)
 
     if factory_id:
         query = query.where(SupplierSCAR.factory_id == factory_id)
@@ -95,13 +102,41 @@ async def list_scars(
 async def get_scar(db: AsyncSession, scar_id: uuid.UUID, *, for_update: bool = False) -> SupplierSCAR | None:
     query = (
         select(SupplierSCAR)
-        .options(selectinload(SupplierSCAR.supplier))
+        .join(Supplier, SupplierSCAR.supplier)
+        .options(contains_eager(SupplierSCAR.supplier))
         .where(SupplierSCAR.scar_id == scar_id)
+        .execution_options(populate_existing=True)
     )
     if for_update:
-        query = query.with_for_update(of=SupplierSCAR).execution_options(populate_existing=True)
+        query = query.with_for_update(of=SupplierSCAR)
     result = await db.execute(query)
     return result.scalar_one_or_none()
+
+
+async def require_scar_create(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Hold the live role and target grant until the creation or link commits."""
+    granted = await db.scalar(
+        select(RolePermission.id).select_from(User)
+        .join(RoleDefinition, RoleDefinition.id == User.role_id)
+        .join(RolePermission, RolePermission.role_id == RoleDefinition.id)
+        .where(User.user_id == user_id, User.is_active.is_(True), RoleDefinition.is_active.is_(True),
+               RolePermission.module == Module.SCAR, RolePermission.permission_level >= PermissionLevel.CREATE)
+        .with_for_update(read=True)
+    )
+    if granted is None:
+        raise HTTPException(403, "需要供应商整改建单权限")
+
+
+async def require_scar_target(
+    db: AsyncSession, scope: "RequestScope", user_id: uuid.UUID,
+    supplier_id: uuid.UUID, factory_id: uuid.UUID | None, line: str | None,
+) -> Supplier:
+    if scope.user.user_id != user_id or not is_factory_visible(factory_id, scope):
+        raise HTTPException(403, "无权在目标工厂创建 SCAR")
+    check_product_line_access(line, scope)
+    supplier = await supplier_reference.require_supplier(db, supplier_id, factory_id, line, user_id)
+    await require_scar_create(db, user_id)
+    return supplier
 
 
 async def stage_scar_draft(
@@ -120,13 +155,10 @@ async def stage_scar_draft(
     prior_scar_id: uuid.UUID | None = None,
     recurrence_at: datetime | None = None,
 ) -> SupplierSCAR:
-    # Validate supplier exists
-    supplier = await db.get(Supplier, supplier_id)
-    if not supplier:
-        raise ValueError("供应商不存在")
-    if factory_id is not None and supplier.factory_id != factory_id:
-        raise ValueError("供应商必须属于 SCAR 的工厂")
-    factory_id = factory_id or supplier.factory_id
+    if factory_id is None:
+        factory_id = await db.scalar(select(Supplier.factory_id).where(Supplier.supplier_id == supplier_id))
+    await supplier_reference.require_supplier(db, supplier_id, factory_id, product_line_code, user_id)
+    await require_scar_create(db, user_id)
     if source_type == "audit_finding":
         if not source_id or not draft_facts or not draft_facts.process_scope:
             raise ValueError("请提供供应商审核发现及对应审核过程")
@@ -237,6 +269,7 @@ async def create_scar(
 async def _create_scar_without_commit(
     db: AsyncSession,
     *,
+    scope: "RequestScope",
     supplier_id: uuid.UUID,
     source_type: str,
     source_id: uuid.UUID,
@@ -250,14 +283,10 @@ async def _create_scar_without_commit(
     draft_facts: SCARDraftFacts | None = None,
 ) -> SupplierSCAR:
     """Create SCAR without committing — caller must commit."""
-    supplier = await db.get(Supplier, supplier_id)
-    if not supplier:
-        raise ValueError("供应商不存在")
-    if factory_id is not None and supplier.factory_id != factory_id:
-        raise ValueError("供应商必须属于 SCAR 的工厂")
-
-    # Inherit factory_id from supplier if not provided
-    scar_factory_id = factory_id or supplier.factory_id
+    scar_factory_id = factory_id or await db.scalar(
+        select(Supplier.factory_id).where(Supplier.supplier_id == supplier_id)
+    )
+    await require_scar_target(db, scope, issued_by, supplier_id, scar_factory_id, product_line_code)
 
     for attempt in range(3):
         scar_no = await _next_scar_no(db)

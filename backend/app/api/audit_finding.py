@@ -300,6 +300,8 @@ async def register_finding_link(
     finding, plan = await _customer_finding(db, finding_id, scope, PermissionLevel.CREATE)
     try:
         return await customer_audit_evidence_service.record_finding_link(db, plan, finding, request, scope.user.user_id)
+    except PermissionError as error:
+        raise HTTPException(403, "无权关联该范围的 CAPA") from error
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
 
@@ -389,6 +391,8 @@ async def link_internal_finding_capa(
     await require_audit_access(db, scope, "internal", PermissionLevel.EDIT)
     try:
         return await internal_audit_finding_service.link_capa(db, plan, finding, request.capa_id, scope.user.user_id)
+    except PermissionError as error:
+        raise HTTPException(403, "无权关联该范围的 CAPA") from error
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
 
@@ -409,7 +413,10 @@ async def create_capa_from_finding(
         else:
             finding = await audit_service.lock_supplier_finding(db, plan, finding)
         if plan.audit_category == "internal" and finding.capa_ref_id:
-            capa = await internal_audit_finding_service.scoped_capa(db, plan, finding.capa_ref_id)
+            # A replay still returns the linked report identifier and number.
+            capa = await audit_service.authorized_finding_capa(
+                db, plan, finding.capa_ref_id, scope.user.user_id, PermissionLevel.CREATE,
+            )
         else:
             capa = await audit_service.create_capa_from_finding(db, finding, scope.user.user_id, parent_plan=plan)
         return {
@@ -417,5 +424,7 @@ async def create_capa_from_finding(
             "capa_id": str(capa.report_id),
             "document_no": capa.document_no,
         }
+    except PermissionError as error:
+        raise HTTPException(403, "无权在该范围创建 CAPA") from error
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

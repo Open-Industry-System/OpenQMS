@@ -18,7 +18,7 @@ from app.models.factory import UserFactory
 from app.models.product_line import ProductLine
 from app.models.role import UserProductLine
 from app.models.user import User
-from app.services.capa_current_access import current_module_access
+from app.services.capa_current_access import current_capa_actor_product_line, current_module_access
 from app.services.embedding_outbox import enqueue_embedding
 
 # ───────────────────────────────────────────────
@@ -912,6 +912,24 @@ async def close_audit_finding(
     return finding
 
 
+async def authorized_finding_capa(
+    db: AsyncSession, plan: AuditPlan, capa_id: uuid.UUID, user_id: uuid.UUID, required: PermissionLevel,
+):
+    """Resolve only link metadata in the locked plan's scope, including replays."""
+    await current_capa_actor_product_line(db, user_id, plan.factory_id, plan.product_line_code, required)
+    target = (await db.execute(
+        select(CAPAEightD.report_id, CAPAEightD.document_no, CAPAEightD.status)
+        .where(CAPAEightD.report_id == capa_id, CAPAEightD.factory_id == plan.factory_id,
+               CAPAEightD.product_line_code == plan.product_line_code)
+        .with_for_update()
+    )).one_or_none()
+    # The target lock can wait while a role or product-line grant is withdrawn.
+    await current_capa_actor_product_line(db, user_id, plan.factory_id, plan.product_line_code, required)
+    if target is None:
+        raise ValueError("关联 8D 必须属于同一工厂和产品线")
+    return target
+
+
 async def create_capa_from_finding(
     db: AsyncSession,
     finding: AuditFinding,
@@ -933,6 +951,9 @@ async def create_capa_from_finding(
     if finding.factory_id is None or product_line_code is None:
         raise ValueError("audit finding coordinates unavailable")
 
+    await current_capa_actor_product_line(
+        db, user_id, finding.factory_id, product_line_code, PermissionLevel.CREATE,
+    )
     year = datetime.now().year
     doc_no = await _generate_8d_no(db, year)
     title = f"【审核发现】{finding.clause_ref or ''} - {finding.description[:50]}"
@@ -973,6 +994,9 @@ async def create_capa_from_finding(
     )
     db.add(audit_log)
 
+    await current_capa_actor_product_line(
+        db, user_id, finding.factory_id, product_line_code, PermissionLevel.CREATE,
+    )
     try:
         await db.commit()
     except IntegrityError as e:

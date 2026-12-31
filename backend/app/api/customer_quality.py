@@ -1118,6 +1118,8 @@ async def create_scar_from_complaint_endpoint(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.CREATE:
+        raise HTTPException(403, "需要供应商整改建单权限")
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
@@ -1127,7 +1129,7 @@ async def create_scar_from_complaint_endpoint(
     _check_factory_access(complaint, scope)
     try:
         scar = await customer_quality_service.create_scar_from_complaint(
-            db, complaint_id, req.model_dump(), scope.user.user_id
+            db, complaint_id, req.model_dump(), scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1141,6 +1143,8 @@ async def create_scar_from_rma_endpoint(
     db: AsyncSession = Depends(get_db),
     scope: RequestScope = Depends(get_request_scope),
 ):
+    if await get_user_permission(scope.user, Module.SCAR, db) < PermissionLevel.CREATE:
+        raise HTTPException(403, "需要供应商整改建单权限")
     level = await get_user_permission(scope.user, Module.CUSTOMER_QUALITY, db)
     if level < PermissionLevel.CREATE:
         raise HTTPException(status_code=403, detail="需要 customer_quality 模块的 CREATE 权限")
@@ -1150,7 +1154,7 @@ async def create_scar_from_rma_endpoint(
     _check_factory_access(rma, scope)
     try:
         scar = await customer_quality_service.create_scar_from_rma(
-            db, rma_id, req.model_dump(), scope.user.user_id
+            db, rma_id, req.model_dump(), scope
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

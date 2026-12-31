@@ -199,6 +199,8 @@ async def test_create_capa_from_finding_success(monkeypatch):
     finding.audit_id = uuid.uuid4()
     finding.factory_id = uuid.uuid4()
     db.scalar = AsyncMock(return_value="AUDIT-LINE")
+    check_access = AsyncMock()
+    monkeypatch.setattr(audit_service, "current_capa_actor_product_line", check_access)
     # This unit checks mapping; real revision transactions are covered by T3 DB tests.
     from app.services import capa_d4_provenance
     record_revision = AsyncMock()
@@ -217,6 +219,7 @@ async def test_create_capa_from_finding_success(monkeypatch):
     assert capa.created_by == user_id
     assert capa.factory_id == finding.factory_id
     assert capa.product_line_code == "AUDIT-LINE"
+    check_access.assert_awaited_with(db, user_id, finding.factory_id, "AUDIT-LINE", audit_service.PermissionLevel.CREATE)
     record_revision.assert_awaited_once()
     assert finding.capa_ref_id == capa.report_id
     assert db.add.called

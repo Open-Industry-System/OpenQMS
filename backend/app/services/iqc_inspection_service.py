@@ -9,6 +9,7 @@ from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import lazyload, selectinload
 
+from app.core.deps import RequestScope
 from app.models.audit import AuditLog
 from app.models.capa import CAPAEightD
 from app.models.erp import ERPConnection, ERPPurchaseOrder, ERPSupplier
@@ -1018,6 +1019,7 @@ async def trigger_scar(
     inspection_id: uuid.UUID,
     user_id: uuid.UUID,
     scar_id: uuid.UUID | None = None,
+    *, scope: RequestScope,
 ) -> IqcInspection:
     inspection = await get_inspection(db, inspection_id, for_update=True)
     if not inspection:
@@ -1051,7 +1053,7 @@ async def trigger_scar(
         if receipt and receipt["verification_status"] == "verified":
             draft_facts = draft_facts.model_copy(update={"manufacturing_site": receipt["supplier_site"]})
         scar = await scar_service._create_scar_without_commit(
-            db,
+            db, scope=scope,
             supplier_id=inspection.supplier_id,
             factory_id=inspection.factory_id,
             product_line_code=inspection.product_line_code,

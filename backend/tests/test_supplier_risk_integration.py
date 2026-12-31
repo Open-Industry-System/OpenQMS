@@ -18,6 +18,7 @@ from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
+from tests.conftest import _scope_for
 from app.main import app
 from app.database import get_db
 from app.core.deps import get_request_scope, RequestScope
@@ -509,11 +510,11 @@ async def test_unchanged_alert_no_notification(
 
 @pytest.mark.asyncio
 async def test_create_scar_without_commit_flushes_only(
-    db, seed_supplier, admin_user
+    db, seed_supplier, admin_user, default_factory
 ):
     """_create_scar_without_commit produces a scar_id after flush without commit."""
     scar = await _create_scar_without_commit(
-        db,
+        db, scope=_scope_for(admin_user, default_factory),
         supplier_id=seed_supplier.supplier_id,
         source_type="risk_alert",
         source_id=uuid.uuid4(),
@@ -544,7 +545,7 @@ async def test_create_scar_without_commit_sets_capa_ref_id(
     await db.flush()
 
     scar = await _create_scar_without_commit(
-        db,
+        db, scope=_scope_for(admin_user, default_factory),
         supplier_id=seed_supplier.supplier_id,
         source_type="capa",
         source_id=capa.report_id,
@@ -559,10 +560,10 @@ async def test_create_scar_without_commit_sets_capa_ref_id(
 
 @pytest.mark.asyncio
 async def test_create_scar_without_commit_capa_ref_defaults_none(
-    db, seed_supplier, admin_user
+    db, seed_supplier, admin_user, default_factory
 ):
     scar = await _create_scar_without_commit(
-        db,
+        db, scope=_scope_for(admin_user, default_factory),
         supplier_id=seed_supplier.supplier_id,
         source_type="risk_alert",
         source_id=uuid.uuid4(),
@@ -599,7 +600,7 @@ async def test_create_capa_without_commit_flushes_only(
 
 @pytest.mark.asyncio
 async def test_scar_creation_failure_rolls_back_alert(
-    db, seed_open_alert, admin_user, monkeypatch
+    db, seed_open_alert, admin_user, default_factory, monkeypatch
 ):
     """If _create_scar_without_commit raises, the alert remains unchanged."""
     original_status = seed_open_alert.status
@@ -610,7 +611,7 @@ async def test_scar_creation_failure_rolls_back_alert(
 
     with pytest.raises(RuntimeError, match="SCAR creation failed"):
         await create_scar_from_alert(
-            db, seed_open_alert.alert_id, admin_user.user_id
+            db, seed_open_alert.alert_id, admin_user.user_id, scope=_scope_for(admin_user, default_factory)
         )
 
     result = await db.execute(
