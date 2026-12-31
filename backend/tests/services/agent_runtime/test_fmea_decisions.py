@@ -41,7 +41,8 @@ def test_only_verified_causal_statements_determine_scope(text, expected):
 @pytest.mark.requires_db
 @pytest.mark.asyncio
 @pytest.mark.parametrize("r6_delivery", [automatic.case(automatic.DESIGN)], indirect=True, ids=["design"])
-async def test_review_serializes_choices_and_binds_confirmation_to_new_approval(r6_delivery, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("relink", [False, True])
+async def test_review_serializes_choices_and_binds_confirmation_to_new_approval(r6_delivery, monkeypatch, tmp_path, relink):  # noqa: F811
     c = r6_delivery
     await automatic.prepare(c, monkeypatch, tmp_path)
     await automatic.adopt(c, automatic.DESIGN)
@@ -77,6 +78,14 @@ async def test_review_serializes_choices_and_binds_confirmation_to_new_approval(
     assert prior["status"] == "stale" and not prior["canDecide"] and prior["canResolve"]
     assert prior["revision"] == "approved" and prior["latestVersionId"] == str(approved.version_id)
     assert (await save("resolved", 2, latestVersionId=str(uuid4()))).status_code == 409
+    if relink:
+        for confirm in (False, True):
+            candidate, = [row for row in (await automatic.overview(c))["candidates"] if row["type"] == "DFMEA"]
+            assert (await automatic.map_file(c, candidate, confirm=confirm)).status_code == 200
+            history, = (await automatic.overview(c))["items"]
+            assert not history["canResolve"] and not history["canDecide"]
+            assert (await save("resolved", 2, latestVersionId=prior["latestVersionId"])).status_code == 409
+        return
     assert (await save("resolved", 2, latestVersionId=prior["latestVersionId"])).status_code == 200
     final, = (await automatic.overview(c))["items"]
     assert not final["canResolve"]
@@ -194,3 +203,75 @@ async def test_automatic_search_miss_is_visible_and_cannot_spend_budget_twice(r6
     async with c.session() as db:
         releases = await db.scalars(select(AgentPfmeaImpactReceipt).where(AgentPfmeaImpactReceipt.kind == "release"))
         assert all("missing" not in str(row.payload).lower() for row in releases)
+
+
+@pytest.mark.ci_r5_native
+@pytest.mark.requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize("r6_delivery", [automatic.case(automatic.MIXED)], indirect=True, ids=["links"])
+async def test_employee_mapping_cannot_grant_or_redirect_model_access(r6_delivery, monkeypatch, tmp_path):  # noqa: F811
+    from dataclasses import replace
+
+    from app.models.agent_pfmea_impact import FmeaImpactMapping
+    from app.models.agent_plugin import AgentPluginGrant
+    from app.models.role import RolePermission
+    from app.models.supplier import SupplierPPAPSubmission
+
+    c = r6_delivery
+    await automatic.prepare(c, monkeypatch, tmp_path, confirm=False)
+    await automatic.adopt(c, automatic.MIXED)
+    await automatic.scan(c)
+    assert not c.witness.a.actions
+    pilot = c.app.state.r7_impact_pilot
+    report, = pilot.automation.reports
+    limited = report.model_copy(update={"fmea_ids": (c.targets["DFMEA"],)})
+    c.app.state.r7_impact_pilot = replace(pilot, automation=pilot.automation.model_copy(update={"reports": (limited,)}))
+    choices = {row["type"]: row for row in (await automatic.overview(c))["candidates"]}
+    design, process = choices["DFMEA"], choices["PFMEA"]
+    assert design["enrolled"] and not process["enrolled"]
+    assert (await automatic.map_file(c, {**process, "fmeaId": design["fmeaId"]})).status_code == 409
+    assert (await automatic.map_file(c, process)).status_code == 200
+    assert (await automatic.map_file(c, process)).status_code == 409
+    await automatic.scan(c)
+    assert not c.witness.a.actions
+
+    async def permission(module, level):
+        async with c.session() as db:
+            await db.execute(update(RolePermission).where(RolePermission.role_id == c.role_id,
+                RolePermission.module == module).values(permission_level=level))
+            await db.commit()
+
+    await permission("capa", 1)
+    assert not any(row["canChange"] for row in (await automatic.overview(c))["candidates"])
+    assert (await automatic.map_file(c, design)).status_code == 404
+    await permission("capa", 3)
+    await permission("ppap", 0)
+    assert (await automatic.overview(c))["candidates"] == []
+    assert (await automatic.map_file(c, design)).status_code == 404
+    c.app.state.r7_impact_pilot = pilot
+    await automatic.scan(c)
+    assert not c.witness.a.actions
+    await permission("ppap", 3)
+
+    process, = [row for row in (await automatic.overview(c))["candidates"] if row["confirmed"]]
+    assert (await automatic.map_file(c, process, confirm=False)).status_code == 200
+    await automatic.scan(c)
+    assert not c.witness.a.actions
+    assert (await automatic.map_file(c, design)).status_code == 200
+    async with c.session() as db:
+        rows = (await db.scalars(select(FmeaImpactMapping).where(
+            FmeaImpactMapping.fmea_id == c.targets["PFMEA"]).order_by(FmeaImpactMapping.sequence))).all()
+        assert [r.confirmed for r in rows] == [True, False]
+        await db.execute(update(AgentPluginGrant).where(
+            AgentPluginGrant.installation_id == pilot.installation_id,
+            AgentPluginGrant.object_ids.contains([str(c.targets["DFMEA"])]),
+        ).values(enabled=False))
+        await db.commit()
+    await automatic.scan(c)
+    assert not c.witness.a.actions
+    async with c.session() as db:
+        await db.execute(update(SupplierPPAPSubmission).where(
+            SupplierPPAPSubmission.submission_id == c.submission_id).values(drawing_revision="C"))
+        await db.commit()
+    assert (await automatic.overview(c))["candidates"] == []
+    assert not c.witness.a.bodies

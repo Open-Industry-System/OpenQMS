@@ -6,6 +6,9 @@ from sqlalchemy import update
 
 from app.api import capa_r6, pfmea_impact_tasks
 from app.config import settings
+from app.models.apqp import APQPProject
+from app.models.capa import CAPAEightD
+from app.models.supplier import Supplier, SupplierPPAPSubmission
 from app.models.fmea import FMEADocument
 from app.models.role import RolePermission
 from app.models.user import User
@@ -79,7 +82,7 @@ def _recommend(context):
     }
 
 
-async def prepare(c, monkeypatch, tmp_path):
+async def prepare(c, monkeypatch, tmp_path, *, confirm=True):
     from tests.e2e import test_r7_pfmea_impact_process as runtime
 
     c.app.include_router(capa_r6.router)
@@ -99,7 +102,7 @@ async def prepare(c, monkeypatch, tmp_path):
     c.targets = {}
     async with c.session() as db:
         await db.execute(update(RolePermission).where(RolePermission.role_id == c.role_id,
-            RolePermission.module == "fmea").values(permission_level=3))
+            RolePermission.module.in_(("fmea", "planning", "ppap"))).values(permission_level=3))
         await db.execute(update(User).where(User.user_id == c.user_id).values(display_name="质量工程师"))
         for kind, number, title in (("DFMEA", "012", "支架连接结构"), ("PFMEA", "004", "支架总成装配")):
             doc = FMEADocument(
@@ -111,6 +114,24 @@ async def prepare(c, monkeypatch, tmp_path):
             await db.flush()
             await _create_fmea_version_no_commit(db, doc, "approve", "初版批准", c.admin_user_id)
             c.targets[kind] = doc.fmea_id
+        report = await db.get(CAPAEightD, c.report_id)
+        report.gate_evidence = {"part_no": "BRK-12", "part_revision": "B", "lot_no": "BRK-LOT-23"}
+        supplier = Supplier(factory_id=c.factory_id, created_by=c.admin_user_id, supplier_no="BRK-01", name="支架供应商", short_name="支架")
+        db.add(supplier)
+        await db.flush()
+        submission = SupplierPPAPSubmission(factory_id=c.factory_id, product_line_code=c.line,
+            supplier_id=supplier.supplier_id, ppap_no="PPAP-BRK-12", part_no="BRK-12", part_name="支架",
+            drawing_revision="B", submission_level=3, status="approved", approved_by=c.admin_user_id,
+            approved_at=datetime.now(UTC), created_by=c.admin_user_id)
+        db.add(submission)
+        await db.flush()
+        project = APQPProject(factory_id=c.factory_id, created_by=c.admin_user_id, product_line_code=c.line,
+            project_code="APQP-BRK-12", project_name="支架总成开发", product_name="支架总成",
+            ppap_submission_id=submission.submission_id, dfmea_id=c.targets["DFMEA"], pfmea_id=c.targets["PFMEA"])
+        db.add(project)
+        await db.flush()
+        c.project_id = project.project_id
+        c.submission_id = submission.submission_id
         await db.commit()
     runtime._serve_model(c.witness.a)
     monkeypatch.setattr(runtime, "_recommend", _recommend)
@@ -125,6 +146,18 @@ async def prepare(c, monkeypatch, tmp_path):
     path.write_text(json.dumps(policy))
     c.app.state.r7_impact_pilot = load_impact_pilot(str(path), enabled=True, runtime_enabled=True, tenant_mode="dev")
     assert c.app.state.r7_impact_pilot
+    if confirm:
+        links = (await overview(c))["candidates"]
+        assert len(links) == 2
+        for link in links:
+            saved = await map_file(c, link)
+            assert saved.status_code == 200, saved.text
+
+
+async def map_file(c, link, *, confirm=True):
+    return await c.client.post(f"/api/capa/{c.report_id}/pfmea-impact/mappings", json={
+        "fmeaId": link["fmeaId"], "versionId": link["versionId"], "token": link["token"], "confirm": confirm,
+    })
 
 
 async def adopt(c, root):

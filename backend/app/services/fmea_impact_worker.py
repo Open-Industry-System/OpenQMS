@@ -14,6 +14,7 @@ from app.services.agent.assistant_capacity import AssistantBusy, impact_batch_sl
 from app.services.agent_runtime import pfmea_impact_tasks as tasks
 from app.services.agent_runtime.pfmea_impact_runtime import launch_impact_task
 from app.services.capa_impact_material import read_material
+from app.services.fmea_impact_mapping import require_mapping
 from app.services.fmea_impact_projection import read_approved_target
 from app.services.fmea_impact_routing import classify, request_key
 from app.state_machines.eightd_state import is_capa_open_value
@@ -23,8 +24,10 @@ logger = logging.getLogger(__name__)
 
 async def _prepare(db, actor, pilot, material, target):
     auto = pilot.automation
+    report = await tasks._report_scope(db, actor, material.binding.report_id)
+    mapping_id = await require_mapping(db, actor, report, target)
     for attempt in range(2):
-        key = request_key(material, target, auto, attempt)
+        key = request_key(material, target, auto, attempt, mapping_id)
         prior = (await db.execute(select(AgentTask.task_id, AgentTask.status).where(
             AgentTask.initiator_id == auto.actor_id, AgentTask.request_key == key,
         ))).one_or_none()

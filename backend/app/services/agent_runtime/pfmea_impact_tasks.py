@@ -210,19 +210,22 @@ async def _lock_business_sources(db, request, scope, capa):
 
 
 async def automatic_indices(db, request, scope, material, target):
+    from app.services.fmea_impact_mapping import require_mapping
     from app.services.fmea_impact_routing import classify, request_key
     from app.state_machines.eightd_state import is_capa_open_value
 
+    auto = getattr(db.info.get("r7_impact_pilot"), "automation", None)
     if not request.request_key.startswith("auto-v1:"):
-        if target.fmea_type != "PFMEA":
+        if target.fmea_type != "PFMEA" or (auto and auto.targets(request.report_id) is not None):
             raise ImpactTaskUnavailable()
         return ()
-    auto = db.info["r7_impact_pilot"].automation
     report = await _report_scope(db, scope, request.report_id)
     if (not auto or auto.actor_id != scope.user.user_id or not is_capa_open_value(report.status)
             or request.fmea_id not in (auto.targets(report.report_id) or ())
-            or request.model_deployment_id != auto.deployment_id
-            or request.request_key not in {request_key(material, target, auto, i) for i in range(2)}):
+            or request.model_deployment_id != auto.deployment_id):
+        raise ImpactTaskUnavailable()
+    mapping_id = await require_mapping(db, scope, report, target)
+    if request.request_key not in {request_key(material, target, auto, i, mapping_id) for i in range(2)}:
         raise ImpactTaskUnavailable()
     indices = classify(material.root_cause).get(target.fmea_type)
     if not indices:

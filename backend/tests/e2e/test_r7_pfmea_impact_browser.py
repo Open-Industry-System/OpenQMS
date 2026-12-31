@@ -179,7 +179,7 @@ async def _run_browser(c, employee, nonce, tmp_path, spec, **fields):
 @pytest.mark.parametrize("r6_delivery", [automatic.case(automatic.MIXED)], indirect=True, ids=["mixed"])
 async def test_real_employee_browser_r7_auto_impact(r6_delivery, tmp_path, monkeypatch):  # noqa: F811
     c = r6_delivery
-    await automatic.prepare(c, monkeypatch, tmp_path)
+    await automatic.prepare(c, monkeypatch, tmp_path, confirm=False)
     caps = await c.client.get("/api/capa/capabilities")
     assert caps.status_code == 200 and caps.json()["fmea_impact_enabled"]
     status = await automatic.overview(c)

@@ -3,12 +3,13 @@ import { App } from "antd";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getImpactOverview, pfmeaImpactClient, saveImpactDecision } from "../../api/pfmeaImpact";
+import { getImpactOverview, pfmeaImpactClient, saveImpactDecision, setImpactMapping } from "../../api/pfmeaImpact";
 import type { FileImpact } from "../../types/fmeaImpact";
+import { ImpactHandoff } from "../fmea/ImpactHandoff";
 import { useFmeaImpact } from "./FmeaImpactCard";
 
 vi.mock("../../api/pfmeaImpact", () => ({
-  getImpactOverview: vi.fn(), saveImpactDecision: vi.fn(), pfmeaImpactClient: { readEvidence: vi.fn() },
+  getImpactOverview: vi.fn(), saveImpactDecision: vi.fn(), setImpactMapping: vi.fn(), pfmeaImpactClient: { readEvidence: vi.fn() },
 }));
 
 function Report() {
@@ -36,6 +37,26 @@ const saved = { by: "郑工", reason: "查验记录", at: "2026-12-28T00:00:00Z"
 describe("Report FMEA impact", () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.useRealTimers());
+
+  it("confirms one approved document without granting runtime access and hides revoked links", async () => {
+    const candidate = {
+      ...design, versionId: "v1", versionLabel: "v1.0", basis: "图纸 B → APQP 055",
+      token: "first", confirmed: false, canChange: true, enrolled: false,
+    };
+    vi.mocked(getImpactOverview).mockResolvedValueOnce({ enabled: true, candidates: [
+      candidate, { ...candidate, documentNo: "DF-02", token: "second", canChange: false },
+    ] }).mockResolvedValue({ enabled: false });
+    vi.mocked(setImpactMapping).mockResolvedValue(undefined);
+    open();
+    expect(await screen.findByText("FMEA · 2 份待确认关联")).toBeVisible();
+    expect(screen.getAllByText(/待宿主登记/)).toHaveLength(2);
+    expect(screen.getAllByText(/图纸 B/)).toHaveLength(2);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "确认关联" })); });
+    expect(setImpactMapping).toHaveBeenCalledWith("report", {
+      fmeaId: "doc-1", versionId: "v1", token: "first", confirm: true,
+    }, expect.any(AbortSignal));
+    expect(screen.queryByText(/图纸 B/)).toBeNull();
+  });
 
   it("requires a reason and records only the chosen file", async () => {
     vi.mocked(getImpactOverview).mockResolvedValueOnce({ enabled: true, items: [design, process] })
@@ -76,6 +97,25 @@ describe("Report FMEA impact", () => {
       taskId: "design", resultId: "first", choice: "resolved", reason: "新记录",
       latestVersionId: "new-approval", expectedCount: 1,
     }, expect.any(AbortSignal));
+  });
+
+  it("only displays the selected current update in the editor and clears it after revocation", async () => {
+    vi.useFakeTimers();
+    const source = { reportId: "report", taskId: design.taskId, resultId: "first", versionId: "approved" };
+    const file: FileImpact = { ...design, latestVersionId: source.versionId, decisions: [{ ...saved, choice: "update" }] };
+    vi.mocked(getImpactOverview)
+      .mockResolvedValueOnce({ enabled: true, items: [{ ...file, latestVersionId: "newer" }] })
+      .mockResolvedValueOnce({ enabled: true, reportNo: "8D-0042", items: [process, file] })
+      .mockResolvedValue({ enabled: false });
+    await act(async () => {
+      render(<MemoryRouter><ImpactHandoff source={source} fmeaId="doc-1" /></MemoryRouter>);
+    });
+    expect(screen.queryByText(/动态校验/)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+    expect(screen.getByText(/建议调整 · 动态校验/)).toBeInTheDocument();
+    expect(screen.getByText(/修订说明 · 查验记录/)).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+    expect(screen.queryByText(/动态校验|8D-0042|查验记录/)).toBeNull();
   });
 
   it("announces newly completed files only once across a temporary empty poll", async () => {

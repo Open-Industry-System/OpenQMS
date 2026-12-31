@@ -42,6 +42,12 @@ test('已采纳措施触发两类评估，分别决策、正式开启修订、�
   const save = drawer.getByRole('button', { name: '保存决定' });
   const prompt = page.getByText('FMEA 影响评估已完成，请查看报告中的建议。');
   await expect(card).toContainText('D5', { timeout: 15000 });
+  await expect(card.getByText(/图纸 B → 已批准 PPAP PPAP-BRK-12/)).toHaveCount(2);
+  for (const [index, number] of ['DFMEA-BRK-012', 'PFMEA-BRK-004'].entries()) {
+    const candidate = card.getByRole('article', { name: `适用文件 ${number}` });
+    await candidate.getByRole('button', { name: '确认关联' }).click();
+    await expect(card).toContainText(`适用文件 · 已确认 ${index + 1} / 2`);
+  }
   await advance('adopt');
   await expect(prompt).toBeVisible({ timeout: 120000 });
   await expect(card).toContainText('2 份待决策', { timeout: 120000 });
@@ -71,6 +77,10 @@ test('已采纳措施触发两类评估，分别决策、正式开启修订、�
   await advance('check');
   await drawer.getByRole('button', { name: '前往 FMEA 修订' }).click();
   await expect(page).toHaveURL(new RegExp(`/fmea/${input.design}$`));
+  await expect(page.getByText(/8D 修订建议 · 8D-2026-0268 · 基于 v1.0/)).toBeVisible();
+  await page.getByText(/查看已验证根因、措施及建议/).click();
+  await expect(page.getByText(/建议调整 · 增加振动耐久后的残余扭矩验证/)).toBeVisible();
+  await expect(page.getByText(/建议调整 · 增加工单与扭矩程序匹配校验/)).toHaveCount(0);
   await page.getByRole('button', { name: '开启修订' }).click();
   await page.getByLabel('填写退回或修订原因').fill('依据 8D-2026-0268 补充振动耐久后的残余扭矩验证。');
   await page.getByRole('button', { name: '创建草稿' }).click();
