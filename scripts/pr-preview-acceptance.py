@@ -1175,46 +1175,98 @@ def plan_signal(body):
     return digest, bool(POLICY['SPECIAL_PLAN'].search(body or ''))
 
 
-def revoke_from_event(api, name, event, summary):
-    """Invalidate only when a trusted event identifies changed evidence."""
-    if event.get('repository', {}).get('full_name') != api.repo:
-        return None
+ACCEPT_COMMAND = re.compile(r'/preview-accept ([0-9a-f]{40}) [1-9][0-9]* ([0-9a-f]{64})(?: [0-9a-f]{32})?')
+
+
+def comment_target(api, event, summary):
+    """Read-only admission. An edited or deleted signature may need a hold
+    even when a newer edit has already replaced the live comment.
+    """
+    issue, comment = event.get('issue') or {}, event.get('comment') or {}
+    number, comment_id = issue.get('number'), comment.get('id')
+    author, sender = comment.get('user') or {}, event.get('sender') or {}
     action = event.get('action')
-    changes = event.get('changes') or {}
-    if name == 'pull_request_target' and action in {'edited', 'reopened'}:
-        pr = event['pull_request']
-        if (action == 'edited' and 'base' not in changes
-                and ('body' not in changes
-                     or plan_signal(changes['body'].get('from')) == plan_signal(pr.get('body')))):
-            return None
-    elif name == 'issue_comment' and action in {'edited', 'deleted'}:
-        issue = event.get('issue') or {}
-        number = issue.get('number')
-        comment = event.get('comment') or {}
-        prior = (changes.get('body') or {}).get('from') or ''
-        commands = confirmation_commands((prior + '\n' + (comment.get('body') or '')).splitlines())
-        if 'pull_request' not in issue or type(number) is not int or number < 1 or not commands:
-            return None
-        # The command is only a hint. Never write to a SHA supplied in a comment.
-        try:
-            pr = api.get(f'/pulls/{number}')
-        except (ValueError, subprocess.CalledProcessError, RateLimitExceeded, KeyboardInterrupt):
-            warning = f'PR #{number} 无法读取受信当前提交以撤销旧验收，需人工阻止合并'
-            print(warning, file=sys.stderr, flush=True)
-            summary.append(warning)
-            raise
-    else:
+    if (event.get('repository', {}).get('full_name') != api.repo
+            or action not in {'created', 'edited', 'deleted'} or 'pull_request' not in issue
+            or type(number) is not int or not 0 < number < 10**9
+            or type(comment_id) is not int or not 0 < comment_id < 2**63
+            or author.get('type') != 'User' or sender.get('type') != 'User'
+            or not re.fullmatch(r'[A-Za-z0-9-]+', sender.get('login') or '')):
         return None
-    if not current_repository_head(pr, api.repo):
+    body = comment.get('body') or ''
+    prior = ((event.get('changes') or {}).get('body') or {}).get('from') or ''
+    before = body if action == 'deleted' else prior if action == 'edited' else ''
+    after = '' if action == 'deleted' else body
+
+    def signatures(text):
+        return {match.groups() for line in confirmation_commands(text.splitlines())
+                if (match := ACCEPT_COMMAND.fullmatch(line))}
+
+    removed, current = signatures(before), signatures(after)
+    if not (removed or current):
         return None
-    batch = StatusBatch(api, pr)
+    permission = api.get(f'/collaborators/{sender["login"]}/permission', retry=False)
+    if permission.get('permission') not in {'write', 'maintain', 'admin'}:
+        return None
+    try:
+        pr = api.get(f'/pulls/{number}', retry=False)
+    except (ValueError, subprocess.CalledProcessError, RateLimitExceeded, KeyboardInterrupt):
+        warning = f'PR #{number} 无法读取受信当前提交以撤销旧验收，需人工阻止合并'
+        print(warning, file=sys.stderr, flush=True)
+        summary.append(warning)
+        raise
+    if pr.get('number') != number or not current_repository_head(pr, api.repo):
+        return None
+    signature = pr['head']['sha'], plan_signal(pr.get('body'))[0]
+    revoke = signature in removed
+    if not revoke:
+        if (signature not in current or not author.get('id') or author['id'] != sender.get('id')
+                or author.get('login') != sender.get('login')):
+            return None
+        live = api.get(f'/issues/comments/{comment_id}', retry=False)
+        if (live.get('issue_url') != f'https://api.github.com/repos/{api.repo}/issues/{number}'
+                or any(not comment.get(k) or live.get(k) != comment[k]
+                       for k in ('id', 'body', 'created_at', 'updated_at'))
+                or (live.get('user') or {}).get('id') != author['id']):
+            return None
+    return pr, revoke
+
+
+def stale_comment_run(api):
+    run = api.get(f'/actions/runs/{int(os.environ["GITHUB_RUN_ID"])}', retry=False)
+    return not 0 <= time.time() - epoch(run['created_at']) < 900
+
+
+def reconcile_event(api, name, event, summary):
+    """Never enumerate other PRs for a comment or PR event."""
+    if event.get('repository', {}).get('full_name') != api.repo:
+        return
     if name == 'issue_comment':
-        digest, _ = plan_signal(pr.get('body'))
-        command = rf'/preview-accept {batch.sha} [1-9][0-9]* {digest}(?: [0-9a-f]{{32}})?'
-        if not digest or not any(re.fullmatch(command, candidate) for candidate in commands):
-            return None
-    batch.revoke_acceptance(summary)
-    return pr['number'], batch.sha
+        target = comment_target(api, event, summary)
+        if not target:
+            return
+        pr, revoke = target
+    else:
+        pr = event['pull_request']
+        if not current_repository_head(pr, api.repo):
+            return
+        changes = event.get('changes') or {}
+        revoke = event['action'] == 'reopened' or (event['action'] == 'edited' and (
+            'base' in changes or ('body' in changes
+            and plan_signal(changes['body'].get('from')) != plan_signal(pr.get('body')))))
+    revoked = None
+    if revoke:
+        StatusBatch(api, pr).revoke_acceptance(summary)
+        revoked = pr['number'], pr['head']['sha']
+    if name == 'issue_comment':
+        if stale_comment_run(api):
+            return  # Late delivery may withdraw evidence but cannot grant approval.
+    else:
+        current = api.get(f'/pulls/{pr["number"]}')
+        if not current_repository_head(current, api.repo) or current['head']['sha'] != pr['head']['sha']:
+            return
+        pr = current
+    reconcile_rows(api, [pr], summary, revoked)
 
 
 def hold_unchecked(api, rows, summary, revoked):
@@ -1366,6 +1418,7 @@ def reconcile(api, pr, summary):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--check-comment', action='store_true')
     parser.add_argument('--deployment-pr', type=int)
     parser.add_argument('--deployment-sha')
     parser.add_argument('--deployment-result', choices=['started', 'failure', 'cancelled'])
@@ -1375,6 +1428,14 @@ def main():
     parser.add_argument('--cleanup-result', choices=['success', 'failure', 'cancelled'])
     args = parser.parse_args()
     api = API()
+    if args.check_comment:
+        if os.environ['GITHUB_EVENT_NAME'] != 'issue_comment':
+            parser.error('expected an issue_comment event')
+        target = comment_target(api, json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), [])
+        if target and (target[1] or not stale_comment_run(api)):
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                output.write('authorized=true\n')
+        return
     if args.shared_publication_notice is not None:
         shared_publication_notice(api, json.loads(args.shared_publication_notice.read_text()))
         return
@@ -1398,10 +1459,9 @@ def main():
             ci_head = run['head_sha']
     try:
         event_name = os.getenv('GITHUB_EVENT_NAME')
-        revoked = None
         if event_name in {'pull_request_target', 'issue_comment'}:
-            revoked = revoke_from_event(api, event_name, json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()),
-                                        summary)
+            reconcile_event(api, event_name, json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()), summary)
+            return
         try:
             rows = api.pages('/pulls?state=open&base=main')
         except (RateLimitExceeded, KeyboardInterrupt, ValueError, OSError, subprocess.CalledProcessError):
@@ -1409,7 +1469,7 @@ def main():
             print(warning, file=sys.stderr, flush=True)
             summary.append(warning)
             raise
-        reconcile_rows(api, (pr for pr in rows if ci_head is None or pr['head']['sha'] == ci_head), summary, revoked)
+        reconcile_rows(api, (pr for pr in rows if ci_head is None or pr['head']['sha'] == ci_head), summary)
     finally:
         if summary:
             with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:

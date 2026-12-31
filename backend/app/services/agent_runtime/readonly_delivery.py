@@ -51,7 +51,7 @@ async def get_capa_context(db: AsyncSession, identity: RuntimeIdentity,
     payload = await capa_agent_projection.build_masked_d4_projection(target_id, binding=current.binding)
     # Recheck full identity after the query, with the established mutation fence
     # and before adding any dirty receipt/audit ORM objects.
-    current = await runtime_access.lock_runtime_identity(db, current)
+    current = await runtime_access.lock_runtime_identity(db, current, final=True)
     _admit(current)
     # Compare with the exact product line used by this final authorization,
     # never a subsequent target reread or the user's broader ALL scope.
@@ -88,7 +88,7 @@ def _require_evidence_object(identity: RuntimeIdentity, capability: str, object_
 
 
 async def list_evidence_objects(db: AsyncSession, identity: RuntimeIdentity, capability: str) -> dict:
-    current = await runtime_access.refresh_runtime_identity(db, identity)
+    current = await runtime_access.lock_runtime_identity(db, identity, final=True)
     runtime_access.require_capability(current, capability)
     runtime_access.require_delivery(current, "internal", "masked")
     return {"object_ids": sorted(current.evidence_objects.get(capability, ()))}
@@ -100,7 +100,7 @@ async def get_evidence_context(db: AsyncSession, identity: RuntimeIdentity, capa
     _require_evidence_object(current, capability, object_id)
     factory, line = current.task.factory_id, current.target_product_line_code
     body = await evidence_readers.read_evidence(current.binding, capability, object_id, factory, line, lookup)
-    current = await runtime_access.lock_runtime_identity(db, current)
+    current = await runtime_access.lock_runtime_identity(db, current, final=True)
     _require_evidence_object(current, capability, object_id)
     if (factory, line) != (current.task.factory_id, current.target_product_line_code):
         raise PermissionError("Evidence source unavailable")
@@ -204,7 +204,7 @@ async def _save_output(db: AsyncSession, identity: RuntimeIdentity, body, *, eve
         current.task.target_capa_id, generation, current.run.lease_epoch)
     # Receipt reads can wait: full fresh authority is the final pre-mutation
     # boundary, including on an idempotent response. No dirty objects yet.
-    current = await runtime_access.refresh_runtime_identity(db, current)
+    current = await runtime_access.lock_runtime_identity(db, current, final=True)
     _admit(current)
     for receipt in receipts:
         _recognized_source(receipt, current.task.task_id, current.run.run_id,

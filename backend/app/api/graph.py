@@ -12,9 +12,10 @@ from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.database import get_db
 from app.graph.deps import get_graph_repository
 from app.graph.repository import FMEAGraphRepository
-from app.graph.similarity import graph_slot
+from app.graph.similarity import MAX_QUERY, graph_slot
 from app.models.fmea import FMEADocument
 from app.schemas.recommendation import SimilarNodeMatch, SimilarNodesRequest, SimilarNodesResponse
+from app.services.graph_projection_service import ALLOWED_NODE_TYPES
 from app.services.recommendation_scope import resolve_product_line_codes
 
 
@@ -151,8 +152,8 @@ async def cause_chain(
 
 @router.get("/similar", response_model=list[SimilarNodeOut])
 async def similar_nodes(
-    node_type: str = Query(..., description="节点类型，如 FailureMode"),
-    name_keyword: str = Query(..., min_length=1, description="名称关键词"),
+    node_type: str = Query(..., max_length=64, description="节点类型，如 FailureMode"),
+    name_keyword: str = Query(..., min_length=1, max_length=MAX_QUERY, description="名称关键词"),
     product_line_code: str = Query(..., min_length=1, description="产品线代码（必填，租户隔离）"),
     limit: int = Query(20, ge=1, le=100),
     repo: FMEAGraphRepository = Depends(get_graph_repository),
@@ -167,11 +168,14 @@ async def similar_nodes(
     name_keyword = name_keyword.strip()
     if not product_line_code:
         raise HTTPException(status_code=422, detail="product_line_code cannot be empty")
-    if not name_keyword:
-        raise HTTPException(status_code=422, detail="name_keyword cannot be empty")
+    if node_type not in ALLOWED_NODE_TYPES:
+        raise HTTPException(status_code=422, detail="unsupported node_type")
+    if not name_keyword or "\0" in name_keyword:
+        raise HTTPException(status_code=422, detail="invalid name_keyword")
     if not await resolve_product_line_codes("current_product_line", product_line_code, db, scope):
         raise HTTPException(status_code=403, detail="No access to this product line")
-    return await repo.find_similar_nodes(node_type, name_keyword, product_line_code, limit)
+    async with graph_slot(db, scope.user.user_id):
+        return await repo.find_similar_nodes(node_type, name_keyword, product_line_code, limit)
 
 
 @router.get("/stats", response_model=CrossFmeaStatsOut)
@@ -190,7 +194,8 @@ async def cross_fmea_stats(
         raise HTTPException(status_code=422, detail="product_line_code cannot be empty")
     if not await resolve_product_line_codes("current_product_line", product_line_code, db, scope):
         raise HTTPException(status_code=403, detail="No access to this product line")
-    return await repo.get_cross_fmea_stats(product_line_code)
+    async with graph_slot(db, scope.user.user_id):
+        return await repo.get_cross_fmea_stats(product_line_code)
 
 
 @router.get("/global-stats", response_model=GlobalStatsOut, response_model_exclude_none=True)
@@ -212,7 +217,8 @@ async def global_stats(
             detail="product_line_code is not accepted for global stats",
         )
     codes = await resolve_product_line_codes("global", None, db, scope)
-    raw = await repo.get_global_stats(codes)
+    async with graph_slot(db, scope.user.user_id):
+        raw = await repo.get_global_stats(codes)
     return _sanitize_global_stats(raw)
 
 

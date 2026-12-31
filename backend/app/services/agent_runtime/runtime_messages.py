@@ -36,10 +36,8 @@ def _batch_id(identity: RuntimeIdentity, first_sequence: int) -> UUID:
 
 
 async def _final_authority(db: AsyncSession, identity: RuntimeIdentity) -> RuntimeIdentity:
-    # Role, memberships and grants do not share the business row locks. Recheck
-    # after the message read, before any dirty ORM values could be overwritten
-    # by populate_existing, and before any restricted material leaves the service.
-    current = await runtime_access.refresh_runtime_identity(db, identity)
+    # Fence after reading, before dirty ORM values or restricted output.
+    current = await runtime_access.lock_runtime_identity(db, identity, final=True)
     _delivery(current)
     return current
 
@@ -178,8 +176,8 @@ async def get_message_history(db: AsyncSession, identity: RuntimeIdentity,
     # then verify the signed identity and the same watermark before release.
     current = await runtime_access.refresh_runtime_identity(db, identity)
     _delivery(current)
-    accepted = current.run.accepted_message_seq
-    await require_accepted_prefix(db, current.task.task_id, accepted)
+    task_id, accepted = current.task.task_id, current.run.accepted_message_seq
+    await require_accepted_prefix(db, task_id, accepted)
     with db.no_autoflush:
         rows = [] if request.after_sequence >= accepted else list((await db.scalars(
             select(AgentTaskMessage).where(AgentTaskMessage.task_id == current.task.task_id,
@@ -189,7 +187,7 @@ async def get_message_history(db: AsyncSession, identity: RuntimeIdentity,
     if rows:
         _contiguous(rows, request.after_sequence + 1)
     current = await _final_authority(db, current)
-    if current.run.accepted_message_seq != accepted:
+    if current.task.task_id != task_id or current.run.accepted_message_seq != accepted:
         raise ValueError("Message prefix changed")
     _require_profile_messages(current, rows)
     return MessageHistoryOut(messages=[RuntimeMessage(message_id=row.message_id,

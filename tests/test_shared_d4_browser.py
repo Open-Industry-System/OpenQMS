@@ -187,3 +187,97 @@ def test_invalid_shared_credential_configuration_fails_closed(shared_config, vio
         shared_config.update(username='legacy-fixture')
     with pytest.raises(ValueError, match='invalid shared acceptance'):
         MODULE['validate_config'](shared_config)
+
+
+def test_invalid_requests_never_start_password_work(monkeypatch):
+    config = fixture_config()
+    monkeypatch.setattr(hashlib, 'scrypt', lambda *args, **kw: pytest.fail('unexpected hash'))
+    with portal(config, lambda _: pytest.fail('unexpected scenario')) as port:
+        assert fetch(port, 'GET', '/other')[0] == 404
+        assert fetch(port, 'GET', origin='https://wrong.test')[0] == 403
+        assert fetch(port, 'POST', '/scenario/d4-revoke', origin='https://wrong.test')[0] == 403
+        assert fetch(port, 'POST', '/scenario/d4-revoke', origin=config['origin'],
+                     headers={'Content-Length': '4'})[0] == 400
+        assert fetch(port, 'GET', username='unknown')[0] == 401
+
+
+def test_portal_limits_failed_logins_before_hash(monkeypatch):
+    config = fixture_config()
+    calls = []
+    original = hashlib.scrypt
+
+    def count(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, 'scrypt', count)
+    with portal(config, lambda _: pytest.fail('unexpected scenario')) as port:
+        for _ in range(3):
+            assert fetch(port, 'GET', password='incorrect')[0] == 401
+        assert fetch(port, 'GET', headers={'X-Forwarded-For': '192.0.2.1'})[0] == 429
+        assert len(calls) == 3
+
+
+def test_inflight_budget_and_expiry(monkeypatch):
+    from types import SimpleNamespace
+    budget = MODULE['AuthenticationBudget']()
+    now = [0]
+    monkeypatch.setitem(MODULE['authenticated_role'].__globals__, 'time',
+                        SimpleNamespace(monotonic=lambda: now[0]))
+    with budget.reserve('ip', b'user'):
+        with budget.reserve('other', b'user'):
+            with pytest.raises(MODULE['Busy']):
+                with budget.reserve('third', b'other'):
+                    pytest.fail('third simultaneous password check')
+    for i in range(4):
+        now[0] += 9
+        with budget.reserve(str(i), b'user'):
+            pass
+    now[0] += 9
+    with pytest.raises(MODULE['Busy']):
+        with budget.reserve('new', b'user'):
+            pytest.fail('account quota bypassed')
+    now[0] += 61
+    with budget.reserve('ip', b'user'):
+        pass
+    assert len(budget.attempts) == 1
+
+
+def test_tls_handshake_does_not_block_another_login(tmp_path):
+    import socket
+    import ssl
+    import subprocess
+    cert, key = tmp_path / 'cert.pem', tmp_path / 'key.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                    '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+                    '-keyout', key, '-out', cert], check=True, capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    config = fixture_config()
+    server = MODULE['PortalServer'](('127.0.0.1', 0), MODULE['handler'](config, receipt), context)
+    worker = threading.Thread(target=server.serve_forever)
+    worker.start()
+    try:
+        with socket.create_connection(server.server_address, timeout=3):
+            conn = http.client.HTTPSConnection(*server.server_address, timeout=3,
+                                               context=ssl.create_default_context(cafile=str(cert)))
+            auth = base64.b64encode(b'fixture-reviewer:fixture-password').decode()
+            conn.request('GET', '/', headers={'Authorization': 'Basic ' + auth})
+            result = conn.getresponse()
+            assert result.status == 200 and b'd4-deliver' in result.read()
+            conn.close()
+    finally:
+        server.shutdown()
+        worker.join(timeout=5)
+        server.server_close()
+
+
+def test_source_and_account_backoff_are_independent(shared_config):
+    with portal(shared_config, lambda _: pytest.fail('unexpected scenario')) as port:
+        first = {'X-OpenQMS-D4-Client-IP': '192.0.2.1'}
+        second = {'X-OpenQMS-D4-Client-IP': '192.0.2.2'}
+        for _ in range(3):
+            assert fetch(port, 'GET', username='engineer', password='wrong', headers=first)[0] == 401
+        assert fetch(port, 'GET', username='engineer', password='wrong', headers=second)[0] == 429
+        assert fetch(port, 'GET', username='manager', password='manager-fixture', headers=first)[0] == 429
+        assert fetch(port, 'GET', username='manager', password='manager-fixture', headers=second)[0] == 200

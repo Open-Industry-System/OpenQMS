@@ -373,13 +373,15 @@ async def finish_run(db: AsyncSession, identity: RuntimeIdentity, status: str) -
         await _require_confirmed_inputs(db, current.task.task_id, current.run.accepted_message_seq)
     current = await runtime_access.refresh_runtime_identity(db, current)
     if request.status == "completed":
-        # This last actual-message query occurs after final authority and under
-        # TASK FOR UPDATE. ACK means received, and never proves plugin execution.
+        # Recheck actual messages under TASK FOR UPDATE before fencing the
+        # terminal write. ACK means received and never proves execution.
         await _require_confirmed_inputs(db, current.task.task_id, current.run.accepted_message_seq)
+    # A revocation during the input queries must win. Fence both terminal
+    # statuses before prepare_finish can stage a result or invalidate the run.
+    current = await runtime_access.lock_runtime_identity(db, current, final=True)
+    if request.status == "completed":
         from app.services.agent_runtime.task_delivery import prepare_finish
         delivery = await prepare_finish(db, current)
-        # User/role/grants do not share TASK's lock. A revocation committed during
-        # the last input query must be observed before any terminal writes.
         current = await runtime_access.refresh_runtime_identity(db, current)
     try:
         current.task.status = request.status

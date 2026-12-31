@@ -84,7 +84,7 @@ async def test_neo4j_scopes_every_aggregate_and_approved_match(db, documents):
     await repo.find_similar_nodes_advanced("FailureMode", "fault", ["GRAPH-1"])
     assert session.run.await_count == 4
     for call in session.run.await_args_list:
-        assert "IN $codes" in call.args[0] and "$visible[" in call.args[0]
+        assert "IN $codes" in str(call.args[0]) and "$visible[" in str(call.args[0])
         assert call.kwargs["codes"] == ["GRAPH-1"]
         assert call.kwargs["visible"] == {str(docs[0].fmea_id): "GRAPH-1"}
     session.run.reset_mock()

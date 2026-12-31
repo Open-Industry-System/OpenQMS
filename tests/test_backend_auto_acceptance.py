@@ -329,8 +329,18 @@ def test_workflow_reconciles_ci_events_without_checking_out_the_pr():
     trigger = workflow[True]['workflow_run']
     assert 'Test OpenQMS' in trigger['workflows']
     assert {'in_progress', 'completed'} <= set(trigger['types'])
-    assert workflow['concurrency']['queue'] == 'max'
-    assert workflow['concurrency']['cancel-in-progress'] is False
+    assert 'concurrency' not in workflow
+    reconcile = workflow['jobs']['reconcile']
+    assert reconcile['concurrency']['queue'] == 'max'
+    assert reconcile['concurrency']['cancel-in-progress'] is False
+    preflight = workflow['jobs']['comment-preflight']
+    assert set(preflight['permissions'].values()) == {'read'}
+    assert "github.event.changes.body.from" in preflight['if']
+    assert "github.event.comment.body" in preflight['if']
+    assert "--check-comment" in preflight['steps'][-1]['run']
+    assert reconcile['needs'] == 'comment-preflight'
+    assert "needs.comment-preflight.outputs.authorized == 'true'" in reconcile['if']
+    assert "github.event_name != 'issue_comment' && needs.comment-preflight.result == 'skipped'" in reconcile['if']
     checkout, check = workflow['jobs']['reconcile']['steps']
     assert checkout['with']['ref'] == '${{ github.event.repository.default_branch }}'
     assert check['env']['OPENQMS_ACCEPTANCE_SHA'] == '${{ steps.trusted-source.outputs.commit }}'

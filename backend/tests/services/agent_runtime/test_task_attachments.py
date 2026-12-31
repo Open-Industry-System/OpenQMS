@@ -688,27 +688,126 @@ async def test_principal_inflight_quota_spans_multiple_tasks(owned_task, attachm
 
 
 @pytest.mark.asyncio
-async def test_scanner_busy_after_staging_cleans_object_and_releases_quota(
+async def test_busy_keeps_quarantined_file_and_quota_until_owner_retries(
     owned_task, attachment_settings, monkeypatch,
 ):
-    from unittest.mock import AsyncMock
+    from app.services.agent_runtime.attachment_scan_queue import scan_turn
+
     service = attachment_service()
-    scanner = AsyncMock()
-    monkeypatch.setattr(service.clamav_scan, "scan_stream", scanner)
-    scanner_connection = await service._acquire_slot_lock(owned_task.db)
-    try:
-        reservation = await service.reserve_upload(owned_task.db, owned_task.scope, owned_task.task_id)
-        with pytest.raises(service.AttachmentCapacityError):
-            await service.receive_and_scan(reservation, chunks([b"clean"]))
-        row = await owned_task.db.get(AgentTaskAttachment, reservation.attachment_id)
-        assert (row.status, row.failure_code) == ("failed_storage", "scanner_busy")
-        scanner.assert_not_called()
+    db, scope, task_id = owned_task.db, owned_task.scope, owned_task.task_id
+    calls = []
+
+    async def scan(reader, **kwargs):
+        calls.append(b"".join([piece async for piece in reader]))
+        # Maintenance no longer has to wait for expensive scanner I/O.
+        async with service.maintenance_pipeline_lock(db):
+            pass
+        return service.clamav_scan.ScanResult("clean", "test", None)
+
+    monkeypatch.setattr(service.clamav_scan, "scan_stream", scan)
+    async with scan_turn(db):
+        reservation = await service.reserve_upload(db, scope, task_id)
+        view = await service.receive_and_scan(reservation, chunks([b"clean"]))
+        assert view.status == "scanning" and view.byte_size == 5
+        row = await db.get(AgentTaskAttachment, reservation.attachment_id)
+        deadline = row.reservation_expires_at
+        assert row.failure_code == "scan_pending" and deadline == view.expires_at
         assert reservation.slot_released
-        assert service._storage().list_attachment_ids(service._namespace(row), "staging") == set()
+        assert service._storage().list_attachment_ids(service._namespace(row), "staging") == {row.attachment_id}
+        assert await db.scalar(text("SELECT pending FROM public.agent_attachment_retained WHERE attachment_id=:id"),
+                               {"id": row.attachment_id})
+        with pytest.raises(LookupError):
+            await service.open_download(db, scope, task_id, row.attachment_id)
+        assert (await service.retry_scan(db, scope, task_id, row.attachment_id)).status == "scanning"
+        assert row.reservation_expires_at == deadline and not calls
+
+    retried = await service.retry_scan(db, scope, task_id, row.attachment_id)
+    assert retried.status == "available" and retried.attachment_id == view.attachment_id
+    assert calls == [b"clean"] and row.failure_code is None
+    with pytest.raises(LookupError):
+        await service.retry_scan(db, scope, task_id, row.attachment_id)
+
+
+@pytest.mark.asyncio
+async def test_busy_promotion_does_not_drop_staged_upload_or_renew_deadline(
+    owned_task, attachment_settings, monkeypatch,
+):
+    service = attachment_service()
+    db, scope, task_id = owned_task.db, owned_task.scope, owned_task.task_id
+
+    async def clean(reader, **kwargs):
+        assert b"".join([part async for part in reader]) == b"clean"
+        return service.clamav_scan.ScanResult("clean", "test", None)
+
+    monkeypatch.setattr(service.clamav_scan, "scan_stream", clean)
+    connection = await service._acquire_slot_lock(db)
+    try:
+        reservation = await service.reserve_upload(db, scope, task_id)
+        view = await service.receive_and_scan(reservation, chunks([b"clean"]))
+        assert view.status == "scanning"
+        async with service._staging_metadata_lock(db):
+            retried = await service.retry_scan(db, scope, task_id, view.attachment_id)
+            assert retried.status == "scanning" and retried.expires_at == view.expires_at
     finally:
-        await service._release_lock_connection(scanner_connection)
-    async with service.maintenance_pipeline_lock(owned_task.db):
-        pass
+        await service._release_lock_connection(connection)
+    monkeypatch.setattr(service, "_now", lambda: view.expires_at + timedelta(seconds=1))
+    with pytest.raises(LookupError):
+        await service.retry_scan(db, scope, task_id, view.attachment_id)
+    assert await service.list_for_view(db, scope, task_id) == []
+
+
+@pytest.mark.asyncio
+async def test_completed_file_survives_insufficient_time_and_queue_deadline(
+    owned_task, attachment_settings, monkeypatch,
+):
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from app.services.agent_runtime.attachment_scan_queue import scan_turn
+
+    service = attachment_service()
+    db, scope, task_id = owned_task.db, owned_task.scope, owned_task.task_id
+    loop = asyncio.get_running_loop()
+    calls = []
+
+    async def scan(reader, **kwargs):
+        calls.append(b"".join([part async for part in reader]))
+        return service.clamav_scan.ScanResult("clean", "test", None)
+
+    monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS", 60)
+    monkeypatch.setattr(service.clamav_scan, "scan_stream", scan)
+    reservation = await service.reserve_upload(db, scope, task_id)
+    view = await service.receive_and_scan(reservation, chunks([b"clean"]), request_deadline=loop.time() + 45)
+    assert view.status == "scanning" and not calls
+    async with AsyncSession(db.bind, info={"tenant_binding": SimpleNamespace(tenant_id=uuid.uuid4())}) as other:
+        async with scan_turn(other):
+            # Full timeout + 5s metadata allowance leaves just 0.5s to queue.
+            waiting = await asyncio.wait_for(service.retry_scan(
+                db, scope, task_id, view.attachment_id, request_deadline=loop.time() + 65.5,
+            ), 4)
+            assert waiting.status == "scanning" and waiting.expires_at == view.expires_at and not calls
+    done = await service.retry_scan(db, scope, task_id, view.attachment_id)
+    assert done.status == "available" and calls == [b"clean"]
+
+
+@pytest.mark.asyncio
+async def test_pending_retry_verifies_original_quarantined_content(owned_task, attachment_settings, monkeypatch):
+    service = attachment_service()
+    db, scope, task_id = owned_task.db, owned_task.scope, owned_task.task_id
+
+    async def busy(reader, **kwargs):
+        return service.clamav_scan.ScanResult("unavailable", None, "scanner_busy")
+
+    monkeypatch.setattr(service.clamav_scan, "scan_stream", busy)
+    reservation = await service.reserve_upload(db, scope, task_id)
+    view = await service.receive_and_scan(reservation, chunks([b"clean"]))
+    assert view.status == "scanning"
+    row = await db.get(AgentTaskAttachment, view.attachment_id)
+    storage, namespace = service._storage(), service._namespace(row)
+    storage.remove(namespace, row.attachment_id, "staging")
+    with storage.create_staging(namespace, row.attachment_id) as staged:
+        staged.write(b"other")
+    assert (await service.retry_scan(db, scope, task_id, row.attachment_id)).status == "failed_storage"
+    assert storage.list_attachment_ids(namespace, "staging") == set()
+    assert storage.list_attachment_ids(namespace, "clean") == set()
 
 
 @pytest.mark.asyncio

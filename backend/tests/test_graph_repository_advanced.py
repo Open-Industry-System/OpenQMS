@@ -132,3 +132,97 @@ async def test_graph_rate_and_concurrency_cross_transactions(db, monkeypatch):
                 async with similarity.graph_slot(request, principal):
                     pytest.fail("refunded a rolled-back search")
             assert rate.value.headers["Retry-After"] == "60"
+
+
+@pytest.mark.parametrize("keyword", ["ZZZ", "a", "密封", "\u0307"])
+async def test_legacy_keyword_caps_candidates_before_filter_and_limit(db, search_lines, keyword, monkeypatch):
+    from fastapi import HTTPException
+    from app.graph import jsonb_repository
+
+    monkeypatch.setattr(jsonb_repository, "MAX_CANDIDATES", 7)
+    with pytest.raises(HTTPException) as exc:
+        await JSONBRepository(db).find_similar_nodes("FailureMode", keyword, search_lines[0], limit=1)
+    assert exc.value.status_code == 422
+    monkeypatch.setattr(jsonb_repository, "MAX_CANDIDATES", 8)
+    rows = await JSONBRepository(db).find_similar_nodes("FailureMode", keyword, search_lines[0], limit=1)
+    assert len(rows) == int(keyword != "ZZZ")
+
+
+@pytest.mark.parametrize(("setting", "actual"), [
+    ("MAX_STATS_DOCUMENTS", 2), ("MAX_STATS_NODES", 10), ("MAX_STATS_MODES", 8),
+])
+async def test_stats_reject_overflow_before_risk_computation(db, search_lines, monkeypatch, setting, actual):
+    from fastapi import HTTPException
+    from app.graph import jsonb_repository
+
+    repo = JSONBRepository(db)
+    monkeypatch.setattr(jsonb_repository, setting, actual)
+    assert (await repo.get_cross_fmea_stats(search_lines[0]))["total_nodes"] == 10
+    monkeypatch.setattr(jsonb_repository, setting, actual - 1)
+    monkeypatch.setattr(repo, "_aggregate_stats", lambda _: pytest.fail("partial graph passed to risk computation"))
+    with pytest.raises(HTTPException) as exc:
+        await repo.get_cross_fmea_stats(search_lines[0])
+    assert exc.value.status_code == 422
+
+
+async def test_scoped_reads_bound_graph_bytes_and_preserve_shorter_timeouts(db, search_lines, monkeypatch):
+    from fastapi import HTTPException
+    from sqlalchemy import text
+    from app.graph import jsonb_repository
+
+    repo = JSONBRepository(db)
+    await db.execute(text("SET LOCAL statement_timeout = '0'"))
+    await repo.find_similar_nodes("FailureMode", "ab", search_lines[0])
+    assert await db.scalar(text("SHOW statement_timeout")) == "5s"
+    await db.execute(text("SET LOCAL statement_timeout = '2s'"))
+    monkeypatch.setattr(jsonb_repository, "MAX_STATS_BYTES", 128)
+    with pytest.raises(HTTPException) as exc:
+        await repo.get_global_stats([search_lines[0]])
+    assert exc.value.status_code == 422
+    assert await db.scalar(text("SHOW statement_timeout")) == "2s"
+
+
+@pytest.mark.parametrize("column", ["documents", "nodes", "modes", "edges", "updated_modes"])
+async def test_projection_stats_budget_rejection(column, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+    from fastapi import HTTPException
+    from app.graph import neo4j_repository as neo
+
+    driver = MagicMock()
+    session = driver.session.return_value.__aenter__.return_value
+    for cap in ["MAX_STATS_DOCUMENTS", "MAX_STATS_NODES", "MAX_STATS_MODES", "MAX_STATS_EDGES"]:
+        monkeypatch.setattr(neo, cap, 2 if cap == "MAX_STATS_NODES" else 1)
+
+    results = [
+        [{"cnt": 2 if column == "documents" else 1}],
+        [{"type": "FailureMode", "cnt": {"nodes": 3, "modes": 2}.get(column, 1),
+          "edges": 2 if column == "edges" else 1}],
+        [{}, {}],  # Projection grew between preflight and mode read.
+    ]
+    session.run = AsyncMock(side_effect=[AsyncMock(data=AsyncMock(return_value=v)) for v in results])
+    with pytest.raises(HTTPException) as exc:
+        await neo.Neo4jRepository(driver).get_cross_fmea_stats("line")
+    assert exc.value.status_code == 422
+    assert session.run.await_count == {"documents": 1, "updated_modes": 3}.get(column, 2)
+    for call, key, expected in zip(session.run.await_args_list, ("doc_limit", "node_limit", "mode_limit"), (2, 3, 2)):
+        assert 0 < call.args[0].timeout <= 5
+        assert f"LIMIT ${key}" in str(call.args[0]) and call.kwargs[key] == expected
+
+
+async def test_projection_keyword_overflow_rejects_nonmatches(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+    from fastapi import HTTPException
+    from app.graph import neo4j_repository as neo
+
+    driver = MagicMock()
+    session = driver.session.return_value.__aenter__.return_value
+    session.run = AsyncMock()
+    session.run.return_value.data.return_value = [{"matched": False}, {"matched": False}]
+    monkeypatch.setattr(neo, "MAX_CANDIDATES", 1)
+    with pytest.raises(HTTPException) as exc:
+        await neo.Neo4jRepository(driver).find_similar_nodes("FailureMode", "missing", "line", 1)
+    assert exc.value.status_code == 422
+    call = session.run.await_args
+    assert 0 < call.args[0].timeout <= 5
+    assert call.kwargs["candidate_limit"] == 2
+    assert str(call.args[0]).index("LIMIT $candidate_limit") < str(call.args[0]).index("CONTAINS")

@@ -121,8 +121,20 @@ class PrivateAttachmentStorage:
         expected_sha256: str,
         expected_size: int,
     ) -> BinaryIO:
-        with self._area_fd(namespace, "clean") as clean_fd:
-            fd = self._open_regular(clean_fd, attachment_id)
+        return self._open_verified("clean", namespace, attachment_id, expected_sha256, expected_size)
+
+    def open_staging(
+        self, namespace: AttachmentNamespace, attachment_id: UUID, expected_sha256: str, expected_size: int,
+    ) -> BinaryIO:
+        """Reopen a complete, still quarantined upload for the scanner only."""
+        return self._open_verified("staging", namespace, attachment_id, expected_sha256, expected_size)
+
+    def _open_verified(
+        self, area: Literal["staging", "clean"], namespace: AttachmentNamespace,
+        attachment_id: UUID, expected_sha256: str, expected_size: int,
+    ) -> BinaryIO:
+        with self._area_fd(namespace, area) as area_fd:
+            fd = self._open_regular(area_fd, attachment_id)
         try:
             self._verify_fd(fd, expected_sha256, expected_size)
             os.lseek(fd, 0, os.SEEK_SET)

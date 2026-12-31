@@ -22,3 +22,7 @@ RestrictAddressFamilies=AF_INET AF_UNIX
 LimitCORE=0
 StandardOutput=null
 StandardError=null
+CPUQuota=100%
+MemoryMax=192M
+TasksMax=24
+LimitNOFILE=96

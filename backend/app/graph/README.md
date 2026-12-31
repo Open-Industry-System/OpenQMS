@@ -28,8 +28,8 @@ analysis with AP (Action Priority) recomputation.
   keeps its three-hop horizon and returns distinct edge triples. Both
   readers reject documents above 2,000 nodes or 5,000 edges with HTTP 422
   instead of returning a truncated chain.
-- **`similarity.py`** shares admission across impact, cause and advanced
-  similarity requests. Per user, one query may run at a time with 20 per
+- **`similarity.py`** shares admission across impact and cause chains,
+  keyword and advanced similarity requests, and scoped and global statistics. Per user, one query may run at a time with 20 per
   minute. Per tenant, two queries may run at a time with 100 per minute.
   The query deadline is five seconds (HTTP 503). Ranking runs off-thread.
   Advanced search accepts 1–256 characters and supported projection node types.
@@ -96,12 +96,22 @@ response shape.
   See the [rebuild instructions](../../../docs/modules/knowledge-graph.md).
 - **PostgreSQL search** expands JSONB nodes and returns only the fields
   needed for the requested node type. Keyword search includes drafts.
-  A literal search without case conversion can stop at the SQL limit.
-  For case-sensitive alphabets and combining dot above, use Python
-  `lower()` before truncation to preserve Unicode matching across locales.
+  Keyword search applies the 2,000-candidate ceiling before matching,
+  even for misses. SQL uses a literal substring comparison with the C
+  collation for ASCII. A bounded Python `lower()` comparison preserves
+  Unicode behavior across locales, including final sigma and combining dots.
   Similarity search scores all approved candidates in scope before
   truncation, then loads product line names for the selected rows.
   Equal scores have no guaranteed order across documents.
+- **Statistics** reject scopes above 256 documents, 20,000 nodes,
+  50,000 edges or 2,000 failure modes. PostgreSQL checks the counts and
+  8 MiB JSONB text budget in the same statement that fetches the graphs.
+  Risk calculations run off the event loop. Neo4j limits rows before
+  grouping, then bounds mode and degree expansion in the risk query.
+  Scoped reads check the current PostgreSQL document/line pairs. Both
+  readers apply database timeouts to keyword searches and statistics.
+  Regression coverage lives in `tests/test_graph_api.py`,
+  `tests/test_graph_document_scope.py` and `tests/test_graph_repository_advanced.py`.
 - **Similarity is the shared utility.** Both repositories call
   `utils.similarity.compute_similarity`; do not inline a second
   scoring function in either backend.

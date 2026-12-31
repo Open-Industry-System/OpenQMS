@@ -42,7 +42,11 @@ export async function getAttachmentAvailability(taskId: string, signal?: AbortSi
 export async function uploadTaskAttachment(taskId: string, file: File, signal?: AbortSignal): Promise<AgentTaskAttachment> {
   const body = new FormData();
   body.append("file", file);
-  return parse((await client.post(base(taskId), body, { signal })).data);
+  return parse((await client.post(base(taskId), body, { signal, timeout: 125_000 })).data);
+}
+
+export async function retryTaskAttachmentScan(taskId: string, attachmentId: string, signal?: AbortSignal): Promise<AgentTaskAttachment> {
+  return parse((await client.post(`${base(taskId)}/${attachmentId}`, null, { signal, timeout: 125_000 })).data);
 }
 
 export async function listTaskAttachments(taskId: string, signal?: AbortSignal): Promise<{ items: AgentTaskAttachment[] }> {

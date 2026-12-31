@@ -402,3 +402,43 @@ async def test_file_part_chunks_rejects_excess_framing_before_file_metadata():
     with pytest.raises(api.MultipartInputInvalid):
         await anext(api._file_part_chunks(padded_headers(), b"ABC", metadata))
     assert metadata.display_name is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.requires_db
+async def test_busy_upload_returns_recoverable_metadata_and_same_file_on_retry(
+    committed_runtime, monkeypatch, tmp_path,
+):
+    import app.database as database
+    from app.services.agent_runtime import task_attachments
+    from app.services.agent_runtime.attachment_scan_queue import scan_turn
+    from tests.session_tokens import employee_token
+
+    owned = committed_runtime
+    monkeypatch.setattr(database, "tenant_async_session", owned.factory)
+    monkeypatch.setattr(settings, "AGENT_TASK_RUNTIME_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENTS_ENABLED", True)
+    monkeypatch.setattr(settings, "AGENT_TASK_ATTACHMENT_STORAGE_ROOT", str(tmp_path / "private-attachments"))
+    calls = []
+
+    async def consume(reader, **kwargs):
+        calls.append(b"".join([chunk async for chunk in reader]))
+        return task_attachments.clamav_scan.ScanResult("clean", "test", None)
+
+    monkeypatch.setattr(task_attachments.clamav_scan, "scan_stream", consume)
+    token = employee_token({"sub": str(owned.user_id), "tenant_id": str(owned.binding.tenant_id)})
+    base = f"/api/agent/tasks/{owned.task_id}/attachments"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
+                           headers={"Authorization": "Bearer " + token}) as client:
+        async with owned.factory(binding=owned.binding) as db, scan_turn(db):
+            waiting = await client.post(base, files={"file": ("private.txt", b"only original bytes")})
+            assert waiting.status_code == 202 and waiting.headers["Retry-After"] == "60"
+            assert waiting.json()["status"] == "scanning" and not calls
+            assert "only original bytes" not in waiting.text
+            url = base + "/" + waiting.json()["attachment_id"]
+            assert (await client.get(url + "/download")).status_code == 404
+        resumed = await client.post(url)
+        assert resumed.status_code == 200 and resumed.json()["status"] == "available"
+        assert resumed.json()["attachment_id"] == waiting.json()["attachment_id"]
+        assert (await client.post(url)).status_code == 404
+        assert calls == [b"only original bytes"]

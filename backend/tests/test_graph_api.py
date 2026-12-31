@@ -523,3 +523,40 @@ async def test_similarity_deadline(client, monkeypatch):
         })
         search.assert_awaited_once()
         assert response.status_code == 503 and "retry-after" in response.headers
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("query", [
+    {"node_type": "Unregistered"}, {"name_keyword": "x" * 257}, {"name_keyword": "x\0"},
+])
+async def test_legacy_search_checks_input_before_read(client, query):
+    params = {"node_type": "FailureMode", "name_keyword": "焊", "product_line_code": "DC-DC-100", **query}
+    with (
+        patch("app.api.graph.get_user_permission", return_value=PermissionLevel.VIEW),
+        patch.object(StubGraphRepo, "find_similar_nodes", new_callable=AsyncMock) as search,
+    ):
+        response = await client.get("/api/graph/similar", params=params)
+    assert response.status_code == 422
+    search.assert_not_awaited()
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize(("path", "method"), [
+    ("stats?product_line_code=DC-DC-100", "get_cross_fmea_stats"),
+    ("global-stats", "get_global_stats"),
+    ("similar?node_type=FailureMode&name_keyword=A&product_line_code=DC-DC-100", "find_similar_nodes"),
+])
+async def test_graph_admission_precedes_legacy_and_stats_reads(client, path, method, monkeypatch):
+    from app.graph import similarity
+
+    monkeypatch.setattr(similarity, "USER_RATE", 1)
+    user = _make_user("admin")
+    with (
+        patch("app.api.graph.get_user_permission", return_value=PermissionLevel.ADMIN),
+        patch(f"{__name__}._override_get_current_user", return_value=user),
+        patch.object(StubGraphRepo, method, side_effect=getattr(StubGraphRepo(), method)) as read,
+    ):
+        assert (await client.get("/api/graph/" + path)).status_code == 200
+        denied = await client.get("/api/graph/" + path)
+        assert denied.status_code == 429 and denied.headers["retry-after"] == "60"
+        read.assert_awaited_once()

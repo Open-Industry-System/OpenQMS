@@ -44,6 +44,15 @@ async def append(owned, content, key=None):
         return await message_queue.append_task_message(db, identity.task, identity.scope, content, key or uuid.uuid4().hex)
 
 
+async def seed_message_backlog(owned, count):
+    """A full page exceeds the live write burst. Start with committed queued messages."""
+    async with owned.factory(binding=owned.binding) as db:
+        db.add_all(AgentTaskMessage(task_id=owned.task_id, author_id=owned.user_id,
+            sequence=i + 1, content=f"original {i}", idempotency_key=uuid.uuid4().hex,
+            sensitivity="restricted", state="queued") for i in range(count))
+        await db.commit()
+
+
 async def claim(owned, limit=20):
     async with owned.factory(binding=owned.binding) as db:
         identity = await runtime_access.verify_runtime_identity(db, owned.token, owned.binding)
@@ -122,8 +131,7 @@ async def test_stable_batch_partial_ack_pending_append_and_new_session_persisten
 @pytest.mark.asyncio
 async def test_bounded_claims_never_include_unseen_rows_and_invalid_ack_is_unchanged(delivery):
     owned = delivery
-    for n in range(22):
-        await append(owned, str(n))
+    await seed_message_backlog(owned, 22)
     batch = await claim(owned)
     assert [m.sequence for m in batch.messages] == list(range(1, 21))
     for identifier, sequence in ((uuid.uuid4(), 1), (batch.batch_id, 21), (batch.batch_id, 0)):

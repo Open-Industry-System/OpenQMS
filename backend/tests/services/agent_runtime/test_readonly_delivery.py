@@ -10,6 +10,7 @@ import uuid
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete, event, func, select, text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.util import await_only
 
@@ -526,7 +527,7 @@ async def test_final_delivery_uses_product_line_actually_checked_by_authorizatio
     def intercept(conn, cursor, statement, params, ctx, many):
         if "FROM capa_root_cause_verification" in statement:
             await_only(pause(snapshot_reached, snapshot_release))
-        elif final_phase and "FROM agent_task_grants" in statement:
+        elif final_phase and "FROM agent_task_grants" in statement and "FOR UPDATE" not in statement:
             # authorize_task has already loaded the actual target B before
             # reading task grants B. This barrier survives removal of a later
             # redundant target read and exercises the actual auth SQL path.
@@ -549,11 +550,13 @@ async def test_final_delivery_uses_product_line_actually_checked_by_authorizatio
         snapshot_release.set()
         await asyncio.wait_for(grants_reached.wait(), 10)
         async with owned.factory(binding=owned.binding) as writer:
-            # Report-only change: final auth still actually checks target B and
-            # grants B, while a separate post-auth target reread would see A.
-            await writer.execute(update(CAPAEightD).where(CAPAEightD.report_id == owned.report_id)
-                .values(product_line_code="DC-DC-100"))
-            await asyncio.wait_for(writer.commit(), 5)
+            # The report cannot switch back to A between authorizing target B
+            # and reading grants B. A blocking UPDATE here would wait for the
+            # very transaction paused at the barrier.
+            with pytest.raises(DBAPIError) as conflict:
+                await writer.execute(select(CAPAEightD.report_id).where(
+                    CAPAEightD.report_id == owned.report_id).with_for_update(nowait=True))
+            assert conflict.value.orig.sqlstate == "55P03"
         grants_release.set()
         with pytest.raises(PermissionError):
             await asyncio.wait_for(future, 10)

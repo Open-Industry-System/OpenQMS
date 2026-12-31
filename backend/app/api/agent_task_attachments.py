@@ -5,7 +5,7 @@ import asyncio
 import re
 import unicodedata
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from typing import Final
 from uuid import UUID
 
@@ -269,7 +269,10 @@ def _error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="ATTACHMENT_UNAVAILABLE")
 
 
-def _upload_result(view: task_attachments.AttachmentView) -> AttachmentView:
+def _upload_result(view: task_attachments.AttachmentView) -> task_attachments.AttachmentView | JSONResponse:
+    if view.status == "scanning":
+        return JSONResponse(status_code=202, content=AttachmentOut.model_validate(view).model_dump(mode="json"),
+                            headers={"Retry-After": "60", "Cache-Control": "no-store"})
     if view.status == "available":
         return view
     if view.status == "rejected_malware":
@@ -317,7 +320,7 @@ async def upload(
         boundary = _multipart_boundary(request.headers.get("content-type"))
         await task_attachments.admit_upload_attempt(db, scope, task_id)
         metadata = task_attachments.AttachmentUploadMetadata()
-        async with asyncio.timeout(_UPLOAD_DEADLINE_SECONDS), aclosing(
+        async with asyncio.timeout(_UPLOAD_DEADLINE_SECONDS) as timer, aclosing(
             _file_part_chunks(request.stream(), boundary, metadata)
         ) as chunks:
             try:
@@ -328,8 +331,29 @@ async def upload(
                 raise MultipartInputInvalid("multipart headers timed out") from None
             # Re-authorize under the task lock after the client-controlled wait.
             async with await task_attachments.reserve_upload(db, scope, task_id) as reservation:
-                view = await task_attachments.receive_and_scan(reservation, chunks, metadata)
+                view = await task_attachments.receive_and_scan(
+                    reservation, chunks, metadata, request_deadline=timer.when(),
+                )
         return _upload_result(view)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _error(exc) from None
+
+
+@router.post("/{attachment_id}", response_model=AttachmentOut)
+async def retry_scan(
+    task_id: UUID,
+    attachment_id: UUID,
+    query: _EmptyQuery = Query(),
+    scope: RequestScope = Depends(get_request_scope),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        async with asyncio.timeout(_UPLOAD_DEADLINE_SECONDS) as timer:
+            return _upload_result(await task_attachments.retry_scan(
+                db, scope, task_id, attachment_id, request_deadline=timer.when(),
+            ))
     except HTTPException:
         raise
     except Exception as exc:
@@ -349,8 +373,34 @@ async def list_attachments(
         raise _error(exc) from None
 
 
+class _AuthorizedDownload(StreamingResponse):
+    """Each ASGI body handoff is ordered with revocation, never the whole stream."""
+
+    def __init__(self, handle: task_attachments.DownloadHandle, request: Request, scope: RequestScope):
+        self.handle, self.request, self.scope = handle, request, scope
+        super().__init__(iter(lambda: handle.stream.read(256 * 1024), b""), headers=handle.headers)
+
+    async def stream_response(self, send):
+        async def guarded_send(message):
+            if not message.get("body"):
+                return await send(message)
+            # The request's original DB dependency may already have closed.
+            # Use a new tenant-checked transaction per chunk. Stop on conflict,
+            # expiry or timeout; Content-Length makes truncation detectable.
+            async with asynccontextmanager(get_db)(self.request) as db:
+                async with asyncio.timeout(2):
+                    await task_attachments.lock_download(db, self.scope, self.handle)
+                    await send(message)
+
+        try:
+            await super().stream_response(guarded_send)
+        finally:
+            self.handle.stream.close()
+
+
 @router.get("/{attachment_id}/download")
 async def download(
+    request: Request,
     task_id: UUID,
     attachment_id: UUID,
     query: _EmptyQuery = Query(),
@@ -362,14 +412,7 @@ async def download(
     except (PermissionError, LookupError, ValueError, RuntimeError) as exc:
         raise _error(exc) from None
 
-    def body():
-        try:
-            while chunk := handle.stream.read(64 * 1024):
-                yield chunk
-        finally:
-            handle.stream.close()
-
-    return StreamingResponse(body(), headers=handle.headers)
+    return _AuthorizedDownload(handle, request, scope)
 
 
 @router.delete("/{attachment_id}", status_code=204)

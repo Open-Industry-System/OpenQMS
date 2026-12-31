@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import client from "./client";
-import { getAttachmentAvailability, listTaskAttachments, uploadTaskAttachment } from "./agentTaskAttachments";
+import { getAttachmentAvailability, listTaskAttachments, retryTaskAttachmentScan, uploadTaskAttachment } from "./agentTaskAttachments";
 
 vi.mock("./client", () => ({ default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }));
 
@@ -37,10 +37,18 @@ describe("controlled task attachment API", () => {
     await uploadTaskAttachment(taskId, file, signal);
 
     expect(client.get).toHaveBeenCalledWith(`/agent/tasks/${taskId}/attachments/availability`, { signal });
-    expect(client.post).toHaveBeenCalledWith(`/agent/tasks/${taskId}/attachments`, expect.any(FormData), { signal });
+    expect(client.post).toHaveBeenCalledWith(`/agent/tasks/${taskId}/attachments`, expect.any(FormData), { signal, timeout: 125_000 });
     const body = vi.mocked(client.post).mock.calls[0][1] as FormData;
     expect([...body.keys()]).toEqual(["file"]);
     expect(body.get("file")).toBe(file);
+  });
+
+  it("retries only the staged object without resending file bytes", async () => {
+    vi.mocked(client.post).mockResolvedValue({ data: attachment });
+    const signal = new AbortController().signal;
+    await expect(retryTaskAttachmentScan(taskId, attachmentId, signal)).resolves.toEqual(attachment);
+    expect(client.post).toHaveBeenCalledWith(`/agent/tasks/${taskId}/attachments/${attachmentId}`, null,
+      { signal, timeout: 125_000 });
   });
 
   it("rejects unknown or malformed attachment metadata before returning it", async () => {

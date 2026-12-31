@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,6 +28,8 @@ from app.models.audit import AuditLog
 from app.models.user import User
 from app.services.agent_runtime import attachment_budget, attachment_storage, clamav_scan, task_service
 from app.services.agent_runtime.attachment_budget import AttachmentCapacityError
+from app.services.agent_runtime import control_authority_fence as fence
+from app.services.agent_runtime.attachment_scan_queue import scan_turn
 
 _ACTIVE_STATUSES: Final = ("scanning", "promoting", "available")
 _RESERVATION_SECONDS: Final = 180
@@ -101,8 +103,17 @@ class ReservedAttachment:
 
 @dataclass(frozen=True)
 class DownloadHandle:
+    """Pins the verified descriptor to its original employee, tenant and target."""
     stream: BinaryIO
     headers: dict[str, str]
+    binding: TenantBinding | None
+    user_id: UUID
+    task_id: UUID
+    target: tuple[UUID, UUID]
+    attachment_id: UUID
+    namespace: attachment_storage.AttachmentNamespace
+    sha256: str
+    byte_size: int
 
 
 def _now() -> datetime:
@@ -124,7 +135,7 @@ def _storage() -> attachment_storage.PrivateAttachmentStorage:
 
 
 def _lock_key() -> int:
-    """One process-independent scanner/promotion slot, never held for input pacing."""
+    """Exclude recovery only during promotion, never during scanner I/O."""
     return int.from_bytes(
         hashlib.sha256(_LOCK_NAMESPACE.to_bytes(8, "big")).digest()[:8],
         "big",
@@ -193,7 +204,7 @@ async def _release_slot_lock(reservation: ReservedAttachment) -> None:
 
 @asynccontextmanager
 async def maintenance_pipeline_lock(db: AsyncSession):
-    """Serialize non-user recovery with the normal scan/promotion pipeline."""
+    """Exclude staging creation and promotion. Recovery preserves unexpired scanning rows."""
     connection = await _acquire_slot_lock(db)
     try:
         async with _staging_metadata_lock(db):
@@ -251,7 +262,9 @@ def _view(attachment: AgentTaskAttachment) -> AttachmentView:
         status=attachment.status,
         created_at=attachment.created_at,
         updated_at=attachment.updated_at,
-        expires_at=attachment.expires_at,
+        expires_at=(attachment.reservation_expires_at
+                    if attachment.status == "scanning" and attachment.reservation_expires_at is not None
+                    else attachment.expires_at),
     )
 
 
@@ -406,42 +419,109 @@ async def abandon_upload(reservation: ReservedAttachment) -> None:
         await _release_slot_lock(reservation)
 
 
+async def retry_scan(
+    db: AsyncSession, scope: RequestScope, task_id: UUID, attachment_id: UUID,
+    *, request_deadline: float | None = None,
+) -> AttachmentView:
+    """Claim one complete quarantined upload. No client bytes or file paths are accepted."""
+    await admit_upload_attempt(db, scope, task_id)
+    binding = db.info.get("tenant_binding")
+    row = await db.scalar(select(AgentTaskAttachment).where(
+        AgentTaskAttachment.attachment_id == attachment_id,
+        AgentTaskAttachment.task_id == task_id,
+        AgentTaskAttachment.uploaded_by == scope.user.user_id,
+        AgentTaskAttachment.status == "scanning",
+        AgentTaskAttachment.failure_code == "scan_pending",
+    ).with_for_update().execution_options(populate_existing=True))
+    if (row is None or row.reservation_expires_at is None or row.reservation_expires_at <= _now()
+            or (row.tenant_id, row.origin_generation, row.storage_namespace) != _storage_namespace(binding)):
+        raise LookupError("pending attachment not found")
+    row.failure_code = None
+    await db.commit()
+    async with ReservedAttachment(attachment_id, task_id, db, scope, binding) as reservation:
+        return await receive_and_scan(reservation, None, request_deadline=request_deadline)
+
+
+async def _defer_scan(
+    reservation: ReservedAttachment, size: int, checksum: str, metadata: AttachmentUploadMetadata | None,
+) -> AttachmentView:
+    """Keep the full quota charge and an immutable deadline across retries."""
+    db = reservation.db
+    if db.info.get("tenant_binding") != reservation.binding:
+        raise AttachmentSourceChanged("attachment tenant binding changed")
+    try:
+        task = await task_service.get_task_for_view(db, reservation.scope, reservation.task_id)
+    except (LookupError, PermissionError) as exc:
+        raise AttachmentSourceChanged("attachment source changed") from exc
+    if task.status not in {"ready", "paused"}:
+        raise AttachmentSourceChanged("task no longer accepts attachments")
+    row = await db.get(AgentTaskAttachment, reservation.attachment_id, with_for_update=True, populate_existing=True)
+    if (row is None or row.status != "scanning" or row.reservation_expires_at is None
+            or row.reservation_expires_at <= _now()):
+        raise _ReservationExpired("attachment reservation expired")
+    if row.sha256 is None:
+        row.reservation_expires_at = min(row.expires_at, _now() + timedelta(minutes=15))
+        row.byte_size = size
+        row.sha256 = checksum
+        if metadata is not None:
+            row.display_name = metadata.display_name
+            row.extension = metadata.extension
+            row.declared_content_type = metadata.declared_content_type
+    row.failure_code = "scan_pending"
+    await db.commit()
+    await db.refresh(row)
+    return _view(row)
+
+
 async def receive_and_scan(
     reservation: ReservedAttachment,
-    chunks: AsyncIterator[bytes],
+    chunks: AsyncIterator[bytes] | None,
     metadata: AttachmentUploadMetadata | None = None,
+    *, request_deadline: float | None = None,
 ) -> AttachmentView:
-    """Write once, scan once, and promote only after current authority rechecks."""
+    """Write once. A claimed retry may only scan the original verified staging file."""
     db = reservation.db
     storage = _storage()
     file_handle = None
     size = 0
     digest = hashlib.sha256()
     try:
-        async with _staging_metadata_lock(db):
+        # Retry already has a durable staging reference. It must not compete
+        # for file-creation admission or discard good bytes on a busy lock.
+        async with _staging_metadata_lock(db) if chunks is not None else nullcontext():
             attachment = await db.get(AgentTaskAttachment, reservation.attachment_id, populate_existing=True)
             if attachment is None or attachment.status != "scanning":
                 raise LookupError("attachment reservation not found")
             deadline = attachment.reservation_expires_at
             if deadline is None or deadline <= _now():
                 raise _ReservationExpired("attachment reservation expired")
-            file_handle = storage.create_staging(_namespace(attachment), attachment.attachment_id)
+            if chunks is not None:
+                file_handle = storage.create_staging(_namespace(attachment), attachment.attachment_id)
             await db.commit()
 
-        # Client-controlled pacing consumes only the caller's durable quota.
-        # The scanner is admitted only after the bounded file is complete.
-        async with asyncio.timeout((deadline - _now()).total_seconds()):
-            async for chunk in chunks:
-                if not isinstance(chunk, bytes):
-                    raise AttachmentInputLimitError("attachment input must be bytes")
-                size += len(chunk)
-                if size > settings.AGENT_TASK_ATTACHMENT_MAX_BYTES:
-                    raise AttachmentInputLimitError("attachment input limit exceeded")
-                file_handle.write(chunk)
-                digest.update(chunk)
-            file_handle.flush()
-            file_handle.seek(0)
-            reservation.lock_connection = await _acquire_slot_lock(db)
+        loop = asyncio.get_running_loop()
+        expires = loop.time() + (deadline - _now()).total_seconds()
+        async with asyncio.timeout_at(expires):
+            if chunks is None:
+                if attachment.byte_size is None or attachment.sha256 is None:
+                    raise ValueError("incomplete staging file")
+                size, checksum = attachment.byte_size, attachment.sha256
+                file_handle = storage.open_staging(_namespace(attachment), attachment.attachment_id, checksum, size)
+            else:
+                async for chunk in chunks:
+                    if not isinstance(chunk, bytes):
+                        raise AttachmentInputLimitError("attachment input must be bytes")
+                    size += len(chunk)
+                    if size > settings.AGENT_TASK_ATTACHMENT_MAX_BYTES:
+                        raise AttachmentInputLimitError("attachment input limit exceeded")
+                    file_handle.write(chunk)
+                    digest.update(chunk)
+                file_handle.flush()
+                file_handle.seek(0)
+                checksum = digest.hexdigest()
+                if metadata is not None and (metadata.display_name is None or metadata.extension is None):
+                    raise ValueError("attachment metadata is incomplete")
+
             # Recovery may have expired this row while the stream was stalled.
             attachment = await db.get(AgentTaskAttachment, reservation.attachment_id, populate_existing=True)
             if (attachment is None or attachment.status != "scanning"
@@ -453,14 +533,33 @@ async def receive_and_scan(
                 while chunk := file_handle.read(64 * 1024):
                     yield chunk
 
-            scan = await clamav_scan.scan_stream(
-                staged_chunks(),
-                host=settings.AGENT_TASK_ATTACHMENT_CLAMAV_HOST,
-                port=settings.AGENT_TASK_ATTACHMENT_CLAMAV_PORT,
-                timeout_seconds=settings.AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS,
-            )
+            # The HTTP deadline includes body transfer and queueing. Leave
+            # time for the full scanner timeout and metadata handoff. Bound
+            # pool checkout and quota admission as well as the PG lock wait.
+            hard_stop = expires if request_deadline is None else min(expires, request_deadline)
+            scan_by = hard_stop - settings.AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS - 5
+            if scan_by <= loop.time():
+                return await _defer_scan(reservation, size, checksum, metadata)
+            admission = asyncio.timeout_at(scan_by)
+            try:
+                async with admission, scan_turn(db):
+                    admission.reschedule(None)
+                    scan = await clamav_scan.scan_stream(
+                        staged_chunks(),
+                        host=settings.AGENT_TASK_ATTACHMENT_CLAMAV_HOST,
+                        port=settings.AGENT_TASK_ATTACHMENT_CLAMAV_PORT,
+                        timeout_seconds=settings.AGENT_TASK_ATTACHMENT_SCAN_TIMEOUT_SECONDS,
+                    )
+            except TimeoutError:
+                if not admission.expired():
+                    raise
+                return await _defer_scan(reservation, size, checksum, metadata)
+            except clamav_scan.ScannerBusy:
+                return await _defer_scan(reservation, size, checksum, metadata)
         file_handle.close()
         file_handle = None
+        if scan.failure_code == "scanner_busy":
+            return await _defer_scan(reservation, size, checksum, metadata)
         if scan.outcome == "found":
             await _transition_failure(reservation, status="rejected_malware", failure_code="malware_detected")
             attachment = await db.get(AgentTaskAttachment, reservation.attachment_id)
@@ -471,6 +570,17 @@ async def receive_and_scan(
             attachment = await db.get(AgentTaskAttachment, reservation.attachment_id)
             assert attachment is not None
             return _view(attachment)
+
+        # Release the expensive scan turn before competing with maintenance
+        # or blocking on any authority, task or publication locks.
+        try:
+            reservation.lock_connection = await _acquire_slot_lock(db)
+        except AttachmentCapacityError:
+            return await _defer_scan(reservation, size, checksum, metadata)
+        attachment = await db.get(AgentTaskAttachment, reservation.attachment_id, populate_existing=True)
+        if (attachment is None or attachment.status != "scanning"
+                or attachment.reservation_expires_at is None or attachment.reservation_expires_at <= _now()):
+            raise _ReservationExpired("attachment reservation expired")
 
         # Re-read the current authority and captured binding immediately before
         # the irreversible staging-to-clean promotion.
@@ -487,13 +597,11 @@ async def receive_and_scan(
         if attachment is None or attachment.task_id != task.task_id or attachment.status != "scanning":
             raise AttachmentSourceChanged("attachment source changed")
         if metadata is not None:
-            if metadata.display_name is None or metadata.extension is None:
-                raise ValueError("attachment metadata is incomplete")
             attachment.display_name = metadata.display_name
             attachment.extension = metadata.extension
             attachment.declared_content_type = metadata.declared_content_type
         attachment.byte_size = size
-        attachment.sha256 = digest.hexdigest()
+        attachment.sha256 = checksum
         attachment.scanner_version = scan.scanner_version
         attachment.scanned_at = _now()
         attachment.reservation_expires_at = None
@@ -579,10 +687,42 @@ async def list_for_view(db: AsyncSession, scope: RequestScope, task_id: UUID) ->
         .where(
             AgentTaskAttachment.task_id == task.task_id,
             AgentTaskAttachment.expires_at > _now(),
+            or_(AgentTaskAttachment.status != "scanning", AgentTaskAttachment.reservation_expires_at > _now()),
         )
         .order_by(AgentTaskAttachment.created_at, AgentTaskAttachment.attachment_id)
     )).all()
     return [_view(row) for row in rows]
+
+
+async def lock_download(db: AsyncSession, scope: RequestScope, handle: DownloadHandle) -> AgentTaskAttachment:
+    """Reverify under transaction locks after hashing and at each bounded send."""
+    if db.info.get("tenant_binding") != handle.binding or scope.user.user_id != handle.user_id:
+        raise PermissionError("attachment binding changed")
+    try:
+        task = (await fence.lock_nowait(db, select(AgentTask).where(
+            AgentTask.task_id == handle.task_id,
+            AgentTask.initiator_id == handle.user_id,
+            AgentTask.executor_user_id == handle.user_id,
+        ).execution_options(populate_existing=True))).scalar_one_or_none()
+        if task is None or (task.target_capa_id, task.factory_id) != handle.target:
+            raise LookupError("attachment not found")
+        await fence.lock_control_target(db, task)
+        await fence.lock_employee_acl(db, (handle.user_id,))
+        attachment = (await fence.lock_nowait(db, select(AgentTaskAttachment).where(
+            AgentTaskAttachment.task_id == handle.task_id,
+            AgentTaskAttachment.attachment_id == handle.attachment_id,
+        ).execution_options(populate_existing=True))).scalar_one_or_none()
+    except fence.ControlFenceBusy:
+        raise PermissionError("attachment unavailable") from None
+    # This is the employee's own attachment, independent of a plugin lease.
+    await task_service.get_task_for_view(db, scope, handle.task_id)
+    if (attachment is None or attachment.status != "available"
+            or attachment.expires_at <= _now() or attachment.factory_id != task.factory_id
+            or _namespace(attachment) != handle.namespace
+            or attachment.tenant_id != (handle.binding.tenant_id if handle.binding else None)
+            or (attachment.sha256, attachment.byte_size) != (handle.sha256, handle.byte_size)):
+        raise LookupError("attachment not found")
+    return attachment
 
 
 async def open_download(
@@ -608,25 +748,19 @@ async def open_download(
         raise LookupError("attachment not found") from exc
     delivered = False
     try:
-        # Hash verification may outlast authority or retention. Never deliver
-        # against the identity-map values captured before opening the file.
-        if db.info.get("tenant_binding") != binding:
-            raise PermissionError("attachment tenant binding changed")
-        task = await task_service.get_task_for_view(db, scope, task_id)
-        if (task.target_capa_id, task.factory_id) != target:
-            raise LookupError("attachment not found")
-        attachment = await db.scalar(
-            select(AgentTaskAttachment).where(
-                AgentTaskAttachment.task_id == task.task_id,
-                AgentTaskAttachment.attachment_id == attachment_id,
-            ).execution_options(populate_existing=True)
+        handle = DownloadHandle(
+            stream=stream, binding=binding, user_id=scope.user.user_id, task_id=task_id,
+            target=target, attachment_id=attachment_id, namespace=namespace,
+            sha256=verified_content[0], byte_size=verified_content[1],
+            headers={
+                "Content-Disposition": f'attachment; filename="attachment-{attachment_id}.bin"',
+                "Content-Type": "application/octet-stream",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+                "Content-Length": str(verified_content[1]),
+            },
         )
-        if (attachment is None or attachment.status != "available"
-                or attachment.expires_at <= _now() or attachment.factory_id != task.factory_id
-                or _namespace(attachment) != namespace
-                or attachment.tenant_id != (binding.tenant_id if binding is not None else None)
-                or (attachment.sha256, attachment.byte_size) != verified_content):
-            raise LookupError("attachment not found")
+        attachment = await lock_download(db, scope, handle)
         try:
             _audit(db, attachment, scope.user.user_id, "AGENT_TASK_ATTACHMENT_DOWNLOAD", status="available")
             await db.commit()
@@ -638,15 +772,6 @@ async def open_download(
             except BaseException:
                 exc.add_note("attachment download rollback also failed")
             raise
-        handle = DownloadHandle(
-            stream=stream,
-            headers={
-                "Content-Disposition": f'attachment; filename="attachment-{attachment_id}.bin"',
-                "Content-Type": "application/octet-stream",
-                "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "no-store",
-            },
-        )
         delivered = True
         return handle
     finally:

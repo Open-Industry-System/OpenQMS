@@ -1,12 +1,13 @@
-"""Bound advanced graph searches before ranking on either backend."""
+"""Shared admission and limits for graph readers."""
 import asyncio
 import time
 from contextlib import asynccontextmanager
 
 import anyio
 from fastapi import HTTPException
+from neo4j.exceptions import Neo4jError
 from sqlalchemy import text
-from sqlalchemy.exc import TimeoutError as PoolTimeout
+from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.services.platform_login_limiter import login_key
@@ -29,6 +30,16 @@ _CHARGE = text("""
     WHERE a.expires_at <= statement_timestamp() OR a.attempts < :cap
     RETURNING attempts
 """)
+
+
+async def limit_statement(db):
+    # A local setting expires with this transaction. Preserve any stricter
+    # timeout configured by the operator, including a per-role deadline.
+    await db.execute(text("""
+        SELECT set_config('statement_timeout', :timeout, true)
+        FROM pg_catalog.pg_settings
+        WHERE name = 'statement_timeout' AND (setting::int = 0 OR setting::int > :ms)
+    """), {"timeout": f"{QUERY_SECONDS}s", "ms": int(QUERY_SECONDS * 1000)})
 
 
 def too_broad():
@@ -65,7 +76,11 @@ async def graph_slot(db, user_id):
     try:
         async with asyncio.timeout(QUERY_SECONDS):
             yield
-    except TimeoutError:
+    except (TimeoutError, DBAPIError, Neo4jError) as exc:
+        if isinstance(exc, DBAPIError) and getattr(exc.orig, "sqlstate", None) != "57014":
+            raise
+        if isinstance(exc, Neo4jError) and "timedout" not in (exc.code or "").lower():
+            raise
         raise HTTPException(503, "图查询超时，请缩小查询范围", headers={"Retry-After": "5"}) from None
 
 

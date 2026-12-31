@@ -84,3 +84,9 @@ docker image inspect --format '{{.Id}}' openqms-d4-revoke:reviewed
 ```
 
 把输出的镜像 ID 写入本轮撤权 case 的 root 独占准备记录。现有 #45 正常交付仍使用原生 controller。本地验证分两组。真实 Linux 容器和 Docker attach 经隔离 HTTP 夹具验证了两段回执。使用同一入口脚本连接 #45 实际应用和独占 PostgreSQL，验证了两次真实请求及只读审计。实际 Linux 容器与真实 Oracle 应用联调、浏览器验收和 #45 清理后自动切换 #46 为 **NOT_RUN**。
+
+## 门户限流与升级
+
+在受信 Linux 网关的 Nginx `http` 块加载 [限流区域](gateway-limits.nginx.conf)，在唯一域名的 HTTPS `server` 块加载 [门户代理](gateway-portal.nginx.conf)。使用内部 CA 时将信任链路径指向该 CA。先用 `nginx -t` 检查，再重载网关并用安装脚本更新门户与 systemd 单元。其他网关应启用等效的来源、全局和连接上限。网关必须用实际来源地址覆盖 `X-OpenQMS-D4-Client-IP`，不能透传用户提供的值。门户仅监听回环，缺少合法来源头时按回环地址合并计数。启用前确认 TLS 验证、来源头覆盖、健康探测和两种角色的验收操作。
+
+单轮门户最多同时服务 8 个连接、执行 2 个 scrypt 校验和 1 个验收操作。每 60 秒最多校验 60 次，来源、账号和全局失败上限分别为 10、6 和 20 次。连续失败触发最多 8 秒退避，达到窗口上限时按响应 `Retry-After` 重试。账号仅取已发放名单。计数保存在单实例内，租约更换时重置。

@@ -7,11 +7,23 @@
 import uuid
 from abc import ABC, abstractmethod
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.models.fmea import FMEADocument
 from app.models.product_line import ProductLine
 from app.schemas.change_impact import ChangeImpactResult
+
+
+MAX_STATS_DOCUMENTS = 256
+MAX_STATS_NODES = 20_000
+MAX_STATS_MODES = 2_000
+MAX_STATS_EDGES = 50_000
+MAX_STATS_BYTES = 8 * 1024**2
+
+
+def stats_too_broad():
+    return HTTPException(422, "图统计范围过大，请缩小统计范围或精简图数据")
 
 
 def scoped_documents(codes: list[str] | None):
