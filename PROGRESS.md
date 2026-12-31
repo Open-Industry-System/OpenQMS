@@ -23,6 +23,11 @@
 - FMEA 统计和旧版相似搜索共用并发、频率及执行时限。超出数据范围时拒绝整次请求，避免返回部分统计。
 - [D4 门户](deploy/d4-acceptance/README.md#门户限流与升级)需同步更新网关和服务单元。[PR 验收](docs/pr-preview-acceptance.md#评论触发范围)先只读校验签收评论，再按目标 PR 复核。
 
+## 从已签核的来料拒收记录起草 SCAR · 2026-12-31
+
+- [8D 任务中的 SCAR 草稿](docs/modules/iqc-supplier.md#334-检验判定)可用同次调查的供应商和检验回执准备问题描述和整改要求。员工可补充后再申请保存。预览不写单，正式审批和发单仍由有权人员办理。
+- [AG-17](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-17跨模块写入逐对象授权)补充换批次、撤权及检验更正。后续联调从批次调查取证到同一任务起草的完整入口。
+
 ## PR 分类的调用方上下文与产品影响判断 · 2026-12-31
 
 - [#108](https://github.com/Open-Industry-System/OpenQMS/pull/108) 的 JSON 解析器改动只展示新增校验。原分类没有看到两个生产调用方已有的同值上限，Astra 返回 `uncertain`。

@@ -6,7 +6,9 @@ import { expectAssistantHandoff } from '../../test-support/assistantHandoffGate'
 import type { RuntimeResult, SCARDraft } from '../../types/agentTask';
 import AgentSCARDrafts from './AgentSCARDrafts';
 
-vi.mock('../../api/agentTasks', () => ({ listSCARDrafts: vi.fn(), requestSCARDraft: vi.fn(), decideSCARDraft: vi.fn() }));
+vi.mock('../../api/agentTasks', () => ({
+  listSCARDrafts: vi.fn(), listSCARBatches: vi.fn(), previewSCARDraft: vi.fn(), requestSCARDraft: vi.fn(), decideSCARDraft: vi.fn(),
+}));
 vi.mock('../../hooks/usePermission', () => ({ usePermission: () => ({ canEdit: () => true }) }));
 vi.mock('./useAgentTaskActivity', () => ({ readAgentIdentity: () => 'actor', readAgentCredential: () => 'credential' }));
 
@@ -26,7 +28,56 @@ const pending: SCARDraft = {
   description: '批次测量超差', requested_action: '复核量具并反馈', created_at: '2026-01-01T00:00:00Z',
 };
 
-beforeEach(() => vi.resetAllMocks());
+const batch = {
+  result_id: 'result', supplier_id: 'supplier', inspection_id: 'inspection',
+  supplier_no: 'SUP-1', inspection_no: 'IQC-1', lot_no: 'L1',
+};
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(api.listSCARBatches).mockResolvedValue([batch]);
+});
+
+it('prepares editable text for one receipt only and clears it on source change', async () => {
+  const second = { ...result.sources[1], receipt_id: 'r3', source_object_id: 'other' };
+  vi.mocked(api.listSCARBatches).mockResolvedValue([batch, { ...batch, inspection_id: 'other', inspection_no: 'IQC-2' }]);
+  vi.mocked(api.listSCARDrafts).mockResolvedValue([]);
+  vi.mocked(api.previewSCARDraft).mockResolvedValueOnce(pending).mockRejectedValueOnce({ response: { status: 403 } });
+  render(<MemoryRouter><AgentSCARDrafts result={{ ...result, sources: [...result.sources, second] }}
+    identity="actor" credential="credential" /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'SCAR 草稿' }));
+  const prepare = await screen.findByRole('button', { name: '按拒收记录起草' });
+  expect(screen.getByRole('option', { name: 'IQC-1 · SUP-1 · L1' })).toBeInTheDocument();
+  fireEvent.click(prepare);
+  await screen.findByDisplayValue(pending.description);
+  expect(api.previewSCARDraft).toHaveBeenCalledWith('task', {
+    result_id: 'result', supplier_id: 'supplier', inspection_id: 'inspection',
+  }, expect.any(AbortSignal));
+  expect(screen.getByLabelText('要求措施')).toHaveValue(pending.requested_action);
+  fireEvent.change(screen.getByLabelText('问题描述'), { target: { value: '补充复核记录' } });
+  expect(prepare).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('来料检验'), { target: { value: 'other' } });
+  expect(screen.getByLabelText('问题描述')).toHaveValue('');
+  expect(screen.getByLabelText('要求措施')).toHaveValue('');
+  fireEvent.click(prepare);
+  expect(await screen.findByRole('alert')).toHaveTextContent('无法起草');
+  expect(screen.queryByRole('button', { name: '申请 SCAR 草稿' })).not.toBeInTheDocument();
+  expect(api.requestSCARDraft).not.toHaveBeenCalled();
+  expect(api.decideSCARDraft).not.toHaveBeenCalled();
+});
+
+it('never moves edited text to a different inspection when the panel reopens', async () => {
+  const other = { ...batch, inspection_id: 'other', inspection_no: 'IQC-2' };
+  vi.mocked(api.listSCARBatches).mockResolvedValueOnce([batch, other]).mockResolvedValueOnce([other]);
+  vi.mocked(api.listSCARDrafts).mockResolvedValue([]);
+  render(<MemoryRouter><AgentSCARDrafts result={result} identity="actor" credential="credential" /></MemoryRouter>);
+  const toggle = screen.getByRole('button', { name: 'SCAR 草稿' });
+  fireEvent.click(toggle);
+  fireEvent.change(await screen.findByLabelText('问题描述'), { target: { value: '第一批超差' } });
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(await screen.findByLabelText('来料检验')).toHaveValue('other');
+  expect(screen.getByLabelText('问题描述')).toHaveValue('');
+});
 
 it.each(['save', 'revoked'] as const)('SCAR handoff %s never issues a supplier notice', async outcome => {
   const before = { scarId: null as string | null, stage: null as string | null, dispatches: 0 };
@@ -46,7 +97,7 @@ it.each(['save', 'revoked'] as const)('SCAR handoff %s never issues a supplier n
     snapshot: () => record,
     start: async () => {
       fireEvent.click(screen.getByRole('button', { name: 'SCAR 草稿' }));
-      fireEvent.change(screen.getByLabelText('问题描述'), { target: { value: pending.description } });
+      fireEvent.change(await screen.findByLabelText('问题描述'), { target: { value: pending.description } });
       fireEvent.change(screen.getByLabelText('要求措施'), { target: { value: pending.requested_action } });
       await waitFor(() => expect(screen.getByRole('button', { name: '申请 SCAR 草稿' })).toBeEnabled());
       fireEvent.click(screen.getByRole('button', { name: '申请 SCAR 草稿' }));
