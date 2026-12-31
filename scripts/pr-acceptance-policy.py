@@ -402,6 +402,123 @@ def component_context(inputs, main_sha):
                 return
 
 
+def added_exception_tests(files, module, name):
+    """Report structure only, never test text, values, or a claim that CI ran it."""
+    exceptions = set()
+    for file in files:
+        if not file['filename'].startswith('backend/tests/') or not file['filename'].endswith('.py'):
+            continue
+        added = '\n'.join(row[1:] for row in changed_lines(file) if row.startswith('+'))
+        if name not in added or len(added) > 4096 or SENSITIVE.search(added):
+            continue
+        try:
+            tree = ast.parse(added)
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        for test in tree.body:
+            if not isinstance(test, ast.FunctionDef) or not test.name.startswith('test_'):
+                continue
+            if not any(isinstance(i, ast.ImportFrom) and i.module == module and not i.level
+                       and any(a.name == name and not a.asname for a in i.names) for i in test.body):
+                continue
+            for stmt in test.body:
+                match stmt:
+                    case ast.With(
+                        items=[ast.withitem(context_expr=ast.Call(
+                            func=ast.Attribute(value=ast.Name(id='pytest'), attr='raises'),
+                            args=[ast.Name(id=exception)],
+                        ))],
+                        body=[ast.Expr(value=ast.Call(func=ast.Name(id=called)))],
+                    ) if called == name and exception in {'ValueError', 'TypeError', 'OverflowError', 'RuntimeError'}:
+                        exceptions.add(exception)
+    return sorted(exceptions)
+
+
+def caller_evidence(tree, filename, module, name, *, local):
+    """Extract calls and adjacent guards, excluding unrelated lines, comments and function bodies."""
+    imports = [n for n in tree.body if isinstance(n, ast.ImportFrom) and not n.level and n.module == module]
+    aliases = {name} if local else {a.asname or name for n in imports for a in n.names if a.name == name}
+    if not aliases:
+        return []
+    guards = {}
+    for parent in ast.walk(tree):
+        body = getattr(parent, 'body', None)
+        if not isinstance(body, list):
+            continue
+        for guard, stmt in zip(body, body[1:]):
+            if (isinstance(guard, ast.If) and not guard.orelse and len(guard.body) == 1
+                    and isinstance(guard.body[0], ast.Raise) and isinstance(stmt, ast.Return)):
+                guards[stmt.value] = guard
+    calls = []
+    for call in ast.walk(tree):
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in aliases:
+            calls.append(dict(path=filename, line=call.lineno, imports=[ast.unparse(n) for n in imports],
+                              guard=ast.unparse(guards[call]) if call in guards else None,
+                              call=ast.unparse(call)))
+    return calls
+
+
+def python_context(inputs, files, main_sha):
+    """Enrich a single Python edit from the immutable main tree, never a PR checkout."""
+    if len(inputs) != 1 or inputs[0]['status'] != 'modified':
+        return
+    item, = inputs
+    path, patch = item['filename'], item['patch']
+    headers = re.findall(r'^@@ .*? @@(.*)$', patch, re.M)
+    if not path.endswith('.py') or len(headers) != 1:
+        return
+    match = re.match(r' (?:async )?def ([A-Za-z_]\w{2,80})\(', headers[0])
+    if not match:
+        return
+    name = match[1]
+    module = path.removeprefix('backend/')[:-3].replace('/', '.')
+
+    def git(*args):
+        return subprocess.run(['git', *args], cwd=Path(__file__).resolve().parents[1],
+                              capture_output=True, check=True, timeout=5).stdout.decode('utf-8')
+
+    try:
+        matches = git('grep', '-l', '-F', '-e', name, main_sha, '--', 'backend/app/*.py')
+        paths = sorted(row.removeprefix(main_sha + ':') for row in matches.splitlines())
+        if path not in paths or len(paths) > 6:
+            return
+        constants, callers = {}, []
+        for filename in paths:
+            if not REVIEWABLE.fullmatch(filename) or SENSITIVE.search(filename):
+                return
+            source = git('show', f'{main_sha}:{filename}')
+            if len(source) > 65536:
+                return
+            tree = ast.parse(source)
+            if filename == path:
+                if not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name
+                           for n in tree.body):
+                    return
+                for n in tree.body:
+                    if (isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                            and n.targets[0].id.isupper() and n.targets[0].id in patch
+                            and isinstance(n.value, ast.Constant) and type(n.value.value) is int):
+                        constants[n.targets[0].id] = n.value.value
+            calls = caller_evidence(tree, filename, module, name, local=filename == path)
+            if (not calls and filename != path) or len(callers) + len(calls) > 8:
+                return
+            callers.extend(calls)
+        if not callers:
+            return
+        context = json.dumps({'主线函数': f'{module}.{name}', '主线整数常量': constants,
+                              '主线 backend/app 直接调用及紧邻的异常检查（静态检索，不覆盖动态调用）': callers,
+                              '新增直接调用测试的预期异常（不代表执行结果）': added_exception_tests(files, module, name)},
+                             ensure_ascii=False, sort_keys=True)
+    except (OSError, subprocess.SubprocessError, ValueError, SyntaxError, RecursionError):
+        return
+    if SENSITIVE.search(context) or len(context.encode()) > 6000:
+        return
+    # The relay accepts three string fields. Keep patch evidence and numbering intact.
+    enriched = dict(item, status='modified · 只读参考资料（非变更，不能引用为证据行）' + context)
+    if len(json.dumps([enriched])) <= REVIEW_LIMIT:
+        inputs[0] = enriched
+
+
 def review_key(pr, inputs, main_sha):
     identity = [MODEL, pr['base']['repo']['full_name'], pr['number'],
                 main_sha, pr['base']['sha'], pr['head']['sha'], inputs]
@@ -513,6 +630,8 @@ def classify(api, pr, *, reviewer=None, workflow_sha=None):
         if not re.fullmatch('[0-9a-f]{40}', main_sha) or (reviewer and workflow_sha != main_sha):
             return Decision(True, '主线版本已变更或无法核实，等待当前版本的 AI 判断')
         component_context(inputs, main_sha)
+        if main_sha == base['sha']:
+            python_context(inputs, files, main_sha)
         key = review_key(pr, inputs, main_sha)
         answer = read_review(api, pr, key, main_sha)
         if (answer is None or answer == {}) and reviewer:

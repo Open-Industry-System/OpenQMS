@@ -218,31 +218,126 @@ def test_interactions_are_reviewed_but_model_cannot_override_event_binding(revie
     assert decision.human and '事件绑定' in decision.reason
 
 
-@pytest.mark.parametrize('referenced', [True, False])
-def test_component_hint_only_uses_pinned_main_not_worktree(tmp_path, monkeypatch, referenced):
+@pytest.fixture
+def trusted_tree(tmp_path, monkeypatch):
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=tmp_path, text=True).strip()
 
     git('init', '-q')
+    monkeypatch.setitem(POLICY['component_context'].__globals__, '__file__', str(tmp_path / 'scripts/policy.py'))
+
+    def commit(folder):
+        git('add', folder)
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
+            'commit', '-qm', 'base')
+        return git('rev-parse', 'HEAD')
+
+    return commit
+
+
+@pytest.mark.parametrize('referenced', [True, False])
+def test_component_hint_only_uses_pinned_main_not_worktree(tmp_path, trusted_tree, referenced):
     component = tmp_path / REMOVED['filename']
     component.parent.mkdir(parents=True)
     component.write_text('export default function Panel() { return <aside /> }')
     caller = tmp_path / 'frontend/src/App.tsx'
     reference = 'export { default as View } from "./components/Panel";'
     caller.write_text(reference if referenced else '')
-    git('add', 'frontend')
-    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
-        'commit', '-qm', 'base')
+    sha = trusted_tree('frontend')
     caller.write_text('' if referenced else reference)
-    context = POLICY['component_context']
-    monkeypatch.setitem(context.__globals__, '__file__', str(tmp_path / 'scripts/policy.py'))
     inputs = POLICY['review_files']([REMOVED])
-    context(inputs, git('rev-parse', 'HEAD'))
+    POLICY['component_context'](inputs, sha)
     assert ('未排除动态引用' in inputs[0]['status']) == (not referenced)
     assert inputs[0]['patch'] == REMOVED['patch']
     answer = dict(category='refactor', file=REMOVED['filename'], line=2)
     assert POLICY['review_decision'](answer, inputs).human == referenced
     assert POLICY['review_decision'](dict(answer, category='uncertain'), inputs).human
+
+
+@pytest.fixture
+def python_review(tmp_path, trusted_tree, review, monkeypatch):
+    api, host, run = review
+    module = tmp_path / CODE['filename']
+    module.parent.mkdir(parents=True)
+    module.write_text('LIMIT = 512\nOTHER = 33\ndef decode_rows(text):\n    return loads(text)\n')
+    caller = module.with_name('adapter.py')
+    caller.write_text('from app.services.report import LIMIT, decode_rows as parse\n'
+                      'def request(text):\n    unrelated = "private data"\n'
+                      '    if len(text.encode()) > LIMIT:\n        raise ValueError("too large")\n'
+                      '    return parse(text)\n')
+    module.with_name('second.py').write_text('from app.services.report import decode_rows\n'
+                                            'def request(text):\n    return decode_rows(text)\n')
+    sha = trusted_tree('backend')
+    caller.write_text('uncommitted edits')
+    api.pr['base']['sha'] = api.main = api.run['head_sha'] = sha
+    monkeypatch.setenv('GITHUB_SHA', sha)
+    api.files[0] = dict(CODE, additions=2, patch='@@ -4 +4,3 @@ def decode_rows(text):\n'
+                        '+    if len(text.encode()) > LIMIT:\n+        raise ValueError("too large")\n'
+                        '     return loads(text)')
+    api.files[1] = dict(filename='backend/tests/test_report.py', status='added', changes=4, additions=4,
+                        patch='@@ -0,0 +1,4 @@\n+def test_size():\n'
+                        '+    from app.services.report import decode_rows\n'
+                        '+    with pytest.raises(ValueError):\n+        decode_rows("untrusted sample")')
+    host.return_value = dict(ANSWER, category='bugfix', line=2)
+    return api, host, run
+
+
+def test_backend_context_reaches_relay_and_is_bound_to_receipt(python_review):
+    api, host, run = python_review
+    run()
+    item, = host.call_args.args[0]['files']
+    assert item['patch'] == api.files[0]['patch']
+    hint = item['status']
+    assert all(word in hint for word in ('LIMIT', '512', 'as parse', 'parse(text)', 'decode_rows(text)',
+                                         'len(text.encode())', '["ValueError"]', 'second.py'))
+    assert not any(word in hint for word in ('untrusted sample', 'private data', 'OTHER', 'uncommitted'))
+    assert 'parse(text)' not in json.dumps(api.receipt)
+    assert not POLICY['classify'](api, api.pr).human
+    api.files[1]['patch'] = api.files[1]['patch'].replace('ValueError', 'TypeError')
+    assert POLICY['classify'](api, api.pr).human
+    with pytest.raises(ValueError):
+        POLICY['review_decision'](dict(ANSWER, file='backend/app/services/adapter.py', line=2), [item])
+
+
+def test_context_cannot_override_uncertainty_or_replace_the_actual_patch(python_review):
+    api, host, run = python_review
+    host.return_value = dict(ANSWER, category='uncertain', line=2)
+    run()
+    assert POLICY['classify'](api, api.pr).human
+    api.files.append(dict(CODE, filename='backend/app/utils/other.py'))
+    api.pr['changed_files'] += 1
+    run()
+    sent = host.call_args.args[0]['files']
+    assert [f['patch'] for f in sent] == [api.files[0]['patch'], CODE['patch']]
+    assert [f['status'] for f in sent] == ['modified', 'modified']
+
+
+def test_local_calls_in_the_edited_module_are_not_omitted(python_review, trusted_tree, tmp_path):
+    api, _, _ = python_review
+    module = tmp_path / CODE['filename']
+    module.write_text(module.read_text() + '\ndef internal(raw):\n    return decode_rows(raw)\n')
+    inputs = POLICY['review_files'](api.files)
+    POLICY['python_context'](inputs, api.files, trusted_tree(CODE['filename']))
+    assert 'decode_rows(raw)' in inputs[0]['status']
+    assert 'parse(text)' in inputs[0]['status']
+
+
+@pytest.mark.parametrize('problem', ['sensitive', 'missing', 'budget', 'ambiguous'])
+def test_bad_caller_context_never_leaks_or_truncates_diff(python_review, trusted_tree, tmp_path, problem, monkeypatch):
+    api, _, _ = python_review
+    sha = api.main
+    if problem in ('sensitive', 'ambiguous'):
+        target = tmp_path / 'backend/app/services/second.py'
+        target.write_text(target.read_text().replace('decode_rows(text)', 'decode_rows(password)')
+                          if problem == 'sensitive' else 'from unrelated import decode_rows')
+        sha = trusted_tree('backend/app/services/second.py')
+    elif problem == 'missing':
+        sha = '0' * 40
+    else:
+        monkeypatch.setitem(POLICY['python_context'].__globals__, 'REVIEW_LIMIT', 350)
+    inputs = POLICY['review_files'](api.files)
+    POLICY['python_context'](inputs, api.files, sha)
+    assert inputs == [dict(filename=CODE['filename'], status='modified', patch=api.files[0]['patch'])]
 
 
 def test_failed_or_stale_ci_never_calls_host(review):
