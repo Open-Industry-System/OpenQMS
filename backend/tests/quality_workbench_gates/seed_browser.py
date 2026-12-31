@@ -68,7 +68,8 @@ async def seed_quality_sources(db, lines, accounts):
         scope = {"factory_id": line.factory_id, "product_line_code": line.code}
         await db.merge(Supplier(supplier_id=supplier_id, supplier_no=f"SUP-WB-E2E-{key}",
                                 name=f"WB-E2E {line.name}供应商", short_name=f"WB-{key}",
-                                factory_id=line.factory_id, created_by=engineer.user_id, status="approved"))
+                                factory_id=line.factory_id, product_scope=line.code,
+                                created_by=engineer.user_id, status="approved"))
         await db.flush()
         capa_id = fixture_id(f"capa-{key}")
         await db.merge(CAPAEightD(report_id=capa_id, document_no=f"8D-WB-E2E-{key}",
