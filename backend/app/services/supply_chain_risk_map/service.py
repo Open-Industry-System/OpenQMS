@@ -40,6 +40,7 @@ from app.services.supply_chain_risk_map.aggregator import (
     aggregate_supply_chain_metrics,
     normalize_to_risk_index,
     ppm_to_risk_index,
+    validate_period,
 )
 from app.utils.excel import csv_safe_value
 
@@ -52,6 +53,7 @@ def current_period() -> str:
 
 def _prev_period(period: str) -> str:
     """Return previous month as YYYY-MM."""
+    validate_period(period)
     year, month = period.split("-")
     y, m = int(year), int(month)
     if m == 1:

@@ -8,6 +8,7 @@ dimension to a 0-100 risk index.
 from __future__ import annotations
 
 import calendar
+import re
 from datetime import date
 from typing import Optional
 from uuid import UUID
@@ -19,8 +20,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # Period helpers
 # ---------------------------------------------------------------------------
 
+_PERIOD = re.compile(r"\d{4}-(0[1-9]|1[0-2])\Z")
+
+
+def validate_period(period: str) -> str:
+    """Validate the canonical monthly period used by snapshots and queries."""
+    if not isinstance(period, str) or _PERIOD.fullmatch(period) is None:
+        raise ValueError("period must use YYYY-MM format")
+    return period
+
+
 def _parse_period(period: str) -> tuple[date, date]:
     """Convert ``"YYYY-MM"`` to ``(period_start, period_end)``."""
+    validate_period(period)
     year, month = map(int, period.split("-"))
     start = date(year, month, 1)
     end = date(year, month, calendar.monthrange(year, month)[1])
