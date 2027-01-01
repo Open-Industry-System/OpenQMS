@@ -487,7 +487,13 @@ it("resolves an ambiguous lot, checks evidence on a page change and clears it on
     investigation: { ...lotReply.investigation, lot_no: "", receipt: "choose", followups: [],
       choices: [{ inspection_id: "document-id", label: "IQC-118 · QA-3" }] },
   } }).mockResolvedValueOnce({ data: lotReply }).mockResolvedValueOnce({ status: 204 });
-  const view = render(<AssistantChat page="/dashboard" />);
+  const page = (key: string, label: string) => (
+    <PageAssistantProvider pageKey={key} menu={{ key, label }}>
+      <div>{label}</div>
+    </PageAssistantProvider>
+  );
+  const view = render(page("/dashboard", "工作台"));
+  await input.click(screen.getByRole("button", { name: "AI 助手" }));
   await input.type(screen.getByRole("textbox", { name: "输入问题" }), "查一下 QA-3 批次{Enter}");
   await input.click(await screen.findByRole("button", { name: "IQC-118 · QA-3" }));
   expect(post.mock.calls[1][1]).toEqual({
@@ -498,7 +504,7 @@ it("resolves an ambiguous lot, checks evidence on a page change and clears it on
   expect(screen.getByRole("link", { name: /查看原单/ })).toHaveAttribute("href", "/iqc/inspections/document-id");
   expect(screen.getByText("整批数量待核实")).toBeVisible();
   expect(screen.getByText("更换批次做对照")).toBeVisible();
-  view.rerender(<AssistantChat page="/iqc" />);
+  view.rerender(page("/iqc", "来料检验"));
   expect(await screen.findByText("截面直径低于下限")).toBeVisible();
   expect(post.mock.calls[2].slice(0, 2)).toEqual(["/agent/assistant/lot/check", { receipt: "protected" }]);
   post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 403 } });
