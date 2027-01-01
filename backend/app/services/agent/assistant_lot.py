@@ -27,7 +27,7 @@ from app.services.production_trace import trace_lot
 
 _CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_./-]*")
 _QUOTED = re.compile(r"(?:批号|批次|检验单号|lot)\s*[:：]?\s*[「“\"]([^」”\"]{1,50})[」”\"]", re.I)
-_HINT = re.compile(r"批次|批号|来料|检验单|供应商历史|IQC|lot\b", re.I)
+_LABEL = re.compile(r"(?:批号|批次|检验单号?|(?<![a-z])lot)\s*[:：]?\s*$", re.I)
 _AUDIENCE = "assistant-lot"
 _TTL = 300
 
@@ -51,13 +51,12 @@ def identify(question):
         word = match[0]
         if len(word) > 50:
             continue
-        if (word.upper().startswith("IQC-")
-                or (any(c.isdigit() for c in word) and not word.isdigit() and word.upper() != "8D")
-                or re.search(r"(?:批号|批次|lot)\s*[:：]?\s*$", match.string[:match.start()], re.I)
+        if (re.fullmatch(r"L\d{2,}|IQC-.+", word, re.I)
+                or _LABEL.search(match.string[:match.start()])
                 or re.match(r"\s*(?:批次|批号)", match.string[match.end():])):
             codes.append(word)
     codes = tuple(dict.fromkeys(codes))
-    if not codes or not (_HINT.search(question) or any(re.fullmatch(r"[Ll]\d{2,}", code) for code in codes)):
+    if not codes:
         return None
     return Lookup(codes) if len(codes) <= 8 else Lookup(())
 
