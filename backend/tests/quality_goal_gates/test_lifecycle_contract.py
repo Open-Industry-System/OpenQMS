@@ -90,7 +90,14 @@ async def test_qg01_annual_goal_keeps_requirements_owner_resources_and_monitorin
 
 
 async def test_qg01_new_year_review_identifies_existing_responsibility_and_requirements(qg):
-    goal = await qg.add_goal(level=1, period="年度", status="active")
+    # Keep the boundary scenario deterministic when CI runs on the first day of
+    # a new year: an explicit prior-year definition must be due for review.
+    goal = await qg.add_goal(
+        level=1,
+        period="年度",
+        status="active",
+        goal_data={"definition": {"year": 2026}},
+    )
     response = await qg.api.get(f"{GOALS}/annual-review", headers=qg.manager, params={"year": 2027})
     review = checked(response)
     row = next((item for item in review["items"] if item["goal_id"] == str(goal.goal_id)), None)

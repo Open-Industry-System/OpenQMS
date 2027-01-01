@@ -28,12 +28,22 @@ from app.services.supply_chain_risk_map.service import (
     get_comparison,
     get_heatmap_data,
     get_supplier_detail,
+    validate_period,
 )
 from app.services.supply_chain_risk_map.service import (
     get_timeline as get_timeline_service,
 )
 
 router = APIRouter(prefix="/api/supply-chain-risk-map", tags=["supply-chain-risk-map"])
+
+
+def _period_or_422(period: Optional[str]) -> Optional[str]:
+    if period is None:
+        return None
+    try:
+        return validate_period(period)
+    except ValueError as exc:
+        raise HTTPException(422, "period must use YYYY-MM format") from exc
 
 
 async def _map_scope(db: AsyncSession, scope: RequestScope, product_line_code: str | None) -> RiskMapScope:
@@ -69,6 +79,7 @@ async def get_heatmap(
     scope: RequestScope = Depends(get_request_scope),
     _=Depends(require_permission(Module.SUPPLY_CHAIN_RISK_MAP, PermissionLevel.VIEW)),
 ):
+    period = _period_or_422(period)
     filters = await _map_scope(db, scope, product_line_code)
     return await get_heatmap_data(db, product_line_code, period, scope=filters)
 
@@ -93,6 +104,7 @@ async def get_supplier_detail_route(
     scope: RequestScope = Depends(get_request_scope),
     _=Depends(require_permission(Module.SUPPLY_CHAIN_RISK_MAP, PermissionLevel.VIEW)),
 ):
+    period = _period_or_422(period)
     filters = await _map_scope(db, scope, product_line_code)
     await _authorize_suppliers(db, scope, [supplier_id], product_line_code)
     return await get_supplier_detail(db, supplier_id, product_line_code, period, scope=filters)
@@ -107,6 +119,7 @@ async def compare_suppliers(
     scope: RequestScope = Depends(get_request_scope),
     _=Depends(require_permission(Module.SUPPLY_CHAIN_RISK_MAP, PermissionLevel.VIEW)),
 ):
+    period = _period_or_422(period)
     filters = await _map_scope(db, scope, product_line_code)
     await _authorize_suppliers(db, scope, body.supplier_ids, product_line_code)
     return await get_comparison(db, body.supplier_ids, product_line_code, period, scope=filters)
@@ -140,6 +153,7 @@ async def export_heatmap_route(
     scope: RequestScope = Depends(get_request_scope),
     _=Depends(require_permission(Module.SUPPLY_CHAIN_RISK_MAP, PermissionLevel.VIEW)),
 ):
+    period = _period_or_422(period)
     async with report_slot(scope.user.user_id):
         filters = await _map_scope(db, scope, product_line_code)
         return await export_heatmap(db, product_line_code, period, format, scope=filters)
