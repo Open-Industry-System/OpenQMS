@@ -2,10 +2,26 @@
 
 更新于 2026-12-31。
 
+## 从批次调查交接至受管任务 · 2026-12-31
+
+- 从工作台 AI 助手查询来料批次，核对生产投入、工单不良和开工时图纸。拒收检验单直接关联可读 8D 时，可按[来料异常取证](docs/development/agent-local-trial.md#来料异常取证)核对并发起独立任务。任务关闭后先复核原调查，撤权或变更时不再展示旧依据。
+- [AG-09](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-09-集成部分失败仍能回答已查到的部分)联调使用同一运行结果准备 SCAR 和 PFMEA 修订，分别由员工决定是否保存。生产数据、真实模型与正式审批仍需按受控环境验收。
+
+## 工作台调查与跨页任务 · 2026-12-31
+
+- [质量工作台](docs/user-stories/US-E2E-06-quality-workbench/quality-workbench-human-gates.md#wb-08-任务事项能直接说明下一步)可选 8D 发起调查，按原任务返回对话和调用证据。当前单据链接、历史和已共享结果分别按现有权限过滤。内审、质量目标和管理评审移到「质量治理」。
+- 修复手机顶栏的语言切换器遮挡 AI 助手的问题。[账号权限门禁](docs/user-stories/US-E2E-07-system-settings/account-access-human-gates.md#工厂和产品线分配)覆盖 320px、375px 和 390px 的触控区域。
+- 联调时在同一份报告下新建两项调查，按 [AG-03](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-03-切换质量页面保留原任务对象) 复查跨页面返回、共享撤回和来源权限变化。
+
 ## 供应商与跨模块单据授权 · 2026-12-31
 
 - 按[跨模块读写矩阵](docs/permissions.md#跨模块读写)复核供应商、审核计划、CAPA 与 SCAR，覆盖新建、关联、复用及存量引用显示。
 - 不改角色默认授权，不批量改写历史数据。验收时用受限账号检查不可见的供方和计划，再用有权账号验证正常建单及复用。
+
+## 常驻助手批次调查 · 2026-12-31
+
+- 从工作台或业务页输入批号，Pi 只读查询检验单、供应商 90 天同类异常及实际关联的 PFMEA 与控制计划。AQL 数值与 ISO 标准号不单独触发调查。重号先选单，展开依据回查，追问复核当前权限和版本。[AG-06](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-06-harness-根据结果继续查并留下调用记录)
+- 检验单有已核验的收货关系时，可展开[跨系统追溯](docs/modules/erp-mes-plm.md#跨系统追溯)核对 ERP、MES、PLM 和有权复用的结案措施。结果只供调查，无自动建任务或业务写入。受管任务由员工核对后独立发起。后续验收真实模型。
 
 ## Agent 撤权、图查询和验收资源保护 · 2026-12-31
 
@@ -13,11 +29,26 @@
 - FMEA 统计和旧版相似搜索共用并发、频率及执行时限。超出数据范围时拒绝整次请求，避免返回部分统计。
 - [D4 门户](deploy/d4-acceptance/README.md#门户限流与升级)需同步更新网关和服务单元。[PR 验收](docs/pr-preview-acceptance.md#评论触发范围)先只读校验签收评论，再按目标 PR 复核。
 
+## 从已签核的来料拒收记录起草 SCAR · 2026-12-31
+
+- [8D 任务中的 SCAR 草稿](docs/modules/iqc-supplier.md#334-检验判定)可用同次调查的供应商和检验回执准备问题描述和整改要求。员工可补充后再申请保存。预览不写单，正式审批和发单仍由有权人员办理。
+- [AG-17](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-17跨模块写入逐对象授权)补充换批次、撤权及检验更正。受管任务最新一份结果可用于起草，预览不发单。
+
+## 8D 关联来料取证 · 2026-12-31
+
+- [本地受控任务](docs/development/agent-local-trial.md#来料异常取证)支持员工逐项核对已关联的拒收检验单、供方、批准 PFMEA 和控制计划。固定执行器领取后，同一运行的最新结果可交接 SCAR 和 PFMEA 草稿申请。正式审批仍由员工办理。
+- 下一步在获准的本地安装上按 [AG-06](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md)复核实际对象授权与交接。普通任务和受控模型流程保持原状。
+
 ## PR 分类的调用方上下文与产品影响判断 · 2026-12-31
 
 - [#108](https://github.com/Open-Industry-System/OpenQMS/pull/108) 的 JSON 解析器改动只展示新增校验。原分类没有看到两个生产调用方已有的同值上限，Astra 返回 `uncertain`。
 - [AI 判断](docs/pr-preview-acceptance.md#ai-判断)现可从受信主线提取 Python 直接调用、别名、相邻异常检查和整数常量，附带新增测试的预期异常类型。参考资料参与回执匹配，判断依据仍须指向原始差异。旧提示词在补充上下文后仍返回 `uncertain`。
 - 新协议按产品入口判断影响，返回范围、分类、固定理由和差异位置。隔离调用真实 `gpt-6.3-astra` 复判 #108 得到 `internal / bugfix / existing_guard`，两处直接调用已有校验。用户可见错误提示变更对照得到 `product / interaction / feedback`。待 [#109](https://github.com/Open-Industry-System/OpenQMS/pull/109) 合入并[同步分类中继和宿主脚本](docs/shared-test-queue.md#pr-分类模型)后重跑 #108，核对正式回执、标签和验收状态。
+
+## 异常 IQC 调查与 8D D2 交接 · 2026-12-31
+
+- 整合候选 `74ac6caa`。从[来料检验详情](docs/modules/iqc-supplier.md#8-从异常检验单准备调查)核对原检、复检和已授权的调查。Pi 仅选择复核事项，D2 草稿使用正式检验事实。
+- 安全缺陷或已确认重复异常的正式拒收单，由有权员工确认后创建一张 8D，从 D1 办理。同一请求重试回查原单，不改写后续报告。[IQC-19](docs/user-stories/US-E2E-03-supplier-quality/iqc-human-gates.md#iqc-19-从异常检验单准备调查) 覆盖撤权、错批和来源版本变化。独占开发租户双开关默认关闭，下一步在授权环境核对真实模型与员工操作。
 
 ## LLM JSON 响应边界 · 2026-12-31
 
@@ -29,10 +60,21 @@
 - 已补充 `True`、数字、列表和字典输入的回归用例；仅修复解析边界，不改变合法字符串、默认值和范围校验。
 - 本地实现以受信登记表统一选择后端边界规则和 CI 回归。已覆盖向量维度解析及 Alembic 副本、关键词文本归一化。规则、登记表和回执生产链一起进入主线后，符合[后端内部边界修复条件](docs/pr-preview-acceptance.md#后端内部边界修复)的 PR 可凭当前 CI 的具体回归用例完成验收。
 
+## Agent 任务中的 PFMEA 控制措施修订 · 2026-12-31
+
+- [AG-18](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-18草稿含明确差异并绑定来源版本)支持核对批准版、工序、原因和预防或探测控制，展示取证范围内的控制计划行。员工确认后保存 PFMEA 返工稿和版本快照。沿用既有标题修订，不增加迁移。
+- 预览与确认时核对来料更正流水。检验单已有正式更正时，原始回执不能再用作控制措施修订依据。
+- [CP-13](docs/user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md#cp-13核对差异并应用到修订草稿)在正式批准后显示控制措施差异。挂在工序要素功能下的措施也按所属工序和实际探测工序复核。下一步由工程师核对适用的控制方法和反应计划，分别办理评审和发布。
+
 ## D3 遏制数据导入 · 2026-12-30
 
 - [D3 导入](docs/user-stories/US-E2E-01-capa-8d-closed-loop/US-E2E-01.1-d3-containment-ai.md#导入范围与超限处理)同时核对数据来源和关联对象，隔离缺少可信产品线的旧快照及报告。四类数据共用导入限额，快照和审计一起提交。
 - 上线前按[架构说明](docs/architecture.md)升级公共和租户历史索引，核对旧版本与存储占用。仍处于 D3 的旧单需要重新导入。
+
+## 来料跨系统追溯与已审措施复用 · 2026-12-31
+
+- [批次追溯](docs/modules/erp-mes-plm.md#跨系统追溯)可按授权采购行核对供应商、IQC、工单投入、过程不良、开工时有效图纸和后续变更。同步时效与缺口分开显示。同类历史措施按知识权限和 8D 审批版本重新核验。
+- [AUTH-03](docs/user-stories/US-E2E-07-system-settings/account-access-human-gates.md#auth-03当前角色和各模块动作可以核对)使用隔离同步样本。下一步核对实际连接器字段，再由助手集成方接入只读查询和交付前重查。
 
 ## 生产构建隔离与平台登录限流 · 2026-12-30
 

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {listFMEAs,getFMEA} from '../../api/fmea';
 import { Button, Drawer } from "antd";
 import { taskOutcome } from './taskOutcome';
@@ -15,6 +16,7 @@ import AgentDraftApprovals from "./AgentDraftApprovals";
 import AgentResultSharing from "./AgentResultSharing";
 import AgentPFMEADrafts from "./AgentPFMEADrafts";
 import AgentSCARDrafts from "./AgentSCARDrafts";
+import IqcEvidenceLauncher from "./IqcEvidenceLauncher";
 import AgentTaskAttachments from "./AgentTaskAttachments";
 import { useAgentTaskContext } from "./AgentTaskContext";
 import { isControlledInstallation, modelInstallation } from "./controlledModelChoices";
@@ -33,12 +35,12 @@ type Operation = {
 };
 type TaskView = "conversation" | "capabilities" | "calls";
 
-export default function AgentSidebar() {
+export default function AgentSidebar({ launcherHost }: { launcherHost?: HTMLElement | null }) {
   const ctx = useAgentTaskContext();
-  return <ScopedAgentSidebar key={ctx?.scope} ctx={ctx} />;
+  return <ScopedAgentSidebar key={ctx?.scope} ctx={ctx} launcherHost={launcherHost} />;
 }
 
-function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContext> }) {
+function ScopedAgentSidebar({ ctx, launcherHost }: { ctx: ReturnType<typeof useAgentTaskContext>; launcherHost?: HTMLElement | null }) {
   const [fmeaPage,setFmeaPage]=useState(1);
   const [fmeaChoices,setFmeaChoices]=useState<{fmea_id:string;title:string;document_no:string;status?:string}[]>([]);
   const [fmeaTotal,setFmeaTotal]=useState(0);
@@ -79,7 +81,19 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
   const [pending, setPending] = useState(false);
   const [retry, setRetry] = useState<Operation | null>(null);
   const [notice, setNotice] = useState("");
-  const [view, setView] = useState<TaskView>("conversation");
+  const [view, setView] = useState<TaskView>(ctx?.initialView ?? "conversation");
+  const [withdrawn, setWithdrawn] = useState(false);
+  useLayoutEffect(() => {
+    // A 401 can be recovered by a new credential. A withdrawn task cannot.
+    if (!activity.revoked || !ctx?.selectedTask) {
+      if (!ctx?.open || ctx?.selectedTask || ctx?.creationReportId) setWithdrawn(false);
+      return;
+    }
+    setWithdrawn(true);
+    setTasks([]);
+    setDirectoryTotal(0);
+    ctx.clearTask();
+  }, [activity.revoked, ctx]);
   const busy = useRef(false);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const operationController = useRef<AbortController | null>(null);
@@ -89,17 +103,20 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
   const initialText = initialInput?.session === creationKey ? initialInput.value : "";
   const currentSession = useRef(sessionKey);
   currentSession.current = sessionKey;
-  useEffect(() => {
+  useLayoutEffect(() => {
     busy.current = false;
 
     operationController.current?.abort();
     setPending(false);
     setRetry(null);
-    setNotice("");
     setText("");
-    setView("conversation");
     return () => operationController.current?.abort();
   }, [sessionKey]);
+  // A refresh of the same task must keep its tab and command acknowledgement.
+  useLayoutEffect(() => {
+    setNotice("");
+    setView(ctx?.initialView ?? "conversation");
+  }, [ctx?.selectedTask, ctx?.initialView]);
   // Leaving the creation form must not cancel a command for the selected task.
   useLayoutEffect(() => {
     setInitialInput(null);
@@ -326,11 +343,16 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
     ? modelInstallation(selectedModel, installations ?? [])?.installation_id : installationId;
   const boundD4=boundModel?.profile==='model_d4_candidate_v1';
   const newTaskRecipient = selectedModel ? `${selectedModel.name} · ${selectedModel.version}` : "所选模型";
+  const denied = activity.status === "denied";
+  const launcher = <Button ref={trigger} aria-label="Agent 任务" onClick={() => ctx.setOpen(true)}>
+    {ctx.selectedTask && !denied ? "返回当前调查" : "Agent 任务"}
+  </Button>;
   const lastResult = page?.items.slice().reverse().find(item => item.kind === "result");
   return <>
-    <Button ref={trigger} onClick={() => ctx.setOpen(true)}>Agent 任务</Button>
+    {launcherHost ? createPortal(launcher, launcherHost) : launcher}
     <Drawer
       title="Agent 任务"
+      rootClassName="agent-task-drawer"
       open={ctx.open}
       width="min(560px, 100vw)"
       onClose={() => ctx.setOpen(false)}
@@ -338,9 +360,10 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
         if (!open)
           trigger.current?.focus();
       }}
-      destroyOnClose>
+      destroyOnHidden>
       <Button onClick={() => ctx.setOpen(false)}>关闭任务侧栏</Button>
-      <label>选择任务<select
+      {(denied || withdrawn) && <p role="alert">任务访问已失效</p>}
+      {!denied && <label>选择任务<select
         aria-label="选择任务"
         value={ctx.selectedTask?.task_id ?? ""}
         onChange={event => {
@@ -348,8 +371,9 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
           if (task)
             ctx.selectTask(task);
         }}>
-        <option value="">请选择任务</option>{ctx.selectedTask && !tasks.some(task => task.task_id === ctx.selectedTask?.task_id) && <option value={ctx.selectedTask.task_id}>当前任务 {ctx.selectedTask.target_capa_id}</option>}{tasks.map(task => <option key={task.task_id} value={task.task_id}>{task.target_capa_id} · {task.status}</option>)}</select>
-      </label>
+        <option value="">请选择任务</option>{ctx.selectedTask && !tasks.some(task => task.task_id === ctx.selectedTask?.task_id) && <option value={ctx.selectedTask.task_id}>当前任务 {ctx.selectedTask.task_id} · {ctx.selectedTask.target_capa_id}</option>}{tasks.map(task => <option key={task.task_id} value={task.task_id}>{task.task_id.slice(0, 8)} · {task.target_capa_id} · {task.status}</option>)}</select>
+      </label>}
+      {denied && <Button onClick={ctx.clearTask}>返回任务目录</Button>}
       <p>任务目录第 {directoryPage} 页</p>
       <Button disabled={directoryPage <= 1} onClick={() => setDirectoryPage(n => n - 1)}>上一页任务</Button>
       <Button disabled={directoryPage * 20 >= directoryTotal} onClick={() => setDirectoryPage(n => n + 1)}>下一页任务</Button>
@@ -365,6 +389,8 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
           onChange={e => setInstallation(e.target.value)}>{pluginOptions?.map(choice => <option key={choice.installation_id} value={choice.installation_id}>{isControlledInstallation(choice) ? "受控模型" : `${choice.plugin_key} · ${choice.plugin_version}`}</option>)}</select>
         </label>
         {installations?.length === 0 && <p>暂无适用于本报告的插件安装，无法创建任务。</p>}
+        {selectedInstallation?.plugin_key === "openqms.local-d4-metadata" && ctx.open &&
+          <IqcEvidenceLauncher reportId={ctx.creationReportId} installationId={installationId} disabled={pending || !!retry} />}
         {needsModel&&<label>新任务类型<select aria-label="新任务类型" value={taskMode} disabled={pending||!!retry} onChange={e=>{setTaskMode(e.target.value as typeof taskMode);setModelId('');}}><option value="d4">D4 根因分析</option><option value="d5">D5 措施建议</option></select></label>}
         {needsModel && <label>新任务模型<select aria-label="新任务模型" value={selectedModel?.deployment_id ?? ""} disabled={pending || retry !== null} onChange={e => setModelId(e.target.value)}>
           <option value="">请选择批准的模型版本</option>{availableModels.map(model => <option key={model.deployment_id} value={model.deployment_id}>{model.name} · {model.version} · {model.kind}</option>)}
@@ -393,8 +419,9 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
           }
         })}>{needsModel ? `用 ${newTaskRecipient} 开始新任务（自由对话）` : "创建任务"}</Button></>}
       </section>}
-      {ctx.selectedTask && <>
-        {boundModel && <section aria-label="当前任务模型">
+      {ctx.selectedTask && !denied && <>
+        {page && <p className="agent-task-current">当前调查 · {ctx.selectedTask.task_id}</p>}
+        {boundModel && page && <section aria-label="当前任务模型">
           <p>当前接收方：{boundModel.name} · {boundModel.version}</p>
           <p>部署版本 {boundModel.deployment_id}</p>
           <Button disabled={launchPending || page?.task_status !== 'ready' || page?.run_status === 'active'} onClick={() => void launch()}>启动模型任务</Button>
@@ -423,7 +450,7 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
           <Button disabled={pending || retry !== null || ['completed','failed','cancelled'].includes(page?.task_status ?? '')} onClick={() => send(JSON.stringify({intent:boundD4?'continue_d4':'continue_d5',additional_context:'none'}))}>继续（无额外资料）</Button>
         </section>}
 
-        <Button aria-pressed={view === "conversation"} onClick={() => setView("conversation")}>对话</Button>
+        <Button aria-label="对话" aria-pressed={view === "conversation"} onClick={() => setView("conversation")}>对话</Button>
         <Button aria-pressed={view === "capabilities"} onClick={() => setView("capabilities")}>模块能力</Button>
         <Button aria-pressed={view === "calls"} onClick={() => setView("calls")}>调用记录</Button>
         {view === "capabilities" && ctx.open && <AgentCapabilityCatalog
@@ -432,7 +459,6 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
         />}
         {view !== "capabilities" && <>
           {activity.status === "interrupted" && <p>连接中断，重试中</p>}
-          {activity.status === "denied" && <p>任务访问已失效</p>}
           {activity.status === "loading" && <p>正在读取任务活动</p>}
         </>}
         {page && view === "calls" && <AgentCallRecords task={ctx.selectedTask} items={page.items} />}
@@ -469,7 +495,7 @@ function ScopedAgentSidebar({ ctx }: { ctx: ReturnType<typeof useAgentTaskContex
           <Button disabled={pending || retry !== null || !text.trim() || ["completed", "failed", "cancelled"].includes(page.task_status)} onClick={() => void execute({ kind: "message", taskId: ctx.selectedTask!.task_id, body: { content: text, idempotency_key: crypto.randomUUID() } })}>{boundModel ? `补充给 ${boundModel.name}` : "发送指令"}</Button></>}
         </>}
       </>}
-      {retry && <Button disabled={pending} onClick={() => void execute(retry)}>{retry.kind === "message" ? "重试发送原指令" : retry.kind === "control" ? "重试原控制操作" : "重试创建原任务"}</Button>}
+      {retry && !denied && <Button disabled={pending} onClick={() => void execute(retry)}>{retry.kind === "message" ? "重试发送原指令" : retry.kind === "control" ? "重试原控制操作" : "重试创建原任务"}</Button>}
       <p role="status" aria-live="polite">{notice}</p>
     </Drawer>
   </>;

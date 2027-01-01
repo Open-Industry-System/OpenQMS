@@ -1,4 +1,41 @@
 {
+  "investigation": {
+    "prepare": "准备调查",
+    "title": "来料调查建议",
+    "facts": "正式检验记录",
+    "part": "物料",
+    "lot": "批次",
+    "date": "检验日期",
+    "observation": "记录现象",
+    "concession": "有让步接收记录，实际处置需另行核对",
+    "original": "原检",
+    "reinspection": "复检",
+    "gaps": "待核对的资料",
+    "gap": {
+      "part": "物料未记录",
+      "lot": "批次未记录",
+      "observed_date": "检验日期未记录",
+      "observation": "缺少可观察的异常现象",
+      "reinspection": "复检关系或正式判定待核对",
+      "amendment": "检验记录有更正，须复核后再编写草稿"
+    },
+    "step": {
+      "check_existing": "先核对是否已有调查",
+      "review_existing": "核对并补充已有调查",
+      "complete_evidence": "先补齐检验资料",
+      "verify_reinspection": "先核对复检范围和正式判定"
+    },
+    "draft": "8D D2 问题描述草稿",
+    "review": "请核对草稿与正式检验记录。复制草稿不会创建 8D 或改变检验处置。",
+    "confirm": "核对后复制 D2 草稿",
+    "reason": "发起 8D 的原因",
+    "handoffInfo": "确认后将为批次 {{lot}} 创建 8D，带入上方 D2 草稿。报告从 D1 开始办理，检验判定和库存处置保持不变。",
+    "handoff": "确认创建 8D 并带入 D2 草稿",
+    "copied": "已复制 D2 草稿",
+    "manualCopy": "已核对当前版本，请手动复制草稿",
+    "unavailable": "调查资料当前不可用，请重新准备。",
+    "retry": "重新准备"
+  },
   "intake": {
     "receiptSource": "收货来源",
     "purchase": "ERP 采购行",

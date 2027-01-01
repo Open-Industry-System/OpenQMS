@@ -24,6 +24,7 @@ from app.models.control_plan import ControlPlan, ControlPlanItem
 from app.models.erp import ERPConnection, ERPPurchaseOrder, ERPSyncJob
 from app.models.fmea import FMEADocument
 from app.models.iqc_inspection import IqcInspection
+from app.models.iqc_inventory_event import IqcInventoryEvent
 from app.models.mes import MESConnection, MESProductionOrder, MESSyncJob
 from app.models.plm import PLMConnection, PLMPart, PLMSyncJob
 from app.models.role import RolePermission
@@ -376,6 +377,8 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
     expiry = datetime.now(UTC) + timedelta(minutes=15)
     employee = employee_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
     path = f"/api/agent/tasks/{case.task_id}/scar-drafts"
+    preview_path = f"{path}/preview"
+    source = {"supplier_id": str(supplier_id), "inspection_id": str(inspection_id), "result_id": saved["result_id"]}
     grant_path = f"/api/admin/agent-plugins/{case.plugin_id}/grants"
     body = {"supplier_id": str(supplier_id), "inspection_id": str(inspection_id), "result_id": saved["result_id"],
             "description": "L1120 截面尺寸异常", "requested_action": "复核当批量具并反馈复测记录",
@@ -384,6 +387,7 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
     async with AsyncClient(transport=client_transport, base_url="http://127.0.0.1",
                           headers={"Authorization": f"Bearer {employee}", "X-Tenant-ID": case.slug}) as client:
         assert (await client.post(path, json=body)).status_code == 403
+        assert (await client.post(preview_path, json=source)).status_code == 403
         grant_body = {
             "capability_id": "scar.save_draft", "factory_ids": [iqc["factory_id"]],
             "product_line_codes": [iqc["product_line_code"]], "object_ids": [str(supplier_id)],
@@ -394,6 +398,30 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
         assert granted.status_code == 201, granted.text
         assert (await client.post(path, json={**body, "supplier_id": str(uuid4())})).status_code == 404
         assert (await client.post(path, json={**body, "inspection_id": str(uuid4())})).status_code == 403
+        assert (await client.post(preview_path, json={**source, "inspection_id": str(uuid4())})).status_code == 403
+        assert (await client.post(preview_path, json={**source, "description": "override"})).status_code == 422
+        preview = await client.post(preview_path, json=source)
+        assert preview.status_code == 200, preview.text
+        batches = await client.get(f"{path}/batches", params={"result_id": saved["result_id"]})
+        assert batches.json() == [{**source, "lot_no": "L1120", "supplier_no": "SUP-L1120", "inspection_no": "IQC-L1120"}]
+        assert (await client.get(f"{path}/batches", params={"result_id": str(uuid4())})).status_code == 404
+        async with case.factory(binding=case.binding) as db:
+            read_grant = await db.scalar(select(AgentPluginGrant).where(
+                AgentPluginGrant.installation_id == case.plugin_id,
+                AgentPluginGrant.capability_id == TRIAL_READS["IQC"],
+            ))
+            read_grant.enabled = False
+            await db.commit()
+            assert (await client.get(f"{path}/batches", params={"result_id": saved["result_id"]})).status_code == 403
+            assert (await client.post(preview_path, json=source)).status_code == 403
+            read_grant.enabled = True
+            await db.commit()
+        copy = preview.json()
+        assert all(item in copy["description"] for item in ("IQC-L1120", "PV42", "L1120", "32 件", "3 件", "拒收"))
+        assert "隔离" in copy["requested_action"] and "验证" in copy["requested_action"]
+        assert "SECRET" not in preview.text
+        assert (await client.get(path)).json()["items"] == []
+        body.update(description=copy["description"], requested_action=copy["requested_action"] + "请补交复测记录。")
         assert (await client.post(path, json=body, headers={"Authorization": f"Bearer {case.token}"})).status_code == 401
         submitted = await client.post(path, json=body)
         assert submitted.status_code == 201, submitted.text
@@ -410,6 +438,7 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
             grant.expires_at = datetime.now(UTC) - timedelta(seconds=1)
             await db.commit()
         assert (await client.post(decision, json={"decision": "save"})).status_code == 403
+        assert (await client.post(preview_path, json=source)).status_code == 403
         async with case.factory(binding=case.binding) as db:
             grant = await db.get(AgentPluginGrant, grant_id)
             grant.expires_at = expiry
@@ -426,6 +455,7 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
             "draft", None, None, [], [],
         )
         assert row["source_id"] == body["inspection_id"] and row["lot_numbers"] == ["L1120"]
+        assert row["description"] == body["description"] and row["requested_action"] == body["requested_action"]
         stale = (await client.post(path, json={**body, "idempotency_key": "source-must-stay-current"})).json()
         async with case.factory(binding=case.binding) as db:
             audits = (await db.scalars(select(AuditLog).where(
@@ -439,6 +469,40 @@ async def test_ag_17_scar_employee_confirmation_saves_only_the_sourced_supplier_
         listed = await client.get(path)
         assert listed.status_code == 200, listed.text
         assert {item["status"] for item in listed.json()["items"]} == {"pending", "saved"}
+        assert (await client.post(preview_path, json=source)).status_code == 409
+
+
+async def test_scar_amendment_invalidates_original_quantities(cross_evidence):
+    case = cross_evidence
+    iqc = await _read_source(case, "IQC")
+    supplier = await _read_source(case, "供应商")
+    saved = await investigation_result(case, [iqc["receipt_id"], supplier["receipt_id"]])
+    source = {"supplier_id": str(case.objects["供应商"]), "inspection_id": str(case.objects["IQC"]),
+              "result_id": saved["result_id"]}
+    employee = employee_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
+    path = f"/api/agent/tasks/{case.task_id}/scar-drafts"
+    async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 31000)), base_url="http://127.0.0.1",
+                           headers={"Authorization": f"Bearer {employee}", "X-Tenant-ID": case.slug}) as client:
+        grant = await client.post(f"/api/admin/agent-plugins/{case.plugin_id}/grants", json={
+            "capability_id": "scar.save_draft", "factory_ids": [iqc["factory_id"]],
+            "product_line_codes": [iqc["product_line_code"]], "object_ids": [source["supplier_id"]],
+            "expires_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(), "enabled": True,
+        })
+        assert grant.status_code == 201
+        preview = await client.post(f"{path}/preview", json=source)
+        assert preview.status_code == 200
+        request = await client.post(path, json={**preview.json(), "idempotency_key": "before-correction"})
+        assert request.status_code == 201
+        async with case.factory(binding=case.binding) as db:
+            db.add(IqcInventoryEvent(inspection_id=case.objects["IQC"], kind="amendment", sequence=1,
+                event_key="correction", operated_by=case.user_id, payload={
+                    "request": {"change": {"sample_defect_qty": {"before": 3, "after": 2}}}, "revision": 1,
+                }))
+            await db.commit()
+        assert (await client.post(f"{path}/preview", json=source)).status_code == 409
+        decision = f"{path}/{request.json()['draft_id']}/decision"
+        assert (await client.post(decision, json={"decision": "save"})).status_code == 409
+        assert (await client.get(path)).json()["items"][0]["status"] == "pending"
 
 
 async def test_ag_09_partial_investigation_keeps_known_evidence_and_missing_information(context_delivery):
@@ -490,3 +554,180 @@ async def test_ag_24_saved_result_actor_run_and_source_reconcile_to_audit(contex
         assert all(entry.operated_by == case.user_id and entry.correlation_id == case.run_id
                    for entry in logs.values())
         assert all(entry.operated_at is not None for entry in logs.values())
+
+
+@pytest.fixture
+async def control_case(cross_evidence):
+    from app.services.version_service import create_fmea_version
+    from tests.fmea.pfmea_contract_data import accepted_control, structured_pump_graph
+
+    case = cross_evidence
+    async with case.factory(binding=case.binding) as db:
+        fmea = await db.get(FMEADocument, case.objects["PFMEA"])
+        graph = structured_pump_graph(include_op30=True)
+        for edge in graph["edges"]:
+            if edge["target"] == "pc-b":
+                edge["target"] = "pc-a"
+        fmea.graph_data, fmea.status = graph, "approved"
+        fmea.approved_by, fmea.approved_at = case.user_id, datetime.now(UTC)
+        version = await create_fmea_version(db, fmea, "approve", "初版", case.user_id)
+        plan = await db.get(ControlPlan, case.objects["控制计划"])
+        plan.fmea_ref_id, plan.source_fmea_version_id = fmea.fmea_id, version.version_id
+        for step in ("op20", "op30"):
+            db.add(ControlPlanItem(cp_id=plan.cp_id, factory_id=plan.factory_id,
+                control_method="确认后放行", reaction_plan="停线隔离，质量复核后恢复",
+                **accepted_control(version, step, step + "-function")))
+        await db.commit()
+    source = await _read_source(case, "PFMEA")
+    cp = await _read_source(case, "控制计划")
+    iqc = await _read_source(case, "IQC")
+    saved = await investigation_result(case, [s["receipt_id"] for s in (source, cp, iqc)])
+    employee = employee_token({"sub": str(case.user_id), "tenant_id": str(case.binding.tenant_id)})
+    path = f"/api/agent/tasks/{case.task_id}/pfmea-control-drafts"
+    context = {"result_id": saved["result_id"], "fmea_id": str(fmea.fmea_id)}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1",
+            headers={"Authorization": f"Bearer {employee}", "X-Tenant-ID": case.slug}) as client:
+        assert (await client.post(path + "/choices", json=context)).status_code == 403
+        grant = await client.post(f"/api/admin/agent-plugins/{case.plugin_id}/grants", json={
+            "capability_id": "fmea.save_revision_draft", "factory_ids": [source["factory_id"]],
+            "product_line_codes": [source["product_line_code"]], "object_ids": [str(fmea.fmea_id)],
+            "expires_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(), "enabled": True,
+        })
+        assert grant.status_code == 201, grant.text
+        choices = await client.post(path + "/choices", json=context)
+        assert choices.status_code == 200, choices.text
+        assert choices.json()["version"] == "v1.0"
+        proposal = dict(**context, version_id=str(version.version_id), step_id="op20", cause_id="cause-a",
+                        control_id="pc-a", proposed="换班复核导向间隙并记录", reason="复核密封装配风险")
+        yield case, client, path, proposal, UUID(grant.json()["grant_id"])
+
+
+async def preview_control(client, path, proposal):
+    response = await client.post(path + "/preview", json=proposal)
+    assert response.status_code == 200, response.text
+    review = response.json()
+    assert "SECRET" not in response.text
+    assert any("L1120" in s and "不良 3" in s for s in review["evidence"])
+    assert all("停线隔离" in i["reaction_plan"] for i in review["impacts"])
+    decision = dict(**proposal, preview_token=review["preview_token"], expires_at=review["expires_at"],
+                    confirm="save_revision")
+    return review, decision
+
+
+async def test_ag18_control_revision_is_atomic_and_forks_shared_node(control_case, monkeypatch):
+    from app.services.agent_runtime import pfmea_control_drafts
+    from app.services import fmea_service
+    from app.models.cp_sync_outbox import CPSyncOutbox
+    from app.models.fmea_version import FMEAVersion
+    from tests.fmea.pfmea_contract_data import node
+
+    case, client, path, proposal, _ = control_case
+    review, decision = await preview_control(client, path, proposal)
+    assert review["control"]["shared"] and review["control"]["name"] == "换班点检"
+    assert [i["step_id"] for i in review["impacts"]] == ["op20"]
+    for change in ({"step_id": "op10"}, {"control_id": "pc-b"}, {"proposed": "换班点检"},
+                   {"version_id": str(uuid4())}):
+        assert (await client.post(path + "/preview", json={**proposal, **change})).status_code == 409
+    assert (await client.post(path + "/preview", json={**proposal, "fmea_id": str(uuid4())})).status_code == 403
+    save = path + "/save"
+    assert (await client.post(save, json=decision, headers={"Authorization": f"Bearer {case.token}"})).status_code == 401
+    assert (await client.post(save, json={**decision, "graph_data": {}})).status_code == 422
+    for change in ({"proposed": "另一项控制"}, {"expires_at": 1}, {"cause_id": "cause-b"}):
+        assert (await client.post(save, json={**decision, **change})).status_code == 409
+    async with case.factory(binding=case.binding) as db:
+        assert (await db.get(FMEADocument, case.objects["PFMEA"])).status == "approved"
+    class ExpiredClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return datetime.fromtimestamp(decision["expires_at"] + 1, tz)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pfmea_control_drafts, "datetime", ExpiredClock)
+        assert (await client.post(save, json=decision)).status_code == 409
+
+    async def fail_graph_write(*args, **kwargs):
+        raise ValueError("Graph failed after transition")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fmea_service, "_apply_fmea_update", fail_graph_write)
+        assert (await client.post(save, json=decision)).status_code == 409
+    async with case.factory(binding=case.binding) as db:
+        assert (await db.get(FMEADocument, case.objects["PFMEA"])).status == "approved"
+        assert not await db.scalar(select(AuditLog).where(AuditLog.action == "SAVE_AGENT_PFMEA_CONTROL"))
+
+    saved = await client.post(save, json=decision)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["version"] == "v1.1"
+    assert (await client.post(save, json=decision)).json() == saved.json()
+    assert (await client.post(save, json={**decision, "reason": "其他原因"})).status_code == 409
+    context = {k: proposal[k] for k in ("result_id", "fmea_id")}
+    assert (await client.post(path + "/choices", json=context)).json()["saved"] == saved.json()
+    async with case.factory(binding=case.binding) as db:
+        doc = await db.get(FMEADocument, case.objects["PFMEA"])
+        original = await db.get(FMEAVersion, UUID(proposal["version_id"]))
+        revision = await db.get(FMEAVersion, UUID(saved.json()["version_id"]))
+        assert doc.status == "rework" and doc.graph_data == revision.snapshot
+        assert node(original.snapshot, "pc-a") == node(doc.graph_data, "pc-a")
+        targets = {e["source"]: e["target"] for e in doc.graph_data["edges"] if e["type"] == "PREVENTED_BY"}
+        assert targets["cause-b"] == "pc-a"
+        assert node(doc.graph_data, targets["cause-a"])["name"] == proposal["proposed"]
+        assert (await db.get(ControlPlan, case.objects["控制计划"])).sync_pending is False
+        assert not await db.scalar(select(CPSyncOutbox).where(CPSyncOutbox.fmea_id == doc.fmea_id))
+        audit = (await db.scalars(select(AuditLog).where(
+            AuditLog.record_id == revision.version_id, AuditLog.action == "SAVE_AGENT_PFMEA_CONTROL"))).one()
+        assert audit.correlation_id == case.task_id and audit.operated_by == case.user_id
+        assert len(audit.changed_fields["receipt_ids"]) == 3
+        assert proposal["proposed"] not in str(audit.changed_fields)
+
+
+async def test_ag18_amended_iqc_blocks_preview_and_confirmation(control_case):
+    from app.schemas.iqc import IqcAmendmentRequest
+    from app.services.iqc_amendment_service import amend_inspection
+
+    case, client, path, proposal, _ = control_case
+    _, decision = await preview_control(client, path, proposal)
+    async with case.factory(binding=case.binding) as db:
+        inspection = await db.get(IqcInspection, case.objects["IQC"], with_for_update=True)
+        amendment = IqcAmendmentRequest(
+            reason="复核原始抽检记录", evidence_ref="IQC-RECHECK", affected_lot=inspection.lot_no,
+            change={"sample_defect_qty": {"before": 3, "after": 4}},
+        )
+        await amend_inspection(db, inspection, amendment, case.user_id, None)
+        await db.refresh(inspection)
+        assert inspection.defect_qty == 3
+
+    for endpoint, payload in (("/preview", proposal), ("/save", decision)):
+        response = await client.post(path + endpoint, json=payload)
+        assert response.status_code == 409, response.text
+        assert "L1120" not in response.text and "不良 3" not in response.text
+    async with case.factory(binding=case.binding) as db:
+        assert (await db.get(FMEADocument, case.objects["PFMEA"])).status == "approved"
+        assert not await db.scalar(select(AuditLog).where(AuditLog.action == "SAVE_AGENT_PFMEA_CONTROL"))
+
+
+@pytest.mark.parametrize("changed", ["inspection", "reaction", "grant", "permission", "working_copy"])
+async def test_ag18_detection_rechecks_sources_and_authority(control_case, changed):
+    case, client, path, proposal, grant_id = control_case
+    review, decision = await preview_control(client, path, {**proposal, "control_id": "dc-a"})
+    assert {i["step_id"] for i in review["impacts"]} == {"op20", "op30"}
+    async with case.factory(binding=case.binding) as db:
+        if changed == "inspection":
+            (await db.get(IqcInspection, case.objects["IQC"])).defect_qty = 4
+        elif changed == "reaction":
+            (await db.get(ControlPlanItem, UUID(review["impacts"][0]["item_id"]))).reaction_plan = "复核后申请恢复"
+        elif changed == "grant":
+            (await db.get(AgentPluginGrant, grant_id)).expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        elif changed == "working_copy":
+            (await db.get(FMEADocument, case.objects["PFMEA"])).status = "rework"
+        else:
+            actor = await db.get(User, case.user_id)
+            await db.execute(update(RolePermission).where(
+                RolePermission.role_id == actor.role_id, RolePermission.module == Module.PLANNING,
+            ).values(permission_level=PermissionLevel.NONE))
+        await db.commit()
+    response = await client.post(path + "/save", json=decision)
+    assert response.status_code == (403 if changed in {"permission", "grant"} else 409), response.text
+    assert "隔离" not in response.text
+    async with case.factory(binding=case.binding) as db:
+        assert not await db.scalar(select(AuditLog).where(AuditLog.action == "SAVE_AGENT_PFMEA_CONTROL"))
+        assert proposal["proposed"] not in str((await db.get(FMEADocument, case.objects["PFMEA"])).graph_data)

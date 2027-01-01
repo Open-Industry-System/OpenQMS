@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from app.api.search import _get_search_service
 from app.core.deps import RequestScope, get_request_scope
 from app.core.tenant import tenant_schema
-from app.schemas.agent import AssistantQuestion, AssistantReply
-from app.services.agent import assistant
+from app.schemas.agent import AssistantQuestion, AssistantReply, LotCheck
+from app.services.agent import assistant, assistant_lot
 from app.services.agent.assistant_capacity import AssistantBusy
 from app.services.agent.pi_agent import PiUnavailable
 from app.services.agent.provider_adapter import ProviderNotConfiguredError
@@ -13,6 +13,20 @@ from app.services.egress_guard import GuardedProviderError
 from app.services.search_service import SearchService
 
 router = APIRouter()
+
+
+@router.post("/assistant/lot/check", status_code=204)
+async def check_lot(
+    body: LotCheck, request: Request, response: Response,
+    scope: RequestScope = Depends(get_request_scope),
+    search: SearchService = Depends(_get_search_service),
+):
+    headers = {"Cache-Control": "no-store"}
+    response.headers.update(headers)
+    try:
+        await assistant_lot.verify(search.db, scope, tenant_schema(request), body.report_id, body.receipt, lock=True)
+    except (PermissionError, LookupError):
+        raise HTTPException(403, "请重新查询当前批次", headers=headers) from None
 
 
 @router.post("/assistant", response_model=AssistantReply)

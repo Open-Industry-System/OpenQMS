@@ -4,7 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import ValidationError
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.erp_deps import require_erp_api_key
@@ -36,13 +36,16 @@ from app.models.erp import (
 )
 from app.models.supplier import Supplier
 from app.schemas import erp as schemas
+from app.schemas.production_trace import ProductionTrace
 from app.services.connector_retry import allow_probe
 from app.services.erp_connector import test_erp_connection
 from app.services.erp_crypto import encrypt_credential, sanitize_config
 from app.services.erp_service import ERPIngestionService, ERPTraceabilityService
+from app.services.erp_service import supplier_scope as _supplier_scope
 from app.services.ingest_auth import issue_key, reject_submitted_key
 from app.services.ingest_budget import require_storage, reserve_ingest
 from app.services.integration_health import read_connection_health
+from app.services.production_trace import trace_lot
 
 router = APIRouter(prefix="/api/erp", tags=["erp"])
 
@@ -425,24 +428,6 @@ async def ingest_data(
 # ---------------------------------------------------------------------------
 # Data queries
 # ---------------------------------------------------------------------------
-
-def _supplier_scope(query, *, check_target=True):
-    """Apply to a scoped ERP connection join. Quarantine invalid legacy links."""
-    query = query.where(
-        ERPSupplier.factory_id == ERPConnection.factory_id,
-        ERPSupplier.product_line_code.is_not_distinct_from(ERPConnection.product_line_code),
-    )
-    if check_target:
-        query = query.where(or_(
-            ERPSupplier.openqms_supplier_id.is_(None),
-            select(Supplier.supplier_id).where(
-                Supplier.supplier_id == ERPSupplier.openqms_supplier_id,
-                Supplier.factory_id == ERPSupplier.factory_id,
-                Supplier.product_scope.is_not_distinct_from(ERPConnection.product_line_code),
-            ).exists(),
-        ))
-    return query
-
 
 async def _supplier_record(db, scope, supplier_id, *, write=False, target_id=None):
     source = _supplier_scope(
@@ -830,6 +815,23 @@ async def get_dashboard(
 # ---------------------------------------------------------------------------
 # Traceability
 # ---------------------------------------------------------------------------
+
+@router.get("/production-trace", response_model=ProductionTrace)
+async def production_trace(
+    response: Response,
+    lot_no: str = Query(..., min_length=1, max_length=100),
+    product_line_code: str | None = Query(None, min_length=1, max_length=50),
+    db: AsyncSession = Depends(get_db),
+    scope: RequestScope = Depends(get_request_scope),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await trace_lot(db, scope, lot_no, product_line_code=product_line_code)
+    except PermissionError:
+        raise HTTPException(403, "当前无权查看追溯结果") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
 
 @router.get("/traceability")
 async def query_traceability(

@@ -108,6 +108,8 @@ test.describe("工作台工程师", () => {
     await page.getByRole("button", { name: "导航菜单" }).click();
     const menu = page.getByRole("dialog");
     await expect(menu.getByRole("menu")).toBeVisible();
+    await menu.getByText("质量治理", { exact: true }).click();
+    await expect(menu.getByText("管理评审", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
     await expect(section(main, "集团质量看板")).toHaveCount(0);
@@ -123,9 +125,17 @@ test.describe("工作台工程师", () => {
   });
 
   test("WB-05 异常来料数字沿用时段和厂线回查原记录", async ({ page }) => {
+    const period = { date_from: "2026-11-01", date_to: "2026-11-30" };
+    // Pin the summary to the fixture month. The app must carry that window into IQC itself.
+    await page.route("**/api/dashboard/summary*", route => {
+      const url = new URL(route.request().url());
+      url.searchParams.set("period_start", period.date_from);
+      url.searchParams.set("period_end", period.date_to);
+      return route.continue({ url: url.href });
+    });
     const main = await openWorkbench(page);
     const seed = await apiGet(page, "/iqc/inspections", {
-      factory_id: factory.sz, product_line_code: lines.pv, date_from: "2026-11-01", date_to: "2026-11-30",
+      factory_id: factory.sz, product_line_code: lines.pv, ...period,
       inspection_result: "rejected",
     });
     expect(seed.ok()).toBe(true);

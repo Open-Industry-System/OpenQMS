@@ -93,7 +93,7 @@ async function append(page: Page, taskId: string, text: string) {
   await expect(activity(page).getByText(text, { exact: true })).toBeVisible();
 }
 
-async function fixture<T>(page: Page, action: "run" | "checkpoint" | "edit" | "revoke" | "withdraw" | "restore"): Promise<T> {
+async function fixture<T>(page: Page, action: "run" | "checkpoint" | "edit" | "revoke" | "withdraw" | "restore" | "production"): Promise<T> {
   const response = await page.request.post(`${backend}/__quality_agent_browser/${action}`, {
     headers: { "X-Acceptance-Nonce": process.env.AGENT_HARNESS_NONCE!, "X-Tenant-ID": tenant },
   });
@@ -131,6 +131,23 @@ test.afterEach(async ({ request }) => {
     });
     expect(cancelled.status()).toBe(200);
   }
+});
+
+test("AG-06 investigates a lot from the workbench and follows the evidence without writes", async ({ page, context }) => {
+  await enter(page, context, "engineer", "/dashboard");
+  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+  const chat = page.getByRole("dialog", { name: "AI 助手" });
+  const box = chat.getByRole("textbox", { name: "输入问题" });
+  await box.fill("查一下 L1120 批次泄漏，看看来料、供应商历史和 PFMEA 有没有关联");
+  await box.press("Enter");
+  const log = chat.getByRole("log");
+  await expect(log).toContainText("抽检 32 件，记录不合格 3 件");
+  await expect(log.getByRole("link", { name: "查看原单 · IQC-2026-0118" })).toHaveAttribute("href", /^\/iqc\/inspections\//);
+  await expect(log).toContainText("尚未确定");
+  await log.getByRole("button", { name: "核对实测值和规格限" }).click();
+  await expect(log).toContainText("需补充检验项目与实测记录");
+  await chat.getByRole("button", { name: /结束调查/ }).click();
+  await expect(log).not.toContainText("IQC-2026-0118");
 });
 
 test("AG-02 Pi suggests several actions without knowledge search permission or automatic writes", async ({ page, context, request }) => {
@@ -207,6 +224,37 @@ test("AG-03 FMEA and another report navigation retain the original task target",
   await expect(activity(page).getByRole("link", { name: `目标报告 ${report}` })).toBeVisible();
   await append(page, selected, followUp);
   await expect(activity(page).getByRole("link", { name: `目标报告 ${reportB}` })).toHaveCount(0);
+});
+
+test("WB-08 AG-03 create an investigation and reopen its receipts from the workbench", async ({ page, context }) => {
+  await enter(page, context, "engineer", "/dashboard");
+  await page.getByRole("button", { name: "发起调查" }).click();
+  await page.getByRole("button", { name: /8D-OWNED-TRIAL/ }).click();
+  await expect(drawer(page)).toContainText(`创建目标报告 ${report}`);
+  await drawer(page).getByRole("textbox", { name: "初始指令" }).fill(firstQuestion);
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/agent/tasks"),
+    drawer(page).getByRole("button", { name: "创建任务", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(201);
+  const { task_id: id, target_capa_id: target } = await response.json();
+  expect(target).toBe(report);
+  const result = await readTaskResult(page, await completeRead(page, id));
+  expect(result.sources.length).toBeGreaterThan(0);
+  await closeDrawer(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  const row = page.getByRole("listitem").filter({ has: page.getByTitle(id, { exact: true }) });
+  await expect(row.getByRole("link", { name: "8D-OWNED-TRIAL" })).toHaveAttribute("href", "/capa/" + report);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await row.getByRole("button", { name: "调用证据" }).click();
+  await expect(drawer(page).getByRole("combobox", { name: "选择任务" })).toHaveValue(id);
+  const calls = drawer(page).getByRole("region", { name: "调用记录" });
+  for (const source of result.sources) {
+    await expect(calls.getByText("读取凭据 " + source.receipt_id)).toBeVisible();
+  }
+  await sectionButton(drawer(page), "对话").click();
+  await expect(activity(page).getByText(firstQuestion)).toBeVisible();
 });
 
 test("AG-05 sidebar capability catalog opens and explains the D4 read capability", { tag: "@target" }, async ({ page, context }) => {
@@ -337,6 +385,58 @@ test("AG-24 the D4 timeline links actual source receipts and plugin version to i
 });
 
 // Run last in the owned browser suite because this scenario permanently revokes its installation.
+test("AG-09 follows the verified inspection to order, defects and effective drawing", async ({ page, context }) => {
+  await fixture(page, "production");
+  await enter(page, context, "engineer", "/dashboard");
+  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+  const chat = page.getByRole("dialog", { name: "AI 助手" });
+  const box = chat.getByRole("textbox", { name: "输入问题" });
+  await box.fill(firstQuestion);
+  await box.press("Enter");
+  const log = chat.getByRole("log");
+  await expect(log).toContainText("12/240 件");
+  await log.getByText("查看生产追溯与来源").click();
+  for (const value of ["PO-2026-0812", "P1123", "F-03", "LT-07", "Rev.A", "Rev.B"]) {
+    await expect(log.getByText(value, { exact: true }).first()).toBeVisible();
+  }
+  await log.getByRole("button", { name: "核对投入工单、过程不良和当时图纸" }).click();
+  await expect(log).toContainText("开工时图纸 DWG-SR42 Rev.A");
+  await expect(log).toContainText("本检验单对应的生产追溯");
+  await log.getByRole("button", { name: "核对关联 8D 的取证范围" }).last().click();
+  const launch = log.getByRole("button", { name: "发起独立取证任务" });
+  await expect(launch).toBeDisabled();
+  for (const kind of ["IQC", "供应商", "PFMEA", "控制计划"]) {
+    await log.getByRole("checkbox", { name: new RegExp("^" + kind) }).check();
+  }
+  const [created] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/api/agent/tasks/iqc-evidence") && r.request().method() === "POST"),
+    launch.click(),
+  ]);
+  expect(created.status()).toBe(201);
+  const task = await created.json();
+  expect(task.target_capa_id).toBe(report);
+  const worker = await fixture<WorkerResult<TrialResult>>(page, "run");
+  expect(worker.code).toBe(0);
+  expect(worker.output?.task_id).toBe(task.task_id);
+  const sidebar = drawer(page);
+  await sidebar.getByRole("button", { name: "PFMEA 控制措施修订" }).click();
+  await sidebar.getByLabel("工序", { exact: true }).selectOption("op20");
+  await sidebar.getByLabel("失效模式与原因").selectOption("cause-a");
+  await sidebar.getByLabel("现行控制").selectOption("pc-a");
+  await sidebar.getByLabel("拟改措施").fill("换班复核导向间隙并记录");
+  await sidebar.getByLabel("修订原因").fill("核对装配风险");
+  await sidebar.getByRole("button", { name: "预览差异与控制计划影响" }).click();
+  await expect(sidebar.getByText("反应计划 · 停线隔离，质量复核后恢复")).toBeVisible();
+  await sidebar.getByRole("button", { name: "SCAR 草稿", exact: true }).click();
+  await sidebar.getByRole("button", { name: "按拒收记录起草" }).click();
+  await expect(sidebar.getByLabel("问题描述")).toHaveValue(/L1120.*32 件.*3 件/);
+  await sidebar.getByRole("button", { name: "关闭任务侧栏" }).click();
+  await expect(chat).toBeVisible();
+  await expect(log).toContainText("P1123");
+  await chat.getByRole("button", { name: /结束调查/ }).click();
+  await expect(log).not.toContainText("P1123");
+});
+
 test("AG-11 AG-20 AG-22 pause, checkpoint restart, plugin revocation and source withdrawal", async ({ page, context }) => {
   await enter(page, context, "engineer", `/capa/${report}`);
   const taskId = await createFromReport(page, "仅检查 D4 验证元数据");

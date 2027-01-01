@@ -95,7 +95,7 @@ async def list_evidence_objects(db: AsyncSession, identity: RuntimeIdentity, cap
 
 
 async def get_evidence_context(db: AsyncSession, identity: RuntimeIdentity, capability: str,
-                               object_id: UUID, lookup: str | None = None) -> dict:
+                               object_id: UUID, lookup: str | None = None, *, commit: bool = True) -> dict:
     current = await runtime_access.refresh_runtime_identity(db, identity)
     _require_evidence_object(current, capability, object_id)
     factory, line = current.task.factory_id, current.target_product_line_code
@@ -120,7 +120,11 @@ async def get_evidence_context(db: AsyncSession, identity: RuntimeIdentity, capa
         changed_fields={"task_id": str(current.task.task_id), "source_capa_id": str(current.task.target_capa_id),
                         "source_object_id": str(object_id), "projection_id": capability,
                         "projection_digest": digest, "outcome": body["state"]}))
-    await db.commit()
+    # The server-side reviewed batch commits receipts together with its result.
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return dict(payload, receipt_id=str(receipt_id), projection_digest=digest)
 
 
@@ -191,7 +195,7 @@ def _output(row, receipts: list[AgentProjectionReceipt], *, event: bool) -> dict
     return RuntimeResultOut.model_validate(result).model_dump(mode="json")
 
 
-async def _save_output(db: AsyncSession, identity: RuntimeIdentity, body, *, event: bool) -> dict:
+async def _save_output(db: AsyncSession, identity: RuntimeIdentity, body, *, event: bool, commit: bool = True) -> dict:
     from sqlalchemy import select
     from app.models.agent_runtime_event import AgentRunEvent, AgentResult, AgentEventReceipt, AgentResultReceipt
     from app.schemas.agent_runtime import RuntimeEventCreate, RuntimeResultCreate
@@ -226,7 +230,8 @@ async def _save_output(db: AsyncSession, identity: RuntimeIdentity, body, *, eve
                 or (not event and existing.data_class != "restricted")):
             raise ValueError("Idempotency key reused with different output")
         result = _output(existing, receipts, event=event)
-        await db.commit()
+        if commit:
+            await db.commit()
         return result
     output_id = uuid4()
     fields = dict(task_id=current.task.task_id, run_id=current.run.run_id,
@@ -253,18 +258,19 @@ async def _save_output(db: AsyncSession, identity: RuntimeIdentity, body, *, eve
             "data_class": "restricted", "sources": _source_metadata(receipts)}))
     await task_updates.append_update(db, task_id=current.task.task_id,
         kind="event" if event else "result", object_id=output_id)
-    await db.commit()
+    if commit:
+        await db.commit()
     return result
 
 
-async def record_event(db: AsyncSession, identity: RuntimeIdentity, body) -> dict:
+async def record_event(db: AsyncSession, identity: RuntimeIdentity, body, *, commit: bool = True) -> dict:
     """Persist bounded progress/query events using current receipt authority."""
-    return await _save_output(db, identity, body, event=True)
+    return await _save_output(db, identity, body, event=True, commit=commit)
 
 
-async def save_result(db: AsyncSession, identity: RuntimeIdentity, body) -> dict:
+async def save_result(db: AsyncSession, identity: RuntimeIdentity, body, *, commit: bool = True) -> dict:
     """Free candidate explanations are restricted, independently of source label."""
-    return await _save_output(db, identity, body, event=False)
+    return await _save_output(db, identity, body, event=False, commit=commit)
 
 
 async def admit_historical_sources(db, scope, task, run_id, identifiers,
@@ -301,6 +307,9 @@ async def admit_historical_sources(db, scope, task, run_id, identifiers,
         authorized.add((spec.owner, object_id, spec.id, spec.projection))
     if not can_view_derived(derive_label(tuple(labels)), True, frozenset(authorized)):
         raise PermissionError("Source unavailable")
+    if any(receipt.projection_id == "iqc.read_inspection" for receipt in receipts):
+        from app.services.agent_runtime import iqc_evidence
+        await iqc_evidence.check_reviewed_history(db, task, receipts)
     return receipts
 
 

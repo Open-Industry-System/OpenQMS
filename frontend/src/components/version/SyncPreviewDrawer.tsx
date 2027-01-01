@@ -72,7 +72,7 @@ export default function SyncPreviewDrawer({
       if (request !== contextRef.current) return;
       setPreview(response);
       setSelectedCandidateKeys(response.items
-        .filter((item) => item.action !== "delete" && !hasBlockingIssue(item))
+        .filter((item) => item.action !== "delete" && !item.diff_fields.includes("controls") && !hasBlockingIssue(item))
         .map((item) => item.candidate_key));
     } catch {
       if (request === contextRef.current) message.error(t("syncPreview.loadFailed"));
@@ -161,7 +161,7 @@ export default function SyncPreviewDrawer({
     if (!value) return <span style={{ color: "#999" }}>{t("syncPreview.none")}</span>;
     const entries = Object.entries(value).filter(([, entryValue]) => entryValue !== null && entryValue !== "");
     if (!entries.length) return <span style={{ color: "#999" }}>{t("syncPreview.none")}</span>;
-    return <div style={{ fontSize: 12, lineHeight: 1.6 }}>{entries.map(([key, entryValue]) => <div key={key}>{key}: {entryValue}</div>)}</div>;
+    return <div style={{ fontSize: 12, lineHeight: 1.6, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{entries.map(([key, entryValue]) => <div key={key}>{t(`syncPreview.fields.${key}`, { defaultValue: key })}: {entryValue}</div>)}</div>;
   };
 
   const isNoop = preview?.items.length === 0 && !preview.issues.some(isBlockingIssue);

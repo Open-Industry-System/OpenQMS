@@ -176,16 +176,21 @@ test.describe("手机端导航", () => {
     await expect(menu).toBeHidden();
     await expect(navigation).toHaveAttribute("aria-expanded", "false");
 
-    await page.setViewportSize({ width: 320, height: 640 });
-    await expect(page.getByRole("heading", { name: /FMEA 管理/ })).toBeInViewport();
-    await expect(lineSelector(page)).toBeInViewport();
-    await expect.poll(() => page.evaluate(() =>
-      document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    )).toBeLessThanOrEqual(1);
-    const assistant = page.getByRole("button", { name: "AI 助手", exact: true });
-    await expect(assistant).toBeInViewport({ ratio: 1 });
-    const size = await assistant.evaluate(button => ({ width: button.clientWidth, height: button.clientHeight }));
-    await assistant.tap({ trial: true, position: { x: size.width - 8, y: size.height / 2 } });
+    for (const width of [390, 375, 320]) {
+      await page.setViewportSize({ width, height: 640 });
+      await expect(page.getByRole("heading", { name: /FMEA 管理/ })).toBeInViewport();
+      await expect(lineSelector(page)).toBeInViewport();
+      await expect.poll(() => page.evaluate(() =>
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )).toBeLessThanOrEqual(1);
+      const assistant = page.getByRole("button", { name: "AI 助手", exact: true });
+      await expect(assistant).toBeInViewport({ ratio: 1 });
+      const size = await assistant.evaluate(button => ({ width: button.clientWidth, height: button.clientHeight }));
+      await assistant.tap({ trial: true, position: { x: size.width - 8, y: size.height / 2 } });
+      await assistant.tap({ trial: true, position: { x: 8, y: size.height / 2 } });
+      await navigation.tap({ trial: true });
+      await page.getByRole("button", { name: "账号菜单" }).tap({ trial: true });
+    }
     await page.getByRole("button", { name: "账号菜单" }).tap();
     await expect(page.getByRole("menuitem", { name: "我的权限" })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "退出登录" })).toBeVisible();
@@ -623,6 +628,25 @@ test("AUTH-03 审查标准加载和保存失败可重试，保留草稿并验证
   await expect(drawer).toBeInViewport({ ratio: 1 });
   await expect(field).toHaveValue(draft);
   expect(errors).toEqual([]);
+});
+
+test("AUTH-03 跨系统追溯按生产当时的图纸展示，重新查询失败撤下旧证据", async ({ page }) => {
+  await page.goto("/erp/traceability");
+  await page.getByText("跨系统追溯", { exact: true }).click();
+  const input = page.getByPlaceholder("输入批次号");
+  await input.fill("L1120");
+  await input.press("Enter");
+  for (const value of ["GR-2026-1120", "WO-2026-0420", "P1123", "LT-07", "气密异常", "Rev.A", "Rev.B"]) {
+    await expect(page.getByText(value, { exact: true }).first()).toBeVisible();
+  }
+  await expect(page.getByRole("row", { name: /PLM 开工时有效图纸/ })).toContainText("Rev.A");
+  await expect(page.getByRole("row", { name: /PLM 后续变更/ })).toContainText("Rev.B");
+  await page.getByText("查看来源、版本与同步时间").click();
+  await expect(page.locator("details").filter({ hasText: /[a-f0-9]{64}/ })).toBeVisible();
+  await page.route("**/api/erp/production-trace*", route => route.fulfill({ status: 403, json: {} }));
+  await input.press("Enter");
+  await expect(page.getByText("追溯查询失败")).toBeVisible();
+  await expect(page.getByText("P1123", { exact: true })).toHaveCount(0);
 });
 
 test("AUTH-03 ERP 追溯拦截空查询和重复回车，失败后可重试", async ({ page }) => {

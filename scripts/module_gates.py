@@ -70,7 +70,7 @@ MODULES = {
     "apqp": module("apqp", "apqp"),
     "supplier": module("supplier", "supplier"),
     "supplier-risk": module("supplier-risk", "supplier_risk"),
-    "iqc": module("iqc", "iqc_gates"),
+    "iqc": module("iqc", "iqc_gates", frontend=("src/pages/iqc/IqcInvestigationDrawer.test.tsx",)),
     "scar": module("scar", "scar_gates", frontend=("src/components/agent/AgentSCARDrafts.gate.test.tsx",)),
     "complaint-rma": module("complaint-rma", "complaint_rma_gates", seed=True),
     "customer-audit": module("customer-audit", "customer_audit_gates", seed=True),

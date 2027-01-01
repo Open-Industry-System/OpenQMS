@@ -24,6 +24,7 @@ class PageTool:
 
 
 SEARCH = PageTool("search_knowledge", "按员工原问题查内部质量记录，返回有依据的回答。")
+LOT = PageTool("investigate_lot", "只读核对员工指定的来料批次或已选检验单及相关质量依据。由平台提供选项和证据。")
 TASKS = PageTool("open_tasks", "打开本人任务，查看进度、调用记录或继续已有任务。", "打开 Agent 任务")
 PREPARE = PageTool("prepare_task", "以当前报告准备自定义调查，供员工选择安装和填写指令。", "前往 Agent 任务设置")
 HISTORY = PageTool("show_history", "核对本报告历史根因候选和措施建议。", "查看报告历史建议")

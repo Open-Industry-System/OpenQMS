@@ -41,6 +41,12 @@
     "refreshFailedAfterSync": "Sync was applied, but the latest control plan could not be refreshed. Generate a new preview before another confirmation.",
     "loadPreviewFailed": "Failed to load preview",
     "none": "None",
+    "fields": {
+      "controls": "Controls",
+      "control_method": "Control method",
+      "sample_frequency": "Sample frequency",
+      "reaction_plan": "Reaction plan"
+    },
     "columns": {
       "action": "Action",
       "stepNo": "Step No.",
