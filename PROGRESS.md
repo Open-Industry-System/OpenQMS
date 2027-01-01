@@ -33,7 +33,7 @@
 
 - [AG-18](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-18草稿含明确差异并绑定来源版本)支持核对批准版、工序、原因和预防或探测控制，展示取证范围内的控制计划行。员工确认后保存 PFMEA 返工稿和版本快照。沿用既有标题修订，不增加迁移。
 - 预览与确认时核对来料更正流水。检验单已有正式更正时，原始回执不能再用作控制措施修订依据。
-- [CP-13](docs/user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md#cp-13核对差异并应用到修订草稿)在正式批准后显示控制措施差异。下一步由工程师核对适用的控制方法和反应计划，分别办理评审和发布。
+- [CP-13](docs/user-stories/US-E2E-02-fmea-lifecycle/control-plan-human-gates.md#cp-13核对差异并应用到修订草稿)在正式批准后显示控制措施差异。挂在工序要素功能下的措施也按所属工序和实际探测工序复核。下一步由工程师核对适用的控制方法和反应计划，分别办理评审和发布。
 
 ## D3 遏制数据导入 · 2026-12-30
 

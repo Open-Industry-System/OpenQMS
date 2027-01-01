@@ -60,6 +60,8 @@ def controls(graph: dict) -> list[Control]:
         mode = modes[0]
         function = parent(mode, "HAS_FAILURE_MODE")
         step = parent(function, "HAS_FUNCTION")
+        if step.get("type") == "ProcessWorkElement":
+            step = parent(step, "HAS_WORK_ELEMENT")
         if mode.get("type") != "FailureMode" or step.get("type") != "ProcessStep":
             continue
         detection = control.get("process_step_id") if relation == "DETECTED_BY" else None
