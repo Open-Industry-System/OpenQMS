@@ -96,7 +96,7 @@ async def test_qg01_new_year_review_identifies_existing_responsibility_and_requi
         level=1,
         period="年度",
         status="active",
-        definition={"year": 2026},
+        goal_data={"definition": {"year": 2026}},
     )
     response = await qg.api.get(f"{GOALS}/annual-review", headers=qg.manager, params={"year": 2027})
     review = checked(response)
