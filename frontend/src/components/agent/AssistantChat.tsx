@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentRef, ReactNode } from "react";
 import { CloseOutlined, RobotOutlined, SendOutlined } from "@ant-design/icons";
 import { Button, Input, theme, Typography } from "antd";
 import { isAxiosError } from "axios";
-import { askAssistant } from "../../api/agentAssistant";
+import { askAssistant, type AssistantResponse, type LotContext } from "../../api/agentAssistant";
 import { registerCapaRequest } from "../../api/capaRequestOwnership";
 import { askQuestion } from "../../api/search";
 import type { QAResponse } from "../../api/search";
@@ -11,6 +11,7 @@ import { PermissionLevel, usePermission } from "../../hooks/usePermission";
 import { useAuthStore } from "../../store/authStore";
 import { useCapaCredentialIdentity } from "../capa/useCapaViewRequests";
 import ElapsedTime from "./ElapsedTime";
+import LotAnswer from "./LotAnswer";
 import { useAgentTaskContext } from "./AgentTaskContext";
 
 interface Revision {
@@ -23,6 +24,7 @@ interface AssistantChatProps {
   children?: ReactNode;
   contextLabel?: string;
   page?: string;
+  pageKey?: string;
   report?: {
     id: string;
     history: ReactNode;
@@ -35,7 +37,7 @@ interface AssistantChatProps {
 
 type QuestionMode = "assistant" | "knowledge";
 type ChatMode = "revision" | QuestionMode;
-type QuestionReply = { answer: QAResponse; actions?: string[] } | { error: string };
+type QuestionReply = { answer: AssistantResponse; actions?: string[] } | { error: string };
 
 interface QuestionTurn {
   mode: QuestionMode;
@@ -208,7 +210,7 @@ function ChatControls({
 }
 
 function ChatSession({
-  children, contextLabel, page, report, revision, onClose, onShowTasks, canAskAssistant, canAskKnowledge,
+  children, contextLabel, page, pageKey, report, revision, onClose, onShowTasks, canAskAssistant, canAskKnowledge,
 }: AssistantChatProps & QuestionAccess) {
   const { token } = theme.useToken();
   const [turns, setTurns] = useState<QuestionTurn[]>([]);
@@ -259,24 +261,39 @@ function ChatSession({
   }
   const latest = turns[turns.length - 1]?.reply;
   const suggested = latest && "answer" in latest ? latest.actions ?? [] : [];
+  const lot = latest && "answer" in latest ? latest.answer.investigation : undefined;
+  const expire = useCallback((receipt: string) => {
+    setTurns(previous => previous.map(turn =>
+      turn.reply && "answer" in turn.reply && turn.reply.answer.investigation?.receipt === receipt
+        ? { ...turn, reply: { error: "调查依据已失效或暂时无法复核，请重新查询。" } } : turn));
+  }, []);
 
-  useLayoutEffect(() => () => { pending.current?.abort(); }, []);
+  useLayoutEffect(() => {
+    setTurns(previous => previous.filter(({ reply, mode }) => mode === "assistant" && reply && "answer" in reply
+      && !reply.answer.actions?.length && (reply.answer.investigation || !reply.answer.sources.length)));
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [pageKey, page, contextLabel]);
   useLayoutEffect(() => {
     if (historyOpen) historyPanel.current?.scrollIntoView?.({ block: "start" });
   }, [historyOpen]);
   useEffect(() => {
-    if (turns.length && scrollArea.current) {
+    if (lot && scrollArea.current) {
+      scrollArea.current.querySelector('[role="log"]')?.lastElementChild?.scrollIntoView?.({ block: "start" });
+    } else if (turns.length && scrollArea.current) {
       scrollArea.current.scrollTop = scrollArea.current.scrollHeight;
     }
-  }, [turns]);
+  }, [turns, lot]);
 
-  async function sendQuestion(mode: QuestionMode, question: string) {
+  async function sendQuestion(mode: QuestionMode, question: string, selection?: LotContext) {
     if (pending.current || !(mode === "assistant" ? canAskAssistant : canAskKnowledge)) return;
     const session = useAuthStore.getState();
     const controller = new AbortController();
     const owns = () => {
       const current = useAuthStore.getState();
-      return !controller.signal.aborted
+      return !controller.signal.aborted && credentialsCurrent()
         && current.token === session.token
         && localStorage.getItem("access_token") === session.token
         && current.user?.user_id === session.user?.user_id
@@ -289,14 +306,15 @@ function ChatSession({
     pending.current = controller;
     // Bind interceptor refreshes and late responses to the open view and credential.
     registerCapaRequest(controller.signal, owns);
-    setTurns((previous) => [...previous, { mode, question }]);
+    // Only one live investigation. Superseded evidence must not survive a failed recheck.
+    setTurns((previous) => [...(lot ? previous.slice(0, -1) : previous), { mode, question }]);
 
     let reply: QuestionReply;
     try {
       if (mode === "assistant") {
         const answer = await askAssistant(question, controller.signal, {
           reportId: report?.id, page, analysisUnavailable: Boolean(report && !report.analysis),
-        });
+        }, selection ?? (lot?.lot_no ? { lot_receipt: lot.receipt } : undefined));
         const actions = Array.isArray(answer.actions)
           ? [...new Set(answer.actions)].filter(name => available.has(name))
           : [];
@@ -334,6 +352,7 @@ function ChatSession({
             <div>
               <Typography.Text strong>你好，我是你的质量助手。</Typography.Text>
               {canAskAssistant && <div><Typography.Text type="secondary">你可以询问质量工作中的问题。</Typography.Text></div>}
+              {canAskAssistant && canView("iqc") && <div>输入来料批号，可核对检验记录和关联依据。</div>}
               {!canAskAssistant && canAskKnowledge && (
                 <div><Typography.Text type="secondary">你可以询问质量知识或查询相关历史记录。</Typography.Text></div>
               )}
@@ -346,11 +365,11 @@ function ChatSession({
         {/* Only the shortcut moves. Preserve unsaved edits when another answer suggests history. */}
         {active && historyOpen && <div ref={historyPanel}>{report?.history}</div>}
         <div role="log" aria-label="问答记录" style={{
-          display: "grid", gap: 12, marginTop: turns.length ? 16 : 0,
+          display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, marginTop: turns.length ? 16 : 0,
           whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.6,
         }}>
           {turns.map(({ mode, question, reply }, index) => (
-            <div key={index} style={{ display: "grid", gap: 8 }}>
+            <div key={index} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 8 }}>
               <div style={{
                 justifySelf: "end", maxWidth: "90%", padding: "8px 12px",
                 background: token.colorPrimaryBg, color: token.colorText,
@@ -366,7 +385,11 @@ function ChatSession({
                   </Typography.Text>
                 )}
                 {reply && ("answer" in reply
-                  ? <Answer answer={reply.answer} />
+                  ? reply.answer.investigation
+                    ? <LotAnswer answer={reply.answer} panel={reply.answer.investigation} pageKey={pageKey ?? page}
+                        reportId={report?.id} onExpire={expire}
+                        onAsk={(text, selection) => sendQuestion("assistant", text, selection)} />
+                    : <Answer answer={reply.answer} />
                   : <Typography.Text role="alert" type="danger">{reply.error}</Typography.Text>)}
                 {index === turns.length - 1 && suggested.map(name => available.has(name) && (
                   <div key={name} style={{ marginTop: 8 }}>{available.get(name)}</div>
@@ -380,6 +403,10 @@ function ChatSession({
         flexShrink: 0, padding: "12px 16px", background: token.colorBgLayout,
         borderTop: "1px solid " + token.colorBorderSecondary,
       }}>
+        {lot && <Button type="link" size="small" style={{ whiteSpace: "normal", height: "auto", marginBottom: 6 }}
+          onClick={() => setTurns(previous => previous.slice(0, -1))}>
+          {lot.lot_no ? `正在追问 ${lot.lot_no} · 结束调查` : "取消选择"}
+        </Button>}
         <ChatControls
           key={revision && !historyOpen ? "revision-available" : "question-only"}
           revision={historyOpen ? undefined : revision}
@@ -395,16 +422,12 @@ function ChatSession({
 
 export default function AssistantChat(props: AssistantChatProps) {
   const { canCreate, canView } = usePermission();
+  const { identity } = useCapaCredentialIdentity();
   const userId = useAuthStore((state) => state.user?.is_active === false ? undefined : state.user?.user_id);
-  const tenantId = useAuthStore((state) => state.user?.tenant_id);
   const authToken = useAuthStore((state) => state.token);
-  const factoryId = useAuthStore((state) => state.currentFactoryId);
   const canAskAssistant = Boolean(userId && authToken && canCreate("agent_task"));
   const canAskKnowledge = Boolean(userId && authToken && canView("knowledge_graph"));
-  const sessionKey = JSON.stringify([
-    userId, tenantId, authToken, factoryId, canAskAssistant, canAskKnowledge,
-    props.page, props.report?.id, props.contextLabel,
-  ]);
+  const sessionKey = JSON.stringify([identity, props.report?.id]);
 
   return <ChatSession key={sessionKey} {...props} canAskAssistant={canAskAssistant} canAskKnowledge={canAskKnowledge} />;
 }

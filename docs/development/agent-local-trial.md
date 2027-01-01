@@ -49,7 +49,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port "$OWNED_BACKEND_PORT" --w
 | 启停 grant | `PATCH /api/admin/agent-plugins/{installation_id}/grants/{grant_id}` |
 | 轮换密钥 | `POST /api/admin/agent-plugins/{installation_id}/rotate-secret` |
 
-注册 body 固定为：
+只运行普通 D4 元数据任务时，按以下内容注册。
 
 ```json
 {
@@ -63,6 +63,8 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port "$OWNED_BACKEND_PORT" --w
   }
 }
 ```
+
+需要[来料异常取证](#来料异常取证)时，注册前按批准范围在 `optional_capabilities` 中增加 `iqc.read_inspection`、`supplier.read_quality`、`fmea.read_failure_chain`、`cp.read_characteristics`。需要交接草稿时另行声明 `scar.save_draft` 和 `fmea.save_revision_draft`。同一租户的插件名与版本唯一，已有安装不会自动获得新能力。
 
 安装初始禁用。注册响应的 secret 只返回一次，直接保存到自有 `0400/0600` 普通文件，不打印响应、不提交文件。管理员 JWT 也单独保存到安全文件；不要把安装密钥或管理员 token 放进 argv、截图、终端历史或日志。正常 API 客户端应读取安全文件，用无代理、无重定向的请求传递 JWT，避免把 Authorization 值写进 curl 命令行。
 
@@ -97,15 +99,29 @@ python -m app.cli.agent_local_trial check-policy --policy-file "$OWNED_POLICY_FI
 
 ## 4. 正常 grant、安装目录与任务
 
-当前管理员仍必须是启用的 admin 且 `PERMISSION_MGMT >= ADMIN`；不要求管理员作为执行人列在声明中。启用的试用长期 grant 只能是 `capa.d4.summary.masked.v1`：
+当前管理员仍必须是启用的 admin 且 `PERMISSION_MGMT >= ADMIN`。管理员无需作为执行人列在声明中。普通任务需要 `capa.d4.summary.masked.v1`。
 
 - factory_ids、object_ids、product_line_codes 必须显式非空，分别填写批准报告的实际坐标；服务器核验集合中所有对象及范围，不接受无界范围。
 - expires_at 必须有限、仍在未来，且不晚于覆盖声明中最早的有效期。
-- 指令/候选/业务写能力仍 DENY；关闭 grant 不依赖有效策略。
+- 固定执行器没有业务写入能力。关闭 grant 不依赖有效策略。
 
 启用有界 grant 和安装后，执行人通过现有 CAPA 页面“以本报告创建任务”，或正常 `POST /api/agent/tasks` 创建目标固定的任务。目录和创建使用相同的当前授权检查。策略本身不授予业务权限：仍要求当前 CAPA VIEW、工厂/产品线、manifest、启用安装、长期 grant 与单报告任务 grant 的完整交集。
 
 默认 baseline 能力目录保持 DENY；服务器只有精确匹配当前声明时才选择 `local_metadata_v1`。请求 DTO、manifest、运行 token 和插件不能自行选择 profile。任务不因页面切换改目标；没有实际可用授权则生成 blocked_capability，不能运行。
+
+### 来料异常取证
+
+在工作台向 AI 助手询问批次。若检验单直接关联可读的 8D，可点击「核对关联 8D 的取证范围」。核对单号并勾选允许交给独立任务的依据，再点击「发起独立取证任务」。同批记录或相似案例不会成为任务目标。切换到任务时助手暂停展示，返回原页面对话时会复核批次权限和来源。
+
+固定执行器领取后，在任务最新结果中分别打开「SCAR 草稿」和「PFMEA 控制措施修订」。核对拒收数量、控制差异和控制计划行。两个预览互不授权，保存和正式审批各自独立，预览本身不会发单或改写批准版。
+
+1. 管理员按清单逐项授予可选读取能力。每个 grant 限定实际对象 ID、工厂、产品线和有效期。IQC 授权指向检验单，供方授权指向供方档案，PFMEA 与控制计划分别指向各自单据。草稿使用独立的对象授权和员工编辑权限。
+2. 员工打开处于 D4 的 8D，进入「Agent 任务 → 以本报告创建任务」，选择上述本地安装。在「来料异常取证」选择已绑定本报告、已签核拒收、有物料号和批号且没有正式更正的检验单。报告已指定供方时须与检验单一致。只有 8D 引用的已批准 PFMEA 和引用该 PFMEA 的已批准控制计划可选。同厂、同线、同批号均不能单独证明关联。
+3. 逐项核对并勾选要读取的依据，再点「发起独立取证任务」。必须勾选检验单，选择控制计划时同时勾选 PFMEA。最多 20 项。任务默认为人工批准，只有实际运行后才有证据。普通任务指令、补充消息和聊天内容均不能开启这项读取。
+4. 由本地主机按第 5 节运行固定启动器。执行器按安装队列领取任务，核对返回的任务编号。执行器仍只收到原两条 CAPA 回执。服务端在同一租约中按已核对的清单生成另一份受限结果，核对任务活动中的来源对象和摘要。若关联、版本或授权已变化，重新核对再发起，不能把仅有 CAPA 回执的结果用作来料证据。
+5. 取证完成时，最新结果同时引用本次运行的两条 8D 回执和逐项授权的来料回执。取证事件本身只记录新增读取。用最新结果申请保存调查材料，核对单据与版本。含检验单和供方时可继续申请 SCAR 草稿，含 PFMEA 时可申请修订。跨模块保存仍由有权员工逐笔确认。已正式更正的 IQC 不再交付原清单的旧结果，需按 IQC 业务流程复核。
+
+常驻助手可在 `AgentTaskProvider` 内挂载 [IqcEvidenceLauncher](../../frontend/src/components/agent/IqcEvidenceLauncher.tsx)，传入 `reportId` 和可选的 `inspectionId`。组件向 `POST /api/agent/tasks/iqc-evidence/options` 获取当前可见清单，再由员工向 `POST /api/agent/tasks/iqc-evidence` 提交报告、安装、检验单 ID、请求键和所勾版本。接口不接受证据正文或结论。任务创建成功后自动切换到标准侧栏。
 
 ## 5. 固定启动器与只读恢复
 

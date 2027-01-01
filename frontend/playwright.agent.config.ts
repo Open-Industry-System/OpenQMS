@@ -13,6 +13,8 @@ export default defineConfig({
     '**/agent/r5-collaboration.spec.ts',
     '**/agent/r5-checkpoint-withdrawal.spec.ts',
     '**/capa/r6-entry-switch.spec.ts',
+    '**/capa/r7-pfmea-impact.spec.ts',
+    '**/capa/r7-auto-impact.spec.ts',
   ],
   fullyParallel: false,
   workers: 1,

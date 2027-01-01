@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getTaskAvailability } from "../../api/agentTasks";
 import { usePermission } from "../../hooks/usePermission";
 import { useAuthStore } from "../../store/authStore";
@@ -12,6 +12,7 @@ interface AgentTaskContextValue {
   credential: string;
   scope: string;
   selectedTask: AgentTask | null;
+  reportId: string | null;
   currentReportId: string | null;
   setCurrentReportId: (id: string | null) => void;
   creationReportId: string | null;
@@ -19,7 +20,9 @@ interface AgentTaskContextValue {
   requestEpoch: number;
   setOpen: (open: boolean) => void;
   beginCreate: () => void;
-  selectTask: (task: AgentTask) => void;
+  beginSelection: () => () => boolean;
+  initialView: "conversation" | "calls";
+  selectTask: (task: AgentTask, initialView?: "conversation" | "calls") => void;
   clearTask: () => void;
   refresh: () => void;
 }
@@ -53,9 +56,12 @@ function IdentitySession({ children, identity, credential }: {
   credential: string;
 }) {
   // Older servers omit the hint. Only the authenticated availability check can enable tasks.
-  const disabled = useAuthStore(state => state.user?.agent_task_runtime_enabled === false);
+  const disabled = useAuthStore(({ user }) => user?.agent_task_runtime_enabled === false ||
+    user?.is_active === false || user?.permissions?.capa === 0);
   const [confirmed, setAvailable] = useState(false);
   const available = !disabled && confirmed;
+  const selection = useRef(0);
+  const [initialView, setInitialView] = useState<"conversation" | "calls">("conversation");
   const [selectedTask, setTask] = useState<AgentTask | null>(null);
   const { identity: scope, current } = useCapaCredentialIdentity();
   const [report, setReport] = useState<{ id: string; scope: string } | null>(null);
@@ -68,7 +74,8 @@ function IdentitySession({ children, identity, credential }: {
   const [requestEpoch, setEpoch] = useState(0);
   const { canCreate } = usePermission();
   const canStart = canCreate("agent_task");
-  const currentReportId = canStart && available && report?.scope === scope ? report.id : null;
+  const reportId = available && report?.scope === scope ? report.id : null;
+  const currentReportId = canStart ? reportId : null;
   useEffect(() => {
     const reset = () => {
       setAvailable(false);
@@ -90,19 +97,27 @@ function IdentitySession({ children, identity, credential }: {
     canStart,
     identity,
     credential,
-    selectedTask,
+    selectedTask: available ? selectedTask : null,
+    initialView,
     scope,
+    reportId,
     currentReportId,
     setCurrentReportId,
     creationReportId: creating ? currentReportId : null,
     open,
     requestEpoch,
     setOpen,
+    // Multiple rows may be waiting for authorization. Only the last click may open a task.
+    beginSelection: () => {
+      const ticket = ++selection.current;
+      return () => selection.current === ticket;
+    },
     beginCreate: () => {
       if (currentReportId && current() && identity === readAgentIdentity()) setCreating(true);
     },
-    selectTask: task => {
-      if (available && identity === readAgentIdentity()) {
+    selectTask: (task, view = "conversation") => {
+      if (available && current() && identity === readAgentIdentity()) {
+        setInitialView(view);
         setTask({ ...task });
         setCreating(false);
         setOpen(true);
@@ -120,8 +135,8 @@ function IdentitySession({ children, identity, credential }: {
 }
 export function useAgentTaskContext(reportId?: string) {
   const context = useContext(Context);
-  const register = context?.available && context.canStart ? context.setCurrentReportId : undefined;
-  // Only a loaded report owns a creation target. Navigation never selects or clears an existing task.
+  const register = context?.available ? context.setCurrentReportId : undefined;
+  // Only a loaded report owns report-bound views. Navigation preserves the selected task.
   useLayoutEffect(() => {
     if (!register || !reportId) return;
     register(reportId);

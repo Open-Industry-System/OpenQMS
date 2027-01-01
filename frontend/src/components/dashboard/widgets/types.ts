@@ -71,6 +71,23 @@ export interface QualityGoalWorkbenchTask {
   detail_url: string;
 }
 
+export interface InvestigationTask {
+  task_kind: "agent_investigation";
+  task_id: string;
+  title: string;
+  source_id: string;
+  source_record_no: string;
+  record_url: string;
+  owner_name: string;
+  factory_name: string;
+  product_line_code: string;
+  relationship: "assigned" | "history";
+  status: import("../../../types/agentTask").TaskStatus;
+  next_action: string;
+  updated_at: string;
+  related_records: { module: "iqc" | "scar" | "fmea"; number: string; url: string; version?: number }[];
+}
+
 export interface DashboardWidgetsData {
   quality_goals?: QualityGoalPeriodSummary[];
   my_tasks?: Array<{
@@ -95,7 +112,7 @@ export interface DashboardWidgetsData {
     status: string;
     reason?: string | null;
     record_url: string;
-  } | QualityGoalWorkbenchTask>;
+  } | QualityGoalWorkbenchTask | InvestigationTask>;
   kpi: {
     pending_actions?: number;
     overdue_tasks?: number;

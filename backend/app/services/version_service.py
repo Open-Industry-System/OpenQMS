@@ -167,18 +167,26 @@ async def _create_fmea_version_no_commit(
     )
     db.add(version)
 
-    # Audit log
+    # Bind the approval to the factory and product line at publication time.
+    # Older versions without this evidence must not inherit a moved document's scope.
+    changed_fields = {
+        "fmea_id": str(fmea.fmea_id),
+        "version": f"v{major_no}.{minor_no}",
+        "change_type": change_type,
+        "change_summary": change_summary or "",
+    }
+    if change_type == "approve":
+        changed_fields["approval_scope_v1"] = {
+            "product_line_code": fmea.product_line_code,
+            "snapshot_hash": sha256_hash,
+        }
     db.add(AuditLog(
         table_name="fmea_versions",
         record_id=version.version_id,
         action="CREATE",
-        changed_fields={
-            "fmea_id": str(fmea.fmea_id),
-            "version": f"v{major_no}.{minor_no}",
-            "change_type": change_type,
-            "change_summary": change_summary or "",
-        },
+        changed_fields=changed_fields,
         operated_by=user_id,
+        factory_id=fmea.factory_id if change_type == "approve" else None,
     ))
 
     await db.flush()
@@ -830,7 +838,30 @@ async def _sync_context(db, cp_id, source_version_id, scope, *, expected_lock=No
 def _mapped_snapshot(fmea_id, snapshot):
     from app.services.cp_characteristic_mapping import derive_cp_items, MappingResult
     steps = tuple(str(n['id']) for n in snapshot.get('nodes', []) if n.get('type') == 'ProcessStep')
-    return derive_cp_items(fmea_id=fmea_id, fmea_type='PFMEA', graph=snapshot, step_ids=steps) if steps else MappingResult((), ())
+    from dataclasses import replace
+    from app.services.pfmea_controls import review_by_step
+
+    if not steps:
+        return MappingResult((), ())
+    mapped = derive_cp_items(fmea_id=fmea_id, fmea_type="PFMEA", graph=snapshot, step_ids=steps)
+    if not mapped.items:
+        return mapped
+    review = review_by_step(snapshot)
+    return replace(mapped, items=tuple(
+        replace(item, controls=review.get(item.source_ref.step_id, ())) for item in mapped.items
+    ))
+
+
+def _control_difference(before, after):
+    from collections import Counter
+
+    def describe(removed):
+        return "\n".join(
+            f"{'预防' if kind == 'PreventionControl' else '探测'}（{cause}）{name} {step}".strip()
+            for cause, kind, name, step in removed.elements()
+        )
+    old, new = Counter(before), Counter(after)
+    return describe(old - new), describe(new - old)
 
 
 async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
@@ -897,7 +928,8 @@ async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
             conflict.append({'code': 'local_change_on_delete', 'message': '本地源字段已修改，不自动删除'})
         new_ref = new.source_ref.model_copy(update={'accepted_source_version_id': version.version_id}) if new else ref
         source_changed = not new or not base or any(new.fields[f] != base.fields[f] for f in _SYNCABLE_ITEM_FIELDS)
-        if new and base and not conflict and not source_changed and new_ref.work_element_id == ref.work_element_id:
+        controls_changed = new and base and new.controls != base.controls
+        if new and base and not controls_changed and not conflict and not source_changed and new_ref.work_element_id == ref.work_element_id:
             local_fields = [f for f in _SYNCABLE_ITEM_FIELDS if current[f] != new.fields[f]]
             if local_fields:
                 issues.append({'code': 'local_source_override', 'item_id': iid, 'blocking': False,
@@ -915,13 +947,25 @@ async def _sync_projection(db, cp, fmea, version, tenant, *, lock=False):
         elif iid in execution:
             row_issues.append({'code': 'review_execution_applicability', 'blocking': False,
                                'message': '保留执行关联，请复核适用性'})
+        previous = base.fields if base else None
+        proposed = new.fields if new else None
+        differences = [f for f in _SYNCABLE_ITEM_FIELDS if not new or current[f] != new.fields[f]]
+        if controls_changed:
+            old, revised = _control_difference(base.controls, new.controls)
+            previous = {**previous, "controls": old or "无"}
+            proposed = {**proposed, "controls": revised or "无"}
+            current.update(control_method=row.control_method, sample_frequency=row.sample_frequency,
+                           reaction_plan=row.reaction_plan)
+            differences.append("controls")
+            row_issues.append({"code": "review_pfmea_controls", "blocking": False,
+                               "message": "请复核控制方法及反应计划。同步时保留现场执行字段。"})
         candidates.append({'candidate_key': candidate_key(action, ref, row.item_id), 'item_id': iid,
                            'source_fmea_node_id': ref.step_id, 'source_ref': new_ref.model_dump(mode='json'),
                            'step_no': new.fields['step_no'] if new else row.step_no, 'action': action,
-                           'current_value': current, 'base_value': base.fields if base else None,
-                           'fmea_previous_value': base.fields if base else None,
-                           'fmea_new_value': new.fields if new else None, 'merged_value': merged,
-                           'diff_fields': [f for f in _SYNCABLE_ITEM_FIELDS if not new or current[f] != new.fields[f]],
+                           'current_value': current, 'base_value': previous,
+                           'fmea_previous_value': previous,
+                           'fmea_new_value': proposed, 'merged_value': merged,
+                           'diff_fields': differences,
                            'issues': row_issues, 'conflicts': conflict,
                            'applicable': not conflict and not any(i['blocking'] for i in row_issues)})
     for key, new in target.items():

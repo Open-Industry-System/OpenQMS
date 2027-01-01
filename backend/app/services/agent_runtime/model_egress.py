@@ -40,6 +40,7 @@ class DeploymentCreate(BaseModel):
     base_url: str = Field(repr=False)
     allowed_addresses: list[str] = Field(min_length=1, max_length=10, repr=False)
     credential_ref: str = Field(min_length=1, max_length=100, repr=False)
+    profile: Literal['model_pfmea_impact_v1'] | None = None
 
 
 class InferenceRequest(BaseModel):
@@ -90,6 +91,12 @@ def _addresses(base_url):
     return addresses
 
 
+def require_local_impact_recipient(kind, allowed_addresses):
+    if (kind != 'local' or not allowed_addresses
+            or not all(ipaddress.ip_address(address).is_loopback for address in allowed_addresses)):
+        raise ValueError(UNAVAILABLE)
+
+
 def _pins(pilot):
     approval = pilot.approval
     pins = dict(policy_sha256=pilot.fingerprint(), artifact_sha256=approval.artifact_sha256,
@@ -135,15 +142,22 @@ async def register_deployment(db, actor, request, *, installation_id=None):
     request = DeploymentCreate.model_validate(request)
     if request.kind not in {'local','cloud'} or request.provider != 'openai':
         raise ValueError(UNAVAILABLE)
-    pilot = select_controlled_pilot(db, installation_id=installation_id)
-    if pilot is None:
-        raise PermissionError(UNAVAILABLE)
-    pilot.approval.verify()
+    if request.profile is None:
+        pilot = select_controlled_pilot(db, installation_id=installation_id)
+        if pilot is None:
+            raise PermissionError(UNAVAILABLE)
+        pilot.approval.verify()
+        pins = _pins(pilot)
+    else:
+        from app.services.agent_runtime.pfmea_impact_activation import admin_enrollment
+
+        require_local_impact_recipient(request.kind, request.allowed_addresses)
+        pilot, pins = await admin_enrollment(db, installation_id=installation_id)
     _approved_recipient(pilot, request)
     if _addresses(request.base_url) != sorted(request.allowed_addresses):
         raise ValueError(UNAVAILABLE)
-    row = AgentModelDeployment(deployment_id=uuid4(), **request.model_dump(),
-        tenant_generation=_namespace(db).generation, executor_pins=_pins(pilot), created_by=actor.user_id,
+    row = AgentModelDeployment(deployment_id=uuid4(), **request.model_dump(exclude={'profile'}),
+        tenant_generation=_namespace(db).generation, executor_pins=pins, created_by=actor.user_id,
         enabled=True)
     row.config_hmac = _digest(db, row)
     await _require_current_admin(db, actor)
@@ -365,11 +379,16 @@ async def infer(db, identity, request):
 
 async def delivery_client(db, task, deployment_id):
     """Reacquire the original binding after committing the control attempt."""
-    from app.services.agent import provider_adapter
     row = await task_deployment(db, task, lock=True)
     if row.deployment_id != deployment_id:
         raise PermissionError(UNAVAILABLE)
     pilot = deployment_pilot(db, row, installation_id=task.preferred_installation_id)
+    return build_approved_client(db, pilot, row)
+
+
+def build_approved_client(db, pilot, row):
+    from app.services.agent import provider_adapter
+
     recipient = _approved_recipient(pilot, row)
     resolver = db.info.get('r5_credential_resolver')
     if not callable(resolver): raise PermissionError(UNAVAILABLE)

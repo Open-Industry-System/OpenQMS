@@ -3,12 +3,38 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.production_trace import ProductionTrace
 from app.schemas.search import QAResponse
+
+
+class LotCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    receipt: str = Field(min_length=1, max_length=2048)
+    report_id: uuid.UUID | None = None
+
+
+class LotChoice(BaseModel):
+    inspection_id: uuid.UUID
+    label: str
+
+
+class LotInvestigation(BaseModel):
+    receipt: str
+    lot_no: str
+    inspection_id: uuid.UUID | None = None
+    linked_report_id: uuid.UUID | None = None
+    production: ProductionTrace | None = None
+    choices: list[LotChoice] = Field(default_factory=list)
+    unknown: list[str] = Field(default_factory=list)
+    checks: list[str] = Field(default_factory=list)
+    followups: list[str] = Field(default_factory=list)
 
 
 class AssistantQuestion(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question: str = Field(min_length=1, max_length=500)
+    lot_receipt: str | None = Field(default=None, min_length=1, max_length=2048)
+    lot_choice: uuid.UUID | None = None
     report_id: uuid.UUID | None = None
     analysis_unavailable: bool = Field(default=False, strict=True)
     page: str | None = Field(default=None, pattern=r"^/[a-z0-9/-]{1,70}$")
@@ -16,6 +42,7 @@ class AssistantQuestion(BaseModel):
 
 class AssistantReply(QAResponse):
     actions: list[str] = Field(default_factory=list)
+    investigation: LotInvestigation | None = None
 
 
 class SessionCreate(BaseModel):

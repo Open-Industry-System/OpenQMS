@@ -1,7 +1,7 @@
 """An employee can save an investigated rejection as a native SCAR draft."""
 
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
@@ -19,6 +19,7 @@ from app.services.agent.permissions.review import can_employee_approve
 from app.services.agent.permissions.types import AccessAttempt, Grant
 from app.services.agent_runtime import evidence_readers, readonly_delivery, runtime_access, task_service
 from app.services.capa_agent_projection import projection_digest
+from app.services.iqc_inventory_service import has_amended_inspection
 from app.services.scar_agent_capabilities import SCAR_DRAFT
 
 READ_CAPABILITY = "iqc.read_inspection"
@@ -71,8 +72,31 @@ async def _command_authority(db, scope, task, supplier_id):
     raise PermissionError("SCAR draft capability unavailable")
 
 
-async def _validated_source(db, scope, task, result_id, supplier_id, inspection_id, line):
+async def _current_evidence(db, scope, task, result_id):
+    """A historical result alone doesn't authorize a fresh lookup of its business records."""
     result = await readonly_delivery.get_result_for_view(db, scope, task.task_id, result_id)
+    plugin = await db.scalar(select(AgentPluginInstallation).where(
+        AgentPluginInstallation.installation_id == task.preferred_installation_id,
+        AgentPluginInstallation.enabled.is_(True),
+    ).execution_options(populate_existing=True))
+    if plugin is None:
+        raise PermissionError("Installation unavailable")
+    authority = await runtime_access.authorize_task(db, task, plugin)
+    for item in result["sources"]:
+        if item["projection_id"] in {READ_CAPABILITY, "supplier.read_quality"} and (
+            UUID(item["source_object_id"]) not in authority.evidence_objects.get(item["projection_id"], ())
+        ):
+            raise PermissionError("Evidence unavailable")
+    return result
+
+
+async def _validated_source(db, scope, task, result_id, supplier_id, inspection_id, line, *, require_supplier=False):
+    result = await _current_evidence(db, scope, task, result_id)
+    if require_supplier and not any(
+        source["projection_id"] == "supplier.read_quality" and source.get("source_object_id") == str(supplier_id)
+        for source in result["sources"]
+    ):
+        raise PermissionError("A receipt for the selected supplier is required")
     bound_digests = {source["projection_digest"] for source in result["sources"]
                      if source["projection_id"] == READ_CAPABILITY and source.get("source_object_id") == str(inspection_id)}
     if not bound_digests:
@@ -85,6 +109,9 @@ async def _validated_source(db, scope, task, result_id, supplier_id, inspection_
     ).with_for_update(read=True).execution_options(populate_existing=True))
     if inspection is None or not inspection.part_no or not inspection.lot_no:
         raise ValueError("The inspected batch is unavailable or has changed")
+    # Amendments are separate ledger events, absent from the original IQC receipt digest.
+    if await has_amended_inspection(db, [inspection_id]):
+        raise ValueError("The original IQC receipt does not cover amended quantities")
     payload = await evidence_readers.read_evidence(db.info.get("tenant_binding"), READ_CAPABILITY,
         inspection_id, task.factory_id, line, None)
     digest = projection_digest(evidence_readers.evidence_projection(payload, READ_CAPABILITY,
@@ -127,14 +154,61 @@ async def list_drafts(db, scope, task_id):
     return {"items": visible}
 
 
-async def request_draft(db, scope, task_id, request):
+async def list_batches(db, scope, task_id, result_id):
+    """Pair only the inspection and supplier objects visible on the same result."""
+    task = await task_service.get_task_for_view(db, scope, task_id)
+    levels, _, _, line = await _scope(db, scope, task)
+    if levels.get(Module.SCAR, PermissionLevel.NONE) < PermissionLevel.EDIT:
+        raise PermissionError("Current SCAR edit permission required")
+    result = await _current_evidence(db, scope, task, result_id)
+
+    def objects(capability):
+        return {UUID(item["source_object_id"]) for item in result["sources"] if item["projection_id"] == capability}
+
+    iqc = IqcInspection
+    rows = (await db.execute(select(
+        iqc.inspection_id, iqc.inspection_no, iqc.lot_no, Supplier.supplier_id, Supplier.supplier_no,
+    ).join(Supplier, Supplier.supplier_id == iqc.supplier_id).where(
+        iqc.inspection_id.in_(objects(READ_CAPABILITY)), Supplier.supplier_id.in_(objects("supplier.read_quality")),
+        iqc.factory_id == task.factory_id, iqc.product_line_code == line, iqc.status == "judged",
+        iqc.inspection_result == "rejected", iqc.judged_at.is_not(None), iqc.judged_by.is_not(None),
+        Supplier.factory_id == task.factory_id, Supplier.product_scope == line, Supplier.status == "approved",
+    ).order_by(iqc.inspection_no))).mappings()
+    return [dict(row, result_id=result_id) for row in rows if row["lot_no"]]
+
+
+async def _request_source(db, scope, task_id, request, *, require_supplier=False):
     task = await task_service.lock_owned_task_for_draft(db, scope, task_id)
     if task.status not in DRAFTABLE_TASKS:
         raise ValueError("Task cannot request a draft")
     _, line = await _command_authority(db, scope, task, request.supplier_id)
     inspection, digest = await _validated_source(
         db, scope, task, request.result_id, request.supplier_id, request.inspection_id, line,
+        require_supplier=require_supplier,
     )
+    return task, inspection, digest
+
+
+async def preview_draft(db, scope, task_id, request):
+    """Prepare editable copy from the signed rejection, without transferring investigation text."""
+    _, inspection, _ = await _request_source(db, scope, task_id, request, require_supplier=True)
+    sample, defects = inspection.sample_qty, inspection.defect_qty
+    batch = f"料号 {inspection.part_no}、批次 {inspection.lot_no}"
+    quantity = ""
+    if sample is not None and sample > 0 and defects is not None and 0 <= defects <= sample:
+        quantity = f"抽检 {sample} 件，其中 {defects} 件不合格。"
+    return {
+        **request.model_dump(),
+        "description": f"来料检验单 {inspection.inspection_no} 记录，{batch}判定为拒收。{quantity}",
+        "requested_action": (
+            f"请核查{batch}的生产和出货记录，确认受影响范围，反馈库存及在途品的隔离情况。"
+            "请提供复检结果、原因分析、纠正措施、责任人和完成日期，并附后续批次的验证记录。"
+        ),
+    }
+
+
+async def request_draft(db, scope, task_id, request):
+    task, inspection, digest = await _request_source(db, scope, task_id, request)
     previous = await db.scalar(select(AgentSCARDraft).where(
         AgentSCARDraft.task_id == task_id, AgentSCARDraft.idempotency_key == request.idempotency_key,
     ))

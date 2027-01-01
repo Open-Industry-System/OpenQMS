@@ -32,6 +32,14 @@
 
 受管任务的 `answer` 和 `no_result` 在结束事务内写入受限 AgentResult。完整性签名绑定租户与代次、执行人、任务、运行、报告、配置、租约和来源回执。重读要求任务所有者通过报告、来源及版本复核。无来源回执时仅给出平台固定提示。旧任务缺少交付记录时提示重新分析。完成审计只增记结果类型，说明不进入共享投影。详见[跨模块门禁](../../../tests/quality_agent_gates/test_pi_delivery.py)。
 
+## 调查材料
+
+[独立服务](investigation_drafts.py)只接收任务路径、结果 ID、预期模式和请求键。员工点击授权后在安装、任务、报告、账号及授权锁内复核所有来源。读取沿用受限结果交付，保存的材料只含脱敏来源摘要、支持与反对依据、待复核项及回执。仅接受可重建版本的 8D D4 元数据，可附加 IQC、供方、PFMEA、控制计划。ERP、MES、PLM 回执未保存原查询条件，混合结果整体不可申请。受管 D4/D5 模型交付继续执行各自契约。
+
+[审核器](investigation_review.py)仅在部署启用 `AI_RELAY_ONLY`、配置受保护的 `LLM_BASE_URL` 且 OpenAI 兼容客户端模型与部署指定的 `LLM_MODEL` 一致时工作。复用模型并发名额、每轮额度、物理请求检查和出口限制。模型仅接收操作类型、权限已核对标记、业务阶段、影响、回执数与各类条目数。Pi 只收到控制句柄。审核期间释放业务锁，申请模式冻结。先分类，若标记复核、没有支持依据、有反对依据或待复核项，Pi 再请求深化复核。无效响应、超时、额度不足或缺少 Pi 时转人工。重试不会触发第二次推理，进程中断后仍在审核的申请可取消后重提。
+
+申请、决定与保存按任务和请求键去重，审计记录操作人、策略、审核路线、模型、来源摘要和状态，不记录证据正文。重开时逐笔校验。版本已变化的材料停止展示，请从当前结果重新申请。员工可另行共享该材料对应的完整分析结果，接收人按既有共享策略获取来源，不获得任务权限。
+
 ## Controlled attachments
 
 `attachment_storage.py` is a private filesystem primitive for scan-gated task attachments. It accepts only validated, server-generated namespaces and attachment UUIDs; it never accepts or returns filenames, storage keys, or paths. The storage root and namespace directories are `0700`, staging files are `0600`, symlinks are rejected, and `promote`/`open_clean` revalidate the caller-provided SHA-256 and size.
@@ -73,12 +81,12 @@ R5 T6 adds a default-off Darwin controlled model pilot, immutable selected model
 versions/task bindings, a managed-only claim path and platform-owned pinned model
 HTTP egress. Historical task DTOs expose only the original model ID/name/version.
 Failed or unknown model sends leave control audit attempts, not usable D5 basis.
-See [R5 model egress](../../../../docs/development/r5-model-egress.md) for approval,
+See [R5 model egress](../../../../../docs/development/r5-model-egress.md) for approval,
 credential references, exact network isolation and checkpoint compatibility.
 
 ## 模型凭据与接收方
 
-宿主在私有执行策略的每个 pilot 内配置 `model_recipients`。每条记录将一个凭据引用绑定到类别、厂商、协议、模型、完整服务地址和 IP 集合。租户管理员只能登记当前租户及安装已获宿主批准的组合。旧策略未配置时拒绝模型登记和出站。D4、D5 都在审计提交后重新锁定原任务部署，复核批准后才解析凭据。变更私有策略后需重启所有后端进程，升级时还需重新核准启动器摘要并登记新部署版本。配置示例见 [R5 模型出站说明](../../../../docs/development/r5-model-egress.md)。
+宿主在私有执行策略的每个 pilot 内配置 `model_recipients`。每条记录将一个凭据引用绑定到类别、厂商、协议、模型、完整服务地址和 IP 集合。租户管理员只能登记当前租户及安装已获宿主批准的组合。旧策略未配置时拒绝模型登记和出站。D4、D5 都在审计提交后重新锁定原任务部署，复核批准后才解析凭据。变更私有策略后需重启所有后端进程，升级时还需重新核准启动器摘要并登记新部署版本。配置示例见 [R5 模型出站说明](../../../../../docs/development/r5-model-egress.md)。
 
 ## R6 当前受控路径
 
@@ -93,3 +101,45 @@ D4 候选保存不写 Root/V/P；普通员工确认另走 CAPA 服务，当前 E
 当前 CAPA 服务职责见 `capa_d4_candidates.py`、`capa_d4_confirmation.py`、`capa_r6_delivery.py`、`capa_d5_corrections.py`、`capa_r6_local_closure.py` 和 `capa_entry_switch.py`（位于上级 services）。切换先持久关闭受理，再排空旧实例和事务、核清未知提交，最后记录 T。失败保持 draining；只关闭新生成仍保留安全人工、更正、历史/审核/PPT，不能恢复已退役旧入口或降级数据库。
 
 原历史真实模型 C9 是保留失败与人工续接过程的组合证据，原 C10 是该旧构建的同数据双进程证据。Task11 的过期 ORM 入参修复及测试驱动更新后，旧证据不能替新候选签收；必须先通过最终源码确定性全量，再在新隔离环境、正常批准的新模型部署及新报告上完成真实 C9 与同份新数据 C10。2026-11-18（Asia/Shanghai）已完成本轮确定性门禁；独立 Terra 请求和原地址绑定 TLS 探测已连通；用户授权的额外验收地址分类接受签名 IPv4 198.18/15 映射，生产 TLS/SNI、DNS-pins 及完整来源/权限保护未变。本次 `be42580` 真实 C9 已取得原始单次 1/1 PASS，同份新数据 C10 已实际 21/21 PASS，589 个内部合同用例及 31 条语义覆盖绑定本次执行，审计 62→64→66 且新增模型调用 0；不用旧构建或受控结果转签。最终独立复审与本地交接尚待完成。全量本地检查与新增 R6 原生/浏览器另记 C11；没有正式目标与发布批准时不得生成可用的正式 release manifest。实际 CLI 与精确兼容身份见 [R6 操作说明](../../../../docs/development/r6-entry-switch-operations.md)，证据详见 [R6 台账](../../../../docs/development/r6-entry-switch.md)。
+
+## R7 PFMEA 影响评估内部契约
+
+CAPA 通过 `capa_impact_material.read_material` 解析当前正式修订、验证证明和已采纳措施，产出版本及继承来源的不可变绑定。FMEA 的 `fmea_impact_projection` 读取正式批准版本，返回有界工序候选或完整工序链的规范页。批准版本须有同次发布审计记录的工厂、产品线和快照哈希，缺少范围证据的历史快照不参与评估。
+
+员工接口挂在 `/api/capa/{report_id}/pfmea-impact`。员工选择正式批准快照，创建绑定任务并启动。[Pi 适配器](pfmea_impact_pi.py)驱动读取材料、查询工序、确认规范页和提交逐措施评估。Pi 进程只接收工具名和一次性句柄。服务端保留运行租约，从正式材料和回执重建模型上下文，并在每个工具以及模型响应返回后重新核对当前授权。
+
+释放前在当前权限及数据库锁内提交可能释放回执和预算。只有独立确认了全部规范页的同一范围才能产生覆盖回执。图链缺口和预算耗尽返回有界状态，供逐措施标出待核信息；这类回复无法确认成规范页。现有正式来源没有可逐措施验证的排除依据，平台据此限制「未发现影响」的提交。结果、全部实际来源关联和 run 终态同事务保存。报告侧栏的历史列表、正文和证据按审阅者的当前权限复核原始完整来源。任务、结果和证据使用专属入口；正式 CAPA 和 PFMEA 保持业务边界。
+
+试点只在 `TENANT_MODE=dev` 且 `AGENT_TASK_RUNTIME_ENABLED` 和 `AGENT_R7_PFMEA_IMPACT_ENABLED` 都启用时受理。`AGENT_R7_PFMEA_IMPACT_POLICY_FILE` 指向宿主预置的私有文件，采用 `schema_version=3` 和 profile `model_pfmea_impact_v1`，绑定 `tenant_id`、`tenant_generation`、`installation_id`、`credential_epoch`、`plugin_version`、带时区的 `expires_at` 和非空的 `model_recipients`。每个接收项都要登记 `credential_ref`、`kind`、`provider`、`model`、`api_protocol`、`base_url` 和 `allowed_addresses`。部署登记和推理出口都核对完整接收项，沿用[受控模型出口](../../../../docs/development/r5-model-egress.md)的凭据解析和限量传输。安装使用 `openqms.controlled-pfmea-impact` 和登记的四项精确权限，模型部署以同一 profile 登记本地回环接收方。停用安装使未结束的租约失效，历史结果继续按当前读取权限提供。
+
+### 自动评估与工程决策
+
+[后台巡检](../fmea_impact_worker.py)按报告准备已获授权的任务。一个报告内按类型和登记顺序将待评估文件逐对分组，一组最多一份 DFMEA 和一份 PFMEA。同类型文件和不同报告不并行。每组持有一个执行人名额，其他助手请求、手动任务和其他巡检进程无法同时占用该执行人。两份并发文件分别申请租户和全库名额，合计仍受 2 和 4 的限制。额外名额由另一条数据库连接申请，避免同一事务重复取得同一把咨询锁。
+
+- 没有基础名额时留待下一轮。有一个名额时两份依次执行。有两个名额时分别启动原有 Pi 流程，先结束的一份归还额外名额，最后一份退出才释放执行人名额。取消巡检会等待子任务退出。
+- 每份文件单独绑定租户代次、数据库会话、租约、模型预算、批准版、来源及结果。材料或权限变化时按文件重新核对。已经运行的任务只读安装与模型部署，使用 PostgreSQL 行级共享锁阻止并发修改。任务、运行写入及领取仍在独占锁内。等待模型时不持有业务行锁。
+- 每份完成后立即独立发布，另一份仍可继续或失败。不会为凑齐一对而复评已经完成的文件。人工决定、版本失效和重试规则不变。
+
+自动评估从本文件适用的已验证根因、正式采纳的措施和获准的批准版中寻找检索词。完整名称优先，零件或工序有歧义时由模型选择检索方式。Pi 仍分别调度目录查询和规范页读取。仅在第一页只有一个候选且没有后续页时预读该范围的首个规范页。查到候选不能证明覆盖，模型只能依据已确认的页面提出调整。
+
+查询和读页经过原有授权、预算与独立确认。检索词只在本次运行内与查询回执对应，包括查空的词。首次查询按首尾去空白、忽略大小写去重，续页仍按原词及签名游标核对。相同范围的相同页不重复释放。重复后提示模型一次，连续重复时结束并返回无结果。重新评估从空记录开始。原手动试点保留显式查询和读页流程。
+
+在原有 R7 私有策略中增加可选的 `automation` 对象。以下标识须替换为试点中已获授权的实际 UUID。先按上述契约登记安装、逐对象授权与模型部署，再配置执行人、部署和适用范围并重启试点应用。缺少配置时仍走旧版手动试点。不要把凭据放入此对象。
+
+```json
+{
+  "automation": {
+    "actor_id": "<authorized-employee>",
+    "deployment_id": "<approved-deployment>",
+    "reports": [
+      {"report_id": "<report>", "fmea_ids": ["<design-document>", "<process-document>"]}
+    ]
+  }
+}
+```
+
+#90 后续增加员工逐文件确认。先仅登记报告（`fmea_ids: []` 也可），在 8D 卡片核对候选依据。通过 `POST /mappings` 提交单个 `fmeaId`、`versionId`、当前候选的 `token` 以及 `confirm` 布尔值。服务端重读有权查看的报告、产品关系及批准版本，追加确认或解除记录与业务审计。旧 token 不可复用。原有自动名单须补做业务确认。宿主随后登记具体文件及逐对象授权，员工确认不改变私有名单和授权。未列入名单、依据已变化或已解除的对象不能自动运行。任务创建和每次模型及工具调用的现有来源检查同时复核关联，关联变更后旧请求键失效。业务关联说明、生产件和项目记录不加入模型输入。
+
+每个报告最多登记 32 份候选，每个试点最多 100 份报告。ID 只限制范围，不能授予读取权。所有授权仍由原安装、员工和源模块核验。后台按轮检查已提交材料，每轮结束后等待 5 秒。原有任务唯一键和认领租约防重。部署或正式依据更新后重新检查。读取 `GET /overview` 和写入 `POST /decisions` 均使用原报告前缀，写入需提交当前结果、决定序号与理由，新版落实还须提供核对版本。无依据的否定结论只在当前 Pi 提交工具内自动补交一次。原始依据不合法仍然拒绝发布。
+
+[产品流程和验收边界](../../../../docs/superpowers/specs/2026-12-28-8d-fmea-impact.md)

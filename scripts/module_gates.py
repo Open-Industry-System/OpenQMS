@@ -26,6 +26,9 @@ AGENT_BACKEND = "tests/quality_agent_gates"
 AGENT_FRONTEND = (
     "src/components/agent/AssistantChat.test.tsx",
     "src/components/agent/AgentSidebar.test.tsx",
+    "src/components/agent/PfmeaImpactPanel.test.tsx",
+    "src/api/pfmeaImpact.test.ts",
+    "src/components/agent/AgentInvestigationDrafts.gate.test.tsx",
     "src/components/capa/R6ReportAssistant.test.tsx",
 )
 
@@ -54,7 +57,7 @@ MODULES = {
         ("src/utils/dfmeaScores.contract.test.ts", "src/pages/planning/fmea/dfmeaChains.contract.test.tsx"),
     ),
     "pfmea": ModuleGate(
-        ("tests/fmea/test_pfmea_*.py",),
+        ("tests/fmea/test_pfmea_*.py", "tests/fmea/test_fmea_impact_projection.py"),
         ("pfmea-gates.spec.ts",),
         ("src/utils/pfmeaScores.contract.test.ts", "src/pages/planning/fmea/pfmeaChains.contract.test.tsx",
          "src/pages/planning/fmea/FMEAListPage.test.tsx",
@@ -70,7 +73,7 @@ MODULES = {
     "apqp": module("apqp", "apqp"),
     "supplier": module("supplier", "supplier"),
     "supplier-risk": module("supplier-risk", "supplier_risk"),
-    "iqc": module("iqc", "iqc_gates"),
+    "iqc": module("iqc", "iqc_gates", frontend=("src/pages/iqc/IqcInvestigationDrawer.test.tsx",)),
     "scar": module("scar", "scar_gates", frontend=("src/components/agent/AgentSCARDrafts.gate.test.tsx",)),
     "complaint-rma": module("complaint-rma", "complaint_rma_gates", seed=True),
     "customer-audit": module("customer-audit", "customer_audit_gates", seed=True),
@@ -83,6 +86,7 @@ MODULES = {
             "src/components/capa/__tests__/D4VerificationCard.cause.test.tsx",
             "src/components/capa/CapaStageEvidence.test.tsx", "src/components/capa/D5MeasureCorrection.test.tsx",
             "src/components/capa/D4TextRedactionPreview.test.tsx", "src/api/capaD4TextPreview.test.ts",
+            "src/components/capa/FmeaImpactCard.test.tsx",
         ),
         "tests.capa_8d_gates.seed_browser",
     ),

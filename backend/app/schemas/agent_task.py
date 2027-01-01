@@ -177,14 +177,26 @@ class PFMEADraftList(BaseModel):
     items: list[PFMEADraftOut] = Field(max_length=50)
 
 
-class SCARDraftCreate(BaseModel):
+class SCARDraftSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     result_id: UUID
     supplier_id: UUID
     inspection_id: UUID
+
+
+class SCARDraftBatch(SCARDraftSource):
+    supplier_no: str
+    inspection_no: str
+    lot_no: str
+
+
+class SCARDraftPreview(SCARDraftSource):
     description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
     requested_action: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class SCARDraftCreate(SCARDraftPreview):
     idempotency_key: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=100)]
 
 

@@ -9,19 +9,28 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.deps import RequestScope, get_request_scope
 from app.core.permissions import Module, PermissionLevel, get_user_permission
 from app.core.tenant import tenant_schema
 from app.database import get_db
 from app.models.user_dashboard_layout import UserDashboardLayout
 from app.schemas import dashboard_layout as layout_schemas
-from app.services.supplier_risk.service import current_risk_tasks
 from app.services import (
-    complaint_evidence_service, customer_audit_evidence_service, dashboard_service, internal_audit_finding_service,
-    iqc_amendment_service, iqc_follow_up_service, quality_goal_follow_up, scar_issuance_service,
+    complaint_evidence_service,
+    customer_audit_evidence_service,
+    dashboard_service,
+    internal_audit_finding_service,
+    iqc_amendment_service,
+    iqc_follow_up_service,
+    quality_goal_follow_up,
+    scar_issuance_service,
     supplier_reassessment_service,
-    workbench_metrics_service, workbench_tasks_service,
+    workbench_agent_tasks,
+    workbench_metrics_service,
+    workbench_tasks_service,
 )
+from app.services.supplier_risk.service import current_risk_tasks
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -86,13 +95,16 @@ async def _personal_tasks(
     if await get_user_permission(scope.user, Module.CAPA, db) >= PermissionLevel.VIEW:
         from app.services.capa_gate_evidence import current_tasks as current_capa_tasks
         tasks.extend(await current_capa_tasks(db, scope.user.user_id, factory_ids, filter_codes))
-    if await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db) >= PermissionLevel.VIEW:
+    review = await get_user_permission(scope.user, Module.MANAGEMENT_REVIEW, db) >= PermissionLevel.VIEW
+    if review or settings.AGENT_TASK_RUNTIME_ENABLED:
         if scopes is None:
             scopes = await workbench_metrics_service.active_factory_lines(db, scope)
             if filter_codes is not None:
                 allowed = set(filter_codes)
                 scopes = {factory: [line for line in lines if line in allowed] for factory, lines in scopes.items()}
-        tasks.extend(await workbench_tasks_service.review_tasks(db, scope, scopes, "mine"))
+        if review:
+            tasks.extend(await workbench_tasks_service.review_tasks(db, scope, scopes, "mine"))
+        tasks.extend(await workbench_agent_tasks.investigations(db, scope, scopes, "mine"))
     normalized = await workbench_tasks_service.normalize_personal_tasks(db, tasks)
     return workbench_tasks_service.sort_tasks(normalized, as_of)
 
@@ -252,7 +264,9 @@ async def list_workbench_tasks(
     elif view == "mine":
         rows = await _personal_tasks(db, scope, [line for codes in scopes.values() for line in codes], as_of, scopes=scopes)
     else:
-        rows = workbench_tasks_service.sort_tasks(await workbench_tasks_service.review_tasks(db, scope, scopes, view), as_of)
+        rows = await workbench_tasks_service.review_tasks(db, scope, scopes, view)
+        rows.extend(await workbench_agent_tasks.investigations(db, scope, scopes, view))
+        rows = workbench_tasks_service.sort_tasks(rows, as_of)
     first = (page - 1) * page_size
     return {"items": rows[first:first + page_size], "total": len(rows), "page": page, "page_size": page_size}
 

@@ -122,7 +122,14 @@ async def r6_delivery(r5_case, request):
         report = await db.get(CAPAEightD, c.report_id)
         report.d2_description = '孔径测量超出上限'
         report.d3_interim = '隔离该批并复测'
-        report.d4_root_cause = '定位销磨损导致孔径超差'
+        scenario = getattr(request, 'param', None)
+        root = '定位销磨损导致孔径超差'
+        if isinstance(scenario, dict):
+            report.title = scenario['title']
+            report.document_no = scenario['document_no']
+            report.d2_description = scenario['description']
+            root = scenario['root']
+        report.d4_root_cause = root
         report.status = 'D4_ROOT_CAUSE'
         doc = await db.get(FMEADocument, c.fmea_id)
         from app.schemas.fmea import GraphDataSchema
@@ -163,7 +170,8 @@ async def r6_delivery(r5_case, request):
     if getattr(request, 'param', None) == 'unconfirmed':
         return c
     proof = await c.client.post(f'/api/capa/{c.report_id}/root-cause-verifications', json=dict(
-        root_cause_text='定位销磨损导致孔径超差', method='measurement', conclusion='passed',
+        root_cause_text=root, method='measurement', conclusion='passed',
+        **({'result': scenario['evidence']} if isinstance(scenario, dict) else {}),
         source_ref={'fmea_id': str(c.fmea_id), 'cause_node_id': 'cause-A'},
         source_declaration={'declares_complete_coverage': True}))
     assert proof.status_code == 200 and proof.json()['source_proof_issued'], proof.text

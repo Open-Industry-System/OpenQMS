@@ -41,7 +41,9 @@ def sort_tasks(tasks: list[dict], as_of: datetime | None) -> list[dict]:
         task["due_state"] = _due_state(task.get("due_date"), today)
     return sorted(tasks, key=lambda task: (
         task.get("relationship") == "shared", DUE_ORDER[task["due_state"]],
-        task.get("due_date") or "", str(task.get("task_id") or task.get("id") or task.get("scar_id")),
+        task.get("due_date") or "",
+        -datetime.fromisoformat(task["updated_at"]).timestamp() if task.get("task_kind") == "agent_investigation" else 0,
+        str(task.get("task_id") or task.get("id") or task.get("scar_id")),
     ))
 
 

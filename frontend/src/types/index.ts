@@ -1723,6 +1723,7 @@ export interface IqcInspectionDetail extends IqcInspection {
   dispositions: IqcDispositionState[];
   concession: IqcConcessionState | null;
   release_review_required: boolean;
+  investigation_available?: boolean;
 }
 
 export interface IqcAmendmentRequest {
@@ -2555,6 +2556,7 @@ export interface DraftResponse {
 }
 
 export interface AIDraftCapabilitiesResponse {
+  fmea_impact_enabled?: boolean;
   d4_text_preview_enabled?: boolean;
   ai_draft_enabled: boolean;
   llm_provider: string | null;

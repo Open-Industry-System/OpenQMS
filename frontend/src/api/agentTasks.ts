@@ -4,7 +4,7 @@ import type {
   ActivityPage, ActivityQuery, AgentTask, ApprovalMode, DraftRequest, DraftRequestPage,
   InstallationChoice, ModelChoice, PFMEARevisionDraft, ReadonlyCheckpoint, ResultShare, RuntimeResult,
   SCARDraft, TaskCapability, TaskControl, TaskControlOut, TaskCreate, TaskMessageAccepted, TaskMessageCreate,
-  TaskWorkflow,
+  TaskWorkflow, PFMEAControlSource, PFMEAControlProposal, PFMEAControlPreview, PFMEAControlChoices, PFMEAControlReceipt,
 } from "../types/agentTask";
 // Validate every user read before retaining restricted content. Unknown keys and
 // union variants fail closed, including axios' raw invalid-JSON string fallback.
@@ -224,6 +224,83 @@ export async function getTaskCapabilities(taskId: string, reportId: string, sign
 export async function createTask(body: TaskCreate, signal?: AbortSignal): Promise<AgentTask> {
   return parse((await client.post(base, body, { signal })).data, task);
 }
+type IqcQuery = { report_id: string; installation_id: string; inspection_id?: string };
+export type InspectionOption = {
+  inspection_id: string;
+  sources: { kind: "IQC" | "供应商" | "PFMEA" | "控制计划"; label: string; version: string }[];
+};
+export async function listIqcEvidence(body: IqcQuery, signal: AbortSignal): Promise<InspectionOption[]> {
+  const source = object({ kind: lit("IQC", "供应商", "PFMEA", "控制计划"), label: str(512),
+    version: v => typeof v === "string" && /^[0-9a-f]{64}$/.test(v) });
+  const option = object({ inspection_id: body.inspection_id ? lit(body.inspection_id) : uuid, sources: list(source, 1, 1000) });
+  const value = parse<{items: InspectionOption[]}>((await client.post(`${base}/iqc-evidence/options`, body, { signal })).data,
+    object({ items: list(option, 0, 1000) }));
+  if (value.items.some(item => item.sources[0].kind !== "IQC")) throw new Error("Invalid IQC evidence");
+  return value.items;
+}
+export async function startIqcEvidence(body: Required<IqcQuery> & { request_key: string; reviewed: string[] },
+  signal: AbortSignal): Promise<AgentTask> {
+  const value = parse<AgentTask>((await client.post(`${base}/iqc-evidence`, body, { signal })).data, task);
+  if (value.target_capa_id !== body.report_id || value.preferred_installation_id !== body.installation_id ||
+      value.model_deployment) throw new Error("Invalid IQC task");
+  return value;
+}
+
+
+export interface Investigation {
+  draft_id: string;
+  task_id: string;
+  result_id: string;
+  approval_mode: ApprovalMode;
+  status: "reviewing" | "pending" | "saved" | "rejected" | "cancelled";
+  review: "manual" | "direct" | "reviewing" | "clear" | "allow" | "deny" | "human" | "unavailable";
+  created_at: string;
+  document_no: string;
+  source_digest: string;
+  receipts: string[];
+  references: string[];
+  evidence: string[];
+  opposition: string[];
+  follow_up: string[];
+}
+
+const investigation = object({
+  task_id: uuid, draft_id: uuid, result_id: uuid, approval_mode: approvalMode,
+  status: lit("reviewing", "pending", "saved", "rejected", "cancelled"),
+  review: lit("manual", "direct", "reviewing", "clear", "allow", "deny", "human", "unavailable"),
+  created_at: date, document_no: str(100), receipts: list(uuid, 1, 20),
+  source_digest: v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
+  references: list(str(2000), 1, 20), evidence: analysis, opposition: analysis, follow_up: analysis,
+});
+export async function listInvestigations(taskId: string, page: number, signal: AbortSignal) {
+  const response = await client.get(`${base}/${taskId}/investigation-drafts`, { params: { page }, signal });
+  const value = parse<{ items: Investigation[]; total: number; page: number; page_size: number }>(
+    response.data, object({ items: list(investigation, 0, 5), total: int(), page: int(1), page_size: lit(5) }));
+  if (value.page !== page || value.items.some(item => item.task_id !== taskId))
+    throw new Error("Invalid investigation page");
+  return value;
+}
+
+export async function prepareInvestigation(taskId: string, body: {
+  result_id: string; idempotency_key: string; expected_mode: ApprovalMode;
+}, signal: AbortSignal) {
+  const response = await client.post(`${base}/${taskId}/investigation-drafts`, body, { signal, timeout: 30000 });
+  const value = parse<Investigation>(response.data, investigation);
+  if (value.task_id !== taskId || value.result_id !== body.result_id || value.approval_mode !== body.expected_mode)
+    throw new Error("Invalid investigation receipt");
+  return value;
+}
+
+export async function decideInvestigation(item: Investigation, decision: "save" | "reject" | "cancel", signal: AbortSignal) {
+  const response = await client.post(`${base}/${item.task_id}/investigation-drafts/${item.draft_id}/decision`, { decision }, { signal });
+  const value = parse<Investigation>(response.data, investigation);
+  const expected = { save: "saved", reject: "rejected", cancel: "cancelled" }[decision];
+  if (value.task_id !== item.task_id || value.draft_id !== item.draft_id || value.result_id !== item.result_id ||
+      value.source_digest !== item.source_digest || value.approval_mode !== item.approval_mode || value.status !== expected)
+    throw new Error("Invalid investigation decision");
+  return value;
+}
+
 const draft = object({
   request_id: uuid, task_id: uuid, result_id: uuid, recommendation_index: int(0, 19),
   approval_mode: approvalMode, status: lit("pending", "saved", "cancelled"), proposed_text: str(2000),
@@ -357,9 +434,32 @@ export async function listSCARDrafts(taskId: string, signal: AbortSignal): Promi
   return data.items;
 }
 
-export async function requestSCARDraft(taskId: string, body: {
-  result_id: string; supplier_id: string; inspection_id: string; description: string;
-  requested_action: string; idempotency_key: string;
+type SCARSource = Pick<SCARDraft, "result_id" | "supplier_id" | "inspection_id">;
+type SCARPreview = SCARSource & Pick<SCARDraft, "description" | "requested_action">;
+export type SCARBatch = SCARSource & { supplier_no: string; inspection_no: string; lot_no: string };
+
+export async function listSCARBatches(result: RuntimeResult, signal: AbortSignal) {
+  const response = await client.get(`${scarDraftPath(result.task_id)}/batches`, {
+    params: { result_id: result.result_id }, signal,
+  });
+  const bound = (kind: string): Check => value => result.sources.some(source =>
+    source.projection_id === kind && "source_object_id" in source && source.source_object_id === value);
+  return parse<SCARBatch[]>(response.data, list(object({
+    result_id: lit(result.result_id), supplier_id: bound("supplier.read_quality"),
+    inspection_id: bound("iqc.read_inspection"), supplier_no: str(50), inspection_no: str(50), lot_no: str(50),
+  }), 0, 20));
+}
+
+export async function previewSCARDraft(taskId: string, body: SCARSource, signal: AbortSignal) {
+  const response = await client.post(`${scarDraftPath(taskId)}/preview`, body, { signal });
+  return parse<SCARPreview>(response.data, object({
+    result_id: lit(body.result_id), supplier_id: lit(body.supplier_id), inspection_id: lit(body.inspection_id),
+    description: str(2000), requested_action: str(2000),
+  }));
+}
+
+export async function requestSCARDraft(taskId: string, body: SCARPreview & {
+  idempotency_key: string;
 }, signal: AbortSignal): Promise<SCARDraft> {
   const data = parse<SCARDraft>((await client.post(scarDraftPath(taskId), body, { signal })).data, scarDraft);
   if (data.task_id !== taskId || data.result_id !== body.result_id || data.supplier_id !== body.supplier_id
@@ -370,5 +470,54 @@ export async function requestSCARDraft(taskId: string, body: {
 export async function decideSCARDraft(taskId: string, draftId: string, decision: "save" | "cancel", signal: AbortSignal) {
   const data = parse<SCARDraft>((await client.post(`${scarDraftPath(taskId)}/${draftId}/decision`, { decision }, { signal })).data, scarDraft);
   if (data.task_id !== taskId || data.draft_id !== draftId) throw new Error("Invalid SCAR draft");
+  return data;
+}
+
+
+const revisionFields = { task_id: uuid, result_id: uuid, fmea_id: uuid, document_no: str(50), version_id: uuid, version: str(32) };
+const revisionReceipt = object(revisionFields);
+const targetFields = { step_id: str(256), cause_id: str(256), control_id: str(256) };
+const controlChoice = object({
+  ...targetFields, step: str(), mode: str(), cause: str(), kind: lit("PreventionControl", "DetectionControl"),
+  name: str(), shared: lit(true, false), detection_step_id: nullable(str(256)), detection_step: nullable(str()),
+});
+const controlChoices = object({
+  ...revisionFields, title: str(200), controls: list(controlChoice, 0, 5000), saved: nullable(revisionReceipt),
+});
+const controlPreview = object({
+  ...revisionFields, ...targetFields, proposed: str(500), reason: str(500), control: controlChoice,
+  impacts: list(object({
+    cp_id: uuid, document_no: str(50), version: int(), item_id: uuid, step_id: str(256), step_no: nullable(str(50)),
+    characteristic_no: nullable(str(50)), product_characteristic: nullable(str(200)), process_characteristic: nullable(str(200)),
+    special_class: nullable(str(20)), control_method: nullable(str(200)), sample_frequency: nullable(str(50)), reaction_plan: nullable(str(200)),
+  }), 0, 500),
+  evidence: list(str(), 1, 20), preview_token: sourceFields.projection_digest, expires_at: int(1),
+});
+
+function matchesRevision(data: PFMEAControlReceipt, taskId: string, source: PFMEAControlSource) {
+  return data.task_id === taskId && data.result_id === source.result_id && data.fmea_id === source.fmea_id;
+}
+
+const controlPath = (taskId: string) => `${base}/${taskId}/pfmea-control-drafts`;
+
+export async function getPFMEAControls(taskId: string, body: PFMEAControlSource, signal: AbortSignal) {
+  const data = parse<PFMEAControlChoices>((await client.post(`${controlPath(taskId)}/choices`, body, { signal })).data, controlChoices);
+  if (!matchesRevision(data, taskId, body) || (data.saved && !matchesRevision(data.saved, taskId, body)))
+    throw new Error("Invalid revision");
+  return data;
+}
+
+export async function previewPFMEAControl(taskId: string, body: PFMEAControlProposal, signal: AbortSignal) {
+  const data = parse<PFMEAControlPreview>((await client.post(`${controlPath(taskId)}/preview`, body, { signal })).data, controlPreview);
+  if (!matchesRevision(data, taskId, body) || (Object.keys(body) as (keyof PFMEAControlProposal)[]).some(key => data[key] !== body[key])
+    || data.control.step_id !== body.step_id || data.control.cause_id !== body.cause_id || data.control.control_id !== body.control_id)
+    throw new Error("Invalid revision preview");
+  return data;
+}
+
+export async function savePFMEAControl(taskId: string, proposal: PFMEAControlProposal, preview: PFMEAControlPreview, signal: AbortSignal) {
+  const body = { ...proposal, preview_token: preview.preview_token, expires_at: preview.expires_at, confirm: "save_revision" };
+  const data = parse<PFMEAControlReceipt>((await client.post(`${controlPath(taskId)}/save`, body, { signal })).data, revisionReceipt);
+  if (!matchesRevision(data, taskId, body) || data.version_id === proposal.version_id) throw new Error("Invalid revision receipt");
   return data;
 }

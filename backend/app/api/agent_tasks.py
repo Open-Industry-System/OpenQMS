@@ -15,12 +15,19 @@ from app.core.deps import RequestScope, get_request_scope
 from app.database import get_db
 from app.schemas.agent_control import (TaskControl, TaskControlOut, ActivityHTTPQuery, ActivityPage,
     InstallationDirectoryQuery, InstallationDirectory, AvailabilityQuery, RuntimeAvailability, TaskCapabilityDirectory)
+from app.schemas import pfmea_control_draft as control
+from app.services.agent_runtime import pfmea_control_drafts
 from app.schemas.agent_runtime import RuntimeResultOut, ReadonlyCheckpointView
+from app.schemas.agent_iqc_evidence import EvidenceOptions, EvidenceQuery, EvidenceStart
+from app.services.agent_runtime import iqc_evidence
 from app.schemas.agent_d4_recovery import D4RecoveryCreate, D4RecoveryView
+from app.schemas.investigation_draft import InvestigationCreate, InvestigationDecision, InvestigationList, InvestigationOut
+from app.services.agent_runtime import investigation_drafts
 from app.schemas.agent_task import (
     DraftRequestCreate, DraftRequestDecision, DraftRequestList, DraftRequestOut, SetApprovalMode,
     PFMEADraftCreate, PFMEADraftList, PFMEADraftOut, ResultShareCreate, ResultShareList, ResultShareOut,
-    SCARDraftCreate, SCARDraftList, SCARDraftOut, TaskCreate, TaskList, TaskMessageAccepted, TaskMessageCreate, TaskOut,
+    SCARDraftBatch, SCARDraftCreate, SCARDraftList, SCARDraftOut, SCARDraftPreview, SCARDraftSource,
+    TaskCreate, TaskList, TaskMessageAccepted, TaskMessageCreate, TaskOut,
 )
 from app.services.agent_runtime.message_limits import MessageBusy, TaskMessageLimit
 from app.services.agent_runtime import draft_requests, message_queue, pfmea_drafts, result_shares, task_service, readonly_delivery, scar_drafts, task_controls, checkpoint_service, task_reads, d4_recovery, control_authority_fence
@@ -111,6 +118,26 @@ async def create_task(body: TaskCreate, scope: RequestScope = Depends(get_reques
         raise runtime_error(exc) from None
 
 
+@router.post("/iqc-evidence/options", response_model=EvidenceOptions)
+async def iqc_options(body: EvidenceQuery, response: Response, scope: RequestScope = Depends(get_request_scope),
+                      db: AsyncSession = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await iqc_evidence.options(db, scope, body)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/iqc-evidence", response_model=TaskOut, status_code=201)
+async def start_iqc_evidence(body: EvidenceStart, scope: RequestScope = Depends(get_request_scope),
+                             db: AsyncSession = Depends(get_db)):
+    try:
+        return await task_service.create_task(db, scope, body.report_id, body.installation_id,
+            str(body.request_key), iqc_evidence.INSTRUCTION, review=body)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
 @router.get("", response_model=TaskList)
 async def list_tasks(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                      scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
@@ -170,6 +197,33 @@ async def set_approval_mode(task_id: UUID, body: SetApprovalMode,
         raise runtime_error(exc) from None
 
 
+@router.get("/{task_id}/investigation-drafts", response_model=InvestigationList)
+async def list_investigations(task_id: UUID, page: int = Query(1, ge=1), page_size: int = Query(5, ge=1, le=10),
+                              scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await investigation_drafts.list_drafts(db, scope, task_id, page, page_size)
+    except (PermissionError, LookupError, ValueError, control_authority_fence.ControlFenceBusy) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/investigation-drafts", response_model=InvestigationOut, status_code=201)
+async def request_investigation(task_id: UUID, body: InvestigationCreate,
+                                scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await investigation_drafts.request_draft(db, scope, task_id, body)
+    except (PermissionError, LookupError, ValueError, control_authority_fence.ControlFenceBusy) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/investigation-drafts/{draft_id}/decision", response_model=InvestigationOut)
+async def decide_investigation(task_id: UUID, draft_id: UUID, body: InvestigationDecision,
+                               scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    try:
+        return await investigation_drafts.decide(db, scope, task_id, draft_id, body)
+    except (PermissionError, LookupError, ValueError, control_authority_fence.ControlFenceBusy) as exc:
+        raise runtime_error(exc) from None
+
+
 @router.get("/{task_id}/draft-requests", response_model=DraftRequestList)
 async def list_draft_requests(task_id: UUID, page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=50),
                               scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
@@ -206,6 +260,24 @@ async def list_scar_drafts(task_id: UUID, scope: RequestScope = Depends(get_requ
         raise runtime_error(exc) from None
 
 
+@router.get("/{task_id}/scar-drafts/batches", response_model=list[SCARDraftBatch])
+async def list_scar_batches(task_id: UUID, result_id: UUID, scope: RequestScope = Depends(get_request_scope),
+                            db: AsyncSession = Depends(get_db)):
+    try:
+        return await scar_drafts.list_batches(db, scope, task_id, result_id)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/scar-drafts/preview", response_model=SCARDraftPreview)
+async def preview_scar_draft(task_id: UUID, body: SCARDraftSource, scope: RequestScope = Depends(get_request_scope),
+                             db: AsyncSession = Depends(get_db)):
+    try:
+        return await scar_drafts.preview_draft(db, scope, task_id, body)
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise runtime_error(exc) from None
+
+
 @router.post("/{task_id}/scar-drafts", response_model=SCARDraftOut, status_code=201)
 async def request_scar_draft(task_id: UUID, body: SCARDraftCreate, scope: RequestScope = Depends(get_request_scope),
                              db: AsyncSession = Depends(get_db)):
@@ -222,6 +294,31 @@ async def decide_scar_draft(task_id: UUID, draft_id: UUID, body: DraftRequestDec
         return await scar_drafts.decide_draft(db, scope, task_id, draft_id, body)
     except (PermissionError, LookupError, ValueError) as exc:
         raise runtime_error(exc) from None
+
+
+async def _control_review(db, scope, task_id, body):
+    try:
+        return await pfmea_control_drafts.review(db, scope, task_id, body)
+    except (PermissionError, LookupError, ValueError, control_authority_fence.ControlFenceBusy) as exc:
+        raise runtime_error(exc) from None
+
+
+@router.post("/{task_id}/pfmea-control-drafts/choices", response_model=control.Choices)
+async def choices_pfmea_control(task_id: UUID, body: control.Source,
+        scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    return await _control_review(db, scope, task_id, body)
+
+
+@router.post("/{task_id}/pfmea-control-drafts/preview", response_model=control.Preview)
+async def preview_pfmea_control(task_id: UUID, body: control.Proposal,
+        scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    return await _control_review(db, scope, task_id, body)
+
+
+@router.post("/{task_id}/pfmea-control-drafts/save", response_model=control.Saved)
+async def save_pfmea_control(task_id: UUID, body: control.Confirmation,
+        scope: RequestScope = Depends(get_request_scope), db: AsyncSession = Depends(get_db)):
+    return await _control_review(db, scope, task_id, body)
 
 
 @router.get("/{task_id}/pfmea-revision-drafts", response_model=PFMEADraftList)

@@ -21,6 +21,8 @@ from app.models.supplier import Supplier, SupplierSCAR
 from app.schemas.iqc import MAX_INSPECTION_ITEMS, MAX_INSPECTION_READINGS, MAX_ITEM_READINGS, IqcJudgmentDocument, IqcJudgmentMeasurementEvidence, IqcReinspectionRequest
 from app.services import capa_service, iqc_follow_up_service, iqc_measurement_service, scar_issuance_service, scar_service
 from app.services.aql_engine import calculate_aql_plan
+from app.services.capa_d4_material import authorize_root
+from app.services.capa_legacy_capture import authorize_bound_sources
 from app.services.report_budget import ReportBudget, too_large
 from app.services.iqc_template_service import template_for_inspection
 from app.services.embedding_outbox import enqueue_embedding
@@ -1087,50 +1089,102 @@ async def trigger_scar(
     return await get_inspection(db, inspection_id)
 
 
+def qualifies_for_capa(has_safety_defect: bool, follow_up: dict | None) -> bool:
+    return has_safety_defect or bool(
+        isinstance(follow_up, dict) and follow_up.get("kind") == "repeat" and follow_up.get("previous_inspection_id")
+    )
+
+
+def capa_source(inspection) -> dict:
+    return {"kind": "iqc_inspection", "record_id": str(inspection.inspection_id),
+            "document_no": inspection.inspection_no}
+
+
+def matches_capa_source(inspection):
+    evidence = {"lot_no": inspection.lot_no, "sources": [capa_source(inspection)]}
+    if inspection.part_no:
+        evidence["part_no"] = inspection.part_no
+    if inspection.part_revision:
+        evidence["part_revision"] = inspection.part_revision
+    return CAPAEightD.gate_evidence.contains(evidence)
+
+
+async def readable_capa(db, actor_id, report_id) -> bool:
+    try:
+        await authorize_root(db, actor_id, report_id)
+        await authorize_bound_sources(db, actor_id, report_id, d_step="d5")
+    except (PermissionError, LookupError):
+        return False
+    return True
+
+
+async def linked_capa_id(db, inspection, actor_id):
+    if not inspection.linked_capa_id:
+        return None
+    linked = await db.scalar(select(CAPAEightD.report_id).where(
+        CAPAEightD.report_id == inspection.linked_capa_id, CAPAEightD.factory_id == inspection.factory_id,
+        CAPAEightD.product_line_code == inspection.product_line_code, CAPAEightD.supplier_id == inspection.supplier_id,
+        matches_capa_source(inspection),
+    ))
+    return linked if linked and await readable_capa(db, actor_id, linked) else None
+
+
 async def trigger_capa(
     db: AsyncSession, inspection_id: uuid.UUID, user_id: uuid.UUID, reason: str, lot_no: str,
+    *, reviewed_d2: tuple[str, str] | None = None,
 ) -> IqcInspection:
     inspection = await get_inspection(db, inspection_id, for_update=True)
     if (
         not inspection or inspection.status not in {"judged", "closed"} or inspection.inspection_result != "rejected"
         or not inspection.judged_by or not inspection.judged_at
         or not inspection.product_line_code or inspection.lot_no != lot_no
-        or not (inspection.has_safety_defect or (inspection.workflow_data or {}).get("follow_up"))
+        or not qualifies_for_capa(inspection.has_safety_defect, (inspection.workflow_data or {}).get("follow_up"))
     ):
         raise ValueError("需使用正式拒收的安全或重复异常单以及对应的来料批次")
     if await has_amended_inspection(db, [inspection_id]):
         raise ValueError("检验记录已更正，须复核影响后再发起 8D")
-    source = {
-        "kind": "iqc_inspection", "record_id": str(inspection_id), "document_no": inspection.inspection_no,
-    }
-    candidate = select(CAPAEightD).where(
+    source = capa_source(inspection)
+    candidate = select(CAPAEightD.report_id, matches_capa_source(inspection).label("matches")).where(
         CAPAEightD.factory_id == inspection.factory_id, CAPAEightD.product_line_code == inspection.product_line_code,
-        CAPAEightD.supplier_id == inspection.supplier_id, CAPAEightD.gate_evidence["sources"].contains([source]),
+        CAPAEightD.supplier_id == inspection.supplier_id, CAPAEightD.gate_evidence["sources"].contains([
+            {"kind": "iqc_inspection", "record_id": str(inspection_id)},
+        ]),
     )
     if inspection.linked_capa_id:
         candidate = candidate.where(CAPAEightD.report_id == inspection.linked_capa_id)
-    capa = await db.scalar(candidate.order_by(CAPAEightD.created_at, CAPAEightD.report_id).limit(1))
+    existing = (await db.execute(candidate.order_by(CAPAEightD.created_at, CAPAEightD.report_id)
+                                 .limit(1).with_for_update())).one_or_none()
+    if existing and (reviewed_d2 or not existing.matches or not await readable_capa(db, user_id, existing.report_id)):
+        # Investigation handoffs are create-only. Replays use the original receipt.
+        raise ValueError("请核对已有 8D 与来料批次")
     if inspection.linked_capa_id:
-        if not capa:
+        if not existing:
             raise ValueError("8D 来源与检验单不一致或不在同一厂线")
         return inspection
-    if not capa:
+    audit = {"lot_no": lot_no, "reason": reason}
+    if existing:
+        report_id = existing.report_id
+    else:
         capa = await capa_service._create_capa_without_commit(
             db, f"{inspection.inspection_no} 来料异常", f"8D-{inspection.inspection_no}",
             "critical" if inspection.has_safety_defect else "high", None, user_id,
             inspection.product_line_code, inspection.factory_id, inspection.supplier_id,
         )
-        capa.d2_description = f"来料检验单 {inspection.inspection_no} 拒收，批次 {lot_no}。{reason}"
+        if reviewed_d2:
+            audit["investigation_version"], capa.d2_description = reviewed_d2
+        else:
+            capa.d2_description = f"来料检验单 {inspection.inspection_no} 拒收，批次 {lot_no}。{reason}"
         capa.gate_evidence = {
             "part_no": inspection.part_no, "part_revision": inspection.part_revision,
             "lot_no": lot_no, "sources": [source],
         }
         await enqueue_embedding(db, "capa", capa.report_id, capa.product_line_code, capa.factory_id)
-    inspection.linked_capa_id = capa.report_id
+        report_id = capa.report_id
+    inspection.linked_capa_id = report_id
     iqc_follow_up_service.complete_follow_up(inspection)
     db.add(AuditLog(
         table_name=IqcInspection.__tablename__, record_id=inspection_id, action="UPDATE",
-        changed_fields={"linked_capa_id": str(capa.report_id), "lot_no": lot_no, "reason": reason},
+        changed_fields={"linked_capa_id": str(report_id), **audit},
         operated_by=user_id, factory_id=inspection.factory_id,
     ))
     await db.commit()

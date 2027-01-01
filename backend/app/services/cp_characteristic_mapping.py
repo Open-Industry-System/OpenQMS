@@ -25,6 +25,7 @@ class MappingIssue:
 class MappedCPItem:
     source_ref: CharacteristicSourceRef
     fields: dict[str, str | None]
+    controls: tuple[tuple[str, str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)

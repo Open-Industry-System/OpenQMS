@@ -78,9 +78,9 @@ const MENU_KEY_TO_OPEN_KEYS: Record<string, string[]> = {
   "/spc": ["grp:shopfloor"],
   "/msa/gauges": ["grp:shopfloor", "grp:msa"],
   "/msa/studies": ["grp:shopfloor", "grp:msa"],
-  "/quality-goals": ["grp:shopfloor"],
-  "/internal-audits": ["grp:shopfloor"],
-  "/management-reviews": ["grp:shopfloor"],
+  "/quality-goals": ["grp:governance"],
+  "/internal-audits": ["grp:governance"],
+  "/management-reviews": ["grp:governance"],
   "/customer-quality": ["grp:customer"],
   "/customer-audits": ["grp:customer"],
   "/capa": ["grp:customer"],
@@ -196,6 +196,13 @@ function useMenuItems(): MenuItem[] {
               { key: "/msa/studies", label: t("menu.studyManagement"), module: "msa" },
             ],
           },
+        ],
+      },
+      {
+        key: "grp:governance",
+        icon: <SafetyCertificateOutlined />,
+        label: t("menu.governance"),
+        children: [
           { key: "/quality-goals", icon: <AimOutlined />, label: t("menu.qualityGoals"), module: "quality_goal" },
           { key: "/internal-audits", icon: <SafetyOutlined />, label: t("menu.internalAudit"), module: "audit" },
           { key: "/management-reviews", icon: <TeamOutlined />, label: t("menu.managementReview"), module: "management_review" },
@@ -362,6 +369,7 @@ export function SharedD4AcceptanceLink({ username, roleKey, hostname }: {
 
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  const [taskHost, setTaskHost] = useState<HTMLDivElement | null>(null);
   const [assistantHost, setAssistantHost] = useState<HTMLDivElement | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const narrow = Grid.useBreakpoint().lg === false;
@@ -511,6 +519,9 @@ export default function AppLayout() {
               roleKey={user?.is_active ? user.role_key : undefined}
               hostname={window.location.hostname}
             />
+          </div>
+          <div className="qf-app__assistants">
+            <div ref={setTaskHost} />
             <div ref={setAssistantHost} />
           </div>
           <Space className="qf-app__account" size="small">
@@ -563,7 +574,7 @@ export default function AppLayout() {
         <Content className="qf-app__content">
           <AgentTaskProvider>
             <PageAssistantProvider launcherHost={assistantHost} pageKey={location.key} menu={pageKey ? findMenuItem(visibleMenuItems, pageKey) : undefined}>
-              <AgentSidebar />
+              <AgentSidebar launcherHost={taskHost} />
               <Outlet />
             </PageAssistantProvider>
           </AgentTaskProvider>
