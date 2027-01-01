@@ -20,7 +20,7 @@
 
 ## 常驻助手批次调查 · 2026-12-31
 
-- 从工作台或业务页输入批号，Pi 只读查询检验单、供应商 90 天同类异常及实际关联的 PFMEA 与控制计划。重号先选单，展开依据回查，追问复核当前权限和版本。[AG-06](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-06-harness-根据结果继续查并留下调用记录)
+- 从工作台或业务页输入批号，Pi 只读查询检验单、供应商 90 天同类异常及实际关联的 PFMEA 与控制计划。AQL 数值与 ISO 标准号不单独触发调查。重号先选单，展开依据回查，追问复核当前权限和版本。[AG-06](docs/user-stories/US-E2E-08-quality-agent/quality-agent-human-gates.md#ag-06-harness-根据结果继续查并留下调用记录)
 - 检验单有已核验的收货关系时，可展开[跨系统追溯](docs/modules/erp-mes-plm.md#跨系统追溯)核对 ERP、MES、PLM 和有权复用的结案措施。结果只供调查，无自动建任务或业务写入。受管任务由员工核对后独立发起。后续验收真实模型。
 
 ## Agent 撤权、图查询和验收资源保护 · 2026-12-31
