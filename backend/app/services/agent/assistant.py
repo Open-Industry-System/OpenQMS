@@ -6,11 +6,12 @@ from app.core.deps import RequestScope
 from app.core.permissions import Module, PermissionLevel
 from app.schemas.agent import AssistantQuestion, AssistantReply
 from app.schemas.search import QARequest
-from app.services.agent import guardrails, pi_agent, provider_adapter
+from app.services.agent import assistant_lot, guardrails, pi_agent, provider_adapter
 from app.services.agent.assistant_capacity import inference_slot
-from app.services.agent.assistant_tools import SEARCH, available_tools
+from app.services.agent.assistant_tools import LOT, SEARCH, available_tools
 from app.services.agent.audit import write_audit_raw
 from app.services.agent.delivery import chat_delivery
+from app.services.agent_runtime import task_service
 from app.services.capa_current_access import current_module_access
 from app.services.egress_guard import with_delivery_guard
 from app.services.search_budget import reserve_knowledge
@@ -29,21 +30,30 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
     start = time.monotonic()
     result = None
     selected = []
+    lookup = assistant_lot.identify(body.question)
+    if not guardrails.check_input(body.question).ok or (body.lot_choice and not body.lot_receipt):
+        raise PermissionError
 
     async def require_chat():
         levels, factories, _ = await current_module_access(db, scope, Module.AGENT_TASK, PermissionLevel.CREATE)
         if (scope.effective_factory_id is not None and factories.accessible_factory_ids is not None
                 and scope.effective_factory_id not in factories.accessible_factory_ids):
             raise PermissionError
+        if lookup or body.lot_receipt:
+            if levels.get(Module.IQC, 0) < PermissionLevel.VIEW:
+                raise PermissionError
+            if body.report_id:
+                await task_service.require_current_capa_view(db, scope, body.report_id)
         return levels
 
     async def discover():
-        return await available_tools(db, scope, await require_chat(), body.report_id,
+        levels = await require_chat()
+        if lookup or body.lot_receipt:
+            return {LOT.name: LOT}
+        return await available_tools(db, scope, levels, body.report_id,
                                      has_embedding=bool(search.embedding),
                                      analysis_unavailable=body.analysis_unavailable)
 
-    if not guardrails.check_input(body.question).ok:
-        raise PermissionError
     catalog = await discover()
     page = "8D 报告" if body.report_id else body.page or "通用对话"
 
@@ -56,8 +66,11 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
             return chat_delivery(text, pending=bool(labels))
         client = await provider_adapter.build_client(db)
         tools = provider_adapter.tools_schema_for(client, catalog.values())
-        messages = [{"role": "system", "content": _PROMPT + "当前页面类型：" + page},
-                    {"role": "user", "content": body.question}]
+        prompt = _PROMPT + "当前页面类型：" + page
+        if lookup:
+            prompt += "员工发起或继续批次调查。请调用 investigate_lot，一次即可。不得自行回答记录内容。"
+        question = lookup.model_question(body.question) if lookup else body.question
+        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": question}]
         turn = await with_delivery_guard(require_chat, lambda: provider_adapter.chat_with_tools(client, messages, tools))
         if turn.tool_calls:
             names = [call.get("name") for call in turn.tool_calls]
@@ -65,6 +78,8 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
                     or len(set(names)) != len(names) or any(call.get("arguments") != {} for call in turn.tool_calls)):
                 raise PermissionError
             return [{"name": name} for name in names]
+        if lookup:
+            return chat_delivery("本轮未取得检验依据，请明确批号或检验单号再查询。", pending=True)
         return chat_delivery(turn.content)
 
     async def execute(call):
@@ -72,7 +87,9 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
         name = call["name"]
         if name not in await discover():
             raise PermissionError
-        if name == SEARCH.name:
+        if name == LOT.name:
+            result = await assistant_lot.investigate(db, scope, tenant, body.report_id, lookup, body.question)
+        elif name == SEARCH.name:
             # Pi already holds the shared concurrency slot.
             await reserve_knowledge(db, tenant, scope.user.user_id, answer=True)
             response = await with_delivery_guard(require_chat, lambda: search.authorized_ask(
@@ -83,6 +100,13 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
         return False
 
     async with inference_slot(db.bind, tenant, scope.user.user_id):
+        if body.lot_receipt:
+            previous = await assistant_lot.verify(
+                db, scope, tenant, body.report_id, body.lot_receipt, body.lot_choice,
+            )
+            if body.lot_choice and lookup:
+                raise PermissionError
+            lookup = lookup or previous
         delivery = await pi_agent.run_agent(list(catalog), infer, execute, max_turns=2, timeout=120)
     actions = [name for name in selected if catalog[name].label]
     if result is None:
@@ -99,6 +123,10 @@ async def answer(body: AssistantQuestion, scope: RequestScope, search: SearchSer
     if SEARCH.name in selected:
         await search.require_knowledge(scope)
         await search.require_current_capa_sources(scope.user, result.sources)
+    if body.lot_receipt:
+        await assistant_lot.verify(db, scope, tenant, body.report_id, body.lot_receipt, body.lot_choice, lock=True)
+    if result.investigation:
+        await assistant_lot.verify(db, scope, tenant, body.report_id, result.investigation.receipt, lock=True)
     result.actions = actions
     result.query_time_ms = int((time.monotonic() - start) * 1000)
     return result

@@ -93,7 +93,7 @@ async function append(page: Page, taskId: string, text: string) {
   await expect(activity(page).getByText(text, { exact: true })).toBeVisible();
 }
 
-async function fixture<T>(page: Page, action: "run" | "checkpoint" | "edit" | "revoke" | "withdraw" | "restore"): Promise<T> {
+async function fixture<T>(page: Page, action: "run" | "checkpoint" | "edit" | "revoke" | "withdraw" | "restore" | "production"): Promise<T> {
   const response = await page.request.post(`${backend}/__quality_agent_browser/${action}`, {
     headers: { "X-Acceptance-Nonce": process.env.AGENT_HARNESS_NONCE!, "X-Tenant-ID": tenant },
   });
@@ -131,6 +131,23 @@ test.afterEach(async ({ request }) => {
     });
     expect(cancelled.status()).toBe(200);
   }
+});
+
+test("AG-06 investigates a lot from the workbench and follows the evidence without writes", async ({ page, context }) => {
+  await enter(page, context, "engineer", "/dashboard");
+  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+  const chat = page.getByRole("dialog", { name: "AI 助手" });
+  const box = chat.getByRole("textbox", { name: "输入问题" });
+  await box.fill("查一下 L1120 批次泄漏，看看来料、供应商历史和 PFMEA 有没有关联");
+  await box.press("Enter");
+  const log = chat.getByRole("log");
+  await expect(log).toContainText("抽检 32 件，记录不合格 3 件");
+  await expect(log.getByRole("link", { name: "查看原单 · IQC-2026-0118" })).toHaveAttribute("href", /^\/iqc\/inspections\//);
+  await expect(log).toContainText("尚未确定");
+  await log.getByRole("button", { name: "核对实测值和规格限" }).click();
+  await expect(log).toContainText("需补充检验项目与实测记录");
+  await chat.getByRole("button", { name: /结束调查/ }).click();
+  await expect(log).not.toContainText("IQC-2026-0118");
 });
 
 test("AG-02 Pi suggests several actions without knowledge search permission or automatic writes", async ({ page, context, request }) => {
@@ -337,6 +354,27 @@ test("AG-24 the D4 timeline links actual source receipts and plugin version to i
 });
 
 // Run last in the owned browser suite because this scenario permanently revokes its installation.
+test("AG-09 follows the verified inspection to order, defects and effective drawing", async ({ page, context }) => {
+  await fixture(page, "production");
+  await enter(page, context, "engineer", "/dashboard");
+  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+  const chat = page.getByRole("dialog", { name: "AI 助手" });
+  const box = chat.getByRole("textbox", { name: "输入问题" });
+  await box.fill(firstQuestion);
+  await box.press("Enter");
+  const log = chat.getByRole("log");
+  await expect(log).toContainText("12/240 件");
+  await log.getByText("查看生产追溯与来源").click();
+  for (const value of ["PO-2026-0812", "P1123", "F-03", "LT-07", "Rev.A", "Rev.B"]) {
+    await expect(log.getByText(value, { exact: true }).first()).toBeVisible();
+  }
+  await log.getByRole("button", { name: "核对投入工单、过程不良和当时图纸" }).click();
+  await expect(log).toContainText("开工时图纸 DWG-SR42 Rev.A");
+  await expect(log).toContainText("本检验单对应的生产追溯");
+  await chat.getByRole("button", { name: /结束调查/ }).click();
+  await expect(log).not.toContainText("P1123");
+});
+
 test("AG-11 AG-20 AG-22 pause, checkpoint restart, plugin revocation and source withdrawal", async ({ page, context }) => {
   await enter(page, context, "engineer", `/capa/${report}`);
   const taskId = await createFromReport(page, "仅检查 D4 验证元数据");

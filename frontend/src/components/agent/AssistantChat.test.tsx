@@ -469,3 +469,77 @@ it("offers another D4 hypothesis on a saved report without opening history or st
   fireEvent.click(action);
   await waitFor(() => expect(listTaskInstallations).toHaveBeenCalledTimes(1));
 });
+
+const lotReply = {
+  ...response, answer: "抽检 32 件，记录不合格 3 件。",
+  sources: [{ ...response.sources[0], entity_type: "iqc", document_no: "IQC-118", chunk_text: "截面直径低于下限" }],
+  investigation: {
+    receipt: "protected", lot_no: "QA-3", choices: [], unknown: ["整批数量待核实"],
+    checks: ["更换批次做对照"], followups: ["核对实测值和规格限"],
+  },
+};
+
+it("resolves an ambiguous lot, checks evidence on a page change and clears it on revocation", async () => {
+  const input = userEvent.setup();
+  useAuthStore.setState({ user: { ...user, permissions: { agent_task: 2, iqc: 1 } }, currentFactoryId: "factory-a" });
+  post.mockResolvedValueOnce({ data: {
+    ...lotReply, answer: "请选择", sources: [],
+    investigation: { ...lotReply.investigation, lot_no: "", receipt: "choose", followups: [],
+      choices: [{ inspection_id: "document-id", label: "IQC-118 · QA-3" }] },
+  } }).mockResolvedValueOnce({ data: {
+    ...lotReply, investigation: { ...lotReply.investigation, production: {
+      lot_no: "QA-3", product_line_code: "test", groups: [{
+        factory_id: "factory-a", product_line_code: "test", material_code: "SEAL", gaps: [], sync: [], lessons: [],
+        facts: [{ kind: "order", source_id: "order-id", version: "v1", fields: { production_lot: "P1123" } }],
+      }],
+    } },
+  } }).mockResolvedValueOnce({ status: 204 });
+  const page = (key: string, label: string) => (
+    <PageAssistantProvider pageKey={key} menu={{ key, label }}>
+      <div>{label}</div>
+    </PageAssistantProvider>
+  );
+  const view = render(page("/dashboard", "工作台"));
+  await input.click(screen.getByRole("button", { name: "AI 助手" }));
+  await input.type(screen.getByRole("textbox", { name: "输入问题" }), "查一下 QA-3 批次{Enter}");
+  await input.click(await screen.findByRole("button", { name: "IQC-118 · QA-3" }));
+  expect(post.mock.calls[1][1]).toEqual({
+    question: "调查所选检验单", page: "/dashboard", lot_choice: "document-id", lot_receipt: "choose",
+  });
+  expect(post.mock.calls[1][2]?.params).toEqual({ factory_id: "factory-a" });
+  expect(await screen.findByText("截面直径低于下限")).toBeVisible();
+  await input.click(screen.getByText("查看生产追溯与来源"));
+  expect(screen.getByText("P1123")).toBeVisible();
+  expect(screen.getByRole("link", { name: /查看原单/ })).toHaveAttribute("href", "/iqc/inspections/document-id");
+  expect(screen.getByText("整批数量待核实")).toBeVisible();
+  expect(screen.getByText("更换批次做对照")).toBeVisible();
+  view.rerender(page("/iqc", "来料检验"));
+  expect(await screen.findByText("截面直径低于下限")).toBeVisible();
+  expect(post.mock.calls[2].slice(0, 2)).toEqual(["/agent/assistant/lot/check", { receipt: "protected" }]);
+  post.mockRejectedValueOnce({ isAxiosError: true, response: { status: 403 } });
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("调查依据已失效"));
+  expect(screen.queryByText("截面直径低于下限")).toBeNull();
+  expect(screen.queryByText("P1123")).toBeNull();
+  expect(screen.queryByRole("link")).toBeNull();
+});
+
+it("sends the signed lot reference alone for follow-up and discards previous-page work", async () => {
+  const input = userEvent.setup();
+  useAuthStore.setState({ user: { ...user, permissions: { agent_task: 2, iqc: 1 } } });
+  let finish!: (answer: unknown) => void;
+  post.mockResolvedValueOnce({ data: { ...response, answer: "一般方法", sources: [] } })
+    .mockResolvedValueOnce({ data: lotReply })
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const view = render(<AssistantChat page="/iqc" pageKey="first" />);
+  const box = screen.getByRole("textbox", { name: "输入问题" });
+  await input.type(box, "如何验证？{Enter}");
+  await input.type(box, "查询 QA-3 批次{Enter}");
+  await input.click(await screen.findByRole("button", { name: "核对实测值和规格限" }));
+  expect(post.mock.calls[2][1]).toEqual({ question: "核对实测值和规格限", lot_receipt: "protected", page: "/iqc" });
+  view.rerender(<AssistantChat page="/iqc" pageKey="second" />);
+  expect(post.mock.calls[2][2]?.signal?.aborted).toBe(true);
+  await act(async () => { finish({ data: lotReply }); });
+  expect(screen.queryByText("截面直径低于下限")).toBeNull();
+  expect(screen.getByText("一般方法")).toBeVisible();
+});

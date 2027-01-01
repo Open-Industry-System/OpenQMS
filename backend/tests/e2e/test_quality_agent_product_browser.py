@@ -18,8 +18,10 @@ from app.core.permissions import Module, PermissionLevel
 from app.database import TenantBase
 from app.models.capa import CAPAEightD, CapaRootCauseVerification
 from app.models.erp import ERPConnection, ERPSyncJob
+from app.models.iqc_inspection import IqcInspection
 from app.models.mes import MESConnection, MESSyncJob
 from app.models.role import RoleDefinition, RolePermission
+from app.models.supplier import Supplier
 from app.models.user import User
 from app.services.agent import provider_adapter
 from app.services.mes_service import MESSyncService
@@ -37,6 +39,15 @@ async def seed_browser_data(owned):
         executor.role_id = engineer.id
         executor.legacy_role = engineer.role_key
         owned.role_id = engineer.id
+        supplier = Supplier(supplier_no="SUP-0028", factory_id=owned.factory_id, product_scope=owned.line,
+                            name="门禁供应商", short_name="门禁", created_by=owned.admin_user_id)
+        db.add(supplier)
+        await db.flush()
+        db.add(IqcInspection(
+            inspection_no="IQC-2026-0118", supplier_id=supplier.supplier_id, factory_id=owned.factory_id,
+            product_line_code=owned.line, part_no="SEAL-42", lot_no="L1120", sample_qty=32, defect_qty=3,
+            status="judged", inspection_result="rejected", judged_at=now,
+        ))
         report_b = CAPAEightD(
             document_no="8D-AGENT-GATE-B", title="Second approved-scope 8D report",
             status="D4_ROOT_CAUSE", factory_id=owned.factory_id,
@@ -141,6 +152,10 @@ async def test_quality_agent_product_browser(local_trial_server, tmp_path, monke
 
     async def choose_tools(_client, messages, tools):
         available = {tool["function"]["name"] for tool in tools}
+        if available == {"investigate_lot"}:
+            assert "IQC-2026-0118" not in str(messages) and "SUP-0028" not in str(messages)
+            assert "P1123" not in str(messages) and "DWG-SR42" not in str(messages)
+            return provider_adapter.AssistantTurn("", [{"id": "lot", "name": "investigate_lot", "arguments": {}}])
         assert {"show_history", "open_tasks"} <= available
         assert "search_knowledge" not in available
         assert "8D-AGENT-GATE-B" not in str(messages)
@@ -166,6 +181,26 @@ async def test_quality_agent_product_browser(local_trial_server, tmp_path, monke
         nonlocal expected_business, original_capa_level
         if request.headers.get("X-Acceptance-Nonce") != nonce:
             raise HTTPException(404)
+        if action == "production":
+            from tests.account_access_gates.production_sample import seed_trace
+
+            # AG-08 checks the unconfigured PLM state before this sample is imported.
+            assert await quality_business_snapshot(owned) == expected_business
+            async with owned.session() as db:
+                inspection = (await db.scalars(select(IqcInspection).where(
+                    IqcInspection.inspection_no == "IQC-2026-0118"))).one()
+                inspection.judged_by = owned.user_id
+                for module in (Module.ERP, Module.SUPPLIER, Module.MES, Module.PLM):
+                    permission = await db.scalar(select(RolePermission).where(
+                        RolePermission.role_id == owned.role_id, RolePermission.module == module))
+                    if permission is None:
+                        db.add(RolePermission(role_id=owned.role_id, module=module, permission_level=PermissionLevel.VIEW))
+                    elif permission.permission_level < PermissionLevel.VIEW:
+                        permission.permission_level = PermissionLevel.VIEW
+                await seed_trace(db, owned.factory_id, owned.line, owned.admin_user_id, inspection=inspection)
+                await db.commit()
+            expected_business = await quality_business_snapshot(owned)
+            return {"imported": True}
         if action in {"run", "checkpoint"}:
             code, stdout, stderr = await execute_cli(
                 owned, tmp_path, checkpoint="save" if action == "checkpoint" else "off", key=uuid4().hex,

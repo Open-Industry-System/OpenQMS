@@ -12,6 +12,7 @@ import type {
   ERPShipment,
   ERPCostRecord,
   TraceabilityResponse,
+  ProductionTrace,
   ERPDashboardData,
 } from "../types/erp";
 
@@ -216,6 +217,14 @@ export async function fetchERPCostRecords(params?: {
 }
 
 // ─── Traceability ───
+
+export async function queryProductionTrace(lot_no: string, line: string | null, signal: AbortSignal) {
+  const response = await client.get<ProductionTrace>("/erp/production-trace", {
+    params: { lot_no, product_line_code: line ?? undefined },
+    signal,
+  });
+  return response.data;
+}
 
 export async function queryERPTraceability(
   lot_no: string,
