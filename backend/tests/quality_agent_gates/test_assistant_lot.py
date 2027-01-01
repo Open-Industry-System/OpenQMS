@@ -29,6 +29,17 @@ QUESTION = {"question": "查一下 L1120 批次泄漏，看看来料、供应商
 CALL = {"id": "lot", "name": "investigate_lot", "arguments": {}}
 
 
+@pytest.mark.parametrize("question", ["IQC 的 AQL 0.65 和 1.0 有什么区别？", "来料 IQC 如何满足 ISO9001 的要求？"])
+async def test_quality_standards_stay_in_general_chat(admin_client, investigation, question):
+    model = investigation[0]
+    model.return_value = provider_adapter.AssistantTurn("请核对适用标准。", [])
+    response = await admin_client.post(CHAT, json={"question": question})
+    assert response.status_code == 200
+    assert response.json()["answer"] == "请核对适用标准。"
+    assert response.json()["investigation"] is None
+    assert all(tool["function"]["name"] != "investigate_lot" for tool in model.await_args.args[2])
+
+
 @pytest_asyncio.fixture
 async def investigation(db, admin_user, sample_capa, monkeypatch):  # noqa: F811
     await grant_task_start(db, admin_user.role_id)
