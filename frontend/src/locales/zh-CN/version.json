@@ -41,6 +41,12 @@
     "refreshFailedAfterSync": "同步已提交，但无法刷新最新控制计划。再次确认前请重新生成预览。",
     "loadPreviewFailed": "无法加载预览",
     "none": "无",
+    "fields": {
+      "controls": "控制措施",
+      "control_method": "控制方法",
+      "sample_frequency": "抽样频率",
+      "reaction_plan": "反应计划"
+    },
     "columns": {
       "action": "操作",
       "stepNo": "工序号",

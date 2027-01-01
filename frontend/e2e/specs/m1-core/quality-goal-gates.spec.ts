@@ -170,6 +170,12 @@ test.describe("质量目标编制者视角", () => {
   });
 
   test("QG-12 工作台可打开 11 月目标、实际值和差距", async ({ page, goals }) => {
+    // The dashboard defaults to the last completed month. Request the seeded November period.
+    await page.route("**/api/dashboard/widgets?*", route => {
+      const url = new URL(route.request().url());
+      if (!url.searchParams.has("period")) url.searchParams.set("period", period);
+      return route.continue({ url: url.href });
+    });
     const main = await workbench(page);
     const entry = control(main, /PV-42 来料批次合格率|质量目标/);
     await expect(entry).toBeVisible();
