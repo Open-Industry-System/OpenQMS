@@ -36,7 +36,7 @@ export function PageAssistantProvider({ children, pageKey, menu, launcherHost }:
       width="min(456px, 100vw)" styles={{ body: { padding: 0, overflow: 'hidden' } }}
       onClose={() => setOpen(false)}>
       <div ref={setHost} style={{ height: '100%' }}>
-        {open && !contextual && <AssistantChat key={JSON.stringify([pageKey, identity])}
+        {open && !contextual && <AssistantChat key={identity} pageKey={pageKey}
           page={menu?.key} contextLabel={menu && '当前页面 · ' + menu.label} onShowTasks={() => setOpen(false)} />}
       </div>
     </Drawer>
