@@ -7,6 +7,7 @@ directly so regressions on the current entry points stay visible.
 """
 
 import asyncio
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -90,7 +91,9 @@ async def test_qg01_annual_goal_keeps_requirements_owner_resources_and_monitorin
 
 
 async def test_qg01_new_year_review_identifies_existing_responsibility_and_requirements(qg):
-    goal = await qg.add_goal(level=1, period="年度", status="active")
+    goal = await qg.add_goal(
+        level=1, period="年度", status="active", created_at=datetime(2026, 9, 1, tzinfo=UTC),
+    )
     response = await qg.api.get(f"{GOALS}/annual-review", headers=qg.manager, params={"year": 2027})
     review = checked(response)
     row = next((item for item in review["items"] if item["goal_id"] == str(goal.goal_id)), None)
