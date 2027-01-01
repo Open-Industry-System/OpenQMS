@@ -562,13 +562,24 @@ async def test_cp13_sync_cannot_overwrite_the_approved_plan(db, new_source, make
     assert await saved_state(db, plan) == before
 
 
+@pytest.mark.parametrize("function_id", ["op20-function", "machine-function"])
 async def test_cp13_approved_control_change_requires_review_and_keeps_execution_and_safety(
-    db, actors, make_fmea, make_plan, request_as,
+    db, actors, make_fmea, make_plan, request_as, function_id,
 ):
     from app.models.special_characteristic import SpecialCharacteristic
     from app.services.fmea_service import stage_control_revision
 
-    doc, original = await make_fmea()
+    source = structured_pump_graph(include_op30=True)
+    if function_id == "machine-function":
+        source["nodes"].append({"id": "machine-mode", "type": "FailureMode", "name": "导向套定位偏移"})
+        source["edges"].extend([
+            {"source": function_id, "type": "HAS_FAILURE_MODE", "target": "machine-mode"},
+            {"source": "machine-mode", "type": "EFFECT_OF", "target": "effect"},
+        ])
+        for edge in source["edges"]:
+            if edge["source"] == "cause-a" and edge["type"] == "CAUSE_OF":
+                edge["target"] = "machine-mode"
+    doc, original = await make_fmea(graph=source)
     rows = [accepted_control(original, step, f"{step}-function", plan_items()[0])
             for step in ("op20", "op30")]
     plan = await make_plan(fmea_ref_id=doc.fmea_id, source_fmea_version_id=original.version_id, items=rows)
